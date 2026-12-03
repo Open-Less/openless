@@ -43,14 +43,11 @@ export function waitForViewportGeometry(
     signal.addEventListener('abort', aborted, { once: true });
     host?.addEventListener('resize', check);
     host?.visualViewport?.addEventListener('resize', check);
-    // A WebView resize may settle without a ResizeObserver delivery. Poll only
-    // while this geometry request is pending; the observed size remains authoritative.
     remeasure = setInterval(check, 64);
     timer = setTimeout(
       () => settle(undefined, new Error('The requested WebView size was not observed')),
       timeoutMs,
     );
-    // The resize can be delivered before its native acknowledgement.
     check();
   });
 }

@@ -5,7 +5,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ScrollView
 
-/** Stable system input-view root; only its presentation children are replaced. */
 internal class ImeSurfaceHost(context: Context) : ViewGroup(context) {
     private val draftScroll = ScrollView(context).apply {
         isFillViewport = false
@@ -52,9 +51,6 @@ internal class ImeSurfaceHost(context: Context) : ViewGroup(context) {
         val limit = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED || requestedLimit == 0) {
             screenLimit
         } else requestedLimit
-        // Reserve editor space against the screen, not this measured window.
-        // Subtracting it from every EXACT pass would shrink a wrap-content IME
-        // repeatedly as WindowManager acknowledges the previous measured size.
         val editorMargin = minOf(dp(48), screenLimit / 5)
         val available = minOf(limit, (screenLimit - editorMargin).coerceAtLeast(0))
         val widthSpec = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY)

@@ -24,7 +24,6 @@ fn write_wav_16k_mono_header(wav: &mut Vec<u8>, data_size: u32) {
     wav.extend_from_slice(&data_size.to_le_bytes());
 }
 
-/// Encode 16 kHz / mono / 16-bit little-endian PCM samples as a RIFF WAV file.
 pub fn encode_wav_16k_mono(samples: &[i16]) -> Vec<u8> {
     let data_size = samples.len() as u32 * 2;
     let mut wav = Vec::with_capacity(44 + data_size as usize);
@@ -35,8 +34,7 @@ pub fn encode_wav_16k_mono(samples: &[i16]) -> Vec<u8> {
     wav
 }
 
-/// Encode canonical 16 kHz / mono / 16-bit little-endian PCM bytes as a RIFF WAV
-/// without allocating an intermediate `Vec<i16>`. Any trailing odd byte is ignored.
+/// Encodes 16 kHz / mono / 16-bit PCM bytes as RIFF WAV, ignoring any trailing odd byte.
 pub fn encode_wav_16k_mono_pcm_bytes(pcm: &[u8]) -> Vec<u8> {
     let aligned_len = (pcm.len() & !1).min((u32::MAX - 36) as usize);
     let data_size = aligned_len as u32;

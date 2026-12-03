@@ -36,7 +36,6 @@ const loaders = {
 export { Overview };
 
 const pages: Partial<Record<AppTab, ComponentType>> = {
-  // History is a primary destination on both desktop and mobile.
   history: History,
   usage: lazy(loaders.usage),
   ask: lazy(loaders.ask),

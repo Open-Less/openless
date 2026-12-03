@@ -28,6 +28,19 @@ inputs:
     description: Build profile hint ('check', 'fast', or 'release')
     required: false
     default: 'check'
+  desktop-package:
+    description: Tune macOS or Windows package compiler concurrency to runner capacity
+    required: false
+    default: 'false'
+  cache-on-failure:
+    description: Allow saving partial Rust dependencies on a failed job
+    required: false
+    default: 'true'
+
+outputs:
+  cache-hit:
+    description: Whether the exact Rust dependency cache was restored
+    value: ${{ steps.cargo-cache.outputs.cache-hit }}
 
 runs:
   using: composite
@@ -42,12 +55,13 @@ runs:
       shell: bash
       env:
         INPUT_PROFILE: ${{ inputs.profile }}
+        DESKTOP_PACKAGE: ${{ inputs.desktop-package }}
       run: |
         set -euo pipefail
         mem_gib="$(node -p 'Math.floor(require("node:os").totalmem() / (1024 ** 3))')"
         {
           echo "CARGO_TERM_COLOR=always"
-          if [ "${RUNNER_OS:-}" = "Windows" ] || [ "$mem_gib" -le 10 ]; then
+          if [ "$DESKTOP_PACKAGE" != 'true' ] && { [ "${RUNNER_OS:-}" = 'Windows' ] || [ "$mem_gib" -le 10 ]; }; then
             echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}"
             echo "CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
           fi
@@ -80,10 +94,26 @@ runs:
         fi
 
     - name: Restore & maintain Cargo dependency cache
+      id: cargo-cache
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       with:
         prefix-key: ${{ inputs.prefix-key }}
         shared-key: ${{ inputs.cache-key }}
         workspaces: ${{ inputs.workspaces }}
-        cache-on-failure: true
+        cache-on-failure: ${{ inputs.desktop-package != 'true' && inputs.cache-on-failure == 'true' }}
         save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
+
+    - name: Set desktop package compiler concurrency
+      if: inputs.desktop-package == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        read -r mem_gib cpu_count < <(node -p '`${Math.floor(require("node:os").totalmem() / 2 ** 30)} ${require("node:os").availableParallelism()}`')
+        jobs=2
+        if [ "$mem_gib" -ge 14 ] && [ "$cpu_count" -ge 4 ]; then
+          jobs=4
+        fi
+        echo "Desktop runner has ${mem_gib} GiB and ${cpu_count} CPUs. Cargo jobs: ${CARGO_BUILD_JOBS:-$jobs}"
+        # Job counts affect throughput. Set them after the compiler environment is fingerprinted.
+        echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-$jobs}" >> "$GITHUB_ENV"
+        echo "CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-$jobs}" >> "$GITHUB_ENV"

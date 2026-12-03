@@ -56,8 +56,6 @@ pub(crate) fn recover_with_paste(
         InsertStatus::Inserted => Ok(InsertOutcome::Inserted),
         InsertStatus::CopiedFallback => Ok(InsertOutcome::CopiedFallback),
         InsertStatus::PasteSent => {
-            // Dispatch is not completion. Never retry an unconfirmed paste;
-            // retain its result on the clipboard and settle the session.
             fallback_result(
                 BackendError::new(BackendErrorCode::OutcomeUnknown, "selectionPolishWriteUnconfirmed"),
                 Ok(InsertOutcome::CopiedFallback),

@@ -18,7 +18,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** One visible route's Views/requests. dispose closes only its scope, never the process host. */
 class NativeMainScreen(
     private val activity: Activity,
     private val gateway: NativeUiGateway,
@@ -127,7 +126,6 @@ class NativeMainScreen(
     }
     private fun render() {
         if (disposed || hasModal) return
-        // Reject results from previous retries, not only results from previous routes.
         viewEpoch++
         mutationUncertain = false
         pendingReads = 0
@@ -297,7 +295,6 @@ class NativeMainScreen(
             result.fold(onSuccess = { owner.dismiss(); render() }, onFailure = {
                 mutationUncertain = true
                 owner.setCancelable(true); owner.setCanceledOnTouchOutside(true)
-                // Never replay an uncertain dispatched mutation from this dialog.
                 owner.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = false
                 owner.getButton(DialogInterface.BUTTON_NEGATIVE).apply {
                     isEnabled = true

@@ -80,7 +80,6 @@ impl Lease {
         Some(Self { session })
     }
     pub(crate) fn stop(self) {
-        // Read/freeze the final native revision before recording shutdown.
         self.session.collecting.store(false, Ordering::Release);
         if !authorized(&self.session) { return; }
         let anchor = speech_anchor(&self.session);

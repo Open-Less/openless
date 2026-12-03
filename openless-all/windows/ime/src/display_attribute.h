@@ -5,15 +5,11 @@
 
 #include "guids.h"
 
-// Solid red underline for the live ASR composition, matching the issue mock.
 void FillOpenLessInputDisplayAttribute(TF_DISPLAYATTRIBUTE *attribute);
 
-// Sets GUID_PROP_ATTRIBUTE on `range` to the OpenLess input display attribute.
-// Failures only affect appearance; the composition text is still written.
 HRESULT ApplyOpenLessInputDisplayAttribute(TfEditCookie edit_cookie, ITfContext *context,
                                            ITfRange *range);
 
-// EndComposition only clears GUID_PROP_COMPOSING, not the display attribute.
 HRESULT ClearOpenLessInputDisplayAttribute(TfEditCookie edit_cookie, ITfContext *context,
                                            ITfRange *range);
 

@@ -1,15 +1,5 @@
 #!/usr/bin/env node
-/**
- * prepare-compact-apk helper 的 Node 契约测试（无 Gradle/NDK/网络）。
- *
- * 覆盖：
- * - patchCompactPackaging 幂等、只改 packaging、不动 permissions/identity/minsdk/依赖；
- * - stageStrippedNativeLibs 先复制再 strip：source 字节/inode 不变，symlink/hardlink 不被 strip；
- * - 拒绝 source==stage / symlink alias / 父子目录；
- * - strip 失败回滚且不留下假完整 staging；
- * - 重复 stage 幂等（复用 helper 标记的 staging）；
- * - CLI 缺参报错、--help 可用、--dry-run 不改 gradle。
- */
+/** Node contract tests for the prepare-compact-apk helper. */
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, linkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -96,7 +86,6 @@ function listLeftovers() {
 }
 
 try {
-  // --- 1) Gradle patch：debug/release 都加 packaging，幂等，不动其它配置 ---------------
   const patchedOnce = patchCompactPackaging(gradleFixture);
   const debugStart = patchedOnce.indexOf('getByName("debug")');
   const releaseStart = patchedOnce.indexOf('getByName("release")');
@@ -107,7 +96,6 @@ try {
   assert.match(releaseSection, /packaging\s*\{[\s\S]*jniLibs\.useLegacyPackaging = true/);
   assert.equal(patchedOnce, patchCompactPackaging(patchedOnce), 'gradle patch 必须幂等');
 
-  // 不改 identity / minSdk / permissions / 依赖 / 其它 debug 开关
   assert.ok(patchedOnce.includes('applicationId = "com.openless.app"'));
   assert.ok(patchedOnce.includes('minSdk = 26'));
   assert.ok(patchedOnce.includes('targetSdk = 37'));
@@ -126,7 +114,6 @@ try {
   assert.ok(/keepDebugSymbols\.add\("\*\/arm64-v8a\/\*\.so"\)/.test(debugFalse), '不得删除既有 jniLibs 配置');
   assert.throws(() => patchCompactPackaging('android {\n}\n'), /buildTypes/);
 
-  // --- 2) staging：先复制再 strip，source 字节/inode 不变 --------------------------
   const sourceRoot = join(TMP, 'native-source');
   const externalRoot = join(TMP, 'external-shared');
   mkdirSync(join(sourceRoot, 'lib/arm64-v8a'), { recursive: true });
@@ -194,14 +181,12 @@ try {
   assert.ok(stripLogText.includes('.tmp-'), 'strip 调用发生在临时 staging 内（rename 前）');
   assert.ok(!stripLogText.includes(mainSo), 'strip 绝不能作用于 source 路径');
 
-  // --- 3) 拒绝 alias / 父子 / 相同路径 ---------------------------------------------
   await assert.rejects(stageStrippedNativeLibs(sourceRoot, sourceRoot, MOCK_STRIP), /same directory/);
   await assert.rejects(stageStrippedNativeLibs(sourceRoot, join(sourceRoot, 'nested-stage'), MOCK_STRIP), /contain each other/);
   const aliasLink = join(TMP, 'stage-alias');
   symlinkSync(sourceRoot, aliasLink);
   await assert.rejects(stageStrippedNativeLibs(sourceRoot, aliasLink, MOCK_STRIP), /symlink/);
 
-  // --- 4) strip 失败回滚，不留下假完整 staging --------------------------------------
   const failingStage = join(TMP, 'staging-fail');
   process.env.STRIP_FAIL_MATCH = 'libsecond.so';
   await assert.rejects(stageStrippedNativeLibs(sourceRoot, failingStage, MOCK_STRIP), /strip exited 7/);
@@ -209,19 +194,16 @@ try {
   assert.deepEqual(listLeftovers(), [], '失败时不得残留 .tmp-/.bak- 目录');
   delete process.env.STRIP_FAIL_MATCH;
 
-  // --- 5) 重复 stage 幂等（复用 helper 标记的 staging） ------------------------------
   const rerun = await stageStrippedNativeLibs(sourceRoot, stageRoot, MOCK_STRIP);
   assert.ok(rerun.files.length === metadata.files.length);
   assert.ok(existsSync(join(stageRoot, '.prepare-compact-apk.json')));
 
-  // 非 helper 目录不可被覆盖
   const foreignStage = join(TMP, 'foreign-stage');
   mkdirSync(foreignStage, { recursive: true });
   writeFileSync(join(foreignStage, 'user-file.txt'), 'keep-me');
   await assert.rejects(stageStrippedNativeLibs(sourceRoot, foreignStage, MOCK_STRIP), /not helper-owned/);
   assert.equal(readText(join(foreignStage, 'user-file.txt')), 'keep-me');
 
-  // --- 6) CLI：缺参报错、--help、dry-run 不改 gradle --------------------------------
   const noArgs = spawnSync(process.execPath, [HELPER], { encoding: 'utf8' });
   assert.notEqual(noArgs.status, 0);
   assert.match(noArgs.stderr, /missing required --gradle/);

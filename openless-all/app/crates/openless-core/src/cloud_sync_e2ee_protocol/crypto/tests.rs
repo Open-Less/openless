@@ -229,7 +229,6 @@ fn malformed_padding_and_oversized_json_fail_without_truncation() {
 
 #[test]
 fn rfc9106_section_5_3_official_argon2id_vector() {
-    // Independent published KAT for the primitive, not an alternative wire profile.
     let params = argon2::ParamsBuilder::new()
         .m_cost(32)
         .t_cost(3)
@@ -315,7 +314,6 @@ fn wrong_nonce_length_and_permuted_aad_never_authenticate() {
         .unwrap();
     let mut reordered: Value = serde_json::from_slice(&aad(&snapshot).unwrap()).unwrap();
     reordered.as_array_mut().unwrap().swap(3, 4);
-    // Public deterministic fixture only; production never accepts injected nonces.
     cipher
         .encrypt_in_place(
             nonce.bytes().into(),

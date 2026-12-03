@@ -29,8 +29,12 @@ pub use restore::{
     JournalProtector, JournalStore, RecoveryOutcome, RestorePlan, RestoreReceipt, SealedJournal,
 };
 pub use types::*;
-pub(crate) use validate::validate_scope;
+pub(crate) use validate::{identifier, validate_scope};
 pub use validate::{validate_credential_set, validate_icon, validate_sync_documents};
+
+pub(crate) fn is_optional_portable_preference(id: &str) -> bool {
+    id == "translationShiftTapCount"
+}
 
 pub fn parse_redacted_sync_documents(
     bytes: &[u8],
@@ -79,10 +83,7 @@ pub fn revalidate_sync_documents(
     validate_sync_documents(documents, observed_revision)
 }
 
-/// Parse a bounded logical document set before any local side effect.
-///
-/// The wire parser remains owned by the document module so other import
-/// formats cannot accidentally bypass duplicate-key, depth, and schema checks.
+/// Parses and validates a bounded logical document set.
 pub fn parse_sync_documents(
     bytes: &[u8],
     observed_revision: crate::cloud_sync_e2ee_protocol::types::Revision,
@@ -92,8 +93,6 @@ pub fn parse_sync_documents(
     validate_sync_documents(set, observed_revision)
 }
 
-/// Serialize a validated logical document set without exposing its internal
-/// representation to host adapters.
 pub fn serialize_sync_documents(documents: &ValidatedSyncDocuments) -> DocumentResult<Vec<u8>> {
     serde_json::to_vec(documents.documents()).map_err(|_| DocumentError::InvalidDocument)
 }

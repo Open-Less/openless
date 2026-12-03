@@ -1,7 +1,4 @@
 #![cfg(test)]
-//! Service-level fault tests use a loopback fake OAuth/sync service and an
-//! in-memory system vault. No user's data, account, or operating-system keychain.
-// Seam scanner looks for #[cfg(test)] (inner attr alone is not enough).
 #[cfg(test)]
 mod __runtime_seam_test_marker {}
 
@@ -482,10 +479,6 @@ impl Server {
                         }
                         ("POST", "/v1/auth/token") => {
                             remote.token_auth_requests += 1;
-                            // Must report the same owner as every other endpoint here: the
-                            // server's vault-metadata-vs-session owner cross-check
-                            // (`validate_against_metadata`) would otherwise reject it as
-                            // `AccountMismatch`, regardless of which auth path was used.
                             json!({"protocolVersion":1,"accessToken":"b".repeat(43),"tokenType":"Bearer","expiresIn":900,"account":{"githubId":owner,"login":"fixture-token-user"}})
                         }
                         ("GET", "/v1/me/vault") => match &remote.snapshot {
@@ -753,8 +746,6 @@ async fn disabled_start_and_changes_make_no_network_requests_or_key_entries() {
 async fn cached_connection_rebuilds_after_captured_proxy_policy_changes() {
     let server = Server::start().await;
     let fixture = Fixture::new(&server).await;
-    // Inject only this connection's captured setting. No global proxy setting
-    // or environment variable changes, and every endpoint is loopback/direct.
     fixture
         .service
         .connect_with_proxy_setting_for_test(false)
@@ -1062,7 +1053,6 @@ async fn local_encrypted_sync_keeps_server_opaque_and_merges_upgrade_fields_on_c
         .await
         .unwrap();
 
-    // Simulate an upgraded client introducing both a known and a future setting.
     first.data.documents.lock().unwrap().documents.extend([
         LogicalDocument {
             id: "translationShiftTapCount".into(),
@@ -1080,7 +1070,6 @@ async fn local_encrypted_sync_keeps_server_opaque_and_merges_upgrade_fields_on_c
     first.data.generation.fetch_add(1, Ordering::AcqRel);
     first.service.sync_now().await.unwrap();
 
-    // The other instance edits an independent field against the common baseline.
     second.data.edit("private-local-edit-on-second-client");
     second.service.sync_now().await.unwrap();
     first.service.sync_now().await.unwrap();
@@ -1108,7 +1097,6 @@ async fn local_encrypted_sync_keeps_server_opaque_and_merges_upgrade_fields_on_c
     let remote = server.state.lock().unwrap();
     assert_eq!(remote.revision, 3);
     assert_eq!(remote.puts.len(), 3);
-    // The fixture server only stores complete opaque snapshots; it has no field merge.
     for request in &remote.puts {
         let envelope: Value = serde_json::from_slice(request).unwrap();
         assert_eq!(envelope["protocolVersion"], 1);
@@ -1685,8 +1673,6 @@ async fn round2_sync_key_deletion_failure_must_not_prevent_account_sign_out() {
 async fn custom_token_sign_in_takes_priority_over_github_and_never_calls_github_auth() {
     let server = Server::start().await;
     let fixture = Fixture::new(&server).await;
-    // Fixture::new already seeded a working GitHub marketplace token; a custom
-    // token must still win without ever touching the GitHub auth endpoint.
     fixture.set_custom_token("fixture-custom-token").await;
     let status = fixture.service.sign_in_with_custom_token().await.unwrap();
     assert_eq!(status.auth_state, AuthState::SignedIn);
@@ -1722,12 +1708,8 @@ async fn custom_token_credential_change_forces_reconnect_not_stale_cache() {
     fixture.set_custom_token("token-a").await;
     fixture.prepare().await;
     assert_eq!(server.state.lock().unwrap().token_auth_requests, 1);
-    // Same token, called again immediately: the cached connection is still
-    // valid and must not re-authenticate.
     fixture.prepare().await;
     assert_eq!(server.state.lock().unwrap().token_auth_requests, 1);
-    // The token value changes underneath the cached connection: this must be
-    // detected and force a fresh exchange, not silently reuse the old session.
     fixture.set_custom_token("token-b").await;
     fixture.prepare().await;
     assert_eq!(server.state.lock().unwrap().token_auth_requests, 2);
@@ -2579,8 +2561,6 @@ async fn confirmed_delete_preserves_an_unresolved_upload_without_resubmitting_it
         assert_eq!(remote.deletes, 0);
         remote.revision += 1;
     }
-    // A newer head makes the earlier CAS incapable of committing. Keep its journal
-    // as evidence while deleting only the newer revision the user has reviewed.
     let removed = reopened.delete_remote(vault, "2".into(), true).await.unwrap();
     assert_eq!(removed.has_cloud_snapshot, Some(false));
     let key = format!("reviewed-uncertain:{}", pending["operationId"].as_str().unwrap());
@@ -2729,7 +2709,6 @@ async fn public_verified_account_facade_does_not_enable_or_authenticate_full_syn
             .github_id(),
         "999"
     );
-    // The previously returned immutable value remains 42, never a mutable display-login alias.
     assert_eq!(account.github_id(), OWNER);
     fixture.marketplace.logout().await.unwrap();
     let requests = server.state.lock().unwrap().requests;

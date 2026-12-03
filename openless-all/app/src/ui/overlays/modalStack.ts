@@ -87,8 +87,6 @@ export function createModalStack() {
     if (!owner) return;
     window.clearTimeout(owner.compositionEnd);
     owner.composing = true;
-    // Match useDismiss: 0/1ms do not protect Safari's next-task IME keydown.
-    // This guards composition only; it does not defer or retry dismissal.
     owner.compositionEnd = window.setTimeout(() => { owner.composing = false; }, platform.engine.webkit ? 5 : 0);
   }
 
@@ -169,12 +167,10 @@ export function createModalStack() {
   }
 
   function rememberPopupEscape(event: KeyboardEvent) {
-    // Remember ownership before the popup library handles Escape on the document.
     popupEscape = event.key === 'Escape' && top?.overlay.querySelector(OPEN_POPUP) ? event : undefined;
     if (event.key !== 'Escape') return;
     const owner = currentTransition();
     if (!owner) return;
-    // Retain the same event's layer ownership even before data-open exists.
     popupEscape = event;
     if (event.defaultPrevented || event.isComposing || owner.composing) return;
     if (owner.escape()) {
@@ -193,8 +189,6 @@ export function createModalStack() {
       return;
     }
     if (event.key !== 'Tab') return;
-    // Portaled Base UI controls handle their own focus guards and Escape before
-    // the event reaches this listener.
     const { card, overlay } = top;
     const focused = document.activeElement;
     if (overlay.contains(focused) && !card.contains(focused)) return;
@@ -233,8 +227,6 @@ export function createModalStack() {
     },
     getTopOverlay: () => top?.overlay ?? null,
     getReturnFocus() {
-      // Safari mouse clicks do not focus buttons. Keep the initiating control
-      // for the current surface so dismissal can return to it in that engine.
       const surface = top?.overlay ?? content;
       if (canFocus(clickTarget) && surface?.contains(clickTarget)) return clickTarget;
       return document.activeElement instanceof HTMLElement ? document.activeElement : null;

@@ -12,7 +12,6 @@ function expect(actual: unknown, expected: unknown, label: string) {
   }
 }
 
-// Normal dictation flow: recording -> polishing -> done triggers a completion surge on the same session.
 let wave = INITIAL_PROCESSING_WAVE_STATE;
 wave = nextProcessingWaveState(wave, {
   state: 'recording',
@@ -42,7 +41,6 @@ wave = nextProcessingWaveState(wave, {
 });
 expect(wave.completingSessionId, 's1', 'polishing -> done latches completion surge');
 
-// Staying on done preserves referential identity until animation finishes.
 const stable = nextProcessingWaveState(wave, {
   state: 'done',
   sessionId: 's1',
@@ -52,7 +50,6 @@ const stable = nextProcessingWaveState(wave, {
 });
 expect(stable === wave, true, 'repeated done frame does not churn state');
 
-// A new recording (even with empty sessionId in fixtures) clears any active completion surge immediately.
 wave = nextProcessingWaveState(wave, {
   state: 'recording',
   sessionId: 's2',
@@ -62,7 +59,6 @@ wave = nextProcessingWaveState(wave, {
 });
 expect(wave.completingSessionId, null, 'new recording clears completion surge');
 
-// Same empty sessionId transitioning done -> recording also clears completion surge.
 let emptyWave = nextProcessingWaveState(INITIAL_PROCESSING_WAVE_STATE, {
   state: 'polishing',
   sessionId: '',
@@ -87,7 +83,6 @@ emptyWave = nextProcessingWaveState(emptyWave, {
 });
 expect(emptyWave.completingSessionId, null, 'empty sessionId done -> recording clears surge');
 
-// Cancellation and errors must NOT surge to 100%.
 for (const terminal of ['cancelled', 'error'] as const) {
   let failed = nextProcessingWaveState(INITIAL_PROCESSING_WAVE_STATE, {
     state: 'polishing',
@@ -106,7 +101,6 @@ for (const terminal of ['cancelled', 'error'] as const) {
   expect(failed.completingSessionId, null, `${terminal} must not surge`);
 }
 
-// Standalone done toast (e.g. voice activation toggle) without prior processing must NOT surge.
 const standaloneDone = nextProcessingWaveState(INITIAL_PROCESSING_WAVE_STATE, {
   state: 'done',
   sessionId: 'toast',
@@ -116,7 +110,6 @@ const standaloneDone = nextProcessingWaveState(INITIAL_PROCESSING_WAVE_STATE, {
 });
 expect(standaloneDone.completingSessionId, null, 'standalone done must not surge');
 
-// Queued handoff (polishing queued-a -> polishing queued-b) starts fresh without completing surge.
 let queued = nextProcessingWaveState(INITIAL_PROCESSING_WAVE_STATE, {
   state: 'polishing',
   sessionId: 'queued-a',
@@ -134,7 +127,6 @@ queued = nextProcessingWaveState(queued, {
 expect(queued.completingSessionId, null, 'queued handoff does not surge');
 expect(queued.prevSessionId, 'queued-b', 'queued handoff updates owner');
 
-// Direct polishing -> leaving (idle exit) also surges to 100%.
 let directExit = nextProcessingWaveState(INITIAL_PROCESSING_WAVE_STATE, {
   state: 'polishing',
   sessionId: 's-leave',
@@ -151,7 +143,6 @@ directExit = nextProcessingWaveState(directExit, {
 });
 expect(directExit.completingSessionId, 's-leave', 'polishing -> leaving surges');
 
-// Reduced motion suppresses completion surge.
 let reducedWave = nextProcessingWaveState(INITIAL_PROCESSING_WAVE_STATE, {
   state: 'polishing',
   sessionId: 's-red',
@@ -168,7 +159,6 @@ reducedWave = nextProcessingWaveState(reducedWave, {
 });
 expect(reducedWave.completingSessionId, null, 'reduced motion disables surge');
 
-// Lens character stagger starts early and decelerates (later inter-char gaps > early gaps).
 const delays = Array.from({ length: 8 }, (_, index) => lensCharDelayMs(index, 8));
 expect(delays[0] <= 50, true, 'first lens char starts immediately');
 expect(delays[7] <= 1050, true, 'last lens char completes swiftly');

@@ -7,7 +7,6 @@ pub(super) struct Asset {
     pub stem: &'static str,
     pub bytes: u64,
     pub sha256: &'static str,
-    // These hashes also verify an existing installation before the first dlopen on each launch.
     pub libraries: &'static [(&'static str, &'static str)],
 }
 impl Asset {

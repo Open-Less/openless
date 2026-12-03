@@ -19,9 +19,6 @@ export const previewHistoryEntries: DictationSession[] = OL_DATA.history.map((h,
   durationMs: 600,
   dictionaryEntryCount: 28,
   hasAudioRecording: null,
-  // Rotate three profiles covering the shapes UI acceptance looks at: sub-second streaming
-  // finish (millisecond precision), volc resource id, very long provider/model text wrapping;
-  // i%4==3 simulates Raw passthrough (no LLM row) and older entries missing duration.
   asrProvider: ['bailian-qwen3-realtime', 'volcengine', 'openrouter', 'apple-speech'][i % 4],
   asrModel: [
     'qwen3-asr-flash-realtime',
@@ -92,10 +89,6 @@ export const previewActivityDays: ActivityDay[] = (() => {
     if (seed < 0.55) continue;
     const count = Math.max(1, Math.round(seed * 22) - 8);
     const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    // Chars/duration derive at ~120 chars and ~9s per entry so the periodic metric cards have
-    // visible data under browser dev too. The oldest 30 days intentionally carry only count
-    // (no chars/durationMs), simulating pre-upgrade data and verifying that "old dates show 0
-    // in the chars/duration metrics" doesn't crash.
     const legacy = i > 334;
     days.push(
       legacy

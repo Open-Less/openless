@@ -35,9 +35,7 @@ fn negation_signature(value: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Pre-P6 (`48aed29d~1`) live edit-observation gate: refuses suggestions when
-/// the observed edit alters a number, negation, or sensitive content without
-/// requiring full-document `reconstruct_insertion`.
+/// Gate live vocabulary suggestions when edits alter numbers, negations, or sensitive text.
 pub(crate) fn permits_live_vocabulary_suggestion(inserted: &str, edit: &EditPair) -> bool {
     if crate::expression_observation::contains_sensitive_text(inserted) {
         return false;
@@ -60,8 +58,7 @@ pub(crate) fn permits_live_vocabulary_suggestion(inserted: &str, edit: &EditPair
         && negation_signature(&before) == negation_signature(&after)
 }
 
-/// Refuse suggestions when the observed edit could alter a number, negation,
-/// or sensitive content. The caller still requires explicit user confirmation.
+/// Reject vocabulary suggestions when the edit alters numbers, negations, or sensitive text.
 pub(crate) fn permits_vocabulary_suggestion(inserted: &str, edit: &EditPair) -> bool {
     let Some(edited) = reconstruct_insertion(inserted, edit) else {
         return false;
@@ -69,8 +66,6 @@ pub(crate) fn permits_vocabulary_suggestion(inserted: &str, edit: &EditPair) -> 
     if crate::expression_observation::contains_sensitive_text(inserted) {
         return false;
     }
-    // A formatting/closed-form expression preference must never become an
-    // ASR hotword, including short inputs below the profile sample threshold.
     if crate::expression_observation::is_expression_only_edit(inserted, &edited) {
         return false;
     }
@@ -92,9 +87,7 @@ pub(crate) fn permits_vocabulary_suggestion(inserted: &str, edit: &EditPair) -> 
         && negation_signature(&before) == negation_signature(&after)
 }
 
-/// Reconstruct only one unambiguous, insertion-local change. The full anchors
-/// supplied by the host must belong to this insertion, not just a matching word
-/// elsewhere in the document. No surrounding document text is retained.
+/// Reconstruct an unambiguous insertion-local edit from host anchors.
 pub(crate) fn reconstruct_insertion(inserted: &str, edit: &EditPair) -> Option<String> {
     if inserted.chars().count() > 16_384
         || edit.source.chars().count().max(edit.target.chars().count()) > 16_384
@@ -128,8 +121,7 @@ pub(crate) fn reconstruct_insertion(inserted: &str, edit: &EditPair) -> Option<S
     ))
 }
 
-/// Candidates are transient data for the confirmation API. They are neither
-/// correction rules nor dictionary entries until the user accepts one.
+/// Extract transient vocabulary suggestion candidates from an edit.
 pub(crate) fn vocabulary_candidates(
     inserted: &str,
     edit: &EditPair,
@@ -153,8 +145,6 @@ pub(crate) fn vocabulary_candidates(
         .map(|rule| lexical_distance(&rule.pattern, &rule.replacement))
         .sum();
     let total_letters = inserted.chars().filter(|c| c.is_alphabetic()).count();
-    // Compact Han changes need surrounding evidence; otherwise a complete
-    // short sentence rewrite is indistinguishable from a name correction.
     let han_change = rules.iter().any(|rule| {
         rule.pattern
             .chars()
@@ -189,8 +179,6 @@ fn is_han(c: char) -> bool {
 fn lexical_distance_is_small(source: &str, target: &str) -> bool {
     let old: Vec<char> = normalized(source).chars().collect();
     let new: Vec<char> = normalized(target).chars().collect();
-    // Script switches can represent a transliterated proper name, but only in
-    // the compact, anchored Han case already checked above.
     if old.iter().all(|c| is_han(*c)) != new.iter().all(|c| is_han(*c)) {
         return old.len().min(new.len()) >= 2 && old.len().max(new.len()) <= 16;
     }

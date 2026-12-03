@@ -135,10 +135,7 @@ fn archive_image_file(
     Some(file_name)
 }
 
-/// Snapshot copied references into persistent history records.
-/// Images that still exist on disk are archived under `<data_dir>/history-materials/<session_id>/`;
-/// images that were already deleted are recorded without `stored_file` so History renders only the
-/// numbered placeholder (e.g. "图片一").
+/// Snapshot copied references into persistent history records and archive live images.
 pub fn archive_history_references(
     data_dir: &Path,
     session_id: &str,
@@ -235,11 +232,7 @@ pub struct HistoryStore {
     #[cfg(test)]
     write_pause: Mutex<Option<(tokio::sync::oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     learning_revision: AtomicU64,
-    /// 保留裁剪和「最近 N 分钟」都只认这一个时钟，而不是各自去读
-    /// `chrono::Utc::now()`：后者会让注入固定时钟的后端（测试、回放）里
-    /// `created_at` 与裁剪依据分成两套时间，条目可能在写入的瞬间就超期。
-    /// `BackendRepositories::open` 时还不知道时钟来源，所以由后端随后用
-    /// `attach_clock` 补上；没补就是系统时钟。
+    /// Clock used for retention pruning and recent-window checks.
     clock: Mutex<Arc<dyn Clock>>,
 }
 
@@ -341,8 +334,7 @@ impl HistoryStore {
         )
     }
 
-    /// Replace an in-progress record when its terminal result arrives, or
-    /// append it when no provisional record exists (legacy/recovery path).
+    /// Replace an in-progress record or append when none exists.
     pub fn upsert_with_retention(
         &self,
         session: DictationSession,
@@ -557,8 +549,7 @@ impl HistoryStore {
         }
     }
 
-    /// Execute source validation and its sink under the same history write lock.
-    /// Every write attempt invalidates old feedback, including restore and A→B→A.
+    /// Execute source validation and its sink under the history write lock.
     pub(crate) fn with_learning_source<T>(
         &self, id: &str, expected: Option<u64>,
         operation: impl FnOnce(&DictationSession, u64) -> Result<T, BackendError>,
@@ -619,10 +610,6 @@ fn retain_with_policy(
     max_entries: Option<u32>,
     now: chrono::DateTime<chrono::Utc>,
 ) {
-    // Quick notes are intentionally outside the ordinary history retention
-    // policy. A recording-start draft is also protected until it reaches a
-    // terminal state, because its audio may be the only recoverable artifact
-    // after a process crash.
     if retention_days > 0 {
         let cutoff = now - chrono::Duration::days(i64::from(retention_days));
         sessions.retain(|session| {
@@ -797,9 +784,6 @@ mod tests {
 
     #[test]
     fn retention_follows_the_injected_clock_instead_of_the_wall_clock() {
-        // CI 2026-09-27 之后这个场景一直是红的：裁剪偷读 `chrono::Utc::now()`，
-        // 于是一个 injected 固定时钟（2026-08-28）+ retention 30 天的后端，会把
-        // 刚写入的条目当成过期档删掉。
         let path = std::env::temp_dir().join(format!(
             "openless-history-clock-{}.json",
             uuid::Uuid::new_v4().simple()
@@ -827,7 +811,6 @@ mod tests {
             "the polish context window reads the same clock"
         );
 
-        // 功能本身不能被放宽：同一个固定时钟下超期的条目照旧被裁掉。
         let stale = (fixed - chrono::Duration::days(31)).to_rfc3339();
         store
             .append_with_retention(session("stale", stale), 30, None)
@@ -1009,7 +992,6 @@ mod tests {
         assert_eq!(archived[2].image_index, Some(2));
         assert_eq!(archived[2].stored_file, None);
 
-        // Removing the staging copy must not affect OpenLess's archived copy.
         std::fs::remove_file(&live_image).unwrap();
         assert!(stored_path.is_file());
 
@@ -1018,7 +1000,6 @@ mod tests {
         entry.references = archived;
         store.append_with_retention(entry, 0, None).unwrap();
 
-        // Deleting an archived image clears stored_file & deletes the file while keeping the numbered slot.
         let updated = store
             .delete_reference_image(&session_id, 1)
             .unwrap()

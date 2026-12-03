@@ -3,8 +3,6 @@ use super::{error, SiwcError};
 use crate::SecretValue;
 use std::sync::Arc;
 
-/// Never expose these operations through the general credential/settings IPC.
-/// compare_head must compare and replace atomically across host processes.
 pub trait SiwcVault: Send + Sync {
     fn read(&self, key: &str) -> Result<Option<SecretValue>, SiwcError>;
     fn write(&self, key: &str, value: &str) -> Result<(), SiwcError>;
@@ -78,7 +76,6 @@ impl Store {
             return Err(error("storage_full"));
         }
         let generation = uuid::Uuid::new_v4().to_string();
-        // Asset Store caps a secret at 1024 bytes; Windows also counts UTF-16 units.
         let mut chunks = Vec::new();
         let mut start = 0;
         while start < payload.len() {
@@ -104,7 +101,6 @@ impl Store {
             }
             self.0.compare_head(previous.head.as_deref(), &head)
         })();
-        // A native error can occur after publication. Read back before deleting anything.
         let committed = match prepare {
             Ok(value) => value,
             Err(failure) => match self.0.read("head") {
@@ -137,7 +133,6 @@ impl Store {
     }
 }
 
-/// Used by file-backed native hosts. The lock contains no credentials.
 pub fn locked_head<T>(
     path: &std::path::Path,
     action: impl FnOnce() -> Result<T, SiwcError>,

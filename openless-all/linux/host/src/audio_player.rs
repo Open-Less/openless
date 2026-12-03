@@ -1,9 +1,4 @@
-//! In-app playback for history recordings.
-//!
-//! Recordings are 16 kHz mono signed-16 WAV. This plays them through the default
-//! CPAL output device with linear resampling to whatever rate the device runs
-//! at, so the history page can show a real player bar instead of shelling out to
-//! an external player.
+//! In-app 16 kHz mono WAV playback with linear resampling.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -86,7 +81,6 @@ impl ClipPlayer {
         })
     }
 
-    /// Playback head in milliseconds.
     pub fn position_ms(&self) -> u64 {
         let frames = self
             .played_samples
@@ -96,7 +90,6 @@ impl ClipPlayer {
         (frames as u64 * 1000) / self.sample_rate.max(1) as u64
     }
 
-    /// Clip length in milliseconds.
     pub fn total_ms(&self) -> u64 {
         let frames = self.total_samples / self.channels.max(1);
         (frames as u64 * 1000) / self.sample_rate.max(1) as u64
@@ -114,8 +107,7 @@ impl ClipPlayer {
         self.paused.fetch_xor(true, Ordering::Relaxed);
     }
 
-    /// Seek in whole frames so all output channels stay aligned. The callback uses a
-    /// compare-exchange to avoid overwriting this position if a seek races an audio block.
+    /// Seek in whole frames so all output channels stay aligned.
     pub fn seek_ms(&self, ms: u64) {
         let frames = seek_frame(
             ms,
@@ -140,7 +132,6 @@ fn build_stream(
     paused: Arc<AtomicBool>,
 ) -> Result<cpal::Stream, String> {
     let error_callback = |error| log::warn!("audio playback error: {error}");
-    // Fill the output buffer from `data`, starting at the played head.
     macro_rules! writer {
         ($ty:ty, $convert:expr) => {{
             let data = data.clone();
@@ -191,9 +182,6 @@ fn write_samples<T: Copy>(
     for (offset, slot) in output.iter_mut().enumerate() {
         *slot = data.get(start + offset).copied().map_or(silence, convert);
     }
-    // A seek can arrive while we fill the device buffer: never let this callback
-    // overwrite the new cursor. Completion derives from the cursor, so seeking
-    // back from the end cannot race with a separate `finished` flag.
     let _ = played.compare_exchange(
         start,
         start.saturating_add(output.len()).min(data.len()),
@@ -211,7 +199,6 @@ mod tests {
         assert_eq!(seek_frame(250, 48_000, 48_000), 12_000);
         assert_eq!(seek_frame(u64::MAX, 48_000, 48_000), 47_999);
         assert_eq!(seek_frame(0, 48_000, 0), 0);
-        // Two interleaved channels: a 250ms seek starts at sample 24_000.
         let samples = seek_frame(250, 48_000, 48_000) * 2;
         assert_eq!(samples, 24_000);
         assert_eq!(samples % 2, 0);

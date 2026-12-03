@@ -53,8 +53,6 @@ fn write_after(format: &str, bytes: &[u8], expected: Option<u64>, after_native_w
             let revision: isize = msg_send![board, changeCount];
             if revision < 0 { return Err("clipboard revision unavailable".into()); }
             let receipt = Receipt { revision: revision as u64, token, format: format.into(), digest: digest(bytes), size: bytes.len() };
-            // If B replaced A before this sample, B lacks both our marker and
-            // expected payload. It can never be registered as our write.
             if !inspect(board, &receipt) { return Err("clipboard ownership changed".into()); }
             Ok(receipt)
         })();
@@ -94,7 +92,6 @@ mod receipt_tests {
         assert!(!is_own_offer());
         let receipt = write_text("application A", None).unwrap();
         assert!(owns(&receipt));
-        // Identical bytes from a new external owner are still a user copy.
         external_copy("application A");
         assert!(!owns(&receipt));
         assert!(!is_own_offer());

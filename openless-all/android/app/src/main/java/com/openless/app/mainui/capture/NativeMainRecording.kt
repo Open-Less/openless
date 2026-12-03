@@ -10,9 +10,7 @@ import com.openless.app.mainui.core.NativeUiGateway
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicLong
 
-/** Process-owned main-app recording. No permission prompts, invisible Activity,
- * synthetic level or external insertion. Platform effects/transport are injected
- * so local tests need neither JNI nor a microphone. */
+/** Process-owned controller for main-app recording sessions. */
 class NativeMainRecording(
     context: Context,
     private val ui: NativeUiGateway,
@@ -25,7 +23,7 @@ class NativeMainRecording(
     },
 ) : MainRecordingPort, NativeCoreEvents.Listener {
     private val app = context.applicationContext
-    private val scope = ui.openScope() // process-owned, never closed by a screen
+    private val scope = ui.openScope()
     private val owner = nextOwner()
     private val visible = mutableSetOf<Any>()
     private val listeners = LinkedHashMap<Long, (MainRecordingState) -> Unit>()
@@ -65,8 +63,6 @@ class NativeMainRecording(
         val epoch=if(current.second==granted) current.first else {
             check(current.first<Long.MAX_VALUE);(current.first+1).also {capture.setPermission(it,granted)}
         }
-        // Owner is a logical process-owned main producer, not an Activity. Its
-        // microphone service can retain a recording across rotation/background.
         capture.setOwner(CaptureOrigin.MAIN,owner,0,true,visible.isNotEmpty(),false)
         return epoch
     }
@@ -111,7 +107,7 @@ class NativeMainRecording(
                 }
             }
             when(val result=promote(fresh)) {
-                CapturePromotionLauncher.Result.Scheduled -> Unit // not recording
+                CapturePromotionLauncher.Result.Scheduled -> Unit
                 is CapturePromotionLauncher.Result.Rejected -> {
                     starting=false;fail("Microphone foreground service rejected: ${result.failure}")
                 }
@@ -141,8 +137,6 @@ class NativeMainRecording(
                     if(busy())fail("Recording request was retired before capture")
                 }
                 is CaptureServiceEvent.ReleaseConfirmed -> {
-                    // Microphone release is NOT transcription completion.
-                    // Keep the Core event observer until this exact result arrives.
                     resourcePending=false
                     if(state.phase==MainRecordingPhase.ERROR)update(state.copy(available=ready))
                     leaseObserver?.close();leaseObserver=null
@@ -193,7 +187,7 @@ class NativeMainRecording(
             "transcribing","polishing","inserting" -> MainRecordingPhase.PROCESSING
             "failed" -> MainRecordingPhase.ERROR
             "cancelled" -> MainRecordingPhase.IDLE
-            "completed" -> MainRecordingPhase.PROCESSING // wait for result payload
+            "completed" -> MainRecordingPhase.PROCESSING
             else -> return
         }
         val level=snapshot.optDouble("level",0.0).takeIf {it.isFinite()}?.coerceIn(0.0,1.0)?.toFloat()?:0f

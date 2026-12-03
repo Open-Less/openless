@@ -38,12 +38,10 @@ impl VoiceActivationLink {
     pub(crate) fn edge(&mut self, edge: DictationHotkeyEdge) -> bool {
         match edge {
             DictationHotkeyEdge::Pressed { press_id, at } => {
-                if !self.consumed.contains(&press_id) {
-                    // A fresh physical ID supersedes a release lost while the
-                    // native shortcut recorder or registration was suspended.
-                    if self.pressed.map(|press| press.0) != Some(press_id) {
-                        self.pressed = Some((press_id, at));
-                    }
+                if !self.consumed.contains(&press_id)
+                    && self.pressed.map(|press| press.0) != Some(press_id)
+                {
+                    self.pressed = Some((press_id, at));
                 }
             }
             DictationHotkeyEdge::Combined { press_id, .. } => {

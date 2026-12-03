@@ -16,7 +16,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Stable root, bounded draft geometry, and real Service presentation without onCreate/JNI. */
 @RunWith(AndroidJUnit4::class)
 class ImeSurfaceHostInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -170,7 +169,6 @@ class ImeSurfaceHostInstrumentedTest {
             start = editor.selectionStart
             end = editor.selectionEnd
             same = field(service, "surfaceHost") === root
-            // Use only the presentation path; never submit text to any host or backend.
             setField(service, "draftEdit", null)
             setField(service, "draftToken", 2L)
             service.refreshInputView()

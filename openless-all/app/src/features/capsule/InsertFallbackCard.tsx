@@ -1,9 +1,4 @@
-// Fallback card for "this text didn't make it in", shown at the bottom-right of the
-// screen. Displays the FULL text (whatever landed on screen is only a partial), pauses
-// its TTL while hovered, and copies via the backend: the button deliberately
-// preventDefaults so it never steals focus, and navigator.clipboard throws
-// "Document is not focused" on an unfocused document. No title — the text plus a Copy
-// button is self-explanatory; payload.reason is logged only, never displayed.
+// Fallback card displaying full uninserted text with copy/dismiss actions.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -20,13 +15,9 @@ import { waitForViewportGeometry } from '../../runtime/windows/viewportGeometry'
 import { useAppViewport } from '../../ui/layout/AppViewport';
 import { Button } from '../../ui/controls/Button';
 
-/// Auto-dismiss delay. Double the vocab card's 10s — this one needs reading.
+/// Auto-dismiss delay.
 const TTL_MS = 20_000;
-/// How long the button stays on "Copied" after a successful copy.
 const COPIED_FEEDBACK_MS = 1_600;
-/// Max body lines before scrolling inside the card.
-/// Native windows measure real DOM height; these layout constants are no longer
-/// maintained in parallel.
 const MAX_LINES = 8;
 const LINE_HEIGHT = 18;
 
@@ -87,9 +78,6 @@ export function InsertFallbackCard({ payload }: InsertFallbackCardProps) {
           },
           () => {
             if (!disposed && !current.signal.aborted) {
-              // Preserve Copy and Dismiss within the actual space when the host
-              // cannot fit every line. A constrained measurement must not
-              // be reported as a new natural height and clear the bound.
               bounded = true;
               setLayout('bounded');
             }
@@ -116,7 +104,6 @@ export function InsertFallbackCard({ payload }: InsertFallbackCardProps) {
     [],
   );
 
-  // TTL countdown. Paused on hover: the cursor on the card means it's being read.
   useEffect(() => {
     if (paused || waiting) return;
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -138,8 +125,6 @@ export function InsertFallbackCard({ payload }: InsertFallbackCardProps) {
       setCopyFailed(false);
       copyTimer.current = window.setTimeout(() => setCopied(false), COPIED_FEEDBACK_MS);
     } catch {
-      // Copy failure must be surfaced — this card is the last line of defense against
-      // losing the text; failing silently again would leave the user no way to get it.
       if (epoch === copyEpoch.current) setCopyFailed(true);
     }
   };
@@ -156,8 +141,6 @@ export function InsertFallbackCard({ payload }: InsertFallbackCardProps) {
         flexDirection: 'column',
         justifyContent: 'flex-end',
         padding: 12,
-        // The card is the only thing taking mouse input — the capsule itself stays
-        // pointerEvents:none at all times.
         pointerEvents: waiting ? 'none' : 'auto',
         visibility: waiting ? 'hidden' : 'visible',
         maxHeight: layout === 'bounded' ? '100%' : undefined,
@@ -192,11 +175,10 @@ export function InsertFallbackCard({ payload }: InsertFallbackCardProps) {
             minHeight: 0,
             maxHeight: LINE_HEIGHT * MAX_LINES,
             overflowY: 'auto',
-            // Allow manual selection — some users only want one sentence.
             userSelect: 'text',
             cursor: 'text',
             whiteSpace: 'pre-wrap',
-            wordBreak: 'break-word',
+            overflowWrap: 'anywhere',
             marginBottom: 10,
           }}
         >
@@ -227,8 +209,6 @@ export function InsertFallbackCard({ payload }: InsertFallbackCardProps) {
   );
 }
 
-/// Buttons reuse the capsule's confirm/cancel palette; a labeled wide button because
-/// "Copy" needs words, not just an icon.
 function TextButton({
   label,
   primary,
@@ -246,9 +226,6 @@ function TextButton({
       size="sm"
       disabled={disabled}
       onClick={onClick}
-      // The card floats over another app; pressing must not steal focus from where the
-      // user is typing. That's also why copy goes through the backend
-      // (navigator.clipboard requires a focused document).
       onMouseDown={(event) => {
         event.preventDefault();
         event.stopPropagation();

@@ -42,13 +42,11 @@ import java.util.ArrayDeque
 import java.util.Locale
 import java.util.concurrent.Executor
 
-/** Test-only Application: never calls production Application.onCreate or loads JNI. */
 class GatewayTestApplication : Application(), NativeUiGatewayOwner {
     var fake = UiFixtureGateway()
     override val nativeUiGateway: NativeUiGateway get() = fake
 }
 
-/** Native host effects only are faked; screen Views and lifetime queue are real. */
 class UiFixtureGateway : NativeUiGateway {
     private val work = ArrayDeque<Runnable>()
     private val main = Handler(Looper.getMainLooper())
@@ -262,12 +260,6 @@ class NativeMainActivityTest {
         val scroll = all(root(activity)).filterIsInstance<ScrollView>().single()
         val initial = scroll.paddingBottom
         assertTrue(initial >= dock(activity).height)
-        // API 29 has no platform per-type IME visibility bit. Real adjustResize
-        // dispatch uses systemWindow.bottom=IME height and a stable nav-bar bottom.
-        // AndroidX unwraps/re-wraps dispatch; its Builder's overridden type array is
-        // not a substitute for the attached root's stable WindowInsets (core1.13.1
-        // Impl20.getInsetsForType / getRootStableInsets). Model the framework cache,
-        // whose exact field is verified in Android10 ViewRootImpl.getWindowInsets.
         fun platformInsets(ime: Boolean) = android.view.WindowInsets.Builder()
             .setSystemWindowInsets(android.graphics.Insets.of(0, 24, 0, if (ime) 300 else 24))
             .setStableInsets(android.graphics.Insets.of(0, 24, 0, 24)).build()

@@ -93,7 +93,6 @@ impl OpenLessBackend {
         }
         for entry in std::fs::read_dir(directory).map_err(io_error)? {
             let entry = entry.map_err(io_error)?;
-            // A file name must be a canonical UUID before it can address any recording.
             let name = entry.file_name().to_string_lossy().into_owned();
             let Ok(uuid) = uuid::Uuid::parse_str(&name) else {
                 continue;

@@ -53,7 +53,6 @@ pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), BackendEr
     }
 }
 
-/// Restore hooks require proof of the same exclusive gate; they emit one final batch change.
 pub(crate) fn atomic_write_for_sync(
     path: &Path,
     contents: &[u8],
@@ -81,15 +80,7 @@ fn atomic_replace(path: &Path, contents: &[u8]) -> Result<bool, BackendError> {
     let temporary =
         path.with_file_name(format!("{file_name}.tmp-{}", uuid::Uuid::new_v4().simple()));
     let write = (|| {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options
-            .open(&temporary)
+        let mut file = crate::fs_ops::create_private_file(&temporary)
             .map_err(|_| persistence_error("create JSON store temporary file"))?;
         file.write_all(contents)
             .map_err(|_| persistence_error("write JSON store temporary file"))?;
@@ -116,28 +107,19 @@ fn atomic_replace(path: &Path, contents: &[u8]) -> Result<bool, BackendError> {
             "fixture directory flush failure",
         ));
     }
-    #[cfg(unix)]
     if let Some(parent) = path.parent() {
-        fs::File::open(parent)
-            .and_then(|file| file.sync_all())
-            .map_err(|_| {
-                BackendError::new(
-                    BackendErrorCode::OutcomeUnknown,
-                    "JSON replacement outcome needs verification",
-                )
-            })?;
+        crate::fs_ops::sync_directory(parent).map_err(|_| {
+            BackendError::new(
+                BackendErrorCode::OutcomeUnknown,
+                "JSON replacement outcome needs verification",
+            )
+        })?;
     }
     Ok(true)
 }
 
-/// A read-back of an uncertain rename is complete only after its data and directory flush.
 pub(crate) fn ensure_durable_file(path: &Path) -> Result<(), BackendError> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    options.write(true);
-    options
-        .open(path)
+    crate::fs_ops::open_file_for_sync(path)
         .and_then(|file| file.sync_all())
         .map_err(|_| {
             BackendError::new(
@@ -145,16 +127,13 @@ pub(crate) fn ensure_durable_file(path: &Path) -> Result<(), BackendError> {
                 "stored data durability needs verification",
             )
         })?;
-    #[cfg(unix)]
     if let Some(parent) = path.parent() {
-        fs::File::open(parent)
-            .and_then(|file| file.sync_all())
-            .map_err(|_| {
-                BackendError::new(
-                    BackendErrorCode::OutcomeUnknown,
-                    "stored directory durability needs verification",
-                )
-            })?;
+        crate::fs_ops::sync_directory(parent).map_err(|_| {
+            BackendError::new(
+                BackendErrorCode::OutcomeUnknown,
+                "stored directory durability needs verification",
+            )
+        })?;
     }
     Ok(())
 }
@@ -163,7 +142,6 @@ pub(crate) fn persistence_error(operation: &'static str) -> BackendError {
     BackendError::new(BackendErrorCode::Persistence, operation)
 }
 
-/// Sync must either preserve every stored field or report an unsupported schema.
 pub(crate) fn read_lossless_rows<T: DeserializeOwned + serde::Serialize>(
     path: &Path,
     aliases: &[&str],
@@ -201,8 +179,6 @@ pub(crate) fn read_lossless_rows<T: DeserializeOwned + serde::Serialize>(
         .collect()
 }
 
-/// Every explicit source value must remain representable. Canonical defaults may be added;
-/// aliases are allowed only at the root and must be explicitly registered by the caller.
 pub(crate) fn ensure_lossless_value(
     raw: &serde_json::Value,
     canonical: &serde_json::Value,

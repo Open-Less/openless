@@ -1,4 +1,3 @@
-/* The viewport anchors the stack; the reference's 356px card follows interface scale. */
 .ol-notification-center {
   position: absolute;
   inset: 0;
@@ -31,7 +30,6 @@
   justify-content: center;
   width: 100%;
 }
-/* popLayout owns the old vertical anchor. An explicit width avoids shrink-to-fit on exit. */
 .ol-notification-slot[data-exiting] {
   z-index: 0;
   inset-inline: var(--ol-toast-stack-gutter) auto !important;

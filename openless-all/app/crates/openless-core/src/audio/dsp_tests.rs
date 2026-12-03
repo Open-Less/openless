@@ -78,7 +78,6 @@ fn short_recordings_flush_without_padding_or_losing_samples() {
 
 #[test]
 fn dry_mix_is_aligned_and_preserves_the_last_impulse() {
-    // At 1% wet, the dry component should keep its original time position.
     let mut input = vec![0.0; 1600];
     input[160] = 0.5;
     input[1590] = -0.5;
@@ -216,9 +215,6 @@ fn native_48k_capture_preserves_input_filter_for_every_denoiser() {
     }
 }
 
-/// 老 preferences 里 `processingOrder` 只有 6 个阶段（没有 AEC）。数组长度从 6
-/// 变 7 之后必须仍能反序列化，缺的 AEC 补在默认位置，否则升级后用户的增强配置
-/// 会被整个丢掉。
 #[test]
 fn legacy_six_stage_processing_order_still_deserializes() {
     let legacy = r#"{
@@ -243,7 +239,6 @@ fn legacy_six_stage_processing_order_still_deserializes() {
     assert_eq!(
         config.processing_order,
         [
-            // AEC 补到最前，老配置的 6 级顺序原样保留。
             crate::AudioDspStage::AcousticEchoCancellation,
             crate::AudioDspStage::NoiseReduction,
             crate::AudioDspStage::Dereverb,
@@ -266,11 +261,9 @@ fn aec_reaches_the_dsp_settings() {
     assert!(settings.aec_enabled, "只有 Model 模式才走 MicYou 的 aec7");
 }
 
-/// 参考队列限长：AEC 只关心最近的扬声器信号，堆积只会把 AEC 拖慢。
 #[test]
 fn far_end_queue_drops_oldest_frames_beyond_the_limit() {
     let queue = crate::FarEndQueue::default();
-    // 每帧 48 kHz 单声道 1 秒 = 48000 样本；塞 3 秒应当留下最近 2 秒。
     for _ in 0..3 {
         queue.push(&vec![0.1_f32; 48_000], 1, 48_000);
     }
@@ -280,7 +273,6 @@ fn far_end_queue_drops_oldest_frames_beyond_the_limit() {
     assert_eq!(frames.len(), 2, "最旧的一秒应当被丢弃");
 }
 
-/// 空帧/非法采样率不该进队列；非有限值被清洗成 0。
 #[test]
 fn far_end_queue_rejects_empty_and_cleans_non_finite_samples() {
     let queue = crate::FarEndQueue::default();

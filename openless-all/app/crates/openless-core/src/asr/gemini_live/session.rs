@@ -14,7 +14,6 @@ use super::{
 };
 use crate::ports::{TextStreamChunk, TextStreamSink};
 
-// shortcut: input transcription has no end marker; replace the 500 ms drain when the API provides one.
 const TRANSCRIPT_QUIET_PERIOD: Duration = Duration::from_millis(500);
 
 /// Wait for setupComplete before starting the manually delimited activity.
@@ -37,7 +36,6 @@ pub(super) async fn connect(config: &GeminiLiveConfig) -> Result<transport::Sock
     Ok(socket)
 }
 
-/// The worker never owns the public session, preventing a task/session reference cycle.
 pub(super) async fn run(
     mut socket: transport::Socket,
     commands: mpsc::Receiver<Command>,
@@ -59,7 +57,6 @@ pub(super) async fn run(
         reason = cancellation => Err(anyhow::anyhow!(reason)),
         result = transcribe(&mut socket, commands, partials) => result,
     };
-    // Best-effort protocol close is bounded; dropping the socket always releases transport.
     let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
     result
 }
@@ -75,7 +72,6 @@ async fn transcribe(
     let mut deadline = Instant::now() + Duration::from_secs(600) + FINISH_TIMEOUT;
     loop {
         tokio::select! {
-            // Drain ready frames before quiet expiry, but never past the hard deadline.
             biased;
             _ = tokio::time::sleep_until(deadline) => {
                 bail!("Gemini Live transcription timed out before final text arrived");
@@ -83,7 +79,6 @@ async fn transcribe(
             message = socket.next() => {
                 let message = message.context("Gemini Live disconnected before finalization")?
                     .map_err(|_| anyhow::anyhow!("Gemini Live receive failed"))?;
-                // A normal close is an ordered end-of-stream, unlike generation/activity markers.
                 if let Message::Close(frame) = &message {
                     if frame.as_ref().is_none_or(|frame| frame.code == CloseCode::Normal) {
                         if let Some((duration_ms, silence)) = finishing {
@@ -94,7 +89,6 @@ async fn transcribe(
                     }
                 }
                 let Some(value) = protocol::decode(message)? else {
-                    // Flush automatic pong replies, including while waiting for final text.
                     tokio::time::timeout(WRITE_TIMEOUT, socket.flush()).await
                         .context("Gemini Live write timed out")?
                         .map_err(|_| anyhow::anyhow!("Gemini Live write failed"))?;

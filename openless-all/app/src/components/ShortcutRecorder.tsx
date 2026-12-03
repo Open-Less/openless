@@ -40,17 +40,12 @@ export function ShortcutRecorder({
   value: ShortcutBinding | null;
   onSave: (binding: ShortcutBinding) => Promise<void>;
   disabled?: boolean;
-  /** When provided, the menu's Disable is clickable (shortcuts that may be disabled, e.g. QA / style switch). */
   onDisable?: () => void | Promise<void>;
   disableLabel?: string;
-  /** When provided, renders Reset in the menu — restores the shortcut's default binding. */
   onReset?: () => void | Promise<void>;
   resetLabel?: string;
-  /** Combos only (modifier+key / function key); reject lone modifiers since global hotkeys can't register them. */
   comboOnly?: boolean;
-  /** Dictation start/stop only: record side-specific modifiers like cmd-left / ctrl-right. */
   sideSpecificModifiers?: boolean;
-  /** Windows dictation only; other shortcut consumers cannot install mouse hooks. */
   allowMouseButtons?: boolean;
 }) {
   const { boundary, container } = usePopupViewport();
@@ -121,10 +116,6 @@ export function ShortcutRecorder({
     }
   };
 
-  // The browser doesn't deliver Fn keydown: subscribe to the Rust CGEventTap-forwarded
-  // event before activating backend recording, so a Fn pressed right as recording
-  // starts can't arrive before the listener is registered. Read finish via ref so the
-  // effect doesn't re-register on finish identity changes.
   const finishRef = useRef(finish);
   finishRef.current = finish;
   useEffect(() => {
@@ -190,7 +181,6 @@ export function ShortcutRecorder({
     };
   }, [recording, allowMouseButtons, linux]);
 
-  /** The displayed key is the single recording entry point. */
   const startRecording = () => {
     if (disabled || recording) return;
     setError(null);
@@ -303,8 +293,6 @@ export function ShortcutRecorder({
   keyHandlers.current = { down: onKeyDown, up: onKeyUp };
   useLayoutEffect(() => {
     if (!recording || disabled) return;
-    // Shortcut capture cannot depend on focus arriving after a portaled popup
-    // opens (or reopens during its exit). Own keys before any surrounding UI.
     const down = (event: globalThis.KeyboardEvent) => keyHandlers.current.down(event);
     const up = (event: globalThis.KeyboardEvent) => keyHandlers.current.up(event);
     window.addEventListener('keydown', down, true);

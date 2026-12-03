@@ -37,9 +37,7 @@ export interface EmptyStateProps {
   picture?: ReactNode;
   primaryAction?: EmptyStateAction;
   secondaryAction?: EmptyStateAction;
-  /** Optional raw technical details shown behind a collapsible toggle on failed states. */
   details?: string | null;
-  /** Announce changes politely to screen readers (defaults to true for `no-results`). */
   live?: boolean;
   className?: string;
   style?: CSSProperties;
@@ -191,7 +189,6 @@ export function EmptyState({
     );
   }
 
-  // Page size
   const pagePicture =
     picture ??
     (wireframe ? (

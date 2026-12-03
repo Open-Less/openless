@@ -42,13 +42,13 @@ impl Clipboard {
 impl Drop for Clipboard { fn drop(&mut self) { unsafe { CloseClipboard(); } } }
 unsafe fn format(name: &str) -> u32 { let name = name.encode_utf16().chain(Some(0)).collect::<Vec<_>>(); RegisterClipboardFormatW(name.as_ptr()) }
 unsafe fn put(format: u32, bytes: &[u8]) -> Result<(), String> {
-    let memory = GlobalAlloc(0x42, bytes.len().max(1)); // GMEM_MOVEABLE | GMEM_ZEROINIT.
+    let memory = GlobalAlloc(0x42, bytes.len().max(1));
     if memory.is_null() { return Err("clipboard allocation failed".into()); }
     let data = GlobalLock(memory);
     if data.is_null() { GlobalFree(memory); return Err("clipboard lock failed".into()); }
     std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len()); GlobalUnlock(memory);
     if SetClipboardData(format, memory).is_null() { GlobalFree(memory); return Err("clipboard write failed".into()); }
-    Ok(()) // Windows owns the HGLOBAL only after SetClipboardData succeeds.
+    Ok(())
 }
 unsafe fn same(format: u32, expected: &[u8]) -> bool {
     let handle = GetClipboardData(format); if handle.is_null() { return false; }
@@ -67,8 +67,6 @@ fn write(format_id: u32, bytes: Vec<u8>, expected: Option<u64>) -> Result<Receip
         put(format_id, &bytes)?;
         let token_bytes = token.bytes().chain(Some(0)).collect::<Vec<_>>();
         put(marker, &token_bytes)?;
-        // Capture attributable revision while OpenClipboard still excludes
-        // external writers. Registration never samples a later global value.
         Ok(Receipt { revision: GetClipboardSequenceNumber() as u64, token, format: format_id.to_string(), digest: digest(&bytes), size: bytes.len() })
     }
 }
@@ -85,7 +83,7 @@ pub(super) fn write_image(_: &Path, bytes: Vec<u8>) -> Result<Receipt, String> {
     dib[8..12].copy_from_slice(&(-(height as i32)).to_le_bytes()); dib[12..14].copy_from_slice(&1u16.to_le_bytes());
     dib[14..16].copy_from_slice(&32u16.to_le_bytes()); dib[16..20].copy_from_slice(&3u32.to_le_bytes());
     for (at, mask) in [(40, 0x00ff0000u32), (44, 0x0000ff00), (48, 0x000000ff), (52, 0xff000000)] { dib[at..at+4].copy_from_slice(&mask.to_le_bytes()); }
-    dib[56..60].copy_from_slice(&0x73524742u32.to_le_bytes()); // LCS_sRGB.
+    dib[56..60].copy_from_slice(&0x73524742u32.to_le_bytes());
     for pixel in image.pixels() { dib.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]); }
     write(17, dib, None)
 }

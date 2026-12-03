@@ -1,6 +1,3 @@
-// WAAPI does not resolve CSS variables in easing strings. The CSS timing
-// functions below are also accepted by Framer Motion when supplied as tuples.
-// Values stay aligned with `src/styles/motion.css` and `src/lib/motionTokens.ts`.
 export const motionCurve = {
   out: [0.22, 1, 0.36, 1],
   strong: [0.22, 1, 0.36, 1],

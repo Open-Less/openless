@@ -139,8 +139,6 @@ class MicrophoneCaptureServiceTest {
         val c = service()
         gateway.onPromoted = {
             assertNotNull(shadowOf(c.get()).lastForegroundNotification)
-            // API29 predates microphone service type; plain startForeground
-            // still must complete before acknowledging this admission.
             assertEquals(0, c.get().foregroundServiceType)
         }
         assertEquals(Service.START_NOT_STICKY, start(c))

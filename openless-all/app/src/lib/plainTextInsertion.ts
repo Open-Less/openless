@@ -1,10 +1,5 @@
 import type { PasteShortcut } from './types';
 
-/**
- * Plain-text insertion mode (issue #994): on Windows, the simulated paste key is
- * Shift+Insert instead of Ctrl+V. Shift+Insert has no letter key, so keyboard-layout
- * switchers (e.g. Punto Switcher) cannot turn it into a stray character.
- */
 export const PLAIN_TEXT_PASTE_SHORTCUT: PasteShortcut = 'shiftInsert';
 export const DEFAULT_PASTE_SHORTCUT: PasteShortcut = 'ctrlV';
 

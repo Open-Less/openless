@@ -157,7 +157,6 @@ impl LocalStorage {
                 let bytes = match value {
                     Some(value) => decode_key(value.expose_secret())?,
                     None => {
-                        // Losing the system-vault key never silently resets encrypted recovery data.
                         let root = self.root.clone();
                         let has_state = tokio::task::spawn_blocking(move || {
                             if !root.exists() {
@@ -360,8 +359,7 @@ impl LocalStorage {
             .map_err(|_| error("secure_storage_denied"))
     }
 
-    /// A non-secret, durable refusal to auto-unlock survives even when encrypted
-    /// recovery metadata or the operating-system vault cannot currently be read.
+    /// Persist a durable refusal to auto-unlock across vault/metadata outages.
     pub(crate) async fn set_lockout(&self, locked: bool) -> SyncResult<()> {
         let io = self.io.clone().lock_owned().await;
         let path = self.root.join("unlock-disabled");
@@ -428,14 +426,7 @@ pub(crate) fn durable_replace(path: &Path, bytes: &[u8]) -> SyncResult<()> {
     })?;
     let temporary = parent.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary).map_err(|err| {
+        let mut file = crate::fs_ops::create_private_file(&temporary).map_err(|err| {
             log::error!(
                 "[e2ee-local] durable_replace open tmp={} err={err}",
                 temporary.display()
@@ -473,23 +464,13 @@ pub(crate) fn durable_replace(path: &Path, bytes: &[u8]) -> SyncResult<()> {
 }
 
 fn sync_directory(path: &Path) -> SyncResult<()> {
-    #[cfg(unix)]
-    {
-        fs::File::open(path)
-            .and_then(|f| f.sync_all())
-            .map_err(|err| {
-                log::error!(
-                    "[e2ee-local] sync_directory path={} err={err}",
-                    path.display()
-                );
-                error("local_storage_unavailable")
-            })?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-    }
-    Ok(())
+    crate::fs_ops::sync_directory(path).map_err(|err| {
+        log::error!(
+            "[e2ee-local] sync_directory path={} err={err}",
+            path.display()
+        );
+        error("local_storage_unavailable")
+    })
 }
 
 /// Publish a fully written identity without replacing an existing install's ID.
@@ -510,14 +491,7 @@ pub(crate) fn durable_create(path: &Path, bytes: &[u8]) -> SyncResult<bool> {
     })?;
     let temporary = parent.join(format!(".identity-{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary).map_err(|err| {
+        let mut file = crate::fs_ops::create_private_file(&temporary).map_err(|err| {
             log::error!(
                 "[e2ee-local] durable_create open tmp={} err={err}",
                 temporary.display()
@@ -540,8 +514,6 @@ pub(crate) fn durable_create(path: &Path, bytes: &[u8]) -> SyncResult<bool> {
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
             Err(err) if hard_link_unsupported(&err) => {
-                // Android app-private storage often denies link(2) (EPERM). Fall back to
-                // O_EXCL create of the final path so we still never replace an existing ID.
                 log::warn!(
                     "[e2ee-local] durable_create hard_link unsupported tmp={} dest={} kind={:?} err={err}; falling back to exclusive create",
                     temporary.display(),
@@ -576,19 +548,12 @@ fn hard_link_unsupported(err: &std::io::Error) -> bool {
         std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
     ) || matches!(
         err.raw_os_error(),
-        Some(1 /* EPERM */) | Some(95 /* EOPNOTSUPP/ENOTSUP */)
+        Some(1 ) | Some(95 )
     )
 }
 
 fn exclusive_create(path: &Path, bytes: &[u8]) -> SyncResult<bool> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    match options.open(path) {
+    match crate::fs_ops::create_private_file(path) {
         Ok(mut file) => file
             .write_all(bytes)
             .and_then(|()| file.sync_all())

@@ -31,7 +31,6 @@ async function write(alias: string, secret: Uint8Array): Promise<void> {
   await asset.add(attributes);
 }
 
-// Only the main app publishes. Secrets remain in the existing credential vault.
 export async function publishVoiceConfiguration(): Promise<void> {
   const reply: SnapshotReply = JSON.parse(await nativeHost.invokeAsync('__export_voice_configuration', '{}'));
   if (!reply.ok) throw new Error('语音配置读取失败');
@@ -45,7 +44,6 @@ export async function publishVoiceConfiguration(): Promise<void> {
     await write(label + '.' + generation + '.' + index.toString(), payload.slice(index * 1024, (index + 1) * 1024));
   }
   const manifest: SnapshotManifest = { generation: generation, chunks: chunks, bytes: payload.length };
-  // Publish the pointer last. Readers never accept an incomplete generation.
   await write(manifestAlias, bytes(JSON.stringify(manifest)));
   published = snapshot;
   const oldQuery = new Map<asset.Tag, asset.Value>();

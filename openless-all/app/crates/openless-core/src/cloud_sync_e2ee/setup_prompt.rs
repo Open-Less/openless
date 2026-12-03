@@ -1,5 +1,4 @@
-//! One local claim after a usable pipeline is configured. This path never connects
-//! to OAuth/sync servers, exports private documents, or enables synchronization.
+//! Local-only one-time sync setup prompt check.
 use super::*;
 use crate::{CredentialStore, CredentialsStatus, UserPreferences};
 
@@ -50,8 +49,6 @@ impl EncryptedSyncService {
         if current != stamp || self.0.shutdown.load(Ordering::Acquire) {
             return Ok(false);
         }
-        // Publish the in-memory claim only after durable encrypted persistence succeeds.
-        // Read errors and busy/changing inputs do not consume the installation's prompt.
         let mut settings = runtime.settings.clone();
         settings.prompted = true;
         self.0

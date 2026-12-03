@@ -40,10 +40,7 @@ import {
   type PresetOption,
 } from './channelCatalog';
 
-/**
- * Add and edit share the same credential form inside a bounded modal or its setup host.
- * Creating a channel first obtains the ID the credentials belong to; on close only blank drafts that never saw user action are recycled.
- */
+/** Shared credential add/edit form for a provider channel. */
 export function ChannelEditor({
   kind,
   channel,
@@ -61,16 +58,13 @@ export function ChannelEditor({
   /** Draft card in the create flow: title says "add channel"; recyclable while untouched. */
   isDraft: boolean;
   mobile: boolean;
-  /** Keeps the editor mounted until its exit finishes. */
   closing?: boolean;
   onClose: () => void;
   onChanged: () => void | Promise<void>;
-  /** The user made a meaningful change to the draft; must fire synchronously before async writes. */
   onUserMutation: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const messages = channelEditorMessages(i18n.resolvedLanguage ?? i18n.language);
-  // Closing, saving and switching all drain the same registered fields.
   const form = useProviderForm();
   const onChangedRef = useRef(onChanged);
   onChangedRef.current = onChanged;
@@ -82,7 +76,6 @@ export function ChannelEditor({
     }
   };
   const savedName = useRef(channel.name.trim());
-  // The host keys the editor by channel ID. List refreshes must not replace an active draft.
   const [nameDraft] = useState(
     () =>
       new CredentialDraft(
@@ -172,7 +165,6 @@ export function ChannelEditor({
     if (event.target instanceof Element && event.target.closest('[role="dialog"]') !== dialog)
       return;
     if (event.key === 'Escape') {
-      // SelectLite handles its open menu first. Never close both layers at once.
       if (dialog.querySelector('[role="combobox"][aria-expanded="true"]')) return;
       event.preventDefault();
       event.stopPropagation();
@@ -209,7 +201,6 @@ export function ChannelEditor({
     try {
       const saved = await form.finish(async () => {
         if (lifetime.current !== owner) return false;
-        // Explicitly saving a new channel keeps it even if all its fields are blank.
         onUserMutation();
         await refreshChannel();
       });
@@ -226,9 +217,6 @@ export function ChannelEditor({
     }
   };
 
-  // After switching providers, write the preset's default endpoint / model into EMPTY slots (never overwrite
-  // user-entered custom values). Channels are isolated per card, so this reads/writes by card id; Codex OAuth /
-  // local engines / custom OpenAI-compatible (empty baseUrl/model) naturally skip. Failures are logged only.
   const fillProviderDefaults = async (next: string, isCurrent: () => boolean) => {
     try {
       const preset = presets.find((item) => item.id === next);
@@ -285,7 +273,6 @@ export function ChannelEditor({
         if (!isCurrent()) return false;
         await fillProviderDefaults(next, isCurrent);
         if (!isCurrent()) return false;
-        // The provider is durable now. A later rename or list refresh cannot undo it.
         setProviderType(next);
         const currentName = nameDraft.snapshot().value;
         const defaultName = defaultChannelNameForProvider(next, currentName);
@@ -328,7 +315,6 @@ export function ChannelEditor({
         icon: 'trash',
         errorMessage: messages.deleteFailed,
         onConfirm: async () => {
-          // Window-level feedback must survive the editor closing after a successful delete.
           const id = `channel-delete:${kind}:${channel.id}`;
           try {
             const finished = await form.finish(async () => {

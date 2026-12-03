@@ -1,9 +1,4 @@
-//! Dictation coordinator.
-//!
-//! Mirrors the Swift `DictationCoordinator` state machine. Single owner of
-//! session state. Receives hotkey edges, drives recorder + ASR + polish +
-//! insertion, persists history, emits `capsule:state` events to the capsule
-//! window.
+//! Dictation coordinator owning session state, capture, ASR, polish, insertion, and history.
 
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -49,7 +44,6 @@ use hotkey_loops::*;
 use style_menu::*;
 use native_dictation_key::try_install_mouse_dictation;
 
-// Instance-local Less Computer replay source used by the compatibility command.
 pub(crate) use dictation::{less_computer_event_replay_after, LessComputerEventReplay};
 
 pub(super) fn qa_event_target() -> &'static str {
@@ -67,32 +61,13 @@ pub(super) fn qa_event_target() -> &'static str {
 use dictation::{handle_pressed, handle_released};
 use dictation::{handle_pressed_edge, handle_released_edge, handle_trigger_combined};
 
-/// Window size of the vocabulary suggestion card (logical points).
-///
-/// Showing the card must shrink the capsule window to this size — see the
-/// cursor-passthrough notes in [`show_vocab_suggestion_card`].
+/// Window width of the vocabulary suggestion card (logical points).
 const VOCAB_CARD_WIDTH: f64 = 320.0;
-/// Height of one suggestion row: check/cross buttons 28pt + 8pt row spacing,
-/// aligned with `VocabSuggestionCard.tsx`.
 const VOCAB_CARD_ROW_HEIGHT: f64 = 36.0;
-/// Title row + card padding + margin left for the drop shadow.
 const VOCAB_CARD_CHROME_HEIGHT: f64 = 72.0;
-/// Margin between the card and the right screen edge.
 const VOCAB_CARD_EDGE_MARGIN: f64 = 24.0;
 
-/// Pops the "remember this word?" card at the capsule's position.
-///
-/// Reuses the capsule window instead of creating a new one: multi-monitor
-/// positioning, Space attachment, and the nonactivating panel were all tuned
-/// the hard way; a new window would repeat those pitfalls.
-///
-/// One thing must change: the capsule is normally fully cursor-transparent
-/// (`set_ignore_cursor_events(true)`) because it floats over other apps and
-/// must not block clicks on what is underneath. The card must be clickable,
-/// so passthrough is temporarily disabled — but once a transparent window
-/// stops ignoring the cursor, even its transparent parts intercept the mouse.
-/// So the window shrinks to the card's actual size while shown, and is
-/// restored when hidden.
+/// Shows the vocabulary suggestion card by reusing and resizing the capsule window.
 fn show_vocab_suggestion_card(inner: &Arc<Inner>) {
     let epoch = inner.vocab_card_epoch.next();
     let Some(capsule) = inner.host.capsule_window() else {
@@ -110,15 +85,6 @@ fn show_vocab_suggestion_card(inner: &Arc<Inner>) {
         }
         let height = VOCAB_CARD_CHROME_HEIGHT + VOCAB_CARD_ROW_HEIGHT * pending.len() as f64;
         let observation_ids: Vec<_> = pending.iter().map(|item| item.observation_id).collect();
-        // Last gate: never show the card while dictation is not Idle.
-        //
-        // Upstream checks (observer generation, non-empty `pending_corrections`)
-        // are check-then-act reads made before a cross-thread hop; a Core
-        // session can start — even finish — while queued. Only this final
-        // check, the last point before touching the window, tests the real
-        // invariant: the card and the recording capsule share one window, so
-        // showing the card mid-dictation would wipe out that session's capsule.
-        //
         if inner.backend.snapshot().dictation.phase != openless_core::DictationPhase::Idle
             || inner.backend.less_computer_active_session().is_some()
         {
@@ -127,10 +93,6 @@ fn show_vocab_suggestion_card(inner: &Arc<Inner>) {
             return;
         }
         inner.vocab_card_visible.store(true, Ordering::SeqCst);
-        // The card owns the shared HWND: its full client area is interactive,
-        // while the capsule rail is hidden until the card is dismissed.
-        // Android has no capsule window and tauri's set_ignore_cursor_events
-        // does not exist there (same handling as capsule_focus.rs).
         #[cfg(not(mobile))]
         if let Err(e) = capsule.set_card_hit_test_mode() {
             log::warn!("[vocab-card] enabling card hit testing failed: {e}");
@@ -163,12 +125,6 @@ fn show_vocab_suggestion_card(inner: &Arc<Inner>) {
             hide_vocab_suggestion_card(&inner);
             return;
         }
-        // Positioning ditto: the dedup cache in `maybe_position_capsule_bottom_center`
-        // only tracks "monitor + translation state" and knows nothing about
-        // this move. Without invalidation, the next recording would judge
-        // "nothing changed" from the same monitor snapshot, skip repositioning,
-        // and leave the capsule in the bottom-right corner the card moved it
-        // to.
         capsule.invalidate_layout();
         if !capsule.show_vocab_card() {
             log::warn!("[vocab-card] no-activate show failed; suppressing this presentation");
@@ -183,15 +139,7 @@ fn show_vocab_suggestion_card(inner: &Arc<Inner>) {
     });
 }
 
-/// Dismisses the card and returns the window fully to the capsule.
-///
-/// Reached from every dismissal path — user accepts/rejects, the 10s timeout,
-/// a new dictation session starting.
-///
-/// Must be a no-op when no card is showing: new dictation sessions call it,
-/// and unconditionally hiding the window would race `emit_capsule`'s show for
-/// the same window — the capsule flickers and the user thinks the hotkey is
-/// broken.
+/// Dismisses the vocabulary suggestion card and restores the capsule window.
 fn hide_vocab_suggestion_card(inner: &Arc<Inner>) {
     let epoch = inner
         .vocab_card_epoch
@@ -208,18 +156,11 @@ fn hide_vocab_suggestion_card(inner: &Arc<Inner>) {
         if !inner.vocab_card_epoch.is_current(epoch) {
             return;
         }
-        // Hide before changing geometry: restoring size and position while the
-        // window is visible can composite a frame with the card stretched wide
-        // and flying across half the screen.
         let _ = capsule.hide();
-        // Passthrough must be restored, or the capsule keeps blocking that
-        // area at the bottom of the screen.
         #[cfg(not(mobile))]
         if let Err(e) = capsule.restore_capsule_hit_test_mode() {
             log::warn!("[vocab-card] restoring capsule hit testing failed: {e}");
         }
-        // On mobile there is no native hit-test mode to restore, but the capsule
-        // still needs the cached style/rail geometry after the card resized it.
         #[cfg(mobile)]
         if let Err(e) = capsule.restore_capsule_geometry() {
             log::warn!("[vocab-card] restoring capsule geometry failed: {e}");
@@ -228,13 +169,8 @@ fn hide_vocab_suggestion_card(inner: &Arc<Inner>) {
     });
 }
 
-/// Window width of the insert-fallback card (logical points). Slightly wider
-/// than the vocab card — this one holds a full passage.
 const FALLBACK_CARD_WIDTH: f64 = 360.0;
-/// Safe height before the webview's first render. The real height is measured
-/// from the card DOM and reported back over IPC.
 const FALLBACK_CARD_INITIAL_HEIGHT: f64 = 260.0;
-/// Native safety bounds for the size IPC; not a CSS layout rule.
 const FALLBACK_CARD_MIN_HEIGHT: f64 = 96.0;
 const FALLBACK_CARD_MAX_HEIGHT: f64 = 320.0;
 
@@ -256,19 +192,7 @@ fn validated_fallback_card_height(
     ))
 }
 
-/// Shows the text with a copy button when it could not be inserted into the
-/// target app.
-///
-/// Needed because in these scenarios the only fallback is copying the text to
-/// the clipboard, which depends on a default-off setting and gives the user no
-/// hint that the text is there — the screen would show nothing or a partial
-/// result.
-///
-/// The window mechanism mirrors [`show_vocab_suggestion_card`] (reuse the
-/// capsule window, disable passthrough, shrink size, bottom-right position);
-/// see there for rationale. One extra piece: this card appears exactly when
-/// the session wraps up, and the wrap-up schedules `schedule_capsule_idle` →
-/// `hide()`, so that hide must recognize the card and yield.
+/// Shows the insert-fallback card with a copy button when insertion into the target app fails.
 fn show_insert_fallback_card(inner: &Arc<Inner>, text: String, reason: &'static str) {
     if text.trim().is_empty() {
         return;
@@ -279,10 +203,6 @@ fn show_insert_fallback_card(inner: &Arc<Inner>, text: String, reason: &'static 
     let inner_for_main = Arc::clone(inner);
     let _ = capsule.run_on_main_thread(move |capsule| {
         let inner = inner_for_main;
-        // Same gate and rationale as the vocab card: never touch this window
-        // while dictation is not Idle, or the in-flight session's capsule is
-        // destroyed. The wrap-up path sets the phase back to Idle before
-        // reaching here.
         if inner.backend.snapshot().dictation.phase != openless_core::DictationPhase::Idle
             || inner.backend.less_computer_active_session().is_some()
         {
@@ -310,11 +230,6 @@ fn show_insert_fallback_card(inner: &Arc<Inner>, text: String, reason: &'static 
         if let Err(e) = capsule.refresh_card_hit_test() {
             log::warn!("[fallback-card] refreshing card hit testing failed: {e}");
         }
-        // Positioning ditto: the dedup cache in `maybe_position_capsule_bottom_center`
-        // only tracks "monitor + translation state" and knows nothing about
-        // this move. Without invalidation the next recording would judge
-        // "nothing changed", skip repositioning, and leave the capsule in the
-        // bottom-right corner.
         capsule.invalidate_layout();
         inner.host.emit_insert_fallback(&payload);
         capsule.show_for_recording(true);
@@ -361,11 +276,6 @@ fn report_insert_fallback_card_height(
     })
 }
 
-/// Dismisses the fallback card and returns the window fully to the capsule.
-///
-/// Same as [`hide_vocab_suggestion_card`]: must be a no-op when no card is
-/// showing, or every dictation start would hide the window and race
-/// `emit_capsule`'s show.
 fn hide_insert_fallback_card(inner: &Arc<Inner>) {
     let _event_guard = inner.capsule_event_lock.lock();
     let (was_visible, deferred_capsule) = inner.host.dismiss_insert_fallback_card();
@@ -379,27 +289,16 @@ fn hide_insert_fallback_card(inner: &Arc<Inner>) {
     let backend = Arc::clone(&inner.backend);
     let _ = capsule.run_on_main_thread(move |capsule| {
         host.clear_insert_fallback();
-        // Hide before changing geometry: restoring size and position while the
-        // window is visible can composite a frame with the card stretched wide
-        // and flying across half the screen.
         let _ = capsule.hide();
-        // Passthrough must be restored, or the capsule keeps blocking that
-        // screen area.
         #[cfg(not(mobile))]
         if let Err(e) = capsule.restore_capsule_hit_test_mode() {
             log::warn!("[fallback-card] restoring capsule hit testing failed: {e}");
         }
-        // On mobile there is no native hit-test mode to restore, but the capsule
-        // still needs the cached style/rail geometry after the card resized it.
         #[cfg(mobile)]
         if let Err(e) = capsule.restore_capsule_geometry() {
             log::warn!("[fallback-card] restoring capsule geometry failed: {e}");
         }
         if let Some(payload) = deferred_capsule {
-            // During the card, QA / Selection Polish still advance capsule
-            // state but cannot touch the shared window. Re-apply the latest
-            // state once the card is released; if it is Idle, the helper hides
-            // normally.
             let preferences = backend.get_preferences();
             let show_capsule = payload.selection_polish || preferences.show_capsule;
             capsule.apply_capsule_payload(&payload, show_capsule, preferences.capsule_style, true);
@@ -472,7 +371,7 @@ fn shared_backend_from_stores(
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(std::path::PathBuf::from),
         resource_dir: None,
-        platform: crate::build_identity::platform_capabilities(),
+        platform_profile: crate::build_identity::platform_profile(),
         locale,
     };
     if let Some(error) = startup_error {
@@ -528,10 +427,6 @@ fn shared_backend_from_stores(
     dependencies.marketplace_config = Some(
         openless_core::MarketplaceConfig::production().with_encrypted_sync(
             openless_core::cloud_sync_e2ee::EncryptedSyncConfig {
-                // The custom origin is a live remote-routing preference. Keep
-                // the adapter's local encrypted-storage identity stable across
-                // remote-server changes; the sync service reads the preference
-                // separately when it builds the transport.
                 service_origin: openless_core::cloud_sync_e2ee::DEFAULT_SYNC_SERVICE_ORIGIN.into(),
                 app_version: env!("CARGO_PKG_VERSION").into(),
             },
@@ -556,10 +451,6 @@ fn shared_backend_from_stores(
     backend
 }
 
-/// Install the only narrow callback the QA runtime needs from the Tauri host:
-/// attaching an opaque selection insertion target to a Core-owned preview.
-/// The callback only captures the shared opaque-target state; the QA adapter
-/// never performs a Tauri managed-state lookup back into `Coordinator`.
 #[cfg(all(not(mobile), target_os = "windows"))]
 fn bind_qa_selection_voice_target(
     qa_context: &Arc<TauriQaHostContext>,
@@ -584,37 +475,18 @@ struct Inner {
     host: crate::tauri_coordinator_host::TauriCoordinatorHost,
     backend: Arc<openless_core::OpenLessBackend>,
     less_computer_voice: Mutex<Option<LessComputerHostCapture>>,
-    /// The shortcut target actually installed on the host. Settings
-    /// transactions update it only via an explicit target; listener
-    /// install/restore must not read back uncommitted or rolled-back
-    /// preferences.
     hotkey_runtime_target: Mutex<openless_core::HotkeyRuntimeTarget>,
-    /// Serializes "Core settings transaction + host effect" and style-pack
-    /// removal effects on the Tauri side so two commands cannot install the
-    /// explicit runtime target out of order.
     settings_host_gate: Mutex<()>,
     hotkey_resume_started: AtomicBool,
     inserter: TextInserter,
-    /// Whether the suggestion card is currently occupying the capsule window.
-    ///
-    /// Gates `hide_vocab_suggestion_card`: with no card it must do nothing, or
-    /// every dictation start would hide the capsule window and race
-    /// `emit_capsule`'s show for the same window.
     vocab_card_visible: AtomicBool,
     vocab_card_epoch: crate::vocab_card_placement::PresentationEpoch,
     hotkey: Mutex<Option<HotkeyMonitor>>,
     hotkey_status: Arc<Mutex<HotkeyStatus>>,
-    /// Webview fallback only: pairs one raw keydown/up edge with the same Core press id.
     window_hotkey_press_id: AtomicU64,
     shortcut_recording_active: AtomicBool,
-    /// Press generation and pending combo event for the Less Computer modifier
-    /// hotkey.
     less_computer_press_generation: AtomicU64,
     less_computer_combo_pending_press: Mutex<Option<crate::hotkey::HotkeyCombinedEdge>>,
-    /// Custom combo-key listener (global-hotkey crate). Replaces the
-    /// modifier-only hotkey monitor when `prefs.hotkey.trigger == Custom`;
-    /// `None` means no custom combo key is used or installation has not
-    /// succeeded yet.
     combo_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
     side_aware_combo: Mutex<Option<crate::side_aware_combo::SideAwareComboMonitor>>,
     /// Mouse4/Mouse5 听写监听（WH_MOUSE_LL）；与 combo / side-aware 互斥。
@@ -624,61 +496,22 @@ struct Inner {
     switch_style_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
     open_app_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
     quick_note_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
-    /// Style-pack direct shortcut listeners (issue #759): pack_id → actual
-    /// binding + monitor. The binding metadata lets the supervisor distinguish
-    /// "same pack_id but changed keys" and keep retrying after any
-    /// non-transactional registration failure until actual state matches prefs.
     style_pack_hotkeys: Mutex<std::collections::HashMap<String, StylePackHotkeyRegistration>>,
-    /// Selection-polish shortcut: modifier-only reuses `HotkeyMonitor`, other
-    /// combos reuse `ComboHotkeyMonitor`. Desktop (non-mobile) only.
     #[cfg(not(mobile))]
     selection_polish_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
-    /// Selection-voice host resources. Business session/prompt/preview state
-    /// is owned exclusively by openless-core.
     #[cfg(all(not(mobile), target_os = "windows"))]
     selection_voice_host: Arc<Mutex<selection_voice_session::SelectionVoiceHostState>>,
     #[cfg(all(not(mobile), target_os = "windows"))]
     selection_voice_capture: Mutex<Option<Arc<openless_core::VoiceTranscriptionSession>>>,
-    /// Host-owned lifecycle handles for Issue #900. The session model and
-    /// EditPlan remain in openless-core; this lock only pairs dictation IDs
-    /// with the platform target captured before the first await.
     voice_edit_host: Arc<Mutex<voice_edit_session::VoiceEditHostState>>,
-    /// Selection voice QA (issue #118): global shortcut listener parallel to
-    /// the dictation hotkey (global-hotkey crate). `None` means the feature is
-    /// off or installation has not succeeded yet.
     coding_agent_modifier_hotkey: Mutex<Option<HotkeyMonitor>>,
     coding_agent_combo_hotkey: Mutex<Option<ComboHotkeyMonitor>>,
-    /// State from the most recent emit_capsule, for introspection/tests only
-    /// (written before app-handle validation so GUI-less tests can assert
-    /// which capsule a hotkey press produced). A single cheap lock per write,
-    /// negligible at the ~30Hz recording cadence.
     last_capsule_state: Mutex<Option<CapsuleState>>,
-    /// Increments with each capsule payload. Selection-polish final-state
-    /// auto-hide carries this epoch so a stale timer cannot overwrite newer
-    /// selection-polish/voice/QA visibility.
     capsule_event_epoch: AtomicU64,
-    /// Linearizes capsule events against auto-hide: a stale timer either hides
-    /// the old hint before the new payload or bails on a changed epoch, never
-    /// emitting Idle after a new session.
     capsule_event_lock: Mutex<()>,
     voice_activation_feedback: Mutex<VoiceActivationFeedback>,
-    /// Selection-polish lightweight hint is still showing or being processed.
-    /// Older voice/QA auto-hide timers must yield during this window so they do
-    /// not dismiss the selection-polish capsule early.
     selection_polish_capsule_active: AtomicBool,
-    /// Tauri QA window visibility. All QA business state belongs to openless-core.
     qa_context: Arc<TauriQaHostContext>,
-    /// Warming-up flag: a hotkey press "optimistically" shows the capsule (with
-    /// entrance animation) while the microphone is still inside the cpal init
-    /// window with no first PCM frame. When true, emit_capsule marks the
-    /// Recording payload's `warming` true (the frontend renders a standby
-    /// glow); the first `level_handler` fire (real PCM flow) clears it and the
-    /// meter lights up into actual recording. begin_session resets it to true
-    /// on each start.
-    /// Coordinator shutdown signal. Each hotkey supervisor loop checks it
-    /// before its retry sleep and returns immediately when set. In production,
-    /// process exit reaps all supervisor threads, but integration tests and a
-    /// future RunEvent::Exit hook need this explicit exit path. Audit 3.1.2.
     shutdown: AtomicBool,
 }
 
@@ -712,8 +545,6 @@ impl Coordinator {
         {
             let gate = startup_sync_gate();
             let mut startup_error = gate.as_ref().err().cloned();
-            // Keep the registered barrier alive until Core adopts it. Once any store
-            // fails, later constructors use fallbacks and no real repository is touched.
             let _sync_gate = gate.ok();
             let history = startup_store(
                 &mut startup_error,
@@ -754,8 +585,6 @@ impl Coordinator {
             );
 
             let app = crate::core_adapters::app_handle_slot();
-            // arm64 Android links sherpa-onnx (build.rs `local_asr_sherpa`) and
-            // gets the same runtime pair Windows builds in new_with_local_runtimes().
             #[cfg(local_asr_sherpa)]
             let native_asr = crate::core_adapters::TauriNativeAsrDependencies::new(
                 Arc::new(crate::asr::local::FoundryLocalRuntime::new()),
@@ -842,10 +671,6 @@ impl Coordinator {
         }
     }
 
-    /// Legacy constructor kept for existing call sites (including unit tests)
-    /// that only pass a Foundry runtime. The sherpa-onnx runtime is created
-    /// here as a default offline batch instance; once inside the app (lib.rs),
-    /// use `new_with_local_runtimes` so Tauri State shares the same Arc.
     #[cfg(target_os = "windows")]
     pub fn new_with_foundry_runtime(foundry_local_runtime: Arc<FoundryLocalRuntime>) -> Self {
         Self::new_with_local_runtimes(foundry_local_runtime, Arc::new(SherpaOnnxRuntime::new()))
@@ -858,8 +683,6 @@ impl Coordinator {
     ) -> Self {
         let gate = startup_sync_gate();
         let mut startup_error = gate.as_ref().err().cloned();
-        // Keep the registered barrier alive until Core adopts it. Once any store
-        // fails, later constructors use fallbacks and no real repository is touched.
         let _sync_gate = gate.ok();
         let history = startup_store(
             &mut startup_error,
@@ -995,9 +818,6 @@ impl Coordinator {
     }
     pub(crate) async fn finalize_voice_edit_from_overlay(&self) -> Result<(), String> {
         voice_edit_session::from_overlay(&self.inner).await?;
-        // The recording is already owned by the session. A panel show failure
-        // must not be reported as a failed capture, or Android offers a retry
-        // that the consumed recording can no longer satisfy.
         if let Err(error) = self.inner.host.show_voice_edit() {
             log::warn!("[voice-edit] overlay panel show failed: {error}");
         }
@@ -1103,13 +923,9 @@ impl Coordinator {
         let payload = crate::capsule_feedback::voice_activation_payload(
             enabled, preferences.capsule_style,
         );
-        // The epoch/revision pair rejects a new shared-surface owner. Done
-        // reuses the existing two-second, epoch-safe, nonactivating outlet.
         let _ = self.present_core_capsule_at_revision(payload, Some(epoch), revision);
     }
 
-    /// Selection-voice claims the shared capsule from hotkey Start through
-    /// session teardown so late dictation Done cannot overwrite Recording.
     pub(crate) fn selection_voice_owns_capsule(&self) -> bool {
         #[cfg(all(not(mobile), target_os = "windows"))]
         {
@@ -1180,9 +996,6 @@ impl Coordinator {
     ) -> Option<u64> {
         crate::dictation_references::project(&mut payload);
         let state = payload.state;
-        // Core already owns this frame's translation, readiness, and session
-        // ownership; the window layer must not rebuild it from stale late
-        // state, or cold starts and fast switches lose real feedback.
         let epoch = emit_core_capsule(&self.inner, payload, expected_epoch, captured_revision)?;
         if let Some(delay_ms) = core_capsule_hide_delay(state) {
             let inner = Arc::clone(&self.inner);
@@ -1297,19 +1110,12 @@ impl Coordinator {
         }
     }
 
-    /// Makes all hotkey supervisor loops (dictation / qa / combo / translation
-    /// / switch_style / open_app / style_pack / selection_polish) exit after
-    /// their next sleep / poll. In production, process exit reaps all threads,
-    /// but integration tests and a future RunEvent::Exit hook need this
-    /// explicit exit path. Audit 3.1.2.
     #[allow(dead_code)]
     pub fn request_shutdown(&self) {
         self.inner.shutdown.store(true, Ordering::SeqCst);
         self.inner.mouse_dictation.lock().take();
     }
 
-    /// Call once from RunEvent::Ready, even when recovery is still pending.
-    /// Installation waits for the fence; sleeping never owns the settings gate.
     pub fn start_hotkey_supervisors_when_ready(&self) {
         if self
             .inner
@@ -1366,9 +1172,6 @@ impl Coordinator {
             log::info!("[coord] hotkey startup waits for local recovery");
             return;
         }
-        // Spawn a daemon thread that retries installing the hotkey hook, so it
-        // takes effect as soon as Accessibility is granted without requiring
-        // the user to restart OpenLess.
         let inner = Arc::clone(&self.inner);
         std::thread::Builder::new()
             .name("openless-hotkey-supervisor".into())
@@ -1414,8 +1217,6 @@ impl Coordinator {
         }
     }
 
-    /// Starts the custom combo-key listener. Replaces the modifier-only hotkey
-    /// monitor when `prefs.hotkey.trigger == Custom`.
     pub fn start_combo_hotkey_listener(&self) {
         let inner = Arc::clone(&self.inner);
         std::thread::Builder::new()
@@ -1485,9 +1286,6 @@ impl Coordinator {
         take_action_hotkey_on_main_thread(&self.inner, ActionHotkeyKind::QuickNote);
     }
 
-    /// Starts style-pack direct shortcut listening (issue #759). The
-    /// supervisor thread waits for the AppHandle, registers everything from
-    /// prefs, and retries individual failures on the action-hotkey cadence.
     pub fn start_style_pack_hotkey_listeners(&self) {
         let inner = Arc::clone(&self.inner);
         std::thread::Builder::new()
@@ -1500,21 +1298,14 @@ impl Coordinator {
         clear_style_pack_hotkeys_on_main_thread(&self.inner);
     }
 
-    /// Called when the user edits the style shortcut list in settings:
-    /// realigns registration state fully against the latest prefs.
     pub(crate) fn update_style_pack_hotkey_bindings(&self) {
         sync_style_pack_hotkeys_on_main_thread(&self.inner);
     }
 
-    /// Used by the transactional settings path: waits for the main thread to
-    /// finish full registration and returns the precise failure reason.
     pub(crate) fn try_update_style_pack_hotkey_bindings(&self) -> Result<(), String> {
         try_sync_style_pack_hotkeys_on_main_thread(&self.inner)
     }
 
-    /// 用户在设置里改了 QA 组合键时调用。先持久化（由 prefs.set 完成），
-    /// 然后通知活着的 monitor 重新注册；monitor 不存在时 supervisor 会自然
-    /// 在下一次循环里读到新的 prefs。
     pub(crate) fn update_translation_hotkey_binding(&self) {
         if let Err(e) = self.try_update_translation_hotkey_binding() {
             log::warn!("[coord] update translation hotkey binding 失败: {e}");
@@ -1559,7 +1350,6 @@ impl Coordinator {
     }
 
     fn update_action_hotkey_binding(&self, kind: ActionHotkeyKind) {
-        // None = the user disabled it: unregister the global key immediately.
         let Some(binding) = action_hotkey_binding(&self.inner, kind) else {
             take_action_hotkey_on_main_thread(&self.inner, kind);
             log::info!("[coord] action hotkey {kind:?} 已停用（用户清空）");
@@ -1601,8 +1391,6 @@ impl Coordinator {
         }
     }
 
-    /// After saving, syncs style, window size, and click region without
-    /// waiting for the next recording state event.
     pub fn sync_capsule_style_from_preferences(&self) {
         let preferences = self.inner.backend.get_preferences();
         self.inner
@@ -1612,10 +1400,6 @@ impl Coordinator {
             .host
             .cache_capsule_style(preferences.capsule_style);
     }
-    /// Apply only the Tauri presentation side of the Core-owned vocabulary
-    /// suggestion state. Commands mutate the Core collection first, then pass
-    /// this narrow boolean to the host so Coordinator never owns or rewrites
-    /// the suggestion business state.
     pub(crate) fn refresh_vocab_suggestion_presentation(&self, has_pending: bool) {
         if has_pending {
             show_vocab_suggestion_card(&self.inner);
@@ -1624,8 +1408,6 @@ impl Coordinator {
         }
     }
 
-    /// The insert-fallback card dismissed itself (user closed it or TTL
-    /// expired).
     pub fn dismiss_insert_fallback_card(&self) {
         hide_insert_fallback_card(&self.inner);
     }
@@ -1659,8 +1441,6 @@ impl Coordinator {
                     .name("openless-hotkey-bridge".into())
                     .spawn(move || hotkey_bridge_loop(inner_clone, rx))
                     .map_err(|error| error.to_string())?;
-                // Publish only after the bridge exists. A failed thread spawn
-                // must drop this monitor, not leave a registered dead sender.
                 *self.inner.hotkey.lock() = Some(monitor);
                 *self.inner.hotkey_status.lock() = HotkeyStatus {
                     adapter,
@@ -1694,12 +1474,7 @@ impl Coordinator {
         }
     }
 
-    /// Applies a Core-validated, conflict-resolved explicit target to the host
-    /// listeners.
-    ///
-    /// This method never reads preferences; on failure the target stays `next`
-    /// and Core restores it via the inverse change based on the receipt, so
-    /// partial installation still converges back to the old state.
+    /// Applies a validated hotkey runtime target to the host listeners.
     pub(crate) fn apply_hotkey_runtime_change(
         &self,
         change: &openless_core::SettingsValueChange<openless_core::HotkeyRuntimeTarget>,
@@ -1737,9 +1512,6 @@ impl Coordinator {
         if previous.coding_agent_enabled != next.coding_agent_enabled
             || previous.coding_agent_voice != next.coding_agent_voice
         {
-            // After the old key is unregistered no Released edge will arrive;
-            // cancel only its still-capturing Less session. Tasks the Agent
-            // already handled took the capture and are not in this slot.
             cancel_less_computer_capture(&self.inner, None);
             self.update_coding_agent_hotkey_binding()?;
         }
@@ -1751,12 +1523,7 @@ impl Coordinator {
     }
 
     pub(crate) async fn dismiss_less_computer(&self) -> Result<(), String> {
-        // End the current conversation identity first, then release the Host
-        // capture / Core run precisely; hiding the window does not stop the
-        // mic.
         self.inner.backend.services().less_computer.dismiss();
-        // Hide immediately. If the user reopens the window during cleanup, its
-        // show epoch supersedes this exit animation.
         self.inner.host.hide_less_computer();
         let result = cancel_active_less_computer(&self.inner).await;
         result.map(|_| ()).map_err(|error| error.to_string())
@@ -1773,8 +1540,6 @@ impl Coordinator {
             }
         };
         if let Some((id, control)) = starting {
-            // Capsule stop and mute stop share the handoff queue, so clicks
-            // during cold start cannot be swallowed.
             return control
                 .request(id, openless_core::RecordingControlAction::Stop)
                 .map(|_| true)
@@ -1785,8 +1550,6 @@ impl Coordinator {
             .map_err(|error| error.to_string())
     }
 
-    /// Composer microphone / voice-mode button. Start errors are returned to the
-    /// panel instead of being posted into the conversation stream.
     pub(crate) async fn start_less_computer_voice_from_panel(
         &self,
         mode: openless_core::LessComputerVoiceMode,
@@ -1822,7 +1585,6 @@ impl Coordinator {
             .map_err(|error| error.message)
     }
 
-    /// Stop button while an Agent turn runs; the window stays open.
     pub(crate) async fn cancel_less_computer_task(&self) -> Result<(), String> {
         cancel_active_less_computer(&self.inner)
             .await
@@ -1837,10 +1599,6 @@ impl Coordinator {
     pub(crate) async fn cancel_dictation_from_cli(
         &self,
     ) -> Result<openless_core::CliDispatchOutcome, openless_core::BackendError> {
-        // CLI cancel matches the 1.x main-session scope: release the Less Host
-        // slot first, then delegate only to main dictation cancellation. The
-        // global Esc QA/Selection branches are not reused, keeping the
-        // existing CLI command scope unchanged.
         if cancel_active_less_computer(&self.inner).await? {
             return Ok(openless_core::CliDispatchOutcome::DictationCancelled);
         }
@@ -1864,10 +1622,6 @@ impl Coordinator {
         self.inner
             .shortcut_recording_active
             .store(active, Ordering::SeqCst);
-        // Sync to the hotkey listeners: while recording mode is active, the
-        // CGEventTap reports Fn press edges so the frontend ShortcutRecorder
-        // can commit Fn bindings (browsers never deliver Fn keydown to web
-        // pages).
         #[cfg(not(mobile))]
         let sync_ok = self.inner.hotkey.lock().as_ref().map(|m| {
             m.set_recording_active(active);

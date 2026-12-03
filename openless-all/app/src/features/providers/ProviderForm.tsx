@@ -13,8 +13,6 @@ export const ProviderLeaveContext = createContext<
   ((id: string, flush: () => Promise<boolean>) => () => void) | null
 >(null);
 
-/** Writes for the same form are flushed before close/switch; the version is a counter only and
- *  never carries credential content. */
 export function useProviderForm() {
   const parent = useContext(ProviderLeaveContext);
   const id = useId();
@@ -65,7 +63,6 @@ export function useProviderForm() {
       invalidate();
       try {
         const fields = [...flushers.current];
-        // Keep the form locked until every pending field settles, even if one rejects.
         const results = await Promise.allSettled(fields.map(async ([, flush]) => flush()));
         if (
           lifetime.current !== owner ||

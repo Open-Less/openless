@@ -12,13 +12,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/**
- * 两个收敛点的真实 View callback 测试（不只看文字）：
- * 1) 父级 `isEnabled=false` 时，clear / 候选 select 都不能触发业务回调；重新启用后恢复；
- * 2) 稀疏 symbols → 同 geometry 更新为更满 symbols 时，新出现的非空槽恢复可点且回调一次。
- *
- * 不附着窗口、不 sleep、不跑定时器 tick；断言在主线程外。
- */
 @RunWith(AndroidJUnit4::class)
 class ImePanelInteractionEdgeCasesInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -92,7 +85,6 @@ class ImePanelInteractionEdgeCasesInstrumentedTest {
             candidate?.performClick()
             selectWhenDisabled = selections.size
 
-            // 恢复父级后，同一批 View 应重新可用（证明禁用不是永久破坏）。
             panel.isEnabled = true
             businessKey?.performClick()
             businessClicksAfterEnable = commands.size + texts.size + pages.size
@@ -130,13 +122,11 @@ class ImePanelInteractionEdgeCasesInstrumentedTest {
                 onFeedback = { feedback++ },
             )
             layout(panel)
-            // 稀疏符号页：只有 3 项，其余槽为空 -> 构建时 INVISIBLE + disabled。
             panel.render("", false, numberMode = true, symbolMode = true, symbolPage = 0, symbolPageCount = 2,
                 symbols = listOf("A", "B", "C"), punctuation = emptyList())
             val sparseSlot = findView(panel) { it is ImeActionButton && it.text.isEmpty() } as ImeActionButton?
             slotWasDisabledInitially = sparseSlot != null && !sparseSlot.isEnabled
 
-            // 同 geometry（不重建）更新为满 12 项：原空槽变 "D" 且必须恢复可点。
             panel.render("", false, numberMode = true, symbolMode = true, symbolPage = 1, symbolPageCount = 2,
                 symbols = listOf("A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"),
                 punctuation = emptyList())

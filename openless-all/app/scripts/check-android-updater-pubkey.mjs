@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-/**
- * Ensure Android updater minisign pubkey matches tauri.conf.json plugins.updater.pubkey.
- */
+/** Verify Android updater minisign pubkey matches tauri.conf.json. */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';

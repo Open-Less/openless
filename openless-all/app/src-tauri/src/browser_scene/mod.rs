@@ -1,5 +1,4 @@
-//! P5 host enrichment. The native implementation borrows only P4's frozen
-//! original objects; model-facing data contains no native identity.
+//! Browser scene enrichment over frozen P4 target handles.
 
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
@@ -15,8 +14,6 @@ pub(crate) fn read_frozen(
     inspect(target, grant, true, current)
 }
 
-/// Called only with the existing cursor-context opt-in. It does not read a URL
-/// or share any page text, and cannot grant Ask browser-context access.
 #[cfg(target_os = "macos")]
 pub(crate) fn input_kind(
     target: &crate::selection::SelectionInsertionTarget,
@@ -44,8 +41,6 @@ fn inspect(
     let browser = openless_core::input_scene::recognize(&app)?.browser?;
     crate::host_document::macos::with_frozen_target_read(target, |lease| {
         let (control, window) = unsafe { lease.ax_objects() };
-        // No wrapping under get-rule: the two P4 objects are borrowed, never
-        // retained or saved by P5. The synchronous read cannot cross await.
         unsafe {
             macos::enrich(
                 lease.process_id(),

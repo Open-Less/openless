@@ -6,15 +6,11 @@ use openless_linux_host::{
     set_fcitx5_hotkeys, Fcitx5HotkeyListener,
 };
 
-/// Exercise the real fcitx5 DBus object and listener lifecycle.  Key event
-/// ordering still needs a desktop runner with an actual focused input context.
+/// Exercise the real fcitx5 DBus object and listener lifecycle.
 #[test]
 #[ignore = "requires a running fcitx5 DBus service"]
 fn fcitx5_dbus_methods_and_listener_have_stable_platform_semantics() {
     assert!(fcitx5_available(), "fcitx5 service should answer DBus Ping");
-    // 这个契约测试只验证 DBus 方法可用：**必须清空**而不是注册真实按键。
-    // 曾经这里注册 Shift_L + 'A'，在开发机上跑 --ignored 会真的让插件吞掉
-    // Shift/字母输入（用户踩过这个坑），所以现在只发清零请求。
     set_fcitx5_hotkeys(Vec::new()).expect("clear the legacy fcitx5 hotkey list");
 
     let listener = Fcitx5HotkeyListener::start().expect("start fcitx5 hotkey listener");

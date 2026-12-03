@@ -1,11 +1,3 @@
-// Services → extension marketplace: GitHub sign-in provides the upload/like identity.
-// Browsing and installing styles happens on the "styles" page; the settings page only
-// manages the sign-in identity.
-//
-// Sign-in uses the shared <GithubLoginModal /> (GitHub OAuth Device Flow), identical to the
-// style marketplace — clicking sign-in opens the unified login window, and once authorized
-// the token is kept by the Rust CredentialsVault; prefs.marketplaceDevLogin is display-only.
-
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHotkeySettings } from '../../../data/preferences';
@@ -70,7 +62,6 @@ export function MarketplaceSection() {
       <SectionTitle>{t('settings.marketplace.title')}</SectionTitle>
 
       {signedIn ? (
-        /* ── Signed in ──────────────────────────────────────────────── */
         <div
           style={{
             display: 'flex',
@@ -119,7 +110,6 @@ export function MarketplaceSection() {
           </Btn>
         </div>
       ) : (
-        /* ── Not signed in ──────────────────────────────────────────── */
         <EmptyState
           size="card"
           kind="no-access"

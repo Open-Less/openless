@@ -30,8 +30,6 @@ impl Clipboard {
             mime: utf8, bytes: Arc::new(Vec::new()), revision: 1, incr, transfers: HashMap::new(), token: String::new() })
     }
     fn reclaim_transfers(&mut self, now: Instant) {
-        // A stalled client must not retain a slot or old offer forever. Progress
-        // renews the idle lease, so large, actively consumed offers stay alive.
         self.transfers.retain(|_, transfer| now.saturating_duration_since(transfer.last_progress) < TRANSFER_IDLE_TIMEOUT);
     }
     fn event(&mut self, event: Event) {
@@ -176,8 +174,6 @@ impl Clipboard {
         self.pump() && owner == Some(self.window) && self.revision == receipt.revision
     }
     pub fn write_if_owned(&mut self, text: String, expected: &Receipt) -> Option<Receipt> {
-        // Keep the comparison and set-selection requests within one bounded
-        // X server authority interval. No source transfer waits happen here.
         self.connection.grab_server().ok()?.check().ok()?;
         let result = if self.owns(expected) { self.write(text) } else { None };
         let _ = self.connection.ungrab_server();
@@ -219,7 +215,6 @@ mod tests {
                 assert_eq!(notify.property, board.property, "large request must occupy an INCR slot");
                 let reply = client.get_property(false, window, board.property, AtomEnum::ANY, 0, 1).unwrap().reply().unwrap();
                 assert_eq!(reply.type_, board.incr);
-                // Keep the client/window alive, but never delete the INCR property.
                 return window;
             }
             assert!(Instant::now() < deadline, "INCR negotiation timed out");
@@ -294,7 +289,6 @@ mod tests {
     #[ignore = "requires the dedicated Xvfb and xclip cloud fixture"]
     fn references_x11_external_copies_and_app_owned_transfers_are_distinct() {
         let mut board = Clipboard::connect().expect("Xvfb provides CLIPBOARD and XFixes");
-        // Exercise real INCR reception, including full copied text/newlines.
         let text = format!("{}\nsecond line 🙂", "user material ".repeat(30000));
         let user = user_copy("UTF8_STRING", text.as_bytes());
         let first = wait_external(&mut board);
@@ -304,8 +298,6 @@ mod tests {
         board.pump();
         assert!(board.read().unwrap().own);
         drop(user);
-        // A later identical real user copy has a new native ownership event,
-        // and is never excluded merely because its bytes equal an app write.
         let user_again = user_copy("UTF8_STRING", text.as_bytes());
         let second = wait_external(&mut board);
         assert!(!board.owns(&own), "external B replaced the app offer before native dispatch");
@@ -315,8 +307,6 @@ mod tests {
         assert_ne!(second.revision, first.revision);
         assert!(matches!(second.content, Some(ClipboardContent::Text(ref body)) if body == &text));
         drop(user_again);
-        // Exercise native image output, including INCR serving to a separate
-        // X11 client, rather than only verifying a mocked paste command.
         let image = (0..1_000_000u32).map(|n| n.wrapping_mul(113).wrapping_add(n >> 8) as u8).collect::<Vec<_>>();
         assert!(board.write_bytes("image/png", image.clone()).is_some());
         let (send, receive) = mpsc::channel();

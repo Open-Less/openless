@@ -2,7 +2,6 @@
   flex-shrink: 0;
 }
 
-/* Fill the viewport on desktop split-panel views so both plates keep crisp visible bottom corners. */
 .ol-usage-page[data-fill-viewport='true'] {
   display: flex;
   flex-direction: column;
@@ -16,7 +15,6 @@
   clip-path: none !important;
 }
 
-/* Unified top control bar: view tabs on the left, period & actions on the right. */
 .ol-usage-controls {
   display: flex;
   align-items: center;
@@ -53,7 +51,6 @@
   }
 }
 
-/* Status & error banners */
 .ol-usage-banner {
   display: flex;
   align-items: center;
@@ -73,7 +70,6 @@
   background: color-mix(in srgb, var(--ol-err) 8%, var(--ol-surface));
 }
 
-/* Shared outer plate header + concentric inset rounded scroll container */
 .ol-usage-card-header {
   display: flex;
   align-items: center;
@@ -119,8 +115,6 @@
   color: var(--ol-ink-4);
 }
 
-/* Concentric inset frame inside the 28px outer plate: 28px - 12px inset = 16px radius,
-   clipping scrolled content cleanly within its own rounded border. */
 .ol-usage-inset-frame {
   flex: 1 1 0%;
   min-height: 0;
@@ -153,7 +147,6 @@
   color: var(--ol-ink-4);
 }
 
-/* Overview: metric tiles */
 .ol-usage-metric-card {
   min-width: 0;
   display: flex;
@@ -212,7 +205,6 @@
   font-weight: var(--ol-font-weight-medium);
 }
 
-/* Overview: daily bar chart */
 .ol-usage-chart-card {
   margin-top: 16px;
 }
@@ -318,7 +310,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Services tab: balanced two-column panel layout filling the viewport */
 .ol-usage-services-grid {
   flex: 1 1 0%;
   min-height: 0;
@@ -521,7 +512,6 @@
   text-align: right;
 }
 
-/* History tab: weighted 7 / 5 split filling the viewport */
 .ol-usage-history-grid {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
@@ -556,7 +546,6 @@
   overflow-wrap: anywhere;
 }
 
-/* Purpose summary tiles inside the inset Reported Model Usage tray */
 .ol-usage-purpose-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -602,7 +591,6 @@
   white-space: nowrap;
 }
 
-/* Individual reported model usage items */
 .ol-usage-report-list {
   display: flex;
   flex-direction: column;
@@ -703,7 +691,6 @@
   font-weight: var(--ol-font-weight-normal);
 }
 
-/* Recent records list inside the inset tray */
 .ol-usage-recent-row {
   display: flex;
   align-items: center;

@@ -1,9 +1,4 @@
-//! LLM polish output sanitization extracted from `polish.rs`
-//! (behavior-preserving move).
-//!
-//! Strips model `<think>` blocks, markdown fences, and known boilerplate
-//! prefixes. `clean_polish_output` stays `pub(crate)` (also used by `llm_gemini`)
-//! and is re-exported from `polish`.
+//! LLM output sanitization: <think> blocks, markdown fences, and boilerplate prefixes.
 
 use std::borrow::Cow;
 
@@ -30,8 +25,7 @@ const NEAR_DUPLICATE_MIN_LENGTH_RATIO: f64 = 0.65;
 const NEAR_DUPLICATE_MIN_ADJUSTED_SIMILARITY: f64 = 0.90;
 const NEAR_DUPLICATE_MAX_SEGMENT_CHARS: usize = 512;
 
-/// Privacy-safe metadata for two adjacent polished segments that look unusually
-/// similar. The finding deliberately does not retain either segment's contents.
+/// Privacy-safe metadata for adjacent near-duplicate segments.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AdjacentNearDuplicate {
     pub left_chars: usize,
@@ -40,12 +34,7 @@ pub struct AdjacentNearDuplicate {
     pub length_adjusted_similarity: f64,
 }
 
-/// Finds adjacent sentence-like segments that may be an accidental repetition.
-///
-/// This is an observation-only detector. It never changes the text because an
-/// SSE delta and an intentional repeated sentence are indistinguishable without
-/// provider metadata or user intent. Punctuation and whitespace define the
-/// candidate boundaries; the comparison itself is Unicode scalar-safe.
+/// Detects adjacent sentence-like segments that look near-duplicate (observation-only).
 pub fn find_adjacent_near_duplicates(content: &str) -> Vec<AdjacentNearDuplicate> {
     let segments = sentence_like_segments(content);
     segments
@@ -86,7 +75,6 @@ fn sentence_like_segments(content: &str) -> Vec<&str> {
 
 fn is_abbreviation(before_period: &str) -> bool {
     let word = before_period.split_whitespace().next_back().unwrap_or("");
-    // shortcut: recognize common English titles and initials; extend for observed false boundaries.
     (word.len() == 1 && word.bytes().all(|byte| byte.is_ascii_alphabetic()))
         || (word.contains('.')
             && word
@@ -154,8 +142,7 @@ fn levenshtein_distance(left: &[char], right: &[char]) -> usize {
     previous[right.len()]
 }
 
-/// Hashes text without exposing it in logs. The short digest is only intended
-/// to correlate stages within a diagnostic record, not to authenticate content.
+/// Returns a short SHA-256 digest of text for diagnostic correlation.
 pub(crate) fn privacy_text_hash(text: &str) -> String {
     use sha2::{Digest, Sha256};
 
@@ -206,19 +193,14 @@ fn find_ci_substr(haystack: &str, needle: &str) -> Option<usize> {
     None
 }
 
-/// JSON structured-output cleaning: strips only thinking blocks and markdown fences,
-/// leaving boilerplate prefixes alone.
+/// Strips thinking blocks and markdown fences from JSON structured output.
 pub fn clean_json_llm_output(content: &str) -> String {
     let without_thinking = strip_thinking_blocks(content);
     let trimmed = without_thinking.trim();
     strip_markdown_fence(trimmed).trim().to_string()
 }
 
-/// JSON keys audio models used when they wrapped a reply despite the plain-text
-/// format (issue #1304), in priority order. Compared case-insensitively after
-/// trimming `[`/`]`, so the reply markers count as keys. The `STRICT` keys are
-/// distinctive enough to unwrap even inside the requested format, where any other
-/// JSON was dictated; the generic ones only count when the whole reply is JSON.
+/// Distinctive JSON text keys unwrapped from plain-text replies even in strict mode.
 const STRICT_TEXT_KEYS: &[&str] = &[
     "final_text",
     "polished_text",
@@ -253,7 +235,6 @@ const TRANSLATION_KEYS: &[&str] = &[
     "translation",
     "translated",
 ];
-/// Where a JSON-wrapped translation kept the polished source.
 const SOURCE_KEYS: &[&str] = &[
     "openless_polished_source",
     "final_source",
@@ -267,8 +248,7 @@ const SOURCE_KEYS: &[&str] = &[
     "text",
 ];
 
-/// Parses content that is entirely one JSON value, tolerating the raw line breaks
-/// models write inside strings.
+/// Parses a full-content JSON value while escaping unescaped control chars in strings.
 pub(crate) fn parse_json_reply(content: &str) -> Option<serde_json::Value> {
     let trimmed = content.trim();
     if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
@@ -302,15 +282,7 @@ fn envelope_field<'a>(
     matched_empty
 }
 
-/// Plain text that a model returned as a JSON object (`{"final_text": "…"}`)
-/// although it was asked for plain text (issue #1304). Returns `None` unless the
-/// whole content is such an envelope, so ordinary text, including text that merely
-/// contains braces, is left alone; `Some("")` means an envelope without text.
-///
-/// Strict callers (content inside the requested format) only take the distinctive
-/// keys. `lenient` also takes generic keys, an object whose only field is a string
-/// and one quoted string in braces (`{"…"}`, not valid JSON): shapes seen when the
-/// whole reply is the wrapper, but also what dictated JSON looks like.
+/// Extracts plain text when the whole reply is a JSON text envelope.
 pub(crate) fn unwrap_json_text_envelope(content: &str, lenient: bool) -> Option<String> {
     let trimmed = content.trim();
     let inner = trimmed.strip_prefix('{')?.strip_suffix('}')?;
@@ -332,10 +304,7 @@ pub(crate) fn unwrap_json_text_envelope(content: &str, lenient: bool) -> Option<
     Some(text.trim().to_string())
 }
 
-/// Translation and polished source from a reply wrapped in a JSON object
-/// (`{"final_text": "你好", "translated_text": "Hello"}`). Returns `None` unless
-/// the whole content is a JSON object; an object without a translation field
-/// yields an empty translation, so the source is never taken for it.
+/// Extracts translation and optional source from a JSON-wrapped translation reply.
 pub(crate) fn unwrap_json_translation_envelope(
     content: &str,
     lenient: bool,
@@ -356,7 +325,6 @@ pub(crate) fn unwrap_json_translation_envelope(
     Some((translation.trim().to_string(), source))
 }
 
-/// Models write real line breaks and tabs inside JSON strings, which JSON forbids.
 fn escape_json_string_controls(json: &str) -> Cow<'_, str> {
     if !json.contains(['\n', '\r', '\t']) {
         return Cow::Borrowed(json);
@@ -439,8 +407,7 @@ const XML_SOURCE_TAGS: &[&str] = &[
     "raw_transcript",
 ];
 
-/// Strip model reasoning/analysis XML blocks (`<think>`, `<thinking>`, `<thought>`,
-/// `<reasoning>`, `<analysis>`) with optional attributes and case variants.
+/// Strips reasoning/analysis XML blocks (<think>, <thinking>, <thought>, <reasoning>, <analysis>).
 pub(crate) fn strip_reasoning_xml_blocks(text: &str) -> Cow<'_, str> {
     let mut current: Cow<'_, str> = Cow::Borrowed(text);
     for tag in REASONING_XML_TAGS {
@@ -564,8 +531,7 @@ fn parse_named_tag_end(
     }
 }
 
-/// Strip leading/trailing special audio tokens emitted by multimodal/ASR models
-/// such as `<|zh|><|NEUTRAL|><|Speech|><|withitn|>` or `language Chinese<asr_text>`.
+/// Strips leading/trailing ASR/multimodal special audio tokens.
 pub(crate) fn strip_special_audio_tokens(text: &str) -> &str {
     let mut current = text.trim();
     loop {
@@ -627,7 +593,6 @@ fn strip_qwen_language_asr_prefix(text: &str) -> Option<&str> {
     if before.is_empty() {
         return None;
     }
-    // Match `language <Name>` (e.g. `language Chinese<asr_text>`).
     let mut parts = before.split_whitespace();
     let first = parts.next()?;
     if !first.eq_ignore_ascii_case("language") {
@@ -693,11 +658,7 @@ fn strip_boundary_strict_xml_tags(text: &str) -> &str {
     current
 }
 
-/// Unwrap multimodal dictation output wrapped in known XML envelope tags
-/// (`<raw_transcript>...</raw_transcript>`, `<final_text>...</final_text>`, etc.),
-/// reasoning blocks (`<think>`, `<analysis>`, ...), or special audio tokens
-/// (`<|zh|><|Speech|>`). Returns `None` if no known envelope/tag was present so
-/// ordinary text and dictated HTML/XML (`<div>...</div>`) stay untouched.
+/// Unwraps known dictation XML envelope tags, reasoning blocks, and special audio tokens.
 pub(crate) fn unwrap_xml_text_envelope(content: &str, lenient: bool) -> Option<String> {
     let original = content.trim();
     let without_reasoning = strip_reasoning_xml_blocks(original);
@@ -758,9 +719,7 @@ fn parse_xml_tag_blocks<'a>(
     (!blocks.is_empty()).then_some(blocks)
 }
 
-/// Extract translation and optional polished source when a model wraps a
-/// translation reply in known XML tags (e.g.
-/// `<polished_source>你好</polished_source><translated_text>Hello</translated_text>`).
+/// Extracts translation and optional polished source from known XML envelope tags.
 pub(crate) fn unwrap_xml_translation_envelope(
     content: &str,
     lenient: bool,
@@ -803,12 +762,7 @@ pub(crate) fn unwrap_xml_translation_envelope(
     Some((translation, source))
 }
 
-/// Strip model reasoning blocks so only the final polished text is inserted.
-///
-/// Thinking-capable OpenAI-compatible models commonly return their reasoning in
-/// `<think>...</think>` before the final answer. Match only explicit `think`
-/// tags, with optional attributes and ASCII casing variants, so normal prose is
-/// left untouched.
+/// Strips <think>...</think> blocks from LLM output.
 fn strip_thinking_blocks(text: &str) -> Cow<'_, str> {
     let mut cursor = 0;
     let mut output: Option<String> = None;
@@ -913,9 +867,6 @@ fn strip_markdown_fence(text: &str) -> &str {
     }
     lines.remove(0);
     lines.pop();
-    // Re-borrow as &str by stitching is impossible without alloc; fallback to
-    // returning the original slice if the cheap path can't strip.
-    // Find the byte offsets of the first newline and the last fence to slice in place.
     let after_first_line = match text.find('\n') {
         Some(i) => i + 1,
         None => return text,
@@ -930,7 +881,6 @@ fn strip_markdown_fence(text: &str) -> &str {
     text[after_first_line..before_last_fence].trim_matches(['\n', ' ', '\t', '\r'].as_ref())
 }
 
-/// Known introduction phrases that some models prepend even when prompted not to.
 const LEADING_BOILERPLATE_PREFIXES: &[&str] = &[
     "根据您给的内容",
     "根据您提供的内容",
@@ -952,15 +902,12 @@ const BOILERPLATE_END_CHARS: &[char] = &['。', '：', ':', '，', ',', '\n'];
 fn strip_leading_boilerplate(text: &str) -> &str {
     for prefix in LEADING_BOILERPLATE_PREFIXES {
         if let Some(after_prefix) = text.strip_prefix(prefix) {
-            // Trim characters after the prefix up to (and including) the first
-            // sentence-ending punctuation or newline.
             for (idx, c) in after_prefix.char_indices() {
                 if BOILERPLATE_END_CHARS.contains(&c) {
                     let cut = prefix.len() + idx + c.len_utf8();
                     return &text[cut..];
                 }
             }
-            // No terminator: drop the prefix only.
             return after_prefix;
         }
     }
@@ -1083,7 +1030,6 @@ mod tests {
             unwrap("{\"final_text\":\"标题：\\n\\n1. 第一项\"}").as_deref(),
             Some("标题：\n\n1. 第一项")
         );
-        // Real line breaks inside the string are not valid JSON but still a wrapper.
         assert_eq!(
             unwrap("{\n  \"final_text\": \"第一行\n第二行\"\n}").as_deref(),
             Some("第一行\n第二行")
@@ -1096,12 +1042,10 @@ mod tests {
             unwrap(r#"{"original_text": "原文", "final_text": "整理后"}"#).as_deref(),
             Some("整理后")
         );
-        // Empty higher-priority key falls back to the next non-empty text key.
         assert_eq!(
             unwrap(r#"{"final_text": " ", "raw_transcript": "你好"}"#).as_deref(),
             Some("你好")
         );
-        // Known keys win regardless of key order or other metadata keys.
         assert_eq!(
             unwrap(r#"{"final_output_language": "简体中文", "final_text": "你好"}"#).as_deref(),
             Some("你好")
@@ -1114,14 +1058,11 @@ mod tests {
             unwrap(r#"{"项目启动请求": "请再次启动项目。"}"#).as_deref(),
             Some("请再次启动项目。")
         );
-        // Braces around one quoted string are not valid JSON but are still a wrapper.
         assert_eq!(
             unwrap(r#"{"现在 .env 文件已经完整了。"}"#).as_deref(),
             Some("现在 .env 文件已经完整了。")
         );
-        // A recognized envelope without text is reported as empty, not left as JSON.
         assert_eq!(unwrap(r#"{"final_text": "  "}"#).as_deref(), Some(""));
-        // Inside the requested format only distinctive keys count.
         let strict = |content: &str| unwrap_json_text_envelope(content, false);
         assert_eq!(strict(r#"{"final_text": "你好"}"#).as_deref(), Some("你好"));
     }
@@ -1139,7 +1080,6 @@ mod tests {
         ] {
             assert_eq!(unwrap_json_text_envelope(content, true), None, "{content}");
         }
-        // Strict mode keeps dictated JSON, including generic or suffixed keys.
         for content in [
             r#"{"name": "Alice"}"#,
             r#"{"apple"}"#,
@@ -1174,7 +1114,6 @@ mod tests {
             unwrap(r#"{"translated_from": "zh", "translation": "Hello"}"#),
             pair("Hello", None)
         );
-        // Without a translation field the source is not used as the translation.
         assert_eq!(unwrap(r#"{"raw_transcript": "你好"}"#), pair("", Some("你好")));
         assert_eq!(unwrap(r#"{"final_text": "你好"}"#), pair("", Some("你好")));
         assert_eq!(
@@ -1215,7 +1154,6 @@ mod tests {
             unwrap_xml_text_envelope("<raw_transcript>\n只有开标签，流断了。", false).as_deref(),
             Some("只有开标签，流断了。")
         );
-        // Dictated HTML/XML tags and ordinary prose stay untouched.
         for kept in [
             "普通文本",
             "<div>hello</div>",
@@ -1224,7 +1162,6 @@ mod tests {
         ] {
             assert_eq!(unwrap_xml_text_envelope(kept, true), None, "{kept}");
         }
-        // Generic <output>/<text> tags are preserved in strict mode.
         assert_eq!(
             unwrap_xml_text_envelope("<text>hello</text>", false),
             None

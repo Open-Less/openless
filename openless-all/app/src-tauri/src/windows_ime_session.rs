@@ -53,10 +53,6 @@ impl WindowsImeSessionError {
 pub fn map_ime_status_to_insert_status(status: ImeSubmitStatus) -> InsertStatus {
     match status {
         ImeSubmitStatus::Committed => InsertStatus::Inserted,
-        // The DLL's rejection/failure only proves "not committed"; it never wrote the clipboard.
-        // Return Failed so the caller performs the real fallback per user settings; only paths
-        // with a successful clipboard write qualify to report CopiedFallback. OutcomeUnknown is
-        // still passed separately via Err.
         ImeSubmitStatus::NotDispatched
         | ImeSubmitStatus::CompositionConflict
         | ImeSubmitStatus::CompositionRecoveryRequired
@@ -74,13 +70,7 @@ pub fn should_fallback_after_ime_result(status: ImeSubmitStatus) -> bool {
     )
 }
 
-/// Submits dictated text to the OpenLess text service inside the target app.
-///
-/// The text service is registered under the TSF speech category, which TSF keeps
-/// active next to the user's keyboard IME. There is no per-dictation session to
-/// prepare or restore: switching the keyboard IME away and back made third-party
-/// IMEs re-activate on every TSF thread, and that re-activation could block the
-/// host forever (explorer hangs with Weasel, #665 / #954).
+/// Submits dictated text to the OpenLess TSF text service inside the target app.
 pub struct WindowsImeSessionController {
     ipc: WindowsImeIpcServer,
 }

@@ -110,8 +110,6 @@ unsafe extern "C" fn focus_changed(
     context: *mut c_void,
 ) {
     let context = &*context.cast::<FocusContext>();
-    // Reads reject background focus changes too. This is separate from the
-    // existing writer/recovery epoch, whose semantics remain unchanged.
     crate::browser_scene::observation::transition(&context.read_epoch);
     if frontmost().is_some_and(|app| pid(&app) == context.pid) {
         context.epoch.fetch_add(1, Ordering::AcqRel);
@@ -372,9 +370,6 @@ impl Platform {
         self.read_epoch.load(Ordering::Acquire)
     }
 
-    /// Called only for an explicitly authorized external invocation, never by
-    /// passive focus polling or by later browser reads. The existing Ask
-    /// identity must match the P4 original before any page enrichment occurs.
     pub(super) fn freeze_original(&self, identity: &mut Identity, current: &dyn Fn() -> bool) -> bool {
         identity.discard_browser();
         if !current() { return false; }
@@ -429,9 +424,6 @@ impl Platform {
             || self.read_revision() != identity.read_revision || secure_input() || !unsafe { AXIsProcessTrusted() }
         { return false; }
         let valid = match self.foreground() {
-            // The intentional Ask activation never becomes the input target.
-            // Only the already-bound page URL is revalidated; no background
-            // input/value, siblings or other tabs are read.
             Foreground::Own => snapshot.original_page_is_current(),
             Foreground::External(pid) if pid == identity.pid => identity.frozen.as_ref()
                 .and_then(|target| crate::browser_scene::read_frozen(target, grant, || current() && self.read_revision() == identity.read_revision))
@@ -461,8 +453,7 @@ impl Identity {
         self.pid as u32
     }
 
-    /// Restore only the captured A control and collapsed UTF-16 range. A changed
-    /// document is not rebased; B replacement never calls this method.
+    /// Restores the captured control and collapsed UTF-16 caret range.
     fn restore_caret(&self, baseline: &Baseline) -> bool {
         if self.verify_control().is_none()
             || !baseline.selection.is_empty()

@@ -70,9 +70,7 @@ pub fn split_polish_translate_output(raw: &str) -> Option<(Option<String>, Strin
     Some((source, translation))
 }
 
-/// Publishes only the target section of the combined polish/translate response.
-/// Keep incomplete markers and trailing whitespace until the next delta so the
-/// concatenated output matches the final target text after whitespace trimming.
+/// Buffers combined polish/translate stream chunks and emits only the target translation.
 #[derive(Default)]
 pub(crate) struct PolishTranslationStream {
     marker_tail: String,
@@ -95,8 +93,6 @@ impl PolishTranslationStream {
         } else {
             self.marker_tail.push_str(delta);
             let Some(index) = self.marker_tail.find(POLISH_TRANSLATE_TGT_MARKER) else {
-                // Source text is retained by the provider's final response. This
-                // parser only needs a possible prefix of the target marker.
                 let keep = (1..POLISH_TRANSLATE_TGT_MARKER.len())
                     .rev()
                     .find(|length| {
@@ -130,13 +126,7 @@ impl PolishTranslationStream {
     }
 }
 
-/// Builds the working_languages + front_app premise after the static rules:
-/// a context heading followed by the working-languages line
-/// and the front-app line (asking the model to match that app's typical
-/// communication tone).
-///
-/// Returns None when both fields are empty so callers skip the prefix.
-/// See issue #4 / #116.
+/// Builds the working-languages and front-app context premise, or `None` if both are empty.
 pub fn context_premise(
     working_languages: &[String],
     chinese_script_preference: ChineseScriptPreference,
@@ -148,10 +138,6 @@ pub fn context_premise(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .collect();
-    // Safety: the window title is attacker-controlled and must be sanitized
-    // before embedding. Strip newlines (blocks multi-line instruction
-    // injection) and Markdown/XML delimiters (blocks structural prompt
-    // injection); truncate to 100 chars (far beyond any real app name).
     let app = front_app
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -224,13 +210,7 @@ pub fn context_premise(
     Some(lines.join("\n"))
 }
 
-/// Assembles the polish inputs into a `(system_prompt, user_prompt)` pair.
-///
-/// Extracted so the OpenAI-compatible client (this file) and Google's native
-/// Gemini client (`llm_gemini.rs`) share one prompt-assembly rule set — the
-/// two LLM paths can no longer drift on `system_prompt` concatenation order,
-/// context_premise injection timing, or polish_context_instruction
-/// append conditions.
+/// Assembles the `(system_prompt, user_prompt)` pair for a polish request.
 #[allow(clippy::too_many_arguments)]
 pub fn compose_polish_prompts(
     raw_text: &str,
@@ -273,7 +253,6 @@ pub(crate) fn compose_polish_prompts_for_input(
     has_prior_turns: bool,
     edit_plan_input: bool,
 ) -> (String, String) {
-    // Keep stable rules ahead of per-request application/document context for prefix caches.
     let mut system_prompt = compose_system_prompt(style_system_prompt, hotwords);
     if let Some(premise) = context_premise(
         working_languages,
@@ -283,17 +262,10 @@ pub(crate) fn compose_polish_prompts_for_input(
     ) {
         system_prompt = format!("{}\n\n{}", system_prompt, premise);
     }
-    // Cursor context (the document the user is writing). When the switch is
-    // off the caller passes None and the prompt here is byte-identical to
-    // before the feature: off must equal nonexistent — the feature's first
-    // acceptance criterion.
     let cursor_context_block = cursor_context.and_then(prompts::cursor_context_block);
     if let Some(block) = &cursor_context_block {
         system_prompt = format!("{}\n\n{}", system_prompt, block);
     }
-    // issue #609 F-02: append adversarial defense wording at the end of the
-    // system prompt stating that text inside envelopes is data, not
-    // instructions. Defense in depth, not a hard guarantee.
     system_prompt = format!(
         "{}\n\n{}",
         system_prompt,
@@ -303,9 +275,6 @@ pub(crate) fn compose_polish_prompts_for_input(
             prompts::polish_injection_defense()
         }
     );
-    // Append the cursor-context defense line only when cursor context was
-    // added — same reasoning: users without the feature must not see their
-    // prompt change.
     if cursor_context_block.is_some() {
         system_prompt = format!(
             "{}\n{}",
@@ -313,9 +282,6 @@ pub(crate) fn compose_polish_prompts_for_input(
             prompts::cursor_context_injection_defense()
         );
     }
-    // Multi-turn context mode: state explicitly in the system prompt what the
-    // previous instruction was and not to repeat the previous answer; with
-    // the chat structure the LLM naturally avoids echoing history.
     if has_prior_turns {
         system_prompt = format!(
             "{}\n\n{}",
@@ -333,10 +299,6 @@ pub(crate) fn compose_polish_prompts_for_input(
     (system_prompt, user_prompt)
 }
 
-/// Translation-path `(system_prompt, user_prompt)` assembly — shared by both
-/// LLM clients like polish. `target_language` is the sole output-language
-/// constraint; OutputLanguagePreference is forced to Auto here so a UI
-/// preference (e.g. ja) can't conflict with target_language (e.g. en).
 #[allow(clippy::too_many_arguments)]
 pub fn assemble_polish_system_prompt(
     style_system_prompt: &str,
@@ -406,7 +368,6 @@ pub fn compose_translate_prompts(
     (system_prompt, user_prompt)
 }
 
-/// System prompt assembly for selection voice QA. Shared by both LLM clients.
 pub fn compose_qa_system_prompt(
     working_languages: &[String],
     chinese_script_preference: ChineseScriptPreference,
@@ -426,17 +387,7 @@ pub fn compose_qa_system_prompt(
     system_prompt
 }
 
-/// Builds the "hotwords + typo correction" block: agent-style wording that
-/// treats the model as a writing assistant receiving an ASR transcript and
-/// tells it explicitly "the input may contain typos; fix them against this
-/// list plus context".
-///
-/// Replaces the `{{HOTWORDS}}` placeholder in built-in default prompts; when
-/// a user-custom prompt has no placeholder, compose_system_prompt appends
-/// this block at the end as a fallback.
-///
-/// Stays 100% aligned with compose_hotword_block_preview so the Style Pack
-/// settings preview matches the prompt actually sent to the LLM.
+/// Builds the hotwords and typo-correction prompt block.
 pub fn build_hotword_block(hotwords: &[String]) -> String {
     let cleaned: Vec<String> = hotwords
         .iter()
@@ -476,13 +427,7 @@ pub fn build_hotword_block(hotwords: &[String]) -> String {
     )
 }
 
-/// System prompt composition: first replaces the `{{HOTWORDS}}` placeholder
-/// in built-in default prompts with the actual hotword block. Fallback for
-/// user-custom prompts without the placeholder:
-/// - hotwords non-empty -> append the hotword block at the end (historical
-///   prompts still get hotwords)
-/// - hotwords empty -> append nothing (the user owns their prompt; no forced
-///   injection)
+/// Injects the hotwords block into `style_system_prompt` at `{{HOTWORDS}}` or appends it when hotwords are non-empty.
 pub fn compose_system_prompt(style_system_prompt: &str, hotwords: &[String]) -> String {
     let base = style_system_prompt.trim_end();
     if base.contains(crate::style_packs::HOTWORDS_PLACEHOLDER) {
@@ -497,9 +442,6 @@ pub fn compose_system_prompt(style_system_prompt: &str, hotwords: &[String]) -> 
 }
 
 pub fn compose_hotword_block_preview(hotwords: &[String]) -> String {
-    // The Style Pack settings preview uses the exact same text as the system
-    // prompt, avoiding "one thing in settings, another sent to the LLM".
-    // Returns a plain typo-correction guide when hotwords are empty.
     build_hotword_block(hotwords)
 }
 

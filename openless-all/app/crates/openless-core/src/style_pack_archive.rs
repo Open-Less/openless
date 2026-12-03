@@ -49,8 +49,6 @@ pub(super) struct StylePackArchiveManifest {
     pub(super) icon_file: Option<String>,
     pub(super) recommended_model: Option<String>,
     pub(super) compatible_app_version: Option<String>,
-    /// Marketplace upstream relation. Automatically None when older ZIPs lack the
-    /// field; aliases accept `orion*` field names from early misspelled packs.
     #[serde(
         default,
         alias = "orionPackId",

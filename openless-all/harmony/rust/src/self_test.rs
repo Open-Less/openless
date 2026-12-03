@@ -25,7 +25,7 @@ pub fn styles(owner: &Host) -> Result<Value, String> {
         let config = BackendConfig {
             data_dir: data,
             cache_dir: root.clone(),
-            platform: crate::capabilities(),
+            platform_profile: openless_core::PlatformProfile::harmony().with_capabilities(crate::capabilities()),
             ..Default::default()
         };
         let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
@@ -60,7 +60,6 @@ pub fn styles(owner: &Host) -> Result<Value, String> {
         }) {
             return Err("channel test result was not persisted".into());
         }
-        // Exercise shared IPC argument names and persistence without touching user data.
         dispatch(&test, "add_learned_vocab", json!({"phrase":"鸿蒙接线测试"}))?;
         dispatch(&test, "add_learned_vocab", json!({"phrase":"鸿蒙接线测试"}))?;
         let vocab = dispatch(&test, "list_vocab", json!({}))?;
@@ -167,8 +166,6 @@ pub fn styles(owner: &Host) -> Result<Value, String> {
     result
 }
 
-/// Verifies the host's actual dictation dispatcher with fixture providers only.
-/// This deliberately has no microphone, network access or user credentials.
 pub fn voice(owner: &Host) -> Result<Value, String> {
     use openless_core::{credentials::*, testing::*, SessionId};
     let root = owner.backend.config().cache_dir.join(format!(
@@ -220,7 +217,7 @@ pub fn voice(owner: &Host) -> Result<Value, String> {
                 BackendConfig {
                     data_dir: root.join("data"),
                     cache_dir: root.clone(),
-                    platform: crate::capabilities(),
+                    platform_profile: openless_core::PlatformProfile::harmony().with_capabilities(crate::capabilities()),
                     ..Default::default()
                 },
                 dependencies,

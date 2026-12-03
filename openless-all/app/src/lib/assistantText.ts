@@ -11,7 +11,6 @@ function canSegmentGraphemes(): boolean {
 
 /** Last two words (Latin) or characters (CJK), including their trailing punctuation. */
 export function proseTailStart(text: string): number | null {
-  // Old webviews may only split code points. Prefer native wrapping over breaking a cluster.
   if (
     !canSegmentGraphemes() &&
     /[\p{M}\p{Extended_Pictographic}\p{Regional_Indicator}\u200d]/u.test(text)
@@ -35,11 +34,7 @@ export function proseTailStart(text: string): number | null {
   return starts.length >= 2 ? starts[starts.length - 2] : null;
 }
 
-/**
- * Group only the prose tail, not the whole paragraph. Unlike inserted NBSP/word-joiners,
- * this leaves copied text intact. Range clones preserve emphasis and link attributes.
- * Explicit line breaks, code blocks and nested block structure remain authoritative.
- */
+/** Wraps each paragraph/item's trailing prose tail in an atomic span without altering copied text. */
 export function keepProseTailsTogether(root: HTMLElement): void {
   for (const block of root.querySelectorAll<HTMLElement>('p, li')) {
     if (block.querySelector('p, ul, ol, pre, table')) continue;
@@ -62,7 +57,6 @@ export function keepProseTailsTogether(root: HTMLElement): void {
 
     const tail = document.createRange();
     tail.selectNodeContents(block);
-    // Never split a link into two focus targets, or break up an inline code token.
     const atomic = first.parentElement?.closest('a, code');
     if (atomic && block.contains(atomic)) tail.setStartBefore(atomic);
     else tail.setStart(first, remaining);
@@ -93,11 +87,7 @@ export interface TextRevealState {
   glyphs: RevealGlyph[];
 }
 
-/**
- * Absolute birth times survive innerHTML reparses: already-visible text never restarts.
- * Markdown rewrites (e.g. closing ** or a link) settle immediately rather than flashing
- * the old paragraph. Only an appended tail is animated; bursts have a bounded catch-up.
- */
+/** Plans per-character reveal timings across innerHTML reparses using absolute birth times. */
 export function planTextReveal(
   previous: TextRevealState,
   text: string,
@@ -133,7 +123,6 @@ export function planTextReveal(
   return { text, glyphs: glyphs.slice(-ANSWER_REVEAL.maxGlyphs) };
 }
 
-/** Temporary inline spans preserve wrapping/selection; no per-character React state or RAF. */
 export function mountTextReveals(
   root: HTMLElement,
   glyphs: RevealGlyph[],
@@ -177,7 +166,6 @@ export function mountTextReveals(
         animation.currentTime = now - active[index].start;
         animation.onfinish = () => {
           span.replaceWith(document.createTextNode(span.textContent ?? ''));
-          // Release the filter layer as soon as the character is sharp (WKWebView).
           animation.cancel();
         };
         animations.push(animation);

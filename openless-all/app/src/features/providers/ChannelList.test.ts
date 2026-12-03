@@ -8,7 +8,6 @@ import {
   shouldRecycleDraft,
 } from './channelCatalog';
 
-// A scrolled settings panel must not shift drag hit testing by the scroll offset.
 const offsetParent = {
   clientTop: 2,
   scrollTop: 10,
@@ -38,15 +37,11 @@ const localProviders = [
 const expectedByPlatform: Record<OS, readonly string[]> = {
   mac: ['apple-speech'],
   win: ['foundry-local-whisper', 'sherpa-onnx-local'],
-  // arm64 Android links sherpa-onnx; Foundry stays Windows-only.
   android: ['sherpa-onnx-local'],
   harmony: [],
   linux: ['sherpa-onnx-local'],
 };
 
-// Production receives this catalog from Core. The test supplies only the
-// fields needed to verify Host-specific visibility; it deliberately contains
-// no endpoint/model defaults that could become a second provider truth.
 const descriptors: ProviderDescriptor[] = [
   'volcengine',
   'bailian-qwen3-realtime',

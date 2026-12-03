@@ -3,9 +3,6 @@ import { siwcJa as siwc } from './siwc';
 import type { zhCN } from './zh-CN';
 import { en } from './en';
 
-// Japanese (Beta) — AI machine translation based; native-speaker review recommended.
-// Structure mirrors zh-CN.ts. When adding new keys, update ja.ts / ko.ts as well
-// (keys not updated fall back to English via ...en).
 import { uiRefinementJa as uiRefinement } from './uiRefinement';
 import { experimentalAsrEn as experimentalAsr } from './experimentalAsr';
 
@@ -1017,13 +1014,14 @@ export const ja: typeof zhCN = {
       },
       structured: {
         name: '明確な構造',
-        desc: '開発の相談、技術的な問題解決、製品への意見を、用語を正確に保って整理します。',
-        sample: '1. トピック 1\na. ポイント\nb. ポイント\n2. トピック 2\na. ポイント\nb. ポイント',
+        desc: '完全な構造化と AI コーディング支援を統合し、誤認識を補正して見出しと番号付き階層に整理します。',
+        sample:
+          '1. 主要目的とモジュール更新\n   (a) 実行フローの分割...\n   (b) 正確なパラメータを保持...',
       },
       formal: {
         name: '正式な表現',
-        desc: '業務コミュニケーションやメール用途向け。よりプロフェッショナルで完成度の高い文体。',
-        sample: 'メール用途では挨拶 / 結びを自動認識します。空疎な定型句は持ち込みません。',
+        desc: '明快な整理と格調ある敬語表現を融合し、敬称と礼節を備えたビジネス文体に整えます。',
+        sample: '適切な敬称と丁寧な敬語表現を用い、礼儀正しく明快な業務連絡・報告文を作成します。',
       },
     },
     pack: {
@@ -1042,7 +1040,7 @@ export const ja: typeof zhCN = {
       uploadIcon: '{{name}} の SVG アイコンをアップロード',
       resetIcon: '既定のアイコンに戻す',
       iconSaved: 'アイコンを保存しました',
-      iconInvalid: '外部リソースを含まない有効な SVG を選択してください（最大 256 KB）。',
+      iconInvalid: '外部リソースを含まない有効な SVG を選択してください（最大 256 KB）。',
       iconSaveFailed: 'アイコンを保存できませんでした。もう一度お試しください。',
 
       selectionListTitle: '選択範囲の推敲スタイル',
@@ -1500,9 +1498,6 @@ export const ja: typeof zhCN = {
       microphoneDialogDesc:
         '声を拾えるマイクを選択してください。メーターが動かない場合は別のマイクを試してください。',
       microphoneMonitorError: '入力レベルの監視に失敗：{{message}}',
-      macosVoiceIsolationTitle:
-        'macOS の「声を分離」が有効なため音声が遮断される場合があります。「標準」に切り替えてください',
-      macosVoiceIsolationAction: 'マイクモードを変更',
       capsuleLabel: '録音カプセル',
       capsuleDesc: '録音 / 転写中、画面下部に半透明のカプセルを表示。',
       capsuleTranscriptLabel: '文字起こしをリアルタイム表示',
@@ -1537,8 +1532,9 @@ export const ja: typeof zhCN = {
         androidEffectsHint: '端末のエコー除去、ノイズ抑制、自動ゲインを使います。',
         effectsActive: 'System effects are active for this recording.',
         spectrum: 'Input / processed spectrum',
-        spectrumHint: '処理前後の録音スペクトルを比較します。',
-        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
+        spectrumHint:
+          '処理前後の録音スペクトルを比較します。',
+        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
         spectrumWaiting: '録音待ち',
         presets: 'Equalizer presets',
         choosePreset: 'Choose a preset',
@@ -2727,7 +2723,7 @@ export const ja: typeof zhCN = {
     foundryPrepareModelSkipped: 'モデルはダウンロード済みのため、ダウンロードをスキップ',
     foundryPrepareDone: '完了',
     foundryPrepareWaiting: '待機中',
-    foundryApproxSizeMb: '約 {{mb}} MB',
+    foundryApproxSizeMb: '約 {{mb}} MB',
     foundryLanguageLabel: '認識言語',
     foundryLanguageAuto: '自動',
     foundryLanguageZh: '中国語 zh',
@@ -2812,7 +2808,7 @@ export const ja: typeof zhCN = {
       '音声長 {{audio}}s · ロード {{load}}s · 推論 {{transcribe}}s · バックエンド {{backend}}',
     testFailed: 'テスト失敗',
     engineStatusLabel: 'メモリ上のエンジン',
-    engineLoaded: 'ロード済み：{{model}}（約 1.2-3.4 GB のメモリを使用）',
+    engineLoaded: 'ロード済み：{{model}}（約 1.2-3.4 GB のメモリを使用）',
     engineUnloaded: '未ロード（初回ディクテーション時に約 3-5 秒のロードが必要）',
     loadNow: '今すぐロード',
     releaseNow: '今すぐ解放',

@@ -1,7 +1,6 @@
 import { motionDuration, motionEasing } from './motionTiming';
 
 const animations = new WeakMap<Element, Animation>();
-/** Visual-only propagation; never calls another switch's handler or changes checked state. */
 export function toggleGroupFeedback(source: HTMLElement) {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const group = source.closest('[data-ol-toggle-group], [role="group"]');

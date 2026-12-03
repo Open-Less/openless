@@ -3,10 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { getGuideVideo } from './guideVideoPool';
 import type { GuideVideoKey } from './guideVideos';
 
-/**
- * Tutorial frame. The video autoplays (muted, looping) from a pre-buffered element and falls
- * back to a quiet placeholder when it has no usable source.
- */
+/** Autoplaying tutorial video frame with placeholder fallback. */
 export function GuideVideo({ videoKey, label }: { videoKey: GuideVideoKey; label: string }) {
   const frame = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);

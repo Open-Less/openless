@@ -1,8 +1,3 @@
-// About → Beta channel. The Toggle controls whether the background AutoUpdateGate
-// follows stable/beta; the "check for Beta updates" button always works regardless of the
-// Toggle state. The About page's "check for stable updates" always checks stable — the two
-// don't interfere with each other.
-
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getPlatformCapabilities } from '../../../runtime/platform';

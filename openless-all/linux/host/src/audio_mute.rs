@@ -1,20 +1,5 @@
-//! Temporary system-output mute while recording.
-//!
-//! Linux parity with the legacy desktop [`AudioMuteGuard`] behavior.
-//! `mute_during_recording` is applied by
-//! the host recorder (never by Core) so the capture itself never hears the
-//! user's speakers.  Restore is guaranteed by RAII: the guard restores the
-//! previous mute state when it is dropped, which happens on every terminal
-//! path of the recorder lifecycle — normal stop, cancel, runtime fault/error
-//! and process shutdown — because Core consumes/drops the active recording
-//! handle on each of those.
-//!
-//! Muting is intentionally best-effort like the reference: if neither `wpctl`
-//! (PipeWire) nor `pactl` (PulseAudio) can drive the default sink, activation
-//! fails but capture still proceeds.  The parsed state helpers are pure so
-//! they can be unit-tested without a live audio server.
+//! Temporary system-output mute guard while recording.
 
-/// The output-mute backend discovered at activation time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MuteBackend {
     Wpctl,
@@ -28,16 +13,13 @@ pub struct AudioMuteGuard {
 }
 
 impl AudioMuteGuard {
-    /// Mute the default output sink unless it is already muted, capturing the
-    /// previous state for later restore.  Best-effort: on failure returns an
-    /// error and leaves the sink untouched.
+    /// Mute the default output sink unless already muted, returning a restore guard.
     pub fn activate() -> Result<Self, String> {
         Ok(Self {
             inner: Some(platform::activate()?),
         })
     }
 
-    /// A no-op guard used when `mute_during_recording` is disabled.
     pub fn none() -> Self {
         Self { inner: None }
     }
@@ -51,12 +33,10 @@ impl Drop for AudioMuteGuard {
     }
 }
 
-/// `true` when a `wpctl get-volume` capture reports the sink muted.
 pub fn parse_wpctl_muted(output: &str) -> bool {
     output.contains("[MUTED]")
 }
 
-/// `true` when a `pactl get-sink-mute` capture reports the sink muted.
 pub fn parse_pactl_muted(output: &str) -> bool {
     let lower = output.to_ascii_lowercase();
     lower.contains("yes") || output.contains("是")
@@ -257,8 +237,6 @@ mod tests {
 
     #[test]
     fn disabled_guard_is_a_noop_that_drops_without_panicking() {
-        // `none()` is a pure no-op guard; dropping it must not panic and has no
-        // command side effect to assert, so we only verify construction/drop.
         let guard = AudioMuteGuard::none();
         drop(guard);
     }

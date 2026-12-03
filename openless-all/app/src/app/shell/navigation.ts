@@ -46,7 +46,6 @@ export function useAppState(initialTab: AppTab = 'overview', initialSettings = f
   };
 }
 
-/** i18n key for a group's sub-item title: style → nav.polishMode, everything else nav.<id>. */
 export function subItemLabelKey(id: AppTab): string {
   if (id === 'ask') return 'selectionAsk.title';
   if (id === 'style') return 'nav.polishMode';

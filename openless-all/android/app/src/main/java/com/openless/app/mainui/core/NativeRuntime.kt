@@ -13,16 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 
-/**
- * Process host wiring. Closing a screen scope never stops IME/overlay Core.
- * Native bootstrap/commands/JSON decoding NEVER wait on the UI thread: the
- * credential vault may itself marshal work to that thread.
- * https://developer.android.com/topic/performance/threads
- *
- * DATA_READY is deliberately not full IME/overlay/recording readiness. Screens
- * must use get_native_capabilities; this migration's data slice is not a user
- * replacement APK until every required port is implemented and verified.
- */
+/** Process-owned native runtime host managing Core bootstrap and scoped commands. */
 object NativeRuntime {
     private const val BOOTSTRAP = "__native_initialize"
     private val app = AtomicReference<Context?>()
@@ -113,13 +104,11 @@ object NativeRuntime {
         }
     }
 
-    /** Idempotent native initialization plus a screen-owned startup reply. */
     fun initialize(context: Context, scope: NativeCommandQueue.Scope, onResult: (Result<JSONObject>) -> Unit): NativeCommandQueue.Call {
         installContext(context)
         return queue.submitDecoded(scope, BOOTSTRAP, "{}", ::decodeStartup, onResult)
     }
 
-    /** Decoders are data-only and execute on workers, never Activity methods. */
     fun <T> invoke(
         scope: NativeCommandQueue.Scope,
         command: String,

@@ -16,10 +16,7 @@ import './desktop-onboarding.css';
 
 const CLOSING = 'closing';
 
-/**
- * Plays a tutorial described by a JSON manifest. It only presents pages; whether a tutorial
- * plays is decided by the tutorial record, which this player writes when it ends.
- */
+/** Plays a JSON-manifest tutorial and records completion. */
 export function TutorialPlayer({
   tutorial,
   onComplete,

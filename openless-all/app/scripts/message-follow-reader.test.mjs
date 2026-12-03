@@ -50,7 +50,6 @@ const dispose = installMessageFollow(root);
 resize();
 flush();
 assert.equal(viewport.scrollTop, 900);
-// Resize deliveries can precede the animation frame that moves to the new bottom.
 viewport.scrollHeight = 1080;
 resize();
 viewport.scrollHeight = 1160;
@@ -67,8 +66,6 @@ for (const [type, clientY] of [
 }
 viewport.scrollTop = 800;
 viewport.dispatchEvent(new Event('scroll'));
-// Browser scroll anchoring and a delayed ResizeObserver can put scrollTop beyond
-// the previous content height while the reader remains above the current bottom.
 viewport.scrollHeight = 1300;
 viewport.scrollTop = 1000;
 resize();
@@ -80,7 +77,6 @@ viewport.scrollHeight = 1380;
 resize();
 flush();
 assert.equal(viewport.scrollTop, 1280, 'returning to the actual bottom resumes follow');
-// A large upward wheel gesture can already have reached the top at delivery.
 viewport.scrollTop = 0;
 const wheel = new Event('wheel');
 Object.defineProperty(wheel, 'deltaY', { value: -1400 });

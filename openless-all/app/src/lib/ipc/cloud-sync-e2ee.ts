@@ -82,7 +82,6 @@ export interface EncryptedSyncRestoreEvent extends EncryptedSyncEventScope {
   uiPreferences: Record<string, string>;
 }
 
-// Only explicitly selected preview scenarios simulate cloud sync.
 function unavailable(): never {
   throw Object.assign(new Error('cloud_sync_e2ee_unavailable'), {
     code: 'unsupported',
@@ -211,7 +210,6 @@ export function encryptedSyncScope(status: EncryptedSyncStatus): string {
   return JSON.stringify([status.serviceOrigin, status.account?.githubId ?? null, status.vaultId]);
 }
 
-/** State events establish task transitions; conflict/restore events must match it. */
 export function matchesEncryptedSyncEvent(
   status: EncryptedSyncStatus,
   event: EncryptedSyncEventScope,
@@ -231,8 +229,6 @@ export function matchesEncryptedSyncEvent(
   );
 }
 
-// Only these value-free codes may influence UI text. Raw server messages,
-// unknown detail fields and credential-bearing strings are never displayed.
 const errorKeys = {
   sign_in_required: 'signIn',
   unlock_required: 'unlock',
@@ -291,7 +287,6 @@ export function encryptedSyncErrorKey(error: unknown): EncryptedSyncErrorKey {
   return 'unknown';
 }
 
-/** Advisory form check only; Core owns normalization and the complete policy. */
 export function syncPasswordMeetsBasicRequirements(password: string): boolean {
   const normalized = password.normalize('NFC');
   const length = Array.from(normalized).length;

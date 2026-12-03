@@ -398,8 +398,6 @@ impl Platform {
     fn verify_capture(&self, target: &Identity) -> Option<()> {
         self.verify(target)?;
         match self.foreground() {
-            // UIA's global focused element is now Ask. Only a native Edit
-            // whose own GUI thread still identifies this child is verifiable.
             Foreground::Own => target.edit
                 .filter(|edit| target.window.focused_child() == Some(edit.handle))
                 .map(|_| ()),

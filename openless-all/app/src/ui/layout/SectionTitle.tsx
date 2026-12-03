@@ -8,7 +8,6 @@ export function SectionTitle({
   style,
 }: {
   children: ReactNode;
-  /** Functional explanation shown on hovering the title text, for sections whose purpose isn't obvious from the name (e.g. Less Computer). */
   hint?: string;
   style?: CSSProperties;
 }) {

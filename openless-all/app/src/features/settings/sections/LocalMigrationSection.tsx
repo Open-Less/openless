@@ -6,7 +6,6 @@ import { Button as Btn } from '../../../ui/controls/Button';
 import { Card } from '../../../ui/layout/Card';
 import { SectionTitle } from '../../../ui/layout/SectionTitle';
 
-/** Application-level Android entry point for the native local migration flow. */
 export function LocalMigrationSection() {
   const { t } = useTranslation();
   const [platform, setPlatform] = useState<PlatformCapabilities | null>(null);

@@ -1,10 +1,8 @@
 import { desktopGuideEn as desktopGuide } from './desktopGuide';
 import { siwcEn as siwc } from './siwc';
-// English resources — translated from zh-CN.ts. Keep keys in sync.
 
 import type { zhCN } from './zh-CN';
 
-// Type-level guarantee that en mirrors the zh-CN shape.
 import { uiRefinementEn as uiRefinement } from './uiRefinement';
 import { experimentalAsrEn as experimentalAsr } from './experimentalAsr';
 import { askEntrySettingsEn as askEntrySettings } from './askEntrySettings';
@@ -904,7 +902,7 @@ export const en: typeof zhCN = {
       packsLoadFailed: 'Failed to load style packs: {{err}}',
       failed: 'Re-polish failed: {{err}}',
       timeout:
-        'The current LLM provider did not respond within 30 seconds. Switch to a faster provider, or try again later — free model pools often queue.',
+        'The current LLM provider did not respond within 30 seconds. Switch to a faster provider, or try again later — free model pools often queue.',
       resultTitle: 'Result from {{name}}',
       retryResultTitle: 'Retry result',
       empty: '(the model returned an empty result)',
@@ -1029,13 +1027,15 @@ export const en: typeof zhCN = {
       },
       structured: {
         name: 'Structured',
-        desc: 'Organize coding discussions, troubleshooting and product feedback with precise terminology.',
-        sample: '1. Topic one\na. Point\nb. Point\n2. Topic two\na. Point\nb. Point',
+        desc: 'Combines full structurization with AI coding support — repairs errors and outputs clear headings and numbered hierarchy.',
+        sample:
+          '1. Core scope and module updates\n   (a) Split execution flow...\n   (b) Preserve exact parameters...',
       },
       formal: {
         name: 'Formal',
-        desc: 'Email and workplace tone — more complete, more professional.',
-        sample: 'Detects greetings/sign-offs in email contexts; avoids empty pleasantries.',
+        desc: 'Blends structured cleanup with courteous formal register, honorific address, and restrained workplace etiquette.',
+        sample:
+          'Applies polite honorific address and respectful phrasing for clear, dignified workplace communication.',
       },
     },
     pack: {
@@ -1054,7 +1054,7 @@ export const en: typeof zhCN = {
       uploadIcon: 'Upload an SVG icon for {{name}}',
       resetIcon: 'Restore default icon',
       iconSaved: 'Icon saved',
-      iconInvalid: 'Choose a valid SVG icon with no external resources (up to 256 KB).',
+      iconInvalid: 'Choose a valid SVG icon with no external resources (up to 256 KB).',
       iconSaveFailed: 'Could not save the icon. Please try again.',
 
       selectionListTitle: 'Selection polish styles',
@@ -1431,14 +1431,14 @@ export const en: typeof zhCN = {
         'Windows only: prefer the text caret or input field; if unavailable, fall back to the original input screen’s bottom-right corner. Fixed bottom-right always uses that screen’s work area.',
       observationSeconds: 'Observation duration',
       observationSecondsHint:
-        'Maximum time to observe the current field after dictation: 10–60 seconds.',
+        'Maximum time to observe the current field after dictation: 10–60 seconds.',
       suggestionSeconds: 'Suggestion duration',
       suggestionSecondsHint:
-        'Unconfirmed suggestions expire after 5–60 seconds without being added to the vocabulary.',
+        'Unconfirmed suggestions expire after 5–60 seconds without being added to the vocabulary.',
       maxPhraseChars: 'Maximum phrase length',
       maxPhraseCharsHint:
         'Limit both original and replacement phrases in automatic suggestions to 2–32 characters. Manual additions are unaffected.',
-      seconds: '{{count}} s',
+      seconds: '{{count}} s',
       characters: '{{count}} characters',
       reset: 'Reset parameters',
       saveError: 'Could not save. Please try again.',
@@ -1516,9 +1516,6 @@ export const en: typeof zhCN = {
       microphoneDialogTitle: 'Microphone',
       microphoneDialogDesc: 'Choose a microphone that can pick up your voice.',
       microphoneMonitorError: 'Failed to monitor input level: {{message}}',
-      macosVoiceIsolationTitle:
-        'macOS Voice Isolation is active and may gate out speech; switch to Standard mode',
-      macosVoiceIsolationAction: 'Change Mic Mode',
       capsuleLabel: 'Recording capsule',
       capsuleDesc: 'Show a translucent capsule at the bottom of the screen while recording.',
       capsuleTranscriptLabel: 'Show live transcript',
@@ -1936,12 +1933,12 @@ export const en: typeof zhCN = {
       xfyunAppIdLabel: 'AppID',
       xfyunApiKeyLabel: 'API Key',
       xfyunNote:
-        'Get AppID and API Key from the iFlytek Open Platform "Realtime ASR" service page. Audio is 16 kHz / 16-bit / mono PCM; the standard API has no hotword parameter (configure personalized hotwords in the iFlytek console), and the language defaults to Mandarin Chinese.',
+        'Get AppID and API Key from the iFlytek Open Platform "Realtime ASR" service page. Audio is 16 kHz / 16-bit / mono PCM; the standard API has no hotword parameter (configure personalized hotwords in the iFlytek console), and the language defaults to Mandarin Chinese.',
       tencentCloudAppIdLabel: 'Tencent Cloud AppID',
       tencentCloudSecretIdLabel: 'SecretID',
       tencentCloudSecretKeyLabel: 'SecretKey',
       tencentCloudNote:
-        'Uses Tencent Cloud Speech Recognition API credentials. The default Hy-ASR-3.0-preview supports Chinese, English, and 20 dialects; Preview accepts only mono 16 kHz PCM up to 60 seconds and does not yet support context or hotword boosting.',
+        'Uses Tencent Cloud Speech Recognition API credentials. The default Hy-ASR-3.0-preview supports Chinese, English, and 20 dialects; Preview accepts only mono 16 kHz PCM up to 60 seconds and does not yet support context or hotword boosting.',
       tencentTokenHubNote:
         "Only online language models are listed. Some models always use reasoning; turning reasoning off keeps that model's fixed behavior.",
       localAsrActiveNotice:
@@ -2026,7 +2023,7 @@ export const en: typeof zhCN = {
       },
       bailianModelRealtimeHint: 'Realtime model · transcribes as you speak.',
       bailianModelSyncFileHint:
-        'Synchronous recording model · transcribes after you finish (single clip ≤ 5 min).',
+        'Synchronous recording model · transcribes after you finish (single clip ≤ 5 min).',
       bailianModelAsyncFileHint:
         'Asynchronous file model · uploads the recording and waits for the transcription task.',
       appIdLabel: 'App ID',
@@ -2762,7 +2759,7 @@ export const en: typeof zhCN = {
     foundryPrepareModelSkipped: 'Model already downloaded; download skipped',
     foundryPrepareDone: 'Done',
     foundryPrepareWaiting: 'Waiting',
-    foundryApproxSizeMb: 'about {{mb}} MB',
+    foundryApproxSizeMb: 'about {{mb}} MB',
     foundryLanguageLabel: 'Recognition language',
     foundryLanguageAuto: 'Auto',
     foundryLanguageZh: 'Chinese zh',

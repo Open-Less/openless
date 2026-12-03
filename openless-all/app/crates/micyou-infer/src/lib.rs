@@ -457,7 +457,7 @@ impl Graph {
             let s = &self.slots[sid as usize];
             let root = &self.slots[s.root as usize];
             if root.kind == SLOT_ARENA {
-                let end = (root.off as usize).checked_add(s.numel).unwrap_or(usize::MAX);
+                let end = (root.off as usize).saturating_add(s.numel);
                 if end > self.arena_len {
                     return Err(InferError::Truncated);
                 }

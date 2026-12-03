@@ -1,34 +1,15 @@
 #!/usr/bin/env bash
-#
-# Build, sign and stage the HarmonyOS HAP for a release.
-#
-#   ../harmony/scripts/package-harmony-hap.sh
-#
-# Requires a Huawei DevEco / HarmonyOS SDK (`OPENLESS_HARMONY_TOOLCHAIN`, or
-# ~/.local/share/harmony/current) plus release signing material
-# (`OPENLESS_HARMONY_SIGNING_DIR`, see ../harmony/scripts/sign-harmony-hap.py). Both are
-# available on a self-hosted runner or a developer machine, never on a hosted
-# GitHub runner: the SDK download is account-gated.
-#
-# Output: target/harmony-packages/
-#   OpenLess_harmony_arm64.hap   versioned artifact
-#   SHA256SUMS
+# Build, sign, and stage the HarmonyOS HAP for release.
 set -euo pipefail
 
 APP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../app" && pwd)"
 TOOLCHAIN="${OPENLESS_HARMONY_TOOLCHAIN:-$HOME/.local/share/harmony/current}"
-# Channels, matching how the artifacts are distributed:
-#   release  production build for HUAWEI AppGallery (signed with release.*)
-#   test     beta build for the AppGallery test channel (signed with test.*)
-#   debug    local development build (signed with debug.*, installable only on the
-#            devices listed in that debug profile); never published
-#   none     no store signing (the GitHub Release only ships the unsigned HAP)
+# Channels: release (AppGallery), test (beta), debug (local devices), none (unsigned).
 CHANNEL="${OPENLESS_HARMONY_CHANNEL:-release}"
 case "$CHANNEL" in
   release | test) SIGN_PREFIX="$CHANNEL" ;;
   debug)
     SIGN_PREFIX="debug"
-    # Local material lives beside the store channels but in its own directory.
     SIGNING_DIR="${OPENLESS_HARMONY_SIGNING_DIR:-$HOME/.local/share/harmony/signing/local-test}"
     ;;
   none) SIGN_PREFIX="" ;;
@@ -41,9 +22,6 @@ SIGNING_DIR="${SIGNING_DIR:-${OPENLESS_HARMONY_SIGNING_DIR:-$HOME/.local/share/h
 CACHE_ROOT="${OPENLESS_CACHE_ROOT:-$APP_ROOT/target/harmony-cache}"
 OUTPUT="${OPENLESS_HARMONY_OUTPUT:-$APP_ROOT/target/harmony-packages}"
 
-# The command-line tools ship their own `hvigorw` and node; put them on PATH up
-# front so the version stamp, `ohpm` and `hvigorw` are all found without relying
-# on the caller's environment.
 if [ -x "$TOOLCHAIN/bin/hvigorw" ]; then
   PATH="$TOOLCHAIN/bin:$TOOLCHAIN/tool/node/bin:$PATH"
   export PATH
@@ -72,9 +50,6 @@ case "$VERSION_CODE" in
     ;;
 esac
 
-# AppGallery rejects a versionCode that does not increase, and the manifest in
-# the repository is a development placeholder (0.1.0 / 1). Patch the checkout for
-# the duration of the build and restore it afterwards, including on failure.
 BACKUP="$(mktemp)"
 cp "$APP_JSON" "$BACKUP"
 restore_app_json() {
@@ -91,11 +66,6 @@ text = re.sub(r'"versionName":\s*"[^"]*"', '"versionName": "' + version + '"', t
 open(path, 'w').write(text)
 PY
 
-# build-harmony-frontend.sh builds the Rust cdylib, the ArkWeb bundle, runs
-# hvigor and (when debug material is present) signs. We sign again below with the
-# release material so the artifact matches what AppGallery accepts.
-# On a hosted runner there is no DevEco install, so `hvigorw` does not exist:
-# ../harmony/scripts/prepare-harmony-sdk.sh installs hvigor next to the SDK instead.
 HVIGOR_BIN=""
 if [ -f "$TOOLCHAIN/standalone-hvigor/node_modules/@ohos/hvigor/bin/hvigor.js" ]; then
   HVIGOR_BIN="$TOOLCHAIN/standalone-hvigor/node_modules/@ohos/hvigor/bin/hvigor.js"
@@ -126,7 +96,6 @@ APP_PACK=""
 if [ -n "$SIGN_PREFIX" ]; then
   python3 "$APP_ROOT/../harmony/scripts/sign-harmony-hap.py" \
     "$TOOLCHAIN" "$SIGNING_DIR" "$OUT_DIR" --prefix "$SIGN_PREFIX"
-  # The App Pack is signed the same way; `hap-sign-tool sign-app` accepts `.app`.
   if [ -d "$CACHE_ROOT/harmony/openless-project/build/outputs/default" ]; then
     python3 "$APP_ROOT/../harmony/scripts/sign-harmony-hap.py" \
       "$TOOLCHAIN" "$SIGNING_DIR" "$CACHE_ROOT/harmony/openless-project/build/outputs/default" \
@@ -138,8 +107,6 @@ if [ -n "$SIGN_PREFIX" ]; then
     exit 1
   }
 
-  # AppGallery rejects a bare HAP ("The suffix name of the software package is
-  # incorrect", code 204144641), so the store channels ship the signed App Pack.
   APP_OUT="$BUILD_PROJECT/build/outputs/default"
   APP_PACK=$(ls "$APP_OUT"/*-signed.app 2> /dev/null | head -1 || true)
   [ -n "$APP_PACK" ] || {
@@ -152,20 +119,13 @@ fi
 
 rm -rf "$OUTPUT"
 mkdir -p "$OUTPUT"
-# The repository and the GitHub Release distribute the unsigned package, so a
-# download never carries someone else's signing identity.
 cp "$UNSIGNED" "$OUTPUT/OpenLess_harmony_arm64.hap"
 if [ -n "$APP_PACK" ]; then
-  # Store-only artifact: AppGallery takes the App Pack, and it never enters the
-  # GitHub Release.
   cp "$APP_PACK" "$OUTPUT/OpenLess_harmony_arm64-signed.app"
 fi
 if [ -n "$SIGNED" ]; then
-  # Store-only artifact: the workflow uploads it to AppGallery and keeps it out
-  # of the Release.
   cp "$SIGNED" "$OUTPUT/OpenLess_harmony_arm64-signed.hap"
 fi
-# SHA256SUMS belongs to the GitHub Release, which contains only the unsigned HAP.
 (cd "$OUTPUT" && sha256sum ./OpenLess_harmony_arm64.hap > SHA256SUMS)
 echo "HAP packages ready in $OUTPUT"
 ls -l "$OUTPUT"

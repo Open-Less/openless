@@ -6,8 +6,6 @@
 #include <string>
 #include <windows.h>
 
-// Shared between the text service and an async edit session. Both only touch
-// it on the TSF owner thread, so plain fields are enough.
 struct OpenLessAsyncEditState {
   bool cancelled = false;
   bool started = false;
@@ -17,46 +15,27 @@ struct OpenLessAsyncEditState {
 
 HRESULT ReadOpenLessRangeText(TfEditCookie edit_cookie, ITfRange *range, std::wstring *text);
 
-// Owner-thread state of the live composition that shows the ASR transcript
-// while the user is still speaking. TSF can end the composition at any time
-// (the user clicks elsewhere), so `terminated` tells the next operation that
-// the text already in the document is no longer ours to replace.
+// Owner-thread state of the live composition displaying the in-progress ASR transcript.
 struct OpenLessCompositionState {
   ITfComposition *composition = nullptr;
   ITfContext *context = nullptr;
-  // A composition was opened for the current dictation.
   bool started = false;
-  // TSF ended the composition before the dictation finished.
   bool terminated = false;
-  // Range captured when TSF terminated the composition externally. It lets the
-  // final edit replace the raw partial instead of appending a duplicate.
   ITfRange *terminated_range = nullptr;
-  // Text in the retained range when TSF terminated the composition. Finalization must not
-  // overwrite the range if the user changed it after termination.
   std::wstring terminated_text;
   bool terminated_text_captured = false;
-  // Text covered by the selection when the composition was first primed. Cancel restores it.
   std::wstring original_text;
   bool original_text_captured = false;
-  // Stable owner supplied by the Rust insertion session. A later dictation must not reuse this
-  // state while the old composition is still live.
   uint32_t owner_token = 0;
-  // Sender process instance for restart recovery. Same-process owner mismatches remain conflicts.
   uint32_t owner_process_id = 0;
 
-  // Drops our references without ending the composition; TSF owns its cleanup.
   void Reset();
 };
 
-// What one edit session does to the document.
 enum class OpenLessEditOp {
-  // Insert the text at the selection; the caller's usual dictation commit.
   kCommit,
-  // Replace the live composition with the transcript so far, starting one if needed.
   kUpdate,
-  // Replace the live composition with the final text and end it.
   kFinish,
-  // Replace the live composition with the original selection and end it without committing.
   kCancel,
 };
 

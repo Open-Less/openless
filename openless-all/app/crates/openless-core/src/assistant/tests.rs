@@ -547,7 +547,6 @@ async fn repeated_tool_reads_compact_then_resume_the_loop_and_finish() {
     assert_eq!(response.text, "已根据本次对话和相关转写记录回答。");
     let requests = model.requests.lock();
     assert_eq!(requests.len(), 7);
-    // Compaction is a bounded internal JSON task, never a user answer or tool turn.
     assert!(requests[4]
         .instructions
         .contains("INTERNAL COMPACTION ONLY: no answer, tools, reasoning or extra format."));

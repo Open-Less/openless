@@ -87,7 +87,6 @@ export function sampleSpring(
   let peak = 1;
   let peakTimeMs = resolvedMs;
 
-  // Fine scan for accurate peak detection.
   const fineSteps = 120;
   for (let i = 0; i <= fineSteps; i += 1) {
     const frac = i / fineSteps;
@@ -119,10 +118,7 @@ export function sampleSpring(
   };
 }
 
-/**
- * Derive a spring from damping ratio and landing duration (e.g. centred panel:
- * damping ratio 0.68 landing in 180ms with ~5.4% overshoot).
- */
+/** Derive a spring from damping ratio and target landing duration. */
 export function sampleSpringByDampingRatio(
   dampingRatio: number,
   durationMs = 180,
@@ -130,8 +126,6 @@ export function sampleSpringByDampingRatio(
 ): SampledSpring {
   const zeta = Math.min(1.5, Math.max(0.25, dampingRatio));
   const durationSec = Math.max(0.06, durationMs / 1000);
-  // Pick natural frequency so the exponential envelope e^(-zeta * w0 * T) decays to ~0.004
-  // at T = durationSec (for zeta=0.68, T=0.18s -> ~5.4% overshoot, settles cleanly at 180ms).
   const decayTarget = Math.max(3.6, Math.min(6.4, 4.7 / Math.max(0.45, Math.min(1, zeta))));
   const w0 = decayTarget / (zeta * durationSec);
   const stiffness = w0 * w0;

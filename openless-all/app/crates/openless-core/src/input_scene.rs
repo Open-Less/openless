@@ -1,5 +1,4 @@
-//! Shipped application recognition. Display names and matching words help describe
-//! a verified application; they never authorize document access or input actions.
+//! Shipped application recognition rules.
 
 use crate::app_style_routing::InputApp;
 use serde::Serialize;
@@ -36,7 +35,6 @@ pub enum OutputPolicy {
 }
 
 impl OutputPolicy {
-    /// A style constraint, never permission to execute the dictated task.
     pub fn guidance(self) -> Option<&'static str> {
         match self {
             Self::SelectedStyle => None,
@@ -108,8 +106,7 @@ macro_rules! rule {
     };
 }
 
-/// Exact OS identities only. In particular, "Ida", "Eagle", "light", window
-/// titles and page text cannot turn an arbitrary process into a supported browser.
+/// Exact OS identity rules for recognized applications.
 pub const APPLICATION_RULES: &[ApplicationRule] = &[
     rule!(
         "cursor",
@@ -211,7 +208,6 @@ pub const APPLICATION_RULES: &[ApplicationRule] = &[
         ["Dia Browser"],
         ["网页", "浏览器"]
     ),
-    // App recognition alone does not establish that an embedded browser is open.
     rule!(
         "chatgpt",
         "ChatGPT",
@@ -262,8 +258,7 @@ pub const APPLICATION_RULES: &[ApplicationRule] = &[
     ),
 ];
 
-/// A renamed application still matches by its exact bundle/executable identity.
-/// An unknown process named "Cursor", "Orca" or "Chrome" stays ordinary.
+/// Match an application by exact bundle or executable identity.
 pub fn recognize(app: &InputApp) -> Option<&'static ApplicationRule> {
     if let Some(bundle) = app.macos_bundle_id() {
         return APPLICATION_RULES.iter().find(|rule| {
@@ -272,9 +267,6 @@ pub fn recognize(app: &InputApp) -> Option<&'static ApplicationRule> {
                 .any(|known| known.eq_ignore_ascii_case(bundle))
         });
     }
-    // The Windows host hashes the process path into id and supplies its actual
-    // executable stem as name (activity_app_icons::app_for_pid). This is an
-    // exact stem match, never a window title or substring heuristic.
     let _path_key = app.id.strip_prefix("windows:")?;
     let stem = &app.name;
     APPLICATION_RULES.iter().find(|rule| {

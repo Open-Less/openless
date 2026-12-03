@@ -9,12 +9,6 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/**
- * Small, resource-free building blocks. Callers supply all copy, data and actions.
- * Native compound controls and >=48dp targets follow Android guidance:
- * https://developer.android.com/develop/ui/views/layout/custom-views/custom-components
- * https://developer.android.com/guide/topics/ui/accessibility/apps
- */
 object MainUiViews {
     fun column(context: Context, padding: Int = 0): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -28,7 +22,6 @@ object MainUiViews {
             textSize = sizeSp
             setTextColor(color)
             typeface = if (strong) mediumTypeface else Typeface.create("sans-serif", Typeface.NORMAL)
-            // Keep font padding and sp scaling; do not silently cap accessibility font scale.
             setLineSpacing(context.dp(2f), 1f)
         }
 
@@ -61,7 +54,6 @@ object MainUiViews {
     }
 }
 
-/** One semantic native row. Updating a binding replaces its callback and copy. */
 class MainProductRow(context: Context, private val theme: MainUiTheme = MainUiTheme.from(context)) :
     LinearLayout(context) {
     private val labels = MainUiViews.column(context)

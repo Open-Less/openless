@@ -54,11 +54,7 @@ interface TooltipGroupContextValue {
 
 const TooltipGroupContext = createContext<TooltipGroupContextValue | null>(null);
 
-/**
- * Coordinates sibling labels (a nav rail, icon toolbar, or chart) onto one shared popup.
- * First trigger waits 500ms; once open, moving across neighbours (including gaps) swaps
- * text and anchor in place at 0ms with no flicker; leaving starts a 400ms warm window.
- */
+/** Coordinates sibling tooltip triggers onto one shared popup with warm cooldown. */
 export function TooltipGroup({
   children,
   placement = 'top',
@@ -184,7 +180,6 @@ interface TooltipProps {
   trigger?: ReactElement;
 }
 
-/** Base UI owns focus, Escape, outside dismissal, collision handling and portal lifetime. */
 export function Tooltip({
   content,
   placement = 'right',
@@ -361,8 +356,6 @@ function StandaloneTooltip({
           details.cancel();
           return;
         }
-        // A tap/keyboard focus isn't a hover. Synthetic mouse-leave events must not
-        // immediately dismiss it; outside press, blur and Escape still do.
         if (!next && details.reason === 'trigger-hover' && explicitOpen.current) {
           details.cancel();
           return;
@@ -390,7 +383,6 @@ function StandaloneTooltip({
         onPointerLeave={() => {
           suppressedUntilLeave.current = false;
         }}
-        // A real button makes explanatory text available to touch and keyboard users, too.
         onClick={
           focusable
             ? () => {
@@ -405,7 +397,6 @@ function StandaloneTooltip({
         onFocus={
           focusable
             ? (event) => {
-                // Re-entering by keyboard should work even after Escape dismissed a hover-only hint.
                 if (event.currentTarget.matches(':focus-visible')) {
                   explicitOpen.current = true;
                   setOpen(true);
@@ -445,7 +436,6 @@ function StandaloneTooltip({
   );
 }
 
-/** The shared explanatory-label pattern: dotted words, no extra help icon. */
 export function Hint({
   children,
   content,
@@ -462,7 +452,6 @@ export function Hint({
   );
 }
 
-/** Click-only explanatory popover for multi-paragraph notes that should never open on hover. */
 export function HintPopover({
   children,
   content,

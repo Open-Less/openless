@@ -112,9 +112,6 @@ pub async fn cancel_selection_voice_intent_prompt(core: CoreState<'_>) -> Result
         .map_err(selection_voice_error)?
         .session_id
     else {
-        // Without the generation captured at that moment there is nothing to
-        // cancel; a late target-less request must not clear the session the
-        // user just started after its await resolves.
         return Ok(());
     };
     core.services()
@@ -178,8 +175,6 @@ pub async fn confirm_selection_voice_preview(
         .map_err(selection_voice_error)?;
     coord.finish_selection_voice_preview_host(ticket.session_id);
     if let Err(error) = core.services().qa.dismiss_session(qa_turn).await {
-        // Native delivery has already finished. A reopened panel belongs to
-        // another turn and cannot revoke this Inserted/PasteSent/copy receipt.
         if error.code != openless_core::BackendErrorCode::Cancelled {
             return Err(error.message);
         }

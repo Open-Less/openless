@@ -919,7 +919,31 @@ pub trait TextPolisher: Send + Sync {
     fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>>;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InsertionSessionPolicy {
+    pub allow_streaming: bool,
+    pub composition_input: bool,
+}
+
+impl Default for InsertionSessionPolicy {
+    fn default() -> Self {
+        Self {
+            allow_streaming: true,
+            composition_input: false,
+        }
+    }
+}
+
 pub trait TextInserter: Send + Sync {
+    /// Core calls this on the captured inserter, or on the host inserter when capture returns None.
+    fn resolve_session_policy(
+        &self,
+        _preferences: &crate::shared_types::UserPreferences,
+        _front_app: Option<&str>,
+    ) -> InsertionSessionPolicy {
+        InsertionSessionPolicy::default()
+    }
+
     fn dictation_references(&self, _session_id: SessionId) -> Vec<crate::dictation_references::Reference> { Vec::new() }
     /// Optional desktop reference enrichment after all text processing, before history/delivery.
     /// Other hosts retain exact legacy behavior without implementing this hook.
@@ -930,8 +954,10 @@ pub trait TextInserter: Send + Sync {
         false
     }
     /// Freeze the native destination and its matching host-context reader before context or
-    /// credentials can await. Only capture identity here; input-source changes belong to `begin`
-    /// and its existing cancellation cleanup. Target-independent adapters use None.
+    /// credentials can await. The returned `CapturedTextTarget.inserter` freezes native settings
+    /// (such as newline mode, TSF fallback or Android strategy) alongside that identity for
+    /// both `resolve_session_policy` and `begin`. Later focus and settings changes apply to new
+    /// captures. Input-source changes belong to `begin` and its cancellation cleanup.
     fn capture_target(&self) -> Option<CapturedTextTarget> {
         None
     }
@@ -939,6 +965,15 @@ pub trait TextInserter: Send + Sync {
     /// Host-owned editors can bind feedback to this exact recording before Starting is emitted.
     fn capture_target_for_session(&self, _session_id: SessionId) -> Option<CapturedTextTarget> {
         self.capture_target()
+    }
+
+    /// Bind native insertion parameters to the same snapshot Core uses for this reservation.
+    fn capture_target_with_preferences(
+        &self,
+        session_id: SessionId,
+        _preferences: &crate::UserPreferences,
+    ) -> Option<CapturedTextTarget> {
+        self.capture_target_for_session(session_id)
     }
 
     fn begin(
@@ -949,12 +984,24 @@ pub trait TextInserter: Send + Sync {
 }
 
 pub trait TextInsertionSession: Send + Sync {
+    /// Whether terminal delivery or cancellation errors leave native state requiring cleanup.
+    fn retains_cleanup_on_terminal_error(&self) -> bool {
+        false
+    }
+
     /// Native preparation can decline streaming while retaining final paste
     /// support (for example when macOS cannot switch the keyboard input source).
     /// Core owns the fallback decision; adapters must never acknowledge chunks
     /// they did not consume just to keep the stream alive.
     fn supports_streaming(&self) -> bool {
         true
+    }
+
+    /// Whether a zero-typed streaming session whose reconciliation requested
+    /// `CopyFallback` (without cancellation) should still run `finish`'s
+    /// final insertion/paste path on this host instead of copy-only fallback.
+    fn supports_zero_typed_final_fallback(&self) -> bool {
+        false
     }
 
     fn write(&self, text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>>;
@@ -1039,6 +1086,17 @@ pub struct InsertWriteResult {
 pub struct UnsupportedTextInserter;
 
 impl TextInserter for UnsupportedTextInserter {
+    fn resolve_session_policy(
+        &self,
+        _preferences: &crate::shared_types::UserPreferences,
+        _front_app: Option<&str>,
+    ) -> InsertionSessionPolicy {
+        InsertionSessionPolicy {
+            allow_streaming: false,
+            composition_input: false,
+        }
+    }
+
     fn begin(
         &self,
         _session_id: SessionId,

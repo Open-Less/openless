@@ -1,4 +1,3 @@
-// Small synchronous, same-origin bootstrap. Allowed by the native script-src 'self' CSP.
 performance.mark('openless:html');
 let theme = 'system';
 try {
@@ -28,7 +27,6 @@ if (
 ) {
   document.documentElement.dataset.olAux = '';
 } else {
-  // Match fontScale.ts before the first HTML frame, not only after React loads.
   let scale = 1.1;
   try {
     const saved = localStorage.getItem('ol-font-scale');

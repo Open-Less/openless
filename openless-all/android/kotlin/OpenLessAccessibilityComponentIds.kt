@@ -1,9 +1,6 @@
 package com.openless.app
 
-/**
- * Normalizes Android accessibility service component ids for comparison. Settings.Secure may store
- * short forms (`pkg/.Class`) while callers often use full class names.
- */
+/** Normalizes Android accessibility service component IDs (`pkg/.Class` to `pkg/pkg.Class`). */
 internal object OpenLessAccessibilityComponentIds {
     internal fun parseServiceEntries(raw: String?): LinkedHashSet<String> {
         val entries = LinkedHashSet<String>()
@@ -14,7 +11,6 @@ internal object OpenLessAccessibilityComponentIds {
         return entries
     }
 
-    /** Mirrors Rust [normalize_component_key]: expands `pkg/.Class` to `pkg/pkg.Class`. */
     internal fun normalizeComponentKey(component: String): String? {
         val trimmed = component.trim()
         val slash = trimmed.indexOf('/')

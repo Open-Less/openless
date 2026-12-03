@@ -1,6 +1,3 @@
-// Preserve the local preference for both early startup and cloud restore. The viewport
-// applies it to content and popup surfaces without changing the root coordinates.
-
 export type FontScaleId = 'small' | 'medium' | 'large';
 
 export const FONT_SCALE_VALUES: Record<FontScaleId, number> = {
@@ -18,8 +15,6 @@ export function readFontScale(): FontScaleId {
   } catch {
     /* localStorage unavailable: ignore, fall back to the default */
   }
-  // A fresh install opens at 110% (user request: 100% read too small), the same on every
-  // platform. An explicit choice above, including one restored by cloud sync, always wins.
   return 'large';
 }
 

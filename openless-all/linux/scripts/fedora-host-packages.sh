@@ -4,7 +4,7 @@ set -euo pipefail
 MODE=${1:?expected build or verify}
 case "$MODE" in
   build)
-    dnf install -y --setopt=install_weak_deps=False \
+    dnf install -y --setopt=install_weak_deps=False --setopt=keepcache=True --setopt=max_parallel_downloads=10 \
       gcc gcc-c++ clang clang-devel cmake make pkgconf-pkg-config curl ca-certificates \
       openssl-devel alsa-lib-devel dbus-devel pipewire-devel pulseaudio-libs-devel \
       libX11-devel libxkbcommon-devel wayland-devel xz-devel \
@@ -30,7 +30,7 @@ case "$MODE" in
     # This container has no compiler, development libraries or build artifacts.
     # dnf performs a real RPM transaction with dependency resolution; no --nodeps.
     export OPENLESS_PACKAGE_OUTPUT=/artifacts
-    dnf install -y /artifacts/*.rpm file binutils findutils diffutils \
+    dnf install -y --setopt=max_parallel_downloads=10 /artifacts/*.rpm file binutils findutils diffutils \
       cpio desktop-file-utils appstream gtk4 webkitgtk6.0 gtk4-layer-shell libsoup3
     bash /src/openless-all/linux/scripts/verify-linux-host-packages.sh --formats rpm
     /usr/bin/openless --version

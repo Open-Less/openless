@@ -1,7 +1,3 @@
-// Recording surfaces under General. One mount owns the device listeners.
-// `microphone` is capture plus monitoring. `capsule` is the overlay style.
-// `text` is insertion, clipboard, and startup. Those pages stay expanded.
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CapsuleStylePreview } from '../../components/OpenLessCapsule';
@@ -21,14 +17,11 @@ import {
 import { isNativeDesktopHost, isTauriHost } from '../../runtime/environment';
 import {
   getAutostartEnabled,
-  getMacosMicrophoneMode,
   getVoiceActivationState,
   listMicrophoneDevices,
   listenMicrophoneDeviceChanges,
   listenVoiceActivationChanges,
-  openMacosMicrophoneModePicker,
   setAutostartEnabled,
-  type MacosMicrophoneModeSnapshot,
 } from '../../api/input';
 import { setDictationHotkey } from '../../api/hotkeys';
 import {
@@ -64,7 +57,6 @@ import { MicrophoneSelect } from './MicrophoneSelect';
 import { useMicrophoneAccess } from './useMicrophoneAccess';
 import { getRuntimeOS, type OS } from '../../runtime/environment';
 
-/** Selectable silence durations (seconds) for "auto-stop after silence"; see issue #860. */
 const silenceAutoStopOptions = [1, 1.5, 2, 3, 4, 5];
 
 export type RecordingSurface = 'microphone' | 'capsule' | 'text';
@@ -87,13 +79,11 @@ export function RecordingInputSection({
   const [microphoneDevices, setMicrophoneDevices] = useState<MicrophoneDevice[]>([]);
   const [microphoneDevicesLoaded, setMicrophoneDevicesLoaded] = useState(false);
   const [microphoneDevicesError, setMicrophoneDevicesError] = useState<string | null>(null);
-  const [macosMicMode, setMacosMicMode] = useState<MacosMicrophoneModeSnapshot | null>(null);
   const [voiceActivationModelMissing, setVoiceActivationModelMissing] = useState(false);
   const [voiceActivationState, setVoiceActivationState] =
     useState<VoiceActivationStateSnapshot | null>(null);
   const voiceActivationStateObservedRef = useRef(false);
   const deviceReadRevision = useRef(0);
-  const micModeTimersRef = useRef<number[]>([]);
   const microphoneAccess = useMicrophoneAccess(surface === 'microphone');
   const microphoneAvailable =
     microphoneAccess.status === 'granted' || microphoneAccess.status === 'notApplicable';
@@ -133,33 +123,15 @@ export function RecordingInputSection({
     [],
   );
 
-  const loadMacosMicMode = useCallback(
-    async (signal?: { cancelled: boolean }) => {
-      if (os !== 'mac') return;
-      try {
-        const mode = await getMacosMicrophoneMode();
-        if (!signal?.cancelled) setMacosMicMode(mode);
-      } catch {
-        // Ignore on unsupported hosts/previews.
-      }
-    },
-    [os],
-  );
-
   useEffect(() => {
     if (surface !== 'microphone' || !microphoneAvailable) return;
     const signal = { cancelled: false };
     let unlisten: (() => void) | undefined;
-    const onFocus = () => {
-      if (!signal.cancelled) void loadMacosMicMode(signal);
-    };
-    window.addEventListener('focus', onFocus);
     void (async () => {
       try {
         const stop = await listenMicrophoneDeviceChanges(() => {
           if (!signal.cancelled) {
             void loadMicrophoneDevices(signal, { showLoading: false });
-            void loadMacosMicMode(signal);
           }
         });
         if (signal.cancelled) stop();
@@ -168,17 +140,14 @@ export function RecordingInputSection({
         console.warn('[settings] microphone device subscription failed', error);
       }
       if (!signal.cancelled) {
-        await Promise.all([loadMicrophoneDevices(signal), loadMacosMicMode(signal)]);
+        await loadMicrophoneDevices(signal);
       }
     })();
     return () => {
       signal.cancelled = true;
-      window.removeEventListener('focus', onFocus);
       unlisten?.();
-      for (const timer of micModeTimersRef.current) window.clearTimeout(timer);
-      micModeTimersRef.current = [];
     };
-  }, [loadMacosMicMode, loadMicrophoneDevices, surface, microphoneAvailable]);
+  }, [loadMicrophoneDevices, surface, microphoneAvailable]);
 
   useEffect(() => {
     if (!isTauriHost() || os !== 'win') {
@@ -264,9 +233,6 @@ export function RecordingInputSection({
       try {
         await savePrefs(nextPrefs);
       } catch (error) {
-        // The shared settings provider already reports the save failure and
-        // rolls back its optimistic update; do not replace it with an obsolete
-        // keyboard-list error when changing the insertion method.
         console.error('[settings] Windows insertion pref save failed', error);
         await refresh();
       }
@@ -274,8 +240,6 @@ export function RecordingInputSection({
     [savePrefs, refresh],
   );
 
-  // Read from the cached platform capabilities so the recording controls don't
-  // disappear for a frame on return.
   const showDesktopHotkey = platformCaps?.supportsDesktopHotkey === true;
 
   if (!prefs || !capability) {
@@ -402,10 +366,6 @@ export function RecordingInputSection({
                 }}
                 onSave={async (binding) => {
                   await setDictationHotkey(binding);
-                  // setDictationHotkey has already persisted and broadcast the preference
-                  // change on the backend; refresh here to pull the latest, avoiding a full
-                  // overwrite from the local snapshot that would clobber other preference
-                  // changes made in the meantime.
                   await refresh();
                 }}
                 onReset={async () => {
@@ -430,13 +390,6 @@ export function RecordingInputSection({
             </SettingRow>
           )}
           {showDesktopHotkey && (
-            // "Auto-stop after silence" is only available in toggle mode. The outer container
-            // always renders: switching the mode from hold/auto to toggle pulls the whole
-            // group out from below, and switching away collapses it — the same grid 0fr→1fr
-            // animation as the toggle-controlled seconds row, no more "sudden pop-in". While
-            // collapsed the content stays in the DOM (overflow hidden), height animates to 0
-            // and takes no layout space; inert removes the collapsed controls from tab order
-            // and the a11y tree (same as Collapsible; pr_agent feedback).
             <div
               style={{
                 display: 'grid',
@@ -522,7 +475,6 @@ export function RecordingInputSection({
                   onSelect={onMicrophoneDeviceChange}
                   onOpen={() => {
                     void loadMicrophoneDevices(undefined, { showLoading: false });
-                    void loadMacosMicMode();
                   }}
                 />
               ) : (
@@ -579,25 +531,6 @@ export function RecordingInputSection({
                 })()}
             </div>
           </SettingRow>
-          {os === 'mac' && microphoneAvailable && macosMicMode?.voiceIsolationActive && (
-            <EmptyState
-              size="row"
-              kind="failed"
-              style={{ marginTop: 10 }}
-              title={t('settings.recording.macosVoiceIsolationTitle')}
-              primaryAction={{
-                label: t('settings.recording.macosVoiceIsolationAction'),
-                onClick: () => {
-                  void openMacosMicrophoneModePicker().finally(() => {
-                    for (const timer of micModeTimersRef.current) window.clearTimeout(timer);
-                    micModeTimersRef.current = [450, 1500, 3500].map((delay) =>
-                      window.setTimeout(() => void loadMacosMicMode(), delay),
-                    );
-                  });
-                },
-              }}
-            />
-          )}
         </Card>
       )}
 
@@ -906,7 +839,6 @@ export function RecordingInputSection({
               <SelectLite
                 value={prefs.pasteShortcut}
                 onChange={(next) => onPasteShortcutChange(next as PasteShortcut)}
-                // Plain-text insertion owns Shift+Insert, so this control stays read-only.
                 disabled={plainTextInsertionOn}
                 options={
                   plainTextInsertionOn
@@ -1066,13 +998,10 @@ export function RecordingInputSection({
   );
 }
 
-// Autostart state is owned by the operating system; it is intentionally not mirrored in prefs.
 function AutostartRow() {
   const { t } = useTranslation();
   const [enabled, setEnabled] = useState(false);
   const [loaded, setLoaded] = useState(false);
-  // Error shown to the user when switching the plist / registry fails. null = no failure /
-  // the last operation succeeded.
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {

@@ -1,9 +1,4 @@
 //! Bounded HTTPS transport for the encrypted sync v1 wire contract.
-//!
-//! A transport is usable only after its capabilities have been checked against
-//! the native application's configured OAuth client ID. Mutations are prepared
-//! before sending: cancellation, a network failure, or an invalid response must
-//! leave that same prepared operation available for reconciliation or retry.
 
 use std::{borrow::Cow, fmt, sync::Arc, time::Duration};
 
@@ -32,13 +27,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const IDEMPOTENCY_KEY: &str = "idempotency-key";
 const IDEMPOTENCY_REPLAYED: &str = "idempotency-replayed";
-// A valid JSON request stored as a JSON string needs at most twice its original
-// bytes for escaping. The headroom covers the fixed metadata and bounded origin.
 const PENDING_RECORD_LIMIT: usize = HTTP_BODY_LIMIT * 2 + CONTROL_BODY_LIMIT;
 const PENDING_ORIGIN_LIMIT: usize = 2048;
 
-/// One captured Core setting and the effective routing decision for this origin.
-/// Loopback stays direct even when the captured setting allows system proxies.
+/// Captured proxy setting and effective routing decision for an origin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProxyPolicy {
     use_system_proxy: bool,
@@ -62,7 +54,6 @@ impl ProxyPolicy {
     }
 }
 
-/// No caller-supplied HTTP client can weaken the transport's TLS or redirect policy.
 #[derive(Clone)]
 pub(crate) struct Transport {
     origin: Url,
@@ -77,7 +68,6 @@ impl fmt::Debug for Transport {
     }
 }
 
-/// Native-only, origin-bound credentials; never serialize this into a UI result.
 pub(crate) struct SyncSession {
     origin: Url,
     session: AuthSession,
@@ -127,7 +117,6 @@ impl Metadata {
 #[derive(Debug)]
 pub(crate) enum MetadataResult {
     Modified(Box<Metadata>),
-    /// The caller retains the same account's supplied cached metadata.
     NotModified,
 }
 
@@ -161,8 +150,7 @@ impl MutationMethod {
     }
 }
 
-/// Local persistence envelope, never an HTTP request. Cow borrows the original
-/// bytes when exporting; deserialization deliberately owns every string.
+/// Local persistence envelope for a prepared sync operation.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PendingRecord<'a> {
@@ -188,11 +176,7 @@ impl Validate for PendingRecord<'_> {
     }
 }
 
-/// Immutable retry material. Retain it before starting a mutation; durable
-/// pending-operation storage belongs to the native sync coordinator.
-///
-/// Never regenerate ciphertext, an operation ID, or an If-Match value because a
-/// request timed out. A missing receipt also does not prove a write failed.
+/// Immutable retry material for a prepared upload or delete operation.
 #[derive(Clone)]
 pub(crate) struct PreparedOperation {
     origin: Url,
@@ -220,8 +204,6 @@ impl fmt::Debug for PreparedOperation {
 impl PreparedOperation {
     pub(crate) fn from_pending_record(bytes: &[u8]) -> Result<Self> {
         let record: PendingRecord<'static> = parse_wire(bytes, PENDING_RECORD_LIMIT)?;
-        // The HTTP exception is compiled exclusively for the loopback unit tests;
-        // production records must have an HTTPS origin just like Transport::new.
         let origin = parse_origin(&record.origin, cfg!(test))?;
         let if_match = StrongEtag::parse(&record.if_match)?;
         let (expected_kind, expected_revision, expected_vault, expected_sha256) = match record
@@ -308,9 +290,7 @@ impl PreparedOperation {
             && base.checked_next().ok() == Some(self.expected_revision)
     }
 
-    /// Export retry material without credentials, filesystem access or network
-    /// access. The native coordinator owns durable storage and its lifecycle.
-    /// Body bytes are kept verbatim, including JSON whitespace and key ordering.
+    /// Serializes retry material verbatim for durable pending-operation storage.
     pub(crate) fn to_pending_record(&self) -> Result<Vec<u8>> {
         let body = std::str::from_utf8(&self.body)
             .map_err(|_| Error::InvalidWire("pending request encoding"))?;
@@ -344,7 +324,6 @@ impl PreparedOperation {
 #[derive(Debug)]
 pub(crate) struct MutationReceipt {
     pub(crate) receipt: OperationReceipt,
-    /// This confirms an earlier commit, never that its revision is still current.
     pub(crate) replayed: bool,
 }
 
@@ -352,13 +331,10 @@ pub(crate) struct MutationReceipt {
 pub(crate) enum OperationStatus {
     Committed(OperationReceipt),
     Pending(OperationPending),
-    /// Keep the original operation. It may still be in flight or have expired
-    /// from the server's receipt retention window.
     NotFound,
 }
 
 impl Transport {
-    /// Check capabilities without credentials before allowing authentication.
     pub(crate) async fn new(
         origin: &str,
         expected_github_client_id: &str,
@@ -446,9 +422,7 @@ impl Transport {
         })
     }
 
-    /// Static-token equivalent of `exchange`, for a self-hosted server that
-    /// bypasses GitHub OAuth. There is no pre-known expected account to check
-    /// against: the server's response is itself the identity assertion.
+    /// Exchanges a self-hosted static token for a SyncSession.
     pub(crate) async fn exchange_with_token(&self, static_token: &str) -> Result<SyncSession> {
         let response = send(
             self.request(Method::POST, "/v1/auth/token")
@@ -462,8 +436,6 @@ impl Transport {
         })
     }
 
-    /// Consume the local credential even when remote logout fails. A validated
-    /// 401 means the credential is already unusable and is treated as logged out.
     pub(crate) async fn revoke_session(&self, session: SyncSession) -> Result<()> {
         let response =
             send(self.authenticated_request(&session, Method::DELETE, "/v1/auth/session")?).await?;
@@ -501,7 +473,6 @@ impl Transport {
             empty_response(response).await?;
             return Ok(MetadataResult::NotModified);
         }
-        // This route always represents empty/deleted state with a 200 DTO.
         if response.status() == StatusCode::NOT_FOUND {
             return Err(Error::InvalidResponse("metadata route unavailable"));
         }
@@ -545,8 +516,6 @@ impl Transport {
         Ok(snapshot)
     }
 
-    /// Active uploads also require their downloaded predecessor, because metadata
-    /// deliberately does not expose the KDF salt that must stay in its key epoch.
     pub(crate) fn prepare_upload(
         &self,
         session: &SyncSession,
@@ -648,10 +617,7 @@ impl Transport {
         })
     }
 
-    /// Recover an already prepared operation after a restart. This performs only
-    /// local validation: current metadata must not replace the original CAS
-    /// precondition, and receipt retention/reconciliation belongs to the caller.
-    /// Expected receipt fields are derived from the validated original body.
+    /// Restores and validates a persisted pending operation after restart.
     pub(crate) fn restore_pending(
         &self,
         session: &SyncSession,
@@ -663,8 +629,6 @@ impl Transport {
         Ok(operation)
     }
 
-    /// Every error (including cancellation) leaves the borrowed operation intact.
-    /// The caller must reconcile it, never infer from an error that no commit occurred.
     pub(crate) async fn submit(
         &self,
         session: &SyncSession,
@@ -778,7 +742,6 @@ impl Transport {
         Ok(())
     }
 
-    /// Loopback HTTP exists only in unit tests, with the same redirect and body policy.
     #[cfg(test)]
     pub(crate) async fn for_test(origin: &str, expected_client_id: &str) -> Result<Self> {
         Self::for_test_with_proxy_policy(
@@ -815,8 +778,6 @@ fn client_builder(proxy_policy: ProxyPolicy) -> reqwest::ClientBuilder {
             .timeout(REQUEST_TIMEOUT)
             .pool_idle_timeout(Duration::from_secs(90))
             .user_agent(concat!("OpenLess/", env!("CARGO_PKG_VERSION")))
-            // Keep byte limits meaningful even if another workspace dependency enables
-            // reqwest compression features through Cargo feature unification.
             .no_gzip()
             .no_brotli()
             .no_deflate()
@@ -975,8 +936,6 @@ async fn bounded_body(mut response: Response, limit: usize) -> Result<Zeroizing<
             return Err(Error::PayloadTooLarge);
         }
     }
-    // Control responses can contain a sync token. Reserve their bounded capacity
-    // once so Vec growth does not leave an older allocation containing that token.
     let mut bytes = Zeroizing::new(Vec::with_capacity(limit.min(CONTROL_BODY_LIMIT)));
     while let Some(chunk) = response.chunk().await.map_err(|_| Error::Transport)? {
         if chunk.len() > limit.saturating_sub(bytes.len()) {
@@ -1008,8 +967,6 @@ async fn success_json<T: DeserializeOwned + Validate>(
 
 async fn empty_response(mut response: Response) -> Result<()> {
     private_response_headers(response.headers(), false)?;
-    // HTTP permits a 304 Content-Length to describe the full representation,
-    // even though the 304 itself has no body. Do not mistake it for payload.
     if response.status() == StatusCode::NOT_MODIFIED {
         response.headers_mut().remove(CONTENT_LENGTH);
     }
@@ -1444,8 +1401,6 @@ mod tests {
     async fn loopback_transport_records_policy_without_allowing_a_proxy() {
         for setting in [false, true] {
             let server = FakeServer::start(vec![caps_reply()]).await;
-            // Even a policy derived for a public origin is normalized to the
-            // actual constructor endpoint before client creation and recording.
             let transport = Transport::for_test_with_proxy_policy(
                 &server.origin,
                 CLIENT_ID,
@@ -1498,8 +1453,6 @@ mod tests {
             direct.origin.trim_start_matches("http://").parse().unwrap();
         let origin = format!("http://sync.invalid:{}", address.port());
         let policy = ProxyPolicy::for_origin(&origin, true);
-        // Apply the production policy after seeding the controlled proxy. The
-        // DNS override also keeps a faulty direct branch inside this fixture.
         let seeded = client_builder(ProxyPolicy::for_origin(&origin, false))
             .proxy(reqwest::Proxy::all(&proxy.origin).unwrap())
             .resolve("sync.invalid", address);
@@ -1562,8 +1515,6 @@ mod tests {
         assert_eq!(requests[1].path, "/v1/me/vault");
         assert!(!requests[1].headers.contains_key("x-sync-namespace"));
 
-        // A scope-aware server requires a new negotiated wire contract. Merely sending
-        // opaque bytes to this route would still replace the desktop's single vault.
         let mut extended = capabilities();
         extended["collections"] = json!(["confirmed-vocabulary-mode-style-references-v1"]);
         let server = FakeServer::start(vec![Reply::json("200 OK", extended)]).await;
@@ -2277,8 +2228,6 @@ mod tests {
                     )
                     .unwrap()
             };
-            // Simulate bytes produced by a previous client serializer. Restoring
-            // must not reserialize this valid, differently ordered/formatted JSON.
             let original_value: Value = serde_json::from_slice(operation.body_bytes()).unwrap();
             operation.body = format!(
                 "\n\t{}\n",
@@ -2383,7 +2332,6 @@ mod tests {
             transport.restore_pending(&other_account, &bytes),
             Err(Error::AccountMismatch)
         ));
-        // Restore is synchronous and performs no request at all.
         assert_eq!(server.finish().await.len(), 1);
     }
 

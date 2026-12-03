@@ -20,7 +20,6 @@ mod android_impl {
 
     fn device_arch() -> Result<&'static str, String> {
         crate::android::jni::android::with_android_env(|env, _context| {
-            // SUPPORTED_ABIS is a static field, not a method — call_static_method crashes.
             let abis_obj = env
                 .get_static_field("android/os/Build", "SUPPORTED_ABIS", "[Ljava/lang/String;")
                 .and_then(|value| value.l())

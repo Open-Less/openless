@@ -22,8 +22,6 @@ use crate::ports::TextStreamSink;
 pub const MODEL: &str = "gemini-3.5-transcribe-live";
 const CHUNK_BYTES: usize = 3_200;
 const MAX_AUDIO_BYTES: usize = 32_000 * 600;
-// AudioConsumer is synchronous: history retries replay a complete recording in one call.
-// Bound the queue by the model's audio limit, with room for a tail frame and stop marker.
 const QUEUE_FRAMES: usize = MAX_AUDIO_BYTES / CHUNK_BYTES + 2;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const FINISH_TIMEOUT: Duration = Duration::from_secs(15);
@@ -160,7 +158,6 @@ impl AudioConsumer for GeminiLiveASR {
         }
         audio.bytes += pcm.len();
         audio.silence &= pcm.iter().all(|byte| *byte == 0);
-        // Keep at most one incomplete frame outside the bounded worker queue.
         for chunk in pcm.chunks(CHUNK_BYTES) {
             audio.pending.extend_from_slice(chunk);
             if audio.pending.len() >= CHUNK_BYTES {
@@ -183,7 +180,6 @@ impl Drop for GeminiLiveASR {
     }
 }
 
-/// A dropped finish future must stop its detached worker even if the session is retained.
 struct CancelOnDrop(watch::Sender<Option<&'static str>>);
 
 impl Drop for CancelOnDrop {

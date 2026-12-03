@@ -55,7 +55,6 @@ export function InteractionProvider({
 export function useInteraction(scopeKey?: string | number) {
   const controller = useContext(Controller);
   if (!controller) throw new Error('useInteraction requires an InteractionProvider');
-  // A retained screen can end its interaction lifetime before React unmounts it.
   const scope = useMemo(() => controller.createScope(), [controller, scopeKey]);
   useLayoutEffect(() => {
     scope.activate();
@@ -64,7 +63,6 @@ export function useInteraction(scopeKey?: string | number) {
   return scope.interaction;
 }
 
-/** Non-blocking feedback; confirm, warn and openDialog remain modal APIs. */
 export function useToast(scopeKey?: string | number) {
   const { notify } = useInteraction(scopeKey);
   return useMemo(() => createToast(notify), [notify]);

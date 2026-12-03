@@ -4,9 +4,6 @@ function assert(condition: boolean, message: string) {
   if (!condition) throw new Error(message);
 }
 
-// Matches the backend Rust `polished.chars().count()` convention (Unicode scalar values):
-// ASCII / CJK count per character; emoji and supplementary-plane chars such as CJK Extension B
-// must not be double-counted as UTF-16 code units.
 assert(countCodePoints('') === 0, 'empty string should count 0');
 assert(countCodePoints('hello') === 5, 'ASCII code points');
 assert(countCodePoints('你好，世界') === 5, 'CJK code points');

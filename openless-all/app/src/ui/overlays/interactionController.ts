@@ -89,8 +89,6 @@ export function createInteractionController() {
   function supersedesReceipt(item: NotificationOptions, entry: NotificationOptions) {
     if (!isTransientSuccess(entry)) return false;
     if (isTransientSuccess(item)) return true;
-    // Starting another ordinary save retires the previous save receipt before
-    // insertion. It must not move under the new toast or hide other active jobs.
     return (
       item.state === 'saving' && !item.actionLabel && !item.progress && entry.state === 'saved'
     );

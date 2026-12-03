@@ -2,7 +2,6 @@ import { desktopGuideZhTW as desktopGuide } from './desktopGuide';
 import { siwcZhTW as siwc } from './siwc';
 import type { zhCN } from './zh-CN';
 
-// Traditional Chinese resources, sharing the same copy keys as the other seven locales.
 import { uiRefinementZhTW as uiRefinement } from './uiRefinement';
 import { experimentalAsrZhTW as experimentalAsr } from './experimentalAsr';
 import { askEntrySettingsZhTW as askEntrySettings } from './askEntrySettings';
@@ -984,13 +983,13 @@ export const zhTW: typeof zhCN = {
       },
       structured: {
         name: '清晰結構',
-        desc: '多個主題或步驟時，自動組織為分點列表。',
-        sample: '1. 主題一\na. 要點\nb. 要點\n2. 主題二\na. 要點\nb. 要點',
+        desc: '融合「語修」完全結構化整理與 AI 程式輔助，精準糾錯並按標題與編號分層輸出。',
+        sample: '1. 核心目標與模組調整\n   (a) 拆分執行邏輯...\n   (b) 保留完整參數...',
       },
       formal: {
         name: '正式表達',
-        desc: '工作溝通和郵件場景，更專業更完整。',
-        sample: '郵件場景自動識別問候 / 落款；不引入空泛客套。',
+        desc: '融匯「語修」整理能力與正式書面風範，運用「您」「貴方」等敬語得體表達。',
+        sample: '運用「您」「貴方」「煩請」「敬請」等敬語規範表達，清晰彙報、禮貌得體。',
       },
     },
     pack: {
@@ -1009,7 +1008,7 @@ export const zhTW: typeof zhCN = {
       uploadIcon: '為「{{name}}」上傳 SVG 圖示',
       resetIcon: '還原預設圖示',
       iconSaved: '圖示已儲存',
-      iconInvalid: '請選擇不含外部資源的有效 SVG 圖示（最大 256 KB）。',
+      iconInvalid: '請選擇不含外部資源的有效 SVG 圖示（最大 256 KB）。',
       iconSaveFailed: '圖示儲存失敗，請再試一次。',
       selectionListTitle: '選區書面潤色風格',
       selectionListDesc:
@@ -1452,8 +1451,6 @@ export const zhTW: typeof zhCN = {
       microphoneDialogTitle: '麥克風',
       microphoneDialogDesc: '選擇能捕捉到您聲音的麥克風。如果指示條沒有移動，請嘗試其他麥克風。',
       microphoneMonitorError: '輸入電平監聽失敗：{{message}}',
-      macosVoiceIsolationTitle: '系統「語音隔離」已開啟，可能過濾人聲導致無聲；建議切為標準模式',
-      macosVoiceIsolationAction: '更改麥克風模式',
       capsuleLabel: '錄音膠囊',
       capsuleDesc: '錄音 / 轉寫時在螢幕底部顯示半透明膠囊。',
       capsuleTranscriptLabel: '顯示串流原文',
@@ -1487,8 +1484,9 @@ export const zhTW: typeof zhCN = {
         androidEffectsHint: '使用裝置提供的回聲消除、降噪和自動增益。',
         effectsActive: '本次錄音已啟用系統音效。',
         spectrum: '輸入／處理後頻譜',
-        spectrumHint: '比較錄音處理前後的頻譜。',
-        spectrumLegend: '灰色：輸入 · 彩色：處理後 · 20 Hz–24 kHz',
+        spectrumHint:
+          '比較錄音處理前後的頻譜。',
+        spectrumLegend: '灰色：輸入 · 彩色：處理後 · 20 Hz–24 kHz',
         spectrumWaiting: '等待錄音',
         presets: '均衡器預設',
         choosePreset: '選擇預設',
@@ -2614,7 +2612,7 @@ export const zhTW: typeof zhCN = {
     foundryPrepareModelSkipped: '模型已下載，跳過下載階段',
     foundryPrepareDone: '已完成',
     foundryPrepareWaiting: '等待中',
-    foundryApproxSizeMb: '約 {{mb}} MB',
+    foundryApproxSizeMb: '約 {{mb}} MB',
     foundryLanguageLabel: '識別語言',
     foundryLanguageAuto: '自動',
     foundryLanguageZh: '中文 zh',

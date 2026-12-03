@@ -7,10 +7,6 @@ export const WAVE_COMPLETE_SURGE_MS = 220;
 /** Brief fullness beat before the completed wave layer dissolves out. */
 export const WAVE_COMPLETE_FADE_DELAY_MS = 180;
 export const WAVE_COMPLETE_FADE_MS = 220;
-/**
- * Slight overshoot past 0% clears the sinusoidal wave trough (-3.5px inside the 116px pill)
- * so the capsule reads as genuinely 100% filled at completion.
- */
 export const WAVE_COMPLETE_TARGET_TRANSFORM = 'translate3d(4%, 0, 0)';
 
 export interface ProcessingWaveState {
@@ -33,10 +29,7 @@ export interface ProcessingWaveInput {
   reduced: boolean;
 }
 
-/**
- * Tracks whether the processing water wave should remain mounted for a completion
- * surge (`current% -> 100%`) instead of vanishing abruptly on `processing -> done`.
- */
+/** Advance processing water-wave state including completion surge on processing -> done. */
 export function nextProcessingWaveState(
   current: ProcessingWaveState,
   { state, sessionId, leaving, preview, reduced }: ProcessingWaveInput,
@@ -69,10 +62,7 @@ export function nextProcessingWaveState(
   };
 }
 
-/**
- * Per-character lens stagger synchronized with the fast-launch, decelerating water wave:
- * early characters peak rapidly (~250ms) and later characters decelerate smoothly (~1.2s).
- */
+/** Compute decelerating per-character lens stagger delay in milliseconds. */
 export function lensCharDelayMs(index: number, total: number): number {
   const lastIndex = Math.max(1, total - 1);
   const progress = Math.min(1, Math.max(0, index / lastIndex));

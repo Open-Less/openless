@@ -4,7 +4,6 @@ use tokio_tungstenite::tungstenite::handshake::server::{
     Callback, ErrorResponse, Request, Response,
 };
 
-/// Inspect upgrade headers using the handshake callback's fixed response signature.
 struct CheckUpgradeRequest;
 
 impl Callback for CheckUpgradeRequest {
@@ -134,7 +133,6 @@ async fn redirect_is_not_followed_or_allowed_to_expose_credentials() {
     server.await.unwrap();
 }
 
-/// Inspect the upgrade request without depending on an HTTP server framework.
 async fn read_headers(stream: &mut TcpStream) -> String {
     let mut bytes = Vec::new();
     let mut buffer = [0; 1_024];

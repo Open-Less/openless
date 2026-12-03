@@ -5,14 +5,7 @@ import type {
   CapsuleStyleMenuRequest,
 } from '../../api/contracts';
 
-/**
- * Session-bound lifecycle shared by the capsule's language and style pickers.
- *
- * The native capsule owns one temporary headroom reservation per recording
- * session (`set_capsule_language_menu` / `set_capsule_style_menu`). This
- * controller is the only place which reserves, queues and releases it, so every
- * picker gets the same ordering, abort and session-invalidation guarantees.
- */
+/** Session-bound headroom and input controller shared by capsule language and style pickers. */
 
 export interface CapsulePickerTarget {
   sessionId: string;
@@ -34,15 +27,10 @@ export interface CapsulePickerDeps {
     owner: CapsulePickerOwner,
     nativeOwner?: CapsuleStyleMenuOwner,
   ) => Promise<CapsuleStyleMenuOwner | void>;
-  /** Whether a native host owns the geometry; the browser preview has none. */
   native: boolean;
-  /** Resolves once the anchor and viewport can hold the popup. */
   waitForGeometry: (signal: AbortSignal) => Promise<void>;
-  /** Mirrors the mounted state into the renderer. */
   onOpenChange: (open: boolean) => void;
-  /** An opening request failed while it was still the current one. */
   onFailure: () => void;
-  /** The host discarded this particular style request or owner. */
   onStaleStyleRequest?: (request: CapsuleStyleMenuRequest) => void;
 }
 
@@ -69,7 +57,6 @@ export class CapsulePickerMenu {
     return owner?.kind === kind && owner.sessionId === sessionId && owner.requestId === requestId;
   }
 
-  /** The session whose popup is open or still animating out. */
   sessionForChoice(kind: CapsulePickerKind) {
     const owner = this.reservation ?? this.exiting;
     return owner?.kind === kind ? owner.sessionId : undefined;
@@ -92,8 +79,6 @@ export class CapsulePickerMenu {
     if (input.receiveKey) {
       input.receiveKey(event);
     } else if (input.keys.length < 64) {
-      // The host can route keys as soon as it reserves geometry, before the
-      // response returns or React has mounted the list.
       input.keys.push(event);
     }
   }
@@ -136,8 +121,6 @@ export class CapsulePickerMenu {
       return;
     }
     if (previous) this.close(previous.kind);
-    // The host shares one reservation for both pickers. Release the old owner
-    // before reserving for a different picker or opening in the same session again.
     if (this.exiting) this.release(this.exiting);
     const owner: Reservation = {
       ...request,
@@ -187,17 +170,14 @@ export class CapsulePickerMenu {
     this.reservation = undefined;
     owner.abort.abort();
     owner.deps.onOpenChange(false);
-    // The style popup has no exit animation and must release native keys immediately.
     if (owner.mounted && kind === 'language') this.exiting = owner;
     else this.release(owner);
   }
 
-  /** Base UI finished its exit transition; the native headroom can be restored. */
   openChangeComplete(kind: CapsulePickerKind, next: boolean) {
     if (!next && this.exiting?.kind === kind) this.release(this.exiting);
   }
 
-  /** Escape before the popup mounted; once mounted, Base UI owns it. */
   handleKeydown(
     kind: CapsulePickerKind,
     event: { key: string; isComposing?: boolean; preventDefault: () => void },
@@ -240,8 +220,6 @@ export class CapsulePickerMenu {
 
   private discardStaleStyleReservation(owner: Reservation, error: unknown): boolean {
     if (owner.kind !== 'style') return false;
-    // Tauri's Result<_, String> rejects with a bare code. Use a structured
-    // code if present, and compare both forms exactly.
     const code =
       typeof error === 'object' && error !== null && 'code' in error
         ? error.code
@@ -251,8 +229,6 @@ export class CapsulePickerMenu {
     if (code !== 'capsule_style_request_stale' && code !== 'capsule_style_menu_reservation_stale') {
       return false;
     }
-    // The host owns any rollback. This also prevents an already queued close
-    // for a superseded reservation from issuing a native write.
     owner.nativeWriteStarted = false;
     if (this.reservation === owner) this.close('style');
     if (owner.requestId !== undefined) {

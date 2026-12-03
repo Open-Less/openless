@@ -8,30 +8,6 @@ pub mod android {
     use jni::JNIEnv;
     use jni::JavaVM;
 
-    // Registered from OpenLessRuntimeService.onCreate() (replaced, not just
-    // set-once) and cleared from its onDestroy(). A GlobalRef stays valid
-    // for its registrant's *entire* lifecycle. Previously registered from
-    // OpenLessBackendWarmupActivity instead — a real Context, but one that
-    // spends nearly all its life backgrounded via moveTaskToBack() and can
-    // be reclaimed by the OS at any point during that, which eventually
-    // reproduced a milder version of the same failure mode as the two
-    // alternatives already ruled out before either of them:
-    //   - ndk_context::android_context() is populated exactly once per
-    //     process (see mobile_runtime::initialize_android_ndk_context_for_audio(),
-    //     needed only so cpal can find *a* context) and goes stale once
-    //     that first Activity is destroyed and a new one takes over in the
-    //     same process, causing Android's CheckJNI to hard-abort the whole
-    //     process on the next JNI call through it ("invalid global
-    //     reference") — confirmed via an on-device tombstone.
-    //   - tao::platform::android::prelude::main_android_context() is a
-    //     *live* lookup, but tao only keeps an Activity in that map while
-    //     it's resumed/foregrounded — empty the moment this Activity
-    //     backgrounds itself, which made every notify_capsule_state() call
-    //     fail (silently dropping dictation/waveform status updates)
-    //     during completely ordinary, crash-free operation.
-    // A foreground Service that starts/stops in lockstep with the IME being
-    // active doesn't have either problem: it's never "backgrounded" the way
-    // an Activity is, and the OS is far less eager to reclaim it.
     static ACTIVE_CONTEXT: Mutex<Option<(JavaVM, GlobalRef)>> = Mutex::new(None);
 
     pub fn register_active_activity(env: &mut JNIEnv, activity: &JObject) -> Result<(), String> {
@@ -45,9 +21,7 @@ pub mod android {
         Ok(())
     }
 
-    /// Only clears the slot if it still holds `activity` — guards against a
-    /// stray/late onDestroy() (e.g. from a superseded instance) wiping out
-    /// a newer Activity's just-registered context.
+    /// Clears the active context slot only if it still holds `activity`.
     pub fn unregister_active_activity(env: &mut JNIEnv, activity: &JObject) {
         let mut guard = ACTIVE_CONTEXT.lock().unwrap();
         let same = guard
@@ -76,14 +50,6 @@ pub mod android {
         f(&mut env, context)
     }
 
-    /// Whether an Activity Context is currently registered. Exposed to
-    /// Kotlin so ensureBackendReady() can tell "backend running but no
-    /// Activity left to notify" apart from "backend actually cold" — the
-    /// former survives a long time on its own once the backend has started
-    /// once (this Activity backgrounding/dying doesn't stop the Rust side
-    /// running), but leaves every notify_capsule_state() call permanently
-    /// failing (dictation/waveform status updates silently dropped) until
-    /// something relaunches this Activity again.
     pub fn has_active_activity() -> bool {
         ACTIVE_CONTEXT.lock().unwrap().is_some()
     }
@@ -190,14 +156,7 @@ pub mod android {
         f(&mut env, &context)
     }
 
-    /// Returns the app-private files directory supplied by Android's Context.
     pub(crate) fn app_files_dir() -> Result<String, String> {
-        // The directory is fixed for the life of the process, so resolve it once.
-        // Tao only keeps an Activity registered while it is in the foreground:
-        // without this cache and the fallback below, every lookup failed while
-        // the IME ran with no Activity visible. That made the credential vault
-        // unreadable in the middle of a sync restore, which then stayed pending
-        // and left the write gate rejecting every later write.
         static FILES_DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         if let Some(path) = FILES_DIR.get() {
             return Ok(path.clone());
@@ -232,10 +191,6 @@ pub mod android {
             Ok(path)
         }
 
-        // Persistence initializes before mobile_runtime::setup initializes
-        // ndk-context, so use Tao's non-panicking activity registry first. The
-        // Context registered by the Application / runtime service returns the
-        // same directory and stays valid with no Activity in the foreground.
         let path = with_tao_android_env(files_dir).or_else(|tao_error| {
             with_android_env(files_dir).map_err(|fallback_error| {
                 format!("{tao_error}; registered Android Context fallback failed: {fallback_error}")
@@ -244,7 +199,6 @@ pub mod android {
         Ok(FILES_DIR.get_or_init(|| path).clone())
     }
 
-    /// Returns the app-private cache directory supplied by Android's Context.
     pub(crate) fn app_cache_dir() -> Result<String, String> {
         with_android_env(|env, context| {
             let directory = env
@@ -710,8 +664,7 @@ pub mod android {
             .map_err(|error| format!("read SDK_INT: {error}"))
     }
 
-    /// Reads the first plain-text entry currently in the clipboard, used to restore after paste.
-    /// Returns None on failure or an empty clipboard (no error, to avoid blocking the main flow).
+    /// Reads the first plain-text clipboard entry, or `None` if empty or unavailable.
     pub fn get_primary_clip_text(env: &mut JNIEnv, context: &JObject) -> Option<String> {
         let clipboard_name = jobject_str(env, "clipboard").ok()?;
         let clipboard = env
@@ -764,7 +717,6 @@ pub mod android {
             .ok()
     }
 
-    /// Writes the given text back to the clipboard, restoring the user's original content after accessibility paste.
     pub fn set_primary_clip_text(
         env: &mut JNIEnv,
         context: &JObject,
@@ -832,11 +784,7 @@ pub mod android {
         )
     }
 
-    /// Same as [`notify_overlay_bridge`], plus the optional capsule session id.
-    ///
-    /// The id-less 3-arg callback above stays as-is for compatibility. This overload
-    /// targets `OpenLessOverlayBridge.onCapsuleStateChangedWithSession`; a missing id is
-    /// sent as an empty string and normalised to null on the Kotlin side.
+    /// Notifies `OpenLessOverlayBridge.onCapsuleStateChangedWithSession` with an optional session id.
     pub fn notify_overlay_bridge_with_session<'local>(
         env: &mut JNIEnv<'local>,
         context: &JObject<'local>,
@@ -895,8 +843,7 @@ pub mod android {
         )
     }
 
-    /// Bring the single tracked Tauri host (WarmupActivity) to the front for
-    /// embedded mobile panels. Never starts bare MainActivity.
+    /// Brings the tracked Tauri host (`WarmupActivity`) to the front.
     pub fn open_qa_host<'local>(
         env: &mut JNIEnv<'local>,
         context: &JObject<'local>,
@@ -1111,7 +1058,6 @@ pub mod android {
         env: &mut JNIEnv<'local>,
         context: &JObject<'local>,
     ) -> Result<bool, String> {
-        // Read Settings.Secure directly — avoids Kotlin @JvmStatic drift on older APK dex.
         if settings_secure_get_int(env, context, "accessibility_enabled", 0)? != 1 {
             return Ok(false);
         }
@@ -1338,7 +1284,6 @@ pub mod android {
         })
     }
 
-    /// Write `bytes` to a SAF `content://` URI via Kotlin ContentResolver.
     pub fn write_content_uri(uri: &str, bytes: &[u8]) -> Result<(), String> {
         with_android_env(|env, context| {
             let class = load_context_class(env, context, "com.openless.app.OpenLessContentWriter")?;
@@ -1368,8 +1313,7 @@ pub mod android {
         })
     }
 
-    /// Write bytes to the user's public Downloads directory without opening
-    /// the Android document picker.
+    /// Writes bytes directly to the user's public Downloads directory.
     pub fn write_public_download(file_name: &str, bytes: &[u8]) -> Result<String, String> {
         with_android_env(|env, context| {
             let class = load_context_class(env, context, "com.openless.app.OpenLessContentWriter")?;

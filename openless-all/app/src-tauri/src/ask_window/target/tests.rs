@@ -192,8 +192,6 @@ mod live_ab {
 
     async fn selection(tracker: &TargetTracker, fixture: &Fixture, scope: u64) -> CapturedTarget {
         for _ in 0..20 {
-            // The same native capture request as submission, additionally pinned
-            // to our child process so even a foreground race cannot bind user text.
             let captured = tracker.capture_for(
                 Some(fixture.child.id()), Some(scope),
                 ContextAccess { app_metadata: true, surrounding_text: true }, None, CAPTURE_TIMEOUT,
@@ -222,9 +220,7 @@ mod live_ab {
         fixture.send("focusB").await;
         let b = selection(&tracker, &fixture, 1).await;
         assert_eq!(b.context.before.as_deref(), Some("B🙂 red "));
-        // A selection question reads B without any mutation.
         fixture.expect_text(A, B).await;
-        // Move A's live caret after capture: insertion must restore the saved one.
         fixture.send("moveA").await;
         fixture.send("focusB").await;
         assert_eq!(tracker.deliver(&a.write_target.unwrap(), WriteOperation::Insert, "INSERT".into(),

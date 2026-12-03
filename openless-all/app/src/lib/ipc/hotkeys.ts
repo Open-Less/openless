@@ -97,7 +97,6 @@ export function setDictationHotkey(binding: ShortcutBinding | null): Promise<voi
   });
 }
 
-// binding = null disables the hotkey. Once the Tauri side persists, the settings page re-reads prefs immediately.
 export function setSelectionPolishHotkey(binding: ShortcutBinding | null): Promise<void> {
   return invokeOrMock('set_selection_polish_hotkey', { binding }, () => {
     mockSetSettings({ ...mockSettings, selectionPolishHotkey: binding });
@@ -123,7 +122,6 @@ export function setSkipAutoStyleHotkey(binding: ShortcutBinding | null): Promise
   });
 }
 
-// binding = null disables (clears the global key).
 export function setSwitchStyleHotkey(binding: ShortcutBinding | null): Promise<void> {
   return invokeOrMock('set_switch_style_hotkey', { binding }, () => undefined);
 }
@@ -139,7 +137,6 @@ export function setQuickNoteHotkey(binding: ShortcutBinding | null): Promise<voi
   });
 }
 
-// Style pack direct hotkeys: whole-table replacement (any frontend add/remove/change sends the full list, issue #759).
 export function setStylePackHotkeys(hotkeys: StylePackHotkey[]): Promise<void> {
   return invokeOrMock('set_style_pack_hotkeys', { hotkeys }, () => {
     mockSetSettings({ ...mockSettings, stylePackHotkeys: hotkeys });

@@ -5,18 +5,36 @@ use futures_util::future::BoxFuture;
 use openless_core::{
     AudioRecorder, BackendConfig, BackendDependencies, BackendError, BackendErrorCode,
     BackendRepositories, BackendServices, CredentialStore, DictationEngine, DictationEngineRouter,
-    MarketplaceConfig, OpenLessBackend, PipelineDictationEngine, PolishFailurePolicy,
-    ProviderService, SettingsRuntime, SharedAuxiliaryTextPolisher, SharedCloudTextPolisher,
-    SharedCloudTranscriptionEngine, SharedOmniDictationEngine, TextInserter, TextPolisher,
-    TextPolisherRouter, TranscriptionEngine, TranscriptionRouter, SHARED_CLOUD_ASR_PROVIDER_TYPES,
-    SHARED_CLOUD_LLM_PROVIDER_TYPES, SHARED_OMNI_PROVIDER_TYPES,
+    MarketplaceConfig, OpenLessBackend, PipelineDictationEngine, PlatformCapabilities,
+    PlatformProfile, PolishFailurePolicy, ProviderService, SettingsRuntime,
+    SharedAuxiliaryTextPolisher, SharedCloudTextPolisher, SharedCloudTranscriptionEngine,
+    SharedOmniDictationEngine, TextInserter, TextPolisher, TextPolisherRouter, TranscriptionEngine,
+    TranscriptionRouter, SHARED_CLOUD_ASR_PROVIDER_TYPES, SHARED_CLOUD_LLM_PROVIDER_TYPES,
+    SHARED_OMNI_PROVIDER_TYPES,
 };
 
 use crate::qa::LinuxQaRuntime;
 use crate::{
-    Fcitx5TextInserter, LinuxCpalRecorder, LinuxCredentialStore, LinuxHostActions,
-    LinuxPlatformApi, LinuxSelectionRuntime, LinuxSettingsRuntime,
+    Fcitx5TextInserter, LinuxCapabilitySnapshot, LinuxCpalRecorder, LinuxCredentialStore,
+    LinuxHostActions, LinuxPlatformApi, LinuxSelectionRuntime, LinuxSettingsRuntime,
 };
+
+/// Keep Linux preference, shortcut, ASR and activity rules independent of the
+/// build target and of temporary desktop/Fcitx5 availability. Only capabilities
+/// describe the current session; disabling QA's profile rule would discard its
+/// saved binding during preference decoding, sync restore and settings rebases.
+pub fn linux_platform_profile(capabilities: PlatformCapabilities) -> PlatformProfile {
+    PlatformProfile::linux().with_capabilities(capabilities)
+}
+
+/// Conservative, deterministic profile for headless hosts and fixtures. Live
+/// hosts pass their detected capabilities to [`linux_platform_profile`] after
+/// desktop integrations have started.
+pub fn default_linux_platform_profile() -> PlatformProfile {
+    linux_platform_profile(
+        LinuxCapabilitySnapshot::from_environment(None, None, false, false).capabilities,
+    )
+}
 
 pub struct LinuxBackendRuntime {
     pub backend: Arc<OpenLessBackend>,
@@ -86,8 +104,8 @@ impl LinuxBackendBuilder {
     ) -> Result<Self, BackendError> {
         let task_spawner: Arc<dyn openless_core::TaskSpawner> =
             Arc::new(LinuxTaskSpawner::capture_current()?);
-        config.platform.supports_local_asr = crate::local_asr::AVAILABLE;
-        config.platform.supports_local_qwen3_mlx = false;
+        config.platform_profile.capabilities.supports_local_asr = crate::local_asr::AVAILABLE;
+        config.platform_profile.capabilities.supports_local_qwen3_mlx = false;
         let usage_recorder = match openless_core::usage_ledger::UsageLedger::open(
             config.data_dir.join("service-usage.json"),
         ).and_then(|ledger| openless_core::usage_ledger::UsageRecorder::start_with_change_listener(
@@ -274,7 +292,10 @@ impl LinuxBackendBuilder {
             Some(spawner) => spawner,
             None => Arc::new(LinuxTaskSpawner::capture_current()?),
         };
-        let repositories = BackendRepositories::open(&self.config.data_dir)?;
+        let repositories = BackendRepositories::open_with_profile(
+            &self.config.data_dir,
+            &self.config.platform_profile,
+        )?;
         crate::dictation_references::initialize(&self.config.data_dir);
         let recordings_dir = self.config.data_dir.join("recordings");
         let recorder = self.recorder.unwrap_or_else(|| {
@@ -299,7 +320,7 @@ impl LinuxBackendBuilder {
         };
         let settings_runtime = self.settings_runtime.unwrap_or(default_settings_runtime);
         let mut services = self.services.unwrap_or_else(BackendServices::unsupported);
-        services.platform = Arc::new(LinuxPlatformApi::new(self.config.platform.clone()));
+        services.platform = Arc::new(LinuxPlatformApi::new(self.config.platform_capabilities().clone()));
         let host_actions = self
             .host_actions
             .unwrap_or_else(|| Arc::new(LinuxHostActions::default()));
@@ -394,6 +415,232 @@ mod tests {
     use super::*;
 
     #[test]
+    fn session_capabilities_preserve_linux_hotkey_shortcut_asr_and_activity_rules() {
+        let baseline = PlatformProfile::linux();
+        for (wayland, x11, session) in [
+            (None, Some(":0"), crate::LinuxDesktopSession::X11),
+            (
+                Some("wayland-0"),
+                Some(":0"),
+                crate::LinuxDesktopSession::Wayland,
+            ),
+            (None, None, crate::LinuxDesktopSession::Headless),
+            (Some("  "), Some(""), crate::LinuxDesktopSession::Headless),
+        ] {
+            for fcitx5_ready in [false, true] {
+                for tray_available in [false, true] {
+                    let snapshot = LinuxCapabilitySnapshot::from_environment(
+                        wayland,
+                        x11,
+                        fcitx5_ready,
+                        tray_available,
+                    );
+                    let profile = linux_platform_profile(snapshot.capabilities.clone());
+                    let desktop = session != crate::LinuxDesktopSession::Headless;
+                    assert_eq!(snapshot.session, session);
+                    assert_eq!(profile.capabilities, snapshot.capabilities);
+                    assert_eq!(profile.capabilities.platform, "linux");
+                    assert_eq!(
+                        profile.capabilities.supports_overlay,
+                        session == crate::LinuxDesktopSession::X11
+                    );
+                    assert_eq!(
+                        profile.capabilities.supports_tray,
+                        desktop && tray_available
+                    );
+                    assert_eq!(
+                        profile.capabilities.supports_desktop_hotkey,
+                        desktop && fcitx5_ready
+                    );
+                    assert_eq!(
+                        profile.capabilities.supports_ime_input,
+                        desktop && fcitx5_ready
+                    );
+                    assert_eq!(
+                        profile.capabilities.supports_local_asr,
+                        crate::local_asr::AVAILABLE
+                    );
+                    assert!(!profile.capabilities.supports_local_qwen3_mlx);
+                    assert!(!profile.capabilities.supports_auto_update);
+                    assert!(!profile.capabilities.supports_voice_edit);
+                    assert_eq!(profile.hotkeys, baseline.hotkeys);
+                    assert!(profile.hotkeys.supports_qa_hotkey);
+                    assert_eq!(profile.default_asr_provider, baseline.default_asr_provider);
+                    assert_eq!(
+                        profile.supports_sherpa_fallback,
+                        baseline.supports_sherpa_fallback
+                    );
+                    assert_eq!(profile.activity_apps_file, baseline.activity_apps_file);
+                    assert_eq!(
+                        profile.front_app_label_has_bundle_id,
+                        baseline.front_app_label_has_bundle_id
+                    );
+                    assert_eq!(
+                        profile.local_asr_storage_namespace,
+                        baseline.local_asr_storage_namespace
+                    );
+                    assert_eq!(
+                        profile.deprecated_preference_keys,
+                        baseline.deprecated_preference_keys
+                    );
+                    assert_eq!(
+                        profile.preference_extensions,
+                        baseline.preference_extensions
+                    );
+                    let rules = profile.shortcut_rules.as_ref();
+                    let expected = baseline.shortcut_rules.as_ref();
+                    assert_eq!(rules.cmd_maps_to_ctrl(), expected.cmd_maps_to_ctrl());
+                    assert_eq!(
+                        rules.supports_mac_dictation_key(),
+                        expected.supports_mac_dictation_key()
+                    );
+                    assert_eq!(
+                        rules.rejects_single_modifier_skip_auto_style(),
+                        expected.rejects_single_modifier_skip_auto_style()
+                    );
+                    assert_eq!(rules.legacy_fn_key_code(), expected.legacy_fn_key_code());
+                    assert_eq!(rules.cmd_display_label(), expected.cmd_display_label());
+                    assert_eq!(rules.alt_display_label(), expected.alt_display_label());
+                    assert_eq!(
+                        rules.app_shortcut_modifiers(),
+                        expected.app_shortcut_modifiers()
+                    );
+                }
+            }
+        }
+        let headless = default_linux_platform_profile();
+        assert_eq!(
+            headless.capabilities,
+            LinuxCapabilitySnapshot::from_environment(None, None, false, false).capabilities
+        );
+        assert_eq!(headless.hotkeys, baseline.hotkeys);
+    }
+
+    #[test]
+    fn qa_binding_survives_repository_reopen_sync_and_runtime_target_in_every_session() {
+        use openless_core::cloud_sync_e2ee_documents::{
+            export_snapshot, ui_preferences, DeviceProfileRecord, DocumentKind, ExportSnapshot,
+            Revision, SecretJson, SourceDevice,
+        };
+        use openless_core::{
+            HotkeyRuntimeTarget, PreferencesStore, ShortcutBinding, UserPreferences,
+        };
+
+        let binding = ShortcutBinding {
+            primary: "F9".into(),
+            modifiers: vec!["ctrl".into()],
+        };
+        for (wayland, x11) in [
+            (None, Some(":0")),
+            (Some("wayland-0"), Some(":0")),
+            (None, None),
+        ] {
+            for fcitx5_ready in [false, true] {
+                let profile = linux_platform_profile(
+                    LinuxCapabilitySnapshot::from_environment(wayland, x11, fcitx5_ready, false)
+                        .capabilities,
+                );
+                let data_dir = std::env::temp_dir()
+                    .join(format!("openless-linux-profile-{}", uuid::Uuid::new_v4()));
+                let repositories =
+                    BackendRepositories::open_with_profile(&data_dir, &profile).unwrap();
+                let preferences = Arc::clone(&repositories.preferences);
+                let mut saved = preferences.get();
+                assert!(
+                    saved.qa_hotkey.is_some(),
+                    "Linux defaults apply on every build target"
+                );
+                saved.qa_hotkey = Some(binding.clone());
+                preferences.set(saved).unwrap();
+                let reopened = PreferencesStore::open_with_profile(
+                    data_dir.join("preferences.json"),
+                    &profile,
+                )
+                .unwrap();
+                let loaded = reopened.get();
+                assert_eq!(loaded.qa_hotkey, Some(binding.clone()));
+                let backend = OpenLessBackend::new_with_repositories(
+                    BackendConfig {
+                        data_dir: data_dir.clone(),
+                        ..BackendConfig::for_profile(profile.clone())
+                    },
+                    BackendDependencies::unsupported(),
+                    repositories,
+                )
+                .unwrap();
+                for selected in [
+                    preferences.platform_profile(),
+                    reopened.platform_profile(),
+                    backend.platform_profile(),
+                ] {
+                    assert_eq!(selected.capabilities, profile.capabilities);
+                    assert_eq!(selected.hotkeys, profile.hotkeys);
+                    assert_eq!(
+                        HotkeyRuntimeTarget::from_preferences(&loaded, selected).qa,
+                        Some(binding.clone())
+                    );
+                }
+                assert_eq!(
+                    crate::patch_preferences(&loaded, &Default::default())
+                        .unwrap()
+                        .qa_hotkey,
+                    loaded.qa_hotkey
+                );
+
+                // Exercise the device-profile sync wire with the loaded binding,
+                // then decode it using the same profile as local persistence.
+                let mut sync_preferences = serde_json::json!({});
+                sync_preferences[concat!("qa", "Hotkey")] =
+                    serde_json::to_value(&loaded).unwrap()[concat!("qa", "Hotkey")].clone();
+                let exported = export_snapshot(ExportSnapshot {
+                    source_device: SourceDevice {
+                        id: "linux-profile-test".into(),
+                        os: "linux".into(),
+                        arch: "x86_64".into(),
+                        app_version: "1.0.0".into(),
+                    },
+                    exported_at: "2026-11-30T00:00:00Z".into(),
+                    generation: Revision::new(1),
+                    base_revision: Revision::new(0),
+                    preferences: SecretJson::new(sync_preferences),
+                    ui_preferences: ui_preferences("en", "medium"),
+                    channels: Vec::new(),
+                    provider_credentials: Vec::new(),
+                    dictionary: Vec::new(),
+                    vocabulary_presets: Vec::new(),
+                    corrections: Vec::new(),
+                    style_packs: Vec::new(),
+                    history: Vec::new(),
+                    activity: Vec::new(),
+                    window_positions: Vec::new(),
+                    retained_documents: Vec::new(),
+                    tombstones: Vec::new(),
+                })
+                .unwrap();
+                let device = exported
+                    .documents
+                    .documents()
+                    .documents
+                    .iter()
+                    .find(|document| document.kind == DocumentKind::DeviceProfile)
+                    .unwrap();
+                let synced: DeviceProfileRecord =
+                    serde_json::from_value(device.value.clone()).unwrap();
+                let restored = UserPreferences::decode_value_with_profile(
+                    synced.preferences.into_value(),
+                    &profile,
+                )
+                .unwrap();
+                assert_eq!(restored.qa_hotkey, loaded.qa_hotkey);
+                drop(backend);
+                drop(preferences);
+                drop(reopened);
+                std::fs::remove_dir_all(data_dir).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn builder_requires_an_executor_before_opening_stores() {
         let data_dir = std::env::temp_dir().join(format!(
             "openless-linux-executor-required-{}",
@@ -401,7 +648,7 @@ mod tests {
         ));
         let config = BackendConfig {
             data_dir: data_dir.clone(),
-            ..BackendConfig::default()
+            ..BackendConfig::for_profile(default_linux_platform_profile())
         };
         let error = LinuxBackendBuilder::from_shared_providers(config.clone())
             .err()
@@ -441,7 +688,7 @@ mod tests {
         let data_dir = std::env::temp_dir().join(format!("openless-usage-{}", uuid::Uuid::new_v4()));
         let (send, receive) = std::sync::mpsc::channel();
         let builder = LinuxBackendBuilder::from_shared_providers_with_usage_listener(
-            BackendConfig { data_dir: data_dir.clone(), ..Default::default() },
+            BackendConfig { data_dir: data_dir.clone(), ..BackendConfig::for_profile(default_linux_platform_profile()) },
             move || { let _ = send.send(()); },
         ).unwrap();
         let recorder = builder.services.as_ref().unwrap().usage_recorder.as_ref().unwrap().clone();
@@ -462,7 +709,7 @@ mod tests {
         ));
         let builder = LinuxBackendBuilder::from_shared_providers(BackendConfig {
             data_dir: data_dir.clone(),
-            ..BackendConfig::default()
+            ..BackendConfig::for_profile(default_linux_platform_profile())
         })
         .unwrap();
         let spawner = Arc::clone(builder.task_spawner.as_ref().unwrap());
@@ -492,9 +739,13 @@ mod tests {
             std::process::id(),
             uuid::Uuid::new_v4().simple()
         ));
+        let profile = linux_platform_profile(
+            LinuxCapabilitySnapshot::from_environment(Some("wayland-0"), Some(":0"), true, false)
+                .capabilities,
+        );
         let runtime = LinuxBackendBuilder::from_shared_providers(BackendConfig {
             data_dir: data_dir.clone(),
-            ..BackendConfig::default()
+            ..BackendConfig::for_profile(profile.clone())
         })
         .unwrap()
         .with_recorder(Arc::new(FixtureAudioRecorder::new(Vec::new(), Vec::new())))
@@ -505,6 +756,25 @@ mod tests {
         .unwrap();
 
         assert!(!runtime.backend.snapshot().running);
+        assert_eq!(
+            runtime.backend.platform_profile().capabilities,
+            profile.capabilities
+        );
+        assert_eq!(runtime.backend.platform_profile().hotkeys, profile.hotkeys);
+        assert_eq!(
+            runtime
+                .backend
+                .services()
+                .platform
+                .capabilities()
+                .await
+                .unwrap(),
+            profile.capabilities
+        );
+        assert_eq!(
+            runtime.backend.get_preferences().qa_hotkey,
+            openless_core::UserPreferences::default_for_profile(&profile).qa_hotkey
+        );
         assert!(!data_dir.join("credential-metadata.json").exists());
         let _ = std::fs::remove_dir_all(data_dir);
     }
@@ -518,7 +788,7 @@ mod tests {
         ));
         let builder = LinuxBackendBuilder::from_shared_providers(BackendConfig {
             data_dir: data_dir.clone(),
-            ..BackendConfig::default()
+            ..BackendConfig::for_profile(default_linux_platform_profile())
         })
         .unwrap();
 
@@ -538,7 +808,7 @@ mod tests {
         ));
         let runtime = LinuxBackendBuilder::from_shared_providers(BackendConfig {
             data_dir: data_dir.clone(),
-            ..BackendConfig::default()
+            ..BackendConfig::for_profile(default_linux_platform_profile())
         })
         .unwrap()
         .with_recorder(Arc::new(FixtureAudioRecorder::new(Vec::new(), Vec::new())))
@@ -566,7 +836,7 @@ mod tests {
         ));
         let runtime = LinuxBackendBuilder::from_shared_providers(BackendConfig {
             data_dir: data_dir.clone(),
-            ..BackendConfig::default()
+            ..BackendConfig::for_profile(default_linux_platform_profile())
         })?
         .build()?;
 
@@ -614,7 +884,7 @@ mod tests {
         let runtime = LinuxBackendBuilder::new(
             BackendConfig {
                 data_dir: data_dir.clone(),
-                ..BackendConfig::default()
+                ..BackendConfig::for_profile(default_linux_platform_profile())
             },
             Arc::new(transcription.clone()),
             Arc::new(FixtureTextPolisher::successful("fixture polished")),
@@ -651,7 +921,7 @@ mod tests {
             BackendConfig {
                 data_dir: data_dir.clone(),
                 locale: "en-US".into(),
-                ..BackendConfig::default()
+                ..BackendConfig::for_profile(default_linux_platform_profile())
             },
             Arc::new(FixtureTranscriptionEngine::successful("question", 20)),
             Arc::new(FixtureTextPolisher::successful("answer")),
@@ -734,7 +1004,7 @@ mod tests {
         ));
         let runtime = LinuxBackendBuilder::from_shared_providers(BackendConfig {
             data_dir: data_dir.clone(),
-            ..BackendConfig::default()
+            ..BackendConfig::for_profile(default_linux_platform_profile())
         })
         .unwrap()
         .build()

@@ -254,7 +254,6 @@ async fn assistant_http_loop_round_trips_time_and_calculation_before_final_answe
         "fixture-model",
     ));
     let mut model = PreparedModel::new("fixture".into(), Wire::Compatible(provider));
-    // The local fixture has this declared window; this does not label an unknown provider.
     model.capabilities.context_window = Some(128_000);
     let runtime = PersonalAssistant::new(AssistantDependencies {
         models: Arc::new(Factory(Arc::new(model))),

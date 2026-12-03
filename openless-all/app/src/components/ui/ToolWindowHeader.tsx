@@ -3,7 +3,6 @@ import { HeadingText } from '../../ui/layout/HeadingText';
 import { X } from 'lucide-react';
 import { Button } from '../../ui/controls/Button';
 
-/** Shared chrome for native utility windows; controls never become drag targets. */
 export function ToolWindowHeader({
   icon,
   title,

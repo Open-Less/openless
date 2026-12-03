@@ -1,9 +1,4 @@
 //! Local, text-free signals for conservative expression learning.
-//!
-//! The feature and safety model is informed by Type4Me's MIT-licensed
-//! ExpressionProfileStore and UserEditClassifier; see
-//! `app/public/licenses/type4me-LICENSE.txt`. The bounded rules below are an
-//! independent implementation, not a port of the Swift classifier.
 
 use regex::{Regex, RegexSet};
 use serde::{Deserialize, Serialize};
@@ -115,7 +110,6 @@ pub fn open_shared_expression_profile(path: PathBuf) -> SharedExpressionProfile 
 }
 
 impl ExpressionProfileStore {
-    /// Explicit user reset can recover an unreadable local profile.
     pub fn reset(path: PathBuf) -> Result<Self, crate::errors::BackendError> {
         crate::persistence::atomic_write(&path, br#"{"version":1,"evidence":[]}"#)?;
         Self::open(path)
@@ -343,8 +337,6 @@ impl ExpressionProfile {
 }
 
 pub fn prompt_instructions(directions: &[StableExpressionDirection]) -> Option<String> {
-    // Fixed feature order, no repeated or contradictory directives regardless
-    // of the caller's input order. Raw user phrases never enter this prompt.
     let mut canonical = std::collections::BTreeMap::new();
     for item in directions {
         if !matches!(item.direction, -1 | 1) {
@@ -431,8 +423,7 @@ pub(crate) fn contains_sensitive_text(text: &str) -> bool {
         || contains_sensitive_content(text)
 }
 
-/// Shared privacy gate for authorized document data. This does not impose an
-/// application-level limit on explicit selection text (#8).
+/// Check whether `text` matches known sensitive patterns.
 pub fn contains_sensitive_content(text: &str) -> bool {
     sensitive_patterns().is_match(&normalized(text))
 }
@@ -443,8 +434,7 @@ fn skeleton(text: &str) -> String {
         .collect()
 }
 
-/// Closed, reversible forms only. Free-form rewrites cannot provide safe style
-/// evidence without a semantic model and are deliberately rejected.
+/// Extract the normalized closed-form expression shape and counts.
 fn expression_form(text: &str) -> (String, usize, usize, usize) {
     let normalized = normalized(text);
     let (mut content, list_items) = without_list_markers(&normalized);
@@ -526,8 +516,7 @@ fn ends_in_terminal_punctuation(text: &str) -> usize {
     )
 }
 
-/// Accept only a narrow set of formatting edits while preserving symbols,
-/// question marks, content and Latin word boundaries.
+/// Derive an expression learning signal from a formatting edit.
 pub fn expression_signal(
     original: &str,
     edited: &str,
@@ -586,8 +575,7 @@ fn expression_signal_unbounded_minimum(
     Ok(signal)
 }
 
-/// Rebuild one edited insertion only when the source and surrounding context
-/// identify a unique location within the text that OpenLess actually inserted.
+/// Derive an expression learning signal from an observed insertion edit.
 pub fn signal_from_observed_edit(
     inserted: &str,
     edit: &crate::host_document::EditPair,

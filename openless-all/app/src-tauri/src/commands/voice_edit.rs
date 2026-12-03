@@ -1,8 +1,6 @@
 use super::CoordinatorState;
 
-/// Opens the desktop Voice Edit panel or asks Android's main WebView to show
-/// its embedded equivalent. The session starts only after the panel invokes
-/// `start_voice_edit_session`.
+/// Opens the Voice Edit panel (or notifies Android's WebView to show it).
 #[cfg(target_os = "windows")]
 #[tauri::command]
 pub async fn voice_edit_window_open(
@@ -13,8 +11,6 @@ pub async fn voice_edit_window_open(
         return Err("Voice Edit can only be opened from the main window".to_string());
     }
     let host = coord.tauri_host();
-    // Windows WebView2 creation deadlocks inside a synchronous IPC handler.
-    // The first open builds the panel, so it must leave the UI thread.
     tauri::async_runtime::spawn_blocking(move || host.show_voice_edit())
         .await
         .map_err(|error| format!("Voice Edit window task failed: {error}"))?

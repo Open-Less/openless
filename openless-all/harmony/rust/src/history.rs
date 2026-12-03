@@ -4,7 +4,6 @@ use openless_core::{DictationSession, HistorySource, SessionId};
 use serde_json::{json, Value};
 
 fn recording(host: &Host, args: &Value) -> Result<(DictationSession, Vec<u8>), String> {
-    // Canonicalize the UUID before constructing a sandbox path.
     let id: SessionId = serde_json::from_value(json!(required(args, "sessionId")?))
         .map_err(|_| "invalid session id")?;
     let entry = host
@@ -38,8 +37,6 @@ fn recording(host: &Host, args: &Value) -> Result<(DictationSession, Vec<u8>), S
 }
 
 fn validate_wav(wav: &[u8]) -> Result<(), String> {
-    // ExternalAudioRecorder writes this canonical PCM header. Reject altered
-    // formats rather than sending arbitrary file bytes to the ASR provider.
     if wav.len() <= 44
         || &wav[..4] != b"RIFF"
         || &wav[8..12] != b"WAVE"

@@ -102,9 +102,7 @@ pub enum SingleInstanceRole {
     Forwarded,
 }
 
-/// Linux single-instance Adapter with a private Unix socket for launcher intent
-/// forwarding. The primary process drains typed intents from its UI/runtime
-/// loop; secondary processes wait for an acknowledgement before exiting.
+/// Linux single-instance adapter with a Unix socket for launcher intent forwarding.
 pub struct SingleInstanceBroker {
     _guard: SingleInstanceGuard,
     intents: Arc<Mutex<VecDeque<LinuxLaunchIntent>>>,

@@ -82,29 +82,19 @@ export function addCorrectionRule(pattern: string, replacement: string): Promise
   }));
 }
 
-/** Check mark clicked on the card: add this word to the vocab list with the "auto-collected"
- *  flag. */
 export function acceptPendingCorrection(id: string): Promise<void> {
   return invokeOrMock('accept_pending_correction', { id }, () => undefined);
 }
 
-/** Cross clicked on the card: drop this item, recording nothing — there is no denylist. */
 export function rejectPendingCorrection(id: string): Promise<void> {
   return invokeOrMock('reject_pending_correction', { id }, () => undefined);
 }
 
-/** Dismiss on the configured deadline or the next dictation round. */
 export function dismissVocabSuggestions(): Promise<void> {
   return invokeOrMock('dismiss_vocab_suggestions', undefined, () => undefined);
 }
 
-/**
- * Put text into the clipboard.
- *
- * Goes through the backend rather than `navigator.clipboard`: the fallback card floats over
- * another app and the buttons deliberately do not steal focus, while an unfocused document calling
- * that API throws `Document is not focused`.
- */
+/** Write text to the system clipboard via backend IPC (works without document focus). */
 export function copyTextToClipboard(text: string): Promise<void> {
   if (isLinuxHost()) {
     if (window.__openlessCopyText) return window.__openlessCopyText(text);
@@ -115,12 +105,10 @@ export function copyTextToClipboard(text: string): Promise<void> {
   return invokeOrMock('copy_text_to_clipboard', { text }, () => undefined);
 }
 
-/** The insert-fallback card closed (user clicked close / TTL expired). */
 export function dismissInsertFallbackCard(): Promise<void> {
   return invokeOrMock('dismiss_insert_fallback_card', undefined, () => undefined);
 }
 
-/** Sync the card's real browser-wrapped height to the native shared window. */
 export function reportInsertFallbackCardHeight(
   presentationId: number,
   height: number,

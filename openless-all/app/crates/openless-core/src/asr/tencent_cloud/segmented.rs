@@ -1,13 +1,10 @@
-//! A dictation can span several Tencent sessions. Only the 60-second Hunyuan
-//! preview needs rotation; other Tencent engines keep a single connection.
+//! Rotates Tencent Cloud sessions for 60s-limited engines; others reuse one connection.
 use super::*;
 use futures_util::future::{AbortHandle, Abortable};
 
 const SEGMENT_TARGET_BYTES: usize = 45 * 32_000;
 const SEGMENT_MAX_BYTES: usize = 50 * 32_000;
 const SILENCE_BYTES: usize = 500 * 32;
-// Conservative amplitude gate, not a speech classifier. The hard limit also
-// handles continuous speech, background noise, and silence we fail to detect.
 const SILENCE_PEAK: u16 = 180;
 
 enum Input {
@@ -152,8 +149,6 @@ impl TencentCloudStreamingASR {
             prefix: String::new(),
         }));
         {
-            // Install cancellation before starting either handshake. Keep the
-            // final receiver and active session atomic with respect to cancel.
             let mut input = self.input.lock();
             if input.opened || self.shared.terminal.lock().is_some() {
                 return Err(TencentCloudASRError::ConnectionFailed);
@@ -172,8 +167,6 @@ impl TencentCloudStreamingASR {
         };
         if let Some(error) = error {
             self.shared.complete(Err(error.clone()));
-            // cancel may already have removed shared.active before the socket
-            // was installed; the local session still needs explicit cleanup.
             session.cancel();
             self.shared.stop_active();
             return Err(error);
@@ -181,8 +174,6 @@ impl TencentCloudStreamingASR {
         let (sender, receiver) = mpsc::unbounded_channel();
         let (abort, registration) = AbortHandle::new_pair();
         {
-            // Serialize startup with cancel so cancellation cannot leave a worker
-            // running or accept audio after the caller has discarded the session.
             let mut input = self.input.lock();
             if self.shared.terminal.lock().is_some() {
                 session.cancel();
@@ -235,8 +226,6 @@ impl TencentCloudStreamingASR {
                 .send(Input::Finish(done_tx))
                 .map_err(|_| self.shared.error())?;
         }
-        // Includes queued audio replay and all intermediate segment handshakes.
-        // Each socket write, handshake and final-result wait is separately bounded.
         done_rx.await.map_err(|_| self.shared.error())?
     }
 
@@ -296,8 +285,6 @@ impl AudioConsumer for TencentCloudStreamingASR {
         input.pending.extend_from_slice(pcm);
         let complete_bytes =
             input.pending.len() / TARGET_AUDIO_CHUNK_BYTES * TARGET_AUDIO_CHUNK_BYTES;
-        // Keep at most one incomplete frame; never drain from the front once per
-        // frame (history replay may supply hours of PCM in a single call).
         for frame in input.pending[..complete_bytes].chunks(TARGET_AUDIO_CHUNK_BYTES) {
             if sender.send(Input::Audio(frame.to_vec())).is_err() {
                 input.accepting = false;
@@ -334,8 +321,6 @@ async fn run(
     while let Some(input) = receiver.recv().await {
         match input {
             Input::Audio(audio) => {
-                // Delayed creation avoids an empty trailing connection when stop
-                // lands exactly on the segment boundary.
                 if active.is_none() {
                     let next = Arc::new(TencentCloudSession::with_endpoint(
                         credentials.clone(),
@@ -442,8 +427,6 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let mut voice_id = String::new();
-            // Tungstenite's Callback API requires an unboxed ErrorResponse;
-            // the mock cannot change that return type to satisfy this lint.
             #[allow(clippy::result_large_err)]
             let capture_voice_id = |request: &Request, response: Response| {
                 let url = url::Url::parse(&format!("ws://localhost{}", request.uri())).unwrap();
@@ -474,7 +457,6 @@ mod tests {
                             received.len() <= audio.len(),
                             "session exceeded its audio budget"
                         );
-                        // Index restarts at zero for every connection.
                         ws.send(Message::text(serde_json::json!({"code":0,"result":{"index":0,"slice_type":1,"voice_text_str":text}}).to_string())).await.unwrap();
                     }
                     Message::Text(end) => {
@@ -513,7 +495,6 @@ mod tests {
         let sink = Arc::new(super::super::super::TranscriptCapture::default());
         asr.set_partial_sink(sink.clone());
         asr.open_session().await.unwrap();
-        // Producer calls need not align with frames or even sample boundaries.
         for bytes in pcm.chunks(777) {
             asr.consume_pcm_chunk(bytes);
         }
@@ -630,8 +611,6 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             connected_tx.send(()).unwrap();
-            // Withhold the WebSocket upgrade response. Cancellation should drop
-            // the connection instead of waiting for CONNECT_TIMEOUT.
             let mut request = Vec::new();
             tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut request))
                 .await
@@ -661,8 +640,6 @@ mod tests {
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-            // Complete the WebSocket upgrade but withhold Tencent's code=0
-            // application handshake. Cancellation must close this socket too.
             connected_tx.send(()).unwrap();
             assert!(matches!(
                 tokio::time::timeout(Duration::from_secs(2), ws.next())
@@ -747,7 +724,6 @@ mod tests {
         let asr = client(endpoint, SEGMENT_MAX_BYTES, DEFAULT_MODEL);
         asr.open_session().await.unwrap();
         asr.consume_pcm_chunk(&pcm);
-        // Exercise the same whole-file replay shape used by retranscription.
         tokio::time::timeout(Duration::from_secs(90), asr.send_last_frame())
             .await
             .unwrap()
@@ -811,7 +787,6 @@ mod tests {
             let (stream, _) = listener.accept().await.unwrap();
             let mut next = tokio_tungstenite::accept_async(stream).await.unwrap();
             connected_tx.send(()).unwrap();
-            // Never send the application handshake; cancellation must interrupt it.
             assert!(matches!(
                 next.next().await,
                 Some(Ok(Message::Close(_))) | None | Some(Err(_))
@@ -851,7 +826,6 @@ mod tests {
                     ));
                     ws.send(Message::Text(r#"{"code":0,"result":{"index":0,"slice_type":2,"voice_text_str":"前段。"},"final":1}"#.into())).await.unwrap();
                 } else {
-                    // Notify only once the next session has received live audio.
                     rotated_tx.send(()).unwrap();
                     assert!(matches!(
                         ws.next().await.unwrap().unwrap(),
@@ -865,7 +839,6 @@ mod tests {
         let asr = client(endpoint, TARGET_AUDIO_CHUNK_BYTES, DEFAULT_MODEL);
         asr.open_session().await.unwrap();
         asr.consume_pcm_chunk(&vec![1; TARGET_AUDIO_CHUNK_BYTES]);
-        // Recording is still open when the first session is finalized.
         asr.consume_pcm_chunk(&vec![2; TARGET_AUDIO_CHUNK_BYTES]);
         tokio::time::timeout(Duration::from_secs(2), rotated_rx)
             .await

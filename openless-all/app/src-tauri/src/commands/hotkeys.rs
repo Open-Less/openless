@@ -41,7 +41,7 @@ pub fn set_translation_hotkey(
     let binding = binding.unwrap_or_else(ShortcutBinding::unassigned);
     let mut prefs = coord.backend().get_preferences();
     prefs.translation_hotkey = binding;
-    reject_hotkey_collisions(&prefs)?;
+    openless_core::reject_hotkey_collisions_with_rules(&prefs, coord.backend().platform_profile().shortcut_rules.as_ref())?;
     super::settings::persist_strict_settings(&coord, prefs)
 }
 
@@ -52,12 +52,10 @@ pub fn set_skip_auto_style_hotkey(
 ) -> Result<(), String> {
     let mut prefs = coord.backend().get_preferences();
     prefs.skip_auto_style_hotkey = binding.unwrap_or_else(ShortcutBinding::unassigned);
-    reject_hotkey_collisions(&prefs)?;
+    openless_core::reject_hotkey_collisions_with_rules(&prefs, coord.backend().platform_profile().shortcut_rules.as_ref())?;
     super::settings::persist_strict_settings(&coord, prefs)
 }
 
-/// Sets the "switch style" global hotkey. `binding == None` (frontend passes null) = disable:
-/// clears the binding and unregisters the global key.
 #[tauri::command]
 pub fn set_switch_style_hotkey(
     coord: CoordinatorState<'_>,
@@ -70,11 +68,10 @@ pub fn set_switch_style_hotkey(
     }
     let mut prefs = coord.backend().get_preferences();
     prefs.switch_style_hotkey = binding;
-    reject_hotkey_collisions(&prefs)?;
+    openless_core::reject_hotkey_collisions_with_rules(&prefs, coord.backend().platform_profile().shortcut_rules.as_ref())?;
     super::settings::persist_strict_settings(&coord, prefs)
 }
 
-/// Sets the "open app" global hotkey. `binding == None` (frontend passes null) = disable (same as above).
 #[tauri::command]
 pub fn set_open_app_hotkey(
     coord: CoordinatorState<'_>,
@@ -87,11 +84,10 @@ pub fn set_open_app_hotkey(
     }
     let mut prefs = coord.backend().get_preferences();
     prefs.open_app_hotkey = binding;
-    reject_hotkey_collisions(&prefs)?;
+    openless_core::reject_hotkey_collisions_with_rules(&prefs, coord.backend().platform_profile().shortcut_rules.as_ref())?;
     super::settings::persist_strict_settings(&coord, prefs)
 }
 
-/// Sets the standalone quick-note hotkey. None = disable.
 #[tauri::command]
 pub fn set_quick_note_hotkey(
     coord: CoordinatorState<'_>,
@@ -104,13 +100,11 @@ pub fn set_quick_note_hotkey(
     }
     let mut prefs = coord.backend().get_preferences();
     prefs.quick_note_hotkey = binding;
-    reject_hotkey_collisions(&prefs)?;
+    openless_core::reject_hotkey_collisions_with_rules(&prefs, coord.backend().platform_profile().shortcut_rules.as_ref())?;
     super::settings::persist_strict_settings(&coord, prefs)
 }
 
-/// Sets the Selection Polish global hotkey. Core produces an explicit effect target first; persistence happens
-/// only after Tauri registration succeeds, and on failure the old listener is restored per the receipt without
-/// writing prefs. Selection polish is a desktop (Windows-first) workflow; mobile does not register.
+/// Registers and persists the Selection Polish global hotkey.
 #[cfg(not(mobile))]
 #[tauri::command]
 pub fn set_selection_polish_hotkey(
@@ -124,20 +118,20 @@ pub fn set_selection_polish_hotkey(
     }
     let mut next = coord.backend().get_preferences();
     next.selection_polish_hotkey = binding;
-    reject_hotkey_collisions(&next)?;
+    openless_core::reject_hotkey_collisions_with_rules(&next, coord.backend().platform_profile().shortcut_rules.as_ref())?;
     super::settings::persist_strict_settings(&coord, next)
 }
 
-/// Replaces the whole style-pack direct-hotkey table (issue #759). The frontend sends the full list on any
-/// add/remove/edit; only after validation passes does it persist and hot-reload the global key registrations;
-/// on failure the old bindings are kept as-is.
+/// Validates, persists, and hot-reloads the style-pack direct-hotkey table.
 #[tauri::command]
 pub fn set_style_pack_hotkeys(
     coord: CoordinatorState<'_>,
     hotkeys: Vec<StylePackHotkey>,
 ) -> Result<(), String> {
     let mut preferences = coord.backend().get_preferences();
-    reject_style_pack_hotkey_conflicts(&hotkeys, &preferences)?;
+    openless_core::reject_style_pack_hotkey_conflicts_with_rules(
+        &hotkeys, &preferences, coord.backend().platform_profile().shortcut_rules.as_ref(),
+    )?;
     preferences.style_pack_hotkeys = hotkeys;
     super::settings::persist_strict_settings(&coord, preferences)
 }
@@ -152,7 +146,6 @@ pub fn validate_combo_hotkey(binding: ComboBinding) -> Result<(), String> {
     crate::combo_hotkey::validate_binding(&shortcut).map_err(|e| e.to_string())
 }
 
-/// Sets the custom recording combo key and hot-swaps the monitor.
 #[tauri::command]
 pub async fn set_combo_hotkey(
     coord: CoordinatorState<'_>,
@@ -194,7 +187,6 @@ mod tests {
             coding_agent_voice_hotkey: Some(lc.clone()),
             ..Default::default()
         };
-        // Baseline: all distinct → passes.
         assert!(reject_hotkey_collisions(&prefs).is_ok());
 
         prefs.dictation_hotkey = lc.clone();
@@ -217,7 +209,6 @@ mod tests {
         assert!(reject_hotkey_collisions(&prefs).is_err());
         prefs.open_app_hotkey = Some(key("E"));
 
-        // After resetting, all distinct again → passes.
         assert!(reject_hotkey_collisions(&prefs).is_ok());
     }
 
@@ -237,7 +228,6 @@ mod tests {
             dictation_hotkey: key("A"),
             ..Default::default()
         };
-        // Baseline: two different packs, different keys → passes.
         assert!(reject_style_pack_hotkey_conflicts(
             &[
                 style_hotkey("builtin.raw", "1"),
@@ -246,7 +236,6 @@ mod tests {
             &prefs,
         )
         .is_ok());
-        // Same pack bound twice → rejected.
         assert!(reject_style_pack_hotkey_conflicts(
             &[
                 style_hotkey("builtin.raw", "1"),
@@ -255,7 +244,6 @@ mod tests {
             &prefs,
         )
         .is_err());
-        // Two entries bound to the same key → rejected.
         assert!(reject_style_pack_hotkey_conflicts(
             &[
                 style_hotkey("builtin.raw", "1"),
@@ -264,9 +252,7 @@ mod tests {
             &prefs,
         )
         .is_err());
-        // Empty pack_id → rejected.
         assert!(reject_style_pack_hotkey_conflicts(&[style_hotkey("", "1")], &prefs).is_err());
-        // Overlaps the dictation key → rejected.
         let clash = StylePackHotkey {
             pack_id: "builtin.raw".into(),
             binding: key("A"),

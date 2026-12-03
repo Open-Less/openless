@@ -1,11 +1,4 @@
-// Model settings page (2.0): download and management dashboard for local ASR models.
-// Covers three local engines: Qwen3 (macOS) / Foundry Local + sherpa-onnx (Windows).
-//
-// Local ASR no longer has an "enable toggle" — activation is decided by the ASR speech
-// transcription provider under Services → AI Providers: picking a local model provider uses the
-// local engine (same idea as Apple Speech). This page is the model catalog and management
-// (download / delete / clean leftovers / test / mirror source); switching the model in use
-// happens in the channel editor's LocalModelPicker.
+// Local ASR model catalog and management dashboard.
 
 import { useEffect, useState } from 'react';
 import type { PlatformCapabilities } from '../../../api/contracts';
@@ -88,9 +81,6 @@ export function LocalModelsSection() {
           title={t('emptyStates.noAccess.localModelsUnsupportedTitle')}
         />
       ) : (
-        /* Model catalog / management dashboard (model selection · download · cleanup · delete · test · mirror source).
-           Usage entry: pick a local provider under "AI Providers → ASR speech transcription",
-           then switch the model in use via the LocalModelPicker in the channel editor. */
         <>
           {/* Cloud ASR keeps the job; the local model only steps in when a cloud
               call fails (weak or no network, exhausted quota). */}

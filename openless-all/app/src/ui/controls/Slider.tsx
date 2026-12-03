@@ -13,7 +13,6 @@ export interface SliderProps<Value extends SliderValue = number> extends Omit<
   BaseSlider.Root.Props<Value>,
   'children' | 'className' | 'style' | 'onValueChange' | 'onValueCommitted'
 > {
-  /** Every thumb receives this accessible name, or a name from thumbLabels. */
   'aria-label': string;
   thumbLabels?: readonly string[];
   onValueChange?: (value: Value) => void;
@@ -42,7 +41,6 @@ function useSliderValue<Value extends SliderValue>(
   return [current, change] as const;
 }
 
-/** Base UI owns pointer capture, native inputs, keyboard handling and commit timing. */
 export function Slider<Value extends SliderValue = number>({
   value,
   defaultValue,
@@ -243,7 +241,6 @@ export function StepperSlider({
 }
 
 export interface DistributionSliderProps extends SliderProps<readonly number[]> {
-  /** Equal-width, caller-supplied counts over [min, max]. No sample data is fabricated. */
   bins?: readonly number[];
   inputLabels?: readonly [string, string];
 }

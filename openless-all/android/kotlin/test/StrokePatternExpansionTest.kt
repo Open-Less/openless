@@ -4,7 +4,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** `*` must stand for any stroke, including past what used to be the 25th expansion. */
 class StrokePatternExpansionTest {
     private val keys = listOf('h', 's', 'p', 'n', 'z')
 
@@ -24,29 +23,18 @@ class StrokePatternExpansionTest {
                 codes.all { code -> code.length == wildcards && code.all { it in keys } },
             )
         }
-        // A mid-pattern wildcard keeps its neighbours untouched.
         assertEquals(
             setOf("hhs", "hss", "hps", "hns", "hzs"),
             expandStrokePattern("h*s").toSet(),
         )
     }
 
-    /**
-     * Reported in review: `***phhspnpphs` used to stop after 25 codes, all with
-     * `h` substituted for the first wildcard, so `新` (`nhnphhspnpphs`) was never
-     * queried even though it is one of the few matching entries.
-     */
     @Test fun threeWildcardsStillReachTheOnlyMatch() {
         val codes = expandStrokePattern("***phhspnpphs")
         assertEquals(125, codes.size)
         assertTrue("expansion dropped the only match for 新", "nhnphhspnpphs" in codes)
     }
 
-    /**
-     * Beyond four wildcards the product is too large to enumerate, so the query is
-     * sampled — but every position must still vary instead of turning trailing
-     * wildcards into one fixed stroke.
-     */
     @Test fun manyWildcardsNeverPinPositionToAStroke() {
         for (wildcards in 5..8) {
             val codes = expandStrokePattern("*".repeat(wildcards))

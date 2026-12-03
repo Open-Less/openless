@@ -219,7 +219,6 @@ export function publishReleaseAssets({
     throw new Error(`No publishable release assets found under ${artifactsDir}`);
   }
 
-  // Sign Android release APKs with minisign if not yet signed
   const stagedNames = existsSync(resolvedStage) ? readdirSync(resolvedStage) : [];
   const unsignedApks = stagedNames
     .filter((n) => n.endsWith('.apk') && !existsSync(join(resolvedStage, `${n}.sig`)))
@@ -229,7 +228,6 @@ export function publishReleaseAssets({
     signAndroidApks(unsignedApks, { dryRun, env });
   }
 
-  // Generate CDN updater manifests for every present updater target
   if (!dryRun && env.TAURI_SIGNING_PRIVATE_KEY) {
     const currentNames = readdirSync(resolvedStage);
     const versionMatch =
@@ -273,7 +271,6 @@ export function publishReleaseAssets({
     return { stagedCount };
   }
 
-  // Verify draft status & load any existing signature index (for partial repairs)
   const release = readGithubRelease(tag, repository, env);
   if (!release) {
     throw new Error(`Draft release ${tag} does not exist. Run "release prepare" first.`);

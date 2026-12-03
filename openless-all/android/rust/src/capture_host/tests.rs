@@ -189,8 +189,6 @@ fn worker_effect_cannot_retarget_a_new_overlay_root() {
 fn queued_worker_effect_is_fenced_before_async_admission_cancel_runs() {
     let (h, args) = bound_operation();
     assert!(h.owned_session(&args).is_ok());
-    // This fixture has no backend, so enqueue fails after the identity fence;
-    // queued data effects must still be rejected rather than racing the cancel.
     let _ = h.control(&op(args.clone(), "cancel_admission"));
     assert!(h.owned_session(&args).is_err());
 }

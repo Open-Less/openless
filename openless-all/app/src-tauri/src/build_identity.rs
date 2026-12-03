@@ -3,7 +3,6 @@ pub(crate) const DIRECTORY: &str = "OpenLess";
 pub(crate) const BUNDLE_ID: &str = "com.openless.app";
 pub(crate) const SIWC_SERVICE: &str = "com.openless.app.siwc";
 
-// Temporary product hold. Keep native window, shortcut and request gates aligned.
 pub(crate) fn ask_anything_available() -> bool {
     ask_anything_available_for_version(
         env!("CARGO_PKG_VERSION_PRE"),
@@ -19,6 +18,20 @@ pub(crate) fn ask_anything_available_for_version(_prerelease: &str, _build: &str
 
 pub(crate) fn platform_capabilities() -> openless_core::PlatformCapabilities {
     openless_core::PlatformCapabilities::current()
+}
+
+pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
+    #[cfg(target_os = "macos")]
+    let profile = openless_core::PlatformProfile::macos(false);
+    #[cfg(target_os = "windows")]
+    let profile = openless_core::PlatformProfile::windows();
+    #[cfg(target_os = "android")]
+    let profile = openless_core::PlatformProfile::android(cfg!(target_arch = "aarch64"));
+    #[cfg(target_os = "ios")]
+    let profile = openless_core::PlatformProfile::ios();
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android", target_os = "ios")))]
+    let profile = openless_core::PlatformProfile::linux();
+    profile.with_capabilities(platform_capabilities())
 }
 
 #[cfg(test)]

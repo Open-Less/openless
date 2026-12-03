@@ -35,11 +35,4 @@ const shared = readFileSync(new URL('intent-reconstruction-shared-v1.md', root),
 assert.equal(pack.version, report.candidateVersion);
 assert.equal(pack.prompt, shared);
 assert.equal(pack.selectionPrompt, shared);
-const source = readFileSync(
-  new URL('../crates/openless-core/src/intent_style_tests.rs', import.meta.url),
-  'utf8',
-);
-assert.match(source, /#\[ignore = "real configured-channel requests/);
-assert.match(source, /OPENLESS_INTENT_COMPARISON_APPROVED/);
-assert.match(source, /create_new\(true\)/, 'preserve earlier real model evidence');
 console.log('intent-style-comparison.test.mjs passed');

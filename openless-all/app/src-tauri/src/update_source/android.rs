@@ -62,7 +62,6 @@ fn allowed_request(url: &Url, redirected: bool) -> bool {
     }
 }
 
-/// Preserve the shared proxy/TLS policy while checking every redirect before sending it.
 async fn update_get(
     mut url: Url,
     budget: Duration,
@@ -213,7 +212,6 @@ fn tag_version(tag: &str, channel: UpdateChannel) -> Option<semver::Version> {
     matches.then_some(version)
 }
 
-/// Filename metadata is authenticated only when the APK's minisign verification succeeds.
 pub(crate) fn android_signature_version(
     signature: &str,
     artifact_name: &str,
@@ -458,7 +456,6 @@ where
         let Some((name, url, sig_url)) = web_artifact(&page, tag, arch) else {
             continue;
         };
-        // Once a matching pair exists, a transport or metadata failure cannot downgrade it.
         let full_version = artifact_version(&name, arch)
             .ok_or("invalid APK asset version")?
             .to_string();
