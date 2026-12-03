@@ -4,11 +4,29 @@ on:
     inputs:
       platform:
         type: choice
-        options: [linux, windows]
+        options: [linux, windows, inputs]
         default: linux
 permissions:
   contents: read
 jobs:
+  inputs:
+    if: inputs.platform == 'inputs'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: eed0044a174fc8476718c0a4fb3fe10d7f9bff99
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3
+      - shell: bash
+        run: |
+          set -euo pipefail
+          for os in windows macos; do
+            PLATFORM="$os" node .github/actions/build-capsule/inputs.mjs | tr '\0' '\n' > "$RUNNER_TEMP/inputs"
+            grep -F "openless-all/$os/native-capsule/Cargo.lock" "$RUNNER_TEMP/inputs"
+            grep -F 'openless-all/app/crates/openless-capsule/src/lib.rs' "$RUNNER_TEMP/inputs"
+            if grep -F 'openless-all/app/crates/openless-core/src/' "$RUNNER_TEMP/inputs"; then exit 1; fi
+          done
   linux:
     if: inputs.platform == 'linux'
     uses: ./.github/workflows/linux-packages.yml
