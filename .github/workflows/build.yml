@@ -41,17 +41,24 @@ jobs:
           adb shell input keyevent 82
           adb logcat -c
           activity=$(adb shell cmd package resolve-activity --brief com.openless.app | tr -d '\r' | tail -1)
-          adb shell am start -W -n "$activity" | tee "$RUNNER_TEMP/start"
+          adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$activity" | tee "$RUNNER_TEMP/start"
           grep -Fq 'Status: ok' "$RUNNER_TEMP/start"
           if grep -F 'RequestIgnoreBatteryOptimizations' "$RUNNER_TEMP/start" >/dev/null; then
             adb shell input keyevent KEYCODE_BACK
+            adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$activity"
           fi
           for attempt in {1..15}; do
             adb shell uiautomator dump /sdcard/screen.xml >/dev/null
             if adb shell cat /sdcard/screen.xml | grep -F 'android.webkit.WebView' >/dev/null; then break; fi
             sleep 2
           done
-          adb shell cat /sdcard/screen.xml | grep -F 'android.webkit.WebView' >/dev/null
+          adb shell cat /sdcard/screen.xml > "$RUNNER_TEMP/screen.xml"
+          adb logcat -d -s OpenLessBackendWarmupActivity:I AndroidRuntime:E | tail -80
+          if ! grep -F 'android.webkit.WebView' "$RUNNER_TEMP/screen.xml" >/dev/null; then
+            adb shell dumpsys activity activities | grep -E 'ResumedActivity|topResumedActivity' || true
+            cat "$RUNNER_TEMP/screen.xml"
+            exit 1
+          fi
           adb shell pidof com.openless.app
           adb logcat -d -b crash > "$RUNNER_TEMP/crashes"
           if grep -E 'Process: com\.openless\.app|Cmdline: com\.openless\.app' "$RUNNER_TEMP/crashes"; then exit 1; fi
