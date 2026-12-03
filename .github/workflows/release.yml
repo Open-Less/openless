@@ -6,7 +6,7 @@ name: Release
 # 2. Packages invokes build.yml (mode=release, smoke=true, read-only permissions)
 #    OR promotes already-verified artifacts from an existing Build run on the same SHA.
 # 3. Publish consolidates updater-signatures.json + complete SHA256SUMS + CDN
-#    updater manifests and attaches all verified installers atomically to the Draft.
+#    updater manifests and attaches verified installers to the Draft.
 
 on:
   push:
@@ -76,17 +76,11 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Check release signing credentials & resolve immutable tag SHA
+      - name: Resolve immutable tag SHA
         id: meta
         env:
           TARGET_TAG: ${{ inputs.tag || github.ref_name }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           AUTO_HARMONY: ${{ vars.HARMONY_AUTO_CHANNEL || 'none' }}
-          INPUT_PLATFORMS: ${{ inputs.platforms || 'all' }}
         run: |
           set -euo pipefail
           tag_sha="$(git rev-parse HEAD)"
@@ -100,27 +94,11 @@ jobs:
             echo "::error::Release tag $TARGET_TAG ($tag_sha) must point to a commit reachable from main or beta."
             exit 1
           fi
-          [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || {
-            echo "::error::TAURI_SIGNING_PRIVATE_KEY is required for release auto-update signing."
-            exit 1
-          }
-          if [ "$INPUT_PLATFORMS" = "all" ] || [ "$INPUT_PLATFORMS" = "android" ]; then
-            for k in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-              [ -n "${!k:-}" ] || { echo "::error::Missing required Android signing secret: $k"; exit 1; }
-            done
-          fi
           {
             echo "tag=$TARGET_TAG"
             echo "tag_sha=$tag_sha"
             echo "harmony_channel=$AUTO_HARMONY"
           } >> "$GITHUB_OUTPUT"
-
-      - name: Verify version gate & prepare shared GitHub Release draft
-        id: prep
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_TAG: ${{ steps.meta.outputs.tag }}
-        run: node scripts/cicd/cli.mjs release prepare "$TARGET_TAG" --github-output
 
       - name: Find signed release candidate for this commit
         id: candidate
@@ -134,6 +112,31 @@ jobs:
         run: |
           node scripts/cicd/cli.mjs release find-candidate "$TAG_SHA" "--run=$REQUESTED_RUN" ||
             echo '::notice::Candidate lookup unavailable. Using the requested Build or building from source.'
+
+      - name: Check credentials for builds requiring signing
+        if: steps.candidate.outputs.run_id == ''
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          INPUT_PLATFORMS: ${{ inputs.platforms || 'all' }}
+        run: |
+          set -euo pipefail
+          : "${TAURI_SIGNING_PRIVATE_KEY:?Release updater key required}"
+          if [ "$INPUT_PLATFORMS" = all ] || [ "$INPUT_PLATFORMS" = android ]; then
+            for k in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+              [ -n "${!k:-}" ] || { echo "::error::Missing required Android signing secret: $k"; exit 1; }
+            done
+          fi
+
+      - name: Verify version gate & prepare shared GitHub Release draft
+        id: prep
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ steps.meta.outputs.tag }}
+        run: node scripts/cicd/cli.mjs release prepare "$TARGET_TAG" --github-output
 
   packages:
     name: Build & Verify Release Packages

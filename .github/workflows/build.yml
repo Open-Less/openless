@@ -99,12 +99,13 @@ permissions:
 concurrency:
   group: >-
     build-${{
+      inputs.platform == 'release-candidate' && format('candidate-{0}-{1}', github.ref, github.sha) ||
       github.event_name == 'schedule' && 'release-cache' ||
       github.event_name == 'workflow_dispatch' && (inputs.source_ref || '') == '' &&
       format('{0}-{1}-{2}-{3}-{4}', github.ref, inputs.platform, inputs.mode, inputs.android_abis, inputs.warm_release_cache) ||
       format('{0}-{1}', github.ref, github.run_id)
     }}
-  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && (inputs.source_ref || '') == '' && startsWith(github.ref, 'refs/heads/') }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && inputs.platform != 'release-candidate' && (inputs.source_ref || '') == '' && startsWith(github.ref, 'refs/heads/') }}
 
 jobs:
   plan:
@@ -168,7 +169,7 @@ jobs:
           source_sha="$(git rev-parse HEAD)"
           export INTEL_RUNNER="${INTEL_RUNNER:-$INPUT_MACOS_ARM_RUNNER}"
           # Older tagged build scripts can only produce native macOS packages.
-          if [ "$source_sha" != "$GITHUB_SHA" ]; then INTEL_RUNNER=macos-15-intel; fi
+          if ! grep -q OPENLESS_MACOS_CROSS_TARGET openless-all/macos/scripts/build-mac.sh; then INTEL_RUNNER=macos-15-intel; fi
           case "$INTEL_RUNNER" in
             macos-latest|xcode-27|macos-15|macos-15-intel) ;;
             *) echo "::error::Invalid macOS Intel build runner: $INTEL_RUNNER"; exit 1 ;;

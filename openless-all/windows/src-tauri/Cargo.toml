@@ -10,7 +10,6 @@ rust-version = "1.99"
 
 [lib]
 name = "openless_windows_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
 name = "openless"
