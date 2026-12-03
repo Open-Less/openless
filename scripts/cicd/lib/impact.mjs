@@ -11,7 +11,6 @@ const WORKSPACE_MANIFESTS = [
   'openless-all/macos/native-capsule/Cargo.toml',
   'openless-all/windows/src-tauri/Cargo.toml',
   'openless-all/windows/native-capsule/Cargo.toml',
-  'openless-all/ios/CoreHost/Cargo.toml',
 ];
 
 // Root crate directories per platform (using directory keys avoids collisions
@@ -22,7 +21,6 @@ const PLATFORM_ROOT_DIRS = {
   android: ['openless-all/app/src-tauri'],
   linux: ['openless-all/linux/host', 'openless-all/linux/web'],
   harmony: ['openless-all/harmony/rust'],
-  ios: ['openless-all/app/crates/openless-core', 'openless-all/ios/CoreHost'],
 };
 
 const PLATFORM_TARGET_OS = {
@@ -31,7 +29,6 @@ const PLATFORM_TARGET_OS = {
   android: 'android',
   linux: 'linux',
   harmony: 'ohos',
-  ios: 'ios',
 };
 
 const CAPSULE_PACKAGES = new Set(['openless-capsule', 'openless-native-capsule']);
@@ -299,7 +296,6 @@ const ALL_CORE_AREAS = [
   'macos',
   'windows',
   'android',
-  'ios',
   'harmony',
   'linux',
   'capsule',
@@ -313,8 +309,9 @@ export function classifyFileImpact(rawFile, graph) {
   if (isGlobalBuildOrWorkflow(file)) {
     return new Set([...ALL_CORE_AREAS, 'android_emulator']);
   }
+  // Keep iOS-only changes out of the general CI plan.
   if (file.startsWith('openless-all/ios/')) {
-    return new Set(['ios']);
+    return new Set();
   }
   if (file.startsWith('openless-all/linux/')) {
     if (file === 'openless-all/linux/host/package-revision') {
@@ -379,7 +376,7 @@ export function classifyFileImpact(rawFile, graph) {
   return reached;
 }
 
-export function resolveChangedFiles(baseRef, repoRoot = REPO_ROOT) {
+export function resolveChangedFiles(baseRef, repoRoot = REPO_ROOT, compareTrees = false) {
   if (!baseRef) return null;
   if (baseRef === 'WORKTREE') {
     const status = runCommand('git', ['status', '--porcelain', '-z', '-uall'], {
@@ -394,7 +391,8 @@ export function resolveChangedFiles(baseRef, repoRoot = REPO_ROOT) {
       .filter(Boolean);
     return entries.length > 0 ? [...new Set(entries)] : null;
   }
-  const diff = runCommand('git', ['diff', '--name-only', '-z', `${baseRef}...HEAD`], {
+  const revisions = compareTrees ? [baseRef, 'HEAD'] : [`${baseRef}...HEAD`];
+  const diff = runCommand('git', ['diff', '--name-only', '--no-renames', '-z', ...revisions, '--'], {
     cwd: repoRoot,
     capture: true,
     allowFailure: true,
@@ -404,12 +402,13 @@ export function resolveChangedFiles(baseRef, repoRoot = REPO_ROOT) {
     .split('\0')
     .map((line) => line.trim())
     .filter(Boolean);
-  return files.length > 0 ? files : null;
+  return files;
 }
 
 export function computeImpact({
   repoRoot = REPO_ROOT,
   baseRef = '',
+  compareTrees = false,
   changedFiles = null,
   platformFilter = 'auto',
   labels = [],
@@ -439,7 +438,6 @@ export function computeImpact({
       windows: selected.has('windows'),
       android: selected.has('android'),
       android_emulator: selected.has('android'),
-      ios: selected.has('ios'),
       harmony: selected.has('harmony'),
       linux: selected.has('linux') || selected.has('linux-x11'),
       capsule: selected.has('capsule'),
@@ -447,7 +445,9 @@ export function computeImpact({
     };
   }
 
-  const files = changedFiles ?? (platformFilter === 'all' ? null : resolveChangedFiles(baseRef, repoRoot));
+  const files = platformFilter === 'all'
+    ? null
+    : changedFiles ?? resolveChangedFiles(baseRef, repoRoot, compareTrees);
   if (!files) {
     return {
       mode: 'full',
@@ -457,7 +457,6 @@ export function computeImpact({
       windows: true,
       android: !desktopOnly,
       android_emulator: !desktopOnly,
-      ios: !desktopOnly,
       harmony: !desktopOnly,
       linux: !desktopOnly || validateLinux,
       capsule: true,
@@ -488,7 +487,6 @@ export function computeImpact({
     windows: reached.has('windows'),
     android: !desktopOnly && reached.has('android'),
     android_emulator: !desktopOnly && reached.has('android_emulator'),
-    ios: !desktopOnly && reached.has('ios'),
     harmony: !desktopOnly && reached.has('harmony'),
     linux: (!desktopOnly && reached.has('linux')) || validateLinux,
     capsule: reached.has('capsule'),

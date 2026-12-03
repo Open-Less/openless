@@ -4,9 +4,16 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$ROOT/.vendor" "$ROOT/.build-tools"
 checkout() {
   local url="$1" dir="$2" commit="$3"
-  if [ ! -d "$dir/.git" ]; then git init "$dir"; git -C "$dir" remote add origin "$url"; fi
+  local checkout_options=(--detach)
+  if [ ! -d "$dir/.git" ]; then
+    git init "$dir"
+    git -C "$dir" remote add origin "$url"
+    # On a fresh runner, a partial native cache may already contain tracked
+    # headers or presets without the corresponding Git checkout.
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then checkout_options+=(--force); fi
+  fi
   if ! git -C "$dir" cat-file -e "$commit^{commit}" 2>/dev/null; then git -C "$dir" fetch --depth 1 origin "$commit"; fi
-  test "$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)" = "$commit" || git -C "$dir" checkout --detach "$commit"
+  test "$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)" = "$commit" || git -C "$dir" checkout "${checkout_options[@]}" "$commit"
 }
 checkout https://github.com/yonaskolb/XcodeGen.git "$ROOT/.build-tools/XcodeGen" 21ac9944b0ab546a07422dbed86f33dd2ebd76f8
 checkout https://github.com/rime/librime.git "$ROOT/.vendor/librime" 1c23358157934bd6e6d6981f0c0164f05393b497

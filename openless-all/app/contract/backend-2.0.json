@@ -348,6 +348,7 @@
               "enabled": false,
               "authState": "signed_out",
               "keyState": "locked",
+              "keyRemembered": false,
               "syncState": "disabled",
               "account": null,
               "vaultId": null,

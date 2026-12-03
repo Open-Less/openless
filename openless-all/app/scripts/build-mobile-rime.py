@@ -128,6 +128,39 @@ def build_prediction_data(src, boost, rime_build, data):
     shutil.copy2(temporary, data / 'predict.db')
     shutil.copy2(predict / 'LICENSE', data / 'librime-predict-LICENSE')
 
+
+def stage_android_rime(opts, root, library, data):
+    destination = APP / 'src-tauri/gen/android/app/src/main'
+    if not destination.exists():
+        raise RuntimeError('Run tauri android init before staging Rime Android assets')
+    libraries = destination / ('jniLibs/' + opts.abi)
+    libraries.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(library, libraries)
+    triple = {'arm64-v8a':'aarch64-linux-android', 'armeabi-v7a':'arm-linux-androideabi', 'x86':'i686-linux-android', 'x86_64':'x86_64-linux-android'}[opts.abi]
+    stl = list((Path(opts.ndk) / 'toolchains/llvm/prebuilt').glob('*/sysroot/usr/lib/' + triple + '/libc++_shared.so'))
+    if not stl:
+        raise RuntimeError('Android libc++_shared.so missing')
+    shutil.copy2(stl[0], libraries)
+    shutil.copytree(data, destination / 'assets/rime', dirs_exist_ok=True)
+    deployer = shutil.which('rime_deployer')
+    if deployer:
+        pre_user = root / 'prebuilt-user'
+        if pre_user.exists():
+            shutil.rmtree(pre_user)
+        pre_user.mkdir(parents=True, exist_ok=True)
+        (pre_user / 'default.custom.yaml').write_text(
+            'patch:\n  schema_list:\n    - schema: openless_pinyin_learning\n'
+            '    - schema: openless_pinyin_private\n    - schema: pinyin_simp\n'
+            '  menu/page_size: 8\n',
+            encoding='utf-8',
+        )
+        run(deployer, '--build', pre_user, data)
+        prebuilt_dest = destination / 'assets/rime-prebuilt'
+        if prebuilt_dest.exists():
+            shutil.rmtree(prebuilt_dest)
+        shutil.copytree(pre_user / 'build', prebuilt_dest)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('platform', choices=['harmony', 'android'])
@@ -136,6 +169,23 @@ def main():
     parser.add_argument('--abi', choices=['arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'], default='arm64-v8a')
     parser.add_argument('--stage', action='store_true', help='Stage JNI and data into the generated Android app')
     opts = parser.parse_args()
+    root = CACHE / opts.platform
+    stage_cache = None
+    if opts.platform == 'android':
+        root = root / opts.abi
+        if not opts.ndk:
+            parser.error('Android requires --ndk or ANDROID_NDK_HOME')
+        # The workflow keys this directory on the ABI, NDK and complete Rime inputs.
+        stage_cache_root = os.environ.get('OPENLESS_ANDROID_RIME_STAGE_CACHE')
+        if opts.stage and stage_cache_root:
+            stage_cache = Path(stage_cache_root) / opts.abi
+            library = stage_cache / 'libopenless_rime.so'
+            data = stage_cache / 'data'
+            if library.is_file() and (data / 'manifest.json').is_file():
+                print('Reusing cached Android Rime JNI and data: ' + opts.abi, flush=True)
+                stage_android_rime(opts, root, library, data)
+                return
+
     toolchain = Path(os.environ.get('OPENLESS_HARMONY_TOOLCHAIN', Path.home() / '.local/share/harmony/current'))
     cmake = toolchain / 'sdk/default/openharmony/native/build-tools/cmake/bin/cmake'
     if not cmake.exists():
@@ -144,8 +194,6 @@ def main():
         cross = ['-DCMAKE_TOOLCHAIN_FILE=' + str(toolchain / 'sdk/default/openharmony/native/build/cmake/ohos.toolchain.cmake'),
                  '-DOHOS_ARCH=arm64-v8a', '-DOHOS_PLATFORM=OHOS', '-DOHOS_STL=c++_shared']
     else:
-        if not opts.ndk:
-            parser.error('Android requires --ndk or ANDROID_NDK_HOME')
         cross = ['-DCMAKE_TOOLCHAIN_FILE=' + str(Path(opts.ndk) / 'build/cmake/android.toolchain.cmake'),
                  '-DANDROID_ABI=' + opts.abi, '-DANDROID_PLATFORM=android-24', '-DANDROID_STL=c++_shared']
     CACHE.mkdir(parents=True, exist_ok=True)
@@ -162,9 +210,6 @@ def main():
                             'defined(BOOST_HAS_PTHREADS) && !defined(__ANDROID__) && !defined(__OHOS__)')
     if compatibility.read_text() != code:
         compatibility.write_text(code)
-    root = CACHE / opts.platform
-    if opts.platform == 'android':
-        root = root / opts.abi
     prefix = root / 'install'
     (prefix / 'lib').mkdir(parents=True, exist_ok=True)
     (prefix / 'include').mkdir(exist_ok=True)
@@ -304,35 +349,12 @@ def main():
         if not opts.stage:
             print('Android JNI: ' + str(bridge / 'libopenless_rime.so'), flush=True)
             return
-        destination = APP / 'src-tauri/gen/android/app/src/main'
-        if not destination.exists():
-            raise RuntimeError('Run tauri android init before staging Rime Android assets')
-        libraries = destination / ('jniLibs/' + opts.abi)
-        libraries.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(bridge / 'libopenless_rime.so', libraries)
-        triple = {'arm64-v8a':'aarch64-linux-android', 'armeabi-v7a':'arm-linux-androideabi', 'x86':'i686-linux-android', 'x86_64':'x86_64-linux-android'}[opts.abi]
-        stl = list((Path(opts.ndk) / 'toolchains/llvm/prebuilt').glob('*/sysroot/usr/lib/' + triple + '/libc++_shared.so'))
-        if not stl:
-            raise RuntimeError('Android libc++_shared.so missing')
-        shutil.copy2(stl[0], libraries)
-        shutil.copytree(data, destination / 'assets/rime', dirs_exist_ok=True)
-        deployer = shutil.which('rime_deployer')
-        if deployer:
-            pre_user = root / 'prebuilt-user'
-            if pre_user.exists():
-                shutil.rmtree(pre_user)
-            pre_user.mkdir(parents=True, exist_ok=True)
-            (pre_user / 'default.custom.yaml').write_text(
-                'patch:\n  schema_list:\n    - schema: openless_pinyin_learning\n'
-                '    - schema: openless_pinyin_private\n    - schema: pinyin_simp\n'
-                '  menu/page_size: 8\n',
-                encoding='utf-8',
-            )
-            run(deployer, '--build', pre_user, data)
-            prebuilt_dest = destination / 'assets/rime-prebuilt'
-            if prebuilt_dest.exists():
-                shutil.rmtree(prebuilt_dest)
-            shutil.copytree(pre_user / 'build', prebuilt_dest)
+        library = bridge / 'libopenless_rime.so'
+        stage_android_rime(opts, root, library, data)
+        if stage_cache:
+            stage_cache.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(data, stage_cache / 'data', dirs_exist_ok=True)
+            shutil.copy2(library, stage_cache)
 
 if __name__ == '__main__':
     main()

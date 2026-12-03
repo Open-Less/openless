@@ -1,6 +1,6 @@
 # OpenLess 统一构建、缓存与 CI/CD 工程体系
 
-本文档说明 OpenLess 的统一构建入口（`./build`）、单点版本同步机制、依赖图变更感知、跨平台缓存策略、GitHub Actions 四大工作流，以及正式版/Beta 版签名、验签与多渠道分发链路。
+本文档说明 OpenLess 的统一构建入口（`./build`）、单点版本同步机制、依赖图变更感知、跨平台缓存策略，以及 GitHub Actions 的正式版、Beta 版与 iOS 开发包交付流程。
 
 ## 1. 整体架构与调用关系
 
@@ -17,7 +17,7 @@ flowchart TD
         VerFile["VERSION (单一版本真源)"]
     end
 
-    subgraph Workflows[".github/workflows (4 个工作流)"]
+    subgraph Workflows[".github/workflows"]
         W_CI["ci.yml (CI 门禁)"]
         W_Build["build.yml (按需 & 可复用打包)"]
         W_Rel["release.yml (Tag 发版与草稿汇总)"]
@@ -116,10 +116,13 @@ gh workflow run build.yml --ref beta -f platform=macos
 
 | 工作流文件 | 职责边界 | 触发条件 | 权限模型 |
 | --- | --- | --- | --- |
-| [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) | 版本门禁、纯 JS 依赖图变更判定、单次前端编译与全量契约测试、macOS/Windows/Android/iOS/HarmonyOS/Capsule/Linux 按需质量检查、统一 `CI Gate` 汇总 | `push` (`main`, `beta`)、`pull_request`、`workflow_dispatch` | 全局只读 `contents: read`；PR 不接触任何签名密钥，Fork PR 禁止调度自定义 `xcode-27` 机器 |
-| [`.github/workflows/build.yml`](../../.github/workflows/build.yml) | 按需云端快速出包（默认 `fast`）及正式发版可复用构建模块；前端构建一次跨端共享 `dist/`，支持 macOS/Windows/Android/iOS/HarmonyOS/Linux 全平台 | `workflow_dispatch`、由 `release.yml` 通过 `workflow_call` 调用 | 全局只读 `contents: read`；分支开发构建不注入正式更新私钥与商店发布凭据 |
+| [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) | 版本门禁、纯 JS 依赖图变更判定、单次前端编译与全量契约测试、macOS/Windows/Android/HarmonyOS/Capsule/Linux 按需质量检查、统一 `CI Gate` 汇总 | `push` (`main`, `beta`)、`pull_request`、`workflow_dispatch` | 全局只读 `contents: read`；PR 不接触任何签名密钥 |
+| [`.github/workflows/build.yml`](../../.github/workflows/build.yml) | 按需云端快速出包（默认 `fast`）、正式版依赖缓存预热及正式发版可复用构建模块；前端构建一次跨端共享 `dist/`，支持 macOS/Windows/Android/iOS/HarmonyOS/Linux 全平台 | `workflow_dispatch`、每天北京时间 04:00 的 `schedule`、由 `release.yml` 通过 `workflow_call` 调用 | 全局只读 `contents: read`；分支开发构建不注入正式更新私钥与商店发布凭据 |
 | [`.github/workflows/release.yml`](../../.github/workflows/release.yml) | 校验 `v*-tauri` 标签受保护分支祖先关系与签名密钥、创建/复用共享 Draft Release、调用 `build.yml`（`mode=release, smoke=true`）或在只读隔离任务中校验/签名 `reuse_run_id` 产物、统一合并 `updater-signatures.json` + 全量 `SHA256SUMS`（含单平台增量修复保留项）+ CDN 更新清单并上传至 Draft | `push` tag `v*-tauri`、管理员 `workflow_dispatch`（支持 `reuse_run_id` 免重编晋级或单平台修复） | 构建与重签阶段只读；`preflight` 与 `publish` 仅使用官方 `actions/*` 与 Node 标准库（零 `npm ci`、零第三方 Action） |
 | [`.github/workflows/distribute.yml`](../../.github/workflows/distribute.yml) | 已发布 Release 按 SemVer 选版、minisign + `SHA256SUMS` 双重校验与阿里云 OSS 镜像同步（先传不可变版本包与 `/releases/latest/` 兼容别名，再原子更新 `/updates/<stable\|beta>/latest-*.json`）、更新 `Casks/openless.rb`、每 6 小时清理关闭 PR 缓存并将总缓存控制在 8 GiB 内 | `release` (`published`, `edited`)、定时 `schedule`、`repository_dispatch`、`workflow_dispatch` | 按任务最小授权；执行默认分支受信脚本，将外部标签资产视为纯数据做 SHA-256 + minisign 校验 |
+| [`.github/workflows/ios-dev-ipa.yml`](../../.github/workflows/ios-dev-ipa.yml) | iOS 开发自测和未签名 IPA | `workflow_dispatch`、指定开发分支的 iOS 变更 | `contents: read`，与 Build 的 iOS 任务共享设备端原生依赖和 Rust 缓存 |
+
+CI 比较 PR 合并结果与其基线，或比较 `main` / `beta` 推送的前后提交。基线无法读取时运行完整矩阵。`platform=all` 始终运行完整矩阵。iOS 暂不纳入通用 CI 矩阵和 `CI Gate`，开发自测使用 `ios-dev-ipa.yml`，也可通过 `build.yml` 手动选择 `platform=ios` 出包。CI、开发打包和发版可复用同一源码提交的前端 bundle。前端 bundle 上传后，各平台检查与前端契约检查并行，`CI Gate` 汇总所有结果。
 
 ## 5. 缓存分层、失效条件与安全隔离
 
@@ -127,8 +130,40 @@ gh workflow run build.yml --ref beta -f platform=macos
 | --- | --- | --- | --- |
 | **Node / npm 依赖包** | `node-cache-<OS>-<arch>-npm-<deps_hash>`（剥离根包 `version` 后计算锁文件依赖哈希） | `main`/`beta` 读写；PR 只读恢复 | 改版本号**绝不击穿**三端 npm 缓存；前端 `dist/` 在 Ubuntu 编译一次后通过 Artifact 分发给 macOS/Windows/Android，消除每轮 5–7 次重复 `tsc + vite build` |
 | **Rust 编译缓存** | `v2-rust` + 固定 `1.99.0` 编译器 + 目标三元组与 Profile 环境变量哈希 | `main`/`beta` 读写；PR 只读恢复 | 统一固定 `1.99.0` 同时覆盖 MSRV 门禁与常规测试/发版，消除旧体系双倍 MSRV 虚拟机与 1.65 GiB 重复缓存 |
-| **iOS 原生依赖缓存** | `ios-native-v4-<xcode>-<hash(bootstrap, local-speech, build-rime, build-predictions, Rime/*.yaml)>` | 缓存编译产物与编译期必需头/预设/词源（`xcodegen` 及 `SettingPresets`、`libOpenLessRime.a`、`librime/src` 头文件、Rime 词表、预测词源、已校验本地语音框架），不缓存 Boost 源码包与 CMake 中间 `.o` | 热缓存跳过 XcodeGen 编译、Boost 解压与双端 C++ `librime` 重编 |
-| **Android / Harmony 移动端缓存** | Gradle 只读恢复 + `mobile-rime-ndk26-<abi>-<hash>` + `harmony-rime-v1-<hash>`；Harmony 2.1 GB SDK 走高速直连校验不占缓存配额 | `main`/`beta` 写入；`distribute.yml` 每日及 PR 关闭时自动淘汰过期代数与空缓存，严守 8 GiB 水位线 | 避免突破 GitHub 10 GiB 上限导致核心 Rust 缓存被 LRU 驱逐 |
+| **iOS 原生依赖缓存** | `ios-native-v5-<arch>-<xcode>-<inputs hash>` | Build 和 iOS Dev IPA 共享 XcodeGen、`SettingPresets`、设备端 `libOpenLessRime.a`、librime 头文件、Rime 词表、预测词源及本地语音框架 | 热缓存跳过 XcodeGen 和 Rime 重编；缓存不完整时从固定提交重新准备依赖 |
+| **Android Rime** | `rime-android-stage` 加 Ubuntu 版本、NDK、ABI 与 Rime 输入指纹 | Android CI 和 Build 共用 x86_64 缓存；四个发布 ABI 分开保存已编译 JNI 库和词表 | 命中后直接暂存 JNI 和词表，跳过 CMake、依赖下载与词表生成 |
+| **Gradle / HarmonyOS** | Gradle 依赖缓存与按输入哈希划分的 HarmonyOS Rime 缓存 | `main`/`beta` 写入，PR 和标签只读；Harmony SDK 通过配置的 URL 下载并校验 SHA-256 | 复用依赖，控制缓存空间 |
+
+默认分支 `beta` 每天北京时间 04:00（UTC 20:00，`0 20 * * *`）运行 `release-cache`，预热 Windows x64、macOS 双架构和 Android 四个 ABI 的发布配置。精确命中时跳过编译，未命中时使用发布配置构建并保存依赖缓存。发布标签可读取默认分支 `beta` 的缓存。仓库变量 `OPENLESS_MACOS_ARM_RUNNER` 可统一指定桌面预热和发版的 ARM64 runner，也可手动为单次发版选择 `xcode-27`。Android 四个 ABI 可用 `gh workflow run build.yml --ref beta -f platform=android -f android_abis=all -f warm_release_cache=true` 提前预热。
+
+`distribute.yml` 每 6 小时独立清理缓存（`17 */6 * * *`），按 8 GiB 预算优先保留 `main` / `beta` 每个缓存类别的最新一代。Android 验收仍使用固定构建号的模拟器和 API 35 系统镜像，每次由 runner 安装，腾出约 1.85 GiB 缓存配额。
+
+Linux CI 在测试和 Clippy 后也会构建发布包。Linux CI 和标签打包共享同一个 Cargo 缓存，成功打包后保存。发布包仍由 `linux --mode release` 构建。
+
+### 2026-12-02 至 12-03 云端耗时基线
+
+| 路径 | 实测 | 主要耗时 |
+| --- | --- | --- |
+| [macOS ARM64 开发包](https://github.com/Open-Less/openless/actions/runs/46932903737) / [另一次构建](https://github.com/Open-Less/openless/actions/runs/46875622245) | 7 分 33 秒 / 28 分 17 秒 | 共享前端约 49 秒；较慢一次约 5 分钟在等待 macOS runner，打包任务 22 分 04 秒 |
+| [Windows x64 开发包](https://github.com/Open-Less/openless/actions/runs/46875583944) | 29 分 36 秒 | 编译与打包 26 分 23 秒，Rust 缓存未命中 |
+| [CI 成功样本](https://github.com/Open-Less/openless/actions/runs/46874035338) / [正式分支失败样本](https://github.com/Open-Less/openless/actions/runs/46907775333) | 17 分 42 秒 / 41 分 54 秒 | 成功样本受 Linux 的 17 分钟任务限制；正式分支样本的 macOS runner 排队和取消拉长了总时间 |
+| [稳定版 2.0.4 Release](https://github.com/Open-Less/openless/actions/runs/46907821972) / [分发](https://github.com/Open-Less/openless/actions/runs/46927315633) | 触发到草稿制品 1 小时 37 分 41 秒；发布后的分发 3 分 08 秒 | 前两次 ARM64 任务在获取 runner 前取消。首轮 Intel 任务 49 分 16 秒，其中 Rust 46 分 14 秒；Windows Rust 编译 25 分 44 秒，Android ARM64 的 Tauri 插件初始化与 Gradle 原生构建分别编译 10 分 04 秒、11 分 49 秒。草稿制品汇总 59 秒 |
+| [2.0.4-Beta.1 Release](https://github.com/Open-Less/openless/actions/runs/46857962268) | 38 分 16 秒 | 首次成功的发布样本，最后完成的是 ARM64 打包任务，约 9 分钟后取得 runner |
+| [iOS Dev IPA](https://github.com/Open-Less/openless/actions/runs/47001611810) | 工作流 43 分 31 秒，IPA 任务 18 分 50 秒 | 该分支开启的模拟器依赖准备 18 分 15 秒，冒烟及单测 24 分 13 秒 |
+
+验证分支 `ci/release-cache-reuse` 的 [Android CI](https://github.com/Open-Less/openless/actions/runs/47028718770) 在 14 分 01 秒通过前端契约、Rust 检查与模拟器验收。提交 `a16e2f82` 在 [CI](https://github.com/Open-Less/openless/actions/runs/47030450499) 首次生成前端 bundle 的任务用时 41 秒，[Build](https://github.com/Open-Less/openless/actions/runs/47030643049) 同提交命中缓存后用时 16 秒。两份制品解包后的文件逐字节一致。
+
+[macOS ARM64 发版配置冒烟构建](https://github.com/Open-Less/openless/actions/runs/47027649984)在 `xcode-27` runner 上用时 24 分 12 秒，打包、临时签名与校验用时 22 分 22 秒。[iOS Dev IPA](https://github.com/Open-Less/openless/actions/runs/47028188158) 在 22 分 28 秒通过测试并产出未签名设备 IPA。这是 `beta` 的设备包工作流，昨晚用于模拟器测试的分支使用了额外任务。
+
+同一 `xcode-27` runner 上的 macOS ARM64 快速配置构建用时 18 分 38 秒，产出 DMG。[构建记录](https://github.com/Open-Less/openless/actions/runs/47030643049)
+
+iOS 设备 IPA 已核验 SHA-256 和 ZIP 完整性。此前通用 CI 的 iOS 界面资源检查曾报告 `beta` 上已有的本地化条目缺失。[iOS CI 记录](https://github.com/Open-Less/openless/actions/runs/47023483179)
+
+Android x86_64 同一发布配置的两次缓存未命中验证中，[对齐前的构建](https://github.com/Open-Less/openless/actions/runs/47028719753)用时 30 分 19 秒，[对齐 NDK 链接目标后的构建](https://github.com/Open-Less/openless/actions/runs/47030167927)用时 18 分 16 秒。第二段 Rust 编译由 11 分 57 秒降到 4 分 02 秒。[Windows x64 发布配置预热验证](https://github.com/Open-Less/openless/actions/runs/47028187953)冷跑用时 34 分 37 秒。
+
+Linux 定向 CI 在 32 分 29 秒通过。测试、打包及包验证用时 22 分钟，共享 Core 与宿主检查用时 7 分 59 秒，X11 剪贴板验收用时 1 分钟。工作流上传了 x86_64 的 `.deb` 和 `.rpm` 制品。[Linux CI 记录](https://github.com/Open-Less/openless/actions/runs/47032351377)
+
+正式发布标签的缓存命中率和端到端耗时，需要在 `beta` 生成发布配置缓存后随下一次正式标签构建记录。验证分支的预热用例测量了发布配置的冷跑时间。
 
 ## 6. 签名、安装验收与苹果端隔离属性处理
 

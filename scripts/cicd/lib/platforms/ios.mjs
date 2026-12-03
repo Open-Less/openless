@@ -20,9 +20,7 @@ export function hasCachedIosRime(target = 'device', iosRoot = IOS_ROOT) {
     existsSync(join(iosRoot, '.vendor', 'librime', 'src', 'rime_api.h')) &&
     existsSync(join(iosRoot, 'Resources', 'Rime', 'build', 'pinyin_simp.table.bin')) &&
     existsSync(join(iosRoot, 'Resources', 'Licenses', 'librime-LICENSE.txt')) &&
-    existsSync(join(iosRoot, 'Resources', 'Licenses', 'boost-LICENSE.txt')) &&
-    existsSync(join(iosRoot, 'Resources', 'Licenses', 'KeyboardKit-LICENSE.txt')) &&
-    existsSync(join(iosRoot, '.vendor', 'KeyboardKit', 'Package.swift'))
+    existsSync(join(iosRoot, 'Resources', 'Licenses', 'boost-LICENSE.txt'))
   );
 }
 
@@ -68,7 +66,7 @@ export function buildIos({
 
   if (rimeReady && xcodegenReady) {
     process.stdout.write(
-      `[ios] Reusing cached XcodeGen, KeyboardKit, and prebuilt Rime (${target})\n`,
+      `[ios] Reusing cached XcodeGen and prebuilt Rime (${target})\n`,
     );
     runCommand(py.command, [...py.prefixArgs, 'scripts/prepare-core.py'], {
       cwd: IOS_ROOT,
@@ -81,7 +79,7 @@ export function buildIos({
       cwd: IOS_ROOT,
       env: cargoEnv,
       dryRun,
-      title: 'Bootstrap iOS native dependencies (XcodeGen, librime, KeyboardKit, Boost)',
+      title: 'Bootstrap iOS native dependencies (XcodeGen, librime, Boost)',
     });
   }
 
@@ -203,6 +201,13 @@ export function checkIos({ dryRun = false, env = process.env } = {}) {
   const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'ios', mode: 'test' });
   const py = dryRun ? { command: 'python3', prefixArgs: [] } : resolvePythonCommand(cargoEnv);
 
+  runCommand(py.command, [...py.prefixArgs, 'scripts/test-interface-resources.py'], {
+    cwd: IOS_ROOT,
+    env: cargoEnv,
+    dryRun,
+    title: 'Verify iOS interface localization & resource contracts',
+  });
+
   runCommand(py.command, [...py.prefixArgs, 'openless-all/ios/scripts/prepare-core.py'], {
     cwd: REPO_ROOT,
     env: cargoEnv,
@@ -260,12 +265,6 @@ export function checkIos({ dryRun = false, env = process.env } = {}) {
     },
   );
 
-  runCommand(py.command, [...py.prefixArgs, 'scripts/test-interface-resources.py'], {
-    cwd: IOS_ROOT,
-    env: cargoEnv,
-    dryRun,
-    title: 'Verify iOS interface localization & resource contracts',
-  });
   runCommand(py.command, [...py.prefixArgs, 'scripts/build-predictions.py'], {
     cwd: IOS_ROOT,
     env: cargoEnv,

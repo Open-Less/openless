@@ -17,7 +17,7 @@ import {
 } from '../../../scripts/cicd/lib/release/manifest.mjs';
 import { hasCachedIosRime, hasCachedXcodeGen } from '../../../scripts/cicd/lib/platforms/ios.mjs';
 import { setupAppleSigningKeychain } from '../../../scripts/cicd/lib/platforms/macos.mjs';
-import { buildCargoEnv, sanitizeSigningEnv } from '../../../scripts/cicd/lib/toolchain.mjs';
+import { buildCargoEnv, resolveAndroidNdkEnv, sanitizeSigningEnv } from '../../../scripts/cicd/lib/toolchain.mjs';
 
 const sandbox = mkdtempSync(join(tmpdir(), 'openless-release-test-'));
 try {
@@ -118,6 +118,12 @@ try {
   );
   assert.equal(safePlan.toDelete.length, 0);
 
+  const sharedCache = { id: 10, ref: 'refs/heads/beta', key: 'v2-rust-macos-release', size_in_bytes: GB, created_at: '2026-12-01T01:00:00Z' };
+  const isolatedCache = { ...sharedCache, id: 11, ref: 'refs/tags/v2.0.4-tauri', created_at: '2026-12-02T01:00:00Z' };
+  const limitedPlan = planCachePruning([sharedCache, isolatedCache], { limitBytes: GB });
+  assert.deepEqual(limitedPlan.retained.map(({ id }) => id), [sharedCache.id]);
+
+  // 4. Python syntax & behavioral verification of mirror-oss.py and windows-symbol-pair.py
   const py = resolvePythonCommand();
   const pyEnv = {
     ...process.env,
@@ -210,8 +216,6 @@ assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
     'Resources/Rime/build/pinyin_simp.table.bin',
     'Resources/Licenses/librime-LICENSE.txt',
     'Resources/Licenses/boost-LICENSE.txt',
-    'Resources/Licenses/KeyboardKit-LICENSE.txt',
-    '.vendor/KeyboardKit/Package.swift',
   ]) {
     const p = join(fakeIosRoot, rel);
     mkdirSync(join(p, '..'), { recursive: true });
@@ -232,6 +236,19 @@ assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
   mkdirSync(join(fakeIosRoot, '.build-tools/XcodeGen/SettingPresets'), { recursive: true });
   writeFileSync(join(fakeIosRoot, '.build-tools/XcodeGen/SettingPresets/base.yml'), 'CLANG_ENABLE_OBJC_ARC: YES\n');
   assert.equal(hasCachedXcodeGen(fakeIosRoot, { PATH: '' }), true);
+
+  const ndkHost = { darwin: 'darwin-x86_64', linux: 'linux-x86_64', win32: 'windows-x86_64' }[process.platform];
+  const fakeNdk = join(sandbox, 'android-ndk');
+  mkdirSync(join(fakeNdk, 'toolchains', 'llvm', 'prebuilt', ndkHost, 'bin'), { recursive: true });
+  const ndkEnv = resolveAndroidNdkEnv({ ANDROID_NDK_HOME: fakeNdk });
+  const readTauriConfig = (file) => JSON.parse(readFileSync(join(REPO_ROOT, 'openless-all/app/src-tauri', file), 'utf8'));
+  const minSdk = readTauriConfig('tauri.android.conf.json').bundle?.android?.minSdkVersion
+    ?? readTauriConfig('tauri.conf.json').bundle.android.minSdkVersion;
+  const extension = process.platform === 'win32' ? '.cmd' : '';
+  assert.ok(ndkEnv.CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER.endsWith(`aarch64-linux-android${minSdk}-clang${extension}`));
+  assert.ok(ndkEnv.CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER.endsWith(`armv7a-linux-androideabi${minSdk}-clang${extension}`));
+  assert.ok(ndkEnv.CARGO_TARGET_I686_LINUX_ANDROID_LINKER.endsWith(`i686-linux-android${minSdk}-clang${extension}`));
+  assert.ok(ndkEnv.CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER.endsWith(`x86_64-linux-android${minSdk}-clang${extension}`));
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }
