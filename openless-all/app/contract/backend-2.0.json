@@ -363,7 +363,8 @@
               "taskId": null,
               "serviceOrigin": "https://apic.openless.top:9443",
               "consentVersion": null,
-              "backupRetentionDays": null
+              "backupRetentionDays": null,
+              "keyRemembered": false
             }
           }
         }
