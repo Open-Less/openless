@@ -1,7 +1,10 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { REPO_ROOT, ensureScratchDir, resolveRepository, runCommand } from '../context.mjs';
+import { REPO_ROOT, ensureScratchDir, resolveRepository, runCommand, writeStepSummary } from '../context.mjs';
 import { sha256File } from './manifest.mjs';
+
+const caskFile = 'Casks/openless.rb';
+const prBranch = 'automation/homebrew-cask';
 
 export function resolveCaskVersionFromDmgs(tag, filenames) {
   const match = /^v(\d+\.\d+\.\d+)-tauri$/.exec(tag);
@@ -65,11 +68,86 @@ function isLatestRelease(tag, repository, env) {
   return false;
 }
 
+function updateCaskBranch(api, baseCommit, nextCask, message) {
+  // Rebuild the proposal from the current default branch, changing only the cask.
+  const tree = api('/git/trees', 'POST', {
+    base_tree: baseCommit.commit.tree.sha,
+    tree: [{ path: caskFile, mode: '100644', type: 'blob', content: nextCask }],
+  });
+  const ref = `refs/heads/${prBranch}`;
+  const refs = api(`/git/matching-refs/heads/${prBranch}`);
+  const existing = refs.find((item) => item.ref === ref);
+  let parents = [baseCommit.sha];
+  if (existing && existing.object.sha !== baseCommit.sha) {
+    const tip = api(`/git/commits/${existing.object.sha}`);
+    const { status } = api(`/compare/${baseCommit.sha}...${tip.sha}?per_page=1`);
+    if (status === 'ahead') {
+      if (tip.tree.sha === tree.sha) return;
+      parents = [tip.sha];
+    } else if (status === 'diverged') {
+      // After a squash merge, retain both histories for a fast-forward update.
+      parents = [tip.sha, baseCommit.sha];
+    }
+  }
+  const { sha } = api('/git/commits', 'POST', { message, tree: tree.sha, parents });
+  if (existing) api(`/git/refs/heads/${prBranch}`, 'PATCH', { sha, force: false });
+  else api('/git/refs', 'POST', { ref, sha });
+}
+
+function proposeCaskUpdate({ repository, env, dmgDir, tag, version, armSha256, intelSha256 }) {
+  const requestPath = join(dmgDir, 'github-request.json');
+  function api(path, method = 'GET', body) {
+    const args = ['api', `repos/${repository}${path}`, '--method', method];
+    if (body) {
+      writeFileSync(requestPath, JSON.stringify(body));
+      args.push('--input', requestPath);
+    }
+    return JSON.parse(runCommand('gh', args, { capture: true, env }).stdout);
+  }
+
+  const base = api('').default_branch;
+  if (base === prBranch) throw new Error('The cask PR branch must differ from the default branch.');
+  const { commit } = api(`/branches/${encodeURIComponent(base)}`);
+  const file = api(`/contents/${caskFile}?ref=${commit.sha}`);
+  const current = Buffer.from(file.content, 'base64').toString('utf8');
+  const next = renderUpdatedCask(current, { version, armSha256, intelSha256 });
+  const head = `${repository.split('/')[0]}:${prBranch}`;
+  const query = new URLSearchParams({ state: 'open', head, base });
+  const pr = api(`/pulls?${query}`).find((pull) => pull.head.repo?.id === pull.base.repo.id);
+  if (!isLatestRelease(tag, repository, env)) return { skipped: true, reason: 'not-latest-stable' };
+
+  if (next === current) {
+    if (pr) api(`/pulls/${pr.number}`, 'PATCH', { state: 'closed' });
+    process.stdout.write(`[homebrew] ${caskFile} already at ${version}\n`);
+    return { updated: false, version };
+  }
+
+  const title = `chore(homebrew): 更新配方至 ${version}`;
+  updateCaskBranch(api, commit, next, title);
+  const body = `同步 [${tag}](https://github.com/${repository}/releases/tag/${tag}) 的 macOS 安装包版本和 SHA-256。`;
+  let url = pr?.html_url;
+  if (!pr) {
+    const compare = `https://github.com/${repository}/compare/${encodeURIComponent(base)}...${prBranch}?expand=1`;
+    try {
+      url = api('/pulls', 'POST', { title, body, head: prBranch, base }).html_url;
+    } catch (error) {
+      writeStepSummary(`Homebrew branch ready. [Open the pull request manually](${compare}).`, env);
+      throw new Error(`${error.message}\nHomebrew branch ready. Open the pull request manually: ${compare}`);
+    }
+  } else if (pr.title !== title || pr.body !== body) {
+    api(`/pulls/${pr.number}`, 'PATCH', { title, body });
+  }
+  process.stdout.write(`[homebrew] ${version} ready for review: ${url}\n`);
+  writeStepSummary(`[Review Homebrew cask ${version}](${url})`, env);
+  return { updated: true, pullRequest: url, version, armSha256, intelSha256 };
+}
+
 export function syncHomebrewCask({
   tag,
   repository = resolveRepository(),
   repoRoot = REPO_ROOT,
   commitAndPush = false,
+  createPullRequest = commitAndPush,
   dryRun = false,
   env = process.env,
 }) {
@@ -121,7 +199,11 @@ export function syncHomebrewCask({
   const armSha256 = sha256File(join(dmgDir, `OpenLess_${version}_aarch64.dmg`));
   const intelSha256 = sha256File(join(dmgDir, `OpenLess_${version}_x64.dmg`));
 
-  const caskPath = join(repoRoot, 'Casks', 'openless.rb');
+  if (createPullRequest) {
+    return proposeCaskUpdate({ repository, env, dmgDir, tag, version, armSha256, intelSha256 });
+  }
+
+  const caskPath = join(repoRoot, caskFile);
   const currentCask = readFileSync(caskPath, 'utf8');
   const nextCask = renderUpdatedCask(currentCask, { version, armSha256, intelSha256 });
 
@@ -130,30 +212,7 @@ export function syncHomebrewCask({
     return { updated: false, version };
   }
 
-  // A newer release may have been published while the two DMGs were downloading.
-  if (commitAndPush && !isLatestRelease(tag, repository, env)) {
-    return { skipped: true, reason: 'not-latest-stable' };
-  }
-
   writeFileSync(caskPath, nextCask, 'utf8');
-  if (commitAndPush) {
-    runCommand('git', ['config', 'user.name', 'github-actions[bot]'], { cwd: repoRoot, env });
-    runCommand(
-      'git',
-      ['config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com'],
-      { cwd: repoRoot, env },
-    );
-    runCommand('git', ['add', 'Casks/openless.rb'], { cwd: repoRoot, env });
-    runCommand(
-      'git',
-      ['commit', '-m', `[cask] openless ${version} (auto from release) [skip ci]`, '--', 'Casks/openless.rb'],
-      { cwd: repoRoot, env },
-    );
-    runCommand('git', ['push'], { cwd: repoRoot, env });
-    process.stdout.write(`[homebrew] pushed Casks/openless.rb -> ${version}\n`);
-    return { updated: true, pushed: true, version, armSha256, intelSha256 };
-  }
-
   process.stdout.write(`[homebrew] updated Casks/openless.rb -> ${version}\n`);
   return { updated: true, pushed: false, version, armSha256, intelSha256 };
 }
