@@ -1,6 +1,6 @@
 import { KeyCode } from '@kit.InputKit';
 import { promptAction } from '@kit.ArkUI';
-import { cardShadow, Layout, Leading, Palette, Radius, Size, Space, Type } from '../common/Theme';
+import { cardShadow, Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import { symbolOf } from './Icons';
 
 /**
@@ -29,6 +29,25 @@ export function activateOnKey(event: KeyEvent, action: () => void): void {
 export function stopButtonKeyBubbling(event: KeyEvent): void {
   if (event.keyCode === KeyCode.KEYCODE_ENTER || event.keyCode === KeyCode.KEYCODE_NUMPAD_ENTER ||
     event.keyCode === KeyCode.KEYCODE_SPACE) event.stopPropagation();
+}
+
+/** API 12 native pressed-state modifier: touch cancel/focus is system-owned.
+ * No timers or gestures that can steal scrolling or leave a card scaled down.
+ */
+export class CardPressModifier implements AttributeModifier<CommonAttribute> {
+  private opacity: number;
+
+  constructor(opacity: number = 1) { this.opacity = opacity; }
+
+  applyNormalAttribute(instance: CommonAttribute): void {
+    instance.scale({ x: 1, y: 1 }).opacity(this.opacity)
+      .animation({ duration: AppStorage.get<boolean>('reduceMotion') === true ? 0 : Motion.press, curve: Curve.EaseOut });
+  }
+
+  applyPressedAttribute(instance: CommonAttribute): void {
+    instance.scale({ x: 0.975, y: 0.975 }).opacity(this.opacity * 0.92)
+      .animation({ duration: AppStorage.get<boolean>('reduceMotion') === true ? 0 : Motion.press, curve: Curve.EaseOut });
+  }
 }
 
 /** Section heading inside a card. */

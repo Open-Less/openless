@@ -38,6 +38,11 @@ struct Index {
   @StorageLink('route') route: string = Nav.OVERVIEW;
   @StorageLink('detailId') detailId: string = '';
   @StorageLink('bp') bp: string = 'md';
+  @StorageLink('systemTopVp') systemTopVp: number = 0;
+  @StorageLink('systemBottomVp') systemBottomVp: number = 0;
+  @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
+  @StorageLink('immersiveLayout') immersiveLayout: boolean = false;
+  @StorageLink('keyboardVisible') keyboardVisible: boolean = false;
   @State private ready: boolean = false;
   @State private startupError: string = '';
   /** A new Want while the app is running arrives here, not in aboutToAppear. */
@@ -207,7 +212,12 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    // The background expands beneath both system bars. Only this content root
+    // applies physical insets; ProductDock has zero extra bottom padding.
+    .padding({ top: this.immersiveLayout ? this.systemTopVp : 0,
+      bottom: this.immersiveLayout && !this.keyboardVisible ? Math.max(this.systemBottomVp, this.navBarBottomVp) : 0 })
     .backgroundColor(Palette.bg())
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 
   @Builder

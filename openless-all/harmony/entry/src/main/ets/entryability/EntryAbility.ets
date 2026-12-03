@@ -59,9 +59,8 @@ export default class EntryAbility extends UIAbility {
       .catch(() => { console.warn('[OpenLess] clipboard permission request unavailable'); });
   }
 
-  /** Measurements are retained for explicitly positioned task controls only.
-   * Do not set fullscreen/expand bottom safe area: the system already avoids it,
-   * including the native TabBar, which must not apply this inset a second time.
+  /** Fullscreen background owns the physical window. Content insets are
+   * published separately and consumed exactly once by Index, not by the Dock.
    */
   private writeNavigationInset(mainWindow: window.Window, heightPx: number): void {
     try {
@@ -74,6 +73,14 @@ export default class EntryAbility extends UIAbility {
 
   private readNavigationInset(mainWindow: window.Window): void {
     try {
+      const system: window.AvoidArea = mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      const ui = mainWindow.getUIContext();
+      Store.put<number>('systemTopVp', Math.max(0, ui.px2vp(system.topRect.height)));
+      Store.put<number>('systemBottomVp', Math.max(0, ui.px2vp(system.bottomRect.height)));
+    } catch (error) {
+      // Some window modes have no system bar; navigation indicator is read below.
+    }
+    try {
       const area: window.AvoidArea = mainWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
       this.writeNavigationInset(mainWindow, area.bottomRect.height);
     } catch (error) {
@@ -85,9 +92,12 @@ export default class EntryAbility extends UIAbility {
     this.stopNavigationWatch();
     this.navWindow = mainWindow;
     const listener = (options: window.AvoidAreaOptions): void => {
-      if (this.navWindow !== mainWindow || this.navListener !== listener ||
-        options.type !== window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) return;
-      this.writeNavigationInset(mainWindow, options.area.bottomRect.height);
+      if (this.navWindow !== mainWindow || this.navListener !== listener) return;
+      if (options.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
+        this.writeNavigationInset(mainWindow, options.area.bottomRect.height);
+      } else if (options.type === window.AvoidAreaType.TYPE_SYSTEM) {
+        this.readNavigationInset(mainWindow);
+      }
     };
     try {
       mainWindow.on('avoidAreaChange', listener);
@@ -109,6 +119,26 @@ export default class EntryAbility extends UIAbility {
       }
     }
     Store.put<number>('navBarBottomVp', 0);
+    Store.put<number>('systemTopVp', 0);
+    Store.put<number>('systemBottomVp', 0);
+    Store.put<boolean>('immersiveLayout', false);
+  }
+
+  /** API 9 promise signatures, verified in the local API 23-compatible SDK.
+   * Stale/destroyed windows may not publish insets into a replacement stage.
+   */
+  private async configureImmersion(mainWindow: window.Window): Promise<void> {
+    try {
+      await mainWindow.setWindowLayoutFullScreen(true);
+      if (this.navWindow !== mainWindow) return;
+      Store.put<boolean>('immersiveLayout', true);
+      await mainWindow.setWindowSystemBarProperties({
+        statusBarColor: '#00000000', navigationBarColor: '#00000000'
+      });
+      if (this.navWindow === mainWindow) this.readNavigationInset(mainWindow);
+    } catch (error) {
+      console.warn('[OpenLess Window] immersive bars unavailable on this window');
+    }
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
@@ -119,6 +149,7 @@ export default class EntryAbility extends UIAbility {
       const mainWindow: window.Window = windowStage.getMainWindowSync();
       Boot.mainWindow = mainWindow;
       this.watchNavigation(mainWindow);
+      this.configureImmersion(mainWindow);
     } catch (error) {
       Boot.mainWindow = undefined;
       console.error('[OpenLess Window] main window unavailable: ' + JSON.stringify(error));

@@ -6,9 +6,10 @@ import {
 import { Fmt } from '../common/Format';
 import { symbolOf } from '../components/Icons';
 import { LengthMetrics } from '@kit.ArkUI';
-import { Layout, Leading, Palette, Radius, Size, Space, Type, floatShadow } from '../common/Theme';
+import { Layout, Leading, Motion, Palette, Radius, Size, Space, Type, floatShadow } from '../common/Theme';
 import {
   Banner,
+  CardPressModifier,
   AccentTextButton,
   CapsuleChip,
   CapsuleTrack,
@@ -91,6 +92,7 @@ export struct VocabPage {
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('phoneLayout') phoneLayout: boolean = true;
   @StorageLink('keyboardVisible') keyboardVisible: boolean = false;
+  @StorageLink('reduceMotion') reduceMotion: boolean = false;
 
   @State private entries: DictionaryEntry[] = [];
   @State private presets: VocabPreset[] = [];
@@ -120,6 +122,8 @@ export struct VocabPage {
     customStyle: true,
     alignment: DialogAlignment.Center,
     autoCancel: true,
+    openAnimation: { duration: AppStorage.get<boolean>('reduceMotion') === true ? 0 : Motion.base, curve: Curve.Friction },
+    closeAnimation: { duration: AppStorage.get<boolean>('reduceMotion') === true ? 0 : Motion.quick, curve: Curve.EaseIn },
     cancel: () => this.dismissConfirm()
   });
   @StorageLink('vocabSelecting') selecting: boolean = false;
@@ -159,8 +163,10 @@ export struct VocabPage {
       let presets: VocabPreset[] = [];
       try { presets = await Api.vocabularyPresets(); } catch (error) { presets = []; }
       if (!this.viewActive || generation !== this.readGeneration) return;
-      this.entries = entries;
-      this.presets = presets;
+      this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : Motion.base, curve: Curve.EaseInOut }, () => {
+        this.entries = entries;
+        this.presets = presets;
+      });
       this.error = '';
     } catch (error) {
       if (this.viewActive && generation === this.readGeneration) this.error = (error as Error).message;
@@ -371,12 +377,13 @@ export struct VocabPage {
     this.busy = true;
     try {
       await Api.removeVocabulary(id);
+      if (!this.viewActive) return;
       if (this.selectedId === id) {
         this.selectedId = '';
         this.closeSheet();
       }
+      this.applyConfirmedRemoval([id]);
       notify('已删除词条');
-      await this.reload();
     } catch (error) {
       this.error = (error as Error).message;
       notify('删除失败：' + this.error);
@@ -449,14 +456,31 @@ export struct VocabPage {
       }
     } finally {
       if (this.viewActive) {
-        // Only remove IDs already confirmed by Core. Keep failed selections for retry.
-        this.entries = this.entries.filter((entry: DictionaryEntry) => removed.indexOf(entry.id) < 0);
-        this.selectedIds = this.selectedIds.filter((id: string) => removed.indexOf(id) < 0);
-        if (this.selectedIds.length === 0) Store.put<boolean>('vocabSelecting', false);
+        // Only animate/remove IDs confirmed by Core; failed selections survive.
+        this.applyConfirmedRemoval(removed);
         this.busy = false;
       }
       Store.put<boolean>('vocabBatchBusy', false);
     }
+  }
+
+  private applyConfirmedRemoval(ids: string[]): void {
+    const remaining: DictionaryEntry[] = this.entries.filter((entry: DictionaryEntry) => ids.indexOf(entry.id) < 0);
+    const selected: string[] = this.selectedIds.filter((id: string) => ids.indexOf(id) < 0);
+    this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : Motion.base, curve: Curve.EaseInOut }, () => {
+      this.entries = remaining;
+      this.selectedIds = selected;
+      if (selected.length === 0) Store.put<boolean>('vocabSelecting', false);
+    });
+  }
+
+  private rowTransition(): TransitionEffect {
+    if (this.reduceMotion) return TransitionEffect.OPACITY.animation({ duration: 0 });
+    return TransitionEffect.asymmetric(
+      TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 8 })),
+      TransitionEffect.OPACITY.combine(TransitionEffect.translate({ x: 24, y: -8 }))
+        .combine(TransitionEffect.scale({ x: 0.96, y: 0.96 }))
+    ).animation({ duration: Motion.base, curve: Curve.EaseInOut });
   }
 
   build() {
@@ -567,10 +591,12 @@ export struct VocabPage {
         Group({ radius: 22 }) {
           Column() {
             ForEach(this.filtered(), (entry: DictionaryEntry, index: number) => {
-              this.wordRow(entry)
-              if (index < this.filtered().length - 1) {
-                Divider().color(Palette.line()).strokeWidth(0.5).margin({ left: 18, right: 18 })
-              }
+              Column() {
+                this.wordRow(entry)
+                if (index < this.filtered().length - 1) {
+                  Divider().color(Palette.line()).strokeWidth(0.5).margin({ left: 18, right: 18 })
+                }
+              }.width('100%').transition(this.rowTransition())
             }, (entry: DictionaryEntry) => entry.id)
           }.width('100%')
         }
@@ -601,6 +627,7 @@ export struct VocabPage {
     }
     .width('100%').padding(0).borderRadius(0)
     .backgroundColor(this.selecting && this.selectedIds.indexOf(entry.id) >= 0 ? Palette.accentSoft() : Color.Transparent)
+    .attributeModifier(new CardPressModifier())
     .accessibilityText(entry.phrase + (this.selecting ? '，选择词条' : '，编辑词条'))
     .accessibilitySelected(this.selecting && this.selectedIds.indexOf(entry.id) >= 0)
     .onClick(() => this.selectEntry(entry.id))

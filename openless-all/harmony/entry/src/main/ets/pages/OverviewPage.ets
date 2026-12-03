@@ -1,5 +1,5 @@
 import { cardShadow, HomeDesign, Layout, Leading, Palette, Size, Space, Type } from '../common/Theme';
-import { ErrorNote } from '../components/Kit';
+import { CardPressModifier, ErrorNote } from '../components/Kit';
 import { symbolOf } from '../components/Icons';
 import { Nav } from '../components/Nav';
 import { Api } from '../data/Api';
@@ -142,6 +142,7 @@ export struct OverviewPage {
         .id('home-hero-' + index.toString())
         .width('100%').height('100%').padding(0).borderRadius(HomeDesign.heroRadius)
         .backgroundColor(Palette.card()).clip(true).shadow(cardShadow())
+        .attributeModifier(new CardPressModifier())
         .accessibilityText(hero.title + '，打开' + Nav.label(hero.route))
         .onClick(() => Nav.go(hero.route))
       }, (hero: HomeHero) => hero.title)
@@ -227,8 +228,8 @@ export struct OverviewPage {
     }.width('100%')
   }
 
-  /** All four icons share the same 30vp canvas, 24vp stroke drawing and ink.
-   * SVG assets have identical viewBox/stroke settings, avoiding mixed symbol weights.
+  /** Exact KUBAI_LINE.outline geometry from the final mobile prototype's ic().
+   * Generated light/dark resources preserve its proportions and optical centres.
    */
   @Builder
   shortcutIcon(symbol: string) {
@@ -265,6 +266,7 @@ export struct OverviewPage {
           .id('home-shortcut-' + shortcut.title)
           .width('100%').constraintSize({ minHeight: HomeDesign.shortcutHeight }).padding(0)
           .borderRadius(HomeDesign.surfaceRadius).backgroundColor(Palette.card()).shadow(cardShadow())
+          .attributeModifier(new CardPressModifier())
           .accessibilityText(shortcut.title).onClick(() => Nav.go(shortcut.route))
         }
       }, (shortcut: HomeShortcut) => shortcut.title)

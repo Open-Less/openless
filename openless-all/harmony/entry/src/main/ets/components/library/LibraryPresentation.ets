@@ -1,6 +1,6 @@
 import { KeyCode } from '@kit.InputKit';
 import { cardShadow, Leading, Palette, Radius, Size, Space, Type } from '../../common/Theme';
-import { activateOnKey, Tag, TextButton } from '../Kit';
+import { activateOnKey, CardPressModifier, Tag, TextButton } from '../Kit';
 import { symbolOf } from '../Icons';
 
 /**
@@ -321,6 +321,7 @@ export struct StyleSummaryCard {
     .shadow(cardShadow())
     .border({ width: this.selected || this.badge === '使用中' ? 1.5 : 0.5, color: this.edgeColor() })
     .opacity(this.muted ? 0.55 : 1)
+    .attributeModifier(new CardPressModifier(this.muted ? 0.55 : 1))
     .hoverEffect(HoverEffect.Highlight)
     .focusable(true)
     .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onOpen()))

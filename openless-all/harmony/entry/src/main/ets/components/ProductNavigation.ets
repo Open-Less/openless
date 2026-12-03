@@ -3,6 +3,7 @@ import { uiMaterial } from '@kit.ArkUI';
 import { Layout, Leading, Motion, Palette, Radius, Size, Space, Type, floatShadow } from '../common/Theme';
 import { dockImageOf, hasDockImage, symbolOf } from './Icons';
 import { Nav, NavItem } from './Nav';
+import { CardPressModifier } from './Kit';
 
 // Final mobile design: a stable four-item dock and an independent 56vp action button.
 const DOCK_HEIGHT: number = Layout.DOCK_HEIGHT;
@@ -178,17 +179,15 @@ export struct ProductDock {
     .constraintSize({ minHeight: 48 })
     .borderRadius(Radius.pill)
     .backgroundColor(this.primaryActive(id) ? Palette.accentSoft() : Color.Transparent)
+    .animation({ duration: this.reduceMotion ? 0 : Motion.dock, curve: Curve.Friction })
+    .attributeModifier(new CardPressModifier())
     .hoverEffect(HoverEffect.Highlight)
     .accessibilityText(label)
     .accessibilitySelected(this.primaryActive(id))
     .onClick(() => {
-      if (id === Nav.STYLE) {
-        this.animateDock(() => {
-          Nav.openPrimary(Nav.STYLE);
-        });
-      } else {
-        Nav.openPrimary(id);
-      }
+      // Animate the indicator only; route/page replacement is not inside a
+      // whole-tree animateTo transaction (avoids stacked page transitions).
+      Nav.openPrimary(id);
     })
   }
 
