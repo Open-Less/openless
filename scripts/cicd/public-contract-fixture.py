@@ -1,0 +1,100 @@
+import base64
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+from urllib.parse import unquote
+from unittest.mock import patch
+
+
+root = Path.cwd()
+spec = importlib.util.spec_from_file_location('beta', root / 'scripts/cicd/lib/release/public-beta.py')
+beta = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(beta)
+cli = root / 'openless-all/app/node_modules/@tauri-apps/cli/tauri.js'
+real_run = subprocess.run
+with tempfile.TemporaryDirectory() as temporary:
+    work = Path(temporary)
+    os.chdir(work)
+    secret = work / 'secret'
+    real_run(['node', cli, 'signer', 'generate', '--ci', '-p', 'fixture', '-w', secret], check=True, stdout=subprocess.DEVNULL)
+    for name, text in {'VERSION': '2.0.5-Beta.1', 'openless-all/linux/host/package-revision': '245',
+                       'openless-all/macos/src-tauri/tauri.conf.json': json.dumps({'plugins': {'updater': {'pubkey': secret.with_suffix('.pub').read_text().strip()}}})}.items():
+        dest = work / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text)
+    for args in [['init', '-q'], ['add', 'VERSION', 'openless-all'], ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost', 'commit', '-qm', 'source']]:
+        real_run(['git', *args], check=True)
+    sha = beta.git('rev-parse', 'HEAD')
+    tag, required = beta.source_release(sha)
+    real_run(['git', 'tag', tag], check=True)
+    stage = work / 'stage'
+    store = work / 'mirror'
+    stage.mkdir()
+    index = {'schema': 1, 'release_tag': tag, 'artifacts': {}}
+    for name in sorted(required - {beta.mirror.SIGNATURE_INDEX}):
+        file = stage / name
+        file.write_bytes(f'{sha} {name}'.encode())
+        if any(beta.re.fullmatch(pattern, name) for pattern in beta.mirror.UPDATER_TARGETS.values()):
+            real_run(['node', cli, 'signer', 'sign', '--app-version', '2.0.5-Beta.1', str(file)],
+                     env={**os.environ, 'TAURI_SIGNING_PRIVATE_KEY': secret.read_text().strip(), 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD': 'fixture'},
+                     check=True, stdout=subprocess.DEVNULL)
+            sig = stage / (name + '.sig')
+            index['artifacts'][name] = {'size': file.stat().st_size, 'sha256': beta.mirror.file_digest(file), 'signature': sig.read_text().strip()}
+            sig.unlink()
+    (stage / beta.mirror.SIGNATURE_INDEX).write_text(json.dumps(index))
+    (stage / 'SHA256SUMS').write_text(''.join(f'{beta.mirror.file_digest(stage / n)}  {n}\n' for n in sorted(required)))
+    os.environ.update(TAURI_SIGNING_PRIVATE_KEY=secret.read_text().strip(), TAURI_SIGNING_PRIVATE_KEY_PASSWORD='fixture')
+    beta.seal(stage, sha)
+    print('Tauri encrypted private key signs inventory with minisign, and the embedded updater key verifies it', flush=True)
+    gh = work / 'assets'
+    shutil.copytree(stage, gh)
+    (gh / beta.PROOF).unlink()
+    def metadata():
+        return [{'name': p.name, 'size': p.stat().st_size, 'digest': 'sha256:' + beta.mirror.file_digest(p),
+                 'browser_download_url': f'https://github.com/{beta.mirror.DEFAULT_REPO}/releases/download/{tag}/{p.name}'} for p in gh.iterdir()]
+    release = {'id': 7, 'tag_name': tag, 'draft': True, 'prerelease': True, 'published_at': None}
+    def run(argv, *a, **kw):
+        if argv[:2] == ['git', 'ls-remote']:
+            argv = [*argv[:2], str(work), *argv[3:]]
+        if argv[0] == 'gh':
+            if argv[1:3] == ['release', 'upload']:
+                shutil.copy(stage / beta.PROOF, gh)
+                return subprocess.CompletedProcess(argv, 0)
+            if '--paginate' in argv: out = [[release]]
+            elif '--method' in argv:
+                assert (store / tag / beta.PROOF).is_file()
+                release.update(draft=False, published_at='2026-12-03T12:00:00Z'); out = release
+            elif '/assets?' in argv[-1]: out = metadata()
+            else: out = release
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(out).encode())
+        if argv[0] == 'curl':
+            shutil.copy(gh / unquote(argv[-1].split('/')[-1]), argv[argv.index('-o') + 1]); return subprocess.CompletedProcess(argv, 0)
+        return real_run(argv, *a, **kw)
+    def copy(src, dest, policy, timeout):
+        if dest.endswith('/beta'): assert not release['draft'] and 'must-revalidate' in policy
+        shutil.copytree(src, store / dest.split('/')[-1], dirs_exist_ok=True)
+    def read(url, **kw):
+        if 'api.github.com' in url: return io.BytesIO(json.dumps({**release, 'assets': metadata()}).encode())
+        path = gh if 'github.com' in url else store / ('beta' if '/updates/' in url else tag)
+        return io.BytesIO((path / unquote(url.split('/')[-1])).read_bytes())
+    os.environ.update(OSS_BUCKET='fixture', RCLONE_CONFIG_OSS_ACCESS_KEY_ID='fixture', RCLONE_CONFIG_OSS_SECRET_ACCESS_KEY='fixture')
+    with patch.object(subprocess, 'run', side_effect=run), patch.object(beta.mirror, 'rclone_copy_dir', side_effect=copy), patch.object(beta, 'urlopen', side_effect=read):
+        beta.activate(stage, sha)
+        beta.activate(stage, sha)
+        beta.observe(sha, time.monotonic()+5)
+        (store / tag / 'OpenLess_harmony_arm64.hap').write_bytes(b'corrupt')
+        try: beta.observe(sha, time.monotonic()+5)
+        except ValueError as exc: assert 'CDN digest mismatch' in str(exc)
+        else: raise AssertionError('Corrupt public payload accepted')
+        (gh / beta.PROOF).write_text((gh / beta.PROOF).read_text().replace(sha, 'a'*40))
+        try: beta.observe(sha, time.monotonic()+5)
+        except (subprocess.CalledProcessError, ValueError): pass
+        else: raise AssertionError('Changed signed source accepted')
+    print('Activation retry, both public inventories, rolling manifests, corrupt bytes and a forged source were checked')
