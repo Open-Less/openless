@@ -107,7 +107,6 @@ export struct VocabPage {
   @State private sheetMode: string = SHEET_ADD;
   @State private draft: string = '';
   @State private editDraft: string = '';
-  @State private draftNote: string = '';
   @State private editingPhrase: boolean = false;
   @State private confirmTitle: string = '';
   @State private confirmMessage: string = '';
@@ -219,14 +218,6 @@ export struct VocabPage {
     return (this.entries[index].hits ?? 0).toString() + ' 次命中';
   }
 
-  private detailNote(): string {
-    const index: number = this.detailIndex();
-    if (index < 0) return '';
-    const note: string | null | undefined = this.entries[index].note;
-    if (note === undefined || note === null) return '';
-    return note;
-  }
-
   private detailSince(): string {
     const index: number = this.detailIndex();
     if (index < 0) return '';
@@ -310,9 +301,8 @@ export struct VocabPage {
     if (validation.length > 0) { notify(validation); return; }
     this.busy = true;
     try {
-      await Api.addVocabulary(phrase, this.draftNote.trim());
+      await Api.addVocabulary(phrase);
       this.draft = '';
-      this.draftNote = '';
       this.closeSheet();
       notify('已添加「' + phrase + '」');
       await this.reload();
@@ -514,7 +504,7 @@ export struct VocabPage {
         this.orb('check', this.allSelected() ? '取消全选' : '全选', () => this.toggleAll())
         this.orb('close', '退出选择', () => this.exitSelection())
       } else {
-        this.orb('add', '添加词条', () => { this.draft = ''; this.draftNote = ''; this.openSheet(SHEET_ADD); })
+        this.orb('add', '添加词条', () => { this.draft = ''; this.openSheet(SHEET_ADD); })
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph(symbolOf('more')).fontSize(Size.icon).fontColor([Palette.text1()])
         }
@@ -750,22 +740,6 @@ export struct VocabPage {
           RowItem({ title: '添加时间', value: this.detailSince(), showDivider: false })
         }
 
-        if (this.detailNote().length > 0) {
-          Group({ radius: 12 }) {
-            Column() {
-              Text(this.detailNote())
-                .fontSize(Type.body)
-                .lineHeight(Leading.body)
-                .fontColor(Palette.text1())
-                .width('100%')
-                .padding(Space.md)
-                .copyOption(CopyOptions.LocalDevice)
-            }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start)
-          }
-        }
-
         SettingSwitch({
           label: '参与转写替换',
           hint: '停用后仍保留词条，但不会被替换',
@@ -883,9 +857,6 @@ export struct VocabPage {
         Text(this.formError()).fontSize(Type.caption).fontColor(Palette.danger()).width('100%')
       }
       if (this.sheetMode === SHEET_DETAIL) {
-        if (this.detailNote().length > 0) {
-          Text('备注 · ' + this.detailNote()).fontSize(Type.caption).fontColor(Palette.text2()).width('100%').maxLines(2)
-        }
         Row({ space: Space.sm }) {
           TextButton({ label: this.detailEnabled() ? '停用词条' : '启用词条', tone: 'quiet', usable: !this.busy,
             onTap: () => this.setEnabled(!this.detailEnabled()) })
@@ -893,11 +864,6 @@ export struct VocabPage {
           TextButton({ label: '删除词条', tone: 'danger', usable: !this.busy,
             onTap: () => this.confirmRemoveSelected() })
         }.width('100%')
-      } else {
-        TextInput({ text: this.draftNote, placeholder: '备注（可选）' })
-          .width('100%').height(44).fontSize(Type.label).fontColor(Palette.text1())
-          .backgroundColor(Palette.control()).borderRadius(22).maxLength(100).enabled(!this.busy)
-          .onChange((value: string) => { this.draftNote = value; })
       }
     }
     .width('100%').padding({ left: Space.md, right: Space.md, top: Space.md, bottom: Space.md })
