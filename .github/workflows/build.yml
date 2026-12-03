@@ -26,6 +26,7 @@ on:
           - harmony
           - linux
           - all
+          - release-candidate
         default: macos
       mode:
         description: Optimization profile (fast skips ThinLTO for rapid branch builds; release uses full production LTO)
@@ -148,7 +149,7 @@ jobs:
           INPUT_HARMONY_CHANNEL: ${{ inputs.harmony_channel || 'none' }}
           INPUT_SOURCE_REF: ${{ inputs.source_ref }}
           INPUT_MACOS_ARM_RUNNER: ${{ inputs.macos_arm_runner != 'default' && inputs.macos_arm_runner || vars.OPENLESS_MACOS_ARM_RUNNER || 'macos-latest' }}
-          INTEL_RUNNER: ${{ vars.OPENLESS_MACOS_INTEL_RUNNER || 'macos-15' }}
+          INTEL_RUNNER: ${{ vars.OPENLESS_MACOS_INTEL_RUNNER }}
           INPUT_RELEASE_SIGNING: ${{ inputs.release_signing == true }}
         run: |
           set -euo pipefail
@@ -165,10 +166,11 @@ jobs:
             *) echo "::error::Invalid macos_arm_runner: $INPUT_MACOS_ARM_RUNNER"; exit 1 ;;
           esac
           source_sha="$(git rev-parse HEAD)"
+          export INTEL_RUNNER="${INTEL_RUNNER:-$INPUT_MACOS_ARM_RUNNER}"
           # Older tagged build scripts can only produce native macOS packages.
           if [ "$source_sha" != "$GITHUB_SHA" ]; then INTEL_RUNNER=macos-15-intel; fi
           case "$INTEL_RUNNER" in
-            macos-15|macos-15-intel) ;;
+            macos-latest|xcode-27|macos-15|macos-15-intel) ;;
             *) echo "::error::Invalid macOS Intel build runner: $INTEL_RUNNER"; exit 1 ;;
           esac
           node scripts/cicd/cli.mjs version check --github-output
@@ -184,6 +186,21 @@ jobs:
           harmony=false
           linux=false
 
+          release_signing=false
+          if [ "$INPUT_RELEASE_SIGNING" = 'true' ] && [ -n "$INPUT_SOURCE_REF" ]; then
+            release_signing=true
+          fi
+          if [ "$p" = 'release-candidate' ]; then
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || -n "$INPUT_SOURCE_REF" ||
+                  ( "$GITHUB_REF" != refs/heads/main && "$GITHUB_REF" != refs/heads/beta ) ||
+                  "$CACHE_ONLY" == true || "$INPUT_HARMONY_CHANNEL" != none ]]; then
+              echo '::error::Dispatch release-candidate on main/beta with cache warming off and Harmony channel none.'; exit 1
+            fi
+            p=all
+            INPUT_MODE=release
+            INPUT_ABIS=all
+            release_signing=true
+          fi
           case "$p" in
             macos) macos_arm=true; macos_x64=true ;;
             release-cache) macos_arm=true; macos_x64=true; windows=true; android=true ;;
@@ -227,11 +244,6 @@ jobs:
             process.stdout.write(JSON.stringify(items));
           ')"
 
-          release_signing=false
-          if [ "$INPUT_RELEASE_SIGNING" = "true" ] && [ -n "$INPUT_SOURCE_REF" ]; then
-            release_signing=true
-          fi
-
           android_matrix="$(node scripts/cicd/cli.mjs release android-matrix "$INPUT_ABIS")"
           {
             echo "mode=$INPUT_MODE"
@@ -247,11 +259,20 @@ jobs:
             echo "release_signing=$release_signing"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Mark protected release candidate configuration
+        if: inputs.platform == 'release-candidate'
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-candidate-v1
+          path: VERSION
+          retention-days: 14
+          if-no-files-found: error
+
   frontend:
     name: Build Shared Frontend Bundle
     if: >-
       (github.event_name == 'schedule' && github.ref == 'refs/heads/beta') ||
-      (github.event_name != 'schedule' && contains(fromJSON('["macos","macos-aarch64","macos-x86_64","windows","android","all"]'), inputs.platform || 'macos'))
+      (github.event_name != 'schedule' && contains(fromJSON('["macos","macos-aarch64","macos-x86_64","windows","android","all","release-candidate"]'), inputs.platform || 'macos'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -267,7 +288,7 @@ jobs:
       - uses: ./.github/actions/build-frontend
         with:
           source-sha: ${{ steps.source.outputs.sha }}
-          artifact-name: build-frontend-dist
+          artifact-name: build-frontend-dist-${{ steps.source.outputs.sha }}
 
   macos:
     name: Build macOS (${{ matrix.arch }})
@@ -289,7 +310,7 @@ jobs:
       - name: Download shared frontend dist
         uses: actions/download-artifact@v7
         with:
-          name: build-frontend-dist
+          name: build-frontend-dist-${{ needs.plan.outputs.source_sha }}
           path: openless-all/app/dist
 
       - uses: ./.github/actions/setup-node-deps
@@ -321,9 +342,11 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           TARGET_ARCH: ${{ matrix.arch }}
           BUILD_MODE: ${{ needs.plan.outputs.mode }}
-          SMOKE_FLAG: ${{ inputs.smoke && '--smoke' || '' }}
+          SMOKE_FLAG: ${{ (inputs.smoke || inputs.platform == 'release-candidate') && '--smoke' || '' }}
+          REQUIRE_SIGNING: ${{ needs.plan.outputs.release_signing }}
         run: |
           set -euo pipefail
+          if [ "$REQUIRE_SIGNING" = true ]; then : "${TAURI_SIGNING_PRIVATE_KEY:?Release updater key required}"; fi
           args=("macos-$TARGET_ARCH" --mode "$BUILD_MODE" --prebuilt-dist openless-all/app/dist)
           [ -n "$SMOKE_FLAG" ] && args+=("$SMOKE_FLAG")
           node scripts/cicd/cli.mjs "${args[@]}"
@@ -367,7 +390,7 @@ jobs:
       - name: Download shared frontend dist
         uses: actions/download-artifact@v7
         with:
-          name: build-frontend-dist
+          name: build-frontend-dist-${{ needs.plan.outputs.source_sha }}
           path: openless-all/app/dist
 
       - uses: ./.github/actions/setup-node-deps
@@ -397,10 +420,12 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           BUILD_MODE: ${{ needs.plan.outputs.mode }}
-          SMOKE_FLAG: ${{ inputs.smoke && '--smoke' || '' }}
+          SMOKE_FLAG: ${{ (inputs.smoke || inputs.platform == 'release-candidate') && '--smoke' || '' }}
+          REQUIRE_SIGNING: ${{ needs.plan.outputs.release_signing }}
           DIAG_FLAG: ${{ (needs.plan.outputs.release_signing != 'true' && github.event_name == 'workflow_dispatch' && inputs.windows_diagnostics) && '--diagnostics' || '' }}
         run: |
           set -euo pipefail
+          if [ "$REQUIRE_SIGNING" = true ]; then : "${TAURI_SIGNING_PRIVATE_KEY:?Release updater key required}"; fi
           args=(windows --mode "$BUILD_MODE" --prebuilt-dist openless-all/app/dist)
           [ -n "$SMOKE_FLAG" ] && args+=("$SMOKE_FLAG")
           [ -n "$DIAG_FLAG" ] && args+=("$DIAG_FLAG")
@@ -453,7 +478,7 @@ jobs:
       - name: Download shared frontend dist
         uses: actions/download-artifact@v7
         with:
-          name: build-frontend-dist
+          name: build-frontend-dist-${{ needs.plan.outputs.source_sha }}
           path: openless-all/app/dist
 
       - uses: ./.github/actions/setup-linux-deps
@@ -517,10 +542,11 @@ jobs:
           TARGET_ABI: ${{ matrix.abi }}
           GRADLE_ABI: ${{ matrix.gradle_abi }}
           BUILD_MODE: ${{ needs.plan.outputs.mode }}
-          SIGN_MODE: ${{ needs.plan.outputs.cache_only == 'true' && 'unsigned' || 'auto' }}
+          SIGN_MODE: ${{ needs.plan.outputs.cache_only == 'true' && 'unsigned' || needs.plan.outputs.release_signing == 'true' && 'release' || 'auto' }}
           RUN_LABEL: run-${{ github.run_number }}
         run: |
           set -euo pipefail
+          if [ "$SIGN_MODE" = release ]; then : "${TAURI_SIGNING_PRIVATE_KEY:?Release updater key required}"; fi
           node scripts/cicd/cli.mjs android \
             --abi "$TARGET_ABI" \
             --mode "$BUILD_MODE" \

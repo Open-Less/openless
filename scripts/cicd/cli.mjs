@@ -20,6 +20,7 @@ import { buildLinux, checkLinux } from './lib/platforms/linux.mjs';
 import { buildMacos, checkCapsule, checkMacos } from './lib/platforms/macos.mjs';
 import { buildWindows, checkWindows } from './lib/platforms/windows.mjs';
 import { prepareDraftRelease, publishReleaseAssets } from './lib/release/github-release.mjs';
+import { findReleaseCandidate } from './lib/release/candidate.mjs';
 import { syncHomebrewCask } from './lib/release/homebrew.mjs';
 import { writeUpdaterManifest } from './lib/release/manifest.mjs';
 import {
@@ -341,6 +342,14 @@ function handleImpact(flags) {
 function handleRelease(positionals, flags) {
   const sub = positionals[0];
   const dryRun = asBool(flags['dry-run']);
+  if (sub === 'find-candidate') {
+    const candidate = findReleaseCandidate({ sha: positionals[1], requestedRun: flags.run || '' });
+    if (candidate) {
+      writeGithubOutput({ run_id: candidate.runId, artifact_ids: candidate.artifactIds.join(',') });
+      console.log(`Using verified release candidate from Build run ${candidate.runId}`);
+    }
+    return;
+  }
   if (sub === 'prepare') {
     const tag = positionals[1] || flags.tag;
     if (!tag) throw new Error('Usage: ./build release prepare <vX.Y.Z-tauri>');
@@ -375,6 +384,7 @@ function handleRelease(positionals, flags) {
       updaterDir,
       aliasesDir: typeof flags['aliases-dir'] === 'string' ? flags['aliases-dir'] : '',
       expectedPlatforms: typeof flags.platforms === 'string' ? flags.platforms : '',
+      stageOnly: asBool(flags['stage-only']),
       dryRun,
     });
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);

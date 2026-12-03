@@ -1,0 +1,40 @@
+import { resolveRepository, runCommand } from '../context.mjs';
+import { ANDROID_ABI_TO_ARCH } from './manifest.mjs';
+
+const MARKER = 'release-candidate-v1';
+const PACKAGES = [
+  'openless-macos-aarch64', 'openless-macos-x86_64', 'openless-windows-x64',
+  ...Object.keys(ANDROID_ABI_TO_ARCH).map(abi => `openless-android-${abi}`),
+  'openless-harmony-arm64', 'openless-linux-x86_64',
+];
+
+export function findReleaseCandidate({ sha, requestedRun = '', repository = resolveRepository(), api = path => {
+  const result = runCommand('gh', ['api', `repos/${repository}/${path}`], { capture: true, timeoutMs: 15000 });
+  return JSON.parse(result.stdout);
+} }) {
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('Expected a full release commit SHA');
+  const { artifacts: markers } = api(`actions/artifacts?name=${MARKER}&per_page=100`);
+  for (const marker of markers) {
+    const source = marker.workflow_run;
+    if (marker.name !== MARKER || marker.expired || !source || source.head_sha !== sha ||
+        !['main', 'beta'].includes(source.head_branch) || source.repository_id !== source.head_repository_id ||
+        (requestedRun && String(source.id) !== requestedRun)) continue;
+
+    const run = api(`actions/runs/${source.id}`);
+    if (run.path !== '.github/workflows/build.yml' || run.event !== 'workflow_dispatch' ||
+        run.status !== 'completed' || run.conclusion !== 'success' || run.head_sha !== sha ||
+        run.head_branch !== source.head_branch || run.repository.full_name !== repository ||
+        run.head_repository?.id !== run.repository.id) continue;
+
+    const { artifacts } = api(`actions/runs/${source.id}/artifacts?per_page=100`);
+    const ids = [];
+    for (const name of PACKAGES) {
+      const matches = artifacts.filter(asset => asset.name === name);
+      if (matches.length !== 1 || matches[0].expired || !(matches[0].size_in_bytes > 0) ||
+          !/^sha256:[\da-f]{64}$/.test(matches[0].digest)) break;
+      ids.push(matches[0].id);
+    }
+    if (ids.length === PACKAGES.length) return { runId: source.id, artifactIds: ids };
+  }
+  return null;
+}

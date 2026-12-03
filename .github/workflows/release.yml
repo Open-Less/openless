@@ -48,11 +48,14 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       tag_sha: ${{ steps.meta.outputs.tag_sha }}
       channel: ${{ steps.prep.outputs.channel }}
       harmony_channel: ${{ steps.meta.outputs.harmony_channel }}
+      candidate_run: ${{ steps.candidate.outputs.run_id }}
+      candidate_artifacts: ${{ steps.candidate.outputs.artifact_ids }}
     steps:
       - name: Verify administrator permission for manual dispatch
         if: github.event_name == 'workflow_dispatch'
@@ -119,10 +122,23 @@ jobs:
           TARGET_TAG: ${{ steps.meta.outputs.tag }}
         run: node scripts/cicd/cli.mjs release prepare "$TARGET_TAG" --github-output
 
+      - name: Find signed release candidate for this commit
+        id: candidate
+        if: >-
+          (inputs.platforms || 'all') == 'all' && steps.meta.outputs.harmony_channel == 'none' &&
+          hashFiles('scripts/cicd/lib/release/candidate.mjs') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_SHA: ${{ steps.meta.outputs.tag_sha }}
+          REQUESTED_RUN: ${{ inputs.reuse_run_id }}
+        run: |
+          node scripts/cicd/cli.mjs release find-candidate "$TAG_SHA" --run "$REQUESTED_RUN" ||
+            echo '::notice::Candidate lookup unavailable. Using the requested Build or building from source.'
+
   packages:
     name: Build & Verify Release Packages
     needs: [preflight]
-    if: ${{ (inputs.reuse_run_id || '') == '' }}
+    if: ${{ (inputs.reuse_run_id || '') == '' && needs.preflight.outputs.candidate_run == '' }}
     permissions:
       contents: read
     uses: ./.github/workflows/build.yml
@@ -141,7 +157,7 @@ jobs:
   sign-promoted:
     name: Validate & Sign Promoted Artifacts
     needs: [preflight]
-    if: ${{ (inputs.reuse_run_id || '') != '' }}
+    if: ${{ (inputs.reuse_run_id || '') != '' && needs.preflight.outputs.candidate_run == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -198,6 +214,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: openless-promoted-artifacts
+          compression-level: 0
           retention-days: 3
           if-no-files-found: error
           path: ${{ runner.temp }}/promoted-raw/**
@@ -208,19 +225,20 @@ jobs:
     if: >-
       !cancelled() &&
       needs.preflight.result == 'success' &&
-      (needs.packages.result == 'success' || needs.packages.result == 'skipped') &&
-      (needs.sign-promoted.result == 'success' || needs.sign-promoted.result == 'skipped')
+      (needs.packages.result == 'success' || needs.sign-promoted.result == 'success' ||
+       (needs.preflight.outputs.candidate_run != '' && needs.packages.result == 'skipped' && needs.sign-promoted.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: write
+      actions: read
     concurrency:
       group: openless-release-publish-${{ needs.preflight.outputs.tag }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.workflow_sha || needs.preflight.outputs.tag_sha }}
+          ref: ${{ needs.preflight.outputs.candidate_run != '' && needs.preflight.outputs.tag_sha || github.workflow_sha || needs.preflight.outputs.tag_sha }}
           submodules: false
           persist-credentials: false
 
@@ -229,16 +247,32 @@ jobs:
           node-version: '22'
 
       - name: Download built or promoted artifacts
+        if: needs.preflight.outputs.candidate_run == ''
         uses: actions/download-artifact@v7
         with:
           pattern: openless-*
           path: ${{ runner.temp }}/release-raw-artifacts
 
+      - name: Download exact signed candidate packages
+        if: needs.preflight.outputs.candidate_run != ''
+        uses: actions/download-artifact@v8
+        with:
+          digest-mismatch: error
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.preflight.outputs.candidate_run }}
+          artifact-ids: ${{ needs.preflight.outputs.candidate_artifacts }}
+          path: ${{ runner.temp }}/release-raw-artifacts
+
+      - name: Install minisign for candidate verification
+        if: needs.preflight.outputs.candidate_run != ''
+        run: command -v minisign || sudo apt-get install -y --no-install-recommends minisign
+
       - name: Consolidate updater-signatures.json + SHA256SUMS & upload to Draft
         env:
           GH_TOKEN: ${{ github.token }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.preflight.outputs.candidate_run == '' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.preflight.outputs.candidate_run == '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          REQUIRE_SIGNED_CANDIDATE: ${{ needs.preflight.outputs.candidate_run != '' }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
           EXPECTED_PLATFORMS: ${{ inputs.platforms || 'all' }}
           LINUX_ACCEPTED_RELEASE_TAG: ${{ vars.LINUX_ACCEPTED_RELEASE_TAG }}
@@ -255,6 +289,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: openless-updater-manifests-${{ needs.preflight.outputs.tag }}
+          compression-level: 0
           retention-days: 30
           if-no-files-found: warn
           path: |

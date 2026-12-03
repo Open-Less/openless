@@ -1,10 +1,15 @@
 import { createHash } from 'node:crypto';
 import {
+  closeSync,
+  constants,
   copyFileSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
+  readSync,
   readFileSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -32,7 +37,16 @@ export function sha256Buffer(buf) {
 }
 
 export function sha256File(filePath) {
-  return sha256Buffer(readFileSync(filePath));
+  const hash = createHash('sha256');
+  const chunk = Buffer.allocUnsafe(1024 * 1024);
+  const fd = openSync(filePath, 'r');
+  try {
+    let bytes;
+    while ((bytes = readSync(fd, chunk)) > 0) hash.update(chunk.subarray(0, bytes));
+    return hash.digest('hex');
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function decodeMinisignCommentVersion(signatureB64) {
@@ -136,7 +150,7 @@ export function writeUpdaterManifest({
       );
     }
   }
-  const size = readFileSync(artifactPath).length;
+  const size = statSync(artifactPath).size;
   const suffix = normalizedChannel === 'beta' ? '-beta' : '';
   const releaseSegment =
     normalizedChannel === 'beta'
@@ -169,6 +183,7 @@ export function buildSignatureIndex({
   releaseTag,
   previousIndex = null,
   removeDetachedSigs = false,
+  localDigests = new Map(),
 }) {
   parseReleaseTag(releaseTag);
   if (
@@ -209,11 +224,12 @@ export function buildSignatureIndex({
     if (!signature) {
       throw new Error(`Empty signature file: ${sigFile}`);
     }
-    const bytes = readFileSync(payloadPath);
+    const digest = sha256File(payloadPath);
+    localDigests.set(payloadName, digest);
     artifacts[payloadName] = {
       signature,
-      size: bytes.length,
-      sha256: sha256Buffer(bytes),
+      size: statSync(payloadPath).size,
+      sha256: digest,
     };
   }
 
@@ -255,7 +271,7 @@ export function parseSha256Sums(rawText) {
   return entries;
 }
 
-export function writeSha256Sums(directory, { retainedRemoteHashes = null } = {}) {
+export function writeSha256Sums(directory, { retainedRemoteHashes = null, localDigests = new Map() } = {}) {
   const dir = resolve(directory);
   const merged = new Map();
   if (retainedRemoteHashes) {
@@ -285,7 +301,7 @@ export function writeSha256Sums(directory, { retainedRemoteHashes = null } = {})
     .sort();
 
   for (const name of localFiles) {
-    merged.set(name, sha256File(join(dir, name)));
+    merged.set(name, localDigests.get(name) ?? sha256File(join(dir, name)));
   }
 
   const files = [...merged.keys()].sort();
@@ -324,7 +340,7 @@ export function stageCompatibilityAliases({ sourceDir, outputDir }) {
   for (const rule of rules) {
     const hits = names.filter(rule.match).sort();
     if (hits.length === 1) {
-      copyFileSync(join(src, hits[0]), join(out, rule.alias));
+      copyFileSync(join(src, hits[0]), join(out, rule.alias), constants.COPYFILE_FICLONE);
       staged.push({ source: hits[0], alias: rule.alias });
     }
   }
