@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
@@ -214,6 +215,7 @@ def observe(sha, deadline, start=None):
         elapsed = time.monotonic() - start if start is not None else None
         print(json.dumps(dict(source=sha, tag=tag, verified_assets=len(digests), verified_manifests=len(tasks)-len(digests),
                               commit_to_verified_seconds=elapsed, within_30s=elapsed <= 30 if elapsed is not None else None)))
+        return elapsed
 
 
 if __name__ == '__main__':
@@ -242,9 +244,16 @@ if __name__ == '__main__':
         if not cmd:
             parser.error('Provide a command that creates and pushes a new source commit and release tag')
         start = time.monotonic()
-        subprocess.run(cmd, check=True)
-        after = git('rev-parse', 'HEAD')
-        subprocess.run(['git', 'merge-base', '--is-ancestor', before, after], check=True)
-        if before == after or not git('diff', '--name-only', before, after, '--', 'openless-all', 'scripts/cicd/ios-source.rev'):
-            raise ValueError('Measurement requires a new source commit')
-        observe(after, start + args.timeout, start)
+        try:
+            subprocess.run(cmd, check=True)
+            after = git('rev-parse', 'HEAD')
+            subprocess.run(['git', 'merge-base', '--is-ancestor', before, after], check=True)
+            edits = git('diff', '--name-only', before, after, '--', 'openless-all', 'scripts/cicd/ios-source.rev').splitlines()
+            if before == after or not any(not name.endswith('.md') for name in edits):
+                raise ValueError('Measurement requires a new product source commit')
+            elapsed = observe(after, start + args.timeout, start)
+        except Exception as error:
+            print(json.dumps(dict(verified=False, within_30s=False, elapsed_seconds=time.monotonic()-start,
+                                  reason=str(error))), file=sys.stderr)
+            sys.exit(1)
+        sys.exit(0 if elapsed <= 30 else 2)
