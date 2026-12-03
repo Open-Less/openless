@@ -16,10 +16,13 @@ env.update(TAURI_SIGNING_PRIVATE_KEY=(temp / 'updater').read_text().strip(),
 if env['TRIAL_PROFILE'] == 'incremental':
     env.update(CARGO_PROFILE_RELEASE_LTO='off', CARGO_PROFILE_RELEASE_CODEGEN_UNITS='16',
                CARGO_PROFILE_RELEASE_INCREMENTAL='true')
-commits = subprocess.check_output(['git', 'rev-list', '--first-parent', '-4', 'HEAD'], text=True).splitlines()[::-1]
+tip = 'b0f7e2df'
+commits = subprocess.check_output(['git', 'rev-list', '--first-parent', '-4', tip], text=True).splitlines()[::-1]
 assert len(commits) == 4
 target = Path('openless-all/windows/src-tauri/target')
 exe = target / 'release/openless.exe'
+verifier = temp / 'verify-benchmark-signature.mjs'
+shutil.copy('scripts/cicd/verify-benchmark-signature.mjs', verifier)
 rows = []
 for commit, case in zip(commits, ['parent', 'windows', 'core', 'dependency'], strict=True):
     start = time.monotonic()
@@ -30,10 +33,12 @@ for commit, case in zip(commits, ['parent', 'windows', 'core', 'dependency'], st
     subprocess.run(['node', 'scripts/cicd/cli.mjs', 'windows', '--mode', 'release', '--smoke',
                     '--prebuilt-dist', 'openless-all/app/dist'], env=env, check=True)
     package, = (target / 'release/bundle/nsis').glob('*.exe')
-    subprocess.run(['node', 'scripts/cicd/verify-benchmark-signature.mjs', str(package), str(temp / 'updater.pub')], check=True)
+    subprocess.run(['node', str(verifier), str(package), str(temp / 'updater.pub')], check=True)
     blob = exe.read_bytes()
     if case != 'parent':
-        assert b'platform-change-e2e' in blob
+        # The optimizer may inline the comparison in machine instructions.
+        # Exercise the new early exit directly, before GUI initialization.
+        subprocess.run([exe.resolve(), '--platform-change-e2e'], check=True, timeout=10)
     if case in ('core', 'dependency'):
         assert b'core-change-e2e' in blob
     report = target / 'cargo-timings/cargo-timing.html'
