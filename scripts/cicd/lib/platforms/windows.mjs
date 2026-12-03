@@ -358,7 +358,9 @@ export function buildWindows({
   const distState = ensureFrontendDist({ appRoot: APP_ROOT, prebuiltDist, dryRun, env });
 
   const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'windows', mode });
-  buildWindowsNativeCapsule({ dryRun, env: cargoEnv });
+  if (cargoEnv.OPENLESS_PREBUILT_CAPSULE !== 'x86_64-pc-windows-msvc') {
+    buildWindowsNativeCapsule({ dryRun, env: cargoEnv });
+  }
   const imeEnv = buildWindowsImeDlls({ dryRun, env: cargoEnv });
   const buildEnv = { ...cargoEnv, ...imeEnv };
 

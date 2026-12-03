@@ -6,7 +6,7 @@ export function extractCacheFamily(key) {
     // node-cache-macOS-arm64-npm-<sha> -> node-cache-macOS-arm64-npm
     return k.replace(/-[0-9a-f]{32,64}$/, '');
   }
-  if (k.startsWith('frontend-dist-')) {
+  if (k.startsWith('frontend-dist-') || k.startsWith('desktop-capsule-')) {
     return k.replace(/-(?:[0-9a-f]{40}|[0-9a-f]{64})$/, '');
   }
   if (k.startsWith('gradle-home-v1|')) {

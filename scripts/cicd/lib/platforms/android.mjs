@@ -22,6 +22,7 @@ import { ensureSherpaOnnxAndroidLibs } from '../../../../openless-all/android/sc
 import {
   ANDROID_ROOT,
   APP_ROOT,
+  REPO_ROOT,
   TAURI_ROOT,
   ensureScratchDir,
   resolvePythonCommand,
@@ -285,6 +286,35 @@ export async function buildAndroid({
       stageMobileRime(cliTargets, buildEnv);
     }
 
+    const prepared = entries.length === 1 && gradleMode === 'release' && useReleaseKeystore &&
+      buildEnv.OPENLESS_ANDROID_SINGLE_PASS === '1' && process.platform === 'linux' && !dryRun;
+    const appGradle = join(TAURI_ROOT, 'gen/android/app/build.gradle.kts');
+    if (prepared) {
+      const { abi, gradleAbi } = entries[0];
+      const flavor = { aarch64: 'Arm64', armv7: 'Arm', i686: 'X86', x86_64: 'X86_64' }[abi];
+      const jni = `src/main/jniLibs/${gradleAbi}/libopenless_lib.so`;
+      // Tauri builds the first target and recreates this link before calling Gradle.
+      // Only the normal single-target release command sets these properties.
+      rmSync(join(TAURI_ROOT, 'gen/android/app', jni), { force: true });
+      buildEnv.ORG_GRADLE_PROJECT_openlessPreparedTask = `rustBuild${flavor}Release`;
+      buildEnv.ORG_GRADLE_PROJECT_openlessPreparedLibrary = jni;
+      const script = readFileSync(appGradle, 'utf8');
+      if (!script.includes('gradleProperty("openlessPreparedTask")')) {
+        writeFileSync(appGradle, script + `
+providers.gradleProperty("openlessPreparedTask").orNull?.let { preparedTask ->
+    val library = file(providers.gradleProperty("openlessPreparedLibrary").get())
+    tasks.matching { it.name == preparedTask }.configureEach {
+        onlyIf("Tauri has already compiled this release ABI") {
+            check(library.isFile && library.length() > 0) { "Missing native library from Tauri: $library" }
+            println("Using Tauri's initial release compilation: $library")
+            false
+        }
+    }
+}
+`);
+      }
+    }
+
     const tauriCli = resolveTauriCliInvocation(APP_ROOT);
     const tauriArgs = [
       ...tauriCli.prefixArgs,
@@ -331,6 +361,14 @@ export async function buildAndroid({
         version,
         env: buildEnv,
       });
+      if (prepared) {
+        const py = resolvePythonCommand(buildEnv);
+        const { gradleAbi, rustTarget } = entries[0];
+        const library = join(TAURI_ROOT, 'gen/android/app', buildEnv.ORG_GRADLE_PROJECT_openlessPreparedLibrary);
+        runCommand(py.command, [...py.prefixArgs, join(REPO_ROOT, 'scripts/cicd/lib/acceptance/android-library.py'),
+          collected.get(gradleAbi), gradleAbi, library, join(TAURI_ROOT, 'target', rustTarget, 'release/libopenless_lib.so'),
+          keystoreFile], { env: buildEnv, title: 'Verify packaged JNI code, architecture and APK signer' });
+      }
       if (gradleMode === 'release' && buildEnv.TAURI_SIGNING_PRIVATE_KEY) {
         signAndroidApks([...collected.values()], { dryRun, env: buildEnv });
       }
