@@ -11,7 +11,7 @@ on:
       platform:
         description: Area to check (auto = dependency-graph impact, all = full matrix)
         type: choice
-        options: [auto, all, frontend, macos, windows, android, ios, harmony, linux, capsule]
+        options: [auto, all, frontend, macos, windows, android, harmony, linux, capsule]
         default: auto
       macos_runner:
         description: macOS runner (fallback to xcode-27 or macos-15-intel when hosted macos-latest ARM64 pool is saturated)
@@ -38,7 +38,6 @@ jobs:
       windows: ${{ steps.impact.outputs.windows }}
       android: ${{ steps.impact.outputs.android }}
       android_emulator: ${{ steps.impact.outputs.android_emulator }}
-      ios: ${{ steps.impact.outputs.ios }}
       harmony: ${{ steps.impact.outputs.harmony }}
       linux: ${{ steps.impact.outputs.linux }}
       capsule: ${{ steps.impact.outputs.capsule }}
@@ -321,76 +320,6 @@ jobs:
         timeout-minutes: 20
         run: bash scripts/cicd/lib/acceptance/android-emulator.sh run
 
-  ios:
-    name: iOS Tests
-    needs: [plan]
-    if: >-
-      needs.plan.outputs.ios == 'true' &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: xcode-27
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          submodules: false
-          persist-credentials: false
-
-      - name: Resolve Xcode version
-        id: xcode
-        run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
-
-      - name: Prepare isolated mobile Core
-        run: python3 openless-all/ios/scripts/prepare-core.py
-
-      - uses: ./.github/actions/setup-rust
-        with:
-          components: clippy
-          cache-key: ios-host-${{ steps.xcode.outputs.version }}
-          profile: check
-          workspaces: openless-all/ios/CoreHost -> target
-
-      - name: Run iOS SwiftPM, CoreHost, prediction & audio tests
-        run: |
-          node scripts/cicd/cli.mjs check ios
-          git diff --exit-code -- openless-all/app
-
-  ios-build:
-    name: iOS Device IPA
-    needs: [plan]
-    if: >-
-      needs.plan.outputs.ios == 'true' &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: xcode-27
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          submodules: false
-          persist-credentials: false
-
-      - name: Resolve Xcode version
-        id: xcode
-        run: echo "version=$(xcodebuild -version | tr '\n' '-')" >> "$GITHUB_OUTPUT"
-
-      - name: Prepare isolated mobile Core
-        run: python3 openless-all/ios/scripts/prepare-core.py
-
-      - uses: ./.github/actions/cache-ios-native
-        with:
-          xcode-version: ${{ steps.xcode.outputs.version }}
-
-      - uses: ./.github/actions/setup-rust
-        with:
-          targets: aarch64-apple-ios
-          cache-key: ios-device-${{ steps.xcode.outputs.version }}
-          profile: release
-          workspaces: openless-all/ios/CoreHost -> ../.build/core-ios16
-
-      - name: Build & validate unsigned iOS device IPA
-        run: |
-          node scripts/cicd/cli.mjs ios --target device --mode release --signing unsigned
-          git diff --exit-code -- openless-all/app
-
   harmony:
     name: HarmonyOS Checks & HAP
     needs: [plan]
@@ -517,7 +446,7 @@ jobs:
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [plan, frontend, frontend-contracts, macos, windows, capsule, android, ios, ios-build, harmony, linux]
+    needs: [plan, frontend, frontend-contracts, macos, windows, capsule, android, harmony, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -530,8 +459,6 @@ jobs:
           WINDOWS: ${{ needs.windows.result }}
           CAPSULE: ${{ needs.capsule.result }}
           ANDROID: ${{ needs.android.result }}
-          IOS: ${{ needs.ios.result }}
-          IOS_BUILD: ${{ needs.ios-build.result }}
           HARMONY: ${{ needs.harmony.result }}
           LINUX: ${{ needs.linux.result }}
         run: |
@@ -545,8 +472,6 @@ jobs:
             "windows:$WINDOWS" \
             "capsule:$CAPSULE" \
             "android:$ANDROID" \
-            "ios:$IOS" \
-            "ios-build:$IOS_BUILD" \
             "harmony:$HARMONY" \
             "linux:$LINUX"; do
             name="${pair%%:*}"

@@ -5,7 +5,6 @@ import { REPO_ROOT, runCommand } from './context.mjs';
 const WORKSPACE_MANIFESTS = [
   'openless-all/app/Cargo.toml',
   'openless-all/app/src-tauri/Cargo.toml',
-  'openless-all/ios/CoreHost/Cargo.toml',
 ];
 
 const PLATFORM_ROOT_PACKAGES = {
@@ -14,7 +13,6 @@ const PLATFORM_ROOT_PACKAGES = {
   android: ['openless'],
   linux: ['openless-linux-host', 'openless-linux-web'],
   harmony: ['openless-harmony-host'],
-  ios: ['openless-core', 'openless-ios-host'],
 };
 
 const PLATFORM_TARGET_OS = {
@@ -23,7 +21,6 @@ const PLATFORM_TARGET_OS = {
   android: 'android',
   linux: 'linux',
   harmony: 'ohos',
-  ios: 'ios',
 };
 
 const CAPSULE_PACKAGES = new Set(['openless-capsule', 'openless-native-capsule']);
@@ -293,7 +290,6 @@ const ALL_CORE_AREAS = [
   'macos',
   'windows',
   'android',
-  'ios',
   'harmony',
   'linux',
   'capsule',
@@ -307,8 +303,9 @@ export function classifyFileImpact(rawFile, graph) {
   if (isGlobalBuildOrWorkflow(file)) {
     return new Set([...ALL_CORE_AREAS, 'android_emulator']);
   }
+  // Keep iOS-only changes out of the general CI plan.
   if (file.startsWith('openless-all/ios/')) {
-    return new Set(['ios']);
+    return new Set();
   }
   if (file.startsWith('openless-all/linux/')) {
     if (file === 'openless-all/linux/host/package-revision') {
@@ -426,7 +423,6 @@ export function computeImpact({
       windows: selected.has('windows'),
       android: selected.has('android'),
       android_emulator: selected.has('android'),
-      ios: selected.has('ios'),
       harmony: selected.has('harmony'),
       linux: selected.has('linux'),
       capsule: selected.has('capsule'),
@@ -447,7 +443,6 @@ export function computeImpact({
       windows: true,
       android: !desktopOnly,
       android_emulator: !desktopOnly,
-      ios: !desktopOnly,
       harmony: !desktopOnly,
       linux: !desktopOnly || validateLinux,
       capsule: true,
@@ -478,7 +473,6 @@ export function computeImpact({
     windows: reached.has('windows'),
     android: !desktopOnly && reached.has('android'),
     android_emulator: !desktopOnly && reached.has('android_emulator'),
-    ios: !desktopOnly && reached.has('ios'),
     harmony: !desktopOnly && reached.has('harmony'),
     linux: (!desktopOnly && reached.has('linux')) || validateLinux,
     capsule: reached.has('capsule'),

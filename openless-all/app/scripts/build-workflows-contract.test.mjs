@@ -43,6 +43,23 @@ for (const wfName of workflowFiles) {
     `${wfName} must not check github.event_name == 'workflow_call' (use a workflow_call-only input instead)`,
   );
 
+  if (wfName === 'ci.yml') {
+    const { jobs } = doc;
+    assert.ok(!doc.on.workflow_dispatch.inputs.platform.options.includes('ios'));
+    assert.ok(!Object.hasOwn(jobs.plan.outputs, 'ios'));
+    for (const iosJob of ['ios', 'ios-build']) {
+      assert.ok(!Object.hasOwn(jobs, iosJob));
+      assert.ok(!jobs['ci-gate'].needs.includes(iosJob));
+    }
+    assert.doesNotMatch(raw, /\bneeds\.ios(?:-build)?\./);
+  }
+
+  if (wfName === 'build.yml') {
+    assert.deepEqual(doc.on.schedule, [{ cron: '0 20 * * *' }]);
+    assert.ok(doc.on.workflow_dispatch.inputs.platform.options.includes('ios'));
+    assert.ok(Object.hasOwn(doc.jobs, 'ios'));
+  }
+
   for (const [jobId, job] of Object.entries(doc.jobs ?? {})) {
     const qualified = `${wfName}:${jobId}`;
     const hasWrite = Object.values(job.permissions ?? {}).includes('write');

@@ -9,8 +9,8 @@ name: Build
 
 on:
   schedule:
-    # Tuesday and Friday at 04:43 Beijing time, on the default branch.
-    - cron: '43 20 * * 1,4'
+    # Warm release caches daily at 04:00 Beijing time on the default branch.
+    - cron: '0 20 * * *'
   workflow_dispatch:
     inputs:
       platform:

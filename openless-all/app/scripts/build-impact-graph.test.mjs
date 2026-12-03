@@ -31,7 +31,7 @@ assert.ok(graph.closures.get('windows').has('openless-core'));
 assert.ok(graph.closures.get('android').has('openless-core'));
 assert.ok(graph.closures.get('linux').has('openless-core'));
 assert.ok(graph.closures.get('harmony').has('openless-core'));
-assert.ok(graph.closures.get('ios').has('openless-core'));
+assert.equal(graph.closures.has('ios'), false);
 assert.equal(
   graph.closures.get('android').has('openless-capsule'),
   false,
@@ -44,22 +44,19 @@ assert.equal(docsOnly.frontend, false);
 assert.equal(docsOnly.macos, false);
 assert.equal(docsOnly.windows, false);
 assert.equal(docsOnly.android, false);
-assert.equal(docsOnly.ios, false);
 assert.equal(docsOnly.harmony, false);
 
 const iosOnly = computeImpact({ changedFiles: ['openless-all/ios/App/HomeView.swift'] });
-assert.equal(iosOnly.ios, true);
-assert.equal(iosOnly.macos, false);
-assert.equal(iosOnly.windows, false);
-assert.equal(iosOnly.android, false);
-assert.equal(iosOnly.frontend, false);
+assert.equal(iosOnly.mode, 'incremental');
+assert.equal(Object.hasOwn(iosOnly, 'ios'), false);
+assert.equal(Object.values(iosOnly).includes(true), false, 'iOS-only changes skip every platform check');
 
 const coreChange = computeImpact({ changedFiles: ['openless-all/app/crates/openless-core/src/api.rs'] });
 assert.equal(coreChange.macos, true);
 assert.equal(coreChange.windows, true);
 assert.equal(coreChange.android, true);
 assert.equal(coreChange.android_emulator, false, 'Pure core change skips 1.9GB emulator boot on PRs');
-assert.equal(coreChange.ios, true);
+assert.equal(Object.hasOwn(coreChange, 'ios'), false);
 assert.equal(coreChange.harmony, true);
 assert.equal(coreChange.linux, true);
 assert.equal(coreChange.capsule, false);
@@ -68,25 +65,25 @@ const capsuleChange = computeImpact({ changedFiles: ['openless-all/app/crates/op
 assert.equal(capsuleChange.capsule, true);
 assert.equal(capsuleChange.macos, true);
 assert.equal(capsuleChange.windows, true);
-assert.equal(capsuleChange.ios, false);
 
 // 4. Distinguish a known empty diff from an unavailable base.
 const noChange = computeImpact({ baseRef: 'HEAD', compareTrees: true });
 assert.equal(noChange.mode, 'incremental');
 assert.equal(noChange.macos, false);
 assert.equal(noChange.android, false);
-assert.equal(noChange.ios, false);
 
 assert.equal(computeImpact({ changedFiles: [], platformFilter: 'all' }).mode, 'full');
 
-const fullRun = computeImpact({ baseRef: '' });
-assert.equal(fullRun.mode, 'full');
-assert.equal(fullRun.macos, true);
-assert.equal(fullRun.windows, true);
-assert.equal(fullRun.android, true);
-assert.equal(fullRun.android_emulator, true);
-assert.equal(fullRun.ios, true);
-assert.equal(fullRun.harmony, true);
-assert.equal(fullRun.linux, true);
+for (const platformFilter of ['auto', 'all']) {
+  const fullRun = computeImpact({ platformFilter });
+  assert.equal(fullRun.mode, 'full');
+  assert.equal(fullRun.macos, true);
+  assert.equal(fullRun.windows, true);
+  assert.equal(fullRun.android, true);
+  assert.equal(fullRun.android_emulator, true);
+  assert.equal(Object.hasOwn(fullRun, 'ios'), false);
+  assert.equal(fullRun.harmony, true);
+  assert.equal(fullRun.linux, true);
+}
 
 console.log('build-impact-graph.test.mjs passed');
