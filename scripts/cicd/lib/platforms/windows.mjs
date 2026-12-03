@@ -381,6 +381,7 @@ export function buildWindows({
       ...(distState.distDir ? { build: { beforeBuildCommand: '' } } : {}),
       bundle: {
         resources: { ...WINDOWS_CAPSULE_RESOURCE },
+        ...(parsed.channel === 'beta' ? { windows: { nsis: { compression: 'zlib' } } } : {}),
         ...(hasSigningKey ? { createUpdaterArtifacts: true } : {}),
       },
     };
