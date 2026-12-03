@@ -75,6 +75,9 @@ pub(super) async fn wait_and_shutdown(host: Arc<crate::Host>, signals: Option<Si
     // Revoke accessibility leases before awaiting any potentially slow backend
     // cleanup. Shutdown is cancellation, not stop/transcribe/insert.
     host.text_access.disable();
+    openless_linux_host::remote_desktop::suspend();
+    openless_linux_host::sandbox_secret::lock();
+    openless_linux_host::ibus::disable();
     if let Some(ask) = &host.ask {
         ask.revoke();
     }
@@ -137,6 +140,8 @@ pub(super) fn watch_login(host: Arc<crate::Host>) {
                 if blocked {
                     restore_access |= host.text_access.status()["enabled"] == true;
                     host.text_access.disable();
+                    openless_linux_host::remote_desktop::suspend();
+                    openless_linux_host::sandbox_secret::lock();
                     if let Some(ask) = &host.ask {
                         ask.revoke();
                     }

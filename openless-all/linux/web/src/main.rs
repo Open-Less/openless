@@ -2858,10 +2858,11 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 .map_err(|error| error.to_string())?;
             Ok(Value::Null)
         }
+        "renew_microphone_level_monitor" => Ok(json!(host.mic_monitor.lock().unwrap().as_ref().is_some_and(|monitor|monitor.renew()))),
         "start_microphone_level_monitor" => {
             let backend = backend.ok_or("Backend unavailable")?;
             let mut slot = host.mic_monitor.lock().unwrap();
-            if backend.snapshot().dictation.session_id.is_some() {
+            if backend.snapshot().dictation.session_id.is_some() || host.ask.as_ref().is_some_and(|ask|ask.desktop.capsule().is_some()) {
                 return Err("Microphone is already recording".into());
             }
             drop(slot.take());
@@ -2889,6 +2890,17 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             Ok(host.global_shortcuts.status())
         }
         "disable_linux_global_shortcuts" => { host.global_shortcuts.disable(); Ok(host.global_shortcuts.status()) }
+        "get_linux_remote_desktop_status" => Ok(openless_linux_host::remote_desktop::status()),
+        "enable_linux_remote_desktop" => {
+            let backend=backend.ok_or("Backend unavailable")?;
+            if backend.snapshot().dictation.session_id.is_some() || host.ask.as_ref().is_some_and(|ask|ask.desktop.capsule().is_some()) { return Err("Stop recording before authorizing keyboard access".into()); }
+            openless_linux_host::remote_desktop::enable().map_err(|error|error.to_string())
+        },
+        "disable_linux_remote_desktop" => { openless_linux_host::remote_desktop::disable().map_err(|error|error.to_string())?; Ok(Value::Null) },
+        "get_linux_ibus_status" => Ok(openless_linux_host::ibus::status()),
+        "enable_linux_ibus" => openless_linux_host::ibus::enable().map_err(|error|error.to_string()),
+        "disable_linux_ibus" => { openless_linux_host::ibus::disable(); Ok(Value::Null) },
+        "get_linux_window_inventory" => Ok(json_value(openless_linux_host::window_inventory())),
         "get_linux_text_access_status" => Ok(host.text_access.status()),
         "enable_linux_text_access" => {
             host.text_access.enable().map_err(|error| error.to_string())?;

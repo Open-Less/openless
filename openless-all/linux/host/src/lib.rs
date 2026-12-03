@@ -16,6 +16,10 @@ pub mod ask_target;
 mod audio;
 mod mpris;
 pub mod notifications;
+pub mod sandbox_secret;
+pub mod foreign_toplevel;
+pub mod ibus;
+pub mod remote_desktop;
 pub mod session_lifecycle;
 mod audio_cue;
 mod audio_mute;
@@ -45,7 +49,7 @@ mod global_shortcuts;
 #[cfg(target_os = "linux")]
 mod x11_hotkeys;
 #[cfg(target_os = "linux")]
-pub use active_window::{active_app_metadata, detect_active_input_app, detect_active_program, ActiveApp};
+pub use active_window::{active_app_metadata, detect_active_input_app, detect_active_program, window_inventory, ActiveApp};
 #[cfg(target_os = "linux")]
 pub use clipboard_fallback::{
     clipboard_candidates, clipboard_tool_present, copy_to_system_clipboard, read_primary_selection, ClipboardBackend,

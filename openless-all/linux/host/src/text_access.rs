@@ -240,6 +240,11 @@ impl TextAccess {
     pub fn capture_selection(&self) -> Result<EditableSelection, BackendError> {
         EditableSelection::capture(Arc::new(self.focused_target()?))
     }
+    pub(crate) fn capture_keyboard(&self) -> Result<KeyboardTarget,BackendError> {
+        let target=self.focused_target()?;let before=target.keyboard_snapshot()?;
+        if before.position.selection.is_some(){return Err(unavailable());}
+        Ok(KeyboardTarget{target,before})
+    }
     pub(crate) fn capture_insertion(&self) -> Result<InsertionTarget, BackendError> {
         // Capture offsets only. Ordinary dictation must not read the full field
         // without opt-in; explicit edits below do freeze the entire document.
@@ -401,7 +406,8 @@ impl NativeTarget {
     fn validate(&self) -> Result<(), BackendError> {
         self.validate_mode(true)
     }
-    fn validate_mode(&self, require_focus: bool) -> Result<(), BackendError> {
+    fn validate_mode(&self, require_focus: bool) -> Result<(), BackendError> { self.validate_interfaces(require_focus,true) }
+    fn validate_interfaces(&self, require_focus: bool, require_editable: bool) -> Result<(), BackendError> {
         self.ensure_live()?;
         if crate::host_context::is_sensitive_program(&self.program) {
             return Err(unavailable());
@@ -430,11 +436,16 @@ impl NativeTarget {
         }
         if !permitted(role, &permitted_states)
             || !interfaces.iter().any(|value| value == TEXT)
-            || !interfaces.iter().any(|value| value == EDITABLE)
+            || (require_editable && !interfaces.iter().any(|value| value == EDITABLE))
         {
             return Err(unavailable());
         }
         self.ensure_live()
+    }
+    fn keyboard_snapshot(&self)->Result<Document,BackendError>{
+        self.validate_interfaces(true,false)?;let position=self.position()?;let text=self.read_text(position.count)?;
+        if self.position()?!=position||self.read_text(position.count)?!=text{return Err(changed());}
+        self.validate_focus()?;Ok(Document{text,position})
     }
     fn position(&self) -> Result<Position, BackendError> {
         let proxy = self.proxy();
@@ -624,6 +635,19 @@ fn ask_range(position: Position, replace: bool) -> Result<(i32, i32), BackendErr
         position.selection.ok_or_else(changed)
     } else {
         Ok((position.caret, position.caret))
+    }
+}
+
+pub(crate) struct KeyboardTarget { target:NativeTarget,before:Document }
+impl KeyboardTarget {
+    pub(crate) fn validate(&self,text:&str)->Result<(),BackendError>{
+        if self.before.text.chars().count().saturating_add(text.chars().count())>MAX_CHARS as usize || self.target.keyboard_snapshot()?!=self.before{return Err(changed());}Ok(())
+    }
+    pub(crate) fn focused(&self)->bool{self.target.validate_interfaces(true,false).is_ok()}
+    pub(crate) fn verifies(&self,text:&str)->bool{
+        let Some(offset)=byte_offset(&self.before.text,self.before.position.caret) else{return false;};
+        let mut expected=self.before.text.clone();expected.insert_str(offset,text);
+        self.target.keyboard_snapshot().is_ok_and(|after|after.text==expected&&after.position.selection.is_none()&&after.position.caret==self.before.position.caret+text.chars().count() as i32)
     }
 }
 

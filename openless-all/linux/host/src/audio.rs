@@ -371,15 +371,34 @@ impl LinuxPendingCapture {
     }
 }
 
+#[cfg(test)]
+mod meter_lease_tests {
+    #[test]
+    fn idle_or_expired_meters_cannot_hold_or_reopen_capture() {
+        let now=std::time::Instant::now();let deadline=now+super::METER_LEASE;
+        assert!(super::meter_live(deadline,now,false));
+        assert!(!super::meter_live(deadline,deadline,false));
+        assert!(!super::meter_live(deadline,now,true));
+    }
+}
 /// A local-only level meter; dropping the handle stops native capture.
 #[cfg(target_os = "linux")]
 pub struct MicrophoneMonitor {
     capture: LinuxPendingCapture,
     meter: Option<JoinHandle<()>>,
+    lease: Arc<std::sync::Mutex<std::time::Instant>>,
 }
+const METER_LEASE: std::time::Duration = std::time::Duration::from_secs(5);
+fn meter_live(deadline: std::time::Instant, now: std::time::Instant, stopped: bool) -> bool { !stopped && now < deadline }
 
 #[cfg(target_os = "linux")]
 impl MicrophoneMonitor {
+    /// A dead lease cannot reopen a stream or hold a Bluetooth capture profile.
+    pub fn renew(&self) -> bool {
+        let mut deadline=self.lease.lock().unwrap();let now=std::time::Instant::now();
+        if !meter_live(*deadline,now,self.capture.stop.load(std::sync::atomic::Ordering::Acquire)) { return false; }
+        *deadline=now+METER_LEASE;true
+    }
     pub fn start(
         device: Option<String>,
         publish: impl Fn(f32) + Send + 'static,
@@ -414,19 +433,21 @@ impl MicrophoneMonitor {
             .expect("monitor capture thread")
             .thread()
             .clone();
+        let lease=Arc::new(std::sync::Mutex::new(std::time::Instant::now()+METER_LEASE));
+        let worker_lease=lease.clone();
         let meter = std::thread::Builder::new()
             .name("openless-mic-meter".into())
             .spawn(move || {
                 let mut last = None::<std::time::Instant>;
-                // Bound capture even if the renderer crashes without sending stop.
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-                while let Ok(frame) = frames
-                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                {
-                    let now = std::time::Instant::now();
-                    if now >= deadline {
-                        break;
-                    }
+                // Only an open, visible microphone menu renews this lease.
+                // UI crash/blur or an absent device closes capture promptly,
+                // rather than leaving Bluetooth headsets stuck in HFP.
+                loop {
+                    let now=std::time::Instant::now();let deadline=*worker_lease.lock().unwrap();
+                    if !meter_live(deadline,now,stop.load(std::sync::atomic::Ordering::Acquire)) { break; }
+                    let frame=match frames.recv_timeout(deadline.saturating_duration_since(now).min(std::time::Duration::from_millis(100))) {
+                        Ok(frame)=>frame,Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>continue,Err(_)=>break,
+                    };
                     if frame.samples.is_empty()
                         || last.is_some_and(|at| {
                             now.duration_since(at) < std::time::Duration::from_millis(33)
@@ -459,6 +480,7 @@ impl MicrophoneMonitor {
             })?;
         Ok(Self {
             capture,
+            lease,
             meter: Some(meter),
         })
     }

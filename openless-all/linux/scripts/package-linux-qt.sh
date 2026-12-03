@@ -182,7 +182,7 @@ PKG_NAME=openless
 ARTIFACT_NAME=OpenLess-Linux
 CONFLICTS=openless-cli
 DEB_DEPENDS='fcitx5, fcitx5-module-dbus, fcitx5-frontend-qt6, libc6, libgcc-s1, libstdc++6, libasound2t64 | libasound2, libdbus-1-3, libpipewire-0.3-0, libqt6core6, libqt6gui6, libqt6widgets6, libqt6network6, libqt6webenginecore6, libqt6webenginewidgets6, qt6-wayland, libfcitx5core7, libfcitx5config6, libfcitx5utils2'
-DEB_RECOMMENDS='Recommends: pavucontrol, mesa-vulkan-drivers, libgtk-4-1 (>= 4.12), libwebkitgtk-6.0-4, libgtk4-layer-shell0, libsoup-3.0-0'
+DEB_RECOMMENDS='Recommends: python3-gi, gir1.2-ibus-1.0, pavucontrol, mesa-vulkan-drivers, libgtk-4-1 (>= 4.12), libwebkitgtk-6.0-4, libgtk4-layer-shell0, libsoup-3.0-0'
 if [ "$edition" = ui ]; then
   qt_needed=$(readelf -d "$QT_BIN")
   if grep -Eq 'libQt5|libLayerShellQtInterface\.so\.5' <<< "$qt_needed"; then
@@ -193,7 +193,7 @@ if [ "$edition" = ui ]; then
   fi
 fi
 RPM_DEPENDS='fcitx5, fcitx5-qt6, qt6-qtwebengine, qt6-qtwayland, layer-shell-qt, alsa-lib, dbus-libs, pipewire-libs'
-RPM_RECOMMENDS='Recommends: gtk4, webkitgtk6.0, gtk4-layer-shell, libsoup3'
+RPM_RECOMMENDS='Recommends: python3-gobject, ibus-libs, gtk4, webkitgtk6.0, gtk4-layer-shell, libsoup3'
 if [ "$edition" = cli ]; then
   PKG_NAME=openless-cli
   ARTIFACT_NAME=OpenLess-CLI-Linux
@@ -234,6 +234,7 @@ if [ "$edition" = ui ]; then
   install -m755 "$POST_INSTALL" "$DEB_ROOT/DEBIAN/postinst"
   cp "$POST_INSTALL" "$DEB_ROOT/DEBIAN/postrm"
 fi
+bash "$APP_ROOT/../linux/scripts/check-system-libs.sh" "$DEB_ROOT"
 if [ "$FORMATS" != rpm ]; then
   dpkg-deb --build --root-owner-group "$DEB_ROOT" \
     "$OUTPUT/${ARTIFACT_NAME}-${VERSION}-x86_64.deb"
@@ -245,6 +246,7 @@ if [ "$FORMATS" != deb ]; then
   rm -rf "$RPM_ROOT"
   cp -a "$DEB_ROOT" "$RPM_ROOT"
   rm -rf "$RPM_ROOT/DEBIAN"
+  bash "$APP_ROOT/../linux/scripts/check-system-libs.sh" "$RPM_ROOT"
   # RPM 系发行版把 fcitx5 插件放在 /usr/lib64
   if [ "$edition" = ui ]; then
   mkdir -p "$RPM_ROOT/usr/lib64/fcitx5"

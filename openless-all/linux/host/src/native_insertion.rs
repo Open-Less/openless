@@ -49,7 +49,13 @@ impl TextInserter for LinuxTextInserter {
                 host_context: target,
             });
         }
-        // Neither Fcitx5 nor AT-SPI captured a direct target: still capture the
+        // IBus is usable only when our explicitly registered engine owns a
+        // verified input context. A running daemon alone is not a write grant.
+        if let Some(target) = crate::ibus::capture() { return Some(target); }
+        // Authorized Portal keyboard input is last, and still needs a live
+        // readable AT-SPI field proof; a session grant alone is never focus.
+        if let Some(target) = crate::remote_desktop::capture(&self.accessibility) { return Some(target); }
+        // Neither Fcitx5 nor AT-SPI/IBus captured a direct target: still capture the
         // active front-app identity (Hyprland / Sway / X11) so automatic app
         // style routing continues working alongside clipboard fallback delivery.
         let app = crate::active_window::active_input_app(&self.accessibility)?;

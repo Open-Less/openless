@@ -227,6 +227,9 @@ fn desktop_name(text: &str) -> Option<String> {
     None
 }
 
+/// Inventory is deliberately separate from active-app routing: the ext list
+/// has no activation state, even when exactly one toplevel exists.
+pub fn window_inventory() -> Option<Vec<crate::foreign_toplevel::WindowIdentity>> { crate::foreign_toplevel::inventory() }
 pub fn detect_active_program() -> Option<String> {
     detect_active_input_app().and_then(|app| app.id.strip_prefix("linux:").map(str::to_owned))
 }

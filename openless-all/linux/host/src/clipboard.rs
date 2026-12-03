@@ -168,9 +168,19 @@ pub(crate) fn owns(receipt: &Receipt) -> bool {
 mod native {
     use super::*;
     mod wayland;
+    mod ext_data;
+    fn select_wayland<T>(ext: impl FnOnce() -> Option<T>, wlr: impl FnOnce() -> Option<T>) -> Option<T> { ext().or_else(wlr) }
+    #[cfg(test)]
+    #[test]
+    fn ext_is_preferred_and_only_initialization_can_fall_back() {
+        assert_eq!(select_wayland(||Some("ext"),||panic!("must not bind another stack")),Some("ext"));
+        assert_eq!(select_wayland(||None,||Some("wlr")),Some("wlr"));
+        assert_eq!(select_wayland::<()>(||None,||None),None);
+    }
     #[cfg(feature = "x11-clipboard")]
     mod x11;
     pub(super) enum Clipboard {
+        Ext(Box<ext_data::Clipboard>),
         Wayland(Box<wayland::Clipboard>),
         #[cfg(feature = "x11-clipboard")]
         X11(Box<x11::Clipboard>),
@@ -178,23 +188,24 @@ mod native {
     impl Clipboard {
         pub fn connect() -> Option<Self> {
             if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-                return wayland::Clipboard::connect().map(Box::new).map(Self::Wayland);
+                return select_wayland(||ext_data::Clipboard::connect().map(Box::new).map(Self::Ext),
+                    ||wayland::Clipboard::connect().map(Box::new).map(Self::Wayland));
             }
             #[cfg(feature = "x11-clipboard")]
             { x11::Clipboard::connect().map(Box::new).map(Self::X11) }
             #[cfg(not(feature = "x11-clipboard"))]
             { None }
         }
-        pub fn pump(&mut self) -> bool { match self { Self::Wayland(c) => c.pump(), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.pump() } }
-        pub fn read(&mut self) -> Option<Snapshot> { match self { Self::Wayland(c) => c.read(), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.read() } }
-        pub fn write(&mut self, text: String) -> Option<Receipt> { match self { Self::Wayland(c) => c.write(text), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.write(text) } }
+        pub fn pump(&mut self) -> bool { match self { Self::Ext(c) => c.pump(), Self::Wayland(c) => c.pump(), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.pump() } }
+        pub fn read(&mut self) -> Option<Snapshot> { match self { Self::Ext(c) => c.read(), Self::Wayland(c) => c.read(), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.read() } }
+        pub fn write(&mut self, text: String) -> Option<Receipt> { match self { Self::Ext(c) => c.write(text), Self::Wayland(c) => c.write(text), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.write(text) } }
         pub fn write_if_owned(&mut self, text: String, expected: &Receipt) -> Option<Receipt> {
             match self {
-                Self::Wayland(_) => { let _ = (text, expected); None },
+                Self::Ext(_) | Self::Wayland(_) => { let _ = (text, expected); None },
                 #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.write_if_owned(text, expected),
             }
         }
-        pub fn owns(&mut self, receipt: &Receipt) -> bool { match self { Self::Wayland(c) => c.owns(receipt), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.owns(receipt) } }
+        pub fn owns(&mut self, receipt: &Receipt) -> bool { match self { Self::Ext(c) => c.owns(receipt), Self::Wayland(c) => c.owns(receipt), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.owns(receipt) } }
         pub fn image(&mut self, path: &std::path::Path) -> Option<Receipt> {
             use std::io::Read;
             let Ok(file) = std::fs::File::open(path) else { return None; };
@@ -203,7 +214,7 @@ mod native {
                 || bytes.len() as u64 > openless_core::dictation_references::MAX_BYTES { return None; }
             let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
             let mime = match extension.as_str() { "jpg" | "jpeg" => "image/jpeg", "tif" | "tiff" => "image/tiff", _ => "image/png" };
-            match self { Self::Wayland(c) => c.write_bytes(mime, bytes), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.write_bytes(mime, bytes) }
+            match self { Self::Ext(c) => c.write_bytes(mime, bytes), Self::Wayland(c) => c.write_bytes(mime, bytes), #[cfg(feature = "x11-clipboard")] Self::X11(c) => c.write_bytes(mime, bytes) }
         }
     }
     pub(super) fn content(mime: &str, bytes: Vec<u8>) -> Option<ClipboardContent> {

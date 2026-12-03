@@ -88,8 +88,23 @@ pub async fn probe_network() -> (CheckState, Option<u64>) {
     }
 }
 
+#[derive(Default)]
+struct SessionCache { value:Option<(Instant,(KeyringState,CheckState))> }
+impl SessionCache {
+    fn get(&mut self,now:Instant,probe:impl FnOnce()->(KeyringState,CheckState))->(KeyringState,CheckState){
+        if let Some((at,value))=self.value { if now.saturating_duration_since(at)<Duration::from_secs(5){return value;} }
+        let value=probe();self.value=Some((now,value));value
+    }
+}
+fn session_cache()->&'static std::sync::Mutex<SessionCache>{static CACHE:std::sync::OnceLock<std::sync::Mutex<SessionCache>>=std::sync::OnceLock::new();CACHE.get_or_init(Default::default)}
+pub fn invalidate_status(){session_cache().lock().unwrap().value=None;}
+struct ResetStatus;
+impl Drop for ResetStatus{fn drop(&mut self){invalidate_status();}}
 #[cfg(target_os = "linux")]
-pub fn probe_session() -> (KeyringState, CheckState) {
+pub fn probe_session()->(KeyringState,CheckState){session_cache().lock().unwrap().get(Instant::now(),inspect_session)}
+#[cfg(target_os = "linux")]
+fn inspect_session() -> (KeyringState, CheckState) {
+    if crate::sandbox_secret::sandboxed() { return (if crate::sandbox_secret::ready() { KeyringState::Ready } else { KeyringState::Locked }, CheckState::Unknown); }
     use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
     use dbus::blocking::Connection;
 
@@ -239,6 +254,8 @@ enum StoreReady {
 /// - 已经解锁时立刻返回 `Ok(())`，不打扰用户。
 #[cfg(target_os = "linux")]
 pub fn unlock_default_vault(timeout: Duration) -> Result<(), openless_core::BackendError> {
+    let _reset=ResetStatus;
+    if crate::sandbox_secret::sandboxed() { return crate::sandbox_secret::unlock(timeout); }
     use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
     use dbus::blocking::Connection;
 
@@ -385,6 +402,7 @@ fn temporary_collection(path: &str) -> bool {
 /// default. Never unlock, create a collection, or choose a different daemon.
 #[cfg(target_os = "linux")]
 pub(crate) fn ensure_persistent_vault() -> Result<(), openless_core::BackendError> {
+    if crate::sandbox_secret::sandboxed() { return if crate::sandbox_secret::ready() { Ok(()) } else { Err(vault_locked_error()) }; }
     use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
     use dbus::blocking::Connection;
     let inspect = || -> Result<KeyringState, dbus::Error> {
@@ -431,6 +449,17 @@ pub(crate) fn ensure_persistent_vault() -> Result<(), openless_core::BackendErro
     }
 }
 
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    #[test] fn cached_status_has_bounded_negative_entries_and_explicit_invalidation(){
+        let mut cache=SessionCache::default();let now=Instant::now();
+        assert_eq!(cache.get(now,||(KeyringState::MissingService,CheckState::Unknown)).0,KeyringState::MissingService);
+        assert_eq!(cache.get(now,||panic!("must not poll the vault")).0,KeyringState::MissingService);
+        assert_eq!(cache.get(now+Duration::from_secs(5),||(KeyringState::Ready,CheckState::Ready)).0,KeyringState::Ready);
+        cache.value=None;assert_eq!(cache.get(now,||(KeyringState::Locked,CheckState::Unknown)).0,KeyringState::Locked);
+    }
+}
 #[cfg(not(target_os = "linux"))]
 pub fn probe_session() -> (KeyringState, CheckState) {
     (KeyringState::Unavailable, CheckState::Unavailable)
