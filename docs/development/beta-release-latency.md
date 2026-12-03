@@ -1,5 +1,7 @@
 # 全平台 Beta 的 30 秒实验
 
+**没有取得 30 秒内公开发布全平台签名 Beta 的样本。** 一个确实修改共享 Core 的新提交，在六个平台产生 10 份归档，到隔离镜像完整读回用时 **1 小时 23 分 31 秒**。Intel 构建经历两次托管资源分配失败，iOS 和 HarmonyOS 在该次演练中使用未签名包。可以归因的数量级改进出现在 Windows 入口编辑、共享网页和未变的原生组件上。[六平台提交](https://github.com/Open-Less/openless/actions/runs/47151211250) · [读回结果](https://github.com/Open-Less/openless/actions/runs/47162221516)
+
 验收时钟从创建新产品源码提交之前启动。终点是该提交对应的公开 GitHub prerelease、全部安装包、CDN 版本目录和客户端实际使用的 14 个滚动清单均可读取并验证。排队、重试、签名和传输都在时钟内。历史 Beta 工作流用时 38 分 16 秒，终点是草稿附件就绪。当时未构建 iOS，也没有外部客户端读回时间。以这段 2296 秒作参照，30 秒要求消除 98.69% 的墙钟时间。[历史工作流](https://github.com/Open-Less/openless/actions/runs/46857962268)
 
 ## 本项目的计算图
@@ -38,7 +40,7 @@ Ubuntu DEB 和 Fedora RPM 共用 GTK 前端，两个发行版的 Qt、Fcitx 及�
 
 ## 编译与传输的实测
 
-四组 Windows 实验的全部 16 条记录包含提交 SHA、包路径墙钟时间、Cargo 时间、失效单元数和产物大小。[测量数据](beta-release-native-measurements.json)
+六组 Windows 配置的全部 24 条记录包含提交 SHA、包路径墙钟时间、Cargo 时间、失效单元数和产物大小。最后两组另外记录了宿主库实际生成的查询缓存文件数。[测量数据](beta-release-native-measurements.json)
 
 一次 Windows 发布构建的 Cargo 主调用为 1217.5 秒，878 个单元全部失效。各单元经过时间之和为 2774.19 秒，因并行不能作为工作流墙钟时间。按 Cargo 记录的解锁边，最长观测链为 795.90 秒，含宿主库的 395.81 秒及最终可执行文件的 341.77 秒。ARM Mac 对应为 1126.90 秒、858 个失效单元、711.57 秒观测链。脚本按元数据产生时刻给流水线边计费，最终可执行文件单元包含编译器及链接器工作。精确的纯链接时长需要另外采集链接器跟踪。[Windows](https://github.com/Open-Less/openless/actions/runs/47114545373/job/144282471060) · [ARM Mac](https://github.com/Open-Less/openless/actions/runs/47114545373/job/144282471143) · [Cargo timings](https://doc.rust-lang.org/cargo/reference/timings.html)
 
@@ -66,6 +68,19 @@ Windows 增量实验以四个真实 Git 提交顺序驱动相同的构建入口�
 
 两个独立托管 runner 上各有一组配对源码编辑样本。Windows 入口路径约 17.0 倍，Cargo 成功避开了宿主库。该样本的 Cargo 主调用用时 6.36 秒，其中唯一的 `rustc` 单元用时 5.44 秒。`makensis` 用时 14.74 秒，更新签名约 0.23 秒，EXE/PDB 验证 0.29 秒，安装、TSF 注册及卸载验收 5.08 秒。其余耗时包括切换提交、胶囊检查和两个 MSBuild 调用。共享 Core 样本中，`openless-core` 单元用时 170.73 秒，Windows 宿主库用时 311.64 秒。宿主库在主调用开始后的第 63.13 秒启动，与 Core 的代码生成重叠。三类样本均采用前一提交留在 worker 上的缓存，仅测 Windows 包路径。[原始编译配置](https://github.com/Open-Less/openless/actions/runs/47128197569) · [提前生成资源的四个提交](https://github.com/Open-Less/openless/actions/runs/47146514011)
 
+### crate 内查询缓存
+
+最后一组实验固定为上表最后一列使用的四个源码提交、zlib、16 个 codegen 单元和关闭 LTO，单独设置全局 `CARGO_INCREMENTAL`。每个样本都检查 `openless_windows_lib` 的 `query-cache.bin` 是否实际存在，再核对新二进制、签名和安装。启用组在 Windows 入口、Core 和依赖修改上分别用时 62.187、50.547、426.547 秒，Cargo 分别用时 9.6、28.2、403.7 秒。修改 Core 内部文案时，`openless-core` 和宿主库的单元耗时分别降到 22.29 秒和 9.65 秒，编译有重叠。更改外部依赖特性时，同样两个单元分别需要 189.21 秒和 295.08 秒。正式入口仅在显式配置持久化 Windows worker 时启用全局 `CARGO_INCREMENTAL=1`。[带查询状态实物检查的对照](https://github.com/Open-Less/openless/actions/runs/47162922498)
+
+| 同一次 A/B、相同源码 | 查询缓存关闭的 Windows 包路径 | 查询缓存开启的 Windows 包路径 | Cargo 主调用，关闭 → 开启 |
+| --- | ---: | ---: | ---: |
+| 父提交 | 1140.672 秒 | 1152.062 秒 | 901.9 → 875.2 秒 |
+| Windows 入口 | 35.032 秒 | 62.187 秒 | 7.1 → 9.6 秒 |
+| 共享 Core | 418.109 秒 | 50.547 秒 | 391.9 → 28.2 秒 |
+| 依赖特性 | 453.109 秒 | 426.547 秒 | 427.1 → 403.7 秒 |
+
+共享 Core 样本的 Windows 包路径加速 8.27 倍，Cargo 主调用加速 13.90 倍。入口样本在开启组反而更慢。这次两台 runner 各跑一次，包含子工具和安装器波动，未测得该配置在所有改动上都占优。
+
 Windows 的胶囊在一次冷运行用时 137 秒。后续提交命中同一输入键，跳过了该编译。ARM Mac 的同类观测是 178 秒到缓存命中。Windows 最终安装验收以及 ARM Mac 的包内检查通过。冷 Windows 对照在胶囊编译、保存后因后续调度取消，只计该已完成的子步骤。[Windows 冷](https://github.com/Open-Less/openless/actions/runs/47127731105) · [Windows 命中](https://github.com/Open-Less/openless/actions/runs/47130320339) · [Mac 冷](https://github.com/Open-Less/openless/actions/runs/47127708872) · [Mac 命中](https://github.com/Open-Less/openless/actions/runs/47130349204)
 
 从两个 GitHub 托管的 Ubuntu 客户端分别匿名下载现网同一个 Android APK，147,637,847 字节。GitHub 两次完整响应为 1.097 和 0.777 秒，CDN 为 9.988 和 6.008 秒。四次都验证了正式 SHA-256。这些是指定客户端、时间和对象的下载样本。一次九制品隔离演练的版本文件共 823,323,687 字节，若必须通过同一条链路在 30 秒内搬完，仅净内容就要求平均约 219.6 Mbit/s。它没有给生产 OSS 上行、其他地区或全球缓存收敛设定下界。[真实公开下载](https://github.com/Open-Less/openless/actions/runs/47136293248) · [隔离演练](https://github.com/Open-Less/openless/actions/runs/47112612515)
@@ -77,6 +92,8 @@ Windows 的胶囊在一次冷运行用时 137 秒。后续提交命中同一输�
 隔离实验在 2026-12-03 16:29:23.353 UTC 记录时钟，随后创建提交 `1b300953`。提交修改了共享 Core 中会进入二进制的错误文案。GitHub 在 16:29:38 创建推送运行。共享前端完成时距起点约 68 秒。第一次运行中，Windows 任务执行 16 分 45 秒，四个 Android ABI 执行 11 分 45 秒至 15 分 18 秒，ARM Mac 执行 21 分 55 秒，iOS 执行 25 分 32 秒。Intel Mac 分片排队 15 分 02 秒后未取得机器，GitHub 在该任务留下了 macOS ARM64 池容量不足的注记。该次运行不能出具全平台通过记录。定向重试沿用原提交并保留之前的等待时间。[新源码提交](https://github.com/Open-Less/openless/commit/1b3009534e7f9e09af684a8b7fcdb305cf214bd6) · [首轮与重试](https://github.com/Open-Less/openless/actions/runs/47151211250) · [runner 注记](https://github.com/Open-Less/openless/actions/runs/47151211250/job/144413510471)
 
 第二次申请相同池也在约 15 分钟后被取消。改用原生 `macos-15-intel` 后，任务立即取得 runner，以原源码、原前端归档和原一次性更新密钥完成 Intel 包。最终核对六个平台的 10 份 Actions 归档、18 个发行文件、7 个更新目标和 14 份滚动清单，并完整读回隔离镜像。文件合计 **1,040,832,933 字节**，读回时间为 17:52:54.587 UTC。两端 UTC 时间戳之差为 **1 小时 23 分 31 秒**，包括提交、推送、调度、两次失败申请、重试操作间隔、编译、打包和隔离分发。从 GitHub 创建工作流事件到读回为 1 小时 23 分 17 秒。[Intel 补建及十份归档的最终验收](https://github.com/Open-Less/openless/actions/runs/47162221516)
+
+在这次六平台提交中，Windows 主 Cargo 调用实际编译 878 个单元，用时 741.9 秒。ARM Mac 为 858 个单元、1061.1 秒。iOS 日志内不重叠的主要阶段为原生工具引导 322.86 秒、宿主 Rime 189.58 秒、设备 Rime 166.61 秒、设备 Core 558.93 秒、Xcode 产品构建 179.98 秒、IPA 打包与检查 21.84 秒。HarmonyOS 的 SDK 准备为 79.03 秒，HAP 构建与打包为 151.71 秒。这些平台的任务并行执行，不能把各平台秒数相加作为发布耗时。[Windows](https://github.com/Open-Less/openless/actions/runs/47151211250/job/144413510428) · [Mac](https://github.com/Open-Less/openless/actions/runs/47151211250/job/144413510597) · [iOS](https://github.com/Open-Less/openless/actions/runs/47151211250/job/144413156232) · [HarmonyOS](https://github.com/Open-Less/openless/actions/runs/47151211250/job/144413156287)
 
 这一次给 macOS、Windows 和 Android 更新包使用了临时签名身份，Android APK 另有临时 keystore。iOS IPA 和 Harmony HAP 为 unsigned，镜像写入并读回 runner 本地存储。因此这一次形成的是完整平台集合的源码演练记录，公开发布目标仍没有成功样本。即使把此轮全部新文件只传一遍，要在 30 秒内传完也要求约 277.6 Mbit/s 的平均净带宽。
 
@@ -90,9 +107,12 @@ Windows 的胶囊在一次冷运行用时 137 秒。后续提交命中同一输�
 - Bazel 把命令、环境、工具链及传递输入纳入动作缓存，用 CAS 存储输出。Buck2 可以通过 REAPI 在平台池中执行独立动作，DICE 在子结果相等时停止向上重算。本次把这两个原则用于前端和桌面胶囊。在 OpenLess 上使用了 GitHub 缓存，没有测得部署 REAPI 集群的加速比。[Bazel](https://bazel.build/remote/caching) · [Buck2 远程执行](https://buck2.build/docs/users/remote_execution/) · [DICE](https://buck2.build/docs/insights_and_knowledge/modern_dice/)
 - 针对共享 Core，用三个独立 Ubuntu 24.04 虚拟机构建 `--release --features ask-attachments`。第一台编译父提交并写入 sccache，用时 228.609 秒。另两台并行编译同一个真实源码修改，远程对象缓存组 92.125 秒，对照 256.089 秒，提速 2.78 倍。两边都在新 rlib 中读到了修改后的内容。Rust 命中 314/316，包含 C/C++ 和汇编的可缓存请求命中 314/372。远程组中，修改过的 `openless-core` 自身编译用时 66.62 秒，其中 rustc 前端 23.19 秒、代码生成 43.43 秒。完整 Beta 的 Ubuntu 原生包已接入同一后端。`OPENLESS_LINUX_REMOTE_OBJECTS=true` 允许受保护分支的日常 Linux 任务提前积累对象。[跨机器对照](https://github.com/Open-Less/openless/actions/runs/47147345708) · [sccache 的 Rust 支持](https://github.com/mozilla/sccache/blob/main/docs/Rust.md) · [Cargo 编译缓存](https://doc.rust-lang.org/cargo/reference/build-cache.html)
 - ThinLTO 的跨模块导入使局部编辑可能产生远处的代码生成和链接工作。LLVM 的并行后端和链接缓存能优化这一段。Windows 第一轮同时改变 LTO 和 codegen 单元数，无法单独估计这两个参数各自的贡献。[LLVM ThinLTO](https://clang.llvm.org/docs/ThinLTO.html) · [Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)
+- Rust 项目在 Linux 上把 ripgrep 的一次增量构建换用 LLD，链接约快 7 倍，整次编译缩短约 40%。OpenLess 的 Windows 入口实验中，包含链接的整个最终编译单元已经只有 5.44 秒，即使这一单元耗时归零，仍有安装包压缩和安装验收。换链接器的收益需要按各个本机格式及受影响单元重新测量。[Rust 的 LLD 实测](https://blog.rust-lang.org/2025/09/01/rust-lld-on-1.90.0-stable/)
 - Gradle 的依赖缓存、任务输出缓存和配置缓存有不同的输入。命中 Gradle 缓存仍可能缺少指定 lint 工具的传递依赖。签名密钥和每次真实包的验收独立于依赖缓存。[Gradle dependency caching](https://docs.gradle.org/current/userguide/dependency_caching.html) · [Gradle build cache](https://docs.gradle.org/current/userguide/build_cache.html)
 
 远程对象实验结束后，该隔离分支共占 373 个 Actions 缓存条目，合计 290,206,233 字节。命中读取平均 76 毫秒，有一次读取错误回退，构建成功。这些数据也计入与仓库 8 GiB 缓存预算的权衡。Windows 的 rustc crate 内查询状态保留在专用机器的磁盘上。[远程读写统计](https://github.com/Open-Less/openless/actions/runs/47147345708/job/144401901469)
+
+若要把依赖变更也纳入 30 秒，现有编译单元边界仍需改变。启用 rustc 查询缓存后，Windows 在该样本中仍用 403.7 秒完成 Cargo 主调用，至少需要再缩短 13.5 倍才有机会进入单项预算。可检验的架构方向是将易变业务实现从大型宿主库分离，为宿主建立稳定接口，并直接比较接口不变、接口变化、工具链升级三组构建。引入独立链接模块还会改变装载方式、二进制大小及 Apple 包签名，必须在真实宿主上重新验收。本轮未对这种产品级模块拆分给出加速数字。
 
 ## 公开发布与复测
 
