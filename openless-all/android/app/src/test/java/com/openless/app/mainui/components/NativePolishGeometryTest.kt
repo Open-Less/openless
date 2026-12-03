@@ -91,10 +91,40 @@ class NativePolishGeometryTest {
             before.recycle()
         }
     }
+    @Test fun dockRapidRetargetingOnlyTranslatesAFixedSizeCapsuleAndRebindingDoesNotRestartIt() {
+        Robolectric.buildActivity(Activity::class.java).setup().visible().use { owner ->
+            val a = owner.get()
+            val dock = FloatingMainDock(a, DockLabels("Home", "History", "Words", "Settings", "Style", "My styles", "Market", "Translate"), {}, {})
+            a.setContentView(FrameLayout(a).apply { addView(dock, FrameLayout.LayoutParams(360, 56)) })
+            layout(dock, 360)
+            val initial = checkNotNull(dock.displayedLens())
+            dock.bind(MainDestination.SETTINGS)
+            var animation = ReflectionHelpers.getField<android.animation.ValueAnimator>(dock, "lens")
+            animation.currentPlayTime = 60
+            val before = checkNotNull(dock.displayedLens())
+            dock.bind(MainDestination.VOCABULARY)
+            assertEquals(before, dock.displayedLens())
+            animation = ReflectionHelpers.getField(dock, "lens")
+            dock.bind(MainDestination.VOCABULARY)
+            dock.setDockVisible(true)
+            layout(dock, 360)
+            assertSame(animation, ReflectionHelpers.getField<android.animation.ValueAnimator>(dock, "lens"))
+            for (ms in 0L..180L step 20L) {
+                animation.currentPlayTime = ms
+                val frame = checkNotNull(dock.displayedLens())
+                assertEquals(initial.width(), frame.width(), 0.01f)
+                assertEquals(initial.height(), frame.height(), 0.01f)
+                assertEquals(4f, frame.top, 0.01f); assertEquals(52f, frame.bottom, 0.01f)
+                assertTrue(dock.feedbackBounds(0).contains(frame))
+            }
+            dock.setDockVisible(false)
+            assertNull(ReflectionHelpers.getField<android.animation.ValueAnimator?>(dock, "lens"))
+        }
+    }
     @Test fun wordEditorAndDestructiveSheetHaveDistinctPrototypeLayouts() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val a = owner.get(); val theme = MainUiTheme.light()
-            val fields = NativeVocabularyEditorFields(a, theme, "OpenLess", "note", true, "Phrase", "Note")
+            val fields = NativeVocabularyEditorFields(a, theme, "OpenLess", "Phrase")
             val editor = NativeSheetDialog.Builder(a, theme).asWordEditor().setTitle("Add phrase").setView(fields)
                 .setNegativeButton("Cancel", null).setPositiveButton("Save", null).show()
             assertEquals(Gravity.BOTTOM, editor.window!!.attributes.gravity)
@@ -104,7 +134,10 @@ class NativePolishGeometryTest {
             assertEquals(48, cancel.layoutParams.width); assertEquals(48, confirm.layoutParams.height)
             assertSame(fields.phrase.parent, fields.counter.parent)
             assertEquals(52, fields.phrase.minimumHeight)
-            assertFalse(fields.note.isSaveEnabled)
+            assertFalse(fields.phrase.isSaveEnabled)
+            fun inputs(view: View): Int = (if (view is android.widget.EditText) 1 else 0) +
+                if (view is android.view.ViewGroup) (0 until view.childCount).sumOf { inputs(view.getChildAt(it)) } else 0
+            assertEquals(1, inputs(fields))
             editor.dismiss()
             val deletion = NativeSheetDialog.Builder(a, theme).asActionSheet().setTitle("Delete?")
                 .setNegativeButton("Cancel", null).setPositiveButton("Delete", null).show()

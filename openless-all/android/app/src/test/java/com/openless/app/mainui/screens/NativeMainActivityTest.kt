@@ -728,19 +728,20 @@ class NativeMainActivityTest {
         assertFalse(texts(root(activity)).contains("Record 0"))
         assertEquals(View.GONE, dock(activity).visibility)
     }
-    @Test fun existingVocabularyEditsPhraseAndNoteInOneCommandAndSearchesLegacyPreview() {
+    @Test fun existingVocabularyHasOnlyPhraseEditorAndPreservesLegacyMetadataOnRename() {
         host.batchAPorts = true
         val activity = start("vocabulary")
         all(root(activity)).filterIsInstance<NativeVocabularyRow>().single().performClick(); settle()
         val editor = latestDialog()
         val inputs = all(editor.window!!.decorView).filterIsInstance<EditText>()
-        assertEquals(2, inputs.size)
-        assertEquals("Actual note", inputs[1].text.toString())
-        inputs[0].setText("Changed phrase"); inputs[1].setText("Changed note")
+        assertEquals(1, inputs.size)
+        inputs[0].setText("Changed phrase")
         editor.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); settle()
-        val edit = host.requests.single { it.first == "update_native_vocabulary_entry" }.second
+        val edit = host.requests.single { it.first == "update_vocab" }.second
         assertEquals("v1", edit.getString("id"))
-        assertEquals("Changed note", edit.getString("note"))
+        assertEquals("Changed phrase", edit.getString("phrase"))
+        assertFalse(edit.has("note"))
+        assertTrue(host.requests.none { it.first == "update_native_vocabulary_entry" })
         val search = all(root(activity)).filterIsInstance<EditText>().single()
         search.setText("missing"); mainLooper().idleFor(java.time.Duration.ofMillis(250)); settle()
         assertTrue(all(root(activity)).none { it is NativeVocabularyRow })
@@ -1039,6 +1040,7 @@ class NativeMainActivityTest {
         assertFalse(editor.isShowing)
         assertEquals(1, mutationCount())
         assertEquals("New native phrase", host.mutationArguments.single().getString("phrase"))
+        assertFalse(host.mutationArguments.single().has("note"))
         assertEquals(View.VISIBLE, dock(activity).visibility)
     }
     @Test fun failedVocabularySaveDismissedByBackOrOutsideRefreshesAndAllowsNextExplicitSave() {
@@ -1413,7 +1415,10 @@ class NativeMainActivityTest {
         val form = all(editor.window!!.decorView).filterIsInstance<com.openless.app.mainui.components.NativeVocabularyEditorFields>().single()
         assertSame(form.phrase.parent, form.counter.parent)
         assertEquals("0/20", form.counter.text.toString())
-        assertTrue(form.note.text.isEmpty())
+        assertEquals(1, all(form).filterIsInstance<EditText>().size)
+        assertTrue(all(editor.window!!.decorView).filterIsInstance<android.widget.TextView>().none {
+            it.text.toString().contains("备注") || it.hint?.toString()?.contains("Note") == true
+        })
         editor.getButton(DialogInterface.BUTTON_NEGATIVE).performClick(); settle()
         assertTrue(host.mutationArguments.isEmpty())
     }

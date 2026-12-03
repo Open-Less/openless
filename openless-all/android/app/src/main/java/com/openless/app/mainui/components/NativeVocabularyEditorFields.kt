@@ -4,19 +4,13 @@ import android.content.Context
 import android.view.Gravity
 import android.widget.LinearLayout
 
-/** P03 lightweight word form: 52dp pill + inline counter, optional note, compact inline actions. */
+/** P03 word-only form: one 52dp pill and inline count. No note field or hidden note draft. */
 internal class NativeVocabularyEditorFields(context: Context, theme: MainUiTheme,
-    initialPhrase: String, initialNote: String, notesSupported: Boolean, phraseLabel: String, noteLabel: String
+    initialPhrase: String, phraseLabel: String
 ) : LinearLayout(context) {
     val phrase = NativeTextField(context, theme).apply {
         hint = phraseLabel; contentDescription = phraseLabel; setSingleLine(true); setText(initialPhrase)
         background = null; setPadding(context.dp(16), context.dp(8), context.dp(8), context.dp(8))
-        minimumHeight = context.dp(52)
-    }
-    val note = NativeTextField(context, theme).apply {
-        hint = noteLabel; contentDescription = noteLabel; setText(initialNote)
-        setSingleLine(false); maxLines = 2
-        background = rounded(theme.canvas, context.dp(20f), theme.outline)
         minimumHeight = context.dp(52)
     }
     val counter = MainUiViews.text(context, "0/20", 12f, theme.secondaryText).apply {
@@ -30,12 +24,8 @@ internal class NativeVocabularyEditorFields(context: Context, theme: MainUiTheme
             orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             minimumHeight = context.dp(52)
             background = rounded(theme.canvas, context.dp(26f), theme.outline)
-            addView(phrase, LayoutParams(0, -2, 1f))
-            addView(counter, LayoutParams(-2, -2))
+            addView(phrase, LayoutParams(0, -2, 1f)); addView(counter, LayoutParams(-2, -2))
         }, LayoutParams(-1, -2))
-        if (notesSupported) {
-            addView(note, LayoutParams(-1, -2).apply { topMargin = context.dp(8) })
-        }
         addView(status, LayoutParams(-1, -2).apply { topMargin = context.dp(4) })
         addView(actions, LayoutParams(-1, -2).apply { topMargin = context.dp(4) })
     }

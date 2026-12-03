@@ -72,7 +72,7 @@ internal class NativeVocabularyView(private val activity: Activity, private val 
     }
     init {
         orientation = VERTICAL
-        addView(NativeSearchBar(activity, t("搜索词条与备注", "Search phrases and notes"), state.query, theme) { query ->
+        addView(NativeSearchBar(activity, t("搜索词条", "Search phrases"), state.query, theme) { query ->
             if (!closed && !busy && !suppressInput) {
                 clearRequested = false
                 state.query = query; state.selected.clear()

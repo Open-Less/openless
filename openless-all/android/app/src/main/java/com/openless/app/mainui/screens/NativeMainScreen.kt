@@ -394,11 +394,9 @@ class NativeMainScreen(
         bindNavigation()
     }
     private fun vocabularyEditor(row: NativeVocabulary?) {
-        val notesSupported = row == null || "update_native_vocabulary_entry" in capabilities.commands
-        val fields = NativeVocabularyEditorFields(activity, theme, row?.phrase.orEmpty(), row?.note.orEmpty(), notesSupported,
-            t("支持中、英文组合，最多 20 字符", "Phrase (up to 20 characters)"), t("备注（可选）", "Note (optional)"))
+        val fields = NativeVocabularyEditorFields(activity, theme, row?.phrase.orEmpty(),
+            t("支持中、英文组合，最多 20 字符", "Phrase (up to 20 characters)"))
         val phrase = fields.phrase
-        val note = fields.note
         val status = fields.status
         val editor = NativeSheetDialog.Builder(activity, theme).asWordEditor().setTitle(if (row == null) t("添加新词", "Add phrase") else t("编辑词汇", "Edit phrase"))
             .setView(fields).setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("保存", "Save"), null).create()
@@ -453,12 +451,11 @@ class NativeMainScreen(
             if (text.contains('\n') || text.contains('\r') || text.toByteArray(Charsets.UTF_8).size > 512) {
                 phrase.error = t("词条不能换行或超过 512 字节", "Phrase cannot contain newlines or exceed 512 bytes"); return@setOnClickListener
             }
-            val noteText = note.text.toString().trim()
-            if (noteText.toByteArray(Charsets.UTF_8).size > 4096) { note.error = t("备注过长", "Note is too long"); return@setOnClickListener }
-            val command = if (row == null) "add_vocab" else if (notesSupported) "update_native_vocabulary_entry" else "update_vocab"
+            // Rename-only Core command preserves existing legacy metadata without exposing a note editor.
+            val command = if (row == null) "add_vocab" else if ("update_vocab" in capabilities.commands) "update_vocab" else "update_native_vocabulary_entry"
             val args = JSONObject().put("phrase", text)
             if (row != null) args.put("id", row.id)
-            if (notesSupported) args.put("note", noteText)
+            if (row != null && command == "update_native_vocabulary_entry") args.put("note", row.note)
             mutate(editor, status, command, args,
                 if (row == null) ({ value: Any -> NativeScreenData.createdVocabulary(value); true }) else NativeScreenData::completedMutation)
         }
