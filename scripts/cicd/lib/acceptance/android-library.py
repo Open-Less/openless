@@ -1,8 +1,8 @@
 """Check that Gradle packaged this build's exact native code and signed the APK."""
-import hashlib
 import os
 from pathlib import Path
 import re
+import ssl
 import struct
 import subprocess
 import sys
@@ -39,8 +39,8 @@ tools = max((p for p in build_tools.iterdir() if re.fullmatch(r'\d+\.\d+\.\d+', 
             key=lambda p: tuple(map(int, p.name.split('.'))))
 cert = subprocess.check_output(['keytool', '-exportcert', '-keystore', keystore, '-storepass:env',
                                 'ANDROID_KEYSTORE_PASSWORD', '-alias', os.environ['ANDROID_KEY_ALIAS']])
-result = subprocess.check_output([tools / 'apksigner', 'verify', '--print-certs', apk], text=True)
-signers = re.findall(r'^Signer (?:#\d+|\(minSdkVersion=\d+, maxSdkVersion=\d+\)) certificate SHA-256 digest: ([a-fA-F0-9]{64})$', result, re.M)
-if {digest.lower() for digest in signers} != {hashlib.sha256(cert).hexdigest()}:
-    raise ValueError(f'APK signer differs from the configured release certificate ({len(signers)} signer records)')
+result = subprocess.check_output([tools / 'apksigner', 'verify', '--print-certs', '--print-certs-pem', apk], text=True)
+signers = re.findall(r'-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----', result)
+if {ssl.PEM_cert_to_DER_cert(pem) for pem in signers} != {cert}:
+    raise ValueError(f'APK signer differs from the configured release certificate ({len(signers)} public certificates): {result}')
 print(f'Verified {abi} JNI bytes, ELF architecture, Tauri entry point and Android release certificate')

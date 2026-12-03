@@ -31,14 +31,15 @@ def source_release(sha):
     if not re.fullmatch(r'[0-9a-f]{40}', sha):
         raise ValueError('Expected a full source commit SHA')
     version = git('show', f'{sha}:VERSION')
-    if not re.fullmatch(r'\d+\.\d+\.\d+-Beta\.\d+', version):
+    if not re.fullmatch(r'\d+\.\d+\.\d+-Beta\.\d+(?:\+[0-9A-Za-z.-]+)?', version):
         raise ValueError(f'Expected a Beta source version, got {version}')
     revision = git('show', f'{sha}:openless-all/linux/host/package-revision')
-    tag = f'v{version}-tauri'
+    release_version = version.split('+', 1)[0]
+    tag = f'v{release_version}-tauri'
     required = {f'OpenLess_{version}_{arch}.dmg' for arch in ('aarch64', 'x64')}
     required.update(f'OpenLess_{arch}.app.tar.gz' for arch in ('aarch64', 'x86_64'))
     required.update(f'OpenLess_{version}_{abi}.apk' for abi in ('arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'))
-    required.update(f'OpenLess-Linux-{version}-{revision}-x86_64.{ext}' for ext in ('deb', 'rpm'))
+    required.update(f'OpenLess-Linux-{release_version}-{revision}-x86_64.{ext}' for ext in ('deb', 'rpm'))
     required.update([f'OpenLess_{version}_x64-setup.exe', f'OpenLess_{version}_ios_arm64-{sha[:8]}-signed.ipa',
                      'OpenLess_harmony_arm64.hap', mirror.SIGNATURE_INDEX])
     return tag, required
