@@ -16,6 +16,7 @@ function readApi(path) {
 export function findReleaseCandidate({ sha, tag, requestedRun = '', repository = resolveRepository(), api = readApi }) {
   if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('Expected a full release commit SHA');
   const actions = `repos/${repository}/actions`;
+  const packages = tag?.includes('-Beta.') ? [...CANDIDATE_PACKAGES, 'openless-ios-arm64'] : CANDIDATE_PACKAGES;
   const { artifacts: markers } = api(`${actions}/artifacts?name=${MARKER}&per_page=100`);
   for (const marker of markers) {
     const source = marker.workflow_run;
@@ -36,13 +37,13 @@ export function findReleaseCandidate({ sha, tag, requestedRun = '', repository =
 
     const { artifacts } = api(`${actions}/runs/${source.id}/artifacts?per_page=100`);
     const ids = [];
-    for (const name of CANDIDATE_PACKAGES) {
+    for (const name of packages) {
       const matches = artifacts.filter(asset => asset.name === name);
       if (matches.length !== 1 || matches[0].expired || !(matches[0].size_in_bytes > 0) ||
           !/^sha256:[\da-f]{64}$/.test(matches[0].digest)) break;
       ids.push(matches[0].id);
     }
-    if (ids.length === CANDIDATE_PACKAGES.length) return { runId: source.id, artifactIds: ids };
+    if (ids.length === packages.length) return { runId: source.id, artifactIds: ids };
   }
   return null;
 }

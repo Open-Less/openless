@@ -126,6 +126,7 @@ jobs:
       build_android: ${{ steps.resolve.outputs.build_android }}
       android_matrix: ${{ steps.resolve.outputs.android_matrix }}
       build_ios: ${{ steps.resolve.outputs.build_ios }}
+      ios_sha: ${{ steps.resolve.outputs.ios_sha }}
       build_harmony: ${{ steps.resolve.outputs.build_harmony }}
       build_linux: ${{ steps.resolve.outputs.build_linux }}
       release_signing: ${{ steps.resolve.outputs.release_signing }}
@@ -225,6 +226,13 @@ jobs:
               exit 1
               ;;
           esac
+          ios_sha="$source_sha"
+          if [ -f scripts/cicd/ios-source.rev ]; then
+            if [ "$p" = all ] && [ "$release_signing" = true ] && grep -q -- '-Beta\.' VERSION; then ios=true; fi
+            if [ ! -f openless-all/ios/scripts/build.sh ]; then ios_sha=$(cat scripts/cicd/ios-source.rev); fi
+          fi
+          [[ "$ios_sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "ios_sha=$ios_sha" >> "$GITHUB_OUTPUT"
           if [ "$CACHE_ONLY" = 'true' ] && { [ "$ios" = true ] || [ "$harmony" = true ] || [ "$linux" = true ]; }; then
             echo '::error::Release cache warming supports macOS, Windows and Android only.'
             exit 1
@@ -584,8 +592,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.plan.outputs.source_sha }}
+          ref: ${{ needs.plan.outputs.ios_sha }}
           submodules: false
+          persist-credentials: false
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.source_sha }}
+          path: release-tools
           persist-credentials: false
 
       - name: Resolve Xcode version
@@ -595,11 +609,11 @@ jobs:
       - name: Prepare isolated mobile Core
         run: python3 openless-all/ios/scripts/prepare-core.py
 
-      - uses: ./.github/actions/cache-ios-native
+      - uses: ./release-tools/.github/actions/cache-ios-native
         with:
           xcode-version: ${{ steps.xcode.outputs.version }}
 
-      - uses: ./.github/actions/setup-rust
+      - uses: ./release-tools/.github/actions/setup-rust
         with:
           targets: aarch64-apple-ios
           cache-key: ios-device-${{ steps.xcode.outputs.version }}
@@ -608,18 +622,32 @@ jobs:
 
       - name: Build, validate & package unsigned iOS IPA
         id: ios_pkg
+        env:
+          OPENLESS_IOS_SOURCE_DIR: ${{ github.workspace }}/openless-all/ios
+          FULL_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
-          node scripts/cicd/cli.mjs ios \
+          version=${FULL_VERSION%%[-+]*}
+          revision=$(node --input-type=module -e 'import {readPackageRevision} from "./release-tools/scripts/cicd/lib/version.mjs"; console.log(readPackageRevision())')
+          printf 'MARKETING_VERSION = %s\nCURRENT_PROJECT_VERSION = %s\n' "$version" "$revision" > openless-all/ios/Config/Version.xcconfig
+          node release-tools/scripts/cicd/cli.mjs ios \
             --target device \
             --mode release \
             --signing unsigned \
             --output-dir "$RUNNER_TEMP/ios-ipa-out"
+          python3 - "$RUNNER_TEMP/ios-ipa-out" "$version" "$revision" <<'PY'
+          import pathlib, plistlib, sys, zipfile
+          ipa, = pathlib.Path(sys.argv[1]).glob('*.ipa')
+          with zipfile.ZipFile(ipa) as archive:
+              plist = plistlib.loads(archive.read('Payload/OpenLess.app/Info.plist'))
+              assert (plist['CFBundleShortVersionString'], plist['CFBundleVersion']) == tuple(sys.argv[2:])
+          PY
 
       - name: Upload iOS unsigned IPA
         uses: actions/upload-artifact@v6
         with:
           name: openless-ios-arm64
+          compression-level: 0
           retention-days: 14
           if-no-files-found: error
           path: ${{ runner.temp }}/ios-ipa-out/*

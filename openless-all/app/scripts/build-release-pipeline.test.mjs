@@ -45,7 +45,7 @@ try {
   } };
   const packages = [
     'macos-aarch64', 'macos-x86_64', 'windows-x64', 'android-arm64-v8a', 'android-armeabi-v7a',
-    'android-x86', 'android-x86_64', 'harmony-arm64', 'linux-x86_64',
+    'android-x86', 'android-x86_64', 'harmony-arm64', 'linux-x86_64', 'ios-arm64',
   ].map((name, i) => ({ name: `openless-${name}`, id: i + 1, size_in_bytes: 100, digest: `sha256:${'1'.repeat(64)}` }));
   const candidateTag = 'v2.0.3-Beta.6-tauri';
   function lookup({ markers = [marker], metadata = run, artifacts = packages, requestedRun = '' } = {}) {
@@ -61,7 +61,7 @@ try {
   const taggedRun = { ...run, event: 'push', path: '.github/workflows/release.yml', head_branch: candidateTag };
   assert.deepEqual(lookup({ markers: [taggedMarker], metadata: taggedRun }), lookup());
   const incompleteDownload = join(sandbox, 'download-without-linux');
-  for (const pkg of packages.slice(0, -1)) mkdirSync(join(incompleteDownload, pkg.name), { recursive: true });
+  for (const pkg of packages.filter(p => p.name !== 'openless-linux-x86_64')) mkdirSync(join(incompleteDownload, pkg.name), { recursive: true });
   assert.throws(() => publishReleaseAssets({
     tag: candidateTag, repository, artifactsDir: incompleteDownload,
     stageDir: join(sandbox, 'incomplete-stage'), updaterDir, expectedPlatforms: 'all',
