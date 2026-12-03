@@ -43,6 +43,9 @@ jobs:
           activity=$(adb shell cmd package resolve-activity --brief com.openless.app | tr -d '\r' | tail -1)
           adb shell am start -W -n "$activity" | tee "$RUNNER_TEMP/start"
           grep -Fq 'Status: ok' "$RUNNER_TEMP/start"
+          if grep -F 'RequestIgnoreBatteryOptimizations' "$RUNNER_TEMP/start" >/dev/null; then
+            adb shell input keyevent KEYCODE_BACK
+          fi
           for attempt in {1..15}; do
             adb shell uiautomator dump /sdcard/screen.xml >/dev/null
             if adb shell cat /sdcard/screen.xml | grep -F 'android.webkit.WebView' >/dev/null; then break; fi
