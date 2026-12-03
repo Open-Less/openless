@@ -61,6 +61,10 @@ try {
   const taggedRun = { ...run, event: 'push', path: '.github/workflows/release.yml', head_branch: candidateTag };
   assert.deepEqual(lookup({ markers: [taggedMarker], metadata: taggedRun }), lookup());
   const incompleteDownload = join(sandbox, 'download-without-linux');
+  assert.throws(() => publishReleaseAssets({
+    tag: candidateTag, repository, artifactsDir: incompleteDownload, stageDir, updaterDir,
+    expectedPlatforms: 'all', env: { OPENLESS_FULL_BETA: 'true', LINUX_ACCEPTED_RELEASE_TAG: 'older-tag' },
+  }), /Linux device acceptance is required to publish all platforms/);
   for (const pkg of packages.filter(p => p.name !== 'openless-linux-x86_64')) mkdirSync(join(incompleteDownload, pkg.name), { recursive: true });
   assert.throws(() => publishReleaseAssets({
     tag: candidateTag, repository, artifactsDir: incompleteDownload,
