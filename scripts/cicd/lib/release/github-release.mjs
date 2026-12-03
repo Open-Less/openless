@@ -19,7 +19,7 @@ import {
 } from '../context.mjs';
 import { signAndroidApks } from '../platforms/android.mjs';
 import { checkVersionConsistency, parseReleaseTag } from '../version.mjs';
-import { CANDIDATE_PACKAGES } from './candidate.mjs';
+import { candidatePackages } from './candidate.mjs';
 import {
   ANDROID_ABI_TO_ARCH,
   SHA256SUMS_NAME,
@@ -236,7 +236,7 @@ export function publishReleaseAssets({
   const candidate = env.REQUIRE_SIGNED_CANDIDATE === 'true';
   const raw = resolve(artifactsDir);
   if (candidate) {
-    for (const name of CANDIDATE_PACKAGES) {
+    for (const name of candidatePackages(tag)) {
       if (!statSync(join(raw, name), { throwIfNoEntry: false })?.isDirectory()) {
         throw new Error(`Missing downloaded candidate artifact: ${name}`);
       }

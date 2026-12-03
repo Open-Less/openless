@@ -537,6 +537,9 @@ jobs:
         with:
           abi: ${{ matrix.gradle_abi }}
 
+      - uses: ./.github/actions/android-lint-dependency
+        if: needs.plan.outputs.mode == 'release' && hashFiles('.github/actions/android-lint-dependency/action.yml') != ''
+
       - name: Build, sign & collect Android split APK (${{ matrix.abi }})
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true' || steps.rime-cache.outputs.cache-hit != 'true'
         id: apk

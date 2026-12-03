@@ -1,4 +1,5 @@
 import { resolveRepository, runCommand } from '../context.mjs';
+import { parseReleaseTag } from '../version.mjs';
 import { ANDROID_ABI_TO_ARCH } from './manifest.mjs';
 
 const MARKER = 'release-candidate-v1';
@@ -8,6 +9,11 @@ export const CANDIDATE_PACKAGES = [
   'openless-harmony-arm64', 'openless-linux-x86_64',
 ];
 
+export function candidatePackages(tag) {
+  return tag && parseReleaseTag(tag).channel === 'beta'
+    ? [...CANDIDATE_PACKAGES, 'openless-ios-arm64'] : CANDIDATE_PACKAGES;
+}
+
 function readApi(path) {
   const result = runCommand('gh', ['api', path], { capture: true, timeoutMs: 15000 });
   return JSON.parse(result.stdout);
@@ -16,7 +22,7 @@ function readApi(path) {
 export function findReleaseCandidate({ sha, tag, requestedRun = '', repository = resolveRepository(), api = readApi }) {
   if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('Expected a full release commit SHA');
   const actions = `repos/${repository}/actions`;
-  const packages = tag?.includes('-Beta.') ? [...CANDIDATE_PACKAGES, 'openless-ios-arm64'] : CANDIDATE_PACKAGES;
+  const packages = candidatePackages(tag);
   const { artifacts: markers } = api(`${actions}/artifacts?name=${MARKER}&per_page=100`);
   for (const marker of markers) {
     const source = marker.workflow_run;
