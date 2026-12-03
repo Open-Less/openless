@@ -9,6 +9,9 @@ on:
       ci:
         type: boolean
         default: false
+      remote_objects:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -61,6 +64,7 @@ jobs:
         uses: ./.github/actions/setup-rust
         with:
           cache-key: linux-host-packages
+          remote-objects: ${{ inputs.remote_objects }}
           profile: check
           cache-on-failure: 'false'
           workspaces: openless-all/app -> target
