@@ -246,13 +246,13 @@ fn clean_slate_injection_timing_guards_seam_history_hotwords_and_modalities() {
     assert!(!sel.user.contains("<recent>"));
     assert!(sel.user.contains("<selected_text>\n保留原有的罗盘隐喻。\n</selected_text>"));
 
-    // Fuzzy hotword selection still catches typo matches in short mid-doc fragments.
+    // Fuzzy hotword selection prioritizes typo matches first while keeping compact fallback.
     let matched = select_relevant_hotwords(
-        &["Magpie".into(), "Prompt".into()],
+        &["Prompt".into(), "Magpie".into()],
         "给 Magie 写插件",
         "先",
         "再发布",
         PromptInputKind::SpeechTranscript,
     );
-    assert_eq!(matched, vec!["Magpie".to_string()]);
+    assert_eq!(matched, vec!["Magpie".to_string(), "Prompt".to_string()]);
 }
