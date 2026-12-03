@@ -17,7 +17,7 @@ import {
 } from '../../../scripts/cicd/lib/release/manifest.mjs';
 import { hasCachedIosRime, hasCachedXcodeGen } from '../../../scripts/cicd/lib/platforms/ios.mjs';
 import { setupAppleSigningKeychain } from '../../../scripts/cicd/lib/platforms/macos.mjs';
-import { buildCargoEnv, sanitizeSigningEnv } from '../../../scripts/cicd/lib/toolchain.mjs';
+import { buildCargoEnv, resolveAndroidNdkEnv, sanitizeSigningEnv } from '../../../scripts/cicd/lib/toolchain.mjs';
 
 const sandbox = mkdtempSync(join(tmpdir(), 'openless-release-test-'));
 try {
@@ -242,6 +242,19 @@ assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
   mkdirSync(join(fakeIosRoot, '.build-tools/XcodeGen/SettingPresets'), { recursive: true });
   writeFileSync(join(fakeIosRoot, '.build-tools/XcodeGen/SettingPresets/base.yml'), 'CLANG_ENABLE_OBJC_ARC: YES\n');
   assert.equal(hasCachedXcodeGen(fakeIosRoot, { PATH: '' }), true);
+
+  const ndkHost = { darwin: 'darwin-x86_64', linux: 'linux-x86_64', win32: 'windows-x86_64' }[process.platform];
+  const fakeNdk = join(sandbox, 'android-ndk');
+  mkdirSync(join(fakeNdk, 'toolchains', 'llvm', 'prebuilt', ndkHost, 'bin'), { recursive: true });
+  const ndkEnv = resolveAndroidNdkEnv({ ANDROID_NDK_HOME: fakeNdk });
+  const readTauriConfig = (file) => JSON.parse(readFileSync(join(REPO_ROOT, 'openless-all/app/src-tauri', file), 'utf8'));
+  const minSdk = readTauriConfig('tauri.android.conf.json').bundle?.android?.minSdkVersion
+    ?? readTauriConfig('tauri.conf.json').bundle.android.minSdkVersion;
+  const extension = process.platform === 'win32' ? '.cmd' : '';
+  assert.ok(ndkEnv.CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER.endsWith(`aarch64-linux-android${minSdk}-clang${extension}`));
+  assert.ok(ndkEnv.CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER.endsWith(`armv7a-linux-androideabi${minSdk}-clang${extension}`));
+  assert.ok(ndkEnv.CARGO_TARGET_I686_LINUX_ANDROID_LINKER.endsWith(`i686-linux-android${minSdk}-clang${extension}`));
+  assert.ok(ndkEnv.CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER.endsWith(`x86_64-linux-android${minSdk}-clang${extension}`));
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }
