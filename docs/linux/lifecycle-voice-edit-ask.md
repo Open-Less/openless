@@ -8,7 +8,8 @@
   session `Lock`/`Unlock`, and property changes (including Seat.ActiveSession),
   and reconciles Session.Active, LockedHint and PreparingForSleep. Independent
   safety reasons cannot clear one another. An initially missing bus/service is
-  non-fatal; loss after successful observation fails closed for this process.
+  non-fatal; owner loss fails closed until a newly bound owner/session/UID and
+  complete snapshot are verified. Rebinding never revives an old capture.
 - The process-wide capture fence stops admitted microphone/pre-roll/meter
   streams and rejects new ones while unsafe. Web lifecycle handling revokes
   AT-SPI epochs, cancels Core voice/selection work, discards Voice Edit drafts
@@ -79,8 +80,9 @@
 - Rebuild both Qt and the Fcitx addon for deployment, and reload the addon through
   the normal user-controlled desktop lifecycle. Tests never restart the user's
   IME or install the compiled addon.
-- login1 owner loss fails closed until restart; reconnect/rebind and a sleep
-  delay inhibitor are follow-up work. No automatic microphone restart occurs.
+- login1 owner/session rebind is implemented and tested on an isolated D-Bus.
+  A sleep delay inhibitor is still follow-up work. No automatic microphone
+  restart occurs. See `compat-recovery.md` for the P0/P1 compatibility work.
 - AT-SPI replacement/undo still depends on the target toolkit exposing a live,
   editable accessible field. There is no Ctrl+A/Ctrl+Z fallback.
 

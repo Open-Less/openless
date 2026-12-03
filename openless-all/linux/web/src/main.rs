@@ -695,6 +695,18 @@ fn init_host(headless: bool) -> Host {
                     }
                 });
             }
+            if !headless {
+                let mut notification_events = runtime_parts.backend.subscribe();
+                runtime.spawn(async move {
+                    loop {
+                        match notification_events.recv().await {
+                            Ok(event) => { if let Some(notice) = openless_linux_host::notifications::from_backend_event(&event) { openless_linux_host::notifications::publish(notice); } },
+                            Err(openless_core::EventRecvError::Lagged(_) | openless_core::EventRecvError::Empty) => continue,
+                            Err(openless_core::EventRecvError::Closed) => break,
+                        }
+                    }
+                });
+            }
             let ask = std::sync::Arc::new(ask::AskHost::new(runtime_parts.backend.clone(), data_dir(), host.text_access.clone(), runtime.handle().clone()));
             let mut desktop_events = ask.desktop.subscribe();
             let desktop_sink = host.host_events.clone();

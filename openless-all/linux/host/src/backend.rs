@@ -462,7 +462,9 @@ mod tests {
                     );
                     assert!(!profile.capabilities.supports_local_qwen3_mlx);
                     assert!(!profile.capabilities.supports_auto_update);
-                    assert!(!profile.capabilities.supports_voice_edit);
+                    // The Linux web/Qt coordinator is present on desktop;
+                    // AT-SPI target availability remains a separate runtime gate.
+                    assert_eq!(profile.capabilities.supports_voice_edit, desktop);
                     assert_eq!(profile.hotkeys, baseline.hotkeys);
                     assert!(profile.hotkeys.supports_qa_hotkey);
                     assert_eq!(profile.default_asr_provider, baseline.default_asr_provider);

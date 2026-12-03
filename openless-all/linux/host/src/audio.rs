@@ -594,6 +594,7 @@ struct LinuxActiveRecording {
     /// Holds the output-mute guard while capture is live. Its `Drop` restores
     /// the sink on every terminal path (stop/cancel/error/drop/shutdown).
     mute: Option<crate::audio_mute::AudioMuteGuard>,
+    _media: Option<crate::mpris::MediaLease>,
     /// AEC 的扬声器参考采集；随录音一起停（字段顺序即 Drop 顺序，先停参考流再
     /// 拆主线程，避免参考线程还在往已释放的队列里写）。
     reference: Option<ReferenceCapture>,
@@ -833,7 +834,9 @@ fn start_linux_recording(
                     }
                 }
             });
+            let media = crate::mpris::MediaLease::start(&stop);
             Ok(Box::new(LinuxActiveRecording {
+                _media: media,
                 stop,
                 thread: Some(thread),
                 runtime_error,
@@ -845,6 +848,7 @@ fn start_linux_recording(
         }
         Ok(Err(error)) => {
             let _ = thread.join();
+            crate::notifications::publish(if error.code == BackendErrorCode::PermissionDenied { crate::notifications::Notice::AuthorizationFailed } else { crate::notifications::Notice::DeviceLost });
             Err(error)
         }
         Err(error) => {
@@ -1646,10 +1650,11 @@ fn build_input_stream(
                         }
                     },
                     move |error| {
-                        if !accepting_error.load(std::sync::atomic::Ordering::Acquire) {
+                        if !accepting_error.load(std::sync::atomic::Ordering::Acquire) || stop_for_error.load(std::sync::atomic::Ordering::Acquire) {
                             return;
                         }
                         let error = classify_audio_error("input stream", error.to_string());
+                        crate::notifications::publish(if error.code == BackendErrorCode::PermissionDenied { crate::notifications::Notice::AuthorizationFailed } else { crate::notifications::Notice::DeviceLost });
                         let mut slot = runtime_error_for_error
                             .lock()
                             .expect("Linux recorder error lock poisoned");

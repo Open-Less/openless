@@ -1,6 +1,8 @@
 //! login1 observation and a process-wide capture fence. No bus/service is required
 //! in headless installations. All signals are bound to the bus owner's sender.
 use dbus::blocking::{stdintf::org_freedesktop_dbus::Properties, SyncConnection};
+#[cfg(test)]
+mod bus_tests;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex, Weak,
@@ -65,6 +67,14 @@ pub enum SessionEvent {
         active: bool,
     },
     Lost,
+    /// Only emitted after a new owner/session/UID has been verified.
+    Rebound {
+        sleeping: bool,
+        locked: bool,
+        active: bool,
+    },
+    /// No usable login1 at startup; headless capture remains available.
+    Unavailable,
 }
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SessionState {
@@ -79,6 +89,17 @@ impl SessionState {
     }
     pub fn apply(&mut self, event: SessionEvent) -> bool {
         match event {
+            SessionEvent::Rebound {
+                sleeping,
+                locked,
+                active,
+            } => {
+                self.sleeping = sleeping;
+                self.locked = locked;
+                self.inactive = !active;
+                self.lost = false;
+            }
+            SessionEvent::Unavailable => {}
             SessionEvent::Snapshot {
                 sleeping,
                 locked,
@@ -103,6 +124,52 @@ pub fn watch(
     mut notify: impl FnMut(SessionEvent),
     stop: Arc<AtomicBool>,
 ) -> Result<(), dbus::Error> {
+    let mut bound = false;
+    let mut unavailable_sent = false;
+    let mut lost = false;
+    while !stop.load(Ordering::Acquire) {
+        let result = watch_once(
+            |event| {
+                bound = true;
+                lost = false;
+                notify(event);
+            },
+            stop.clone(),
+        );
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        if let Err(error) = result {
+            if bound && !lost {
+                notify(SessionEvent::Lost);
+                lost = true;
+            }
+            if !bound && !unavailable_sent {
+                notify(SessionEvent::Unavailable);
+                unavailable_sent = true;
+            }
+            log::debug!(
+                "[login1] rebinding optional observer: {}",
+                error.name().unwrap_or("transport")
+            );
+        }
+        // Retry the service, never the recording. Stop remains responsive.
+        for _ in 0..10 {
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            std::thread::park_timeout(Duration::from_millis(100));
+        }
+    }
+    Ok(())
+}
+fn owner_changed(name: &str, old: &str, new: &str, owner: &str) -> bool {
+    name == "org.freedesktop.login1" && old == owner && new != owner
+}
+fn watch_once(
+    mut notify: impl FnMut(SessionEvent),
+    stop: Arc<AtomicBool>,
+) -> Result<(), dbus::Error> {
     let connection = SyncConnection::new_system()?;
     let timeout = Duration::from_secs(2);
     let bus = connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", timeout);
@@ -110,6 +177,20 @@ pub fn watch(
         "org.freedesktop.DBus",
         "GetNameOwner",
         ("org.freedesktop.login1",),
+    )?;
+    let lost = Arc::new(AtomicBool::new(false));
+    let owner_lost = lost.clone();
+    let observed_owner = owner.clone();
+    connection.add_match(
+        dbus::message::MatchRule::new_signal("org.freedesktop.DBus", "NameOwnerChanged")
+            .with_sender("org.freedesktop.DBus")
+            .with_path("/org/freedesktop/DBus"),
+        move |(name, old, new): (String, String, String), _, _| {
+            if owner_changed(&name, &old, &new, &observed_owner) {
+                owner_lost.store(true, Ordering::Release);
+            }
+            true
+        },
     )?;
     let manager = connection.with_proxy(owner.clone(), "/org/freedesktop/login1", timeout);
     let by_pid: Result<(dbus::Path<'static>,), dbus::Error> = manager.method_call(
@@ -178,6 +259,7 @@ pub fn watch(
             true
         },
     )?;
+    let mut initial = true;
     let mut last_active = None;
     let mut last_locked = None;
     let mut last_sleep = None;
@@ -185,6 +267,14 @@ pub fn watch(
     while !stop.load(Ordering::Acquire) {
         if changed.swap(false, Ordering::AcqRel) || reconcile.elapsed() >= Duration::from_secs(5) {
             reconcile = std::time::Instant::now();
+            let (current,): (String,) = bus.method_call(
+                "org.freedesktop.DBus",
+                "GetNameOwner",
+                ("org.freedesktop.login1",),
+            )?;
+            if current != owner || lost.load(Ordering::Acquire) {
+                return Err(dbus::Error::new_failed("login1 owner changed"));
+            }
             let active: bool = proxy.get("org.freedesktop.login1.Session", "Active")?;
             let locked: bool = proxy.get("org.freedesktop.login1.Session", "LockedHint")?;
             let sleeping: bool =
@@ -193,17 +283,33 @@ pub fn watch(
                 || last_locked != Some(locked)
                 || last_sleep != Some(sleeping)
             {
-                notify(SessionEvent::Snapshot {
-                    sleeping,
-                    locked,
-                    active,
-                });
+                connection.process(Duration::ZERO)?;
+                if lost.load(Ordering::Acquire) {
+                    return Err(dbus::Error::new_failed("login1 owner changed"));
+                }
+                if initial {
+                    notify(SessionEvent::Rebound {
+                        sleeping,
+                        locked,
+                        active,
+                    });
+                    initial = false;
+                } else {
+                    notify(SessionEvent::Snapshot {
+                        sleeping,
+                        locked,
+                        active,
+                    });
+                }
                 last_active = Some(active);
                 last_locked = Some(locked);
                 last_sleep = Some(sleeping);
             }
         }
         connection.process(Duration::from_millis(500))?;
+        if lost.load(Ordering::Acquire) {
+            return Err(dbus::Error::new_failed("login1 owner changed"));
+        }
         for event in sink.lock().unwrap().drain(..) {
             notify(event);
         }
@@ -225,6 +331,41 @@ mod tests {
         assert!(!state.apply(SessionEvent::Active(true)));
         assert!(state.apply(SessionEvent::Lost));
         assert!(state.apply(SessionEvent::Active(true)));
+    }
+    #[test]
+    fn only_verified_rebinding_can_clear_a_lost_generation() {
+        let mut state = SessionState::default();
+        assert!(!state.apply(SessionEvent::Unavailable));
+        assert!(state.apply(SessionEvent::Lost));
+        assert!(state.apply(SessionEvent::Snapshot {
+            sleeping: false,
+            locked: false,
+            active: true
+        }));
+        assert!(state.apply(SessionEvent::Rebound {
+            sleeping: false,
+            locked: true,
+            active: true
+        }));
+        assert!(!state.apply(SessionEvent::Rebound {
+            sleeping: false,
+            locked: false,
+            active: true
+        }));
+        assert!(!owner_changed("other.service", ":1.3", "", ":1.3"));
+        assert!(!owner_changed("org.freedesktop.login1", ":1.4", "", ":1.3"));
+        assert!(owner_changed(
+            "org.freedesktop.login1",
+            ":1.3",
+            ":1.4",
+            ":1.3"
+        ));
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut gate = CaptureFence::default();
+        gate.admit(&stop).unwrap();
+        gate.set_blocked(true);
+        gate.set_blocked(false);
+        assert!(stop.load(Ordering::Acquire));
     }
     #[test]
     fn capture_fence_stops_existing_and_rejects_new_streams() {

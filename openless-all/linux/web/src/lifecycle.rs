@@ -111,8 +111,8 @@ pub(super) async fn wait_and_shutdown(host: Arc<crate::Host>, signals: Option<Si
     }
 }
 
-/// Optional login1 integration. Failure before the first event means this
-/// installation has no usable login1; failure after binding fails closed.
+/// Optional login1 integration. Initial absence is non-fatal; owner loss
+/// revokes targets while the host adapter rebinds and verifies a fresh session.
 pub(super) fn watch_login(host: Arc<crate::Host>) {
     use openless_linux_host::session_lifecycle as login;
     // Do not publish recording readiness before the initial login1 snapshot.
@@ -173,7 +173,7 @@ pub(super) fn watch_login(host: Arc<crate::Host>) {
                 let _ = ready.try_send(());
                 let _ = host.host_events.send((
                     "system:session-state".into(),
-                    serde_json::json!({"blocked":blocked}).to_string(),
+                    serde_json::json!({"blocked":blocked,"available":!matches!(event,SessionEvent::Unavailable|SessionEvent::Lost),"recovering":matches!(event,SessionEvent::Lost)}).to_string(),
                 ));
             };
             if let Err(error) = login::watch(&mut apply, stop) {

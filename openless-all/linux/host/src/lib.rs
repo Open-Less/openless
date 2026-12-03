@@ -14,6 +14,8 @@ extern crate self as openless_linux_egui;
 
 pub mod ask_target;
 mod audio;
+mod mpris;
+pub mod notifications;
 pub mod session_lifecycle;
 mod audio_cue;
 mod audio_mute;
@@ -92,7 +94,7 @@ pub use capabilities::{
 };
 pub use credentials::LinuxCredentialStore;
 pub use desktop::{
-    atomic_save, notify, open_external, open_local_file, validate_save_path, AutostartManager,
+    atomic_save, notify, notify_replacing, NotificationHandle, open_external, open_local_file, validate_save_path, AutostartManager,
     DesktopError, Notification,
 };
 #[cfg(target_os = "linux")]

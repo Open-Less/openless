@@ -118,7 +118,7 @@ pub fn spawn_headless(
                     let mut release = None;
                     while let Ok(request) = requests.try_recv() {
                         let result = if request.active && lease.owner().is_none() {
-                            if backend.snapshot().dictation.session_id.is_some() {
+                            if backend.snapshot().dictation.session_id.is_some() || ask.as_ref().is_some_and(|ask| ask.desktop.capsule().is_some()) {
                                 Err("Stop dictation before recording a shortcut".to_string())
                             } else {
                                 openless_linux_host::shortcut_capture_lease().map_err(|e| e.to_string()).and_then(|guard| {
