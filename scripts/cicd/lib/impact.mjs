@@ -233,10 +233,6 @@ function isProseOrMeta(file) {
   return (
     file.endsWith('.md') ||
     file.startsWith('docs/') ||
-    file === '.aoci/baseline.json' ||
-    file === 'aoci.code.txt' ||
-    file === 'aoci.meta.txt' ||
-    file === 'aoci.txt' ||
     file.startsWith('assets/people/') ||
     file.startsWith('.github/ISSUE_TEMPLATE/') ||
     /(^|\/)(LICENSE|NOTICE)$/.test(file)
