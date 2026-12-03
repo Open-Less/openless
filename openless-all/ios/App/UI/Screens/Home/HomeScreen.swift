@@ -154,7 +154,7 @@ struct HomeScreen: View {
   private func heroSlide<Illustration: View>(
     title: String,
     subtitle: String,
-    @ViewBuilder illustration: () -> Illustration,
+    @ViewBuilder illustration: @escaping () -> Illustration,
     action: @escaping () -> Void
   ) -> some View {
     Button(action: action) {
