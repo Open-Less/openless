@@ -89,7 +89,8 @@ def seal(directory, sha):
         raise ValueError('A full fresh Beta must contain every signed inventory entry in this build')
     with tempfile.TemporaryDirectory() as scratch:
         private = Path(scratch) / 'key'
-        private.write_bytes(base64.b64decode(os.environ.pop('TAURI_SIGNING_PRIVATE_KEY'), validate=True))
+        encoded_key = ''.join(os.environ.pop('TAURI_SIGNING_PRIVATE_KEY').split())
+        private.write_bytes(base64.b64decode(encoded_key, validate=True))
         public = Path(scratch) / 'public'
         public_key(sha, public)
         subprocess.run(['minisign', '-Sm', directory / 'SHA256SUMS', '-s', private, '-x', directory / PROOF,

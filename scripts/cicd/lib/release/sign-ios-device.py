@@ -22,10 +22,12 @@ def command(*args):
 
 
 def sign_device(app, destination, validator):
-    certificate = base64.b64decode(os.environ.pop('IOS_DISTRIBUTION_P12_BASE64'), validate=True)
+    def decode_secret(name):
+        return base64.b64decode(''.join(os.environ.pop(name).split()), validate=True)
+
+    certificate = decode_secret('IOS_DISTRIBUTION_P12_BASE64')
     cert_passphrase = os.environ.pop('IOS_DISTRIBUTION_P12_PASSWORD')
-    profiles = [base64.b64decode(os.environ.pop(key), validate=True) for key in
-                ('IOS_APP_PROFILE_BASE64', 'IOS_KEYBOARD_PROFILE_BASE64')]
+    profiles = [decode_secret(key) for key in ('IOS_APP_PROFILE_BASE64', 'IOS_KEYBOARD_PROFILE_BASE64')]
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
         work = Path(temporary)
