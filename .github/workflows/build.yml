@@ -1,7 +1,7 @@
 name: Build
 on:
   push:
-    branches: [perf/beta-windows-warm-20261203]
+    branches: [perf/beta-windows-fingerprint]
   workflow_dispatch:
 permissions:
   contents: read

@@ -16,7 +16,7 @@ env.update(TAURI_SIGNING_PRIVATE_KEY=(temp / 'updater').read_text().strip(),
 if env['TRIAL_PROFILE'] == 'incremental':
     env.update(CARGO_PROFILE_RELEASE_LTO='off', CARGO_PROFILE_RELEASE_CODEGEN_UNITS='16',
                CARGO_PROFILE_RELEASE_INCREMENTAL='true')
-tip = os.environ['GITHUB_SHA']
+tip = '7af16304'
 commits = subprocess.check_output(['git', 'rev-list', '--first-parent', '-4', tip], text=True).splitlines()[::-1]
 assert len(commits) == 4
 target = Path('openless-all/windows/src-tauri/target')
@@ -24,14 +24,25 @@ exe = target / 'release/openless.exe'
 verifier = temp / 'verify-benchmark-signature.mjs'
 shutil.copy('scripts/cicd/verify-benchmark-signature.mjs', verifier)
 rows = []
-for commit, case in zip(commits, ['parent', 'windows', 'core', 'dependency'], strict=True):
+for commit, case in zip(commits[:2], ['parent', 'windows'], strict=True):
     start = time.monotonic()
     subprocess.run(['git', 'switch', '--detach', commit], check=True)
     env['OPENLESS_BUILD_ID'] = commit
     for old in (target / 'release/bundle/nsis').glob('*.exe*'):
         old.unlink()
-    subprocess.run(['node', 'scripts/cicd/cli.mjs', 'windows', '--mode', 'release', '--smoke',
-                    '--prebuilt-dist', 'openless-all/app/dist'], env=env, check=True)
+    args = ['node', 'scripts/cicd/cli.mjs', 'windows', '--mode', 'release', '--smoke', '--prebuilt-dist', 'openless-all/app/dist']
+    if case == 'parent':
+        subprocess.run(args, env=env, check=True)
+        for depinfo in (target / 'release/deps').glob('openless_windows_lib-*.d'):
+            print('LIB ENV NAMES', [line.partition('=')[0] for line in depinfo.read_text(errors='replace').splitlines() if line.startswith('# env-dep:')], flush=True)
+    else:
+        env['CARGO_TERM_VERBOSE'] = 'true'
+        env['CARGO_LOG'] = 'cargo::compiler::fingerprint=info,cargo::core::compiler::fingerprint=info'
+        with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace') as child:
+            for line in child.stdout:
+                if any(part in line.lower() for part in ('dirty ', 'stale', 'changed', 'finished `release`', 'error:', 'failed','fingerprint error')):
+                    print(line.rstrip()[:1000], flush=True)
+            if child.wait(): raise RuntimeError('Windows build failed')
     package, = (target / 'release/bundle/nsis').glob('*.exe')
     subprocess.run(['node', str(verifier), str(package), str(temp / 'updater.pub')], check=True)
     blob = exe.read_bytes()
