@@ -27,6 +27,7 @@ flowchart LR
 | --- | --- |
 | 新提交使相同的前端失效 | 在专用工作目录只检出编译、预构建检查和许可证生成所需的输入。键包含文件路径、Git 对象、模式、Node/npm、宿主镜像、相关环境和输出类型。三个真实提交实测为首次 31 秒，修改 Windows 入口后 3 秒，修改网页后 19 秒。第二次逐文件核对输出相同，第三次核对修改确实出现在发出的 HTML。[失效边界实验](https://github.com/Open-Less/openless/actions/runs/47145502722) |
 | 三个桌面目标在宿主之前重编胶囊 | 单独缓存未作分发签名的胶囊可执行文件。键含本地 crate、锁文件、编译环境、目标架构、SDK 和构建命令。macOS 在打包前及包内检查架构。Windows 安装程序验收和包签名继续针对新提交执行。 |
+| 只改 Windows 入口仍为两种位宽启动 MSBuild | 按 TSF 项目、工具版本、SDK、构建设置和命令缓存 x86、x64 DLL，恢复后重新检查两个 PE 头。两台 Windows worker 的实验中，冷编译、检查并保存共 56 秒，新提交恢复并检查共 3 秒，两个输出 SHA-256 分别与父提交一致。[跨提交 DLL 验证](https://github.com/Open-Less/openless/actions/runs/47166793833) |
 | Windows 入口变更导致数分钟的无关编译 | 原来 Windows 宿主库内有两处 `option_env!("OPENLESS_BUILD_ID")`。现在由最终可执行文件携带提交号，并在调用宿主前初始化共享诊断身份。Mac 也采用这一方式。 |
 | iOS 对同一输入生成三份 SQLite 词库 | 旧路径在构建宿主 Rime、设备 Rime 和显式词库步骤时各生成一次。新路径生成一次，宿主部署表，设备复用。在两次设备构建中分别看到 3 次和 1 次相同的数据库 SHA-256，均通过包内资源校验。[旧](https://github.com/Open-Less/openless/actions/runs/47120110869) · [新](https://github.com/Open-Less/openless/actions/runs/47130287970) |
 | Android 为 APK 生成未使用的静态归档，随后嵌套构建重复生成 JNI 库 | 移除 `staticlib`。在单 ABI 的签名 Linux 构建中，Tauri 仍负责初次编译和插件初始化，Gradle 消费本次产生的库。ARMv7 原为 7 分 05 秒加 3 分 44 秒，新样本只有一次 7 分 16 秒的 Cargo 编译。四个 ABI 均从最终 APK 核对 ELF 架构、Tauri JNI 符号、原始或 NDK strip 后的库字节及 APK 签名证书。[原路径](https://github.com/Open-Less/openless/actions/runs/47125136708) · [四个 ABI](https://github.com/Open-Less/openless/actions/runs/47143786320) · [上游初次编译](https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.3/crates/tauri-cli/src/mobile/android/build.rs) |
@@ -68,6 +69,8 @@ Windows 增量实验以四个真实 Git 提交顺序驱动相同的构建入口�
 Windows 的胶囊在一次冷运行用时 137 秒。后续提交命中同一输入键，跳过了该编译。ARM Mac 的同类观测是 178 秒到缓存命中。Windows 最终安装验收以及 ARM Mac 的包内检查通过。冷 Windows 对照在胶囊编译、保存后因后续调度取消，只计该已完成的子步骤。[Windows 冷](https://github.com/Open-Less/openless/actions/runs/47127731105) · [Windows 命中](https://github.com/Open-Less/openless/actions/runs/47130320339) · [Mac 冷](https://github.com/Open-Less/openless/actions/runs/47127708872) · [Mac 命中](https://github.com/Open-Less/openless/actions/runs/47130349204)
 
 从两个 GitHub 托管的 Ubuntu 客户端分别匿名下载现网同一个 Android APK，147,637,847 字节。GitHub 两次完整响应为 1.097 和 0.777 秒，CDN 为 9.988 和 6.008 秒。四次都验证了正式 SHA-256。这些是指定客户端、时间和对象的下载样本。一次九制品隔离演练的版本文件共 823,323,687 字节，若必须通过同一条链路在 30 秒内搬完，仅净内容就要求平均约 219.6 Mbit/s。它没有给生产 OSS 上行、其他地区或全球缓存收敛设定下界。[真实公开下载](https://github.com/Open-Less/openless/actions/runs/47136293248) · [隔离演练](https://github.com/Open-Less/openless/actions/runs/47112612515)
+
+已有生产镜像记录中，稳定版 `2.0.4` 与 Beta `2.0.3-Beta.6` 的联合核验及 OSS 同步步骤共 105 秒，包含选择版本、下载、验签、对象对账和滚动清单处理。日志没有将新二进制上传的净传输时间单列，因此不能以这 105 秒推算新版本的 OSS 上传带宽。[生产镜像记录](https://github.com/Open-Less/openless/actions/runs/47110279433/job/144266903349)
 
 ### 从创建同一个新 Core 提交开始
 
