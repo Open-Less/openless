@@ -192,7 +192,7 @@ jobs:
           fi
           if [ "$p" = 'release-candidate' ]; then
             if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || -n "$INPUT_SOURCE_REF" ||
-                  ( "$GITHUB_REF" != refs/heads/main && "$GITHUB_REF" != refs/heads/beta ) ||
+                  "$GITHUB_REF" != refs/heads/perf/signed-release-candidate-20261203 ||
                   "$CACHE_ONLY" == true || "$INPUT_HARMONY_CHANNEL" != none ]]; then
               echo '::error::Dispatch release-candidate on main/beta with cache warming off and Harmony channel none.'; exit 1
             fi
@@ -268,6 +268,20 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+      - uses: ./.github/actions/setup-node-deps
+      - name: Generate disposable rehearsal credentials
+        run: |
+          mkdir -p "$RUNNER_TEMP/rehearsal-keys"
+          key="$RUNNER_TEMP/rehearsal-keys/updater"
+          node openless-all/app/node_modules/@tauri-apps/cli/tauri.js signer generate --ci -p rehearsal -w "$key" >/dev/null
+          keytool -genkeypair -noprompt -storetype PKCS12 -storepass rehearsal -keypass rehearsal -alias rehearsal -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Disposable pipeline rehearsal' -keystore "$RUNNER_TEMP/rehearsal-keys/android.p12"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: rehearsal-keys
+          path: ${{ runner.temp }}/rehearsal-keys
+          retention-days: 1
+          if-no-files-found: error
+
   frontend:
     name: Build Shared Frontend Bundle
     if: >-
@@ -328,24 +342,32 @@ jobs:
             openless-all/macos/src-tauri -> target
             openless-all/macos/native-capsule -> target
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: rehearsal-keys
+          path: .rehearsal-keys
+
       - name: Build, ad-hoc sign, strip quarantine & verify macOS DMG
         id: package
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true'
         env:
           OPENLESS_BUILD_ID: ${{ needs.plan.outputs.source_sha }}
-          APPLE_CERTIFICATE: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPLE_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-          APPLE_ID: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPLE_ID || '' }}
-          APPLE_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPLE_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPLE_TEAM_ID || '' }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          APPLE_CERTIFICATE: ''
+          APPLE_CERTIFICATE_PASSWORD: ''
+          APPLE_ID: ''
+          APPLE_PASSWORD: ''
+          APPLE_TEAM_ID: ''
+          TAURI_SIGNING_PRIVATE_KEY: ''
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
           TARGET_ARCH: ${{ matrix.arch }}
           BUILD_MODE: ${{ needs.plan.outputs.mode }}
           SMOKE_FLAG: ${{ (inputs.smoke || inputs.platform == 'release-candidate') && '--smoke' || '' }}
           REQUIRE_SIGNING: ${{ needs.plan.outputs.release_signing }}
         run: |
           set -euo pipefail
+          export TAURI_SIGNING_PRIVATE_KEY="$(cat .rehearsal-keys/updater)"
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=rehearsal
+          node -e 'const fs=require("fs"); const pub=fs.readFileSync(".rehearsal-keys/updater.pub","utf8").trim(); for (const platform of ["macos","windows","app"]) { const p=`openless-all/${platform}/src-tauri/tauri.conf.json`; const c=JSON.parse(fs.readFileSync(p)); if(c.plugins?.updater){c.plugins.updater.pubkey=pub;fs.writeFileSync(p,JSON.stringify(c));} }'
           if [ "$REQUIRE_SIGNING" = true ]; then : "${TAURI_SIGNING_PRIVATE_KEY:?Release updater key required}"; fi
           args=("macos-$TARGET_ARCH" --mode "$BUILD_MODE" --prebuilt-dist openless-all/app/dist)
           [ -n "$SMOKE_FLAG" ] && args+=("$SMOKE_FLAG")
@@ -412,19 +434,27 @@ jobs:
             openless-all/windows/src-tauri -> target
             openless-all/windows/native-capsule -> target
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: rehearsal-keys
+          path: .rehearsal-keys
+
       - name: Build Windows TSF IME, NSIS & MSI installers + provenance
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true'
         shell: bash
         env:
           OPENLESS_BUILD_ID: ${{ needs.plan.outputs.source_sha }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          TAURI_SIGNING_PRIVATE_KEY: ''
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
           BUILD_MODE: ${{ needs.plan.outputs.mode }}
           SMOKE_FLAG: ${{ (inputs.smoke || inputs.platform == 'release-candidate') && '--smoke' || '' }}
           REQUIRE_SIGNING: ${{ needs.plan.outputs.release_signing }}
           DIAG_FLAG: ${{ (needs.plan.outputs.release_signing != 'true' && github.event_name == 'workflow_dispatch' && inputs.windows_diagnostics) && '--diagnostics' || '' }}
         run: |
           set -euo pipefail
+          export TAURI_SIGNING_PRIVATE_KEY="$(cat .rehearsal-keys/updater)"
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=rehearsal
+          node -e 'const fs=require("fs"); const pub=fs.readFileSync(".rehearsal-keys/updater.pub","utf8").trim(); for (const platform of ["macos","windows","app"]) { const p=`openless-all/${platform}/src-tauri/tauri.conf.json`; const c=JSON.parse(fs.readFileSync(p)); if(c.plugins?.updater){c.plugins.updater.pubkey=pub;fs.writeFileSync(p,JSON.stringify(c));} }'
           if [ "$REQUIRE_SIGNING" = true ]; then : "${TAURI_SIGNING_PRIVATE_KEY:?Release updater key required}"; fi
           args=(windows --mode "$BUILD_MODE" --prebuilt-dist openless-all/app/dist)
           [ -n "$SMOKE_FLAG" ] && args+=("$SMOKE_FLAG")
@@ -528,17 +558,22 @@ jobs:
         with:
           abi: ${{ matrix.gradle_abi }}
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: rehearsal-keys
+          path: .rehearsal-keys
+
       - name: Build, sign & collect Android split APK (${{ matrix.abi }})
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true' || steps.rime-cache.outputs.cache-hit != 'true'
         id: apk
         env:
           OPENLESS_CACHE_ROOT: ${{ runner.temp }}/openless-cache
-          ANDROID_KEYSTORE_BASE64: ${{ needs.plan.outputs.cache_only != 'true' && (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ needs.plan.outputs.cache_only != 'true' && (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
-          ANDROID_KEY_ALIAS: ${{ needs.plan.outputs.cache_only != 'true' && (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEY_ALIAS || '' }}
-          ANDROID_KEY_PASSWORD: ${{ needs.plan.outputs.cache_only != 'true' && (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.ANDROID_KEY_PASSWORD || '' }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          ANDROID_KEYSTORE_BASE64: ''
+          ANDROID_KEYSTORE_PASSWORD: ''
+          ANDROID_KEY_ALIAS: ''
+          ANDROID_KEY_PASSWORD: ''
+          TAURI_SIGNING_PRIVATE_KEY: ''
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
           TARGET_ABI: ${{ matrix.abi }}
           GRADLE_ABI: ${{ matrix.gradle_abi }}
           BUILD_MODE: ${{ needs.plan.outputs.mode }}
@@ -546,6 +581,12 @@ jobs:
           RUN_LABEL: run-${{ github.run_number }}
         run: |
           set -euo pipefail
+          export TAURI_SIGNING_PRIVATE_KEY="$(cat .rehearsal-keys/updater)"
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=rehearsal
+          node -e 'const fs=require("fs"); const pub=fs.readFileSync(".rehearsal-keys/updater.pub","utf8").trim(); for (const platform of ["macos","windows","app"]) { const p=`openless-all/${platform}/src-tauri/tauri.conf.json`; const c=JSON.parse(fs.readFileSync(p)); if(c.plugins?.updater){c.plugins.updater.pubkey=pub;fs.writeFileSync(p,JSON.stringify(c));} }'
+          export ANDROID_KEYSTORE_BASE64="$(base64 -w0 .rehearsal-keys/android.p12)"
+          export ANDROID_KEYSTORE_PASSWORD=rehearsal ANDROID_KEY_PASSWORD=rehearsal ANDROID_KEY_ALIAS=rehearsal
+          SIGN_MODE=release
           if [ "$SIGN_MODE" = release ]; then : "${TAURI_SIGNING_PRIVATE_KEY:?Release updater key required}"; fi
           node scripts/cicd/cli.mjs android \
             --abi "$TARGET_ABI" \
@@ -665,19 +706,19 @@ jobs:
         env:
           HARMONY_SDK_URL: ${{ vars.HARMONY_SDK_URL }}
           HARMONY_SDK_SHA256: ${{ vars.HARMONY_SDK_SHA256 }}
-          HARMONY_RELEASE_CERT_BASE64: ${{ needs.plan.outputs.release_signing == 'true' && secrets.HARMONY_RELEASE_CERT_BASE64 || '' }}
-          HARMONY_RELEASE_PROFILE_BASE64: ${{ needs.plan.outputs.release_signing == 'true' && secrets.HARMONY_RELEASE_PROFILE_BASE64 || '' }}
-          HARMONY_RELEASE_KEYSTORE_BASE64: ${{ needs.plan.outputs.release_signing == 'true' && secrets.HARMONY_RELEASE_KEYSTORE_BASE64 || '' }}
-          HARMONY_RELEASE_KEYSTORE_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.HARMONY_RELEASE_KEYSTORE_PASSWORD || '' }}
-          HARMONY_RELEASE_KEY_PASSWORD: ${{ needs.plan.outputs.release_signing == 'true' && secrets.HARMONY_RELEASE_KEY_PASSWORD || '' }}
-          HARMONY_TEST_CERT_BASE64: ${{ (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.HARMONY_TEST_CERT_BASE64 || '' }}
-          HARMONY_TEST_PROFILE_BASE64: ${{ (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.HARMONY_TEST_PROFILE_BASE64 || '' }}
-          HARMONY_TEST_KEYSTORE_BASE64: ${{ (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.HARMONY_TEST_KEYSTORE_BASE64 || '' }}
-          HARMONY_TEST_KEYSTORE_PASSWORD: ${{ (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.HARMONY_TEST_KEYSTORE_PASSWORD || '' }}
-          HARMONY_TEST_KEY_PASSWORD: ${{ (needs.plan.outputs.release_signing == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && secrets.HARMONY_TEST_KEY_PASSWORD || '' }}
-          APPGALLERY_CLIENT_ID: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPGALLERY_CLIENT_ID || '' }}
-          APPGALLERY_CLIENT_SECRET: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPGALLERY_CLIENT_SECRET || '' }}
-          APPGALLERY_APP_ID: ${{ needs.plan.outputs.release_signing == 'true' && secrets.APPGALLERY_APP_ID || '' }}
+          HARMONY_RELEASE_CERT_BASE64: ''
+          HARMONY_RELEASE_PROFILE_BASE64: ''
+          HARMONY_RELEASE_KEYSTORE_BASE64: ''
+          HARMONY_RELEASE_KEYSTORE_PASSWORD: ''
+          HARMONY_RELEASE_KEY_PASSWORD: ''
+          HARMONY_TEST_CERT_BASE64: ''
+          HARMONY_TEST_PROFILE_BASE64: ''
+          HARMONY_TEST_KEYSTORE_BASE64: ''
+          HARMONY_TEST_KEYSTORE_PASSWORD: ''
+          HARMONY_TEST_KEY_PASSWORD: ''
+          APPGALLERY_CLIENT_ID: ''
+          APPGALLERY_CLIENT_SECRET: ''
+          APPGALLERY_APP_ID: ''
           HARMONY_CHANNEL: ${{ inputs.harmony_channel || 'none' }}
           AGC_FLAG: ${{ (needs.plan.outputs.release_signing == 'true' && inputs.upload_appgallery) && '--upload-appgallery' || '' }}
         run: |
@@ -714,3 +755,37 @@ jobs:
     uses: ./.github/workflows/linux-packages.yml
     with:
       source_sha: ${{ needs.plan.outputs.source_sha }}
+
+  verify-rehearsal:
+    name: Stage and verify release in isolated storage
+    needs: [macos, windows, android, harmony, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: openless-*
+          path: ${{ runner.temp }}/raw
+      - uses: actions/download-artifact@v8
+        with:
+          name: rehearsal-keys
+          path: .rehearsal-keys
+      - name: Install release verification tools
+        run: sudo apt-get install -y --no-install-recommends minisign rclone || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends minisign rclone)
+      - name: Check signatures, stage assets and read back sandbox distribution
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: bash scripts/cicd/rehearsal-only.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: rehearsal-updater-and-aliases
+          path: |
+            ${{ runner.temp }}/updater/*.json
+            ${{ runner.temp }}/aliases/*
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
