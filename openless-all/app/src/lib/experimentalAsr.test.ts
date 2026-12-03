@@ -2,7 +2,7 @@ import {
   downloadPercent,
   isExperimentalAsrProvider,
   isRetiredMacAsrProvider,
-  type ExperimentalAsrModelStatus,
+  type ExperimentalAsrStatus,
 } from './experimentalAsr';
 
 function assert(condition: unknown, message = 'assertion failed'): asserts condition {
@@ -17,7 +17,7 @@ assert(isExperimentalAsrProvider('experimental-sensevoice'));
 assert(isExperimentalAsrProvider('experimental-embedding-gemma'));
 assert(!isExperimentalAsrProvider('sherpa-onnx-local'), 'legacy models must stay separate');
 
-const sample = { downloadedBytes: 0, totalBytes: 100 } as ExperimentalAsrModelStatus;
+const sample = { downloadedBytes: 0, totalBytes: 100 } as ExperimentalAsrStatus;
 assert(downloadPercent({ ...sample, downloadedBytes: -5 }) === 0);
 assert(downloadPercent({ ...sample, downloadedBytes: 1e9 }) === 100);
 console.log('experimental ASR classification tests passed');

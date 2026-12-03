@@ -1,4 +1,18 @@
-import assert from 'node:assert/strict';
+const assert = Object.assign(
+  (condition: unknown, message = 'assertion failed') => {
+    if (!condition) throw new Error(message);
+  },
+  {
+    equal(actual: unknown, expected: unknown, message = 'values differ') {
+      if (actual !== expected)
+        throw new Error(`${message}: ${String(actual)} !== ${String(expected)}`);
+    },
+    notEqual(actual: unknown, expected: unknown, message = 'values must differ') {
+      if (actual === expected)
+        throw new Error(`${message}: ${String(actual)} === ${String(expected)}`);
+    },
+  },
+);
 import {
   encryptedSyncErrorKey,
   encryptedSyncScope,
