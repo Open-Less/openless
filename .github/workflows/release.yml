@@ -345,6 +345,7 @@ jobs:
         run: python3 scripts/cicd/lib/release/public-beta.py observe "$SOURCE" --timeout 240
 
       - name: Upload CDN updater manifests & compatibility aliases
+        if: needs.preflight.outputs.full_beta != 'true'
         uses: actions/upload-artifact@v6
         with:
           name: openless-updater-manifests-${{ needs.preflight.outputs.tag }}

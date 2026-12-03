@@ -231,7 +231,8 @@ export function publishReleaseAssets({
   const tagInfo = parseReleaseTag(tag);
   const resolvedStage = resolve(stageDir);
   const resolvedUpdater = resolve(updaterDir);
-  if (env.OPENLESS_FULL_BETA === 'true' && env.LINUX_ACCEPTED_RELEASE_TAG !== tag) {
+  const fullBeta = env.OPENLESS_FULL_BETA === 'true';
+  if (fullBeta && env.LINUX_ACCEPTED_RELEASE_TAG !== tag) {
     throw new Error(`Linux device acceptance is required to publish all platforms for ${tag}`);
   }
   mkdirSync(resolvedStage, { recursive: true });
@@ -281,11 +282,13 @@ export function publishReleaseAssets({
     const sourceVersion = checkVersionConsistency({ releaseTag: tag });
     if (!sourceVersion.ok) throw new Error(`Candidate version mismatch: ${sourceVersion.mismatches.join(', ')}`);
     verifyCandidateSignatures(resolvedStage, stagedNames, { ...tagInfo, version: sourceVersion.version }, env);
+  } else if (fullBeta && unsignedApks.length > 0) {
+    throw new Error(`Missing Android update signatures in source build: ${unsignedApks.map(p => basename(p)).join(', ')}`);
   } else if (unsignedApks.length > 0 && env.TAURI_SIGNING_PRIVATE_KEY) {
     signAndroidApks(unsignedApks, { dryRun, env });
   }
 
-  if (!dryRun && (candidate || env.TAURI_SIGNING_PRIVATE_KEY || stagedNames.some(name => name.endsWith('.sig')))) {
+  if (!fullBeta && !dryRun && (candidate || env.TAURI_SIGNING_PRIVATE_KEY || stagedNames.some(name => name.endsWith('.sig')))) {
     const currentNames = readdirSync(resolvedStage);
     const versionMatch =
       currentNames
@@ -319,7 +322,7 @@ export function publishReleaseAssets({
     }
   }
 
-  if (aliasesDir && !dryRun) {
+  if (!fullBeta && aliasesDir && !dryRun) {
     stageCompatibilityAliases({ sourceDir: resolvedStage, outputDir: aliasesDir });
   }
 
@@ -337,7 +340,7 @@ export function publishReleaseAssets({
   }
 
   let previousIndex = null;
-  const remoteAssets = release.assets ?? [];
+  const remoteAssets = fullBeta ? [] : (release.assets ?? []);
   const existingIndexAsset = remoteAssets.find((a) => a.name === SIGNATURE_INDEX_NAME);
   if (existingIndexAsset) {
     const dl = runCommand(
@@ -399,9 +402,11 @@ export function publishReleaseAssets({
     .sort()
     .map((n) => join(resolvedStage, n));
 
-  runCommand('gh', ['release', 'upload', tag, '--repo', repository, '--clobber', ...finalFiles], {
-    env, title: `Upload ${finalFiles.length} verified release assets to draft ${tag}`,
-  });
+  if (!fullBeta) {
+    runCommand('gh', ['release', 'upload', tag, '--repo', repository, '--clobber', ...finalFiles], {
+      env, title: `Upload ${finalFiles.length} verified release assets to draft ${tag}`,
+    });
+  }
 
   return {
     stagedCount: finalFiles.length,

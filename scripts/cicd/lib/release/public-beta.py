@@ -123,12 +123,20 @@ def activate(directory, sha):
         mirror.verify_beta_proof(directory, key, tag, sha)
         manifests = Path(scratch) / 'updates'
         updater_manifests(directory, tag, '', manifests, key, digests)
-        if release['draft']:
-            subprocess.run(['gh', 'release', 'upload', tag, str(directory / PROOF), '--repo', repo, '--clobber'], check=True)
-        assets = api(f'repos/{repo}/releases/{release["id"]}/assets?per_page=100')
-        if {a['name']: a['digest'] for a in assets} != {n: 'sha256:' + h for n, h in digests.items()}:
-            raise ValueError('GitHub release assets differ from the signed checksums')
-        mirror.rclone_copy_dir(directory, f'oss:{bucket}/releases/{tag}', 'public, max-age=31536000, immutable', 3600)
+        def stage_github():
+            if release['draft']:
+                files = [directory / name for name in sorted(digests)]
+                subprocess.run(['gh', 'release', 'upload', tag, '--repo', repo, '--clobber', *files], check=True)
+            assets = api(f'repos/{repo}/releases/{release["id"]}/assets?per_page=100')
+            if {a['name']: a['digest'] for a in assets} != {n: 'sha256:' + h for n, h in digests.items()}:
+                raise ValueError('GitHub release assets differ from the signed checksums')
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            github = pool.submit(stage_github)
+            objects = pool.submit(mirror.rclone_copy_dir, directory, f'oss:{bucket}/releases/{tag}',
+                                  'public, max-age=31536000, immutable', 3600)
+            github.result()
+            objects.result()
         if release['draft']:
             release = api(f'repos/{repo}/releases/{release["id"]}', '--method', 'PATCH',
                           '-F', 'draft=false', '-F', 'prerelease=true', '-f', 'make_latest=false')
