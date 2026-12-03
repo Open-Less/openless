@@ -102,6 +102,8 @@ class FloatingMainDock(
     }
 
     init {
+        // Only MainActivity applies navigationBars insets. Never add another bottom offset here.
+        setPadding(0, 0, 0, 0)
         clipChildren = false
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         groups = listOf(false, true).associateWith { group ->

@@ -80,8 +80,8 @@ being migrated. Keeping their classes/JNI names is not proof they work.
   and restore remain unavailable until Android implements coherent Vault snapshot
   export and exclusive restore/key bindings. The UI never substitutes empty vaults.
 - Real AudioRecord/DSP/archive and cloud/Omni/arm64 Sherpa adapters are wired into
-  the process-owned main-app recording command. The overview has a native recording
-  card with explicit permission/user-action/promotion stages, session-bound stop
+  the process-owned main-app recording command. The overview's Android shortcut
+  opens a dedicated native recording page with explicit permission/user-action/promotion stages, session-bound stop
   and cancel, real finite level and nonempty result/copy controls. Permission
   success never automatically replays Start. Local model assets, catalog, licenses
   and roots are preserved rather than replaced by cloud-only ASR.
@@ -119,6 +119,12 @@ insertion behavior.** Current host metadata is `readyForDistribution=false`.
 Packaging scans the actual native library's NUL-terminated metadata in bounded
 memory, rejects missing/invalid/duplicate/false metadata and refuses incomplete
 payloads. There is no `allowIncomplete` publishing switch.
+
+The [portrait UI follow-up](PORTRAIT_UI_ALIGNMENT.md) supersedes the earlier
+fixed-clearance and dashboard layout: three scrollable Hero cards, three ledger
+metrics and a 2x2 Android shortcut grid. Vocabulary has direct editing and a
+confirmed, cancel-safe batch-selection flow. The Dock uses navigationBars insets
+without an additional bottom offset.
 
 ## Build entry points: legacy unified CI vs standalone native
 

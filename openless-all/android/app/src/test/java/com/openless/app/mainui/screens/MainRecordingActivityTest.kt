@@ -56,11 +56,19 @@ class MainRecordingActivityTest {
         shadowOf(Looper.getMainLooper()).idle()
         Locale.setDefault(oldLocale)
     }
-    private fun start(): MainActivity {
+    private fun start(openRecording: Boolean = true): MainActivity {
         controller = Robolectric.buildActivity(MainActivity::class.java,
             Intent(app, MainActivity::class.java)).setup().visible()
         settle()
-        return controller!!.get()
+        val activity = controller!!.get()
+        if (openRecording) {
+            all(root(activity)).single { it.contentDescription == "In-app recording" }.performClick(); settle()
+        }
+        return activity
+    }
+    private fun openRecording(activity: MainActivity) {
+        tapDock(activity, "Home")
+        all(root(activity)).single { it.contentDescription == "In-app recording" }.performClick(); settle()
     }
     private fun settle() {
         repeat(10) { app.data.drainWorker(); shadowOf(Looper.getMainLooper()).idle() }
@@ -148,11 +156,11 @@ class MainRecordingActivityTest {
         val activity = start()
         app.capture.emit(MainRecordingState(MainRecordingPhase.RECORDING, true, "stable-session", 0.3f))
         assertEquals(1, app.capture.listeners.size)
-        tapDock(activity, "History")
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
         assertEquals(0, app.capture.listeners.size)
         assertTrue(app.capture.visibility.values.none { it })
         assertEquals(0, app.capture.cancels)
-        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        openRecording(activity)
         assertEquals(1, app.capture.listeners.size)
         assertTrue(button(activity, "Stop recording").isEnabled)
         controller!!.recreate(); settle()
@@ -167,16 +175,12 @@ class MainRecordingActivityTest {
         assertEquals(0, app.capture.listeners.size)
         assertEquals(0, app.capture.cancels)
     }
-    @Test fun recentHistoryDetailHidesRecordingVisibilityWithoutStartingOrCancellingCapture() {
-        val activity = start()
-        val preview = all(root(activity)).filterIsInstance<com.openless.app.mainui.components.MainProductRow>().first()
-        preview.performClick(); settle()
-        assertEquals(1, all(root(activity)).filterIsInstance<NativeHistoryDetailView>().size)
+    @Test fun overviewHasNoCaptureObserverAndShortcutRequiresExplicitRecordingPage() {
+        val activity = start(openRecording = false)
+        assertEquals(0, app.capture.listeners.size)
         assertTrue(app.capture.visibility.values.none { it })
-        assertEquals(0, app.capture.starts)
-        assertEquals(0, app.capture.cancels)
         assertNull(shadowOf(activity).lastRequestedPermission)
-        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        openRecording(activity)
         assertTrue(app.capture.visibility.values.any { it })
         assertTrue(button(activity, "Enable microphone").isEnabled)
         assertEquals(0, app.capture.starts)
@@ -188,7 +192,7 @@ class MainRecordingActivityTest {
         tapDock(activity, "History")
         grantPermissionResult(activity, true)
         assertEquals(0, app.capture.starts)
-        tapDock(activity, "Home")
+        openRecording(activity)
         assertTrue(button(activity, "Start recording").isEnabled)
         assertEquals(0, app.capture.starts)
         assertEquals(0, app.capture.cancels)

@@ -56,7 +56,7 @@ object MainUiSpace {
     const val TOUCH_MIN = 48
     const val DOCK_HEIGHT = 56
     const val DOCK_GAP = 10
-    const val DOCK_CLEARANCE = 104
+    const val DOCK_CLEARANCE = DOCK_HEIGHT + 16
 }
 
 fun Context.dp(value: Int): Int =

@@ -1,14 +1,10 @@
 package com.openless.app.mainui.screens
 
 import android.content.res.Configuration
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
+import android.widget.HorizontalScrollView
 import android.widget.TextView
-import com.openless.app.mainui.components.MainProductRow
-import com.openless.app.mainui.components.MainUiTheme
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -18,7 +14,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.time.LocalDate
-import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], manifest = Config.NONE, qualifiers = "w320dp-h800dp-mdpi")
@@ -26,75 +21,56 @@ class NativeOverviewViewTest {
     private val context get() = RuntimeEnvironment.getApplication()
     private fun all(view: View): List<View> = listOf(view) + if (view is ViewGroup)
         (0 until view.childCount).flatMap { all(view.getChildAt(it)) } else emptyList()
-    private fun texts(view: View) = all(view).filterIsInstance<TextView>().map { it.text.toString() }
-    private fun activity() = NativeScreenData.overviewActivity(JSONArray().put(JSONObject()
-        .put("date", "2026-03-10").put("count", 2).put("chars", 123).put("durationMs", 126000)), LocalDate.of(2026, 3, 10))
-
-    @Test fun independentBindingsNeverInferRetainedCountFromActivityOrRecentHistory() {
-        val previous = Locale.getDefault()
-        try {
-            Locale.setDefault(Locale.US)
-            val view = NativeOverviewView(context, {}, {})
-            assertEquals(5, texts(view).count { it == "—" })
-            assertFalse(all(view).filterIsInstance<Button>().single { it.text == "Last 30 days" }.isEnabled)
-            view.bindActivity(activity())
-            assertTrue(texts(view).containsAll(listOf("123", "2 min 6 s", "1 min 3 s")))
-            assertEquals(1, texts(view).count { it == "—" })
-            view.bindRecent(emptyList())
-            assertEquals(1, texts(view).count { it == "—" })
-            view.bindRetained(17)
-            assertTrue(texts(view).contains("17"))
-            assertFalse(texts(view).any { it.contains("lifetime", ignoreCase = true) })
-            val chart = all(view).filterIsInstance<NativeActivityChart>().single()
-            assertTrue(chart.contentDescription.contains("2026-03-10: 2"))
-        } finally { Locale.setDefault(previous) }
-    }
-
-    @Test fun recentRowsStayBoundedKeepOriginalFallbackAndNavigateOnlyOnTap() {
-        var historyTaps = 0
-        val detailTaps = mutableListOf<String>()
-        val view = NativeOverviewView(context, { historyTaps++ }, { detailTaps += it.id })
-        val raw = "a".repeat(199) + "😀suffix"
-        view.bindRecent((0..4).map { NativeHistoryRecord("h$it", "timestamp", raw, "", null) })
-        val rows = all(view).filterIsInstance<MainProductRow>()
-        assertEquals(3, rows.size)
-        assertTrue(rows.first().contentDescription.startsWith("a".repeat(199) + "😀"))
-        assertEquals(0, historyTaps)
-        assertTrue(detailTaps.isEmpty())
-        rows[1].performClick()
-        assertEquals(listOf("h1"), detailTaps)
-        assertEquals(0, historyTaps)
-    }
-
-    @Test fun largeFontMetricsStackAndChartCanRedrawTheCachedSnapshot() {
-        val config = Configuration(context.resources.configuration).apply { fontScale = 2f }
-        val largeContext = context.createConfigurationContext(config)
-        val view = NativeOverviewView(largeContext, {}, {})
-        val snapshot = activity()
-        view.bindActivity(snapshot)
-        view.bindRetained(17)
-        view.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+    private fun layout(view: View, width: Int) {
+        view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         view.layout(0, 0, view.measuredWidth, view.measuredHeight)
-        // Every metric is a vertically stacked cell rather than two columns at 2x font scale.
+    }
+    @Test fun heroCardsComeFirstAndMetricsRemainThreeAcrossBeforeTwoByTwoShortcuts() {
+        val taps = mutableListOf<Int>()
+        val view = NativeOverviewView(context, {}, {}, { taps += it })
+        layout(view, 288)
+        val pager = view.getChildAt(0) as HorizontalScrollView
+        val heroes = pager.getChildAt(0) as ViewGroup
+        assertEquals(3, heroes.childCount)
+        assertTrue(heroes.width > pager.width)
         val values = all(view).filterIsInstance<TextView>().filter { it.fontFeatureSettings == "tnum" }
-        assertEquals(4, values.size)
+        assertEquals(3, values.size)
         val cells = values.map { it.parent as View }
         assertEquals(1, cells.map { it.parent }.distinct().size)
-        assertTrue(cells.zipWithNext().all { (first, second) -> first.bottom <= second.top })
-        for (value in values) {
-            assertTrue(value.height > 0)
-            assertEquals(0, value.layout.getEllipsisCount(value.lineCount - 1))
+        assertTrue(cells.zipWithNext().all { (a, b) -> a.right <= b.left })
+        assertTrue((cells.first().parent as View).top >= pager.bottom)
+        val firstGrid = view.getChildAt(view.childCount - 2) as ViewGroup
+        val secondGrid = view.getChildAt(view.childCount - 1) as ViewGroup
+        assertEquals(2, firstGrid.childCount); assertEquals(2, secondGrid.childCount)
+        assertTrue(firstGrid.bottom <= secondGrid.top)
+        firstGrid.getChildAt(0).performClick(); secondGrid.getChildAt(1).performClick()
+        assertEquals(listOf(0, 3), taps)
+    }
+    @Test fun cumulativeMetricsUseTheLedgerAndTimeSavedIsExplicitlyEstimated() {
+        val today = LocalDate.of(2026, 3, 10)
+        fun day(date: String, chars: Long, count: Int) = JSONObject().put("date", date).put("chars", chars).put("count", count).put("durationMs", 60000)
+        val data = NativeScreenData.overviewActivity(JSONArray().put(day("2026-01-01", 120, 2))
+            .put(day("2026-03-10", 80, 1)).put(day("2026-03-11", 999, 99)), today)
+        assertEquals(200L, data.totalChars); assertEquals(3L, data.totalCount)
+        assertEquals(3L, data.estimatedSavedMinutes)
+        val view = NativeOverviewView(context, {}, {}, {})
+        assertEquals(3, all(view).filterIsInstance<TextView>().count { it.text == "—" })
+        view.bindActivity(data)
+        assertTrue(all(view).filterIsInstance<TextView>().any { it.text == "200" })
+        assertTrue(all(view).filterIsInstance<TextView>().any { it.text == "≈3" })
+    }
+    @Test fun largeFontAndNarrowPortraitDoNotClipMetricsOrRecreateHeroesOnBind() {
+        val large = context.createConfigurationContext(Configuration(context.resources.configuration).apply { fontScale = 2f })
+        val view = NativeOverviewView(large, {}, {}, {})
+        layout(view, 288)
+        val heroes = (view.getChildAt(0) as ViewGroup).getChildAt(0) as ViewGroup
+        val first = heroes.getChildAt(0)
+        view.bindActivity(NativeScreenData.overviewActivity(JSONArray()))
+        layout(view, 288)
+        assertSame(first, heroes.getChildAt(0))
+        all(view).filterIsInstance<TextView>().filter { it.fontFeatureSettings == "tnum" }.forEach {
+            assertTrue(it.width > 0); assertTrue(it.height > 0)
+            assertTrue(it.right <= (it.parent as View).width)
         }
-        val chart = NativeActivityChart(context, MainUiTheme.light())
-        chart.bind(snapshot.week.points, "Cached week")
-        chart.layout(0, 0, 300, 144)
-        val bitmap = Bitmap.createBitmap(300, 144, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        repeat(10) { chart.draw(canvas) }
-        assertEquals("Cached week", chart.contentDescription)
-        assertEquals(2L, snapshot.week.totalCount)
-        assertEquals(7, snapshot.week.points.size)
-        bitmap.recycle()
     }
 }

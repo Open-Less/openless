@@ -27,7 +27,11 @@ data class NativeActivityDay(val date: String, val count: Long, val chars: Long,
 data class NativeTrendPoint(val date: String, val label: String, val count: Long, val fraction: Float)
 data class NativeOverviewTrend(val points: List<NativeTrendPoint>, val totalCount: Long)
 data class NativeOverviewActivity(val today: NativeActivityDay, val week: NativeOverviewTrend,
-                                  val month: NativeOverviewTrend) {
+                                  val month: NativeOverviewTrend, val totalChars: Long = today.chars,
+                                  val totalCount: Long = today.count, val totalDurationMs: Long = today.durationMs) {
+    /** Explicit UI estimate against 40 characters/minute typing, not measured time saved. */
+    val estimatedSavedMinutes: Long get() = ((totalChars.toDouble() / 40.0 - totalDurationMs / 60000.0)
+        .coerceAtLeast(0.0)).toLong()
     val averageDurationMs: Long = if (today.count == 0L) 0L else today.durationMs / today.count
 }
 data class NativeChannel(val id: String, val name: String, val provider: String, val enabled: Boolean)
@@ -178,7 +182,11 @@ object NativeScreenData {
                     if (peak == 0L) 0f else (counts[index].toDouble() / peak).toFloat())
             }, counts.fold(0L) { total, count -> Math.addExact(total, count) })
         }
-        return NativeOverviewActivity(byDate[today] ?: NativeActivityDay(today.toString(), 0, 0, 0), trend(7), trend(30))
+        val recorded = byDate.filterKeys { !it.isAfter(today) }.values
+        return NativeOverviewActivity(byDate[today] ?: NativeActivityDay(today.toString(), 0, 0, 0), trend(7), trend(30),
+            recorded.fold(0L) { sum, day -> Math.addExact(sum, day.chars) },
+            recorded.fold(0L) { sum, day -> Math.addExact(sum, day.count) },
+            recorded.fold(0L) { sum, day -> Math.addExact(sum, day.durationMs) })
     }
     fun channels(value: Any): NativeListPage<NativeChannel> = bounded(value) { o ->
         NativeChannel(o.getString("id"), o.getString("name"), o.getString("providerType"), o.getBoolean("enabled"))

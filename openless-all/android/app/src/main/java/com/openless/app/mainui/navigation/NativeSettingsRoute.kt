@@ -9,7 +9,7 @@ data class NativeSettingsRoute(
         else -> emptyList()
     }
 ) {
-    enum class Page { APPEARANCE, PRIVACY, CHANNELS, INPUT, ACCOUNT, DIAGNOSTICS, ASR_EDITOR, LLM_EDITOR, OMNI_EDITOR, LOCAL_MODELS, TRANSLATION, SHIZUKU, ABOUT }
+    enum class Page { APPEARANCE, PRIVACY, CHANNELS, INPUT, ACCOUNT, DIAGNOSTICS, ASR_EDITOR, LLM_EDITOR, OMNI_EDITOR, LOCAL_MODELS, TRANSLATION, SHIZUKU, ABOUT, RECORDING }
 
     init { require(ancestors.size <= 8 && page !in ancestors && ancestors.distinct().size == ancestors.size) }
     val parent: NativeSettingsRoute? get() = ancestors.lastOrNull()?.let {

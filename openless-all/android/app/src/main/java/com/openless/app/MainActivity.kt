@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private var screen: NativeMainScreen? = null
     private var screenRouteKey: String? = null
     private var settingsRoute: NativeSettingsRoute? = null
+    private val vocabularyState by lazy { androidx.lifecycle.ViewModelProvider(this)[NativeVocabularyState::class.java] }
     private val settingsHomeState by lazy { androidx.lifecycle.ViewModelProvider(this)[NativeSettingsHomeState::class.java] }
     private var themeMode = "system"
     private val currentTheme get() = MainUiTheme.appearance(this, themeMode)
@@ -99,7 +100,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private val scrollPositions = mutableMapOf<String, Int>()
     private val backStack = ArrayDeque<String>()
     private val refresh = Runnable {
-        if (active && detailId == null && styleDetailId == null && settingsRoute == null && noticeDialog == null && screen?.hasModal != true && screen?.isBusy != true && screen?.hasLiveRecording != true && capabilities != null && !(destination == MainDestination.SETTINGS && settingsHomeState.searchOpen)) showRoute(false)
+        if (active && detailId == null && styleDetailId == null && settingsRoute == null && noticeDialog == null && screen?.hasModal != true && screen?.isBusy != true && screen?.hasLiveRecording != true && screen?.isSelectingVocabulary != true && capabilities != null && !(destination == MainDestination.SETTINGS && settingsHomeState.searchOpen)) showRoute(false)
     }
     private fun t(zh: String, en: String) = copy.text(zh, en)
     private fun routeKey() = destination.name + ":" + section.name + (settingsRoute?.let { ":${it.page}:${it.channelId.orEmpty()}:${it.ancestors.joinToString(",") { page -> page.name }}" } ?: "")
@@ -152,7 +153,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             onDestination = { next -> navigate(next) },
             onStyleSection = { next -> navigate(MainDestination.STYLE, next) }, theme = theme)
         root.addView(dock, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
-            marginStart = dp(16); marginEnd = dp(16); bottomMargin = dp(8)
+            marginStart = dp(16); marginEnd = dp(16); bottomMargin = 0
         })
         dock.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateClearance() }
         setContentView(root)
@@ -161,12 +162,12 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             val system = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             keyboardVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
-            bottomInset = maxOf(system.bottom, insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom)
+            bottomInset = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
             body.setPadding(system.left, system.top, system.right, if (keyboardVisible) maxOf(ime.bottom, bottomInset) else 0)
             val params = dock.layoutParams as FrameLayout.LayoutParams
             params.leftMargin = system.left + dp(16)
             params.rightMargin = system.right + dp(16)
-            params.bottomMargin = system.bottom + dp(8)
+            params.bottomMargin = bottomInset
             dock.layoutParams = params
             updateDock()
             insets
@@ -182,6 +183,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                 // Dialog windows handle their own Back first. Busy dialogs are explicitly non-cancellable.
                 if (screen?.isBusy == true || screen?.hasModal == true) return
                 if (historyDeleting || historyDeleteDialog?.isShowing == true || styleDetailView?.busy == true) return
+                if (screen?.exitVocabularySelection() == true) return
                 if (screen?.closeSettingsSearch() == true) return
                 if (styleDetailId != null) { closeStyleDetail(); return }
                 if (detailId != null) { closeHistoryDetail(); return }
@@ -411,7 +413,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             navigate = { navigate(it) }, openHistoryDetail = ::openHistoryDetail,
             restoredHistoryItems = historyItemsToRestore,
             settingsRoute = settingsRoute, openSettingsPage = ::openSettingsPage, accountFlow = accountFlow,
-            settingsHomeState = settingsHomeState,
+            settingsHomeState = settingsHomeState, vocabularyState = vocabularyState,
+            onChromeChanged = { updateDock() },
             marketState = marketState, openStyleDetail = ::openStyleDetail,
             theme = currentTheme, onThemeChanged = { mode -> setThemeMode(mode); showRoute(false) },
             onBack = { onBackPressedDispatcher.onBackPressed() },
@@ -421,6 +424,9 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         screenRouteKey = routeKey()
         body.addView(next.scroll, FrameLayout.LayoutParams(-1, -1))
         body.addView(next.navigationBar, FrameLayout.LayoutParams(-1, dp(56), Gravity.TOP))
+        body.addView(next.bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+            marginStart = dp(16); marginEnd = dp(16)
+        })
         if (detailId != null || styleDetailId != null) next.setBottomClearance(sourceClearance)
         if (detailId != null) showHistoryDetailPage()
         else if (styleDetailId != null) showStyleDetailPage()
@@ -588,7 +594,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private fun microphoneGranted(): Boolean = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     private fun requestRecordingStart() {
         val port = recording ?: return
-        if (!active || !resumed || destination != MainDestination.OVERVIEW || capabilities?.voice != true ||
+        if (!active || !resumed || !(destination == MainDestination.SETTINGS && settingsRoute?.page == NativeSettingsRoute.Page.RECORDING) || capabilities?.voice != true ||
             microphoneRequestPending || detailId != null || styleDetailId != null || noticeDialog != null) return
         if (microphoneGranted()) {
             port.startFromUserGesture()
@@ -619,19 +625,26 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         }
     }
     private fun updateRecordingVisibility() {
-        recording?.setVisible(recordingVisibilityToken, active && resumed && detailId == null && styleDetailId == null && destination == MainDestination.OVERVIEW && capabilities?.voice == true && screen != null)
+        recording?.setVisible(recordingVisibilityToken, active && resumed && detailId == null && styleDetailId == null && destination == MainDestination.SETTINGS && settingsRoute?.page == NativeSettingsRoute.Page.RECORDING && capabilities?.voice == true && screen != null)
     }
     private fun updateDock() {
         if (!::dock.isInitialized) return
         dock.bind(destination, section, enabled = capabilities != null && !modalVisible && detailId == null && styleDetailId == null)
-        val visible = capabilities != null && !keyboardVisible && !modalVisible && detailId == null && styleDetailId == null && settingsRoute == null && MainDockModel.isRoot(destination, section)
+        val visible = capabilities != null && !keyboardVisible && !modalVisible && detailId == null && styleDetailId == null && settingsRoute == null && MainDockModel.isRoot(destination, section) && screen?.isSelectingVocabulary != true && screen?.hasModal != true
         dock.setDockVisible(visible)
         dockScrim.visibility = if (visible) View.VISIBLE else View.GONE
         updateClearance()
     }
     private fun updateClearance() {
         if (!::dock.isInitialized) return
-        val clearance = if (dock.visibility == View.VISIBLE) bottomInset + maxOf(dp(MainUiSpace.DOCK_CLEARANCE), dock.height + dp(16))
+        screen?.bottomBar?.let { bar ->
+            (bar.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
+                val bottom = if (keyboardVisible) 0 else bottomInset
+                if (params.bottomMargin != bottom) { params.bottomMargin = bottom; bar.layoutParams = params }
+            }
+        }
+        val clearance = if (screen?.isSelectingVocabulary == true) (if (keyboardVisible) 0 else bottomInset) + dp(80)
+            else if (dock.visibility == View.VISIBLE) bottomInset + dock.height + dp(16)
             else if (keyboardVisible) 0 else bottomInset
         // Keep the source card/list geometry stable while a fullscreen detail covers it.
         if (detailId == null && styleDetailId == null) screen?.setBottomClearance(clearance)

@@ -317,60 +317,44 @@ class NativeMainActivityTest {
     private fun latestDialog(): NativeSheetDialog = (ShadowDialog.getLatestDialog() as NativeSheetDialog).also { assertTrue(it.isShowing) }
     private fun addEditor(activity: MainActivity): NativeSheetDialog {
         tapDock(activity, "Words")
-        assertTrue(button(root(activity), "Add phrase").performClick()); settle()
+        assertTrue(all(root(activity)).single { it.contentDescription == "Add phrase" }.performClick()); settle()
         val dialog = latestDialog()
         all(dialog.window!!.decorView).filterIsInstance<EditText>().first().setText("New native phrase")
         return dialog
     }
     private fun mutationCount() = host.commands.count { it in listOf("add_vocab", "update_vocab", "remove_vocab", "set_vocab_enabled") }
 
-    @Test fun overviewUsesBoundedRecentPageAndPeriodSwitchesNeverReadOrStartRecording() {
-        host.pagedHistorySupported = true
-        host.settingsSupported = true
+    @Test fun overviewUsesHeroAndThreeLedgerMetricsWithoutReadingHistoryOrStartingRecording() {
+        host.pagedHistorySupported = true; host.settingsSupported = true
         host.activityResponse = JSONArray().put(JSONObject().put("date", java.time.LocalDate.now().toString())
             .put("count", 2).put("chars", 321).put("durationMs", 10000))
         val activity = start()
         val dashboard = all(root(activity)).filterIsInstance<NativeOverviewView>().single()
-        assertTrue(texts(dashboard).containsAll(listOf("321", "10 s", "5 s", "120", "Retained records")))
-        assertTrue(texts(dashboard).containsAll(listOf("Record 0", "Record 1", "Record 2")))
-        assertFalse(texts(dashboard).contains("Record 3"))
-        assertFalse(texts(root(activity)).contains("Native port status"))
-        assertFalse(host.commands.contains("get_host_port_status"))
-        assertFalse(host.commands.contains("get_history"))
-        val request = host.requests.single { it.first == "get_history_page" }.second
-        assertEquals(0, request.getInt("offset"))
-        assertEquals(3, request.getInt("limit"))
-        val reads = host.commands.toList()
-        button(dashboard, "Last 30 days").performClick()
-        assertTrue(texts(dashboard).contains("Last 30 days · 2 sessions"))
-        button(dashboard, "Last 7 days").performClick()
-        assertTrue(texts(dashboard).contains("Last 7 days · 2 sessions"))
-        assertEquals(reads, host.commands)
-        assertTrue(host.mutationArguments.isEmpty())
-        assertEquals(1, all(root(activity)).filterIsInstance<MainRecordingCard>().size)
+        assertTrue(texts(dashboard).containsAll(listOf("321", "2", "≈7")))
+        assertEquals(1, all(dashboard).filterIsInstance<android.widget.HorizontalScrollView>().size)
+        assertTrue(all(root(activity)).none { it is MainRecordingCard })
+        assertTrue(host.commands.none { it in setOf("get_host_port_status", "get_history", "get_history_page", "get_history_count") })
         assertNull(shadowOf(activity).lastRequestedPermission)
-        button(dashboard, "View all history").performClick(); settle()
+        all(dashboard).single { it.contentDescription?.toString()?.startsWith("Total sessions,") == true }.performClick(); settle()
         assertEquals(View.GONE, dock(activity).visibility)
         assertEquals(50, host.requests.last { it.first == "get_history_page" }.second.getInt("limit"))
     }
-    @Test fun overviewLegacyFallbackPreviewsThreeAndRecentTapKeepsExistingDetailActions() {
+    @Test fun overviewShortcutsKeepAndroidKeyboardOverlaySpeechAndRecordingCapabilities() {
         val activity = start()
-        val dashboard = all(root(activity)).filterIsInstance<NativeOverviewView>().single()
-        assertEquals(1, host.commands.count { it == "get_history" })
-        assertFalse(texts(dashboard).contains("Record 3"))
-        val preview = all(dashboard).filterIsInstance<com.openless.app.mainui.components.MainProductRow>().first()
-        preview.performClick()
-        val detail = all(root(activity)).filterIsInstance<NativeHistoryDetailView>().single()
-        assertTrue(texts(detail).contains("Original 0"))
-        assertTrue(texts(detail).contains("Copy original"))
+        fun shortcut(label: String) { all(root(activity)).single { it.contentDescription == label }.performClick(); settle() }
+        shortcut("Keyboard settings")
+        assertEquals(com.openless.app.OpenLessKeyboardSettingsActivity::class.java.name, shadowOf(activity).nextStartedActivity.component!!.className)
+        shortcut("Floating overlay & permissions")
+        assertTrue(all(root(activity)).any { it is NativeInputSettingsView })
         assertEquals(View.GONE, dock(activity).visibility)
-        assertNull(ShadowDialog.getLatestDialog())
-        controller!!.recreate(); settle()
-        val recreated = controller!!.get()
-        assertTrue(texts(detail(recreated)).contains("Original 0"))
-        detail(recreated).closeButton.performClick(); settle()
-        assertEquals(View.VISIBLE, dock(recreated).visibility)
-        assertEquals("Home", all(dock(recreated)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.isSelected }.text.toString())
+        tapDock(activity, "Home")
+        shortcut("Speech settings")
+        assertTrue(all(root(activity)).any { it is NativeSpeechSettingsView })
+        tapDock(activity, "Home")
+        shortcut("In-app recording")
+        assertEquals(1, all(root(activity)).filterIsInstance<MainRecordingCard>().size)
+        assertEquals(View.GONE, dock(activity).visibility)
+        assertNull(shadowOf(activity).lastRequestedPermission)
     }
     private fun detail(activity: MainActivity) = all(root(activity)).filterIsInstance<NativeHistoryDetailView>().single()
     private fun openRecord(activity: MainActivity, index: Int = 0) {
@@ -495,7 +479,7 @@ class NativeMainActivityTest {
         host.historyOverrides[0] = JSONObject().put("id", "h0").put("createdAt", "2026-11-28T00:00:00Z")
             .put("rawTranscript", raw).put("finalText", result).put("hasAudioRecording", true)
         val activity = start()
-        all(root(activity)).filterIsInstance<com.openless.app.mainui.components.MainProductRow>().first().performClick(); settle()
+        tapDock(activity, "History"); openRecord(activity)
         val page = detail(activity)
         val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         button(page, "Copy result").performClick()
@@ -521,8 +505,8 @@ class NativeMainActivityTest {
         host.emptyHistory = true
         val activity = start()
         var dashboard = all(root(activity)).filterIsInstance<NativeOverviewView>().single()
-        assertTrue(texts(dashboard).contains("No retained records"))
-        assertTrue(texts(dashboard).contains("0 s"))
+        assertEquals(2, texts(dashboard).count { it == "0" })
+        assertTrue(texts(dashboard).contains("≈0"))
         host.failActivity = true
         host.failCount = true
         host.failNextHistory = true
@@ -530,16 +514,15 @@ class NativeMainActivityTest {
         host.failNextHistory = true
         tapDock(activity, "Home")
         dashboard = all(root(activity)).filterIsInstance<NativeOverviewView>().single()
-        assertEquals(5, texts(dashboard).count { it == "—" }) // four metrics plus trend summary
-        assertEquals(3, texts(dashboard).count { it == "Could not load. Please retry." })
-        assertFalse(button(dashboard, "Last 30 days").isEnabled)
+        assertEquals(3, texts(dashboard).count { it == "—" })
+        assertEquals(1, texts(dashboard).count { it == "Could not load. Please retry." })
         assertFalse(texts(dashboard).contains("No retained records"))
         host.failActivity = false
         host.failCount = false
         button(dashboard.activityStatus, "Retry").performClick(); settle()
         dashboard = all(root(activity)).filterIsInstance<NativeOverviewView>().single()
-        assertTrue(texts(dashboard).contains("0 s"))
-        assertTrue(texts(dashboard).contains("No retained records"))
+        assertTrue(texts(dashboard).contains("0"))
+        assertTrue(texts(dashboard).contains("≈0"))
     }
     @Test fun settingsGroupsKeepDiagnosticsSeparateAndLoadingDoesNotAuthorizeOrMutate() {
         host.settingsSupported = true
@@ -635,7 +618,7 @@ class NativeMainActivityTest {
     }
     @Test fun vocabularyEditorRejectsCaseInsensitiveDuplicatesAndCountsUnicodeCharacters() {
         val activity = start("vocabulary")
-        button(root(activity), "Add phrase").performClick(); settle()
+        all(root(activity)).single { it.contentDescription == "Add phrase" }.performClick(); settle()
         val editor = latestDialog()
         val phrase = all(editor.window!!.decorView).filterIsInstance<EditText>().first()
         val submit = editor.getButton(DialogInterface.BUTTON_POSITIVE)
@@ -749,8 +732,6 @@ class NativeMainActivityTest {
         host.batchAPorts = true
         val activity = start("vocabulary")
         all(root(activity)).filterIsInstance<NativeVocabularyRow>().single().performClick(); settle()
-        val actions = latestDialog()
-        actions.listView.performItemClick(actions.listView.getChildAt(0), 0, 0); settle()
         val editor = latestDialog()
         val inputs = all(editor.window!!.decorView).filterIsInstance<EditText>()
         assertEquals(2, inputs.size)
@@ -1004,8 +985,8 @@ class NativeMainActivityTest {
     }
     @Test fun fiveDestinationsLoadRealGatewayResultsAndUseNativeDockSelection() {
         val activity = start()
-        assertTrue(texts(root(activity)).contains("Retained records"))
-        assertTrue(texts(root(activity)).contains("120"))
+        assertTrue(texts(root(activity)).contains("Total sessions"))
+        assertTrue(texts(root(activity)).contains("0"))
         tapDock(activity, "History")
         assertTrue(texts(root(activity)).contains("Record 0"))
         assertTrue(texts(root(activity)).contains("Showing 100 of 120 items"))
@@ -1020,8 +1001,7 @@ class NativeMainActivityTest {
     }
     @Test fun incompleteHostCapabilitiesNeverTriggerRecordingOverlayOrPermissionEffects() {
         val activity = start()
-        assertTrue(texts(root(activity)).any { it.contains("not ready to replace") })
-        assertTrue(texts(root(activity)).any { it.contains("Recording port migration") })
+        assertTrue(all(root(activity)).none { it is MainRecordingCard })
         tapDock(activity, "Settings")
         tapSettingsRow(activity, "Keyboard and floating overlay")
         assertTrue(texts(root(activity)).any { it.contains("Allow display over other apps") || it.contains("Overlay is not enabled") })
@@ -1147,7 +1127,7 @@ class NativeMainActivityTest {
         controller!!.start().resume().visible(); settle()
         assertEquals(1, mutationCount())
         assertTrue(texts(root(controller!!.get())).any { it.contains("will not be retried automatically") })
-        assertTrue(button(root(controller!!.get()), "Add phrase").isEnabled)
+        assertTrue(all(root(controller!!.get())).single { it.contentDescription == "Add phrase" }.isEnabled)
     }
     @Test fun recreationRetainsRouteAndScrollWithoutSavingEditorText() {
         val activity = start("history")
@@ -1239,7 +1219,9 @@ class NativeMainActivityTest {
         assertEquals(0, scroll.paddingBottom)
         dispatch(false)
         assertEquals(View.VISIBLE, dock(activity).visibility)
-        assertTrue(scroll.paddingBottom >= dock(activity).height + 24)
+        assertEquals(dock(activity).height + 24 + activity.dp(16), scroll.paddingBottom)
+        assertEquals(24, (dock(activity).layoutParams as android.widget.FrameLayout.LayoutParams).bottomMargin)
+        assertEquals(0, dock(activity).paddingBottom)
     }
     @Test fun settingsSearchFiltersInPlaceAndSurvivesSecondaryPageAndRecreation() {
         host.settingsSupported = true
@@ -1391,6 +1373,42 @@ class NativeMainActivityTest {
         notice.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); settle()
         assertEquals(View.VISIBLE, dock(activity).visibility)
         assertEquals(0, mutationCount())
+    }
+    @Test fun vocabularyHeaderSelectionBarAndBackFormOneCoherentModeAcrossRecreation() {
+        host.batchBPorts = true
+        val activity = start("vocabulary")
+        val add = all(root(activity)).single { it.contentDescription == "Add phrase" }
+        val more = all(root(activity)).single { it.contentDescription == "More vocabulary actions" }
+        assertEquals(activity.dp(48), add.width); assertEquals(activity.dp(48), more.width)
+        more.performClick(); settle()
+        val menu = latestDialog()
+        menu.listView.performItemClick(menu.listView.getChildAt(0), 0, 0); settle()
+        assertEquals(View.GONE, dock(activity).visibility)
+        all(root(activity)).single { it.contentDescription == "Select all" }.performClick(); settle()
+        assertTrue(texts(root(activity)).contains("59 selected"))
+        assertTrue(all(root(activity)).filterIsInstance<NativeVocabularyRow>().all { it.isSelected })
+        controller!!.recreate(); settle()
+        val recreated = controller!!.get()
+        assertEquals(View.GONE, dock(recreated).visibility)
+        assertTrue(texts(root(recreated)).contains("59 selected"))
+        all(root(recreated)).single { it.contentDescription == "Deselect all" }.performClick(); settle()
+        assertTrue(texts(root(recreated)).contains("0 selected"))
+        recreated.onBackPressedDispatcher.onBackPressed(); settle()
+        assertEquals(View.VISIBLE, dock(recreated).visibility)
+        assertTrue(all(root(recreated)).any { it.contentDescription == "Add phrase" })
+        assertTrue(host.mutationArguments.isEmpty())
+    }
+    @Test fun singleVocabularyDeleteStillRequiresASecondConfirmationFromTheDirectEditor() {
+        val activity = start("vocabulary")
+        all(root(activity)).filterIsInstance<NativeVocabularyRow>().single().performClick(); settle()
+        val editor = latestDialog()
+        assertTrue(all(editor.window!!.decorView).filterIsInstance<EditText>().first().text.toString() == "Existing phrase")
+        button(editor.window!!.decorView, "Delete phrase").performClick(); settle()
+        val confirm = latestDialog()
+        assertNotSame(editor, confirm)
+        assertTrue(host.commands.none { it == "remove_vocab" })
+        confirm.getButton(DialogInterface.BUTTON_NEGATIVE).performClick(); settle()
+        assertTrue(host.commands.none { it == "remove_vocab" })
     }
     @Test fun nativeBackRestoresPreviousDestinationRatherThanFinishingImmediately() {
         val activity = start()

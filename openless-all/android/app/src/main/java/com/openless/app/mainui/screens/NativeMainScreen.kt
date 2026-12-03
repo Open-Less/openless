@@ -38,6 +38,8 @@ class NativeMainScreen(
     private val openSettingsPage: (NativeSettingsRoute?) -> Unit = {},
     private val accountFlow: NativeAccountFlow? = null,
     private val settingsHomeState: NativeSettingsHomeState = NativeSettingsHomeState(),
+    private val vocabularyState: NativeVocabularyState = NativeVocabularyState(),
+    private val onChromeChanged: () -> Unit = {},
     private val marketState: NativeMarketState = NativeMarketState(),
     private val openStyleDetail: (NativeMarketPack) -> Unit = {},
     private val theme: MainUiTheme = MainUiTheme.from(activity),
@@ -50,6 +52,10 @@ class NativeMainScreen(
     val scroll = ScrollView(activity).apply { isFillViewport = true; clipToPadding = false }
     private val content = MainUiViews.column(activity, MainUiSpace.PAGE)
     val navigationBar = android.widget.FrameLayout(activity)
+    val bottomBar = android.widget.FrameLayout(activity)
+    private var vocabularyView: NativeVocabularyView? = null
+    val isSelectingVocabulary get() = destination == MainDestination.VOCABULARY && vocabularyState.selecting
+    fun exitVocabularySelection() = vocabularyView?.exitSelection() == true
     private var largeTitle: android.widget.TextView? = null
     private val compactTitle = MainUiViews.text(activity, "", 17f, theme.text, true).apply {
         gravity = android.view.Gravity.CENTER
@@ -62,8 +68,10 @@ class NativeMainScreen(
         val route = settingsRoute
         val secondary = route != null || !MainDockModel.isRoot(destination, section)
         compactTitle.text = route?.let { settingsTitle(it.page) } ?: title()
+        compactTitle.gravity = if (destination == MainDestination.OVERVIEW) android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL else android.view.Gravity.CENTER
         navigationBar.addView(compactTitle, android.widget.FrameLayout.LayoutParams(-1, -1).apply {
-            marginStart = activity.dp(64); marginEnd = activity.dp(64)
+            marginStart = activity.dp(if (destination == MainDestination.OVERVIEW) 16 else 64)
+            marginEnd = activity.dp(if (destination == MainDestination.VOCABULARY) 132 else 64)
         })
         if (secondary) navigationBar.addView(MainUiViews.action(activity, "‹", theme, false) {
             if (!isBusy && !hasModal) {
@@ -77,10 +85,24 @@ class NativeMainScreen(
         }, android.widget.FrameLayout.LayoutParams(activity.dp(48), activity.dp(48), android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL).apply {
             marginStart = activity.dp(16)
         })
-        if (destination == MainDestination.VOCABULARY) navigationBar.addView(MainUiViews.action(activity, "+", theme, false) {
-            if (!isBusy && !hasModal) vocabularyEditor(null)
-        }.apply { contentDescription = t("添加词条", "Add phrase"); background = dockGlass(activity, theme) },
-            android.widget.FrameLayout.LayoutParams(activity.dp(48), activity.dp(48), android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL).apply { marginEnd = activity.dp(16) })
+        if (destination == MainDestination.VOCABULARY) {
+            fun button(label: String, description: String, end: Int, enabled: Boolean = true, action: () -> Unit) {
+                navigationBar.addView(MainUiViews.action(activity, label, theme, false) {
+                    if (!isBusy && !hasModal) action()
+                }.apply {
+                    contentDescription = description; background = dockGlass(activity, theme)
+                    setPadding(0, 0, 0, 0); isEnabled = enabled
+                }, android.widget.FrameLayout.LayoutParams(activity.dp(48), activity.dp(48), android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL).apply { marginEnd = activity.dp(end) })
+            }
+            if (isSelectingVocabulary) {
+                button("✓", if (vocabularyView?.allSelected == true) t("取消全选", "Deselect all") else t("全选", "Select all"), 74,
+                    vocabularyView?.canSelectAll == true) { vocabularyView?.toggleAll() }
+                button("×", t("退出多选", "Exit selection"), 16, !isBusy) { exitVocabularySelection() }
+            } else {
+                button("+", t("添加词条", "Add phrase"), 74) { vocabularyEditor(null) }
+                button("···", t("更多", "More vocabulary actions"), 16) { vocabularyView?.showMore() }
+            }
+        }
         if (destination == MainDestination.SETTINGS && route == null) {
             if (settingsHomeState.searchOpen) {
                 val search = NativeSearchBar(activity, t("搜索设置项…", "Search settings…"), settingsHomeState.query, theme) { query ->
@@ -113,7 +135,7 @@ class NativeMainScreen(
         }
         fun progress() {
             val p = (scroll.scrollY / activity.dp(36f)).coerceIn(0f, 1f)
-            compactTitle.alpha = if (destination == MainDestination.SETTINGS && settingsRoute == null && settingsHomeState.searchOpen) 0f else p
+            compactTitle.alpha = if (destination == MainDestination.OVERVIEW) 1f else if (destination == MainDestination.SETTINGS && settingsRoute == null && settingsHomeState.searchOpen) 0f else p
             largeTitle?.alpha = 1f - p
             navigationBar.background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(theme.canvas, (theme.canvas and 0x00ffffff) or ((p * 245).toInt() shl 24)))
@@ -129,7 +151,6 @@ class NativeMainScreen(
     private var pendingReads = 0
     private var restoreY: Int? = null
     private var recordingCard: MainRecordingCard? = null
-    private var vocabularySelected = 0
     private var overlayStatus: MainSettingsRow? = null
     private var settingsHomeView: NativeSettingsHomeView? = null
     private var inputView: NativeInputSettingsView? = null
@@ -141,20 +162,10 @@ class NativeMainScreen(
     private var speechView: NativeSpeechSettingsView? = null
     private val settingsWords = NativeSettingsCopy()
     private var marketView: NativeStyleMarketView? = null
-    private var vocabularyQuery = ""
-    private val main = android.os.Handler(android.os.Looper.getMainLooper())
-    private var vocabularyScope: NativeCommandQueue.Scope? = null
-    private var vocabularySearch: Runnable? = null
-    private var vocabularyPending = false
-    private fun cancelVocabularyRead() {
-        vocabularySearch?.let(main::removeCallbacks); vocabularySearch = null
-        vocabularyScope?.close(); vocabularyScope = null
-        vocabularyPending = false
-    }
     var historyItemsShown: Int = 0
         private set
-    val hasModal: Boolean get() = dialog != null || accountView?.hasModal == true || channelForm?.hasModal == true || localModelsView?.hasModal == true || shizukuView?.hasModal == true
-    val isBusy: Boolean get() = mutationBusy || accountView?.busy == true || channelForm?.busy == true || localModelsView?.busy == true || shizukuView?.busy == true || speechView?.busy == true
+    val hasModal: Boolean get() = dialog != null || vocabularyView?.hasModal == true || accountView?.hasModal == true || channelForm?.hasModal == true || localModelsView?.hasModal == true || shizukuView?.hasModal == true
+    val isBusy: Boolean get() = mutationBusy || vocabularyView?.busy == true || accountView?.busy == true || channelForm?.busy == true || localModelsView?.busy == true || shizukuView?.busy == true || speechView?.busy == true
     val hasLiveRecording: Boolean get() = recordingCard?.hasLiveRecording == true
     fun bindRecordingPermission(granted: Boolean, pending: Boolean = false, message: String = "") {
         recordingCard?.bindPermission(granted, pending, message)
@@ -188,7 +199,7 @@ class NativeMainScreen(
         applyScrollRestore()
     }
     private fun applyScrollRestore() {
-        if (pendingReads != 0 || vocabularyPending) return
+        if (pendingReads != 0 || vocabularyView?.isLoading == true) return
         val y = restoreY ?: return
         scroll.post {
             if (!disposed && restoreY == y && !scroll.isLayoutRequested && !content.isLayoutRequested && scroll.height > 0) {
@@ -203,7 +214,7 @@ class NativeMainScreen(
     }
     fun dispose() {
         disposed = true
-        cancelVocabularyRead()
+        vocabularyView?.close(); vocabularyView = null
         inputView?.close(); inputView = null
         shizukuView?.close(); shizukuView = null
         scope.close()
@@ -259,7 +270,8 @@ class NativeMainScreen(
         restoreY = scrollPosition
         // Reject results from previous retries, not only results from previous routes.
         viewEpoch++
-        cancelVocabularyRead()
+        vocabularyView?.close(); vocabularyView = null
+        bottomBar.removeAllViews()
         mutationUncertain = false
         pendingReads = 0
         recordingCard?.close(); recordingCard = null
@@ -275,7 +287,7 @@ class NativeMainScreen(
         speechView?.close(); speechView = null
         marketView?.close(); marketView = null
         val route = settingsRoute
-        largeTitle = MainUiViews.heading(activity, route?.let { settingsTitle(it.page) } ?: title(), theme).also {
+        largeTitle = if (destination == MainDestination.OVERVIEW) null else MainUiViews.heading(activity, route?.let { settingsTitle(it.page) } ?: title(), theme).also {
             content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(20) })
         }
         bindNavigation()
@@ -290,7 +302,7 @@ class NativeMainScreen(
     }
     fun refreshInstalledPresentation() { marketView?.refreshInstalledPresentation() }
     private fun title(): String = when (destination) {
-        MainDestination.OVERVIEW -> t("概览", "Overview")
+        MainDestination.OVERVIEW -> "OpenLess"
         MainDestination.HISTORY -> t("历史记录", "History")
         MainDestination.VOCABULARY -> t("词典", "Vocabulary")
         MainDestination.SETTINGS -> t("设置", "Settings")
@@ -301,28 +313,30 @@ class NativeMainScreen(
         }
     }
     private fun overview() {
-        val dashboard = NativeOverviewView(activity,
-            onHistory = { navigate(MainDestination.HISTORY) }, onRecent = ::historyDetail, theme = theme)
+        fun settings(page: Page) { navigate(MainDestination.SETTINGS); openSettingsPage(NativeSettingsRoute(page, ancestors = emptyList())) }
+        val dashboard = NativeOverviewView(activity, onHistory = { navigate(MainDestination.HISTORY) }, onHero = { index ->
+            if (!disposed) when (index) {
+                0 -> settings(Page.INPUT)
+                1 -> navigate(MainDestination.STYLE)
+                else -> navigate(MainDestination.VOCABULARY)
+            }
+        }, onShortcut = { index ->
+            if (!disposed) when (index) {
+                0 -> settings(Page.CHANNELS)
+                1 -> runCatching { activity.startActivity(Intent(activity, com.openless.app.OpenLessKeyboardSettingsActivity::class.java)) }
+                    .onFailure { NativeToast.show(activity, t("无法打开键盘设置", "Could not open keyboard settings"), theme) }
+                2 -> settings(Page.INPUT)
+                else -> settings(Page.RECORDING)
+            }
+        }, theme = theme)
         content.addView(dashboard, LinearLayout.LayoutParams(-1, -2))
         val today = LocalDate.now()
         load("get_activity_stats", decode = { NativeScreenData.overviewActivity(it, today) },
             target = dashboard.activityStatus, result = dashboard::bindActivity)
-        load("get_history_count", decode = NativeScreenData::retainedCount,
-            target = dashboard.retainedStatus, result = dashboard::bindRetained)
-        val paged = "get_history_page" in capabilities.commands
-        val recentCommand = if (paged) "get_history_page" else "get_history"
-        val recentArgs = if (paged) JSONObject().put("offset", 0).put("limit", 3) else JSONObject()
-        load(recentCommand, recentArgs, decode = { value ->
-            (if (paged) NativeScreenData.historyPage(value) else NativeScreenData.history(value)).items.take(3)
-        }, target = dashboard.recentStatus, result = dashboard::bindRecent)
-        // Android retains its explicit in-app recording flow below the statistics, unlike iOS.
-        line(t("应用内录音", "In-app recording"), true)
+    }
+    private fun recordingPage() {
         recordingCard = MainRecordingCard(activity, recordingPort, capabilities.voice, microphoneGranted,
-            onStartGesture = onRecordingStart, theme = theme).also { card ->
-            content.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(16) })
-        }
-        card(t("悬浮球与权限", "Floating overlay & permissions"), onTap = { navigate(MainDestination.SETTINGS); openSettingsPage(NativeSettingsRoute(Page.INPUT)) })
-        if (!capabilities.readyForDistribution) line(t("当前原生版本尚不能作为用户安装替换包。", "This native build is not ready to replace an installed user application."))
+            onStartGesture = onRecordingStart, theme = theme).also { content.addView(it, LinearLayout.LayoutParams(-1, -2)) }
     }
     private fun pageSummary(total: Int, shown: Int) {
         line(t("当前显示 $shown / $total 项", "Showing $shown of $total items"))
@@ -364,123 +378,14 @@ class NativeMainScreen(
         if (!disposed && !hasModal && !mutationBusy) openHistoryDetail(row)
     }
     private fun vocabulary() {
-        val epoch = viewEpoch
-        val results = MainUiViews.column(activity)
-        lateinit var showCurrent: () -> Unit
-        content.addView(NativeSearchBar(activity, t("搜索词条与备注", "Search phrases and notes"), vocabularyQuery, theme) {
-            if (disposed || epoch != viewEpoch) return@NativeSearchBar
-            vocabularyQuery = it
-            // Cancel queued work immediately; only the newest settled query gets
-            // a fresh scope. A dispatched JNI read may finish but cannot publish.
-            cancelVocabularyRead()
-            results.removeAllViews()
-            results.addView(MainUiViews.text(activity, t("正在搜索…", "Searching…"), 14f, theme.secondaryText))
-            vocabularyPending = true
-            vocabularySearch = Runnable { vocabularySearch = null; if (!disposed) showCurrent() }
-                .also { main.postDelayed(it, 250L) }
-        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
-        val paged = "get_native_vocabulary_page" in capabilities.commands
-        var legacy: NativeListPage<NativeVocabulary>? = null
-        val filters = listOf("all", "learned", "manual")
-        fun showFilter(index: Int) {
-            if (disposed || epoch != viewEpoch) return
-            cancelVocabularyRead()
-            val queryScope = gateway.openScope().also { vocabularyScope = it }
-            val query = vocabularyQuery.trim().take(160)
-            val panel = MainUiViews.column(activity)
-            results.removeAllViews()
-            results.addView(panel)
-            val group = MainUiViews.card(activity, theme, padding = 0).apply {
-                clipToOutline = true
-                visibility = View.GONE
-            }
-            panel.addView(group)
-            var more: View? = null
-            fun read(command: String, args: JSONObject = JSONObject(), decode: (Any) -> NativeListPage<NativeVocabulary>,
-                     done: (NativeListPage<NativeVocabulary>) -> Unit) {
-                if (queryScope.isClosed || disposed) return
-                if (command !in capabilities.commands) {
-                    panel.addView(MainUiViews.text(activity, t("此版本暂不支持词典读取。", "Vocabulary reads are not available in this version."), 14f, theme.secondaryText))
-                    return
-                }
-                val loading = MainUiViews.text(activity, t("正在读取…", "Loading…"), 14f, theme.secondaryText)
-                panel.addView(loading); vocabularyPending = true
-                gateway.invoke(queryScope, command, args, decode) { reply ->
-                    if (disposed || queryScope !== vocabularyScope || panel.parent !== results) return@invoke
-                    panel.removeView(loading); vocabularyPending = false
-                    reply.fold(done) {
-                        panel.addView(MainUiViews.text(activity, t("读取失败，请重试。", "Could not load. Please retry."), 14f, theme.secondaryText))
-                        panel.addView(MainUiViews.action(activity, t("重新读取", "Retry"), theme, false) {
-                            if (!queryScope.isClosed && !disposed) showCurrent()
-                        })
-                    }
-                    applyScrollRestore()
-                }
-            }
-            fun append(page: NativeListPage<NativeVocabulary>, offset: Int) {
-                if (panel.parent !== results) return // a newer selection owns the visible results
-                val items = if (paged) page.items else page.items.filter {
-                    (index == 0 || it.source == if (index == 1) NativeVocabularySource.LEARNED else NativeVocabularySource.MANUAL) &&
-                        (query.isEmpty() || it.phrase.contains(query, true) || it.note.contains(query, true))
-                }
-                if (offset == 0 && items.isEmpty()) panel.addView(vocabularyEmpty(activity, if (index == 0)
-                    t("还没有词条", "No phrases yet") else t("此分类暂无词条", "No phrases in this category"),
-                    if (index == 0) t("添加常用人名与术语，便于识别。", "Add names and terms you want recognized.")
-                    else t("切换来源以查看其他词条。", "Switch the source filter to see other phrases."), theme))
-                items.forEach { entry ->
-                    if (group.childCount > 0) group.addView(View(activity).apply {
-                        setBackgroundColor(theme.outline)
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    }, LinearLayout.LayoutParams(-1, activity.dp(1)).apply { marginStart = activity.dp(56) })
-                    group.addView(NativeVocabularyRow(activity, entry, theme, copy) { vocabularyMenu(entry) })
-                }
-                if (group.childCount > 0) group.visibility = View.VISIBLE
-                if (!paged && page.total > page.items.size) panel.addView(MainUiViews.text(activity,
-                    t("旧宿主最多读取前 100 条，筛选仅涵盖当前预览。", "Older host: filters cover only the first 100 entries."), 13f, theme.secondaryText))
-            }
-            fun request(offset: Int) {
-                if (disposed || panel.parent !== results) return
-                more?.let { it.isEnabled = false; panel.removeView(it) }
-                more = null
-                read("get_native_vocabulary_page", JSONObject().put("source", filters[index]).put("offset", offset).put("limit", 50).put("query", query),
-                    NativeScreenData::vocabularyPage) { page ->
-                    append(page, offset)
-                    val next = offset + page.items.size
-                    if (panel.parent === results && page.items.isNotEmpty() && next < page.total) {
-                        more = MainUiViews.action(activity, t("加载更多词条", "Load more phrases"), theme, false) { request(next) }
-                            .also { panel.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = activity.dp(10) }) }
-                    }
-                }
-            }
-            if (paged) request(0)
-            else legacy?.let { append(it, 0); applyScrollRestore() } ?: read("list_vocab", decode = NativeScreenData::vocabulary) {
-                legacy = it; append(it, 0)
-            }
+        val view = NativeVocabularyView(activity, gateway, capabilities, theme, vocabularyState, ::vocabularyEditor) {
+            if (!disposed) { bindNavigation(); applyScrollRestore(); onChromeChanged() }
         }
-        showCurrent = { showFilter(vocabularySelected) }
-        val control = NativeSegmentedControl(activity, listOf(t("所有", "All"), t("自动添加", "Learned"), t("手动添加", "Manual")), theme) { index ->
-            if (disposed || epoch != viewEpoch) return@NativeSegmentedControl
-            vocabularySelected = index
-            showFilter(index)
-        }.apply { select(vocabularySelected, animate = false) }
-        content.addView(control, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(18) })
-        content.addView(results, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
-        val add = MainUiViews.action(activity, t("添加词条", "Add phrase"), theme) { vocabularyEditor(null) }.apply {
-            background = ripple(theme.accent, activity.dp(32f), null, theme.text)
-        }
-        content.addView(add, LinearLayout.LayoutParams(-2, -2).apply { gravity = android.view.Gravity.START })
-        showFilter(vocabularySelected)
-    }
-    private fun vocabularyMenu(row: NativeVocabulary) {
-        val actions = arrayOf(t("编辑", "Edit"), if (row.enabled) t("停用", "Disable") else t("启用", "Enable"), t("删除", "Delete"))
-        val menu = NativeSheetDialog.Builder(activity, theme).setTitle(row.phrase).setItems(actions) { _, which ->
-            when (which) {
-                0 -> { dialog = null; vocabularyEditor(row) }
-                1 -> { dialog = null; confirmMutation(t("更改词条状态？", "Change phrase status?"), "set_vocab_enabled", JSONObject().put("id", row.id).put("enabled", !row.enabled)) }
-                2 -> { dialog = null; confirmMutation(t("删除此词条？", "Delete this phrase?"), "remove_vocab", JSONObject().put("id", row.id)) }
-            }
-        }.create()
-        showDialog(menu)
+        vocabularyView = view
+        content.addView(view, LinearLayout.LayoutParams(-1, -2))
+        bottomBar.removeAllViews()
+        bottomBar.addView(view.selectionBar, android.widget.FrameLayout.LayoutParams(-1, -2))
+        bindNavigation()
     }
     private fun vocabularyEditor(row: NativeVocabulary?) {
         val fields = MainUiViews.column(activity, 20)
@@ -494,6 +399,14 @@ class NativeMainScreen(
         fields.addView(status)
         val editor = NativeSheetDialog.Builder(activity, theme).setTitle(if (row == null) t("添加词条", "Add phrase") else t("编辑词条", "Edit phrase"))
             .setView(fields).setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("保存", "Save"), null).create()
+        if (row != null) {
+            fields.addView(MainUiViews.action(activity, if (row.enabled) t("停用词条", "Disable phrase") else t("启用词条", "Enable phrase"), theme, false) {
+                if (!mutationBusy) { dismissOwnedDialog(editor); confirmMutation(t("更改词条状态？", "Change phrase status?"), "set_vocab_enabled", JSONObject().put("id", row.id).put("enabled", !row.enabled)) }
+            })
+            fields.addView(MainUiViews.action(activity, t("删除词条", "Delete phrase"), theme, false) {
+                if (!mutationBusy) { dismissOwnedDialog(editor); confirmMutation(t("删除此词条？", "Delete this phrase?"), "remove_vocab", JSONObject().put("id", row.id)) }
+            })
+        }
         showDialog(editor)
         val submit = editor.getButton(DialogInterface.BUTTON_POSITIVE)
         val counter = MainUiViews.text(activity, "", 13f, theme.secondaryText)
@@ -884,6 +797,7 @@ class NativeMainScreen(
         Page.TRANSLATION -> t("翻译", "Translation")
         Page.SHIZUKU -> t("Shizuku 状态与恢复", "Shizuku status and recovery")
         Page.ABOUT -> t("关于 OpenLess", "About OpenLess")
+        Page.RECORDING -> t("应用内录音", "In-app recording")
     }
     private fun settings() {
         fun group(zh: String, en: String) = MainSettingsGroup(activity, t(zh, en), theme).also {
@@ -914,6 +828,7 @@ class NativeMainScreen(
             }
             return
         }
+        if (page == Page.RECORDING) { recordingPage(); return }
         if (page == Page.TRANSLATION) { translation(); return }
         if (page == Page.SHIZUKU) {
             shizukuView = NativeShizukuSettingsView(activity, theme).also { content.addView(it, LinearLayout.LayoutParams(-1, -2)) }

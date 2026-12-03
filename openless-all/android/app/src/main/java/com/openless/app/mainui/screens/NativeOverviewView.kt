@@ -2,192 +2,181 @@ package com.openless.app.mainui.screens
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.openless.app.mainui.components.*
 import java.text.NumberFormat
+import kotlin.math.roundToInt
 
-/** Pure native dashboard. Binds completed snapshots only; no JNI, clocks, timers or date parsing. */
-class NativeOverviewView(
-    context: Context,
-    private val onHistory: () -> Unit,
-    private val onRecent: (NativeHistoryRecord) -> Unit,
+/** P01: three horizontally scrollable feature cards, three metrics, then a 2x2 Android shortcut grid. */
+class NativeOverviewView(context: Context, private val onHistory: () -> Unit,
+    private val onHero: (Int) -> Unit, private val onShortcut: (Int) -> Unit,
     private val theme: MainUiTheme = MainUiTheme.from(context)
 ) : LinearLayout(context) {
     private val copy = MainUiCopy()
     private fun t(zh: String, en: String) = copy.text(zh, en)
     private val numbers = NumberFormat.getIntegerInstance()
-    private val characters = metricValue()
-    private val duration = metricValue()
-    private val average = metricValue()
-    private val retained = metricValue()
-    private val chart = NativeActivityChart(context, theme)
-    private val trendSummary = MainUiViews.text(context, "—", 14f, theme.secondaryText)
-    private val rangeLabels = LinearLayout(context).apply { orientation = HORIZONTAL }
-    private val firstDate = MainUiViews.text(context, "", 13f, theme.secondaryText)
-    private val lastDate = MainUiViews.text(context, "", 13f, theme.secondaryText)
-    private val recentRows = MainUiViews.column(context)
-    private val range = NativeSegmentedControl(context, listOf(t("近 7 天", "Last 7 days"), t("近 30 天", "Last 30 days")), theme) {
-        selectPeriod(if (it == 0) 7 else 30)
-    }
-    private val historyFormatting = NativeHistoryFormatting()
-    private var cachedActivity: NativeOverviewActivity? = null
-    private var period = 7
+    private val values = List(3) { MainUiViews.text(context, "—", 24f, theme.text, true).apply {
+        gravity = Gravity.CENTER; fontFeatureSettings = "tnum"
+    } }
     val activityStatus = MainUiViews.column(context)
-    val retainedStatus = MainUiViews.column(context)
-    val recentStatus = MainUiViews.column(context)
-
+    private val cards = MainUiViews.column(context).apply { orientation = HORIZONTAL }
+    private val dots = mutableListOf<android.widget.Button>()
+    private var step = context.dp(300)
+    private val pager = object : HorizontalScrollView(context) {
+        init { isHorizontalScrollBarEnabled = false; clipToPadding = false }
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w > 0) {
+                step = (w - context.dp(12)).coerceAtLeast(context.dp(160))
+                for (index in 0 until cards.childCount) cards.getChildAt(index).layoutParams =
+                    (cards.getChildAt(index).layoutParams as LinearLayout.LayoutParams).apply { width = step - context.dp(12) }
+            }
+        }
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val result = super.onTouchEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP) postDelayed({
+                if (isAttachedToWindow) choose((scrollX.toFloat() / step).roundToInt().coerceIn(0, 2))
+            }, 80)
+            return result
+        }
+    }
     init {
         orientation = VERTICAL
-        sectionTitle(t("概览", "Overview"))
-        val metrics = MainUiViews.card(context, theme, padding = 0).apply { clipToOutline = true }
-        fun rule(): View = View(context).apply {
-            setBackgroundColor(theme.outline)
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        val titles = listOf(t("开口即写，轻松输入", "Speak naturally, write easily"),
+            t("按场景切换表达风格", "A style for every occasion"), t("个人词典，识别更精准", "Your words, recognized better"))
+        val subtitles = listOf(t("在其他应用使用 OpenLess 键盘与悬浮球", "Use the OpenLess keyboard and floating overlay in other apps"),
+            t("口语精简、正式书信与技术文档", "Concise speech, formal letters and technical writing"),
+            t("添加常用人名与术语，保留你的表达", "Add names and terminology that matter to you"))
+        for (index in 0..2) cards.addView(MainUiViews.card(context, theme, 0).apply {
+            clipToOutline = true
+            addView(NativeHeroArtwork(context, index, theme), LayoutParams(-1, context.dp(224)))
+            addView(MainUiViews.column(context, 16).apply {
+                addView(MainUiViews.text(context, titles[index], 19f, theme.text, true))
+                addView(MainUiViews.text(context, subtitles[index], 13f, theme.secondaryText), LayoutParams(-1, -2).apply { topMargin = context.dp(4) })
+            })
+            contentDescription = "${titles[index]}, ${subtitles[index]}"
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+            descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            isFocusable = true; isClickable = true
+            setOnClickListener { onHero(index) }
+        }, LayoutParams(context.dp(288), -1).apply { if (index < 2) marginEnd = context.dp(12) })
+        pager.addView(cards, android.widget.FrameLayout.LayoutParams(-2, -2))
+        addView(pager, LayoutParams(-1, -2))
+        val indicators = LinearLayout(context).apply { gravity = Gravity.CENTER }
+        for (index in 0..2) indicators.addView(MainUiViews.action(context, "•", theme, false) { choose(index) }.apply {
+            contentDescription = titles[index]; setPadding(0, 0, 0, 0); background = null
+            textSize = 20f; isSelected = index == 0; dots += this
+        }, LayoutParams(context.dp(48), context.dp(48)))
+        addView(indicators, LayoutParams(-1, -2))
+        pager.setOnScrollChangeListener { _, x, _, _, _ ->
+            val active = (x.toFloat() / step).roundToInt().coerceIn(0, 2)
+            dots.forEachIndexed { i, dot -> dot.isSelected = i == active; dot.alpha = if (i == active) 1f else 0.35f }
         }
-        val tiles = listOf(
-            tile(t("今日字数", "Characters today"), characters),
-            tile(t("今日录音时长", "Recorded duration today"), duration),
-            tile(t("段均时长", "Average session duration"), average),
-            tile(t("当前保留记录", "Retained records"), retained, onHistory)
-        )
-        if (context.resources.configuration.fontScale >= 1.3f) {
-            tiles.forEachIndexed { index, tile ->
-                if (index > 0) metrics.addView(rule(), LayoutParams(-1, 1))
-                metrics.addView(tile, LayoutParams(-1, -2))
-            }
-        } else {
-            tiles.chunked(2).forEachIndexed { index, pair ->
-                if (index > 0) metrics.addView(rule(), LayoutParams(-1, 1))
-                metrics.addView(LinearLayout(context).apply {
-                    orientation = HORIZONTAL
-                    addView(pair[0], LayoutParams(0, -2, 1f))
-                    addView(rule(), LayoutParams(1, -1))
-                    addView(pair[1], LayoutParams(0, -2, 1f))
-                }, LayoutParams(-1, -2))
-            }
+        val stats = MainUiViews.card(context, theme, 14).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val labels = listOf(t("输入总字数", "Total characters"), t("累计记录", "Total sessions"), t("节省时间", "Time saved"))
+        val units = listOf(t("字", "chars"), t("条", "sessions"), t("分钟 · 估算", "min · estimate"))
+        for (index in 0..2) stats.addView(MainUiViews.column(context).apply {
+            gravity = Gravity.CENTER; minimumHeight = context.dp(92)
+            addView(MainUiViews.text(context, labels[index], 12.5f, theme.secondaryText).apply { gravity = Gravity.CENTER })
+            addView(values[index], LayoutParams(-1, -2).apply { topMargin = context.dp(6) })
+            addView(MainUiViews.text(context, units[index], 12.5f, theme.secondaryText).apply { gravity = Gravity.CENTER })
+            contentDescription = labels[index]
+            setOnClickListener { onHistory() }; isFocusable = true
+        }, LayoutParams(0, -2, 1f).apply { if (index > 0) marginStart = context.dp(8) })
+        addView(stats, LayoutParams(-1, -2).apply { bottomMargin = context.dp(8) })
+        addView(activityStatus, LayoutParams(-1, -2))
+        addView(MainUiViews.text(context, t("设置", "Settings"), 14f, theme.secondaryText), LayoutParams(-1, -2).apply {
+            topMargin = context.dp(16); bottomMargin = context.dp(12)
+        })
+        val shortcutTitles = listOf(t("语音设置", "Speech settings"), t("键盘设置", "Keyboard settings"),
+            t("悬浮球与权限", "Floating overlay & permissions"), t("应用内录音", "In-app recording"))
+        val glyphs = listOf(SettingsGlyph.WAVE, SettingsGlyph.KEYBOARD, SettingsGlyph.SLIDERS, SettingsGlyph.WAVE)
+        repeat(2) { row ->
+            addView(LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                repeat(2) { column ->
+                    val index = row * 2 + column
+                    addView(MainUiViews.card(context, theme, 18).apply {
+                        minimumHeight = context.dp(112)
+                        addView(ImageView(context).apply {
+                            setImageDrawable(SettingsGlyphDrawable(glyphs[index], theme.text))
+                            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                        }, LayoutParams(context.dp(30), context.dp(30)))
+                        addView(MainUiViews.text(context, shortcutTitles[index], 16f, theme.text, true), LayoutParams(-1, -2).apply { topMargin = context.dp(18) })
+                        contentDescription = shortcutTitles[index]
+                        isFocusable = true; setOnClickListener { onShortcut(index) }
+                    }, LayoutParams(0, -1, 1f).apply { if (column == 1) marginStart = context.dp(12) })
+                }
+            }, LayoutParams(-1, -2).apply { bottomMargin = context.dp(12) })
         }
-        metrics.addView(retainedStatus)
-        addSection(metrics)
-        val trend = MainUiViews.card(context, theme)
-        addCardTitle(trend, t("输入趋势", "Input trend"))
-        trend.addView(range, LayoutParams(-1, -2))
-        trend.addView(trendSummary, LayoutParams(-1, -2).apply { topMargin = context.dp(12) })
-        trend.addView(chart, LayoutParams(-1, context.dp(132)))
-        rangeLabels.addView(firstDate, LayoutParams(0, -2, 1f))
-        lastDate.gravity = Gravity.END
-        rangeLabels.addView(lastDate, LayoutParams(0, -2, 1f))
-        trend.addView(rangeLabels)
-        trend.addView(activityStatus)
-        addSection(trend)
-        range.setControlsEnabled(false)
-        val recent = MainUiViews.card(context, theme)
-        addCardTitle(recent, t("最近记录", "Recent history"))
-        recent.addView(recentRows)
-        recent.addView(recentStatus)
-        recent.addView(MainUiViews.action(context, t("查看全部历史", "View all history"), theme, false, onHistory).apply {
-            background = ripple(theme.accentSoft, context.dp(28f), null, theme.accent)
-        }, LayoutParams(-2, -2))
-        addSection(recent)
     }
-
-    private fun metricValue() = MainUiViews.text(context, "—", 20f, theme.text, true).apply {
-        fontFeatureSettings = "tnum"
-    }
-    private fun tile(label: String, value: TextView, onTap: (() -> Unit)? = null): LinearLayout =
-        MainUiViews.column(context, 16).apply {
-            minimumHeight = context.dp(86)
-            addView(MainUiViews.text(context, label, 12f, theme.secondaryText))
-            addView(value, LayoutParams(-1, -2).apply { topMargin = context.dp(4) })
-            if (onTap != null) {
-                isFocusable = true
-                background = ripple(android.graphics.Color.TRANSPARENT, context.dp(4f), null, theme.accent)
-                setOnClickListener { onTap() }
-            }
-        }
-    private fun sectionTitle(title: String) {
-        addView(MainUiViews.text(context, title, 20f, theme.text, true).apply {
-            if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
-        }, LayoutParams(-1, -2).apply { bottomMargin = context.dp(12) })
-    }
-    private fun addCardTitle(card: LinearLayout, title: String) {
-        card.addView(MainUiViews.text(context, title, 16f, theme.text, true).apply {
-            if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
-        }, LayoutParams(-1, -2).apply { bottomMargin = context.dp(10) })
-    }
-    private fun addSection(view: View) {
-        addView(view, LayoutParams(-1, -2).apply { bottomMargin = context.dp(16) })
-    }
-    private fun durationText(ms: Long): String {
-        val seconds = ms / 1000
-        return if (seconds < 60) t("${numbers.format(seconds)} 秒", "${numbers.format(seconds)} s")
-        else t("${numbers.format(seconds / 60)} 分 ${seconds % 60} 秒", "${numbers.format(seconds / 60)} min ${seconds % 60} s")
+    private fun choose(index: Int) {
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) pager.smoothScrollTo(index * step, 0)
+        else pager.scrollTo(index * step, 0)
     }
     fun bindActivity(snapshot: NativeOverviewActivity) {
-        cachedActivity = snapshot
-        characters.text = numbers.format(snapshot.today.chars)
-        duration.text = durationText(snapshot.today.durationMs)
-        average.text = durationText(snapshot.averageDurationMs)
-        range.setControlsEnabled(true)
-        selectPeriod(period)
-    }
-    fun bindRetained(count: Long) {
-        require(count >= 0)
-        retained.text = numbers.format(count)
-    }
-    private fun selectPeriod(days: Int) {
-        val snapshot = cachedActivity ?: return
-        period = days
-        val trend = if (days == 7) snapshot.week else snapshot.month
-        trendSummary.text = t("近 $days 天 · ${numbers.format(trend.totalCount)} 次记录", "Last $days days · ${numbers.format(trend.totalCount)} sessions")
-        firstDate.text = trend.points.first().label
-        lastDate.text = trend.points.last().label
-        chart.bind(trend.points, trend.points.joinToString("; ") { "${it.date}: ${numbers.format(it.count)}" })
-    }
-    fun bindRecent(records: List<NativeHistoryRecord>) {
-        recentRows.removeAllViews()
-        if (records.isEmpty()) recentRows.addView(MainUiViews.text(context, t("暂无保留记录", "No retained records"), 16f, theme.secondaryText))
-        records.take(3).forEach { record ->
-            recentRows.addView(MainProductRow(context, theme).apply {
-                bind(NativeScreenData.preview(record.finalText.ifBlank { record.raw }.ifBlank { t("空记录", "Empty record") }),
-                    historyFormatting.date(record.createdAt) ?: t("时间未知", "Time unknown"), onClick = { onRecent(record) })
-            }, LayoutParams(-1, -2).apply { bottomMargin = context.dp(8) })
+        values[0].text = numbers.format(snapshot.totalChars)
+        values[1].text = numbers.format(snapshot.totalCount)
+        values[2].text = "≈${numbers.format(snapshot.estimatedSavedMinutes)}"
+        values[2].contentDescription = t("按每分钟打字 40 字估算，节省约 ${snapshot.estimatedSavedMinutes} 分钟", "Estimated ${snapshot.estimatedSavedMinutes} minutes saved versus typing 40 characters per minute")
+        values.forEachIndexed { index, value ->
+            val cell = value.parent as View
+            val label = cell.contentDescription.toString().substringBefore(",")
+            cell.contentDescription = "$label, ${value.contentDescription ?: value.text}"
         }
     }
 }
 
-/** Geometry is cached on bind/resize; draw only paints rectangles. Zero recurring work while idle. */
-internal class NativeActivityChart(context: Context, theme: MainUiTheme) : View(context) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.accent }
-    private val baseline = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = theme.outline; strokeWidth = context.dp(1f) }
-    private var points: List<NativeTrendPoint> = emptyList()
-    private var bars: List<RectF> = emptyList()
-    init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES }
-    fun bind(points: List<NativeTrendPoint>, description: String) {
-        this.points = points
-        contentDescription = description
-        geometry()
-        invalidate()
+/** Native illustrations of the three prototype scenes, not an interactive or fake keyboard. */
+private class NativeHeroArtwork(context: Context, private val scene: Int, private val theme: MainUiTheme) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        background = if (theme.canvas == Color.BLACK) rounded(theme.surface, 0f) else android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+            when (scene) { 0 -> intArrayOf(0xff7ab8ff.toInt(), 0xffe3f0ff.toInt()); 1 -> intArrayOf(0xff86a8ff.toInt(), 0xffeaefff.toInt()); else -> intArrayOf(0xff6cc7e8.toInt(), 0xffe6f7fc.toInt()) })
     }
-    private fun geometry() {
-        val step = if (points.isEmpty()) 0f else width.toFloat() / points.size
-        val bottom = (height - context.dp(8)).coerceAtLeast(0).toFloat()
-        val usable = (bottom - context.dp(8)).coerceAtLeast(0f)
-        bars = points.mapIndexedNotNull { index, point ->
-            if (point.count == 0L) null else RectF(index * step + step * 0.2f,
-                bottom - (usable * point.fraction).coerceAtLeast(context.dp(1f)),
-                (index + 1) * step - step * 0.2f, bottom)
-        }
-    }
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) { geometry() }
     override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val bottom = (height - context.dp(8)).coerceAtLeast(0).toFloat()
-        canvas.drawLine(0f, bottom, width.toFloat(), bottom, baseline)
-        for (bar in bars) canvas.drawRoundRect(bar, context.dp(2f), context.dp(2f), paint)
+        val save = canvas.save()
+        val scale = (width / 288f).coerceAtLeast(0.1f)
+        canvas.translate(width / 2f, height / 2f); canvas.scale(scale, scale); canvas.translate(-122f, -70f)
+        paint.color = theme.surface
+        canvas.drawRoundRect(RectF(0f, 0f, 244f, 140f), 16f, 16f, paint)
+        paint.color = theme.accent; paint.textSize = 13f; paint.typeface = mediumTypeface
+        canvas.drawText(if (scene == 0) "OpenLess" else if (scene == 1) "Style · Translate" else "OpenLess · SenseVoice", 14f, 25f, paint)
+        when (scene) {
+            0 -> {
+                paint.color = 0xff3d7eff.toInt(); canvas.drawRoundRect(RectF(188f, 10f, 231f, 36f), 13f, 13f, paint)
+                val keys = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
+                keys.forEachIndexed { row, text -> text.forEachIndexed { i, ch ->
+                    val x = 8f + (10 - text.length) * 11f + i * 22f; val y = 45f + row * 23f
+                    paint.color = theme.canvas; canvas.drawRoundRect(RectF(x, y, x + 19f, y + 20f), 5f, 5f, paint)
+                    paint.color = theme.text; paint.textSize = 10f; canvas.drawText(ch.toString(), x + 6f, y + 14f, paint)
+                } }
+                paint.color = theme.canvas; canvas.drawRoundRect(RectF(40f, 117f, 204f, 133f), 5f, 5f, paint)
+            }
+            1 -> {
+                paint.color = theme.secondaryText; paint.textSize = 11f; canvas.drawText("um, the draft, tomorrow at three", 14f, 56f, paint)
+                paint.color = theme.text; paint.textSize = 12f; canvas.drawText("Review the draft tomorrow at 3.", 14f, 82f, paint)
+                paint.color = theme.accent; canvas.drawText("EN       Style       Notes", 14f, 116f, paint)
+            }
+            else -> {
+                listOf("OpenLess", "SenseVoice", "Android", "Sherpa").forEachIndexed { i, word ->
+                    val x = 12f + i % 2 * 115f; val y = 43f + i / 2 * 42f
+                    paint.color = theme.accentSoft; canvas.drawRoundRect(RectF(x, y, x + 105f, y + 32f), 12f, 12f, paint)
+                    paint.color = theme.text; paint.textSize = 12f; canvas.drawText(word, x + 8f, y + 21f, paint)
+                }
+            }
+        }
+        canvas.restoreToCount(save)
     }
 }
