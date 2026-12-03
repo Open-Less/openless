@@ -394,10 +394,11 @@ function handleRelease(positionals, flags) {
   }
   if (sub === 'homebrew') {
     const tag = positionals[1] || flags.tag;
-    if (!tag) throw new Error('Usage: ./build release homebrew <vX.Y.Z-tauri> [--push]');
+    if (!tag) throw new Error('Usage: ./build release homebrew <vX.Y.Z-tauri> [--pr]');
     syncHomebrewCask({
       tag,
-      commitAndPush: asBool(flags.push),
+      // Published tags can still invoke the older workflow with --push.
+      createPullRequest: asBool(flags.pr) || asBool(flags.push),
       dryRun,
     });
     return;
