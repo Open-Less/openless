@@ -636,12 +636,15 @@ fn reconcile_builtin_packs_upgrades_prompt_only_and_preserves_user_fields() {
 #[test]
 fn reconcile_builtin_packs_upgrades_light_structured_and_formal_from_prior_releases() {
     let cases = [
-        ("builtin.light", "2.0.0", crate::style_packs::legacy_light_v2_0_prompt().to_string(), "2.2.0"),
-        ("builtin.light", "2.1.0", crate::style_packs::legacy_light_v2_1_prompt(), "2.2.0"),
-        ("builtin.structured", "3.0.0", crate::style_packs::legacy_structured_prompt().to_string(), "4.0.0"),
-        ("builtin.structured", "3.1.0", crate::style_packs::legacy_structured_v3_1_prompt(), "4.0.0"),
-        ("builtin.formal", "2.0.0", crate::style_packs::legacy_formal_v2_0_prompt().to_string(), "3.0.0"),
-        ("builtin.formal", "2.1.0", crate::style_packs::legacy_formal_v2_1_prompt(), "3.0.0"),
+        ("builtin.light", "2.0.0", crate::style_packs::legacy_light_v2_0_prompt().to_string(), "2.3.0"),
+        ("builtin.light", "2.1.0", crate::style_packs::legacy_light_v2_1_prompt(), "2.3.0"),
+        ("builtin.light", "2.2.0", crate::style_packs::legacy_light_v2_2_prompt(), "2.3.0"),
+        ("builtin.structured", "3.0.0", crate::style_packs::legacy_structured_prompt().to_string(), "4.1.0"),
+        ("builtin.structured", "3.1.0", crate::style_packs::legacy_structured_v3_1_prompt(), "4.1.0"),
+        ("builtin.structured", "4.0.0", crate::style_packs::legacy_structured_v4_0_prompt(), "4.1.0"),
+        ("builtin.formal", "2.0.0", crate::style_packs::legacy_formal_v2_0_prompt().to_string(), "3.1.0"),
+        ("builtin.formal", "2.1.0", crate::style_packs::legacy_formal_v2_1_prompt(), "3.1.0"),
+        ("builtin.formal", "3.0.0", crate::style_packs::legacy_formal_v3_0_prompt(), "3.1.0"),
     ];
     for (id, old_version, old_prompt, expected_version) in cases {
         let mut packs = builtin_style_packs();
@@ -750,7 +753,7 @@ fn offline_install_and_legacy_preferences_upgrade_once_without_changing_choice()
     let store = StylePackStore::at_data_dir_with_preferences(root.path(), &prefs).unwrap();
     let mut packs = store.list().unwrap();
     assert_eq!(packs.len(), 5);
-    assert_eq!(packs.iter().find(|pack| pack.id == "builtin.structured").unwrap().version, "4.0.0");
+    assert_eq!(packs.iter().find(|pack| pack.id == "builtin.structured").unwrap().version, "4.1.0");
     assert!(!super::reconcile_builtin_packs(&mut packs));
     let bytes = fs::read(root.path().join("style-packs.json")).unwrap();
     StylePackStore::at_data_dir_with_preferences(root.path(), &prefs).unwrap();
@@ -855,6 +858,7 @@ fn intent_repair_upgrades_known_releases_and_keeps_local_identity() {
         released_intent_v1_3_pack(),
         released_intent_v1_4_pack(),
         crate::style_packs::released_intent_v1_5_pack(),
+        crate::style_packs::released_intent_v1_6_pack(),
         builtin_intent_pack(),
     ] {
         for alias in [false, true] {
@@ -935,6 +939,7 @@ fn intent_repair_never_overwrites_edited_or_unproven_releases() {
         released_intent_v1_3_pack(),
         released_intent_v1_4_pack(),
         crate::style_packs::released_intent_v1_5_pack(),
+        crate::style_packs::released_intent_v1_6_pack(),
         builtin_intent_pack(),
     ] {
         for alias in [false, true] {
@@ -986,7 +991,7 @@ fn intent_repair_never_overwrites_edited_or_unproven_releases() {
 fn shared_intent_installs_for_independent_stores_and_keeps_one_final_revision_tail() {
     use crate::style_packs::{builtin_intent_pack, DICTATION_REVISION_RULES};
     let expected = builtin_intent_pack();
-    assert_eq!(expected.version, "1.6.0");
+    assert_eq!(expected.version, "1.7.0");
     assert_eq!(expected.prompt, expected.selection_prompt);
     let body = include_str!("builtin_styles/intent-reconstruction-shared-v1.md").trim_end();
     assert_eq!(expected.prompt, format!("{body}\n\n{DICTATION_REVISION_RULES}"));

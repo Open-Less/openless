@@ -680,7 +680,7 @@ impl DictationContext {
             self.polish.output_language_preference,
             self.polish.front_app.as_deref(),
             cursor_context.as_deref(),
-            !self.polish.prior_turns.is_empty(),
+            !self.active_prior_turns().is_empty(),
             self.polish.edit_plan_input,
         );
         let user = if self.polish.selection_input && !self.polish.edit_plan_input {
@@ -699,6 +699,30 @@ impl DictationContext {
             .filter(|context| !context.is_empty())
             .map(crate::host_document::CursorContext::request_input)
             .or_else(|| self.polish.cursor_context.clone())
+    }
+
+    /// True when the live cursor has non-empty trailing text (`after`), meaning
+    /// the user is inserting in the middle/start of existing text rather than
+    /// appending sequentially after the last dictation turn.
+    pub(crate) fn has_trailing_cursor_text(&self) -> bool {
+        let Some(wire) = self.request_cursor_context() else {
+            return false;
+        };
+        if let Some(ctx) = crate::host_document::CursorContext::from_request_input(&wire) {
+            return !ctx.after.trim().is_empty();
+        }
+        wire.split_once(crate::prompts::CURSOR_MARKER)
+            .is_some_and(|(_, after)| !after.trim().is_empty())
+    }
+
+    /// Omit stale pre-edit `prior_turns` during mid-document insertions when
+    /// live `<cursor_context>` already provides `before`/`after`.
+    pub(crate) fn active_prior_turns(&self) -> &[PolishHistoryTurn] {
+        if self.has_trailing_cursor_text() {
+            &[]
+        } else {
+            &self.polish.prior_turns
+        }
     }
 
     pub(crate) fn discard_invalid_document_context(&mut self) {

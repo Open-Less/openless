@@ -156,7 +156,7 @@ pub(crate) fn input_scene_prefix(
         .unwrap_or_default();
     let policy = recognized.and_then(|rule| rule.output_policy.guidance())
         .map(|guidance| format!("\n{guidance}")).unwrap_or_default();
-    format!("当前应用：{name}\n应用标识：{id}\n应用分类：{category}\n应用主要用途：{purpose}\n当前输入位置：{location}\n本次输入场景：在上述目标应用内输入。{reference}具体输入用途以本次语音为准，仅按已知信息理解术语与对象，按用户所选风格组织内容；不据此增加开发任务、技术方案或回答问题。\n请结合上述信息理解用户的输入场景，再按照后续提供的用户风格要求处理本次语音内容。保持用户的原意，不自行增加需求或推断无法确定的信息。{policy}")
+    format!("当前应用：{name}\n应用标识：{id}\n应用分类：{category}\n应用主要用途：{purpose}\n当前输入位置：{location}\n本次输入场景：{reference}以本次语音为准，仅按场景理解术语与对象，遵循下方风格；不新增需求或方案。{policy}")
 }
 
 pub(crate) struct AppStyleStore {

@@ -152,35 +152,17 @@ pub fn context_premise(
         .filter(|s| !s.is_empty());
 
     let script_line = match chinese_script_preference {
-        ChineseScriptPreference::Simplified => Some(
-            "中文输出偏好：简体中文。若最终输出包含中文，请统一使用简体字形（不要混用繁体）。"
-                .to_string(),
-        ),
-        ChineseScriptPreference::Traditional => Some(
-            "中文输出偏好：繁体中文。若最终输出包含中文，请统一使用繁体字形（不要混用简体）。"
-                .to_string(),
-        ),
+        ChineseScriptPreference::Simplified => Some("中文输出偏好：简体中文。".to_string()),
+        ChineseScriptPreference::Traditional => Some("中文输出偏好：繁体中文。".to_string()),
         ChineseScriptPreference::Auto => None,
     };
 
     let output_language_line = match output_language_preference {
-        OutputLanguagePreference::ZhCn => {
-            Some("最终输出语言偏好：简体中文。若回答可用中文表达，请优先使用简体中文。".to_string())
-        }
-        OutputLanguagePreference::ZhTw => {
-            Some("最終輸出語言偏好：繁體中文。若回答可用中文表達，請優先使用繁體中文。".to_string())
-        }
-        OutputLanguagePreference::En => Some(
-            "Output language preference: English. Prefer English when producing the final answer."
-                .to_string(),
-        ),
-        OutputLanguagePreference::Ja => Some(
-            "出力言語の優先設定：日本語。最終回答は可能な限り日本語で出力してください。"
-                .to_string(),
-        ),
-        OutputLanguagePreference::Ko => {
-            Some("출력 언어 선호: 한국어. 최종 답변은 가능하면 한국어로 작성해 주세요.".to_string())
-        }
+        OutputLanguagePreference::ZhCn => Some("最终输出语言偏好：简体中文。".to_string()),
+        OutputLanguagePreference::ZhTw => Some("最終輸出語言偏好：繁體中文。".to_string()),
+        OutputLanguagePreference::En => Some("Output language preference: English.".to_string()),
+        OutputLanguagePreference::Ja => Some("出力言語の優先設定：日本語。".to_string()),
+        OutputLanguagePreference::Ko => Some("출력 언어 선호: 한국어.".to_string()),
         OutputLanguagePreference::Auto => None,
     };
 
@@ -191,15 +173,10 @@ pub fn context_premise(
 
     let mut lines = vec!["# 上下文".to_string()];
     if !langs.is_empty() {
-        lines.push(format!(
-            "用户的工作语言：{}。处理任何文本时请把这一前提带进考虑（识别专名、判定语气、决定写法）。",
-            langs.join("、")
-        ));
+        lines.push(format!("工作语言：{}。", langs.join("、")));
     }
     if let Some(name) = app {
-        lines.push(format!(
-            "当前前台应用：{name}。应用信息只辅助理解输入场景；输出遵循本次任务的明确要求。"
-        ));
+        lines.push(format!("当前前台应用：{name}（仅作场景参考）。"));
     }
     if let Some(line) = script_line {
         lines.push(line);
@@ -396,12 +373,10 @@ pub fn build_hotword_block(hotwords: &[String]) -> String {
         .collect();
 
     if cleaned.is_empty() {
-        return "# 热词与纠错（系统内置）\n\
-            你接到的转写来自 ASR，可能含错别字 / 同音误识别 / 形近词。\
-            按上下文自动纠回正确字面：常见模式如「跟目录 / 根木鹿」→「根目录」、\
-            「代码厂」→「代码仓」、「编一编」→「编译」、英文短词同音（如 VIP / ZIP）按上下文判断、\
-            带次版本号产品名（GPT-5.6 不省略成 GPT-5）。\
-            人名 / 品牌名 / 含义会变化的词原样保留，不强行改字。"
+        return "# 语音纠错\n\
+            口述来自语音识别，即使字面是常见合法词也可能是按发音转写出的误听。\
+            先放入话题与完整句（含光标前后文拼接）通读：凡某词语义搭配明显违和，按该词逐字读音/拼音（同音、声调差异、前后鼻音、平翘舌、错切词或跨语种音译）反推读音高度相近且在语境中唯一自然通顺的表达并直接还原——严禁把违和词随意换成读音无关的词或删词；\
+            原词本身通顺、属真实专名/代码/完整版本号或候选不明时原样保留。"
             .to_string();
     }
 
@@ -411,18 +386,10 @@ pub fn build_hotword_block(hotwords: &[String]) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "# 热词与纠错（系统内置）\n\
-         你接到的转写来自 ASR，可能含错别字。用户希望以下写法在输出中保持准确；\
-         当转写中出现这些词的同音或形近误识别时，优先按上述写法输出，不做无关词的机械替换：\n\
+        "# 热词与语音纠错\n\
+         以下专名/术语拼写优先级最高，仅当口述中出现与其读音相近（同音、近音或音译）的误听时才按此还原，严禁将读音无关的词强行换成热词：\n\
          {bullets}\n\
-         \n\
-         上面热词的纠偏指令优先于通用规则 2 的「原样保留」——当转写词是热词的同音 / 形近误识别\
-         （例：转写出「VIP」而热词里有「ZIP」），就按热词写法输出，不要因为它看起来像英文专有名词\
-         或中英混输而保留误识别结果。\n\
-         \n\
-         转写中其它 ASR 错别字按上下文自动纠回正确字面：常见模式如「跟目录 / 根木鹿」→「根目录」、\
-         英文短词同音（如 VIP / ZIP）按上下文判断、带次版本号产品名（GPT-5.6 不省略成 GPT-5）。\
-         人名 / 品牌名 / 含义会变化的词原样保留。",
+         热词之外的语音误听按“先判语义违和 → 再按逐字读音/拼音反推近音词 → 语境唯一自然则还原”处理（覆盖同音、声调差异、前后鼻音、平翘舌、错切词与外文音译，包括字面合法但搭配不通的词）；原词本身通顺、属代码/完整版本号或候选不明时原样保留，不得删词或换成读音无关的词。",
         bullets = bullets
     )
 }

@@ -411,12 +411,13 @@ impl TextPolisher for OpenAiChatPolisher {
             } else {
                 captured_prompt
             };
-            let mut messages = Vec::with_capacity(context.polish.prior_turns.len() * 2 + 2);
+            let active_turns = context.active_prior_turns();
+            let mut messages = Vec::with_capacity(active_turns.len() * 2 + 2);
             messages.push(serde_json::json!({
                 "role": "system",
                 "content": system_prompt,
             }));
-            for turn in context.polish.prior_turns.iter().rev() {
+            for turn in active_turns.iter().rev() {
                 messages.push(serde_json::json!({
                     "role": "user",
                     "content": crate::prompts::user_prompt(&turn.raw_text),

@@ -2098,7 +2098,7 @@ async fn routed_dictation_keeps_the_frozen_pack_and_restores_captured_app() {
                 assert!(pack
                     .prompt
                     .ends_with(openless_core::DICTATION_REVISION_RULES));
-                assert_eq!(pack.version, "1.6.0");
+                assert_eq!(pack.version, "1.7.0");
                 assert_eq!(pack.prompt, pack.selection_prompt);
                 let body = openless_core::prompt_compose::compose_system_prompt(&pack.prompt, &[]);
                 assert_eq!(system.matches(body.as_str()).count(), 1);

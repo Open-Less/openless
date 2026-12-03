@@ -138,3 +138,70 @@ fn combined_polish_translation_contract_has_stable_markers_and_parser() {
         None
     );
 }
+
+#[test]
+fn cursor_and_history_prompts_forbid_repeating_or_continuing_trailing_text() {
+    let structured_ctx = openless_core::host_document::CursorContext {
+        before: "前面已经写完的段落。".into(),
+        after: "后面已经写完的段落。".into(),
+        selection: String::new(),
+    }
+    .request_input();
+
+    for raw_ctx in [
+        structured_ctx,
+        prompts::cursor_context_input("前面已经写完的段落。", "后面已经写完的段落。"),
+    ] {
+        let (system, user) = compose_polish_prompts(
+            "中间重新补录的一句话",
+            PolishMode::Structured,
+            &[],
+            &prompts::system_prompt(PolishMode::Structured),
+            &["简体中文".into()],
+            ChineseScriptPreference::Simplified,
+            OutputLanguagePreference::Auto,
+            Some("Cursor"),
+            Some(&raw_ctx),
+            true,
+        );
+        assert!(system.contains("不会被替换"));
+        assert!(system.contains("绝不复述、改写、合并或续写"));
+        assert!(system.contains("中段补录时也只输出本轮新说片段"));
+        assert!(!system.contains("理解指代与衔接"));
+        assert!(user.contains("不复述或续写光标前后及历史内容"));
+    }
+
+    let omni_user = prompts::omni_audio_user_prompt(None);
+    assert!(omni_user.contains("不复述或续写光标前后已有文字"));
+
+    for mode in [PolishMode::Light, PolishMode::Structured, PolishMode::Formal] {
+        let prompt = prompts::system_prompt(mode);
+        assert!(
+            !prompt.contains("raw_transcript"),
+            "{mode:?} built-in prompt must stay compatible with multimodal audio prompts"
+        );
+    }
+
+    // Mid-document insertion (non-empty `after`) omits stale prior_turns from the prompt,
+    // while end-of-document continuation (empty `after`) preserves them.
+    let mut mid_doc = DictationContext::default();
+    mid_doc.polish.prior_turns = vec![openless_core::PolishHistoryTurn {
+        raw_text: "前面那段 中间说错的那段 后面那段".into(),
+        polished_text: "前面那段。中间说错的那段。后面那段。".into(),
+    }];
+    mid_doc.polish.document_context = Some(openless_core::host_document::CursorContext {
+        before: "前面那段。".into(),
+        after: "后面那段。".into(),
+        selection: String::new(),
+    });
+    let (mid_system, _) = mid_doc.effective_polish_prompts("中间重说的话");
+    assert!(!mid_system.contains(prompts::polish_context_instruction()));
+
+    mid_doc.polish.document_context = Some(openless_core::host_document::CursorContext {
+        before: "前面那段。".into(),
+        after: String::new(),
+        selection: String::new(),
+    });
+    let (end_system, _) = mid_doc.effective_polish_prompts("继续补充的话");
+    assert!(end_system.contains(prompts::polish_context_instruction()));
+}

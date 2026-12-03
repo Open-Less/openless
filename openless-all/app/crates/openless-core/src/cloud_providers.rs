@@ -1403,11 +1403,11 @@ async fn run_cloud_polish(
                 .unwrap_or_default(),
         },
     };
+    // Keep newest-first order: polish.rs and llm_gemini.rs reverse `prior_turns`
+    // once when expanding them into chronological chat messages.
     let prior_turns: Vec<(String, String)> = context
-        .polish
-        .prior_turns
+        .active_prior_turns()
         .iter()
-        .rev()
         .map(|turn| (turn.raw_text.clone(), turn.polished_text.clone()))
         .collect();
     let style_system_prompt = if context.polish.translation_active {

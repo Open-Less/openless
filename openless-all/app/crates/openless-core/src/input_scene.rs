@@ -39,9 +39,7 @@ impl OutputPolicy {
         match self {
             Self::SelectedStyle => None,
             Self::CodingAgentInstruction => Some(
-                "本次输入将交给编程 Agent。保留用户表达的目标、约束、文件名、技术名词和验收要求，\
-                 整理为可直接交给 Agent 的任务描述；不代替 Agent 执行、回答或补充实现方案，\
-                 不虚构需求。是否采用列表仍遵循用户所选风格。",
+                "本次输入将交给编程 Agent：保留本轮口述中的目标、约束、文件名与验收要求，不代替执行或补充方案；格式遵循用户所选风格。",
             ),
         }
     }
