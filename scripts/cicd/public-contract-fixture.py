@@ -35,21 +35,31 @@ with tempfile.TemporaryDirectory() as temporary:
     tag, required = beta.source_release(sha)
     real_run(['git', 'tag', tag], check=True)
     stage = work / 'stage'
+    raw = work / 'raw'
     store = work / 'mirror'
-    stage.mkdir()
+    raw.mkdir()
     index = {'schema': 1, 'release_tag': tag, 'artifacts': {}}
     for name in sorted(required - {beta.mirror.SIGNATURE_INDEX}):
-        file = stage / name
+        file = raw / name
         file.write_bytes(f'{sha} {name}'.encode())
         if any(beta.re.fullmatch(pattern, name) for pattern in beta.mirror.UPDATER_TARGETS.values()):
             real_run(['node', cli, 'signer', 'sign', '--app-version', '2.0.5-Beta.1', str(file)],
                      env={**os.environ, 'TAURI_SIGNING_PRIVATE_KEY': secret.read_text().strip(), 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD': 'fixture'},
                      check=True, stdout=subprocess.DEVNULL)
-            sig = stage / (name + '.sig')
+            sig = raw / (name + '.sig')
             index['artifacts'][name] = {'size': file.stat().st_size, 'sha256': beta.mirror.file_digest(file), 'signature': sig.read_text().strip()}
-            sig.unlink()
-    (stage / beta.mirror.SIGNATURE_INDEX).write_text(json.dumps(index))
-    (stage / 'SHA256SUMS').write_text(''.join(f'{beta.mirror.file_digest(stage / n)}  {n}\n' for n in sorted(required)))
+    tools = work / 'tools'
+    tools.mkdir()
+    fake_gh = tools / 'gh'
+    fake_gh.write_text('#!/bin/sh\n[ "$1 $2" = "release view" ] || exit 1\necho \'{"isDraft":true,"assets":[]}\'\n')
+    fake_gh.chmod(0o755)
+    real_run(['node', root / 'scripts/cicd/cli.mjs', 'release', 'publish', tag,
+              '--artifacts-dir', raw, '--stage-dir', stage, '--updater-dir', work / 'staged-updates',
+              '--aliases-dir', work / 'aliases', '--platforms', 'all'],
+             env={**os.environ, 'OPENLESS_FULL_BETA': 'true', 'LINUX_ACCEPTED_RELEASE_TAG': tag,
+                  'PATH': str(tools) + os.pathsep + os.environ['PATH']}, check=True)
+    assert json.loads((stage / beta.mirror.SIGNATURE_INDEX).read_bytes())['artifacts'] == index['artifacts']
+    assert not (work / 'aliases').exists() and not list((work / 'staged-updates').iterdir())
     os.environ.update(TAURI_SIGNING_PRIVATE_KEY=secret.read_text().strip(), TAURI_SIGNING_PRIVATE_KEY_PASSWORD='fixture')
     beta.seal(stage, sha)
     print('Tauri encrypted private key signs inventory with minisign, and the embedded updater key verifies it', flush=True)
