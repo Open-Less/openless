@@ -98,3 +98,14 @@ with tempfile.TemporaryDirectory() as temporary:
         except (subprocess.CalledProcessError, ValueError): pass
         else: raise AssertionError('Changed signed source accepted')
     print('Activation retry, both public inventories, rolling manifests, corrupt bytes and a forged source were checked')
+    (work / 'openless-all/source.rs').write_text('pub const VERSION: u8 = 2;\n')
+    real_run(['git', 'add', 'openless-all/source.rs'], check=True)
+    identity = {**os.environ, 'GIT_AUTHOR_NAME': 'Fixture', 'GIT_COMMITTER_NAME': 'Fixture',
+                'GIT_AUTHOR_EMAIL': 'fixture@localhost', 'GIT_COMMITTER_EMAIL': 'fixture@localhost'}
+    measured = real_run(['python3', root / 'scripts/cicd/lib/release/public-beta.py', 'measure', '-m', 'measured edit', '--',
+                         'python3', '-c', 'import os,subprocess; assert os.environ["OPENLESS_RELEASE_SHA"] == subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(); raise SystemExit(42)'],
+                        env=identity, capture_output=True, text=True)
+    failure = json.loads(measured.stderr.splitlines()[-1])
+    assert measured.returncode == 1 and not failure['verified'] and failure['elapsed_seconds'] > 0
+    assert '42' in failure['reason'] and 'Beta-Measurement: ' in beta.git('log', '-1', '--format=%B')
+    print('Verified that the clock creates a fresh commit and reports unsuccessful delivery')
