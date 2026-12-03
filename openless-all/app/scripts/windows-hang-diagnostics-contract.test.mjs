@@ -2,17 +2,17 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
-const helper = read('../src-tauri/src/issue1266_debug.rs');
-const lib = read('../src-tauri/src/lib.rs');
-const recorder = read('../src-tauri/src/recorder.rs');
-const loops = read('../src-tauri/src/coordinator/hotkey_loops.rs');
-const coordinator = read('../src-tauri/src/coordinator.rs');
-const host = read('../src-tauri/src/tauri_coordinator_host.rs');
-const ime = read('../src-tauri/src/windows_ime_ipc.rs');
+const helper = read('../../windows/src-tauri/src/issue1266_debug.rs');
+const lib = read('../../windows/src-tauri/src/lib.rs');
+const recorder = read('../../windows/src-tauri/src/recorder.rs');
+const loops = read('../../windows/src-tauri/src/coordinator/hotkey_loops.rs');
+const coordinator = read('../../windows/src-tauri/src/coordinator.rs');
+const host = read('../../windows/src-tauri/src/tauri_coordinator_host.rs');
+const ime = read('../../windows/src-tauri/src/windows_ime_ipc.rs');
 
-assert.match(read('../src-tauri/Cargo.toml'), /issue-1266-diagnostics = \[\]/);
-assert.match(helper, /all\(target_os = "windows", feature = "issue-1266-diagnostics"\)/);
-assert.match(helper, /cfg\(any\(test, all/);
+assert.match(read('../../windows/src-tauri/Cargo.toml'), /issue-1266-diagnostics = \[\]/);
+assert.match(helper, /cfg!\(feature = "issue-1266-diagnostics"\)/);
+assert.match(helper, /cfg\(any\(test, feature = "issue-1266-diagnostics"/);
 assert.match(helper, /A1-owner-thread-target/);
 assert.match(helper, /C1-windows-target-storage/);
 assert.match(helper, /HandleCloneEntered/);
@@ -76,9 +76,7 @@ const layoutWatch = capsuleHost.slice(
   capsuleHost.indexOf('fn start_layout_watch('),
   capsuleHost.indexOf('fn refresh_watched_layout('),
 );
-const windowsLayout = layoutWatch.match(
-  /#\[cfg\(target_os = "windows"\)\]\s*\{([\s\S]*?)\n                \}/,
-)[1];
+const windowsLayout = layoutWatch;
 assert.match(
   windowsLayout,
   /host\.on_main_thread_observed\(crate::issue1266_debug::Kind::LayoutDispatch/,
@@ -86,8 +84,8 @@ assert.match(
 assert.ok(windowsLayout.indexOf('move ||') < windowsLayout.indexOf('capsule_window()'));
 assert.doesNotMatch(windowsLayout, /self\.clone\(|capsule\.clone\(|self\.app/);
 assert.match(
-  layoutWatch,
-  /#\[cfg\(not\(target_os = "windows"\)\)\]\s*let capsule = self\.clone\(\)/,
+  read('../../macos/src-tauri/src/tauri_coordinator_host.rs'),
+  /fn start_layout_watch[^]*?let capsule = self\.clone\(\)/,
 );
 // Bound this assertion by the method's own closing indentation, not the name
 // of an unrelated next method (beta may rename/remove that neighbor).
@@ -146,6 +144,6 @@ assert.ok(
 );
 assert.match(
   lib,
-  /feature = "issue-1266-diagnostics"\)\)\]\s*#\[tauri::command\]\s*fn issue1266_health/,
+  /feature = "issue-1266-diagnostics"\)\]\s*#\[tauri::command\]\s*fn issue1266_health/,
 );
 assert.match(lib, /observe_issue1266_lifecycle\(&event\);\s*match event/);

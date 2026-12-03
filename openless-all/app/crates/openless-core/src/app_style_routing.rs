@@ -21,22 +21,30 @@ pub struct InputApp {
 }
 
 impl InputApp {
-    pub fn macos(bundle_id: &str, name: Option<&str>) -> Option<Self> {
-        let bundle_id = bundle_id.trim();
-        if bundle_id.is_empty() {
+    pub fn for_platform(platform: &str, id: &str, name: Option<&str>) -> Option<Self> {
+        let id = id.trim();
+        if id.is_empty() {
             return None;
         }
         Some(Self {
-            id: format!("macos:{bundle_id}"),
+            id: format!("{platform}:{id}"),
             name: name
                 .filter(|name| !name.is_empty())
-                .unwrap_or(bundle_id)
+                .unwrap_or(id)
                 .to_owned(),
         })
     }
 
+    pub fn platform_id(&self, platform: &str) -> Option<&str> {
+        self.id.strip_prefix(platform)?.strip_prefix(':')
+    }
+
+    pub fn macos(bundle_id: &str, name: Option<&str>) -> Option<Self> {
+        Self::for_platform("macos", bundle_id, name)
+    }
+
     pub fn macos_bundle_id(&self) -> Option<&str> {
-        self.id.strip_prefix("macos:")
+        self.platform_id("macos")
     }
 }
 
@@ -159,18 +167,48 @@ pub(crate) struct AppStyleStore {
 }
 
 impl AppStyleStore {
+    #[cfg(test)]
     pub(crate) fn open(data_dir: &Path, base_url: Option<reqwest::Url>) -> Self {
+        Self::open_with_linux_enrichment(data_dir, base_url, false)
+    }
+
+    pub(crate) fn open_with_profile(
+        data_dir: &Path,
+        base_url: Option<reqwest::Url>,
+        profile: &crate::PlatformProfile,
+    ) -> Self {
+        Self::open_with_linux_enrichment(data_dir, base_url, profile.enrich_linux_app_catalog)
+    }
+
+    fn open_with_linux_enrichment(
+        data_dir: &Path,
+        base_url: Option<reqwest::Url>,
+        enrich_linux: bool,
+    ) -> Self {
         let path = data_dir.join("app-style-routing.json");
         Self {
-            catalog: Arc::new(AppCatalogStore::open(data_dir, base_url)),
+            catalog: Arc::new(AppCatalogStore::open_with_linux_enrichment(
+                data_dir,
+                base_url,
+                enrich_linux,
+            )),
             state: Mutex::new(read_or_default(&path)),
             path,
         }
     }
 
     pub(crate) fn in_memory() -> Self {
+        Self::in_memory_with_linux_enrichment(false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn in_memory_with_profile(profile: &crate::PlatformProfile) -> Self {
+        Self::in_memory_with_linux_enrichment(profile.enrich_linux_app_catalog)
+    }
+
+    fn in_memory_with_linux_enrichment(enrich_linux: bool) -> Self {
         Self {
-            catalog: Arc::new(AppCatalogStore::in_memory()),
+            catalog: Arc::new(AppCatalogStore::in_memory_with_linux_enrichment(enrich_linux)),
             path: PathBuf::new(),
             state: Mutex::new(Ok(RoutingState::default())),
         }
@@ -430,6 +468,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn platform_ids_preserve_wire_prefixes_and_macos_compatibility() {
+        let macos = InputApp::for_platform("macos", " com.example.Editor ", Some("")).unwrap();
+        assert_eq!(
+            macos,
+            InputApp::macos(" com.example.Editor ", Some("")).unwrap()
+        );
+        assert_eq!(macos.id, "macos:com.example.Editor");
+        assert_eq!(macos.name, "com.example.Editor");
+        assert_eq!(macos.platform_id("macos"), macos.macos_bundle_id());
+        assert_eq!(macos.platform_id("windows"), None);
+        assert_eq!(macos.platform_id("mac"), None);
+        let windows = InputApp::for_platform("windows", "editor.exe", Some("Editor")).unwrap();
+        assert_eq!(windows.id, "windows:editor.exe");
+        assert_eq!(windows.platform_id("windows"), Some("editor.exe"));
+        assert_eq!(windows.macos_bundle_id(), None);
+        assert_eq!(
+            serde_json::to_value(&windows).unwrap()["id"],
+            "windows:editor.exe"
+        );
+        assert!(InputApp::for_platform("windows", " \t", None).is_none());
+    }
+
+    #[test]
     fn shipped_agent_scene_reaches_the_real_routing_prefix_without_changing_style() {
         let store = AppStyleStore::in_memory();
         for bundle in ["com.todesktop.230313mzl4w4u92", "com.stablyai.orca"] {
@@ -538,10 +599,9 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn offline_linux_categories_select_styles_and_preserve_manual_overrides() {
-        let store = AppStyleStore::in_memory();
+        let store = AppStyleStore::in_memory_with_profile(&crate::PlatformProfile::linux());
         let app = InputApp { id: "linux:code".into(), name: "code".into() };
         store.set(AppStyleAssignment::Category { category: "coding".into(), style_pack_id: Some("code-style".into()) }).unwrap();
         assert_eq!(store.candidates(&app), ["code-style"]);

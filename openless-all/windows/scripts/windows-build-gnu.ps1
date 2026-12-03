@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 
 $appRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\app")).Path
 $allRoot = (Resolve-Path (Join-Path $appRoot "..")).Path
-$buildRoot = $appRoot
+$buildRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $usedMirror = $false
 if ([string]::IsNullOrWhiteSpace($ArtifactsRoot)) {
   $ArtifactsRoot = Join-Path $appRoot ".artifacts\windows-gnu"
@@ -42,7 +42,7 @@ if ($appRoot -match "\s") {
       # Never treat reusable dependencies or build outputs as source inputs,
       # even if an interrupted/old manifest happens to contain one.
       $normalized = $relative -replace '\\', '/'
-      if ($normalized -match '(^|/)node_modules(/|$)|^(?:app/)?(?:target|dist|\.artifacts)(?:/|$)|^app/src-tauri/(?:backend-tests/)?target(?:/|$)|^(?:ios/CoreHost|linux/egui|harmony/rust)/target(?:/|$)') {
+      if ($normalized -match '(^|/)node_modules(/|$)|^(?:app/)?(?:target|dist|\.artifacts)(?:/|$)|^(?:macos|windows)/(?:src-tauri|native-capsule)/target(?:/|$)|^(?:ios/CoreHost|linux/egui|harmony/rust)/target(?:/|$)') {
         throw "Mirror input points to a protected cache: $relative"
       }
       # Refuse junctions/symlinks before copying or removing through them.
@@ -82,7 +82,7 @@ if ($appRoot -match "\s") {
   } finally {
     Pop-Location
   }
-  $buildRoot = (Resolve-Path (Join-Path $MirrorRoot "app")).Path
+  $buildRoot = (Resolve-Path (Join-Path $MirrorRoot "windows")).Path
   $usedMirror = $true
 }
 
@@ -104,14 +104,21 @@ function Resolve-WebView2Loader {
 
 Push-Location $buildRoot
 try {
-  if (-not (Test-Path "node_modules")) {
-    npm ci
+  $frontendRoot = (Resolve-Path (Join-Path $buildRoot "..\app")).Path
+  $tauriCli = Join-Path $frontendRoot "node_modules\.bin\tauri.cmd"
+  if (-not (Test-Path $tauriCli)) {
+    npm --prefix $frontendRoot ci
+    if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit $LASTEXITCODE" }
   }
-  npm run tauri build -- --target x86_64-pc-windows-gnu --no-bundle
+  cargo build --locked --manifest-path native-capsule/Cargo.toml --target-dir native-capsule/target --release --target x86_64-pc-windows-gnu
+  if ($LASTEXITCODE -ne 0) { throw "Native capsule build failed with exit $LASTEXITCODE" }
+  & $tauriCli build --target x86_64-pc-windows-gnu --no-bundle -- --locked
+  if ($LASTEXITCODE -ne 0) { throw "Windows host build failed with exit $LASTEXITCODE" }
   $releaseRoot = Join-Path $buildRoot "src-tauri\target\x86_64-pc-windows-gnu\release"
   $artifactDevRoot = Join-Path $ArtifactsRoot "dev"
   New-Item -ItemType Directory -Force -Path $artifactDevRoot | Out-Null
   Copy-Item -LiteralPath (Join-Path $releaseRoot "openless.exe") -Destination (Join-Path $artifactDevRoot "openless.exe") -Force
+  Copy-Item -LiteralPath (Join-Path $buildRoot "native-capsule\target\x86_64-pc-windows-gnu\release\openless-native-capsule.exe") -Destination $artifactDevRoot -Force
   Copy-Item -LiteralPath (Resolve-WebView2Loader) -Destination (Join-Path $artifactDevRoot "WebView2Loader.dll") -Force
 
   # Build OpenLessIme.dll (x64 + x86) 并导出绝对路径 env var——
@@ -124,7 +131,7 @@ try {
   )) {
     $out = Join-Path $buildRoot "src-tauri\target\windows-ime-msvc\$($t.Folder)\Release"
     $obj = Join-Path $buildRoot "src-tauri\target\windows-ime-msvc\obj\$($t.Folder)\Release"
-    & ./../windows/scripts/windows-ime-build.ps1 -Configuration Release -Platform $t.Platform -OutputDirectory $out -IntermediateDirectory $obj
+    & ./scripts/windows-ime-build.ps1 -Configuration Release -Platform $t.Platform -OutputDirectory $out -IntermediateDirectory $obj
     if ($LASTEXITCODE -ne 0) {
       throw "OpenLessIme $($t.Platform) build failed with exit $LASTEXITCODE"
     }
@@ -136,7 +143,13 @@ try {
     Write-Host "[ok] built $dll (exported $($t.EnvName))"
   }
 
-  npm run tauri build -- --target x86_64-pc-windows-gnu --bundles msi nsis
+  $capsuleConfig = Join-Path $buildRoot "src-tauri\target\build-gnu-capsule-bundle.json"
+  New-Item -ItemType Directory -Force -Path (Split-Path $capsuleConfig -Parent) | Out-Null
+  $capsuleResources = @{ "../native-capsule/target/x86_64-pc-windows-gnu/release/openless-native-capsule.exe" = "openless-native-capsule.exe" }
+  $configJson = @{ bundle = @{ resources = $capsuleResources } } | ConvertTo-Json -Depth 4
+  [IO.File]::WriteAllText($capsuleConfig, $configJson, [Text.UTF8Encoding]::new($false))
+  & $tauriCli build --target x86_64-pc-windows-gnu --config $capsuleConfig --bundles msi,nsis -- --locked
+  if ($LASTEXITCODE -ne 0) { throw "Windows bundle failed with exit $LASTEXITCODE" }
 } finally {
   Pop-Location
 }

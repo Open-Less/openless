@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
-const runtime = read('../src-tauri/vendor/tauri-runtime-wry/src/lib.rs');
-const owner = read('../src-tauri/vendor/tauri-runtime-wry/src/owner_thread.rs');
-const manifest = read('../src-tauri/Cargo.toml');
-const lock = read('../src-tauri/Cargo.lock').replace(/\r\n/g, '\n');
-const host = read('../src-tauri/src/tauri_coordinator_host.rs');
+const runtime = read('../vendor/tauri-runtime-wry/src/lib.rs');
+const owner = read('../vendor/tauri-runtime-wry/src/owner_thread.rs');
+const manifest = read('../../windows/src-tauri/Cargo.toml');
+const lock = read('../../windows/src-tauri/Cargo.lock').replace(/\r\n/g, '\n');
+const host = read('../../windows/src-tauri/src/tauri_coordinator_host.rs');
 const harness = read('../../windows/scripts/test-windows-runtime-target.py');
 
 // A registry-owned target fixture must fail this same shape oracle. This is a
@@ -22,7 +22,7 @@ assert.equal(hasOwnerBoundTarget('pub window_target: EventLoopWindowTarget<Messa
 assert.ok(hasOwnerBoundTarget(runtime));
 assert.match(
   manifest,
-  /\[patch\.crates-io\]\s*tauri-runtime-wry = \{ path = "vendor\/tauri-runtime-wry" \}/,
+  /\[patch\.crates-io\]\s*tauri-runtime-wry = \{ path = "\.\.\/\.\.\/app\/vendor\/tauri-runtime-wry" \}/,
 );
 const locked = lock.match(
   /name = "tauri-runtime-wry"\nversion = "2\.12\.2"([\s\S]*?)(?=\n\[\[package\]\])/,

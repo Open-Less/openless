@@ -36,7 +36,7 @@ pub fn construct(
     // Core owns preference salvage, style synchronization and recovery fences.
     // Reuse this exact store in Core.new rather than reopening/potentially writing
     // a second PreferencesStore just to choose the model directory.
-    let repositories = BackendRepositories::open(&config.data_dir)?;
+    let repositories = BackendRepositories::open_with_profile(&config.data_dir, &config.platform_profile)?;
     let preferences = repositories.preferences.get();
     let ports = asr::build(
         credentials.clone(),
@@ -101,6 +101,8 @@ mod tests {
             BackendConfig {
                 data_dir: root.clone(),
                 cache_dir: root.join("cache"),
+                platform_profile: openless_core::PlatformProfile::android(cfg!(target_arch = "aarch64"))
+                    .with_capabilities(Default::default()),
                 ..Default::default()
             },
             Arc::new(openless_core::credentials::InMemoryCredentialStore::default()),

@@ -265,10 +265,7 @@ impl ReferenceStore {
     /// files and live concurrent processes are never swept.
     pub fn for_process(root: PathBuf) -> io::Result<Self> {
         let parent = Self::new(root)?;
-        #[cfg(unix)] {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&parent.root, fs::Permissions::from_mode(0o700));
-        }
+        let _ = crate::fs_ops::set_private_directory_permissions(&parent.root);
         let startup = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
             .open(parent.root.join(".startup.lock"))?;
         startup.lock()?;
@@ -337,10 +334,7 @@ impl ReferenceStore {
         }
         let dir = self.root.join(id);
         fs::create_dir(&dir)?;
-        #[cfg(unix)] {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-        }
+        crate::fs_ops::set_private_directory_permissions(&dir)?;
         let data = serde_json::to_vec(&Manifest { owner: OWNER.into(), created_ms: now_ms })?;
         fs::write(dir.join(MARKER), data)?;
         Ok(dir)

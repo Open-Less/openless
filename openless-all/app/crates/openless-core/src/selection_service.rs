@@ -49,6 +49,7 @@ impl SelectionState {
 }
 
 struct SelectionServiceInner {
+    config: Arc<crate::BackendConfig>,
     preferences: Arc<PreferencesStore>,
     style_packs: Arc<StylePackStore>,
     runtime: Arc<dyn SelectionRuntimeAdapter>,
@@ -72,6 +73,7 @@ pub(crate) struct SelectionService {
 }
 
 pub(crate) struct SelectionServiceDependencies {
+    pub(crate) config: Arc<crate::BackendConfig>,
     pub(crate) preferences: Arc<PreferencesStore>,
     pub(crate) style_packs: Arc<StylePackStore>,
     pub(crate) runtime: Arc<dyn SelectionRuntimeAdapter>,
@@ -92,6 +94,7 @@ impl SelectionService {
     pub(crate) fn new(dependencies: SelectionServiceDependencies) -> Self {
         Self {
             inner: Arc::new(SelectionServiceInner {
+                config: dependencies.config,
                 preferences: dependencies.preferences,
                 style_packs: dependencies.style_packs,
                 runtime: dependencies.runtime,
@@ -218,6 +221,7 @@ impl SelectionServiceInner {
     ) -> Result<(), BackendError> {
         let prefs = self.preferences.get();
         let mut record = original_record(
+            &self.config.platform_profile,
             id,
             capture,
             style_pack.base_mode,
@@ -313,7 +317,7 @@ impl SelectionServiceInner {
                 ProviderInvocation::for_provider(preferences.active_omni_provider.clone()),
             )
         };
-        let mut context = DictationContext::capture(
+        let mut context = DictationContext::capture_with_policy(
             &preferences,
             style_pack,
             DictationProviderInvocations::new(
@@ -327,6 +331,10 @@ impl SelectionServiceInner {
                 front_app: source_app,
                 ..DictationStartOptions::default()
             },
+            crate::dictation_context::DictationCapturePolicy::without_inserter(
+                &self.config.platform_profile,
+                &preferences,
+            ),
         );
         context.asr.prompt = None;
         context.polish.mode = style_pack.base_mode;
@@ -513,8 +521,7 @@ impl SelectionServiceInner {
         };
         let source_text = completed.snapshot.source_text.unwrap_or_default();
         let final_text = completed.snapshot.preview_text.unwrap_or_default();
-        let front_app =
-            crate::shared_types::split_front_app_opt(context.polish.front_app.as_deref());
+        let front_app = context.captured_front_app();
         let insert_status = match outcome {
             crate::ports::InsertOutcome::Inserted => HistoryInsertStatus::Inserted,
             crate::ports::InsertOutcome::PasteSent => HistoryInsertStatus::PasteSent,
@@ -1044,13 +1051,17 @@ impl TextStreamSink for DiscardTextStreamSink {
 
 /// A provisional row in the existing history store; raw_transcript is immutable input.
 pub(crate) fn original_record(
+    profile: &crate::PlatformProfile,
     id: SessionId,
     capture: &SelectionCapture,
     mode: crate::types::PolishMode,
     source: HistorySource,
     created_at: String,
 ) -> DictationSession {
-    let app = crate::shared_types::split_front_app_opt(capture.source_app.as_deref());
+    let app = crate::shared_types::split_front_app_opt_with_profile(
+        capture.source_app.as_deref(),
+        profile,
+    );
     DictationSession {
         id: id.to_string(),
         created_at,

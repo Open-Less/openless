@@ -132,6 +132,8 @@ impl OpenLessBackend {
             &options,
             DictationContextPurpose::AuxiliaryVoice,
             &NoopHostContextAdapter,
+            self.deps.text_inserter.as_ref(),
+            None,
         );
         let mut context = tokio::select! {
             biased;

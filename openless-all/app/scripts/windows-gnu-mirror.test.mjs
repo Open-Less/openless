@@ -34,7 +34,7 @@ for (const pattern of [
   /ReparsePoint/,
   /\$normalized = \$relative -replace '\\\\', '\/'/,
   /\[IO\.File\]::WriteAllLines\(\$manifestPath, \[string\[\]\]\$inputs, \[Text\.UTF8Encoding\]::new\(\$false\)\)/,
-  /Join-Path \$MirrorRoot "app"/,
+  /Join-Path \$MirrorRoot "windows"/,
 ])
   assert.match(script, pattern);
 assert.ok(
@@ -61,12 +61,14 @@ const repositoryInputs = execFileSync(
   { cwd: new URL('../..', import.meta.url), encoding: 'utf8' },
 )
   .split(/\r?\n/)
-  .filter(Boolean);
-const targetSource = 'app/src-tauri/src/ask_window/target/macos.rs';
+  .filter((path) => path && path !== 'app/node_modules');
+const targetSource = 'windows/src-tauri/src/ask_window/target/windows.rs';
+const cargoConfig = 'windows/.cargo/config.toml';
 assert.ok(
   repositoryInputs.includes(targetSource),
   'real git inputs must include the target module',
 );
+assert.ok(repositoryInputs.includes(cargoConfig), 'real git inputs must include GNU linker flags');
 for (const path of repositoryInputs) {
   for (const variant of [path, path.replaceAll('/', '\\')]) {
     assert.doesNotMatch(normalize(variant), protectedCache, `repository input: ${variant}`);
@@ -80,8 +82,10 @@ const protectedCaches = [
   'app/node_modules/cached.js',
   'app/src/nested/node_modules/cached.js',
   'app/target/cache',
-  'app/src-tauri/target/cache',
-  'app/src-tauri/backend-tests/target/cache',
+  'windows/src-tauri/target/cache',
+  'windows/native-capsule/target/cache',
+  'macos/src-tauri/target/cache',
+  'macos/native-capsule/target/cache',
   'app/dist/cache',
   'app/.artifacts/cache',
   'linux/egui/target/cache',
@@ -157,6 +161,7 @@ try {
     'linux/egui/Cargo.toml',
     'harmony/rust/Cargo.toml',
     targetSource,
+    cargoConfig,
   ];
   for (const path of original) put(source, path);
   assert.deepEqual(sync([...original, '', '   ']), [...original].sort());

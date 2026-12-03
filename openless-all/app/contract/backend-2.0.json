@@ -142,7 +142,10 @@
           "level": 0.0,
           "message": null,
           "translationActive": false,
-          "recordingReady": false
+          "recordingReady": false,
+          "skipAutoStyle": false,
+          "stylePackId": null,
+          "stylePackName": null
         },
         "vocabularyRevision": 0,
         "historyRevision": 0,
@@ -360,7 +363,8 @@
               "taskId": null,
               "serviceOrigin": "https://apic.openless.top:9443",
               "consentVersion": null,
-              "backupRetentionDays": null
+              "backupRetentionDays": null,
+              "keyRemembered": false
             }
           }
         }
@@ -606,7 +610,10 @@
           "level": 0.0,
           "message": null,
           "translationActive": false,
-          "recordingReady": false
+          "recordingReady": false,
+          "skipAutoStyle": false,
+          "stylePackId": null,
+          "stylePackName": null
         },
         "vocabularyRevision": 0,
         "historyRevision": 0,

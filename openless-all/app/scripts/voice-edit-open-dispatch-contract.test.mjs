@@ -7,7 +7,8 @@ import { readFileSync } from 'node:fs';
 
 const read = (relative) =>
   readFileSync(new URL(relative, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-const command = read('../src-tauri/src/commands/voice_edit.rs');
+const command = read('../../windows/src-tauri/src/commands/voice_edit.rs');
+const macos = read('../../macos/src-tauri/src/commands/voice_edit.rs');
 
 function openCommand(source) {
   const start = source.indexOf('pub async fn voice_edit_window_open(');
@@ -25,10 +26,7 @@ test('voice edit creation leaves the synchronous IPC handler and retains main-on
     /return Err\("Voice Edit can only be opened from the main window"\.to_string\(\)\)/,
   );
   assert.ok(body.indexOf('return Err(') < body.indexOf('show_voice_edit()'));
-  assert.match(
-    command,
-    /#\[cfg\(target_os = "windows"\)\]\s*#\[tauri::command\]\s*pub async fn voice_edit_window_open\(/,
-  );
+  assert.match(command, /#\[tauri::command\]\s*pub async fn voice_edit_window_open\(/);
   assert.match(body, /spawn_blocking\(move \|\| host\.show_voice_edit\(\)\)/);
   assert.match(body, /\.await\s*\.map_err\([\s\S]*\)\?/);
   assert.doesNotMatch(
@@ -39,14 +37,11 @@ test('voice edit creation leaves the synchronous IPC handler and retains main-on
 });
 
 test('non-Windows keeps its synchronous command and main-only presentation contract', () => {
-  assert.match(
-    command,
-    /#\[cfg\(not\(target_os = "windows"\)\)\]\s*#\[tauri::command\]\s*pub fn voice_edit_window_open\(/,
-  );
-  const start = command.indexOf('pub fn voice_edit_window_open(');
-  const end = command.indexOf('\n#[tauri::command]', start);
+  assert.match(macos, /#\[tauri::command\]\s*pub fn voice_edit_window_open\(/);
+  const start = macos.indexOf('pub fn voice_edit_window_open(');
+  const end = macos.indexOf('\n#[tauri::command]', start);
   assert.ok(start >= 0 && end > start);
-  const body = command.slice(start, end);
+  const body = macos.slice(start, end);
   assert.match(body, /window\.label\(\) != "main"/);
   assert.ok(body.indexOf('return Err(') < body.indexOf('show_voice_edit()'));
   assert.match(body, /coord\.tauri_host\(\)\.show_voice_edit\(\)\s*\}/);

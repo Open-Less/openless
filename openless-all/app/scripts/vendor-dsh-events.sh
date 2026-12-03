@@ -17,7 +17,7 @@ if [[ -z "$SRC" || ! -f "$SRC/index.js" || ! -f "$SRC/package.json" || ! -f "$SR
 fi
 
 VERSION=$(node -p "require('$SRC/package.json').version")
-DEST="$(cd "$(dirname "$0")/.." && pwd)/app/src-tauri/src/coding_agent/vendor/dsh-events.js"
+DEST="$(cd "$(dirname "$0")/.." && pwd)/crates/openless-core/src/vendor/dsh-events.js"
 
 {
   echo "// Vendored from github.com/bigsongeth/dsh-events v${VERSION} — do not edit here."

@@ -602,10 +602,17 @@ fn init_host(headless: bool) -> Host {
         }
     };
     let home_dir = std::env::var("HOME").ok().map(PathBuf::from);
+    let profile = if headless {
+        openless_linux_host::default_linux_platform_profile()
+    } else {
+        openless_linux_host::linux_platform_profile(
+            openless_linux_host::LinuxCapabilitySnapshot::detect(true).capabilities,
+        )
+    };
     let config = openless_core::BackendConfig {
         data_dir: data_dir(),
         home_dir,
-        ..Default::default()
+        ..openless_core::BackendConfig::for_profile(profile)
     };
     // host action 队列由这里创建，并注入一个唤醒回调：core 一推 action 就
     // 通过 channel 叫醒 pump 线程，不需要轮询。
@@ -1110,7 +1117,11 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 .unwrap_or_default();
             let revision = backend.snapshot().preferences_revision;
             let previous = backend.get_preferences();
-            let draft = openless_core::preference_patch::patch_preferences(&previous, &edits)
+            let draft = openless_core::preference_patch::patch_preferences_with_profile(
+                &previous,
+                &edits,
+                backend.platform_profile(),
+            )
                 .map_err(|error| error.to_string())?;
             backend
                 .update_settings(
@@ -3501,7 +3512,10 @@ mod http_resource_tests {
 
     fn test_host(dir: &Path) -> Host {
         let backend = openless_core::OpenLessBackend::new(
-            openless_core::BackendConfig { data_dir: dir.to_owned(), ..Default::default() },
+            openless_core::BackendConfig {
+                data_dir: dir.to_owned(),
+                ..openless_core::BackendConfig::for_profile(openless_linux_host::default_linux_platform_profile())
+            },
             openless_core::BackendDependencies::unsupported(),
         ).unwrap();
         let (host_events, _) = tokio::sync::broadcast::channel(16);
@@ -3529,7 +3543,7 @@ mod http_resource_tests {
             openless_core::OpenLessBackend::new(
                 openless_core::BackendConfig {
                     data_dir: dir.clone(),
-                    ..Default::default()
+                    ..openless_core::BackendConfig::for_profile(openless_linux_host::default_linux_platform_profile())
                 },
                 deps,
             )

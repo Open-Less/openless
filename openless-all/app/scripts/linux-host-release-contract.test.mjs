@@ -43,7 +43,7 @@ assert.match(linux, /'clippy'.*'openless-linux-host'/);
 assert.match(linux, /'build-linux-packages\.sh'/);
 assert.match(ci, /references_x11_/);
 assert.match(ci, /check-core-deps\.ps1 openless-linux-host/);
-assert.match(ci, /backend-tests\/Cargo\.toml --test remote_tls/);
+assert.match(ci, /openless-tauri-shared\/Cargo\.toml --test remote_tls/);
 assert.match(action, /sha256sum \.\/\*\.deb \.\/\*\.rpm > SHA256SUMS/);
 assert.ok(action.includes('bash ../linux/scripts/verify-linux-host-packages.sh'));
 assert.match(action, /OpenLess_linux_x86_64\.deb/);

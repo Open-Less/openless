@@ -107,6 +107,8 @@ fn all_current_preference_fields_have_an_explicit_registration() {
                 .and_then(|s| s.split_once(':'))
                 .map(|(name, _)| name)
         })
+        // The flattened map has no wire key. Its entries are classified by the host.
+        .filter(|name| *name != "host_extensions")
         .collect();
     let registered: std::collections::BTreeSet<_> = registry::PREFERENCE_FIELDS
         .iter()
@@ -117,6 +119,50 @@ fn all_current_preference_fields_have_an_explicit_registration() {
         "new persistent fields require a reviewed sync classification"
     );
     assert_eq!(registered.len(), registry::PREFERENCE_FIELDS.len());
+}
+
+#[test]
+fn frozen_v1_registry_keeps_composition_classification_and_exact_device_profile_keys() {
+    use registry::PreferenceClass::{DeviceProfile, Excluded, Portable};
+    assert_eq!(registry::preference_field("macosCompositionInput").unwrap().class, Excluded);
+    assert_eq!(registry::preference_field("windowsCompositionInput").unwrap().class, Portable);
+    // Copied from the v1 registry at 79a0d54b; no profile/target-dependent list.
+    let expected: std::collections::BTreeSet<_> = [
+        "hotkey", "dictationHotkey", "microphoneDeviceName", "useSystemProxy", "insertAtCurrentCursor",
+        "restoreClipboardAfterPaste", "pasteShortcut", "allowNonTsfInsertionFallback",
+        "windowsInsertionMode", "windowsSendInputNewlineMode", "macosNewlineMode",
+        "windowsSendInputInsertionOnly", "windowsShowOpenlessInKeyboardList",
+        concat!("qa", "Hotkey"), "qaCompanionKey", "dictationReferencesEnabled",
+        "qaShortcutBehavior", "quickNoteHotkey", "selectionPolishHotkey", "customComboHotkey",
+        "translationHotkey", "skipAutoStyleHotkey", "switchStyleHotkey", "openAppHotkey",
+        "stylePackHotkeys", "codingAgentProvider", "codingAgentModel", "codingAgentPermissionMode",
+        "codingAgentWorkdir", "codingAgentExe", "codingAgentVoiceHotkey", "codingAgentPanelHotkey",
+        "codingAgentQuickHotkey", "remoteInputPort", "remoteInputDefaultMode", "localAsrActiveModel",
+        "localWhisperActiveModel", "localAsrMirror", "localAsrKeepLoadedSecs", "localAsrModelsBaseDir",
+        "foundryLocalAsrModel", "foundryLocalRuntimeSource", "foundryLocalAsrLanguageHint",
+        "foundryLocalAsrKeepLoadedSecs", "sherpaOnnxModel", "sherpaOnnxLanguageHint",
+        "sherpaOnnxKeepLoadedSecs", "localAsrFallbackEnabled", "quickNoteExportDirectory",
+        "marketplaceBaseUrl", "androidInsertStrategy", "androidOverlayTrigger",
+        "androidOverlayActivationMode", "androidOverlayLeftSwipeAction",
+        "androidOverlayCancelSwipeDirection", "androidOverlayGestureActions", "androidOverlaySizeDp",
+    ].into_iter().collect();
+    let actual: std::collections::BTreeSet<_> = registry::PREFERENCE_FIELDS.iter()
+        .filter(|field| field.class == DeviceProfile).map(|field| field.key).collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn frozen_v1_composition_fields_export_only_the_portable_windows_setting() {
+    let mut data = snapshot();
+    data.preferences = SecretJson::new(json!({"macosCompositionInput":true,"windowsCompositionInput":true}));
+    let exported = export_snapshot(data).unwrap();
+    assert!(exported.documents.documents().documents.iter().any(|doc|
+        doc.kind == DocumentKind::Preferences && doc.id == "windowsCompositionInput" && doc.value == true));
+    assert!(!serde_json::to_string(exported.documents.documents()).unwrap().contains("macosCompositionInput"));
+    let mut invalid = exported.documents.documents().clone();
+    invalid.documents.push(LogicalDocument {id:"macosCompositionInput".into(),
+        kind:DocumentKind::Preferences,schema_version:1,value:json!(true)});
+    assert_eq!(validate_sync_documents(invalid, Revision::new(3)).unwrap_err(), DocumentError::ExcludedField);
 }
 
 #[test]

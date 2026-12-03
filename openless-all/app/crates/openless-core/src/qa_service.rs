@@ -57,6 +57,7 @@ pub struct QaService {
 }
 
 pub(crate) struct QaPersistence {
+    config: Arc<crate::BackendConfig>,
     preferences: Arc<PreferencesStore>,
     history: Arc<HistoryStore>,
     history_revision: Arc<AtomicU64>,
@@ -72,12 +73,14 @@ struct CancelContext {
 
 impl QaPersistence {
     pub(crate) fn new(
+        config: Arc<crate::BackendConfig>,
         preferences: Arc<PreferencesStore>,
         history: Arc<HistoryStore>,
         history_revision: Arc<AtomicU64>,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
+            config,
             preferences,
             history,
             history_revision,
@@ -600,7 +603,10 @@ impl QaService {
         if !preferences.qa_save_history {
             return;
         }
-        let front = crate::shared_types::split_front_app_opt(completion.front_app.as_deref());
+        let front = crate::shared_types::split_front_app_opt_with_profile(
+            completion.front_app.as_deref(),
+            &persistence.config.platform_profile,
+        );
         let session = DictationSession {
             // One panel conversation can contain several history entries; each
             // entry therefore needs its own identifier even though the edit

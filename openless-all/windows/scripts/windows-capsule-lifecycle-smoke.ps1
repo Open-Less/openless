@@ -6,8 +6,8 @@ param(
 $ErrorActionPreference = "Stop"
 
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
-  $appRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\app")).Path
-  $ExePath = Join-Path $appRoot "src-tauri\target\debug\openless.exe"
+  $windowsRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+  $ExePath = Join-Path $windowsRoot "src-tauri\target\debug\openless.exe"
 }
 
 if (-not (Test-Path $ExePath)) {

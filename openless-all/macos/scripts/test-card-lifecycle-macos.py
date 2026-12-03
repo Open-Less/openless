@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Exercise correction-card IPC and window destruction in a signed Tauri fixture.
 
-Build: MACOSX_DEPLOYMENT_TARGET=14.0 CARGO_PROFILE_RELEASE_STRIP=none cargo build --locked --release \
+Build (from openless-all/macos):
+       MACOSX_DEPLOYMENT_TARGET=14.0 CARGO_PROFILE_RELEASE_STRIP=none cargo build --locked --release \
          --manifest-path src-tauri/Cargo.toml --example card-lifecycle
 The fixture uses real bundled frontend assets, synthetic suggestions, and no
 user backend, microphone, dictionary or preferences. Requires a macOS GUI login.
@@ -19,7 +20,8 @@ import tempfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=pathlib.Path,
-                        default=pathlib.Path("src-tauri/target/release/examples/card-lifecycle"))
+                        default=pathlib.Path(__file__).resolve().parents[1]
+                        / "src-tauri/target/release/examples/card-lifecycle")
     parser.add_argument("--debug-exception", action="store_true",
                         help="stop at the first Objective-C exception and print its backtrace")
     parser.add_argument("--manual-first", action="store_true",

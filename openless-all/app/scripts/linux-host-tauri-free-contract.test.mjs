@@ -26,8 +26,8 @@ async function collect(url) {
 
 const files = (await Promise.all(roots.map(collect))).flat();
 
-// `ci.yml` 里的 Linux 作业会调用 `src-tauri/backend-tests`（独立的 remote TLS
-// 测试 crate，不链 Tauri 运行时），所以这份契约只扫 Linux 自己的打包定义。
+// `ci.yml` 里的 Linux 作业会调用 `crates/openless-tauri-shared`（独立的 remote TLS
+// 测试，不链 Tauri 运行时），所以这份契约只扫 Linux 自己的打包定义。
 const violations = [];
 for (const file of files) {
   const source = await readFile(file, 'utf8');

@@ -602,29 +602,12 @@ fn authorize(window: &WebviewWindow) -> Result<(), Value> {
     }
 }
 
+// Transitional host. The split desktop hosts import this module from the shared crate.
+#[path = "../../../crates/openless-tauri-shared/src/ask_window/allowlist.rs"]
+mod allowlist;
+
 pub(crate) fn restricted_command_allowed(label: &str, command: &str) -> bool {
-    label != LABEL
-        || matches!(
-            command,
-            "ask_current"
-                | "ask_snapshot"
-                | "ask_events"
-                | "ask_cancel"
-                | "ask_open_source"
-                | "ask_window_hide"
-                | "ask_expand_chat"
-                | "ask_new_conversation"
-                | "ask_end_conversation"
-                | "ask_submit"
-                | "ask_set_turn_reference"
-                | "ask_revoke_turn_reference"
-                | "ask_add_attachment"
-                | "ask_add_dropped_image"
-                | "ask_remove_attachment"
-                | "ask_get_attachment_preview"
-                | "ask_sync_editor"
-                | "ask_ack_voice"
-        )
+    label != LABEL || allowlist::restricted_command_allowed(command)
 }
 
 type AskState<'a> = State<'a, Arc<AskHost>>;

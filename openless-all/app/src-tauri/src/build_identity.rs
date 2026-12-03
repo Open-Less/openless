@@ -21,6 +21,20 @@ pub(crate) fn platform_capabilities() -> openless_core::PlatformCapabilities {
     openless_core::PlatformCapabilities::current()
 }
 
+pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
+    #[cfg(target_os = "macos")]
+    let profile = openless_core::PlatformProfile::macos(false);
+    #[cfg(target_os = "windows")]
+    let profile = openless_core::PlatformProfile::windows();
+    #[cfg(target_os = "android")]
+    let profile = openless_core::PlatformProfile::android(cfg!(target_arch = "aarch64"));
+    #[cfg(target_os = "ios")]
+    let profile = openless_core::PlatformProfile::ios();
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android", target_os = "ios")))]
+    let profile = openless_core::PlatformProfile::linux();
+    profile.with_capabilities(platform_capabilities())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

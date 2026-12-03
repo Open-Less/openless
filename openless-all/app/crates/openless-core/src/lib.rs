@@ -36,6 +36,7 @@ mod cloud_sync_validation;
 pub mod coding_agent;
 mod correction_observation;
 pub mod coding_agent_guard;
+mod compat_v1_wire;
 pub mod config;
 pub mod correction;
 pub mod credential_accounts;
@@ -52,7 +53,9 @@ pub mod events;
 pub mod expression_observation;
 pub mod experimental_asr;
 pub mod external_audio;
+pub mod fs_ops;
 pub mod history;
+pub mod history_retranscription;
 pub mod host_document;
 mod hotkey_interpreter;
 pub mod language_catalog;
@@ -66,6 +69,11 @@ pub mod net;
 pub mod omni;
 pub mod output_cleaning;
 mod persistence;
+pub mod platform_profile;
+pub use platform_profile::{
+    BuiltinShortcutPlatformRules, HotkeyPlatformProfile, PlatformProfile, PreferenceExtensionSpec,
+    ShortcutPlatformRules,
+};
 pub mod polish;
 pub mod polish_strategy;
 pub mod ports;
@@ -333,13 +341,14 @@ pub use ports::{
     DictationEngine, DirectoryResourceResolver, EditObservationAdapter, EditObservationSink,
     EngineFailure, EngineFailureStage, EngineProgress, EngineProgressSink, EngineResult,
     EngineStage, HostAction, HostActions, HostContextAdapter, HostContextCapture, InsertOutcome,
-    InsertWriteResult, NoopEditObservationAdapter, NoopHostActions, NoopHostContextAdapter,
-    PendingAudioCapture, PolishOutput, RecordingArchive, RecordingControlSink, RecordingEvent,
-    RecordingProgressSink, ResourceResolver, TextInserter, TextInsertionSession, TextPolisher,
-    TextStreamChunk, TextStreamSink, TranscriptMetadata, TranscriptOutput, TranscriptionEngine,
-    TranscriptionSession, UnsupportedTextInserter, UnsupportedVoiceActivationRuntime,
-    VoiceActivationError, VoiceActivationHandle, VoiceActivationRuntime, VoiceActivationSink,
-    VoiceCapture, VoiceDictationHandoff, VoiceDictationHandoffRequest,
+    InsertWriteResult, InsertionSessionPolicy, NoopEditObservationAdapter, NoopHostActions,
+    NoopHostContextAdapter, PendingAudioCapture, PolishOutput, RecordingArchive,
+    RecordingControlSink, RecordingEvent, RecordingProgressSink, ResourceResolver, TextInserter,
+    TextInsertionSession, TextPolisher, TextStreamChunk, TextStreamSink, TranscriptMetadata,
+    TranscriptOutput, TranscriptionEngine, TranscriptionSession, UnsupportedTextInserter,
+    UnsupportedVoiceActivationRuntime, VoiceActivationError, VoiceActivationHandle,
+    VoiceActivationRuntime, VoiceActivationSink, VoiceCapture, VoiceDictationHandoff,
+    VoiceDictationHandoffRequest,
 };
 pub use preferences::PreferencesStore;
 pub use prompt_compose::{
@@ -372,21 +381,31 @@ pub use settings::*;
 pub use shared_types::{
     CapsuleDisplayMode, CapsulePayload, CapsuleState, CapsuleStyle, CredentialsStatus, HotkeyMode,
     HotkeyStatus, PendingCorrection, PlatformCapabilities, SelectionPolishOutputMode,
-    UserPreferences, LOCAL_ASR_KEEP_LOADED_FOREVER_SECS,
+    ShortcutBinding, UserPreferences, LOCAL_ASR_KEEP_LOADED_FOREVER_SECS,
 };
 pub use shortcut_types::{
     binding_from_legacy_trigger, binding_requires_mouse_hook, binding_requires_side_aware_hook,
-    bindings_overlap, is_modifier_chord_binding, is_mouse_button_primary,
-    is_side_specific_modifier_tag, legacy_modifier_trigger, normalize_side_modifier_tag,
-    reconcile_hotkey_collisions, reject_bare_shift_dictation_shortcut,
-    reject_dictation_qa_hotkey_overlap, reject_dictation_translation_hotkey_overlap,
-    reject_hotkey_collisions, reject_modifier_only_action_shortcut,
-    reject_non_dictation_side_specific_shortcuts, reject_qa_less_computer_hotkey_overlap,
-    reject_qa_open_app_hotkey_overlap, reject_qa_switch_style_hotkey_overlap,
-    reject_qa_translation_hotkey_overlap, reject_selection_polish_hotkey_collisions,
-    reject_side_specific_non_dictation, reject_style_pack_hotkey_conflicts,
-    sync_dictation_hotkey_legacy_fields, validate_shortcut_binding, ShortcutBindingError,
-    MOUSE_NON_DICTATION_MSG, SIDE_SPECIFIC_NON_DICTATION_MSG,
+    bindings_overlap, bindings_overlap_with_rules, is_modifier_chord_binding,
+    is_mouse_button_primary, is_side_specific_modifier_tag, legacy_modifier_trigger,
+    normalize_side_modifier_tag, reconcile_hotkey_collisions,
+    reconcile_hotkey_collisions_with_rules, reject_bare_shift_dictation_shortcut,
+    reject_dictation_qa_hotkey_overlap, reject_dictation_qa_hotkey_overlap_with_rules,
+    reject_dictation_translation_hotkey_overlap,
+    reject_dictation_translation_hotkey_overlap_with_rules, reject_hotkey_collisions,
+    reject_hotkey_collisions_with_rules, reject_modifier_only_action_shortcut,
+    reject_non_dictation_side_specific_shortcuts,
+    reject_non_dictation_side_specific_shortcuts_with_rules,
+    reject_qa_less_computer_hotkey_overlap, reject_qa_less_computer_hotkey_overlap_with_rules,
+    reject_qa_open_app_hotkey_overlap, reject_qa_open_app_hotkey_overlap_with_rules,
+    reject_qa_switch_style_hotkey_overlap, reject_qa_switch_style_hotkey_overlap_with_rules,
+    reject_qa_translation_hotkey_overlap, reject_qa_translation_hotkey_overlap_with_rules,
+    reject_selection_polish_hotkey_collisions,
+    reject_selection_polish_hotkey_collisions_with_rules, reject_side_specific_non_dictation,
+    reject_style_pack_hotkey_conflicts, reject_style_pack_hotkey_conflicts_with_rules,
+    sync_dictation_hotkey_legacy_fields, validate_shortcut_binding,
+    validate_shortcut_binding_with_rules, validate_skip_auto_style_hotkey,
+    validate_skip_auto_style_hotkey_with_rules, ShortcutBindingError, MOUSE_NON_DICTATION_MSG,
+    SIDE_SPECIFIC_NON_DICTATION_MSG,
 };
 pub use silence_auto_stop::{SilenceAutoStop, SilenceDecision};
 pub use streaming_insert::{

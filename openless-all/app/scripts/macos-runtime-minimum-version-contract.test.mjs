@@ -1,7 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 
-const raw = await readFile(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf-8');
+const raw = await readFile(
+  new URL('../../macos/src-tauri/tauri.conf.json', import.meta.url),
+  'utf-8',
+);
 const config = JSON.parse(raw);
 const minimumSystemVersion = config.bundle?.macOS?.minimumSystemVersion;
 
@@ -20,12 +23,18 @@ console.log(`macOS runtime minimum-system-version contract passed: ${minimumSyst
 
 const plist = await readFile(new URL('../../macos/Info.plist', import.meta.url), 'utf8');
 const tap = await readFile(
-  new URL('../src-tauri/src/playback_reference_macos.m', import.meta.url),
+  new URL('../../macos/src-tauri/src/playback_reference_macos.m', import.meta.url),
   'utf8',
 );
-const manifest = await readFile(new URL('../src-tauri/Cargo.toml', import.meta.url), 'utf8');
+const manifest = await readFile(
+  new URL('../../macos/src-tauri/Cargo.toml', import.meta.url),
+  'utf8',
+);
 assert.match(plist, /<key>NSAudioCaptureUsageDescription<\/key>\s*<string>[^<]+<\/string>/);
 assert.match(tap, /@available\(macOS 14\.6, \*\)/);
 assert.match(tap, /initWithProcesses:/);
 assert.match(tap, /setMuteBehavior:CATapUnmuted/);
-assert.match(manifest, /cpal = \{ version = "=0\.15\.3", path = "vendor\/cpal" \}/);
+assert.match(
+  manifest,
+  /cpal = \{ version = "=0\.15\.3", path = "\.\.\/\.\.\/app\/vendor\/cpal" \}/,
+);

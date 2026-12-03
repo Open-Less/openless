@@ -10,14 +10,18 @@ function assertMatch(source, pattern, name) {
 // The contract must validate the copy that is actually compiled, otherwise tests can be green
 // while production is broken.
 const capsuleFocusRs = (
-  await readFile(new URL('../src-tauri/src/coordinator/capsule_focus.rs', import.meta.url), 'utf-8')
+  await readFile(
+    new URL('../../macos/src-tauri/src/coordinator/capsule_focus.rs', import.meta.url),
+    'utf-8',
+  )
 ).replace(/\r\n/g, '\n');
 const coordinatorHostRs = (
-  await readFile(new URL('../src-tauri/src/tauri_coordinator_host.rs', import.meta.url), 'utf-8')
+  await readFile(
+    new URL('../../macos/src-tauri/src/tauri_coordinator_host.rs', import.meta.url),
+    'utf-8',
+  )
 ).replace(/\r\n/g, '\n');
-const functionMatch = coordinatorHostRs.match(
-  /#\[cfg\(target_os = "macos"\)\]\s*(?:pub\((?:crate|super)\) )?fn show_capsule_window_no_activate[\s\S]*?\n}\n\n#\[cfg\(not\(any\(target_os = "macos", target_os = "windows"\)\)\)\]/,
-);
+const functionMatch = coordinatorHostRs.match(/fn show_capsule_window_no_activate[\s\S]*?\n}/);
 
 if (!functionMatch) {
   throw new Error('macOS capsule no-activate function not found');
@@ -59,7 +63,7 @@ for (const forbidden of ['window.show()', 'set_focus', 'NSApp.activate', 'makeKe
 // guarded purely by source grep and cannot be covered by unit tests without multi-screen
 // hardware — exactly what contract tests are for.
 const libRs = (
-  await readFile(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf-8')
+  await readFile(new URL('../../macos/src-tauri/src/lib.rs', import.meta.url), 'utf-8')
 ).replace(/\r\n/g, '\n');
 
 assertMatch(
@@ -76,7 +80,7 @@ assertMatch(
 
 assertMatch(
   coordinatorHostRs,
-  /#\[cfg\(target_os = "macos"\)\][\s\S]*?crate::capsule_target_monitor\(window\)/,
+  /crate::capsule_target_monitor\(window\)/,
   'macOS capsule layout cache key must reuse capsule_target_monitor, or it will skip repositioning when the cursor moves to another screen',
 );
 
@@ -103,7 +107,7 @@ assertMatch(
 // version missing the position restore) and unit tests cannot catch it — it is all Tauri window
 // calls running inside main-thread closures. A contract test is the only way to pin it.
 const coordinatorRs = (
-  await readFile(new URL('../src-tauri/src/coordinator.rs', import.meta.url), 'utf-8')
+  await readFile(new URL('../../macos/src-tauri/src/coordinator.rs', import.meta.url), 'utf-8')
 ).replace(/\r\n/g, '\n');
 
 function extractBalancedBlock(source, openBrace) {
@@ -227,7 +231,7 @@ const setCardHitTestModeRs = extractFn(coordinatorHostRs, 'set_card_hit_test_mod
 const restoreCapsuleHitTestModeRs = extractFn(coordinatorHostRs, 'restore_capsule_hit_test_mode');
 assertMatch(
   setCardHitTestModeRs,
-  /hit_test_mode[\s\S]*?store\(HIT_TEST_MODE_CARD, Ordering::SeqCst\)[\s\S]*?window\.set_ignore_cursor_events\(false\)[\s\S]*?cursor_passthrough[\s\S]*?store\(false, Ordering::SeqCst\)[\s\S]*?configure_card_hit_test/,
+  /hit_test_mode[\s\S]*?store\(HIT_TEST_MODE_CARD, Ordering::SeqCst\)[\s\S]*?window\.set_ignore_cursor_events\(false\)[\s\S]*?cursor_passthrough[\s\S]*?store\(false, Ordering::SeqCst\)[\s\S]*?sync_capsule_mirrors/,
   'card mode must make the shared window interactive and keep its host-owned hit-test cache in sync',
 );
 assertMatch(
@@ -245,7 +249,7 @@ const positionCapsuleRs = extractFn(
   libRs,
   'position_capsule_bottom_center_with_style_and_transcript',
 );
-const macosPositionCapsuleRs = extractCfgBlock(positionCapsuleRs, 'macos');
+const macosPositionCapsuleRs = positionCapsuleRs;
 assertMatch(
   macosPositionCapsuleRs,
   /window\.set_size[\s\S]*?window\.set_position/,

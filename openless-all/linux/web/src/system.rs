@@ -384,7 +384,7 @@ mod tests {
             openless_core::OpenLessBackend::new(
                 openless_core::BackendConfig {
                     data_dir: directory.clone(),
-                    ..Default::default()
+                    ..openless_core::BackendConfig::for_profile(openless_linux_host::default_linux_platform_profile())
                 },
                 openless_core::BackendDependencies::unsupported(),
             )

@@ -1,12 +1,11 @@
 import { access, constants, readdir, readFile } from 'node:fs/promises';
-import { basename, extname, join } from 'node:path';
+import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Tauri no longer ships a Linux desktop target. Its compile_error! guard in
 // src-tauri/src/lib.rs intentionally rejects accidental Linux builds.
 // The separate Linux web host runs the shared React UI through Qt or GTK.
 // Shared UI may use host and capability helpers; i18n can name Linux directly.
-const tauriSrc = fileURLToPath(new URL('../src-tauri/src', import.meta.url));
 const reactSrc = fileURLToPath(new URL('../src', import.meta.url));
 const failures = [];
 
@@ -24,51 +23,45 @@ async function collect(dir, extensions, { skip = () => false } = {}) {
 }
 
 // ── 1. Rust: no Linux cfg branches beyond the compile_error! guard ──────────
-const rustFiles = await collect(tauriSrc, new Set(['.rs']));
-for (const file of rustFiles) {
-  const source = await readFile(file, 'utf8');
-  const lines = source.split('\n');
-  lines.forEach((line, index) => {
-    const normalized = line.trim();
-    if (!normalized.includes('target_os = "linux"')) return;
-    const isGuard =
-      basename(file) === 'lib.rs' &&
-      /^#\[cfg\(target_os = "linux"\)\]$/.test(normalized) &&
-      lines.slice(index, index + 3).some((entry) => entry.includes('compile_error!'));
-    if (!isGuard) failures.push(`${file}:${index + 1}: Linux cfg branch`);
-  });
-  if (/#!?\[cfg_attr\(target_os = "linux"/.test(source)) {
-    failures.push(`${file}: still suppresses dead code with a Linux cfg_attr`);
+let rustFiles = 0;
+for (const platform of ['macos', 'windows']) {
+  const host = new URL(`../../${platform}/src-tauri/`, import.meta.url);
+  for (const file of await collect(fileURLToPath(new URL('src', host)), new Set(['.rs']))) {
+    rustFiles += 1;
+    if (/target_os\s*=\s*"linux"/.test(await readFile(file, 'utf8'))) {
+      failures.push(`${file}: Linux cfg branch`);
+    }
   }
-}
-
-// ── 2. Cargo manifest: no Linux target deps, no Linux-only patch ─────────────
-const manifest = await readFile(new URL('../src-tauri/Cargo.toml', import.meta.url), 'utf8');
-if (/\[target\..*cfg\(target_os = "linux"\)/.test(manifest)) {
-  failures.push('src-tauri/Cargo.toml: declares a Linux target dependency table');
-}
-for (const forbidden of ['wayland-scanner', 'linux-native-sync-persistent']) {
-  if (manifest.includes(forbidden)) {
-    failures.push(`src-tauri/Cargo.toml: still references ${forbidden}`);
+  const manifest = await readFile(new URL('Cargo.toml', host), 'utf8');
+  if (/\[target\..*cfg\(target_os\s*=\s*"linux"\)/.test(manifest)) {
+    failures.push(`${platform}: declares a Linux target dependency table`);
   }
-}
-// Allow only the Windows target ownership patch, not the retired Linux stack.
-let inPatch = false;
-const patchEntries = [];
-for (const raw of manifest.split('\n')) {
-  const line = raw.trim();
-  if (line.startsWith('[')) inPatch = line === '[patch.crates-io]';
-  else if (inPatch && line && !line.startsWith('#')) patchEntries.push(line);
-}
-if (
-  patchEntries.length !== 1 ||
-  patchEntries[0] !== 'tauri-runtime-wry = { path = "vendor/tauri-runtime-wry" }'
-) {
-  failures.push('src-tauri/Cargo.toml: unapproved crates.io patch');
+  for (const forbidden of ['wayland-scanner', 'linux-native-sync-persistent']) {
+    if (manifest.includes(forbidden)) failures.push(`${platform}: still references ${forbidden}`);
+  }
+  const patchEntries = (manifest.split('[patch.crates-io]')[1] ?? '')
+    .split(/^\[/m)[0]
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'));
+  if (
+    patchEntries.join('\n') !==
+    'tauri-runtime-wry = { path = "../../app/vendor/tauri-runtime-wry" }'
+  ) {
+    failures.push(`${platform}: unapproved crates.io patch`);
+  }
+  const libSource = await readFile(new URL('src/lib.rs', host), 'utf8');
+  if (
+    !new RegExp(`#\\[cfg\\(not\\(target_os = "${platform}"\\)\\)\\]\\s*compile_error!\\(`).test(
+      libSource,
+    )
+  ) {
+    failures.push(`${platform}: the native target compile_error! guard is missing`);
+  }
 }
 try {
-  await access(new URL('../src-tauri/vendor/wayland-scanner', import.meta.url), constants.F_OK);
-  failures.push('src-tauri/vendor/wayland-scanner: Linux-only vendored patch is still present');
+  await access(new URL('../vendor/wayland-scanner', import.meta.url), constants.F_OK);
+  failures.push('vendor/wayland-scanner: Linux-only vendored patch is still present');
 } catch {
   // absent, as expected
 }
@@ -102,16 +95,10 @@ for (const file of reactFiles) {
   }
 }
 
-// ── 4. The guard itself must stay meaningful ────────────────────────────────
-const libSource = await readFile(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
-if (!/compile_error!\(\s*"Tauri 版已不再支持 Linux 桌面/.test(libSource)) {
-  failures.push('src-tauri/src/lib.rs: the Linux compile_error! guard is missing');
-}
-
 if (failures.length) {
   throw new Error(`Tauri Linux-free contract failed:\n${failures.join('\n')}`);
 }
 
 console.log(
-  `tauri-linux-free-contract.test.mjs passed (${rustFiles.length} rust files, ${reactFiles.length} react files)`,
+  `tauri-linux-free-contract.test.mjs passed (${rustFiles} rust files, ${reactFiles.length} react files)`,
 );

@@ -134,7 +134,7 @@ export const de: typeof zhCN = {
     cancelRequested: 'Abbruch angefordert. Der Vorgang wird beendet.',
     done: 'Synchronisierungseinstellungen aktualisiert.',
     restored: 'Cloud-Daten wiederhergestellt. Gerätespezifische Einstellungen prüfen.',
-    retryAfter: 'In {{seconds}} Sekunden erneut versuchen.',
+    retryAfter: 'In {{seconds}} Sekunden erneut versuchen.',
     passwordWarning:
       'Bewahre dein Sync-Passwort sicher auf. Es ist nicht wiederherstellbar; bei Verlust können Cloud-Daten unlesbar werden.',
     consentTitle: 'Ende-zu-Ende-verschlüsselte Synchronisierung aktivieren',
@@ -430,8 +430,8 @@ export const de: typeof zhCN = {
     title: 'Nachfragen',
     headerHint: 'Jederzeit fragen',
     thinking: 'Denkt nach…',
-    thoughtLive: 'Denkt nach ({{seconds}} s)',
-    thoughtDone: 'Nachgedacht ({{seconds}} s)',
+    thoughtLive: 'Denkt nach ({{seconds}} s)',
+    thoughtDone: 'Nachgedacht ({{seconds}} s)',
     stop: 'Stopp',
     error: 'Ein Fehler ist aufgetreten. Versuche es erneut.',
     errorRetry: 'Erneut versuchen',
@@ -918,7 +918,7 @@ export const de: typeof zhCN = {
       packsLoadFailed: 'Stilpakete konnten nicht geladen werden: {{err}}',
       failed: 'Erneute Überarbeitung fehlgeschlagen: {{err}}',
       timeout:
-        'Der aktuelle LLM-Dienst hat nicht innerhalb von 30 Sekunden geantwortet. Wähle einen schnelleren Dienst oder versuche es später erneut. Bei kostenlosen Modellangeboten entstehen häufig Wartezeiten.',
+        'Der aktuelle LLM-Dienst hat nicht innerhalb von 30 Sekunden geantwortet. Wähle einen schnelleren Dienst oder versuche es später erneut. Bei kostenlosen Modellangeboten entstehen häufig Wartezeiten.',
       resultTitle: 'Ergebnis von {{name}}',
       retryResultTitle: 'Ergebnis des erneuten Versuchs',
       empty: '(das Modell hat ein leeres Ergebnis zurückgegeben)',
@@ -1075,7 +1075,7 @@ export const de: typeof zhCN = {
       uploadIcon: 'SVG-Symbol für {{name}} hochladen',
       resetIcon: 'Standardsymbol wiederherstellen',
       iconSaved: 'Symbol gespeichert',
-      iconInvalid: 'Wähle ein gültiges SVG-Symbol ohne externe Ressourcen (bis 256 KB).',
+      iconInvalid: 'Wähle ein gültiges SVG-Symbol ohne externe Ressourcen (bis 256 KB).',
       iconSaveFailed: 'Das Symbol konnte nicht gespeichert werden. Versuche es erneut.',
       selectionListTitle: 'Stile für ausgewählten Text',
       selectionListDesc:
@@ -1457,14 +1457,14 @@ export const de: typeof zhCN = {
         'Nur Windows: bevorzugt beim Textcursor oder Eingabefeld; andernfalls unten rechts auf dem ursprünglichen Eingabebildschirm. Die feste Position nutzt immer dessen Arbeitsbereich.',
       observationSeconds: 'Beobachtungsdauer',
       observationSecondsHint:
-        'Das aktuelle Eingabefeld nach dem Diktat höchstens 10–60 Sekunden beobachten.',
+        'Das aktuelle Eingabefeld nach dem Diktat höchstens 10–60 Sekunden beobachten.',
       suggestionSeconds: 'Anzeigedauer der Vorschläge',
       suggestionSecondsHint:
-        'Unbestätigte Vorschläge verfallen nach 5–60 Sekunden ohne Wörterbucheintrag.',
+        'Unbestätigte Vorschläge verfallen nach 5–60 Sekunden ohne Wörterbucheintrag.',
       maxPhraseChars: 'Maximale Wortlänge',
       maxPhraseCharsHint:
         'Original und Ersatz in automatischen Vorschlägen auf 2–32 Zeichen begrenzen. Manuelle Einträge bleiben unverändert.',
-      seconds: '{{count}} s',
+      seconds: '{{count}} s',
       characters: '{{count}} Zeichen',
       reset: 'Parameter zurücksetzen',
       saveError: 'Speichern fehlgeschlagen. Bitte erneut versuchen.',
@@ -1574,7 +1574,7 @@ export const de: typeof zhCN = {
       lowLatencyDictationLabel: 'Aufnahme mit niedriger Latenz',
       linuxEarlyCaptureDesc: 'Öffnet das Mikrofon beim Drücken des Tastenkürzels. Bis zum Aufnahmestart bleiben Audiodaten nur im Arbeitsspeicher und werden beim Abbruch verworfen. Im Leerlauf bleibt das Mikrofon aus.',
       lowLatencyDictationDesc:
-        'Hält einen Mikrofonstream bereit und bewahrt bis zu 500 ms im Speicher, damit Sprache direkt nach dem Kurzbefehl seltener verloren geht. Vor der Bestätigung wird Audio weder gespeichert noch hochgeladen; der Stromverbrauch steigt und die Mikrofonanzeige bleibt aktiv.',
+        'Hält einen Mikrofonstream bereit und bewahrt bis zu 500 ms im Speicher, damit Sprache direkt nach dem Kurzbefehl seltener verloren geht. Vor der Bestätigung wird Audio weder gespeichert noch hochgeladen; der Stromverbrauch steigt und die Mikrofonanzeige bleibt aktiv.',
       dsp: {
         aec: 'System echo cancellation',
         systemNoise: 'System noise suppression',
@@ -1584,8 +1584,9 @@ export const de: typeof zhCN = {
           'Echounterdrückung, Rauschunterdrückung und automatische Verstärkung des Geräts nutzen.',
         effectsActive: 'System effects are active for this recording.',
         spectrum: 'Input / processed spectrum',
-        spectrumHint: 'Das Aufnahmespektrum vor und nach der Verarbeitung vergleichen.',
-        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
+        spectrumHint:
+          'Das Aufnahmespektrum vor und nach der Verarbeitung vergleichen.',
+        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
         spectrumWaiting: 'Warten auf Aufnahme',
         presets: 'Equalizer presets',
         choosePreset: 'Choose a preset',
@@ -1980,12 +1981,12 @@ export const de: typeof zhCN = {
       xfyunAppIdLabel: 'AppID',
       xfyunApiKeyLabel: 'API-Schlüssel',
       xfyunNote:
-        'AppID und API-Schlüssel findest du auf der Dienstseite „Realtime ASR“ der iFlytek Open Platform. Audioformat: 16 kHz / 16 Bit / Mono-PCM. Die Standard-API hat keinen Begriffsparameter; persönliche Begriffe werden in der iFlytek-Konsole eingerichtet. Standardsprache ist Mandarin-Chinesisch.',
+        'AppID und API-Schlüssel findest du auf der Dienstseite „Realtime ASR“ der iFlytek Open Platform. Audioformat: 16 kHz / 16 Bit / Mono-PCM. Die Standard-API hat keinen Begriffsparameter; persönliche Begriffe werden in der iFlytek-Konsole eingerichtet. Standardsprache ist Mandarin-Chinesisch.',
       tencentCloudAppIdLabel: 'Tencent Cloud AppID',
       tencentCloudSecretIdLabel: 'SecretID',
       tencentCloudSecretKeyLabel: 'SecretKey',
       tencentCloudNote:
-        'Verwendet die Zugangsdaten der Tencent-Cloud-Spracherkennung. Das Standardmodell Hy-ASR-3.0-preview unterstützt Chinesisch, Englisch und 20 Dialekte; Preview nimmt nur Mono-PCM mit 16 kHz bis 60 Sekunden an und unterstützt noch keinen Kontext oder Hotword-Boosting.',
+        'Verwendet die Zugangsdaten der Tencent-Cloud-Spracherkennung. Das Standardmodell Hy-ASR-3.0-preview unterstützt Chinesisch, Englisch und 20 Dialekte; Preview nimmt nur Mono-PCM mit 16 kHz bis 60 Sekunden an und unterstützt noch keinen Kontext oder Hotword-Boosting.',
       tencentTokenHubNote:
         'Es werden nur aktuell verfügbare Sprachmodelle angezeigt. Einige Modelle nutzen immer Reasoning; das Ausschalten von Reasoning behält das feste Verhalten des jeweiligen Modells bei.',
       localAsrActiveNotice:
@@ -2844,7 +2845,7 @@ export const de: typeof zhCN = {
     foundryPrepareModelSkipped: 'Modell bereits heruntergeladen; Download übersprungen',
     foundryPrepareDone: 'Fertig',
     foundryPrepareWaiting: 'Wartet',
-    foundryApproxSizeMb: 'ca. {{mb}} MB',
+    foundryApproxSizeMb: 'ca. {{mb}} MB',
     foundryLanguageLabel: 'Erkennungssprache',
     foundryLanguageAuto: 'Automatisch',
     foundryLanguageZh: 'Chinesisch zh',

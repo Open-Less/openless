@@ -12,19 +12,29 @@ function assertMatch(source, pattern, name) {
   }
 }
 
-const raw = await readFile(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf-8');
+const raw = await readFile(
+  new URL('../../windows/src-tauri/tauri.conf.json', import.meta.url),
+  'utf-8',
+);
 const config = JSON.parse(raw);
 const windowsConfig = JSON.parse(
-  await readFile(new URL('../src-tauri/tauri.windows.conf.json', import.meta.url), 'utf-8'),
+  await readFile(new URL('../../windows/src-tauri/tauri.conf.json', import.meta.url), 'utf-8'),
 );
 // Tauri's JSON Merge Patch replaces arrays instead of merging windows by label.
 const windows = windowsConfig.app?.windows ?? config.app.windows;
 const capsuleWindow = windows.find((window) => window.label === 'capsule');
 const capsuleRailWindow = windows.find((window) => window.label === 'capsule-rail');
 const mainWindow = config.app.windows.find((window) => window.label === 'main');
-const libRs = await readFile(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf-8');
+const macConfig = JSON.parse(
+  await readFile(new URL('../../macos/src-tauri/tauri.conf.json', import.meta.url), 'utf8'),
+);
+const macMainWindow = macConfig.app.windows.find((window) => window.label === 'main');
+const libRs = await readFile(
+  new URL('../../windows/src-tauri/src/lib.rs', import.meta.url),
+  'utf-8',
+);
 const dictationRs = await readFile(
-  new URL('../src-tauri/src/commands/dictation.rs', import.meta.url),
+  new URL('../../windows/src-tauri/src/commands/dictation.rs', import.meta.url),
   'utf-8',
 );
 const sharedTypesRs = await readFile(
@@ -34,27 +44,33 @@ const sharedTypesRs = await readFile(
 // Contract check over the union of the capsule subsystem compiled into the binary; native
 // window manipulation belongs to the explicit Tauri Host.
 const capsuleHitTestRs = await readFile(
-  new URL('../src-tauri/src/capsule_hit_test.rs', import.meta.url),
+  new URL('../../windows/src-tauri/src/capsule_hit_test.rs', import.meta.url),
   'utf-8',
 );
 const coordinatorRs =
-  (await readFile(new URL('../src-tauri/src/coordinator.rs', import.meta.url), 'utf-8')) +
-  '\n' +
   (await readFile(
-    new URL('../src-tauri/src/coordinator/capsule_focus.rs', import.meta.url),
+    new URL('../../windows/src-tauri/src/coordinator.rs', import.meta.url),
     'utf-8',
   )) +
   '\n' +
-  (await readFile(new URL('../src-tauri/src/capsule_snapshot.rs', import.meta.url), 'utf-8')) +
+  (await readFile(
+    new URL('../../windows/src-tauri/src/coordinator/capsule_focus.rs', import.meta.url),
+    'utf-8',
+  )) +
   '\n' +
   (await readFile(
-    new URL('../src-tauri/src/tauri_coordinator_host.rs', import.meta.url),
+    new URL('../crates/openless-tauri-shared/src/capsule/capsule_snapshot.rs', import.meta.url),
+    'utf-8',
+  )) +
+  '\n' +
+  (await readFile(
+    new URL('../../windows/src-tauri/src/tauri_coordinator_host.rs', import.meta.url),
     'utf-8',
   )) +
   '\n' +
   capsuleHitTestRs;
 const tauriEventsRs = await readFile(
-  new URL('../src-tauri/src/tauri_events.rs', import.meta.url),
+  new URL('../../windows/src-tauri/src/tauri_events.rs', import.meta.url),
   'utf-8',
 );
 const captureForegroundMonitor =
@@ -130,12 +146,17 @@ assertEqual(capsuleRailWindow.focus, false, 'capsule rail should never take focu
 assertEqual(capsuleRailWindow.skipTaskbar, true, 'capsule rail should stay out of the taskbar');
 assertEqual(capsuleRailWindow.url, 'index.html?window=capsule-rail&os=win', 'capsule rail route');
 assertEqual(
-  config.app.windows.some((window) => window.label === 'capsule-rail'),
+  JSON.parse(
+    await readFile(new URL('../../macos/src-tauri/tauri.conf.json', import.meta.url), 'utf8'),
+  ).app.windows.some((window) => window.label === 'capsule-rail'),
   false,
   'the Windows-only rail should not create unused webviews on other platforms',
 );
 const railCapability = JSON.parse(
-  await readFile(new URL('../src-tauri/capabilities/capsule-rail.json', import.meta.url), 'utf-8'),
+  await readFile(
+    new URL('../../windows/src-tauri/capabilities/capsule-rail.json', import.meta.url),
+    'utf-8',
+  ),
 );
 assertEqual(
   railCapability.platforms.includes('windows'),
@@ -182,8 +203,11 @@ assertMatch(
 );
 
 assertMatch(
-  coordinatorRs,
-  /#\[cfg\(target_os = "macos"\)\][\s\S]*?orderFrontRegardless/,
+  await readFile(
+    new URL('../../macos/src-tauri/src/tauri_coordinator_host.rs', import.meta.url),
+    'utf8',
+  ),
+  /fn show_capsule_window_no_activate[\s\S]*?orderFrontRegardless/,
   'macOS capsule should show without taking the key window',
 );
 
@@ -212,23 +236,29 @@ assertMatch(
   /const MAC_TITLEBAR_HEIGHT = 44;/,
   'macOS drag region should reserve the native traffic-light area',
 );
-assertEqual(mainWindow.trafficLightPosition.x, 16, 'traffic lights should have a 16px left inset');
+assertEqual(
+  macMainWindow.trafficLightPosition.x,
+  16,
+  'traffic lights should have a 16px left inset',
+);
 // In tao's inset_traffic_lights, y only scales the title-bar container (slope 1), so the
 // visual top inset ≈ y-14; with left=16 the measured left inset is 21.5px, and y=26 makes
 // the top inset equal (x==y does not).
 assertEqual(
-  mainWindow.trafficLightPosition.y,
+  macMainWindow.trafficLightPosition.y,
   26,
   'traffic lights should have an equal visual top inset',
 );
-assertEqual(mainWindow.width, 1400, 'main window should use the reviewed default width');
-assertEqual(mainWindow.height, 900, 'main window should use the reviewed default height');
+assertEqual(macMainWindow.width, 1400, 'main window should use the reviewed default width');
+assertEqual(macMainWindow.height, 900, 'main window should use the reviewed default height');
+assertEqual(mainWindow.width, 1240, 'Windows default width');
+assertEqual(mainWindow.height, 800, 'Windows default height');
 assertEqual(mainWindow.minWidth, 980, 'main window should preserve its minimum width');
 assertEqual(mainWindow.minHeight, 640, 'main window should preserve its minimum height');
-assertEqual(mainWindow.preventOverflow, true, 'initial main window should fit the work area');
+assertEqual(macMainWindow.preventOverflow, true, 'initial main window should fit the work area');
 assertEqual(mainWindow.resizable, true, 'users should still be able to resize the main window');
 assertMatch(
-  libRs,
+  await readFile(new URL('../../macos/src-tauri/src/lib.rs', import.meta.url), 'utf8'),
   /show_main_window[\s\S]*?set_focus\(\)/,
   'macOS main window should rely on native traffic lights instead of manually moving standardWindowButton frames',
 );
@@ -398,13 +428,13 @@ if (capsuleTsx.slice(conditionalReturn).includes('useEffect(')) {
 
 assertMatch(
   libRs,
-  /fn capsule_window_bounds_for_style_with_transcript_and_translation\([\s\S]*?types::CapsuleStyle::Typeless => 206\.0,[\s\S]*?types::CapsuleStyle::Siri \| types::CapsuleStyle::Classic => 460\.0,[\s\S]*?types::CapsuleStyle::Siri => \{[\s\S]*?228\.0[\s\S]*?180\.0[\s\S]*?types::CapsuleStyle::Classic => \{[\s\S]*?172\.0[\s\S]*?100\.0[\s\S]*?types::CapsuleStyle::Typeless => \{[\s\S]*?65\.0[\s\S]*?57\.0[\s\S]*?bottom_inset: 0\.0,/,
+  /fn capsule_window_bounds_for_style_with_transcript_and_translation\([\s\S]*?types::CapsuleStyle::Typeless => 206\.0,[\s\S]*?types::CapsuleStyle::Siri \| types::CapsuleStyle::Classic => 460\.0,[\s\S]*?types::CapsuleStyle::Siri => \{[\s\S]*?228\.0[\s\S]*?180\.0[\s\S]*?types::CapsuleStyle::Classic => 172\.0,[\s\S]*?types::CapsuleStyle::Typeless => \{[\s\S]*?65\.0[\s\S]*?57\.0[\s\S]*?bottom_inset: 0\.0,/,
   'native capsule bounds should match the frontend dimensions including the translation row',
 );
 
 assertMatch(
   coordinatorRs,
-  /transcript_visible: AtomicBool[\s\S]*?set_transcript_visible\([\s\S]*?position_capsule_bottom_center_with_style_and_transcript/,
+  /transcript_visible: AtomicBool[\s\S]*?set_transcript_visible\([\s\S]*?maybe_position_capsule_bottom_center/,
   'capsule hit area should track whether the transcript rail is visible',
 );
 assertMatch(
@@ -466,7 +496,7 @@ assertMatch(
 );
 if (
   /capsule_window_bounds\(false\)|position_capsule_bottom_center\(false\)/.test(
-    await readFile(new URL('../src-tauri/src/coordinator.rs', import.meta.url), 'utf-8'),
+    await readFile(new URL('../../windows/src-tauri/src/coordinator.rs', import.meta.url), 'utf-8'),
   )
 ) {
   throw new Error('card dismissal must not restore a hard-coded capsule geometry');

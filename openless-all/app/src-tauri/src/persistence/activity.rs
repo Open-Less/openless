@@ -17,7 +17,10 @@ impl ActivityStore {
         ensure_dir(&dir)?;
         Ok(Self {
             inner: Arc::new(
-                openless_core::ActivityStore::at_data_dir(dir).map_err(anyhow::Error::new)?,
+                openless_core::ActivityStore::at_data_dir_with_apps_file(
+                    dir,
+                    crate::build_identity::platform_profile().activity_apps_file,
+                ).map_err(anyhow::Error::new)?,
             ),
         })
     }

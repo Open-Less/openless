@@ -51,25 +51,25 @@ const [
   read('src/lib/ipc/remote-server.ts'),
   read('src/features/remote-input/useRemoteInputStatus.ts'),
   read('src/lib/ipc/selection-voice-preview.ts'),
-  read('src-tauri/src/commands/remote_input.rs'),
-  read('src-tauri/src/tauri_events.rs'),
-  read('src-tauri/src/commands/qa.rs'),
-  read('src-tauri/src/remote_server/mod.rs'),
+  read('../macos/src-tauri/src/commands/remote_input.rs'),
+  read('../macos/src-tauri/src/tauri_events.rs'),
+  read('../macos/src-tauri/src/commands/qa.rs'),
+  read('../macos/src-tauri/src/remote_server/mod.rs'),
   read('crates/openless-core/src/remote_input_service.rs'),
-  read('src-tauri/src/coordinator.rs'),
-  read('src-tauri/src/coordinator/dictation_core.rs'),
-  read('src-tauri/src/coordinator/capsule_focus.rs'),
-  read('src-tauri/src/coordinator/hotkey_loops.rs'),
-  read('src-tauri/src/tauri_coordinator_host.rs'),
-  read('src-tauri/src/core_adapters.rs'),
-  read('src-tauri/src/commands/providers.rs'),
+  read('../macos/src-tauri/src/coordinator.rs'),
+  read('../macos/src-tauri/src/coordinator/dictation_core.rs'),
+  read('../macos/src-tauri/src/coordinator/capsule_focus.rs'),
+  read('../macos/src-tauri/src/coordinator/hotkey_loops.rs'),
+  read('../macos/src-tauri/src/tauri_coordinator_host.rs'),
+  read('../macos/src-tauri/src/core_adapters.rs'),
+  read('../macos/src-tauri/src/commands/providers.rs'),
   read('crates/openless-core/src/qa_service.rs'),
   read('crates/openless-core/src/selection_voice_service.rs'),
   read('crates/openless-core/src/api.rs'),
-  read('src-tauri/src/qa_adapter.rs'),
-  read('src-tauri/src/coordinator/selection_voice_session.rs'),
-  read('src-tauri/src/commands/dictionary.rs'),
-  read('src-tauri/src/commands/style_packs.rs'),
+  read('../macos/src-tauri/src/qa_adapter.rs'),
+  read('../windows/src-tauri/src/coordinator/selection_voice_session.rs'),
+  read('../macos/src-tauri/src/commands/dictionary.rs'),
+  read('../macos/src-tauri/src/commands/style_packs.rs'),
   read('src-tauri/src/android/native_bridge.rs'),
   read('../android/kotlin/OpenLessNative.kt'),
   read('../android/kotlin/OpenLessOverlayService.kt'),
@@ -77,11 +77,11 @@ const [
   read('src/features/providers/ProvidersSection.tsx'),
   read('src/features/providers/ChannelList.tsx'),
   read('src/features/providers/labels.ts'),
-  read('src-tauri/src/commands/history.rs'),
-  read('src-tauri/src/commands/history_retranscription.rs'),
-  read('src-tauri/src/commands/credentials.rs'),
-  read('src-tauri/src/persistence/credentials.rs'),
-  read('src-tauri/src/host_document/macos.rs'),
+  read('../macos/src-tauri/src/commands/history.rs'),
+  read('crates/openless-core/src/history_retranscription.rs'),
+  read('../macos/src-tauri/src/commands/credentials.rs'),
+  read('../macos/src-tauri/src/persistence/credentials.rs'),
+  read('../macos/src-tauri/src/host_document/macos.rs'),
   read('../linux/host/src/fcitx5.rs'),
   Promise.all([
     read('src/features/local-asr/index.tsx'),
@@ -405,7 +405,7 @@ for (const mode of ['Hold', 'Toggle', 'Auto']) {
 // The trailing, explicitly test-only fixture configures HotkeyMode to exercise
 // the real Core path. The shipping adapter must still contain no mode policy.
 const selectionVoiceProduction = selectionVoiceCoordinator.replace(
-  /\n#\[cfg\(all\(test, target_os = "windows"\)\)\]\r?\nmod tests \{[^]*\n\}\s*$/,
+  /\n#\[cfg\(test\)\]\r?\nmod tests \{[^]*\n\}\s*$/,
   '',
 );
 assert.doesNotMatch(
@@ -454,7 +454,7 @@ assert.match(
   'the QA adapter must expose the narrow opaque-target host seam',
 );
 
-const invokeHandlers = await read('src-tauri/src/lib.rs');
+const invokeHandlers = await read('../macos/src-tauri/src/lib.rs');
 const accessibilityVocabulary = await read('../android/kotlin/OpenLessAccessibilityService.kt');
 const vocabularyReceiver = await read('../android/kotlin/OpenLessVocabularyReceiver.kt');
 const androidManifestGenerator = await read(
@@ -475,10 +475,16 @@ assert.match(
   /android:name="\.OpenLessVocabularyReceiver"\s+android:exported="false"/,
   'vocabulary IPC must be private and run in the default main process',
 );
-for (const platform of ['desktop', 'mobile']) {
-  const macro = invokeHandlers
-    .split(`macro_rules! app_invoke_handler_${platform}`)[1]
-    ?.split('\n}')[0];
+for (const [platform, macro] of [
+  ['macos', invokeHandlers],
+  ['windows', await read('../windows/src-tauri/src/lib.rs')],
+  [
+    'android',
+    (await read('src-tauri/src/lib.rs'))
+      .split('macro_rules! app_invoke_handler_mobile')[1]
+      ?.split('\n}')[0],
+  ],
+]) {
   assert.match(
     macro ?? '',
     /commands::add_learned_vocab\s*,/,
@@ -586,7 +592,7 @@ assert.doesNotMatch(
 );
 assert.match(
   historyCommand,
-  /#\[path = "history_retranscription\.rs"\]\s*mod retranscription;/,
+  /use openless_core::history_retranscription as retranscription;/,
   'the history command must load its production retranscription implementation',
 );
 assert.match(
@@ -596,7 +602,7 @@ assert.match(
 );
 assert.match(
   historyRetranscription,
-  /pub\(super\) async fn retranscribe_recording_with_path\(\s*core: &openless_core::OpenLessBackend,/,
+  /pub async fn retranscribe_recording_with_path\(\s*core: &crate::OpenLessBackend,/,
   'the extracted implementation must receive the same shared Core backend',
 );
 assert.match(
@@ -660,13 +666,13 @@ assert.doesNotMatch(
   'enabling a channel must not initialize local inference or download anything',
 );
 assert.match(
-  coreAdapters,
+  await read('../windows/src-tauri/src/core_adapters.rs'),
   /fn preload_lease\([^]*?preload_for_lease\(\s*lease\.target,\s*model_dir,\s*provider_type,\s*Some\(lease\.generation\),?\s*\)/,
   'the Tauri native cache must receive the Core activation generation',
 );
 assert.match(
   coreAdapters,
-  /LocalAsrRuntime::Generic => \{\s*let loaded: Option<String> = None;[^]*?available: false/,
+  /fn runtime_status[^]*?available: false,\s*loaded: false,[^]*?model_id: None/,
   'retired macOS runtime status must be file-only and unavailable',
 );
 assert.doesNotMatch(coreAdapters, /qwen_cache|whisper_cache|LocalQwenEngine|AppleSpeechAsr/);
@@ -768,7 +774,7 @@ const styleIpc = await read('src/lib/ipc/dictation.ts');
 const hotkeyIpc = await read('src/lib/ipc/hotkeys.ts');
 const sharedTypes = await read('crates/openless-core/src/shared_types.rs');
 const styleContext = await read('crates/openless-core/src/dictation_context.rs');
-const styleCommand = await read('src-tauri/src/commands/dictation.rs');
+const styleCommand = await read('../macos/src-tauri/src/commands/dictation.rs');
 const mockSettings = await read('src/lib/ipc/mock-data.ts');
 for (const field of ['skipAutoStyleHotkey', 'skipAutoStylePickerEnabled']) {
   assert.ok(types.includes(field), `frontend preferences must declare ${field}`);
@@ -798,7 +804,7 @@ for (const field of ['skip_auto_style', 'style_pack_id', 'style_pack_name']) {
   assert.ok(sharedTypes.includes(`pub ${field}:`), `capsule must expose ${field}`);
 }
 assert.match(coordinatorHotkeys, /set_skip_auto_style_source/);
-const restoreHotkeys = await read('src-tauri/src/coordinator/restore_runtime.rs');
+const restoreHotkeys = await read('../macos/src-tauri/src/coordinator/restore_runtime.rs');
 assert.match(restoreHotkeys, /inner\.skip_auto_style_hotkey\.lock\(\)\.take\(\)/);
 assert.match(
   restoreHotkeys,
@@ -806,7 +812,10 @@ assert.match(
   'absolute restore and journal rollback must install the target style binding',
 );
 assert.match(coordinatorHotkeys, /handle_skip_auto_style_hotkey\(&inner, context\.session_id\)/);
-assert.match(styleCommand, /set_capsule_picker_menu_impl\(window, coord, session_id, open, true, request_id, menu_id\)/);
+assert.match(
+  styleCommand,
+  /set_capsule_picker_menu_impl\(window, coord, session_id, open, true, request_id, menu_id\)/,
+);
 assert.match(
   styleCommand,
   /set_capsule_picker_menu_impl\(window, coord, session_id, open, false, None, None\)/,

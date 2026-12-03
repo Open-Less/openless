@@ -134,7 +134,7 @@ export const es: typeof zhCN = {
     cancelRequested: 'Cancelación solicitada. Esperando a que termine la tarea.',
     done: 'Configuración de sincronización actualizada.',
     restored: 'Datos restaurados. Revisa los ajustes específicos de este dispositivo.',
-    retryAfter: 'Inténtalo de nuevo en {{seconds}} segundos.',
+    retryAfter: 'Inténtalo de nuevo en {{seconds}} segundos.',
     passwordWarning:
       'Guarda tu contraseña. No se puede recuperar; perderla puede impedir leer los datos de la nube.',
     consentTitle: 'Activar sincronización cifrada de extremo a extremo',
@@ -428,8 +428,8 @@ export const es: typeof zhCN = {
     title: 'Preguntar',
     headerHint: 'Pregunta cuando quieras',
     thinking: 'Pensando…',
-    thoughtLive: 'Pensando ({{seconds}} s)',
-    thoughtDone: 'Pensado durante {{seconds}} s',
+    thoughtLive: 'Pensando ({{seconds}} s)',
+    thoughtDone: 'Pensado durante {{seconds}} s',
     stop: 'Detener',
     error: 'Se ha producido un error. Inténtalo de nuevo.',
     errorRetry: 'Reintentar',
@@ -779,7 +779,7 @@ export const es: typeof zhCN = {
       last7Days: 'Últimos 7 días',
       last30Days: 'Últimos 30 días',
       dailyAverage: '{{value}} / día',
-      minutes: '{{value}} min',
+      minutes: '{{value}} min',
       hoursMinutes: '{{hours}}\u00a0h {{minutes}}\u00a0min',
     },
     metricName: {
@@ -914,7 +914,7 @@ export const es: typeof zhCN = {
       packsLoadFailed: 'No se pudieron cargar los paquetes de estilos: {{err}}',
       failed: 'No se pudo volver a mejorar el texto: {{err}}',
       timeout:
-        'El proveedor LLM actual no respondió en 30 segundos. Prueba un proveedor más rápido o inténtalo más tarde; los modelos gratuitos suelen tener cola de espera.',
+        'El proveedor LLM actual no respondió en 30 segundos. Prueba un proveedor más rápido o inténtalo más tarde; los modelos gratuitos suelen tener cola de espera.',
       resultTitle: 'Resultado de {{name}}',
       retryResultTitle: 'Resultado del nuevo intento',
       empty: '(el modelo devolvió un resultado vacío)',
@@ -1070,7 +1070,7 @@ export const es: typeof zhCN = {
       uploadIcon: 'Subir un icono SVG para {{name}}',
       resetIcon: 'Restaurar icono predeterminado',
       iconSaved: 'Icono guardado',
-      iconInvalid: 'Elige un icono SVG válido sin recursos externos (hasta 256 KB).',
+      iconInvalid: 'Elige un icono SVG válido sin recursos externos (hasta 256 KB).',
       iconSaveFailed: 'No se pudo guardar el icono. Inténtalo de nuevo.',
       selectionListTitle: 'Estilos para el texto seleccionado',
       selectionListDesc:
@@ -1450,14 +1450,14 @@ export const es: typeof zhCN = {
         'Solo Windows: cerca del cursor de texto o del campo; si no es posible, abajo a la derecha en la pantalla de entrada original. La posición fija siempre usa el área de trabajo de esa pantalla.',
       observationSeconds: 'Tiempo de observación',
       observationSecondsHint:
-        'Observar el campo actual durante un máximo de 10–60 segundos después del dictado.',
+        'Observar el campo actual durante un máximo de 10–60 segundos después del dictado.',
       suggestionSeconds: 'Duración de las sugerencias',
       suggestionSecondsHint:
-        'Las sugerencias sin confirmar caducan tras 5–60 segundos sin añadirse al diccionario.',
+        'Las sugerencias sin confirmar caducan tras 5–60 segundos sin añadirse al diccionario.',
       maxPhraseChars: 'Longitud máxima',
       maxPhraseCharsHint:
         'Limitar el original y el reemplazo de las sugerencias automáticas a 2–32 caracteres. No afecta a las adiciones manuales.',
-      seconds: '{{count}} s',
+      seconds: '{{count}} s',
       characters: '{{count}} caracteres',
       reset: 'Restablecer parámetros',
       saveError: 'No se pudo guardar. Inténtalo de nuevo.',
@@ -1488,7 +1488,7 @@ export const es: typeof zhCN = {
       cursorProbeLabel: 'Comprobar contexto del cursor',
       cursorProbeDesc:
         'Pulsa y, antes de que termine la cuenta atrás, cambia a la aplicación de destino y selecciona un campo de texto. Se leerá el texto que rodea al cursor para comprobar qué aplicaciones permiten la lectura y cuáles bloquean las protecciones. Una sola lectura, sin enviarla a ningún proveedor.',
-      cursorProbeBtn: 'Comprobar en 5 s',
+      cursorProbeBtn: 'Comprobar en 5 s',
       cursorProbeCountdown: 'Se leerá en {{n}}s…',
     },
     marketplace: {
@@ -1566,7 +1566,7 @@ export const es: typeof zhCN = {
       lowLatencyDictationLabel: 'Captura de baja latencia',
       linuxEarlyCaptureDesc: 'Abre el micrófono al pulsar el atajo. Hasta que comienza la grabación, el audio se guarda solo en memoria y se descarta si cancelas. El micrófono permanece apagado en reposo.',
       lowLatencyDictationDesc:
-        'Mantén preparado el flujo del micrófono y conserva hasta 500 ms en memoria para reducir la pérdida de voz justo después del atajo. El audio no se guarda ni se sube antes de confirmar la grabación; consume más energía y mantiene activo el indicador del micrófono.',
+        'Mantén preparado el flujo del micrófono y conserva hasta 500 ms en memoria para reducir la pérdida de voz justo después del atajo. El audio no se guarda ni se sube antes de confirmar la grabación; consume más energía y mantiene activo el indicador del micrófono.',
       dsp: {
         aec: 'System echo cancellation',
         systemNoise: 'System noise suppression',
@@ -1576,8 +1576,9 @@ export const es: typeof zhCN = {
           'Usa la cancelación de eco, reducción de ruido y ganancia automática del dispositivo.',
         effectsActive: 'System effects are active for this recording.',
         spectrum: 'Input / processed spectrum',
-        spectrumHint: 'Compara el espectro de la grabación antes y después del procesamiento.',
-        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
+        spectrumHint:
+          'Compara el espectro de la grabación antes y después del procesamiento.',
+        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
         spectrumWaiting: 'Esperando grabación',
         presets: 'Equalizer presets',
         choosePreset: 'Choose a preset',
@@ -1967,12 +1968,12 @@ export const es: typeof zhCN = {
       xfyunAppIdLabel: 'AppID',
       xfyunApiKeyLabel: 'Clave API',
       xfyunNote:
-        'Obtén AppID y API Key en la página del servicio de ASR en tiempo real de iFlytek Open Platform. El audio es PCM mono de 16 kHz / 16 bits. La API estándar no admite parámetros de palabras clave; configúralas en la consola de iFlytek. El idioma predeterminado es chino mandarín.',
+        'Obtén AppID y API Key en la página del servicio de ASR en tiempo real de iFlytek Open Platform. El audio es PCM mono de 16 kHz / 16 bits. La API estándar no admite parámetros de palabras clave; configúralas en la consola de iFlytek. El idioma predeterminado es chino mandarín.',
       tencentCloudAppIdLabel: 'AppID de Tencent Cloud',
       tencentCloudSecretIdLabel: 'SecretID',
       tencentCloudSecretKeyLabel: 'SecretKey',
       tencentCloudNote:
-        'Usa las credenciales del servicio de reconocimiento de voz de Tencent Cloud. El modelo predeterminado Hy-ASR-3.0-preview admite chino, inglés y 20 dialectos; Preview solo acepta PCM mono de 16 kHz de hasta 60 segundos y aún no admite contexto ni refuerzo de palabras clave.',
+        'Usa las credenciales del servicio de reconocimiento de voz de Tencent Cloud. El modelo predeterminado Hy-ASR-3.0-preview admite chino, inglés y 20 dialectos; Preview solo acepta PCM mono de 16 kHz de hasta 60 segundos y aún no admite contexto ni refuerzo de palabras clave.',
       tencentTokenHubNote:
         'Solo se muestran los modelos de lenguaje disponibles en línea. Algunos modelos usan siempre razonamiento; desactivarlo mantiene el comportamiento fijo de ese modelo.',
       localAsrActiveNotice:
@@ -2054,7 +2055,7 @@ export const es: typeof zhCN = {
       },
       bailianModelRealtimeHint: 'Modelo en tiempo real: transcribe mientras hablas.',
       bailianModelSyncFileHint:
-        'Modelo síncrono de grabación: transcribe al terminar (máx. 5 min por grabación).',
+        'Modelo síncrono de grabación: transcribe al terminar (máx. 5 min por grabación).',
       bailianModelAsyncFileHint:
         'Modelo asíncrono de archivos: sube la grabación y espera a que termine la tarea de transcripción.',
       appIdLabel: 'App ID',
@@ -2823,7 +2824,7 @@ export const es: typeof zhCN = {
     foundryPrepareModelSkipped: 'El modelo ya está descargado; se omite la descarga',
     foundryPrepareDone: 'Hecho',
     foundryPrepareWaiting: 'En espera',
-    foundryApproxSizeMb: 'unos {{mb}} MB',
+    foundryApproxSizeMb: 'unos {{mb}} MB',
     foundryLanguageLabel: 'Idioma de reconocimiento',
     foundryLanguageAuto: 'Automático',
     foundryLanguageZh: 'Chino zh',

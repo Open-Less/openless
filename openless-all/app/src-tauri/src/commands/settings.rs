@@ -317,6 +317,18 @@ async fn invalidate_llm_tests_if_thinking_changed(
 pub async fn set_settings(
     coord: CoordinatorState<'_>,
     app: AppHandle,
+    prefs: serde_json::Value,
+    edits: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+) -> Result<UserPreferences, String> {
+    let prefs = UserPreferences::decode_value_with_profile(prefs, coord.backend().platform_profile())
+        .map_err(|e| e.to_string())?;
+    set_settings_typed(coord, app, prefs, edits).await
+}
+
+#[cfg(not(mobile))]
+async fn set_settings_typed(
+    coord: CoordinatorState<'_>,
+    app: AppHandle,
     mut prefs: UserPreferences,
     edits: Option<std::collections::BTreeMap<String, serde_json::Value>>,
 ) -> Result<UserPreferences, String> {
@@ -324,8 +336,13 @@ pub async fn set_settings(
     // port/switch changes after persist).
     let remote_prev = coord.backend().get_preferences();
     if let Some(edits) = &edits {
-        prefs = openless_core::preference_patch::patch_preferences(&prefs, edits)
-            .map_err(|e| e.to_string())?;
+        prefs.host_extensions = remote_prev.host_extensions.clone();
+        prefs = openless_core::preference_patch::patch_preferences_with_profile(
+            &prefs,
+            edits,
+            coord.backend().platform_profile(),
+        )
+        .map_err(|e| e.to_string())?;
     }
     let packs = coord
         .backend()
@@ -401,13 +418,29 @@ pub async fn set_settings(
 #[tauri::command]
 pub async fn set_settings(
     coord: CoordinatorState<'_>,
+    prefs: serde_json::Value,
+    edits: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+) -> Result<UserPreferences, String> {
+    let prefs = UserPreferences::decode_value_with_profile(prefs, coord.backend().platform_profile())
+        .map_err(|e| e.to_string())?;
+    set_settings_typed(coord, prefs, edits).await
+}
+
+#[cfg(mobile)]
+async fn set_settings_typed(
+    coord: CoordinatorState<'_>,
     mut prefs: UserPreferences,
     edits: Option<std::collections::BTreeMap<String, serde_json::Value>>,
 ) -> Result<UserPreferences, String> {
     let previous = coord.backend().get_preferences();
     if let Some(edits) = &edits {
-        prefs = openless_core::preference_patch::patch_preferences(&prefs, edits)
-            .map_err(|e| e.to_string())?;
+        prefs.host_extensions = previous.host_extensions.clone();
+        prefs = openless_core::preference_patch::patch_preferences_with_profile(
+            &prefs,
+            edits,
+            coord.backend().platform_profile(),
+        )
+        .map_err(|e| e.to_string())?;
     }
     let packs = coord
         .backend()
@@ -1011,7 +1044,10 @@ pub(crate) fn replace_dictation_hotkey(
     }
     prefs.dictation_hotkey = binding;
     sync_dictation_hotkey_legacy_fields(&mut prefs);
-    reject_hotkey_collisions(&prefs)?;
+    openless_core::reject_hotkey_collisions_with_rules(
+        &prefs,
+        coord.backend().platform_profile().shortcut_rules.as_ref(),
+    )?;
     coord
         .backend()
         .update_settings(
@@ -1054,7 +1090,7 @@ fn persist_setting_fields(
     edits: &std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Result<(), String> {
     let _host_guard = coord.lock_settings_host();
-    openless_core::preference_patch::update_fields(
+    openless_core::preference_patch::update_fields_with_profile(
         edits,
         || {
             (
@@ -1070,6 +1106,7 @@ fn persist_setting_fields(
                 &TauriSettingsRuntime::new(coord),
             )
         },
+        coord.backend().platform_profile(),
     )
     .map(|_| ())
     .map_err(settings_save_error)
@@ -1083,7 +1120,7 @@ pub async fn update_setting_fields(
     edits: std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Result<SettingsSnapshot, String> {
     let prefs = coord.backend().get_preferences();
-    set_settings(coord.clone(), app, prefs, Some(edits)).await?;
+    set_settings_typed(coord.clone(), app, prefs, Some(edits)).await?;
     settings_snapshot(&coord.backend())
 }
 
@@ -1094,6 +1131,6 @@ pub async fn update_setting_fields(
     edits: std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Result<SettingsSnapshot, String> {
     let prefs = coord.backend().get_preferences();
-    set_settings(coord.clone(), prefs, Some(edits)).await?;
+    set_settings_typed(coord.clone(), prefs, Some(edits)).await?;
     settings_snapshot(&coord.backend())
 }

@@ -105,7 +105,8 @@ async fn client_child() {
     if std::env::var_os("OPENLESS_NATIVE_CLIENT").is_none() { return; }
     let control=Connection::new_session().unwrap(); let proxy=control.with_proxy(CONTROL,PATH,Duration::from_secs(3));
     let global=openless_linux_host::GlobalShortcuts::default(); global.set_waker(std::thread::current());
-    global.enable(&openless_core::UserPreferences::default()).unwrap();
+    let prefs=openless_core::UserPreferences::default_for_profile(&openless_linux_host::default_linux_platform_profile());
+    global.enable(&prefs).unwrap();
     assert_eq!(global.status()["enabled"],true);
     assert_eq!(global.status()["shortcuts"][0]["trigger"],"Ctrl+Alt+Space");
     let _:()=proxy.method_call(CONTROL,"Trigger",(true,)).unwrap();
@@ -122,9 +123,9 @@ async fn client_child() {
     // merely swallow the signal. Restore from the new preferences on close.
     global.suspend_for_capture().unwrap();
     assert_eq!(global.status()["enabled"], false);
-    assert!(global.enable(&openless_core::UserPreferences::default()).is_err());
+    assert!(global.enable(&prefs).is_err());
     assert!(global.finish_capture());
-    global.enable(&openless_core::UserPreferences::default()).unwrap();
+    global.enable(&prefs).unwrap();
     let _:()=proxy.method_call(CONTROL,"Trigger",(true,)).unwrap();
     assert!(matches!(wait_event(&global), openless_linux_host::LinuxHotkeyEvent::DictationPressed{..}));
     let _:()=proxy.method_call(CONTROL,"Trigger",(false,)).unwrap();

@@ -13,8 +13,8 @@ const workflowFiles = readdirSync(workflowsDir)
   .sort();
 assert.deepEqual(
   workflowFiles,
-  ['build.yml', 'ci.yml', 'distribute.yml', 'release.yml'],
-  'Workflow topology must stay consolidated into the 4 canonical workflows',
+  ['build.yml', 'ci.yml', 'distribute.yml', 'ios-dev-ipa.yml', 'release.yml'],
+  'Expected the canonical workflows and the branch-scoped iOS development workflow',
 );
 
 const WRITE_ALLOWED_JOBS = new Set([
@@ -34,6 +34,12 @@ for (const wfName of workflowFiles) {
     'read',
     `${wfName} must default to top-level permissions.contents = read`,
   );
+
+  if (wfName === 'ios-dev-ipa.yml') {
+    assert.deepEqual(Object.keys(doc.on).sort(), ['push', 'workflow_dispatch']);
+    assert.deepEqual(doc.on.push.branches, ['design/mobile-ios-ui-baseline']);
+    continue;
+  }
 
   // Inside reusable workflows, github.event_name inherits the caller's trigger
   // (e.g. 'push' or 'workflow_dispatch'), never 'workflow_call'.

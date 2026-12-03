@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const appRoot = fileURLToPath(new URL('..', import.meta.url));
 const read = (relativePath) => readFile(join(appRoot, relativePath), 'utf8');
 
-const commands = await read('src-tauri/src/commands/voice_edit.rs');
+const commands = await read('../windows/src-tauri/src/commands/voice_edit.rs');
 const openStart = commands.indexOf('pub async fn voice_edit_window_open');
 const openEnd = commands.indexOf('#[tauri::command]', openStart);
 const openCommand = commands.slice(openStart, openEnd);
@@ -22,7 +22,7 @@ assert(
   'Windows WebView creation must leave the IPC thread and return worker errors',
 );
 
-const host = await read('src-tauri/src/tauri_coordinator_host.rs');
+const host = await read('../windows/src-tauri/src/tauri_coordinator_host.rs');
 const showStart = host.indexOf('pub(crate) fn show_voice_edit(');
 const showEnd = host.indexOf('pub(crate) fn ', showStart + 1);
 const show = host.slice(showStart, showEnd);

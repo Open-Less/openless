@@ -138,7 +138,13 @@ impl GlobalShortcuts {
         self.state.lock().unwrap().session.as_ref().is_some_and(|session| session.live.load(Ordering::Acquire) && session.actions.values().any(|action|action.owns(event)))
     }
     pub fn check_preferences(&self, preferences: &UserPreferences) {
-        let changed = self.state.lock().unwrap().session.as_ref().is_some_and(|session| session.target != HotkeyRuntimeTarget::from(preferences));
+        let changed = self.state.lock().unwrap().session.as_ref().is_some_and(|session| {
+            session.target
+                != HotkeyRuntimeTarget::from_preferences(
+                    preferences,
+                    &crate::default_linux_platform_profile(),
+                )
+        });
         if changed { self.disable(); self.state.lock().unwrap().last_error = Some("Shortcut settings changed; authorize the updated desktop shortcuts again".into()); }
     }
     /// An edit must release compositor-owned accelerators, not just ignore their actions.
@@ -193,7 +199,13 @@ impl GlobalShortcuts {
         let cancelled = Arc::new(AtomicBool::new(false));
         *self.pending.lock().unwrap() = Some(cancelled.clone());
         drop(capture);
-        let result = self.authorize(HotkeyRuntimeTarget::from(preferences), &cancelled);
+        let result = self.authorize(
+            HotkeyRuntimeTarget::from_preferences(
+                preferences,
+                &crate::default_linux_platform_profile(),
+            ),
+            &cancelled,
+        );
         *self.pending.lock().unwrap() = None;
         self.enabling.store(false, Ordering::Release);
         if let Err(failure) = &result { self.state.lock().unwrap().last_error = Some(failure.message.clone()); }

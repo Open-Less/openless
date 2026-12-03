@@ -9,7 +9,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { DEFAULT_CDN_BASE_URL, TAURI_ROOT } from '../context.mjs';
+import {
+  ANDROID_TAURI_ROOT,
+  DEFAULT_CDN_BASE_URL,
+  MACOS_TAURI_ROOT,
+  WINDOWS_TAURI_ROOT,
+} from '../context.mjs';
 import { parseReleaseTag, readAllVersions } from '../version.mjs';
 
 export const SIGNATURE_INDEX_NAME = 'updater-signatures.json';
@@ -47,10 +52,16 @@ export function decodeMinisignCommentVersion(signatureB64) {
   return fields;
 }
 
+function defaultBundleDirForTarget(target) {
+  if (target === 'darwin') return join(MACOS_TAURI_ROOT, 'target', 'release', 'bundle');
+  if (target === 'windows') return join(WINDOWS_TAURI_ROOT, 'target', 'release', 'bundle');
+  return join(ANDROID_TAURI_ROOT, 'target', 'release', 'bundle');
+}
+
 export function writeUpdaterManifest({
   target,
   arch,
-  bundleDir = join(TAURI_ROOT, 'target', 'release', 'bundle'),
+  bundleDir = defaultBundleDirForTarget(target),
   outputDir = bundleDir,
   version = readAllVersions().packageJson,
   channel = 'stable',

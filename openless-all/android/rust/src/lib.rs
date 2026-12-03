@@ -108,7 +108,8 @@ fn build_with_credentials_and_models(
             BackendConfig {
                 data_dir: data.clone(),
                 cache_dir: data.join("cache"),
-                platform: capabilities(),
+                platform_profile: openless_core::PlatformProfile::android(cfg!(target_arch = "aarch64"))
+                    .with_capabilities(capabilities()),
                 locale: "zh-CN".into(),
                 ..BackendConfig::default()
             },
@@ -426,9 +427,12 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .preferences_command_gate
                 .lock()
                 .map_err(|_| "preferences command gate poisoned")?;
-            let prefs =
-                openless_core::preference_patch::patch_preferences(&b.get_preferences(), &edits)
-                    .map_err(|e| e.to_string())?;
+            let prefs = openless_core::preference_patch::patch_preferences_with_profile(
+                &b.get_preferences(),
+                &edits,
+                b.platform_profile(),
+            )
+            .map_err(|e| e.to_string())?;
             let _entered = host.runtime.enter();
             let result = b
                 .update_settings(

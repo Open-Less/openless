@@ -6,6 +6,7 @@ use futures_util::future::BoxFuture;
 use crate::credentials::CredentialStore;
 use crate::domains::BackendServices;
 use crate::errors::BackendError;
+use crate::platform_profile::PlatformProfile;
 use crate::ports::{DictationEngine, HostActions, TextInserter, TextPolisher};
 use crate::shared_types::PlatformCapabilities;
 
@@ -34,18 +35,31 @@ pub struct BackendConfig {
     /// Host-resolved home/workspace fallback used by Core workdir policy.
     pub home_dir: Option<PathBuf>,
     pub resource_dir: Option<PathBuf>,
-    pub platform: PlatformCapabilities,
+    pub platform_profile: PlatformProfile,
     pub locale: String,
 }
 
 impl Default for BackendConfig {
     fn default() -> Self {
+        Self::for_profile(
+            PlatformProfile::current_host_transitional()
+                .with_capabilities(PlatformCapabilities::default()),
+        )
+    }
+}
+
+impl BackendConfig {
+    pub fn platform_capabilities(&self) -> &PlatformCapabilities {
+        &self.platform_profile.capabilities
+    }
+
+    pub fn for_profile(platform_profile: PlatformProfile) -> Self {
         Self {
             data_dir: PathBuf::new(),
             cache_dir: PathBuf::new(),
             home_dir: None,
             resource_dir: None,
-            platform: PlatformCapabilities::default(),
+            platform_profile,
             locale: "en-US".to_string(),
         }
     }
