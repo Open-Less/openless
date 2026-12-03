@@ -154,8 +154,12 @@ pub struct DictationPolishContext {
     pub translation_target_language: String,
     pub translation_active: bool,
     pub edit_plan_input: bool,
+    /// Self-contained auxiliary system prompt (bypass speech/selection kernels).
+    pub direct_system_prompt: bool,
     /// Selected text uses its own prompt envelope, separate from voice transcripts.
     pub selection_input: bool,
+    /// True only on turns where copied/screenshot materials are attached to the request.
+    pub has_materials: bool,
     pub chinese_script_preference: ChineseScriptPreference,
     pub output_language_preference: OutputLanguagePreference,
     pub llm_thinking_enabled: bool,
@@ -488,7 +492,9 @@ impl DictationContext {
                 translation_target_language,
                 translation_active,
                 edit_plan_input: false,
+                direct_system_prompt: false,
                 selection_input: false,
+                has_materials: false,
                 chinese_script_preference: preferences.chinese_script_preference,
                 output_language_preference: preferences.output_language_preference,
                 llm_thinking_enabled: preferences.llm_thinking_enabled,
@@ -662,33 +668,94 @@ impl DictationContext {
 
     pub fn effective_polish_prompts(&self, raw_text: &str) -> (String, String) {
         let cursor_context = self.request_cursor_context();
-        let style_system_prompt = if self.polish.translation_active {
-            crate::prompt_compose::build_polish_translate_system_prompt(
-                &self.polish.style_system_prompt,
-                &self.polish.translation_target_language,
-            )
+        let input_kind = if self.polish.edit_plan_input {
+            crate::prompt_compose::PromptInputKind::EditPlan
+        } else if self.polish.direct_system_prompt {
+            crate::prompt_compose::PromptInputKind::DirectSystem
+        } else if self.polish.selection_input {
+            crate::prompt_compose::PromptInputKind::SelectedText
         } else {
-            self.polish.style_system_prompt.clone()
+            crate::prompt_compose::PromptInputKind::SpeechTranscript
         };
-        let (system, user) = crate::prompt_compose::compose_polish_prompts_for_input(
-            raw_text,
-            self.polish.mode,
-            &self.polish.hotwords,
-            &style_system_prompt,
-            &self.polish.working_languages,
-            self.polish.chinese_script_preference,
-            self.polish.output_language_preference,
-            self.polish.front_app.as_deref(),
-            cursor_context.as_deref(),
-            !self.active_prior_turns().is_empty(),
-            self.polish.edit_plan_input,
+        let foreground_scene = self.output_target == DictationOutputTarget::ForegroundApp
+            && !self.polish.selection_input;
+        let input_scene = if foreground_scene {
+            self.polish.input_scene_prefix.as_deref()
+        } else {
+            None
+        };
+        let front_app = if foreground_scene && input_scene.is_none() {
+            self.polish.front_app.as_deref()
+        } else {
+            None
+        };
+        let recent_polished: Vec<String> = self
+            .active_prior_turns()
+            .iter()
+            .map(|turn| turn.polished_text.clone())
+            .collect();
+        let translation_target = self
+            .polish
+            .translation_active
+            .then_some(self.polish.translation_target_language.as_str());
+        let compiled = crate::prompt_compose::compile_dictation_prompt(
+            &crate::prompt_compose::PromptCompileRequest {
+                input_kind,
+                input_text: raw_text,
+                style_system_prompt: &self.polish.style_system_prompt,
+                hotwords: &self.polish.hotwords,
+                working_languages: &self.polish.working_languages,
+                chinese_script_preference: self.polish.chinese_script_preference,
+                output_language_preference: self.polish.output_language_preference,
+                front_app,
+                input_scene,
+                cursor_context: cursor_context.as_deref(),
+                recent_polished_turns: &recent_polished,
+                expression_instructions: None,
+                has_materials: self.polish.has_materials,
+                translation_target_language: translation_target,
+            },
         );
-        let user = if self.polish.selection_input && !self.polish.edit_plan_input {
-            crate::prompts::selection_user_prompt(raw_text)
+        (compiled.system, compiled.user)
+    }
+
+    pub(crate) fn effective_omni_prompts(&self, has_materials: bool) -> (String, String) {
+        let cursor_context = self.request_cursor_context();
+        let foreground_scene = self.output_target == DictationOutputTarget::ForegroundApp
+            && !self.polish.selection_input;
+        let input_scene = if foreground_scene {
+            self.polish.input_scene_prefix.as_deref()
         } else {
-            user
+            None
         };
-        (self.with_input_scene_prefix(system), user)
+        let front_app = if foreground_scene && input_scene.is_none() {
+            self.polish.front_app.as_deref()
+        } else {
+            None
+        };
+        let translation_target = self
+            .polish
+            .translation_active
+            .then_some(self.polish.translation_target_language.as_str());
+        let compiled = crate::prompt_compose::compile_dictation_prompt(
+            &crate::prompt_compose::PromptCompileRequest {
+                input_kind: crate::prompt_compose::PromptInputKind::AudioStream,
+                input_text: "",
+                style_system_prompt: &self.polish.style_system_prompt,
+                hotwords: &self.polish.hotwords,
+                working_languages: &self.polish.working_languages,
+                chinese_script_preference: self.polish.chinese_script_preference,
+                output_language_preference: self.polish.output_language_preference,
+                front_app,
+                input_scene,
+                cursor_context: cursor_context.as_deref(),
+                recent_polished_turns: &[],
+                expression_instructions: None,
+                has_materials: self.polish.has_materials || has_materials,
+                translation_target_language: translation_target,
+            },
+        );
+        (compiled.system, compiled.user)
     }
 
     pub(crate) fn request_cursor_context(&self) -> Option<String> {
@@ -741,17 +808,7 @@ impl DictationContext {
             .filter(|permit| has_data && permit.is_valid()).cloned()
     }
 
-    /// Prepend metadata only for actual foreground-app dictation output.
-    pub(crate) fn with_input_scene_prefix(&self, system: String) -> String {
-        if self.output_target == DictationOutputTarget::ForegroundApp && !self.polish.selection_input {
-            if let Some(prefix) = &self.polish.input_scene_prefix {
-                return format!("{prefix}\n\n{system}");
-            }
-        }
-        system
-    }
-
-    /// Build the exact system prompt captured for this session.
+    /// Build the exact static system prompt captured for this session.
     pub fn effective_polish_system_prompt(&self) -> String {
         self.effective_polish_prompts("").0
     }
@@ -1030,13 +1087,17 @@ mod tests {
         context.polish.mode = PolishMode::Raw;
         context.polish.style_system_prompt = crate::style_packs::default_style_system_prompt_for_mode(PolishMode::Raw);
         let canonical = context.polish.style_system_prompt.clone();
-        context.polish.input_scene_prefix = Some("当前应用：Frozen target".into());
+        context.polish.input_scene_prefix = Some("应用：Frozen target".into());
         assert!(!context.uses_llm_polisher());
         assert_eq!(context.polish.style_system_prompt, canonical);
-        assert!(context.effective_polish_system_prompt().starts_with("当前应用：Frozen target"));
+        let (fg_sys, fg_user) = context.effective_polish_prompts("hello");
+        assert!(!fg_sys.contains("Frozen target"), "volatile scene must stay out of static system prompt");
+        assert!(fg_user.contains("<scene>应用：Frozen target</scene>"));
         for target in [DictationOutputTarget::QuickNote, DictationOutputTarget::CloudNote, DictationOutputTarget::VoiceEdit] {
             let internal = context.with_output_target(target);
-            assert!(!internal.effective_polish_system_prompt().contains("Frozen target"));
+            let (int_sys, int_user) = internal.effective_polish_prompts("hello");
+            assert_eq!(int_sys, fg_sys);
+            assert!(!int_user.contains("Frozen target"));
             assert_eq!(internal.polish.style_system_prompt, canonical);
         }
     }

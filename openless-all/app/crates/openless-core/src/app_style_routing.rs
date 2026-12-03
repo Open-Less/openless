@@ -137,26 +137,45 @@ pub(crate) fn input_scene_prefix(
     location: Option<&str>,
 ) -> String {
     let recognized = app.and_then(crate::input_scene::recognize);
-    let known = |value: Option<&str>| {
+    let clean = |value: Option<&str>, max_chars: usize| -> Option<String> {
         value
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(|text| {
+                text.chars()
+                    .filter(|c| *c != '\n' && *c != '\r' && *c != '<' && *c != '>' && *c != '#')
+                    .take(max_chars)
+                    .collect::<String>()
+            })
             .filter(|text| !text.trim().is_empty())
-            .unwrap_or("未知")
-            .to_owned()
     };
-    let name = known(app.map(|app| app.name.as_str()));
-    let id = known(app.map(|app| app.id.as_str()));
-    let category = known(category.or_else(|| recognized.map(|rule| rule.category.label())));
-    let purpose = known(purpose.filter(|value| !value.trim().is_empty()).or_else(|| recognized.map(|rule| rule.purpose)));
-    let location = location
-        .filter(|text| !text.trim().is_empty())
-        .unwrap_or("应用内输入，无法正确确定");
-    let reference = guidance
-        .filter(|text| !text.trim().is_empty())
-        .map(|text| format!("分类用途参考：{text}。"))
-        .unwrap_or_default();
-    let policy = recognized.and_then(|rule| rule.output_policy.guidance())
-        .map(|guidance| format!("\n{guidance}")).unwrap_or_default();
-    format!("当前应用：{name}\n应用标识：{id}\n应用分类：{category}\n应用主要用途：{purpose}\n当前输入位置：{location}\n本次输入场景：{reference}以本次语音为准，仅按场景理解术语与对象，遵循下方风格；不新增需求或方案。{policy}")
+    let mut parts = Vec::new();
+    if let Some(name) = clean(app.map(|a| a.name.as_str()), 60) {
+        parts.push(format!("应用：{name}"));
+    }
+    if let Some(cat) = clean(category.or_else(|| recognized.map(|r| r.category.label())), 30) {
+        parts.push(format!("分类：{cat}"));
+    }
+    if let Some(purp) = clean(
+        purpose
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| recognized.map(|r| r.purpose)),
+        140,
+    ) {
+        parts.push(format!("用途：{purp}"));
+    }
+    if let Some(loc) = clean(location, 80) {
+        parts.push(format!("位置：{loc}"));
+    }
+    if let Some(ref_text) = clean(guidance, 140) {
+        parts.push(format!("参考：{ref_text}"));
+    }
+    if let Some(policy) = clean(recognized.and_then(|r| r.output_policy.guidance()), 140) {
+        parts.push(format!("策略：{policy}"));
+    } else if let Some(notice) = clean(recognized.map(|r| r.category.guidance()), 120) {
+        parts.push(format!("注意：{notice}"));
+    }
+    parts.join("｜")
 }
 
 pub(crate) struct AppStyleStore {
@@ -496,44 +515,42 @@ mod tests {
             let (assigned, prefix) = store.selection(&app, None);
             assert!(assigned.is_empty());
             assert!(prefix.contains("本次输入将交给编程 Agent"));
-            assert!(prefix.contains("用户所选风格"));
-            assert!(prefix.starts_with(&format!(
-                "当前应用：untrusted display name\n应用标识：macos:{bundle}\n"
-            )));
+            assert!(prefix.contains("应用：untrusted display name"));
+            assert!(prefix.contains("分类：编程 Agent"));
         }
         let unknown = InputApp::macos("example.unknown", Some("Cursor")).unwrap();
         assert!(!store.selection(&unknown, None).1.contains("本次输入将交给编程 Agent"));
     }
 
     #[test]
-    fn routing_preserves_frozen_editor_names_and_empty_name_fallback() {
+    fn routing_preserves_frozen_editor_names_and_omits_blank_names() {
         let store = AppStyleStore::in_memory();
-        for (name, expected) in [
-            ("VS Code", "VS Code"),
-            ("Renamed Editor", "Renamed Editor"),
-            ("", "未知"),
-            (" \t", "未知"),
+        for (name, has_name) in [
+            ("VS Code", true),
+            ("Renamed Editor", true),
+            ("", false),
+            (" \t", false),
         ] {
             let app = InputApp { id: "macos:com.microsoft.VSCode".into(), name: name.into() };
             let (assigned, prefix) = store.selection(&app, None);
             assert!(assigned.is_empty());
-            assert!(prefix.starts_with(&format!(
-                "当前应用：{expected}\n应用标识：macos:com.microsoft.VSCode\n应用分类：编程\n"
-            )));
-            assert_eq!(prefix.matches("当前应用：").count(), 1);
+            assert_eq!(prefix.contains(&format!("应用：{}", name.trim())), has_name);
+            assert!(prefix.contains("分类：编程"));
+            assert!(!prefix.contains("未知"));
+            assert!(!prefix.contains("无法正确确定"));
         }
     }
 
     #[test]
-    fn scene_unknowns_do_not_infer_purpose_or_location() {
+    fn scene_unknowns_emit_empty_metadata_without_noise() {
         let unknown = input_scene_prefix(None, None, None, None, None);
-        assert!(unknown
-            .starts_with("当前应用：未知\n应用标识：未知\n应用分类：未知\n应用主要用途：未知"));
-        assert!(unknown.contains("当前输入位置：应用内输入，无法正确确定"));
+        assert!(unknown.is_empty(), "unknown app must emit zero noise, got: {unknown}");
         let app = InputApp::macos("org.example.unknown", Some("Search Chat IDE")).unwrap();
         let prefix = input_scene_prefix(Some(&app), Some("编程"), Some(""), None, Some(""));
-        assert!(prefix.contains("应用主要用途：未知"));
-        assert!(prefix.contains("当前输入位置：应用内输入，无法正确确定"));
+        assert!(prefix.contains("应用：Search Chat IDE"));
+        assert!(prefix.contains("分类：编程"));
+        assert!(!prefix.contains("未知"));
+        assert!(!prefix.contains("无法正确确定"));
         assert!(!prefix.contains("搜索框"));
     }
 

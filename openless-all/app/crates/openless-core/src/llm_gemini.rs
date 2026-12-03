@@ -100,7 +100,7 @@ impl GeminiProvider {
     pub async fn polish(
         &self,
         raw_text: &str,
-        mode: PolishMode,
+        _mode: PolishMode,
         hotwords: &[String],
         style_system_prompt: &str,
         working_languages: &[String],
@@ -111,29 +111,45 @@ impl GeminiProvider {
         prior_turns: &[(String, String)],
         edit_plan_input: bool,
     ) -> Result<String, LLMError> {
-        let (system_prompt, user_prompt) = crate::prompt_compose::compose_polish_prompts_for_input(
-            raw_text,
-            mode,
-            hotwords,
-            style_system_prompt,
-            working_languages,
-            chinese_script_preference,
-            output_language_preference,
-            front_app,
-            cursor_context,
-            !prior_turns.is_empty(),
-            edit_plan_input,
+        let recent: Vec<String> = prior_turns.iter().map(|(_, p)| p.clone()).collect();
+        let compiled = crate::prompt_compose::compile_dictation_prompt(
+            &crate::prompt_compose::PromptCompileRequest {
+                input_kind: if edit_plan_input {
+                    crate::prompt_compose::PromptInputKind::EditPlan
+                } else {
+                    crate::prompt_compose::PromptInputKind::SpeechTranscript
+                },
+                input_text: raw_text,
+                style_system_prompt,
+                hotwords,
+                working_languages,
+                chinese_script_preference,
+                output_language_preference,
+                front_app,
+                input_scene: None,
+                cursor_context,
+                recent_polished_turns: &recent,
+                expression_instructions: None,
+                has_materials: false,
+                translation_target_language: None,
+            },
         );
+        self.complete_compiled(compiled.system, compiled.user).await
+    }
 
-        let contents = build_polish_history_contents(prior_turns, &user_prompt);
+    pub(crate) async fn complete_compiled(
+        &self,
+        system_prompt: String,
+        user_prompt: String,
+    ) -> Result<String, LLMError> {
+        let contents = vec![user_content(&user_prompt)];
         let body = self.build_generate_body(&system_prompt, contents);
         let url = generate_content_url(&self.config.base_url, &self.config.model);
 
         log::info!(
-            "[llm] POST {} provider=gemini model={} prior_turns={}",
+            "[llm] POST {} provider=gemini model={}",
             crate::net::sanitized_url_for_logs(&url),
             self.config.model,
-            prior_turns.len()
         );
 
         let body_text = self.send_unary(&url, &body).await?;
@@ -193,7 +209,7 @@ impl GeminiProvider {
     pub async fn polish_streaming<F, C>(
         &self,
         raw_text: &str,
-        mode: PolishMode,
+        _mode: PolishMode,
         hotwords: &[String],
         style_system_prompt: &str,
         working_languages: &[String],
@@ -210,25 +226,30 @@ impl GeminiProvider {
         F: Fn(&str) + Send + Sync,
         C: Fn() -> bool + Send + Sync,
     {
-        let (system_prompt, user_prompt) = crate::prompt_compose::compose_polish_prompts_for_input(
-            raw_text,
-            mode,
-            hotwords,
-            style_system_prompt,
-            working_languages,
-            chinese_script_preference,
-            output_language_preference,
-            front_app,
-            cursor_context,
-            !prior_turns.is_empty(),
-            edit_plan_input,
+        let recent: Vec<String> = prior_turns.iter().map(|(_, p)| p.clone()).collect();
+        let compiled = crate::prompt_compose::compile_dictation_prompt(
+            &crate::prompt_compose::PromptCompileRequest {
+                input_kind: if edit_plan_input {
+                    crate::prompt_compose::PromptInputKind::EditPlan
+                } else {
+                    crate::prompt_compose::PromptInputKind::SpeechTranscript
+                },
+                input_text: raw_text,
+                style_system_prompt,
+                hotwords,
+                working_languages,
+                chinese_script_preference,
+                output_language_preference,
+                front_app,
+                input_scene: None,
+                cursor_context,
+                recent_polished_turns: &recent,
+                expression_instructions: None,
+                has_materials: false,
+                translation_target_language: None,
+            },
         );
-        let body = self.build_generate_body(
-            &system_prompt,
-            build_polish_history_contents(prior_turns, &user_prompt),
-        );
-        let url = stream_generate_content_url(&self.config.base_url, &self.config.model);
-        self.send_streaming(&url, &body, on_delta, should_cancel)
+        self.selection_streaming(compiled.system, compiled.user, on_delta, should_cancel)
             .await
     }
 
@@ -594,7 +615,8 @@ fn drain_complete_sse_events(buffer: &mut Vec<u8>) -> Vec<String> {
     events
 }
 
-/// Build chronological `contents` from newest-first `prior_turns`.
+/// Build chronological `contents` from newest-first `prior_turns` (legacy test helper).
+#[cfg(test)]
 fn build_polish_history_contents(
     prior_turns: &[(String, String)],
     user_prompt: &str,
@@ -609,8 +631,12 @@ fn build_polish_history_contents(
 }
 
 /// Build a Gemini multimodal turn with text and optional base64 WAV `inlineData`.
+/// Omits the empty text part when pure audio is sent with blank `user_text`.
 fn omni_gemini_contents(user_text: &str, wav_bytes: Option<&[u8]>) -> Vec<Value> {
-    let mut parts = vec![json!({ "text": user_text })];
+    let mut parts = Vec::new();
+    if !user_text.trim().is_empty() || wav_bytes.is_none() {
+        parts.push(json!({ "text": user_text }));
+    }
     if let Some(wav) = wav_bytes {
         let data = base64::engine::general_purpose::STANDARD.encode(wav);
         parts.push(json!({
@@ -1172,5 +1198,20 @@ mod tests {
         let events = drain_complete_sse_events(&mut buf);
         assert_eq!(events, vec!["data: ok", "data: ok2"]);
         assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn omni_gemini_contents_omits_empty_text_part_for_pure_audio() {
+        let audio_only = omni_gemini_contents("", Some(b"RIFF"));
+        let parts = audio_only[0]["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 1);
+        assert!(parts[0].get("inlineData").is_some());
+        assert!(parts[0].get("text").is_none());
+
+        let with_text = omni_gemini_contents("处理本条音频", Some(b"RIFF"));
+        let parts = with_text[0]["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["text"], "处理本条音频");
+        assert!(parts[1].get("inlineData").is_some());
     }
 }

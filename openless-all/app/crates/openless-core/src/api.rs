@@ -16418,16 +16418,16 @@ mod tests {
         let roundtrip = crate::host_document::CursorContext::from_request_input(&wire).unwrap();
         assert_eq!(roundtrip.selection, selection);
         let (system, user) = frozen.effective_polish_prompts("spoken-new-text");
-        assert!(system.contains("\"before\":") && system.contains("\"after\":") && system.contains("\"selection\":"));
-        assert!(system.contains("MIDDLE") && system.contains("FINAL"));
-        assert_eq!(system.matches("</cursor_context>").count(), 1);
-        assert!(!system.contains("<system>"));
-        assert!(user.contains("spoken-new-text"));
-        assert!(!user.contains("引用甲") && !user.contains("选区原文"));
+        assert!(!system.contains("<before>") && !system.contains("MIDDLE"));
+        assert!(user.contains("<document>") && user.contains("<before>") && user.contains("<after>") && user.contains("<selection>"));
+        assert!(user.contains("MIDDLE") && user.contains("FINAL"));
+        assert_eq!(user.matches("</document>").count(), 1);
+        assert!(!user.contains("<system>"));
+        assert!(user.contains("<speech>\nspoken-new-text\n</speech>"));
         assert_eq!(frozen.polish.style_pack_id, prefs.active_style_pack_id);
         let translated = frozen.clone().with_translation_requested(true);
         assert!(translated.polish.translation_active);
-        assert!(translated.effective_polish_prompts("spoken-new-text").0.contains("\"after\":"));
+        assert!(translated.effective_polish_prompts("spoken-new-text").1.contains("<after>"));
         assert_eq!(translated.polish.style_pack_id, frozen.polish.style_pack_id);
         let unavailable = DocumentHost {
             document: None,
@@ -16461,7 +16461,7 @@ mod tests {
             .unwrap();
         assert_eq!(reads.load(Ordering::Acquire), before);
         assert!(disabled.request_cursor_context().is_none());
-        assert!(!disabled.effective_polish_prompts("spoken-new-text").0.contains("<cursor_context>"));
+        assert!(!disabled.effective_polish_prompts("spoken-new-text").1.contains("<document>"));
         assert_eq!(frozen.polish.document_context, Some(document), "new capture must not mutate an earlier session");
     }
 
@@ -16607,10 +16607,11 @@ mod tests {
                 context.polish.style_pack_id,
                 preferences.active_style_pack_id
             );
-            let (system, _) = context.effective_polish_prompts("Fictional rename task");
-            assert!(system.starts_with(&format!("当前应用：{name}\n应用标识：macos:{bundle}\n")));
-            assert_eq!(system.matches("当前应用：").count(), 1);
-            assert_eq!(system.contains("本次输入将交给编程 Agent"), agent);
+            let (system, user) = context.effective_polish_prompts("Fictional rename task");
+            assert!(!system.contains(name), "volatile app scene must not pollute static system prompt");
+            assert!(user.contains(&format!("<scene>应用：{name}")));
+            assert_eq!(user.matches("<scene>").count(), 1);
+            assert_eq!(user.contains("本次输入将交给编程 Agent"), agent);
         }
         let host = SceneHost {
             app: crate::app_style_routing::InputApp::macos("com.google.Chrome", Some("Chrome")).unwrap(),
@@ -16628,7 +16629,7 @@ mod tests {
             .unwrap();
         assert!(context
             .effective_polish_prompts("Fictional task")
-            .0
+            .1
             .contains("网页 Ask anything 输入框"));
         let before = reads.load(Ordering::Acquire);
         preferences.cursor_context_enabled = false;
@@ -16644,7 +16645,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reads.load(Ordering::Acquire), before);
-        assert!(!context.effective_polish_prompts("Fictional task").0.contains("网页 Ask anything 输入框"));
+        assert!(!context.effective_polish_prompts("Fictional task").1.contains("网页 Ask anything 输入框"));
     }
 
     #[tokio::test]

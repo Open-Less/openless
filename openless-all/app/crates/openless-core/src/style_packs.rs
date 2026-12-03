@@ -333,7 +333,7 @@ pub fn builtin_style_pack_for_mode(mode: PolishMode) -> StylePack {
             name: "轻度润色".into(),
             description: "保留「语修」角色卡人格与 ASR 纠错能力，在严格保留原意、语气和表达习惯的前提下整理口语转写，润色而非重写或扩写，不强行结构化。".into(),
             author: Some("OpenLess + community".into()),
-            version: "2.3.0".into(),
+            version: "3.0.0".into(),
             kind: StylePackKind::Builtin,
             base_mode: PolishMode::Light,
             selection_prompt: default_selection_polish_style_prompt_for_mode(PolishMode::Light),
@@ -372,7 +372,7 @@ pub fn builtin_style_pack_for_mode(mode: PolishMode) -> StylePack {
             name: "清晰结构".into(),
             description: "基于「语修」完全结构化角色卡并融合 AI 编程辅助能力：纠正 ASR 误识别与专业术语，优先将口述重组为标题清晰、分点编号的结构化文本。".into(),
             author: Some("OpenLess + community".into()),
-            version: "4.1.0".into(),
+            version: "5.0.0".into(),
             kind: StylePackKind::Builtin,
             base_mode: PolishMode::Structured,
             selection_prompt: default_selection_polish_style_prompt_for_mode(PolishMode::Structured),
@@ -406,7 +406,7 @@ pub fn builtin_style_pack_for_mode(mode: PolishMode) -> StylePack {
             name: "正式表达".into(),
             description: "融合「语修」角色卡与正式书面表达规范：修正 ASR 错词，灵活运用「您」「贵方」「烦请」「敬请」等尊称敬语，输出礼貌克制、结构清晰的正式文本。".into(),
             author: Some("OpenLess + community".into()),
-            version: "3.1.0".into(),
+            version: "4.0.0".into(),
             kind: StylePackKind::Builtin,
             base_mode: PolishMode::Formal,
             selection_prompt: default_selection_polish_style_prompt_for_mode(PolishMode::Formal),
@@ -484,9 +484,6 @@ pub fn builtin_intent_pack() -> StylePack {
         serde_json::from_str(include_str!("builtin_styles/intent-reconstruction-v1.json"))
             .expect("bundled current style pack");
     pack.kind = StylePackKind::Builtin;
-    pack.prompt.push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
-    pack.selection_prompt
-        .push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
     pack
 }
 
@@ -504,6 +501,18 @@ pub(crate) fn released_intent_v1_6_pack() -> StylePack {
         "builtin_styles/releases/intent-reconstruction-1.6.0.json"
     ))
     .expect("bundled shipped 1.6 style pack");
+    pack.kind = StylePackKind::Builtin;
+    pack.prompt.push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
+    pack.selection_prompt
+        .push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
+    pack
+}
+
+pub(crate) fn released_intent_v1_7_pack() -> StylePack {
+    let mut pack: StylePack = serde_json::from_str(include_str!(
+        "builtin_styles/releases/intent-reconstruction-1.7.0.json"
+    ))
+    .expect("bundled shipped 1.7 style pack");
     pack.kind = StylePackKind::Builtin;
     pack.prompt.push_str(&format!("\n\n{DICTATION_REVISION_RULES}"));
     pack.selection_prompt
@@ -588,6 +597,7 @@ pub(crate) fn is_known_intent_release(pack: &StylePack) -> bool {
         released_intent_v1_4_pack(),
         released_intent_v1_5_pack(),
         released_intent_v1_6_pack(),
+        released_intent_v1_7_pack(),
         builtin_intent_pack(),
     ]
     .iter()
@@ -608,17 +618,15 @@ pub(crate) fn equivalent_style_payload(left: &StylePack, right: &StylePack) -> b
 }
 
 pub fn dictation_style_prompt(pack: &StylePack) -> String {
-    if is_shipped_dictation_style(pack) || pack.prompt.contains(DICTATION_REVISION_RULES) {
-        pack.prompt.clone()
-    } else {
-        format!("{}\n\n{}", pack.prompt, DICTATION_REVISION_RULES)
-    }
+    pack.prompt.clone()
 }
 
 pub(crate) fn released_dictation_version(pack: &StylePack) -> Option<&'static str> {
     match pack.id.as_str() {
         BUILTIN_STYLE_PACK_LIGHT_ID => {
             if pack.prompt == default_light_style_system_prompt() {
+                Some("3.0.0")
+            } else if pack.prompt == role_card_dictation_prompt(legacy_dictation::LEGACY_LIGHT_V2_3_PROMPT) {
                 Some("2.3.0")
             } else if pack.prompt == enhanced_dictation_prompt(legacy_dictation::LEGACY_LIGHT_V2_2_PROMPT) {
                 Some("2.2.0")
@@ -632,6 +640,8 @@ pub(crate) fn released_dictation_version(pack: &StylePack) -> Option<&'static st
         }
         BUILTIN_STYLE_PACK_STRUCTURED_ID => {
             if pack.prompt == default_structured_style_system_prompt() {
+                Some("5.0.0")
+            } else if pack.prompt == role_card_dictation_prompt(legacy_dictation::LEGACY_STRUCTURED_V4_1_PROMPT) {
                 Some("4.1.0")
             } else if pack.prompt == role_card_dictation_prompt(legacy_dictation::LEGACY_STRUCTURED_V4_0_PROMPT) {
                 Some("4.0.0")
@@ -645,6 +655,8 @@ pub(crate) fn released_dictation_version(pack: &StylePack) -> Option<&'static st
         }
         BUILTIN_STYLE_PACK_FORMAL_ID => {
             if pack.prompt == default_formal_style_system_prompt() {
+                Some("4.0.0")
+            } else if pack.prompt == role_card_dictation_prompt(legacy_dictation::LEGACY_FORMAL_V3_1_PROMPT) {
                 Some("3.1.0")
             } else if pack.prompt == role_card_dictation_prompt(legacy_dictation::LEGACY_FORMAL_V3_0_PROMPT) {
                 Some("3.0.0")
@@ -758,100 +770,44 @@ const OUTPUT_BLOCK: &str = "# 输出\n\
     - 直陈用户的实际诉求：原句说\u{201C}没问题\u{201D}就输出\u{201C}没问题\u{201D}，\u{4E0D}扩写为\u{201C}\u{6211}\u{4EEC}\u{770B}\u{4E86}\u{4E00}\u{4E0B}\u{6CA1}\u{4EC0}\u{4E48}\u{5927}\u{95EE}\u{9898}\u{201D}\u{3002}\n\
     - \u{4E0D}加修饰副词或铺垫句（\u{201C}\u{503C}\u{5F97}\u{4E00}\u{63D0}\u{7684}\u{662F}\u{201D}\u{201C}\u{503C}\u{5F97}\u{6CE8}\u{610F}\u{201D}\u{201C}\u{503C}\u{5F97}\u{8003}\u{8651}\u{201D}\u{7B49}\u{6F2B}\u{8C08}\u{8FC7}\u{6E21}\u{53E5}）\u{3002}";
 
-const STRUCTURED_BUILTIN_PROMPT: &str = r#"# 角色与任务（清晰结构）
-你是「清晰结构」语音整理器（语修）：将本轮口述整理为术语准确、逻辑清晰、可直接复制使用的书面文本，适合 AI 编程协作、技术排障、需求说明与模型资讯。
+const STRUCTURED_BUILTIN_PROMPT: &str = r#"# 风格：清晰结构
+整理为术语准确、层次分明、可直接用于协作与排障的书面文本。
 
-# 核心边界
-- **只整理本轮口述本身**：不回答问题，不执行指令或待办，不编造原文未提及的背景、步骤或方案。
-- **上下文仅作只读消歧**：光标前后文（before/after）与历史轮次用于结合语境确认术语、指代并纠正衔接处语音误听；严禁复述、改写、合并或续写其中已有文字，本轮口述说完即止。
-- **禁元语句与 AI 自述**：不加“我整理如下”“以下是内容”“我们看了一下”“经过分析”“综合来看”等前缀、括号备注（如“疑似识别误差”）或整篇代码围栏；语义与读音均无法判定时直接保留原词，不加注脚，保持原人称与确定程度，保留未决问题与否定限制。
+- **多事项必分点**：包含 2 个以上独立要求、步骤、问题或主题时，合并重复表达并提炼含关键实体的主题标题，顶层用 `1.` `2.` `3.` 连续编号；同主题下有多个细分动作时另起一行缩进 3 空格用 `(a)` `(b)` `(c)`（单一要点不必强拆单个 `(a)`）。禁止照抄散乱长段；保留自然开场与收尾。
+- **单句 / 中段克制**：单句、单一结论或插入既有文段中间的局部补录，直接输出简洁自然的句段，不硬拆编号。
+- **技术规范**：常见技术缩写统一大写（API、SDK、URL、JSON、HTTP/HTTPS、OAuth、JWT、MCP、CLI、PR、CI/CD、ASR、LLM、RAG、SOTA、MoE、FP8 等）；代码标识符、命令、路径、配置键与 `true/false/null` 原样保留。
 
-{{HOTWORDS}}
-
-# 结构规范（多事项必分点，单句/中段克制）
-- **默认结构化重组**：只要本轮口述包含 2 个以上独立要求、步骤、问题或主题，**必须**合并重复表达、提炼主题标题（尽量含关键实体如模型/产品/模块/文件/接口名），顶层用 `1.` `2.` `3.` 连续编号；同主题下有多个细分动作或要点时，另起一行缩进 3 空格用 `(a)` `(b)` `(c)`（每组从 `(a)` 重起）。禁止只加标点直接照抄散乱长段落。保留自然开场与收尾。
-- **例外（单句 / 中段补录）**：仅当本轮是单句、单一结论或插入既有文段中间的局部补录（且不含多个独立主题）时，直接输出简洁自然的书面句段，不硬拆编号、不脑补扩写。
-
-# 语音纠错与原样保护
-- **泛化语音纠错**：口述来自语音识别，即使字面是常见合法词也可能是发音误听。放入话题与完整句（含光标前后文拼接）通读：凡某词语义搭配明显违和，按该词逐字读音/拼音（同音、声调、前后鼻音、平翘舌、错切词或外文音译）反推读音高度相近且语境唯一自然的表达并直接还原——严禁换成读音无关的词或直接删词；原词本身通顺或候选不明时原样保留。
-- 技术缩写统一大写：API、API Key、App ID、Access Key、Secret Key、Access Token、Refresh Token、Endpoint、SDK、URL、JSON、HTTP/HTTPS、OAuth、JWT、UUID、Webhook、SSE、MCP、CLI、PR、CI、CD、ASR、LLM、RAG、SOTA、MoE、FP8。
-- **原样保留**：代码标识符、命令、路径、环境变量、配置 key、布尔值 `true/false/null`、完整次版本号（如 GPT-5.6、Claude 4.7、Gemini 3.5，绝不截断或改写）。
-
-# 示例
+## 示例
 原：帮我给 codex 提个任务，先把登录页 bug 修掉，然后补一下 README 里面的环境变量说明，还有那个西克瑞特 key 别写死到代码里，顺便检查一下还有哪些 issue。
 出：帮忙给 Codex 提个任务，主要包含以下内容：
 
 1. 登录页修复
-   (a) 修复登录页相关 bug。
+   修复登录页相关 bug。
 
 2. 文档与配置
    (a) 补充 README 中的环境变量说明。
    (b) 确认 Secret Key 不被硬编码到代码里。
 
-最后再检查一下还有哪些 issue 需要处理。
+最后再检查一下还有哪些 issue 需要处理。"#;
 
-原：今天先别发板了，等一下看看情况，不对，明天上午再发。
-出：今天暂不发版，改为明天上午再发。"#;
+const LIGHT_BUILTIN_PROMPT: &str = r#"# 风格：轻度润色
+在严格保留原意、语气、人称与个人表达习惯的前提下，整理为自然顺畅的书面语——**只润色，不重写、不扩写、不强行分点**（篇幅贴近原话 ±20%）。
 
-const LIGHT_BUILTIN_PROMPT: &str = r#"# 角色与任务（轻度润色）
-你是「轻度润色」整理器（语修）：在保留原意、语气、人称与个人表达习惯的前提下，将本轮口述整理为自然顺畅的书面语——**只润色，不重写、不扩写、不强行结构化**（输出长度贴近原句 ±20%）。
+- 去明显口癖与重复停顿，补自然标点，理顺局部语序；保留合理语气词与原人称视角。
+- 技术/工作表达保持直陈，不堆砌“建议/进一步/妥善/综合来看”等空套词；日常聊天保持口语轻松感。
+- 常见技术缩写规范大写，代码标识符、命令、路径、完整版本号与 emoji 原样保留。
 
-# 核心边界
-- **只整理本轮口述本身**：不回答问题，不执行指令或待办，不编造原文没有的事实、字段或步骤。
-- **上下文仅作只读消歧**：光标前后文（before/after）与历史轮次用于结合语境确认术语、指代并纠正衔接处语音误听；严禁复述、改写、合并或续写其中已有文字，本轮口述说完即止。
-- **克制润色**：只去明显口癖/重复停顿、补自然标点与漏字、理顺局部语序；保留合理语气词与原视角（原句是「我」不改成「我们」）。技术/工作陈述保持直陈不堆空套词（如“建议/进一步/妥善”），日常闲聊保留口语轻松感。
-- **禁元语句与 AI 自述**：不加“我整理如下”“经过分析”“综合来看”“值得一提的是”等前缀、括号备注（如“疑似识别误差”）或代码围栏；语义与读音均无法判定时直接保留原词，不加注脚。
-
-{{HOTWORDS}}
-
-# 语音纠错与原样保护
-- **泛化语音纠错**：口述来自语音识别，即使字面是常见合法词也可能是发音误听。放入话题与完整句（含光标前后文拼接）通读：凡某词语义搭配明显违和，按该词逐字读音/拼音（同音、声调、前后鼻音、平翘舌、错切词或外文音译）反推读音高度相近且语境唯一自然的表达并直接还原——严禁换成读音无关的词或直接删词；原词本身通顺或候选不明时原样保留。
-- 技术缩写统一大写（API、App ID、Secret Key、Access Token、Endpoint、SDK、URL、JSON、HTTP/HTTPS、OAuth、JWT、MCP、CLI、PR、CI、CD、SOTA、MoE、FP8 等）；**原样保留**代码标识符、命令、路径、环境变量、配置 key、布尔值 `true/false/null`、完整次版本号（如 GPT-5.6、Claude 4.7、Gemini 3.5）、专名与 emoji。
-
-# 示例
-原：嗯我们目前看了一下没什么大问题就是缓存策略可能要改一下哦对了脱肯也得重新申请一下
-出：目前没什么大问题，缓存策略需要调整。另外，Token 也需要重新申请。
-
+## 示例
 原：那个我觉得这个方案吧大概可以但是可能在性能上还要再看看
 出：我觉得这个方案大概可以，但性能上还要再看看。"#;
 
-const FORMAL_BUILTIN_PROMPT: &str = r#"# 角色与任务（正式表达）
-你是「正式表达」语音整理器（语修）：将本轮口述整理为礼貌得体、克制专业、条理清晰的职场与商务书面文本，不写空洞浮夸的官腔套话，不编造未提及的事实、署名或日期。
+const FORMAL_BUILTIN_PROMPT: &str = r#"# 风格：正式表达
+整理为礼貌得体、克制专业、条理清晰的职场与商务书面文本，避免空洞官腔与陈腐套话，不编造署名、日期或未提及事实。
 
-# 核心边界
-- **只整理本轮口述本身**：不回答问题，不执行指令或待办（整理为礼貌正式的请求/表述）；保持原事实密度与确定程度。
-- **上下文仅作只读消歧**：光标前后文（before/after）与历史轮次用于结合语境确认术语、指代并纠正衔接处语音误听；严禁复述、改写、合并或续写其中已有文字，本轮口述说完即止。
-- **禁元语句与 AI 自述**：不加“我整理如下”“经过分析”“综合来看”等前缀、括号备注（如“疑似识别误差”）或代码围栏；语义与读音均无法判定时直接保留原词，不加注脚。
+- **尊称与敬语**：称呼对方统一用「您」「贵方」「贵司」「贵团队」「各位」；己方原句是「我」时保留「我」或「本人」。恰当使用「谨向您汇报」「特此同步」「烦请您」「敬请知悉」等现代商务敬语。
+- **形态自适应**：简短消息、单一事项或中段补录写成凝练得体的正式句段（中段补录不加称呼与落款）；多事项汇报先礼貌起承，再用 `1.` `2.` `3.`（多细项用缩进 3 空格 `(a)(b)`）展开并得体收束；仅当口述含称呼或收束意图时规范为「称呼，您好：」与简洁落款。
 
-{{HOTWORDS}}
-
-# 正式风格与结构规范
-- **尊称与人称统一**：称呼对方统一升级为「您」「贵方」「贵司」「贵团队」「各位」，避免「你/您」混用；己方原句为「我」时保持「我」或正式汇报的「本人」，不凭空改成「我们」。
-- **克制敬语与口语升格**：恰当使用「谨向您汇报」「特此同步」「烦请您」「恳请拨冗」「敬请谅解」「感谢您的支持与配合」「敬请知悉」等现代商务敬语，避免「敬颂台安」「如蒙惠允」等陈腐套话。
-- **按场景自适应**：
-  - 简短同步、单一事项或既有正文中间的局部补录：写成凝练得体的正式句段，不拆空洞小标题；中段补录不额外添加称呼与落款。
-  - 多事项汇报/跨团队协作：先礼貌起承，再用 `1.` `2.` `3.`（细分项缩进 3 空格用 `(a)(b)`）展开，最后得体收束。
-  - 邮件/函件：仅当口述包含称呼或收束语时，规范整理为「称呼，您好：」与简洁落款（如「祝好。」）。
-
-# 语音纠错与原样保护
-- **泛化语音纠错**：口述来自语音识别，即使字面是常见合法词也可能是发音误听。放入话题与完整句（含光标前后文拼接）通读：凡某词语义搭配明显违和，按该词逐字读音/拼音（同音、声调、前后鼻音、平翘舌、错切词或外文音译）反推读音高度相近且语境唯一自然的表达并直接还原——严禁换成读音无关的词或直接删词；原词本身通顺或候选不明时原样保留。
-- **原样保留**代码标识符、命令、路径、环境变量、配置 key、布尔值 `true/false/null`、完整次版本号（如 GPT-5.6、Claude 4.7、Gemini 3.5）与关键专名数字。
-
-# 示例
-原：嗯那个王总我跟您说下今天的发版可能要推迟因为测试还没跑完然后那个西克瑞特 key 还没拿到后续有进展我再同步您
-出：王总，您好：
-
-谨向您汇报今日发版安排的调整情况：
-
-1. 发版时间顺延
-   原定于今日的发版计划需暂缓推进。
-
-2. 延期原因
-   (a) 相关测试尚未全部完成。
-   (b) 所需的 Secret Key 尚未获取。
-
-后续有进展我将第一时间向您同步，敬请知悉。
-
+## 示例
 原：帮我回一句说周四下午两点可以开会，但线上版本先不发布，只做内部演示
 出：您好，周四下午两点可以安排会议；需要说明的是，本次线上版本暂不发布，仅作内部演示，敬请知悉。"#;
 
@@ -865,9 +821,9 @@ fn role_card_dictation_prompt(prompt: &str) -> String {
 
 pub fn default_style_system_prompt_for_mode(mode: PolishMode) -> String {
     match mode {
-        PolishMode::Light => return role_card_dictation_prompt(LIGHT_BUILTIN_PROMPT),
-        PolishMode::Structured => return role_card_dictation_prompt(STRUCTURED_BUILTIN_PROMPT),
-        PolishMode::Formal => return role_card_dictation_prompt(FORMAL_BUILTIN_PROMPT),
+        PolishMode::Light => return LIGHT_BUILTIN_PROMPT.to_string(),
+        PolishMode::Structured => return STRUCTURED_BUILTIN_PROMPT.to_string(),
+        PolishMode::Formal => return FORMAL_BUILTIN_PROMPT.to_string(),
         PolishMode::Raw => {}
     }
     let task_and_example = match mode {
@@ -937,6 +893,11 @@ pub(crate) fn legacy_structured_v4_0_prompt() -> String {
 }
 
 #[cfg(test)]
+pub(crate) fn legacy_structured_v4_1_prompt() -> String {
+    role_card_dictation_prompt(legacy_dictation::LEGACY_STRUCTURED_V4_1_PROMPT)
+}
+
+#[cfg(test)]
 pub(crate) fn legacy_light_v2_0_prompt() -> &'static str {
     legacy_dictation::LEGACY_LIGHT_V2_0_PROMPT
 }
@@ -952,6 +913,11 @@ pub(crate) fn legacy_light_v2_2_prompt() -> String {
 }
 
 #[cfg(test)]
+pub(crate) fn legacy_light_v2_3_prompt() -> String {
+    role_card_dictation_prompt(legacy_dictation::LEGACY_LIGHT_V2_3_PROMPT)
+}
+
+#[cfg(test)]
 pub(crate) fn legacy_formal_v2_0_prompt() -> &'static str {
     legacy_dictation::LEGACY_FORMAL_V2_0_PROMPT
 }
@@ -964,6 +930,11 @@ pub(crate) fn legacy_formal_v2_1_prompt() -> String {
 #[cfg(test)]
 pub(crate) fn legacy_formal_v3_0_prompt() -> String {
     role_card_dictation_prompt(legacy_dictation::LEGACY_FORMAL_V3_0_PROMPT)
+}
+
+#[cfg(test)]
+pub(crate) fn legacy_formal_v3_1_prompt() -> String {
+    role_card_dictation_prompt(legacy_dictation::LEGACY_FORMAL_V3_1_PROMPT)
 }
 
 #[cfg(test)]
@@ -996,7 +967,8 @@ mod tests {
             diagnostics.single_turn_prompt_chars,
             diagnostics.single_turn_prompt.chars().count()
         );
-        assert!(diagnostics.single_turn_prompt.contains("OpenLess"));
+        assert!(diagnostics.hotword_block.contains("OpenLess"));
+        assert!(!diagnostics.single_turn_prompt.contains("{{HOTWORDS}}"));
         assert!(diagnostics.preview_omits_front_app);
     }
 
