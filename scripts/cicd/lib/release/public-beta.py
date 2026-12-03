@@ -103,14 +103,14 @@ def activate(directory, sha):
     if not bucket or not os.environ['RCLONE_CONFIG_OSS_ACCESS_KEY_ID'] or not os.environ['RCLONE_CONFIG_OSS_SECRET_ACCESS_KEY']:
         raise ValueError('Missing OSS release credentials')
     repo = mirror.DEFAULT_REPO
-    endpoint = f'repos/{repo}/releases/tags/{tag}'
     def api(*args):
         return json.loads(subprocess.check_output(['gh', 'api', *args]))
-    release = api(endpoint)
+    pages = api('--paginate', '--slurp', f'repos/{repo}/releases?per_page=100')
+    releases = [r for page in pages for r in page]
+    release, = [r for r in releases if r['tag_name'] == tag]
     if release['tag_name'] != tag or not release['prerelease']:
         raise ValueError('Expected a Beta prerelease')
-    pages = api('--paginate', '--slurp', f'repos/{repo}/releases?per_page=100')
-    newest = mirror.select_releases([r for page in pages for r in page], 'beta').get('beta')
+    newest = mirror.select_releases(releases, 'beta').get('beta')
     if newest and newest['tag_name'] != tag and mirror.release_sort_key(newest) >= mirror.release_sort_key(release):
         raise ValueError(f'Newer Beta is already public: {newest["tag_name"]}')
     digests = inventory(directory, required)
