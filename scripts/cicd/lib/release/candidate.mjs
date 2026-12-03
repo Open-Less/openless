@@ -20,7 +20,7 @@ export function findReleaseCandidate({ sha, requestedRun = '', repository = reso
   for (const marker of markers) {
     const source = marker.workflow_run;
     if (marker.name !== MARKER || marker.expired || !source || source.head_sha !== sha ||
-        !['main', 'beta'].includes(source.head_branch) || source.repository_id !== source.head_repository_id ||
+        !['perf/signed-release-final-20261203'].includes(source.head_branch) || source.repository_id !== source.head_repository_id ||
         (requestedRun && String(source.id) !== requestedRun)) continue;
 
     const run = api(`${actions}/runs/${source.id}`);
