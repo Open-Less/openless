@@ -38,10 +38,10 @@ impl VoiceActivationLink {
     pub(crate) fn edge(&mut self, edge: DictationHotkeyEdge) -> bool {
         match edge {
             DictationHotkeyEdge::Pressed { press_id, at } => {
-                if !self.consumed.contains(&press_id) {
-                    if self.pressed.map(|press| press.0) != Some(press_id) {
-                        self.pressed = Some((press_id, at));
-                    }
+                if !self.consumed.contains(&press_id)
+                    && self.pressed.map(|press| press.0) != Some(press_id)
+                {
+                    self.pressed = Some((press_id, at));
                 }
             }
             DictationHotkeyEdge::Combined { press_id, .. } => {
