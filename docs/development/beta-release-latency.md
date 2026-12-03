@@ -43,40 +43,50 @@ Ubuntu DEB 和 Fedora RPM 共用 GTK 前端，两个发行版的 Qt、Fcitx 及�
 
 Windows 增量实验以四个真实 Git 提交顺序驱动相同的构建入口。每组从父提交开始准备缓存，再顺序修改 Windows 入口、共享 Core 的错误信息及 `serde_json` 的 `arbitrary_precision` 特性。每次删除前次 NSIS 包，编译、打包、用临时更新密钥签名、验签、实际安装和卸载，检查可执行文件变化及新入口行为。缓存留在同一台云端 Windows 机器。下面的计时从切换相应源码开始，不含 runner 分配和公开分发。[源码及测量脚本](https://github.com/Open-Less/openless/tree/perf/beta-native-trials-20261203) · [云端运行和原始 HTML](https://github.com/Open-Less/openless/actions/runs/47128197569)
 
-| 新提交的变更 | 原发布编译配置 | rustc 增量、16 个 codegen 单元、关闭 LTO | 增量组的 Cargo 主调用 | 两组各自失效的单元数 |
+| 新提交的变更 | 原发布编译配置 | 16 个 codegen 单元、关闭 LTO | 后一组的 Cargo 主调用 | 两组各自失效的单元数 |
 | --- | ---: | ---: | ---: | ---: |
 | 父提交，用于准备缓存 | 984.875 秒 | 915.109 秒 | 691.7 秒 | 878 |
 | Windows 入口 | 534.828 秒 | 261.313 秒 | 210.7 秒 | 2 |
 | 共享 Core | 570.453 秒 | 341.422 秒 | 291.3 秒 | 4 |
 | 依赖特性 | 598.953 秒 | 370.782 秒 | 326.2 秒 | 27 |
 
-另一次实验将提交号移出宿主库，并把 NSIS 压缩改为 zlib。入口、Core、依赖的对应时间为 299.187、411.828、443.547 秒，分别重编 2、4、27 个单元。入口样本中 `makensis` 从 39.33 秒降到 14.75 秒，安装包从 26,908,070 字节增到 35,573,406 字节。两组使用不同的托管机器，单个样本不足以把总耗时差异归因于压缩器。完整公开 Beta 采用这组增量编译参数和 zlib。[对照](https://github.com/Open-Less/openless/actions/runs/47128197569) · [改动后的运行](https://github.com/Open-Less/openless/actions/runs/47130901550)
+原实验的 `incremental` 组名保留在 Actions 日志中。工具链及依赖缓存 Action 设置了全局 `CARGO_INCREMENTAL=0`，覆盖了最初脚本请求的 profile 级设置。这 16 条记录测到了 Cargo 跳过完整未失效单元的收益，均未启用 rustc 的 crate 内查询缓存。[环境日志](https://github.com/Open-Less/openless/actions/runs/47139784011/job/144371774917) · [Cargo 对优先级的说明](https://doc.rust-lang.org/cargo/reference/profiles.html#incremental)
+
+另一次实验将提交号移出宿主库，并把 NSIS 压缩改为 zlib。入口、Core、依赖的对应时间为 299.187、411.828、443.547 秒，分别重编 2、4、27 个单元。入口样本中 `makensis` 从 39.33 秒降到 14.75 秒，安装包从 26,908,070 字节增到 35,573,406 字节。两组使用不同的托管机器，单个样本不足以把总耗时差异归因于压缩器。完整公开 Beta 采用关闭 LTO、16 个 codegen 单元及 zlib。[对照](https://github.com/Open-Less/openless/actions/runs/47128197569) · [改动后的运行](https://github.com/Open-Less/openless/actions/runs/47130901550)
 
 跟踪 Cargo 失效原因后发现，宿主库的 dep-info 记录了 Tauri 过程宏在编译时写入的一份哈希命名的 CSS。生成的文件时间戳比 Cargo 保存的输入快照晚 4 秒，导致下一次源代码修改只涉及 `main.rs` 时仍然重编整个宿主库。Windows 和 macOS 现通过 `tauri_build::CodegenContext` 在 `build.rs` 中提前生成资源，宿主通过 `tauri::tauri_build_context!` 读取结果。[失效原因日志](https://github.com/Open-Less/openless/actions/runs/47139784011) · [Tauri 官方实现](https://github.com/tauri-apps/tauri/blob/tauri-build-v2.7.3/crates/tauri-build/src/codegen/context.rs)
 
-| 相同类型的源代码修改 | 原发布配置，含 Windows 验收 | 提前生成资源、增量编译和 zlib，含相同验收 | 后一组 Cargo 主调用 | 后一组实际重编单元 |
+| 相同类型的源代码修改 | 原发布配置，含 Windows 验收 | 提前生成资源、关闭 LTO、16 个 codegen 单元和 zlib，含相同验收 | 后一组 Cargo 主调用 | 后一组实际重编单元 |
 | --- | ---: | ---: | ---: | ---: |
 | Windows 入口 | 534.828 秒 | **31.469 秒** | 6.4 秒 | 1 |
 | 共享 Core | 570.453 秒 | **403.531 秒** | 379.9 秒 | 4 |
 | 依赖特性 | 598.953 秒 | **438.656 秒** | 415.4 秒 | 27 |
 
-两个独立托管 runner 上各有一组配对源码编辑样本。Windows 入口路径约 17.0 倍，Cargo 成功避开了宿主库。该样本最终 `rustc` 单元用时 6.36 秒，`makensis` 14.74 秒，更新签名约 0.23 秒，EXE/PDB 验证 0.29 秒，安装、TSF 注册及卸载验收 5.08 秒。其余耗时包括切换提交、胶囊检查和两个 MSBuild 调用。共享 Core 或依赖的内容确实变化时，失效集合更大。三类样本均采用前一提交留在 worker 上的缓存，仅测 Windows 包路径。[原始编译配置](https://github.com/Open-Less/openless/actions/runs/47128197569) · [提前生成资源的四个提交](https://github.com/Open-Less/openless/actions/runs/47146514011)
+两个独立托管 runner 上各有一组配对源码编辑样本。Windows 入口路径约 17.0 倍，Cargo 成功避开了宿主库。该样本的 Cargo 主调用用时 6.36 秒，其中唯一的 `rustc` 单元用时 5.44 秒。`makensis` 用时 14.74 秒，更新签名约 0.23 秒，EXE/PDB 验证 0.29 秒，安装、TSF 注册及卸载验收 5.08 秒。其余耗时包括切换提交、胶囊检查和两个 MSBuild 调用。共享 Core 样本中，`openless-core` 单元用时 170.73 秒，Windows 宿主库用时 311.64 秒。宿主库在主调用开始后的第 63.13 秒启动，与 Core 的代码生成重叠。三类样本均采用前一提交留在 worker 上的缓存，仅测 Windows 包路径。[原始编译配置](https://github.com/Open-Less/openless/actions/runs/47128197569) · [提前生成资源的四个提交](https://github.com/Open-Less/openless/actions/runs/47146514011)
 
 Windows 的胶囊在一次冷运行用时 137 秒。后续提交命中同一输入键，跳过了该编译。ARM Mac 的同类观测是 178 秒到缓存命中。Windows 最终安装验收以及 ARM Mac 的包内检查通过。冷 Windows 对照在胶囊编译、保存后因后续调度取消，只计该已完成的子步骤。[Windows 冷](https://github.com/Open-Less/openless/actions/runs/47127731105) · [Windows 命中](https://github.com/Open-Less/openless/actions/runs/47130320339) · [Mac 冷](https://github.com/Open-Less/openless/actions/runs/47127708872) · [Mac 命中](https://github.com/Open-Less/openless/actions/runs/47130349204)
 
 从两个 GitHub 托管的 Ubuntu 客户端分别匿名下载现网同一个 Android APK，147,637,847 字节。GitHub 两次完整响应为 1.097 和 0.777 秒，CDN 为 9.988 和 6.008 秒。四次都验证了正式 SHA-256。这些是指定客户端、时间和对象的下载样本。一次九制品隔离演练的版本文件共 823,323,687 字节，若必须通过同一条链路在 30 秒内搬完，仅净内容就要求平均约 219.6 Mbit/s。它没有给生产 OSS 上行、其他地区或全球缓存收敛设定下界。[真实公开下载](https://github.com/Open-Less/openless/actions/runs/47136293248) · [隔离演练](https://github.com/Open-Less/openless/actions/runs/47112612515)
 
+### 从创建同一个新 Core 提交开始
+
+隔离实验在 2026-12-03 16:29:23.353 UTC 记录时钟，随后创建提交 `1b300953`。提交修改了共享 Core 中会进入二进制的错误文案。GitHub 在 16:29:38 创建推送运行。共享前端完成时距起点约 68 秒。第一次运行中，Windows 任务执行 16 分 45 秒，四个 Android ABI 执行 11 分 45 秒至 15 分 18 秒，ARM Mac 执行 21 分 55 秒，iOS 执行 25 分 32 秒。Intel Mac 分片排队 15 分 02 秒后未取得机器，GitHub 在该任务留下了 macOS ARM64 池容量不足的注记。该次运行不能出具全平台通过记录。定向重试沿用原提交并保留之前的等待时间。[新源码提交](https://github.com/Open-Less/openless/commit/1b3009534e7f9e09af684a8b7fcdb305cf214bd6) · [首轮与重试](https://github.com/Open-Less/openless/actions/runs/47151211250) · [runner 注记](https://github.com/Open-Less/openless/actions/runs/47151211250/job/144413510471)
+
+固定机器上的 31.469 秒 Windows 样本，已经把全平台目标的 30 秒用完。这里还能改变编译边界、压缩策略和硬件。物理约束是通过一个带宽为 `R` bit/s 的共享出口传完 `B` 字节至少要 `8B/R` 秒；独立出口可以并行。要给每一次提交提供硬性的 30 秒上限，需要约束新内容的大小，并给 runner、签名服务和发布入口的响应时间设定可兑现的上界。现有数据能定位本项目在这些具体配置下的瓶颈，无法给所有可选架构推导同一个耗时下限。
+
 ## 架构取舍
 
 - 增量构建的最小性取决于任务实际读取的输入，以及输入或依赖输出是否发生变化。这里用“修改无关 Windows 文件时网页逐字节相同”和“修改 HTML 后成品出现新内容”验证缓存边界，用 Cargo 的失效日志定位虚假的源码依赖。[Build Systems à la Carte](https://doi.org/10.1017/S0956796820000088) · [OpenLess 的正反例](https://github.com/Open-Less/openless/actions/runs/47145502722)
 - Bazel 把命令、环境、工具链及传递输入纳入动作缓存，用 CAS 存储输出。Buck2 可以通过 REAPI 在平台池中执行独立动作，DICE 在子结果相等时停止向上重算。本次把这两个原则用于前端和桌面胶囊。在 OpenLess 上使用了 GitHub 缓存，没有测得部署 REAPI 集群的加速比。[Bazel](https://bazel.build/remote/caching) · [Buck2 远程执行](https://buck2.build/docs/users/remote_execution/) · [DICE](https://buck2.build/docs/insights_and_knowledge/modern_dice/)
-- 针对共享 Core，用三个独立 Ubuntu 24.04 虚拟机构建 `--release --features ask-attachments`。第一台编译父提交并写入 sccache，用时 228.609 秒。另两台并行编译同一个真实源码修改，远程对象缓存组 92.125 秒，对照 256.089 秒，提速 2.78 倍。两边都在新 rlib 中读到了修改后的内容。Rust 命中 314/316，包含 C/C++ 和汇编的可缓存请求命中 314/372。读回对象、过程宏、编译改变的 Core 及其他工作仍需付出时间。完整 Beta 的 Ubuntu 原生包已接入同一后端；`OPENLESS_LINUX_REMOTE_OBJECTS=true` 允许受保护分支的日常 Linux 任务提前积累对象。[跨机器对照](https://github.com/Open-Less/openless/actions/runs/47147345708) · [sccache 的 Rust 支持](https://github.com/mozilla/sccache/blob/main/docs/Rust.md) · [Cargo 编译缓存](https://doc.rust-lang.org/cargo/reference/build-cache.html)
-- ThinLTO 的跨模块导入使局部编辑可能产生远处的代码生成和链接工作。LLVM 的并行后端和链接缓存能优化这一段。Windows 增量实验比较两套实际配置，不能从组合实验单独分离 LTO、codegen 单元数和增量状态的贡献。[LLVM ThinLTO](https://clang.llvm.org/docs/ThinLTO.html) · [Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)
+- 针对共享 Core，用三个独立 Ubuntu 24.04 虚拟机构建 `--release --features ask-attachments`。第一台编译父提交并写入 sccache，用时 228.609 秒。另两台并行编译同一个真实源码修改，远程对象缓存组 92.125 秒，对照 256.089 秒，提速 2.78 倍。两边都在新 rlib 中读到了修改后的内容。Rust 命中 314/316，包含 C/C++ 和汇编的可缓存请求命中 314/372。远程组中，修改过的 `openless-core` 自身编译用时 66.62 秒，其中 rustc 前端 23.19 秒、代码生成 43.43 秒。完整 Beta 的 Ubuntu 原生包已接入同一后端。`OPENLESS_LINUX_REMOTE_OBJECTS=true` 允许受保护分支的日常 Linux 任务提前积累对象。[跨机器对照](https://github.com/Open-Less/openless/actions/runs/47147345708) · [sccache 的 Rust 支持](https://github.com/mozilla/sccache/blob/main/docs/Rust.md) · [Cargo 编译缓存](https://doc.rust-lang.org/cargo/reference/build-cache.html)
+- ThinLTO 的跨模块导入使局部编辑可能产生远处的代码生成和链接工作。LLVM 的并行后端和链接缓存能优化这一段。Windows 第一轮同时改变 LTO 和 codegen 单元数，无法单独估计这两个参数各自的贡献。[LLVM ThinLTO](https://clang.llvm.org/docs/ThinLTO.html) · [Cargo profiles](https://doc.rust-lang.org/cargo/reference/profiles.html)
 - Gradle 的依赖缓存、任务输出缓存和配置缓存有不同的输入。命中 Gradle 缓存仍可能缺少指定 lint 工具的传递依赖。签名密钥和每次真实包的验收独立于依赖缓存。[Gradle dependency caching](https://docs.gradle.org/current/userguide/dependency_caching.html) · [Gradle build cache](https://docs.gradle.org/current/userguide/build_cache.html)
 
 ## 公开发布与复测
 
 发布验收的计时结果须带源码 SHA、全部公开读回的文件数、14 份更新清单和 `commit_to_verified_seconds`。本轮有真实客户端对现网成品的传输数据，也有新提交的原生编译数据。仓库及向该仓库开放的组织级配置中未提供 iOS 分发身份、两份 provisioning profile 或此次 Linux 设备验收标签，因此尚无本轮新版本的生产发布计时。此前线上 Beta 清单返回 `Cache-Control: public, max-age=60`，更新后的写入策略要求每次重新验证，实际 CDN 是否遵守由匿名读回判定。
+
+签名记录按交付物解读。Windows 样本验的是安装包的更新签名、EXE/PDB 配对和 TSF 安装。macOS 样本采用 ad-hoc 代码签名，具有更新密钥的样本另验 tar 包签名。Android 样本同时核对 APK 签名和更新签名。完整发布入口可验证 iOS 设备签名及 HarmonyOS 分发 HAP，并给含 Linux DEB、RPM 的整份 SHA-256 清单签名。本轮没有 Windows Authenticode、Apple 公证或签名 IPA 真机安装的成功样本。
 
 完整 Beta 可由管理员在 `release.yml` 选择 `publish_beta=true`，或由受保护源码的 Beta 标签触发，仓库变量 `OPENLESS_AUTO_PUBLISH_BETA=true` 用于启用标签入口。该模式从本次标签构建所有目标，要求已有的 Linux 设备验收标签。iOS 使用发行 P12、可选 P12 口令、App 和键盘的分发描述文件，分别对应 `IOS_DISTRIBUTION_P12_BASE64`、`IOS_DISTRIBUTION_P12_PASSWORD`、`IOS_APP_PROFILE_BASE64` 和 `IOS_KEYBOARD_PROFILE_BASE64`。直装 IPA 要求两个描述文件允许同一设备。鸿蒙使用 release 凭据制作 HAP。发布者验签并比较 GitHub 草稿中每个附件的实际服务端摘要，写入 OSS 版本目录后公开 prerelease，再更新滚动清单。定时对账可以恢复已公开版本的镜像。
 
@@ -84,4 +94,4 @@ Windows 的胶囊在一次冷运行用时 137 秒。后续提交命中同一输�
 
 托管 Windows 校验作业在独立中间目录下重建丢失的最终库，Cargo 重编单元为零，重新得到的文件摘要一致。Ubuntu 的远程编译配置已经从正常打包入口实际走通 DEB 和 RPM 安装验收。Android 则从 Actions 下载本次单次编译的 x86_64 签名 APK，在 API 35 设备镜像上安装，并用桌面图标相同的 MAIN/LAUNCHER intent 打开界面，读取已渲染的 WebView。[Windows 中间状态](https://github.com/Open-Less/openless/actions/runs/47150380271) · [Linux 包](https://github.com/Open-Less/openless/actions/runs/47150152076) · [Android 启动](https://github.com/Open-Less/openless/actions/runs/47152394418)
 
-独立客户端可在已暂存产品源码改动的工作区使用 `python3 scripts/cicd/lib/release/public-beta.py measure -m '<提交说明>' -- <提交投递和推送发布标签的命令>`。程序启动单调时钟后创建带随机观测标识的新 Git 提交，将 `OPENLESS_RELEASE_SHA` 和 `OPENLESS_RELEASE_TAG` 交给投递命令，随后核对公开标签 SHA、发行清单签名、两个入口的完整文件和原始滚动 URL。全部验证且耗时在 30 秒内返回 0，超过 30 秒返回 2，失败返回 1。对已经发布的版本使用 `observe <完整提交 SHA>` 只做公开读回。`python3 scripts/cicd/lib/cargo-timings.py <cargo-timing.html>` 可从 CI 原始文件复算编译链。
+独立客户端可在已暂存产品源码改动的工作区使用 `python3 scripts/cicd/lib/release/public-beta.py measure -m '<提交说明>' -- <提交投递和推送发布标签的命令>`。程序启动单调时钟后创建带随机观测标识的新 Git 提交，将 `OPENLESS_RELEASE_SHA` 和 `OPENLESS_RELEASE_TAG` 交给投递命令，随后核对公开标签 SHA、发行清单签名、两个入口的完整文件和原始滚动 URL。它也检查客户端使用的 GitHub Release 列表，以及 Linux 在 CDN 清单返回 404 后实际读取的 Atom feed，要求用户能发现同一版本。全部验证且耗时在 30 秒内返回 0，超过 30 秒返回 2，失败返回 1。对已经发布的版本使用 `observe <完整提交 SHA>` 只做公开读回。`python3 scripts/cicd/lib/cargo-timings.py <cargo-timing.html>` 可从 CI 原始文件复算编译链。

@@ -90,7 +90,6 @@ runs:
           {
             echo 'CARGO_PROFILE_RELEASE_LTO=off'
             echo 'CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16'
-            echo 'CARGO_PROFILE_RELEASE_INCREMENTAL=true'
           } >> "$GITHUB_ENV"
         fi
 
@@ -144,11 +143,15 @@ runs:
       env:
         MACHINE_IMAGE: ${{ inputs.machine-image }}
         REPOSITORY_ID: ${{ github.repository_id }}
+        BUILD_PROFILE: ${{ inputs.profile }}
       run: |
         set -euo pipefail
         [[ "$MACHINE_IMAGE" =~ ^[a-zA-Z0-9._-]+$ ]]
         [[ "$MACHINE_IMAGE" != . && "$MACHINE_IMAGE" != .. ]]
         echo "OPENLESS_BETA_TOOLCHAIN_ID=$MACHINE_IMAGE" >> "$GITHUB_ENV"
+        # Toolchain and dependency-cache actions set CARGO_INCREMENTAL=0.
+        # This global setting overrides Cargo profile settings.
+        if [ "$BUILD_PROFILE" = beta ]; then echo 'CARGO_INCREMENTAL=1' >> "$GITHUB_ENV"; fi
           node -e '
           const path = require("node:path");
           const dir = path.join(process.env.RUNNER_TOOL_CACHE, "openless-beta", process.env.REPOSITORY_ID,
