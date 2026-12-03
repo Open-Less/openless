@@ -2,26 +2,51 @@ name: Build
 on: workflow_dispatch
 permissions:
   contents: read
+  actions: read
 jobs:
-  download:
-    name: Verify public APK transfer from ${{ matrix.origin }}
+  runtime:
+    name: Install and launch the signed single-pass x86_64 APK
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        origin: [github, cdn]
+    timeout-minutes: 30
     steps:
-      - name: Measure and hash complete public responses from a hosted runner
-        env:
-          ORIGIN: ${{ matrix.origin }}
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: '47143786320'
+          name: openless-android-x86_64
+          path: ${{ runner.temp }}/signed
+          digest-mismatch: error
+      - name: Start the device and launch the exact delivered package
         run: |
           set -euo pipefail
-          tag=v2.0.4-tauri
-          file=OpenLess_2.0.4_arm64-v8a.apk
-          if [ "$ORIGIN" = github ]; then prefix=https://github.com/Open-Less/openless/releases/download; else prefix=https://dl.aeoform.com/releases; fi
-          for sample in 1 2; do
-            curl --fail --silent --show-error --location --connect-timeout 15 --max-time 360 \
-              -o "$RUNNER_TEMP/package" -w 'HTTP %{http_code} DNS %{time_namelookup} TTFB %{time_starttransfer} total %{time_total} bytes %{size_download}\n' \
-              "$prefix/$tag/$file"
-            echo "8f942050ace24acd2b1cdcdd67f71a2b3678b1cf0a765a8f48b18fbbdbbe4718  $RUNNER_TEMP/package" | sha256sum -c
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          sudo chmod a+rw /dev/kvm
+          bash scripts/cicd/lib/acceptance/android-emulator.sh install
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd --force --name release-check --package 'system-images;android-35;google_apis;x86_64'
+          emulator -avd release-check -port 5554 -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          trap 'adb -s emulator-5554 emu kill || true' EXIT
+          export ANDROID_SERIAL=emulator-5554
+          timeout 360 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do sleep 2; done'
+          apk=("$RUNNER_TEMP"/signed/*.apk)
+          sha256sum "${apk[0]}"
+          adb install -g "${apk[0]}"
+          adb shell input keyevent 82
+          adb logcat -c
+          activity=$(adb shell cmd package resolve-activity --brief com.openless.app | tr -d '\r' | tail -1)
+          adb shell am start -W -n "$activity" | tee "$RUNNER_TEMP/start"
+          grep -Fq 'Status: ok' "$RUNNER_TEMP/start"
+          for attempt in {1..15}; do
+            adb shell uiautomator dump /sdcard/screen.xml >/dev/null
+            if adb shell cat /sdcard/screen.xml | grep -F 'android.webkit.WebView' >/dev/null; then break; fi
+            sleep 2
           done
+          adb shell cat /sdcard/screen.xml | grep -F 'android.webkit.WebView' >/dev/null
+          adb shell pidof com.openless.app
+          adb logcat -d -b crash > "$RUNNER_TEMP/crashes"
+          if grep -E 'Process: com\.openless\.app|Cmdline: com\.openless\.app' "$RUNNER_TEMP/crashes"; then exit 1; fi
+          echo 'Verified signed installation, launch, rendered WebView and absence of a process crash'
