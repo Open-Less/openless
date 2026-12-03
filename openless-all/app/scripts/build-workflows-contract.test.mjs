@@ -13,8 +13,8 @@ const workflowFiles = readdirSync(workflowsDir)
   .sort();
 assert.deepEqual(
   workflowFiles,
-  ['build.yml', 'ci.yml', 'distribute.yml', 'release.yml'],
-  'Workflow topology must stay consolidated into the 4 canonical workflows',
+  ['build.yml', 'ci.yml', 'distribute.yml', 'ios-dev-ipa.yml', 'release.yml'],
+  'Expected the canonical workflows and the branch-scoped iOS development workflow',
 );
 
 const WRITE_ALLOWED_JOBS = new Set([
@@ -28,6 +28,11 @@ for (const wfName of workflowFiles) {
   const wfPath = join(workflowsDir, wfName);
   const raw = readFileSync(wfPath, 'utf8');
   const doc = yaml.load(raw);
+
+  if (wfName === 'ios-dev-ipa.yml') {
+    assert.deepEqual(Object.keys(doc.on).sort(), ['push', 'workflow_dispatch']);
+    assert.deepEqual(doc.on.push.branches, ['design/mobile-ios-ui-baseline']);
+  }
 
   assert.equal(
     doc.permissions?.contents,

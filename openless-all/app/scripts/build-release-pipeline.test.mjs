@@ -217,8 +217,6 @@ assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
     'Resources/Rime/build/pinyin_simp.table.bin',
     'Resources/Licenses/librime-LICENSE.txt',
     'Resources/Licenses/boost-LICENSE.txt',
-    'Resources/Licenses/KeyboardKit-LICENSE.txt',
-    '.vendor/KeyboardKit/Package.swift',
   ]) {
     const p = join(fakeIosRoot, rel);
     mkdirSync(join(p, '..'), { recursive: true });
