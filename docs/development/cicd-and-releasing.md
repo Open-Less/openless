@@ -155,7 +155,15 @@ Linux CI 在测试和 Clippy 后也会构建发布包。Linux CI 和标签打包
 
 [macOS ARM64 发版配置冒烟构建](https://github.com/Open-Less/openless/actions/runs/47027649984)在 `xcode-27` runner 上用时 24 分 12 秒，打包、临时签名与校验用时 22 分 22 秒。[iOS Dev IPA](https://github.com/Open-Less/openless/actions/runs/47028188158) 在 22 分 28 秒通过测试并产出未签名设备 IPA。这是 `beta` 的设备包工作流，昨晚用于模拟器测试的分支使用了额外任务。
 
+同一 `xcode-27` runner 上的 macOS ARM64 快速配置构建用时 18 分 38 秒，产出 DMG。[构建记录](https://github.com/Open-Less/openless/actions/runs/47030643049)
+
+iOS 设备 IPA 已核验 SHA-256 和 ZIP 完整性。完整 iOS CI 的界面资源检查仍会报告 `beta` 上已有的本地化条目缺失。[iOS CI 记录](https://github.com/Open-Less/openless/actions/runs/47023483179)
+
 Android x86_64 同一发布配置的两次缓存未命中验证中，[对齐前的构建](https://github.com/Open-Less/openless/actions/runs/47028719753)用时 30 分 19 秒，[对齐 NDK 链接目标后的构建](https://github.com/Open-Less/openless/actions/runs/47030167927)用时 18 分 16 秒。第二段 Rust 编译由 11 分 57 秒降到 4 分 02 秒。[Windows x64 发布配置预热验证](https://github.com/Open-Less/openless/actions/runs/47028187953)冷跑用时 34 分 37 秒。
+
+Linux 定向 CI 在 32 分 29 秒通过。测试、打包及包验证用时 22 分钟，共享 Core 与宿主检查用时 7 分 59 秒，X11 剪贴板验收用时 1 分钟。工作流上传了 x86_64 的 `.deb` 和 `.rpm` 制品。[Linux CI 记录](https://github.com/Open-Less/openless/actions/runs/47032351377)
+
+正式发布标签的缓存命中率和端到端耗时，需要在 `beta` 生成发布配置缓存后随下一次正式标签构建记录。验证分支的预热用例测量了发布配置的冷跑时间。
 
 ## 6. 签名、安装验收与苹果端隔离属性处理
 
