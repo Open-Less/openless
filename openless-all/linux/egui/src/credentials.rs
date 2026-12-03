@@ -35,9 +35,7 @@ struct PersistedCredentialMetadata {
     legacy_migrated: bool,
 }
 
-/// Linux credential adapter: secrets live in Secret Service/keyring, while
-/// non-secret channel ordering and the list of configured keys live in the app
-/// data directory.  Secret values are never serialized to the metadata file.
+/// Linux credential adapter storing secrets in keyring and metadata in the data dir.
 #[derive(Clone)]
 pub struct LinuxCredentialStore {
     siwc: Arc<openless_core::siwc::SiwcService>,
@@ -120,10 +118,6 @@ impl LinuxCredentialStore {
                         key.namespace == namespace
                             && key.provider_id.as_deref() == Some(id.as_str())
                     };
-                    // Delete vault entries before publishing the new directory. A
-                    // failed deletion keeps the original channel and key list so
-                    // retry can finish; already-missing entries are idempotent.
-                    // Namespace is part of identity: ASR and LLM may share an ID.
                     for key in state.keys.iter().filter(|key| belongs_to_channel(key)) {
                         remove(key)?;
                     }
@@ -134,9 +128,7 @@ impl LinuxCredentialStore {
         })
     }
 
-    /// Copy 1.x sources once at production startup. Reading and parsing are
-    /// separate from committing, so locked/missing chunks never look like an
-    /// empty successful migration. Old sources remain available for rollback.
+    /// Migrate legacy 1.x credential sources into the current store once.
     pub(crate) fn migrate_legacy(&self, home_dir: &Path) -> Result<(), BackendError> {
         #[cfg(target_os = "linux")]
         self.migrate_legacy_with(
@@ -163,9 +155,6 @@ impl LinuxCredentialStore {
         use openless_core::credentials_legacy::{
             decode_legacy_credentials, read_legacy_accounts, read_legacy_vault_payload,
         };
-        // Resolve identity from the host's explicit configuration, never from
-        // ambient HOME. In particular, an integration test's temporary data_dir
-        // does not grant access to the signed-in user's old credential sources.
         let Some(home_dir) = home_dir else {
             return Ok(());
         };
@@ -226,10 +215,6 @@ impl LinuxCredentialStore {
                 .into_iter()
                 .filter(|(key, _)| !occupied(key))
                 .collect();
-            // Hold the metadata lock through vault writes. Settings mutations
-            // cannot race the import and replace a newer user choice. On partial
-            // failure the marker/key index stay uncommitted; a retry reads any
-            // already-written destination entry instead of overwriting it.
             for (key, value) in imported_keys {
                 if read(&key)?.is_none() {
                     write(&key, &value)?;
@@ -256,8 +241,6 @@ impl LinuxCredentialStore {
                 active(ProviderSlot::Omni),
                 state.metadata.revision().saturating_add(1),
             );
-            // persist_metadata is the commit point for channels, keys AND this
-            // marker. A failed rename leaves no false success marker on disk.
             state.legacy_migrated = true;
             Ok(())
         })
@@ -490,9 +473,6 @@ impl CredentialStore for LinuxCredentialStore {
                     OMNI_MODEL_ACCOUNT,
                 ),
             };
-            // Linux ships no local inference engine, so every native/local ASR
-            // provider id is reported unconfigured rather than gated on a Qwen
-            // runtime that is never present.
             let local_asr_configured = match asr_provider_type.as_str() {
                 "local-qwen3"
                 | "local-qwen3-c"
@@ -535,10 +515,6 @@ impl CredentialStore for LinuxCredentialStore {
         &self,
         key: CredentialKey,
     ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
-        // The committed key index controls visibility. A vault write may have
-        // succeeded before its metadata rename failed; such an uncommitted entry
-        // must not become usable through a freshly recreated channel with the
-        // same ID. Migration retries read the destination directly to recover it.
         let committed = self
             .state
             .lock()
@@ -1127,8 +1103,6 @@ mod tests {
             ASR_API_KEY_ACCOUNT,
         )
         .unwrap();
-        // This must return from the committed index before touching the platform
-        // keyring, including on Windows where the Linux keyring is unavailable.
         assert!(store.read(key).await.unwrap().is_none());
     }
 
@@ -1186,8 +1160,6 @@ mod tests {
                 },
             )
             .unwrap();
-        // The existing LLM card is authoritative, even where the user explicitly
-        // cleared a secret. ASR with the same ID is an independent namespace.
         assert!(vault
             .borrow()
             .keys()

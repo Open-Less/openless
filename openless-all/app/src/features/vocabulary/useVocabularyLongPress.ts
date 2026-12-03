@@ -73,7 +73,6 @@ export function useVocabularyLongPress(
     onPointerCancel: cancel,
     onPointerLeave: cancel,
     onClickCapture(event: MouseEvent<HTMLElement>) {
-      // Releasing a hold must not also activate the regular click action.
       if (!consumed.current || event.detail === 0) return;
       event.preventDefault();
       event.stopPropagation();

@@ -22,7 +22,6 @@ sealed class OpenLessReadResult {
     }
 }
 
-/** Reads a bounded document and preserves failure classes for migration UI. */
 @Keep
 object OpenLessContentReader {
     private const val TAG = "OpenLessContentReader"

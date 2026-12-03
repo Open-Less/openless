@@ -63,7 +63,6 @@ const iconVariants: Variants = {
     exit: { scale: 0.5, opacity: 0, rotate: 30, filter: 'blur(4px)', transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } },
 }
 
-// the highlight sits mid gradient and the size leaves room either side, so each sweep starts off screen
 const SHIMMER = 'linear-gradient(90deg, var(--ai-status-ink) 40%, var(--ai-status-shine) 50%, var(--ai-status-ink) 60%)'
 
 const STROKE = {
@@ -112,11 +111,9 @@ function AiStatus({
     const active = config.active ?? true
     const [counted, setCounted] = useState(0)
     const [wasActive, setWasActive] = useState(active)
-    // a status that mounts already finished, like a message from history, has no run to report a time for
     const [hasRun, setHasRun] = useState(active)
     const counting = timer && elapsed === undefined
 
-    // a new run starts from zero; switching between working states keeps counting
     if (active !== wasActive) {
         setWasActive(active)
         if (active) {
@@ -296,7 +293,6 @@ function AiStatusIcon({ state }: AiStatusIconProps) {
                             {...STROKE}
                             d={WAVE_PATH}
                             strokeWidth={2.25}
-                            // spacing past the path's end stops the dash pattern repeating as a dot at the far end
                             style={{ pathSpacing: 2 }}
                             initial={false}
                             animate={reduced ? { pathLength: 1 } : { pathLength: [...WAVE_PROGRESS, 1, 1], opacity: [...WAVE_PROGRESS.map(() => 1), 1, 0] }}

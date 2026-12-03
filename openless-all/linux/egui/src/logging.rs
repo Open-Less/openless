@@ -1,40 +1,19 @@
-//! Linux egui 的日志后端。
-//!
-//! 两个进程（宿主 `openless`、UI 窗口 `openless --ui-client`）都写同一个
-//! `$XDG_DATA/openless/logs/openless.log`，这样「窗口进程怎么没了」这类问题
-//! 两端的记录在同一处。
-//!
-//! 三条约定，缺一条日志就会退化成没人看的噪声：
-//!
-//! 1. **级别可调，不用重新编译**。`OPENLESS_LOG`（或 `RUST_LOG`）决定过滤，
-//!    例如 `OPENLESS_LOG=debug`、`OPENLESS_LOG=openless_core=debug,info`。
-//!    默认 `info` —— 发布版看不出问题的时候，用户可以只加一个环境变量重启复现。
-//! 2. **周期心跳不许占满文件**。日志是 append + 轮转，任何每 10 秒一条的
-//!    「我还在」都会在一天内吃掉整个配额，把真正的错误挤出去。心跳走 `debug`，
-//!    `info` 只留状态变化与低频存活证明（见 `log_pump_heartbeat`）。
-//! 3. **`error` 只写失败**，不写进度。轮转后仍有 3 份历史，够回溯一次事故。
+//! Linux egui 共享文件日志后端（轮转 + 按模块级别过滤）。
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-// 导出只报告已安装的规则，不把待重启的设置误当成生效配置。
 static ACTIVE_FILTER: OnceLock<FilterSpec> = OnceLock::new();
 
-/// 单文件上限。整个日志目录最多 `ROTATE_KEEP + 1` 份，即 8 MiB。
 const ROTATE_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
-/// 保留的历史份数：`openless.log.1` … `.3`。
 const ROTATE_KEEP: usize = 3;
-/// 无法解析 `OPENLESS_LOG` 时的默认级别。
 const DEFAULT_LEVEL: log::LevelFilter = log::LevelFilter::Info;
-/// 设置页写入的级别文件名，位于 `<data_dir>/logs/level`。
-/// 环境变量仍然优先：临时排查不该被上一次的界面设置挡住。
 const LEVEL_FILE_NAME: &str = "level";
 
 pub fn log_path(data_dir: &Path) -> PathBuf {
     data_dir.join("logs").join("openless.log")
 }
 
-/// 环境变量名：优先 `OPENLESS_LOG`，兼容 Rust 生态惯用的 `RUST_LOG`。
 const ENV_KEYS: [&str; 2] = ["OPENLESS_LOG", "RUST_LOG"];
 
 pub fn init_file_logger(data_dir: &Path) -> Result<PathBuf, String> {
@@ -43,8 +22,6 @@ pub fn init_file_logger(data_dir: &Path) -> Result<PathBuf, String> {
     let path = log_path(data_dir);
     let parent = path.parent().ok_or("log path has no parent")?;
     std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    // 只有宿主轮转：UI 窗口进程若是也有资格改名，宿主手里的文件句柄会指向被
-    // 改名的 inode，之后的宿主管日志就写进 `.1` 里了。
     let rotated = if is_ui_client_process() {
         false
     } else {
@@ -59,7 +36,6 @@ pub fn init_file_logger(data_dir: &Path) -> Result<PathBuf, String> {
     let filter = FilterSpec::resolve(data_dir);
     let config = base_config();
     let sinks: Vec<Box<dyn SharedLogger>> = vec![
-        // 终端上也用同一份过滤结果，级别再放宽到 Trace 交给 FilterSpec 决定。
         TermLogger::new(
             log::LevelFilter::Trace,
             config.clone(),
@@ -87,19 +63,12 @@ pub fn init_file_logger(data_dir: &Path) -> Result<PathBuf, String> {
 
 fn base_config() -> simplelog::Config {
     use simplelog::{ConfigBuilder, LevelFilter, ThreadLogMode};
-    // simplelog 的 builder 方法是 `&mut self` 风格，先持有再链式调用。
     let mut builder = ConfigBuilder::new();
     builder.set_time_format_rfc3339();
-    // 模块名一直在，定位「哪一层的日志」不用猜。
-    // simplelog 的判据是 `config.target <= record.level()`，级别越小越宽松，
-    // 所以「始终打印」要设在 Error（最严格端），设成 Trace 反而不打印。
     builder.set_target_level(LevelFilter::Error);
-    // 线程与源码位置只在 debug 及以上出现，避免 info 行变长。
     builder.set_thread_level(LevelFilter::Debug);
     builder.set_thread_mode(ThreadLogMode::Names);
     builder.set_location_level(LevelFilter::Debug);
-    // 用户在 +08:00，日志却是 UTC 的 `Z`：让时间戳落到本地时区。
-    // 判定不出来（Err）就保持 UTC，不影响其余配置。
     let _ = builder.set_time_offset_to_local();
     builder.build()
 }
@@ -112,7 +81,6 @@ struct FilterSpec {
 }
 
 impl FilterSpec {
-    /// 优先级：`OPENLESS_LOG`/`RUST_LOG` → 设置里存的级别 → `info`。
     fn resolve(data_dir: &Path) -> Self {
         for key in ENV_KEYS {
             if let Ok(value) = std::env::var(key) {
@@ -134,8 +102,7 @@ impl FilterSpec {
         }
     }
 
-    /// 解析 `debug` / `info,openless_core=debug` / `OPENLESS_LOG=*`。
-    /// 任何一条无法理解的片段都退回默认级别：宁可多记，不可静默少记。
+    /// 解析 `OPENLESS_LOG` 过滤规则字符串。
     fn parse(value: &str) -> Option<Self> {
         let mut default = None;
         let mut overrides = Vec::new();
@@ -163,7 +130,6 @@ impl FilterSpec {
     }
 
     fn level_for(&self, target: &str) -> log::LevelFilter {
-        // 最长匹配优先：`openless_core::asr` 比 `openless_core` 更具体。
         let mut best: Option<(usize, log::LevelFilter)> = None;
         for (prefix, level) in &self.overrides {
             if target == prefix || target.starts_with(&format!("{prefix}::")) {
@@ -211,14 +177,12 @@ fn parse_level(value: &str) -> Option<log::LevelFilter> {
     }
 }
 
-/// 设置页保存的日志级别；文件不存在或内容无法识别时返回 `None`。
 pub fn read_log_level(data_dir: &Path) -> Option<log::LevelFilter> {
     let path = data_dir.join("logs").join(LEVEL_FILE_NAME);
     let raw = std::fs::read_to_string(path).ok()?;
     parse_level(raw.trim())
 }
 
-/// 把级别写进 `<data_dir>/logs/level`，下次启动生效。
 pub fn write_log_level(data_dir: &Path, level: &str) -> std::io::Result<log::LevelFilter> {
     let Some(parsed) = parse_level(level) else {
         return Err(std::io::Error::new(
@@ -233,7 +197,6 @@ pub fn write_log_level(data_dir: &Path, level: &str) -> std::io::Result<log::Lev
     Ok(parsed)
 }
 
-/// 级别的稳定名称：文件名、设置项与日志首行都用它，避免各自拼写。
 pub fn level_name(level: log::LevelFilter) -> &'static str {
     level_label(level)
 }
@@ -249,8 +212,7 @@ fn level_label(level: log::LevelFilter) -> &'static str {
     }
 }
 
-/// 把 `FilterSpec` 套在所有 sink 前面。simplelog 自身只支持单一级别，
-/// 按模块区分级别得在它外面做一层。
+/// 在所有 sink 前套一层按模块级别过滤的 `FilterSpec`。
 struct FilteredLogger {
     sinks: Vec<Box<dyn simplelog::SharedLogger>>,
     spec: FilterSpec,
@@ -277,13 +239,11 @@ impl log::Log for FilteredLogger {
     }
 }
 
-/// UI 窗口进程由宿主拉起，参数里带 `--ui-client`。
 fn is_ui_client_process() -> bool {
     std::env::args().any(|arg| arg == "--ui-client")
 }
 
-/// 按 `.log` → `.1` → … → `.ROTATE_KEEP` 依次后移，最老的一份被丢弃。
-/// 返回是否真的轮转过。
+/// 轮转日志文件（`.log` → `.1` … `.ROTATE_KEEP`）。
 fn rotate_if_needed(path: &Path) -> std::io::Result<bool> {
     let Ok(metadata) = std::fs::metadata(path) else {
         return Ok(false);
@@ -292,7 +252,6 @@ fn rotate_if_needed(path: &Path) -> std::io::Result<bool> {
         return Ok(false);
     }
     let archive = |index: usize| path.with_file_name(format!("openless.log.{index}"));
-    // 先把最老的删掉，再逐级改名，最后把当前文件挪成 `.1`。
     match std::fs::remove_file(archive(ROTATE_KEEP)) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -309,12 +268,7 @@ fn rotate_if_needed(path: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
-/// 导出「当前日志 + 全部轮转历史」到单个文件。
-///
-/// 只导出 `openless.log` 时，用户报的问题几乎总是发生在轮转之后 —— 现场刚好被
-/// 切进 `.1` 而导出里没有。这里按 `.3` → `.2` → `.1` → 当前的顺序拼接（时间
-/// 正序），每段加分隔头，并在最前面写明版本、系统、生效级别与导出时间，
-/// 省掉「你用的哪个版本」这一轮往返。
+/// 按时间正序拼接轮转历史与当前日志并导出到目标文件。
 pub fn export_error_logs(data_dir: &Path, destination: &Path) -> Result<(), crate::DesktopError> {
     let current = log_path(data_dir);
     let mut out = String::new();
@@ -644,7 +598,6 @@ mod tests {
 
         assert!(text.starts_with("# OpenLess Linux diagnostics\n"));
         assert!(text.contains("version: "));
-        // 时间正序：`.2` 在 `.1` 之前，当前文件在最后。
         let oldest = text.find("oldest").unwrap();
         let older = text.find("older").unwrap();
         let newest = text.find("newest").unwrap();
@@ -688,7 +641,6 @@ mod tests {
             log::LevelFilter::Info
         );
 
-        // 更具体的模块前缀优先。
         let spec = FilterSpec::parse("openless_core=debug,openless_core::asr=warn").unwrap();
         assert_eq!(
             spec.level_for("openless_core::asr::volcengine"),
@@ -732,7 +684,6 @@ mod tests {
             "archives beyond ROTATE_KEEP must be dropped"
         );
 
-        // 小于上限时不轮转。
         std::fs::write(&path, b"small").unwrap();
         assert!(!rotate_if_needed(&path).unwrap());
         assert!(path.exists());

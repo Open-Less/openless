@@ -1,7 +1,5 @@
 import Foundation
 
-/// Only explicitly confirmed phrases, never audio, credentials, userdb or notes.
-/// `localOffline` is NOT an authenticated account and is not eligible for sync.
 public struct VocabularySnapshot: Codable, Equatable, Sendable {
   public static let mailboxKey = "vocabulary.confirmed.v1"
   public static let maxBytes = 64 * 1024

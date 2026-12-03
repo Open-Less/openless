@@ -31,13 +31,7 @@ export async function openExternal(url: string): Promise<void> {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-/**
- * Ask the user for a save path and copy the current session log (openless.log) there.
- * Browser dev mode goes through a mock and does not write to disk. Returns the final save
- * absolute path, or null if the user cancelled.
- *
- * Android writes the log to public Downloads through MediaStore.
- */
+/** Export the current session log to a user-chosen path (or public Downloads on Android); returns the path or null. */
 export async function exportErrorLog(suggestedFileName: string): Promise<string | null> {
   if (isHarmonyRuntime())
     return invokeOrMock<string | null>(
@@ -66,12 +60,7 @@ export async function exportErrorLog(suggestedFileName: string): Promise<string 
   return target;
 }
 
-/**
- * Forward key frontend errors (e.g. auto-update install failures) to the Rust file log
- * (openless.log). The webview's console.error does not land in openless.log, so this goes over
- * IPC separately, letting us learn the real cause after the user "exports the log". Never
- * throws — a logging failure must not disturb the caller's error handling.
- */
+/** Forward frontend errors to the Rust openless.log via IPC without throwing. */
 export async function logClientError(message: string): Promise<void> {
   try {
     await invokeOrMock<void>('log_client_error', { message }, () => undefined);
@@ -80,12 +69,7 @@ export async function logClientError(message: string): Promise<void> {
   }
 }
 
-/** Probe "the body text around the host app's cursor" once. **Debug only, no product path.**
- *
- *  `delayMs` is what makes this entry point usable: when clicking the button from the settings
- *  page the foreground app is OpenLess itself, so it would always read our own window. A few
- *  seconds of delay gives the user time to switch to Notes / VS Code / WeChat and click into an
- *  input field before the probe actually reads. */
+/** Debug-only probe of text around the foreground cursor after delayMs. */
 export async function debugReadCursorContext(
   delayMs: number,
 ): Promise<import('../types').HostDocumentReadResult> {

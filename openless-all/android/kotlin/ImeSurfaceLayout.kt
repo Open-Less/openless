@@ -1,6 +1,5 @@
 package com.openless.app
 
-/** Pixel-only sizing policy. Long drafts scroll instead of covering the keys. */
 internal data class ImeSurfaceSize(val keyboard: Int, val draft: Int) {
     val total: Int get() = keyboard + draft
 }

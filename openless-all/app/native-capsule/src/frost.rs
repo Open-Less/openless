@@ -1,4 +1,3 @@
-//! Platform glass is bounded to the animated pill; the rest of the host stays transparent.
 use eframe::egui;
 
 #[cfg(target_os = "macos")]
@@ -120,7 +119,6 @@ mod macos {
         let layer: *mut AnyObject = msg_send![&*effect, layer];
         let _: () = msg_send![layer, setCornerRadius: 16.0f64];
         let _: () = msg_send![layer, setMasksToBounds: true];
-        // A child of the OpenGL view would cover its waveform and controls.
         parent.addSubview_positioned_relativeTo(
             &effect,
             NSWindowOrderingMode::NSWindowBelow,

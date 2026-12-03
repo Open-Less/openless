@@ -1,10 +1,4 @@
-//! Cross-host Coding Agent request types, parameter normalization, and pure
-//! business rules.
-//!
-//! Process creation, file I/O, and event forwarding belong to the host
-//! Adapter; this module unifies commands, guardrails, temporary-file plans,
-//! PATH rules, and protocol parsing so Tauri and Linux don't each maintain
-//! their own business semantics.
+//! Cross-host Coding Agent request types, normalization, and pure business rules.
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -19,7 +13,6 @@ use crate::coding_agent_guard::{deny_rule_for_pattern, HIGH_RISK_PATTERNS};
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::events::{BackendEventKind, BackendEventPublisher, CodingAgentStreamEvent};
 
-/// Coding Agent provider; matches the stable string in persisted preferences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CodingAgentProvider {
     #[serde(rename = "claude-code-cli")]
@@ -72,7 +65,6 @@ impl CodingAgentProvider {
     }
 }
 
-/// Resolves the user-configured model per provider.
 pub fn resolve_coding_agent_model(
     provider: CodingAgentProvider,
     configured: Option<String>,
@@ -88,7 +80,6 @@ pub fn resolve_coding_agent_model(
     }
 }
 
-/// Coding Agent permission mode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CodingAgentPermissionMode {
@@ -110,8 +101,7 @@ impl CodingAgentPermissionMode {
     }
 }
 
-/// Resolve the permission mode used by the unattended voice path. Wide legacy
-/// values are deliberately reduced to a provider-supported safe mode.
+/// Resolve the Coding Agent permission mode for the unattended voice path.
 pub fn normalize_less_computer_permission_mode(
     provider: CodingAgentProvider,
     configured: &str,
@@ -140,8 +130,7 @@ pub fn normalize_less_computer_permission_mode(
     }
 }
 
-/// Validate and resolve the configured Coding Agent working directory. The
-/// fallback is supplied by the host through [`BackendConfig`](crate::BackendConfig).
+/// Validate and resolve the Coding Agent working directory.
 pub fn normalize_coding_agent_workdir(
     configured: Option<String>,
     fallback: Option<PathBuf>,
@@ -165,12 +154,10 @@ pub fn normalize_coding_agent_workdir(
     Ok(Some(path))
 }
 
-/// Normalized request for one headless Coding Agent run.
 #[derive(Debug, Clone)]
 pub struct CodingAgentRequest {
     pub session_id: String,
     pub provider: CodingAgentProvider,
-    /// The prompt only travels via stdin/dedicated input; never argv.
     pub prompt: String,
     pub cwd: Option<PathBuf>,
     pub model: Option<String>,
@@ -185,11 +172,9 @@ pub struct CodingAgentRequest {
     pub session_persistence: bool,
     pub continue_session: bool,
     pub continuation_context: Option<String>,
-    /// Optional executable selected by the Core policy. Hosts may resolve the
-    /// empty value to their platform default without changing the request.
+    /// Optional executable path override resolved by Core policy.
     pub executable: Option<String>,
-    /// Core-approved high-risk patterns. Runtime adapters use these values to
-    /// construct provider-specific guard configuration.
+    /// Core-approved high-risk patterns passed to provider guard configs.
     pub approved_patterns: Vec<String>,
 }
 
@@ -244,9 +229,7 @@ impl CancellationToken {
         self.0.load(Ordering::Acquire)
     }
 
-    /// Wait on the shared flag without blocking process I/O. Hosts and Core use
-    /// the same wake-up interval because desktop hotkeys also set this flag
-    /// directly; replacing it with a separate notifier would miss those writes.
+    /// Poll until the shared cancellation flag is set.
     pub async fn cancelled(&self) {
         while !self.is_cancelled() {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -457,9 +440,7 @@ pub fn temporary_json_path_token(name: &str) -> String {
     format!("__OPENLESS_TEMP_JSON_PATH_{name}__")
 }
 
-/// Wrap a user task with the invariant one-shot instructions shared by every
-/// Less Computer provider. The text is pure policy; process execution remains
-/// in the host Adapter.
+/// Wrap a user task with the shared one-shot instructions for Less Computer.
 pub fn autonomous_prompt(task: &str) -> String {
     format!(
         "【自动化任务 · 一次性完成】这是一次无人值守的单次无头运行，没有多轮对话机会，\
@@ -604,8 +585,6 @@ pub fn build_dsh_patch_yaml(patch_path: &Path, prompt: &str) -> Result<String, B
         .map_err(|error| BackendError::new(BackendErrorCode::Internal, error.to_string()))?;
     let task = serde_json::to_string(prompt)
         .map_err(|error| BackendError::new(BackendErrorCode::Internal, error.to_string()))?;
-    // Not `\` line continuations: they strip the next line's leading spaces, which
-    // flattened this document into invalid YAML that dsh refused to parse.
     Ok(format!(
         concat!(
             "# Generated by OpenLess. Applied as the last patch layer for one headless run.\n",
@@ -621,7 +600,6 @@ pub fn build_dsh_patch_yaml(patch_path: &Path, prompt: &str) -> Result<String, B
     ))
 }
 
-/// Parses shared Claude stream-json events.
 pub fn parse_claude_stream_line(session_id: &str, line: &str) -> Option<CodingAgentStreamEvent> {
     let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
     match value.get("type")?.as_str()? {
@@ -939,10 +917,6 @@ pub fn build_agent_command(request: &CodingAgentRequest) -> Result<AgentCommand,
             );
             (
                 build_opencode_args(request),
-                // OpenCode v1.18.29 run.ts:400-402 (also supported since
-                // v1.2.18:322) reads non-TTY stdin. Avoids Windows npm .cmd
-                // rejecting newlines in the automation prompt.
-                // https://github.com/anomalyco/opencode/blob/v1.18.29/packages/opencode/src/cli/cmd/run.ts#L400-L402
                 PromptPayload::Stdin(request.prompt.clone()),
             )
         }
@@ -999,9 +973,7 @@ pub fn build_agent_command(request: &CodingAgentRequest) -> Result<AgentCommand,
     })
 }
 
-/// Core-owned Coding Agent runner. The host only implements process I/O through
-/// [`CodingAgentProcessAdapter`]; this type owns stream
-/// filtering, aggregation and the single terminal outcome.
+/// Core-owned Coding Agent runner managing stream filtering and terminal outcome.
 pub struct CodingAgentRunner {
     process: Arc<dyn CodingAgentProcessAdapter>,
 }
@@ -1169,9 +1141,6 @@ async fn run_process(
             }
         }
     }
-    // A best-effort Git snapshot is part of the same user operation. Esc during
-    // that probe must stop here, even when the probe returns an error or races
-    // cancellation; otherwise a cancelled request could still launch the CLI.
     if cancellation.is_cancelled() {
         let _ = events.send(CodingAgentStreamEvent::Cancelled {
             session_id: request.session_id,
@@ -1306,8 +1275,6 @@ fn summarize_stderr(stderr: &str) -> Option<String> {
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty());
-    // A crashing Node CLI prints "Error: <cause>" and a stack, then ends with
-    // "Node.js vX" — taking only the last line would show just the version.
     lines
         .clone()
         .find(|line| line.starts_with("dsh:") || line.to_ascii_lowercase().contains("error:"))
@@ -1704,9 +1671,6 @@ async fn execute_capture(
     request_cancel: CancellationToken,
 ) -> Result<(ProcessExit, String, String), BackendError> {
     let output = Arc::new(CapturedProcessOutput::default());
-    // The probe has its own deadline, but also observes the caller's Esc token.
-    // A timed-out best-effort snapshot must not cancel the later agent run;
-    // only explicit request cancellation propagates back to that session.
     let cancellation = CancellationToken::new();
     if request_cancel.is_cancelled() {
         return Err(BackendError::new(
@@ -1730,10 +1694,6 @@ async fn execute_capture(
         Ok(result) => result?,
         Err(error) => {
             cancellation.cancel();
-            // Keep polling the existing future so the Host can kill/reap the
-            // whole process tree and close pipes. Dropping it first only runs
-            // kill_on_drop on the immediate child. Bound cleanup as the runner
-            // does, so a broken Host cannot hang detection or cancellation.
             let _ = tokio::time::timeout(std::time::Duration::from_secs(5), &mut execution).await;
             return Err(error);
         }
@@ -2130,8 +2090,6 @@ mod tests {
                 while !cancel.is_cancelled() {
                     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                 }
-                // A host still needs to kill/reap its process tree after the
-                // cancellation flag is set. Dropping the future skips this.
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 cleaned_up.store(true, Ordering::Release);
                 Ok(ProcessExit {
@@ -3059,8 +3017,6 @@ broken: npx broken - ✗ Failed to connect\n";
         let before = run(&[]);
         let after = run(&hardening);
         let roots = |output: &str| {
-            // The debug output also contains app/tool instructions with backticks.
-            // Count paths only in the permissions block, not a fixed-length excerpt.
             let (_, permissions) = output
                 .split_once("<permissions instructions>")
                 .expect("Codex debug output must include permissions instructions");

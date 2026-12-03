@@ -166,11 +166,6 @@ impl CoreSyncStore {
             &presets.disabled_builtin_preset_ids,
             &builtin_ids,
         )?;
-        // Populated lazily: nothing writes this slot until the user explicitly
-        // changes locale/font scale once sync is enabled (see
-        // `encryptedSyncUiBridge.ts`). A device that never touched that setting
-        // still needs a valid first snapshot/restore, so fall back to sane
-        // defaults instead of failing the whole capture.
         let ui_preferences = self
             .inner
             .extensions
@@ -236,7 +231,6 @@ impl CoreSyncStore {
         state.baseline_revision = revision;
         state.observed_revision = state.observed_revision.max(revision);
         state.baseline = Some(validated.documents().clone());
-        // Do not replace retained documents or local tombstones: later local changes may exist.
         self.inner
             .extensions
             .write_scope(scope.clone(), state.secret_json()?)
@@ -244,8 +238,6 @@ impl CoreSyncStore {
     }
 }
 
-/// Values, paths, record IDs and error bodies may contain private user data.
-/// A capture diagnostic therefore records only an audited stage and enum code.
 fn capture_backend_error(stage: &'static str, error: crate::BackendError) -> DocumentError {
     log::warn!("[e2ee-capture] stage={stage} code={:?}", error.code);
     DocumentError::CaptureFailed

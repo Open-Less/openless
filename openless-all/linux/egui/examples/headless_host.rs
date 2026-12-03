@@ -1,7 +1,4 @@
 //! Minimal non-UI host example for the Linux egui team.
-//!
-//! This example deliberately does not create a window or draw a frame.  It
-//! demonstrates the lifecycle and event seam that an `eframe::App` can use.
 
 use std::sync::Arc;
 
@@ -91,16 +88,10 @@ async fn main() -> Result<(), BackendError> {
     let mut events = linux_host.subscribe();
     backend.start().await?;
 
-    // Data-only use-cases are immediately available through the same facade.
-    // A real view model can load these before it starts drawing frames.
     let preferences = backend.get_preferences();
     let _history = backend.list_history()?;
     let _style_packs = backend.list_style_packs(&preferences.active_style_pack_id)?;
 
-    // Unconfigured platform/provider domains fail explicitly.  The egui UI
-    // should map these errors to unavailable capabilities instead of rendering
-    // controls that appear to work.  Replace each unsupported adapter with a
-    // real Linux adapter or a deterministic fixture without changing callers.
     let services = backend.services();
     let unsupported = [
         services
@@ -150,10 +141,6 @@ async fn main() -> Result<(), BackendError> {
         BackendErrorCode::Unsupported
     );
 
-    // The deterministic Linux selection fixture supports direct replacement,
-    // but retained preview targets and platform revert are intentionally
-    // unsupported. A view model can therefore exercise the exact capability
-    // branches without fcitx5 or a window.
     let direct_session = services
         .selection
         .begin_polish(SelectionPolishRequest {
@@ -193,9 +180,6 @@ async fn main() -> Result<(), BackendError> {
     println!("{}", result.polished_text);
     backend.shutdown().await?;
 
-    // A real egui host drains this subscription without blocking its frame and
-    // requests a repaint after each event.  The example only proves that the
-    // subscription can be created and consumed by a host runtime.
     match drain_events(&mut events, |event| println!("event #{}", event.sequence)) {
         EventDrainOutcome::Idle { .. } => {}
         EventDrainOutcome::Lagged { dropped, .. } => {

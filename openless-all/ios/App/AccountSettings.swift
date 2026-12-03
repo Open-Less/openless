@@ -43,7 +43,6 @@ final class AccountSettings: ObservableObject {
     decodeStatus = { try JSONDecoder().decode(AccountStatus.self, from: $0) }
     connect(core)
   }
-  // Pure transport/clock/decoder seams: tests never open Core, Keychain or HTTP.
   init(request: @escaping Request, now: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
        decodeStatus: @escaping StatusDecoder = { try JSONDecoder().decode(AccountStatus.self, from: $0) }) {
     self.request = request; self.now = now; self.decodeStatus = decodeStatus
@@ -84,13 +83,11 @@ final class AccountSettings: ObservableObject {
     var payload: [String: Any] = ["command": command]
     if let session { payload["authorizationSessionID"] = session }
     let data = try await request(["action": "accountSync", "request": payload])
-    // Never claim Task cancellation interrupts Core's in-flight HTTP/persistence.
-    // Its result still reconciles this connection; an old Core can never publish.
     guard connectionID == id else { throw CancellationError() }
     return data
   }
   private func failure(_ message: String, id: UUID) {
-    if connectionID == id { error = message } // Never reflect upstream text/codes/secrets.
+    if connectionID == id { error = message }
   }
   private func finish(_ id: UUID) async {
     guard connectionID == id else { return }
@@ -120,7 +117,6 @@ final class AccountSettings: ObservableObject {
     } catch { failure("无法开始登录或 Core 返回了不受信任的登录信息。请刷新后重试。", id: id) }
     await finish(id)
   }
-  /// Only schedules new polls while the owning view is visible and foreground.
   func tick() async {
     updateExpiry()
     await drainIntent()
@@ -132,7 +128,6 @@ final class AccountSettings: ObservableObject {
       switch response.status {
       case "pending":
         guard let slowDown = response.slowDown else { throw AccountResponseError.invalid }
-        // RFC 8628 slow_down increases this and every subsequent interval by 5s.
         var next = flow
         if slowDown { next.interval = min(3600, next.interval + 5) }
         next.nextPollAt = now() + Double(next.interval)
@@ -158,7 +153,6 @@ final class AccountSettings: ObservableObject {
   func retryPolling() {
     guard !blocked, let flow else { return }
     pollFailed = false; error = nil; userCode = flow.code
-    // Never shorten the server interval, even after an error or lifecycle pause.
     var next = flow; next.nextPollAt = max(next.nextPollAt, now() + Double(next.interval)); self.flow = next
   }
   func cancelSignIn() async {
@@ -167,7 +161,6 @@ final class AccountSettings: ObservableObject {
     notice = "正在取消登录…"
     await drainIntent()
   }
-  /// Only the view's explicit destructive confirmation may call this method.
   func confirmSignOut() async {
     guard ready, !signOutRequested else { return }
     signOutRequested = true; userCode = nil; error = nil
@@ -204,8 +197,6 @@ final class AccountSettings: ObservableObject {
       }
       guard connectionID == id else { return }
       cancelRequested = false; operation = nil
-      // A confirmed logout requested while cancellation was settling must not
-      // depend on another foreground timer tick to reach Core.
       if signOutRequested { await drainIntent() }
     }
   }

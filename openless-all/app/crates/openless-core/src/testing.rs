@@ -1,8 +1,4 @@
-//! Deterministic adapters for host and UI contract tests.
-//!
-//! These fakes are deliberately small and side-effect free.  They are useful
-//! to the Linux egui team when developing a view model without a microphone,
-//! network provider, desktop session or credential store.
+//! Deterministic test-fixture adapters for host and UI contract tests.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -56,7 +52,6 @@ pub(crate) mod logging {
         });
     }
 
-    // Filter by a unique session/request ID so concurrent tests cannot mix records.
     pub fn matching(needle: &str) -> Vec<String> {
         LOGGER
             .0
@@ -69,11 +64,7 @@ pub(crate) mod logging {
     }
 }
 
-/// Deterministic model-list transport for Core/provider contract tests.
-///
-/// Each call consumes one queued outcome and records the request.  Request
-/// `Debug` output redacts header values, so a failed test cannot print API
-/// keys accidentally.
+/// Deterministic fake model-list transport for provider contract tests.
 pub enum FakeProviderTransportOutcome {
     Response { status: u16, body: Vec<u8> },
     Error(ProviderTransportError),
@@ -151,9 +142,7 @@ impl ProviderTransport for FakeProviderTransport {
     }
 }
 
-/// In-memory Remote Input transport used by host/view-model contract tests.
-/// It never binds a socket and never exposes the persisted pairing PIN through
-/// a public status surface.
+/// In-memory Remote Input transport for contract tests.
 #[derive(Default)]
 pub struct RecordingRemoteInputRuntime {
     pairing_pin: Mutex<Option<SecretValue>>,
@@ -283,9 +272,7 @@ impl RemoteInputRuntimeAdapter for RecordingRemoteInputRuntime {
     }
 }
 
-/// Deterministic selection target used by headless hosts. It can model the
-/// Linux contract where capture/direct apply are available while retained
-/// preview targets and revert are explicitly unsupported.
+/// Deterministic selection target fixture for headless host tests.
 #[derive(Clone)]
 pub struct FixtureSelectionRuntime {
     capture: SelectionCapture,
@@ -1001,9 +988,7 @@ impl TextInsertionSession for FixtureTextInsertionSession {
     }
 }
 
-/// Deterministic Linux capability/permission state for view-model and host
-/// contract tests.  It describes observable support only; it never probes the
-/// machine running the test.
+/// Deterministic Linux capability state fixture for contract tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinuxCapabilityFixture {
     pub session: LinuxDesktopSession,

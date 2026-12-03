@@ -1,4 +1,3 @@
-//! Exercise the production host lifecycle without native windows or microphones.
 #![allow(dead_code)]
 
 use std::future::Future;
@@ -18,7 +17,6 @@ use openless_core::{
 };
 use tokio::sync::Semaphore;
 
-// Only history timestamps need chrono; keep this fixture independent of native Host dependencies.
 extern crate self as chrono;
 pub struct Utc;
 impl Utc {
@@ -203,7 +201,6 @@ mod host_document {
             if current.as_ref() != Some(target) {
                 return Err("voiceEditTargetChanged".into());
             }
-            // Model the native selection setup that happens before the legacy inserter waits.
             current.as_mut().unwrap().selection = (0, target.text.encode_utf16().count());
         }
         let selected_target = CURRENT_TARGET.lock().unwrap().clone();
@@ -296,7 +293,6 @@ fn fixture_with_transcript(transcript: &str) -> (tempfile::TempDir, Arc<Inner>, 
     let directory = tempfile::tempdir().unwrap();
     let mut preferences = openless_core::shared_types::UserPreferences::default();
     preferences.voice_edit_enabled = true;
-    // This fixture supplies a fixed history timestamp; retention must not depend on today's date.
     preferences.history_retention_days = 0;
     openless_core::PreferencesStore::open(directory.path().join("preferences.json"))
         .unwrap()
@@ -384,7 +380,6 @@ async fn commit_revalidates_prepared_native_target_after_waiting_for_clipboard_d
         let gate_entered = Arc::new(Semaphore::new(0));
         let notify = Arc::clone(&gate_entered);
         let (release, wait) = std::sync::mpsc::channel();
-        // Another host delivery owns the shared gate while voice-edit prepares its target.
         let holder = std::thread::spawn(move || {
             let _gate = clipboard_delivery::lock();
             notify.add_permits(1);
@@ -406,7 +401,6 @@ async fn commit_revalidates_prepared_native_target_after_waiting_for_clipboard_d
             }
             current.clone()
         };
-        // Commit reservation continues to reject cancellation, as before this fix.
         assert!(voice_edit_session::cancel(&inner, Some(id)).await.is_err());
         release.send(()).unwrap();
         holder.join().unwrap();
@@ -658,7 +652,6 @@ async fn frozen_selection_history_survives_cancel_and_commit_without_instruction
         voice_edit_session::finish_dictation(&inner, id).await.unwrap();
         let draft = voice_edit_session::snapshot(&inner).unwrap().context.unwrap().preview;
         assert_eq!(draft, original);
-        // Model instructions are stored in turns, never in rawTranscript.
         if commit {
             voice_edit_session::commit(&inner, id).await.unwrap();
         } else {

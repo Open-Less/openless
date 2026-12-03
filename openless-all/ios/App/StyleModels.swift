@@ -121,8 +121,6 @@ struct MarketStyleDetail: Decodable {
   }
 }
 
-/// Replace this single-target consumer when lane T's Host wire contract lands.
-/// workingLanguages is recognition context, never an ordered target collection.
 struct StyleTranslationConfiguration: Decodable {
   struct Language: Decodable, Identifiable {
     let code: String

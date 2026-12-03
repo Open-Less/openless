@@ -22,7 +22,6 @@ fn pcm(directory: &Path, id: &str) -> PathBuf {
     )
     .unwrap();
     archive.append(&[1, 2, 3, 4]);
-    // Dropping without finish models a process exit, not Core cancellation.
     drop(archive);
     directory.join(format!("{id}.wav"))
 }
@@ -44,7 +43,7 @@ fn startup_repairs_stale_lengths_and_recovers_real_draft_without_transcription()
     append(&owner, row(&id, Some("recording")));
     let path = pcm(&owner.recordings_directory, &id);
     let mut file = OpenOptions::new().write(true).open(&path).unwrap();
-    file.write_all(&header(0)).unwrap(); // PCM committed before length flush
+    file.write_all(&header(0)).unwrap();
     drop(file);
     ol_ios_destroy(handle);
     let (handle, owner) = open(dir.path());
@@ -52,7 +51,7 @@ fn startup_repairs_stale_lengths_and_recovers_real_draft_without_transcription()
     assert_eq!(entry.error_code.as_deref(), Some("interrupted"));
     assert_eq!(entry.has_audio_recording, Some(true));
     assert!(entry.raw_transcript.is_empty() && entry.final_text.is_empty());
-    assert_eq!(entry.duration_ms, Some(0)); // four real PCM bytes, not guessed seconds
+    assert_eq!(entry.duration_ms, Some(0));
     let library = owner.library_snapshot().unwrap();
     assert_eq!(library["history"][0]["hasAudioRecording"], true);
     assert_eq!(library["history"][0]["errorCode"], "interrupted");
@@ -284,8 +283,6 @@ fn crash_after_core_clear_or_partial_unlink_retries_from_durable_links() {
     )
     .unwrap();
     owner.backend.clear_history().unwrap();
-    // One durable unlink succeeds; the next cannot be parsed (simulated disk
-    // damage after the transaction's first half), so cleanup reports failure.
     recordings::remove(&owner.recordings_directory, &paths[0].0).unwrap();
     let bytes = std::fs::read(&paths[1].1).unwrap();
     std::fs::write(&paths[1].1, b"bad").unwrap();
@@ -324,7 +321,6 @@ fn pre_mutation_failure_or_crash_retains_history_and_audio_until_idempotent_retr
         &owner.backend.list_history().unwrap(),
     )
     .unwrap();
-    // Process exits after journalling, before Core mutation (or Core rejects it).
     ol_ios_destroy(handle);
     let (handle, owner) = open(dir.path());
     assert!(owner.history_entry(&id).is_ok() && path.exists());
@@ -392,7 +388,7 @@ fn wav_input_is_bounded_canonical_and_rejects_malformed_codecs_paths_and_lengths
     let mut overclaimed = valid.clone();
     overclaimed[..44].copy_from_slice(&header(6));
     std::fs::write(&path, overclaimed).unwrap();
-    assert!(open_wav(&path, true).is_err()); // never repair a truncated/overclaimed payload
+    assert!(open_wav(&path, true).is_err());
     std::fs::write(&path, &valid).unwrap();
     let file = OpenOptions::new().write(true).open(&path).unwrap();
     file.set_len(u64::from(MAX_BYTES) + HEADER_LEN + 2).unwrap();

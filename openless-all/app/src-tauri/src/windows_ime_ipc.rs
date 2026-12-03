@@ -11,11 +11,6 @@ use crate::windows_ime_protocol::{
 
 pub const IME_CLIENT_WAIT_TIMEOUT: Duration = Duration::from_millis(700);
 
-// The DLL commits from a message it posts to the host's TSF thread, and some
-// hosts only grant an async edit session later. Once the submit message has
-// been delivered, a timeout proves nothing: the edit can still commit
-// afterwards. Every post-dispatch timeout therefore remains OutcomeUnknown,
-// never a definite failure that authorizes another insertion attempt.
 pub const IME_SUBMIT_TIMEOUT: Duration = Duration::from_millis(5000);
 const IME_SEND_TIMEOUT_MS: u32 = 2000;
 const IME_QUERY_SEND_TIMEOUT_MS: u32 = 500;
@@ -99,8 +94,6 @@ impl WindowsImeIpcError {
 
 pub type WindowsImeIpcResult<T> = Result<T, WindowsImeIpcError>;
 
-/// Reply to the submit message itself. Any error here is definite: the DLL
-/// did not queue the text, so the caller may fall back to another insertion.
 fn classify_submit_reply(reply: u32) -> WindowsImeIpcResult<()> {
     match reply {
         IME_STATUS_ACCEPTED => Ok(()),
@@ -121,9 +114,7 @@ fn classify_submit_reply(reply: u32) -> WindowsImeIpcResult<()> {
     }
 }
 
-/// Reply to a query sent after the submit was accepted. `Ok(None)` means the
-/// commit is still pending. Anything that is not a clear result stays
-/// OutcomeUnknown, because the text may already be in the document.
+/// Maps a query reply to `Ok(None)` if pending, `Ok(Some(status))` if final, or `OutcomeUnknown`.
 fn classify_query_reply(reply: u32) -> WindowsImeIpcResult<Option<ImeSubmitStatus>> {
     match reply {
         IME_STATUS_PENDING => Ok(None),
@@ -134,9 +125,6 @@ fn classify_query_reply(reply: u32) -> WindowsImeIpcResult<Option<ImeSubmitStatu
         }
         IME_STATUS_NOT_DISPATCHED => Ok(Some(ImeSubmitStatus::NotDispatched)),
         HRESULT_TIMEOUT | HRESULT_CANCELLED => {
-            // Keep the 1.x classification: a native timeout/cancel reply
-            // does not prove InsertTextAtSelection never committed. R01's
-            // definitive rejection fallback must not replay this text.
             Err(WindowsImeIpcError::OutcomeUnknown(format!(
                 "native IME submission may still complete after hresult:0x{reply:08X}"
             )))
@@ -153,8 +141,6 @@ fn classify_query_reply(reply: u32) -> WindowsImeIpcResult<Option<ImeSubmitStatu
     }
 }
 
-/// Tokens only have to differ between consecutive submits to one IME window,
-/// including across an OpenLess restart; zero is reserved by the DLL.
 fn next_submit_token() -> u32 {
     static SEQUENCE: AtomicU32 = AtomicU32::new(1);
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed) & 0xFFFF;
@@ -168,10 +154,7 @@ struct ImeWindow {
     thread_id: u32,
 }
 
-/// Order eligible IME windows by safety: all windows on the captured target thread first,
-/// followed by same-process windows only for explicit native recovery. A request cannot use
-/// another UI thread's service during normal insertion because the native service resolves its
-/// focused document manager from its own thread manager.
+/// Orders candidate IME windows with target-thread windows first, then same-process recovery windows.
 fn ordered_ime_windows(
     target: ImeSubmitTarget,
     windows: &[ImeWindow],
@@ -199,8 +182,6 @@ fn select_ime_window(
         .next()
 }
 
-/// Probe candidates in priority order and return the first window running the current protocol.
-/// The caller supplies the probe so the selection policy can be tested without Win32 windows.
 fn select_ime_window_with_probe<F>(
     target: ImeSubmitTarget,
     windows: &[ImeWindow],
@@ -242,14 +223,8 @@ pub struct ImeSubmitRequest {
     pub created_at: String,
     pub target: Option<ImeSubmitTarget>,
     pub op: ImeSubmitOp,
-    /// Stable owner for the live composition across submit/query tokens.
     pub composition_owner: u32,
-    /// OpenLess process instance that owns the composition. A changed value permits native
-    /// recovery after the process that created an orphaned composition has exited.
     pub composition_process_id: u32,
-    /// Allow a recovery Cancel to use another same-process IME window when the original target
-    /// thread has no registered OpenLess service. This is only safe for native recovery because
-    /// owner checks still reject a same-process composition owned by another insertion.
     pub allow_same_process_fallback: bool,
 }
 
@@ -257,7 +232,6 @@ pub struct ImeSubmitRequest {
 pub struct ImeSubmitTarget {
     pub process_id: u32,
     pub thread_id: u32,
-    /// Focused control captured with the target, used by the native prime guard.
     pub window_handle: usize,
 }
 
@@ -317,8 +291,6 @@ impl Default for WindowsImeIpcServer {
 async fn submit_text_to_platform(
     request: ImeSubmitRequest,
 ) -> WindowsImeIpcResult<ImeSubmitStatus> {
-    // Sending and polling block on the host's message loop; keep that off the
-    // async runtime workers.
     use crate::issue1266_debug::{Event, Facts, Operation, Outcome, Probe};
     let operation = Operation::new(Probe::P4);
     let _scope = operation.scope();
@@ -405,9 +377,7 @@ mod windows_message {
     }
 
     enum SendFailure {
-        /// The host did not answer in time; the message may still be handled.
         TimedOut,
-        /// The message never reached the window (OS error code).
         NotDelivered(u32),
     }
 
@@ -616,7 +586,6 @@ mod windows_message {
                         return Ok(status);
                     }
                 }
-                // The host is busy, possibly inside the commit itself.
                 Err(SendFailure::TimedOut) => {}
                 Err(SendFailure::NotDelivered(code)) => {
                     return Err(WindowsImeIpcError::OutcomeUnknown(format!(
@@ -785,7 +754,6 @@ mod windows_message {
             )
         };
         if delivered != 0 {
-            // The DLL's replies fit in 32 bits; a 32-bit host sign-extends them.
             return Ok(reply as u32);
         }
 
@@ -1049,8 +1017,6 @@ mod tests {
 
     #[test]
     fn ambiguous_query_replies_never_allow_definite_fallback() {
-        // An unhandled message, a superseded token or a stray ack all mean the
-        // dispatched text can no longer be accounted for.
         for reply in [0, IME_STATUS_UNKNOWN_TOKEN, IME_STATUS_ACCEPTED, 0x1234] {
             assert!(matches!(
                 classify_query_reply(reply),

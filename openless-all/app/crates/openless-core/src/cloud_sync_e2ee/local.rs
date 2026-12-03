@@ -157,7 +157,6 @@ impl LocalStorage {
                 let bytes = match value {
                     Some(value) => decode_key(value.expose_secret())?,
                     None => {
-                        // Losing the system-vault key never silently resets encrypted recovery data.
                         let root = self.root.clone();
                         let has_state = tokio::task::spawn_blocking(move || {
                             if !root.exists() {
@@ -360,8 +359,7 @@ impl LocalStorage {
             .map_err(|_| error("secure_storage_denied"))
     }
 
-    /// A non-secret, durable refusal to auto-unlock survives even when encrypted
-    /// recovery metadata or the operating-system vault cannot currently be read.
+    /// Persist a durable refusal to auto-unlock across vault/metadata outages.
     pub(crate) async fn set_lockout(&self, locked: bool) -> SyncResult<()> {
         let io = self.io.clone().lock_owned().await;
         let path = self.root.join("unlock-disabled");
@@ -540,8 +538,6 @@ pub(crate) fn durable_create(path: &Path, bytes: &[u8]) -> SyncResult<bool> {
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
             Err(err) if hard_link_unsupported(&err) => {
-                // Android app-private storage often denies link(2) (EPERM). Fall back to
-                // O_EXCL create of the final path so we still never replace an existing ID.
                 log::warn!(
                     "[e2ee-local] durable_create hard_link unsupported tmp={} dest={} kind={:?} err={err}; falling back to exclusive create",
                     temporary.display(),
@@ -576,7 +572,7 @@ fn hard_link_unsupported(err: &std::io::Error) -> bool {
         std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
     ) || matches!(
         err.raw_os_error(),
-        Some(1 /* EPERM */) | Some(95 /* EOPNOTSUPP/ENOTSUP */)
+        Some(1 ) | Some(95 )
     )
 }
 

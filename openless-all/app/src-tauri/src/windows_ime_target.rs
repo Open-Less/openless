@@ -1,6 +1,4 @@
-//! Windows-native capture of the process/thread that should receive IME text.
-//!
-//! This is a Tauri host adapter concern, not coordinator state or Core policy.
+//! Windows-native capture of the target process and thread for IME text insertion.
 
 use crate::windows_ime_ipc::ImeSubmitTarget;
 

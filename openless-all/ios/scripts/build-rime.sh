@@ -28,8 +28,6 @@ build_one() {
   cmake -S "$SOURCE/deps/opencc" -B "$work/opencc" "${args[@]}" -DUSE_SYSTEM_MARISA=ON \
     -DENABLE_GTEST=OFF -DENABLE_BENCHMARK=OFF -DBUILD_DOCUMENTATION=OFF
   cmake --build "$work/opencc" --target libopencc --parallel 6
-  # Only the library is needed. Cross-compiling OpenCC's data generators would
-  # execute an iPhone executable on the Mac; no conversion dictionaries ship.
   mkdir -p "$prefix/include/opencc" "$prefix/lib"
   cp "$work/opencc/src/libopencc.a" "$prefix/lib/"
   cp "$SOURCE"/deps/opencc/src/*.hpp "$SOURCE"/deps/opencc/src/*.h "$prefix/include/opencc/"
@@ -60,7 +58,6 @@ if [ -x "$ROOT/.build/rime-host/install/bin/rime_deployer" ]; then
   mkdir -p "$ROOT/Resources/Rime" "$ROOT/Resources/Licenses"
   python3 "$ROOT/scripts/build-predictions.py"
   DYLD_LIBRARY_PATH="$ROOT/.build/rime-host/install/lib" "$ROOT/.build/rime-host/install/bin/rime_deployer" --build "$ROOT/Resources/Rime" "$ROOT/Resources/Rime" "$ROOT/Resources/Rime/build"
-  # Deployment metadata is generated on the build machine, not user data to ship.
   rm -f "$ROOT/Resources/Rime/user.yaml"
   cp "$SOURCE/LICENSE" "$ROOT/Resources/Licenses/librime-LICENSE.txt"
   cp "$SOURCE/deps/marisa-trie/COPYING.md" "$ROOT/Resources/Licenses/marisa-trie-LICENSE.txt"

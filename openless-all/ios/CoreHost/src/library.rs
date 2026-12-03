@@ -1,6 +1,3 @@
-//! Product operations reuse Core repositories and auxiliary use-cases. No secrets
-//! or audio bytes enter the keyboard mailbox. Lists contain bounded previews;
-//! original text is fetched only for an explicitly opened record.
 use super::*;
 use openless_core::auxiliary::RepolishRequest;
 use openless_core::types::DictationSession;
@@ -18,9 +15,6 @@ pub(super) fn history_summary(entry: &DictationSession) -> Value {
 }
 
 impl Host {
-    /// Control dispatch owns control_busy; hold admission throughout the durable
-    /// journal -> Core mutation -> asset reconciliation transaction. Startup can
-    /// finish an interrupted unlink without reintroducing deleted history rows.
     pub(super) fn delete_history_with_recordings(&self, id: &str) -> Result<(), BackendError> {
         let _admission = self.history_maintenance_admission()?;
         let entries: Vec<_> = self.backend.list_history()?.into_iter().filter(|entry| entry.id == id).collect();
@@ -33,8 +27,6 @@ impl Host {
         let _admission = self.history_maintenance_admission()?;
         recording_maintenance::before_history_removal(&self.recordings_directory, &self.backend.list_history()?)?;
         self.backend.clear_history()?;
-        // Core preserves Quick Notes. Re-read Core history instead of deleting
-        // every asset from the pre-clear snapshot.
         recording_maintenance::after_history_removal(&self.backend, &self.recordings_directory)
     }
 
@@ -83,7 +75,6 @@ impl Host {
         let text = self.backend.services().auxiliary.repolish(RepolishRequest {
             raw_text:entry.raw_transcript, style_pack_id:Some(style_id), front_app:None,
         }).await?;
-        // A preview never overwrites the original record or inserts into an app.
         Ok(json!({"text":text}))
     }
 }

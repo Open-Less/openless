@@ -25,18 +25,12 @@ use std::sync::Arc;
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 
-/// The offscreen page render is downscaled by this factor. Blurring a quarter
-/// resolution copy is both cheaper than a full-resolution convolution and softer,
-/// which is what a frosted panel wants.
+/// Offscreen page render downscale factor.
 const DOWNSCALE: f32 = 4.0;
 
-/// Where the overlay finds the blur it should sample. The value is the
-/// `(texture, uv)` pair published by [`publish`].
 const IMAGE_KEY: &str = "openless-backdrop-image";
 
-/// A separable Gaussian at the downscaled resolution: sigma ≈ 2 texels ≈ 8px on
-/// screen, the same ballpark as the desktop `backdrop-filter: blur(6px)`.
-/// Five taps with linear filtering equal a nine-tap convolution.
+/// Separable Gaussian blur WGSL shader.
 const BLUR_SHADER: &str = r#"
 struct BlurParams {
     // xy = source texel size, zw = blur direction.
@@ -80,11 +74,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// The texture the overlay samples. It covers the window's content rect; use
-/// [`uv_for`] to crop any rect inside the window out of it.
 pub type BackdropImage = egui::TextureId;
 
-/// Publish (or clear) this frame's blurred backdrop for the overlay.
 pub fn publish(ctx: &egui::Context, image: Option<BackdropImage>) {
     ctx.data_mut(|data| {
         if let Some(image) = image {
@@ -95,7 +86,6 @@ pub fn publish(ctx: &egui::Context, image: Option<BackdropImage>) {
     });
 }
 
-/// The blurred backdrop the overlay should sample, if this frame has one.
 pub fn published(ctx: &egui::Context) -> Option<BackdropImage> {
     ctx.data(|data| data.get_temp::<BackdropImage>(egui::Id::unique(IMAGE_KEY)))
 }
@@ -110,7 +100,6 @@ pub fn uv_for(ctx: &egui::Context, rect: egui::Rect) -> egui::Rect {
     )
 }
 
-/// `vec4<f32>` as bytes, without dragging in `bytemuck` for one uniform.
 fn f32x4_bytes(values: [f32; 4]) -> [u8; 16] {
     let mut bytes = [0u8; 16];
     for (index, value) in values.iter().enumerate() {
@@ -119,17 +108,11 @@ fn f32x4_bytes(values: [f32; 4]) -> [u8; 16] {
     bytes
 }
 
-/// Offscreen render targets, recreated whenever the window size changes.
 struct Targets {
-    /// Offscreen page size in pixels (1/4 of the content rect).
     size: [u32; 2],
-    /// Multisampled colour target the page is drawn into; `None` without MSAA.
     msaa_view: Option<wgpu::TextureView>,
-    /// The resolved (1 sample) page: the source of the horizontal blur pass.
     page_view: wgpu::TextureView,
-    /// Intermediate target of the horizontal blur pass.
     scratch_view: wgpu::TextureView,
-    /// Final blurred image, sampled by the overlay.
     blurred_view: wgpu::TextureView,
     #[cfg(test)]
     blurred_texture: wgpu::Texture,
@@ -242,8 +225,7 @@ impl Targets {
     }
 }
 
-/// GPU state for the blurred backdrop. Lives on the UI thread; every method is a
-/// no-op until the first frame that needs a blur.
+/// GPU state for the offscreen blurred backdrop.
 pub struct BackdropBlur {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -257,9 +239,7 @@ pub struct BackdropBlur {
 }
 
 impl BackdropBlur {
-    /// Build from the running eframe render state. `msaa_samples` must match the
-    /// renderer's MSAA setting (`NativeOptions::multisampling`), because the
-    /// offscreen pass reuses eframe's pipelines.
+    /// Build from the running eframe render state with matching `msaa_samples`.
     pub fn new(state: &egui_wgpu::RenderState, msaa_samples: u32) -> Self {
         Self::new_with(
             state.device.clone(),
@@ -364,8 +344,7 @@ impl BackdropBlur {
         }
     }
 
-    /// Resize the offscreen targets and return the texture the overlay should
-    /// sample this frame. `None` when there is nothing to blur (modal closed).
+    /// Resize offscreen targets and return the backdrop texture when `open`.
     pub fn prepare(&mut self, ctx: &egui::Context, open: bool) -> Option<egui::TextureId> {
         if !open {
             self.release();
@@ -384,8 +363,7 @@ impl BackdropBlur {
         self.targets.as_ref().map(|targets| targets.texture_id)
     }
 
-    /// Draw the page (everything under the modal) offscreen and blur it. Runs
-    /// before eframe paints, so the overlay samples this frame's pixels.
+    /// Render the background page offscreen and run the Gaussian blur passes.
     pub fn render_page(&mut self, ctx: &egui::Context) {
         if self.targets.is_none() {
             return;
@@ -503,8 +481,7 @@ impl BackdropBlur {
         ));
     }
 
-    /// Drop the GPU targets (modal closed). The pipeline and layouts are cheap
-    /// and stay around, like eframe's own renderer.
+    /// Drop the offscreen GPU targets while keeping pipelines.
     pub fn release(&mut self) {
         let Some(targets) = self.targets.take() else {
             return;
@@ -513,12 +490,8 @@ impl BackdropBlur {
     }
 }
 
-/// Every layer painted below the modal: the window surface, titlebar, sidebar and
-/// the page itself. `Order::Foreground` is where the modal lives, so it is
-/// excluded — the backdrop can never contain the mask it sits under.
+/// Collect layers below `Order::Foreground` for the offscreen backdrop.
 fn backdrop_layers(ctx: &egui::Context) -> Vec<egui::LayerId> {
-    // The window surface is painted through a bare `layer_painter`, so it is not
-    // registered as an area and `layer_ids` cannot see it.
     let mut layers = vec![egui::LayerId::new(
         egui::Order::Background,
         egui::Id::unique("openless-window-background"),
@@ -533,8 +506,7 @@ fn backdrop_layers(ctx: &egui::Context) -> Vec<egui::LayerId> {
     layers
 }
 
-/// Tessellate the page for the offscreen pass. The shapes come from this frame's
-/// paint lists, so the backdrop follows scrolling, resizing and page switches.
+/// Tessellate background page primitives for the offscreen pass.
 fn page_primitives(ctx: &egui::Context) -> Vec<egui::ClippedPrimitive> {
     let layers = backdrop_layers(ctx);
     let shapes = ctx.graphics(|graphics| {
@@ -556,14 +528,11 @@ fn page_primitives(ctx: &egui::Context) -> Vec<egui::ClippedPrimitive> {
 mod tests {
     use super::*;
 
-    /// 无头测试里没有渲染器消费 `TexturesDelta`，直接 drop 会 panic。
     fn end_pass(ctx: &egui::Context) {
         let mut output = ctx.end_pass();
         output.textures_delta.clear();
     }
 
-    /// A GPU is not guaranteed (CI has none), so every device test bows out when
-    /// no adapter answers instead of failing the suite.
     fn test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,
@@ -648,9 +617,6 @@ mod tests {
         end_pass(&ctx);
     }
 
-    /// End-to-end GPU check: the page pass, the MSAA resolve and both blur passes
-    /// must produce a smeared copy of the page, the right way up. Skipped without
-    /// an adapter, so CI without a GPU still passes.
     #[test]
     fn the_offscreen_page_is_blurred_without_flipping_it() {
         let Some((device, queue)) = test_device() else {
@@ -675,7 +641,6 @@ mod tests {
             Arc::clone(&renderer),
         );
 
-        // 256x256 points at 1 px/point -> a 64x64 backdrop (`DOWNSCALE` = 4).
         let ctx = egui::Context::default();
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -686,9 +651,6 @@ mod tests {
         };
         for frame in 0..2 {
             ctx.begin_pass(raw.clone());
-            // 黑色整页 + 右上象限一块白：翻转或转置过的背板不可能把白色留在同一处。
-            // 用裸 `layer_painter` 而不是 `Area`：Area 的 `fade_in` 在无头测试里会
-            // 把首帧画成 `Shape::Noop`，那样这里就什么都测不到了。
             let painter = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Background,
                 egui::Id::unique("openless-window-background"),
@@ -730,19 +692,16 @@ mod tests {
             let index = (y * 64 + x) * 4;
             pixels[index]
         };
-        // Inside the square: still white, so nothing moved or flipped.
         assert!(
             at(56, 8) > 200,
             "top-right should stay white: {}",
             at(56, 8)
         );
-        // The opposite corner: still black.
         assert!(
             at(8, 56) < 32,
             "bottom-left should stay black: {}",
             at(8, 56)
         );
-        // Straddling the square's left edge: smeared, not a hard step.
         assert!(
             (32..=224).contains(&at(32, 8)),
             "the edge should be blurred: {}",

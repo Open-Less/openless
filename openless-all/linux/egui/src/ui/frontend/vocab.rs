@@ -1,9 +1,4 @@
-//! Dictionary (词典) page — port of the Tauri `pages/Vocab.tsx`.
-//!
-//! Layout: page header with a primary "new word" action, an icon tab row
-//! (all / auto-collected / manual) with a select-all checkbox and a circular
-//! search control, the word list, then the quick-add row, hint and the
-//! scenario presets. Correction rules live on `corrections.rs`.
+//! Dictionary page: word list, filters, quick-add row, and scenario presets.
 
 use std::collections::BTreeSet;
 
@@ -23,8 +18,7 @@ const SEARCH_INPUT_ID: &str = "openless-vocab-search-input";
 const NEW_WORD_OPEN: &str = "openless-vocab-new-word-open";
 const NEW_WORD_FOCUS: &str = "openless-vocab-new-word-focus";
 
-/// Whether the new-word modal is currently mounted. The native host uses this
-/// to prepare the same live GPU backdrop as the other modal surfaces.
+/// Whether the new-word modal is currently mounted.
 pub fn new_word_overlay_open(ctx: &egui::Context) -> bool {
     ctx.data(|data| {
         data.get_temp::<bool>(egui::Id::unique(NEW_WORD_OPEN))
@@ -35,11 +29,6 @@ const PRESETS_OPEN: &str = "openless-vocab-presets-open";
 const SELECTION_ID: &str = "openless-vocab-selection";
 const TAB_HEIGHT: f32 = 32.0;
 const SEARCH_WIDTH: f32 = 210.0;
-
-// ── Page-local UI state ─────────────────────────────────────────────────────
-//
-// Search expansion and the multi-select set are view concerns only: the host
-// view model has no fields for them, so they live in egui memory.
 
 fn search_open(ctx: &egui::Context) -> bool {
     ctx.data(|data| {
@@ -63,8 +52,6 @@ fn set_selection(ctx: &egui::Context, selection: BTreeSet<usize>) {
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique(SELECTION_ID), selection));
 }
 
-// ── Entry point ─────────────────────────────────────────────────────────────
-
 pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<FrontendAction>) {
     let width = (ui.available_width() - 24.0).max(1.0);
     ui.set_min_width(width);
@@ -86,7 +73,6 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
     );
     let mut right = header.right();
     let mut opened_new_word_now = false;
-    // Primary "new word" action (dark solid, like the Tauri `variant=primary`).
     let new_word = tr_l10n(lang, "vocab.new_word");
     let new_word_width = layout::text_width(ui, new_word, 12.5) + 42.0;
     let new_word_rect = egui::Rect::from_min_size(
@@ -103,7 +89,6 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
         vm.vocab_input.clear();
         vm.vocab_selected_presets.clear();
     }
-    // Batch delete appears only while something is selected.
     if !selected.is_empty() {
         let label = fmt_l10n(lang, "vocab.delete_selected", &[&selected.len()]);
         let label_width = layout::text_width(ui, &label, 12.5) + 40.0;
@@ -122,7 +107,6 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
     }
     ui.add_space(GAP);
 
-    // ── Tool row: tabs + select-all + expandable search ─────────────────────
     let visible: Vec<usize> = visible_indices(vm);
     tool_row(ui, width, vm, &visible, &selected, actions);
     ui.add_space(12.0);
@@ -132,7 +116,6 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
         ui.add_space(10.0);
     }
 
-    // Auto-collected group gets a stable "remove all" exit while filtering.
     if vm.vocab_filter == 1 {
         let learned: Vec<usize> = visible
             .iter()
@@ -169,8 +152,6 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
         }
     }
 
-    // 词条独立滚动。下方整块（阴影分隔线、输入、提示、场景预设）
-    // 贴住窗口底缘；面板展开时向上生长，不随词条内容高度漂浮。
     let presets_expanded = ui.ctx().data(|data| {
         data.get_temp::<bool>(egui::Id::unique(PRESETS_OPEN))
             .unwrap_or(false)
@@ -179,15 +160,12 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
     let measured = ui.ctx().data(|data| data.get_temp::<f32>(panel_id));
     let reserved = measured.unwrap_or(if presets_expanded { 290.0 } else { 190.0 });
     let viewport_bottom = ui.max_rect().bottom();
-    // egui's ScrollArea adds its own spacing after the viewport. Leave room
-    // for it so the fixed panel is never pushed below the content bottom.
     let list_height = (viewport_bottom - ui.cursor().min.y - reserved - 12.0).max(80.0);
     egui::ScrollArea::vertical()
         .id_salt("openless-vocab-list-scroll")
         .max_height(list_height)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            // ── Word list ──────────────────────────────────────────────────────────
             super::paging::load_more_footer(
                 ui,
                 lang,
@@ -249,7 +227,6 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
             [divider.left_top(), divider.right_top()],
             egui::Stroke::new(1.0, theme::LINE),
         );
-        // Soft inset shadow separating the fixed entry toolbar from the scrolling list.
         for (offset, alpha) in [(1.0, 20), (2.0, 10), (3.0, 5)] {
             ui.painter().line_segment(
                 [
@@ -290,8 +267,6 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
     }
 }
 
-// ── Tool row ────────────────────────────────────────────────────────────────
-
 fn tool_row(
     ui: &mut egui::Ui,
     width: f32,
@@ -329,9 +304,6 @@ fn tool_row(
         egui::Stroke::new(0.5, theme::LINE),
         egui::StrokeKind::Inside,
     );
-    // 先算出每个 tab 的矩形：活动胶囊的位置只用一个动画值插值。以前在循环里对
-    // 同一个 id 反复写入「非活动 tab 就指向活动位置」的目标值，同一帧三次写不同
-    // 目标，胶囊会抖动。
     let mut tab_rects = Vec::with_capacity(tabs.len());
     let mut x = row.left() + 3.0;
     for (icon, label) in &tabs {
@@ -404,7 +376,6 @@ fn tool_row(
     }
     let x = tab_rects.last().map(|rect| rect.right() + 3.0).unwrap_or(x);
 
-    // Select-all checkbox: label shows the selected count while non-empty.
     let all_selected = !visible.is_empty() && visible.iter().all(|index| selected.contains(index));
     let partial = !all_selected && visible.iter().any(|index| selected.contains(index));
     let checkbox_rect = egui::Rect::from_min_size(
@@ -455,7 +426,6 @@ fn tool_row(
         set_selection(ui.ctx(), next);
     }
 
-    // Search: a circular button at the right edge that expands into an input.
     let open = search_open(ui.ctx());
     let circle = egui::Rect::from_center_size(
         egui::pos2(row.right() - 15.0, row.center().y),
@@ -536,8 +506,6 @@ fn visible_indices(vm: &FrontendViewModel) -> Vec<usize> {
         .collect()
 }
 
-// ── Word chip ───────────────────────────────────────────────────────────────
-
 enum ChipAction {
     None,
     Toggle,
@@ -545,8 +513,6 @@ enum ChipAction {
     Remove,
 }
 
-/// Tab icons: the shared icon set has a sparkle but no pencil, so the manual
-/// tab draws a small pencil locally.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TabIcon {
     None,
@@ -719,8 +685,6 @@ fn draw_checkbox(ui: &egui::Ui, rect: egui::Rect, checked: bool, partial: bool) 
     }
 }
 
-// ── Bottom: quick add + presets ─────────────────────────────────────────────
-
 fn quick_add(
     ui: &mut egui::Ui,
     width: f32,
@@ -809,8 +773,6 @@ fn presets(
             egui::FontId::proportional(11.5),
             theme::INK_4,
         );
-        // Tauri uses a rotated ChevronRight. Draw its two strokes directly so
-        // expanded state never depends on an unavailable Unicode glyph.
         let center = egui::pos2(heading.right() - 8.0, heading.center().y);
         let points = if open {
             [
@@ -986,8 +948,6 @@ fn presets(
     });
 }
 
-// ── New-word modal (scoped to the right content pane) ───────────────────────
-
 fn new_word_overlay(
     ctx: &egui::Context,
     vm: &mut FrontendViewModel,
@@ -999,7 +959,6 @@ fn new_word_overlay(
         egui::pos2(body.left() + layout::SIDEBAR_WIDTH, body.top()),
         body.max,
     );
-    // Tauri ModalShell is 440px wide and grows with the actual preset cards.
     let presets = vm.vocab_saved_presets.clone();
     let modal_width = 440.0_f32.min(region.width() - 36.0);
     let modal_height = (224.0 + presets.len() as f32 * 54.0)
@@ -1268,8 +1227,6 @@ fn new_word_overlay(
     }
 }
 
-// ── Small shared pieces ─────────────────────────────────────────────────────
-
 fn error_banner(ui: &mut egui::Ui, width: f32, message: &str) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 36.0), egui::Sense::hover());
     ui.painter()
@@ -1289,7 +1246,6 @@ fn error_banner(ui: &mut egui::Ui, width: f32, message: &str) {
     );
 }
 
-/// Dark solid button (the Tauri `variant=primary`).
 fn primary_button(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -1330,7 +1286,6 @@ fn primary_button(
     response
 }
 
-/// Full-width card that sizes itself to its contents.
 fn card(ui: &mut egui::Ui, width: f32, contents: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(theme::SURFACE)
@@ -1358,7 +1313,6 @@ mod tests {
         let mut collapsed_top = 0.0;
         for expanded in [false, true] {
             ctx.data_mut(|data| data.insert_temp(egui::Id::unique(PRESETS_OPEN), expanded));
-            // The first pass measures the panel; the next pass places it at the bottom.
             for _ in 0..3 {
                 ctx.begin_pass(egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(

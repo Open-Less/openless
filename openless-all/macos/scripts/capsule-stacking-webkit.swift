@@ -1,5 +1,3 @@
-// Controlled macOS WKWebView rendering of the production capsule fixture.
-// No installed app, microphone, keyboard injection, or user preferences are used.
 import AppKit
 import WebKit
 

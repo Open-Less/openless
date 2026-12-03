@@ -3,8 +3,6 @@ import Foundation
 import SwiftUI
 import UIKit
 
-/// The source stays attached during the activation sheet and keyboard round trip.
-/// It is transparent content, not a hidden/detached view (AVKit needs its geometry).
 final class PiPSourceView: UIView {
   var onAttach: (() -> Void)?
   override func didMoveToWindow() {
@@ -19,8 +17,7 @@ struct PiPInlineSource: UIViewRepresentable {
   func updateUIView(_ uiView: PiPSourceView, context: Context) {}
 }
 
-/// Content-only VideoCall PiP: no player, input node or output engine.
-/// The private compatibility layer is isolated and can decline unsupported systems.
+/// Content-only VideoCall PiP keep-alive controller.
 @MainActor
 final class ExperimentalPiPKeepAlive: NSObject {
   let sourceView = PiPSourceView()
@@ -43,12 +40,10 @@ final class ExperimentalPiPKeepAlive: NSObject {
   private var contentPhase = false
   private var generation = UUID()
   var onChange: (() -> Void)?
-  /// The audio owner may prepare a short playback session; PiP never sets category/routes.
   var onPrepareStart: (() throws -> Void)?
-  /// Called exactly once for each successful prepare, including cancellation/timeout.
   var onSettled: (() -> Void)?
 
-  var isImplemented: Bool { true } // Deployment target is iOS 16; VideoCall requires iOS 15.
+  var isImplemented: Bool { true }
   var isSupported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
   var isActive: Bool { controller?.isPictureInPictureActive == true }
   var isRecovering: Bool { enabled && (starting || retryTask != nil) }
@@ -112,7 +107,6 @@ final class ExperimentalPiPKeepAlive: NSObject {
       !protectedDataUnavailable, UIApplication.shared.isProtectedDataAvailable else { return }
     lastError = nil
     guard makeControllerIfNeeded() else { onChange?(); return }
-    // A single bounded attempt includes waiting for source layout and AVKit eligibility.
     let token = generation
     retryTask = Task { @MainActor [weak self] in
       for _ in 0..<20 {
@@ -131,8 +125,6 @@ final class ExperimentalPiPKeepAlive: NSObject {
     onChange?()
   }
 
-  /// Resume after a genuine foreground visit. An involuntary background stop
-  /// reports unavailable instead of repeatedly competing with another app's PiP.
   func foregroundChanged(_ foreground: Bool) {
     if foreground && !inForeground { foregroundStopRecoveryUsed = false }
     inForeground = foreground
@@ -184,7 +176,6 @@ final class ExperimentalPiPKeepAlive: NSObject {
     }
     candidate.delegate = self
     candidate.requiresLinearPlayback = true
-    // Explicit start owns the short audio preparation lease and bounded timeout.
     candidate.canStartPictureInPictureAutomaticallyFromInline = false
     controller = candidate
     contentController = content
@@ -262,8 +253,6 @@ final class ExperimentalPiPKeepAlive: NSObject {
       if enabled {
         if isActive { scheduleCoexistenceTransition() }
         else if recoverLockedSession || UIApplication.shared.applicationState == .active {
-          // Consume before starting: failure does not create an unlock retry loop.
-          // Only a stopped/interrupted locked session may restart in background.
           if !isRecovering, controller != nil { disposeController(stop: true) }
           startIfPossible()
         }
@@ -282,7 +271,6 @@ final class ExperimentalPiPKeepAlive: NSObject {
       Task { @MainActor [weak self] in
         guard let self, self.isReady else { return }
         self.contentPhase.toggle()
-        // A transparent layer update avoids starting an audio or video engine.
         self.contentController?.view.layer.backgroundColor = UIColor(white: 0,
           alpha: self.contentPhase ? 0.001 : 0).cgColor
         self.contentController?.view.setNeedsDisplay()
@@ -335,8 +323,6 @@ final class ExperimentalPiPKeepAlive: NSObject {
     disposeController(stop: false)
     NSLog("OPENLESS_PIP_STOPPED %@", diagnosticReport)
     onChange?()
-    // didStop can arrive after the foreground notification. Recover at most
-    // once per foreground visit, and never restart a displaced background PiP.
     if error == nil, enabled, UIApplication.shared.applicationState == .active,
       !foregroundStopRecoveryUsed {
       foregroundStopRecoveryUsed = true

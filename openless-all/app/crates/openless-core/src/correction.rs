@@ -1,8 +1,4 @@
-//! Deterministic user correction rules shared by every UI host.
-//!
-//! Correction rules are separate from vocabulary hints. They are applied after
-//! transcription/polishing and intentionally support only the conservative
-//! `{num}` wildcard instead of arbitrary regular expressions.
+//! Deterministic post-polish user correction rules using the `{num}` wildcard.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -15,7 +11,6 @@ use crate::types::{CorrectionRule, RuleSource};
 
 const NUM_TOKEN: &str = "{num}";
 
-/// Persistent correction-rule repository with framework-independent paths.
 pub struct CorrectionRuleStore {
     path: PathBuf,
     lock: Mutex<()>,
@@ -107,7 +102,6 @@ impl CorrectionRuleStore {
         )
     }
 
-    /// Removing an unknown id is deliberately idempotent.
     pub fn remove(&self, id: &str) -> Result<(), BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
             &self.path,
@@ -193,7 +187,6 @@ pub fn validate_correction_rule_syntax(
     Ok(())
 }
 
-/// Apply enabled correction rules sequentially.
 pub fn apply_correction_rules(text: &str, rules: &[CorrectionRule]) -> String {
     let mut current = text.to_string();
     for rule in rules {
@@ -209,11 +202,7 @@ pub fn apply_correction_rules(text: &str, rules: &[CorrectionRule]) -> String {
     current
 }
 
-/// Apply one correction pattern.
-///
-/// This lower-level operation remains public for the selection edit-plan
-/// compatibility adapter. UI hosts should normally use
-/// [`apply_correction_rules`].
+/// Apply a single `{num}` wildcard correction pattern to `text`.
 pub fn apply_rule(text: &str, pattern: &str, replacement: &str) -> String {
     let token_count = pattern.matches(NUM_TOKEN).count();
     if token_count == 0 {

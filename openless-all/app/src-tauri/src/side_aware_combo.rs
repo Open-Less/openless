@@ -1,7 +1,4 @@
 //! Side-specific combo hotkey matching (e.g. Left Cmd + D).
-//!
-//! `global-hotkey` cannot distinguish left/right modifiers. This module maintains
-//! physical modifier state and matches side-aware bindings registered via [`SideAwareComboMonitor`].
 
 use std::sync::mpsc::Sender;
 use std::sync::{OnceLock, RwLock};
@@ -14,7 +11,6 @@ use crate::shortcut_binding::{is_side_specific_modifier_tag, normalize_side_modi
 use crate::types::ShortcutBinding;
 use openless_core::is_modifier_chord_binding;
 
-// Test dispatchers and monitor lifetimes share this process-global fixture.
 #[cfg(test)]
 pub(crate) static TEST_MONITOR_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -205,10 +201,6 @@ impl SideAwareComboMonitor {
         tx: Sender<HotkeyEvent>,
         combo_tx: Sender<HotkeyCombinedEdge>,
     ) -> Result<Self, crate::combo_hotkey::ComboHotkeyError> {
-        // Linux accepts the binding too: the egui host owns its own side-aware
-        // modifier layer, so the platform dispatch this file wraps is not the
-        // only source of those edges. Rejecting here would hide a working
-        // configuration behind a bogus error.
         validate_side_binding(&binding)?;
 
         let slot = ACTIVE_MONITOR.get_or_init(|| RwLock::new(None));
@@ -254,8 +246,6 @@ fn validate_side_binding(
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 impl SideAwareComboMonitor {
-    /// Update the existing route without replacing its handle or event sender.
-    /// Used when a failed native-key switch restores an already-live shortcut.
     pub(crate) fn update_binding(
         &self,
         binding: ShortcutBinding,
@@ -343,9 +333,7 @@ fn primary_eq(expected: &str, actual: &str) -> bool {
     expected.trim().eq_ignore_ascii_case(actual.trim())
 }
 
-/// Windows can translate Ctrl+ScrollLock to VK_CANCEL before WH_KEYBOARD_LL.
-/// Keep its physical identity, including a release that arrives as VK_SCROLL
-/// after Ctrl was released. Extended E0-46 is the separate Ctrl+Break key.
+/// Normalizes Windows virtual-key codes, mapping `Ctrl+ScrollLock` (`VK_CANCEL`) back to `VK_SCROLL`.
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn normalize_windows_vk(vk_code: u32, scan_code: u32, extended: bool) -> u32 {
     const VK_CANCEL: u32 = 0x03;
@@ -539,7 +527,6 @@ pub mod platform {
                         Some(HotkeyEvent::Released { press_id: released_id, .. })
                             if released_id == press_id
                     ));
-                    // Once Ctrl is up, the same physical key can release as VK_SCROLL.
                     let up = primary_from_vk(normalize_windows_vk(VK_SCROLL.0 as u32, 0x46, false))
                         .unwrap();
                     assert_eq!(state.on_primary(&up, false), None);
@@ -553,7 +540,6 @@ pub mod platform {
 /// macOS virtual keycode → ShortcutBinding.primary (US ANSI layout).
 pub(crate) fn macos_keycode_to_primary(keycode: i64) -> Option<&'static str> {
     match keycode {
-        // A-Z (non-contiguous on macOS)
         0 => Some("A"),
         1 => Some("S"),
         2 => Some("D"),
@@ -580,7 +566,6 @@ pub(crate) fn macos_keycode_to_primary(keycode: i64) -> Option<&'static str> {
         40 => Some("K"),
         45 => Some("N"),
         46 => Some("M"),
-        // 0-9 top row
         18 => Some("1"),
         19 => Some("2"),
         20 => Some("3"),
@@ -591,7 +576,6 @@ pub(crate) fn macos_keycode_to_primary(keycode: i64) -> Option<&'static str> {
         26 => Some("7"),
         28 => Some("8"),
         29 => Some("0"),
-        // Punctuation
         24 => Some("="),
         27 => Some("-"),
         30 => Some("]"),
@@ -603,7 +587,6 @@ pub(crate) fn macos_keycode_to_primary(keycode: i64) -> Option<&'static str> {
         44 => Some("/"),
         47 => Some("."),
         50 => Some("`"),
-        // Special keys
         36 => Some("Enter"),
         48 => Some("Tab"),
         49 => Some("Space"),
@@ -614,7 +597,6 @@ pub(crate) fn macos_keycode_to_primary(keycode: i64) -> Option<&'static str> {
         124 => Some("ArrowRight"),
         125 => Some("ArrowDown"),
         126 => Some("ArrowUp"),
-        // Function keys
         122 => Some("F1"),
         120 => Some("F2"),
         99 => Some("F3"),
@@ -652,25 +634,16 @@ pub mod platform {
 
     const COMBINED_SESSION: c_int = 1;
 
-    // NSEventModifierFlags device-independent class bits (also match the CGEventFlags
-    // masks used by hotkey.rs `handle_flags_changed`). One bit per modifier *class* —
-    // it does NOT encode which side (left/right) is held.
-    const FLAG_MASK_SHIFT: u64 = 1 << 17; // 0x0002_0000
-    const FLAG_MASK_CONTROL: u64 = 1 << 18; // 0x0004_0000
-    const FLAG_MASK_ALTERNATE: u64 = 1 << 19; // 0x0008_0000 (Option/Alt)
-    const FLAG_MASK_COMMAND: u64 = 1 << 20; // 0x0010_0000
+    const FLAG_MASK_SHIFT: u64 = 1 << 17;
+    const FLAG_MASK_CONTROL: u64 = 1 << 18;
+    const FLAG_MASK_ALTERNATE: u64 = 1 << 19;
+    const FLAG_MASK_COMMAND: u64 = 1 << 20;
 
     pub fn dispatch_keycode(keycode: i64, flags_changed: bool, flags: u64, pressed: bool) -> bool {
         if flags_changed {
             if let Some(side) = side_from_keycode(keycode) {
-                // The event-carried `flags` are race-free (they describe the state
-                // *at* this event); `CGEventSourceKeyState` is a separate query that
-                // may observe a later state. Prefer flags where they are decisive.
                 let down = match resolve_side_pressed_from_flags(keycode, flags) {
                     Some(down) => down,
-                    // Class bit is set: some key in this modifier class is down, but a
-                    // single flags bit cannot tell left from right. Fall back to
-                    // `CGEventSourceKeyState` (Apple's standard way to resolve side).
                     None => keycode_is_down(keycode),
                 };
                 handle_side_modifier(side, down);
@@ -684,29 +657,17 @@ pub mod platform {
         false
     }
 
-    /// Modifier-class flag bit for a side-modifier keycode, or `None` if the keycode
-    /// is not a known side modifier.
     fn class_mask_for_keycode(keycode: i64) -> Option<u64> {
         match keycode {
-            55 | 54 => Some(FLAG_MASK_COMMAND),   // Cmd left / right
-            59 | 62 => Some(FLAG_MASK_CONTROL),   // Ctrl left / right
-            58 | 61 => Some(FLAG_MASK_ALTERNATE), // Alt/Option left / right
-            56 | 60 => Some(FLAG_MASK_SHIFT),     // Shift left / right
+            55 | 54 => Some(FLAG_MASK_COMMAND),
+            59 | 62 => Some(FLAG_MASK_CONTROL),
+            58 | 61 => Some(FLAG_MASK_ALTERNATE),
+            56 | 60 => Some(FLAG_MASK_SHIFT),
             _ => None,
         }
     }
 
-    /// Pure race-free classifier for a FLAGS_CHANGED side-modifier event.
-    ///
-    /// Returns:
-    /// - `Some(false)` when the event's `flags` show the modifier *class* fully
-    ///   released (class bit clear). This is the dangerous case to get wrong —
-    ///   a stuck-down misread leaves the combo latched — and the flags bit makes
-    ///   it unambiguous with no query race. Force the side up.
-    /// - `None` when the class bit is set: at least one side of this class is held,
-    ///   but a single class bit cannot distinguish left vs right, so the caller
-    ///   must query `CGEventSourceKeyState` to resolve the specific side.
-    /// - `None` for non-side keycodes (caller will have already filtered these).
+    /// Classifies a `FLAGS_CHANGED` side-modifier event: `Some(false)` if class released, `None` to defer.
     pub(crate) fn resolve_side_pressed_from_flags(keycode: i64, flags: u64) -> Option<bool> {
         let mask = class_mask_for_keycode(keycode)?;
         if flags & mask == 0 {
@@ -747,8 +708,6 @@ mod tests {
     fn windows_ctrl_scroll_lock_normalizes_cancel_but_preserves_other_keys() {
         assert_eq!(normalize_windows_vk(0x03, 0x46, false), 0x91);
         assert_eq!(normalize_windows_vk(0x91, 0x46, false), 0x91);
-        // Do not turn a dedicated Ctrl+Break, a scan-less injected Cancel,
-        // or another key at the same scan code into ScrollLock.
         assert_eq!(normalize_windows_vk(0x03, 0x46, true), 0x03);
         assert_eq!(normalize_windows_vk(0x03, 0, false), 0x03);
         assert_eq!(normalize_windows_vk(0x03, 0x45, false), 0x03);
@@ -777,8 +736,6 @@ mod tests {
             assert!(rx.try_recv().is_err());
         };
         press_and_release("D");
-        // Native registration failed before removing this monitor. The reverse
-        // transaction must reuse the live route, even on repeated restoration.
         monitor.update_binding(binding.clone()).unwrap();
         monitor.update_binding(binding).unwrap();
         press_and_release("D");
@@ -990,8 +947,6 @@ mod tests {
         assert_eq!(side_from_keycode(60), Some(SideModifier::ShiftRight));
     }
 
-    // ---- Fix 1: event-pairing self-healing (Pressed always paired with Released) ----
-
     fn cmd_left_d_state() -> SideAwareComboState {
         SideAwareComboState::new(ShortcutBinding {
             primary: "D".into(),
@@ -1007,12 +962,10 @@ mod tests {
             state.on_primary("D", true),
             Some(HotkeyEvent::Pressed { .. })
         ));
-        // Primary key up terminates the combo with exactly one Released.
         assert!(matches!(
             state.on_primary("D", false),
             Some(HotkeyEvent::Released { .. })
         ));
-        // No trailing events; a second key-up must not emit anything.
         assert_eq!(state.on_primary("D", false), None);
         assert!(state.active_press_id.is_none());
     }
@@ -1025,29 +978,22 @@ mod tests {
             state.on_primary("D", true),
             Some(HotkeyEvent::Pressed { .. })
         ));
-        // Modifier lifts while primary is still down -> combo terminates once.
         assert!(matches!(
             state.on_modifier_release(SideModifier::CmdLeft),
             Some(HotkeyEvent::Released { .. })
         ));
         assert!(state.active_press_id.is_none());
-        // A now-orphaned primary key-up must NOT emit a second Released.
         assert_eq!(state.on_primary("D", false), None);
     }
 
     #[test]
     fn dropped_modifier_release_is_recovered_on_primary_up() {
-        // Simulate the OS dropping the modifier-up event: the active press stays latched
-        // and modifiers still "match" from the state's perspective. The primary
-        // key-up (absolute termination) must still emit the paired Released.
         let mut state = cmd_left_d_state();
         state.set_side(SideModifier::CmdLeft, true);
         assert!(matches!(
             state.on_primary("D", true),
             Some(HotkeyEvent::Pressed { .. })
         ));
-        // Modifier physically released but the release event never arrived, so the
-        // side flag is still set here. Primary up is the fallback terminator.
         assert!(matches!(
             state.on_primary("D", false),
             Some(HotkeyEvent::Released { .. })
@@ -1057,13 +1003,9 @@ mod tests {
 
     #[test]
     fn stale_combo_active_reset_when_modifiers_stop_matching() {
-        // Reproduce a stuck latch: a prior Released was lost so an active press is still latched,
-        // yet the required modifier is no longer held (modifiers_match() == false).
-        // The next primary-down must self-heal by emitting the terminal Released
-        // (NOT swallow it, and NOT emit a second Pressed) so recording can't stick.
         let mut state = cmd_left_d_state();
-        state.active_press_id = Some(crate::hotkey::next_press_id()); // stale flag from a dropped Released
-        assert!(!state.modifiers_match()); // cmd-left is not held
+        state.active_press_id = Some(crate::hotkey::next_press_id());
+        assert!(!state.modifiers_match());
         let evt = state.on_primary("D", true);
         assert!(matches!(evt, Some(HotkeyEvent::Released { .. })));
         assert!(state.active_press_id.is_none());
@@ -1071,22 +1013,15 @@ mod tests {
 
     #[test]
     fn dropped_release_then_fresh_full_press_triggers_again() {
-        // End-to-end: after a lost Released, a subsequent *complete* press cycle
-        // must be able to fire a fresh Pressed. Guards against the combo becoming
-        // permanently unrepeatable (the historical #545/#468 stuck-latch class).
         let mut state = cmd_left_d_state();
-        state.active_press_id = Some(crate::hotkey::next_press_id()); // leftover from a dropped Released
+        state.active_press_id = Some(crate::hotkey::next_press_id());
 
-        // Releasing the required side-modifier breaks the match, so the stale latch
-        // self-heals by emitting the terminal Released here (pairing the Pressed whose
-        // Released was dropped). Either way the active press must end up cleared.
         assert!(matches!(
             state.on_modifier_release(SideModifier::CmdLeft),
             Some(HotkeyEvent::Released { .. })
         ));
         assert!(state.active_press_id.is_none());
 
-        // Fresh, clean press cycle now behaves normally.
         state.set_side(SideModifier::CmdLeft, true);
         assert!(matches!(
             state.on_primary("D", true),
@@ -1100,31 +1035,23 @@ mod tests {
 
     #[test]
     fn stale_combo_active_still_matching_does_not_double_press() {
-        // If the flag is stale-true but modifiers currently match (edge case where a
-        // Released was lost but the modifier happens to be held again), a primary-down
-        // must NOT emit a second Pressed — that would break the pairing invariant.
         let mut state = cmd_left_d_state();
         state.set_side(SideModifier::CmdLeft, true);
-        state.active_press_id = Some(crate::hotkey::next_press_id()); // pretend previous Released was dropped
+        state.active_press_id = Some(crate::hotkey::next_press_id());
         assert!(state.modifiers_match());
         assert_eq!(state.on_primary("D", true), None);
-        // The real terminator (primary up) still yields exactly one Released.
         assert!(matches!(
             state.on_primary("D", false),
             Some(HotkeyEvent::Released { .. })
         ));
     }
 
-    // ---- Fix 2: macOS race-free FLAGS_CHANGED side classification ----
-
     #[cfg(target_os = "macos")]
     #[test]
     fn flags_class_bit_clear_forces_side_released() {
         use crate::side_aware_combo::platform::resolve_side_pressed_from_flags;
-        // Command class bit clear -> Cmd keys (55 left / 54 right) are decisively up.
         assert_eq!(resolve_side_pressed_from_flags(55, 0), Some(false));
         assert_eq!(resolve_side_pressed_from_flags(54, 0), Some(false));
-        // Shift bit set but Command bit clear -> a Cmd keycode is still decisively up.
         let shift_only: u64 = 1 << 17;
         assert_eq!(resolve_side_pressed_from_flags(55, shift_only), Some(false));
     }
@@ -1133,12 +1060,9 @@ mod tests {
     #[test]
     fn flags_class_bit_set_defers_to_query() {
         use crate::side_aware_combo::platform::resolve_side_pressed_from_flags;
-        // Command class bit set -> cannot tell left from right; defer (None) so the
-        // caller resolves the specific side via CGEventSourceKeyState.
         let cmd_bit: u64 = 1 << 20;
         assert_eq!(resolve_side_pressed_from_flags(55, cmd_bit), None);
         assert_eq!(resolve_side_pressed_from_flags(54, cmd_bit), None);
-        // Shift keycodes with the Shift bit set likewise defer.
         let shift_bit: u64 = 1 << 17;
         assert_eq!(resolve_side_pressed_from_flags(56, shift_bit), None);
         assert_eq!(resolve_side_pressed_from_flags(60, shift_bit), None);
@@ -1148,15 +1072,11 @@ mod tests {
     #[test]
     fn flags_classifier_maps_each_modifier_class() {
         use crate::side_aware_combo::platform::resolve_side_pressed_from_flags;
-        // Each side keycode keys off its own class bit; an unrelated set bit does not
-        // count as "held" for that class, so the side is forced released.
         let ctrl_bit: u64 = 1 << 18;
         let alt_bit: u64 = 1 << 19;
-        // Ctrl (59/62) held -> defer; Alt (58/61) with only Ctrl set -> forced up.
         assert_eq!(resolve_side_pressed_from_flags(59, ctrl_bit), None);
         assert_eq!(resolve_side_pressed_from_flags(58, ctrl_bit), Some(false));
         assert_eq!(resolve_side_pressed_from_flags(58, alt_bit), None);
-        // Non-side keycode (e.g. 'D' == 2) is never classified here.
         assert_eq!(resolve_side_pressed_from_flags(2, alt_bit), None);
         assert_eq!(resolve_side_pressed_from_flags(2, 0), None);
     }

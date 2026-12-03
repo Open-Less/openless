@@ -1,8 +1,4 @@
-//! Correction rules (纠错规则) page — port of the Tauri `pages/Corrections.tsx`.
-//!
-//! Fixes common ASR misrecognitions: `pattern → replacement`, with one `{num}`
-//! digit wildcard. Rules collected automatically from user edits are badged and
-//! can be reviewed or removed like any other rule.
+//! Correction rules page (`pattern → replacement` with `{num}` wildcard).
 
 use eframe::egui;
 use openless_linux_egui::{fmt_l10n, tr_l10n};
@@ -52,7 +48,6 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
     }
     ui.add_space(GAP);
 
-    // ── Add a rule ──────────────────────────────────────────────────────────
     card(ui, width, |ui| {
         ui.horizontal(|ui| {
             let add_width = 72.0;
@@ -102,7 +97,6 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
                 vm.vocab_replacement.clear();
             }
         });
-        // 自动收集的筛选与「一键清空」：Tauri 把两控件放在同一行。
         let learned = vm.vocab_rules.iter().filter(|rule| rule.learned).count();
         if learned > 0 {
             ui.add_space(10.0);
@@ -140,7 +134,6 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
                     )
                     .clicked()
                 {
-                    // 逐条删（Tauri 同样逐条调用），倒序保证索引不战。
                     let indices: Vec<usize> = vm
                         .vocab_rules
                         .iter()
@@ -160,7 +153,6 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
             ui.label(egui::RichText::new(error).size(11.5).color(theme::ERR));
         }
 
-        // 规则标签始终在同一张卡片内；为空时用占位说明。
         ui.add_space(10.0);
         let visible: Vec<usize> = vm
             .vocab_rules
@@ -217,7 +209,6 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
     });
 }
 
-/// A single-line input with the shared rounded surface style.
 fn input(ui: &mut egui::Ui, width: f32, value: &mut String, hint: &str) {
     let content_width = (width - 20.0).max(1.0);
     egui::Frame::new()
@@ -237,7 +228,6 @@ fn input(ui: &mut egui::Ui, width: f32, value: &mut String, hint: &str) {
         });
 }
 
-/// Full-width card that sizes itself to its contents.
 fn card(ui: &mut egui::Ui, width: f32, contents: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(theme::SURFACE)

@@ -10,7 +10,6 @@ import {
   shouldSkipDelayedEntrance,
 } from './motionTokens';
 
-// Presence leaves room for the browser to paint the last frame before removal.
 export const OVERLAY_EXIT_MS = motionDuration.exitLg + 36;
 export const SETTINGS_EXIT_MS = motionDuration.settingsExit + 36;
 export type OverlayMotionVariant = 'card' | 'backdrop' | 'sheet' | 'drawer' | 'side-panel' | 'pop' | 'preview';
@@ -61,7 +60,6 @@ function animate(
   const usesFilter =
     (from.filter !== undefined && from.filter !== 'none') ||
     (to.filter !== undefined && to.filter !== 'none');
-  // A flat fade must not create a transform containing block; only declare properties actually animated.
   element.style.willChange = [
     'opacity',
     usesTransform ? 'transform' : '',
@@ -159,7 +157,6 @@ export function useOverlayMotion(
     const isCentredPanel = !settingsEntrance && (variant === 'pop' || variant === 'card');
     const isPreview = !settingsEntrance && variant === 'preview';
 
-    // Section 2c: if a centred panel opens >280ms after its shortcut trigger, show immediately.
     if (!closing && isCentredPanel && !interrupted.current && shouldSkipDelayedEntrance(performance.now(), tokens)) {
       element.style.opacity = '';
       element.style.transform = '';
@@ -248,14 +245,12 @@ export function useOverlayMotion(
         : scaledDuration(tokens.panel.opacityMs * 2, 'panel', tokens);
       easing = motionEasing('strong');
     } else {
-      // 2j: sheet, drawer, side-panel slide from edge with no overshoot
       duration = scaledDuration(tokens.page.durationMs, 'page', tokens);
       easing = motionEasing('strong');
       opacityDuration = scaledDuration(tokens.page.opacityMs, 'page', tokens);
       opacityEasing = 'ease-out';
     }
 
-    // Rule 3: if element already carries a positioning transform (e.g. translate(-50%)), compose additively.
     const existingTransform = !closing && !reduced ? getComputedStyle(element).transform : 'none';
     const useCompositeAdd =
       !closing &&
@@ -279,7 +274,6 @@ export function useOverlayMotion(
       },
     );
 
-    // 2d: Preview window's own action buttons follow 60ms later from scale(0.7) on spring 640/38.
     const buttonAnims: Animation[] = [];
     if (isPreview && !closing && !reduced) {
       const resolved = resolvePreviewEasing(tokens);
@@ -330,7 +324,6 @@ export function useOverlayMotion(
   }, [ref, closing, variant, enabled, entrance, originX, originY, reduced]);
 }
 
-/** Reveal replaced content once; a dialog's first content shares its parent's entrance. */
 export function useContentMotion(ref: RefObject<HTMLElement>, key: string) {
   const reduced = useReducedMotion();
   const previous = useRef(key);
@@ -375,18 +368,13 @@ export function useContentMotion(ref: RefObject<HTMLElement>, key: string) {
   }, [ref, key, reduced]);
 }
 
-/** A shared highlight moves between selected controls without animating their layout. */
 const SELECTION_MEMORY_TTL_MS = 1500;
 const selectionMemory = new Map<
   string,
   { selection: string | null; at: number; geometry: { x: number; y: number; width: number } }
 >();
 
-/**
- * `persistKey` lets a control that is remounted by a parent (for example a page that swaps
- * its whole subtree when the selection changes) keep sliding from the previously painted chip
- * position instead of snapping to the new one.
- */
+/** Animate a shared selection highlight between controls, optionally persisting across remounts via persistKey. */
 export function useSelectionMotion(
   groupRef: RefObject<HTMLElement>,
   indicatorRef: RefObject<HTMLElement>,
@@ -398,7 +386,6 @@ export function useSelectionMotion(
   const reduced = useReducedMotion();
   const previous = useRef<string | null>(null);
   const interrupted = useRef<{ x: number; y: number; width: number } | null>(null);
-  // True while a move is running; an effect re-run (layout change, StrictMode) resumes it.
   const inFlight = useRef(false);
   useLayoutEffect(() => {
     const group = groupRef.current;
@@ -417,8 +404,6 @@ export function useSelectionMotion(
         indicator.style.visibility = 'hidden';
         return;
       }
-      // Preserve fractional layout coordinates under CSS zoom and dialog transforms.
-      // offsetTop/offsetWidth round half-pixel padding and visibly uncenter the chip.
       const outer = group.getBoundingClientRect();
       const inner = button.getBoundingClientRect();
       const style = getComputedStyle(group);

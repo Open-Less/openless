@@ -1,6 +1,3 @@
-// Permissions / connectivity panel: microphone / accessibility / global hotkey / Windows IME / network.
-// Normal states use localized labels; failed native checks retain their diagnostic details.
-
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AndroidPermissionsPanel } from '@android/components/AndroidPermissionsPanel';
@@ -146,7 +143,6 @@ export function PermissionsSection() {
 
   const reRequestAccessibility = async () => {
     const result = await requestAccessibilityPermission();
-    // If the TCC prompt was denied (or previously denied and no longer shown), guide the user to system settings.
     if (result !== 'granted') {
       recheckOnReturn.current = true;
       await openSystemSettings('accessibility');

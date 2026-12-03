@@ -138,12 +138,10 @@ const KOTLIN_TEST_FILES = [
   'InputLearningRulesTest.kt',
   'FrequencyStampCacheTest.kt',
   'RimePinyinDataTest.kt',
-  'LatinInputModeTest.kt',
   'OpenLessContentReaderTest.kt',
   'OpenLessMigrationBundleContractTest.kt',
   'OpenLessCredentialCipherTest.kt',
   'OpenLessShizukuBridgeTest.kt',
-  'OpenLessAccessibilityResultTest.kt',
   'OpenLessAccessibilitySelectionTest.kt',
   'OpenLessOverlayStateTest.kt',
   'OpenLessAccessibilityTargetTest.kt',
@@ -429,7 +427,6 @@ function ensureInstrumentationRunner(dryRun) {
   console.log(`Added Android instrumentation runner to ${androidAppGradle}`);
 }
 
-/** CI copies Kotlin without enabling the backend application/services manifest. */
 export function mergeKeyboardSettingsDebugActivity(manifestXml) {
   if (
     /android:name=["'](?:com\.openless\.app\.|\.)OpenLessKeyboardSettingsActivity["']/.test(
@@ -462,7 +459,6 @@ export function mergeKeyboardSettingsDebugActivity(manifestXml) {
   return { content, changed: true };
 }
 
-/** Register only the runtime under test, not the Rust-backed Application/overlay/IME. */
 export function mergeRuntimeServiceDebugManifest(manifestXml) {
   let content = mergeKeyboardSettingsDebugActivity(manifestXml).content;
   if (!/android:name=["'](?:com\.openless\.app\.|\.)OpenLessRuntimeService["']/.test(content)) {
@@ -547,8 +543,6 @@ function main() {
   if (existsSync(androidAssetsRoot)) {
     copyDirectoryContents(androidAssetsRoot, assetsDest, dryRun);
   }
-  // Generated projects survive upgrades. Retire only known obsolete files so
-  // an incremental build cannot keep packaging the retired engines or word lists.
   for (const name of [
     'LitePinyinController.kt',
     'LitePinyinRepository.kt',

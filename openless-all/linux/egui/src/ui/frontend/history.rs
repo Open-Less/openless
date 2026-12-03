@@ -35,21 +35,15 @@ use super::view_model::{
 
 const GAP: f32 = 14.0;
 const LIST_WIDTH: f32 = 300.0;
-// Keep the 300px list and a usable 280px detail side by side at the Linux
-// window minimum (960px outer, ~706px page width). The old 760px breakpoint
-// stacked both cards there and hid the detail below the clipped viewport.
 const STACK_WIDTH: f32 = LIST_WIDTH + GAP + 280.0;
 const CARD_PADDING: f32 = 20.0;
 const DETAIL_PADDING: f32 = 12.0;
 const LINE_SOFT: egui::Color32 = theme::LINE_SOFT;
 const MONO_SMALL: f32 = 11.0;
 
-/// Faint hover wash for unselected rows.
 fn hover_fill() -> egui::Color32 {
     theme::SURFACE_2
 }
-
-// ── Entry point ─────────────────────────────────────────────────────────────
 
 pub fn page(
     ui: &mut egui::Ui,
@@ -62,7 +56,6 @@ pub fn page(
     ui.set_max_width(width);
     let lang = vm.lang;
 
-    // Tauri `QuickNote.tsx` puts the dismissible shortcut card above the list.
     if quick_notes_only {
         quick_note_shortcut_card(ui, width, vm, actions);
     }
@@ -108,8 +101,6 @@ pub fn page(
     }
 }
 
-/// Dismissible shortcut card for the Quick Note page. Hidden state persists in
-/// `linux-ui-state.json`; when hidden a ghost button brings it back.
 fn quick_note_shortcut_card(
     ui: &mut egui::Ui,
     width: f32,
@@ -172,7 +163,6 @@ fn quick_note_shortcut_card(
                     .color(theme::INK_4),
             );
             ui.add_space(8.0);
-            // 与设置页同一个录制器（键帽 + ↻ + ✕），不再用 chevron 菜单。
             let row = settings::ShortcutRow::new(
                 ShortcutField::QuickNote,
                 "",
@@ -184,8 +174,6 @@ fn quick_note_shortcut_card(
         });
     ui.add_space(GAP);
 }
-
-// ── Header ──────────────────────────────────────────────────────────────────
 
 fn header(
     ui: &mut egui::Ui,
@@ -266,8 +254,6 @@ fn header(
     {
         actions.push(FrontendAction::HistoryRefresh);
     }
-    // Tauri's QuickNote history has only Refresh. Recording is controlled by
-    // the configured hotkey, not a Start/Finish button in this page header.
     if !quick_note {
         let clear_rect = egui::Rect::from_min_size(
             egui::pos2(rect.right() - clear_width, top),
@@ -287,9 +273,6 @@ fn header(
     }
 }
 
-// ── List ────────────────────────────────────────────────────────────────────
-
-/// Indices into `history_entries` that match the current search query.
 fn filtered_indices(vm: &FrontendViewModel, quick_notes_only: bool) -> Vec<usize> {
     let query = vm.history_query.trim().to_lowercase();
     vm.history_entries
@@ -323,7 +306,6 @@ fn list_card(
 ) {
     paint_card(ui.painter(), rect);
     layout::fixed_ui(ui, rect, ("openless-history-list-card",), |ui| {
-        // Sticky search box.
         let padding = 14.0;
         let search_rect = egui::Rect::from_min_size(
             egui::pos2(rect.left() + padding, rect.top() + 12.0),
@@ -362,7 +344,6 @@ fn list_card(
             });
         });
 
-        // Independently scrolling list below the search box.
         let list_rect = egui::Rect::from_min_max(
             egui::pos2(rect.left() + 6.0, search_rect.bottom() + 6.0),
             egui::pos2(rect.right() - 6.0, rect.bottom() - 6.0),
@@ -384,8 +365,6 @@ fn list_card(
                         }
                         return;
                     }
-                    // 宿主按页下发历史：没载入的条目在这里可以继续拉；搜索时窗口
-                    // 还会替用户自动往下拉（见 frontend::paging）。
                     let searching = !vm.history_query.trim().is_empty();
                     super::paging::load_more_footer(
                         ui,
@@ -446,7 +425,6 @@ fn hint(ui: &mut egui::Ui, width: f32, text: &str) {
     );
 }
 
-/// Hint with a trailing action button; returns whether the button was clicked.
 fn hint_with_action(ui: &mut egui::Ui, width: f32, text: &str, action: &str) -> bool {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 96.0), egui::Sense::hover());
     let painter = ui.painter().with_clip_rect(rect);
@@ -574,8 +552,6 @@ fn row(
     }
     ui.add_space(4.0);
 }
-
-// ── Detail ──────────────────────────────────────────────────────────────────
 
 fn detail_card(
     ui: &mut egui::Ui,
@@ -713,7 +689,6 @@ fn detail_body(
 ) {
     let width = ui.available_width();
 
-    // Header: time · style pill · recording length, actions on the right.
     let (top, _) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::hover());
     let painter = ui.painter().with_clip_rect(top);
     let time = format::time_label(&entry.created_at);
@@ -743,8 +718,6 @@ fn detail_body(
         theme::INK_4,
     );
 
-    // Right-aligned: 「…」录音操作菜单。Tauri 把删除/重新转录/导出/播放收进一个
-    // `HistoryActionMenu`（右对齐浮层、向下展开），不再平铺一排按钮。
     let more_size = 30.0;
     let more_rect = egui::Rect::from_min_size(
         egui::pos2(top.right() - more_size, top.center().y - more_size / 2.0),
@@ -760,8 +733,6 @@ fn detail_body(
             .data_mut(|data| data.insert_temp(menu_id, menu_open));
     }
 
-    // Start/stop remains in the action menu. Once started, both History and Quick Note
-    // share this pause/resume button, draggable seek bar and live elapsed clock.
     if entry.has_audio && playback.is_some_and(|clip| clip.id == entry.id) {
         ui.add_space(10.0);
         let (play_row, _) = ui.allocate_exact_size(egui::vec2(width, 32.0), egui::Sense::hover());
@@ -782,7 +753,6 @@ fn detail_body(
             if playback.paused {
                 icons::draw_icon(ui, button.center(), IconName::Play, theme::BLUE);
             } else {
-                // Two filled bars are more legible than a 14px outline icon.
                 for dx in [-4.0, 2.0] {
                     ui.painter().rect_filled(
                         egui::Rect::from_min_size(
@@ -876,8 +846,6 @@ fn detail_body(
     separator(ui, width);
     ui.add_space(12.0);
 
-    // 流水线明细：默认只留「识别」一行（用来语音识别的模型）。润色/插入属于前台
-    // 投递细节，不在这块展示；润色信息由下方润色卡片的「润色 · 风格」胶囊承担。
     let label_column = layout::text_width(ui, tr_l10n(lang, "history.step_asr"), 11.0) + 14.0;
     let asr_detail = join_provider(&entry.asr_provider, &entry.asr_model);
     if !asr_detail.is_empty() || entry.asr_ms.is_some() {
@@ -891,8 +859,6 @@ fn detail_body(
         );
     }
 
-    // 结果卡片：默认只显示**润色结果**，原文按需展开（Tauri：「默认只显示润色
-    // 结果；原文仍可按需展开，避免用户每次都面对两栏重复内容」）。
     ui.add_space(16.0);
     let styled_source = if entry.final_text.trim().is_empty() {
         entry.raw_transcript.as_str()
@@ -911,15 +877,12 @@ fn detail_body(
     } else {
         styled_source
     };
-    // 复制按钮始终在：润色失败时回退到原文（Tauri 的 `onCopy` 也是这个回退）。
     let styled_copy = Some(("openless-history-copy-styled", styled_source.to_string()));
     let raw_text = entry.raw_transcript.as_str();
     let raw_is_empty = raw_text.trim().is_empty();
     let raw_copy = (!raw_is_empty).then(|| ("openless-history-copy-raw", raw_text.to_string()));
     let raw_override = raw_is_empty.then(|| tr_l10n(lang, "history.raw_empty").to_string());
 
-    // 「查看原文 / 隐藏原文」开关：状态挂在条目 id 上（Tauri 是组件 state，
-    // 切条目就重置；这里按条目记，行为等价且省一次跳变）。
     let raw_id = egui::Id::unique(("openless-history-raw", entry.id.as_str()));
     let mut raw_open = ui
         .ctx()
@@ -927,7 +890,6 @@ fn detail_body(
 
     let text_width = (width - 12.0 - DETAIL_PADDING * 2.0).max(60.0);
     let styled_galley = layout_text(ui, styled_text, theme::INK, 13.0, text_width, 60);
-    // 润色胶囊带上步骤名：Tauri 是「润色 · 风格名」。
     let styled_pill = format!(
         "{} · {}",
         tr_l10n(lang, "history.step_polish"),
@@ -984,8 +946,6 @@ fn detail_body(
         );
     }
 
-    // 「…」菜单浮层：右对齐、向下展开（Tauri 的 `HistoryActionMenu`：
-    // `top: calc(100% + 6px); right: 0`）。
     if menu_open {
         let menu_rect = history_action_menu(ui, more_rect, entry, index, lang, actions);
         let clicked_outside = ui.input(|input| {
@@ -1001,7 +961,6 @@ fn detail_body(
     }
 }
 
-/// 「…」菜单宽度 / 行高（Tauri：`width: min(260px, ...)`，行内边距 8×9）。
 const MENU_WIDTH: f32 = 208.0;
 const MENU_ITEM_HEIGHT: f32 = 31.0;
 const MENU_PADDING: f32 = 6.0;
@@ -1168,7 +1127,6 @@ fn join_provider(provider: &Option<String>, model: &Option<String>) -> String {
         .join(" · ")
 }
 
-/// One `label | detail | status` row of the pipeline breakdown.
 fn pipeline_row(
     ui: &mut egui::Ui,
     width: f32,
@@ -1205,9 +1163,6 @@ fn pipeline_row(
     ui.add_space(4.0);
 }
 
-/// A `原文` / polished text card with an optional pill, copy button and an
-/// optional secondary toggle (used for 查看原文 / 隐藏原文). Returns whether the
-/// toggle was clicked.
 #[allow(clippy::too_many_arguments)]
 fn text_card_with_action(
     ui: &mut egui::Ui,
@@ -1303,8 +1258,6 @@ fn text_card_with_action(
     toggled
 }
 
-// ── Confirmation dialog ─────────────────────────────────────────────────────
-
 fn confirm_overlay(
     ctx: &egui::Context,
     body: egui::Rect,
@@ -1314,9 +1267,6 @@ fn confirm_overlay(
 ) {
     egui::Area::new(egui::Id::unique("openless-history-confirm"))
         .order(egui::Order::Foreground)
-        // `click` 而不是 `hover`：遮罩必须**吃掉**点击，否则点遮罩会漏到下方页面（列表行
-        // 会在确认框打开时被选中）。Tauri 这里用的是原生 `window.confirm()`——点外面
-        // 不会关闭，所以只拦截、不关闭。
         .sense(egui::Sense::click())
         .fixed_pos(body.min)
         .show(ctx, |ui| {
@@ -1328,7 +1278,6 @@ fn confirm_overlay(
                 body.center(),
                 egui::vec2(body.width().min(400.0), 152.0),
             );
-            // 对话框矩形写进 memory 供测试查询（Area 覆盖整个 body，面积已不等于卡片）。
             ctx.data_mut(|data| {
                 data.insert_temp(egui::Id::unique("openless-history-confirm-card-rect"), dialog)
             });
@@ -1379,9 +1328,6 @@ fn confirm_overlay(
         });
 }
 
-// ── Painting helpers ────────────────────────────────────────────────────────
-
-/// Convert a pointer position (including drags beyond either end) to a clip timestamp.
 fn seek_position_ms(pointer_x: f32, track: egui::Rect, total_ms: u64) -> u64 {
     if track.width() <= 0.0 {
         return 0;
@@ -1390,7 +1336,6 @@ fn seek_position_ms(pointer_x: f32, track: egui::Rect, total_ms: u64) -> u64 {
     (fraction as f64 * total_ms as f64).round() as u64
 }
 
-/// `m:ss` clock used by the in-app player bar.
 fn playback_clock(ms: u64) -> String {
     let seconds = ms / 1000;
     format!("{}:{:02}", seconds / 60, seconds % 60)

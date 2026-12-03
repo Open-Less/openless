@@ -1,6 +1,5 @@
 import Foundation
 
-/// Memory-only undo for one keyboard-owned insertion. Never guesses at an edited document.
 public struct KeyboardUndoRecord: Equatable, Sendable {
   public let target: InputTarget
   public let text: String

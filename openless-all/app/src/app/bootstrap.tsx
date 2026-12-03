@@ -61,7 +61,6 @@ export function bootstrap() {
       </StrictMode>,
     );
 
-  // The selected language chunk must be ready before any React screen is shown.
   void i18nReady
     .then(() => {
       render();

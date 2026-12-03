@@ -70,8 +70,6 @@ mod lifecycle_tests {
         let live = Arc::new(AtomicBool::new(true));
         let service = Service { tx, live: live.clone() };
         assert!(service.supported());
-        // The worker's lease is dropped on Finished, disconnect, early return,
-        // and unwinding; the still-existing Sender is never the capability.
         drop(LiveLease(live));
         assert!(!service.supported());
     }
@@ -121,7 +119,6 @@ mod native {
     impl Clipboard {
         pub fn connect() -> Option<Self> {
             if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-                // Never pretend XWayland observes the compositor clipboard.
                 return wayland::Clipboard::connect().map(Box::new).map(Self::Wayland);
             }
             #[cfg(feature = "x11-overlay")]
@@ -134,8 +131,6 @@ mod native {
         pub fn write(&mut self, text: String) -> Option<Receipt> { match self { Self::Wayland(c) => c.write(text), #[cfg(feature = "x11-overlay")] Self::X11(c) => c.write(text) } }
         pub fn write_if_owned(&mut self, text: String, expected: &Receipt) -> Option<Receipt> {
             match self {
-                // wlr data-control has no conditional set_selection authority.
-                // Preserve an external copy rather than simulate compare-and-set.
                 Self::Wayland(_) => { let _ = (text, expected); None },
                 #[cfg(feature = "x11-overlay")] Self::X11(c) => c.write_if_owned(text, expected),
             }

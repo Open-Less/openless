@@ -206,7 +206,6 @@ impl SelectedText {
     }
 }
 
-/// Local model material. Deliberately not a public IPC or history DTO.
 pub enum AttachmentContent {
     Selection(SelectedText),
     Image(VerifiedImage),

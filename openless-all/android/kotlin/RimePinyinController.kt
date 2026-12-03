@@ -9,7 +9,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-/** The common Rime engine owns composition; the host owns target-editor writes. */
 internal class RimePinyinController(context: Context) {
     private val context = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -41,7 +40,7 @@ internal class RimePinyinController(context: Context) {
     private fun deliver(text: String, epoch: Long): Boolean = onEditor(epoch) { commit(text) }
     private fun onEditor(epoch: Long, action: () -> Boolean): Boolean {
         val ready = CountDownLatch(1)
-        val delivery = AtomicInteger(0) // waiting, executing, complete, cancelled
+        val delivery = AtomicInteger(0)
         var accepted = false
         if (!main.post {
             if (!delivery.compareAndSet(0, 1)) { ready.countDown(); return@post }
@@ -50,7 +49,6 @@ internal class RimePinyinController(context: Context) {
         }) return false
         if (!ready.await(5, TimeUnit.SECONDS)) {
             if (delivery.compareAndSet(0, 3)) return false
-            // A write already executing must finish before allowing a retry.
             ready.await()
         }
         return accepted && epoch == generation
@@ -68,10 +66,7 @@ internal class RimePinyinController(context: Context) {
             try {
                 if (epoch != generation) return@execute
                 OpenLessRime.initialize(context)
-                // A dictionary import/export or a fuzzy-pinyin redeploy closed every native session.
                 if (session.isNotEmpty() && sessionGeneration != OpenLessRime.sessionGeneration) {
-                    // A failed editor write still belongs to this editor even if
-                    // maintenance closed the native session before its retry.
                     session = ""
                 }
                 if (session.isEmpty()) {
@@ -86,8 +81,6 @@ internal class RimePinyinController(context: Context) {
                     check(deliver(pendingLiteral, epoch)) { "Editor write failed" }
                     pendingLiteral = ""
                 }
-                // Inspect the native composition on the worker, after all earlier keys.
-                // UI snapshots may lag behind fast typing or an in-flight commit.
                 var state = OpenLessRime.request("state", session)
                 val composing = state.optString("input").isNotEmpty()
                 val nativeOperation = when (operation) {
@@ -136,15 +129,12 @@ internal class RimePinyinController(context: Context) {
                     if (epoch != generation || revision != requestId) return@post
                     val displayed = if (predictionContext == contextForPrediction) ranked else result
                     statusHint = null
-                    // Keep the native order for selection indices; only reorder the visible list.
                     encoding = input; preeditText = preedit; candidates = result; cloudChoices = emptySet()
                     candidateRevision = state.optLong("revision"); update(displayed)
                     scheduleCloud(input, displayed, epoch, revision, update)
                 }
             } catch (error: Throwable) {
                 Log.e("OpenLessRime", "engine request failed: ${error.javaClass.simpleName}: ${error.message}", error)
-                // Retain the native composition on a rejected stale selection or
-                // failed editor write, rather than presenting an empty candidate bar.
                 val recovered = runCatching {
                     val state = OpenLessRime.request("candidates", session)
                     val rows = state.getJSONArray("candidates")
@@ -229,7 +219,6 @@ internal class RimePinyinController(context: Context) {
             catch (_: Throwable) {} finally { session = ""; pending = ""; pendingLiteral = "" }
         }
     }
-    // The input queue also belongs to other controllers and dictionary maintenance.
     fun shutdown() { clear(); cloudWorker.shutdownNow() }
     private fun cloudEnabled(): Boolean = learning && context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
         .getBoolean("cloud_pinyin_enabled", false)

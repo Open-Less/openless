@@ -91,10 +91,7 @@ function findXmlMarkupEnd(xml, startIndex) {
   return -1;
 }
 
-/**
- * Enumerates real XML tags only. Comments, CDATA, processing instructions, and
- * declarations are skipped so their text cannot satisfy manifest checks.
- */
+/** Enumerates real XML tags, skipping comments, CDATA, PIs, and declarations. */
 function scanXmlTags(xml) {
   const tags = [];
   const namespaceStack = [];
@@ -146,8 +143,7 @@ function scanXmlTags(xml) {
             ? 'http://www.w3.org/2000/xmlns/'
             : attribute.name === 'xmlns'
               ? 'http://www.w3.org/2000/xmlns/'
-              : // XML default namespaces apply to elements only. An unprefixed
-                // attribute is always in no namespace (except xmlns above).
+              :
                 attribute.prefix === null
                 ? null
                 : (scope.get(attribute.prefix) ?? null);
@@ -168,8 +164,6 @@ function scanXmlTags(xml) {
       if (!closing && !entry.selfClosing) {
         namespaceStack.push({ name, scope });
       } else if (closing) {
-        // XML is expected to be well formed. Pop the matching lexical scope so
-        // a local xmlns redeclaration cannot leak into later siblings.
         for (let index = namespaceStack.length - 1; index >= 0; index -= 1) {
           const open = namespaceStack.pop();
           if (open.name === name) break;

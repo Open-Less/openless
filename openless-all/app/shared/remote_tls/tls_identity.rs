@@ -1,6 +1,4 @@
-//! A persistent, per-installation CA and a separate short-lived TLS leaf.
-//! Phones trust the CA once; changes to LAN or virtual-adapter IPs only reissue
-//! the leaf. Never silently replace an unreadable CA: that revokes phone trust.
+//! Persistent per-installation CA and short-lived TLS leaf for remote TLS.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -26,7 +24,6 @@ struct StoredIdentity {
 }
 
 pub(super) struct TlsIdentity {
-    /// Only this public CA certificate is offered for phone installation.
     pub trust_cert: Vec<u8>,
     pub ca_fingerprint_sha256: String,
     pub server_config: Arc<rustls::ServerConfig>,
@@ -89,8 +86,6 @@ fn save_identity(
 ) -> Result<(), String> {
     let directory = path.parent().ok_or("remote TLS directory is unavailable")?;
     let bytes = serde_json::to_vec(identity).map_err(|error| error.to_string())?;
-    // tempfile creates private files (0600 on Unix). Windows inherits the user's
-    // application-data ACL. Keep the key and certificates in one atomic bundle.
     let mut file = tempfile::NamedTempFile::new_in(directory)
         .map_err(|error| format!("cannot create remote TLS identity: {error}"))?;
     file.write_all(&bytes)
@@ -138,8 +133,6 @@ fn valid_leaf(identity: &StoredIdentity, sans: &[String], now: OffsetDateTime) -
     {
         return false;
     }
-    // Validate the cached leaf against the stored trust anchor, not a sidecar
-    // list of SANs. A stale or mismatched leaf must never reach the listener.
     use rustls::client::danger::ServerCertVerifier;
     let mut roots = rustls::RootCertStore::empty();
     if roots
@@ -261,8 +254,6 @@ fn load_at(directory: &Path, sans: &[String], now: OffsetDateTime) -> Result<Tls
     })
 }
 
-/// 对实际 DER 证书计算指纹，而非散列名称或描述文件元数据。
-/// 电脑通过本地 IPC 显示完整值，供用户从独立渠道核对。
 pub(super) fn fingerprint_sha256(cert: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(cert)
@@ -271,8 +262,6 @@ pub(super) fn fingerprint_sha256(cert: &[u8]) -> String {
         .collect()
 }
 
-/// The profile contains a public CA only. IDs include its fingerprint so two
-/// computers can be trusted without replacing each other's iOS profiles.
 pub(super) fn mobileconfig(cert: &[u8]) -> String {
     use base64::Engine;
     let fingerprint = fingerprint_sha256(cert);
@@ -333,7 +322,6 @@ mod tests {
         let original = load_or_create(original_dir.path(), &names()).unwrap();
         let replacement = load_or_create(replacement_dir.path(), &names()).unwrap();
 
-        // 两张证书的名称完全相同，描述文件的名称和标识也可以照抄。
         assert_eq!(
             parse_cert(&original.trust_cert).unwrap().subject(),
             parse_cert(&replacement.trust_cert).unwrap().subject()
@@ -355,7 +343,6 @@ mod tests {
             .decode(certificate_data)
             .unwrap();
 
-        // 独立查看实际证书会发现指纹不同，且原 CA 的 TLS 验证拒绝替换证书。
         assert_ne!(
             fingerprint_sha256(&actual_certificate),
             original.ca_fingerprint_sha256
@@ -474,7 +461,6 @@ mod tests {
         assert_eq!(first.ca_fingerprint_sha256, second.ca_fingerprint_sha256);
         assert_ne!(before.leaf_cert, after.leaf_cert);
         assert!(verify_server(&second, &first.trust_cert, "192.168.2.3"));
-        // Removing an adapter does not require another leaf or CA.
         load_or_create(dir.path(), &names()).unwrap();
         assert_eq!(after.leaf_cert, stored(dir.path()).leaf_cert);
     }

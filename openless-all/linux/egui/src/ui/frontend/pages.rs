@@ -1,8 +1,3 @@
-//! Shared page helpers that are still consumed by other page modules.
-//!
-//! The style page moved to `style.rs`; the correction chip is shared with the
-//! corrections page.
-
 use eframe::egui;
 
 use super::theme;

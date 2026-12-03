@@ -1,13 +1,9 @@
-//! Locale-aware value formatting shared by the frontend pages.
-//!
-//! Kept separate from the pages so the same numbers render identically in the
-//! overview dashboard and the history detail panel.
+//! Locale-aware value formatting shared by overview and history pages.
 
 use chrono::{Datelike, Timelike};
 use openless_linux_egui::{fmt_l10n, Lang};
 
-/// Recording length as shown on history rows and the `录音 …` label.
-/// `—` for unknown/zero, seconds below a minute, minutes above.
+/// Format recording duration (`—`, seconds, or minutes).
 pub fn history_duration(ms: Option<u64>, lang: Lang) -> String {
     let Some(ms) = ms else {
         return "—".to_string();
@@ -26,8 +22,7 @@ pub fn history_duration(ms: Option<u64>, lang: Lang) -> String {
     )
 }
 
-/// One pipeline step's duration. Sub-second steps stay in integer milliseconds
-/// (streaming ASR tails are tens of ms, so 0.1s rounding would hide differences).
+/// Format one pipeline step's duration.
 pub fn step_duration(ms: u64, lang: Lang) -> String {
     if ms < 1000 {
         return fmt_l10n(lang, "dur.ms", &[&ms]);
@@ -35,10 +30,7 @@ pub fn step_duration(ms: u64, lang: Lang) -> String {
     history_duration(Some(ms), lang)
 }
 
-/// RFC3339 history timestamp → compact local label.
-///
-/// Today renders as `HH:MM`, the current year as `M/D HH:MM`, older entries as
-/// `Y/M/D HH:MM`, mirroring the Tauri `formatHistoryTime`.
+/// Format an RFC3339 timestamp as a compact local label.
 pub fn time_label(created_at: &str) -> String {
     let Ok(instant) = chrono::DateTime::parse_from_rfc3339(created_at) else {
         return created_at.to_string();

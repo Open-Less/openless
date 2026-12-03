@@ -21,7 +21,7 @@ pub(super) fn hdrop(bytes: &[u8]) -> ParseResult<Vec<PathBuf>> {
     let mut start = 0;
     for at in (0..bytes.len()).step_by(2) {
         if u16_at(bytes, at)? != 0 { continue; }
-        if at == start { return Ok(paths); } // Double-NUL terminated list.
+        if at == start { return Ok(paths); }
         paths.push(PathBuf::from(unicode_text(&bytes[start..at + 2])?));
         if paths.len() > MAX_REFERENCES { return Err("tooLarge"); }
         start = at + 2;

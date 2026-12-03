@@ -8,7 +8,6 @@ interface PageHeaderProps {
   desc?: string;
   right?: ReactNode;
   titleRight?: ReactNode;
-  /** For single-screen pages like Overview: tightens the gap between the title and content below. */
   compact?: boolean;
 }
 

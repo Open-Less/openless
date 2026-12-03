@@ -32,14 +32,11 @@ export async function setCapsuleTranscriptVisible(visible: boolean): Promise<voi
   if (isTauriNow()) {
     await requireBackendReady();
     const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
-    // Mirrors render the shared transcript but never own the primary rail's native layout.
-    // This also prevents a retained/closing mirror's cleanup from hiding the active rail.
     if (getCurrentWebviewWindow().label !== 'capsule') return;
   }
   return invokeOrMock('set_capsule_transcript_visible', { visible }, () => undefined);
 }
 
-/** Latest native capsule frame, used by the separate Windows rail after its webview is ready. */
 export function getCapsuleSnapshot(): Promise<CapsuleSnapshot | null> {
   if (!isDesktop()) return Promise.resolve(null);
   return invokeOrMock('get_capsule_snapshot', undefined, () => null);
@@ -96,7 +93,6 @@ export function selectDictationTranslationTarget(
   });
 }
 
-/** Reserve native headroom for the shared Base UI popup; close is session-bound. */
 export function setCapsuleLanguageMenu(open: boolean, sessionId: string): Promise<void> {
   return invokeOrMock('set_capsule_language_menu', { open, sessionId }, () => undefined);
 }
@@ -105,7 +101,6 @@ export function getCapsuleStyleMenuRequest(): Promise<CapsuleStyleMenuRequest | 
   return invokeOrMock('get_capsule_style_menu_request', undefined, () => null);
 }
 
-/** Shares headroom with the language popup and binds input/close to the returned menu ID. */
 export function setCapsuleStyleMenu(
   open: boolean,
   sessionId: string,

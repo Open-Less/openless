@@ -1,14 +1,8 @@
-//! Reading typography: font family, scale and content width.
-//!
-//! The Tauri build writes CSS custom properties (`--ol-font-ui`,
-//! `--ol-reading-width`) and a `localStorage` entry. egui has no CSS, so the same
-//! three choices are stored in the Linux UI state document and applied to
-//! fontconfig resolution, `Context::set_zoom_factor` and the main content width.
+//! Reading typography: font family, scale, and content width.
 
 use serde::{Deserialize, Serialize};
 
-/// Font choices offered by the appearance page, in the same order as Tauri's
-/// `FONT_CATALOG`.
+/// Font choices offered by the appearance page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UiFont {
@@ -40,7 +34,6 @@ impl UiFont {
         Self::Menlo,
     ];
 
-    /// State-document tag. Kept stable so an existing file keeps working.
     pub fn tag(self) -> &'static str {
         match self {
             Self::System => "system",
@@ -57,7 +50,6 @@ impl UiFont {
         Self::ALL.into_iter().find(|font| font.tag() == tag)
     }
 
-    /// fontconfig query used to resolve the actual face file.
     pub fn fontconfig_query(self) -> &'static str {
         match self {
             Self::System | Self::Humanist => "sans-serif",
@@ -69,7 +61,7 @@ impl UiFont {
     }
 }
 
-/// 90% / 100% / 110%, matching Tauri's `fontScale` ids.
+/// UI font scale factor (90% / 100% / 110%).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FontScale {
@@ -111,7 +103,7 @@ impl FontScale {
     }
 }
 
-/// Reading width: Tauri maps these onto 56/72/88 `ch`.
+/// Reading content width preset.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContentWidth {
@@ -136,8 +128,6 @@ impl ContentWidth {
         Self::ALL.into_iter().find(|width| width.tag() == tag)
     }
 
-    /// Approximate Tauri's `ch` budget in logical pixels at the default text size
-    /// (1ch ≈ 0.5em for the UI stack).
     pub fn max_width(self) -> f32 {
         match self {
             Self::Narrow => 620.0,
@@ -154,7 +144,6 @@ pub struct Typography {
     pub width: ContentWidth,
 }
 
-/// Which control the appearance page changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TypographyField {
     Font(UiFont),
@@ -172,12 +161,10 @@ impl Typography {
     }
 }
 
-/// Read the persisted typography (Linux UI state document).
 pub fn load() -> Typography {
     crate::ui_state::load_typography()
 }
 
-/// Persist the typography document.
 pub fn save(typography: Typography) -> Result<(), crate::ui_state::UiStateError> {
     crate::ui_state::save_typography(typography)
 }

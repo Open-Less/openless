@@ -1,5 +1,4 @@
-//! Bounded iOS command admission. Prompts, provider snapshots, ASR history and
-//! compose execution stay in Core; a help-write result is never an insertion.
+//! Bounded iOS command admission for voice compose, ASR, and translation.
 use super::*;
 use openless_core::auxiliary::PreparedVoiceCompose;
 use openless_core::shared_types::{effective_pipeline_mode, translation_effective, PipelineMode};
@@ -132,7 +131,6 @@ impl Host {
         if self.developer_mode
             && (intent.kind != IntentKind::Dictation || selected != "builtin.raw")
         {
-            // Configured is only admission, never proof of model/network access.
             let capability = self.capability_snapshot().await?;
             let required = if intent.kind == IntentKind::Translation {
                 "canAttemptTranslation"
@@ -214,9 +212,6 @@ impl Host {
                     owner.backend.start_dictation_with_options(options).await
                 }
             }.await;
-            // Publish cleanup ownership before the started callback. A reentrant
-            // cancel must not mistake an already-started Core session for a
-            // starter that will still clean it up.
             if let Ok(session) = &start {
                 execution.started.lock().unwrap().1 = Some(*session);
             }
@@ -302,7 +297,6 @@ impl Host {
             owner
                 .broker
                 .emit(json!({"kind":"cancelled","clientSessionID":client}));
-            // Starting/finishing owners release only after all their cleanup.
             if started && !finishing {
                 owner.release_execution(client, &execution);
             }

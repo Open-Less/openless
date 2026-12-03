@@ -35,8 +35,6 @@ import UIKit
   init() { audio.isBackgroundCaptureAvailable = { [unowned self] in self.pip } }
 }
 
-/// Tests actual ownership/admission methods with a fake system driver. These
-/// establish state and release ordering, not iOS background microphone rights.
 @MainActor struct NoJumpAudioSessionTests {
   @Test func idleActivationDoesNotOwnAudioAndPiPAloneAdmitsRepeatedCapture() async throws {
     let e = AudioEnvironment()

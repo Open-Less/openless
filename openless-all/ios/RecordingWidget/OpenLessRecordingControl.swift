@@ -5,7 +5,6 @@ import SwiftUI
 import WidgetKit
 
 struct OpenLessRecordingControl: ControlWidget {
-  /// The app can reload this exact kind after publishing a recording transition.
   static let kind = "app.openless.recording"
 
   var body: some ControlWidgetConfiguration {
@@ -26,7 +25,6 @@ struct OpenLessRecordingControl: ControlWidget {
   }
 }
 
-/// Read only the shared recording status. Never expose transcript, messages or IDs.
 private struct RecordingValueProvider: ControlValueProvider {
   var previewValue: Bool { false }
 

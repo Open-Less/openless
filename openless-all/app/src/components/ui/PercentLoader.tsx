@@ -3,8 +3,6 @@ import { useTranslation } from 'react-i18next';
 import { useReducedMotion } from '../../lib/motion';
 import './percent-loader.css';
 
-/** Startup and page masks have no measurable total, so the count loops.
- *  Pass `progress` only for a real ratio; that value does not reset. */
 export function PercentLoader({
   progress,
   speed = 1,

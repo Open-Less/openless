@@ -3,8 +3,6 @@ import SwiftUI
 import OpenLessShared
 import UIKit
 
-/// Renders the configured keyboard layout and delegates key gestures to its
-/// input engine.
 struct TypingKeyboard: View {
   let state: Keyboard.State
   let services: Keyboard.Services
@@ -28,8 +26,6 @@ struct TypingKeyboard: View {
 
   private var typingLayout: KeyboardLayout {
     var layout = services.layoutService.keyboardLayout(for: context)
-    // Four portrait rows fill the shared viewport without shrinking keycaps.
-    // Preserve the configured stagger, widths, and gesture behavior.
     if context.interfaceOrientation.isPortrait && layout.itemRows.count == 4 {
       for row in layout.itemRows.indices {
         for column in layout.itemRows[row].indices {
@@ -79,8 +75,6 @@ struct TypingKeyboard: View {
               .lineLimit(1)
               .minimumScaleFactor(0.8)
           } else {
-            // The pinned library has empty primary-key text for some Chinese
-            // locales. Keep a recognizable action instead of a blank blue key.
             Image(systemName: primarySymbol(for: item.item.action))
               .font(.system(size: 24, weight: .semibold))
           }
@@ -90,8 +84,6 @@ struct TypingKeyboard: View {
       },
       buttonView: { item in
         if item.item.action == .space, spaceHoldRecording {
-          // Keep the configured key hit-testing. The simultaneous observer only
-          // supplies the terminal pointer; the action handler owns the result.
           item.view.keyboardButtonGestureConfiguration(.init(longPressDelay: 0.3))
             .simultaneousGesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
             .onChanged { owner?.spacePointerMoved($0.location) }
@@ -123,8 +115,6 @@ struct TypingKeyboard: View {
     .autocompleteToolbarStyle(.init(height: 0, padding: 0))
     .environment(\.locale, interfaceLanguage.locale)
   }
-  /// Some bundled locale identifiers do not provide a primary-key title.
-  /// Keep essential legends visible when the localized title is empty.
   private func fallbackTitle(for action: KeyboardAction) -> String? {
     guard action.standardButtonText(for: context)?.isEmpty != false else { return nil }
     switch action {
@@ -195,8 +185,6 @@ struct TypingKeyboard: View {
   }
 }
 
-/// Intercepts space recording and routes deletion to the voice panel timer.
-/// The configured keyboard engine retains ownership of the other gestures.
 nonisolated final class OpenLessKeyboardActionHandler: KeyboardAction.StandardActionHandler {
   private weak var owner: KeyboardViewController?
   @MainActor init(owner: KeyboardViewController) {

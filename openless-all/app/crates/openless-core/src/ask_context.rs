@@ -166,8 +166,6 @@ pub struct ContextFact {
     pub value: FactValue,
 }
 
-/// Only the dynamic portion is serializable for model input. Never put it in
-/// snapshot/events, persisted messages, or Compact's historical input.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DynamicContext {
@@ -181,11 +179,8 @@ pub struct TurnContext {
     pub dynamic: DynamicContext,
 }
 
-/// Called at model dispatch, not during input entry. Refresh before another
-/// dispatch if Ask authorization could have changed; don't cache these facts.
 pub trait ContextProvider: Send + Sync {
-    /// Bind invocation-scoped authorization to the actual admitted turn. Hosts
-    /// must discard a previous turn's private references on the next call.
+    /// Bind invocation-scoped authorization to the admitted turn.
     fn begin_turn(&self, _key: crate::ask::AskTurnKey) {}
     fn context_for_turn(&self, conversation_id: Uuid) -> TurnContext;
 }

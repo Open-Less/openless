@@ -1,8 +1,4 @@
 //! Linux platform adapters and runtime coordination for the egui frontend.
-//!
-//! `main.rs` owns the egui UI. This library constructs Core with Linux audio,
-//! credentials, input, settings and resource adapters, then forwards commands
-//! and semantic events between that backend and the UI.
 
 extern crate self as openless_linux_egui;
 
@@ -47,8 +43,6 @@ pub mod typography;
 mod ui_state;
 pub mod wgpu_device;
 
-// Shared by the eframe windows and the native Wayland layer-shell renderer so
-// every Vulkan surface uses the exact same WGPU callback resource type.
 #[path = "ui/frontend/siri_wgpu.rs"]
 pub mod siri_wgpu;
 
@@ -84,10 +78,7 @@ pub use fcitx5::{
 };
 pub use host_actions::LinuxHostActions;
 
-/// Apply one QA/selection-voice edit through the same fcitx5 selection target
-/// the `SelectionApi` uses. `session_id` is the selection-voice session the host
-/// registered via `rekey_selection_target`, i.e. the Core's apply ticket
-/// `session_id`. Returns `Cancelled` when the selection changed meanwhile.
+/// Apply a QA/selection-voice edit through the fcitx5 selection target.
 pub fn apply_selection_voice_target(
     session_id: &str,
     source: &str,
@@ -155,9 +146,6 @@ pub use ui_state::{
 };
 
 /// Coordinates Core operations with Linux settings and recording lifecycles.
-///
-/// Capture state binds recorder callbacks to their owning Core session. Window
-/// objects and egui widgets stay in the frontend.
 pub struct LinuxHost {
     backend: std::sync::Arc<OpenLessBackend>,
     settings_runtime: std::sync::Arc<dyn SettingsRuntime>,
@@ -171,10 +159,7 @@ pub enum EventDrainOutcome {
     Closed { processed: usize },
 }
 
-/// Drain every event currently available without blocking an egui frame.
-///
-/// `Lagged` tells the caller to replace its local view model from
-/// `LinuxHost::snapshot`; `Closed` means the backend subscription ended.
+/// Drain available backend events without blocking an egui frame.
 pub fn drain_events(
     subscription: &mut EventSubscription,
     mut apply: impl FnMut(BackendEvent),
@@ -218,29 +203,20 @@ impl LinuxHost {
         &self.backend
     }
 
-    /// Create an independent subscription for the egui view model.
-    ///
-    /// The subscription is intentionally owned by the caller.  A view model
-    /// can keep it beside its local state and call `try_recv` from each frame
-    /// without coupling the Linux host to egui types.
+    /// Create an independent backend event subscription.
     pub fn subscribe(&self) -> EventSubscription {
         self.backend.subscribe()
     }
 
-    /// Return an owned snapshot suitable for constructing or resynchronising
-    /// a view model after a lagged event subscription.
     pub fn snapshot(&self) -> BackendSnapshot {
         self.backend.snapshot()
     }
 
-    /// Persist a complete settings document using Core validation/reconciliation
-    /// and the Linux platform-effect transaction.
     pub fn save_settings(
         &self,
         mut preferences: UserPreferences,
         expected_preferences_revision: u64,
     ) -> Result<SettingsUpdateOutcome, BackendError> {
-        // The retired Linux binding must not reserve keys in Core's shared validation.
         preferences.coding_agent_voice_hotkey = None;
         self.backend.update_settings(
             preferences,
@@ -249,13 +225,11 @@ impl LinuxHost {
         )
     }
 
-    /// Apply a focused settings mutation with strict shortcut-collision rules.
     pub fn update_settings_strict(
         &self,
         mut preferences: UserPreferences,
         expected_preferences_revision: u64,
     ) -> Result<SettingsUpdateOutcome, BackendError> {
-        // The retired Linux binding must not reserve keys in Core's shared validation.
         preferences.coding_agent_voice_hotkey = None;
         self.backend.update_settings(
             preferences,
@@ -264,8 +238,7 @@ impl LinuxHost {
         )
     }
 
-    /// Route a primary- or secondary-process launcher action without exposing
-    /// Linux socket details to the egui view model.
+    /// Route a primary- or secondary-process launcher action.
     pub async fn dispatch_launch_intent(
         &self,
         intent: LinuxLaunchIntent,
@@ -283,9 +256,7 @@ impl LinuxHost {
         }
     }
 
-    /// Route fcitx5 dictation and QA signals through core use-cases. Selection
-    /// and translation signals remain observable because their host capture and
-    /// arming adapters are injected independently from the UI.
+    /// Route fcitx5 dictation and QA signals through Core use-cases.
     pub async fn dispatch_hotkey_event(
         &self,
         event: LinuxHotkeyEvent,
@@ -317,11 +288,9 @@ impl LinuxHost {
                 .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Combined { press_id, at })
                 .await
                 .map(Some),
-            LinuxHotkeyEvent::QuickNotePressed => Ok(None), // Host toggles the permanent recording.
+            LinuxHotkeyEvent::QuickNotePressed => Ok(None),
             LinuxHotkeyEvent::QaPressed if !ASK_ANYTHING_AVAILABLE => Ok(None),
             LinuxHotkeyEvent::QaPressed => {
-                // 用户报「选区助手快捷键打不开」时，这一行 + 宿主的 ShowQa/HideQa
-                // 日志能直接区分「键没到」和「到了但被隐藏」。
                 log::info!("[hotkey] selection-ask hotkey pressed; toggling the QA panel");
                 self.backend
                     .dispatch_cli_intent(CliIntent::ToggleQa)

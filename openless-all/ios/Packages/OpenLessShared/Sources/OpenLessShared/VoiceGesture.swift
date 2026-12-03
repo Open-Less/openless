@@ -1,6 +1,5 @@
 import Foundation
 
-/// Pure input policy; one physical press can never produce both tap and hold.
 public struct VoiceGesture: Sendable {
   public enum Action: Equatable, Sendable { case start, stop, cancel }
   private var beganAt: TimeInterval?
@@ -50,8 +49,6 @@ public struct VoiceGesture: Sendable {
   }
 }
 
-/// Speech modules revise volatile ranges: replace by audio timestamp, never
-/// concatenate every partial as if it were final.
 public struct TranscriptAccumulator: Sendable {
   public struct Segment: Sendable, Equatable {
     public let start: Double
@@ -69,7 +66,6 @@ public struct TranscriptAccumulator: Sendable {
   public init() {}
   public mutating func apply(_ segment: Segment) {
     guard segment.start.isFinite, segment.end.isFinite, segment.end >= segment.start else { return }
-    // A late volatile result must not overwrite an already-final segment.
     if !segment.final
       && segments.contains(where: { $0.final && $0.start <= segment.start && $0.end >= segment.end }
       )

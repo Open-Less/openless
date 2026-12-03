@@ -68,7 +68,6 @@ final class AudioCapture {
       throw error
     }
   }
-  /// Synchronous safety stop; never waits for ASR, Core or a network response.
   func stopHardware(sessionID: String? = nil) {
     if let sessionID, self.sessionID != sessionID { return }
     if let engine {
@@ -91,7 +90,6 @@ final class AudioCapture {
     let pending = pump
     pump = nil
     await pending?.value
-    // Drain PCM callbacks enqueued before the worker completed.
     await withCheckedContinuation { continuation in
       DispatchQueue.main.async { continuation.resume() }
     }

@@ -90,7 +90,6 @@ export function useInAppDictation(onComplete: () => void) {
       setState({ phase: 'idle', level: 0, error: '' });
     } catch (error) {
       if (epoch !== generation.current) return;
-      // Keep cancel/retry reachable when the bridge did not confirm release.
       setState({ phase: active.current ? 'recording' : 'idle', level: 0, error: String(error) });
     } finally {
       if (epoch === generation.current) {

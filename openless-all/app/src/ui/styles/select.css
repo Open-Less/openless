@@ -62,14 +62,12 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
     opacity var(--ol-m-menu-opacity, 170ms) ease,
     transform var(--ol-m-menu-duration, 360ms) var(--ol-m-menu-curve, cubic-bezier(0.2, 1.45, 0.35, 1));
 }
-/* 2a: Menu / dropdown / popover below trigger (default & bottom). */
 .ol-select-popup[data-starting-style],
 .ol-select-popup[data-ending-style] {
   opacity: 0;
   transform: translate3d(0, calc(var(--ol-m-menu-offset, 6px) * -1), 0)
     scale(var(--ol-m-menu-cross, 0.96), var(--ol-m-menu-squash, 0.86));
 }
-/* 2a flipped above trigger: offset points back down toward trigger. */
 .ol-select-positioner[data-side='top'] .ol-select-popup[data-starting-style],
 .ol-select-positioner[data-side='top'] .ol-select-popup[data-ending-style],
 .ol-select-popup[data-side='top'][data-starting-style],
@@ -77,7 +75,6 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
   transform: translate3d(0, var(--ol-m-menu-offset, 6px), 0)
     scale(var(--ol-m-menu-cross, 0.96), var(--ol-m-menu-squash, 0.86));
 }
-/* 2b: Submenu / side popover opening to the right. */
 .ol-select-positioner[data-side='right'] .ol-select-popup,
 .ol-select-popup[data-side='right'] {
   transform-origin: left center;
@@ -92,7 +89,6 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
   transform: translate3d(calc(var(--ol-m-submenu-offset, 8px) * -1), 0, 0)
     scale(var(--ol-m-submenu-squash, 0.88), var(--ol-m-submenu-cross, 0.98));
 }
-/* 2b flipped left: origin right center, offset +8px. */
 .ol-select-positioner[data-side='left'] .ol-select-popup,
 .ol-select-popup[data-side='left'] {
   transform-origin: right center;
@@ -107,13 +103,11 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
   transform: translate3d(var(--ol-m-submenu-offset, 8px), 0, 0)
     scale(var(--ol-m-submenu-squash, 0.88), var(--ol-m-submenu-cross, 0.98));
 }
-/* 1c: Exit is shorter (150ms) on ease-in with zero bounce. */
 .ol-select-popup[data-ending-style] {
   transition:
     opacity var(--ol-m-menu-exit, 150ms) var(--ease-in),
     transform var(--ol-m-menu-exit, 150ms) var(--ease-in);
 }
-/* 1e: Container leads, items follow 20ms behind, staggered up to 8 items. */
 .ol-select-popup:not([data-starting-style]):not([data-ending-style]) :is(.ol-select-item, .ol-action-menu-item) {
   animation: ol-menu-item-in var(--ol-m-page-duration, 240ms) var(--ease-out-strong)
     var(--ol-item-delay, 20ms) backwards;
@@ -127,8 +121,6 @@ html[data-ol-input='pointer'] .ol-select-trigger:focus-visible {
 .ol-select-popup :is(.ol-select-item, .ol-action-menu-item):nth-child(7) { --ol-item-delay: 140ms; }
 .ol-select-popup :is(.ol-select-item, .ol-action-menu-item):nth-child(n + 8) { --ol-item-delay: 160ms; }
 .ol-select-list {
-  /* Bound the first measurement too: positioning variables do not exist until
-     Base UI measures the popup. An initially unbounded long list flips upward. */
   min-height: 0;
   max-height: min(
     280px,

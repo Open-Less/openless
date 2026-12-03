@@ -12,7 +12,6 @@ function micyouNotices(): Plugin {
     name: 'micyou-notices',
     apply: 'build',
     generateBundle() {
-      // Frontend assets also ship inside Android and Harmony packages.
       for (const notice of [
         'LICENSE',
         'LICENSE-RNNoise.txt',
@@ -36,9 +35,6 @@ const isMobileDev =
   process.env.TAURI_ENV_PLATFORM === 'android' || process.env.TAURI_ENV_PLATFORM === 'ios';
 
 export default defineConfig(async () => ({
-  // tailwindcss: serves only the official shadcn components of the unified chat panel
-  // (components/chat/chat.css entry; sources explicitly scoped to chat/ and the two panel
-  // files); all other global styles bypass tailwind.
   plugins: [react(), tailwindcss(), micyouNotices()],
   resolve: {
     dedupe: ['react', 'react-dom', 'react-i18next', 'i18next'],
@@ -49,7 +45,7 @@ export default defineConfig(async () => ({
   },
   clearScreen: false,
   ...(!isHarmony && !isMobileDev
-    ? { optimizeDeps: { entries: ['index.html', 'ask-window/index.html', 'e2e/fixtures/*.html'] } }
+    ? { optimizeDeps: { entries: ['index.html', 'ask-window/index.html'] } }
     : {}),
   server: {
     fs: { allow: [appRoot, path.resolve(appRoot, '../android/frontend')] },
@@ -63,8 +59,6 @@ export default defineConfig(async () => ({
         : undefined,
     watch: { ignored: ['**/src-tauri/**', '**/target/**'] },
     proxy: {
-      // Browser-only preview parity: the native app calls OrcaRouter directly,
-      // while Vite needs a same-origin bridge because /models does not advertise CORS.
       '/__openless_dev/orcarouter/models': {
         target: 'https://api.orcarouter.ai',
         changeOrigin: true,

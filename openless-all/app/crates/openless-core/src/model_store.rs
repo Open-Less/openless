@@ -1,8 +1,4 @@
-//! Cross-platform model manifest, downloads, and cache state.
-//!
-//! This module owns the filesystem, Range/checksum, and progress state; only network
-//! requests are injected through the narrow Transport, so Tauri/Linux need no second
-//! model-storage implementation.
+//! Cross-platform model manifest, ranged downloads, and cache state.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Seek, Write};
@@ -505,7 +501,6 @@ fn entry_is_complete(entry: &ModelCatalogEntry, directory: &Path) -> bool {
     }
 }
 
-/// Sherpa Qwen archives use either a unified tokenizer or the legacy BPE pair.
 fn archive_required_path_is_complete(directory: &Path, path: &str) -> bool {
     directory.join(path).is_file()
         || (path == "tokenizer/tokenizer.json"
@@ -1313,8 +1308,7 @@ impl ModelStore {
         Ok(primary)
     }
 
-    /// File-only status for opt-in pinned packages. Runtime caches, Python
-    /// environments and licenses are not model-download progress.
+    /// File-only readiness status for opt-in pinned packages.
     pub fn pinned_model_status(
         &self,
         target: &LocalAsrTarget,
@@ -1506,9 +1500,6 @@ impl ModelStore {
                 if cancelled.load(Ordering::Acquire) {
                     return Err(cancelled_error());
                 }
-                // Optional packages use smaller resumable ranges: large MLX/Core ML
-                // objects must not repeatedly restart a 32 MiB body on slow links.
-                // Existing Windows/native and legacy transfers retain their settings.
                 let chunk_bytes =
                     model_download_chunk_bytes(&manifest.target, self.config.chunk_size_bytes);
                 let end = (offset + chunk_bytes).min(file.size_bytes) - 1;
@@ -1734,7 +1725,6 @@ impl ModelStore {
 
     pub fn cleanup_incomplete(&self, target: &LocalAsrTarget) -> Result<(), BackendError> {
         validate_model_id(target.model_id())?;
-        // Hold the download gate so a new transfer cannot create staging files during cleanup.
         let active = self
             .active_downloads
             .lock()
@@ -1900,12 +1890,8 @@ impl ModelStore {
         Ok(())
     }
 
-    /// Remove only known, application-managed legacy macOS ASR paths. Called
-    /// for both the configured and default roots so migration cannot resurrect
-    /// old downloads. Never remove the root, experimental packages or symlink targets.
+    /// Removes legacy application-managed macOS ASR model directories.
     pub fn retire_macos_local_models(&self, root: &Path) -> Result<(), BackendError> {
-        // A symlinked root grants no authority over the directory it points at.
-        // The configured/default root itself must be an owned directory.
         if std::fs::symlink_metadata(root).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
             return Ok(());
         }
@@ -1920,8 +1906,6 @@ impl ModelStore {
                 if parent != root
                     && std::fs::symlink_metadata(parent).is_ok_and(|m| m.file_type().is_symlink())
                 {
-                    // A user-created indirection must not grant delete authority
-                    // over an arbitrary directory outside the managed root.
                     continue;
                 }
                 let metadata = match std::fs::symlink_metadata(&path) {
@@ -2005,7 +1989,6 @@ fn legacy_source_candidates(root: &Path, target: &LocalAsrTarget) -> Vec<PathBuf
         LocalAsrRuntime::Foundry => vec![root.join("foundry-local")],
         LocalAsrRuntime::SherpaOnnx => vec![
             root.join("sherpa-onnx").join(target.model_id()),
-            // Early 2.0 builds downloaded Sherpa aliases directly under the root.
             root.join(target.model_id()),
         ],
     }
@@ -2047,7 +2030,6 @@ fn mark_ready_if_complete(
         ModelFileSelector::Archive { required_paths, .. } => required_paths
             .iter()
             .all(|path| archive_required_path_is_complete(destination, path)),
-        // Pinned artifacts need verified hashes from the downloader, not a legacy ready marker.
         ModelFileSelector::Pinned(_)
         | ModelFileSelector::QwenRepository
         | ModelFileSelector::Native => false,
@@ -2654,8 +2636,7 @@ pub fn parse_hf_tree_page(
     parse_hf_tree_page_for_entry(entry, entries, "https://huggingface.co")
 }
 
-/// Merge paginated Hugging Face tree responses while rejecting duplicate paths
-/// across page boundaries.
+/// Merges paginated Hugging Face tree responses and rejects duplicate paths.
 pub fn merge_hf_tree_pages(
     repository: &str,
     model_id: &str,
@@ -2854,8 +2835,7 @@ fn parse_modelscope_files(
     Ok(files)
 }
 
-/// The Hugging Face tree API returns `lfs.oid` as a bare SHA-256 hex digest;
-/// the `sha256:`-prefixed form (as in Git LFS pointer files) is accepted too.
+/// Parses a bare or sha256:-prefixed LFS SHA-256 hex digest.
 fn parse_lfs_sha256(oid: &str) -> Result<String, BackendError> {
     let digest = oid.strip_prefix("sha256:").unwrap_or(oid);
     if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -3347,8 +3327,6 @@ mod tests {
 
     #[test]
     fn hf_tree_accepts_bare_lfs_oid_from_live_api() {
-        // Shape returned by huggingface.co and hf-mirror.com for Qwen/Qwen3-ASR-0.6B
-        // (2026-09-13): `lfs.oid` is the bare hex digest, without a `sha256:` prefix.
         let entries = vec![serde_json::json!({
             "type": "file",
             "oid": "3d4b2a1f0e9c8b7a6d5e4f3a2b1c0d9e8f7a6b5c",

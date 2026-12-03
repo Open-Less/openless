@@ -1,7 +1,5 @@
 import Foundation
 
-/// Explicit lookup for UIKit and runtime String values, which SwiftUI does not
-/// localize automatically. Pass the app/extension bundle, not Bundle.module.
 public struct InterfaceLocalizer {
   public let language: InterfaceLanguage
   private let bundle: Bundle

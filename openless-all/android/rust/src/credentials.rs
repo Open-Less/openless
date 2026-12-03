@@ -1,5 +1,3 @@
-//! Existing Android v2 vault + Core-owned channel policy. Never a new plaintext
-//! store. Legacy migration/SIWC/E2EE restore stay unsupported, not silently reset.
 mod disk;
 #[cfg(test)]
 mod tests;
@@ -86,8 +84,6 @@ impl Storage {
         &self,
         change: impl FnOnce(&mut Value) -> Result<(T, bool), BackendError>,
     ) -> Result<T, BackendError> {
-        // Core gate BEFORE vault mutex, exactly the legacy native lock order.
-        // Binding is mandatory: an unbound early worker cannot bypass recovery.
         let gate = self
             .gate
             .lock()
@@ -104,8 +100,6 @@ impl Storage {
         let mut durable_changed = false;
         let prepared = (|| {
             let mut root = self.root()?;
-            // Validate the main image too before promoting a pending candidate:
-            // an unknown newer main image must never be overwritten by recovery.
             self.disk.validate_main_root(validate_root)?;
             self.disk.recover(&mut durable_changed)?;
             let (result, changed) = change(&mut root.0)?;
@@ -131,8 +125,6 @@ impl Storage {
                     permit.abort_unmodified().map_err(gate_error)?;
                     return Err(error);
                 }
-                // Dropping an uncertain intent intentionally leaves Core fenced.
-                // No key reset, deletion of verified recovery, or fake rollback.
                 drop(permit);
                 Err(BackendError::new(
                     BackendErrorCode::OutcomeUnknown,
@@ -174,9 +166,6 @@ struct LocalModels {
 pub struct AndroidCredentials {
     storage: Arc<Storage>,
     directory: CredentialDirectory,
-    // Extends Directory's metadata-only serialization across secret writes too.
-    // The owned lease moves into the worker so cancelling an async caller never
-    // permits delete-if-blank to race a still-running secret persistence step.
     mutations: Arc<tokio::sync::Mutex<()>>,
     models: Arc<Mutex<Option<LocalModels>>>,
 }
@@ -228,8 +217,6 @@ impl AndroidCredentials {
 }
 impl CredentialMetadataStore for Storage {
     fn load_metadata(&self) -> BoxFuture<'static, Result<CredentialMetadata, BackendError>> {
-        // Metadata storage is only constructed inside an Arc; cheap cloned views
-        // share the same operation mutex, sync gate and on-disk image.
         let result = self.inspect(metadata);
         Box::pin(async move { result })
     }
@@ -277,8 +264,6 @@ impl CredentialMetadataStore for Storage {
                     }
                     updated.insert(channel.id, Value::Object(entry));
                 }
-                // Removed channels may contain secrets; clear their temporary
-                // values instead of leaving a cloned plaintext payload behind.
                 drop(Root(Value::Object(previous)));
                 object(root, "providers")?.insert(name.into(), Value::Object(updated));
             }
@@ -319,9 +304,6 @@ impl CredentialMetadataStore for Storage {
         Box::pin(async move { result })
     }
 }
-// CredentialDirectory's storage trait has &self without Arc ownership. Wrap the
-// whole directory future on our explicit runtime blocking worker below, so its
-// synchronous metadata/Vault substeps never block a Tokio/UI thread.
 impl CredentialStore for AndroidCredentials {
     fn bind_sync_gate(&self, gate: Arc<SyncWriteGate>) -> Result<(), BackendError> {
         self.storage.bind(gate)
@@ -380,7 +362,6 @@ impl CredentialStore for AndroidCredentials {
         &self,
         mutation: ChannelMutation,
     ) -> BoxFuture<'static, Result<ChannelMutationResult, BackendError>> {
-        // No local runtime registration/activation or SIWC binding is fabricated.
         if matches!(
             mutation,
             ChannelMutation::ActivateLocalAsr { .. }
@@ -821,9 +802,6 @@ fn status_with_models(
         omni_model: present(o, "model"),
         ..Default::default()
     };
-    // Credentials and inference use one store/runtime, not a separate guessed
-    // path or the mere presence of a local channel. Loading is not required to
-    // call a model configured, but a real available engine and installed target are.
     let local = if provider_descriptor(openless_core::ProviderKind::Asr, asr_type)
         .is_some_and(|d| d.auth_requirement == AuthRequirement::None)
     {

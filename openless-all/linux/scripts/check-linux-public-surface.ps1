@@ -70,8 +70,6 @@ foreach ($action in @('ShowQa', 'HideQa', 'ShowSelectionPreview', 'HideSelection
     }
 }
 
-# Less Computer 在 Linux 端已整体删除：Core 仍会发 `LessComputerEvent`，Linux
-# 宿主刻意不消费它，所以这里不再要求 reducer 出现 LessComputer 相关分支。
 foreach ($replayToken in @(
     'replay_events_after',
     'replay.truncated'
@@ -82,9 +80,6 @@ foreach ($replayToken in @(
     }
 }
 
-# Linux's first-run screen must be a real client of the Core credential and
-# provider modules. These calls are intentionally checked together: a status-
-# only screen or a local-model-only shortcut is not a usable setup path.
 foreach ($providerToken in @(
     'provider_descriptors',
     'list_channels',
@@ -117,18 +112,12 @@ if ($selectionSource -match 'preview cannot safely retain|replacement cannot be 
     exit 1
 }
 
-# QA branching (answer versus edit/Selection Voice) belongs to QaService. The
-# Linux adapter may execute the provider request and bind the opaque native
-# selection ticket, but it must not rediscover product intent or disposition.
 if ($qaSource -notmatch 'answer_qa_with_context' -or
     $qaSource -match 'SelectionVoiceDisposition|SelectionVoiceIntent|edit_instruction_mode|resolve_disposition') {
     Write-Error "Linux QA adapter must remain provider/recording/selection effects only"
     exit 1
 }
 
-# RemoteInputService owns connection/session/sequence/replay state. The Linux
-# transport may decode the canonical frame and forward it, never keep a second
-# sequence state machine beside Core.
 if ($remoteSource -match 'RemoteStreamSequence|next_sequence|expected_sequence') {
     Write-Error "Linux Remote Input transport must not retain Core sequence policy"
     exit 1

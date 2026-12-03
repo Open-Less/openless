@@ -1,8 +1,3 @@
-// Model usage page: embedded model picker for the channel editor's "local engine" branch.
-// The global active model and engine status come from the local ASR IPC — local models are not isolated
-// per channel, so this switches the globally active model; management actions like download / delete /
-// mirror stay in "Services → Local models" (jump via useLocalModelsNav).
-
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createDeletionBatch, IncompleteDeletion } from '../../../api/deletion-batch';
@@ -44,7 +39,6 @@ interface ModelOption {
   value: string;
   label: string;
   downloaded: boolean;
-  /** Downloaded bytes but not installed = interrupted leftovers available for cleanup. */
   partialBytes?: number;
 }
 

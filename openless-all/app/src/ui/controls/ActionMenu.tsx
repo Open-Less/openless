@@ -17,10 +17,6 @@ export interface ActionMenuItem {
   onSelect: () => void | Promise<void>;
 }
 
-/**
- * Shared floating action menu built on the same Base UI + `.ol-select-popup`
- * surface as `Select`, ensuring unified glass backdrop, z-index, and reliable clicks.
- */
 export function ActionMenu({
   ariaLabel,
   title,

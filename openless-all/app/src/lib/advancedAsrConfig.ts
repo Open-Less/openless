@@ -1,8 +1,4 @@
-// Advanced configuration for the generic OpenAI-compatible ASR (openai-compatible) and ZenMux (zenmux).
-// JSON shape matches the backend's coordinator.rs::AdvancedAsrConfig:
-// {"verboseJson": bool, "chunkDurationMs": number|null, "enableItn": bool}.
-// Parsing matches the backend: missing/invalid values always fall back to conservative defaults
-// (no response_format, no chunking, enable_itn on by default).
+// Advanced ASR config JSON matching backend coordinator.rs::AdvancedAsrConfig.
 
 export interface AdvancedAsrConfig {
   verboseJson: boolean;
@@ -30,7 +26,6 @@ export function parseAdvancedAsrConfig(raw: string | null): AdvancedAsrConfig {
   return {
     verboseJson: record.verboseJson === true,
     chunkDurationMs,
-    // Missing / non-bool falls back to enabled by default (matches the backend's parse_advanced_asr_config).
     enableItn: record.enableItn !== false,
   };
 }

@@ -890,7 +890,6 @@ fn history_row(id: &str, created_at: &str, text: &str) -> SecretJson {
     )
 }
 
-/// Newest first, the way the history store keeps its list.
 fn history_set(rows: &[(&str, &str, &str)]) -> ValidatedSyncDocuments {
     let mut data = snapshot();
     data.history = rows
@@ -946,8 +945,6 @@ fn dictating_on_two_devices_between_syncs_is_not_a_conflict() {
         ("old-1", "2026-09-26T08:00:00Z", "first"),
     ];
     let base = history_set(&shared);
-    // Each new row lands at the front of its own device's list, pushing every shared row
-    // down by a different amount on the two devices.
     let local = history_set(&[
         ("a-2", "2026-09-27T12:00:00Z", "a later"),
         ("a-1", "2026-09-27T10:00:00Z", "a earlier"),
@@ -959,13 +956,11 @@ fn dictating_on_two_devices_between_syncs_is_not_a_conflict() {
     let preview = diff_sync_documents(Some(&base), &local, &remote).unwrap();
     assert!(preview.conflicts().is_empty());
     let merged = preview.resolve(&[]).unwrap();
-    // Both devices' rows are kept, interleaved by when they were dictated.
     assert_eq!(
         ids_in_order(&merged, DocumentKind::History),
         ["a-2", "b-1", "a-1", "old-2", "old-1"]
     );
 
-    // The other device reaches the same result from its side.
     let mirrored = diff_sync_documents(Some(&base), &remote, &local)
         .unwrap()
         .resolve(&[])
@@ -1144,7 +1139,6 @@ fn dictionary_hits_keep_the_highest_count_instead_of_conflicting() {
     };
     let base = dictionary_set(vec![word(1, "OpenLess")]);
 
-    // Used on both devices, edited on neither.
     let preview = diff_sync_documents(
         Some(&base),
         &dictionary_set(vec![word(4, "OpenLess")]),
@@ -1154,8 +1148,6 @@ fn dictionary_hits_keep_the_highest_count_instead_of_conflicting() {
     assert!(preview.conflicts().is_empty());
     assert_eq!(word_of(&preview.resolve(&[]).unwrap())["hits"], 6);
 
-    // Renamed on the other device while this one kept using it: the rename wins, and
-    // this device's higher count is not thrown away with its old spelling.
     let preview = diff_sync_documents(
         Some(&base),
         &dictionary_set(vec![word(9, "OpenLess")]),
@@ -1167,8 +1159,6 @@ fn dictionary_hits_keep_the_highest_count_instead_of_conflicting() {
     assert_eq!(merged["phrase"], "OpenLess IME");
     assert_eq!(merged["hits"], 9);
 
-    // Renamed differently on both devices is a real conflict; either choice keeps the
-    // highest count.
     let local = dictionary_set(vec![word(9, "Open Less")]);
     let remote = dictionary_set(vec![word(2, "OpenLess IME")]);
     let preview = diff_sync_documents(Some(&base), &local, &remote).unwrap();
@@ -1186,7 +1176,6 @@ fn dictionary_hits_keep_the_highest_count_instead_of_conflicting() {
 fn collection_order_is_canonicalized_only_after_merge() {
     let learned = crate::shared_types::LEARNED_VOCAB_NOTE;
     let entry = |id: &str, note: Option<&str>, created_at: &str| json!({"id":id,"phrase":id,"note":note,"enabled":true,"hits":0,"createdAt":created_at});
-    // Direct validation preserves the order exported by the local store.
     let set = dictionary_set(vec![
         entry("learned-new", Some(learned), "2026-09-28T00:00:00Z"),
         entry("manual-old", None, "2026-09-28T17:00:00Z"),
@@ -1205,7 +1194,6 @@ fn collection_order_is_canonicalized_only_after_merge() {
         ]
     );
 
-    // Merge validation canonicalizes by record data, including the offset instant.
     let merged = diff_sync_documents(None, &set, &set)
         .unwrap()
         .resolve(&[])

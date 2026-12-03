@@ -49,8 +49,6 @@ import Foundation
     Task { await Self.endActivity(id: id) }
   }
 
-  // ActivityKit's handles are not Sendable. Resolve each handle on the executor
-  // that invokes its async API; only immutable IDs cross the MainActor boundary.
   @concurrent nonisolated private static func updateActivity(id: String) async {
     guard let activity = Activity<OpenLessRecordingAttributes>.activities.first(where: { $0.id == id }) else { return }
     await activity.update(ActivityContent(state: .init(recording: true), staleDate: Date().addingTimeInterval(30)))

@@ -781,7 +781,6 @@ assert.equal(
   false,
   'normal pending IPC must not flash the recovery controls',
 );
-// Recovery must work while the original insertion promise is still unresolved.
 hanging.session.acknowledgePendingCommit();
 await hanging.drain();
 assert.equal(hanging.state.get('pendingCommit'), false);
@@ -1031,7 +1030,7 @@ assert.equal(held.state.get('voiceHolding'), true);
 assert.equal(held.state.get('voicePhase'), 'recording');
 held.session.releaseVoiceHold();
 held.session.releaseVoiceHold();
-held.session.cancelVoiceHold(); // Gesture teardown after release must not cancel recognition.
+held.session.cancelVoiceHold();
 await held.drain();
 assert.equal(held.voiceStops(), 1);
 assert.deepEqual(held.inserted, ['语音结果'], 'release inserts once without a confirmation step');

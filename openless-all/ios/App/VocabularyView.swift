@@ -321,8 +321,6 @@ private struct VocabularyDetails: View {
   }
 }
 
-/// A real modal blocks the native tab bar and isolates VoiceOver; the card itself
-/// stays centered and uses the keyboard-safe area, including on iOS 16.
 private struct VocabularyModalPresenter: UIViewControllerRepresentable {
   let content: VocabularyEditor?
   func makeUIViewController(context: Context) -> VocabularyPresentationAnchor { VocabularyPresentationAnchor() }

@@ -1,18 +1,5 @@
 #!/usr/bin/env node
 // Adopt hardcoded Simplified-Chinese literals into the egui i18n catalog.
-//
-// The legacy egui pages hardcode zh-CN strings. The Tauri catalogs already hold
-// translations for the same product surfaces, so a literal whose text matches a
-// Tauri zh-CN value can be replaced by a `tr_l10n(lang, "key")` call without a
-// translator touching it.
-//
-// Usage: node --experimental-strip-types --import ./scripts/register-ts-loader.mjs \
-//          scripts/i18n-adopt-literals.mjs <file.rs> [...]
-//
-// The script only rewrites whole string literals that contain CJK and no `{}`
-// placeholders (format templates need `fmt_l10n` and a hand-written call).
-// Anything ambiguous (the same zh text under several keys) or unmatched is
-// reported instead of guessed at.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -31,7 +18,7 @@ const valueToKeys = new Map();
 function walk(value, prefix) {
   for (const [key, entry] of Object.entries(value)) {
     const path = prefix ? `${prefix}.${key}` : key;
-    if (Array.isArray(entry)) continue; // arrays need the joining convention
+    if (Array.isArray(entry)) continue;
     if (entry && typeof entry === 'object') walk(entry, path);
     else if (typeof entry === 'string') {
       const list = valueToKeys.get(entry) ?? [];
@@ -44,9 +31,6 @@ walk(zhCN, '');
 
 const CJK = /[\u4e00-\u9fff]/;
 
-/// These literals are used as `match` patterns for action dispatch, so they
-/// cannot be replaced by a function call. They are listed in the localization
-/// baseline and will be translated when the dispatch moves to typed ids.
 const SKIP_LITERALS = new Set(['导出错误日志', '打开 GitHub']);
 const cache = new Map();
 function toSnake(dotted) {
@@ -60,7 +44,7 @@ function toSnake(dotted) {
 }
 
 let totalReplaced = 0;
-const unresolved = new Map(); // literal -> reason
+const unresolved = new Map();
 for (const file of files) {
   const path = resolve(process.cwd(), file);
   const source = readFileSync(path, 'utf8');
@@ -74,7 +58,6 @@ for (const file of files) {
       i += 1;
       continue;
     }
-    // Read the full literal, tracking escapes.
     let j = i + 1;
     let raw = '';
     while (j < source.length && source[j] !== '"') {

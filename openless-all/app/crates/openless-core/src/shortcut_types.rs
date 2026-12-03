@@ -295,7 +295,6 @@ pub fn validate_shortcut_binding(binding: &ShortcutBinding) -> Result<(), Shortc
 }
 
 fn validate_primary(raw: &str) -> Result<(), ShortcutBindingError> {
-    // Literal space character must not be trimmed to empty (#1109).
     let raw = if raw == " " { "Space" } else { raw };
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -643,15 +642,7 @@ pub fn reject_style_pack_hotkey_conflicts(
     Ok(())
 }
 
-/// Resolve shortcut conflicts in a full settings document without rejecting
-/// unrelated preference changes.
-///
-/// Dictation is the highest-priority binding and is never changed. Other
-/// bindings are considered in product-priority order: an invalid or colliding
-/// value first falls back to its previous value, then is disabled when no safe
-/// fallback exists. Invalid translation bindings may fall back to the default;
-/// an explicitly unassigned binding remains unassigned.
-/// Style-pack shortcuts are lowest priority and are reconciled last.
+/// Resolves shortcut conflicts in place by priority order (dictation first, style-pack shortcuts last).
 pub fn reconcile_hotkey_collisions(
     preferences: &mut UserPreferences,
     previous: &UserPreferences,
@@ -929,8 +920,6 @@ pub fn validate_skip_auto_style_hotkey(binding: &ShortcutBinding) -> Result<(), 
     if cfg!(target_os = "windows") && legacy_modifier_trigger(binding).is_some() {
         return Err("Windows 跳过自动风格快捷键暂仅支持组合键".into());
     }
-    // The native tap path supports physical modifier keys; a generic Shift
-    // belongs to translation, and media/Fn have platform system actions.
     if binding.modifiers.is_empty() && legacy_modifier_trigger(binding).is_none() {
         return Err("跳过自动风格快捷键需要单个修饰键或组合键".into());
     }

@@ -1,7 +1,6 @@
 import OpenLessShared
 import SwiftUI
 
-/// Observe presentation changes without replacing RootView or its active speech state.
 struct InterfacePreferenceModifier: ViewModifier {
   @ObservedObject var preferences: InterfacePreferences
   func body(content: Content) -> some View {

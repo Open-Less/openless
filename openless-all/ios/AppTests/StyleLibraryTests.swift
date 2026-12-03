@@ -44,7 +44,6 @@ struct StyleLibraryTests {
           "verification": "notRecorded", "modelAvailability": "unknown", "entitlement": "unknown"]])
       case "translationConfiguration": return try data(translation())
       case "setTranslationTarget": target = request["targetLanguage"] as! String; return try data(translation())
-      // Tests supply the next Core snapshot; this fixture does not implement target mutations.
       case "addTranslationTarget", "deleteTranslationTarget", "reorderTranslationTargets", "selectTranslationTarget":
         return try data(translation())
       case "marketplaceList": return try data(["items": []])

@@ -2,7 +2,6 @@ import Foundation
 import LocalSpeech
 import OpenLessShared
 
-/// Owns only native recognizers. Cloud ASR consumes the same PCM inside Core.
 final class NativeSpeechService {
   private let apple = AppleSpeechService()
   private let local = SenseVoiceRuntime()
@@ -29,8 +28,6 @@ final class NativeSpeechService {
       try await local.prepare(model: model, tokens: tokens,
         language: SpeechRecognitionDefaults.automaticMixedLanguage)
     }
-    // Other provider types are Core-managed cloud/Omni; no Apple resource is
-    // required and no cloud call is made merely by preparing microphone access.
   }
   func start(
     id: String, provider: String,

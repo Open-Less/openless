@@ -18,9 +18,6 @@ export function setupAppleSigningKeychain(env, dryRun) {
   const certBase64 = sanitized.APPLE_CERTIFICATE || '';
   const certPassword = sanitized.APPLE_CERTIFICATE_PASSWORD || '';
   const childEnv = { ...sanitized };
-  // Never forward raw PKCS#12 env vars to Tauri Bundler: when unset/empty, Tauri
-  // treats an empty string as a 0-byte PKCS#12 payload and fails codesign; when
-  // set, we import into an isolated keychain below and pass APPLE_SIGNING_IDENTITY.
   delete childEnv.APPLE_CERTIFICATE;
   delete childEnv.APPLE_CERTIFICATE_PASSWORD;
 

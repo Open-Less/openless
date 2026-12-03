@@ -9,7 +9,6 @@ export interface ConfirmOptions {
   cancelLabel?: string;
   /** Keep the confirmation open until the operation succeeds; rejection permits retry. */
   onConfirm?: () => void | Promise<void>;
-  /** Supply a safe, localized domain error; raw exception messages are never rendered. */
   errorMessage?: ReactNode | ((error: unknown) => ReactNode);
 }
 
@@ -43,7 +42,6 @@ export interface NotificationOptions {
   durationMs?: number;
   /** Replaces any previous notification in this group. */
   key?: string;
-  /** Repeated publications for one operation retain its notification identity. */
   taskId?: string;
   align?: 'center';
   progress?: boolean;
@@ -54,7 +52,6 @@ export interface NotificationOptions {
   actionStyle?: 'cancel-icon';
   actionDisabled?: boolean;
   actionTitle?: string;
-  /** A modal may allow a pointer action only when it owns this anchor. */
   actionOwner?: () => HTMLElement | null;
 }
 

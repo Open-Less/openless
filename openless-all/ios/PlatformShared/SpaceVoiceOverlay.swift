@@ -1,7 +1,6 @@
 import OpenLessShared
 import UIKit
 
-/// A single recording surface keeps preparation, capture and processing distinct.
 final class SpaceVoiceOverlay: UIView {
   var onAction: ((SpaceVoiceGesture.Action) -> Void)?
   private let glow = CAGradientLayer()

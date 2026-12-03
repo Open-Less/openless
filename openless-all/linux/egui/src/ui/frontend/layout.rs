@@ -7,20 +7,12 @@ use super::theme;
 use super::view_model::{FrontendAction, FrontendViewModel, Page};
 
 pub const SIDEBAR_WIDTH: f32 = 188.0;
-/// 自绘标题栏高度。对齐 Tauri 的 Linux 自绘标题栏（`LINUX_TITLEBAR_HEIGHT = 36`）。
 pub const TITLEBAR_HEIGHT: f32 = 36.0;
-/// 页面顶部留白。Tauri 的页面容器是 `padding: 56px 28px ...`（非 mac），
-/// 所以「今日概览」这类标题离客户区顶边约 56px。
 pub const PAGE_TOP_PADDING: f32 = 56.0;
-/// 页面底部留白（Tauri：24px）。
 pub const PAGE_BOTTOM_PADDING: f32 = 24.0;
 const WINDOW_MARGIN: f32 = 6.0;
 const WINDOW_RADIUS: u8 = 14;
 
-// ── Window geometry helpers ─────────────────────────────────────────────────
-
-/// 窗口是不是铺满了屏幕（最大化/全屏/平铺）。无边框窗口平时四周留一条透明边、四角带
-/// 圆角来假装「浮」在桌面上；铺满屏幕时这条边就变成屏幕边上的一圈空白，必须收起来。
 pub fn window_fills_the_screen(ctx: &egui::Context) -> bool {
     let surface = ctx.content_rect();
     ctx.input(|input| {
@@ -28,8 +20,6 @@ pub fn window_fills_the_screen(ctx: &egui::Context) -> bool {
         if viewport.maximized.unwrap_or(false) || viewport.fullscreen.unwrap_or(false) {
             return true;
         }
-        // 平铺（拖到屏幕边缘吸附）时合成器不一定报 maximized，但窗口尺寸就等于屏幕
-        // 尺寸：按尺寸兜底。留 1px 容差给缩放。
         viewport.monitor_size.is_some_and(|monitor| {
             let size = viewport.inner_rect.unwrap_or(surface).size();
             size.x >= monitor.x - 1.0 && size.y >= monitor.y - 1.0
@@ -37,7 +27,6 @@ pub fn window_fills_the_screen(ctx: &egui::Context) -> bool {
     })
 }
 
-/// 窗口四周的透明边（只在不铺满屏幕时留）。
 pub fn window_margin(ctx: &egui::Context) -> f32 {
     if window_fills_the_screen(ctx) {
         0.0
@@ -46,7 +35,6 @@ pub fn window_margin(ctx: &egui::Context) -> f32 {
     }
 }
 
-/// 整张窗口底板的圆角。
 pub fn window_corner_radius(ctx: &egui::Context) -> egui::CornerRadius {
     if window_fills_the_screen(ctx) {
         egui::CornerRadius::ZERO
@@ -55,8 +43,6 @@ pub fn window_corner_radius(ctx: &egui::Context) -> egui::CornerRadius {
     }
 }
 
-/// 内容区（标题栏以下）的圆角：上面两角是直角（顶着标题栏），下面两角跟着窗口圆角。
-/// 遮罩要按这个形状画，否则模糊背板会以直角盖住窗口圆角。
 pub fn body_corner_radius(ctx: &egui::Context) -> egui::CornerRadius {
     if window_fills_the_screen(ctx) {
         egui::CornerRadius::ZERO
@@ -70,10 +56,7 @@ pub fn body_corner_radius(ctx: &egui::Context) -> egui::CornerRadius {
     }
 }
 
-/// Paint the live blurred page beneath an in-window modal, followed by the
-/// shared macOS-style tint. Keeping this in one helper prevents secondary
-/// overlays (marketplace, vocabulary, history) from silently falling back to
-/// a flat dark rectangle while settings/style use the GPU backdrop.
+/// Paint the live blurred backdrop and tint beneath an in-window modal.
 pub fn paint_blurred_overlay(
     ctx: &egui::Context,
     ui: &egui::Ui,
@@ -89,8 +72,6 @@ pub fn paint_blurred_overlay(
     ui.painter().rect_filled(rect, corners, theme::OVERLAY);
 }
 
-/// Corner shape for overlays scoped to the content pane rather than the full
-/// window. The left edge is an internal sidebar seam, so it must remain square.
 pub fn content_overlay_corner_radius(ctx: &egui::Context) -> egui::CornerRadius {
     let outer = body_corner_radius(ctx);
     egui::CornerRadius {
@@ -110,8 +91,6 @@ pub fn body_rect(ctx: &egui::Context) -> egui::Rect {
     egui::Rect::from_min_max(window.min + egui::vec2(0.0, TITLEBAR_HEIGHT), window.max)
 }
 
-// ── App icon ────────────────────────────────────────────────────────────────
-
 pub fn load_app_icon(ctx: &egui::Context) -> egui::TextureHandle {
     let id = egui::Id::unique("openless-frontend-app-icon");
     if let Some(texture) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
@@ -129,8 +108,6 @@ pub fn load_app_icon(ctx: &egui::Context) -> egui::TextureHandle {
     texture
 }
 
-/// Decoded style-pack icon, cached in egui temp storage and keyed by the data
-/// URL so a repaint never re-decodes the PNG (Core re-encodes only on change).
 pub fn style_pack_icon_texture(
     ctx: &egui::Context,
     pack_id: &str,
@@ -174,8 +151,6 @@ pub fn paint_app_icon(ui: &egui::Ui, rect: egui::Rect, texture: &egui::TextureHa
     );
 }
 
-// ── Window background ───────────────────────────────────────────────────────
-
 pub fn paint_window_background(ctx: &egui::Context) {
     let window = window_rect(ctx);
     let body = body_rect(ctx);
@@ -183,8 +158,6 @@ pub fn paint_window_background(ctx: &egui::Context) {
         egui::Order::Background,
         egui::Id::unique("openless-window-background"),
     ));
-    // 整张窗口底板：白。内容区就是这块白（Tauri 的 `ol-console-main` 是
-    // `--ol-surface`），不要再用灰画 body——否则侧栏/内容的白灰层次正好搞反。
     painter.rect_filled(window, window_corner_radius(ctx), theme::SURFACE);
     let titlebar = egui::Rect::from_min_max(
         window.min,
@@ -217,8 +190,6 @@ pub fn paint_window_background(ctx: &egui::Context) {
     );
 }
 
-// ── Titlebar ────────────────────────────────────────────────────────────────
-
 pub fn titlebar(ctx: &egui::Context, actions: &mut Vec<FrontendAction>) {
     let window = window_rect(ctx);
     let titlebar = egui::Rect::from_min_max(
@@ -228,9 +199,6 @@ pub fn titlebar(ctx: &egui::Context, actions: &mut Vec<FrontendAction>) {
 
     egui::Area::new(egui::Id::unique("openless-titlebar"))
         .order(egui::Order::Middle)
-        // The titlebar defines its own drag zone and window-control buttons.
-        // Keep the area in the hit-test stack for its children, without adding
-        // an area-wide click target that would consume their input.
         .sense(egui::Sense::hover())
         .fixed_pos(window.min)
         .show(ctx, |ui| {
@@ -238,8 +206,6 @@ pub fn titlebar(ctx: &egui::Context, actions: &mut Vec<FrontendAction>) {
 
             let button_width = 40.0;
             let controls_left = titlebar.right() - button_width * 3.0;
-            // The drag zone stops before the window controls so a press on the
-            // buttons can never be claimed by the titlebar drag target.
             let drag_rect = egui::Rect::from_min_max(
                 titlebar.min,
                 egui::pos2(controls_left, titlebar.bottom()),
@@ -249,34 +215,19 @@ pub fn titlebar(ctx: &egui::Context, actions: &mut Vec<FrontendAction>) {
                 ui.scope_id().with("titlebar-drag"),
                 egui::Sense::click_and_drag(),
             );
-            // Ask the compositor to move the window on the *press* frame: on
-            // Wayland `xdg_toplevel.move` needs the pointer serial from that
-            // event, so deferring to `drag_started` silently does nothing.
             let pressed_now =
                 drag.is_pointer_button_down_on() && ui.input(|input| input.pointer.any_pressed());
-            // `ViewportCommand::StartDrag` 在 egui-winit 里带着 `window.has_focus()`
-            // 前置条件（egui-winit-0.33.3/src/lib.rs:1403-1409）：窗口尚未拿到键盘
-            // 焦点的那一帧请求会被**整帧丢掉**，而 Wayland 的 `move` 只认按下那一帧
-            // 的 serial——一次丢失就等于整个「按住标题栏拖」的手势失效（用户报的
-            // 「拖标题栏移不动窗口」）。窗口未聚焦时按帧补发：焦点一翻转，同一帧的
-            // 请求就会被放行。`viewport().focused` 就是 winit `has_focus()` 的同源值
-            // （egui-winit `update_viewport_info`），所以判断不会偏。
             let focused = ui.input(|input| input.viewport().focused.unwrap_or(false));
             let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
             let holding = drag.is_pointer_button_down_on();
             let wants_drag = drag.drag_started() || pressed_now;
             if wants_drag && !focused {
-                // 先把键盘焦点要回来：`StartDrag` 在 egui-winit 里要求 `has_focus()`，
-                // 未聚焦时请求会被整帧丢掉（Wayland 的 `move` 只认按下那一帧的
-                // serial，丢一次整个手势就废了）。
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
             if maximized && wants_drag {
-                // Wayland 上最大化窗口不接受 move 请求（合成器直接忽略），先还原再拖。
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
             } else if wants_drag || (holding && !focused) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                // 这次手势的释放大概率回不来（见 `note_window_gesture_handoff`）。
                 note_window_gesture_handoff(ctx);
             }
             if drag.double_clicked() {
@@ -350,7 +301,6 @@ pub fn titlebar(ctx: &egui::Context, actions: &mut Vec<FrontendAction>) {
             }
 
             let stroke = egui::Stroke::new(1.0, theme::INK_3);
-            // Minimize: a single horizontal line.
             ui.painter().line_segment(
                 [
                     minimize.center() - egui::vec2(5.0, 0.0),
@@ -358,7 +308,6 @@ pub fn titlebar(ctx: &egui::Context, actions: &mut Vec<FrontendAction>) {
                 ],
                 stroke,
             );
-            // Maximize shows a square, restored windows show the two-square glyph.
             let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
             let center = maximize.center();
             if maximized {
@@ -414,11 +363,8 @@ pub fn titlebar(ctx: &egui::Context, actions: &mut Vec<FrontendAction>) {
         });
 }
 
-// ── Resize handles ──────────────────────────────────────────────────────────
-
 pub fn resize_handles(ctx: &egui::Context) {
     let window = window_rect(ctx);
-    // Keep the draggable titlebar band generous: only a thin strip resizes.
     let edge = 6.0;
     let corner = 18.0;
     let left = window.left();
@@ -484,23 +430,14 @@ pub fn resize_handles(ctx: &egui::Context) {
         ),
     ];
 
-    // Each edge gets its own foreground area. A single window-sized Area would
-    // become the top hit-test layer for the entire UI, including its transparent
-    // interior, and would swallow every button click.
     for (index, (rect, direction)) in zones.into_iter().enumerate() {
         let response = egui::Area::new(egui::Id::unique(("openless-resize", index)))
-            // 条带要在设置遮罩（Foreground）之上：遮罩盖住了 body 范围内的外圈像素，
-            // 否则弹窗打开时拖边缘会被遮罩吃掉、窗口改不了大小（用户报「设置页面下
-            // 无法修改窗口大小」）。Tooltip 只是层级，条带本身仍只占外圈 6px/18px。
             .order(egui::Order::Tooltip)
             .fixed_pos(rect.min)
             .default_size(rect.size())
             .sense(egui::Sense::drag())
             .show(ctx, |ui| ui.set_min_size(rect.size()))
             .response;
-        // 悬停到拖拽区要换成对应方向的拉伸光标：没有它用户看不出「这里能拉伸」
-        // （无边框窗口唯一的提示就是光标形状）。这里直接按指针位置判定：Area 的
-        // `hovered()` 依赖上一帧的命中信息，首帧不生效，而光标必须立刻对。
         let hovering = ctx
             .input(|input| input.pointer.latest_pos())
             .is_some_and(|position| rect.contains(position));
@@ -510,14 +447,11 @@ pub fn resize_handles(ctx: &egui::Context) {
         let _ = &response;
         if response.drag_started() {
             ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
-            // 拉伸和拖标题栏一样：按下那一帧就把这次手势交给合成器了，见
-            // [`note_window_gesture_handoff`]。忘了登记的话，缩完窗口整页都滚不动。
             note_window_gesture_handoff(ctx);
         }
     }
 }
 
-/// 拖拽方向 → 拉伸光标。
 fn resize_cursor(direction: egui::ResizeDirection) -> egui::CursorIcon {
     use egui::ResizeDirection as D;
     match direction {
@@ -528,27 +462,19 @@ fn resize_cursor(direction: egui::ResizeDirection) -> egui::CursorIcon {
     }
 }
 
-// ── Sidebar ─────────────────────────────────────────────────────────────────
-
 pub fn sidebar(ctx: &egui::Context, vm: &mut FrontendViewModel, actions: &mut Vec<FrontendAction>) {
     let body = body_rect(ctx);
     egui::Area::new(egui::Id::unique("openless-sidebar"))
         .order(egui::Order::Middle)
-        // Navigation rows own their input. A hover-only area preserves their
-        // layer while avoiding an invisible area-wide click target.
         .sense(egui::Sense::hover())
         .fixed_pos(body.min)
         .show(ctx, |ui| {
             ui.set_min_size(egui::vec2(SIDEBAR_WIDTH, body.height()));
-            // Constrain the max size too: without it `available_height()` is the
-            // whole screen and the pinned settings row lands off-window.
             ui.set_max_size(egui::vec2(SIDEBAR_WIDTH, body.height()));
             ui.set_clip_rect(egui::Rect::from_min_size(
                 body.min,
                 egui::vec2(SIDEBAR_WIDTH, body.height()),
             ));
-            // Paint the exact sidebar rect: `ui.max_rect()` can be the whole
-            // screen, which pushed the rounded bottom-left corner off-window.
             let sidebar_rect =
                 egui::Rect::from_min_size(body.min, egui::vec2(SIDEBAR_WIDTH, body.height()));
             ui.painter().rect_filled(
@@ -572,9 +498,6 @@ pub fn sidebar(ctx: &egui::Context, vm: &mut FrontendViewModel, actions: &mut Ve
                 .inner_margin(egui::Margin::symmetric(10, 12))
                 .show(ui, |ui| {
                     ui.set_width(SIDEBAR_WIDTH - 20.0);
-                    // 版本信息行：Tauri 把原「OpenLess」品牌位换成版本信息（BETA 徽章
-                    // 与版本号）。侧栏只有 188px，两者同行的结果是把版本号拦腰折断
-                    // （「版本 v2.0.0-」/「Beta.2+…」），所以徽章占一行、版本号另起一行。
                     ui.horizontal(|ui| {
                         ui.add_space(10.0);
                         beta_badge(ui, vm.lang);
@@ -589,8 +512,6 @@ pub fn sidebar(ctx: &egui::Context, vm: &mut FrontendViewModel, actions: &mut Ve
                         );
                     });
                     ui.add_space(12.0);
-                    // The nav scrolls when the window is short so the pinned
-                    // settings row stays reachable.
                     const PINNED_SETTINGS_HEIGHT: f32 = 46.0;
                     let nav_height = (ui.available_height() - PINNED_SETTINGS_HEIGHT).max(80.0);
                     ui.allocate_ui_with_layout(
@@ -709,7 +630,6 @@ pub fn sidebar(ctx: &egui::Context, vm: &mut FrontendViewModel, actions: &mut Ve
         });
 }
 
-/// Where a sidebar row navigates to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NavTarget {
     Page(Page),
@@ -717,7 +637,6 @@ enum NavTarget {
 
 fn nav_active(vm: &FrontendViewModel, target: NavTarget) -> bool {
     match target {
-        // Settings is an overlay: it highlights while open instead of owning a page.
         NavTarget::Page(Page::Settings) => vm.settings_open,
         NavTarget::Page(page) => vm.active_page == page,
     }
@@ -726,7 +645,6 @@ fn nav_active(vm: &FrontendViewModel, target: NavTarget) -> bool {
 fn nav_click(target: NavTarget, actions: &mut Vec<FrontendAction>) {
     match target {
         NavTarget::Page(Page::Settings) => {
-            // Keep the current page rendered behind the modal.
             actions.push(FrontendAction::ToggleSettings);
         }
         NavTarget::Page(page) => {
@@ -746,8 +664,6 @@ fn nav(
     nav_with_icon(ui, vm, key, target, icon, actions);
 }
 
-/// Tauri 的 BETA 徽章（`FloatingShell` 版本信息行）：蓝字、透明底、0.5px 蓝描边、
-/// 圆角 5、内边距 1×6、字号 10 + 字重 600。区别于其它胶囊的灰/淡蓝实底。
 fn beta_badge(ui: &mut egui::Ui, lang: openless_linux_egui::Lang) {
     let label = tr_l10n(lang, "shell.beta_tag");
     let font = theme::medium_font(10.0);
@@ -875,43 +791,22 @@ fn group(
     }
 }
 
-// ── 合成器拖动留下的指针状态 ────────────────────────────────────────────────
-
-/// 「指针已经交给合成器」的时间戳（见 [`note_window_gesture_handoff`]）。
 const WINDOW_GESTURE_HANDOFF: &str = "openless-window-gesture-handoff";
 
-/// 交给合成器后多久还没等到释放，就断定这次释放被合成器吃掉了。够长，不至于把
-/// 正常的「按住标题栏一下」误判成丢事件；够短，用户不会察觉到卡顿。
 const ORPHANED_PRESS_TIMEOUT: f64 = 0.4;
 
-/// 记录「这一帧把指针交给合成器拖动/拉伸」。
-///
-/// 标题栏和四角的拉伸条都在**按下那一帧**就得请合成器接管（Wayland 的
-/// `xdg_toplevel.move` / `xdg_toplevel.resize` 只认按下那一刻的 serial），代价是这次
-/// 手势的释放也归合成器，客户端往往**收不到释放**——合成器在整个移动/缩放过程中也不
-/// 会再发 motion。egui 于是永远以为自己还按着、`dragged_id` 留在标题栏或拉伸条上，
-/// 而 `ScrollArea` 正好用 `ctx.dragged_id().is_none()` 当作吃滚轮的前置条件——「拖过
-/// 窗口/缩完窗口后整页滚不动，点一下页面（那一次点击的释放）才恢复」。
+/// 记录指针已移交给合成器拖动/拉伸，用于后续清理丢失的释放事件。
 pub fn note_window_gesture_handoff(ctx: &egui::Context) {
     let id = egui::Id::unique(WINDOW_GESTURE_HANDOFF);
     let now = ctx.input(|input| input.time);
     ctx.data_mut(|data| {
-        // 已经有一次等待中的交接就别把截止时间往后推（`holding && !focused` 那条
-        // 分支可能连续几帧请求拖动）。
         if data.get_temp::<f64>(id).is_none() {
             data.insert_temp(id, now);
         }
     });
 }
 
-/// `raw_input_hook` 里每帧修一次指针状态，修的正是合成器接管手势留下的两件坏事：
-///
-/// 1. **被吃掉的释放**：见 [`note_window_gesture_handoff`]。拖窗/拉伸已经由合成器
-///    负责，egui 不需要保留这次按压，补一个释放把 `any_down`/`dragged_id` 清干净。
-/// 2. **失效的坐标**：窗口在指针底下被移动/缩放时，客户端**不会**收到 motion，egui
-///    手里还是按下那一刻的坐标（通常正落在标题栏上）。滚轮本身证明指针就在窗口里，
-///    所以坐标不可信时把它放到窗口主体中心；真实的指针事件一来就会立刻覆盖。
-///    只修「指针压根不在主体里」这种情况：侧栏自己也有滚动区，猜错会把它的滚动抢走。
+/// 每帧修正合成器接管拖动/拉伸后遗留的按压状态与过期指针坐标。
 pub fn route_pointer_before_pass(ctx: &egui::Context, raw_input: &mut egui::RawInput) {
     release_orphaned_press(ctx, raw_input);
     point_stale_pointer_at_the_body(ctx, raw_input);
@@ -928,12 +823,10 @@ fn release_orphaned_press(ctx: &egui::Context, raw_input: &mut egui::RawInput) {
     };
     let (down, now) = ctx.input(|input| (input.pointer.any_down(), input.time));
     if !down {
-        // 释放正常送到了，不用管。
         ctx.data_mut(|data| data.remove::<f64>(id));
         return;
     }
     if raw_input.events.iter().any(pointer_release_event) {
-        // 这一帧就有真实释放，别重复补。
         ctx.data_mut(|data| data.remove::<f64>(id));
         return;
     }
@@ -960,7 +853,6 @@ fn point_stale_pointer_at_the_body(ctx: &egui::Context, raw_input: &mut egui::Ra
     if !wheel {
         return;
     }
-    // 这一帧已经带着真实的指针事件，坐标就是准的，不要猜。
     if raw_input.events.iter().any(|event| {
         matches!(
             event,
@@ -979,12 +871,8 @@ fn point_stale_pointer_at_the_body(ctx: &egui::Context, raw_input: &mut egui::Ra
         .insert(0, egui::Event::PointerMoved(body.center()));
 }
 
-// ── Content panel ───────────────────────────────────────────────────────────
-
 pub fn content_panel(ctx: &egui::Context, add_contents: impl FnOnce(&mut egui::Ui)) {
     let body = body_rect(ctx);
-    // 页面留白对齐 Tauri 的页面容器（`padding: 56px 28px 24px`）：标题离标题栏
-    // 下沿 56px，左右 28px，底部 24px。
     let content = egui::Rect::from_min_max(
         egui::pos2(
             body.left() + SIDEBAR_WIDTH + 28.0,
@@ -994,15 +882,9 @@ pub fn content_panel(ctx: &egui::Context, add_contents: impl FnOnce(&mut egui::U
     );
     egui::Area::new(egui::Id::unique("openless-content"))
         .order(egui::Order::Middle)
-        // Buttons and text fields inside the panel register their own hit targets.
         .sense(egui::Sense::hover())
         .fixed_pos(content.min)
         .show(ctx, |area| {
-            // Area starts each frame with its *previous* measured size. A resize
-            // from a large window therefore leaves its root Ui's minimum width
-            // and height too large; set_max_size cannot shrink an existing min
-            // rect. Build a fresh child with the CURRENT viewport instead of
-            // letting yesterday's geometry drive today's scroll/hit testing.
             let mut ui = area.new_child(
                 egui::UiBuilder::new()
                     .id_salt("current-content-viewport")
@@ -1021,36 +903,21 @@ pub fn content_panel(ctx: &egui::Context, add_contents: impl FnOnce(&mut egui::U
             scroll.bar_outer_margin = 0.0;
             scroll.foreground_color = false;
             scroll.floating_width = 6.0;
-            // 预留滚动条槽位：Tauri 用 `scrollbar-gutter: stable` 常驻 6px，
-            // 滚动条不会盖住右边那列文字（之前是 0.0 → 悬浮条压字）。
             scroll.floating_allocated_width = 8.0;
             let visuals = &mut ui.style_mut().visuals.widgets;
             visuals.inactive.corner_radius = egui::CornerRadius::same(6);
             visuals.hovered.corner_radius = egui::CornerRadius::same(6);
             visuals.active.corner_radius = egui::CornerRadius::same(6);
             add_contents(&mut ui);
-            // Keep the Area's hit-test bounds aligned to the resized viewport;
-            // the child does not advance its parent cursor automatically.
             area.set_min_size(content.size());
         });
 }
 
-// ── Shared helpers ──────────────────────────────────────────────────────────
-
-/// A stable per-card salt derived from its position, so child widget ids stay
-/// unique across the cards on a page without threading a name through.
 pub fn card_salt(rect: egui::Rect) -> (i32, i32) {
     (rect.left().round() as i32, rect.top().round() as i32)
 }
 
-/// Run `contents` inside a child `Ui` pinned to `rect`, **without** moving the
-/// parent cursor.
-///
-/// `Ui::scope_builder` / `Ui::scope` advance the parent cursor to the child's
-/// *used* rect (`scope_dyn` calls `advance_cursor_after_rect`). Cards on these
-/// pages are positioned explicitly and mostly paint instead of allocating, so
-/// a scope would rewind the cursor and make the next row overlap the card.
-/// Use this (or `card_at`) for absolutely positioned content.
+/// Run `contents` inside a child `Ui` pinned to `rect` without advancing the parent cursor.
 pub fn fixed_ui<R>(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -1067,8 +934,6 @@ pub fn fixed_ui<R>(
     contents(&mut child)
 }
 
-/// Width of `text` at `size` points, measured with the live font atlas.
-/// Needed wherever a control is laid out by hand rather than by egui's cursor.
 pub fn mono_text_width(ui: &egui::Ui, text: &str, size: f32) -> f32 {
     if text.is_empty() {
         return 0.0;
@@ -1103,16 +968,11 @@ pub fn text_width(ui: &egui::Ui, text: &str, size: f32) -> f32 {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ButtonKind {
-    /// Transparent fill, hairline border, ink text (the default toolbar look).
     Ghost,
-    /// Filled with the accent blue, white text.
     Blue,
-    /// Greyed-out button that swallows clicks (Tauri's 置灰 停用).
     Disabled,
 }
 
-/// A bordered button drawn into an exact rectangle, with an optional leading
-/// icon. Used by the pages that position their cards explicitly.
 pub fn action_button(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -1166,7 +1026,6 @@ pub fn action_button(
     let icon_space = if icon.is_some() { 19.0 } else { 0.0 };
     let mut x = rect.center().x - (label_width + icon_space) / 2.0;
     if let Some(icon) = icon {
-        // 只有图标的按钮（例如历史详情的「…」菜单）把图标居中。
         let icon_center = if label.is_empty() {
             rect.center()
         } else {
@@ -1185,8 +1044,6 @@ pub fn action_button(
     response
 }
 
-/// Draw the standard page header (uppercase kicker, title, optional desc) and
-/// return the row so the caller can place right-aligned actions on it.
 pub fn page_header(
     ui: &mut egui::Ui,
     width: f32,
@@ -1223,9 +1080,7 @@ pub fn page_header(
     rect
 }
 
-/// Paint the standard card background (white, hairline border, 14pt radius).
 pub fn paint_card(painter: &egui::Painter, rect: egui::Rect) {
-    // Tauri `Card`: --ol-r-lg 圆角 + 0.5px --ol-line 边框 + --ol-shadow-sm。
     painter.rect_filled(rect, egui::CornerRadius::same(14), theme::SURFACE);
     painter.rect_stroke(
         rect,
@@ -1235,7 +1090,6 @@ pub fn paint_card(painter: &egui::Painter, rect: egui::Rect) {
     );
 }
 
-/// A card with padded contents that never moves the parent layout cursor.
 pub fn card(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -1247,7 +1101,6 @@ pub fn card(
     fixed_ui(ui, inner, card_salt(rect), |ui| contents(ui, inner));
 }
 
-/// iOS-style switch painted into an exact rectangle.
 pub fn toggle(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -1255,7 +1108,6 @@ pub fn toggle(
     id_salt: impl std::hash::Hash + std::fmt::Debug,
 ) -> egui::Response {
     let response = ui.interact(rect, ui.scope_id().with(id_salt), egui::Sense::click());
-    // Tauri `Toggle`: 开启 --ol-blue，关闭 --ol-toggle-off-bg。
     let track = if on { theme::BLUE } else { theme::TOGGLE_OFF };
     ui.painter()
         .rect_filled(rect, egui::CornerRadius::same(10), track);
@@ -1272,8 +1124,6 @@ pub fn toggle(
     response
 }
 
-/// Lay out text into a galley with a width/row limit. Used by pages that paint
-/// their content at explicit positions instead of with the layout cursor.
 pub fn text_galley(
     ui: &egui::Ui,
     text: &str,
@@ -1297,7 +1147,6 @@ pub fn text_galley(
     ui.fonts_mut(|fonts| fonts.layout_job(job))
 }
 
-/// Width of a segmented control for `options`.
 pub fn segmented_width(ui: &egui::Ui, options: &[&str]) -> f32 {
     let mut width = 4.0;
     for (index, option) in options.iter().enumerate() {
@@ -1309,8 +1158,6 @@ pub fn segmented_width(ui: &egui::Ui, options: &[&str]) -> f32 {
     width
 }
 
-/// A segmented button group (the Tauri `ol-seg` control). Returns the index the
-/// user clicked. Every segment is a real button, not a text label.
 pub fn segmented(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -1318,8 +1165,6 @@ pub fn segmented(
     selected: usize,
 ) -> Option<usize> {
     let painter = ui.painter().with_clip_rect(rect);
-    // Tauri track: rgba(0,0,0,0.04) with a 2px inset; the active chip is a white
-    // surface with a hairline + soft shadow, the label stays ink-colored.
     painter.rect_filled(rect, egui::CornerRadius::same(8), theme::SEGMENTED_TRACK);
     let mut x = rect.left() + 2.0;
     let mut clicked = None;
@@ -1338,8 +1183,6 @@ pub fn segmented(
         let response = ui.interact(option_rect, id, egui::Sense::click());
         let is_selected = index == selected;
         if is_selected {
-            // Tauri `--ol-segmented-active-shadow` = `0 1px 2px rgba(0,0,0,0.06), 0 0 0 0.5px rgba(0,0,0,0.06)`：
-            // 选中片是白底、无描边，靠向下 1px 的浅投影 + 0.5px 细环从轨道上"浮"起来。
             painter.rect_filled(
                 option_rect.expand(1.0).translate(egui::vec2(0.0, 1.0)),
                 egui::CornerRadius::same(7),
@@ -1381,18 +1224,10 @@ pub fn segmented(
     }
     clicked
 }
-/// A segmented button group (the Tauri `ol-seg` control). Returns the index the
-/// user clicked. Every segment is a real button, not a text label.
-/// Tauri `inputStyle`（`src/pages/settings/shared.tsx:243-256`）：高度 32、字号 13.5、
-/// 左右 padding 10、radius 8、底色 `--ol-select-trigger-bg`（= `--ol-control-solid`）、
-/// 最大宽度 360。所有设置页的文本输入都走这里，不再逐处写尺寸。
 pub const INPUT_HEIGHT: f32 = 32.0;
 pub const INPUT_FONT_SIZE: f32 = 13.5;
 pub const INPUT_MAX_WIDTH: f32 = 360.0;
 
-/// A single-line text input styled like the Tauri settings rows.
-///
-/// `password` maps to Tauri's `type="password"`（密钥/令牌字段）。
 pub fn text_input(
     ui: &mut egui::Ui,
     value: &mut String,
@@ -1412,8 +1247,6 @@ pub fn text_input(
     )
 }
 
-/// 与 [`text_input`] 相同，但宽高由调用方给：渠道编辑弹窗里的字段照 Tauri 是
-/// 整列宽、38px 高，比设置行里的紧凑输入框大一号。
 pub fn text_input_sized(
     ui: &mut egui::Ui,
     value: &mut String,
@@ -1433,7 +1266,6 @@ pub fn text_input_sized(
         egui::Stroke::new(0.5, theme::LINE_STRONG),
         egui::StrokeKind::Inside,
     );
-    // padding 0/10：左右缩进 10，纵向留 1 抵消 0.5px 描边，文字由 vertical_align 居中。
     let inner = outer.shrink2(egui::vec2(10.0, 1.0));
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -1455,7 +1287,6 @@ pub fn text_input_sized(
     child.add(edit)
 }
 
-/// A labelled section block: title plus optional smaller description line.
 pub fn section_title(ui: &mut egui::Ui, width: f32, title: &str, desc: Option<&str>) {
     let height = if desc.is_some() { 40.0 } else { 20.0 };
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
@@ -1464,7 +1295,6 @@ pub fn section_title(ui: &mut egui::Ui, width: f32, title: &str, desc: Option<&s
         egui::pos2(rect.left(), rect.top()),
         egui::Align2::LEFT_TOP,
         title,
-        // Tauri `SectionTitle`: 14 / 600。
         egui::FontId::proportional(14.0),
         theme::INK,
     );
@@ -1481,22 +1311,16 @@ pub fn section_title(ui: &mut egui::Ui, width: f32, title: &str, desc: Option<&s
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PillTone {
-    /// Transparent fill with a hairline border (used for "raw").
     Outline,
-    /// Neutral `SURFACE_2` fill.
     Gray,
-    /// Accent-tinted fill.
     Blue,
-    /// Derived marketplace packs.
     Green,
 }
 
-/// Natural size of a small pill for `text`.
 pub fn pill_size(ui: &egui::Ui, text: &str) -> egui::Vec2 {
     egui::vec2(text_width(ui, text, 10.5) + 16.0, 18.0)
 }
 
-/// Paint a small rounded pill into an exact rectangle.
 pub fn paint_pill(painter: &egui::Painter, rect: egui::Rect, text: &str, tone: PillTone) {
     let (fill, border, color) = match tone {
         PillTone::Outline => (egui::Color32::TRANSPARENT, Some(theme::LINE), theme::INK_3),
@@ -1567,8 +1391,6 @@ mod tests {
 
     #[test]
     fn text_input_metrics_match_the_tauri_input_style() {
-        // Tauri `inputStyle`（settings/shared.tsx:243-256）：height 32 / fontSize 13.5 /
-        // padding 0 10 / maxWidth 360。这些取值被设置页所有文本输入共用，改动必须是有意的。
         assert_eq!(INPUT_HEIGHT, 32.0);
         assert_eq!(INPUT_FONT_SIZE, 13.5);
         assert_eq!(INPUT_MAX_WIDTH, 360.0);
@@ -1576,8 +1398,6 @@ mod tests {
 
     #[test]
     fn the_selected_segment_uses_the_tauri_shadow_tokens() {
-        // Tauri `--ol-segmented-active-shadow` 的两段：细环 + 向下 1px 的浅投影。
-        // 选中片没有描边（border: 0），所以环不能等于普通的 --ol-line。
         assert_ne!(theme::SEGMENTED_ACTIVE_RING, theme::LINE);
         assert_eq!(theme::SEGMENTED_ACTIVE_BG, theme::SURFACE);
         assert!(theme::SEGMENTED_ACTIVE_SHADOW.a() > 0);

@@ -1,7 +1,5 @@
 import Foundation
 
-/// A re-signer can change the containing app ID and grant group.<new app ID>
-/// without rewriting custom Info.plist keys. Only the OS may authorize a candidate.
 public enum AppGroupResolution {
   public static func candidates(configured: String, bundleIdentifier: String?,
                                 extensionPoint: String?) -> [String] {

@@ -1,5 +1,4 @@
-// Reproduce the Linux interface icons from the exact lucide-react dependency
-// used by the Tauri shell. Run with --check to verify checked-in SVG assets.
+// Generate Linux interface SVGs from lucide-react (--check to verify).
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as lucide from 'lucide-react';
@@ -9,8 +8,7 @@ import { resolve } from 'node:path';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const dest = resolve(root, '../linux/egui/assets/lucide');
-// Names match src/components/Icon.tsx. Stop/Send/Pin/Chat are popup
-// controls and use the corresponding Lucide shape from the same version.
+// Map Lucide icon names used in egui popups and controls.
 export const icons = {
   Overview: 'ChartNoAxesColumn',
   History: 'History',
@@ -60,8 +58,6 @@ const check = process.argv.includes('--check');
 if (!check) mkdirSync(dest, { recursive: true });
 for (const [name, component] of Object.entries(icons)) {
   if (!lucide[component]) throw new Error(`Unknown Lucide icon ${component}`);
-  // White masks are tinted at draw time by egui. The shape, stroke width,
-  // caps, joins and viewBox are otherwise the same as Tauri's Icon component.
   const svg = `${renderToStaticMarkup(createElement(lucide[component], { size: 24, color: '#ffffff', strokeWidth: 1.75 }))}\n`;
   const path = resolve(dest, `${name}.svg`);
   if (check) {

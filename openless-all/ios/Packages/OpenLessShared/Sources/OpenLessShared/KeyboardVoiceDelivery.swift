@@ -3,7 +3,6 @@ import Foundation
 public enum KeyboardVoiceDelivery: Equatable, Sendable {
   case reject, preview, insert
 
-  /// Session/epoch/document/revision and durable claim checks remain the caller's responsibility.
   public static func disposition(start: KeyboardVoiceStart, echoedIntent: KeyboardVoiceIntent?,
     confirmedHelpWrite: Bool = false) -> Self {
     if start.intent.kind == .helpWrite && start.intent.stylePackID != nil { return .reject }

@@ -3,9 +3,6 @@
 use openless_core::{CredentialKey, CredentialNamespace, CredentialStore, SecretValue};
 use openless_linux_egui::LinuxCredentialStore;
 
-/// This contract is intentionally ignored by the normal test suite because it
-/// requires a live Secret Service session.  Run it explicitly inside
-/// `dbus-run-session` after starting gnome-keyring.
 #[tokio::test]
 #[ignore = "requires a live Linux Secret Service session"]
 async fn secret_service_round_trip_preserves_secret_boundary() {

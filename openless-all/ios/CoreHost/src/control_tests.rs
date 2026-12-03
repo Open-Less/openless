@@ -148,7 +148,6 @@ fn normal_mode_rejects_management_and_does_not_disclose_developer_configuration(
         json!({"action":"updateSettings","pipelineMode":"multimodal","polishEnabled":true}),
     ));
     ol_ios_destroy(handle);
-    // Even contaminated prefs/vault cannot enable LLM/Omni in ordinary mode.
     let (handle, context) = open_at(directory.path(), false, storage);
     let snapshot = result(control(handle, context, json!({"action":"snapshot"})));
     assert_eq!(snapshot["asr"]["providerType"], "ios-sensevoice");
@@ -212,7 +211,6 @@ fn channels_credentials_active_slots_and_settings_survive_store_and_host_reload(
             json!({"action":"setActive","kind":kind,"channelID":id}),
         ));
     }
-    // Blank API key preserves the existing secret, endpoint/model are patched.
     result(control(
         handle,
         context,
@@ -308,7 +306,6 @@ fn management_is_rejected_during_start_admission_and_rewrite_requires_llm() {
     );
     let request = next(context);
     assert_eq!(request["kind"], "nativeRequest");
-    // Recorder and transcription preparation can run concurrently.
     assert!(["captureStart", "speechStart"].contains(&request["operation"].as_str().unwrap()));
     let busy = control(
         handle,
@@ -321,7 +318,6 @@ fn management_is_rejected_during_start_admission_and_rewrite_requires_llm() {
     let busy_audio = control(handle, context, json!({"action":"updateAudioSettings","enabled":true,"dsp":audio["dsp"]}));
     assert_eq!(busy_audio["ok"], false);
     assert_eq!(busy_audio["message"], "recording or processing is active");
-    // Snapshot is allowed during capture and doesn't mutate settings.
     result(control(handle, context, json!({"action":"snapshot"})));
     assert_eq!(
         send(
@@ -337,7 +333,6 @@ fn management_is_rejected_during_start_admission_and_rewrite_requires_llm() {
 fn provider_service_uses_core_catalog_and_rejects_invalid_omni_selection_without_network() {
     let directory = tempfile::tempdir().unwrap();
     let (handle, context) = open_at(directory.path(), true, Arc::new(MemoryVault::default()));
-    // Every model-list transport in tests is an explicit in-process fixture.
     let asr = save(handle, context, "asr", "apple-speech", "");
     let models = result(control(
         handle,

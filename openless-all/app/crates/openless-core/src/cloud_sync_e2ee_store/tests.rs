@@ -1,7 +1,6 @@
 #![cfg(test)]
 #[path = "limited_tests.rs"]
 mod limited_tests;
-// Seam scanner looks for #[cfg(test)] (inner attr alone is not enough).
 #[cfg(test)]
 mod __runtime_seam_test_marker {}
 
@@ -359,7 +358,6 @@ impl Fixture {
         let android = store.inner.android_migration.get().cloned();
         drop(store);
         drop(repo);
-        // Stand-in for reopening the persistent OS vault, not retaining the old process gate.
         credentials.bound_gate.lock().unwrap().take();
         let gate = gate::open_for_data_dir(&_temp.0).unwrap();
         let repo = BackendRepositories::open(&_temp.0).unwrap();

@@ -1,8 +1,5 @@
 import Foundation
 
-/// Core manual-correction suggestions, not an ASR term detector. A UI should
-/// Labels these as correction suggestions. Showing or dismissing never adds
-/// words or changes text.
 public struct VocabularyProposals: Codable, Equatable, Sendable {
   public static let mailboxKey = "vocabulary.proposals.v1"
   public let schemaVersion: Int
@@ -41,7 +38,6 @@ public struct VocabularyProposal: Codable, Equatable, Sendable {
     self.expiresAtMs = expiresAtMs
   }
 }
-/// Typed UI hook for parent IPC integration. No microphone or insertion intent.
 public struct VocabularyDecision: Codable, Equatable, Sendable {
   public enum Action: String, Codable, Sendable { case accept, reject, dismiss }
   public let action: Action

@@ -3,8 +3,6 @@ set -euo pipefail
 
 APP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../app" && pwd)
 VERSION=${OPENLESS_LINUX_VERSION:?OPENLESS_LINUX_VERSION is required}
-# Never silently publish an unnumbered or stale package that apt treats as a
-# downgrade. Each candidate explicitly advances linux/egui/package-revision.
 REVISION=$(< "$APP_ROOT/../linux/egui/package-revision")
 [[ "$REVISION" =~ ^[1-9][0-9]*$ ]] || {
   echo 'invalid Linux package revision' >&2
@@ -22,12 +20,7 @@ BINARY="$TARGET_DIR/release/openless-linux-egui"
 PLUGIN_ROOT="$APP_ROOT/../linux/fcitx5-plugin/build"
 PACKAGING="$APP_ROOT/../linux/egui/packaging"
 OUTPUT="$TARGET_DIR/linux-egui-packages"
-# 图标：与 Tauri 侧共用同一套画（`icon.png` 与 `public/AppIcon.png` 的 md5 相同，
-# 都是 512×512）。但本脚本必须保持 Tauri-free —— 两条契约都会检查脚本里不得出现
-# Tauri 源码树的路径名 —— 所以这里放字节相同的副本，并由 release 契约做逐字节
-# 一致性断言，保证两边共用一套素材且不会静默漂移。
 ICON_DIR="$PACKAGING/icons"
-# 图标名 → hicolor 尺寸目录 → 源文件（与 Tauri 侧的图标集逐字节一致）。
 HICOLOR_ICONS=(
   "32x32:32x32.png"
   "64x64:64x64.png"
@@ -36,8 +29,6 @@ HICOLOR_ICONS=(
   "512x512:icon.png"
 )
 
-# Never fail silently: a bare `test -s` exits 1 with no output, which in CI looks
-# like "the packaging step failed for no reason".
 require_file() {
   [ -s "$1" ] || {
     echo "missing or empty $1" >&2
@@ -77,9 +68,6 @@ POST_INSTALL="$TARGET_DIR/openless-fcitx5-postinst"
 cat > "$POST_INSTALL" << 'EOF'
 #!/usr/bin/env bash
 set +e
-# Package installation runs as root, while fcitx5 belongs to the logged-in
-# desktop user. Reconnect only to existing user DBus sessions; never start a
-# daemon or fail the package transaction when no graphical session is active.
 for bus in /run/user/[0-9]*/bus; do
   [ -S "$bus" ] || continue
   runtime_dir=${bus%/bus}
@@ -96,15 +84,11 @@ exit 0
 EOF
 chmod 0755 "$POST_INSTALL"
 
-# 卸载同样要重启 fcitx5：文件被删掉后，运行中的输入法仍持有旧插件的映像。
-# 用 D-Bus 的 controller Restart（立即返回），**不要**用 `fcitx5 -r`：它会替换 daemon
-# 并一直前台运行，导致 postinst/postrm 每次都要等满 timeout（安装卡顿），还会被 kill 掉新 daemon。
 POST_REMOVE="$TARGET_DIR/openless-fcitx5-postrm"
 sed 's/Package installation runs as root/Package removal runs as root/' \
   "$POST_INSTALL" > "$POST_REMOVE"
 chmod 0755 "$POST_REMOVE"
 
-# 插件指纹清单：装完包后一条命令就能核对「系统里的插件 == 包里的插件」。
 PLUGIN_SHA=$(sha256sum "$PLUGIN_ROOT/libopenless.so" | awk '{print $1}')
 PLUGIN_MANIFEST="$TARGET_DIR/openless-fcitx5-manifest"
 cat > "$PLUGIN_MANIFEST" << EOF
@@ -122,8 +106,6 @@ stage_common() {
     install -Dm644 "$APP_ROOT/crates/micyou-dsp/$notice" \
       "$root/usr/share/doc/openless/micyou/$notice"
   done
-  # 多档 hicolor 尺寸：桌面环境按需选档（任务栏 32/48、菜单 64/128、大图标 256/512）。
-  # 旧的单档安装把 512×512 的图放进了 256x256 目录（那档根本不是 256px）。
   for spec in "${HICOLOR_ICONS[@]}"; do
     install -Dm644 "$ICON_DIR/${spec#*:}" \
       "$root/usr/share/icons/hicolor/${spec%%:*}/apps/openless.png"
@@ -174,8 +156,6 @@ mkdir -p "$RPM_TOP"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS,rpmdb,tmp}
 tar -C "$RPM_ROOT" --transform="s,^\./,openless-$RPM_VERSION/," \
   -czf "$RPM_TOP/SOURCES/openless-$RPM_VERSION.tar.gz" .
 cat > "$RPM_TOP/SPECS/openless.spec" << EOF
-# Preserve the ELF bytes used by the fcitx5 addon SHA-256 manifest. Fedora's
-# default brp-strip and debuginfo passes otherwise change it after staging.
 %global __os_install_post %{nil}
 %global debug_package %{nil}
 Name: openless
@@ -223,9 +203,6 @@ rpmbuild --define "_topdir $RPM_TOP" --define "_dbpath $RPM_TOP/rpmdb" \
 mv "$RPM_TOP/RPMS/x86_64/openless-$RPM_VERSION-1.x86_64.rpm" \
   "$OUTPUT/OpenLess-Linux-egui-${VERSION}-${ARCH}.rpm"
 
-# The checksums are part of the delivery, not a step for the caller to remember:
-# a stale file here makes `verify-linux-egui-packages.sh` fail on freshly built
-# packages.
 (cd "$OUTPUT" && sha256sum ./*.deb ./*.rpm > SHA256SUMS)
 
 find "$OUTPUT" -maxdepth 1 -type f -printf '%f\n' | sort

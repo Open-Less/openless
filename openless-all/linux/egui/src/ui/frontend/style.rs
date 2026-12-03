@@ -1,14 +1,4 @@
-//! Style (润色模式) page — port of the Tauri `pages/Style.tsx`.
-//!
-//! One card holds the pack list: a header row with the raw-mode entry, the
-//! dictation/selection workflow switch and a pack counter, followed by a grid
-//! of style-pack cards plus a "new pack" tile. The pack editor opens as a
-//! floating window.
-//!
-//! The card's highlighted state comes from `StylePack::is_active` only — the
-//! pack the host reports as current. The page-local `style_selected` index is
-//! used solely for the raw-mode tab, so a stale index can no longer paint a
-//! second card as active.
+//! Style page: pack list card, workflow switch, and floating pack editor drawer.
 
 use eframe::egui;
 use openless_linux_egui::{fmt_l10n, tr_l10n, Lang};
@@ -37,7 +27,6 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
     header(ui, width, vm, actions);
     ui.add_space(GAP);
 
-    // The list card swallows the remaining height; its grid scrolls inside.
     let card_height = ui.available_height().max(PACK_CARD_HEIGHT + 96.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, card_height), egui::Sense::hover());
     layout::card(ui, rect, CARD_PADDING, |ui, inner| {
@@ -48,8 +37,6 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
     notice(ui, width, vm);
     editor_overlay(ui.ctx(), vm, actions);
 }
-
-// ── Header ──────────────────────────────────────────────────────────────────
 
 fn header(
     ui: &mut egui::Ui,
@@ -103,8 +90,6 @@ fn header(
     }
 }
 
-// ── List card ───────────────────────────────────────────────────────────────
-
 /// Draws the card header (title, raw tab, workflow switch, counter) and returns
 /// the y coordinate where the pack grid starts.
 fn list_header(
@@ -133,7 +118,6 @@ fn list_header(
         theme::INK_3,
     );
 
-    // The raw pack is adjacent to the left title, not in the right-hand toolbar.
     let raw_index = vm
         .style_packs
         .iter()
@@ -193,7 +177,6 @@ fn list_header(
         }
     }
 
-    // Workflow switch + pack counter, right aligned.
     let count = fmt_l10n(lang, "style.pack.list_count", &[&vm.style_packs.len()]);
     let count_size = layout::pill_size(ui, &count);
     let count_rect = egui::Rect::from_min_size(
@@ -320,12 +303,7 @@ fn pack_grid(
     });
 }
 
-/// Tauri `stylePackPresentation.ts`: the four shipped packs are displayed with
-/// the *localized* mode copy instead of the Chinese text baked into Core.
-///
-/// A pack only gets that treatment while it still carries the shipped name /
-/// description / tags, so a user's rename, edit or tag change is never
-/// overwritten by a translation.
+/// Returns `true` while a built-in pack still uses its shipped copy and has not been edited.
 fn is_shipped_builtin(pack: &StylePack) -> bool {
     pack.is_builtin
         && pack.id
@@ -348,8 +326,7 @@ fn mode_of(pack: &StylePack) -> Option<openless_core::PolishMode> {
     })
 }
 
-/// Localized card title: the mode name for a pristine builtin pack, otherwise
-/// the stored name.
+/// Returns the localized title for an unedited built-in pack, or the stored name.
 fn pack_display_name(lang: Lang, pack: &StylePack) -> String {
     if is_shipped_builtin(pack) {
         if let Some(mode) = mode_of(pack) {
@@ -371,7 +348,6 @@ fn pack_display_name(lang: Lang, pack: &StylePack) -> String {
     pack.name.clone()
 }
 
-/// Localized description, but only while the pack still carries the shipped one.
 fn pack_display_description(lang: Lang, pack: &StylePack) -> String {
     if is_shipped_builtin(pack) {
         if let Some(mode) = mode_of(pack) {
@@ -393,7 +369,6 @@ fn pack_display_description(lang: Lang, pack: &StylePack) -> String {
     pack.description.clone()
 }
 
-/// Localized tags: shipped tags map onto catalog keys, edited ones stay as-is.
 fn pack_display_tags(lang: Lang, pack: &StylePack) -> Vec<String> {
     let Some(mode) = is_shipped_builtin(pack).then(|| mode_of(pack)).flatten() else {
         return pack.tags.clone();
@@ -411,9 +386,7 @@ fn pack_display_tags(lang: Lang, pack: &StylePack) -> Vec<String> {
                 (openless_core::PolishMode::Light, 0) => "overview.mode_light",
                 (openless_core::PolishMode::Light, _) => "style.pack.builtinTags.strongCorrection",
                 (openless_core::PolishMode::Structured, 0) => "style.pack.builtinTags.aiCoding",
-                (openless_core::PolishMode::Structured, _) => {
-                    "style.pack.builtinTags.technicalStructure"
-                }
+                (openless_core::PolishMode::Structured, _) => "style.pack.builtinTags.technicalStructure",
                 (openless_core::PolishMode::Formal, 0) => "overview.mode_formal",
                 (openless_core::PolishMode::Formal, _) => "style.pack.builtinTags.strongCorrection",
             };
@@ -422,7 +395,6 @@ fn pack_display_tags(lang: Lang, pack: &StylePack) -> Vec<String> {
         .collect()
 }
 
-/// One style-pack card. Highlighted only when the host reports it as active.
 fn style_pack_card(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -432,8 +404,6 @@ fn style_pack_card(
     lang: Lang,
     actions: &mut Vec<FrontendAction>,
 ) {
-    // The active pack depends on the workflow tab:
-    // dictation/ASR or selection polish.
     let active = if selection_workflow {
         pack.selection_active
     } else {
@@ -463,9 +433,6 @@ fn style_pack_card(
     let inner = rect.shrink(PACK_CARD_PADDING);
     let lang_name = pack_display_name(lang, pack);
 
-    // Icon picker (Tauri `StylePackIconPicker`). It is the *last* item of the
-    // header row — the row is `justify-content: space-between`, so the tile is
-    // pinned to the right edge and the text runs left, not the other way round.
     let icon_size = 40.0;
     let icon_rect = egui::Rect::from_min_size(
         egui::pos2(inner.right() - icon_size, inner.top()),
@@ -476,8 +443,6 @@ fn style_pack_card(
         ui.scope_id().with(("style-icon", index)),
         egui::Sense::click(),
     );
-    // `.ol-style-icon-button`: 40×40, 1px `--ol-line-strong`, radius 11, and a
-    // grey fill; a stored icon turns the fill opaque.
     painter.rect_filled(
         icon_rect,
         egui::CornerRadius::same(11),
@@ -515,8 +480,6 @@ fn style_pack_card(
         };
         icons::draw_icon(ui, icon_rect.center(), default, theme::INK_2);
     }
-    // `.ol-style-icon-edit`: a 16×16 pencil badge hanging off the bottom-right
-    // corner (right/bottom: -3px).
     let pencil_rect = egui::Rect::from_center_size(
         icon_rect.right_bottom() - egui::vec2(5.0, 5.0),
         egui::vec2(16.0, 16.0),
@@ -545,7 +508,6 @@ fn style_pack_card(
         actions.push(FrontendAction::StyleChooseIcon(index));
     }
     if pack.icon_data_url.is_some() {
-        // `.ol-style-icon-reset`: right/top -5px.
         let reset_rect = egui::Rect::from_min_size(
             egui::pos2(inner.right() - 16.0 + 5.0, inner.top() - 5.0),
             egui::vec2(16.0, 16.0),
@@ -571,7 +533,6 @@ fn style_pack_card(
         }
     }
 
-    // Name, then the builtin / current badges. Tauri's header is 15px/600.
     let text_right = icon_rect.left() - 8.0;
     let mut x = inner.left();
     painter.text(
@@ -605,7 +566,6 @@ fn style_pack_card(
         x += size.x + 6.0;
     }
 
-    // Description: 12.5px, three lines, in the text column beside the tile.
     let description = pack_display_description(lang, pack);
     let description_width = (text_right - inner.left()).max(80.0);
     let galley = layout::text_galley(ui, &description, theme::INK_3, 12.5, description_width, 3);
@@ -617,8 +577,6 @@ fn style_pack_card(
         theme::INK_3,
     );
 
-    // Tags row: the workflow's mode pill, then the pack's first tag — both the
-    // plain `default` tone used by Tauri's `Pill`.
     let mode_pill = if selection_workflow {
         tr_l10n(lang, "style.pack.writtenPolish").to_string()
     } else {
@@ -653,7 +611,6 @@ fn style_pack_card(
         pill_x += size.x + 8.0;
     }
 
-    // Actions row.
     let button_height = 28.0;
     let button_y = inner.bottom() - button_height;
     let mut button_x = inner.left();
@@ -770,8 +727,6 @@ fn new_pack_tile(
     }
 }
 
-// ── Notice ──────────────────────────────────────────────────────────────────
-
 fn notice(ui: &mut egui::Ui, width: f32, vm: &mut FrontendViewModel) {
     let Some(text) = vm.style_notice.clone() else {
         return;
@@ -821,19 +776,10 @@ fn notice(ui: &mut egui::Ui, width: f32, vm: &mut FrontendViewModel) {
     }
 }
 
-// ── Editor ──────────────────────────────────────────────────────────────────
-
-/// Style-pack editor: the upstream Beta.2 drawer, not a centred modal.
-///
-/// Tauri `Style.tsx` renders the editor as a right-hand panel
-/// (`top/right/bottom: 16`, `width: min(760px, 100vw - 32px)`) with a fixed
-/// header (title, workflow-specific description, close) and one scrolling body
-/// holding the pills, the fields, the prompt editors and the footer actions.
+/// Right-hand style-pack editor drawer.
 const DRAWER_WIDTH: f32 = 760.0;
 const DRAWER_INSET: f32 = 16.0;
 const FIELD_GAP: f32 = 12.0;
-// egui also inserts item spacing between stacked widgets. The vertical gap
-// below yields the same form rhythm as Tauri's 16px section gap.
 const SECTION_GAP: f32 = 20.0;
 
 fn editor_overlay(
@@ -859,32 +805,21 @@ fn editor_overlay(
         ),
         egui::pos2(body.right() - DRAWER_INSET, body.bottom() - DRAWER_INSET),
     );
-    // 卡片实际落点写进 memory，供测试查询（Area 覆盖整个 body，面积已不等于卡片）.
     ctx.data_mut(|data| {
         data.insert_temp(egui::Id::unique("openless-style-editor-card-rect"), card_rect)
     });
-    // 遮罩、点击拦截与卡片必须同属**一个** `Area`（同一个 LayerId）：各自独立 Area 时，
-    // egui 会在按下后把被点到的 Area 抬到同层最上（`move_to_top`），遮罩被抬起就会盖住
-    // 卡片；同一图层里先画遮罩、再画卡片在结构上就不可能出现。这里用 `Foreground` 而不是
-    // `Tooltip`：弹窗若占 Tooltip，会盖住同层弹出的下拉/菜单（跨 Order 是 Tooltip >
-    // Foreground）。
     egui::Area::new(egui::Id::unique("openless-style-editor-modal"))
         .order(egui::Order::Foreground)
         .fixed_pos(body.min)
         .constrain(false)
         .show(ctx, |ui| {
             ui.set_min_size(body.size());
-            // Like Settings, sample this frame's GPU-blurred page and apply the
-            // macOS overlay tint. Both layers obey the content area's corners.
-            // The drawer starts after the sidebar, so its lower-left edge is
-            // an internal seam and must stay square.
             layout::paint_blurred_overlay(
                 ctx,
                 ui,
                 body,
                 layout::content_overlay_corner_radius(ctx),
             );
-            // 点击拦截：吃掉 body 上的点击，下方页面既看不到也点不到。
             let _ = ui.allocate_rect(body, egui::Sense::click());
             ui.scope_builder(egui::UiBuilder::new().max_rect(card_rect), |ui| {
                 ui.set_clip_rect(body.intersect(ui.clip_rect()));
@@ -910,10 +845,6 @@ fn editor_overlay(
                             egui::pos2(inner.left(), inner.top() + header_height),
                             inner.max,
                         );
-                        // Header is painted at a fixed rectangle and does not advance
-                        // egui's layout cursor. Anchor the scrollable body explicitly
-                        // below it; otherwise the form starts under the header and
-                        // ends one header-height before the drawer bottom.
                         ui.scope_builder(
                             egui::UiBuilder::new()
                                 .max_rect(content)
@@ -948,8 +879,6 @@ fn drawer_header(
         egui::FontId::proportional(15.0),
         theme::INK,
     );
-    // Two literal call sites on purpose: the i18n sync only registers catalog
-    // keys it can find as a string literal next to `tr_l10n(…,`.
     let description = if vm.style_selection_workflow {
         tr_l10n(lang, "style.pack.selectionPromptEditorDesc")
     } else {
@@ -957,7 +886,6 @@ fn drawer_header(
     };
     let desc = layout::text_galley(ui, description, theme::INK_3, 12.0, text_width, 3);
     painter.galley(egui::pos2(text_left, rect.top() + 40.0), desc, theme::INK_3);
-    // 28px circular close button, top-right.
     let close = egui::Rect::from_min_size(
         egui::pos2(rect.right() - 18.0 - 28.0, rect.top() + 14.0),
         egui::vec2(28.0, 28.0),
@@ -998,8 +926,6 @@ fn drawer_body(
         .max_height(content.height().max(120.0))
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            // Match the Tauri drawer's 18px scroll-body padding. A width
-            // constraint alone leaves every field hard against the card edge.
             egui::Frame::new()
                 .inner_margin(egui::Margin::symmetric(18, 0))
                 .show(ui, |ui| {
@@ -1042,8 +968,6 @@ fn drawer_body(
                     });
                     ui.add_space(SECTION_GAP + 4.0);
 
-                    // The two workflows read different prompt slots from one pack, so the
-                    // drawer only edits the one the page is currently showing.
                     if vm.style_selection_workflow {
                         prompt_field(
                             ui,
@@ -1073,8 +997,6 @@ fn drawer_body(
                         );
                     }
 
-                    // The runtime card belongs to the dictation workflow: it shows which
-                    // directives Core actually assembles into the prompt right now.
                     if !vm.style_selection_workflow {
                         ui.add_space(SECTION_GAP + 4.0);
                         runtime_card(ui, vm);
@@ -1105,8 +1027,7 @@ fn drawer_body(
     let _ = scroll;
 }
 
-/// CSS repeat(auto-fit, minmax(180px, 1fr)): three identity fields on
-/// the first row at the normal drawer width, and tags on the next row.
+/// Renders the pack identity grid (three identity fields and tags).
 fn editor_identity_grid(ui: &mut egui::Ui, vm: &mut FrontendViewModel) {
     let lang = vm.lang;
     let width = ui.available_width();
@@ -1316,7 +1237,6 @@ fn editor_examples(ui: &mut egui::Ui, vm: &mut FrontendViewModel) {
     }
 }
 
-/// Kind / mode / active / unsaved pills plus export and activate.
 fn pills_row(
     ui: &mut egui::Ui,
     content: egui::Rect,
@@ -1379,7 +1299,6 @@ fn pills_row(
         );
     }
 
-    // Right side: export ZIP + activate (both reuse the list-row actions).
     let activate = if vm.style_editor_active {
         tr_l10n(lang, "style.pack.active")
     } else {
@@ -1475,12 +1394,9 @@ fn editor_input(text: &mut String) -> egui::TextEdit<'_> {
         )
 }
 
-/// Multiline TextEdit grows with its content even when passed to `add_sized`:
-/// that size is a *minimum*, not a height cap. Keep the border fixed and let
-/// long text scroll inside it, independently of the drawer's own scroll area.
 fn editor_textarea(ui: &mut egui::Ui, text: &mut String, height: f32, id: &'static str) {
     let width = ui.available_width();
-    let inner_height = height - 22.0; // 11px top and bottom, matching textareaStyle
+    let inner_height = height - 22.0;
     egui::Frame::new()
         .fill(theme::SURFACE)
         .stroke(egui::Stroke::new(0.5, theme::LINE_STRONG))
@@ -1548,8 +1464,7 @@ fn prompt_field(
     editor_textarea(ui, value, height, id);
 }
 
-/// Dictation directives preview. Rendering only reads the DTO Core built, so the
-/// UI can never disagree with the prompt the pipeline actually sends.
+/// Dictation directives preview driven by the Core-built DTO.
 fn runtime_card(ui: &mut egui::Ui, vm: &FrontendViewModel) {
     let lang = vm.lang;
     let Some(runtime) = vm.style_runtime.as_ref() else {
@@ -1675,15 +1590,12 @@ fn runtime_row(
 /// Save / revert on the left, reset-or-delete on the right.
 fn drawer_footer(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<FrontendAction>) {
     let lang = vm.lang;
-    // Keep the destructive action on the same baseline as Save/Revert, as in
-    // Tauri. Imported packs show Delete; built-ins intentionally show Reset.
     ui.spacing_mut().item_spacing.x = 8.0;
     let row_width = ui.available_width();
     let (row, _) = ui.allocate_exact_size(egui::vec2(row_width, 32.0), egui::Sense::hover());
     let save = tr_l10n(lang, "style.pack.save");
     let save_width = layout::text_width(ui, save, 11.5) + 40.0;
     let save_rect = egui::Rect::from_min_size(row.min, egui::vec2(save_width, 30.0));
-    // Upstream only enables Save while the draft differs from the stored pack.
     if vm.style_editor_dirty
         && layout::action_button(ui, save_rect, save, Some(IconName::Check), ButtonKind::Blue)
             .clicked()
@@ -1704,7 +1616,6 @@ fn drawer_footer(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Ve
             });
         }
     } else if !vm.style_editor_dirty {
-        // Still paint the disabled button so the layout does not jump.
         layout::action_button(
             ui,
             save_rect,
@@ -1731,7 +1642,6 @@ fn drawer_footer(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Ve
         actions.push(FrontendAction::StyleRevertDraft);
     }
 
-    // Built-in packs reset to Core's shipped prompt; imported ones are deleted.
     let secondary = if vm.style_editor_builtin {
         tr_l10n(lang, "style.pack.resetBuiltin")
     } else {

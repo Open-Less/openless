@@ -1,7 +1,4 @@
-//! Translation page — port of the Tauri `pages/Translation.tsx`.
-//!
-//! Language search, a two-column working-language grid with checkboxes, the
-//! target language and the inherited style on the right, then the usage guide.
+//! Translation page: working-language grid, target language, and usage guide.
 
 use eframe::egui;
 use openless_linux_egui::{fmt_l10n, tr_l10n, Lang};
@@ -14,10 +11,7 @@ use super::view_model::{FrontendAction, FrontendViewModel};
 const GAP: f32 = 12.0;
 const CARD_PADDING: f32 = 18.0;
 
-/// `(native name, language code)`. Core stores the native name, so selection
-/// matching must keep using it; the code is the secondary label shown under the
-/// name (the Tauri app resolves a localized name through `Intl.DisplayNames`,
-/// which egui cannot use).
+/// `(native name, language code)` pairs; Core stores the native name.
 const SUPPORTED_LANGUAGES: [(&str, &str); 15] = [
     ("简体中文", "zh-Hans"),
     ("繁体中文", "zh-Hant"),
@@ -37,10 +31,6 @@ const SUPPORTED_LANGUAGES: [(&str, &str); 15] = [
 ];
 
 pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<FrontendAction>) {
-    // The shared page scroll area is height-bounded by the shell, so this page
-    // only has to pin its own width. Pinning *both* min and max keeps the two
-    // columns (and the four-column usage guide) from feeding a wider content
-    // size back into the next frame's layout while a window is being resized.
     let width = (ui.available_width() - 24.0).max(1.0);
     ui.set_min_width(width);
     ui.set_max_width(width);
@@ -60,15 +50,12 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
     );
     ui.add_space(GAP);
 
-    // Toolbar: language search on the left, selected count on the right.
     toolbar(ui, width, vm);
     ui.add_space(GAP);
 
-    // 主窗口最低宽度依然保留左右两栏，不按内容区宽度误判为窄屏。
     {
         let column_width = (width - GAP) / 2.0;
         ui.columns(2, |columns| {
-            // The left card drives the shared height so both columns end level.
             let left_height = working_languages(&mut columns[0], column_width, vm, actions);
             target_language(
                 &mut columns[1],
@@ -248,7 +235,6 @@ fn language_row(
         egui::FontId::proportional(12.5),
         theme::INK,
     );
-    // Only show the code when it adds information next to the native name.
     painter.text(
         egui::pos2(rect.left() + 12.0, rect.center().y + 9.0),
         egui::Align2::LEFT_CENTER,
@@ -308,11 +294,8 @@ fn target_language(
 
     card(ui, width, |ui| {
         if let Some(height) = fill_height {
-            // Match the left column so the two cards end on the same line.
             ui.set_min_height((height - CARD_PADDING * 2.0).max(0.0));
         }
-        // The status pill is `flex: 0 0 auto` upstream, so the text block has to
-        // wrap instead of pushing the pill past the card edge on a narrow column.
         let pill_width =
             layout::text_width(ui, tr_l10n(lang, "translation.status_disabled"), 10.5) + 24.0;
         ui.horizontal(|ui| {
@@ -353,11 +336,6 @@ fn target_language(
         ui.add_space(10.0);
 
         let mut selected_target = target.clone();
-        // `ComboBox::width` is the *minimum* width of the selected text, and the
-        // final button is that text plus the drop-down icon and the button
-        // padding. Asking for `available - 4` therefore overflowed the card by
-        // that chrome, which made egui widen the whole page (and with it the two
-        // columns) again on the next frame.
         let combo_width = (ui.available_width() - 28.0).clamp(60.0, 360.0);
         egui::ComboBox::from_id_salt("translation-target-language")
             .width(combo_width)
@@ -393,16 +371,8 @@ fn target_language(
         ui.add_space(12.0);
         ui.separator();
         ui.add_space(12.0);
-        // The host marks the persisted dictation pack with `is_active`. The
-        // page-local `style_selected` index is only a transient style-page
-        // cursor (and is not hydrated by the host), so using it here could
-        // leave Translation stuck on the first pack after another pack was
-        // activated in 润色模式.
         let style_name = translation_style_name(vm, lang);
         let row_width = ui.available_width();
-        // CSS uses flex: 0 0 auto, max-width: 180px and a single ellipsized
-        // line. An egui Frame inside right_to_left instead inherited all the
-        // remaining width and wrapped the style name into a tall blue block.
         let badge_width = (layout::text_width(ui, &style_name, 11.5) + 18.0)
             .min(180.0)
             .min((row_width * 0.48).max(18.0));
@@ -497,8 +467,6 @@ fn usage(ui: &mut egui::Ui, width: f32, vm: &FrontendViewModel) {
             fmt_l10n(lang, "translation.howto_step4", &[&vm.dictation_hotkey]),
             tr_l10n(lang, "translation.howto_step5").to_string(),
         ];
-        // Match CSS grid repeat(auto-fit, minmax(150px, 1fr)) with a 14px
-        // column gap: five steps fit in one row only when the viewport allows.
         let columns = usage_columns(ui.available_width());
         let gap = 14.0;
         let cell_width = (ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32;

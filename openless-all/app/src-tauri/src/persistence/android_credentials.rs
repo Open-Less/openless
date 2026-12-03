@@ -124,9 +124,7 @@ fn open_envelope(
         .map_err(StoreError::Crypto)
 }
 
-/// Inspect the last durable candidate without completing migrations or recovery.
-/// Startup with an E2EE recovery marker must not rename, chmod, reset a key,
-/// mark migration complete, or delete any envelope before its restore lease.
+/// Reads the last durable credential candidate without running migrations or recovery.
 pub(super) fn read_only(
     path: &Path,
     crypto: &mut impl AndroidCredentialsCrypto,
@@ -196,10 +194,6 @@ pub(super) fn read(
     };
 
     if first != b'{' {
-        // The non-exportable marker is created after a v2 temporary envelope
-        // has been verified and before it can replace a legacy envelope. Once
-        // present, a Base64 file is a rollback or injection attempt rather
-        // than a legitimate upgrade source.
         if crypto.migration_complete().map_err(StoreError::Crypto)? {
             return Err(StoreError::InvalidEnvelope);
         }
@@ -220,8 +214,6 @@ pub(super) fn read(
             Ok(ReadOutcome::Plaintext(plaintext))
         }
         Err(StoreError::Crypto(CryptoErrorKind::KeyMissingOrInvalidated)) => {
-            // The ciphertext can no longer be recovered. Reset the alias first;
-            // if that is temporarily unavailable, preserve the file for retry.
             crypto.delete_key().map_err(StoreError::Crypto)?;
             secure_remove(path)?;
             Ok(ReadOutcome::Missing)
@@ -251,9 +243,6 @@ fn recover_verified_v2_temporary(
     match open_envelope(&persisted, crypto) {
         Ok(_) => {}
         Err(StoreError::Crypto(CryptoErrorKind::KeyMissingOrInvalidated)) => {
-            // Match the main-envelope recovery behavior: a permanently
-            // invalidated key cannot decrypt this candidate, so clear both
-            // files and let the caller reconfigure credentials.
             crypto.delete_key().map_err(StoreError::Crypto)?;
             secure_remove(&temporary)?;
             secure_remove(path)?;
@@ -262,10 +251,6 @@ fn recover_verified_v2_temporary(
         Err(error) => return Err(error),
     }
 
-    // Re-establish the non-exportable rollback barrier before promoting the
-    // verified recovery candidate. A crash after this point leaves the
-    // candidate available for another recovery attempt instead of admitting
-    // the old Base64 envelope again.
     crypto
         .mark_migration_complete()
         .map_err(StoreError::Crypto)?;
@@ -346,8 +331,6 @@ fn sync_parent(path: &Path) -> Result<(), StoreError> {
         .map_err(|error| io_error("sync parent directory", error))
 }
 
-// This module is production-only on Android. Windows only compiles it for
-// host-side unit tests, where opening a directory for `sync_all` is rejected.
 #[cfg(windows)]
 fn sync_parent(_path: &Path) -> Result<(), StoreError> {
     Ok(())
@@ -446,9 +429,6 @@ fn rewrite_legacy_without_bearer_with_fault(
         fault(WriteStage::AfterVerification)
             .map_err(|error| io_error("after verifying sanitized legacy", error))?;
 
-        // The replacement is ready and durable. Erase the bearer-bearing
-        // source before installing it, preserving the previous fail-closed
-        // contract while keeping all non-Marketplace credentials recoverable.
         secure_remove(path)?;
         fault(WriteStage::Rename).map_err(|error| io_error("replace sanitized legacy", error))?;
         fs::rename(&temporary, path)
@@ -464,17 +444,11 @@ fn rewrite_legacy_without_bearer_with_fault(
 
     if result.is_err() {
         if !replaced && replacement_verified {
-            // Keep the durable bearer-free copy recoverable if the cutover
-            // fails after verification. read() will install it when the
-            // destination is missing or was already truncated.
             let _ = secure_remove(path);
         } else {
             let _ = fs::remove_file(&temporary);
         }
         if !replaced && !replacement_verified {
-            // A returned migration error must never leave the old bearer
-            // recoverable. This deliberately favors token invalidation over
-            // availability, matching the pre-v2 Android policy.
             let _ = secure_remove(path);
         }
     }
@@ -534,18 +508,11 @@ fn write_verified_with_fault(
             return Err(StoreError::VerificationFailed);
         }
 
-        // Keep a separately named, durable recovery candidate only after the
-        // reread/decrypt check succeeds. `read` never promotes the ordinary
-        // write temp, so a crash before this point cannot replace a complete
-        // envelope with an unverified write.
         fs::rename(&temporary, &recovery)
             .map_err(|error| io_error("prepare verified credential recovery", error))?;
         recovery_prepared = true;
         sync_parent(&recovery)?;
 
-        // Retire Base64 envelopes before replacing one. If the process stops
-        // after this point, `recovery` can be promoted on the next launch;
-        // the old file is never admitted as a downgrade path.
         crypto
             .mark_migration_complete()
             .map_err(StoreError::Crypto)?;

@@ -5,7 +5,6 @@ import './dialog.css';
 
 export type DialogLayout = 'standard' | 'terms' | 'decision';
 
-/** Structured dialogs share the viewport portal, stack, focus ownership and motion with Modal. */
 export function Dialog({
   children,
   layout = 'standard',

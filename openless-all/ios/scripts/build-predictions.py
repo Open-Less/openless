@@ -33,7 +33,6 @@ SOURCES = {
         "858e5c7e7a38824f33cf466719509884f2ee5e35992dbfce377fec0656545814"),
 }
 
-
 def source(name):
     path = ROOT / ".vendor/prediction-sources" / name
     url, digest = SOURCES[name]
@@ -47,7 +46,6 @@ def source(name):
         raise RuntimeError(f"Cached source digest mismatch: {name}")
     return path
 
-
 def rime_rows(name):
     for line in source(name).read_text().splitlines():
         if line.startswith("#") or "\t" not in line:
@@ -56,14 +54,11 @@ def rime_rows(name):
         if len(fields) >= 3 and re.fullmatch(r"[a-z ]+", fields[1]):
             yield fields[0], fields[1], int(float(fields[2]))
 
-
 def main():
     for name in SOURCES:
         source(name)
     output = ROOT / "Resources/Prediction"
     output.mkdir(parents=True, exist_ok=True)
-    # Retain the complete common-character table plus 200k frequency-ranked
-    # words. No alphabetic truncation and no hand-picked suggestion lists.
     characters = list(rime_rows("8105.dict.yaml"))
     words = sorted(
         (row for row in rime_rows("base.dict.yaml") if 2 <= len(row[0]) <= 12),
@@ -101,8 +96,6 @@ def main():
         before, word, frequency = line.split()
         if re.fullmatch(r"[a-z]+(?:'[a-z]+)?", before) and re.fullmatch(r"[a-z]+(?:'[a-z]+)?", word):
             bigrams[before].append((word, int(frequency)))
-    # Top 32 per context is enough for an 8-item bar while retaining prefix
-    # matching variety. Bounds file size and avoids loading a model into RAM.
     bigram_rows = [(before, word, frequency) for before, rows in sorted(bigrams.items())
                    for word, frequency in sorted(rows, key=lambda row: (-row[1], row[0]))[:32]]
     connection.executemany("INSERT INTO bigram VALUES (?,?,?)", bigram_rows)
@@ -140,7 +133,6 @@ def main():
     }
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
     print(json.dumps({key: value for key, value in manifest.items() if key != "sources"}, indent=2))
-
 
 if __name__ == "__main__":
     main()

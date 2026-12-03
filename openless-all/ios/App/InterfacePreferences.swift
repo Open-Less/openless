@@ -3,7 +3,6 @@ import Foundation
 import OpenLessShared
 import SwiftUI
 
-/// A single app-owned presentation model; no dependency on speech or Core settings.
 @MainActor
 final class InterfacePreferences: ObservableObject {
   @Published private(set) var value: SharedInterfacePreferences
@@ -31,14 +30,12 @@ final class InterfacePreferences: ObservableObject {
     switch theme { case .system: nil; case .light: .light; case .dark: .dark }
   }
 
-  /// Attach the existing app mailbox; opening shared storage is owned by AppController.
   func connect(mailbox: Mailbox?, stateChanged: @escaping () -> Void) {
     self.mailbox = mailbox
     sharedStateChanged = stateChanged
     publish()
   }
 
-  /// Call on foreground if another app settings surface still writes AppStorage.
   func reload() {
     value = store.load()
     publish()

@@ -1,6 +1,5 @@
 import Foundation
 
-/// Presentation only. Never use this value to construct ASR or translation requests.
 public enum InterfaceLanguage: String, CaseIterable, Codable, Sendable {
   case system, simplifiedChinese = "zh-Hans", english = "en"
 
@@ -14,7 +13,6 @@ public enum InterfaceLanguage: String, CaseIterable, Codable, Sendable {
 
   public func resourceLanguage(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
     guard self == .system else { return rawValue }
-    // Match only the two shipped UI languages, not the recognition language catalog.
     for identifier in preferredLanguages {
       if identifier.lowercased().hasPrefix("zh") { return "zh-Hans" }
       if identifier.lowercased().hasPrefix("en") { return "en" }
@@ -23,12 +21,10 @@ public enum InterfaceLanguage: String, CaseIterable, Codable, Sendable {
   }
 }
 
-/// Same raw values as the existing ol.ios.appTheme preference.
 public enum InterfaceTheme: String, CaseIterable, Codable, Sendable {
   case system, light, dark
 }
 
-/// Separate, bounded mailbox record: old KeyboardPreferences readers remain unchanged.
 public struct SharedInterfacePreferences: Codable, Equatable, Sendable {
   public static let mailboxKey = "interface.preferences.v1"
   public let version: Int
@@ -61,7 +57,6 @@ public struct SharedInterfacePreferences: Codable, Equatable, Sendable {
   }
 }
 
-/// App-private storage. Does not read or write keyboard/recognition preferences.
 public struct InterfacePreferenceStore {
   public static let languageKey = "ol.ios.interfaceLanguage"
   public static let themeKey = "ol.ios.appTheme"
@@ -82,7 +77,6 @@ public struct InterfacePreferenceStore {
 }
 
 extension Mailbox {
-  /// Call only after checking Full Access; denial must not open/read shared storage.
   public func interfacePreferences(hasFullAccess: Bool) -> SharedInterfacePreferences {
     guard hasFullAccess else { return SharedInterfacePreferences() }
     let saved = try? value(SharedInterfacePreferences.self, for: SharedInterfacePreferences.mailboxKey)

@@ -18,9 +18,6 @@ if ($appRoot -match "\s") {
   Write-Host "[info] App path contains spaces: $appRoot"
   Write-Host "[info] Mirroring to no-space scratch build root: $MirrorRoot"
   New-Item -ItemType Directory -Force -Path $MirrorRoot | Out-Null
-  # Copy all tracked inputs with their all/ relative paths, including external
-  # Cargo members linux/egui and harmony/rust and the Windows IME and scripts.
-  # Git's exclude rules keep private files and build/dependency outputs out.
   Push-Location $allRoot
   try {
     $inputs = @(& git -c core.quotePath=false ls-files --cached --others --exclude-standard -- .)
@@ -39,13 +36,10 @@ if ($appRoot -match "\s") {
       if (-not $destination.StartsWith($mirrorPrefix, [StringComparison]::OrdinalIgnoreCase)) {
         throw "Mirror input escapes mirror root: $relative"
       }
-      # Never treat reusable dependencies or build outputs as source inputs,
-      # even if an interrupted/old manifest happens to contain one.
       $normalized = $relative -replace '\\', '/'
       if ($normalized -match '(^|/)node_modules(/|$)|^(?:app/)?(?:target|dist|\.artifacts)(?:/|$)|^app/src-tauri/(?:backend-tests/)?target(?:/|$)|^(?:ios/CoreHost|linux/egui|harmony/rust)/target(?:/|$)') {
         throw "Mirror input points to a protected cache: $relative"
       }
-      # Refuse junctions/symlinks before copying or removing through them.
       $ancestor = $destination
       while ($ancestor -ne $mirrorBase) {
         if (Test-Path -LiteralPath $ancestor) {
@@ -114,10 +108,7 @@ try {
   Copy-Item -LiteralPath (Join-Path $releaseRoot "openless.exe") -Destination (Join-Path $artifactDevRoot "openless.exe") -Force
   Copy-Item -LiteralPath (Resolve-WebView2Loader) -Destination (Join-Path $artifactDevRoot "WebView2Loader.dll") -Force
 
-  # Build OpenLessIme.dll (x64 + x86) 并导出绝对路径 env var——
-  # nsis/openless-ime-hooks.nsh 的 PREINSTALL 用 File "$%OPENLESS_IME_DLL_X64%" / _X86
-  # 在 makensis 编译时把 dll 嵌入 NSIS 包；wix/openless-ime.wxs 也用同一对 env 解析
-  # candle/light 的绝对路径。
+  # Build OpenLessIme.dll (x64 + x86) and export OPENLESS_IME_DLL_X64 / _X86 for NSIS/WiX.
   foreach ($t in @(
     @{ Platform = 'x64';   Folder = 'x64'; EnvName = 'OPENLESS_IME_DLL_X64' },
     @{ Platform = 'Win32'; Folder = 'x86'; EnvName = 'OPENLESS_IME_DLL_X86' }

@@ -3,14 +3,9 @@ import SwiftUI
 import OpenLessShared
 import UIKit
 
-/// UIKit's input view owns the continuous system keyboard backdrop on iOS 16+.
-/// Keep content transparent; individual keys retain their own surfaces.
 enum KeyboardStyle {
   static let canvas = UIColor.clear
-  // Keep all modes the same height and give four key rows their full size.
   static let voicePanelHeight = CGFloat(KeyboardSizing.defaultBodyHeight)
-  // Keyboard chrome has a bounded height. Scale hints without covering edit keys;
-  // full generated text remains available in the separate scrolling preview.
   static var detailFont: UIFont {
     UIFontMetrics(forTextStyle: .footnote).scaledFont(
       for: .systemFont(ofSize: 13), maximumPointSize: 16)
@@ -31,7 +26,6 @@ enum KeyboardStyle {
   }
 }
 
-/// A single, interruptible selection surface moves between explicit modes.
 final class KeyboardModeControl: UIView {
   var onSelect: ((Int) -> Void)?
   private let selection = UIView()
@@ -42,7 +36,6 @@ final class KeyboardModeControl: UIView {
     super.init(frame: frame)
     backgroundColor = .clear
     layer.cornerRadius = 22
-    // A lifted white "thumb" reads clearly against the gray track in both appearances.
     selection.backgroundColor = KeyboardStyle.auxiliary
     selection.layer.cornerRadius = 19
     selection.layer.shadowColor = UIColor.black.cgColor

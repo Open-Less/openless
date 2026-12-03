@@ -865,9 +865,11 @@ export const de: typeof zhCN = {
       polishFailed: 'Verarbeitung fehlgeschlagen',
       insertFailed: 'Einfügen fehlgeschlagen',
     },
-    audioRetranscribeHint: 'Originalaufnahme gespeichert. Wiedergabe oder erneute Transkription möglich.',
+    audioRetranscribeHint:
+      'Originalaufnahme gespeichert. Wiedergabe oder erneute Transkription möglich.',
     audioPlayableHint: 'Originalaufnahme gespeichert.',
-    audioUnavailableHint: 'Keine nutzbare Aufnahme gespeichert; erneute Transkription nicht möglich.',
+    audioUnavailableHint:
+      'Keine nutzbare Aufnahme gespeichert; erneute Transkription nicht möglich.',
     showRaw: 'Rohtext anzeigen',
     hideRaw: 'Rohtext ausblenden',
     rawLabel: 'Rohtext',
@@ -1043,14 +1045,15 @@ export const de: typeof zhCN = {
       },
       structured: {
         name: 'Strukturiert',
-        desc: 'Strukturiert Programmierfragen, Fehleranalysen und Produktfeedback mit präziser Fachsprache.',
-        sample: '1. Erstes Thema\na. Punkt\nb. Punkt\n2. Zweites Thema\na. Punkt\nb. Punkt',
+        desc: 'Kombiniert vollständige Strukturierung mit KI-Coding-Fokus: korrigiert Fehler und gliedert in klare Überschriften und Nummerierung.',
+        sample:
+          '1. Kernziel und Modulanpassung\n   (a) Ablauf aufteilen...\n   (b) Exakte Parameter wahren...',
       },
       formal: {
         name: 'Formell',
-        desc: 'Passend für E-Mails und den Beruf: vollständiger und professioneller formuliert.',
+        desc: 'Verbindet klare Struktur mit höflichem, gehobenem Geschäftsstil und respektvollen Anredeformen.',
         sample:
-          'Erkennt Begrüßungen und Grußformeln in E-Mails und vermeidet leere Höflichkeitsfloskeln.',
+          'Nutzt respektvolle Sie-Anreden und höfliche Wendungen für klare, würdevolle Berufskommunikation.',
       },
     },
     pack: {

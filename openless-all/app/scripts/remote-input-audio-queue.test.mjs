@@ -210,8 +210,6 @@ async function openRemotePage({
     },
   };
   context.window = context;
-  // Exercise the embedded HTML script too, so a missing template variable cannot
-  // be hidden by setting window properties directly in the test harness.
   const injectedScript = html
     .match(/<script>([\s\S]*?)<\/script>/)[1]
     .replaceAll('%%OL_LANG%%', 'zh-CN')
@@ -264,8 +262,6 @@ async function openRemotePage({
   };
 }
 
-// Exercise the displayed page, not a copied mode resolver: a new phone follows
-// the PC setting, while a mode explicitly saved on that phone takes priority.
 for (const [defaultMode, savedMode, expected] of [
   ['hold', undefined, 'hold'],
   ['toggle', undefined, 'toggle'],
@@ -398,7 +394,6 @@ const acknowledge = (page) =>
     }),
   });
 
-// Screen lock ends a two-minute recording with already-sent frames still before the stop; repeated lifecycle events don't end twice.
 for (const defaultMode of ['toggle', 'hold']) {
   const page = await openRemotePage({ defaultMode });
   assert.equal(page.element('wake-lock-switch').checked, true);

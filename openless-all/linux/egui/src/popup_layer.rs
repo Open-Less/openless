@@ -1,30 +1,4 @@
-//! Native Wayland surface for the recording capsule: `zwlr_layer_shell_v1`.
-//!
-//! The capsule must sit at the bottom centre of the screen and must **never**
-//! take the keyboard — the user is dictating into another window, and a focus
-//! steal would send the insert to the wrong place. `xdg-shell` offers neither an
-//! absolute position nor a focus opt-out, so Wayland-only compositors without
-//! layer-shell do not show the capsule. Compositors that
-//! implement `zwlr_layer_shell_v1` — KWin 6.7+ (verified against
-//! `zwlr_layer_shell_v1` version 5), sway, Hyprland, labwc, … — can host the
-//! capsule natively instead:
-//!
-//! * `Anchor::Bottom` + `margin.bottom` places the pill bottom-centre without
-//!   the client ever knowing the screen size (a surface with only one
-//!   horizontal anchor is centred by the compositor, and the input region stays
-//!   the pill's own box instead of the whole bottom strip),
-//! * `KeyboardInteractivity::None` makes keyboard focus impossible,
-//! * `exclusive_zone(0)` keeps the capsule non-exclusive while asking the
-//!   compositor to respect reserved panel/taskbar space.
-//!
-//! Rendering reuses the popup's existing egui view ([`crate::ui::frontend::popups::dictation_capsule`]):
-//! the runner below owns a Vulkan/WGPU surface and the Wayland event loop, and
-//! asks the caller for one egui frame at a time.
-//!
-//! Everything that can be decided without a compositor lives in pure functions
-//! ([`has_layer_shell`], [`choose_capsule_path`], [`capsule_geometry`],
-//! [`pointer_events`]) so the policy is unit-testable; the I/O half is a thin
-//! shell around them and reports failures as `Err`.
+//! Native Wayland surface for the recording capsule via `zwlr_layer_shell_v1`.
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -41,39 +15,26 @@ use wayland_client::{
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
-/// The layer-shell global this module needs.
 pub const LAYER_SHELL_GLOBAL: &str = "zwlr_layer_shell_v1";
-/// Wayland namespace of the capsule surface (shows up in compositor logs and
-/// `swaymsg -t get_tree`-style tooling).
+/// Wayland namespace of the capsule surface.
 pub const LAYER_NAMESPACE: &str = "openless-capsule";
-/// How long to wait for the first `configure` event before giving up and
-/// falling back to the X11 overlay.
+/// Timeout waiting for the first `configure` event.
 pub const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(3);
-/// Upper bound for one sleep between frames, so protocol events are never
-/// starved even when the view asks for a long pause.
+/// Upper bound for sleep between frames.
 pub const MAX_FRAME_PAUSE: Duration = Duration::from_millis(100);
 
-// ── pure decision core ──────────────────────────────────────────────────────
-
-/// Whether the compositor advertised `zwlr_layer_shell_v1`.
 pub fn has_layer_shell(globals: &[String]) -> bool {
     globals.iter().any(|global| global == LAYER_SHELL_GLOBAL)
 }
 
-/// Whether a Wayland session is present (`WAYLAND_DISPLAY` non-empty).
 pub fn wayland_display_available(display: Option<&str>) -> bool {
     display.is_some_and(|value| !value.trim().is_empty())
 }
 
-/// How the capsule window should be hosted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapsulePath {
-    /// Native layer surface (bottom-centre, keyboard-impossible).
     LayerShell,
-    /// The existing native X11 overlay in [`crate::popup_window`].
     X11Overlay,
-    /// Wayland is active but layer-shell is unavailable. Do not use a focusable
-    /// xdg-shell toplevel or route the surface through XWayland.
     PlainWindow,
 }
 
@@ -100,8 +61,7 @@ pub fn choose_capsule_path(
 /// Environment variable that pins the capsule host for local diagnostics.
 pub const CAPSULE_PATH_ENV: &str = "OPENLESS_CAPSULE_PATH";
 
-/// Parse [`CAPSULE_PATH_ENV`]. Unknown or empty values are ignored so a typo
-/// cannot leave the capsule without a window.
+/// Parses [`CAPSULE_PATH_ENV`], ignoring unknown or empty values.
 pub fn capsule_path_override(value: Option<&str>) -> Option<CapsulePath> {
     match value?.trim().to_ascii_lowercase().as_str() {
         "layer" | "layer-shell" | "layer_shell" => Some(CapsulePath::LayerShell),
@@ -111,12 +71,7 @@ pub fn capsule_path_override(value: Option<&str>) -> Option<CapsulePath> {
     }
 }
 
-/// Whether the compositor offers `zwlr_layer_shell_v1`, memoised: the capsule is
-/// launched once per dictation and probing opens a Wayland connection.
-///
-/// [`CAPSULE_PATH_ENV`] wins over the probe, and both this and
-/// [`detect_capsule_path`] read it, so the parent (which decides the child's
-/// backend) and the child (which decides how to host the window) always agree.
+/// Returns whether the compositor advertises `zwlr_layer_shell_v1` (memoised, respects [`CAPSULE_PATH_ENV`]).
 pub fn layer_shell_available() -> bool {
     static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *CACHE.get_or_init(|| {
@@ -128,10 +83,7 @@ pub fn layer_shell_available() -> bool {
     })
 }
 
-/// Decide how this process should host the capsule: an explicit override wins,
-/// otherwise probe the live session and apply [`choose_capsule_path`]. Never
-/// fails; a missing session, a failed connection or an absent global all end up
-/// on the fallback path.
+/// Selects [`CapsulePath`] from [`CAPSULE_PATH_ENV`] or a live Wayland probe.
 pub fn detect_capsule_path() -> CapsulePath {
     let wayland = std::env::var("WAYLAND_DISPLAY").ok();
     let x11 = std::env::var("DISPLAY").ok();
@@ -160,14 +112,8 @@ pub fn detect_capsule_path() -> CapsulePath {
     choose_capsule_path(None, x11.as_deref(), &[])
 }
 
-/// Interface names the compositor advertises, or an error when there is no
-/// usable Wayland connection.
 fn probe_globals() -> Result<Vec<String>, String> {
     let connection = Connection::connect_to_env().map_err(|error| format!("wayland: {error}"))?;
-    // `registry_queue_init` already round-trips the registry and hands back the
-    // `GlobalList` it collected. Dispatching a second time into our own state
-    // collects nothing (the global events are already consumed), which would
-    // make every compositor look like it lacks layer-shell.
     let (globals, _queue) = registry_queue_init::<LayerState>(&connection)
         .map_err(|error| format!("wayland registry: {error}"))?;
     Ok(globals
@@ -175,8 +121,7 @@ fn probe_globals() -> Result<Vec<String>, String> {
         .with_list(|list| list.iter().map(|global| global.interface.clone()).collect()))
 }
 
-/// Layer-surface geometry: the surface is a fixed-size child of the compositor,
-/// so only the size and the bottom margin matter.
+/// Layer-surface size and bottom margin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CapsuleGeometry {
     pub width: u32,
@@ -185,20 +130,15 @@ pub struct CapsuleGeometry {
 }
 
 impl CapsuleGeometry {
-    /// The buffer size the compositor is asked for. Zero would be rejected by
-    /// the protocol, so both axes clamp to at least one pixel.
     pub fn buffer_size(self) -> (u32, u32) {
         (self.width.max(1), self.height.max(1))
     }
 
-    /// egui viewport for one frame, matching the requested buffer size.
     pub fn rect(self) -> egui::Rect {
         let (width, height) = self.buffer_size();
         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, height as f32))
     }
 
-    /// Ignore a compositor-suggested size of zero (the protocol allows it while
-    /// the surface is still unconfigured) and otherwise follow the compositor.
     pub fn rect_for_configure(self, configure: (u32, u32)) -> egui::Rect {
         let (width, height) = match configure {
             (0, _) | (_, 0) => self.buffer_size(),
@@ -208,7 +148,6 @@ impl CapsuleGeometry {
     }
 }
 
-/// Capsule geometry from the shared window-size constants.
 pub fn capsule_geometry(width: u32, height: u32, bottom_gap: i32) -> CapsuleGeometry {
     CapsuleGeometry {
         width: width.max(1),
@@ -217,8 +156,7 @@ pub fn capsule_geometry(width: u32, height: u32, bottom_gap: i32) -> CapsuleGeom
     }
 }
 
-/// Translate pointer samples into egui events. Pure so the mapping is testable
-/// without a compositor; `pressed` carries the button state at that point.
+/// Translates pointer samples into egui events.
 pub fn pointer_events(
     position: Option<egui::Pos2>,
     buttons: &[(egui::Pos2, egui::PointerButton, bool)],
@@ -242,33 +180,21 @@ pub fn pointer_events(
     events
 }
 
-/// One frame produced by the caller: the egui output plus the loop's control
-/// flow.
+/// Frame output and loop control returned by the caller.
 pub struct LayerFrame {
-    /// Result of `egui::Context::run` for this frame.
     pub output: egui::FullOutput,
-    /// Ask the runner to stop (host requested shutdown, or the user pressed
-    /// cancel / confirm).
     pub exit: bool,
-    /// When to draw the next frame.
     pub repaint_after: Duration,
     pub capsule_layout: Option<(CapsuleGeometry, bool)>,
 }
 
-// ── compositor probe ────────────────────────────────────────────────────────
-
-/// Ask the running compositor whether it implements `zwlr_layer_shell_v1`.
-///
-/// Returns `false` (never an error) when there is no Wayland session, when the
-/// connection fails, or when the global is missing — the caller then falls back.
+/// Probes whether the compositor implements `zwlr_layer_shell_v1`, returning `false` on failure.
 pub fn probe_layer_shell(wayland_display: Option<&str>) -> bool {
     if !wayland_display_available(wayland_display) {
         return false;
     }
     probe_globals().is_ok_and(|globals| has_layer_shell(&globals))
 }
-
-// ── wayland state ───────────────────────────────────────────────────────────
 
 /// Everything the capsule surface needs from the compositor, plus the pointer
 /// events collected between frames.
@@ -281,8 +207,6 @@ struct LayerState {
     touch: Option<wl_touch::WlTouch>,
     touch_input: TouchInput,
     pointer_position: Option<egui::Pos2>,
-    /// Set when the pointer actually moved (or entered) since the last frame, so
-    /// a stationary pointer does not emit a motion event every frame.
     pointer_moved: bool,
     pressed: Vec<(egui::Pos2, egui::PointerButton, bool)>,
     pointer_left: bool,
@@ -291,15 +215,12 @@ struct LayerState {
 }
 
 impl LayerState {
-    /// Take the pointer events collected since the last frame.
     fn take_input(&mut self, rect: egui::Rect) -> egui::RawInput {
         let events = pointer_events(
             None,
             &std::mem::take(&mut self.pressed),
             std::mem::take(&mut self.pointer_left),
         );
-        // PointerMoved must lead so egui's interaction position is current
-        // before the button events are applied.
         let mut all = Vec::with_capacity(events.len() + 1);
         if std::mem::take(&mut self.pointer_moved) {
             if let Some(position) = self.pointer_position {
@@ -317,8 +238,7 @@ impl LayerState {
     }
 }
 
-/// Native touchscreen contacts also need pointer emulation for egui buttons,
-/// just as egui-winit does. Do not promote another finger during a gesture.
+/// Single-finger touch-to-pointer emulation for egui buttons.
 #[derive(Default)]
 struct TouchInput {
     contacts: BTreeMap<i32, egui::Pos2>,
@@ -348,8 +268,6 @@ impl TouchInput {
 
     fn cancel_pointer(&mut self) {
         if self.primary.take().is_some() {
-            // PointerGone alone leaves egui's button held. Move off-surface
-            // before releasing, so cancellation cannot become a button click.
             let outside = egui::pos2(-100_000.0, -100_000.0);
             self.events.push(egui::Event::PointerMoved(outside));
             self.button(outside, false);
@@ -369,7 +287,6 @@ impl TouchInput {
             self.events.push(egui::Event::PointerMoved(pos));
             self.button(pos, true);
         } else {
-            // Multi-finger gestures must not accidentally stop dictation.
             self.cancel_pointer();
         }
     }
@@ -435,8 +352,6 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for LayerState {
             "wl_compositor" => {
                 state.compositor = Some(registry.bind(name, version.min(4), qh, ()));
             }
-            // Layer shell is at version 4 in the widest-deployed compositors and
-            // 5 in KWin 6.7; everything this module sets exists since version 1.
             LAYER_SHELL_GLOBAL => {
                 state.layer_shell = Some(registry.bind(name, version.min(4), qh, ()));
             }
@@ -595,8 +510,6 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for LayerState {
     }
 }
 
-// ── Vulkan/WGPU plumbing ────────────────────────────────────────────────────
-
 fn capsule_alpha_mode(
     supported: &[eframe::egui_wgpu::wgpu::CompositeAlphaMode],
 ) -> Result<eframe::egui_wgpu::wgpu::CompositeAlphaMode, String> {
@@ -645,9 +558,6 @@ impl WgpuSurface {
             backend_options: Default::default(),
             display: None,
         });
-        // The Wayland connection and wl_surface are owned by run_layer_capsule
-        // and outlive this surface. RawHandle is therefore the correct unsafe
-        // constructor: no legacy graphics context is created or retained.
         let surface = unsafe {
             instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
                 raw_display_handle: Some(raw_display),
@@ -673,11 +583,7 @@ impl WgpuSurface {
         let mut config = surface
             .get_default_config(&adapter, size.0.max(1), size.1.max(1))
             .ok_or("Wayland surface has no Vulkan format")?;
-        // Auto may select Opaque: clearing to transparent would then present
-        // a black rectangle. Both egui and Siri output premultiplied alpha.
         config.alpha_mode = capsule_alpha_mode(&surface.get_capabilities(&adapter).alpha_modes)?;
-        // Zero-delay animation requests are paced by the compositor, never an
-        // immediate/mailbox swapchain followed by an unrelated fixed timer.
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&device, &config);
         let format = config.format;
@@ -714,8 +620,6 @@ impl WgpuSurface {
             self.config.height = height;
             self.surface.configure(&self.device, &self.config);
         }
-        // Texture deltas are incremental (not re-sent next frame). Upload them
-        // even if surface acquisition times out, so fonts/icons aren't lost.
         for (id, deltas) in &textures_delta.set {
             for delta in deltas {
                 self.renderer
@@ -781,7 +685,6 @@ impl WgpuSurface {
         }
         self.queue.submit(callbacks);
         self.queue.submit(std::iter::once(encoder.finish()));
-        // In wgpu 30 presentation belongs to the queue, not SurfaceTexture.
         self.queue.present(output);
         for id in &textures_delta.free {
             self.renderer.free_texture(id);
@@ -802,8 +705,6 @@ fn frame_pause(frame: &LayerFrame, spent: Duration, presented: bool) -> Duration
             root.repaint_delay.min(frame.repaint_after)
         });
     let interval = if !presented && requested.is_zero() {
-        // Occluded surfaces can return immediately without FIFO backpressure.
-        // Keep pumping IPC/input, but do not spin a hidden animation at full CPU.
         Duration::from_millis(16)
     } else {
         requested
@@ -811,24 +712,7 @@ fn frame_pause(frame: &LayerFrame, spent: Duration, presented: bool) -> Duration
     interval.min(MAX_FRAME_PAUSE).saturating_sub(spent)
 }
 
-// ── runner ──────────────────────────────────────────────────────────────────
-
-/// Host the capsule on a `wlr-layer-shell` surface until `frame` asks to exit or
-/// the compositor closes it.
-///
-/// Fails (with a human-readable reason) when there is no Wayland session, the
-/// compositor lacks the protocol, the configure never arrives, or Vulkan/WGPU could not
-/// be initialised — the caller then uses the X11 overlay instead. The renderer is
-/// created here; the caller installs fonts/visuals on the first frame (egui's
-/// built-in fonts are enough for the pill, but a host font setup should run
-/// once).
-/// Bind the registry objects this module needs from the list
-/// `registry_queue_init` collected.
-///
-/// The global events are consumed during `registry_queue_init`, so a later
-/// `roundtrip` into our own state never sees them: binding through the returned
-/// `GlobalList` is the only way the compositor, layer-shell and seat objects
-/// exist at all.
+/// Bind compositor, layer-shell, and seat globals from `GlobalList`.
 fn bind_globals(
     globals: &wayland_client::globals::GlobalList,
     qh: &QueueHandle<LayerState>,
@@ -840,8 +724,6 @@ fn bind_globals(
             "wl_compositor" => {
                 state.compositor = Some(registry.bind(global.name, global.version.min(4), qh, ()));
             }
-            // Layer shell is at version 4 in the widest-deployed compositors and
-            // 5 in KWin 6.7; everything this module sets exists since version 1.
             LAYER_SHELL_GLOBAL => {
                 state.layer_shell = Some(registry.bind(global.name, global.version.min(4), qh, ()));
             }
@@ -863,7 +745,6 @@ where
         .map_err(|error| format!("wayland registry: {error}"))?;
     let qh = queue.handle();
     let mut state = bind_globals(&globals, &qh);
-    // One roundtrip so the seat capabilities arrive and the pointer exists.
     queue
         .roundtrip(&mut state)
         .map_err(|error| format!("wayland roundtrip: {error}"))?;
@@ -880,7 +761,6 @@ where
     let layer_surface = layer_shell.get_layer_surface(
         &wl_surface,
         None,
-        // Stay below true overlay surfaces such as desktop panels.
         zwlr_layer_shell_v1::Layer::Top,
         LAYER_NAMESPACE.to_string(),
         &qh,
@@ -889,12 +769,8 @@ where
     let (width, height) = geometry.buffer_size();
     layer_surface.set_size(width, height);
     let _ = (width, height);
-    // Bottom only: a single horizontal anchor leaves the surface centred while
-    // keeping the input region at the pill instead of the whole bottom strip.
     layer_surface.set_anchor(zwlr_layer_surface_v1::Anchor::Bottom);
     layer_surface.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
-    // Zero does not reserve extra space, but keeps placement inside the
-    // compositor's usable area. -1 explicitly allows overlap with panels.
     layer_surface.set_exclusive_zone(0);
     layer_surface.set_margin(0, 0, geometry.bottom_gap, 0);
     wl_surface.commit();
@@ -912,9 +788,6 @@ where
             .map_err(|error| format!("wayland dispatch: {error}"))?;
     }
 
-    // Milestone lines for real-machine verification: they land on the popup
-    // process' inherited stderr (terminal or journal), since the popup installs
-    // no logger of its own.
     let (configured_width, configured_height) = state.configure.unwrap_or((width, height));
     eprintln!(
         "OpenLess capsule: layer surface configured {configured_width}x{configured_height} \
@@ -924,7 +797,6 @@ where
     let mut renderer = WgpuSurface::new(&connection, &wl_surface, geometry.buffer_size())?;
     eprintln!("OpenLess capsule: Vulkan/WGPU ready on the layer surface");
     let context = egui::Context::default();
-    // This layer surface is single-sample; feather egui geometry instead.
     context.tessellation_options_mut(|options| {
         options.feathering = true;
         options.feathering_size_in_pixels = 1.0;
@@ -936,8 +808,6 @@ where
 
     loop {
         let frame_started = Instant::now();
-        // dispatch_pending alone never reads the display socket. Without this,
-        // pointer events arriving after initial configure cannot reach egui.
         if let Some(reader) = queue.prepare_read() {
             let mut fd = libc::pollfd {
                 fd: reader.connection_fd().as_raw_fd(),
@@ -1043,17 +913,14 @@ mod tests {
             choose_capsule_path(Some("wayland-0"), Some(":0"), &advertised),
             CapsulePath::LayerShell
         );
-        // Wayland without layer-shell must not use the XWayland display.
         assert_eq!(
             choose_capsule_path(Some("wayland-0"), Some(":0"), &globals(&["wl_compositor"])),
             CapsulePath::PlainWindow
         );
-        // Wayland session without XWayland and without layer-shell.
         assert_eq!(
             choose_capsule_path(Some("wayland-0"), None, &globals(&["wl_compositor"])),
             CapsulePath::PlainWindow
         );
-        // Pure X11 session.
         assert_eq!(
             choose_capsule_path(None, Some(":0"), &globals(&[LAYER_SHELL_GLOBAL])),
             CapsulePath::X11Overlay
@@ -1068,9 +935,6 @@ mod tests {
         assert!(wayland_display_available(Some("wayland-0")));
     }
 
-    /// 真机验证用：在一台真的连着合成器的机器上跑
-    /// `cargo test -p openless-linux-egui -- --ignored --nocapture capsule_decision`
-    /// 就能看到这台机器实际会走哪条路径。
     #[test]
     #[ignore = "requires a live Wayland / X11 session"]
     fn capsule_decision_on_this_machine() {
@@ -1115,15 +979,11 @@ mod tests {
             capsule_path_override(Some("plain")),
             Some(CapsulePath::PlainWindow)
         );
-        // A typo must never take the capsule off every path.
         assert_eq!(capsule_path_override(Some("")), None);
         assert_eq!(capsule_path_override(Some("layerish")), None);
         assert_eq!(capsule_path_override(None), None);
     }
 
-    /// The parent picks the child's backend from the same override the child
-    /// uses to pick its window, so the two can never disagree: an override of
-    /// `layer` is the only one that must keep the Wayland connection alive.
     #[test]
     fn the_override_keeps_the_parent_and_child_in_agreement() {
         for (value, layer_shell, path) in [
@@ -1133,9 +993,7 @@ mod tests {
         ] {
             let forced = capsule_path_override(Some(value));
             assert_eq!(forced, Some(path), "override {value}");
-            // What `layer_shell_available` returns for that override…
             assert_eq!(forced == Some(CapsulePath::LayerShell), layer_shell);
-            // …and what the child derives from the same value.
             assert_eq!(forced, Some(path));
         }
     }
@@ -1175,7 +1033,6 @@ mod tests {
             geometry.rect_for_configure((0, 0)).size(),
             egui::vec2(200.0, 100.0)
         );
-        // A compositor that resizes the surface wins once it reports pixels.
         assert_eq!(
             geometry.rect_for_configure((240, 120)).size(),
             egui::vec2(240.0, 120.0)
@@ -1345,7 +1202,6 @@ mod tests {
         let input = state.take_input(rect);
         assert_eq!(input.screen_rect, Some(rect));
         assert_eq!(input.events.len(), 2);
-        // Drained: the next frame starts clean.
         let next = state.take_input(rect);
         assert!(next.events.is_empty());
     }

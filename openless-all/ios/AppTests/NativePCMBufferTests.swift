@@ -6,8 +6,6 @@ nonisolated struct NativePCMBufferTests {
   @Test func backgroundBurstAndDrainedTailAreAvailableWithoutMainQueueDelivery() throws {
     let buffer = NativePCMBuffer(capacity: 4096)
     try buffer.begin(id: "recording")
-    // More callbacks than the UI delivery queue can hold. The callback queue
-    // completes while the caller is blocked, without pumping the main run loop.
     let expected = Data((0..<128).map(UInt8.init))
     DispatchQueue(label: "native-pcm-test").sync {
       for byte in expected {

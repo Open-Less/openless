@@ -1,5 +1,3 @@
-//! Main-App account controls. Never opt iOS into Core's full-snapshot E2EE
-//! service: it currently includes documents outside the approved mobile scope.
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -64,8 +62,6 @@ struct State {
 pub(crate) struct AccountSync {
     marketplace: Arc<dyn MarketplaceApi>,
     credentials: Arc<dyn CredentialStore>,
-    // Serialize begin/poll/cancel/logout through credential persistence. A late
-    // poll cannot publish or re-save a token after a successful sign-out.
     state: Mutex<State>,
 }
 
@@ -156,8 +152,6 @@ impl AccountSync {
 
     pub(crate) async fn execute(&self, request: Value) -> Result<Value, BackendError> {
         let command: AccountSyncCommand = serde_json::from_value(request).map_err(|_| invalid())?;
-        // Reject unsupported sync operations before credentials, network, local
-        // capture, recovery, or any write. This is a policy barrier, not a toggle.
         if !matches!(
             command,
             AccountSyncCommand::Status { .. }
@@ -185,8 +179,6 @@ impl AccountSync {
                     .start_device_flow()
                     .await
                     .map_err(auth_failed)?;
-                // Core only guarantees HTTPS. Do not let server-supplied URLs
-                // turn the native browser action into an arbitrary navigation.
                 if session_id(&flow.flow_id).is_err()
                     || flow.verification_uri != "https://github.com/login/device"
                     || flow.user_code.is_empty()
@@ -263,8 +255,6 @@ impl AccountSync {
                         state.verified = Some(VerifiedLogin { login, token });
                         Ok(json!({"status":"signed_in","state":self.status(&mut state).await?}))
                     }
-                    // Core's Error message may contain an OAuth server body.
-                    // Never expose or classify by free-form upstream text.
                     OAuthPollResult::Error { .. } => {
                         state.flow = None;
                         Err(failure(
@@ -290,7 +280,6 @@ impl AccountSync {
             AccountSyncCommand::SignOut {} => {
                 state.flow = None;
                 state.verified = None;
-                // Attempt both even if cancellation fails. Never clear domain data.
                 let cancelled = self.marketplace.cancel_device_flow(None).await;
                 let logged_out = self.marketplace.logout().await;
                 logged_out.map_err(auth_failed)?;

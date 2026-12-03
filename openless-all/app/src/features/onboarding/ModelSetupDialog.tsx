@@ -18,8 +18,6 @@ const OmniChannelSection = lazy(() =>
   })),
 );
 
-/** A bounded setup workspace: list and editor share this dialog's frame, while
- * the underlying guide retains its step, focus position and unsaved choices. */
 export function ModelSetupDialog({
   open,
   kind,

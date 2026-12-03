@@ -1,6 +1,3 @@
-// Services → Network: global system proxy toggle (issue #869).
-// When off, all reqwest requests connect directly — suited to lower-latency direct access for domestic models;
-// realtime voice streams (WebSocket) and Less Computer subprocesses are unaffected by this toggle.
 import { useTranslation } from 'react-i18next';
 import { useHotkeySettings } from '../../../data/preferences';
 import { Card } from '../../../ui/layout/Card';

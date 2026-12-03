@@ -1,5 +1,4 @@
-//! iOS generic-password vault. The entire document (including directory metadata)
-//! lives in SecItem, never in the preferences/data directory.
+//! iOS SecItem generic-password credential vault.
 use super::*;
 use openless_core::credentials::*;
 use openless_core::provider_rules::{self, CredentialConfiguration};
@@ -22,7 +21,7 @@ impl VaultStorage for KeychainStorage {
             &self.account,
         ) {
             Ok(bytes) => Ok(Some(bytes)),
-            Err(err) if err.code() == -25300 => Ok(None), // errSecItemNotFound only
+            Err(err) if err.code() == -25300 => Ok(None),
             Err(_) => Err(error(
                 BackendErrorCode::Platform,
                 "credential Keychain read failed",
@@ -116,8 +115,6 @@ pub(crate) struct IosCredentialStore {
 impl IosCredentialStore {
     #[cfg(not(test))]
     pub fn keychain(developer_mode: bool) -> Result<Self, BackendError> {
-        // App sandbox paths can change on reinstall. The OS already scopes
-        // this item to the app; mode names are stable across app reloads.
         let account = if developer_mode { "developer" } else { "standard" }.into();
         Self::open(Arc::new(KeychainStorage { account }))
     }
@@ -226,8 +223,6 @@ impl CredentialStore for IosCredentialStore {
         mut key: CredentialKey,
     ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
         let doc = self.vault.document.lock().unwrap();
-        // Core's Omni context asks for an unscoped model; engines/services ask
-        // for a provider-scoped key. Resolve both through the same active slot.
         if key.provider_id.is_none() {
             let slot = match key.namespace {
                 CredentialNamespace::Asr => Some(ProviderSlot::Asr),

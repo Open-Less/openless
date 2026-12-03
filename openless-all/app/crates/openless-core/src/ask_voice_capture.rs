@@ -117,7 +117,6 @@ impl OpenLessBackend {
         })
     }
 
-    /// Only ASR/Omni transcription uses this context; no editor, chat, or model history is input.
     pub async fn start_ask_voice(
         &self,
         reservation: &Reservation,

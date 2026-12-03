@@ -1,5 +1,4 @@
-//! Supplied-text-only selection port: Core builds the existing selection prompt
-//! and returns its preview. This port cannot capture or replace foreground text.
+//! Supplied-text-only selection port returning Core-built previews.
 use super::*;
 use openless_core::domains::{SelectionCapture, SelectionRuntimeAdapter};
 
@@ -10,9 +9,6 @@ impl SelectionRuntimeAdapter for SuppliedTextRuntime {
         _session: SessionId,
         _text: String,
     ) -> BoxFuture<'static, Result<Option<u64>, BackendError>> {
-        // This port only previews explicitly supplied app text. It cannot capture
-        // or overwrite an external selection, and iOS promises no automatic
-        // clipboard access. Core still saves the complete input in history.
         Box::pin(async { Ok(None) })
     }
     fn capture(
@@ -67,7 +63,6 @@ pub(crate) struct SelectionPreviewActions;
 impl HostActions for SelectionPreviewActions {
     fn request(&self, action: HostAction) -> Result<(), BackendError> {
         match action {
-            // The controlResult carries the preview; no desktop window exists.
             HostAction::ShowSelectionPreview
             | HostAction::HideSelectionPreview
             | HostAction::ShowDictationFeedback

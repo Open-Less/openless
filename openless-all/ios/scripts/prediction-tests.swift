@@ -26,7 +26,6 @@ struct PredictionTests {
     precondition(engine.chineseCandidates(before: "我说你好").first == "吗")
     precondition(engine.chineseCandidates(before: "你好 ").isEmpty)
     precondition(engine.chineseCandidates(before: "你好。").isEmpty)
-    // A candidate must append just the remaining suffix, never duplicate input.
     let phrase = "你好" + engine.chineseCandidates(before: "你好")[0]
     precondition(phrase == "你好吗")
     let fallback = KeyboardPredictionEngine(url: nil)

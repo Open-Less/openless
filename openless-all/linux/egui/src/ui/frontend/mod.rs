@@ -24,42 +24,21 @@ use eframe::egui;
 use openless_linux_egui::tr_l10n;
 use view_model::{FrontendAction, FrontendViewModel, Page};
 
-/// Re-export the theme module from the parent ui module.
 pub use super::theme;
 
-/// Render the complete egui frontend for one frame. This is the single entry
-/// point called from `OpenLessEguiApp::update`. It replaces the old
-/// `shell::titlebar` + `shell::sidebar` + `shell::content_panel` calls.
-///
-/// The frontend is a pure function of `ctx` and `vm` — it reads display state
-/// from the view model and pushes user actions into the `actions` vec. The host
-/// drains actions after this call and dispatches them to existing Core/backend
-/// methods.
+/// Render the complete egui frontend for one frame from `vm` and collect `actions`.
 pub fn render(ctx: &egui::Context, vm: &mut FrontendViewModel, actions: &mut Vec<FrontendAction>) {
-    // Paint the rounded window surface and body canvas.
     layout::paint_window_background(ctx);
 
-    // Titlebar with window controls.
     layout::titlebar(ctx, actions);
 
-    // Sidebar with navigation.
     layout::sidebar(ctx, vm, actions);
 
-    // Resize handles for borderless window.
     layout::resize_handles(ctx);
 
-    // Content area.
     layout::content_panel(ctx, |ui| {
         let body = layout::body_rect(ctx);
 
-        // The Overview dashboard is a single-screen fixed page: it fills the
-        // height the shell gives it and manages its own internal scrolling, so
-        // it must not be wrapped in the shared page scroll area. Same for the
-        // style page (full-height card) and history (two independent columns).
-        //
-        // These are *branching* arms rather than early returns: the settings
-        // overlay below has to be painted on every page, and an early return
-        // used to skip it (设置按钮在概览/风格/历史页点了没反应).
         match vm.active_page {
             Page::Overview => overview::page(ui, vm, actions),
             Page::Style => style::page(ui, vm, actions),
@@ -67,13 +46,7 @@ pub fn render(ctx: &egui::Context, vm: &mut FrontendViewModel, actions: &mut Vec
             Page::QuickNote => history::page(ui, vm, actions, true),
             Page::Vocab => vocab::page(ui, vm, actions),
             page => {
-                // Bound the viewport to the current window, not the previous
-                // frame's content size: after shrinking a large window the
-                // translation guide must remain reachable by scrolling.
                 let scroll_output = egui::ScrollArea::vertical()
-                    // Each page owns its own scroll position. Sharing one id
-                    // with other pages let a prior tab leave Translation at an
-                    // unexpected offset after switching or resizing.
                     .id_salt(("openless-main-scroll", page))
                     .max_height(
                         (body.height() - layout::PAGE_TOP_PADDING - layout::PAGE_BOTTOM_PADDING)
@@ -81,8 +54,6 @@ pub fn render(ctx: &egui::Context, vm: &mut FrontendViewModel, actions: &mut Vec
                     )
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        // 阅读宽度（外观 → 排版）：Tauri 用 `--ol-reading-width`
-                        // 限制内容列，这里等价地把滚动内容收窄并居中。
                         let content_width =
                             openless_linux_egui::typography::load().width.max_width();
                         if ui.available_width() > content_width {
@@ -115,11 +86,8 @@ pub fn render(ctx: &egui::Context, vm: &mut FrontendViewModel, actions: &mut Vec
             }
         }
 
-        // Settings overlay (rendered on top of everything).
         if vm.settings_open {
             settings::settings_page(ctx, vm, actions, body);
-            // 云同步的模态框必须在设置卡片之后创建：同层 Area 后创建的在上，
-            // 否则点「恢复/改密码」弹出的对话框会被设置面板盖住。
             cloud_sync::cloud_sync_overlay(ctx, body, vm, actions);
         } else if vm.settings_saving || vm.settings_save_error.is_some() {
             egui::Area::new(egui::Id::unique("preference-save-state"))
@@ -134,9 +102,6 @@ pub fn render(ctx: &egui::Context, vm: &mut FrontendViewModel, actions: &mut Vec
         }
     });
 
-    // 快捷键录制中：「点别处」＝取消（Tauri 的 Popover 点外部关闭）。
-    // 录制面板在 `recording_panel` 里把自己的矩形记进 memory，这里只负责判定。
-    // 进入录制的那一帧就是按下鼠标的那一帧，所以先"武装"一帧再开始判外点。
     if vm.shortcut_recording.is_some() {
         let id = egui::Id::unique("openless-shortcut-recording");
         let state = ctx.data(|data| data.get_temp::<(egui::Rect, bool)>(id));
@@ -158,7 +123,6 @@ pub fn render(ctx: &egui::Context, vm: &mut FrontendViewModel, actions: &mut Vec
             }
         }
     } else {
-        // 录制结束后清掉陈旧矩形，避免下次录制首帧读到旧位置。
         ctx.data_mut(|data| {
             data.remove::<(egui::Rect, bool)>(egui::Id::unique("openless-shortcut-recording"))
         });
@@ -169,7 +133,6 @@ pub fn render(ctx: &egui::Context, vm: &mut FrontendViewModel, actions: &mut Vec
     }
 }
 
-/// Body of one non-overlay page: everything that scrolls inside the main area.
 fn page_content(
     ui: &mut egui::Ui,
     vm: &mut FrontendViewModel,
@@ -188,7 +151,6 @@ fn page_content(
         | Page::Style
         | Page::Vocab
         | Page::Settings => {
-            // Handled above or via the settings overlay.
         }
     }
 }
@@ -248,10 +210,7 @@ fn runtime_warning_overlay(
         });
 }
 
-/// egui 0.36 起 `FullOutput` 里的 `TexturesDelta` 必须被消费，未应用就 drop 会
-/// panic（epaint 的 Drop 守卫："Dropped TexturesDelta with N unapplied deltas"）。
-/// 生产路径由渲染器消费（`popup_layer.rs` 交给 painter / eframe 自己处理），
-/// 无头测试里没有渲染器，这里清掉即可。
+/// 运行一帧测试渲染并清空 `TexturesDelta`。
 #[cfg(test)]
 pub(crate) fn run_pass(
     ctx: &egui::Context,
@@ -263,7 +222,6 @@ pub(crate) fn run_pass(
     output
 }
 
-/// 同上，用于 `begin_pass` / `end_pass` 形态的测试。
 #[cfg(test)]
 pub(crate) fn end_pass(ctx: &egui::Context) -> egui::FullOutput {
     let mut output = ctx.end_pass();
@@ -409,8 +367,6 @@ mod tests {
             let _ = crate::ui::frontend::end_pass(&ctx);
         }
 
-        // One more pass whose painted text we inspect: this is the end-to-end
-        // check that the localized dashboard chrome actually reaches the painter.
         ctx.begin_pass(egui::RawInput {
             screen_rect: Some(viewport()),
             ..Default::default()
@@ -419,9 +375,6 @@ mod tests {
         render(&ctx, &mut vm, &mut actions);
         let output = crate::ui::frontend::end_pass(&ctx);
         let painted = painted_text(&output);
-        // Expected labels are read back from the catalog so the test cannot
-        // drift from the keys the page actually uses (and stays free of raw
-        // CJK literals, as the localization contract requires).
         for key in [
             "overview.title",
             "overview.refresh",
@@ -468,8 +421,6 @@ mod tests {
         assert!(heatmap.bottom() <= content_bottom + 0.5,
             "heatmap must not be obscured by the white bottom gutter: {heatmap:?}, content bottom={content_bottom}");
 
-        // With a pending provider the cards need more than the old fixed 600px
-        // cutoff. The yearly activity must remain reachable at this height.
         vm.overview.as_mut().unwrap().asr_configured = false;
         ctx.begin_pass(egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -578,9 +529,7 @@ mod tests {
             "common.refresh",
             "common.clear",
             "history.step_asr",
-            // 润色信息现在挂在润色卡片胶囊上（「润色 · 风格」）。
             "history.step_polish",
-            // 默认只看润色结果：原文靠这个开关展开。
             "history.show_raw",
             "common.copy",
         ] {
@@ -590,7 +539,6 @@ mod tests {
                 "expected the history page to paint {key} ({expected:?})"
             );
         }
-        // 菜单默认收起：导出/重新转录/删除都在「…」浮层里，不该直接出现在页面上。
         for key in [
             "history.play",
             "history.export",
@@ -603,7 +551,6 @@ mod tests {
                 "the collapsed action menu must not paint {key} ({unexpected:?})"
             );
         }
-        // 步骤区按上游只保留识别/润色两步，插入行（字数/热词）已经不在详情区。
         assert!(
             !painted.contains(tr("history.step_insert")),
             "the insert step row must be gone"
@@ -611,11 +558,9 @@ mod tests {
         let placeholder =
             openless_linux_egui::fmt_l10n(zh, "history.search_placeholder", &[&"Ctrl+K"]);
         assert!(painted.contains(&placeholder), "expected {placeholder:?}");
-        // The detail panel shows the ASR step and its millisecond timing.
         let ms = openless_linux_egui::fmt_l10n(zh, "dur.ms", &[&465]);
         assert!(painted.contains(&ms), "expected {ms:?}");
 
-        // Confirm dialog renders on top when a destructive action is pending.
         vm.history_confirm = Some(super::view_model::HistoryConfirm::Clear);
         ctx.begin_pass(egui::RawInput {
             screen_rect: Some(viewport()),
@@ -644,14 +589,8 @@ mod tests {
 
     #[test]
     fn text_inputs_keep_and_show_what_the_user_types() {
-        // Two separate regressions live here:
-        //  * the marketplace search bound a local clone, so the host never wrote
-        //    the field back and every keystroke vanished on the next frame;
-        //  * the settings text rows were re-hydrated from preferences every
-        //    frame, so editing them snapped back to the stored value.
         let zh = openless_linux_egui::Lang::ZhCn;
 
-        // 1) marketplace search
         let ctx = egui::Context::default();
         let mut vm = FrontendViewModel {
             lang: zh,
@@ -659,7 +598,6 @@ mod tests {
             ..Default::default()
         };
         let id = egui::Id::unique("openless-marketplace-search");
-        // warm up: egui needs a frame before the widget exists / accepts focus
         for _ in 0..3 {
             ctx.begin_pass(egui::RawInput {
                 screen_rect: Some(viewport()),
@@ -685,7 +623,6 @@ mod tests {
             "the marketplace search field must keep typed characters"
         );
 
-        // 2) settings text row (历史条数上限 lives in 权限与数据 → 数据存储)
         let ctx = egui::Context::default();
         let mut vm = FrontendViewModel {
             lang: zh,
@@ -697,8 +634,6 @@ mod tests {
         let label =
             openless_linux_egui::tr_l10n(zh, "settings.recording.history_max_entries_label");
         let id = egui::Id::unique(("openless-settings-text", label));
-        // 权限卡现在排在数据卡之前（与 Tauri 同序），留存输入框落到首屏之外。
-        // 这个用例验证的是「输入不丢字」，与首屏布局无关，所以放大视口。
         let tall = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1240.0, 1600.0));
         for _ in 0..2 {
             ctx.begin_pass(egui::RawInput {
@@ -730,9 +665,6 @@ mod tests {
             "the typed value must actually be painted"
         );
 
-        // 3) 渠道编辑器（右栏覆盖）里的「渠道名称」输入框：输入立刻推
-        //    `SettingsProviderField`，宿主写回草稿并自动保存；这里按宿主的行为把
-        //    动作回灌到 VM，验证字段吃字、并且画得出来。
         let ctx = egui::Context::default();
         let mut vm = FrontendViewModel {
             lang: zh,
@@ -769,7 +701,6 @@ mod tests {
             }),
             ..Default::default()
         };
-        // 字段缓冲的键含渠道 id（不同渠道的同一字段互不串味）。
         let id = egui::Id::unique((
             "openless-settings-provider-field",
             "channel",
@@ -795,7 +726,6 @@ mod tests {
             let mut actions = Vec::new();
             render(&ctx, &mut vm, &mut actions);
             painted = painted_text(&crate::ui::frontend::end_pass(&ctx));
-            // 宿主行为：把字段写回草稿（自动保存只负责落盘，不改草稿值）。
             for action in actions {
                 if let super::view_model::FrontendAction::SettingsProviderField(
                     super::view_model::SettingsProviderField::Name,
@@ -821,9 +751,6 @@ mod tests {
         );
     }
 
-    /// 回归：渠道编辑器只能盖住「AI 服务与模型」这一页的右栏。以前只要
-    /// `provider_editor` 有值就整栏覆盖，用户一进设置只看得到模型编辑器，
-    /// 其它设置页全都改不了。
     #[test]
     fn the_channel_editor_never_covers_other_settings_sections() {
         let ctx = egui::Context::default();
@@ -892,9 +819,6 @@ mod tests {
 
     #[test]
     fn sidebar_settings_row_stays_reachable_in_a_short_window() {
-        // Regression: the sidebar painted against `ui.max_rect()` (the whole
-        // screen), so the rounded bottom-left corner and the pinned settings row
-        // both landed off-window in a short window.
         let small = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 520.0));
         let ctx = egui::Context::default();
         let mut vm = FrontendViewModel {
@@ -932,7 +856,6 @@ mod tests {
         );
     }
 
-    /// Render two frames so layout and text are settled.
     fn painted_settings_lines(
         section: super::view_model::SettingsSection,
         vm: &mut FrontendViewModel,
@@ -959,7 +882,6 @@ mod tests {
         lines
     }
 
-    /// The pipeline selector remains available in both modes, matching Tauri.
     #[test]
     fn the_pipeline_mode_row_is_available_in_both_modes() {
         let zh = openless_linux_egui::Lang::ZhCn;
@@ -986,9 +908,6 @@ mod tests {
         }
     }
 
-    /// 渠道卡片的状态块（Tauri `ChannelTestStatus`）：失败的渠道要给出错误、
-    /// 「不会自动停用」的说明、多久以前，以及超过 24 小时的过期提示；有结果
-    /// 时验证按钮变成「重新验证」。
     #[test]
     fn a_failed_channel_card_explains_the_failure_and_the_stale_result() {
         let zh = openless_linux_egui::Lang::ZhCn;
@@ -1004,7 +923,6 @@ mod tests {
                 last_ok: Some(false),
                 last_error: Some("-401".into()),
                 last_latency_ms: None,
-                // 25 小时前：既要有「1 天前」，也要有过期提示。
                 last_check_age_seconds: Some(25 * 60 * 60),
             }],
             ..Default::default()
@@ -1029,7 +947,6 @@ mod tests {
             "a channel with a past result offers a re-check, not a first check"
         );
 
-        // 从未验证过的渠道：只说「尚未验证」，不给出过期/失败字样。
         vm.channels[0].last_ok = None;
         vm.channels[0].last_error = None;
         vm.channels[0].last_check_age_seconds = None;
@@ -1049,8 +966,6 @@ mod tests {
         )));
     }
 
-    /// 录制器（键帽 + ↻ + ✕）必须贴内容区右边缘：之前用 `allocate_ui_with_layout`
-    /// 的两列，`top_down` 会按内容收缩，标签列只占文字宽，录制器停在中途。
     #[test]
     fn shortcut_recorder_hugs_the_right_edge() {
         let ctx = egui::Context::default();
@@ -1082,24 +997,16 @@ mod tests {
                 )))
             })
             .expect("the dictation row must publish its rects");
-        // 录制器右边缘 == 行的右边缘（也就是内容区右边缘）。
         assert!(
             (recorder.right() - row.right()).abs() <= 1.0,
             "the recorder must hug the right edge: row={row:?} recorder={recorder:?}"
         );
-        // 录制器有固定上限，不能把标签区吃掉。
         assert!(
             (recorder.width() - 260.0).abs() <= 1.0,
             "the recorder column must cap at 260: {recorder:?}"
         );
     }
 
-    /// 设置页任何分区都不能把 i18n key 当文案画出来。
-    ///
-    /// 之前「字体与排版」的三行显示成 `uiRefinement.native` / `.comfortable`：
-    /// 标签是通过 `font.label_key()` 取到的，i18n 同步脚本只扫字面量，
-    /// key 没进 egui 目录，`tr_l10n` 就原样回吐。这里用「点后面带大写字母」
-    /// 的启发式认 key（域名不会长成这样），把这类回归钉住。
     #[test]
     fn no_settings_section_paints_a_raw_i18n_key() {
         fn looks_like_key(text: &str) -> bool {
@@ -1144,8 +1051,6 @@ mod tests {
             };
             let mut actions = Vec::new();
             for _ in 0..2 {
-                // 视口放宽到整页高度，否则 ScrollArea 只渲染首屏，检查不到下面
-                // 的分区（这条测试因此可能漏掉真正的原始 key）。
                 ctx.begin_pass(egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -1165,8 +1070,6 @@ mod tests {
         }
     }
 
-    /// 选区助手卡片的行为设置只在「语音编辑」开启后出现（对齐 Tauri：
-    /// 自动判断意图 / 线索词 / 编辑方案格式 / 系统提示词都在 voiceEnabled 里）。
     #[test]
     fn selection_assistant_rows_follow_the_voice_edit_toggle() {
         use openless_linux_egui::{tr_l10n, Lang};
@@ -1183,8 +1086,6 @@ mod tests {
             vm.settings.selection_voice_auto_intent = auto_intent;
             let mut out = String::new();
             for _ in 0..2 {
-                // 「录音与输入」很长，选区助手在首屏之外；视口放大到能容纳整页，
-                // 否则 ScrollArea 会把卡片裁掉（不是没画，是裁了）。
                 ctx.begin_pass(egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -1209,7 +1110,6 @@ mod tests {
                     }
                 }
                 if voice {
-                    // 只在第二轮（滚动到分区后）收集，避免重复。
                 }
                 let mut text = String::new();
                 for clipped in &output.shapes {
@@ -1271,11 +1171,6 @@ mod tests {
         );
     }
 
-    /// 渠道编辑器的输入框草稿按「渠道 + 字段」保存，并在宿主值变化时重新播种。
-    ///
-    /// 早期只按字段类型做 key：编辑器第一次渲染时 `value` 还是空的，这个空缓冲会
-    /// 被每帧写回，之后加载出来的 endpoint / model 再也进不了输入框——表现就是
-    /// 「编辑已有渠道读不到配置」。同一份缓冲还会在渠道之间串味。
     #[test]
     fn provider_editor_fields_reseed_when_the_channel_config_arrives() {
         let ctx = egui::Context::default();
@@ -1350,18 +1245,15 @@ mod tests {
             }
         };
 
-        // 1) 先开一个「添加渠道」草稿（字段是空的）——用户先新建再编辑已有的路径。
         let mut vm = base();
         let mut draft = editor("new-channel", "", "");
         draft.is_draft = true;
         vm.provider_editor = Some(draft);
         let painted = render_services(&mut vm);
         assert!(painted.contains("new-channel") || painted.contains("DeepSeek"));
-        // 编辑器还没加载完时面板不渲染，但字段缓冲不应因此被"锁定"为空。
         vm.provider_editor = None;
         let _ = render_services(&mut vm);
 
-        // 2) 加载出已有渠道的真实配置：输入框必须显示它们。
         vm.provider_editor = Some(editor(
             "deepseek",
             "https://api.deepseek.com/v1",
@@ -1377,7 +1269,6 @@ mod tests {
             "the saved model must be painted:\n{painted}"
         );
 
-        // 3) 换一个渠道：不能继续显示上一个渠道的文字。
         vm.provider_editor = Some(editor(
             "ark",
             "https://ark.cn-beijing.volces.com/api/v3",
@@ -1391,8 +1282,6 @@ mod tests {
         );
     }
 
-    /// 「权限与数据」页的卡片顺序必须与 Tauri 一致：权限 → 数据与存储 → 云端同步。
-    /// 之前把数据卡放在最前面，用户先看到留存输入框，找不到「哪里报错了」。
     #[test]
     fn privacy_page_lists_permissions_before_storage_and_sync() {
         use openless_linux_egui::Lang;
@@ -1434,7 +1323,6 @@ mod tests {
                 collect(&clipped.shape, &mut text);
             }
         }
-        // 用具名函数而不是闭包：闭包捕获 `text` 会让借用逃逸出闭包体。
         fn position(text: &str, key: &'static str) -> Option<usize> {
             text.find(openless_linux_egui::tr_l10n(
                 openless_linux_egui::Lang::ZhCn,
@@ -1451,7 +1339,6 @@ mod tests {
             permissions < storage && storage < sync,
             "permissions ({permissions}) then storage ({storage}) then sync ({sync})"
         );
-        // 权限卡必须先给出网络结论，再谈留存；否则「不可用」藏在页面底部。
         let network = position(&text, "settings.permissions.network_label")
             .unwrap_or_else(|| panic!("network row missing:\n{text}"));
         let retention = position(&text, "settings.recording.history_retention_label")
@@ -1459,7 +1346,6 @@ mod tests {
         assert!(network < retention, "network status must precede retention");
     }
 
-    /// 录制中点击别处必须停止录制（Tauri 的 Popover 点外部关闭）。    /// 录制中点击别处必须停止录制（Tauri 的 Popover 点外部关闭）。
     #[test]
     fn clicking_outside_the_recording_panel_stops_recording() {
         use super::view_model::{FrontendAction, ShortcutField};
@@ -1472,7 +1358,6 @@ mod tests {
             shortcut_recording: Some(ShortcutField::Qa),
             ..Default::default()
         };
-        // 前两帧只建立面板矩形（这一帧先"武装"，不判外点）。
         let mut actions = Vec::new();
         for _ in 0..2 {
             actions.clear();
@@ -1492,7 +1377,6 @@ mod tests {
             !cancels(&actions),
             "a plain frame must not cancel recording"
         );
-        // 第三帧：在左上角（录制面板之外）按下鼠标。
         ctx.begin_pass(egui::RawInput {
             screen_rect: Some(viewport()),
             events: vec![egui::Event::PointerButton {
@@ -1513,9 +1397,6 @@ mod tests {
         );
     }
 
-    /// 回归：连点筛选必须生效，尤其要从某个分类点回「全部」。
-    /// 之前筛选按钮的 id 跟着 `ui.scope_id()` 走，切换分类会改变 auto-id，
-    /// 点击落到别的控件上，表现就是「点全部没反应」。
     #[test]
     fn shortcut_filters_switch_and_return_to_all() {
         let ctx = egui::Context::default();
@@ -1535,7 +1416,6 @@ mod tests {
                     )
                 })
                 .and_then(|rects| rects.get(&key).copied());
-            // 先在上一帧里找到按钮位置，再按下并抬起。
             let rect = rect.unwrap_or_else(|| panic!("no rect painted for {group}/{label}"));
             let pos = rect.center();
             for events in [
@@ -1564,9 +1444,6 @@ mod tests {
                 let _ = crate::ui::frontend::end_pass(ctx);
             }
         };
-        // 注意：必须在**同一个 Context** 里渲染 —— 筛选状态存在 egui 的临时记忆里，
-        // 换一个 Context 就等于换了份状态（`painted_settings_lines` 自带 Context，
-        // 这里不能用它）。
         let lines = |ctx: &egui::Context, vm: &mut FrontendViewModel| -> Vec<String> {
             let mut out = Vec::new();
             for _ in 0..2 {
@@ -1584,10 +1461,8 @@ mod tests {
             out
         };
         let all_rows = lines(&ctx, &mut vm);
-        // 用行标签而不是「翻译」二字：左侧导航栏也有「翻译」，会误判。
         assert!(all_rows.iter().any(|line| line == "翻译修饰键"));
 
-        // 切到「风格」：只剩切风格那条 + 添加动作。
         click(&ctx, &mut vm, "分类", "风格");
         let filtered = lines(&ctx, &mut vm);
         assert!(
@@ -1595,7 +1470,6 @@ mod tests {
             "风格分类不该包含翻译行: {filtered:?}"
         );
 
-        // 关键：点回「全部」，所有行必须回来。
         click(&ctx, &mut vm, "分类", "全部");
         let back = lines(&ctx, &mut vm);
         assert!(
@@ -1604,8 +1478,6 @@ mod tests {
         );
     }
 
-    /// Tauri beta 4+ 的快捷键页：录制器内联（键帽 + ↻ + ✕），
-    /// 不再有 chevron 菜单；每行都要画出重置/清空两个图标按钮。
     #[test]
     fn every_shortcut_row_has_inline_reset_and_clear() {
         use super::view_model::ShortcutField;
@@ -1614,13 +1486,11 @@ mod tests {
             ..Default::default()
         };
         let lines = painted_settings_lines(super::view_model::SettingsSection::Shortcuts, &mut vm);
-        // 命令行不再出现菜单里的「录制快捷键 / 停用」按钮文案。
         let record = openless_linux_egui::tr_l10n(
             openless_linux_egui::Lang::ZhCn,
             "settings.recording.combo_record_btn",
         );
         assert!(!lines.iter().any(|line| line == record));
-        // 点击键帽开始录制后，同一行换成录制提示。
         vm.shortcut_recording = Some(ShortcutField::Qa);
         let recording =
             painted_settings_lines(super::view_model::SettingsSection::Shortcuts, &mut vm);
@@ -1630,8 +1500,6 @@ mod tests {
         );
     }
 
-    /// 新快捷键页的行序（Tauri `ShortcutsSection` 的 commands 顺序）：
-    /// 语音与文本 → 风格 → 系统，最后是只读的 Esc。
     #[test]
     fn shortcut_rows_follow_the_video_order() {
         let zh = openless_linux_egui::Lang::ZhCn;
@@ -1676,8 +1544,6 @@ mod tests {
 
     #[test]
     fn recording_captures_a_bare_modifier_after_release() {
-        // egui 没有修饰键的 Key 事件，所以「按住修饰键当热键」只能跨帧判断：
-        // 第一帧按住 Ctrl、第二帧松开且期间没有其它键 → 记为 LeftControl。
         use super::view_model::{FrontendAction, ShortcutField};
         let ctx = egui::Context::default();
         let zh = openless_linux_egui::Lang::ZhCn;
@@ -1718,7 +1584,6 @@ mod tests {
 
     #[test]
     fn recording_ignores_a_modifier_combination_without_a_key() {
-        // Ctrl+Shift 同按后松手：不是有效的裸修饰键触发，不能录进去。
         use super::view_model::{FrontendAction, ShortcutField};
         let ctx = egui::Context::default();
         let mut vm = FrontendViewModel {
@@ -1839,7 +1704,6 @@ mod tests {
             hotkey: "Ctrl+Shift+L".into(),
         }];
         let lines = painted_settings_lines(super::view_model::SettingsSection::Shortcuts, &mut vm);
-        // 停用中的风格包在下拉里带「（已停用）」后缀（Tauri `stylePackDisabledSuffix`）。
         let disabled = format!(
             "Legal{}",
             openless_linux_egui::tr_l10n(zh, "settings.shortcuts.style_pack_disabled_suffix")
@@ -1848,7 +1712,6 @@ mod tests {
             lines.iter().any(|line| line == &disabled),
             "disabled pack suffix must be shown, painted: {lines:?}"
         );
-        // 键帽逐键渲染。
         assert!(lines.iter().any(|line| line == "Ctrl"), "modifier keycap");
         assert!(lines.iter().any(|line| line == "Shift"), "modifier keycap");
         assert!(lines.iter().any(|line| line == "L"), "primary keycap");
@@ -1875,9 +1738,6 @@ mod tests {
 
     #[test]
     fn ai_service_tabs_follow_the_host_capabilities() {
-        // Tauri gates the local-model view on `supports_local_asr`; the Linux
-        // host reports false, so the tab (and its "not supported" card) must
-        // disappear instead of being permanently visible.
         let ctx = egui::Context::default();
         let zh = openless_linux_egui::Lang::ZhCn;
         let models = openless_linux_egui::tr_l10n(zh, "modal.service_views.models");
@@ -1900,8 +1760,6 @@ mod tests {
                 render(&ctx, &mut vm, &mut actions);
                 painted = painted_text(&crate::ui::frontend::end_pass(&ctx));
             }
-            // Compare whole painted lines: the section description also mentions
-            // 「本地模型」, so a substring check would always match.
             assert_eq!(
                 painted.lines().any(|line| line.trim() == models),
                 expected,
@@ -1912,9 +1770,6 @@ mod tests {
 
     #[test]
     fn empty_library_pages_render_their_empty_state_not_unsupported() {
-        // Regression: the library pages only cleared `*_unsupported` when the
-        // store was non-empty, so an empty dictionary/correction store rendered
-        // the "not wired up yet" placeholder instead of the empty state.
         let zh = openless_linux_egui::Lang::ZhCn;
         let unsupported = openless_linux_egui::tr_l10n(zh, "common.unsupported_title");
         for (label, page, empty_key) in [
@@ -1925,7 +1780,6 @@ mod tests {
             let mut vm = FrontendViewModel {
                 lang: zh,
                 active_page: page,
-                // What the host reports once the (empty) library has loaded.
                 vocab_unsupported: false,
                 ..Default::default()
             };
@@ -1954,9 +1808,6 @@ mod tests {
 
     #[test]
     fn overlays_stay_inside_a_small_window() {
-        // Regression: the style editor used to force a minimum card height, so a
-        // long prompt pushed the button row past the window edge. Every overlay
-        // must stay inside the viewport at a small window size.
         let small = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 620.0));
         let long_prompt = "line\n".repeat(120);
 
@@ -1996,7 +1847,6 @@ mod tests {
             }
             let output = output.expect("a frame was rendered");
             for clipped in &output.shapes {
-                // Only the part inside the shape's clip rect is actually drawn.
                 let bounds = clipped
                     .shape
                     .visual_bounding_rect()
@@ -2016,7 +1866,6 @@ mod tests {
         }
     }
 
-    /// 设置现在是整页：不再有磨砂遮罩、没有压暗层，页本身也不能退化成弹窗。
     #[test]
     fn the_settings_page_paints_no_backdrop_any_more() {
         let ctx = egui::Context::default();
@@ -2042,7 +1891,6 @@ mod tests {
             let paints_backdrop = ctx.graphics(|graphics| {
                 graphics.get(layer).is_some_and(|list| {
                     list.all_entries().any(|entry| match &entry.shape {
-                        // 模糊背板（带纹理的矩形）与 `--ol-overlay-bg` 压暗层都算遮罩。
                         egui::Shape::Rect(rect) => {
                             rect.fill_texture_id() == egui::TextureId::User(9)
                                 || rect.fill == theme::OVERLAY
@@ -2060,8 +1908,6 @@ mod tests {
                     data.get_temp::<egui::Rect>(egui::Id::unique("openless-settings-card-rect"))
                 })
                 .expect("the settings page still publishes its surface rect");
-            // 整页：surface 就是内容区本身，不再缩成居中卡片。
-            // 整页贴满内容区（不再内缩，避免多出白边）。
             assert_eq!(card, layout::body_rect(&ctx));
             let _ = end_pass(&ctx);
         }
@@ -2205,10 +2051,6 @@ mod tests {
         }
     }
 
-    /// 复现「滚不动，点一下页面才行」：窗口被合成器拖动/缩放后，egui 手里的指针
-    /// 坐标停在按下那一刻（Wayland 交互式移动/缩放期间客户端不再收到 motion），
-    /// 用户其实是在页面上滚轮，egui 却以为指针还在标题栏上 —— `ScrollArea` 的
-    /// `rect_contains_pointer` 判定失败，滚轮整帧被丢掉。
     #[test]
     fn a_stale_pointer_must_not_swallow_the_page_wheel() {
         let ctx = egui::Context::default();
@@ -2223,7 +2065,6 @@ mod tests {
                 events.push(egui::Event::PointerMoved(egui::pos2(550.0, 390.0)));
             }
             if frame == 2 {
-                // 按标题栏拖窗：app 在按下那一帧就把指针交给合成器（StartDrag）。
                 events.push(egui::Event::PointerMoved(egui::pos2(400.0, 18.0)));
                 events.push(egui::Event::PointerButton {
                     pos: egui::pos2(400.0, 18.0),
@@ -2233,7 +2074,6 @@ mod tests {
                 });
             }
             if frame >= 3 {
-                // 拖动结束后客户端再没收到指针事件，用户就地滚滚轮。
                 events.push(egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
                     delta: egui::vec2(0.0, -180.0),
@@ -2267,8 +2107,6 @@ mod tests {
         );
     }
 
-    /// 跑一帧，并且像 `eframe::App::raw_input_hook` 那样先修一次指针状态
-    /// （测试里没有 eframe，只能手动走同一条路径，否则修的东西测不到）。
     fn frame_with_pointer_routing(
         ctx: &egui::Context,
         mut raw_input: egui::RawInput,
@@ -2280,10 +2118,6 @@ mod tests {
         let _ = end_pass(ctx);
     }
 
-    /// 用户报的复现路径：打开概览页 → 从右下角把窗口拖到最小 → 不再动鼠标就地滚动。
-    /// 四角的拉伸条是 app 自己画的（`BeginResize`），按下那一帧就把这次手势交给了
-    /// 合成器：释放回不来、缩放期间也没有 motion，egui 于是留着「正在拖拉伸条」的状态，
-    /// `ScrollArea` 就不吃滚轮了。
     #[test]
     fn resizing_from_the_corner_does_not_leave_the_page_unscrollable() {
         let ctx = egui::Context::default();
@@ -2315,7 +2149,6 @@ mod tests {
         });
         let large = egui::vec2(1240.0, 800.0);
         let small = egui::vec2(960.0, 640.0);
-        // 右下角拉伸条：`window_rect` 是客户区内缩 6px，角上 18px 属于 SouthEast。
         let grip = egui::pos2(large.x - 15.0, large.y - 15.0);
         for frame in 0..18 {
             let mut events = Vec::new();
@@ -2331,7 +2164,6 @@ mod tests {
                 });
             }
             if frame >= 4 {
-                // 用户缩完窗口就地滚：合成器既不还释放，也不再发 motion。
                 events.push(egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
                     delta: egui::vec2(0.0, -180.0),
@@ -2369,7 +2201,6 @@ mod tests {
     #[test]
     fn pointer_routing_only_guesses_when_the_pointer_is_not_in_the_body() {
         let ctx = egui::Context::default();
-        // 指针在主体里：滚轮照旧走 egui 自己的命中判定，不要猜。
         ctx.begin_pass(egui::RawInput {
             screen_rect: Some(viewport()),
             events: vec![egui::Event::PointerMoved(egui::pos2(600.0, 400.0))],
@@ -2395,8 +2226,6 @@ mod tests {
             "a pointer inside the body must be left alone"
         );
 
-        // 指针停在标题栏上（合成器拖窗之后的典型状态）：滚轮证明指针在窗口里，
-        // 补一个主体内的坐标，滚轮才有人接。
         ctx.begin_pass(egui::RawInput {
             screen_rect: Some(viewport()),
             events: vec![egui::Event::PointerMoved(egui::pos2(400.0, 18.0))],
@@ -2429,7 +2258,6 @@ mod tests {
     #[test]
     fn an_orphaned_press_is_released_once_the_window_manager_keeps_it() {
         let ctx = egui::Context::default();
-        // 按下标题栏：app 会把这次手势交给合成器。
         ctx.begin_pass(egui::RawInput {
             screen_rect: Some(viewport()),
             time: Some(1.0),
@@ -2448,7 +2276,6 @@ mod tests {
         let _ = end_pass(&ctx);
         assert!(ctx.input(|input| input.pointer.any_down()));
 
-        // 刚交出去就补释放会把「按住标题栏」也打断，所以先等一会儿。
         let mut early = egui::RawInput {
             screen_rect: Some(viewport()),
             time: Some(1.1),
@@ -2460,8 +2287,6 @@ mod tests {
             .iter()
             .any(|event| matches!(event, egui::Event::PointerButton { pressed: false, .. })));
 
-        // 合成器一直没把释放还回来：这次手势已经不属于 egui，补上释放。
-        // （`raw_input_hook` 读的是上一帧的 `input().time`，所以先把时钟推过去。）
         ctx.begin_pass(egui::RawInput {
             screen_rect: Some(viewport()),
             time: Some(2.0),
@@ -2626,12 +2451,6 @@ mod tests {
 
     #[test]
     fn translation_page_stays_inside_its_viewport_and_scrolls_after_a_shrink() {
-        // Regression for "翻译页缩放卡顿、使用方法被遮挡且无法滚动": the page pinned
-        // only `set_min_width`, so after shrinking the window egui kept laying the
-        // two columns (and the four-column guide) out at the previous, larger
-        // width — a growing-width feedback loop that pushed the guide out of the
-        // scrollable area. The page must fit the viewport it is given at every
-        // size, and the guide must stay reachable by scrolling.
         use openless_linux_egui::Lang;
         let ctx = egui::Context::default();
         let mut vm = FrontendViewModel {
@@ -2727,10 +2546,6 @@ mod tests {
 
     #[test]
     fn fixed_ui_keeps_the_parent_cursor_in_place() {
-        // Regression: `ui.scope_builder` rewinds the parent cursor to the
-        // child's used rect, which made each card in a row pull the next row up
-        // over itself. `layout::fixed_ui` must not move the parent cursor even
-        // when the card body paints instead of allocating.
         let ctx = egui::Context::default();
         let _ = crate::ui::frontend::run_pass(
             &ctx,
@@ -2780,8 +2595,6 @@ mod tests {
             window.min,
             egui::pos2(window.max.x, window.min.y + layout::TITLEBAR_HEIGHT),
         );
-        // 入场动画会把 UI 层的颜色整体乘一个 alpha（存的是预乘色），所以比「源色」的
-        // RGB 而不是比字面值。
         let painted_with = |rect: egui::Rect, color: egui::Color32| {
             let [want_r, want_g, want_b, _] = color.to_srgba_unmultiplied();
             fills.iter().any(|(painted, fill)| {
@@ -2789,14 +2602,11 @@ mod tests {
                     return false;
                 }
                 let [r, g, b, _] = fill.to_srgba_unmultiplied();
-                // 反预乘会有一两点取整误差，所以给 ±3 的容差。
                 (r as i32 - want_r as i32).abs() <= 3
                     && (g as i32 - want_g as i32).abs() <= 3
                     && (b as i32 - want_b as i32).abs() <= 3
             })
         };
-        // 侧栏（左列）= 灰底；内容区底板 = 白底。
-        // 这两个搞反就是用户报的「左右两侧的底色搞翻了」。
         assert!(
             painted_with(sidebar_rect, theme::SIDEBAR),
             "the sidebar column must be painted with the gray sidebar surface"
@@ -2805,7 +2615,6 @@ mod tests {
             painted_with(body, theme::SURFACE),
             "the body must be painted white (content area), not canvas gray"
         );
-        // 自绘标题栏比纯白更灰（Tauri 的 Linux 标题栏不是纯白）。
         assert!(
             painted_with(titlebar_rect, theme::TITLEBAR),
             "the titlebar strip must use the tinted titlebar surface"
@@ -2830,13 +2639,9 @@ mod tests {
     fn sidebar_navigation_receives_pointer_clicks_above_window_layers() {
         let ctx = egui::Context::default();
 
-        // Areas use their first pass to establish their screen rectangles.
         frame(&ctx, Vec::new());
         frame(&ctx, Vec::new());
 
-        // 侧栏顶部现在是两行版本信息（BETA 徽章 + 版本号），导航行的实际 y 会随
-        // 字体度量漂移，所以扫一列而不是写死一个坐标：只要有一个位置能点出导航，
-        // 就说明最上层的 resize 层没吃掉侧栏的点击。
         let mut navigated = false;
         let mut y = 80.0;
         while y <= 320.0 && !navigated {
@@ -2917,10 +2722,6 @@ mod tests {
         );
     }
 
-    /// Tauri's pack card pins the icon picker to the *right* end of the header
-    /// row (`justify-content: space-between`), renders a 40×40 grey tile with a
-    /// pencil badge, and shows the four shipped packs with the *localized* mode
-    /// copy instead of the Chinese text stored in Core.
     #[test]
     fn style_cards_put_the_icon_picker_on_the_right_and_localize_builtin_copy() {
         let ctx = egui::Context::default();
@@ -2931,7 +2732,6 @@ mod tests {
             style_unsupported: false,
             ..Default::default()
         };
-        // `builtin.raw` is presented as the 「原文」 tab, never as a card.
         vm.style_packs = [
             openless_core::PolishMode::Light,
             openless_core::PolishMode::Structured,
@@ -2975,7 +2775,6 @@ mod tests {
             painted = painted_text(&output);
         }
 
-        // The shipped copy is translated; the raw Core text must not leak.
         let light_desc = openless_linux_egui::tr_l10n(zh, "style.modes.light.desc");
         assert!(
             painted.contains(light_desc),
@@ -2987,8 +2786,6 @@ mod tests {
             !painted.contains(&shipped_light.description),
             "the raw Core description must not be painted for a pristine builtin pack"
         );
-        // English proves the shipped tags are translated rather than echoed:
-        // in zh-CN the localized values happen to equal the stored ones.
         vm.lang = openless_linux_egui::Lang::En;
         for _ in 0..2 {
             ctx.begin_pass(egui::RawInput {
@@ -3004,7 +2801,7 @@ mod tests {
         for key in [
             "style.modes.structured.desc",
             "style.pack.builtinTags.aiCoding",
-            "overview.mode_structured",
+            "style.pack.builtinTags.technicalStructure",
         ] {
             let expected = openless_linux_egui::tr_l10n(en, key);
             assert!(
@@ -3023,7 +2820,6 @@ mod tests {
             "the raw Core tag must not survive translation"
         );
 
-        // The tile is a 40×40 square flush with the card's right inner edge.
         let published: Vec<(usize, egui::Rect, egui::Rect, String)> = ctx
             .data(|data| data.get_temp(egui::Id::unique("openless-style-card-icon-rects")))
             .expect("the style cards must publish their icon tiles");
@@ -3045,10 +2841,6 @@ mod tests {
 
     #[test]
     fn style_page_marks_only_the_active_pack_as_current() {
-        // Regression: the page used to treat its page-local `style_selected`
-        // index as "active" as well, so a stale index painted a second card in
-        // the active style. Only the pack the host reports as active may say
-        // "current" — one badge plus one primary button.
         let ctx = egui::Context::default();
         let zh = openless_linux_egui::Lang::ZhCn;
         let pack = |name: &str, is_active: bool| super::view_model::StylePack {
@@ -3112,8 +2904,6 @@ mod tests {
         );
     }
 
-    /// 设置页整页铺满内容区：改窗口尺寸后的**第一帧**就得贴住内容区四边，
-    /// 不能再有「居中卡片」留下的边距。
     #[test]
     fn the_settings_page_fills_the_content_area_across_resizes() {
         let ctx = egui::Context::default();
@@ -3158,7 +2948,6 @@ mod tests {
         }
     }
 
-    /// 渲染一帧**指定 vm** 的前端（`frame()` 用的是默认 vm，遮罩类弹窗需要打开状态）。
     fn overlay_frame(
         ctx: &egui::Context,
         vm: &mut FrontendViewModel,
@@ -3175,19 +2964,6 @@ mod tests {
         actions
     }
 
-    /// 遮罩类弹窗的结构性回归（用户报「点阴影后阴影上移、设置没法用」）：
-    /// 遮罩、点击拦截与卡片必须在**同一个 `Area`**（同一个 LayerId）里，先画遮罩再画卡片。
-    /// 各自独立容器时 egui 会在按下后把被点到的那个 `move_to_top`，遮罩一旦被抬起来就会
-    /// 盖住卡片。三处弹窗（市场详情 / 风格编辑器 / 历史确认）都必须满足：
-    ///  * 卡片落在弹窗自己的图层上、且在**自己的遮罩区**里居中（三处弹窗的遮罩区
-    ///    都取自各自的页面 body，历史页的遮罩区是其页面内部分配的 body，故用
-    ///    egui memory 里的 Area 矩形作基准，而不是 `layout::body_rect`）；
-    ///  * 遮罩上的点也落在弹窗自己的图层（点击不会漏到下方页面）；
-    ///  * 点一下遮罩之后，卡片既不移位、也不会被抬起的遮罩盖住。
-    ///
-    /// 弹窗卡片相对遮罩区的位置。上游 Beta.2 里市场详情/历史确认是居中的
-    /// `Modal`，风格编辑器是贴右边的抽屉（`top/right/bottom: 16`，
-    /// `width: min(760px, 100vw - 32px)`）。
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum CardPlacement {
         Centred,
@@ -3202,12 +2978,10 @@ mod tests {
         placement: CardPlacement,
     ) {
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(area_id));
-        // Areas 用第一帧建立屏幕矩形，第二帧才可查询。
         for _ in 0..2 {
             overlay_frame(ctx, vm, Vec::new());
         }
         let body = layout::body_rect(ctx);
-        // 遮罩区就是弹窗 `Area` 自己的矩形（遮罩 + 点击拦截 + 卡片同属它）。
         let overlay = ctx
             .memory(|mem| mem.area_rect(egui::Id::unique(area_id)))
             .unwrap_or_else(|| panic!("{area_id} must exist while the overlay is open"));
@@ -3257,10 +3031,8 @@ mod tests {
             Some(layer),
             "{area_id}: the card must live in the modal's own layer"
         );
-        // 遮罩探针：选一个肯定落在遮罩上、不落在卡片上的点。
         let mask = match placement {
             CardPlacement::Centred => egui::pos2(overlay.center().x, overlay.top() + 6.0),
-            // 抽屉贴右，遮罩左缘 20px 处一定在遮罩上。
             CardPlacement::RightDocked => egui::pos2(overlay.left() + 20.0, overlay.center().y),
         };
         assert!(
@@ -3272,7 +3044,6 @@ mod tests {
             Some(layer),
             "{area_id}: the mask must swallow input instead of letting it reach the page below"
         );
-        // 点一下遮罩：遮罩被抬到卡片之上就会失败。
         overlay_frame(
             ctx,
             vm,
@@ -3316,8 +3087,6 @@ mod tests {
         let mut vm = FrontendViewModel {
             lang: openless_linux_egui::Lang::ZhCn,
             active_page: Page::Marketplace,
-            // 默认是 `loading = true` / `unsupported = true`（宿主还没送到列表），两者都会
-            // 让页面提前 return。
             marketplace_loading: false,
             marketplace_unsupported: false,
             ..Default::default()
@@ -3385,7 +3154,6 @@ mod tests {
         let mut vm = FrontendViewModel {
             lang: openless_linux_egui::Lang::ZhCn,
             active_page: Page::Style,
-            // 默认是 `unsupported = true`（宿主还没报能力），那样页面会走 unsupported 分支。
             style_unsupported: false,
             style_editor_open: true,
             ..Default::default()
@@ -3733,10 +3501,6 @@ mod tests {
         );
     }
 
-    /// Editor parity: upstream renders a right-hand drawer whose body follows the
-    /// workflow switch (dictation prompt vs. the two selection prompts) and whose
-    /// destructive button is "reset built-in" or "delete imported" depending on
-    /// the pack kind. Both must reach Core, so they are distinct actions.
     #[test]
     fn style_editor_drawer_follows_the_workflow_and_the_pack_kind() {
         let zh = openless_linux_egui::Lang::ZhCn;
@@ -3790,7 +3554,6 @@ mod tests {
             "a built-in pack is reset, never deleted"
         );
 
-        // Same drawer, selection workflow, imported pack.
         let mut selection = FrontendViewModel {
             lang: zh,
             active_page: Page::Style,
@@ -3868,13 +3631,10 @@ mod tests {
         );
     }
 
-    /// 无边框窗口的四个拖拽区必须给出对应方向的拉伸光标（否则用户看不出窗口
-    /// 能拉伸）。指针放在左边缘中部时应当得到 ResizeHorizontal。
     #[test]
     fn the_window_edges_show_a_resize_cursor_on_hover() {
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1240.0, 800.0));
-        // 拖拽区贴在**窗口**边上，而窗口是屏幕内缩 6px 的圆角表面。
         let window = screen.shrink(6.0);
         let probes = [
             (
@@ -3903,8 +3663,6 @@ mod tests {
                     ..Default::default()
                 });
                 layout::resize_handles(&ctx);
-                // 光标在 platform_output 里，而 `end_pass` 会把 output 取走，
-                // 所以要读返回值而不是 `ctx.output(...)`。
                 icon = crate::ui::frontend::end_pass(&ctx)
                     .platform_output
                     .cursor_icon;
@@ -3916,8 +3674,6 @@ mod tests {
         }
     }
 
-    /// 设置页顶部不该再有那一层「设置」标题栏：Tauri 的桌面端左栏顶端是搜索框、
-    /// 右栏顶端才是「标题 + 修改后自动保存 + 关闭」。侧栏导航里那一个「设置」仍在。
     #[test]
     fn the_settings_overlay_has_no_separate_title_bar() {
         let ctx = egui::Context::default();
@@ -3940,8 +3696,6 @@ mod tests {
             render(&ctx, &mut vm, &mut actions);
             painted = painted_text(&crate::ui::frontend::end_pass(&ctx));
         }
-        // 只数「整行就是这个标签」的次数：侧栏导航那一个是正常的，多出来的那个
-        // 就是被删掉的顶栏标题（子串匹配会把「查找设置分类…」也算进去）。
         let standalone_titles = painted
             .lines()
             .filter(|line| line.trim() == settings_label)
@@ -3960,8 +3714,6 @@ mod tests {
         );
     }
 
-    /// 录音分区必须真的带上用户点名的几行：可录制的录音快捷键、首选麦克风、
-    /// 录音胶囊开关与胶囊样式、录音提示音的试听按钮。
     #[test]
     fn the_recording_section_renders_the_rows_the_user_asked_for() {
         let ctx = egui::Context::default();
@@ -3975,8 +3727,6 @@ mod tests {
         vm.dictation_hotkey = "Alt+A".to_string();
         vm.settings.microphone_options = vec!["USB microphone".to_string()];
         let mut painted = String::new();
-        // The full-aspect Siri preview makes this section taller. Verify the
-        // rows across scrolling rather than assuming they all fit above fold.
         for frame in 0..8 {
             let mut events = vec![egui::Event::PointerMoved(egui::pos2(900.0, 500.0))];
             if frame == 2 {
@@ -4020,8 +3770,6 @@ mod tests {
         );
     }
 
-    /// 回归排查：设置里可展开分组必须「点标题行即可开合」。用户报过「点不开」，
-    /// 真机（uinput 点击）与这条无头测试都表明交互是好的 —— 留着防止真回归。
     #[test]
     fn the_collapsible_group_header_toggles_on_click() {
         let ctx = egui::Context::default();
@@ -4071,9 +3819,6 @@ mod tests {
         );
     }
 
-    /// 回归排查：按住标题栏必须发出 `ViewportCommand::StartDrag`（窗口能被拖走）。
-    /// 用户报过「拖标题栏移不动窗口」，真机 uinput 拖拽实测窗口确实移动
-    /// （340,118 → 490,218），这条锁住发出指令那一环。
     #[test]
     fn the_titlebar_press_starts_a_window_drag() {
         let ctx = egui::Context::default();
@@ -4116,9 +3861,6 @@ mod tests {
         );
     }
 
-    /// 回归排查：`StartDrag` 在 egui-winit 里带着 `window.has_focus()` 前置条件，
-    /// 未聚焦时会被丢掉（Wayland 的 `move` 又只认按下那一帧的 serial）。所以窗口
-    /// 未聚焦时按住的每一帧都得继续补发；已聚焦且没新按下时不得每帧乱发。
     #[test]
     fn the_titlebar_keeps_asking_while_the_window_is_unfocused() {
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1240.0, 800.0));
@@ -4133,7 +3875,6 @@ mod tests {
             let ctx = egui::Context::default();
             let mut per_frame = Vec::new();
             for frame in 0..frames {
-                // 第 1 帧先把指针移到标题栏上，第 2 帧按下，之后保持按住。
                 let events = if frame == 1 {
                     vec![egui::Event::PointerMoved(egui::pos2(600.0, 25.0))]
                 } else if frame == 2 {
@@ -4167,14 +3908,12 @@ mod tests {
             per_frame
         };
 
-        // 未聚焦：按下帧之后（第 3、4 帧）必须继续补发。
         let unfocused = run(Some(false), 5);
         assert!(unfocused[2], "the press frame must ask for the drag");
         assert!(
             unfocused[3] && unfocused[4],
             "while unfocused the titlebar must keep asking: {unfocused:?}"
         );
-        // 已聚焦：只在按下那一帧发一次，不能每帧刷。
         let focused = run(Some(true), 5);
         assert!(focused[2], "the press frame must ask for the drag");
         assert!(
@@ -4182,8 +3921,6 @@ mod tests {
             "a focused window must not re-ask every frame: {focused:?}"
         );
     }
-    /// 宿主分页下发历史时，**整页**必须画出「已载入 X / 共 Y」并给出继续加载的入口。
-    /// 只测 `load_more_footer` 自己不够：真正会漏掉的是 `list_card` 里那句接线。
     #[test]
     fn history_page_paints_the_paging_footer_when_more_entries_exist() {
         let ctx = egui::Context::default();
@@ -4206,7 +3943,6 @@ mod tests {
         };
         let mut painted = String::new();
         let mut actions = Vec::new();
-        // 滚动区域要一帧才发布尺寸，所以多跑两帧再取最终画面。
         for _ in 0..3 {
             ctx.begin_pass(egui::RawInput {
                 screen_rect: Some(viewport()),

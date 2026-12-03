@@ -1,13 +1,4 @@
-//! ElevenLabs Scribe ASR client.
-//!
-//! ElevenLabs Speech-to-Text uses `POST /v1/speech-to-text` with
-//! `multipart/form-data` (`model_id` + `file`) and the `xi-api-key` header —
-//! *not* OpenAI's Bearer `/audio/transcriptions` protocol — so it needs its
-//! own client rather than riding on `WhisperBatchASR`.
-//!
-//! ElevenLabs accepts files up to 5 GB per request, so unlike MiMo (10 MB
-//! base64 limit) there is no need to split the buffer: a single dictation
-//! session always fits in one request.
+//! ElevenLabs Scribe ASR batch client using POST /v1/speech-to-text.
 
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
@@ -20,9 +11,6 @@ use crate::asr::RawTranscript;
 
 pub const PROVIDER_ID: &str = "elevenlabs";
 pub const DEFAULT_ENDPOINT: &str = "https://api.elevenlabs.io/v1";
-// `scribe_v2` is the current recommended Scribe model (higher accuracy, 99
-// languages, ~40% cheaper). `scribe_v1` is deprecated and is removed from the
-// API on 2026-07-09, so it would be a poor default to ship.
 pub const DEFAULT_MODEL: &str = "scribe_v2";
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
@@ -44,9 +32,6 @@ impl ElevenLabsBatchASR {
     }
 
     pub async fn transcribe(&self) -> Result<RawTranscript> {
-        // clone rather than take: only on a successful response do we clear the
-        // buffer, so a credential / network failure keeps the user's audio for
-        // a retry (mirrors WhisperBatchASR / MimoBatchASR).
         let pcm = self.buffer.lock().clone();
         if pcm.is_empty() {
             return Ok(RawTranscript {
@@ -88,18 +73,12 @@ impl ElevenLabsBatchASR {
             .file_name("audio.wav")
             .mime_str("audio/wav")
             .context("set MIME type")?;
-        // `tag_audio_events=false`: by default Scribe emits bracketed non-speech
-        // events like "(laughter)" / "(high pitch)" into `text`; for dictation those
-        // pollute the inserted text, so disable them.
         let form = reqwest::multipart::Form::new()
             .part("file", wav_part)
             .text("model_id", self.model.clone())
             .text("tag_audio_events", "false")
             .text("timestamps_granularity", "none");
 
-        // Never forward the custom credential header or audio to a redirect
-        // target. Unlike standard Authorization headers, `xi-api-key` is not
-        // guaranteed to be stripped by HTTP clients on cross-origin redirects.
         let mut client_builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
@@ -150,10 +129,6 @@ impl super::AudioConsumer for ElevenLabsBatchASR {
 }
 
 /// Build the `/v1/speech-to-text` endpoint from a configured base URL.
-///
-/// Accepts either the API root (`https://api.elevenlabs.io/v1`) or the full
-/// endpoint already ending in `/speech-to-text`, so re-saving the resolved URL
-/// is idempotent.
 pub fn speech_to_text_url(base_url: &str) -> Result<String> {
     crate::endpoint_security::validate_http_endpoint(base_url)
         .map_err(anyhow::Error::msg)
@@ -188,17 +163,12 @@ fn append_response_chunk(body: &mut Vec<u8>, chunk: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Batch transcription gets a fixed network allowance plus time proportional
-/// to the recording, while retaining a practical minimum for short clips.
+/// Compute batch transcription timeout proportional to audio duration.
 pub fn transcribe_timeout(audio_secs: f64) -> Duration {
     Duration::from_secs(30.max((audio_secs * 0.5).ceil() as u64 + 20))
 }
 
-/// Pull the transcript out of the Scribe response.
-///
-/// Single-channel responses carry a top-level `text`; multichannel responses
-/// carry `transcripts: [{ text, ... }]` instead. Concatenate the latter so a
-/// stray multichannel result still yields usable text.
+/// Extract the transcript from a single- or multi-channel Scribe response.
 pub fn extract_text(json: &Value) -> Result<String> {
     if let Some(text) = json.get("text") {
         return text
@@ -227,11 +197,7 @@ fn pcm_duration_ms(pcm: &[u8]) -> u64 {
     super::pcm::pcm_duration_ms(pcm)
 }
 
-/// Return only locally-known, non-sensitive error codes.
-///
-/// The response body is untrusted, especially for custom endpoints. Never
-/// propagate arbitrary fields into errors because callers log and display the
-/// resulting message. Unknown codes deliberately collapse to the HTTP status.
+/// Map known Scribe error codes without exposing raw response bodies.
 fn safe_error_code(body: &str) -> Option<&'static str> {
     let json: Value = serde_json::from_str(body).ok()?;
     match json.pointer("/detail/code").and_then(Value::as_str) {

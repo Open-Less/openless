@@ -54,7 +54,6 @@ export function App({
         if (!active) return;
         markStartup('backend');
         if (kind === 'main' && host === 'tauri') {
-          // Listener installation must not hold the first frame behind native storage.
           void installEncryptedSyncUiBridge()
             .then(() => markStartup('sync'))
             .catch(() => {});

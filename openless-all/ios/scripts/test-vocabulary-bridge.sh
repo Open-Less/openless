@@ -1,5 +1,4 @@
 #!/bin/bash
-# Host-only verification. No simulator, microphone, user data, credentials or network.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d)"
@@ -16,8 +15,6 @@ let package = Package(name: "VocabularyBridgeHarness", platforms: [.macOS(.v14)]
  .testTarget(name: "VocabularyBridgeHarnessTests", dependencies: ["VocabularyBridgeHarness", .product(name: "OpenLessShared", package: "OpenLessShared")])])
 EOF
 swift test --package-path "$WORK"
-# A temporary standalone Rust library includes only the owned module. This
-# exercises real Core repositories without editing the parent's lib/control seams.
 mkdir -p "$WORK/rust/src"
 cat > "$WORK/rust/Cargo.toml" <<EOF
 [package]

@@ -4,14 +4,12 @@ use std::collections::BTreeMap;
 
 const DESKTOP_ONBOARDING_FILE: &str = "desktop-onboarding.json";
 
-/// One tutorial the user has already been shown on this device.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TutorialRecord {
     pub revision: u32,
     pub completed_at: String,
     pub app_version: String,
-    /// The user dismissed the tutorial before its last page.
     pub skipped: bool,
 }
 
@@ -19,10 +17,7 @@ pub struct TutorialRecord {
 #[serde(default, rename_all = "camelCase")]
 pub struct DesktopOnboardingState {
     pub finished: bool,
-    /// One-shot marker so the default launch-at-login preference only enables OS autostart once;
-    /// if the user later turns autostart off, subsequent launches keep it off.
     pub autostart_initialized: bool,
-    /// Tutorial id -> record. Files written before tutorials existed deserialize to an empty map.
     pub tutorials: BTreeMap<String, TutorialRecord>,
 }
 

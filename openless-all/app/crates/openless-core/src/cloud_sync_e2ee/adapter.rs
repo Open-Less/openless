@@ -16,8 +16,6 @@ use crate::cloud_sync_e2ee_store::{
 
 use super::{document_error, local::LocalStorage, service::SyncServiceData, SyncResult};
 
-// Composition boundary: keep the existing injected services explicit rather than
-// adding a second dependency bundle solely for this constructor.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build(
     config: super::EncryptedSyncConfig,
@@ -130,10 +128,7 @@ pub(super) fn build_store(
     Ok((origin, local, store))
 }
 
-/// Build the native document store without requiring a configured sync account.
-/// The local bundle uses the same repositories, credential store, gate and
-/// device identity as the rest of Core, but keeps its protected extensions in a
-/// separate namespace from the cloud-sync state.
+/// Build the native document store in an isolated namespace without a sync account.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_local_store(
     data_dir: &Path,
@@ -183,7 +178,6 @@ pub(crate) fn load_device_id(root: &Path) -> SyncResult<String> {
     let device_id = match std::fs::read_to_string(&device_path) {
         Ok(value) => value,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            // Never invent another keyring/AAD binding for existing ciphertext.
             for entry in std::fs::read_dir(root).map_err(|error| {
                 log::error!(
                     "[e2ee-adapter] read encrypted-sync root failed path={} err={error}",
@@ -342,8 +336,6 @@ impl ProtectedExtensionStore for LocalStorage {
 }
 
 fn scope_bucket(scope: &SyncScope) -> DocumentResult<String> {
-    // Changing the cloud encryption password keeps the same locally protected
-    // baseline/tombstone bucket; account or vault changes never share it.
     let bytes = serde_json::to_vec(&[
         &scope.service_origin,
         &scope.owner_github_id,

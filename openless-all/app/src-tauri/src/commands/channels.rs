@@ -1,14 +1,4 @@
-//! IPC surface for channel card management.
-//!
-//! One card = one nameable, reorderable, toggleable provider configuration. A
-//! single vendor can have multiple cards (multiple keys); the channel id and
-//! `providerType` are then separate — the former is the map key, the latter
-//! decides protocol routing. See the `ChannelMeta` docs in
-//! `persistence::credentials`.
-//!
-//! Credentials themselves do not flow through here: the frontend calls
-//! `read_credential` / `set_credential` per channel id (passing the channel id
-//! as the `provider` argument), keeping secrets out of bulk list responses.
+//! IPC surface for provider channel card management (excluding raw secrets).
 
 use super::*;
 use openless_core::{ChannelKind, ChannelSummary};
@@ -57,8 +47,7 @@ pub async fn set_channel_provider_type(
         .map_err(|error| error.to_string())
 }
 
-/// Reclaims a draft card left completely blank when the "add channel" dialog
-/// closes; returns whether it was actually deleted.
+/// Deletes a blank draft channel card and returns whether it was removed.
 #[tauri::command]
 pub async fn delete_channel_if_blank(
     core: CoreState<'_>,
@@ -126,11 +115,7 @@ pub async fn reorder_channels(
         .map_err(|error| error.to_string())
 }
 
-/// Records one "test connection" result for the card to show latency or mark
-/// failure.
-///
-/// The timestamp is taken in the backend, never trusted from the frontend — a
-/// skewed frontend clock would render "3 minutes ago" as negative.
+/// Records a connection test result for a channel card using the backend clock.
 #[tauri::command]
 pub async fn record_channel_test(
     core: CoreState<'_>,

@@ -1,5 +1,3 @@
-//! Production CaptureAuthorization transaction + actual DesktopContext grants,
-//! binding and turn consumption. Native AX work is counted, not executed.
 #![allow(dead_code)]
 
 #[path = "../../src/ask_window/browser_capture.rs"]
@@ -62,9 +60,6 @@ struct Calls {
     ordinary: AtomicUsize,
 }
 
-// Same three production admission gates as Request::Capture / CapturedScope /
-// BrowserBind. The opaque value stands for a native target already owned by the
-// existing worker; no test-constructed ControlledBrowser can bypass these gates.
 fn capture(
     authorization: Option<&CaptureAuthorization>,
     calls: &Calls,
@@ -75,7 +70,7 @@ fn capture(
             calls.freeze.fetch_add(1, Ordering::AcqRel);
             assert!(current());
             during_freeze();
-            Some(()) // Even a native call that returns success cannot repair expiry.
+            Some(())
         })
     });
     calls.ordinary.fetch_add(1, Ordering::AcqRel);
@@ -175,7 +170,6 @@ async fn queued_capture_revoke_regrant_cannot_start_freezing_but_new_invocation_
         let key = key();
         provider.open_conversation(key.conversation_id);
         allow(&provider);
-        // This is the exact original authorization that prepare_open submits.
         let authorization = provider.capture_browser_authorization().unwrap();
         let queued = authorization.clone();
         let calls = Arc::new(Calls::default());

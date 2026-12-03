@@ -37,7 +37,6 @@ mkdir -p "$BUILD_PROJECT" "$HVIGOR_USER_HOME" "$CACHE_ROOT/npm"
 bash "$APP_ROOT/../harmony/scripts/build-harmony-backend.sh"
 cd "$APP_ROOT"
 npm run build -- --base=./ --outDir="$WEB_DIST"
-# Build a disposable copy so every Hvigor intermediate stays in the shared cache.
 python3 - "$APP_ROOT/../harmony" "$BUILD_PROJECT" "$WEB_DIST" "$SIGNING_DIR" "$APP_ROOT/mobile-ime" << 'PY'
 from pathlib import Path
 import json, os, shutil, sys
@@ -60,11 +59,8 @@ resources = target / 'entry/src/main/resources/rawfile/web'
 if resources.exists():
     shutil.rmtree(resources)
 shutil.copytree(web, resources)
-# ArkWeb rawfile has an opaque origin. Classic scripts/styles load locally;
-# ES modules and crossorigin-tagged assets require a supported origin scheme.
 index = resources / 'index.html'
 html = index.read_text().replace('type="module" ', '').replace(' crossorigin', '')
-# Keep execution after the root element is parsed, matching module-script timing.
 html = html.replace('<script ', '<script defer ')
 if os.environ['OPENLESS_HARMONY_STARTUP_PROBES'] == '1':
     html = html.replace('</body>', '''<script>
@@ -97,28 +93,18 @@ shutil.copy2(target.parent / 'rust-target/aarch64-unknown-linux-ohos/release/lib
 
 PY
 cd "$BUILD_PROJECT"
-# ohpm keeps its cache under $OHPM_HOME (default ~/.ohpm). The CLI's `--cache`
-# flag only exists in newer DevEco builds, so set the home instead of guessing
-# which flag this toolchain has.
 export OHPM_HOME="${OHPM_HOME:-$CACHE_ROOT/harmony/ohpm}"
 ohpm install --all
-# `HVIGOR_JS` lets a runner without DevEco drive the standalone hvigor CLI; the
-# DevEco install keeps using its own `hvigorw` wrapper.
 if [ -n "${HVIGOR_JS:-}" ]; then
   HVIGOR=(node "$HVIGOR_JS")
 else
   HVIGOR=(hvigorw)
 fi
-# AppGallery only accepts an App Pack (`.app`), never a bare `.hap`. hvigor
-# cannot write a signingConfig from CI: `storePassword`/`keyPassword` must be the
-# IDE-encrypted material (>= 32 chars), so the pack stays unsigned here and
-# `../harmony/scripts/sign-harmony-hap.py` signs it afterwards with `hap-sign-tool`.
+# AppGallery requires a signed `.app` App Pack; keep unsigned here for downstream signing.
 "${HVIGOR[@]}" --mode module -p product=default -p module=entry@default -p buildMode=debug assembleHap --no-daemon
 printf '\nHAP output: %s/entry/build/default/outputs/default/\n' "$BUILD_PROJECT"
 
 if [ -n "${OPENLESS_HARMONY_STORE_SIGNING:-}" ]; then
-  # `--mode project`: `assembleApp` is a project-level task and is invisible in
-  # module mode ("Task [ 'assembleApp' ] was not found in the project").
   "${HVIGOR[@]}" --mode project -p product=default -p buildMode=release assembleApp --no-daemon
   printf 'App Pack output: %s/build/outputs/default/\n' "$BUILD_PROJECT"
 fi

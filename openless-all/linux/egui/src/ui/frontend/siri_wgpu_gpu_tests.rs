@@ -1,5 +1,4 @@
-//! Real Vulkan draw/readback regression: non-origin viewports, per-callback
-//! uniforms, MSAA, DPI, clipping and transparent pixels (not just shape counts).
+//! Vulkan draw/readback regression tests for Siri WGPU rendering.
 use super::*;
 use egui_wgpu::wgpu;
 
@@ -197,9 +196,6 @@ fn vulkan_effects_are_visible_local_independent_and_transparent() {
     let (device, queue) = runtime
         .block_on(adapter.request_device(&Default::default()))
         .unwrap();
-    // Reference values evaluated independently from SiriGL.tsx's wave formula
-    // at pixel centers in a 128×96 canvas, t=1.35, level=0.52. These catch lost
-    // band fill, missing per-channel normalization and framebuffer gamma drift.
     for format in [
         wgpu::TextureFormat::Rgba8Unorm,
         wgpu::TextureFormat::Rgba8UnormSrgb,
@@ -234,7 +230,6 @@ fn vulkan_effects_are_visible_local_independent_and_transparent() {
         }
     }
 
-    // The 46-point composer must keep its ring on the outer edge at every DPI.
     for samples in [1, 4] {
         for scale in [1.0, 1.5, 2.0] {
             let size = [220.0 * scale, 46.0 * scale];
@@ -278,8 +273,6 @@ fn vulkan_effects_are_visible_local_independent_and_transparent() {
             );
         }
     }
-    // One distance field must meet both endpoints without a handoff pop.
-    // Check the near-endpoint too, not merely an exact-zero special case.
     for (resolved, reference) in [
         (1.0, SiriEffect::wave(1.35, 0.52)),
         (1.0 - 1e-6, SiriEffect::wave(1.35, 0.52)),

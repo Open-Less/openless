@@ -344,7 +344,6 @@ impl ToolStream {
 
     fn chat(&mut self, choice: &Value) -> Result<bool, LLMError> {
         let delta = &choice["delta"];
-        // Preserve bounded provider reasoning when the provider requires round-tripping it.
         append_bounded(
             &mut self.reasoning,
             delta["reasoning_content"].as_str(),

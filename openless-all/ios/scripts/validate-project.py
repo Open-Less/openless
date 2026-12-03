@@ -65,7 +65,6 @@ assert json.loads((root / "Resources/KeepAliveCompatibility.json").read_text()) 
 for path in (root / "Keyboard").glob("*.swift"):
     text = path.read_text()
     assert "AVAudioEngine" not in text and "SFSpeechRecognizer" not in text and "URLSession" not in text
-# Widget strings must share the app and keyboard localization inventory.
 inventory = json.loads((root / "Resources/LocalizationSources.json").read_text())["entries"]
 token = re.compile(r'"(?:\\.|[^"\\])*"')
 han = re.compile(r'[\u3400-\u9fff]')
@@ -88,7 +87,6 @@ for path in sorted((root / "RecordingWidget").rglob("*.swift")):
                 assert any(ref.startswith(f"{path.relative_to(root)}:") for ref in inventory[key]["callsites"])
 canonical = root.parent / "app/src-tauri/icons"
 brand = root / "Resources/Brand.xcassets/OpenLessBrand.imageset/OpenLessBrand.png"
-# The in-product mark must be transparent; SpringBoard uses a separate opaque tile.
 subprocess.run(["swift", "-e", r"""
 import Foundation
 import ImageIO

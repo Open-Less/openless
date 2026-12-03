@@ -14,11 +14,7 @@ public enum LocalSpeechError: Error, LocalizedError, Sendable {
   }
 }
 
-/// Cancellation is visible immediately even while the decoder actor is busy.
-/// The native decoder finishes at most the current bounded 20-second chunk.
 public final class LocalSpeechCancellation: @unchecked Sendable {
-  // Every access is protected by this lock; no mutable state escapes. NSLock
-  // also works on iOS 16/17, where Synchronization.Mutex is unavailable.
   private let lock = NSLock()
   private var cancelled = false
   public init() {}
@@ -34,7 +30,6 @@ private final class RecognizerHandle {
   deinit { SherpaOnnxDestroyOfflineRecognizer(pointer) }
 }
 
-/// C handles never leave this actor. The extension does not link this module.
 public actor SenseVoiceRuntime {
   private var recognizer: RecognizerHandle?
   private var language = ""

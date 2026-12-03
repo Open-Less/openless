@@ -20,8 +20,6 @@ if [ "$SUITE" = ui ] || [ "$SUITE" = all ]; then
   : "${IOS_SIMULATOR_ID:?Set IOS_SIMULATOR_ID to a dedicated iOS QA simulator}"
   mkdir -p "$ROOT/Artifacts"
   RESULT="${UI_RESULT_BUNDLE:-$ROOT/Artifacts/ui-$(date +%Y%m%d-%H%M%S)-$$.xcresult}"
-  # XCTest needs a second launcher while running. Keep it out of the product
-  # preview afterwards, without uninstalling OpenLess or deleting its data.
   cleanup_ui_runner() {
     local info="$ROOT/DerivedData/Build/Products/Personal-iphonesimulator/OpenLess.app/Info.plist"
     if [ -f "$info" ]; then

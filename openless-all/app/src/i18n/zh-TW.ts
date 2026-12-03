@@ -2,7 +2,6 @@ import { desktopGuideZhTW as desktopGuide } from './desktopGuide';
 import { siwcZhTW as siwc } from './siwc';
 import type { zhCN } from './zh-CN';
 
-// Traditional Chinese resources, sharing the same copy keys as the other seven locales.
 import { uiRefinementZhTW as uiRefinement } from './uiRefinement';
 import { experimentalAsrZhTW as experimentalAsr } from './experimentalAsr';
 import { askEntrySettingsZhTW as askEntrySettings } from './askEntrySettings';
@@ -978,13 +977,13 @@ export const zhTW: typeof zhCN = {
       },
       structured: {
         name: '清晰結構',
-        desc: '多個主題或步驟時，自動組織為分點列表。',
-        sample: '1. 主題一\na. 要點\nb. 要點\n2. 主題二\na. 要點\nb. 要點',
+        desc: '融合「語修」完全結構化整理與 AI 程式輔助，精準糾錯並按標題與編號分層輸出。',
+        sample: '1. 核心目標與模組調整\n   (a) 拆分執行邏輯...\n   (b) 保留完整參數...',
       },
       formal: {
         name: '正式表達',
-        desc: '工作溝通和郵件場景，更專業更完整。',
-        sample: '郵件場景自動識別問候 / 落款；不引入空泛客套。',
+        desc: '融匯「語修」整理能力與正式書面風範，運用「您」「貴方」等敬語得體表達。',
+        sample: '運用「您」「貴方」「煩請」「敬請」等敬語規範表達，清晰彙報、禮貌得體。',
       },
     },
     pack: {

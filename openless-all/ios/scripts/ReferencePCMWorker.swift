@@ -1,4 +1,3 @@
-// Frozen pre-optimization oracle from f0744e10. Test-only.
 import AVFoundation
 import Foundation
 actor ReferencePCMWorker {

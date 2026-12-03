@@ -9,8 +9,7 @@ const WIRE_PREFIX: &str = "OPENLESS_DOCUMENT_CONTEXT_V1\n";
 pub struct CursorContext {
     pub before: String,
     pub after: String,
-    /// The complete original selection, separate from reference text. Empty
-    /// means an insertion point. Selection editing still uses its #8 input.
+    /// Complete original selection (empty means an insertion point).
     pub selection: String,
 }
 
@@ -19,8 +18,7 @@ impl CursorContext {
         self.before.is_empty() && self.after.is_empty() && self.selection.is_empty()
     }
 
-    /// Bridge to older provider signatures without collapsing the three
-    /// fields or adding native metadata. Struct field order is deterministic.
+    /// Serialize context fields in deterministic order for older provider signatures.
     pub fn request_input(&self) -> String {
         format!(
             "{WIRE_PREFIX}{}",

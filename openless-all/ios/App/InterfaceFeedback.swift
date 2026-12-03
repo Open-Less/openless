@@ -1,6 +1,5 @@
 import UIKit
 
-/// Reuse Apple's generators so consecutive choices can keep the Taptic Engine prepared.
 @MainActor
 enum InterfaceFeedback {
   private static let selection = UISelectionFeedbackGenerator()

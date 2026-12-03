@@ -18,7 +18,6 @@ export function inferPlatformCapabilities(): PlatformCapabilities {
   if (environment.os === 'android') {
     return { ...unavailableMobileCapabilities, platform: 'android', supportsInAppDictation: true };
   }
-  // Architecture-dependent capabilities are enabled only by the native handshake.
   return { ...unavailableMobileCapabilities, platform: 'desktop' };
 }
 

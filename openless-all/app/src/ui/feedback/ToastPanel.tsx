@@ -11,7 +11,6 @@ import { motionCurve, motionDuration } from '../../lib/motionTiming';
 const POP = { duration: motionDuration.sm / 1000, ease: motionCurve.strong };
 const ARRIVAL = 0.1;
 const INSTANT = { duration: 0 } as const;
-// a promise result waits for the spinner to leave, then the tile gives one small bump
 const LEAVE = { duration: motionDuration.exitSm / 1000, ease: motionCurve.in };
 const BUMP = {
   duration: (motionDuration.sm * 1.5) / 1000,
@@ -21,7 +20,6 @@ const BUMP = {
 };
 
 function Glyph({ type, delay }: { type: ToastVariant; delay: number }) {
-  // Use real SVG user-unit distances; WebKit can leave normalized pathLength dashes split.
   const stroke = (length: number) =>
     ({
       '--ol-toast-stroke-dashes': `${length} ${length + 4}`,
@@ -91,7 +89,6 @@ function Glyph({ type, delay }: { type: ToastVariant; delay: number }) {
 
 export function ToastIcon({ type }: { type: Exclude<ToastVariant, 'default'> }) {
   const reduced = useReducedMotion() ?? false;
-  // only the first icon waits for the toast to land; a promise swap animates right away
   const [arrivingType] = useState(type);
   const settled = type !== arrivingType;
   const delay = settled ? 0 : ARRIVAL;

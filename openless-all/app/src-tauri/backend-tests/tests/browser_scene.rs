@@ -1,4 +1,3 @@
-//! Exercise the real Ask consumption boundary with a synthetic original target.
 #![allow(dead_code)]
 
 #[path = "../../src/ask_window/browser_context.rs"]

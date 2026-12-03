@@ -2,8 +2,6 @@ import Combine
 import SwiftUI
 import UIKit
 
-/// The parent owns Core/reloads and supplies all speech/control busy state.
-/// This consumer never opens Core, performs OAuth HTTP, or configures sync.
 struct AccountSettingsView: View {
   let core: CoreBridge?
   let isBusy: Bool
@@ -44,7 +42,6 @@ struct AccountSettingsView: View {
           Text("请在 GitHub 输入此代码；\(account.secondsRemaining) 秒后过期。")
             .font(.subheadline).foregroundStyle(.secondary)
           Button("打开 GitHub 授权网页") {
-            // Never navigate to a server-supplied URL, even if it is HTTPS.
             if let url = URL(string: AccountAuthorization.trustedVerificationURL) { openURL(url) }
           }.accessibilityIdentifier("accountOpenGitHub")
         }
@@ -108,7 +105,7 @@ struct AccountSettingsView: View {
     .task(id: core.map(ObjectIdentifier.init)) {
       account.connect(core); account.setActivityBusy(isBusy)
       account.setLifecycle(visible: visible, foreground: scenePhase == .active)
-      await account.load() // Local status only: never automatic token verification.
+      await account.load()
     }
     .onAppear { visible = true; account.setLifecycle(visible: true, foreground: scenePhase == .active) }
     .onDisappear { visible = false; account.setLifecycle(visible: false, foreground: false) }
@@ -116,8 +113,6 @@ struct AccountSettingsView: View {
     .onChange(of: isBusy) { account.setActivityBusy($0) }
     .onReceive(timer) { _ in
       guard visible, scenePhase == .active else { return }
-      // Independent operation task: cancelling a view task cannot imply that a
-      // dispatched Core HTTP/persistence operation was cancelled.
       Task { await account.tick() }
     }
     .confirmationDialog("退出 GitHub 账户？", isPresented: $confirmingSignOut, titleVisibility: .visible) {

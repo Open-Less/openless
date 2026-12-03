@@ -1,5 +1,3 @@
-/* Shared EmptyState component — page, card, row, and menu scales. */
-
 @keyframes ol-empty-in {
   from {
     opacity: 0;
@@ -36,7 +34,6 @@
   }
 }
 
-/* Duotone icons: mark at 100% currentColor, body mixed over surface for light & dark. */
 .ol-empty-duotone {
   display: inline-flex;
   align-items: center;
@@ -73,7 +70,6 @@
   }
 }
 
-/* ---- Page size ---- */
 .ol-empty--page {
   display: flex;
   flex-direction: column;
@@ -119,7 +115,6 @@
   margin-top: 6px;
 }
 
-/* ---- Card size (single horizontal row: 40x40 tile + title + trailing ghost button) ---- */
 .ol-empty--card {
   display: flex;
   flex-wrap: wrap;
@@ -192,7 +187,6 @@
   flex-shrink: 0;
 }
 
-/* ---- Row size (list-row height: muted text + trailing ghost/text action) ---- */
 .ol-empty--row {
   display: flex;
   flex-wrap: wrap;
@@ -240,7 +234,6 @@
   flex-shrink: 0;
 }
 
-/* ---- Menu size (single faint-grey line, no icon, no button) ---- */
 .ol-empty--menu {
   padding: 10px 12px;
   font-size: 12px;
@@ -250,7 +243,6 @@
   user-select: none;
 }
 
-/* ---- Collapsible technical details for failed states ---- */
 .ol-empty-details {
   width: 100%;
   max-width: 420px;

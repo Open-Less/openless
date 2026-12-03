@@ -51,7 +51,6 @@ export function resolveRuntimeEnvironment(hints: EnvironmentHints): RuntimeEnvir
     return { host: 'harmony', os: 'harmony', isMobile: true };
   }
 
-  // The origin or native Vite build identifies a WebView before Wry installs its bridge.
   const nativeOrigin =
     protocol === 'tauri:' ||
     ((protocol === 'http:' || protocol === 'https:') && hostname === 'tauri.localhost');

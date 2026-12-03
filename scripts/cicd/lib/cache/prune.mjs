@@ -42,14 +42,12 @@ export function planCachePruning(
     const key = entry.key || '';
     const size = Number(entry.size_in_bytes || 0);
 
-    // 1. Closed PR merge caches can never be restored again (only when open PR list was fetched).
     const prMatch = /^refs\/pull\/(\d+)\//.exec(ref);
     if (prMatch && openPrNumbers !== null && !openPrNumbers.has(Number(prMatch[1]))) {
       toDelete.push({ entry, reason: 'closed-pr' });
       continue;
     }
 
-    // 2. Zero-byte Gradle DSL marker spam or retired legacy MSRV caches.
     if (
       size === 0 ||
       key.includes('macos-msrv') ||
@@ -59,7 +57,6 @@ export function planCachePruning(
       continue;
     }
 
-    // 3. Keep at most N newest generations per (ref, family).
     const familyKey = `${ref}::${extractCacheFamily(key)}`;
     const seen = familyCounts.get(familyKey) ?? 0;
     if (seen >= keepPerFamily) {
@@ -70,7 +67,6 @@ export function planCachePruning(
     retained.push(entry);
   }
 
-  // 4. Enforce overall byte ceiling via LRU (preferring non-tag scopes first, then old tag caches).
   let retainedBytes = retained.reduce((sum, c) => sum + Number(c.size_in_bytes || 0), 0);
   if (retainedBytes > limitBytes) {
     const byAge = (a, b) =>

@@ -1,6 +1,4 @@
-//! Thin product adapter over Core's style store, marketplace and preferences.
-//! Archive sources are staged by the App in its private data directory, never
-//! in the keyboard container. No editor, transport, or prompt rules live here.
+//! Adapter over Core's style store, marketplace, and preferences.
 use super::*;
 use openless_core::credentials::{
     CredentialKey, CredentialNamespace, LLM_API_KEY_ACCOUNT, LLM_MODEL_ACCOUNT,
@@ -20,7 +18,6 @@ fn value<T: serde::Serialize>(value: T) -> Result<Value, BackendError> {
     serde_json::to_value(value).map_err(|_| invalid("invalid style service response"))
 }
 fn catalog() -> Value {
-    // Same immutable input used by Core language_catalog.rs and desktop UI.
     serde_json::from_str(include_str!("../../../app/contract/language-catalog.json"))
         .expect("bundled language catalog is valid")
 }
@@ -77,7 +74,6 @@ fn staged_archive(directory: &Path, name: &str) -> Result<Vec<u8>, BackendError>
     let after = file
         .metadata()
         .map_err(|_| invalid("staged archive unavailable"))?;
-    // Check the opened identity before reading, including replacement/link races.
     if after.dev() != before.dev() || after.ino() != before.ino() || after.nlink() != 1 {
         return Err(invalid("staged archive changed while opening"));
     }
@@ -131,7 +127,6 @@ impl Host {
         Ok(json!({"pack":self.backend.set_style_pack_enabled(id, enabled)?}))
     }
     pub(super) fn activate_style(&self, id: &str) -> Result<Value, BackendError> {
-        // Ordinary mode remains bundled local/raw, including after imports.
         if !self.developer_mode && id != "builtin.raw" {
             return Err(error(
                 BackendErrorCode::PermissionDenied,
@@ -145,8 +140,6 @@ impl Host {
     }
     pub(super) fn import_style_archive(&self, name: &str) -> Result<Value, BackendError> {
         let bytes = staged_archive(&self.style_staging_directory()?, name)?;
-        // Core checks the ZIP's physical directory, entry names, inflated sizes,
-        // manifest, prompt, examples and icons before writing the style store.
         Ok(json!({"pack":self.backend.import_style_pack_bytes(&bytes)?}))
     }
     pub(super) async fn marketplace_list(
@@ -178,8 +171,6 @@ impl Host {
     pub(super) fn set_translation_target(&self, target: &str) -> Result<Value, BackendError> {
         let target = target.trim();
         let prefs = self.backend.get_preferences();
-        // Existing custom names remain visible/removable. New values use the
-        // canonical catalog name (not ASR locale IDs or a Swift-side rule).
         if !target.is_empty()
             && target != prefs.translation_target_language
             && !catalog()

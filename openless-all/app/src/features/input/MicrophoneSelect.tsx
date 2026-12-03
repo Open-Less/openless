@@ -1,7 +1,3 @@
-// Microphone select — reuses the SelectLite "official box" dropdown: opening pops a microphone list where
-// the selected item gets a check on the far right with a live level meter to its left. While the dropdown is
-// open, the level of the selected device is monitored.
-
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isPreviewHost } from '../../runtime/environment';
@@ -19,7 +15,6 @@ interface MicrophoneSelectProps {
   /** Currently effective device name; '' = system default. */
   selectedName: string;
   onSelect: (name: string) => void;
-  /** Callback when the dropdown opens — used to refresh the device list. */
   onOpen?: () => void;
 }
 
@@ -33,7 +28,6 @@ export function MicrophoneSelect({
   const mobile = useMobileLayout();
   const [open, setOpen] = useState(false);
   const [level, setLevel] = useState(0);
-  // Serialize start/stop — prevents listener / Rust-side state mismatch on rapid open-close.
   const monitorQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const enqueueMonitorTask = useCallback((task: () => Promise<void>) => {
@@ -42,7 +36,6 @@ export function MicrophoneSelect({
     return next;
   }, []);
 
-  // Monitor the selected device's level while the dropdown is open; stop and reset on close.
   useEffect(() => {
     if (!open) {
       setLevel(0);
@@ -101,7 +94,6 @@ export function MicrophoneSelect({
     };
   }, [enqueueMonitorTask, open, selectedName]);
 
-  // The selected entry (default mic or a device row) carries the level meter on its right; SelectLite appends the check after it.
   const options = useMemo<SelectOption[]>(() => {
     const meter = <LevelMeter level={level} />;
     return [

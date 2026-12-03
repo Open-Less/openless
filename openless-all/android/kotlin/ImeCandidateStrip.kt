@@ -16,16 +16,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-/**
- * 通用候选条：横向候选 + 快捷粘贴胶囊 + 网格化展开面板（支持全部/单字筛选）。
- *
- * 契约：
- * - 条本身高度由父布局给定（约 42dp），候选子 View 严格贴合父高度，绝不垂直溢出。
- * - 展开层通过 [expandedView] 暴露，由调用方叠加到 body（FrameLayout）里，不改变键盘总高度。
- * - [submit] 复用 label 与 forget 能力相同的原 View，并更新最新回调；被替换/移除的旧 View 不再生效。
- * - 展开按钮使用 Canvas 矢量箭头，不受各厂商字体基线偏差影响。
- * - 全程只做展示与回调，不读 Service/JNI/偏好。
- */
+/** Candidate strip with horizontal scroll, quick-paste chip, and 4-column expanded grid. */
 internal class ImeCandidateStrip(
     context: Context,
     private val palette: ImePalette,
@@ -39,7 +30,6 @@ internal class ImeCandidateStrip(
         val forget: (() -> Unit)? = null,
     )
 
-    /** 展开层：真实 ScrollView + 筛选栏 + 4 列网格候选，调用方负责添加进 body。 */
     val expandedView: View
 
     private class Slot(val index: Int) {
@@ -144,8 +134,6 @@ internal class ImeCandidateStrip(
         expandedView = expandedScroll
     }
 
-    // --- 对外 API ---
-
     fun submit(items: List<Item>, preedit: CharSequence? = null, emptyHint: String? = null) {
         this.items = items
         this.preedit = preedit
@@ -207,8 +195,6 @@ internal class ImeCandidateStrip(
         cancelPendingOn(grid)
         applyInteractiveStates()
     }
-
-    // --- 行渲染（槽位复用） ---
 
     private fun renderRow() {
         updatePreedit()
@@ -420,8 +406,6 @@ internal class ImeCandidateStrip(
         return view
     }
 
-    // --- 展开层 ---
-
     private fun filteredExpandedItems(): List<Pair<Int, Item>> {
         val indexed = items.mapIndexed { index, item -> index to item }
         if (!singleCharOnly) return indexed
@@ -507,8 +491,6 @@ internal class ImeCandidateStrip(
         }
     }
 
-    // --- 状态 ---
-
     private fun applyInteractiveStates() {
         val enabled = !isBlocked && !interactionDisabled
         expand.isEnabled = items.isNotEmpty() && enabled
@@ -568,8 +550,6 @@ internal class ImeCandidateStrip(
         onExpansionChanged(wanted)
     }
 
-    // --- 小工具 ---
-
     private fun preeditTextView(value: CharSequence): TextView = TextView(context).apply {
         text = value
         textSize = 14f
@@ -616,7 +596,6 @@ internal class ImeCandidateStrip(
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
     private fun dpf(value: Float): Float = value * resources.displayMetrics.density
 
-    /** Canvas-drawn expand/collapse chevron so alignment never depends on OEM Unicode glyphs. */
     private inner class ExpandChevronButton(context: Context) : View(context) {
         var expanded: Boolean = false
             set(value) {

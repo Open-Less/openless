@@ -4,9 +4,6 @@ use std::sync::{Arc, Mutex};
 use openless_core::{BackendError, HostAction, HostActions};
 
 /// Thread-safe bridge from core semantic actions to the Linux UI event loop.
-///
-/// A host may install a wake callback that calls the windowing system's wake or
-/// repaint primitive.  Draining is non-blocking and never calls egui directly.
 #[derive(Default)]
 pub struct LinuxHostActions {
     pending: Mutex<VecDeque<HostAction>>,

@@ -42,7 +42,6 @@ export async function selectDirectory(options: {
   const { host } = getRuntimeEnvironment();
   if (host === 'preview' && options.previewPath !== undefined) return options.previewPath;
   if (host !== 'tauri') {
-    // Harmony can accept a user-entered path but does not expose a directory picker.
     if (host === 'harmony') await requireBackendReady();
     return options.prompt ? window.prompt(options.prompt.label, options.prompt.value) : null;
   }

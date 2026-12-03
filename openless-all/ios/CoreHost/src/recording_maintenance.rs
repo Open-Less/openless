@@ -1,7 +1,4 @@
-//! Reconcile only at startup or under the Host's admission/idle gate. The tiny
-//! per-asset journal records ownership, not transcripts or a second history DB.
-//! Unknown orphans remain in place, indexed as `quarantined`; only a previously
-//! linked asset can be deleted merely because its Core history row disappeared.
+//! Startup and idle-gated WAV archive reconciliation using per-asset lifecycle journals.
 use super::recordings::{
     canonical_id, open_regular, open_wav, prepare_directory, regular_metadata, storage_error,
 };
@@ -48,8 +45,6 @@ impl Journal {
 #[serde(rename_all = "camelCase")]
 pub(super) struct MaintenanceReport {
     pub(super) recovered: Vec<String>,
-    /// Durable quarantine index: `<id>.lifecycle` + the original `<id>.wav`.
-    /// No synthetic successful history row is created for these files.
     pub(super) quarantined: Vec<String>,
     pub(super) removed: Vec<String>,
     pub(super) rejected: Vec<String>,
@@ -86,8 +81,6 @@ fn write_journal(directory: &Path, id: &str, state: Journal) -> Result<(), Backe
         return Ok(());
     }
     let temp = directory.join(format!("{id}.lifecycle.tmp"));
-    // A process crash may leave an unpublished journal. Never follow or replace
-    // an unrecognized file, alias or oversized input, even at our temp name.
     match std::fs::symlink_metadata(&temp) {
         Ok(_) => {
             read_journal_file(&temp)?;
@@ -126,9 +119,6 @@ pub(super) fn begin_capture(directory: &Path, id: &str) -> Result<(), BackendErr
     write_journal(directory, id, Journal::Capturing)
 }
 
-/// Called while management owns the admission/control exclusion, before Core
-/// removes rows. A durable link distinguishes intentional deletion from orphan
-/// capture recovery, even if unlinking later fails or the process exits.
 pub(super) fn before_history_removal(
     directory: &Path,
     entries: &[DictationSession],
@@ -164,8 +154,6 @@ pub(super) fn after_history_removal(
 }
 
 fn successful_ephemeral(entry: &DictationSession) -> bool {
-    // Do not infer success from timestamps, a missing error, or future states.
-    // Quick Notes have an explicit different Core retention contract.
     entry.source == HistorySource::Voice
         && !entry.raw_transcript.trim().is_empty()
         && matches!(
@@ -187,8 +175,6 @@ fn unfinished(entry: &DictationSession) -> bool {
     )
 }
 
-/// Caller must exclude *starting*, capture, processing and history mutations for
-/// the entire pass. No timer or age heuristic is safe for an active recording.
 fn reconcile(
     backend: &OpenLessBackend,
     directory: &Path,
@@ -200,7 +186,6 @@ fn reconcile(
         .map(|entry| (entry.id.clone(), entry))
         .collect();
     let mut ids = BTreeSet::new();
-    // Bound enumeration before any mutation. Ignore all unrelated resources.
     for (count, entry) in std::fs::read_dir(directory)
         .map_err(|_| storage_error())?
         .enumerate()
@@ -221,7 +206,6 @@ fn reconcile(
             ids.insert(id.to_owned());
         }
     }
-    // Also settle a recording draft when the crash preceded creation/first PCM.
     for entry in entries.values().filter(|entry| {
         entry.error_code.as_deref() == Some("recording")
             || entry.has_audio_recording == Some(true)
@@ -259,8 +243,6 @@ fn reconcile_asset(
         Ok(_) => match open_wav(&path, true) {
             Ok((_, bytes)) => Some(bytes),
             Err(err) => {
-                // A crash can precede even the first complete header. Preserve
-                // untrusted bytes, but do not leave a draft claiming live audio.
                 if let Some(mut entry) =
                     entry.filter(|entry| entry.error_code.as_deref() == Some("recording"))
                 {
@@ -277,8 +259,6 @@ fn reconcile_asset(
     };
     let Some(mut entry) = entry else {
         if matches!(state, Some(Journal::Linked | Journal::Discarding)) {
-            // Ownership was journalled before history deletion/retention. Keep
-            // that evidence until the unlink is durable, then forget it.
             write_journal(directory, id, Journal::Discarding)?;
             recordings::remove(directory, id)?;
             remove_journal(directory, id)?;
@@ -291,7 +271,6 @@ fn reconcile_asset(
         }
         return Ok(());
     };
-    // Always establish durable linkage before a later delete can remove history.
     write_journal(directory, id, Journal::Linked)?;
     let before = entry.clone();
     if successful_ephemeral(&entry) {
@@ -309,7 +288,6 @@ fn reconcile_asset(
     }
     if entry.error_code.as_deref() == Some("recording") {
         entry.error_code = Some("interrupted".into());
-        // Duration is measured from actual PCM, not stale capture metadata.
         entry.duration_ms = bytes
             .filter(|bytes| *bytes > 0)
             .map(|bytes| u64::from(bytes) * 1000 / 32_000);
@@ -321,8 +299,6 @@ fn reconcile_asset(
         backend.update_history_entry(entry)?;
         report.recovered.push(id.into());
     }
-    // Header-only files contain no recoverable audio. Referenced empty drafts
-    // keep their truthful interrupted record, but never a player/export flag.
     if bytes == Some(0) {
         recordings::remove(directory, id)?;
     }
@@ -332,7 +308,6 @@ fn reconcile_asset(
     Ok(())
 }
 
-/// Run before the Host handle is published; no native capture can yet exist.
 pub(super) fn at_startup(
     backend: &OpenLessBackend,
     directory: &Path,
@@ -341,8 +316,6 @@ pub(super) fn at_startup(
 }
 
 impl Host {
-    /// Uses the same admission mutex as Start and management dispatch. A query
-    /// during capture must neither scan the directory nor touch its journal.
     pub(super) fn maintain_recordings_if_idle(
         &self,
     ) -> Result<Option<MaintenanceReport>, BackendError> {

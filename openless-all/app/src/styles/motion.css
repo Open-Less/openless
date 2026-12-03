@@ -1,5 +1,4 @@
 :root {
-  /* Core curves (Section 1c & 2) */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-out-strong: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-in: cubic-bezier(0.42, 0, 1, 1);
@@ -8,7 +7,6 @@
   --ease-backdrop: cubic-bezier(0.2, 0.9, 0.1, 1);
   --ease-spring: cubic-bezier(0.18, 1.32, 0.32, 1);
 
-  /* Core durations */
   --duration-sm: 180ms;
   --duration-md: 240ms;
   --duration-lg: 360ms;
@@ -20,11 +18,9 @@
   --duration-page-exit: 120ms;
   --duration-reduced: 120ms;
 
-  /* Preset tokens (written live by the motion tuning panel) */
   --ol-m-playback-rate: 1;
   --ol-m-content-lag: 25ms;
 
-  /* 2a Menu / Dropdown / Popover */
   --ol-m-menu-squash: 0.86;
   --ol-m-menu-cross: 0.96;
   --ol-m-menu-offset: 6px;
@@ -33,7 +29,6 @@
   --ol-m-menu-exit: 150ms;
   --ol-m-menu-curve: cubic-bezier(0.2, 1.45, 0.35, 1);
 
-  /* 2b Submenu */
   --ol-m-submenu-squash: 0.88;
   --ol-m-submenu-cross: 0.98;
   --ol-m-submenu-offset: 8px;
@@ -42,7 +37,6 @@
   --ol-m-submenu-exit: 150ms;
   --ol-m-submenu-curve: cubic-bezier(0.2, 1.45, 0.35, 1);
 
-  /* 2c Centred panel */
   --ol-m-panel-scale: 0.94;
   --ol-m-panel-offset: 8px;
   --ol-m-panel-duration: 180ms;
@@ -50,7 +44,6 @@
   --ol-m-panel-exit: 150ms;
   --ol-m-panel-spring: cubic-bezier(0.18, 1.32, 0.32, 1);
 
-  /* 2e Toolbar over content */
   --ol-m-toolbar-opacity: 140ms;
   --ol-m-toolbar-transform: 160ms;
   --ol-m-toolbar-material: 240ms;
@@ -61,38 +54,32 @@
   --ol-m-toolbar-slide: 10px;
   --ol-m-toolbar-exit: 140ms;
 
-  /* 2f Tooltip & hover card */
   --ol-m-tooltip-duration: 140ms;
   --ol-m-tooltip-opacity: 100ms;
   --ol-m-tooltip-offset: 4px;
   --ol-m-tooltip-scale: 0.97;
   --ol-m-tooltip-exit: 100ms;
 
-  /* 2g Accordion / Collapsible */
   --ol-m-accordion-duration: 280ms;
   --ol-m-accordion-collapse: 200ms;
   --ol-m-accordion-offset: 6px;
   --ol-m-accordion-content-delay: 40ms;
 
-  /* 2h List / Grid / Cards */
   --ol-m-list-duration: 240ms;
   --ol-m-list-offset: 8px;
   --ol-m-list-stagger: 30ms;
 
-  /* 2i Toast / Banner */
   --ol-m-toast-offset: 12px;
   --ol-m-toast-scale: 0.96;
   --ol-m-toast-duration: 360ms;
   --ol-m-toast-exit: 150ms;
   --ol-m-toast-spring: cubic-bezier(0.22, 1, 0.36, 1);
 
-  /* 2j Tab panel / Sheet / Drawer / Page */
   --ol-m-page-duration: 240ms;
   --ol-m-page-opacity: 160ms;
   --ol-m-page-exit: 120ms;
   --ol-m-page-offset: 8px;
 
-  /* 1d Backdrop recession behind dialogs / previews / sheets */
   --ol-m-backdrop-scale: 0.95;
   --ol-m-backdrop-blur: 4px;
   --ol-m-backdrop-duration: 360ms;

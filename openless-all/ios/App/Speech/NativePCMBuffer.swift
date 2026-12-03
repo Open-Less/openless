@@ -7,8 +7,7 @@ nonisolated enum NativeAudioDisposition: Sendable, Equatable {
   case overflow
 }
 
-/// The native callback owns no UI state. A session's PCM is collected here
-/// synchronously, even while the main run loop is suspended in the background.
+/// Thread-safe synchronous PCM buffer for the native audio callback.
 nonisolated final class NativePCMBuffer: @unchecked Sendable {
   enum Failure: Error, Equatable { case activeSession, inactiveSession, capacityExceeded }
   private struct Recording {
@@ -40,8 +39,6 @@ nonisolated final class NativePCMBuffer: @unchecked Sendable {
     if recording!.forwardsToMain { return .forwardToMain }
     guard !recording!.overflowed else { return .consumed }
     guard pcm.count <= capacity - recording!.pcm.count else {
-      // Never recognize a silently truncated recording; report the first
-      // overflow once and retain a terminal error until finish/cancel.
       recording!.overflowed = true
       recording!.pcm = Data()
       return .overflow
@@ -50,8 +47,6 @@ nonisolated final class NativePCMBuffer: @unchecked Sendable {
     return .consumed
   }
 
-  /// Call after Core's captureStop/drain barrier. Taking atomically seals the
-  /// session so no delayed callback can mutate the recognition input.
   func finish(id: String) throws -> Data {
     lock.lock()
     defer { lock.unlock() }

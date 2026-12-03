@@ -156,8 +156,7 @@ pub(super) fn paint(ui: &egui::Ui, text: &str, style: RailStyle) {
     let mut motion = ui
         .data(|data| data.get_temp::<TranscriptMotion>(id))
         .unwrap_or_default();
-    // Grapheme units match Intl.Segmenter: do not split combining marks or emoji.
-    // Keep only the 64-unit visible tail and the three-unit overflow buffer.
+    // Keep the 64-grapheme visible tail plus a 3-grapheme overflow buffer.
     let mut units = text.graphemes(true).rev().take(67).collect::<Vec<_>>();
     units.reverse();
     let galleys = units
@@ -231,7 +230,6 @@ pub(super) fn paint(ui: &egui::Ui, text: &str, style: RailStyle) {
             style.ink.gamma_multiply(alpha),
         );
     }
-    // Only a genuinely clipped leading edge fades; short text stays opaque.
     let content_width = motion
         .glyphs
         .iter()

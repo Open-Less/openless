@@ -1,7 +1,5 @@
 import Foundation
 
-/// Bounds the foreign-callback -> UI hop as well as the audio stream itself.
-/// Every mutable field is guarded by lock; no callback is invoked under it.
 public final class NativeDelivery: @unchecked Sendable {
   public enum Admission: Equatable, Sendable { case accept, overflow, discard }
   private struct Flow {

@@ -1,4 +1,3 @@
-//! Materialization is preflighted completely before the first repository write.
 use super::{state::ScopeState, CoreSyncStore, DeviceExtensionKey, ExclusivePermit};
 use crate::cloud_sync_e2ee_documents::registry::{preference_field, PreferenceClass};
 use crate::cloud_sync_e2ee_documents::*;
@@ -82,9 +81,6 @@ pub(super) fn canonicalize_native_documents(
         }
         doc.value = canonical;
     }
-    // Older sync snapshots kept public provider settings only in the
-    // credential record. Normalize those records into the channel projection
-    // before restore verification so legacy snapshots remain round-trippable.
     let public_accounts: Vec<(String, std::collections::BTreeMap<String, String>)> = set
         .documents
         .iter()
@@ -195,8 +191,6 @@ impl CoreSyncStore {
         if local.schema_version != 1 {
             return Err(DocumentError::Unsupported);
         }
-        // Logical rollback restores the rows first. Require the same complete identity set,
-        // then restore only this receiver's original metadata, never a cloud media flag.
         let mut history = self
             .inner
             .repositories
@@ -277,7 +271,6 @@ impl CoreSyncStore {
         let map = preferences
             .as_object_mut()
             .ok_or(DocumentError::InvalidDocument)?;
-        // Unknown preferences have an encrypted home; never spread future keys into native files.
         map.retain(|key, _| preference_field(key).is_some());
         let mut retained = Vec::new();
         let mut ui = serde_json::Map::new();
@@ -350,8 +343,6 @@ impl CoreSyncStore {
                     {
                         return Err(DocumentError::Unsupported);
                     }
-                    // Keep an edited projection imported, even at the official ID.
-                    // Only the style module can prove an unedited release/alias.
                     record.pack = SecretJson::from_serializable(&pack)?;
                     if let Some(icon) = &record.icon {
                         validate_icon(icon)?;
@@ -377,7 +368,6 @@ impl CoreSyncStore {
         {
             return Err(DocumentError::InvalidReference);
         }
-        // Restored executable/workspace data never silently activates an existing permission.
         if [
             "codingAgentProvider",
             "codingAgentModel",
@@ -450,8 +440,6 @@ impl CoreSyncStore {
                 }
             }
         }
-        // Availability is local metadata, never imported from the cloud. Existing records
-        // keep the receiver's own marker; newly restored records never claim remote media.
         let local_history = self
             .inner
             .repositories
@@ -509,7 +497,6 @@ impl CoreSyncStore {
     ) -> DocumentResult<()> {
         let prepared = self.preflight_native(scope, desired, permit).await?;
         let repositories = &self.inner.repositories;
-        // The durable before/after journal and recovery marker already exist here.
         repositories
             .vocabulary
             .sync_replace_all(&prepared.dictionary, permit)

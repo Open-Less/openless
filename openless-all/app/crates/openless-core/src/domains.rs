@@ -1,9 +1,4 @@
-//! Stable host-facing interfaces for application domains that have platform or
-//! transport implementations.
-//!
-//! The traits in this module are deliberately grouped by use-case instead of
-//! mirroring Tauri command names.  Linux/egui code only depends on these DTOs
-//! and traits; Tauri remains a compatibility adapter for the legacy IPC names.
+//! Stable host-facing domain interfaces for platform and transport adapters.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,8 +18,7 @@ use crate::local_asr_catalog::{
 use crate::style_packs::StylePack;
 use crate::types::{PolishMode, SessionId};
 
-/// Fast, synchronous restore admission check. Implementations must not do I/O
-/// or acquire repository locks; Core calls it while holding a runtime state lock.
+/// Synchronous restore admission check called under runtime state locks.
 pub type RuntimeRestoreGuard = Arc<dyn Fn() -> Result<(), BackendError> + Send + Sync>;
 
 fn unsupported<T>(domain: &'static str) -> BoxFuture<'static, Result<T, BackendError>> {
@@ -302,12 +296,10 @@ pub trait LocalAsrApi: Send + Sync {
         &self,
         target: LocalAsrTarget,
     ) -> BoxFuture<'static, Result<LocalAsrTestResult, BackendError>>;
-    /// Whether the host has a native engine for this runtime.
     fn engine_available(&self, _runtime: LocalAsrRuntime) -> bool {
         false
     }
-    /// Run the native smoke test for a specific ASR channel without changing
-    /// the globally active channel.
+    /// Run a smoke test for a specific ASR channel without changing the active channel.
     fn test_channel(
         &self,
         _channel_id: String,
@@ -337,9 +329,7 @@ pub struct SelectionCapture {
     pub source_app: Option<String>,
 }
 
-/// Core-issued authority for one capture request. Revocation survives a delayed
-/// host call: an old request owns its own marker, not a bounded tombstone entry
-/// or the host's current generation. It carries no native target or user text.
+/// Core-issued revocable authority token for one selection capture request.
 #[derive(Debug, Clone)]
 pub struct SelectionCaptureAuthorization {
     session_id: SessionId,
@@ -359,24 +349,15 @@ impl SelectionCaptureAuthorization {
             && !self.revoked.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// Only Core revokes this marker, before publishing a terminal state or a
-    /// successor. No host code, callbacks, I/O or host locks run at this boundary.
+    /// Revoke this capture authorization token.
     pub(crate) fn revoke(&self) {
         self.revoked.store(true, std::sync::atomic::Ordering::Release);
     }
 }
 
 /// Platform seam for capturing and replacing the current selection.
-///
-/// The core owns the session and preview state. Implementations may retain an
-/// opaque platform target internally, keyed by `SessionId`, but must never
-/// expose native handles through this Interface.
 pub trait SelectionRuntimeAdapter: Send + Sync {
-    /// Hosts with shared target registration must check this authority *inside*
-    /// their reservation lock, before invalidating another session or mutating
-    /// the registry. Do not call back into Core from that critical section.
-    /// The default preserves supplied-text/legacy hosts; it checks cancellation
-    /// around capture but does not claim to fence a host's shared registry.
+    /// Capture the current selection after checking `authorization`.
     fn capture_authorized(
         &self,
         session_id: SessionId,
@@ -406,11 +387,7 @@ pub trait SelectionRuntimeAdapter: Send + Sync {
         session_id: SessionId,
         supplied_text: Option<String>,
     ) -> BoxFuture<'static, Result<SelectionCapture, BackendError>>;
-    /// Copy the already-persisted complete original before any model or write.
-    /// Failure must abort the operation. Returns an opaque clipboard ownership
-    /// revision when the host has one. Supplied-text-only preview hosts may
-    /// return None without clipboard access, but must never replace an external
-    /// selection; their original remains in the same history record.
+    /// Protect the persisted original selection before model execution or replacement.
     fn protect_original(
         &self,
         _session_id: SessionId,
@@ -485,9 +462,7 @@ pub struct SelectionPolishRequest {
 }
 
 pub trait SelectionApi: Send + Sync {
-    /// Bind restore admission before the service is exposed to runtime callers.
-    /// Legacy custom services remain source compatible, but conservatively do
-    /// not report restore-safe idleness until they implement both methods.
+    /// Bind the restore admission guard before exposing the service.
     #[doc(hidden)]
     fn bind_runtime_restore_guard(
         &self,
@@ -598,17 +573,12 @@ pub struct SelectionVoiceInstructionRequest {
     pub manual_intent: crate::types::SelectionVoiceManualIntent,
     #[serde(default)]
     pub question_keywords: Vec<String>,
-    /// Optional raw classifier response produced by a host-provided model
-    /// adapter. Core remains responsible for parsing it and for the heuristic
-    /// fallback when the response is absent or malformed.
+    /// Optional raw classifier response parsed by Core.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_classification: Option<String>,
 }
 
-/// Host-independent request for creating or revising an edit preview from a
-/// QA conversation. The host supplies only the captured selection metadata and
-/// the user's instruction; correction, prompting, model routing, EditPlan
-/// parsing and preview ownership remain in core.
+/// Request for creating or revising a selection edit preview from QA.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionVoiceEditRequest {
     pub owner_session_id: SessionId,
@@ -616,9 +586,7 @@ pub struct SelectionVoiceEditRequest {
     pub instruction: String,
 }
 
-/// Host-independent request for the standalone Voice Edit Session flow.
-/// `field_context` is kept separate from `draft` so a caret target can still
-/// be revalidated and replaced as a complete field on Android.
+/// Request for the standalone Voice Edit Session flow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceEditPlanRequest {
     pub session_id: SessionId,
@@ -655,11 +623,6 @@ impl SelectionVoiceEditPreviewResult {
 }
 
 /// Core-owned delivery decision for a resolved selection-voice edit.
-///
-/// `OpenConversation` asks the host to present its QA surface and submit the
-/// supplied instruction in edit mode. `ReadyToApply` means core has already
-/// generated and validated the preview; the host only performs the opaque
-/// native insertion handshake.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectionVoiceEditAction {
     OpenConversation {
@@ -780,9 +743,7 @@ impl SelectionVoiceApplyOutcome {
 }
 
 pub trait SelectionVoiceApi: Send + Sync {
-    /// Bind restore admission before the service is exposed to runtime callers.
-    /// Legacy custom services remain source compatible, but conservatively do
-    /// not report restore-safe idleness until they implement both methods.
+    /// Bind the restore admission guard before exposing the service.
     #[doc(hidden)]
     fn bind_runtime_restore_guard(
         &self,
@@ -797,8 +758,7 @@ pub trait SelectionVoiceApi: Send + Sync {
     }
     #[doc(hidden)]
     fn bind_qa(&self, _qa: std::sync::Weak<dyn QaApi>) {}
-    /// Register the Host's capture/target cleanup before asynchronous startup.
-    /// Every cancellation entry uses this same session-scoped controller.
+    /// Register the host's capture/target cleanup controller before startup.
     #[doc(hidden)]
     fn bind_recording_control(
         &self,
@@ -832,8 +792,7 @@ pub trait SelectionVoiceApi: Send + Sync {
         &self,
         session_id: SessionId,
     ) -> BoxFuture<'static, Result<(), BackendError>>;
-    /// Correct, polish and classify one ASR transcript using a session-fixed
-    /// core configuration. Hosts must not pre-process or classify the text.
+    /// Correct, polish, and classify one ASR transcript.
     fn process_transcript(
         &self,
         session_id: SessionId,
@@ -854,21 +813,18 @@ pub trait SelectionVoiceApi: Send + Sync {
     ) -> BoxFuture<'static, Result<SelectionVoiceRoute, BackendError>> {
         unsupported("selection voice")
     }
-    /// Resolve the configured edit delivery mode and, for direct replacement,
-    /// generate the validated preview entirely inside core.
+    /// Resolve the edit delivery mode and generate any direct-replacement preview.
     fn prepare_edit(
         &self,
         session_id: SessionId,
         owner_session_id: Option<SessionId>,
     ) -> BoxFuture<'static, Result<SelectionVoiceEditAction, BackendError>>;
-    /// Create the first QA-owned preview or revise the current one. The result
-    /// tells the QA host whether a one-step revert is now available.
+    /// Create or revise a QA-owned edit preview.
     fn edit_preview(
         &self,
         request: SelectionVoiceEditRequest,
     ) -> BoxFuture<'static, Result<SelectionVoiceEditPreviewResult, BackendError>>;
-    /// Generate and validate one deterministic EditPlan. This method never
-    /// performs native insertion.
+    /// Generate and validate one deterministic `EditPlan` without inserting.
     fn voice_edit_plan(
         &self,
         _request: VoiceEditPlanRequest,
@@ -889,14 +845,12 @@ pub trait SelectionVoiceApi: Send + Sync {
         &self,
         owner_session_id: Option<SessionId>,
     ) -> BoxFuture<'static, Result<Option<SelectionVoicePreview>, BackendError>>;
-    /// Revert and return the preview under one local state lock; no native work
-    /// or await is involved. QA can include this mutation in its turn transaction.
+    /// Synchronously revert and return the edit preview under a local lock.
     fn revert_preview(
         &self,
         owner_session_id: Option<SessionId>,
     ) -> Result<SelectionVoicePreview, BackendError>;
-    /// Synchronously reserve one native apply ticket. QA uses this local
-    /// operation while holding its turn guard; native work starts afterwards.
+    /// Synchronously reserve a native apply ticket for the preview.
     fn begin_preview_apply(
         &self,
         owner_session_id: Option<SessionId>,
@@ -958,9 +912,7 @@ pub struct QaSnapshot {
     pub activity: Option<QaActivity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<SessionId>,
-    /// Stable owner for resources that span multiple successful turns, such as
-    /// an edit preview. `session_id` remains a per-turn generation token so a
-    /// late result from the previous turn can never be accepted by the next.
+    /// Stable conversation owner for multi-turn resources such as edit previews.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<SessionId>,
     pub messages: Vec<QaMessage>,
@@ -1009,8 +961,7 @@ pub struct QaInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QaTurnRequest {
-    /// Per-turn generation token used by runtime resource registries and
-    /// progress sinks.
+    /// Per-turn generation token used by runtime registries and progress sinks.
     pub session_id: SessionId,
     /// Stable owner shared by successful follow-up turns in the same panel.
     pub conversation_id: SessionId,
@@ -1024,9 +975,7 @@ pub struct QaTurnResult {
     pub answer: String,
 }
 
-/// Host-owned metadata collected while completing one QA turn. The core uses
-/// it only to apply the shared history policy; provider credentials, raw audio
-/// and native handles must never cross this boundary.
+/// Host metadata collected while completing a QA turn for history policy.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QaRuntimeCompletion {
     pub duration_ms: Option<u64>,
@@ -1049,11 +998,8 @@ pub trait QaProgressSink: Send + Sync {
     fn publish(&self, session_id: SessionId, progress: QaProgress) -> Result<(), BackendError>;
 }
 
-/// Platform/provider seam for QA. The core owns the session and message log;
-/// implementations only capture host context, operate recording resources and
-/// execute the provider request described by [`QaTurnRequest`].
+/// Platform/provider seam for QA runtime capture and execution.
 pub trait QaRuntimeAdapter: Send + Sync {
-    /// Whether this adapter supports questions in addition to selection editing.
     fn questions_available(&self) -> bool {
         true
     }
@@ -1075,9 +1021,7 @@ pub trait QaRuntimeAdapter: Send + Sync {
             Ok(input)
         })
     }
-    /// Prepare a Selection Voice edit turn whose text and opaque target were
-    /// already captured before the QA window took focus. Hosts must not
-    /// recapture the current selection in this path.
+    /// Prepare a Selection Voice edit turn from an already captured selection.
     fn prepare_selection_edit(
         &self,
         _session_id: SessionId,
@@ -1101,8 +1045,7 @@ pub trait QaRuntimeAdapter: Send + Sync {
         request: QaTurnRequest,
         progress: Arc<dyn QaProgressSink>,
     ) -> BoxFuture<'static, Result<QaTurnResult, BackendError>>;
-    /// Attach the opaque native selection target captured for a QA turn to a
-    /// Core-owned selection-voice preview. This is a host effect only.
+    /// Attach a captured native selection target to a Core selection-voice preview.
     fn bind_selection_voice_target(
         &self,
         _qa_session_id: SessionId,
@@ -1113,8 +1056,7 @@ pub trait QaRuntimeAdapter: Send + Sync {
             "selection voice target binding is unavailable",
         ))
     }
-    /// Release a successfully completed runtime session and return the small
-    /// amount of host metadata needed by the core history policy.
+    /// Complete a runtime session and return metadata for history policy.
     fn complete(
         &self,
         _session_id: SessionId,
@@ -1125,7 +1067,6 @@ pub trait QaRuntimeAdapter: Send + Sync {
 }
 
 pub trait QaApi: Send + Sync {
-    /// Reject an explicitly requested question before a host changes state.
     fn ensure_questions_available(&self) -> Result<(), BackendError> {
         Ok(())
     }
@@ -1134,9 +1075,7 @@ pub trait QaApi: Send + Sync {
         None
     }
 
-    /// Bind restore admission before the service is exposed to runtime callers.
-    /// Legacy custom services remain source compatible, but conservatively do
-    /// not report restore-safe idleness until they implement both methods.
+    /// Bind the restore admission guard before exposing the service.
     #[doc(hidden)]
     fn bind_runtime_restore_guard(
         &self,
@@ -1151,8 +1090,7 @@ pub trait QaApi: Send + Sync {
     }
     #[doc(hidden)]
     fn bind_event_publisher(&self, _publisher: crate::events::BackendEventPublisher) {}
-    /// Show the QA surface without implicitly starting a recording or creating
-    /// a turn. Window and focus details remain a host concern.
+    /// Show the QA surface without starting a recording or creating a turn.
     fn show(&self) -> BoxFuture<'static, Result<(), BackendError>>;
     fn snapshot(&self) -> BoxFuture<'static, Result<QaSnapshot, BackendError>>;
     fn toggle_recording(&self) -> BoxFuture<'static, Result<(), BackendError>>;
@@ -1160,8 +1098,7 @@ pub trait QaApi: Send + Sync {
     fn start_question(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         self.toggle_recording()
     }
-    /// Stop only this recording generation. Deferred device/silence callbacks
-    /// must never use the UI toggle: it could start or stop a newer turn.
+    /// Stop only the recording generation matching `session_id`.
     fn stop_recording(
         &self,
         _session_id: SessionId,
@@ -1196,7 +1133,6 @@ pub trait QaApi: Send + Sync {
         unsupported("QA captured question")
     }
     /// Open a QA edit turn from an already captured Selection Voice session.
-    /// This preserves the original text/target across the QA focus change.
     fn submit_selection_edit(
         &self,
         _selection_voice_session_id: SessionId,
@@ -1209,16 +1145,14 @@ pub trait QaApi: Send + Sync {
         &self,
         enabled: bool,
     ) -> BoxFuture<'static, Result<(), BackendError>>;
-    /// Revert the edit preview and its displayed answer atomically for this
-    /// completed turn. Reject stale requests with Cancelled even within one conversation.
+    /// Revert the edit preview and displayed answer for the completed turn.
     fn revert_edit_preview(
         &self,
         _session_id: SessionId,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         unsupported("QA")
     }
-    /// Validate the completed turn and reserve its preview together, so a
-    /// delayed confirmation cannot apply old text to a newer turn's preview.
+    /// Validate the completed turn and reserve its edit preview for application.
     fn begin_edit_preview_apply(
         &self,
         _session_id: SessionId,
@@ -1229,8 +1163,7 @@ pub trait QaApi: Send + Sync {
     fn cancel(&self, session_id: Option<SessionId>)
         -> BoxFuture<'static, Result<(), BackendError>>;
     fn dismiss(&self) -> BoxFuture<'static, Result<(), BackendError>>;
-    /// Close only this turn. Stale requests return Cancelled without clearing
-    /// or hiding a newer turn, including a newly shown panel with no turn yet.
+    /// Close only the turn matching `session_id`.
     fn dismiss_session(
         &self,
         _session_id: SessionId,
@@ -1248,8 +1181,7 @@ pub struct RemoteInputStatus {
     pub port: u16,
     pub urls: Vec<String>,
     pub urls_stale: bool,
-    /// Provided by the host, taken from the public root certificate used by the
-    /// running listener.
+    /// Public root certificate SHA-256 fingerprint for the running listener.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca_fingerprint_sha256: Option<String>,
     pub locale: String,
@@ -1285,8 +1217,7 @@ pub struct RemoteInputServerBinding {
     pub ca_fingerprint_sha256: Option<String>,
 }
 
-/// Native transport and shared-dictation bridge. TLS, sockets, H5 assets and
-/// local address enumeration stay here; lifecycle/session rules stay in core.
+/// Native transport and shared-dictation bridge for remote input.
 pub trait RemoteInputRuntimeAdapter: Send + Sync {
     fn load_pairing_pin(
         &self,
@@ -1318,8 +1249,7 @@ pub trait RemoteInputRuntimeAdapter: Send + Sync {
         &self,
         session_id: SessionId,
     ) -> BoxFuture<'static, Result<(), BackendError>>;
-    /// Reads only the given session; Core validates the recovery credential the phone
-    /// holds.
+    /// Read audio history for the given session after validating the recovery credential.
     fn read_audio_history(
         &self,
         _session_id: SessionId,
@@ -1345,9 +1275,7 @@ pub enum RemoteInputRecovery {
 pub trait RemoteInputApi: Send + Sync {
     #[doc(hidden)]
     fn bind_event_publisher(&self, _publisher: crate::events::BackendEventPublisher) {}
-    /// Return the current in-process state without scheduling I/O. Hosts use
-    /// this snapshot from synchronous render/menu code; transport operations
-    /// remain asynchronous below.
+    /// Return the current in-process remote input status without I/O.
     fn status(&self) -> Result<RemoteInputStatus, BackendError>;
     fn read_pairing_pin(
         &self,
@@ -1584,9 +1512,7 @@ pub trait CodingAgentApi: Send + Sync {
     ) -> BoxFuture<'static, Result<(), BackendError>>;
 }
 
-/// Request for one Less Computer turn. Provider, permission and prompt policy
-/// are resolved by the Core facade; hosts provide only the opaque runtime
-/// implementation that can execute this request.
+/// Request for one Less Computer turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LessComputerRunRequest {
     pub session_id: SessionId,
@@ -1614,13 +1540,8 @@ pub struct LessComputerRunResult {
     pub outcome: LessComputerRunOutcome,
 }
 
-/// Instance-scoped Less Computer lifecycle and approval use-cases.
-///
-/// The service owns continuation and pending approval state. Hosts only render
-/// the typed event and return the user's decision; they must not maintain a
-/// second token registry or conversation flag.
+/// Instance-scoped Less Computer lifecycle and approval interface.
 pub trait LessComputerApi: Send + Sync {
-    /// Bind admission to this backend's device-local settings transaction.
     fn bind_testing_features(
         &self,
         _preferences: Arc<crate::PreferencesStore>,
@@ -1633,11 +1554,6 @@ pub trait LessComputerApi: Send + Sync {
     fn bind_runner(&self, _runner: Arc<crate::coding_agent::CodingAgentRunner>) {}
 
     /// Reserve a host-owned audio capture session before recording starts.
-    ///
-    /// The host still owns the recorder and native ASR resources, while Core
-    /// owns the session lease used for cancellation and the subsequent Agent
-    /// submit.  Reservation is synchronous and side-effect free outside the
-    /// in-memory lease registry.
     fn begin_capture(&self, _session_id: SessionId) -> Result<(), BackendError> {
         Err(BackendError::new(
             BackendErrorCode::Unsupported,
@@ -1645,27 +1561,22 @@ pub trait LessComputerApi: Send + Sync {
         ))
     }
 
-    /// Return the session currently reserved for host capture or running in
-    /// the Core Agent service.  This is a status query only.
+    /// Return the active capture or running Agent session ID, if any.
     fn active_session(&self) -> Option<SessionId> {
         None
     }
 
-    /// Return whether cancellation has been requested for a host capture
-    /// session.  Adapters use this to stop native recording/ASR promptly.
+    /// Return whether cancellation was requested for `session_id`.
     fn capture_cancelled(&self, _session_id: SessionId) -> bool {
         false
     }
 
-    /// Release a capture reservation that never reached `submit`.  The
-    /// operation is idempotent and does not cancel an already-running Agent.
+    /// Idempotently release a capture reservation that never reached `submit`.
     fn abort_capture(&self, _session_id: SessionId) -> Result<(), BackendError> {
         Ok(())
     }
 
-    /// Finish a reserved capture with one typed failure terminal. The host
-    /// reports the native fault; Core owns event deduplication and lease
-    /// release before the host tears down its opaque recorder handles.
+    /// Fail a reserved capture with a typed fault and release its lease.
     fn capture_fault(
         &self,
         _session_id: SessionId,
@@ -1680,13 +1591,11 @@ pub trait LessComputerApi: Send + Sync {
         request: LessComputerRunRequest,
     ) -> BoxFuture<'static, Result<LessComputerRunResult, BackendError>>;
 
-    /// Cancel the active run when `session_id` matches; `None` cancels the
-    /// current run. The operation is idempotent.
+    /// Idempotently cancel the matching (or current) active run.
     fn cancel(&self, session_id: Option<SessionId>)
         -> BoxFuture<'static, Result<(), BackendError>>;
 
-    /// Start one turn and report whether it should continue the current
-    /// conversation (`true`) or begin a fresh one (`false`).
+    /// Start a turn and report whether it continues the current conversation.
     fn begin_turn(&self) -> bool;
 
     /// End the current conversation and deny every pending approval.
@@ -1699,8 +1608,7 @@ pub trait LessComputerApi: Send + Sync {
         reason: String,
     ) -> BoxFuture<'static, Result<bool, BackendError>>;
 
-    /// Resolve one pending request. Unknown, expired and duplicate tokens are
-    /// deliberately idempotent.
+    /// Idempotently resolve a pending approval request.
     fn approve(
         &self,
         token: String,
@@ -1738,9 +1646,7 @@ pub trait PlatformApi: Send + Sync {
     ) -> BoxFuture<'static, Result<crate::shared_types::HotkeyStatus, BackendError>>;
 }
 
-/// Explicit unsupported adapter used until a host wires a domain implementation.
-/// Every call fails with a stable `Unsupported` code; no operation reports fake
-/// success and no background task is started.
+/// Fallback domain adapter whose operations fail with `Unsupported`.
 pub struct UnsupportedDomainServices;
 
 impl ProviderApi for UnsupportedDomainServices {
@@ -2218,8 +2124,7 @@ impl PlatformApi for UnsupportedDomainServices {
 
 #[derive(Clone)]
 pub struct BackendServices {
-    /// Shared Core model store. Host adapters may leave it unset when model
-    /// downloads are unavailable; they must then return `Unsupported`.
+    /// Shared Core model store, or `None` when downloads are unavailable.
     pub model_store: Option<Arc<crate::model_store::ModelStore>>,
     pub auxiliary: Arc<dyn crate::auxiliary::AuxiliaryApi>,
     pub provider: Arc<dyn ProviderApi>,
@@ -2290,8 +2195,7 @@ impl BackendServices {
         self.coding_agent_process.take()
     }
 
-    /// Configure host-owned provider adapters used by shared auxiliary
-    /// use-cases. UI callers use [`Self::auxiliary`], never these adapters.
+    /// Configure host-owned provider adapters used by shared auxiliary use-cases.
     #[doc(hidden)]
     pub fn configure_auxiliary_runtime(
         &mut self,

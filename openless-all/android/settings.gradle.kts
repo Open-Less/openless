@@ -17,7 +17,6 @@ dependencyResolutionManagement {
 rootProject.name = "OpenLessNativeAndroid"
 include(":app")
 
-// Keep project metadata off the checkout as well as ordinary build outputs.
 val cacheBase = providers.environmentVariable("OPENLESS_CACHE_ROOT").orNull
     ?: if (java.io.File("/data-win/openless-cache").let { it.isDirectory && it.canWrite() }) "/data-win/openless-cache"
     else java.io.File(System.getProperty("user.home"), ".cache/openless").absolutePath
@@ -26,7 +25,6 @@ val checkoutId = java.security.MessageDigest.getInstance("SHA-256")
 val outputRoot = providers.gradleProperty("openlessBuildRoot").orNull
     ?: java.io.File(cacheBase, "android-native/$checkoutId").absolutePath
 check(java.io.File(outputRoot).isAbsolute) { "openlessBuildRoot must be absolute" }
-// Gradle's --project-cache-dir is selected by the wrapper's narrow cache prelude.
 
 gradle.beforeProject {
     project.layout.buildDirectory.set(java.io.File(outputRoot, if (project.path == ":") "root" else project.path.drop(1).replace(':', '/')))
@@ -43,4 +41,3 @@ check(!java.io.File(outputRoot).canonicalFile.toPath().startsWith(settingsDir.ca
     "openlessBuildRoot must not be inside the source checkout"
 }
 
-// No Tauri buildSrc, generated settings, WebView module, or frontend build step.

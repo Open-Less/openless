@@ -41,7 +41,6 @@ int main(int argc, const char *argv[]) {
         state = type(session, "xuanqiongliangziqiao");
         NSLog(@"confirmed candidates: %@", state.candidates);
         assert([state.candidates containsObject:phrase]);
-        // Revocation must NOT destroy the currently active composition.
         assert([session importConfirmedPhrases:@[] revision:@"localOffline:2" error:&error] == OLRimeVocabularyUpdateDeferred);
         state = [session selectCandidate:[state.candidates indexOfObject:phrase]];
         assert([state.committedText isEqualToString:phrase]);
@@ -53,7 +52,6 @@ int main(int argc, const char *argv[]) {
         state = type(session, "nihao");
         assert([state.candidates containsObject:@"你好"]);
         [session clearComposition];
-        // Latest snapshot supersedes a pending update, even if it matches current revision.
         type(session, "ni");
         assert([session importConfirmedPhrases:@[phrase] revision:@"localOffline:3" error:&error] == OLRimeVocabularyUpdateDeferred);
         assert([session importConfirmedPhrases:@[] revision:@"localOffline:2" error:&error] == OLRimeVocabularyUpdateUnchanged);
@@ -65,13 +63,11 @@ int main(int argc, const char *argv[]) {
         for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:[user stringByAppendingPathComponent:@"build"] error:nil]) {
             assert(![name hasPrefix:@"ol_vocabulary_"]);
         }
-        // Generation reuse after metadata recovery cannot retain stale contents.
         assert([session importConfirmedPhrases:@[phrase] revision:@"localOffline:2" error:&error] == OLRimeVocabularyUpdateApplied);
         state = type(session, "xuanqiongliangziqiao");
         assert([state.candidates containsObject:phrase]);
         [session clearComposition];
         assert([session importConfirmedPhrases:@[] revision:@"localOffline:2" error:&error] == OLRimeVocabularyUpdateApplied);
-        // Simulated schema source failure touches only the temporary copy.
         [fm removeItemAtPath:[shared stringByAppendingPathComponent:@"pinyin_simp.schema.yaml"] error:nil];
         error = nil;
         assert([session importConfirmedPhrases:@[phrase] revision:@"localOffline:4" error:&error] == OLRimeVocabularyUpdateFailed);
@@ -79,7 +75,6 @@ int main(int argc, const char *argv[]) {
         state = type(session, "nihao");
         assert([state.candidates containsObject:@"你好"]);
         [session clearComposition];
-        // A temporary deployment failure must not cache the same revision as done.
         assert([fm copyItemAtPath:[source stringByAppendingPathComponent:@"pinyin_simp.schema.yaml"]
                           toPath:[shared stringByAppendingPathComponent:@"pinyin_simp.schema.yaml"] error:nil]);
         error = nil;
@@ -88,8 +83,6 @@ int main(int argc, const char *argv[]) {
         state = type(session, "xuanqiongliangziqiao");
         assert([state.candidates containsObject:phrase]);
         [session clearComposition];
-        // A second reader appearing after admission must not deploy or revive
-        // stale pending words; the newest valid revocation wins.
         type(session, "ni");
         assert([session importConfirmedPhrases:@[] revision:@"localOffline:5" error:&error] == OLRimeVocabularyUpdateDeferred);
         OLRimeSession *second = [[OLRimeSession alloc] initWithSharedDataPath:shared userDataPath:user error:&error];

@@ -66,7 +66,6 @@ struct StyleArchiveImportTests {
     let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
     let source = root.appendingPathComponent("source.zip")
     try Data(repeating: 0, count: 524288).write(to: source)
-    // Cancel before the synchronous copy enters its bounded loop.
     let task = Task {
       withUnsafeCurrentTask { $0?.cancel() }
       return try StyleArchiveImport.stage(source: source, policy: policy(root))

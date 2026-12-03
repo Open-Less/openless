@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 const ACTIVITY_RETENTION_DAYS: usize = 731;
-// Older Windows buckets contain arbitrary document titles with no recoverable app identity.
 const ACTIVITY_APPS_FILE: &str = if cfg!(target_os = "windows") {
     "activity-apps-v2.json"
 } else {
@@ -141,7 +140,6 @@ impl ActivityStore {
         }
     }
 
-    /// Application aggregates are local and independent of history retention and sync documents.
     pub fn bump_app(&self, date: &str, name: Option<&str>) -> Result<(), BackendError> {
         let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
             return Ok(());
@@ -197,7 +195,6 @@ impl ActivityStore {
         Ok(result)
     }
 
-    /// Memory-only Host identity attachment; it never attributes imported totals to this device.
     pub(crate) fn bind_sync_device(&self, device: &str) -> Result<(), BackendError> {
         if device.is_empty() {
             return Err(persistence_error("missing activity source device"));
@@ -365,7 +362,6 @@ impl ActivityStore {
         for bucket in days.values_mut() {
             bucket.stats = totals(&bucket.source_contributions);
         }
-        // Restoration is complete, independent of the normal rolling retention policy.
         let bytes = serde_json::to_vec_pretty(&days)
             .map_err(|_| persistence_error("encode restored activity"))?;
         let mut state = self.lock_cache()?;

@@ -1,7 +1,5 @@
 import Foundation
 
-/// A directional takeover of one speech press. It does not carry a language or
-/// mutate preferences; the visible arc resolves the final release separately.
 public struct VoiceTranslationGesture: Sendable {
   public static let upwardThreshold: Double = 24
   private var beganAt: TimeInterval?
@@ -13,8 +11,6 @@ public struct VoiceTranslationGesture: Sendable {
     isSelecting = false
   }
 
-  /// Returns true exactly once, including an early upward move held until the
-  /// hold timer fires. Horizontal paging and downward cancel never enter it.
   public mutating func move(at time: TimeInterval, horizontal: Double, vertical: Double) -> Bool {
     guard let beganAt, !isSelecting, time.isFinite, horizontal.isFinite, vertical.isFinite,
       time - beganAt >= VoiceGesture.holdDelay,

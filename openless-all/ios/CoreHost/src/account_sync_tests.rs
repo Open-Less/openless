@@ -64,7 +64,6 @@ impl Server {
                     }
                     Err(_) => panic!("fixture accept failed"),
                 };
-                // Darwin can inherit the listener's nonblocking flag.
                 stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
@@ -97,7 +96,6 @@ impl Server {
                     .pop_front()
                     .expect("unexpected network request");
                 let head = String::from_utf8_lossy(&bytes);
-                // Do not include request bodies/Authorization in assertion output.
                 assert!(
                     head.lines().next().unwrap().split_whitespace().nth(1) == Some(reply.path),
                     "unexpected request path"
@@ -210,7 +208,6 @@ fn account_sync_real_core_device_flow_keychain_adapter_reopen_and_signout_preser
         let new_bridge = AccountSync::new(backend.services().marketplace.clone(),reopened);
         let state = new_bridge.execute(json!({"command":"status"})).await.unwrap();
         assert_eq!(state["authState"],"unverified"); assert!(state["account"].is_null());
-        // A replaced token must never inherit the previous login label.
         credentials.write(token_key(),SecretValue::new("other-account-token")).await.unwrap();
         assert_eq!(bridge.execute(json!({"command":"status"})).await.unwrap()["authState"],"unverified");
         assert_eq!(bridge.execute(json!({"command":"signOut"})).await.unwrap()["authState"],"signed_out");
@@ -219,7 +216,6 @@ fn account_sync_real_core_device_flow_keychain_adapter_reopen_and_signout_preser
         assert!(credentials.read(provider).await.unwrap().is_some());
         assert_eq!(before.0,serde_json::to_value(backend.list_vocabulary().unwrap()).unwrap());
         assert_eq!(before.1,serde_json::to_value(backend.list_history().unwrap()).unwrap());
-        // Core's local migration journal shares this root; remote sync stays absent.
         assert!(!dir.path().join("encrypted-sync/protected").exists());
         assert!(backend.cloud_sync_e2ee_status().is_err());
         assert_eq!(server.count.load(Ordering::Acquire),3); server.assert_complete();

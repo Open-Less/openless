@@ -8,11 +8,9 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** The actual typing component in a non-interactive, backend-free settings preview. */
 internal class ImeKeyboardPreview(context: Context, palette: ImePalette, englishUi: Boolean) : FrameLayout(context) {
     init {
         tag = "ime-keyboard-preview"
-        // The surrounding size caption is accessible. Do not expose fake keys/actions.
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         val header = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL

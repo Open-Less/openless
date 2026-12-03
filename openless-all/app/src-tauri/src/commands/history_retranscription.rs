@@ -7,9 +7,7 @@ pub struct HistoryRetranscriptionResult {
     pub updated_entry: Option<DictationSession>,
 }
 
-/// Thresholds identifying captures whose speech was heavily zero-gated or
-/// attenuated upstream (for example by OS Voice Isolation / noise gates)
-/// before entering the OpenLess pipeline. Matches 16-bit signed PCM (`i16`).
+/// `i16` PCM thresholds detecting heavily attenuated or zero-gated captures.
 const GATED_PEAK_THRESHOLD: u16 = 96;
 const GATED_RMS_THRESHOLD: f64 = 8.0;
 const SUPPRESSED_PEAK_THRESHOLD: u16 = 800;
@@ -42,8 +40,6 @@ impl PcmSignalStats {
                 && self.rms < SUPPRESSED_RMS_THRESHOLD)
     }
 
-    /// Computes bounded linear pre-gain for non-trivial long recordings whose
-    /// peak amplitude was heavily attenuated before archiving.
     fn attenuated_speech_gain(self) -> Option<f64> {
         if self.total_samples < MIN_ATTENUATED_BOOST_SAMPLES
             || self.rms >= ATTENUATED_MAX_RMS
@@ -118,7 +114,6 @@ pub(super) async fn retranscribe_recording_with_path(
         .retranscribe_archive(std::sync::Arc::new(archive))
         .await
         .map_err(|failure| {
-            // Only bounded categories leave this command; provider bodies may contain secrets.
             let reason = retranscription_error_reason(&failure.error);
             log::warn!(
                 "[history] retranscribe id={} bytes={} failed reason={} code={:?}",
@@ -187,7 +182,6 @@ fn retranscription_error_reason(error: &openless_core::BackendError) -> &'static
     }
 }
 
-// Hold the file open for the entire request; reads stay bounded to one ASR segment.
 struct HistoryWavArchive {
     file: std::sync::Arc<std::sync::Mutex<std::fs::File>>,
     offset: u64,
@@ -268,8 +262,7 @@ impl HistoryWavArchive {
         })
     }
 
-    /// Streams the canonical 16-bit PCM payload in bounded 64 KiB chunks to measure
-    /// peak amplitude and RMS without buffering large archives in memory.
+    /// Measures peak amplitude and RMS over 16-bit PCM in 64 KiB chunks.
     fn signal_stats(&self) -> Result<PcmSignalStats, String> {
         use std::io::{Read, Seek, SeekFrom};
         const CHUNK_BYTES: usize = 64 * 1024;

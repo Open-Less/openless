@@ -1,6 +1,3 @@
-//! Production Sherpa ownership/queue tests without a microphone or model.
-//! The default harness uses the runtime's non-native facade; native inference
-//! requires the separately linked platform build and explicit model fixtures.
 #![allow(unexpected_cfgs)]
 
 pub(crate) mod recorder {

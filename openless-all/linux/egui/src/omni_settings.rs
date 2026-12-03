@@ -135,8 +135,6 @@ impl OmniSettings {
         if state.provider == "custom" {
             state.temperature = read(backend, &state.provider, OMNI_TEMPERATURE_ACCOUNT).await?;
         }
-        // 与 Tauri 的 `CredentialField` 一致：把已存的密钥读进表单（输入框按密码
-        // 掩码显示），否则用户每次打开都以为「密钥没保存」，测试完刷新一次就变空。
         state.api_key = read(backend, &state.provider, OMNI_API_KEY_ACCOUNT).await?;
         if state.provider == "custom" {
             state.extra_headers =
@@ -214,8 +212,6 @@ async fn read(
     provider: &str,
     account: &str,
 ) -> Result<String, BackendError> {
-    // Use the same provider-scoped key as the production Omni pipeline.
-    // Legacy import is handled by the credential store, not by UI fallbacks.
     let value = backend
         .read_credential(key(Some(provider.into()), account)?)
         .await?;

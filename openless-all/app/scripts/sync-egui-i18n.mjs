@@ -1,21 +1,5 @@
 #!/usr/bin/env node
 // Sync the Linux egui localization catalog with the Tauri i18n catalogs.
-//
-// The two UIs ship as one product and support the same five locales, but they
-// keep separate catalogs: the Tauri app uses `src/i18n/*.ts`, the egui host uses
-// the Rust table in `../linux/egui/src/i18n.rs`. This script removes the duplicated
-// translation work: for every key the egui catalog shares with the Tauri one it
-// copies the five translations over, so translators only maintain the Tauri
-// files.
-//
-// Matching ignores case, `.` and `_`, so `overview.week_days` picks up the
-// Tauri `overview.weekDays` value and `nav.polish_mode` picks up
-// `nav.polishMode`. Tauri's `{{name}}` placeholders become the positional `{}`
-// the Rust `fmt_catalog` expects, and array values (weekday/month label lists)
-// are joined with `|`, which is the encoding the egui pages split on.
-//
-// Run with: node scripts/sync-egui-i18n.mjs [--check]
-//   --check  report drift and exit non-zero instead of rewriting the catalog
 
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -36,16 +20,11 @@ const LOCALES = [
 
 const RUST_LOCALE_ORDER = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko'];
 
-/// Keys where the egui host deliberately keeps its own wording and must not be
-/// overwritten by the Tauri value (different product surface / screenshot parity).
+/// Keys kept distinct in the egui catalog rather than synced from Tauri.
 const KEEP_EGUI = new Set([
-  // Linux retains its multimodal subpage under Advanced.
   'modal.descriptions.advanced',
-  // Screenshot labels the sidebar entry "纠错规则"; Tauri uses "纠正规则".
   'nav.corrections',
-  // Screenshot labels the detail action "重新转写"; Tauri uses "重新转录".
   'history.retranscribe',
-  // Linux 已删除 Less Computer，代理说明里不能再提它（Tauri 仍保留该功能）。
   'settings.network.use_system_proxy_desc',
 ]);
 
@@ -97,7 +76,6 @@ async function loadTauriCatalog() {
   return shared;
 }
 
-/** Convert a Tauri string into the Rust catalog form. */
 function toRustText(text) {
   return (
     text
@@ -118,8 +96,6 @@ function rustEscape(text) {
 function quote(text) {
   return `"${rustEscape(text)}"`;
 }
-
-// ── Rust catalog scanner ────────────────────────────────────────────────────
 
 /** Index of the matching close for the opening bracket at `open`. */
 function matchBracket(source, open, openChar, closeChar) {
@@ -172,7 +148,6 @@ function scanMessages(source) {
   const keyPattern = /key:\s*"/g;
   let match;
   while ((match = keyPattern.exec(source)) !== null) {
-    // `match[0]` includes the opening quote; point `readString` at it.
     const keyStart = match.index + match[0].length - 1;
     const key = readString(source, keyStart);
     const blockStart = source.lastIndexOf('Msg {', keyStart);
@@ -195,7 +170,6 @@ function scanMessages(source) {
       }
       i += 1;
     }
-    // Consume the block's trailing comma too; `renderBlock` re-emits it.
     const end = source[blockEnd + 1] === ',' ? blockEnd + 2 : blockEnd + 1;
     entries.push({ key: key.text, values, start: blockStart, end });
   }
@@ -237,7 +211,6 @@ function referencedKeys() {
   return keys;
 }
 
-/** Insert index for new entries: just before the CATALOG slice terminator. */
 function catalogInsertIndex(source) {
   const start = source.indexOf('pub const CATALOG');
   if (start === -1) throw new Error('CATALOG array not found in i18n.rs');
@@ -268,8 +241,6 @@ async function main() {
       continue;
     }
     const values = RUST_LOCALE_ORDER.map((tag) => toRustText(tauri[tag]));
-    // Never take a translation whose placeholders no longer line up with the
-    // arguments the egui pages pass; that would render a literal `{}`.
     const expected = message.values.map(placeholderCount);
     const mismatch = values.some((value, index) => placeholderCount(value) !== expected[index]);
     if (mismatch) {
@@ -299,7 +270,6 @@ async function main() {
   rewritten.push(source.slice(cursor));
   let output = rewritten.join('');
 
-  // Add catalog rows for keys the egui sources reference but the catalog lacks.
   const known = new Set(messages.map((message) => message.key));
   const missing = [];
   for (const key of referencedKeys()) {

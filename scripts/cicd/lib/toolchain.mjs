@@ -86,7 +86,6 @@ export function buildCargoEnv({
   }
 
   if (mode === 'fast') {
-    // Fast branch/dev profile: keeps opt-level=3 speed without ThinLTO bottleneck.
     env.CARGO_PROFILE_RELEASE_LTO = 'false';
     env.CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '16';
   }
@@ -103,7 +102,6 @@ export function buildCargoEnv({
 
   if (platform === 'windows' || platform === 'win32') {
     if (mode === 'release' || mode === 'fast') {
-      // Preserve matching PDB symbols for Windows native diagnostics.
       env.CARGO_PROFILE_RELEASE_DEBUG =
         env.CARGO_PROFILE_RELEASE_DEBUG ?? 'line-tables-only';
       env.CARGO_PROFILE_RELEASE_STRIP = env.CARGO_PROFILE_RELEASE_STRIP ?? 'none';

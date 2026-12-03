@@ -1148,7 +1148,6 @@ async fn empty_selection_edit_intent_coerces_to_compose() {
     };
     assert_eq!(preview.text, "Drafted from coerced edit intent.");
 
-    // Prompt-mode picker: choosing "edit" with empty source also coerces.
     let preferences = UserPreferences {
         selection_voice_intent_mode: SelectionVoiceIntentMode::Prompt,
         selection_polish_output_mode: SelectionPolishOutputMode::DirectReplace,

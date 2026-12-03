@@ -158,7 +158,6 @@ export const CapsuleStyleBadge = memo(function CapsuleStyleBadge({
         const next = await getDictationStyleTarget();
         if (disposed) return;
         if (!next || (next.sessionId === sessionId && !next.mutable)) {
-          // The host can announce a tap during Starting, before the style context freezes.
           retry = setTimeout(() => void loadTarget(), 120);
           return;
         }

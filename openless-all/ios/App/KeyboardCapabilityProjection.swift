@@ -1,7 +1,6 @@
 import Foundation
 import OpenLessShared
 
-/// Only public choices cross into the keyboard; never runtime prompts, vaults or endpoints.
 struct KeyboardCapabilityProjection: Decodable {
   struct LLM: Decodable {
     let canAttemptPolish: Bool

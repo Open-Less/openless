@@ -21,13 +21,10 @@ nonisolated struct AudioPacket: Sendable {
 
   @available(iOS 27, macOS 27, *)
   init(buffer: AVReadOnlyAudioPCMBuffer) {
-    // The modern immutable buffer remains zero-copy on the real-time thread.
     materialize = { AVAudioPCMBuffer(copying: buffer) }
   }
 
   init(copying buffer: AVAudioPCMBuffer) throws {
-    // Legacy taps reuse their mutable buffer after returning. Snapshot value
-    // data before crossing actors; never mark a shared audio buffer Sendable.
     let rate = buffer.format.sampleRate
     let channels = buffer.format.channelCount
     let common = buffer.format.commonFormat.rawValue
@@ -57,22 +54,16 @@ nonisolated struct AudioPacket: Sendable {
   func makeBuffer() throws -> AVAudioPCMBuffer { try materialize() }
 }
 
-/// Owns the resampler off the UI and real-time audio callback.
 actor PCMWorker {
   private var converter: AVAudioConverter?
   private var scratch: [AVAudioPCMBuffer] = []
 
   private func outputBuffer(format: AVAudioFormat, capacity: AVAudioFrameCount) throws -> AVAudioPCMBuffer {
-    // Converter output capacity affects its pull requests at fractional
-    // ratios (e.g. 44.1 -> 16 kHz). Preserve the original capacity
-    // exactly, including flush; do not substitute a larger cached buffer.
     if let output = scratch.first(where: { $0.format == format && $0.frameCapacity == capacity }) {
       output.frameLength = 0
       return output
     }
     guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { throw VoiceFailure.format }
-    // Two entries cover alternating packet sizes without retaining an
-    // unbounded set of device callback capacities.
     if scratch.count == 2 { scratch.removeFirst() }
     scratch.append(output)
     return output
@@ -96,9 +87,6 @@ actor PCMWorker {
     var invalidInput = false
     var retainedInput: AVAudioPCMBuffer?
     var pcm = Data()
-    // A filled output buffer does not imply that the converter has consumed
-    // the entire input packet. Drain .haveData before accepting the next
-    // packet, otherwise alternating packet sizes can silently lose frames.
     for _ in 0..<8 {
       let output = try outputBuffer(format: outputFormat, capacity: capacity)
       var error: NSError?
@@ -114,8 +102,6 @@ actor PCMWorker {
           cursor = input.frameLength
           return input
         }
-        // Respect the converter's requested frame count. Returning a whole
-        // large packet and marking it supplied loses its unconsumed suffix.
         guard let slice = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: frames) else {
           invalidInput = true; flag.pointee = .noDataNow; return nil
         }

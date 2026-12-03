@@ -198,11 +198,6 @@ impl SettingsEffectFailure {
 }
 
 /// Platform adapter for the settings transaction.
-///
-/// `prepare` and `commit` both run before preferences are persisted. Adapters
-/// must consume only the explicit targets in `SettingsEffectPlan`; they must not
-/// read a staged settings document. `restore` must be idempotent and restore only
-/// the effects named by the receipt.
 pub trait SettingsRuntime: Send + Sync {
     fn prepare(
         &self,

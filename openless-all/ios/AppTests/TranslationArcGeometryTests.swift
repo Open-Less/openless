@@ -2,8 +2,6 @@ import XCTest
 import UIKit
 import OpenLessShared
 
-/// Measures the rendered UIView and UILabel geometry on the main actor.
-/// Geometry uses the production view; only the irrelevant canvas color is supplied here.
 @MainActor
 enum TranslationArcGeometryChecks {
   static func run() {
@@ -78,7 +76,6 @@ enum TranslationArcGeometryChecks {
   }
 }
 
-// The production arc uses KeyboardStyle only for its transparent canvas.
 @MainActor enum KeyboardStyle { static let canvas = UIColor.clear }
 
 nonisolated final class TranslationArcGeometryTests: XCTestCase {

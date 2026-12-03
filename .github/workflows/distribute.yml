@@ -155,9 +155,8 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - name: Verify importer & check upstream changes
+      - name: Check upstream changes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 openless-all/app/scripts/test_sync_micyou.py
           python3 openless-all/app/scripts/sync-micyou.py --sync

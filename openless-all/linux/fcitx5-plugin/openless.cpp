@@ -108,10 +108,8 @@ public:
           primarySelectionReader_(openless_selection::readPrimarySelection),
           selectionCacheReader_([this]() { return cachedPrimarySelection(); }) {
 
-        // 1. 读取配置
         reloadConfig();
 
-        // 2. 注册 DBus 接口
         auto *dbusMod = instance_->addonManager().addon("dbus", true);
         if (dbusMod) {
             auto *bus = dbusMod->call<IDBusModule::bus>();
@@ -131,9 +129,6 @@ public:
                 << "DBus module not available";
         }
 
-        // 3. 快捷键事件监听。
-        // PreInputMethod 在引擎 InputMethod 阶段之前运行，
-        // filterAndAccept() 设 filtered+accepted → 引擎跳过 commit → 字符不泄漏。
         eventHandlers_.push_back(
             instance_->watchEvent(
                 EventType::InputContextKeyEvent,
@@ -144,22 +139,15 @@ public:
                         savedIc_ = keyEvent.inputContext();
                     }
                     auto sym = static_cast<uint32_t>(keyEvent.key().sym());
-                    // 只保留 ctrl/alt/shift/super（与 fcitx 的 Key::normalize() 一致）。
-                    // CapsLock 开着时每个事件都会多带 0x02，下面那些直接比较 states 的
-                    // 分支（自定义组合键 / triggerKeyList_ / 合并键）会全部失效。
                     auto states = static_cast<uint32_t>(keyEvent.key().states()) &
                                   openless_hotkeys::kModifierMask;
                     bool isPress = !keyEvent.isRelease();
 
-                    // 命中判定统一走 hotkey_match.h：字母大小写折叠 + US 布局
-                    // base/shifted 视为同一物理键（前端把 Shift 折进 keysym）。
                     const auto hit = [&](uint32_t registeredSym,
                                          uint32_t registeredStates) {
                         return openless_hotkeys::matches(
                             sym, states, registeredSym, registeredStates);
                     };
-                    // 只有非修饰键才允许吞掉事件。吞掉 Shift_L/Ctrl_L 会让该修饰键
-                    // 在整个桌面消失（Shift+字母打不出大写就是这么来的）。
                     const auto consume = [&](uint32_t registeredSym) {
                         if (openless_hotkeys::shouldConsume(registeredSym)) {
                             keyEvent.filterAndAccept();
@@ -175,8 +163,6 @@ public:
                         logHotkeyNearMiss(sym, states);
                     }
 
-
-                    // 自定义组合键：Alt 状态下字母 sym 可能大写（A vs a），归一化比较
                     if (hasCustomDictationKey_ &&
                         hit(static_cast<uint32_t>(customDictationKey_.sym()),
                             static_cast<uint32_t>(customDictationKey_.states()))) {
@@ -206,11 +192,6 @@ public:
                             }
                             return false;
                         }())) {
-                        // 修复崩溃: raw 路径(SetHotkeyRaw)匹配时若 triggerRawStates_==0,
-                        // 原代码会无条件取 triggerKeyList_[0];而 raw 模式常伴随空 KeyList
-                        // (见 openless.conf: TriggerKey= 为空), 对空 vector 取下标 [0]
-                        // 是未定义行为, 直接导致 fcitx5 段错误 (Key::states 读野指针)。
-                        // 修正: 只有 KeyList 路径匹配时才访问列表, raw 路径直接用 raw 值。
                         uint32_t dsym = triggerRawSym_;
                         uint32_t dstates = triggerRawStates_;
                         if (triggerRawSym_ == 0 && !triggerKeyList_.empty()) {
@@ -302,7 +283,6 @@ public:
                     }
                 }));
 
-        // 4. 监听 InputContext 销毁事件，自动清空 savedIc_ 避免野指针
         eventHandlers_.push_back(
             instance_->watchEvent(
                 EventType::InputContextDestroyed,
@@ -339,13 +319,7 @@ public:
 
     ~OpenLess() = default;
 
-    // ---- DBus 方法 ----
-    // 返回 bool，让调用方区分“无焦点输入上下文”的安全失败和实际提交成功。
-
     bool commitText(const std::string &text) {
-        // 优先使用快捷键按下时保存的输入上下文（savedIc_），
-        // 此时用户在目标 app 中，此后胶囊窗口抢焦点不影响提交。
-        // 若 savedIc_ 为空则兜底用 foreachFocused。
         auto *ic = savedIc_;
         if (!ic) {
             FCITX_LOGC(openless, Warn)
@@ -359,11 +333,6 @@ public:
         if (!ic) {
             FCITX_LOGC(openless, Warn)
                 << "CommitText: no input context available";
-            // A DBus call must not bring down the fcitx5 host when the target
-            // application has no focused input context (for example during
-            // startup or in a headless session).  The Rust adapter observes
-            // the successful method return and can use its own capability or
-            // clipboard fallback policy; fcitx5 remains alive either way.
             return false;
         }
         FCITX_LOGC(openless, Debug) << "CommitText: " << text;
@@ -378,21 +347,11 @@ public:
         const auto &surrounding = selectionIc_->surroundingText();
         const std::string surroundingSelected =
             surrounding.isValid() ? surrounding.selectedText() : std::string();
-        // 选区文本以**合成器此刻的 PRIMARY** 为准；应用自己报的 surrounding 只在探针
-        // 给不出结论时兜底（规则见 primary_selection.h 的 chooseSelectionSource）。
-        // 旧实现反过来——先信 surrounding，再退到 clipboard addon 的缓存——于是
-        // “新选区没有 text mime”时会把上一次的选区文本当成当前选区。
         const auto primary = primarySelectionReader_();
         auto source =
             openless_selection::chooseSelectionSource(primary, surroundingSelected);
         if (source.text.empty() &&
             primary.status == openless_selection::PrimarySelectionStatus::Unsupported) {
-            // 最后一级兜底：探针**不可用**（X11 会话、合成器没有 ext-data-control）
-            // 且应用自己也没报选中文本时，才用 clipboard addon 的缓存——那是本机
-            // 唯一剩下的来源，也是这次改动之前的行为（否则无 surrounding 的 XIM 类
-            // 应用在 X11 会话下会彻底拿不到选区）。
-            // 边界：探针**给出结论**时（NoText / NoSelection）绝不走这里，
-            // 否则“新选区不是文本”依旧会落到旧文本上，② 就白修了。
             source = {selectionCacheReader_(), "clipboard-cache-fallback"};
         }
         logSelectionCapture(primary, source, surroundingSelected);
@@ -407,9 +366,6 @@ public:
 
     bool captureDictationTarget(const std::string &ticket) {
         if (ticket.empty() || !savedIc_ || retiredDictationTickets_.count(ticket) || dictationTargets_.size() >= 256) return false;
-        // A session keeps its own native target even when later key events
-        // update savedIc_. Destruction invalidates the ticket instead of
-        // redirecting the remaining transcript to a different application.
         if (!dictationTargets_.emplace(ticket, savedIc_).second) return false;
         dictationInitial_[ticket] = materialPosition(savedIc_);
         return true;
@@ -452,8 +408,6 @@ public:
         if (sameMaterialPosition(state.expected, current)) { state.pending = 0; return 1; }
         if (state.pending == 1 && sameMaterialPosition(state.before, current)) return 0;
         if (state.pending == 2 && sameMaterialPosition(state.before, current)) {
-            // The image may have been ignored. This preserves the verified
-            // range, without claiming that image content was consumed.
             state.expected = current; state.pending = 0; return 1;
         }
         return -1;
@@ -476,8 +430,6 @@ public:
         MaterialPosition next;
         if (!replaceMaterialPosition(state.expected, "\xef\xbf\xbc", next)) return false;
         state.before = state.expected; state.expected = std::move(next); state.pending = 2;
-        // Forward only to the exact captured InputContext. This acknowledges
-        // dispatch; the host always appends a path because consumption is unknown.
         const Key paste(FcitxKey_v, KeyState::Ctrl);
         found->second->forwardKey(paste, false);
         found->second->forwardKey(paste, true);
@@ -487,9 +439,6 @@ public:
     bool applySelectionTarget(const std::string &ticket,
                               const std::string &source,
                               const std::string &replacement) {
-        // The ticket is the Core session generation. Never fall back to the
-        // current focus here: a preview may have focused the OpenLess window,
-        // and writing there would corrupt a different application.
         auto found = selectionTargets_.find(ticket);
         if (found == selectionTargets_.end() || source != found->second.source ||
             replacement.empty()) {
@@ -498,11 +447,6 @@ public:
         auto *ic = found->second.inputContext;
         const auto &surrounding = ic->surroundingText();
         const auto &captured = found->second;
-        // PRIMARY can outlive the selection, and the same selected string may
-        // occur at several offsets. Only the original IC's complete surrounding
-        // snapshot proves that this exact range is still the intended target.
-        // Without surrounding-text support, preview/read remains possible but
-        // destructive replacement must fail safely.
         if (!captured.surroundingValid || !surrounding.isValid() ||
             captured.surroundingText != surrounding.text() ||
             captured.cursor != surrounding.cursor() ||
@@ -574,7 +518,6 @@ public:
     }
 
     void setHotkey(const std::vector<std::string> &keys) {
-        // 切换预设修饰键时清空自定义组合键，避免双发
         hasCustomDictationKey_ = false;
         resetDictationTriggerState();
         KeyList keyList;
@@ -588,12 +531,9 @@ public:
             }
         }
         config_.triggerKey.setValue(keyList);
-        // KeyList 路径激活时清空 raw 路径，避免优先级冲突
         triggerRawSym_ = 0;
         triggerRawStates_ = 0;
         safeSaveAsIni(config_, configFile());
-        // 同时清除磁盘上残留的 TriggerRawSym/TriggerRawStates（旧 raw 模式的持久化值），
-        // 防止下次 fcitx5 重启 reloadConfig 重新加载旧 raw 热键覆盖新配置。
         {
             RawConfig raw;
             readAsIni(raw, configFile());
@@ -605,22 +545,18 @@ public:
     }
 
     void setHotkeyRaw(uint32_t sym, uint32_t states) {
-        // 切换预设修饰键时清空自定义组合键，避免双发
         hasCustomDictationKey_ = false;
         resetDictationTriggerState();
         triggerRawSym_ = sym;
         triggerRawStates_ = states;
-        // 同时尝试维护 KeyList（如果 sym 可转为有效 key）
         Key key(static_cast<KeySym>(sym),
                 static_cast<KeyStates>(states));
         if (key.isValid()) {
             KeyList keys = {key};
             config_.triggerKey.setValue(keys);
         } else {
-            // 修饰键无法用 KeyList 表达，清空 KeyList 避免误匹配
             config_.triggerKey.setValue(KeyList{});
         }
-        // 合并写入 config 和 raw sym/states
         RawConfig raw;
         raw.setValueByPath("TriggerRawSym", std::to_string(sym));
         raw.setValueByPath("TriggerRawStates", std::to_string(states));
@@ -642,19 +578,15 @@ public:
         customDictationKey_ = key;
         hasCustomDictationKey_ = true;
         resetDictationTriggerState();
-        // 有自定义键时清空已有 raw+keylist 路径，避免双发
         triggerRawSym_ = 0;
         triggerRawStates_ = 0;
         config_.triggerKey.setValue(KeyList{});
-        // 同时持久化清空 TriggerRawSym/TriggerRawStates，防止 fcitx5 重启后从 INI 加载旧值
         {
             RawConfig raw;
             readAsIni(raw, configFile());
             config_.save(raw);
             raw.setValueByPath("TriggerRawSym", "0");
             raw.setValueByPath("TriggerRawStates", "0");
-            // Persist the actual custom binding, not only removal of the old
-            // raw binding, so an independent fcitx5 restart retains the key.
             raw.setValueByPath("CustomDictationKey", keyString);
             safeSaveAsIni(raw, configFile());
         }
@@ -741,13 +673,7 @@ public:
         safeSaveAsIni(raw, configFile());
     }
 
-    /// 读当前 PRIMARY 选区文本。空字符串表示“没有可用的文本选区”。
-    ///
-    /// 探针可用时以合成器为准，并且**不再**回退到 clipboard addon 的缓存：那份缓存
-    /// 在新选区没有 text mime 时会保留上一次的文本（fcitx5 waylandclipboard.cpp 的
-    /// receiveRealData 直接 return、回调不触发），用它就是把旧选区当成当前选区。
-    /// 探针不可用（X11 会话、合成器不提供 ext-data-control）或数据没读完时，才退回
-    /// 缓存——那是本机唯一还能用的来源。
+    /// Reads the current PRIMARY selection text, returning empty if no text selection exists.
     std::string getSelectionText() {
         using Status = openless_selection::PrimarySelectionStatus;
         const auto primary = primarySelectionReader_();
@@ -821,7 +747,6 @@ public:
     void reloadConfig() override {
         resetDictationTriggerState();
         readAsIni(config_, configFile());
-        // 加载原始 sym/states（由 SetHotkeyRaw / SetQaHotkeyRaw / SetTranslationHotkeyRaw 写入的持久化键值）
         RawConfig raw;
         readAsIni(raw, configFile());
         {
@@ -906,11 +831,8 @@ public:
     }
 
 private:
-    // The native-boundary contract fixture supplies real in-process IC handles
-    // without synthesizing DBus signals or touching the user's input devices.
     friend struct OpenLessInputTargetContract;
 
-    /// clipboard addon 的 PRIMARY 缓存。**可能过期**，只作为探针不可用时的兜底。
     std::string cachedPrimarySelection() {
         auto *clipboard = instance_->addonManager().addon("clipboard");
         if (!clipboard) {
@@ -918,16 +840,12 @@ private:
                 << "GetSelectionText: clipboard addon not loaded";
             return std::string();
         }
-        // primary() 签名接收 const InputContext*，clipboard 模块实现中未使用该参数
-        // （读的是全局 primary_ 缓存），这里传 nullptr 即可。
         std::string text = clipboard->call<IClipboard::primary>(nullptr);
         FCITX_LOGC(openless, Debug)
             << "GetSelectionText: cached " << text.size() << " chars";
         return text;
     }
 
-    /// 选区来源诊断：一行说清“用了哪个来源、探针看到什么、与应用自报的是否一致”。
-    /// “选区文本过期”过去只能靠猜，这条日志让它可查（Debug 级，默认不打印）。
     void logSelectionCapture(
         const openless_selection::PrimarySelectionSnapshot &primary,
         const openless_selection::SelectionSource &source,
@@ -967,13 +885,8 @@ private:
         InputContext *inputContext;
         std::string source;
         std::string replacement;
-        // Keep an owned value snapshot, not the live fcitx object: Ubuntu 22.04's
-        // Fcitx 5.0.14 SurroundingText is neither copyable nor movable. Plain
-        // values also keep the captured range unchanged as the client updates
-        // its live context or Core transfers this ticket from QA to a preview.
         std::string surroundingText;
-        // Fcitx cursor/anchor offsets count Unicode characters, not UTF-8 bytes;
-        // preserve those units for both stale-range checks and undo placement.
+        // Cursor and anchor offsets count Unicode characters, not UTF-8 bytes.
         unsigned int cursor;
         unsigned int anchor;
         bool surroundingValid;
@@ -982,7 +895,7 @@ private:
     struct MaterialState { MaterialPosition expected; MaterialPosition before; int pending = 0; };
     static MaterialPosition materialPosition(InputContext *context) {
         const auto &s = context->surroundingText();
-        if (s.text().size() > 256 * 1024) return {}; // Bounded local continuity proof; otherwise recover through clipboard.
+        if (s.text().size() > 256 * 1024) return {};
         return {s.text(), s.cursor(), s.anchor(), s.isValid()};
     }
     static bool sameMaterialPosition(const MaterialPosition &a, const MaterialPosition &b) {
@@ -1005,15 +918,9 @@ private:
     }
 
     static bool isModifierKeySym(uint32_t sym) {
-        // X11 modifier keysyms.  CapsLock is included to match the desktop hook's
-        // treatment of lock keys: pressing it alongside a trigger must not abort
-        // dictation as if it were a printable companion key.
         return openless_hotkeys::isModifierSym(sym);
     }
 
-    /// 诊断用：打印「修饰位与某个已注册热键一致、但键不同」的按键。
-    /// Ctrl+Shift+; 过去正是因为前端把 level 折进 keysym（到达 ':' 而注册的是 ';'）
-    /// 而永远匹配不上；这条日志让同类问题不必再靠猜。
     void logHotkeyNearMiss(uint32_t sym, uint32_t states) {
         struct Entry {
             const char *name;
@@ -1038,12 +945,6 @@ private:
             entries.push_back({"style_pack", packSym, packStates});
         }
         const auto now = std::chrono::steady_clock::now();
-        // 近失只看「除 Shift 外的修饰位」是否一致，理由有两个：
-        //   1. 屏蔽掉 CapsLock 之类的锁定位，否则开着 CapsLock 时这里会 continue
-        //      掉每一条，近失日志永远不会打（就是这么丢的）；
-        //   2. Shift 位可能被前端折进符号里（见 hotkey_match.h 的 `matches`）。
-        // 再用「符号是同一物理键」把「用户按了别的键」滤掉（按 Ctrl+C 不会因为
-        // 存在 Ctrl+Shift+S 绑定而刷日志）。
         const uint32_t looseMask = openless_hotkeys::kModifierMask & ~openless_hotkeys::kShiftBit;
         for (const auto &entry : entries) {
             if (entry.sym == 0 ||
@@ -1061,8 +962,6 @@ private:
                 return;
             }
             lastNearMissLog_ = now;
-            // Info 而不是 Debug：fcitx5 默认级别是 Info，写 Debug 等于永远看不到
-            // （这正是「按了没反应、日志里也什么都没有」的原因之一）。已限速 1 次/秒。
             FCITX_LOGC(openless, Info)
                 << "hotkey near miss: " << entry.name
                 << " registered sym=0x" << std::hex << entry.sym << std::dec
@@ -1073,9 +972,7 @@ private:
         }
     }
 
-    /// 逐键诊断开关：环境变量 OPENLESS_HOTKEY_TRACE=1，或建一个标记文件
-    /// ~/.config/fcitx5/openless-hotkey-trace（改完 5 秒内生效，无需重启 fcitx5）。
-    /// 打开后每次按键都会打一行 (sym, states)，用来回答「按这个键插件到底看到了什么」。
+    /// Diagnostic key trace toggle (`OPENLESS_HOTKEY_TRACE=1` or `~/.config/fcitx5/openless-hotkey-trace`).
     static bool hotkeyTraceEnabled() {
         static std::chrono::steady_clock::time_point checked{};
         static bool enabled = false;
@@ -1156,25 +1053,15 @@ private:
     bool hasCustomDictationKey_;
     bool dictationTriggerHeld_;
     bool dictationTriggerCombined_;
-    /// 近似未命中诊断日志的限速时间戳（见 logHotkeyNearMiss）。
     std::chrono::steady_clock::time_point lastNearMissLog_{};
-    /// 快捷键按下时保存的输入上下文指针，用于 commitText 在失焦后仍能提交文字。
-    /// 事件处理线程和 DBus 处理线程都是 fcitx5 主事件循环，无竞态。
-    /// 通过 InputContextDestroyed 事件监听 IC 销毁时自动清空指针。
+    /// InputContext saved at hotkey press for `commitText`.
     InputContext *savedIc_;
-    /// QA/Selection 快捷键按下时的原输入上下文。该指针只能由 fcitx5 主事件循环
-    /// 访问，并在 InputContextDestroyed 中与所有关联 ticket 一起失效。
+    /// InputContext saved at QA/Selection hotkey press.
     InputContext *selectionIc_;
-    /// 读一次合成器上的当前 PRIMARY 选区（见 primary_selection.h）。契约用例通过
-    /// OpenLessInputTargetContract::setPrimaryReader 注入固定结果，因此测试不依赖
-    /// 真实合成器或剪贴板内容。
     std::function<openless_selection::PrimarySelectionSnapshot()>
         primarySelectionReader_;
-    /// clipboard addon 的 PRIMARY 缓存读取，**只**作为“探针不可用”时的最后一级
-    /// 兜底（边界见 captureSelectionTarget）。契约用例注入固定值。
     std::function<std::string()> selectionCacheReader_;
-    /// Core session UUID -> Host 原生目标。map 只保存 effect 所需的句柄和回滚文本；
-    /// Preview/Apply/Completed/Cancelled 状态仍由 Core 独占。
+    /// Maps Core session UUIDs to native target handles.
     std::unordered_map<std::string, SelectionTarget> selectionTargets_;
     std::unordered_map<std::string, InputContext *> dictationTargets_;
     std::unordered_map<std::string, MaterialPosition> dictationInitial_;
@@ -1192,6 +1079,6 @@ public:
     }
 };
 
-} // namespace fcitx
+}
 
 FCITX_ADDON_FACTORY(fcitx::OpenLessFactory);

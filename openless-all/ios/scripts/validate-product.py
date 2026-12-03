@@ -16,11 +16,9 @@ parser.add_argument("--unsigned-device", action="store_true",
 args = parser.parse_args()
 app = args.app.resolve()
 
-
 def require_file(path):
     if not path.is_file() or path.stat().st_size == 0:
         parser.error(f"Missing or empty product file: {path}")
-
 
 def bundle_info(bundle, assets=True):
     require_file(bundle / "Info.plist")
@@ -30,7 +28,6 @@ def bundle_info(bundle, assets=True):
     if assets:
         require_file(bundle / "Assets.car")
     return info
-
 
 def app_groups(bundle, metadata):
     """Use the signed entitlement, or the simulator's actual Mach-O section."""
@@ -54,9 +51,6 @@ def app_groups(bundle, metadata):
         parser.error(f"Could not read product entitlements: {bundle}")
     groups = entitlements.get("com.apple.security.application-groups")
     if not groups and "iPhoneSimulator" in metadata.get("CFBundleSupportedPlatforms", []):
-        # Simulator ad-hoc signatures can be empty; Xcode embeds the effective
-        # simulated entitlements in __TEXT,__entitlements instead. Never use a
-        # source .entitlements file as a substitute for product evidence.
         result = subprocess.run(["xcrun", "otool", "-X", "-s", "__TEXT", "__entitlements",
                                  str(bundle / metadata["CFBundleExecutable"])],
                                 capture_output=True, text=True, check=True)
@@ -84,7 +78,6 @@ def app_groups(bundle, metadata):
     if not expected or "$" in expected or groups not in [[value] for value in candidates]:
         parser.error(f"Product has no matching declared or re-signed App Group entitlement: {bundle}")
     return groups
-
 
 info = bundle_info(app)
 for key, pattern in [("CFBundleShortVersionString", r"\d+\.\d+\.\d+"),
@@ -151,7 +144,6 @@ require_file(keyboard / "Prediction/lexicon.sqlite3")
 prediction_manifest = json.loads((keyboard / "Prediction/manifest.json").read_text())
 if hashlib.sha256((keyboard / "Prediction/lexicon.sqlite3").read_bytes()).hexdigest() != prediction_manifest["database_sha256"]:
     parser.error("Packaged prediction dictionary does not match its source manifest")
-# Verify actual product resources, not only the bootstrap download cache.
 for name, expected in {
     "model.int8.onnx": "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
     "tokens.txt": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",

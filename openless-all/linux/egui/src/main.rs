@@ -13,9 +13,7 @@ mod linux_app {
     mod settings_save;
     mod window;
     use settings_save::SettingsSave;
-    /// 泵心跳的采样间隔：热键消费停没停，十秒内一定看得出来。
     const PUMP_HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
-    /// 状态没有变化时，`info` 级心跳的最低频率（存活证明，不为排查细节服务）。
     const PUMP_HEARTBEAT_INFO_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
 
     use std::future::Future;
@@ -57,8 +55,7 @@ mod linux_app {
             state: Result<frontend::view_model::SettingsSiwcState, String>,
         },
         Message(String),
-        /// 选区助手动作的异步结果：`generation` 是发起时面板进程的代次，
-        /// 换过窗口后的迟到结果不得回写到新面板。
+        /// 选区助手动作结果，带发出时的窗口代次。
         QaAction {
             generation: u64,
             context: Option<String>,
@@ -79,7 +76,6 @@ mod linux_app {
             id: String,
             result: Result<String, String>,
         },
-        /// 终态在屏上停留结束：胶囊可以收起了（handler 会再核对会话与相位）。
         CapsuleDismissDue {
             session_id: String,
         },
@@ -89,7 +85,6 @@ mod linux_app {
             request: u64,
             result: Result<ProviderPanel, String>,
         },
-        /// Credential channels for the settings modal's AI-services tab.
         SettingsChannels {
             kind: openless_core::ChannelKind,
             request: u64,
@@ -115,7 +110,6 @@ mod linux_app {
             submitted: Box<openless_linux_egui::omni_settings::OmniSettings>,
             result: Box<Result<openless_linux_egui::omni_settings::OmniSettings, String>>,
         },
-        /// 云同步卡片的一次往返：成功带回最新状态，失败带回稳定错误码。
         CloudSyncDone {
             result: Box<Result<openless_linux_egui::cloud_sync_ui::SyncOutcome, String>>,
         },
@@ -139,7 +133,6 @@ mod linux_app {
             result: Result<(), String>,
         },
         Marketplace(u64, Result<Vec<openless_core::MarketplaceListItem>, String>),
-        /// 安装结束（成功或失败）：清掉「安装中…」状态并给出提示。
         MarketplaceInstallFinished {
             id: String,
             result: Result<String, String>,
@@ -176,7 +169,6 @@ mod linux_app {
         vocab_presets: Vec<openless_core::VocabPreset>,
     }
 
-    /// One credential channel cached for the settings modal.
     #[derive(Clone, Debug)]
     struct SettingsChannelRow {
         id: String,
@@ -187,11 +179,9 @@ mod linux_app {
         last_ok: Option<bool>,
         last_latency_ms: Option<u32>,
         last_error: Option<String>,
-        /// 最近一次验证的时间（epoch **秒**，与 Tauri `lastTest.at` 同一量纲）。
         last_test_at: Option<i64>,
     }
 
-    /// 追问编辑态：Core 只在变化时下发 `Some(..)`，所以逐字段合并。
     #[derive(Clone, Copy, Debug, Default)]
     struct QaEditFlags {
         instruction_mode: bool,
@@ -199,7 +189,6 @@ mod linux_app {
         revert_available: bool,
     }
 
-    /// 固定（图钉）后不再响应宿主的自动收起；✕/Esc 仍照常关闭。
     fn qa_hides_on_host_action(pinned: bool) -> bool {
         !pinned
     }
@@ -218,16 +207,6 @@ mod linux_app {
         }
     }
 
-    // ---- Native Overview summary (Tauri parity) -----------------------------
-    //
-    // The Tauri Overview derives its dashboard from three real Core sources:
-    //   * `CredentialsStatus`  -> active ASR/LLM provider and its configured state
-    //   * `HistoryStore`       -> today's metrics, total count and recent entries
-    //   * `ActivityStore`      -> trailing-window aggregates + daily heatmap
-    // Fetching happens off the egui frame in a tokio task (`load_overview`); the
-    // pure helpers below only shape already-loaded data and are unit tested
-    // without a runtime, a backend or any UI.
-
     /// Raw snapshot fetched asynchronously from Core for the Overview tab.
     #[derive(Clone, Debug)]
     struct OverviewData {
@@ -245,18 +224,14 @@ mod linux_app {
         duration_ms: Option<u64>,
     }
 
-    /// One calendar day of activity. Used both by the trailing daily series
-    /// behind the period chart and by the calendar-year heatmap.
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     struct DailyActivity {
-        /// `YYYY-MM-DD` local date.
         date: String,
         count: u32,
         chars: u64,
         duration_ms: u64,
     }
 
-    /// Fully derived, display-ready Overview summary (computed purely, tested).
     #[derive(Clone, Debug, Default)]
     struct OverviewSummary {
         asr_provider: String,
@@ -269,13 +244,10 @@ mod linux_app {
         avg_latency_ms: u64,
         history_total: usize,
         recent: Vec<RecentEntry>,
-        /// Last 30 calendar days ending today, chronological (oldest first).
-        /// The 7-day view slices the tail.
+        /// Last 30 calendar days ending today, chronological.
         activity_daily: Vec<DailyActivity>,
-        /// Calendar year rendered by the annual heatmap card.
         heatmap_year: i32,
-        /// Every day of `heatmap_year`, chronological. Days without activity
-        /// are present with `count == 0` so the page can lay out the grid.
+        /// Every day of `heatmap_year` in chronological order.
         heatmap: Vec<DailyActivity>,
     }
 
@@ -293,7 +265,6 @@ mod linux_app {
         Failed,
     }
 
-    /// Trailing window (days) covered by the period chart's daily series.
     const OVERVIEW_DAILY_DAYS: i64 = 30;
 
     impl OverviewState {
@@ -305,16 +276,13 @@ mod linux_app {
         }
     }
 
-    /// RFC3339 history timestamp -> local calendar date. A value that cannot
-    /// be parsed simply yields `None` and contributes nothing to the summary.
     fn history_local_date(created_at: &str) -> Option<chrono::NaiveDate> {
         chrono::DateTime::parse_from_rfc3339(created_at)
             .ok()
             .map(|instant| instant.with_timezone(&chrono::Local).date_naive())
     }
 
-    /// Build the trailing daily series ending at `today` (inclusive), oldest
-    /// first. Days absent from the store render as zero.
+    /// Build the trailing daily series ending at `today` (inclusive).
     fn build_daily_series(
         by_date: &std::collections::BTreeMap<chrono::NaiveDate, &openless_core::ActivityDay>,
         today: chrono::NaiveDate,
@@ -328,8 +296,7 @@ mod linux_app {
         series
     }
 
-    /// Build the full calendar-year heatmap for `year`: January 1st through
-    /// December 31st, chronological, inactive days included.
+    /// Build the full calendar-year heatmap for `year`.
     fn build_calendar_year_heatmap(
         by_date: &std::collections::BTreeMap<chrono::NaiveDate, &openless_core::ActivityDay>,
         year: i32,
@@ -358,8 +325,7 @@ mod linux_app {
         }
     }
 
-    /// Shape the fetched Core snapshot into the display summary. Pure and free of
-    /// any runtime/IO so it can be exercised by focused unit tests.
+    /// Shape the fetched Core snapshot into the display summary.
     fn overview_summary(data: &OverviewData, today: chrono::NaiveDate) -> OverviewSummary {
         let mut segments_today = 0usize;
         let mut chars_today = 0u64;
@@ -377,8 +343,6 @@ mod linux_app {
             0
         };
 
-        // Newest five entries. `created_at` is RFC3339 in a constant UTC offset,
-        // so lexicographic ordering is a valid chronological ordering.
         let mut recent: Vec<RecentEntry> = data
             .history
             .iter()
@@ -432,8 +396,6 @@ mod linux_app {
         protocol: openless_linux_egui::provider_protocol::ProviderProtocolDraft,
         auth_mode: String,
         resource_id: String,
-        // Secret inputs are intentionally write-only. Loading an editor never
-        // exposes an existing key into egui state, logs or screenshots.
         primary_secret: String,
         secondary_secret: String,
     }
@@ -446,15 +408,11 @@ mod linux_app {
         Failed,
     }
 
-    /// Draft of the open provider editor. It is the single source of truth for
-    /// the editor fields: pages push their input back here as actions and the
-    /// mirror writes it out each frame, so re-reading the channel list never
-    /// clobbers what the user is typing.
+    /// Draft of the open provider editor.
     struct ProviderEditorForm {
         siwc: Option<frontend::view_model::SettingsSiwcState>,
         siwc_request: u64,
         channel_id: String,
-        /// 渠道种类（LLM / ASR）：弹窗副标题「文字处理渠道 / 语音识别渠道」用它。
         kind: openless_core::ChannelKind,
         provider_type: String,
         label: String,
@@ -464,17 +422,14 @@ mod linux_app {
         model: String,
         resource_id: String,
         auth_mode: String,
-        // Write-only drafts start empty on load; clear only after Core's save receipt.
         primary_secret: String,
         secondary_secret: String,
         models: Vec<String>,
         models_loading: bool,
         catalog_format: Option<openless_core::llm_protocol::LlmRequestFormat>,
-        /// Core descriptor 的高阶字段：模型块的「预设 / 默认 / 文档页」全部由它决定。
         static_models: Vec<String>,
         default_model: String,
         models_url: Option<String>,
-        /// 「自定义模型…」手输模式（仅 UI 状态，Tauri `customModelMode`）。
         custom_model: bool,
         protocol: openless_linux_egui::provider_protocol::ProviderProtocolDraft,
     }
@@ -516,15 +471,9 @@ mod linux_app {
         }
     }
 
-    /// 「崩溃即重开」的预算：同一个面板在 [`POPUP_RESTART_WINDOW`] 内最多重开
-    /// 这么多次。
-    ///
-    /// 面板崩溃后旧代码会立即 `show_*_popup()`，一个必崩的面板（例如渲染时
-    /// panic）就会变成“弹窗一直反复弹出”：用户看到的是面板高频重现，日志里是
-    /// 一串退出码。给重开加上预算，超了就停手并留一条可读日志。
+    /// 同一面板在 `POPUP_RESTART_WINDOW` 内允许崩溃重开的次数上限。
     const POPUP_RESTART_LIMIT: usize = 2;
     const POPUP_RESTART_WINDOW: Duration = Duration::from_secs(60);
-    /// 面板种类数（`PopupKind` 没有 index 方法，这里只用于数组下标）。
     const POPUP_KIND_COUNT: usize = 2;
 
     fn popup_kind_index(kind: PopupKind) -> usize {
@@ -534,8 +483,6 @@ mod linux_app {
         }
     }
 
-    /// 选区助手面板当前呈现的协议状态：代次在每次重开窗口时递增，
-    /// `session_id` 记录实际上屏的会话（`qa` 空态也计入）。
     #[derive(Default)]
     struct QaPopupPresentation {
         generation: u64,
@@ -549,7 +496,6 @@ mod linux_app {
     }
 
     impl PopupRestartBudget {
-        /// 这次崩溃允许重开吗？窗口过期就重新计数。
         fn allow(&mut self, at: std::time::Instant) -> bool {
             match self.window_start {
                 Some(start) if at.saturating_duration_since(start) < POPUP_RESTART_WINDOW => {
@@ -581,16 +527,11 @@ mod linux_app {
         settings_channels_request: u64,
         settings_channels_refresh_requested: bool,
         linux_access_last_check: Option<std::time::Instant>,
-        /// 语言模型 / 语音识别是否各自有启用的渠道（AI 服务页的状态点）。
         service_configured: [bool; 2],
-        /// 文本型设置行（端口/条数/路径…）只在偏好刚载入或外部变更时回灌，
-        /// 否则每帧覆盖会把用户正在输入的内容弹回去（表现为「输入框用不了」）。
         hydrate_text_fields: bool,
         overview: OverviewState,
         microphones: Vec<openless_core::MicrophoneDevice>,
-        /// AEC 可选的扬声器回环源（缓存一次 cpal 枚举结果）。
         aec_reference_devices: Vec<String>,
-        /// 麦克风枚举失败的原因（设置页据此显示 `microphoneLoadError`）。
         microphone_error: Option<String>,
         transcript: String,
         transcript_state: TranscriptAccumulator,
@@ -599,13 +540,9 @@ mod linux_app {
         last_event_sequence: u64,
         pending_approval: Option<(String, String)>,
         qa_visible: bool,
-        /// 划词追问的图钉：固定后 `HostAction::HideQa` 不再收起窗口。
         qa_pinned: bool,
-        /// 追问「编辑指令」三态（Core `QaStateEvent` 的部分更新）。
         qa_edit: QaEditFlags,
         qa_state: Option<QaStateEvent>,
-        /// 选区助手面板是否处于「润色结果」模式（独立预览窗口已下线，
-        /// 润色结果由这个面板承载：提问对话 / 润色结果是同一弹窗的两套 UI）。
         polish_result_visible: bool,
         selection_draft: String,
         selection: Option<SelectionSnapshot>,
@@ -614,17 +551,10 @@ mod linux_app {
         providers: ProvidersState,
         providers_request: u64,
         selected_channel_id: Option<String>,
-        /// 用户（或刚建好的草稿）要求打开渠道编辑器。面板加载时只有当它为真才打开：
-        /// 以前只要面板加载就会为「当前选中的渠道」把编辑器拉起来，改成整栏覆盖后就是
-        /// 「一进设置只见模型编辑器、别的设置都改不了」。
         editor_requested: bool,
         provider_editor: ProviderEditorState,
-        /// 当前编辑器是「添加渠道」草稿（Tauri `isDraft`）：标题换成「添加渠道」，
-        /// 且完全没交互就关闭时要把这张空渠道回收掉。
         editor_draft: bool,
-        /// 草稿是否被用户动过（任一字段/保存/供应商切换）。
         draft_touched: bool,
-        /// Draft mirrored into the view model while the editor is open.
         provider_editor_form: Option<ProviderEditorForm>,
         provider_jobs: tokio::sync::mpsc::UnboundedSender<ProviderJob>,
         provider_save_pending: bool,
@@ -639,9 +569,7 @@ mod linux_app {
         vocabulary: Vec<openless_core::DictionaryEntry>,
         correction_rules: Vec<openless_core::CorrectionRule>,
         style_packs: Vec<openless_core::StylePack>,
-        /// `(pack id, icon path)` → data URL. Reading and base64-encoding the
-        /// icon every frame would be pure waste; entries are invalidated by
-        /// the path changing (Core writes a fresh filename per change).
+        /// `(pack id, icon path)` → data URL cache.
         style_icon_cache: std::collections::HashMap<(String, String), String>,
         vocab_preset_store: openless_core::VocabPresetStore,
         vocab_presets: Vec<openless_core::VocabPreset>,
@@ -649,78 +577,44 @@ mod linux_app {
         capsule_popup: Option<PopupSupervisor>,
         capsule_popup_generation: u64,
         popup_action_guard: PopupActionGuard,
-        /// 当前胶囊展示的会话 id（用于「会话消失但没收到终态」的兜底收起）。
         capsule_session: Option<String>,
-        /// 已经为哪个会话排过收起计时，避免重复计时。
         capsule_dismissal_scheduled: Option<String>,
-        /// 「要记住这个词吗？」卡片当前内容（Core `pending_corrections`）。非空时
-        /// 胶囊窗只画这张卡；见 `refresh_vocab_suggestions`。
         vocab_suggestions: Vec<openless_linux_egui::CapsuleSuggestion>,
         vocab_card_session: Option<String>,
-        /// 卡片上一轮的重算时刻，用来让过期的候选自己消失（Core 只按需清理）。
         vocab_suggestions_checked: std::time::Instant,
         tray: Option<openless_linux_egui::LinuxTray>,
         exit_requested: bool,
-        /// 上次采样「泵心跳」的时间（每 10 秒一次，与日志级别无关）。
         last_pump_heartbeat: std::time::Instant,
-        /// 上次把心跳写进 `info` 的时间。心跳是每 10 秒一次的存在性证明，
-        /// 全写 `info` 会在一天内吃满日志配额，把真正的错误挤出去。
         last_pump_heartbeat_info: std::time::Instant,
-        /// 上次写 `info` 时的状态快照；状态一变就立刻记一条。
         last_pump_heartbeat_snapshot: [bool; 4],
         window: WindowState,
-        /// 本帧从 UI 收到、待宿主执行的动作（按到达顺序）。
         pending_ui_actions: Vec<frontend::view_model::FrontendAction>,
-        /// 本帧从 UI 窗口/面板收到、待处理的本地热键边沿（按到达时刻）。
-        ///
-        /// 我们自己的窗口有焦点时插件收不到按键，热键只能由窗口自己认出来
-        /// （见 `local_hotkeys` 模块文档），这里按顺序攒着与插件信号一起处理。
         pending_local_hotkeys: Vec<(std::time::Instant, openless_linux_egui::LocalHotkeyEdge)>,
-        /// 本地边沿与插件信号之间的去重（同一个物理按键可能两个来源都报）。
         hotkey_dedupe: openless_linux_egui::HotkeyDeduplicator,
         hotkey_jobs: tokio::sync::mpsc::UnboundedSender<HotkeyJob>,
-        /// 已在 60s 内重开过的面板次数（索引见 `popup_kind_index`）。
         popup_restarts: [PopupRestartBudget; POPUP_KIND_COUNT],
-        /// 宿主自己下发的弹窗序号（每个面板一条），与 Core 事件序号无关。
         popup_sequences: [u64; POPUP_KIND_COUNT],
         qa_popup_presentation: QaPopupPresentation,
-        /// 最近一次下发给窗口/面板的热键配置；变了才重发。
         hotkeys_sent: Option<openless_core::HotkeyRuntimeTarget>,
-        /// 速记页快捷键卡片是否被收起（持久化在 linux-ui-state.json）。
         quick_note_shortcut_hidden: bool,
-        /// 本帧从 UI 收到、待回包的延迟探针序号。
         pending_ui_pongs: Vec<u64>,
-        /// `LoadMore` 触发的分页回包：动作处理阶段拿不到桥，先排队，
-        /// 由宿主循环在 `apply_frontend_actions` 之后发出（同 `pending_ui_pongs`）。
         pending_collection_pages: Vec<HostToWindow>,
-        /// Currently playing history recording (session id + player handle).
         history: HistoryCache,
         history_clip: Option<(String, openless_linux_egui::ClipPlayer)>,
         marketplace_items: Vec<openless_core::MarketplaceListItem>,
-        /// True once a marketplace list request has completed (ok or error), so
-        /// the page can leave its loading state even when the result is empty.
         marketplace_attempted: bool,
         marketplace_query: String,
         marketplace_detail: Option<openless_core::MarketplaceDetail>,
         marketplace_my_packs: Vec<openless_core::MarketplaceMyPackItem>,
         marketplace_my_likes: Vec<String>,
-        /// Monotonic id for marketplace list requests: a response from a
-        /// superseded search is dropped instead of overwriting fresher data
-        /// (same intent as the Tauri page's `reqSeqRef` guard).
         marketplace_seq: u64,
-        /// Debounce deadline for the search box. The Tauri page waits 300ms
-        /// after the last keystroke before hitting the API; without it every
-        /// character (and every IME composition update) was its own request.
         marketplace_search_deadline: Option<std::time::Instant>,
         marketplace_oauth_poll_deadline: Option<std::time::Instant>,
         marketplace_oauth_interval_secs: u64,
-        /// Likes are fetched once per session (Tauri refreshes them when the
-        /// sign-in state changes), not on every search.
         marketplace_likes_loaded: bool,
         style_editor: Option<openless_core::StylePack>,
         status: String,
         startup_error: Option<String>,
-        /// Non-fatal startup/runtime warning shown in the UI overlay.
         runtime_warning: Option<String>,
         locale_pref: LocalePref,
         lang: Lang,
@@ -730,7 +624,6 @@ mod linux_app {
         rx: mpsc::Receiver<UiResult>,
     }
 
-    /// Dirty check between the style-editor draft and the last stored pack.
     fn style_editor_is_dirty(vm: &frontend::view_model::FrontendViewModel) -> bool {
         let Some(saved) = vm.style_editor_saved.as_ref() else {
             return true;
@@ -769,8 +662,6 @@ mod linux_app {
             let (tx, rx) = mpsc::channel();
             let locale_pref = load_locale_pref();
             let lang = locale_pref.resolve();
-            // 外观页的排版偏好：宿主这份视图模型要在首帧就带上已存的选择，
-            // 否则组合框会先画默认值再跳一次。
             let typography = openless_linux_egui::typography::load();
             let (provider_jobs, mut provider_rx) =
                 tokio::sync::mpsc::unbounded_channel::<ProviderJob>();
@@ -783,10 +674,6 @@ mod linux_app {
             let hotkey_results = tx.clone();
             let host_thread = std::thread::current();
             tokio.spawn(async move {
-                // Admit edges FIFO: the first poll registers each Core gate
-                // waiter before the next edge. Do not serialize completion:
-                // Combined must bypass an in-flight start, and model/network
-                // finalization must not block opening QA or cancelling input.
                 while let Some(mut job) = hotkey_rx.recv().await {
                     let ready = std::future::poll_fn(|cx| {
                         std::task::Poll::Ready(match job.as_mut().poll(cx) {
@@ -810,13 +697,8 @@ mod linux_app {
                     });
                 }
             });
-            // The Quick Note shortcut card is dismissible and the choice
-            // survives restarts (upstream keeps it in localStorage).
             let quick_note_shortcut_hidden = openless_linux_egui::load_quick_note_shortcut_hidden();
             if let Some(tray) = tray.as_ref() {
-                // The tray renders labels in the resolved UI language. It runs
-                // in its own worker, so push the resolved language through the
-                // same control channel that updates microphone checkmarks.
                 let _ = tray.set_lang(lang);
             }
             match native {
@@ -1061,7 +943,6 @@ mod linux_app {
                 .map(|native| Arc::clone(native.host().backend()))
         }
 
-        /// Hide / restore the Quick Note shortcut card and persist the choice.
         fn set_quick_note_shortcut_hidden(&mut self, hidden: bool) {
             self.quick_note_shortcut_hidden = hidden;
             self.frontend_vm.quick_note_shortcut_hidden = hidden;
@@ -1070,10 +951,8 @@ mod linux_app {
             }
         }
 
-        /// Load the editor's stored pack into the view model. `Revert` reuses
-        /// this so the drawer always shows Core's last persisted values.
+        /// Load the editor's stored pack into the view model.
         fn hydrate_style_editor(&mut self, pack: &openless_core::StylePack, exists: bool) {
-            // Read the workflow-specific active id before borrowing `frontend_vm`.
             let selection_active = self.selection_style_pack_id() == Some(pack.id.clone());
             let vm = &mut self.frontend_vm;
             vm.style_editor_open = true;
@@ -1108,7 +987,6 @@ mod linux_app {
                 .filter(|id| !id.is_empty())
         }
 
-        /// Data URLs for every style-pack icon, cached by `(id, icon_path)`.
         fn style_icon_urls(&mut self) -> Vec<Option<String>> {
             let backend = self.backend();
             let mut seen = Vec::new();
@@ -1133,12 +1011,10 @@ mod linux_app {
                     url
                 })
                 .collect();
-            // Drop entries whose icon was replaced or removed.
             self.style_icon_cache.retain(|key, _| seen.contains(key));
             urls
         }
 
-        /// Rasterize an SVG picked by the user and hand the PNG to Core.
         fn set_style_pack_icon_from_file(&mut self, id: String) {
             let Some(backend) = self.backend() else {
                 return;
@@ -1155,7 +1031,6 @@ mod linux_app {
                 .map_err(|error| {
                     BackendError::new(openless_core::BackendErrorCode::Internal, error.to_string())
                 })?;
-                // Dismissing the picker is not an error and needs no notice.
                 let Some(bytes) = bytes else {
                     return Ok(String::new());
                 };
@@ -1206,7 +1081,6 @@ mod linux_app {
             match std::env::current_exe() {
                 Ok(executable) => {
                     if kind == PopupKind::Qa {
-                        // 新进程 = 新代次：旧进程排队的按键/错误不得作用到新窗口。
                         self.qa_popup_presentation.generation =
                             self.qa_popup_presentation.generation.saturating_add(1);
                         self.qa_popup_presentation.session_id = None;
@@ -1234,12 +1108,9 @@ mod linux_app {
                 | HostToPopup::PolishPreview { session_id, .. } => Some(session_id.clone()),
                 _ => None,
             };
-            // 窗口动作与失败可能在**没有新 Core 事件**时发生，只有递增序号才能让
-            // 弹窗接受新的快照（同序号会被当成旧消息丢掉）。
             let sequence = &mut self.popup_sequences[popup_kind_index(kind)];
             *sequence = sequence.saturating_add(1);
             message.set_sequence(*sequence);
-            // 记录胶囊当前承载的会话：兜底收起要靠它判断「会话是否还在快照里」。
             if let HostToPopup::Capsule { session_id, .. } = &message {
                 self.capsule_session = Some(session_id.clone());
             }
@@ -1281,8 +1152,7 @@ mod linux_app {
             }
         }
 
-        /// 收起选区助手面板：清掉宿主可见标志并**结束弹窗进程**
-        /// （X11/Wayland 上都得真的销毁窗口，Core 继续持有对话）。
+        /// 收起选区助手面板并结束弹窗进程。
         fn close_qa_popup(&mut self) {
             self.qa_visible = false;
             self.polish_result_visible = false;
@@ -1296,8 +1166,6 @@ mod linux_app {
 
         fn hide_popup(&mut self, kind: PopupKind, session_id: String, sequence: u64) {
             if kind == PopupKind::Qa {
-                // 仅当隐藏请求针对**当前上屏的会话**时才动窗口：后台 QA 的
-                // 隐藏请求不能把正在显示的润色预览关掉。
                 if (self.qa_visible || self.polish_result_visible)
                     && self
                         .qa_popup_presentation
@@ -1307,8 +1175,6 @@ mod linux_app {
                 {
                     return;
                 }
-                // End the native window on both X11 and Wayland. Core owns the
-                // conversation; the next show creates a fresh protocol state.
                 self.close_qa_popup();
                 return;
             }
@@ -1324,9 +1190,7 @@ mod linux_app {
 
         fn expected_popup_session(&self, kind: PopupKind) -> Option<String> {
             match kind {
-                // 面板已经收起：任何排队消息都不再有合法目标。
                 PopupKind::Qa if !self.qa_visible && !self.polish_result_visible => None,
-                // 润色结果模式下，面板承载的是选区会话，而不是 QA 会话。
                 PopupKind::Qa if self.polish_result_visible => self
                     .selection
                     .as_ref()
@@ -1388,7 +1252,6 @@ mod linux_app {
             );
         }
 
-        /// 当前 GitHub 登录名（设置里登录后写入偏好），用于追问头像。
         fn marketplace_login(&self) -> String {
             self.preferences
                 .as_ref()
@@ -1396,9 +1259,7 @@ mod linux_app {
                 .unwrap_or_default()
         }
 
-        /// 「预览并确认插入」：沿用 Tauri `confirm_selection_voice_preview` 的
-        /// 四步（取 owner → 取预览文本 → 开 apply ticket → 原生落字 → finish），
-        /// Linux 的原生落字走 fcitx5 选区替换。
+        /// 执行选区预览确认与 fcitx5 选区替换。
         fn spawn_qa_edit_apply(
             &self,
             backend: std::sync::Arc<openless_core::OpenLessBackend>,
@@ -1446,9 +1307,6 @@ mod linux_app {
                         "selectionVoiceInsertFailed",
                     ));
                 }
-                // Match the Tauri command: only dismiss this exact QA turn after
-                // Core has recorded a successful native apply receipt. A failed
-                // fcitx5 target check must leave the preview available to retry.
                 if let Err(error) = services.qa.dismiss_session(qa_session).await {
                     if error.code != openless_core::BackendErrorCode::Cancelled {
                         return Err(error);
@@ -1458,13 +1316,8 @@ mod linux_app {
             });
         }
 
-        /// 润色结果：**不再有独立预览窗口**，一律送进选区助手面板的「润色结果」模式
-        /// （用户确认的设计：选区只保留一个弹窗）。
+        /// 将润色结果推入选区助手面板的「润色结果」模式。
         fn show_selection_popup(&mut self) {
-            // 先确认有可送的润色负载，再拉起弹窗。旧实现先 `ensure_popup` 再
-            // early-return，于是「没有选区 / 没有会话」时会凭空弹出一个**空的选区
-            // 助手面板**（用户报的「alt+X 弹出错误弹窗」），还会留下
-            // `polish_result_visible` 这个脏标志。
             let Some(selection) = self.selection.clone() else {
                 log::warn!(
                     "[hotkey] selection polish finished without a captured selection; not showing the panel"
@@ -1492,7 +1345,6 @@ mod linux_app {
             );
         }
 
-        /// 胶囊是否允许显示（Tauri `showCapsule`；隐藏时提示音仍会响）。
         fn capsule_enabled(&self) -> bool {
             self.preferences
                 .as_ref()
@@ -1500,7 +1352,6 @@ mod linux_app {
                 .unwrap_or(true)
         }
 
-        /// 胶囊样式标签：协议里传字符串，弹窗进程不需要 Core 的类型。
         fn capsule_style_tag(&self) -> String {
             match self.preferences.as_ref().map(|prefs| prefs.capsule_style) {
                 Some(openless_core::shared_types::CapsuleStyle::Classic) => "classic",
@@ -1510,11 +1361,7 @@ mod linux_app {
             .to_string()
         }
 
-        /// Core 的待确认纠正变了：没有会话时把卡片顶到胶囊窗上，有会话就丢掉候选。
-        ///
-        /// Tauri `show_vocab_suggestion_card` / `hide_vocab_suggestion_card`：卡片与
-        /// 录音胶囊**共用同一个窗口**，所以「会话在飞」时必须让路，否则卡片的尺寸/位置
-        /// 会把这次会话的胶囊顶掉。
+        /// 根据当前是否有听写会话刷新或收起待确认词条卡片。
         fn refresh_vocab_suggestions(&mut self) {
             let Some(backend) = self.backend() else {
                 return;
@@ -1548,7 +1395,6 @@ mod linux_app {
             }
         }
 
-        /// 丢弃当前候选（新会话开始 / 胶囊开关关掉时）。
         fn dismiss_vocab_suggestions(&mut self) {
             if self.vocab_suggestions.is_empty() && self.vocab_card_session.is_none() {
                 return;
@@ -1560,7 +1406,6 @@ mod linux_app {
             self.hide_vocab_card();
         }
 
-        /// 卡片独立于听写会话；token 同时标记可见状态并隔离过期动作。
         fn show_vocab_card(&mut self) {
             if !self.capsule_enabled() {
                 self.dismiss_vocab_suggestions();
@@ -1587,7 +1432,6 @@ mod linux_app {
                     suggestions: self.vocab_suggestions.clone(),
                 },
             );
-            // 卡片不参加听写会话的兜底收起。
             self.capsule_session = None;
         }
 
@@ -1606,8 +1450,7 @@ mod linux_app {
             self.capsule_session = None;
         }
 
-        /// 卡片上有 Core 给的死线（`PendingCorrection::expires_at_ms`），Core 只按需
-        /// 清理过期项、不发事件；这里按秒重算，过期的行自己消失。
+        /// 定期清理过期的待确认词条卡片。
         fn tick_vocab_suggestions(&mut self) {
             if self.vocab_suggestions.is_empty() {
                 return;
@@ -1619,8 +1462,6 @@ mod linux_app {
         }
 
         fn capsule_transcript(&self) -> String {
-            // Selection polish uses the capsule too, but must never expose the
-            // previous dictation's raw text (Tauri selectionPolish gating).
             if self.selection.as_ref().is_some_and(|selection| {
                 matches!(
                     selection.phase,
@@ -1715,8 +1556,6 @@ mod linux_app {
             let Some(session_id) = snapshot.session_id else {
                 return;
             };
-            // 终态文案：Core 在失败时只给错误码名（`InvalidArgument`），成功时可能给
-            // 内部状态词（`inserted`），都不能直接显示；分类规则在 dictation_feedback。
             let lang = self.lang;
             let text = match capsule_outcome(snapshot.phase, snapshot.message.as_deref()) {
                 CapsuleOutcome::Inserted => {
@@ -1746,10 +1585,7 @@ mod linux_app {
             self.schedule_capsule_dismissal(&session_id.to_string(), snapshot.phase);
         }
 
-        /// 选区润色（alt+X）发现「没有选中文字」时，按产品行为弹**语音输入窗**
-        /// （胶囊）报错后退出：文案用 Tauri 的 `capsule.selectionPolish.noSelection`，
-        /// 终态 2 秒后自动收起。以前这里什么都不做，用户只看到面板空转一圈（或
-        /// 干脆没有反馈）。
+        /// 选区润色无选中文本时在胶囊窗显示错误并自动收起。
         fn show_selection_polish_capsule_error(&mut self, session_id: &str) {
             if !self.capsule_enabled() {
                 return;
@@ -1776,13 +1612,10 @@ mod linux_app {
             self.schedule_capsule_dismissal(session_id, DictationPhase::Failed);
         }
 
-        /// 终态后按 Tauri Host 的时序自动收起胶囊：成功/失败停留 2 秒、
-        /// 取消立刻；进行中的相位不收。
+        /// 按终态延时安排胶囊自动收起。
         fn schedule_capsule_dismissal(&mut self, session_id: &str, phase: DictationPhase) {
-            // 诊断链路用（低噪声：一次听写一条）：这条日志缺失 = 终态事件没到宿主。
             let Some(delay) = capsule_hide_delay(phase) else {
                 log::debug!("capsule: no dismissal for session {session_id} in {phase:?}");
-                // 会话又回到进行中相位：旧计时作废。
                 self.capsule_dismissal_scheduled = None;
                 return;
             };
@@ -1799,9 +1632,7 @@ mod linux_app {
             });
         }
 
-        /// 收起胶囊。三条窗口路径里只有 eframe 的两条支持「隐藏但保留进程」，
-        /// layer surface 没有隐藏语义（只能销毁表面），所以统一结束弹窗进程：
-        /// 下一次录音会在按热键那一刻按需重新拉起，用户看不到延迟。
+        /// 结束胶囊弹窗进程以收起胶囊。
         fn dismiss_capsule(&mut self) {
             let had_process = self.popup_slot(PopupKind::Capsule).is_some();
             if let Some(supervisor) = self.popup_slot(PopupKind::Capsule).as_ref() {
@@ -1811,7 +1642,6 @@ mod linux_app {
             self.capsule_session = None;
             self.vocab_card_session = None;
             self.capsule_dismissal_scheduled = None;
-            // 这条日志缺失 = 收起决定没走到「结束弹窗进程」这一环。
             log::info!("capsule: dismissal applied (popup process was running: {had_process})");
         }
 
@@ -1839,7 +1669,6 @@ mod linux_app {
             generation: u64,
             event: PopupSupervisorEvent,
         ) {
-            // 处理一条排队消息时可能已经把进程换掉了：旧进程剩下的消息全部作废。
             let stale = match kind {
                 PopupKind::Qa => generation != self.qa_popup_presentation.generation,
                 PopupKind::Capsule => generation != self.capsule_popup_generation,
@@ -1887,8 +1716,6 @@ mod linux_app {
                         == Some(session_id.as_str()) =>
                 {
                     if let Some(backend) = self.backend() {
-                        // 空态面板没有 Core 会话：仍然允许发送，由 Core 在
-                        // **当前上下文**里检查并创建新轮次。
                         let context = self
                             .qa_state
                             .as_ref()
@@ -1936,9 +1763,6 @@ mod linux_app {
                     if self.expected_popup_session(PopupKind::Qa).as_deref()
                         == Some(session_id.as_str()) =>
                 {
-                    // 面板 ✕：收起 = 结束弹窗进程（Core 继续持有对话），
-                    // 不等 Core 的 HideQa 回环（那条被图钉门禁拦着，pinned 时
-                    // 不清 → 标志残留会让录音热键之后又把面板弹出来）。
                     self.close_qa_popup();
                     if let Some(backend) = self.backend() {
                         self.spawn(async move {
@@ -1965,7 +1789,6 @@ mod linux_app {
                     == Some(session_id.as_str()) =>
                 {
                     if let Some(backend) = self.backend() {
-                        // 代次与上下文一起带上：返回时若面板已换窗口，结果作废。
                         let context = self.expected_popup_session(PopupKind::Qa);
                         self.spawn_qa_action(context, async move {
                             backend
@@ -2013,7 +1836,6 @@ mod linux_app {
                     ..
                 }) => match session_id.parse::<uuid::Uuid>() {
                     Ok(session_id) => {
-                        // 润色结束：选区助手面板回到提问模式（同一个弹窗）。
                         self.polish_result_visible = false;
                         let session_id = openless_core::SessionId::from_uuid(session_id);
                         if let Some(backend) = self.backend() {
@@ -2032,7 +1854,6 @@ mod linux_app {
                 PopupSupervisorEvent::Message(PopupToHost::CancelPolish { session_id, .. }) => {
                     match session_id.parse::<uuid::Uuid>() {
                         Ok(session_id) => {
-                            // 取消润色：同样退出润色模式。
                             self.polish_result_visible = false;
                             let session_id = openless_core::SessionId::from_uuid(session_id);
                             if let Some(backend) = self.backend() {
@@ -2053,10 +1874,7 @@ mod linux_app {
                 }
                 PopupSupervisorEvent::Message(PopupToHost::Ready { .. }) => match kind {
                     PopupKind::Qa => {
-                        // 面板自己也要匹配本地热键（面板有焦点时插件收不到按键），
-                        // 所以先下发绑定，再送内容。
                         self.send_popup_hotkeys(kind);
-                        // 选区助手面板既可能是提问模式，也可能是润色结果模式。
                         if self.polish_result_visible {
                             self.show_selection_popup();
                         } else {
@@ -2073,7 +1891,6 @@ mod linux_app {
                 PopupSupervisorEvent::Message(PopupToHost::VocabSuggestion {
                     id, accept, ..
                 }) => {
-                    // 点一下就是一次词库写入（同步 IO），放到后台线程，别卡这一帧。
                     if let Some(backend) = self.backend() {
                         let result = if accept {
                             backend
@@ -2096,30 +1913,24 @@ mod linux_app {
                     }
                 }
                 PopupSupervisorEvent::Message(PopupToHost::CancelDictation { .. }) => {
-                    // 胶囊 ✕：放弃这次听写。
                     let session = self
                         .snapshot
                         .as_ref()
                         .and_then(|snapshot| snapshot.dictation.session_id);
                     if let (Some(backend), Some(session)) = (self.backend(), session) {
                         self.spawn(async move {
-                            // 连点两次 ✕、会话已收尾之类的错误是预期内的，
-                            // 归一掉，不要再弹成失败。
                             normalize_stop_result(backend.cancel_dictation(Some(session)).await)?;
                             Ok(String::new())
                         });
                     }
                 }
                 PopupSupervisorEvent::Message(PopupToHost::StopDictation { .. }) => {
-                    // 胶囊 ✓：结束录音并落字。
                     let session = self
                         .snapshot
                         .as_ref()
                         .and_then(|snapshot| snapshot.dictation.session_id);
                     if let (Some(backend), Some(session)) = (self.backend(), session) {
                         self.spawn(async move {
-                            // 没说话（空音频 → InvalidArgument）也是预期内的终态：
-                            // 胶囊会显示本地化文案并自动收起，这里不再报错误。
                             normalize_stop_result(backend.stop_dictation_session(session).await)?;
                             Ok(String::new())
                         });
@@ -2149,14 +1960,9 @@ mod linux_app {
                     }
                     *self.popup_slot(kind) = None;
                     if !crashed {
-                        // 面板进程正常退出（用户/合成器关掉窗口等）：宿主这边的
-                        // 可见标志必须跟着清，否则「录音热键」会被错当成
-                        // 「向选区助手提问」，把面板又弹出来。
                         self.forget_qa_panel_visibility(kind);
                     }
                     if crashed {
-                        // 必崩的面板不做无限重开：预算内重开，超了就停手（否则
-                        // 用户看到的是“弹窗一直反复弹出”）。
                         let restarts = &mut self.popup_restarts[popup_kind_index(kind)];
                         if !restarts.allow(std::time::Instant::now()) {
                             log::warn!(
@@ -2218,8 +2024,7 @@ mod linux_app {
             });
         }
 
-        /// 选区助手动作的异步结果：只有当前代次、且仍属于同上下文的失败才回写到面板
-        /// （早于本轮的失败不能覆盖新轮次）。
+        /// 仅当结果属于当前代次与会话时才回写到选区助手面板。
         fn apply_qa_action_result(
             &mut self,
             generation: u64,
@@ -2249,8 +2054,6 @@ mod linux_app {
             }
         }
 
-        /// `spawn` variant for cancellable flows: an empty message means
-        /// "nothing happened", so no notice is posted.
         fn spawn_reporting<F>(&self, future: F)
         where
             F: Future<Output = Result<String, BackendError>> + Send + 'static,
@@ -2344,7 +2147,6 @@ mod linux_app {
             });
         }
 
-        /// Refresh the required-service dots on the AI-services tabs.
         fn load_service_configured(&self) {
             let Some(backend) = self.backend() else {
                 return;
@@ -2364,13 +2166,11 @@ mod linux_app {
             });
         }
 
-        /// Load the credential channels for the settings modal's AI-services tab.
         fn load_settings_channels(&mut self) {
             let Some(backend) = self.backend() else {
                 return;
             };
             let kind = self.settings_channel_kind;
-            // 已有列表时后台静默刷新，不把界面切成“加载中”（会造成整页跳动）。
             self.settings_channels_loading = self.settings_channels.is_empty();
             self.settings_channels_request = self.settings_channels_request.wrapping_add(1);
             let request = self.settings_channels_request;
@@ -2419,19 +2219,14 @@ mod linux_app {
                 return;
             };
             self.marketplace_attempted = false;
-            // An explicit fetch supersedes a queued debounced search.
             self.marketplace_search_deadline = None;
             self.marketplace_seq = self.marketplace_seq.wrapping_add(1);
             let seq = self.marketplace_seq;
-            // Likes only power the 「我赞过的」 filter; mirror the Tauri page by
-            // fetching them once, then reusing the cached set for every search.
             if !self.marketplace_likes_loaded {
                 self.marketplace_likes_loaded = true;
                 self.load_marketplace_likes();
             }
             let query = self.marketplace_query.trim().to_string();
-            // The backend only ranks by popular/new; 「我赞过的」 is a filter over
-            // the signed-in user's like list, exactly like the Tauri page.
             let sort = match self.frontend_vm.marketplace_sort {
                 frontend::view_model::MarketplaceSort::Popular
                 | frontend::view_model::MarketplaceSort::Liked => "popular",
@@ -2453,8 +2248,6 @@ mod linux_app {
             });
         }
 
-        /// Fetch the signed-in user's like ids. Kept separate from
-        /// [`Self::load_marketplace`] so searching never re-requests them.
         fn load_marketplace_likes(&mut self) {
             let Some(backend) = self.backend() else {
                 return;
@@ -2471,7 +2264,6 @@ mod linux_app {
             });
         }
 
-        /// Same 300ms pause the Tauri marketplace page applies to its search box.
         const MARKETPLACE_SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 
         fn schedule_marketplace_search(&mut self) {
@@ -2479,7 +2271,6 @@ mod linux_app {
                 Some(std::time::Instant::now() + Self::MARKETPLACE_SEARCH_DEBOUNCE);
         }
 
-        /// Runs from the host tick: fires the debounced search exactly once.
         fn poll_marketplace_search(&mut self) {
             let Some(deadline) = self.marketplace_search_deadline else {
                 return;
@@ -2507,7 +2298,6 @@ mod linux_app {
             });
         }
 
-        /// 读一次云同步状态（顺带刷新市场登录态，决定能否走「用 GitHub 登录」这条路）。
         fn load_cloud_sync(&self) {
             let Some(backend) = self.backend() else {
                 return;
@@ -2550,7 +2340,6 @@ mod linux_app {
                 CloudSyncAction, CloudSyncDialog, CloudSyncIntent, CloudSyncOp, CONSENT_VERSION,
             };
 
-            // 纯 UI 动作：改草稿、开关对话框，不碰 Core。
             match &action {
                 CloudSyncAction::Password(value) => {
                     self.frontend_vm.cloud_sync.password = value.clone();
@@ -2593,7 +2382,6 @@ mod linux_app {
                         self.frontend_vm.cloud_sync.open(CloudSyncDialog::Disable);
                         return;
                     }
-                    // 启用前必须过「同意 + 协议警告」两屏（除非该版本已经同意过）。
                     let consent_stale = self
                         .frontend_vm
                         .cloud_sync
@@ -2628,8 +2416,6 @@ mod linux_app {
                 return;
             }
 
-            // 把「要做什么」压成一个纯数据操作，再交给同一个异步任务执行：
-            // 每个 Core 调用返回的类型都不同，只有一个 await 点时才不会互相打架。
             let state = &self.frontend_vm.cloud_sync;
             let dialog = state.dialog.clone();
             let status = state.status.clone();
@@ -2763,7 +2549,6 @@ mod linux_app {
             self.frontend_vm.cloud_sync.busy = true;
             self.frontend_vm.cloud_sync.notice = None;
             self.frontend_vm.cloud_sync.error = None;
-            // 密码框在派发后立刻清空：宿主不再持有用户刚输入的密钥材料。
             self.frontend_vm.cloud_sync.forget_secrets_keep_origin();
             let tx = self.tx.clone();
             self.tokio.spawn(async move {
@@ -2774,7 +2559,6 @@ mod linux_app {
             });
         }
 
-        /// 处理一次云同步往返：状态、启用准备、恢复预览各有不同后续。
         fn apply_cloud_sync_result(
             &mut self,
             result: Result<openless_linux_egui::cloud_sync_ui::SyncOutcome, String>,
@@ -2798,7 +2582,6 @@ mod linux_app {
                     }
                     let dialog = self.frontend_vm.cloud_sync.dialog.clone();
                     match dialog {
-                        // 解锁只是启用流程中的一步：解锁成功后继续准备。
                         CloudSyncDialog::Unlock { intent } => {
                             self.apply_cloud_sync_action(CloudSyncAction::Prepare(intent));
                         }
@@ -2832,7 +2615,6 @@ mod linux_app {
                             self.load_service_configured();
                         }
                         CloudSyncDialog::None if self.frontend_vm.cloud_sync.notice.is_none() => {
-                            // 「立即同步」「锁定」「登出」这类单步动作：成功后给个提示。
                             self.frontend_vm.cloud_sync.notice =
                                 Some("cloudSyncE2ee.noticeDone".to_string());
                         }
@@ -2851,7 +2633,6 @@ mod linux_app {
                     let status = prepared.status.clone();
                     match prepared.next_step {
                         openless_core::cloud_sync_e2ee::EnableStep::Create => {
-                            // 只有在「云端还没有快照」且确实拿到了 revision 时才能建库。
                             let Some(revision) = status.remote_revision.clone() else {
                                 self.frontend_vm.cloud_sync.apply_error("invalid_response");
                                 return;
@@ -2892,7 +2673,6 @@ mod linux_app {
                         self.frontend_vm.cloud_sync.apply_error("stale_preview");
                         return;
                     };
-                    // 预览必须和刚读到的 revision/generation 对齐，否则是过期预览。
                     if status.remote_revision.as_deref() != Some(preview.observed_revision.as_str())
                         || status.local_generation != preview.local_generation
                     {
@@ -2963,8 +2743,6 @@ mod linux_app {
                 let result = async {
                     let auth = backend.services().marketplace.auth_status().await?;
                     if !auth.signed_in {
-                        // Not being logged in is a normal empty state for this
-                        // modal, not a page-level error/toast.
                         let _ = tx.send(UiResult::MarketplaceAuth(Ok(false)));
                         return Ok::<_, BackendError>((Vec::new(), Vec::new()));
                     }
@@ -2995,9 +2773,7 @@ mod linux_app {
             });
         }
 
-        /// Load the real Core-backed Overview data off the egui frame. The only
-        /// blocking reads (`list_history`, `list_activity`) are pushed to a
-        /// blocking task so an egui frame never waits on disk/repository IO.
+        /// Load Core-backed Overview data off the egui frame.
         fn load_overview(&self) {
             let Some(backend) = self.backend() else {
                 return;
@@ -3041,7 +2817,6 @@ mod linux_app {
             for command in commands {
                 match command {
                     openless_linux_egui::TrayCommand::ShowMain => {
-                        // 托盘是用户的显式动作：拉起窗口进程（已有窗口时由它自己抬起）。
                         self.request_main_window();
                     }
                     openless_linux_egui::TrayCommand::ActivatePreviousStyle => {
@@ -3064,15 +2839,12 @@ mod linux_app {
                         }
                     }
                     openless_linux_egui::TrayCommand::Quit => {
-                        // 宿主退出前会给 UI 发 Shutdown（见 `run_host` 收尾）。
                         self.exit_requested = true;
                     }
                 }
             }
         }
 
-        /// Payload Core needs for the current draft. Returns `None` while no
-        /// channel editor is loaded, so a stale frame cannot rename or re-\n        /// credential the wrong channel.
         fn editor_from_form(&self) -> Option<ProviderEditor> {
             let form = self.provider_editor_form.as_ref()?;
             let ProviderEditorState::Loaded(loaded) = &self.provider_editor else {
@@ -3093,9 +2865,7 @@ mod linux_app {
             Some(editor)
         }
 
-        /// Open a channel's provider editor. The descriptor comes from Core's
-        /// provider rules, so the UI never invents a field shape; without one
-        /// the editor stays closed instead of guessing.
+        /// Open a channel's provider editor from Core's provider descriptor.
         fn open_provider_editor(&mut self, index: usize) {
             self.editor_requested = true;
             let Some(channel_id) = self
@@ -3120,8 +2890,6 @@ mod linux_app {
             self.load_provider_editor(kind, channel, descriptor);
         }
 
-        /// 关闭渠道编辑器；完全没交互过的草稿在这条路径上被回收
-        /// （Tauri `shouldRecycleDraft` + `deleteChannelIfBlank`）。
         fn resolved_services_view(&self, requested: usize) -> usize {
             let multimodal = self.preferences.as_ref().is_some_and(|p| {
                 p.multimodal_pipeline_enabled
@@ -3256,11 +3024,6 @@ mod linux_app {
                             snapshot.extra_headers.clear();
                         }
                         OmniAction::Models => {
-                            // Omni 没有「渠道」这一层：Core 对
-                            // `kind == Omni && channel_id.is_some()` 直接返回
-                            // `omni provider does not support channel id`，
-                            // 于是「测试 / 拉模型」永远是失败的。传 None 让 Core
-                            // 用当前激活的服务商。
                             snapshot.models = backend
                                 .services()
                                 .provider
@@ -3272,7 +3035,6 @@ mod linux_app {
                                 .models;
                         }
                         OmniAction::Validate => {
-                            // 同上：带 channel_id 会被 Core 拒绝，测试必然失败。
                             let check = backend
                                 .services()
                                 .provider
@@ -3362,8 +3124,6 @@ mod linux_app {
             {
                 return;
             }
-            // Flush host-side edits even when no UI debounce timer was armed
-            // (e.g. a default-model button, navigation, or window teardown).
             if self.draft_touched {
                 self.provider_close_pending = true;
                 if !self.queue_provider_save() {
@@ -3556,7 +3316,6 @@ mod linux_app {
             });
         }
 
-        /// Core owns the model catalog; the host only forwards the request.
         fn request_provider_models(&self, kind: openless_core::ChannelKind, channel_id: String) {
             if self.provider_switch_pending {
                 return;
@@ -3641,13 +3400,7 @@ mod linux_app {
             });
         }
 
-        /// Play the native recording start/stop cue on a worker thread, gated by
-        /// the `audio_cue_on_record` preference. The start cue is additionally
-        /// suppressed while `mute_during_recording` is active: playing into a
-        /// deliberately muted sink is both inaudible and a needless PipeWire/
-        /// KDE sink-input blip. The stop cue plays after output has been
-        /// restored. Absent preferences default to Core's defaults (cue on,
-        /// mute off).
+        /// Play the native recording start/stop cue on a worker thread.
         fn play_record_cue(&self, at_start: bool) {
             let enabled = self
                 .preferences
@@ -3683,14 +3436,9 @@ mod linux_app {
             let session_id = event.session_id;
             match event.kind {
                 BackendEventKind::DictationStateChanged(state) => {
-                    // Native start/stop audio cues are a Linux host effect (no
-                    // webview to synthesize them), gated by `audio_cue_on_record`
-                    // and muted-aware. They must never block this frame, so the
-                    // cue module plays on its own worker thread.
                     let was_recording = self.recording_phase_active;
                     self.recording_phase_active = state.phase == DictationPhase::Recording;
                     if state.phase == DictationPhase::Recording && !was_recording {
-                        // 卡片与录音胶囊共用一个窗口：会话一起来就得让路。
                         self.dismiss_vocab_suggestions();
                         self.play_record_cue(true);
                     } else if !self.recording_phase_active && was_recording {
@@ -3702,8 +3450,6 @@ mod linux_app {
                         self.transcript.clear();
                         self.transcript_session = state.session_id;
                     }
-                    // 终态不写状态栏：`Failed` / `Completed` / `Cancelled` 是 Core 的
-                    // 内部词，用户已经能从胶囊看到本地化文案（Tauri 也只在那里显示）。
                     if capsule_hide_delay(state.phase).is_some() {
                         log::debug!(
                             "dictation terminal phase {:?} (session {:?})",
@@ -3718,14 +3464,9 @@ mod linux_app {
                         );
                     }
                     if let Some(session_id) = state.session_id {
-                        // 上一轮胶囊被自动收起后进程已经不在了：进行中的相位必须按需
-                        // 重新拉起，否则 send_popup 会因为没有 supervisor 而静默丢弃；
-                        // 终态则不拉，免得把刚收起的药丸又喊回来。
                         if phase_shows_capsule(state.phase) && self.capsule_enabled() {
                             self.ensure_popup(PopupKind::Capsule);
                         }
-                        // 进行中的 message 也要过一遍分类：Core 偶尔把内部错误码
-                        // 写在这里，不能当成文案直接显示。
                         let text = match capsule_outcome(state.phase, state.message.as_deref()) {
                             CapsuleOutcome::Progress(text) => text,
                             _ => String::new(),
@@ -3747,7 +3488,6 @@ mod linux_app {
                                 suggestions: self.vocab_suggestions.clone(),
                             },
                         );
-                        // 终态：按 Tauri 时序安排自动收起，否则药丸会一直贴在屏幕上。
                         self.sync_reference_feedback(session_id);
                         self.schedule_capsule_dismissal(&session_id.to_string(), state.phase);
                     }
@@ -3790,8 +3530,6 @@ mod linux_app {
                     }
                 }
                 BackendEventKind::VocabularySuggestionsChanged(_) => {
-                    // Core 只负责攒候选；「要不要记住」的确认入口是胶囊窗上的卡片
-                    // （Tauri `VocabSuggestionCard`）。没有这张卡，自动学词永远落不了库。
                     self.refresh_vocab_suggestions();
                 }
                 BackendEventKind::HistoryChanged(change) => {
@@ -3799,12 +3537,9 @@ mod linux_app {
                     self.load_overview();
                 }
                 BackendEventKind::CredentialsChanged(_) => {
-                    // Defer and coalesce credential writes; refresh after the mutation,
-                    // not only before its async worker commits it.
                     self.settings_channels_refresh_requested = true;
                 }
                 BackendEventKind::PreferencesChanged(_) => {
-                    // 外部改动（Core 事件 / 托盘 / 另一窗口）要重新灌一次文本行。
                     self.hydrate_text_fields = true;
                     if let Some(backend) = self.backend() {
                         let latest = backend.get_preferences();
@@ -3827,9 +3562,6 @@ mod linux_app {
                             .as_mut()
                             .filter(|current| current.session_id == state.session_id)
                         {
-                            // Core deltas deliberately omit messages. Preserve
-                            // the conversation and append only this turn's text;
-                            // the following Answer replaces it with Core history.
                             current.kind = state.kind;
                             current
                                 .chunk
@@ -3856,10 +3588,6 @@ mod linux_app {
                 BackendEventKind::SelectionStateChanged(snapshot) => {
                     let preview_text = snapshot.preview_text.clone().unwrap_or_default();
                     let source_text = snapshot.source_text.clone().unwrap_or_default();
-                    // 只有「拿到选区」并且「润色结果非空」才把面板弹出来。以前这里只看
-                    // `phase`：起手 `Capturing` 就 `ensure_popup` + 送一帧空结果，于是按
-                    // 一下 alt+X 先冒出一个**空的**润色结果面板（用户报的「弹窗不对」），
-                    // 没有选区时更糟 —— 面板空转一圈再消失。
                     let has_selection = !source_text.trim().is_empty();
                     let has_preview = snapshot.phase == SelectionPhase::Preview
                         && !preview_text.trim().is_empty();
@@ -3870,7 +3598,6 @@ mod linux_app {
                     }
                     if let Some(session_id) = snapshot.session_id {
                         if show_preview {
-                            // 选区助手面板：润色结果以「润色结果」帧送进去。
                             self.ensure_popup(PopupKind::Qa);
                             self.send_popup(
                                 PopupKind::Qa,
@@ -3888,7 +3615,6 @@ mod linux_app {
                                 SelectionPhase::Preview | SelectionPhase::Failed
                             )
                         {
-                            // 没选中文字：弹语音输入窗报错后退出，不弹面板。
                             log::warn!(
                                 "[hotkey] selection polish had no captured selection: showing the capsule error"
                             );
@@ -3905,7 +3631,6 @@ mod linux_app {
                 BackendEventKind::RemoteInputStatusChanged(_)
                 | BackendEventKind::RemoteInputFailed(_) => self.load_remote_status(),
                 BackendEventKind::CloudSyncStateChanged(event) => {
-                    // 未经请求的事件不得把界面切到另一个账号/仓库。
                     let same_scope =
                         self.frontend_vm
                             .cloud_sync
@@ -3968,28 +3693,13 @@ mod linux_app {
             }
         }
 
-        /// `update()` 是唯一 drain 原生事件（热键、单实例拉起意图）的地方，而
-        /// 最小化/隐藏的窗口会让 eframe 的定时重绘停摆 —— 那样按热键什么都不会
-        /// 发生（胶囊、QA 面板都不弹）。这里必须用**真线程**：`self.tokio` 是
-        /// current-thread 运行时，`spawn` 的任务只在别处 `block_on` 时才被推进，
-        /// 当作后台泵用就是「写完看着对、最小化后照样死」（实测心跳会在窗口
-        /// 收走的那一刻停）。线程只做一件事：`request_repaint()` 把事件循环戳醒。
-        /// 泵心跳：宿主循环每 10s 采样一次。窗口关掉之后这条心跳**不能**停 ——
-        /// 停了就说明热键消费与弹窗拉起也没在跑（这正是当初「关窗后热键失效」
-        /// 的判据）。
-        ///
-        /// 采样归采样，写日志要节流：每 10 秒一条 `info` 是 8640 行/天，轮转后
-        /// 整份日志九成以上都是它，真正的错误反而被挤出去。所以**状态变化立刻
-        /// 记一条 `info`**（这才是判据），状态没变时只每
-        /// [`PUMP_HEARTBEAT_INFO_INTERVAL`] 留一条存活证明，其余走 `debug`。
+        /// 定时采样宿主事件泵状态并节流写入日志。
         fn log_pump_heartbeat(&mut self, ctx: &egui::Context) {
             self.tick_vocab_suggestions();
             if self.last_pump_heartbeat.elapsed() < PUMP_HEARTBEAT_INTERVAL {
                 return;
             }
             self.last_pump_heartbeat = std::time::Instant::now();
-            // 宿主没有窗口，所以心跳只看「窗口进程还在不在」——
-            // 这正是关窗后必须继续为 true 的那一项能力。
             let _ = ctx;
             let snapshot = [
                 self.window.child.is_some(),
@@ -4012,26 +3722,16 @@ mod linux_app {
             }
         }
 
-        /// 当前生效的热键配置（本地匹配与去重都用它）。
         fn hotkey_target(&self) -> Option<openless_core::HotkeyRuntimeTarget> {
             self.preferences
                 .as_ref()
                 .map(openless_core::HotkeyRuntimeTarget::from)
         }
 
-        /// QA 热键 = **面板显隐**。
-        ///
-        /// Tauri `coordinator/qa.rs::handle_qa_hotkey_pressed`：面板可见 →
-        /// `qa.dismiss()`，否则 `qa.show()`。egui 侧原来把 QA 热键接到 Core 的
-        /// `CliIntent::ToggleQa`，而那条是**切换录音**（`qa.toggle_recording()`）：
-        /// 于是「想打开面板」变成了「开一次录音」，用户看到的正是「选区助手弹出并
-        /// 开始录音、还停不下来」。面板显隐属宿主状态（`qa_visible`），Core 只按
-        /// ShowQa/HideQa 指令把窗口开合。
+        /// 切换选区助手面板显隐（不触发录音）。
         fn toggle_qa_panel(&mut self) {
             let lang = self.lang;
             if self.qa_visible {
-                // 显式收起不受图钉门禁限制（Tauri 的 HostAction::HideQa 同样无条件收窗），
-                // 图钉只管“失焦自动收起”那条路径。
                 log::info!("[hotkey] QA panel toggle: dismissing");
                 self.qa_visible = false;
                 self.polish_result_visible = false;
@@ -4054,7 +3754,6 @@ mod linux_app {
             } else {
                 log::info!("[hotkey] QA panel toggle: showing");
                 if let Some(backend) = self.backend() {
-                    // `show()` 只发 HostAction::ShowQa：Core 仍停在 Idle，不录音。
                     self.spawn_hotkey(async move {
                         let qa = &backend.services().qa;
                         if !ASK_ANYTHING_AVAILABLE {
@@ -4067,7 +3766,6 @@ mod linux_app {
             }
         }
 
-        /// 面板录音开关（Tauri `coordinator/qa.rs::handle_qa_option_edge`）。
         fn toggle_qa_recording(&mut self) {
             let lang = self.lang;
             if let Some(backend) = self.backend() {
@@ -4078,7 +3776,6 @@ mod linux_app {
             }
         }
 
-        /// 听写是否空闲（Tauri 的 QA 门禁要求 `DictationPhase::Idle`）。
         fn dictation_is_idle(&self) -> bool {
             match self.snapshot.as_ref() {
                 Some(snapshot) => snapshot.dictation.phase == DictationPhase::Idle,
@@ -4086,7 +3783,6 @@ mod linux_app {
             }
         }
 
-        /// 采纳一条插件热键信号？（与窗口报上来的本地边沿去重。）
         fn accept_plugin_hotkey(&mut self, event: &LinuxHotkeyEvent) -> bool {
             let Some(target) = self.hotkey_target() else {
                 return !matches!(event, LinuxHotkeyEvent::TranslationPressed { .. });
@@ -4095,13 +3791,10 @@ mod linux_app {
                 Some(hotkey) => self
                     .hotkey_dedupe
                     .accept_signal(&hotkey, std::time::Instant::now()),
-                // Translation signals carry their raw key identity; a mismatched
-                // signal must be discarded instead of forwarded to Core.
                 None => !matches!(event, LinuxHotkeyEvent::TranslationPressed { .. }),
             }
         }
 
-        /// Start/finish a permanent quick note, shared by the button and hotkeys.
         fn toggle_quick_note(&mut self) {
             if let Some(backend) = self.backend() {
                 self.spawn_hotkey(async move {
@@ -4147,10 +3840,6 @@ mod linux_app {
                     self.toggle_qa_panel();
                     true
                 }
-                // Tauri `coordinator/dictation_core.rs::handle_pressed_edge`：面板可见
-                // 且听写空闲时，听写热键**按下**先切面板录音，而不是开始一次听写。
-                // 这条缺失正是「选区助手里开始录音后，按语音热键完全没反应」的成因：
-                // 原来一律送 Core 听写，Core 因 QA 正忙而拒绝，界面自然没反应。
                 LinuxHotkeyEvent::DictationPressed { .. }
                     if self.qa_panel_accepts_input() && self.dictation_is_idle() =>
                 {
@@ -4164,14 +3853,7 @@ mod linux_app {
             }
         }
 
-        /// 处理窗口/面板报上来的本地热键边沿，返回需要发往 Core 的事件。
-        ///
-        /// 与插件信号共用同一套门禁（QA 显隐、听写热键的面板录音切换），因此两条
-        /// 通路的行为逐字一致；去重保证同一个物理按键只生效一次。
-        /// 面板进程不在了：把宿主的可见性标志清干净（只对选区助手有意义）。
-        ///
-        /// 不清的后果：`qa_visible` 残留为 true 时，下一次「录音热键」会被
-        /// `apply_local_hotkey_edges` 当成「向选区助手提问」，于是面板又被弹出来。
+        /// 弹窗退出时清理宿主的 QA 可见性标志。
         fn forget_qa_panel_visibility(&mut self, kind: PopupKind) {
             if kind != PopupKind::Qa {
                 return;
@@ -4194,8 +3876,6 @@ mod linux_app {
             let Some(target) = self.hotkey_target() else {
                 return Vec::new();
             };
-            // 标志残留（弹窗进程已经不在了）时先清干净：否则这次「录音热键」会被
-            // 下面那条 qa_visible 分支当成「向选区助手提问」，把面板又弹出来。
             if self.qa_visible && self.popup_slot(PopupKind::Qa).is_none() {
                 log::info!("[hotkey] stale QA panel flag (no popup process): clearing");
                 self.qa_visible = false;
@@ -4212,8 +3892,6 @@ mod linux_app {
                     );
                     continue;
                 }
-                // 单发事件（翻译/切换风格/划词润色/打开应用/风格包）只在按下或
-                // 一次完整单击时触发；松开不再重复发一次。
                 let single_shot = matches!(
                     edge.kind,
                     LocalHotkeyEdgeKind::Pressed | LocalHotkeyEdgeKind::Combined
@@ -4295,7 +3973,6 @@ mod linux_app {
                         if !single_shot {
                             continue;
                         }
-                        // Core 按 (keysym, states) 认包，所以带上与注册插件同源的换算。
                         if let Some((symbol, states)) =
                             openless_linux_egui::style_pack_raw(&target, pack_id)
                         {
@@ -4307,7 +3984,6 @@ mod linux_app {
             events
         }
 
-        /// 把热键配置发给一个面板（面板有焦点时也要自己匹配本地热键）。
         fn send_popup_hotkeys(&mut self, kind: PopupKind) {
             let Some(bindings) = self.hotkey_target() else {
                 return;
@@ -4318,7 +3994,6 @@ mod linux_app {
                     .as_ref()
                     .and_then(|state| state.session_id.clone())
                     .unwrap_or_else(|| "qa".to_string()),
-                // 胶囊不接受键盘焦点，本地匹配对它没有意义。
                 PopupKind::Capsule => return,
             };
             self.send_popup(
@@ -4332,7 +4007,6 @@ mod linux_app {
             );
         }
 
-        /// 配置变化后把热键下发给窗口与面板（窗口进程重启由 Hello 强制重发）。
         fn sync_hotkey_bindings(&mut self, bridge: &mut UiBridgeHost) {
             let Some(bindings) = self.hotkey_target() else {
                 return;
@@ -4350,23 +4024,16 @@ mod linux_app {
             self.hotkeys_sent = Some(bindings);
         }
 
-        // 宿主没有窗口：ctx 只为保持调用形状（事件泵不再依赖任何视口状态）。
         fn poll(&mut self, _ctx: &egui::Context) {
             let lang = self.lang;
-            // 用户再次启动应用（桌面图标 / 命令行 / 单实例转发）是**显式**的
-            // 打开窗口意图；Core 的 HostAction::ShowMain 不能拿来当这个用
-            // （弹窗流程里也会发，会让弹一次面板冒出一个主窗口）。
             let mut launch_intent_window_requested = false;
             if let Some(native) = &self.native {
                 let (launch_intents, hotkey_events, errors) = native.drain_native_events();
                 let host = native.host_arc();
-                // 原生动作先收下来：`native` 的借用到此为止，后面的 `&mut self`
-                // 调用（本地热键处理）才不会和它冲突。
                 let mut actions = Vec::new();
                 native.host_actions().drain(|action| actions.push(action));
                 for intent in launch_intents {
                     log::info!("[ui-host] launch intent from the user: {intent:?}");
-                    // The Ask launcher intent never opens the edit-only panel.
                     if matches!(
                         intent,
                         LinuxLaunchIntent::Cli(openless_core::CliIntent::ToggleQa)
@@ -4383,8 +4050,6 @@ mod linux_app {
                         Ok(tr_l10n(lang, "status.launch_handled").to_string())
                     });
                 }
-                // 本地边沿先于插件信号处理：它们来自我们自己的窗口（有焦点时
-                // 插件一个信号都不会发），两者共用同一张去重表。
                 let local_edges = std::mem::take(&mut self.pending_local_hotkeys);
                 for event in self.apply_local_hotkey_edges(local_edges) {
                     let host = Arc::clone(&host);
@@ -4411,20 +4076,11 @@ mod linux_app {
                     self.status = error.to_string();
                 }
 
-                // HostAction controls only native visibility/focus/effects.
-                // QA and Selection contents and terminal ownership always come
-                // back through sequenced Core events handled above.
                 for action in actions {
                     match action {
                         HostAction::ShowMain => {
-                            // Core 的 ShowMain 是「把主窗口推到前面」的提示（弹窗流程里也会发），
-                            // 不是用户动作：宿主不因此拉起窗口进程，否则弹一次面板就可能
-                            // 冒出一个主窗口。真正的用户动作是托盘「显示主窗口」。
                         }
                         HostAction::FocusMain => {
-                            // 宿主没有窗口可聚焦；已有窗口的聚焦由 UI 进程自己处理。
-                            // 这里刻意什么都不做：把它当成「用户想打开主窗口」会让
-                            // 弹窗一出现就冒出主窗口。
                         }
                         HostAction::Notify(message) => {
                             self.status = message.clone();
@@ -4450,20 +4106,12 @@ mod linux_app {
                             self.status = tr_l10n(lang, "status.request_restart").to_string();
                         }
                         HostAction::ShowLessComputer => {
-                            // Linux 版不再提供 Less Computer 面板（该功能在 Linux 上
-                            // 整体删除）；Core 仍会在功能轮次开始时发这个动作，
-                            // 这里刻意忽略，不拉起任何窗口。
                         }
                         HostAction::ShowSelectionPreview => {
-                            // 核心照旧发这个动作；现在它只负责把**选区助手面板**
-                            // 拉到「润色结果」模式（独立预览窗口已下线）。
                             self.polish_result_visible = true;
                             self.show_selection_popup();
                         }
                         HostAction::HideSelectionPreview => {
-                            // 核心在润色流程收尾（直接覆盖 / 会话结束）时照旧发这个
-                            // 动作。面板此刻若在提问对话中，不能被它关掉——只撤掉
-                            // 润色结果模式。
                             if self.polish_result_visible {
                                 self.polish_result_visible = false;
                                 let session_id = self
@@ -4534,16 +4182,10 @@ mod linux_app {
             }
             if let Some(EventDrainOutcome::Lagged { dropped, .. }) = drain {
                 if let Some(backend) = self.backend() {
-                    // Broadcast lag does not imply Core lost the events. Replay
-                    // from the last applied sequence first; duplicate delivery
-                    // from the live receiver is rejected by apply_event above.
                     let replay = backend.replay_events_after(self.last_event_sequence);
                     let snapshot = backend.snapshot();
                     if replay.truncated {
                         self.history.request(snapshot.history_revision);
-                        // The bounded tail cannot reconstruct derived text/UI
-                        // state. Reset it before applying the authoritative tail
-                        // so no stale transcript, approval or preview survives.
                         self.transcript_state = TranscriptAccumulator::default();
                         self.transcript.clear();
                         self.transcript_session = snapshot.dictation.session_id;
@@ -4676,14 +4318,9 @@ mod linux_app {
                                 }
                                 self.providers = ProvidersState::Loaded(panel.clone());
                                 self.provider_models.clear();
-                                // 只把「面板刚加载好」当成一个时机，是否打开编辑器看用户意图：
-                                // 保存 / 验证 / 切换页面都会刷新面板，不能顺手把编辑器拉起来。
                                 let editor_wanted = self.editor_requested;
                                 self.editor_requested = false;
                                 if let Some(channel_id) = selected {
-                                    // A refresh (enable toggle, save, validation) must not
-                                    // throw away the editor draft the user is editing: only
-                                    // a different channel re-reads the descriptor.
                                     let already_loaded = matches!(
                                         &self.provider_editor,
                                         ProviderEditorState::Loaded(editor)
@@ -4745,15 +4382,6 @@ mod linux_app {
                                         || (!form.protocol.extra_headers.is_empty()
                                             && form.protocol.extra_headers
                                                 != editor.protocol.extra_headers);
-                                    // 保存成功后**不要**清空密钥草稿。
-                                    //
-                                    // 这里原本会「擦掉已被确认的草稿」（`form.secret ==
-                                    // editor.secret` 时 clear），当时密钥从不回填，所以看不
-                                    // 出问题。现在编辑器会像 Tauri 的 `CredentialField` 一样
-                                    // 把已存的密钥读进输入框再打码：自动保存一次之后草稿被清
-                                    // 空，输入框就变空白、连掩码点都没有——用户看到的就是
-                                    // 「填进去的密钥几秒后被删掉了」。
-                                    // 密钥仍然只存在本地表单里，写盘路径不变。
                                 }
                                 self.frontend_vm.settings_notice = None;
                                 self.status = tr_l10n(self.lang, "status.channel_saved").to_owned();
@@ -4825,17 +4453,11 @@ mod linux_app {
                         }
                         match *result {
                             Ok(editor) => {
-                                // Reads race with channel switching and mutation
-                                // refreshes. Only the still-selected channel may install
-                                // its editor, otherwise late credential data is ignored.
                                 self.provider_editor_form =
                                     Some(ProviderEditorForm::from_editor(&editor, self.lang));
                                 self.provider_editor =
                                     ProviderEditorState::Loaded(Box::new(editor));
                                 self.request_siwc("refresh".into(), None);
-                                // Tauri `CatalogModelField` 在挂载时就拉一次目录（只有
-                                // OrcaRouter 这种没有固定清单的服务商才需要），否则用户
-                                // 得自己找到「拉取模型」才知道可选什么。
                                 if self
                                     .provider_editor_form
                                     .as_ref()
@@ -4873,8 +4495,6 @@ mod linux_app {
                         {
                             match result {
                                 Ok(models) => {
-                                    // Tauri `loadModels`：空清单也要明说（「鉴权成功，
-                                    // 但没有返回可用模型。」），否则和拉取失败长得一样。
                                     self.status = if models.is_empty() {
                                         tr_l10n(lang, "settings.providers.modelsEmpty").to_string()
                                     } else {
@@ -4916,8 +4536,6 @@ mod linux_app {
                         self.finish_settings_save(request, result);
                     }
                     UiResult::Marketplace(seq, result) => {
-                        // Latest request wins: a slow earlier response must not
-                        // replace the results of the query the user sees now.
                         if seq == self.marketplace_seq {
                             match result {
                                 Ok(items) => {
@@ -4936,7 +4554,6 @@ mod linux_app {
                         }
                     }
                     UiResult::MarketplaceInstallFinished { id, result } => {
-                        // Only clear the flag for the pack the UI is still showing.
                         if self.frontend_vm.marketplace_installing.as_deref() == Some(id.as_str()) {
                             self.frontend_vm.marketplace_installing = None;
                         }
@@ -4947,7 +4564,6 @@ mod linux_app {
                     }
                     UiResult::MarketplaceLikes(Ok(likes)) => self.marketplace_my_likes = likes,
                     UiResult::MarketplaceLikes(Err(error)) => {
-                        // Not signed in / offline: keep the previous like set.
                         log::debug!("marketplace likes unavailable: {error}");
                     }
                     UiResult::MarketplaceAuth(result) => {
@@ -5206,7 +4822,6 @@ mod linux_app {
                                 }
                                 self.settings_channel_kind = kind;
                                 self.provider_kind = kind;
-                                // 草稿：面板加载完就自动打开编辑器，未交互关闭时回收。
                                 self.close_provider_editor();
                                 self.selected_channel_id = Some(channel_id);
                                 self.editor_draft = true;
@@ -5301,9 +4916,7 @@ mod linux_app {
             self.load_history();
         }
 
-        /// 兜底：Core 有错误路径只 reset 会话、不发布终态事件，宿主就永远等不到
-        /// 「终态 → 收起」，药丸会一直贴在屏上。这里每帧按快照判断会话是否已经
-        /// 消失，消失且没排过收起就补一次（时长按失败终态，文案仍由胶囊自己决定）。
+        /// 当快照中会话已消失且未排期收起时补做一次胶囊兜底收起。
         fn reconcile_capsule_liveness(&mut self) {
             let live = self
                 .snapshot
@@ -5324,10 +4937,7 @@ mod linux_app {
             self.schedule_capsule_dismissal(&session, DictationPhase::Failed);
         }
 
-        /// Apply a newly chosen UI locale immediately: persist it as Linux-UI
-        /// state (never Core business truth), resolve it to a concrete language
-        /// and let the next frame re-render every localized surface. Persistence
-        /// is offloaded off the egui frame so the write can never stall a repaint.
+        /// Persist a newly chosen UI locale and apply it on the next frame.
         fn apply_locale_pref(&mut self, pref: LocalePref) {
             if pref == self.locale_pref {
                 return;
@@ -5368,14 +4978,8 @@ mod linux_app {
             });
         }
 
-        // ── Frontend bridge ─────────────────────────────────────────────────
-
-        /// Sync backend state into the frontend view model each frame before
-        /// rendering. Only fields that have real data sources are populated;
-        /// unwired fields remain in their default empty / loading state.
+        /// Sync backend state into the frontend view model each frame.
         fn sync_view_model(&mut self) {
-            // Only one diagnostic job can run, and only refresh while the
-            // privacy page is visible. Match Tauri's 30-second network cadence.
             if self.frontend_vm.settings_open
                 && self.frontend_vm.settings_section
                     == frontend::view_model::SettingsSection::Privacy
@@ -5387,7 +4991,6 @@ mod linux_app {
             }
             self.frontend_vm.settings_saving = self.settings_save.in_flight.is_some();
             self.frontend_vm.settings_save_error = self.settings_save.error.clone();
-            // Capture overview error before taking a mutable borrow on frontend_vm.
             let overview_err = self.overview_error();
             let backend = self.backend();
             self.frontend_vm.application_data_directory = backend
@@ -5396,10 +4999,7 @@ mod linux_app {
                 .unwrap_or_default();
             let lang = self.lang;
             let permissions = self.permission_snapshot();
-            // Style-pack icons must be read before `vm` borrows `frontend_vm`.
             let style_icon_urls = self.style_icon_urls();
-            // The drawer's runtime card previews the *draft*, using Core's own
-            // prompt composer, so it must be built before `vm` is borrowed.
             let style_runtime = if self.frontend_vm.style_editor_open {
                 match (backend.as_ref(), self.style_editor.as_ref()) {
                     (Some(backend), Some(stored)) => {
@@ -5420,11 +5020,7 @@ mod linux_app {
             } else {
                 None
             };
-            // 文本型设置行只在偏好载入 / 外部变更时回灌一次，避免把输入中的
-            // 内容每帧弹回旧值。
             let hydrate_text = std::mem::replace(&mut self.hydrate_text_fields, false);
-            // AEC 参考源：设备列表要枚举一次 cpal 主机，缓存到应用里；下标由
-            // 偏好里的设备名换算（0 = 自动，1 = 不采集）。
             if self.aec_reference_devices.is_empty() && hydrate_text {
                 self.aec_reference_devices = openless_linux_egui::list_loopback_devices();
             }
@@ -5444,7 +5040,6 @@ mod linux_app {
                     .map_or(0, |index| index + 2),
             };
 
-            // 日志级别是宿主本地文件（不在 Core 偏好里），要在借用 vm 之前读。
             let log_level_index = self
                 .backend()
                 .and_then(|backend| openless_linux_egui::read_log_level(&backend.config().data_dir))
@@ -5456,7 +5051,6 @@ mod linux_app {
 
             let vm = &mut self.frontend_vm;
 
-            // Map shell::Page to frontend::Page.
             vm.active_page = match self.active_page {
                 shell::Page::Overview => frontend::view_model::Page::Overview,
                 shell::Page::History => frontend::view_model::Page::History,
@@ -5478,7 +5072,6 @@ mod linux_app {
             });
             vm.version = env!("OPENLESS_APP_VERSION").to_string();
             vm.lang = lang;
-            // UI 进程没有 Core 偏好，明暗主题必须随视图模型一起过去。
             vm.theme_mode = self
                 .preferences
                 .as_ref()
@@ -5500,8 +5093,6 @@ mod linux_app {
                 vm.quick_note_shortcut_hidden = self.quick_note_shortcut_hidden;
                 vm.translation_hotkey =
                     openless_linux_egui::shortcut_display_label(&prefs.translation_hotkey);
-                // 这几行一直在界面上，但宿主以前只填了前四个：没填的行无论 Core 里
-                // 有没有绑定都显示成空键帽，看起来像「未设置」。一律从偏好取真值。
                 vm.switch_style_hotkey = prefs
                     .switch_style_hotkey
                     .as_ref()
@@ -5514,12 +5105,9 @@ mod linux_app {
                     .unwrap_or_default();
             }
 
-            // The drawer's Save button is enabled only while the draft differs
-            // from what Core last stored.
             vm.style_editor_dirty = style_editor_is_dirty(vm);
             vm.style_runtime = style_runtime;
 
-            // Overview: wire real data when available.
             if let Some(summary) = self.overview.summary(chrono::Local::now().date_naive()) {
                 vm.overview_loading = false;
                 vm.overview_error = None;
@@ -5566,7 +5154,6 @@ mod linux_app {
                 vm.overview = None;
             }
 
-            // Settings: populate from preferences.
             if let Some(prefs) = &self.preferences {
                 let s = &mut vm.settings;
                 s.streaming_insert = prefs.streaming_insert;
@@ -5593,8 +5180,6 @@ mod linux_app {
                 };
                 vm.translation_working_languages = prefs.working_languages.clone();
                 vm.translation_target_language = prefs.translation_target_language.clone();
-                // Tauri offers 切换式 / 按住说话 / 自动识别 — the legacy DoubleClick
-                // value stays untouched in the store, it just has no chip here.
                 s.recording_mode = match prefs.hotkey.mode {
                     openless_core::shared_types::HotkeyMode::Hold => 1,
                     openless_core::shared_types::HotkeyMode::Auto => 2,
@@ -5613,7 +5198,6 @@ mod linux_app {
                     .map(|device| device.name.clone())
                     .collect();
                 s.microphone_error = self.microphone_error.clone();
-                // 胶囊开关与样式（Tauri `showCapsule` / `capsuleStyle`）。
                 s.show_capsule = prefs.show_capsule;
                 s.capsule_transcript = prefs.capsule_transcript_enabled;
                 s.capsule_transcript_font_size =
@@ -5634,7 +5218,6 @@ mod linux_app {
                 s.record_audio_for_debug = prefs.record_audio_for_debug;
                 s.debug_archive_processed = prefs.debug_archive_processed;
                 s.debug_archive_raw = prefs.debug_archive_raw;
-                // 日志级别是宿主本地文件，不在 Core 偏好里；读不到就按 info 显示。
                 s.log_level = log_level_index;
                 s.aec_reference_devices = aec_reference_devices.clone();
                 s.aec_reference_index = aec_reference_index;
@@ -5660,7 +5243,6 @@ mod linux_app {
                     openless_core::shared_types::SelectionPolishOutputMode::DirectReplace => 0,
                     openless_core::shared_types::SelectionPolishOutputMode::PreviewConfirm => 1,
                 };
-                // 选区助手（Tauri SelectionWorkspaceSection）
                 s.selection_voice_enabled = prefs.selection_voice_enabled;
                 s.selection_voice_auto_intent = matches!(
                     prefs.selection_voice_intent_mode,
@@ -5675,8 +5257,6 @@ mod linux_app {
                     s.selection_voice_system_prompt =
                         prefs.selection_voice_edit_system_prompt.clone();
                 }
-                // 多模态 / 平台能力：决定 AI 服务页的视图与更新控件。
-                // 远程输入的实时状态：配对码 / 访问网址 / 证书指纹。
                 if let Some((status, pin)) = &self.remote_access {
                     vm.remote_running = status.running;
                     vm.remote_urls_stale = status.urls_stale;
@@ -5690,15 +5270,11 @@ mod linux_app {
                     vm.remote_urls = Vec::new();
                     vm.remote_cert_fingerprint = None;
                 }
-                // 必配服务的状态点由 `load_service_configured` 异步刷新。
                 vm.service_configured = self.service_configured;
                 vm.multimodal_view = prefs.multimodal_pipeline_enabled;
                 vm.pipeline_multimodal = prefs.multimodal_pipeline_enabled
                     && prefs.pipeline_mode == openless_core::shared_types::PipelineMode::Multimodal;
-                // Linux 宿主没有本地推理引擎。
                 vm.supports_local_asr = false;
-                // 热键后端是否真的起来了：没有 fcitx5 监听器时隐藏「快捷键」分区，
-                // 与 Tauri 的 `visibleSettingsSections(supportsDesktopHotkey)` 一致。
                 vm.hotkeys_supported = self
                     .native
                     .as_ref()
@@ -5710,7 +5286,6 @@ mod linux_app {
                     .map(openless_linux_egui::shortcut_display_label)
                     .unwrap_or_default();
                 vm.qa_save_history = prefs.qa_save_history;
-                // 风格包直选：只展示已经录过的快捷键（录制器尚未实现）。
                 s.style_pack_hotkeys = prefs
                     .style_pack_hotkeys
                     .iter()
@@ -5728,13 +5303,11 @@ mod linux_app {
                         }
                     })
                     .collect();
-                // 草稿行的默认风格包：第一个还没绑定快捷键的（Tauri 的「＋添加」下拉）。
                 if vm.style_hotkey_draft_pack >= vm.style_packs.len() {
                     vm.style_hotkey_draft_pack = vm.style_packs.len().saturating_sub(1);
                 }
             }
 
-            // AI services tab: provider picker plus the cached channel list.
             vm.channel_providers = openless_core::provider_rules::provider_descriptors(
                 provider_kind(self.settings_channel_kind),
             )
@@ -5783,8 +5356,6 @@ mod linux_app {
                 })
                 .collect();
 
-            // Provider editor: mirrored from the host draft each frame. The page
-            // stays a pure renderer; Core still owns the credential schema.
             vm.provider_editor = self.provider_editor_form.as_ref().map(|form| {
                 frontend::view_model::SettingsProviderEditor {
                     siwc: form.siwc.clone(),
@@ -5830,13 +5401,10 @@ mod linux_app {
                 }
             });
 
-            // Rebuild display labels from the shared in-memory history cache.
             let selected_id = vm
                 .history_entries
                 .get(vm.history_selected)
                 .map(|entry| entry.id.clone());
-            // 历史按页下发：快照只带第一页，其余由窗口的 `LoadMore` 拉取
-            // （见 `frontend::paging`），所以快照不会随历史增长而膨胀。
             vm.history_list_total = self.history.entries.len();
             vm.history_entries = self
                 .history
@@ -5848,9 +5416,6 @@ mod linux_app {
                 .collect();
             vm.history_loading = self.history.loading();
             vm.history_error = self.history.error.clone();
-            // 分页之后宿主手里只有第一页：选中项在页内就按 id 重新定位；
-            // 不在页内（用户已经加载了更后面的页）就保持原下标不动 —— 那是窗口
-            // 自己那份列表的下标，宿主无权按页去改，否则会把选中项弄丢。
             if let Some(index) = selected_id
                 .as_deref()
                 .and_then(|id| vm.history_entries.iter().position(|entry| entry.id == id))
@@ -5858,7 +5423,6 @@ mod linux_app {
                 vm.history_selected = index;
             }
 
-            // In-app playback progress (dropped once the clip finishes).
             if self
                 .history_clip
                 .as_ref()
@@ -5875,8 +5439,6 @@ mod linux_app {
                 }
             });
 
-            // Vocabulary + correction rules: the library path is always wired, so
-            // an empty store is an empty list — never an "unsupported" page.
             vm.vocab_unsupported = false;
             vm.vocab_total = self.vocabulary.len();
             vm.vocab_entries = self
@@ -5901,8 +5463,6 @@ mod linux_app {
                 })
                 .collect();
 
-            // Style packs: wired too; an empty list is a valid state.
-            // 图标是 base64 data URL，最占体积，同样按页下发。
             vm.style_unsupported = false;
             let selection_polish_style_pack_id = self
                 .preferences
@@ -5928,7 +5488,6 @@ mod linux_app {
             vm.translation_unsupported = false;
             vm.selection_unsupported = !ASK_ANYTHING_AVAILABLE;
 
-            // Marketplace: wired through Core; the list loads lazily on first visit.
             vm.marketplace_unsupported = false;
             vm.marketplace_loading = !self.marketplace_attempted;
             if !self.marketplace_items.is_empty() {
@@ -5944,7 +5503,6 @@ mod linux_app {
                     .collect();
             }
 
-            // Startup error.
             if let Some(error) = &self.startup_error {
                 vm.status = format!("启动失败: {error}");
             }
@@ -5967,7 +5525,6 @@ mod linux_app {
             }
         }
 
-        /// Returns the overview error string if the overview is in a failed state.
         fn overview_error(&self) -> Option<String> {
             match &self.overview {
                 crate::linux_app::OverviewState::Failed(error) => Some(error.clone()),
@@ -5975,9 +5532,7 @@ mod linux_app {
             }
         }
 
-        /// Capture Linux capability hints, not authorization grants. Device
-        /// enumeration does not prove capture access, and a native runtime alone
-        /// does not imply that its optional global-hotkey listener initialized.
+        /// Collect read-only Linux capability hints for the settings permissions view.
         fn permission_snapshot(&self) -> frontend::view_model::SettingsPermissions {
             use frontend::view_model::PermissionState;
             frontend::view_model::SettingsPermissions {
@@ -6000,9 +5555,7 @@ mod linux_app {
             }
         }
 
-        /// Dispatch frontend actions to existing Core / backend methods.
-        /// 切一页给窗口。顺序必须与快照第一页完全一致（都是宿主存储的前缀），
-        /// 否则窗口按 `offset` 拼接会把两段不同的数据接在一起。
+        /// 返回指定集合的一页数据。
         fn collection_page(
             &mut self,
             collection: frontend::paging::Collection,
@@ -6052,7 +5605,6 @@ mod linux_app {
                     )
                 }
                 Collection::StylePacks => {
-                    // 图标 data URL 由 `style_icon_urls` 缓存，按 index 取。
                     let icons = self.style_icon_urls();
                     let selection = self
                         .preferences
@@ -6082,8 +5634,6 @@ mod linux_app {
         fn apply_frontend_actions(
             &mut self,
             actions: Vec<frontend::view_model::FrontendAction>,
-            // 宿主没有窗口：窗口类动作由 UI 进程就地处理，这里保留参数是为了
-            // 让调用点保持「渲染层 → 动作 → 宿主」的形状。排版改动需要它重装字体。
             ctx_arg: &egui::Context,
         ) {
             for action in actions {
@@ -6140,8 +5690,6 @@ mod linux_app {
                             frontend::view_model::Page::Settings => shell::Page::Providers,
                         };
                         if page == frontend::view_model::Page::Marketplace {
-                            // The list is fetched lazily; entering the page is what
-                            // triggers the first load.
                             self.load_marketplace();
                         }
                     }
@@ -6154,13 +5702,10 @@ mod linux_app {
                         self.frontend_vm.settings_open = !self.frontend_vm.settings_open;
                         if self.frontend_vm.settings_open {
                             self.frontend_vm.active_page = frontend::view_model::Page::Settings;
-                            // 每次打开设置都刷新「必配服务」状态点。
                             self.linux_access_last_check = None;
                             self.load_service_configured();
                             self.provider_kind = self.settings_channel_kind;
                             self.load_providers(self.settings_channel_kind);
-                            // 也重新枚举麦克风：设备可能在启动后才插上（Tauri 在
-                            // 下拉打开时同样重查）。
                             self.load_microphones();
                             if self.settings_channels.is_empty() {
                                 self.load_settings_channels();
@@ -6199,8 +5744,6 @@ mod linux_app {
                     frontend::view_model::FrontendAction::WindowClose
                     | frontend::view_model::FrontendAction::WindowMinimize
                     | frontend::view_model::FrontendAction::WindowMaximize => {
-                        // 窗口控制由 UI 进程就地处理（只有它有窗口）；宿主收到说明
-                        // 某个 UI 分支忘了拦，记一条即可，不影响任何状态。
                         log::debug!("[ui-host] window action reached the host: {action:?}");
                     }
                     frontend::view_model::FrontendAction::MarketplaceRefresh => {
@@ -6384,10 +5927,7 @@ mod linux_app {
                     }
                     frontend::view_model::FrontendAction::MarketplaceSearch(query) => {
                         self.marketplace_query = query.clone();
-                        // Echo it back so the field never reverts while typing.
                         self.frontend_vm.marketplace_query = query;
-                        // Debounced: `poll_marketplace_search` issues the request
-                        // once typing pauses, exactly like the Tauri page.
                         self.schedule_marketplace_search();
                     }
                     frontend::view_model::FrontendAction::MarketplaceCloseDetail => {
@@ -6399,8 +5939,6 @@ mod linux_app {
                             if let Some(backend) = self.backend() {
                                 let id = item.id.clone();
                                 let lang = self.lang;
-                                // 详情里的安装按钮在完成后才恢复：把「安装中」状态
-                                // 记在宿主里，任务结束时无论成败都清掉。
                                 self.frontend_vm.marketplace_installing = Some(id.clone());
                                 let tx = self.tx.clone();
                                 let finished_id = id.clone();
@@ -6490,7 +6028,6 @@ mod linux_app {
                         if let Some(item) = self.marketplace_items.get(index) {
                             if let Some(backend) = self.backend() {
                                 let id = item.id.clone();
-                                // Optimistic flip so the star reacts immediately.
                                 let was_liked = self.marketplace_my_likes.contains(&id);
                                 if was_liked {
                                     self.marketplace_my_likes.retain(|liked| liked != &id);
@@ -6545,8 +6082,6 @@ mod linux_app {
                         let (total, items) = self.collection_page(collection, offset);
                         self.pending_collection_pages
                             .push(HostToWindow::CollectionPage {
-                                // 回显请求偏移：同一偏移重复请求幂等；窗口据此
-                                // 丢掉晚到的旧回包（见 `apply_page`）。
                                 request_id: offset as u64,
                                 collection,
                                 offset,
@@ -6596,7 +6131,6 @@ mod linux_app {
                             return;
                         };
                         let id = entry.id.clone();
-                        // Same clip again -> stop; otherwise start the new one.
                         let same = self
                             .history_clip
                             .as_ref()
@@ -6922,8 +6456,6 @@ mod linux_app {
                         };
                         let id = pack.id.clone();
                         if self.frontend_vm.style_selection_workflow {
-                            // Selection polish keeps its own active pack
-                            // (`prefs.selection_polish_style_pack_id`).
                             if let Some(preferences) = self.preferences.as_mut() {
                                 preferences.selection_polish_style_pack_id = id;
                             }
@@ -7084,8 +6616,6 @@ mod linux_app {
                             let tx = self.tx.clone();
                             self.tokio.spawn(async move {
                                 match backend.reset_builtin_style_pack(&id) {
-                                    // Core publishes `StylePacksChanged`, so the host
-                                    // reloads the list (and the drawer) by itself.
                                     Ok(_) => {
                                         let _ = tx.send(UiResult::Message(
                                             tr_l10n(lang, "style.pack.resetBuiltin").to_string(),
@@ -7160,8 +6690,6 @@ mod linux_app {
                             if let Some(backend) = self.backend() {
                                 let exists = self.style_packs.iter().any(|p| p.id == pack.id);
                                 let lang = self.lang;
-                                // Keep the stored pack so the drawer stays open and
-                                // can report dirty again after the next edit.
                                 self.style_editor = Some(pack.clone());
                                 self.frontend_vm.style_editor_saved = Some(pack.clone());
                                 self.frontend_vm.style_editor_dirty = false;
@@ -7291,8 +6819,6 @@ mod linux_app {
                         self.apply_settings_action(field);
                     }
                     frontend::view_model::FrontendAction::SettingsSection(section) => {
-                        // 编辑器只属于「AI 服务与模型」这一页：切到别的分区就收起
-                        // （Tauri 的 modal 宿主挂在服务页里，切页即卸载）。
                         if section != frontend::view_model::SettingsSection::Services
                             && self.provider_editor_form.is_some()
                         {
@@ -7306,8 +6832,6 @@ mod linux_app {
                         self.frontend_vm.settings_section = section;
                         if section == frontend::view_model::SettingsSection::Privacy {
                             self.refresh_linux_access();
-                            // 云端同步卡片在这一页：切进来就读一次真实状态，
-                            // 不要让卡片停在「加载中」。
                             self.load_cloud_sync();
                         }
                         if section == frontend::view_model::SettingsSection::Services {
@@ -7329,8 +6853,6 @@ mod linux_app {
                         self.apply_cloud_sync_action(action);
                     }
                     frontend::view_model::FrontendAction::SettingsTypography(field) => {
-                        // 排版是纯 UI 偏好：落盘后立刻重装字体并应用缩放，
-                        // 不需要经过 Core。
                         let mut typography = self.frontend_vm.typography;
                         typography.apply(field);
                         self.frontend_vm.typography = typography;
@@ -7340,16 +6862,11 @@ mod linux_app {
                         }
                         ctx_arg.request_repaint();
                     }
-                    // Tauri `startCreate`：点「添加渠道」先在后台建一张空渠道（名字留空），
-                    // 再打开同一个编辑器——草稿卡片只是为了让凭据有渠道 id 可落盘；
-                    // 用户完全没交互就关掉时会被回收（见 `SettingsProviderClose`）。
                     frontend::view_model::FrontendAction::SettingsChannelDraft => {
                         if self.channel_create_pending || self.provider_switch_pending {
                             continue;
                         }
                         let kind = self.settings_channel_kind;
-                        // 供应商面板还没加载完时也照 Tauri 的 `presets[0]?.id ?? ''` 建
-                        // 一张空供应商的草稿：弹窗里可以再选。
                         let provider_type = self
                             .frontend_vm
                             .channel_providers
@@ -7637,7 +7154,6 @@ mod linux_app {
                             form.model = model;
                             form.custom_model = false;
                         }
-                        // Use the same FIFO and revision receipt as typed edits.
                         self.queue_provider_save();
                     }
                     frontend::view_model::FrontendAction::SettingsProviderModelCustom(custom) => {
@@ -7711,7 +7227,6 @@ mod linux_app {
                     frontend::view_model::FrontendAction::MarketplaceDetail(index) => {
                         self.frontend_vm.marketplace_selected = Some(index);
                         self.frontend_vm.marketplace_detail_prompt = None;
-                        // Load real detail from backend, not just index.
                         if let Some(item) = self.marketplace_items.get(index) {
                             if let Some(backend) = self.backend() {
                                 let id = item.id.clone();
@@ -7733,11 +7248,9 @@ mod linux_app {
         }
     }
 
-    /// UI 窗口进程的地址开关。
     const UI_CLIENT_FLAG: &str = "--ui-client";
     const UI_SOCKET_FLAG: &str = "--ui-socket";
 
-    /// 解析 `--ui-client --ui-socket <path>`。普通启动（宿主）返回 `None`。
     fn ui_client_socket(args: &[String]) -> Option<std::path::PathBuf> {
         if !args.iter().any(|arg| arg == UI_CLIENT_FLAG) {
             return None;
@@ -7746,14 +7259,11 @@ mod linux_app {
         args.get(index + 1).map(std::path::PathBuf::from)
     }
 
-    /// 单实例锁的获取结果。
     enum BrokerAcquisition {
         Primary(SingleInstanceBroker),
-        /// 已有实例接管了本次启动意图，本进程应当直接退出。
         Forwarded,
     }
 
-    /// 常规启动抢锁（抢不到就把意图转发给已有实例 —— 由它把主窗口推出来）。
     fn acquire_broker(
         runtime_dir: &std::path::Path,
         args: &[String],
@@ -7780,8 +7290,6 @@ mod linux_app {
         }
     }
 
-    /// Map a concrete UI language to its display-name catalog key, shown in
-    /// that language's own native script regardless of the current UI language.
     fn overview_activity_day(day: DailyActivity) -> frontend::view_model::OverviewActivityDay {
         frontend::view_model::OverviewActivityDay {
             date: day.date,
@@ -7798,9 +7306,7 @@ mod linux_app {
         }
     }
 
-    /// Core polish mode -> frontend display enum.
-    /// 历史记录 → 窗口展示条目。每帧只投影第一页，后续页按需投影
-    /// （见 `frontend::paging`）；两处共用这一份映射，字段与顺序不会走偏。
+    /// 将 `DictationSession` 投影为前端展示条目。
     fn history_entry_view(
         item: openless_core::DictationSession,
         style_packs: &[openless_core::StylePack],
@@ -7813,9 +7319,6 @@ mod linux_app {
             id: item.id,
             created_at: item.created_at,
             mode: overview_mode(item.mode),
-            // History carries the exact style-pack id. Prefer the catalog name so
-            // imported packs do not collapse into the four base-mode labels; old
-            // records without an id still use the mode fallback.
             style_label: item
                 .style_pack_id
                 .as_deref()
@@ -7887,7 +7390,6 @@ mod linux_app {
             .to_string(),
             name: pack.name.clone(),
             description: pack.description.clone(),
-            // Localized mode label (Core's display_name is zh-only).
             tags: vec![polish_mode_label(lang, pack.base_mode).to_string()],
             is_builtin: pack.kind == openless_core::StylePackKind::Builtin,
             enabled: pack.enabled,
@@ -7924,7 +7426,6 @@ mod linux_app {
         }
     }
 
-    /// Localized label for a polish mode (used as the history pill fallback).
     fn polish_mode_label(lang: Lang, mode: openless_core::PolishMode) -> &'static str {
         match mode {
             openless_core::PolishMode::Raw => tr_l10n(lang, "overview.mode_raw"),
@@ -7934,12 +7435,7 @@ mod linux_app {
         }
     }
 
-    /// Omni 的「测试 / 拉模型」请求：**不能带 channel_id**。
-    ///
-    /// Core 对 `kind == Omni && channel_id.is_some()` 直接报
-    /// `omni provider does not support channel id`；带上频道 id 会让每一次测试都
-    /// 失败，用户看到的就是「密钥填进去用不了」。Core 会自己按当前激活的服务商
-    /// 解析凭据。
+    /// 构造 Omni 的测试/拉模型请求（不带 `channel_id`）。
     fn omni_provider_request(thinking_enabled: bool) -> openless_core::ProviderRequest {
         openless_core::ProviderRequest {
             kind: openless_core::ProviderKind::Omni,
@@ -7977,8 +7473,6 @@ mod linux_app {
     }
 
     /// Localized provider name from `settings.providers.presets.<label_key>`.
-    /// Falls back to the raw label id when the catalog has no entry, so a
-    /// missing translation never leaks an i18n key into the UI.
     fn localized_provider_label(
         lang: Lang,
         kind: openless_core::ChannelKind,
@@ -7994,7 +7488,6 @@ mod linux_app {
         }
     }
 
-    /// i18n lookup id for a provider type (falls back to the raw type id).
     fn provider_label_key(kind: openless_core::ChannelKind, provider_type: &str) -> String {
         openless_core::provider_rules::provider_descriptor(provider_kind(kind), provider_type)
             .map(|descriptor| descriptor.label_key)
@@ -8008,9 +7501,7 @@ mod linux_app {
         }
     }
 
-    /// 「可用模型」按钮的目标：当前 endpoint 命中某个预设、且该预设带文档页时返回它
-    /// （Tauri `descriptor.endpointPresets.find(matchesEndpointPreset)?.modelsUrl`）。
-    /// 有文档页的服务商（例如火山方舟）不提供 `/models`，只能引导用户去看文档。
+    /// 返回当前 endpoint 命中的预设文档页 URL。
     fn provider_models_url(
         descriptor: &openless_core::ProviderDescriptor,
         endpoint: &str,
@@ -8036,8 +7527,6 @@ mod linux_app {
         }
     }
 
-    /// Core's `AuthRequirement` decides which inputs the editor renders. The
-    /// host maps it to a render hint and keeps validating through Core.
     fn settings_provider_auth(
         requirement: openless_core::AuthRequirement,
     ) -> frontend::view_model::SettingsProviderAuth {
@@ -8106,9 +7595,7 @@ mod linux_app {
             .map(|value| value.map(openless_core::SecretValue::into_exposed))
     }
 
-    /// Write a non-secret value (endpoint/model/resource id/auth mode), or drop
-    /// it when the field was cleared: an empty string must not be stored as a
-    /// credential that then reads back as "configured".
+    /// Write a non-secret provider setting, or remove it when empty.
     async fn write_or_remove_provider_value(
         backend: &openless_core::OpenLessBackend,
         kind: openless_core::ChannelKind,
@@ -8127,8 +7614,7 @@ mod linux_app {
         Ok(())
     }
 
-    /// Secrets are write-only: an empty input means "keep the stored key", not
-    /// "erase it" — erasing has its own explicit action.
+    /// Write a non-empty secret value; empty input leaves the stored key intact.
     async fn write_secret_if_entered(
         backend: &openless_core::OpenLessBackend,
         kind: openless_core::ChannelKind,
@@ -8149,9 +7635,7 @@ mod linux_app {
         Ok(())
     }
 
-    /// Persist the editor through Core: rename, then the credential schema that
-    /// matches the selected `ProviderDescriptor`. Account names are Core's wire
-    /// schema; which of them is required stays in Core, never in this form.
+    /// Persist provider editor fields and credentials through Core.
     async fn save_provider_editor(
         backend: Arc<openless_core::OpenLessBackend>,
         editor: ProviderEditor,
@@ -8337,7 +7821,6 @@ mod linux_app {
         Ok(())
     }
 
-    /// Drop every credential of the selected descriptor shape for one channel.
     async fn clear_provider_secrets(
         backend: Arc<openless_core::OpenLessBackend>,
         editor: &ProviderEditor,
@@ -8385,8 +7868,7 @@ mod linux_app {
         Ok(())
     }
 
-    /// Drain the old form before replacing its descriptor. Never refresh the
-    /// editor from a list requested before the provider mutation completed.
+    /// Flush the current editor form and switch the channel's provider type.
     async fn switch_provider_editor(
         backend: Arc<openless_core::OpenLessBackend>,
         editor: ProviderEditor,
@@ -8452,10 +7934,6 @@ mod linux_app {
         channel: openless_core::ChannelSummary,
         descriptor: openless_core::ProviderDescriptor,
     ) -> Result<ProviderEditor, BackendError> {
-        // Descriptor defaults are placeholders, not persisted field values.
-        // Otherwise flushing before a provider switch writes the OLD provider's
-        // defaults into empty slots, preventing the next provider's defaults
-        // from being installed (and sending its key to the previous endpoint).
         let endpoint = read_provider_value(&backend, kind, &channel.id, endpoint_account(kind))
             .await?
             .unwrap_or_default();
@@ -8551,9 +8029,6 @@ mod linux_app {
             .await?
             .unwrap_or_default();
         }
-        // 密钥也要读回来：Tauri 的 `CredentialField` 就是把已存的值读进输入框再打码，
-        // 用户能看到「这里有东西」。之前这里写死成空串，编辑已有渠道时密钥框永远空白，
-        // 看起来像没保存。
         let (primary_account, secondary_account) = match descriptor.auth_requirement {
             openless_core::AuthRequirement::None
             | openless_core::AuthRequirement::OAuth
@@ -8651,7 +8126,6 @@ mod linux_app {
         }
     }
 
-    /// OpenLess 数据目录。宿主写数据，UI 进程只用它定位日志文件。
     fn openless_data_dir() -> Result<std::path::PathBuf, String> {
         std::env::var_os("XDG_DATA_HOME")
             .map(std::path::PathBuf::from)
@@ -8697,8 +8171,7 @@ mod linux_app {
             .map_err(|error| error.to_string())
     }
 
-    /// 划词追问头像：登录名变化时后台取 `github.com/{login}.png`，解码后上传成
-    /// egui 贴图（Tauri `UserAvatar`）。取图失败保持 GitHub 图标兜底。
+    /// 划词追问的用户头像加载与 egui 纹理缓存。
     #[derive(Default)]
     struct QaAvatar {
         login: String,
@@ -8733,7 +8206,6 @@ mod linux_app {
                     self.pending = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => {
-                    // 取图在别的线程：保持重绘直到结果回来。
                     ctx.request_repaint_after(std::time::Duration::from_millis(150));
                 }
                 Err(mpsc::TryRecvError::Disconnected) => self.pending = None,
@@ -8754,7 +8226,6 @@ mod linux_app {
         rx
     }
 
-    /// GitHub 公开头像接口（无需登录；Tauri 用的是同一个 URL 形状）。
     fn fetch_github_avatar(login: &str) -> Result<egui::ColorImage, String> {
         let encoded: String = login
             .chars()
@@ -8799,13 +8270,7 @@ mod linux_app {
         ))
     }
 
-    /// X11 overlay placement for the capsule popup.
-    ///
-    /// The capsule must land at the bottom centre of the work area and must
-    /// never take the keyboard: on macOS Tauri gets the same guarantee from
-    /// `orderFrontRegardless` ("visible but not the key window"). In a native
-    /// X11 session the equivalent is `WM_HINTS.input = False` (see
-    /// [`openless_linux_egui::popup_command`]).
+    /// X11 non-focusing bottom-centre overlay placement for the capsule popup.
     #[cfg(all(target_os = "linux", feature = "x11-overlay"))]
     mod popup_overlay {
         use super::*;
@@ -8818,9 +8283,7 @@ mod linux_app {
             kind: PopupKind,
             connection: X11Overlay,
             environment: OverlayEnvironment,
-            /// The pre-map pass (hints + geometry) ran.
             placed: bool,
-            /// The post-map pass (EWMH states, once the window is managed).
             reasserted: bool,
             attempts: u8,
             focus_window: Option<u32>,
@@ -8830,9 +8293,6 @@ mod linux_app {
 
         impl PopupOverlay {
             pub fn probe(kind: PopupKind) -> Option<Self> {
-                // XWayland may expose DISPLAY in a native Wayland session, but
-                // an xdg-toplevel is not an X11 window. Do not feed its
-                // coordinates to winit or pretend that X11 can place it.
                 if openless_linux_egui::wayland_display_available(
                     std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
                 ) {
@@ -8879,8 +8339,6 @@ mod linux_app {
                 })
             }
 
-            /// Position handed to `ViewportBuilder::with_position`, so the pill
-            /// is already in place the first time it is shown.
             pub fn initial_position(&self) -> Option<(i32, i32)> {
                 popup_position(&self.environment, self.kind)
             }
@@ -8908,10 +8366,6 @@ mod linux_app {
                         placement.warnings
                     );
                 }
-                // Milestone line for real-machine verification: the popup
-                // process installs no logger, but it inherits stderr from the
-                // host, so this is the one place the fallback is observable
-                // (`journalctl --user -f | grep 'OpenLess capsule'`).
                 eprintln!(
                     "OpenLess capsule: x11 {reason} window={:?} matched={} moved_to={:?} \
 focus_was_stolen={} focus_restored={} warnings={:?}",
@@ -8961,10 +8415,6 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
 
             pub fn place(&mut self, ctx: &egui::Context, visible: bool) {
                 if self.kind != PopupKind::Capsule {
-                    // Interactive panels keep normal focus/taskbar behaviour, but
-                    // winit's initial position is only a hint. Re-apply the
-                    // work-area position once after the X11 window is managed so
-                    // a panel cannot be placed over a reserved taskbar.
                     if !self.placed {
                         self.attempts = self.attempts.saturating_add(1);
                         let placement = place_panel(
@@ -9003,27 +8453,18 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
                     if self.apply("pre-map").applied() {
                         self.placed = true;
                     } else if self.attempts >= 100 {
-                        // The window never showed up in the tree: stop asking but
-                        // keep the pill working with the compositor's placement.
                         log::warn!(
                             "capsule x11: own window not found, keeping the compositor placement"
                         );
                         self.placed = true;
                     } else {
-                        // The window is created a frame or two after the app
-                        // starts; try again on the next tick.
                         ctx.request_repaint_after(std::time::Duration::from_millis(50));
                     }
                     return;
                 }
                 if visible && !self.reasserted {
-                    // Now that the window is managed, (re)assert above +
-                    // skip-taskbar and the geometry the manager may have moved.
                     self.reasserted = true;
                     self.apply("post-map");
-                    // Some X11 window managers deliver activation after the
-                    // first map notification. Watch briefly so a late focus
-                    // race cannot leave Chromium/Electron-style apps blurred.
                     self.focus_watch_remaining = 10;
                     ctx.request_repaint_after(std::time::Duration::from_millis(60));
                 } else if visible && self.focus_watch_remaining > 0 {
@@ -9085,13 +8526,9 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
         ready_sent: bool,
         avatar: QaAvatar,
         lang: Lang,
-        /// X11 overlay placement for the capsule (bottom-centre, never focus).
         overlay: Option<PopupOverlay>,
-        /// 面板有焦点时插件收不到按键，所以面板自己也要匹配本地热键。
         hotkey_matcher: crate::ui::local_hotkeys::LocalHotkeyMatcher,
-        /// 本次会话「预备态（麦克风还没吐第一帧 PCM）」的开始时刻：用来学习 warmupMs。
         warming_started: Option<std::time::Instant>,
-        /// 学出来的「预备 → 就绪」平均耗时（ms），驱动光条的预测式展开。
         warmup_ms: f32,
     }
 
@@ -9136,21 +8573,13 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
     }
 
     impl NativePopupApp {
-        /// Drain every host message queued since the last frame. `ctx` is
-        /// `None` on the layer-shell path, which has no viewport to command:
-        /// visibility and shutdown are handled by the runner instead.
-        ///
-        /// Returns true when the process should exit.
+        /// Drain queued host messages; returns true when the popup should exit.
         fn pump(&mut self, ctx: Option<&egui::Context>) -> bool {
             loop {
                 let message = match self.incoming.try_recv() {
                     Ok(message) => message,
                     Err(std::sync::mpsc::TryRecvError::Empty) => return false,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        // 宿主进程没了（stdin 到 EOF → 读线程结束 → 发送端析构）。
-                        // 之前这里把 Empty 和 Disconnected 一起当成「没有消息」，
-                        // 于是胶囊会在宿主崩溃/被杀后永久贴在屏幕上（layer surface
-                        // 不能隐藏，只能随进程销毁）。宿主不在了就该自己退场。
                         log::warn!(
                             "openless popup ({:?}): host pipe closed — closing the popup",
                             self.kind
@@ -9191,9 +8620,7 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
             }
         }
 
-        /// 面板内的本地热键：命中就报给宿主，由宿主按与插件信号同一套规则处理。
-        ///
-        /// 胶囊不接受键盘焦点（layer surface 也拿不到），所以只对需要打字的面板生效。
+        /// 匹配面板内的本地热键并上报宿主。
         fn poll_local_hotkeys(&mut self, ctx: &egui::Context) {
             if self.kind == PopupKind::Capsule {
                 return;
@@ -9219,9 +8646,7 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
             }
         }
 
-        /// Tell the host which session this window is serving. The host drops
-        /// every message that carries another session id, so this must happen
-        /// before the first content arrives.
+        /// Send the ready handshake for the popup's active session.
         fn send_ready_if_needed(&mut self) {
             if self.ready_sent {
                 return;
@@ -9238,9 +8663,7 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
             }
         }
 
-        /// 学习「预备态持续多久」= 麦克风就绪耗时，EMA 更新并落盘（Tauri 用
-        /// localStorage 的 `ol-capsule-warmup-ms`，公式一致；异常样本在
-        /// `learn_capsule_warmup_ms` 里被过滤）。
+        /// 记录并 EMA 更新麦克风预备耗时 `warmupMs`。
         fn track_capsule_warmup(&mut self, warming: bool, phase: &str) {
             let warming = warming
                 && matches!(
@@ -9262,9 +8685,7 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
             }
         }
 
-        /// One capsule frame on a layer surface: same view, same protocol and
-        /// same send / exit rules as the eframe window, minus viewport
-        /// commands (a layer surface is sized by the compositor).
+        /// Render one capsule frame on a Wayland layer surface.
         fn layer_frame(
             &mut self,
             ctx: &egui::Context,
@@ -9295,7 +8716,6 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
             match action {
                 frontend::popups::CapsuleAction::None => {}
                 frontend::popups::CapsuleAction::AcceptSuggestion(id) => {
-                    // 卡片与听写会话无关：id 才是要处理的候选。
                     let sequence = self.next_sequence();
                     let session_id = self.session_id().unwrap_or_default();
                     self.send(PopupToHost::VocabSuggestion {
@@ -9336,9 +8756,6 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
                         };
                         self.send(message);
                     }
-                    // The host owns cancellation/stop and the terminal hide.
-                    // Keep the process alive so stdout is flushed and the
-                    // recording-to-processing animation remains visible.
                 }
             }
             let size = frontend::popups::capsule_window_size(&capsule);
@@ -9358,7 +8775,6 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
                     ),
                     card,
                 )),
-                // Same cadence as the windowed popup: animate fast, idle slowly.
                 repaint_after: Duration::from_millis(if self.state.visible && animated {
                     33
                 } else {
@@ -9376,8 +8792,6 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
         fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
             openless_linux_egui::frame_stats::tick("popup");
             let ctx = ui.ctx().clone();
-            // Overlay placement first: it must run before the window is shown so
-            // the compositor never gives the capsule the keyboard.
             if let Some(overlay) = self.overlay.as_mut() {
                 overlay.place(&ctx, self.state.visible);
             }
@@ -9400,9 +8814,6 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
                 return;
             }
             let lang = self.lang;
-            // 只有「有动画」的状态需要 30fps 连续重绘：录音音量条、思考光环/光点、
-            // 头像取图中。静止或隐藏时降到 10fps（stdin 轮询延迟 ≤100ms，肉眼无感），
-            // 避免透明置顶窗口长期白跑帧。
             let animated;
             match self.kind {
                 PopupKind::Qa => {
@@ -9620,8 +9031,7 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
         }
     }
 
-    /// stdin/stdout JSONL plumbing shared by the eframe popup window and the
-    /// layer-shell capsule: both talk to the host through the same protocol.
+    /// stdin/stdout JSONL protocol channel shared by popup processes.
     fn popup_stdio() -> Result<(mpsc::Receiver<HostToPopup>, mpsc::Sender<PopupToHost>), String> {
         let (tx, rx) = mpsc::sync_channel(256);
         std::thread::Builder::new()
@@ -9653,20 +9063,13 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
         Ok((rx, outgoing_tx))
     }
 
-    /// 胶囊在实现了 `zwlr_layer_shell_v1` 的合成器上跑原生 layer surface
-    /// （贴底居中、键盘焦点不可能、不占工作区）；协议缺失、Vulkan 初始化失败或
-    /// configure 超时都会返回 Err；不会回退到普通焦点窗口或 XWayland。
+    /// Run the capsule as a Wayland `zwlr_layer_shell_v1` layer surface.
     fn run_capsule_layer_process() -> Result<(), LayerCapsuleFailure> {
         let geometry = openless_linux_egui::capsule_geometry(
             openless_linux_egui::CAPSULE_WINDOW_SIZE.0,
             openless_linux_egui::CAPSULE_WINDOW_SIZE.1,
             openless_linux_egui::CAPSULE_BOTTOM_GAP,
         );
-        // The host pipe is opened lazily, on the first frame the runner asks
-        // for: the runner only calls back once the layer surface is configured
-        // and Vulkan is live, so a preflight failure leaves stdin untouched for the
-        // fallback window. `started` records that the pipe is in use, which
-        // makes a late failure fatal instead of a (broken) second attempt.
         let mut app: Option<NativePopupApp> = None;
         let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let started_in_frame = Arc::clone(&started);
@@ -9710,9 +9113,6 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
         match result {
             Ok(()) => Ok(()),
             Err(error) if started.load(std::sync::atomic::Ordering::SeqCst) => {
-                // The capsule was already on screen: the host pipe is in use, so
-                // there is nothing to fall back to (a second window would fight
-                // this process for the same stdin). Report and let it die.
                 Err(LayerCapsuleFailure {
                     message: format!("layer-shell capsule stopped after startup: {error}"),
                     started: true,
@@ -9725,8 +9125,6 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
         }
     }
 
-    /// Why the layer-shell capsule gave up, plus whether it had already taken
-    /// over the host pipe — a live capsule cannot fall back to a second window.
     struct LayerCapsuleFailure {
         message: String,
         started: bool,
@@ -9735,11 +9133,6 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
     fn run_popup_process(kind: PopupKind) -> Result<(), String> {
         let capsule_path =
             (kind == PopupKind::Capsule).then(openless_linux_egui::detect_capsule_path);
-        // A regular xdg-shell toplevel can be activated by the compositor. That
-        // is unacceptable for a recording indicator, and Wayland has no client
-        // API to force a non-activating, positioned overlay without layer-shell.
-        // Keep recording functional but omit the capsule instead of stealing
-        // focus or silently routing the surface through XWayland.
         if capsule_path == Some(openless_linux_egui::CapsulePath::PlainWindow)
             && std::env::var_os("WAYLAND_DISPLAY").is_some()
         {
@@ -9747,9 +9140,6 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
                 "native Wayland capsule requires zwlr_layer_shell_v1; refusing a focusable xdg-shell fallback".to_string(),
             );
         }
-        // The capsule uses a native layer surface on Wayland and an X11 overlay
-        // only in a native X11 session. A layer-shell startup failure is fatal:
-        // do not create a second, focusable Wayland toplevel.
         if capsule_path == Some(openless_linux_egui::CapsulePath::LayerShell) {
             match run_capsule_layer_process() {
                 Ok(()) => return Ok(()),
@@ -9763,28 +9153,17 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
             }
         }
         let (rx, outgoing_tx) = popup_stdio()?;
-        // 胶囊窗口贴着药丸尺寸（Tauri 经典药丸 176×42），并用透明背景让圆角
-        // 真正透出桌面；QA / 预览是实心卡片窗口。
         let size = match kind {
-            // 面板尺寸一律取自共享常量（Tauri：qa 420×540）。
             PopupKind::Qa => [
                 openless_linux_egui::QA_WINDOW_SIZE.0 as f32,
                 openless_linux_egui::QA_WINDOW_SIZE.1 as f32,
             ],
-            // Recording keeps a fixed 460x180 Siri stage plus the transcript rail;
-            // only an idle vocabulary card changes the host size and placement.
             PopupKind::Capsule => [
                 openless_linux_egui::CAPSULE_WINDOW_SIZE.0 as f32,
                 openless_linux_egui::CAPSULE_WINDOW_SIZE.1 as f32,
             ],
         };
-        // Popup cards paint their own rounded surface. A transparent native
-        // surface lets the rounded corners reveal the desktop instead of the
-        // rectangular X11 window backing showing through around the card.
         let transparent = true;
-        // 原生 X11 会话下先读一次几何，让胶囊在**创建时**就落在工作区底部居中，
-        // 并在映射前把 WM_HINTS.input 关掉（窗口管理器不会再给它焦点）。
-        // 面板窗（QA/预览）需要键盘输入，只借 `with_position` 定位。
         let capsule_on_x11 = kind == PopupKind::Capsule
             && openless_linux_egui::detect_capsule_path()
                 == openless_linux_egui::CapsulePath::X11Overlay;
@@ -9808,8 +9187,6 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
             viewport = viewport.with_position([position.0 as f32, position.1 as f32]);
         }
         if kind == PopupKind::Capsule {
-            // 不主动要激活：Wayland 下由合成器决定，X11 下就是「可见但不是 key
-            // window」，与 Tauri 的 `orderFrontRegardless` 同语义。
             viewport = viewport.with_active(false);
         }
         let options = eframe::NativeOptions {
@@ -9838,8 +9215,6 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
                     warming_started: None,
                     warmup_ms: openless_linux_egui::load_capsule_warmup_ms(),
                     avatar: QaAvatar::default(),
-                    // The popup is a separate process, so it re-reads the
-                    // persisted UI-locale preference rather than sharing state.
                     lang: load_locale_pref().resolve(),
                     overlay,
                     hotkey_matcher: crate::ui::local_hotkeys::LocalHotkeyMatcher::default(),
@@ -9849,24 +9224,9 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
         .map_err(|error| error.to_string())
     }
 
-    /// 无窗口宿主：进程里没有 eframe 窗口，事件泵、托盘与弹窗由这个循环驱动。
-    ///
-    /// 关掉主窗口后进程会切到这个形态：窗口（以及它在任务栏/窗口列表里的条目）
-    /// 因此真的消失（Wayland 下 winit 无法隐藏窗口，只有真退出窗口进程才算数），
-    /// 而热键、弹窗、托盘继续工作。托盘「显示主窗口」时再拉起带窗口的进程，
-    /// 本进程退出，把单实例锁让出去。
-    /// 宿主主循环的节拍。50ms：UI 动作最坏等一个节拍再进行，加上 UI 侧 30ms
-    /// 的重绘间隔，端到端仍在 100ms 预算内。
     const HOST_TICK_INTERVAL: Duration = Duration::from_millis(50);
 
-    /// 常驻宿主的运行循环：**本进程没有窗口**。
-    ///
-    /// 它持有后端 / 数据目录 / 单实例锁 / 热键监听 / 托盘 / 弹窗监督器，并通过
-    /// `UiBridgeHost` 与独立的 UI 窗口进程通信。时序：
-    /// 1. 单实例锁（`run()` 里已拿到）→ 托盘与热键（native）→ **bind 桥 socket**；
-    /// 2. socket 就绪后才拉 UI 进程，UI 连不上宿主就直接报错退出；
-    /// 3. 每轮先收 UI 消息、再跑宿主心跳、再按需拉窗口、最后推视图模型；
-    /// 4. 退出前先给 UI 发 `Shutdown`，再由 `run()` 的 drop 释放单实例锁。
+    /// 常驻无窗口宿主的事件循环，驱动后端、热键、托盘、弹窗与 UI 桥。
     fn run_host(
         runtime_dir: &std::path::Path,
         tokio: Arc<tokio::runtime::Runtime>,
@@ -9877,7 +9237,6 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
     ) -> Result<(), String> {
         let socket = bridge::ui_socket_path(runtime_dir);
         let tray_available = tray.is_some();
-        // 没有托盘时必须开窗，否则关掉就再也找不回来。
         let window_should_be_open = !start_minimized || !tray_available;
         let ctx = egui::Context::default();
         native.set_hotkey_waker(std::thread::current());
@@ -9895,7 +9254,6 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
             if !messages.is_empty() {
                 app.apply_window_messages(messages, tray_available);
             }
-            // Debounced marketplace search and OAuth polling fire from the host tick.
             app.poll_marketplace_search();
             app.poll_marketplace_oauth();
             app.tick(&ctx);
@@ -9912,7 +9270,6 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
             for sequence in std::mem::take(&mut app.pending_ui_pongs) {
                 ui_bridge.send(HostToWindow::Pong { sequence });
             }
-            // 分页回包与请求同一个 tick 送出：列表不会因为等下一帧而闪一下。
             for page in std::mem::take(&mut app.pending_collection_pages) {
                 ui_bridge.send(page);
             }
@@ -9930,16 +9287,12 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
         Ok(())
     }
 
-    /// 只需要打印就退出的参数。以前 `--help` 会被当成普通启动参数，结果是
-    /// `openless --help` 把应用拉起来且不退出（用户报的 bug）。
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum EarlyExit {
         Help,
         Version,
     }
 
-    /// `--help` / `--version` 的识别（纯函数，便于单测）。`--help` 优先于其它
-    /// 参数：`--openless-egui-popup --help` 也必须只打印帮助。
     fn early_exit(args: &[String]) -> Option<EarlyExit> {
         if args.iter().any(|arg| arg == "--help" || arg == "-h") {
             return Some(EarlyExit::Help);
@@ -9950,7 +9303,6 @@ focus_was_stolen={} focus_restored={} warnings={:?}",
         None
     }
 
-    /// 命令行帮助（英文：CLI 约定俗成，也避免往本地化目录里塞一次性文案）。
     const USAGE: &str = "\
 OpenLess for Linux (egui frontend)
 
@@ -9982,7 +9334,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             return run_popup_process(kind);
         }
         if let Some(socket) = ui_client_socket(&args) {
-            // UI 窗口进程：只渲染，不碰后端、数据目录、单实例锁与热键。
             return run_ui_client(socket);
         }
         let start_minimized = args.iter().any(|arg| arg == "--minimized");
@@ -10019,13 +9370,10 @@ Internal flags (set by OpenLess itself, not for regular use):
                 Err(error) => eprintln!("OpenLess file logger unavailable: {error}"),
             }
             if let Some(error) = tray_error {
-                // 没有托盘 ⇒ 关窗就退出：这是用户行为差异，必须写进启动日志。
                 log::warn!(
                     "OpenLess tray unavailable: {error}; closing the main window will exit the app"
                 );
             }
-            // fcitx5 is an optional integration: a missing daemon, addon, or
-            // session bus must not prevent the Core/UI from starting.
             let lang = load_locale_pref().resolve();
             let mut input_method_error = match ensure_fcitx5_ready(&config) {
                 Ok(()) => None,
@@ -10053,9 +9401,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             };
             config.platform = LinuxCapabilitySnapshot::detect(tray_available).capabilities;
             let backend = {
-                // Construction captures the existing executor for cpal/native
-                // callbacks. The GUI thread leaves its context before block_on;
-                // no extra runtime or per-callback runtime is created.
                 let _runtime_context = tokio.enter();
                 LinuxBackendBuilder::from_shared_providers(config)
                     .map_err(|error| error.to_string())?
@@ -10073,15 +9418,10 @@ Internal flags (set by OpenLess itself, not for regular use):
                 .map(|error| fmt_l10n(lang, "startup.input_method_unavailable", &[&error]));
             Ok::<_, String>((native, runtime_warning))
         })();
-        // 常驻宿主：本进程不再创建窗口，窗口交给独立的 UI 进程。
         let (native, runtime_warning) = match native {
             Ok(native) => native,
             Err(error) => {
                 drop(tray);
-                // Fatal startup errors are reported to stderr/journal only. Do
-                // not create a second egui window: recoverable integration
-                // failures (such as fcitx5) are rendered by the main UI's
-                // runtime-warning overlay instead.
                 log::error!("OpenLess startup failed: {error}");
                 return Err(error);
             }
@@ -10094,9 +9434,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             start_minimized,
             runtime_warning,
         ) {
-            // The UI process owns all user-facing recoverable warnings. A
-            // fatal host/UI failure must not fall back to a standalone popup;
-            // that popup was a second, misleading application window.
             log::error!("OpenLess host failed: {error}");
             return Err(error);
         }
@@ -10254,7 +9591,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             );
             app.snapshot = Some(backend.snapshot());
             app.preferences = Some(backend.get_preferences());
-            // 只测试 QA 的收起分支，不创建真实弹窗或启动录音。
             app.qa_visible = true;
 
             let mut active = std::fs::OpenOptions::new()
@@ -10434,16 +9770,12 @@ Internal flags (set by OpenLess itself, not for regular use):
                 ui_client_socket(&args),
                 Some(std::path::PathBuf::from("/run/user/1000/openless-ui.sock"))
             );
-            // 普通启动（宿主）不是 UI 进程。
             assert_eq!(ui_client_socket(&["openless".to_string()]), None);
-            // 带了开关却没给路径：当作普通启动，不要装作是 UI 进程。
             assert_eq!(ui_client_socket(&[UI_CLIENT_FLAG.to_string()]), None);
         }
 
         #[test]
         fn stale_snapshots_never_replace_newer_state() {
-            // 严格递增才采纳：重复、乱序、回退的快照都必须丢掉，
-            // 否则 UI 会把新状态画成旧状态。
             assert!(snapshot_supersedes(0, 1));
             assert!(snapshot_supersedes(7, 8));
             assert!(!snapshot_supersedes(7, 7), "duplicate must be dropped");
@@ -10473,7 +9805,6 @@ Internal flags (set by OpenLess itself, not for regular use):
         fn the_host_keeps_running_when_the_window_says_goodbye() {
             let mut app = fixture_app(true);
             app.apply_window_messages(vec![WindowToHost::Bye], true);
-            // 关窗只关窗口：宿主不退出、后端与会话不动。
             assert!(!app.window.should_be_open);
             assert!(!app.exit_requested);
         }
@@ -10481,13 +9812,11 @@ Internal flags (set by OpenLess itself, not for regular use):
         #[test]
         fn a_window_is_reopened_only_when_the_user_asks_for_it() {
             let mut app = fixture_app(false);
-            // 用户已经关窗：宿主不会自己把窗口拉回来。
             app.pending_ui_actions
                 .push(frontend::view_model::FrontendAction::Navigate(
                     frontend::view_model::Page::History,
                 ));
             assert!(!app.should_spawn_ui_window());
-            // 托盘「显示主窗口」是显式意图，必须重新拉起一个窗口进程。
             app.request_main_window();
             assert!(app.window.should_be_open);
             assert!(app.should_spawn_ui_window());
@@ -10497,18 +9826,14 @@ Internal flags (set by OpenLess itself, not for regular use):
         fn a_freshly_spawned_window_is_not_spawned_twice() {
             let mut app = fixture_app(false);
             app.request_main_window();
-            // 模拟「刚拉起过」：防抖窗口内不得再拉第二个窗口进程。
             app.window.spawned_at = Some(std::time::Instant::now());
             assert!(!app.should_spawn_ui_window());
-            // 防抖过期且没有活着的子进程时，允许重拉。
             app.window.spawned_at = Some(std::time::Instant::now() - Duration::from_secs(5));
             assert!(app.should_spawn_ui_window());
         }
 
         #[test]
         fn a_host_without_a_tray_exits_with_its_only_window() {
-            // 没有托盘就没有重新打开的入口：窗口退出后宿主必须跟着退出，
-            // 否则用户留下一个看得见进程、点不开窗口的僵尸。
             let mut app = fixture_app(false);
             app.apply_window_messages(vec![WindowToHost::Bye], false);
             assert!(app.exit_requested);
@@ -10516,8 +9841,6 @@ Internal flags (set by OpenLess itself, not for regular use):
 
         #[test]
         fn the_host_actions_that_used_to_raise_a_window_no_longer_do() {
-            // Core 的 ShowMain/FocusMain 在弹窗流程里也会发，宿主若照做就会
-            // 「弹一次面板冒出一个主窗口」，所以它们必须不改变窗口意图。
             let mut app = fixture_app(true);
             app.apply_window_messages(
                 vec![WindowToHost::Action {
@@ -10526,8 +9849,6 @@ Internal flags (set by OpenLess itself, not for regular use):
                 }],
                 true,
             );
-            // 窗口控制由 UI 进程处理；即便漏到宿主，也只是入队后由
-            // apply_frontend_actions 记一条日志，不改变窗口意图。
             assert!(app.window.should_be_open);
         }
 
@@ -10563,7 +9884,6 @@ Internal flags (set by OpenLess itself, not for regular use):
                 let (mut ready, mut hotkeys, mut snapshot, mut focus) =
                     (false, false, false, false);
                 while !(ready && hotkeys && snapshot && focus) {
-                    // 快照走单槽位，不从通道出。
                     if let Some((sequence, _)) = client.take_snapshot() {
                         assert!(ready && sequence > previous_sequence);
                         previous_sequence = sequence;
@@ -10631,7 +9951,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             );
         }
 
-        /// 润色与语音快捷键的补充说明必须出现在快捷键页。
         #[test]
         fn shortcut_hints_come_from_the_catalog() {
             let zh = Lang::ZhCn;
@@ -10672,8 +9991,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             );
         }
 
-        /// 输入框回归：宿主推新快照时，用户还没提交的输入不能被抹掉。
-        /// 之前的实现是整份替换视图模型，界面上表现为「打完字一秒后文字消失」。
         #[test]
         fn a_pending_edit_survives_the_next_snapshot() {
             let base = FrontendViewModel {
@@ -10681,11 +9998,9 @@ Internal flags (set by OpenLess itself, not for regular use):
                 ..Default::default()
             };
             let mut local = base.clone();
-            // 用户正在输入：改了搜索框和风格名，都还没提交（未失焦/未回车）。
             local.settings_query = "润色上下文".into();
             local.style_name = "原始名字".into();
 
-            // 宿主这份快照什么都没改（保活推送）。
             let merged = merge_local_edits(
                 &serde_json::to_value(&local).unwrap(),
                 &serde_json::to_value(&base).unwrap(),
@@ -10694,7 +10009,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             let merged: FrontendViewModel = serde_json::from_value(merged).unwrap();
             assert_eq!(merged.settings_query, "润色上下文");
 
-            // 宿主改了别的字段（例如状态栏文案）：本地输入仍然保留，宿主的改动生效。
             let mut incoming = base.clone();
             incoming.status = "已保存".into();
             let merged = merge_local_edits(
@@ -10706,7 +10020,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             assert_eq!(merged.settings_query, "润色上下文");
             assert_eq!(merged.status, "已保存");
 
-            // 宿主改了同一个字段（打开编辑器 hydrate / 提交后回写）：以宿主为准。
             let mut incoming = base.clone();
             incoming.style_name = "宿主 hydrate 的名字".into();
             let merged = merge_local_edits(
@@ -10718,7 +10031,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             assert_eq!(merged.style_name, "宿主 hydrate 的名字");
         }
 
-        /// 嵌套对象与列表同样按字段判断：宿主换过的列表用宿主的，没换的保留本地。
         #[test]
         fn only_fields_the_host_touched_are_taken_from_the_snapshot() {
             let base = serde_json::json!({
@@ -10726,12 +10038,10 @@ Internal flags (set by OpenLess itself, not for regular use):
                 "history_entries": [],
             });
             let local = serde_json::json!({
-                // 用户在输入框里把端口改成了半截内容，还没提交。
                 "settings": { "remote_input_port": "8", "retention_days": "7" },
                 "history_entries": [],
             });
             let incoming = serde_json::json!({
-                // 宿主只刷新了历史列表与保留时长。
                 "settings": { "remote_input_port": "8765", "retention_days": "30" },
                 "history_entries": [{ "id": "a" }],
             });
@@ -10743,8 +10053,6 @@ Internal flags (set by OpenLess itself, not for regular use):
 
         #[test]
         fn the_host_heartbeat_runs_without_any_window() {
-            // tick() 不依赖 eframe 的帧循环：用一个没有窗口的 egui Context
-            // 连续跑两次也不会 panic（热键消费/弹窗拉起就在这条路径上）。
             let ctx = egui::Context::default();
             let mut app = fixture_app(true);
             app.tick(&ctx);
@@ -10822,11 +10130,6 @@ Internal flags (set by OpenLess itself, not for regular use):
                 .is_empty());
         }
 
-        /// 保存成功后，编辑器里的密钥不能被清空。
-        ///
-        /// 旧逻辑会「擦掉已被确认的草稿」，而自动保存是输入后 300ms 触发的：用户刚
-        /// 填好密钥，保存一回就把它从输入框里抹掉，看起来就是「填进去的密钥几秒后
-        /// 被删了」。密钥本身仍在保险库里，只是界面上连掩码点都没有。
         #[test]
         fn a_saved_secret_stays_in_the_editor() {
             let mut app = fixture_app(true);
@@ -10839,7 +10142,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             app.provider_editor = ProviderEditorState::Loaded(Box::new(editor.clone()));
             app.draft_touched = true;
             app.provider_save_pending = true;
-            // 宿主提交的正是这份草稿（`editor_from_form`），回执带回同一份快照。
             let mut submitted = editor.clone();
             submitted.primary_secret = "sk-typed-secret".into();
             app.tx
@@ -11031,8 +10333,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             )
         }
 
-        /// Omni 的测试与拉模型请求不带 channel_id：Core 明确拒绝
-        /// `omni + channel_id`，带上就等于每次测试都失败。
         #[test]
         fn omni_requests_never_carry_a_channel_id() {
             let request = omni_provider_request(false);
@@ -11043,8 +10343,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             );
         }
 
-        /// 编辑已有渠道时，凭据要读回表单（输入框按密码掩码显示）。写死空串会让用户
-        /// 以为密钥没保存，测试之后刷新一次就"消失"。
         #[test]
         fn the_channel_editor_hydrates_the_stored_secret() {
             use std::sync::Arc;
@@ -11084,9 +10382,6 @@ Internal flags (set by OpenLess itself, not for regular use):
                 for (account, value) in [
                     (
                         openless_core::credentials::LLM_ENDPOINT_ACCOUNT,
-                        // `check-linux-public-surface.ps1` 禁止 linux UI 源码里出现
-                        // 默认服务地址的字面量（默认端点属于 Core）。用 concat! 拼出来
-                        // 只是为了让用例的 URL 形状真实，不构成任何默认值。
                         concat!("https://api.deepseek.com", "/v1"),
                     ),
                     (
@@ -11127,9 +10422,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             let _ = std::fs::remove_dir_all(dir);
         }
 
-        /// 快捷键卡片上的每一行都必须从 Core 偏好取真值。宿主以前只填了
-        /// 听写/翻译/QA/速记四行，其余行无论偏好里有没有绑定都画成空键帽 ——
-        /// 看起来是「未设置」，录制却实实在在地写进了偏好。
         #[test]
         fn shortcut_rows_show_the_bindings_core_holds() {
             let mut app = fixture_app(true);
@@ -11184,7 +10476,6 @@ Internal flags (set by OpenLess itself, not for regular use):
                 Some(super::EarlyExit::Version)
             );
             assert_eq!(super::early_exit(&args("--minimized")), None);
-            // `--help` 必须压过弹窗/UI-client 参数，否则帮助会被静默吞掉。
             let popup_help = vec![
                 "openless".to_string(),
                 "--openless-egui-popup".to_string(),
@@ -11204,11 +10495,9 @@ Internal flags (set by OpenLess itself, not for regular use):
                 !budget.allow(start + Duration::from_secs(1)),
                 "超出预算后不再重开"
             );
-            // 窗口过期后重新计数：偶尔崩一次的面板不该被永久关掉。
             assert!(budget.allow(start + POPUP_RESTART_WINDOW + Duration::from_secs(1)));
         }
 
-        /// 最小可用的弹窗实例：只为了驱动 `pump` 这条退出链路。
         fn popup_app(kind: PopupKind, incoming: mpsc::Receiver<HostToPopup>) -> NativePopupApp {
             let (outgoing, _outgoing_rx) = mpsc::channel();
             NativePopupApp {
@@ -11305,7 +10594,6 @@ Internal flags (set by OpenLess itself, not for regular use):
                 )),
                 ..Default::default()
             };
-            // 无 GPU 提交的测试要清掉纹理增量，避免析构掩盖断言结果。
             let mut waiting = app.layer_frame(&ctx, raw(), false);
             waiting.output.textures_delta.clear();
             assert!(!waiting.exit);
@@ -11514,9 +10802,6 @@ Internal flags (set by OpenLess itself, not for regular use):
 
         #[test]
         fn a_closed_host_pipe_exits_the_popup() {
-            // 宿主进程崩溃/被杀时 stdin 到 EOF、发送端析构。以前 Empty 与
-            // Disconnected 被一起当成「没有消息」，胶囊就会永久贴在屏幕上
-            // （真机验证过：layer surface 不会自己消失，只能随进程销毁）。
             let (tx, rx) = mpsc::channel();
             let mut app = popup_app(PopupKind::Capsule, rx);
             drop(tx);
@@ -11542,7 +10827,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             })
             .expect("channel is open");
             assert!(!app.pump(None), "a progress frame must not exit");
-            // 宿主仍然活着（发送端还在）→ 不能因为消息读空就退出。
             assert!(!app.pump(None));
             drop(tx);
             assert!(app.pump(None), "losing the host must exit");
@@ -11579,7 +10863,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             app.toggle_qa_panel();
             assert!(!app.qa_visible);
             assert!(app.qa_popup.is_none());
-            // 收起后迟到的 Idle 快照不得把窗口拉回来。
             app.apply_event(BackendEvent {
                 sequence: 1,
                 session_id: None,
@@ -11596,7 +10879,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             state.session_id = Some(openless_core::SessionId::new().to_string());
             app.qa_state = Some(state);
             app.qa_visible = true;
-            // 空态（context 为 None）的失败不能写到已有会话的面板上。
             app.apply_qa_action_result(
                 app.qa_popup_presentation.generation,
                 None,
@@ -11736,7 +11018,6 @@ Internal flags (set by OpenLess itself, not for regular use):
 
         #[test]
         fn popup_sequences_advance_without_new_core_events() {
-            // 同一 Core 事件下重复发快照：序号必须递增，否则弹窗会把新快照当旧消息丢掉。
             let mut message = HostToPopup::QaSnapshot {
                 version: POPUP_PROTOCOL_VERSION,
                 session_id: "qa".into(),
@@ -11759,7 +11040,6 @@ Internal flags (set by OpenLess itself, not for regular use):
         #[test]
         fn qa_edit_flags_merge_partial_core_updates() {
             let mut flags = QaEditFlags::default();
-            // Core 只在变化时下发 Some(..)：未下发的字段必须保持原值。
             let mut event = openless_core::QaStateEvent::simple(openless_core::QaStateKind::Idle);
             event.edit_apply_available = Some(true);
             flags.merge(&event);
@@ -11816,8 +11096,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             assert_eq!(state.messages.as_ref().unwrap()[0].content, "question");
         }
 
-        /// 仅测试用：生产路径（设置页的 style-pack 快捷键行）直接改
-        /// `preferences.style_pack_hotkeys`，见 `main.rs` 的 `StyleHotkey` 分支。
         fn set_style_pack_hotkey(
             preferences: &mut UserPreferences,
             pack_id: &str,
@@ -11855,8 +11133,6 @@ Internal flags (set by OpenLess itself, not for regular use):
             assert_eq!(preferences.style_pack_hotkeys[0].pack_id, "second");
             assert_eq!(preferences.style_pack_hotkeys[0].binding, second);
         }
-
-        // ---- Overview summary (Tauri parity) -----------------------------
 
         fn session_entry(
             created_at: &str,
@@ -11970,16 +11246,10 @@ Internal flags (set by OpenLess itself, not for regular use):
                 today,
             );
 
-            // Last-7/last-30 aggregates were folded into the daily series:
-            // the UI slices the tail of `activity_daily` for its period chart.
-
-            // The daily series is the trailing 30 days ending today.
             assert_eq!(summary.activity_daily.len(), 30);
             assert_eq!(summary.activity_daily.last().unwrap().date, "2026-01-15");
             assert_eq!(summary.activity_daily.last().unwrap().count, 5);
 
-            // The heatmap now covers the whole calendar year (Jan 1 – Dec 31),
-            // so every 2026 day counts and the 2025 day drops out.
             assert_eq!(summary.heatmap_year, 2026);
             assert_eq!(summary.heatmap.len(), 365);
             let heat_total: u32 = summary.heatmap.iter().map(|day| day.count).sum();
@@ -12012,8 +11282,6 @@ Internal flags (set by OpenLess itself, not for regular use):
 
 #[cfg(target_os = "linux")]
 fn main() {
-    // Select a process-wide provider before HTTPS or secure WebSocket clients start.
-    // reqwest and the native TLS listener enable different rustls provider features.
     let _ = rustls::crypto::ring::default_provider().install_default();
     if let Err(error) = linux_app::run() {
         eprintln!("OpenLess Linux UI failed: {error}");

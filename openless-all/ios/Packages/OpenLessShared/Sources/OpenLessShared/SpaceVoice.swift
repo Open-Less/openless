@@ -1,6 +1,5 @@
 import Foundation
 
-/// A stop request is terminal for capture, even before the host acknowledges it.
 public struct KeyboardVoiceProgress: Sendable {
   public static let processingTimeout: TimeInterval = 180
   private var stoppedSession: UUID?
@@ -22,7 +21,6 @@ public struct KeyboardVoiceProgress: Sendable {
   public mutating func reset() { stoppedSession = nil; stoppedAt = nil }
 }
 
-/// The recording surface and compact status strip share one phase projection.
 public enum KeyboardVoicePresentation: Sendable, Equatable {
   case idle, preparing, recording, processing
   public init(phase: VoicePhase, hasSession: Bool, captureReady: Bool) {
@@ -44,7 +42,6 @@ public enum KeyboardVoicePresentation: Sendable, Equatable {
   }
 }
 
-/// A terminal choice for one held recording.
 public struct SpaceVoiceFinish: Codable, Equatable, Sendable {
   public enum Kind: String, Codable, Sendable { case input, send, chooseTranslation, translate }
   public let kind: Kind
@@ -60,7 +57,6 @@ public struct SpaceVoiceFinish: Codable, Equatable, Sendable {
   }
 }
 
-/// Holds recognition and language selection until one terminal action is ready.
 public struct SpaceVoiceDeliveryState: Sendable {
   public private(set) var decision: SpaceVoiceFinish?
   public private(set) var text: String?
@@ -83,7 +79,6 @@ public struct SpaceVoiceDeliveryState: Sendable {
   }
 }
 
-/// Authorizes one send action for one session and input target.
 public struct KeyboardSubmitIntent: Sendable {
   public let sessionID: UUID
   public let target: InputTarget
@@ -97,7 +92,6 @@ public struct KeyboardSubmitIntent: Sendable {
   }
 }
 
-/// Resolves the terminal action from the visible overlay and release location.
 public struct SpaceVoiceGesture: Sendable {
   public enum Action: Sendable, Equatable { case input, cancel, translate, send }
   public private(set) var active = false

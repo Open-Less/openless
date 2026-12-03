@@ -1,10 +1,6 @@
 import { HoverLabelController } from './hoverIntent';
 
-/**
- * Shared floating tooltip for clipped single-line ellipsis labels.
- * Uses the unified 500ms rest + pointer-speed check, 400ms warm cooldown,
- * 140ms/60ms fade motion, keyboard focus reveal, and Escape dismissal.
- */
+/** Install shared floating tooltips for clipped single-line ellipsis labels. */
 export function installTruncationTooltips() {
   if (typeof document === 'undefined') return;
   let activeEl: HTMLElement | undefined;

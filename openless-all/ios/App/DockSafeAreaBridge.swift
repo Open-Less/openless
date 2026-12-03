@@ -1,8 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// The native tab controller owns the scroll-view safe areas. Reserve the custom
-/// dock there, so content can scroll behind glass and its last row still clears it.
 struct DockSafeAreaBridge: UIViewControllerRepresentable {
   let height: CGFloat
   func makeUIViewController(context: Context) -> DockSafeAreaAnchor { DockSafeAreaAnchor() }

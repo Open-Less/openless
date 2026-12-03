@@ -1,8 +1,4 @@
-//! Selection-ask (划词追问) page — port of the Tauri `pages/SelectionAsk.tsx`.
-//!
-//! The guide is a plain section with three columns (01 / 02 / 03) followed by a
-//! footer row, then the save-history card with its switch. The shortcut-settings
-//! entry sits under the title on the right.
+//! Selection-ask page: three-column usage guide and save-history toggle.
 
 use eframe::egui;
 use openless_linux_egui::{fmt_l10n, tr_l10n};
@@ -36,7 +32,6 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
         Some(tr_l10n(lang, "selection_ask.desc")),
     );
 
-    // Saved toast, right aligned above the shortcut-settings entry.
     if let Some(notice) = vm.settings_notice.clone() {
         let toast = format!("✓  {notice}");
         let size = layout::pill_size(ui, &toast);
@@ -78,7 +73,6 @@ pub fn page(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
     save_history_card(ui, width, vm, actions);
 }
 
-/// Three-column usage guide plus its footer row.
 fn guide(ui: &mut egui::Ui, width: f32, vm: &FrontendViewModel) {
     let lang = vm.lang;
     layout::section_title(ui, width, tr_l10n(lang, "selection_ask.howto_title"), None);
@@ -150,7 +144,6 @@ fn guide(ui: &mut egui::Ui, width: f32, vm: &FrontendViewModel) {
         theme::INK_3,
     );
 
-    // Dismissal hint on the right: an Esc key chip plus its description.
     let dismiss = tr_l10n(lang, "selection_ask.guide_dismiss");
     let dismiss_width = layout::text_width(ui, dismiss, 11.5);
     let dismiss_left = footer.right() - dismiss_width;
@@ -188,7 +181,6 @@ fn guide(ui: &mut egui::Ui, width: f32, vm: &FrontendViewModel) {
     );
 }
 
-/// Save-history card: icon, title, description and the switch on the right.
 fn save_history_card(
     ui: &mut egui::Ui,
     width: f32,
@@ -199,14 +191,12 @@ fn save_history_card(
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 92.0), egui::Sense::hover());
     layout::card(ui, rect, CARD_PADDING, |ui, inner| {
         let painter = ui.painter().with_clip_rect(inner);
-        // Tauri `.ol-selection-ask-history-icon`：40×40 圆角方块 + 居中的 20px 图标。
         let icon_box = egui::Rect::from_min_size(
             egui::pos2(inner.left(), inner.center().y - 20.0),
             egui::vec2(40.0, 40.0),
         );
         painter.rect_filled(icon_box, egui::CornerRadius::same(10), theme::SURFACE_2);
         icons::draw_icon(ui, icon_box.center(), IconName::History, theme::INK_3);
-        // gap 14（`.ol-selection-ask-history` 的 `gap`）。
         let text_left = icon_box.right() + 14.0;
         let toggle_rect = egui::Rect::from_min_size(
             egui::pos2(inner.right() - 40.0, inner.center().y - 12.0),
@@ -229,7 +219,6 @@ fn save_history_card(
             text_width,
             3,
         );
-        // 标题在上、说明在下，整块在卡片内垂直居中（`align-items: center`）。
         let title_height = title.size().y;
         let block_height = title_height + 5.0 + desc.size().y;
         let block_top = inner.center().y - block_height / 2.0;

@@ -2,7 +2,6 @@ import SwiftUI
 import UIKit
 import CoreImage
 
-/// UIKit owns geometry and items together; SwiftUI only supplies selection.
 struct ProductDock: View {
   @Binding var tab: Int
   @Binding var section: StyleLibrarySection
@@ -118,7 +117,6 @@ final class DockPairHost: UIView {
     let next = Configuration(primary: items, styles: styleItems,
       primarySelection: primarySelection, styleSelection: styleSelection,
       expanded: expanded, language: language, reduceMotion: reduceMotion)
-    // Unrelated model publications must not restart a running transition.
     guard configuration != next else { return }
     configuration = next
     let configure = { [weak self] in
@@ -130,7 +128,6 @@ final class DockPairHost: UIView {
     let wasAnimating = animator?.state == .active
     let id = UUID(); transitionID = id
     if let animator, animator.state == .active {
-      // Sample before stopping: stopping first discards the presentation layers.
       let restorePrimary = primary.capturePresentation()
       let restoreStyles = styles.capturePresentation()
       animator.stopAnimation(true)
@@ -153,8 +150,6 @@ final class DockPairHost: UIView {
       animator = transition
       transition.addCompletion { [weak self] _ in
         guard let self, self.transitionID == id else { return }
-        // Native glass and item snapshots share the same final layout. Keep both
-        // alive for the handoff instead of replacing them in a single frame.
         self.primary.prepareHandoff(); self.styles.prepareHandoff()
         let handoff = UIViewPropertyAnimator(duration: 0.12, curve: .easeOut) {
           self.primary.animateHandoff(); self.styles.animateHandoff()
@@ -187,7 +182,6 @@ final class DockPairHost: UIView {
     let wide = max(circle, bounds.width - circle - gap)
     let leftWidth = expanded ? circle : wide
     let rightWidth = expanded ? wide : circle
-    // Stable parents prevent a second bounds animation from scaling their bars.
     primary.frame = bounds; styles.frame = bounds
     primary.platterFrame = CGRect(x: 0, y: 0, width: leftWidth, height: circle)
     styles.platterFrame = CGRect(x: leftWidth + gap, y: 0, width: rightWidth, height: circle)
@@ -201,8 +195,6 @@ final class DockBarHost: UIView {
   let bar = UITabBar()
   var platterFrame = CGRect.zero
   private var gutter: CGFloat = 0
-  // UIVisualEffectView can insert an internal hosting layer on newer iOS.
-  // A plain wrapper gives presentation sampling the same coordinates as hit testing.
   private let transitionGlass = UIView()
   private let transitionSelection = UIView()
   private var glassEffect = DockBarHost.makeGlassEffect()
@@ -285,8 +277,6 @@ final class DockBarHost: UIView {
     if !transitioning { transitionGlass.frame = nativeLayout().frame }
   }
 
-  /// Capture all visible layers, including a partially completed cross-fade.
-  /// The returned closure is applied only after the old animator is cancelled.
   func capturePresentation() -> () -> Void {
     let frame = transitionGlass.layer.presentation()?.frame ?? transitionGlass.frame
     let glassAlpha = CGFloat(transitionGlass.layer.presentation()?.opacity ?? Float(transitionGlass.alpha))
@@ -308,14 +298,10 @@ final class DockBarHost: UIView {
       startFrame = transitionGlass.frame
       outgoing += incoming
       incoming = []
-      // A reversal can arrive during the native handoff. Preserve its visible
-      // contribution rather than resurrecting the already faded morph items.
       if !bar.isHidden, bar.alpha > 0 {
         let nativeItems = makeMorphItems()
         nativeItems.forEach { $0.alpha = bar.alpha }
         outgoing += nativeItems
-        // UIKit also fades the effect's internal render layers. Cancelling the
-        // wrapper animator alone can leave those layers invisible on reversal.
         glassEffect.removeFromSuperview()
         glassEffect = Self.makeGlassEffect()
         glassEffect.frame = transitionGlass.bounds
@@ -343,8 +329,6 @@ final class DockBarHost: UIView {
     let layout = nativeLayout()
     destinationFrame = layout.frame
     destinationSelectionFrame = selectionFrame(in: layout)
-    // A newly expanded selection starts with its own platter. It appears during
-    // the morph, without waiting for UIKit's selected glass to be unhidden.
     if transitionSelection.alpha == 0 {
       let width = min(max(0, startFrame.width - 6), destinationSelectionFrame.width)
       transitionSelection.frame = CGRect(x: startFrame.midX - width / 2,
@@ -389,8 +373,6 @@ final class DockBarHost: UIView {
   }
 
   func finishTransition() {
-    // Keep a pressed overlay alive through touch-up; it cannot postpone the
-    // visual handoff or leave a single icon on an already expanded platter.
     transitioning = false
     transitionGlass.isHidden = true
     transitionGlass.alpha = 1
@@ -418,9 +400,6 @@ final class DockBarHost: UIView {
   }
 
   private func nativeLayout() -> NativeLayout {
-    // Floating tab bars contain both selected-content and ordinary-content
-    // groups. Use one complete sibling group, not their doubled control union.
-    // Inspect public UIView geometry only; no private class names or selectors.
     func groups(in parent: UIView) -> [(UIView, [UIControl])] {
       let controls = parent.subviews.compactMap { $0 as? UIControl }.filter {
         !$0.isHidden && $0.bounds.width > 1 && $0.bounds.height > 1
@@ -457,8 +436,6 @@ final class DockBarHost: UIView {
         let rendered = UIGraphicsImageRenderer(bounds: control.bounds).image { context in
           control.layer.render(in: context.cgContext)
         }
-        // Native floating-bar glyphs use vibrancy; detached snapshots otherwise
-        // become white on light glass. Keep their exact geometry, resolve ink here.
         let color = item.id == selectedID ? bar.tintColor ?? UIColor.label : UIColor.label
         let image = rendered.withTintColor(color, renderingMode: .alwaysOriginal)
         view = DockMorphItem(image: image, title: title)
@@ -488,7 +465,7 @@ final class DockBarHost: UIView {
       if self.bar.selectedItem !== selection { self.bar.selectedItem = selection; self.bar.layoutIfNeeded() }
     }
     if replacingItems { UIView.performWithoutAnimation(layout) }
-    else { layout() } // The unchanged single item moves with its glass surface.
+    else { layout() }
   }
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     if transitioning {
@@ -508,8 +485,6 @@ final class DockBarHost: UIView {
   }
 }
 
-/// Only the transition uses rasterized glyphs; native UITabBar owns settled
-/// selection, accessibility and press-drag. Blur is precomputed once, never per frame.
 private final class DockMorphItem: UIButton {
   private let sharp: UIImageView
   private let blurred: UIImageView

@@ -1,7 +1,3 @@
-// Display predicates for the Windows insertion-related settings rows.
-// The legacy boolean windowsSendInputInsertionOnly is only a fallback when the new
-// windowsInsertionMode field is missing.
-
 import type { WindowsInsertionMode } from './types';
 
 export function effectiveWindowsInsertionMode(

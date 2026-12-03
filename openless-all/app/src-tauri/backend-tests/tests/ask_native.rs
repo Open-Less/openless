@@ -1,4 +1,3 @@
-//! Production Ask adapters without a webview, microphone, or external editor.
 #![allow(dead_code)]
 
 #[path = "../../src/ask_window/context.rs"]
@@ -232,8 +231,8 @@ async fn same_window_tab_away_and_back_cannot_revive_a_same_looking_reference() 
         browser_permissions(&provider);
         let (revision, reads) = browser_source(&provider, key);
         provider.begin_turn(key);
-        observation::transition(&revision); // A -> B
-        observation::transition(&revision); // B -> A, same current snapshot
+        observation::transition(&revision);
+        observation::transition(&revision);
         assert!(matches!(provider.read(key, Query::BrowserTab, AskCancellation::default()).await.unwrap(), Result::Unavailable { .. }));
         assert_eq!(reads.load(Ordering::Acquire), 0);
 }
@@ -247,7 +246,6 @@ async fn a_failed_native_tab_subscription_keeps_the_formal_context_port_unavaila
     let certificate = observation::establish(|subject, event| {
         !(subject == observation::Subject::TabGroup && event == "AXSelectedChildrenChanged")
     });
-    // The same transaction gates PageWatch construction in production.
     if certificate.is_some() { browser_source(&provider, key); }
     provider.begin_turn(key);
     assert!(matches!(provider.read(key, Query::BrowserTab, AskCancellation::default()).await.unwrap(), Result::Unavailable { .. }));

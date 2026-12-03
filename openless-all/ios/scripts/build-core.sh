@@ -7,10 +7,8 @@ case "$PLATFORM" in
   *) echo 'Usage: scripts/build-core.sh [all|device|simulator]' >&2; exit 2;;
 esac
 python3 "$ROOT/scripts/prepare-core.py"
-# Homebrew rustc can precede rustup shims even when cargo is launched by rustup.
 export RUSTC="$(rustup which --toolchain 1.99.0 rustc)"
 export RUSTDOC="$(rustup which --toolchain 1.99.0 rustdoc)"
-# Isolate iOS 16 artifacts from caches built with another deployment floor.
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/.build/core-ios16}"
 for spec in "device:aarch64-apple-ios:iphoneos" "simulator:aarch64-apple-ios-sim:iphonesimulator"; do
   IFS=: read -r platform target sdk <<< "$spec"

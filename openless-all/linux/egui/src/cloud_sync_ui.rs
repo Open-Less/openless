@@ -1,19 +1,10 @@
-//! Settings-page state for the encrypted cloud sync card.
-//!
-//! Business truth stays in Core: this module only mirrors
-//! `openless_core::cloud_sync_e2ee::EncryptedSyncStatus` into the shape the egui
-//! settings page renders, plus the pure view decisions (which step to focus,
-//! whether "sync now" is allowed, which stable error code to show). Nothing here
-//! reads, stores or logs a secret beyond the password box the user is typing
-//! into: the drafts are cleared as soon as an action is dispatched.
+//! Settings-page state and view decisions for the encrypted cloud sync card.
 
 use openless_core::cloud_sync_e2ee::{
     AuthState, ConflictSide, EncryptedSyncStatus, KeyState, RestoreMode, RestorePreview, SyncState,
 };
 use serde::{Deserialize, Serialize};
 
-/// Consent version the host asks Core to record. Must match Core's constant so a
-/// version bump forces every client back through the consent form.
 pub const CONSENT_VERSION: &str = openless_core::cloud_sync_e2ee::CONSENT_VERSION;
 
 /// What the user asked for before the consent/protocol screens ran.
@@ -34,7 +25,6 @@ impl CloudSyncIntent {
     }
 }
 
-/// The modal the card is currently showing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum CloudSyncDialog {
     None,
@@ -68,19 +58,12 @@ impl CloudSyncDialog {
     }
 }
 
-/// One user gesture on the cloud sync card.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum CloudSyncAction {
-    /// Re-read the status from Core.
     Reload,
-    /// Flip the master toggle: enabling opens the consent flow, disabling asks
-    /// for confirmation.
     Toggle(bool),
-    /// Run Core's enable preparation after the consent + protocol screens.
     Prepare(CloudSyncIntent),
-    /// Submit the password form for whatever dialog is open.
     SubmitPassword(CloudSyncIntent),
-    /// Turn sync on or off once the user confirmed.
     SetEnabled(bool),
     Lock,
     SyncNow,
@@ -103,8 +86,7 @@ pub enum CloudSyncAction {
     CustomToken(String),
 }
 
-/// One Core call the host should perform. The host turns this into a single
-/// async task so every arm shares one `await` point.
+/// One Core call the host should perform.
 #[derive(Clone, Debug)]
 pub enum CloudSyncOp {
     Prepare {
@@ -152,8 +134,7 @@ pub enum CloudSyncOp {
 }
 
 impl CloudSyncOp {
-    /// Run the operation against Core. Passwords are moved in and dropped with
-    /// the task; nothing is retained on the UI side.
+    /// Run the operation against Core without retaining UI-side secrets.
     pub async fn run(
         backend: std::sync::Arc<openless_core::OpenLessBackend>,
         operation: CloudSyncOp,
@@ -224,7 +205,6 @@ impl CloudSyncOp {
                 .await
                 .map(status)
                 .map_err(|error| error.to_string()),
-            // `cancel` is synchronous in Core: it only marks the task.
             Self::Cancel(task) => backend
                 .cloud_sync_e2ee_cancel(task)
                 .map(status)
@@ -258,7 +238,6 @@ impl CloudSyncOp {
                     .cloud_sync_e2ee_configure_server(origin, token)
                     .await
                     .map_err(|error| error.to_string())?;
-                // 自定义服务器自带会话：配完立刻用刚存的 token 登录。
                 if status.auth_state == AuthState::SignedOut {
                     if let Ok(signed_in) = backend.cloud_sync_e2ee_sign_in_with_token().await {
                         status = signed_in;
@@ -270,17 +249,14 @@ impl CloudSyncOp {
     }
 }
 
-/// What a finished Core call hands back to the host.
 #[derive(Clone, Debug)]
 pub enum SyncOutcome {
     Status(Box<EncryptedSyncStatus>),
     Prepared(Box<openless_core::cloud_sync_e2ee::EnablePreparation>),
     Preview(Box<RestorePreview>),
-    /// `sign_out_account` returns nothing; the host reloads the status itself.
     Done,
 }
 
-/// Which control the card highlights when nothing is running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloudSyncFocus {
     Enable,
@@ -289,9 +265,7 @@ pub enum CloudSyncFocus {
     State,
 }
 
-/// Stable, allow-listed failure codes the card may render. Everything else
-/// collapses to `unknown` so a Core message (which may quote a path) never
-/// reaches the screen.
+/// Allow-listed failure codes the card may render (others collapse to `unknown`).
 pub const KNOWN_ERROR_CODES: &[&str] = &[
     "busy",
     "conflict",
@@ -314,7 +288,6 @@ pub const KNOWN_ERROR_CODES: &[&str] = &[
     "unsupported",
 ];
 
-/// Map a Core/local failure string onto the allow-listed code set.
 pub fn error_code(raw: &str) -> &'static str {
     let trimmed = raw.trim();
     for candidate in KNOWN_ERROR_CODES {
@@ -322,7 +295,6 @@ pub fn error_code(raw: &str) -> &'static str {
             return candidate;
         }
     }
-    // Core 用 snake_case，catalog 里有几个用 camelCase。
     match trimmed {
         "invalid_password" | "wrong_password" => "invalidPassword",
         "password_mismatch" => "passwordMismatch",
@@ -343,17 +315,9 @@ pub fn error_code(raw: &str) -> &'static str {
     }
 }
 
-/// 错误代码 → catalog 键。
-///
-/// 之前界面用 `format!("cloudSyncE2ee.errors.{code}")` 拼键，而 catalog 里根本
-/// 没有这批条目，用户看到的是裸键（`cloudSyncE2ee.errors.service_unavailable`）。
-/// 这里把**每个代码的完整键**写成字面量：既能被 i18n 校对脚本看到，也不会再拼
-/// 出一个不存在的键。Core 侧特有的代码映射到语义最接近的文案。
+/// 错误代码 → catalog 键，直接返回完整字面量键名。
 pub fn error_key(raw: &str) -> &'static str {
-    // 直接按原始代码匹配：`error_code()` 会把「不在 allow-list 里」的 Core 代码
-    // 折叠成 `unknown`，而这些代码恰恰最需要自己的文案。
     match raw.trim() {
-        // ── Core（snake_case）─────────────────────────────────────────────
         "account_changed" => "cloudSyncE2ee.errors.accountChanged",
         "busy" => "cloudSyncE2ee.errors.busy",
         "cancelled" => "cloudSyncE2ee.errors.cancelled",
@@ -389,7 +353,6 @@ pub fn error_key(raw: &str) -> &'static str {
         "unlock_required" => "cloudSyncE2ee.errors.unlock",
         "unsupported" | "unsupported_protocol" => "cloudSyncE2ee.errors.unsupported",
         "weak_password" => "cloudSyncE2ee.errors.weakPassword",
-        // ── Tauri 的 camelCase 键名 ──────────────────────────────────────
         "invalidPassword" => "cloudSyncE2ee.errors.invalidPassword",
         "outcomeUnknown" => "cloudSyncE2ee.errors.outcomeUnknown",
         "rateLimited" => "cloudSyncE2ee.errors.rateLimited",
@@ -401,7 +364,6 @@ pub fn error_key(raw: &str) -> &'static str {
     }
 }
 
-/// Status mirror plus the card's transient UI state.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CloudSyncUi {
     pub status: Option<EncryptedSyncStatus>,
@@ -409,11 +371,9 @@ pub struct CloudSyncUi {
     pub busy: bool,
     pub signed_in: bool,
     pub dialog: CloudSyncDialog,
-    /// What the running enable/unlock/restore flow was started for.
     pub intent: Option<CloudSyncIntent>,
     /// 完整 catalog 键（例如 `cloudSyncE2ee.noticeDone`），渲染时直接查表。
     pub notice: Option<String>,
-    /// Stable error code while the last gesture failed.
     pub error: Option<String>,
     pub password: String,
     pub confirmation: String,
@@ -423,7 +383,6 @@ pub struct CloudSyncUi {
     pub conflicts: Vec<(String, Option<ConflictSide>)>,
     pub custom_origin: String,
     pub custom_token: String,
-    /// Origin Core currently syncs against (empty when unset).
     pub saved_origin: String,
 }
 
@@ -452,9 +411,7 @@ impl Default for CloudSyncUi {
 }
 
 impl CloudSyncUi {
-    /// Accept a status snapshot only when it is at least as new as the current
-    /// one. Core's `sequence` is a decimal counter, so a lexicographic compare is
-    /// wrong the moment it crosses a digit boundary.
+    /// Accept a status snapshot only when its decimal `sequence` is >= the current one.
     pub fn accept_status(&mut self, next: EncryptedSyncStatus) -> bool {
         if let Some(current) = &self.status {
             match (
@@ -470,14 +427,10 @@ impl CloudSyncUi {
             .as_ref()
             .is_some_and(|current| scope_key(current) != scope_key(&next));
         if scope_changed {
-            // A different account/vault invalidates whatever dialog was open.
             self.dialog = CloudSyncDialog::None;
             self.conflicts.clear();
             clear_secrets(self);
         }
-        // `saved_origin` mirrors the *user-configured* custom server, not the
-        // effective origin Core reports, so it is only set by the configure
-        // action. Overwriting it here would make every vault look custom.
         self.status = Some(next);
         true
     }
@@ -487,14 +440,10 @@ impl CloudSyncUi {
         self.busy = false;
     }
 
-    /// Drop typed secrets. Called after every dispatched action and whenever the
-    /// dialog closes so a password never outlives the form that asked for it.
     pub fn forget_inputs(&mut self) {
         clear_secrets(self);
     }
 
-    /// Clear the password boxes after dispatching, but keep what the user typed
-    /// into the custom-server row (it is not a secret and re-typing it is rude).
     pub fn forget_secrets_keep_origin(&mut self) {
         self.password.clear();
         self.confirmation.clear();
@@ -541,8 +490,7 @@ impl CloudSyncUi {
         })
     }
 
-    /// Identities that can start the enable flow: Core's own sync session or the
-    /// marketplace login when the user has not pointed sync at a custom server.
+    /// Whether Core sync or marketplace auth can start the enable flow.
     pub fn identity_available(&self) -> bool {
         let custom = !self.saved_origin.trim().is_empty();
         self.status.as_ref().is_some_and(|status| {
@@ -560,7 +508,6 @@ impl CloudSyncUi {
                 .is_some_and(|status| status.sync_state == SyncState::Syncing)
     }
 
-    /// "Sync now" needs an unlocked key and no pending recovery/conflict.
     pub fn can_sync(&self) -> bool {
         let Some(status) = &self.status else {
             return false;
@@ -606,12 +553,10 @@ impl CloudSyncUi {
         CloudSyncFocus::State
     }
 
-    /// Whether the enable toggle may be flipped right now.
     pub fn toggle_enabled(&self) -> bool {
         !self.loading && !self.working() && self.identity_available()
     }
 
-    /// Title/detail keys for the focus block, resolved against the catalog.
     pub fn focus_keys(&self) -> (&'static str, &'static str) {
         const STEP_ENABLE: (&str, &str) = (
             "cloudSyncE2ee.stepEnableTitle",
@@ -633,7 +578,6 @@ impl CloudSyncUi {
         }
     }
 
-    /// `cloudSyncE2ee.states.*` key for the current sync state (or recovery).
     pub fn state_key(&self) -> &'static str {
         let Some(status) = &self.status else {
             return "cloudSyncE2ee.states.disabled";
@@ -655,7 +599,6 @@ impl CloudSyncUi {
         }
     }
 
-    /// Choices handed to Core, in the order the review listed the conflicts.
     pub fn conflict_choices(&self) -> Vec<openless_core::cloud_sync_e2ee::SyncConflictChoice> {
         self.conflicts
             .iter()
@@ -674,13 +617,10 @@ impl CloudSyncUi {
         }
     }
 
-    /// Every conflict needs a side before Core will apply the restore.
     pub fn conflicts_resolved(&self) -> bool {
         self.conflicts.iter().all(|(_, side)| side.is_some())
     }
 
-    /// Custom server origin must be a bare `https://host[:port]` (or plain http
-    /// for a local dev server) with no path: Core refuses anything else.
     pub fn normalized_origin(&self) -> Result<Option<String>, &'static str> {
         normalize_origin(&self.custom_origin)
     }
@@ -695,9 +635,6 @@ fn clear_secrets(state: &mut CloudSyncUi) {
     state.consent_checked = false;
 }
 
-/// Parse a Core sequence counter. Values Core wrote are plain decimal strings;
-/// anything else is treated as absent so the caller does not drop a snapshot on a
-/// parse failure.
 fn sequence_value(raw: &str) -> Option<u128> {
     raw.trim().parse::<u128>().ok()
 }
@@ -713,8 +650,7 @@ fn scope_key(status: &EncryptedSyncStatus) -> (Option<String>, Option<String>, S
     )
 }
 
-/// `https://host[:port]` with no path, query or credentials. Returns `Ok(None)`
-/// for an empty input (meaning "use the built-in server").
+/// Normalize origin to `https://host[:port]` (or `Ok(None)` for empty input).
 pub fn normalize_origin(value: &str) -> Result<Option<String>, &'static str> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -736,7 +672,6 @@ pub fn normalize_origin(value: &str) -> Result<Option<String>, &'static str> {
         return Err("invalid_response");
     }
     if scheme == "http" && !is_loopback_host(rest) {
-        // Cleartext to a remote host would leak the vault key material.
         return Err("invalid_response");
     }
     Ok(Some(format!("{scheme}://{rest}")))
@@ -751,7 +686,6 @@ fn is_loopback_host(rest: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// Build a status through serde so the fixture cannot drift from Core's DTO.
     fn status(sequence: &str) -> EncryptedSyncStatus {
         serde_json::from_value(serde_json::json!({
             "sequence": sequence,
@@ -795,7 +729,6 @@ mod tests {
     fn sequences_compare_numerically_not_lexicographically() {
         let mut ui = CloudSyncUi::default();
         assert!(ui.accept_status(status("9")));
-        // "10" sorts before "9" as text: a lexicographic compare would drop it.
         assert!(ui.accept_status(status("10")));
         assert!(
             !ui.accept_status(status("9")),
@@ -885,7 +818,6 @@ mod tests {
         assert_eq!(error_code("outcome_unknown"), "outcomeUnknown");
         assert_eq!(error_code("  network  "), "network");
 
-        // Anything else (including a path Core quoted) collapses to `unknown`.
         assert_eq!(error_code("/home/user/.local/share/OpenLess"), "unknown");
         assert_eq!(
             error_code("failed to read vault: permission denied"),
@@ -904,7 +836,6 @@ mod tests {
             normalize_origin("https://sync.example.com:8443"),
             Ok(Some("https://sync.example.com:8443".into()))
         );
-        // Cleartext to a remote host would expose the vault key over the wire.
         assert!(normalize_origin("http://sync.example.com").is_err());
         assert_eq!(
             normalize_origin("http://127.0.0.1:8787"),
@@ -960,13 +891,9 @@ mod tests {
         assert!(ui.current_password.is_empty());
     }
 
-    /// 界面上不允许出现裸键：每个可能的失败代码都必须映射到 catalog 里存在的
-    /// 文案。之前用 `format!("cloudSyncE2ee.errors.{code}")` 拼键，catalog 里没有
-    /// 这批条目，用户看到的就是 `cloudSyncE2ee.errors.service_unavailable`。
     #[test]
     fn every_failure_code_resolves_to_a_real_message() {
         let codes = [
-            // Core 侧会发出的代码（cloud_sync_e2ee 全部 `error(...)` 字面量）
             "account_changed",
             "busy",
             "cancelled",
@@ -1006,7 +933,6 @@ mod tests {
             "unlock_required",
             "unsupported_protocol",
             "weak_password",
-            // 本地生成的代码
             "unknown",
             "unsupported",
         ];

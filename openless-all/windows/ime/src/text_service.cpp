@@ -16,10 +16,6 @@ constexpr wchar_t kMessageWindowClassName[] = L"OpenLessImeMessageWindow";
 constexpr UINT kRunSubmitMessage = WM_APP + 1;
 
 // WM_COPYDATA protocol, mirrored in src-tauri/src/windows_ime_protocol.rs.
-//
-// UIPI is left in place on purpose: the window never opts in to WM_COPYDATA
-// from lower-integrity senders, so a non-elevated process cannot inject text
-// into an elevated host through this DLL.
 constexpr ULONG_PTR kCopyDataSubmitLegacy = 0x4F4C5331; // "OLS1": uint32 token + UTF-16LE text
 constexpr ULONG_PTR kCopyDataSubmit = 0x4F4C5332; // "OLS2": token + sender process + focus HWND + UTF-16LE text
 constexpr ULONG_PTR kCopyDataQuery = 0x4F4C5131;  // "OLQ1": uint32 token
@@ -29,8 +25,6 @@ constexpr ULONG_PTR kCopyDataCancel = 0x4F4C4331; // "OLC1": token + owner + sen
 constexpr ULONG_PTR kCopyDataVersion = 0x4F4C5631; // "OLV1": zero-length protocol probe
 constexpr DWORD kMaxSubmitBytes = 1024 * 1024;
 
-// Replies are nonzero so they differ from an unhandled message (0). A failed
-// commit is reported as its HRESULT, which always has the high bit set.
 constexpr LRESULT kStatusAccepted = 0x4F4C0001;
 constexpr LRESULT kStatusPending = 0x4F4C0002;
 constexpr LRESULT kStatusCommitted = 0x4F4C0003;
@@ -79,7 +73,7 @@ bool TargetWindowIsFocused(uintptr_t target_window) {
   return reinterpret_cast<ULONG_PTR>(gui_info.hwndFocus) == target_window;
 }
 
-} // namespace
+}
 
 OpenLessTextService::OpenLessTextService() { InterlockedIncrement(&g_object_count); }
 
@@ -153,13 +147,9 @@ STDMETHODIMP OpenLessTextService::ActivateEx(ITfThreadMgr *thread_mgr, TfClientI
   return S_OK;
 }
 
-// Must stay wait-free: TSF can call this while the host thread is being torn
-// down, where blocking on another thread deadlocks the whole host process.
 STDMETHODIMP OpenLessTextService::Deactivate() {
   CancelPendingSubmit();
   DestroyMessageWindow();
-  // Only drop our references. Ending the composition here would need an edit
-  // session, and TSF cleans the composition up when the service goes away.
   if (composition_) {
     composition_->Reset();
   }
@@ -182,9 +172,6 @@ STDMETHODIMP OpenLessTextService::OnCompositionTerminated(TfEditCookie edit_cook
     }
     composition_->terminated_text.clear();
     composition_->terminated_text_captured = false;
-    // Keep the range and context alive so the final edit can replace the raw
-    // partial after TSF terminates the composition externally. Snapshot the
-    // text as an ownership check: a later user edit must not be overwritten.
     if (SUCCEEDED(composition->GetRange(&composition_->terminated_range)) &&
         composition_->terminated_range != nullptr) {
       (void)ClearOpenLessInputDisplayAttribute(edit_cookie, composition_->context,
@@ -306,8 +293,6 @@ LRESULT OpenLessTextService::AcceptSubmit(const COPYDATASTRUCT *copy_data, OpenL
   uint32_t composition_process_id = 0;
   uintptr_t target_window = 0;
   if (op == OpenLessEditOp::kCommit && legacy_commit_payload) {
-    // Keep accepting requests from an older OpenLess process. Legacy commits cannot participate in
-    // restart recovery because they do not identify their sender process.
     text_offset = sizeof(uint32_t);
   } else if (op == OpenLessEditOp::kCommit) {
     constexpr size_t kCommitHeaderBytes = sizeof(uint32_t) * 2 + sizeof(uint64_t);
@@ -365,9 +350,6 @@ LRESULT OpenLessTextService::AcceptSubmit(const COPYDATASTRUCT *copy_data, OpenL
   submit_op_ = op;
   submit_status_ = kStatusPending;
 
-  // The sender's SendMessage can be dispatched while the host is in the middle
-  // of something else. Commit from a posted message instead, so the edit
-  // session is requested from the top of the host message loop.
   if (!PostMessageW(message_window_, kRunSubmitMessage, token, 0)) {
     const DWORD error = GetLastError();
     CancelPendingSubmit();
@@ -395,8 +377,6 @@ LRESULT OpenLessTextService::QuerySubmit(const COPYDATASTRUCT *copy_data) {
         !native_composition_owned;
     bool dispatched = async_edit_->started;
     if (FAILED(async_edit_->result) && native_composition_owned) {
-      // A live composition remains unsafe to fall back beside even when TSF rejects the edit
-      // before invoking DoEditSession.
       dispatched = true;
     }
     submit_status_ = StatusFromHResult(async_edit_->result,
@@ -408,7 +388,7 @@ LRESULT OpenLessTextService::QuerySubmit(const COPYDATASTRUCT *copy_data) {
 
 void OpenLessTextService::RunPendingSubmit(uint32_t token) {
   if (token != submit_token_ || submit_status_ != kStatusPending || async_edit_) {
-    return; // Superseded, cancelled, or already running.
+    return;
   }
 
   std::shared_ptr<OpenLessAsyncEditState> async_edit;
@@ -430,19 +410,13 @@ void OpenLessTextService::RunPendingSubmit(uint32_t token) {
       composition_ && (composition_->composition != nullptr || composition_->started ||
                        composition_->terminated || composition_->owner_token != 0);
   if (FAILED(hr) && native_composition_owned) {
-    // A live composition remains unsafe to fall back beside even when TSF rejects the edit before
-    // invoking DoEditSession.
     dispatched = true;
   }
   if (submit_op_ == OpenLessEditOp::kUpdate && FAILED(hr) && composition_ &&
       !native_composition_owned) {
-    // A dispatched edit session can still fail before StartComposition. Such a failure cannot
-    // leave native composition state, so it must remain eligible for the configured fallback.
     dispatched = false;
   }
 
-  // The edit session can re-enter the message loop, so a newer submit or
-  // Deactivate may have replaced this one in the meantime.
   if (token != submit_token_) {
     if (async_edit) {
       async_edit->cancelled = true;
@@ -451,7 +425,7 @@ void OpenLessTextService::RunPendingSubmit(uint32_t token) {
   }
 
   if (SUCCEEDED(hr) && async_edit) {
-    async_edit_ = std::move(async_edit); // QuerySubmit reports it once TSF runs the session.
+    async_edit_ = std::move(async_edit);
     return;
   }
   submit_status_ = StatusFromHResult(hr, dispatched);
@@ -490,14 +464,9 @@ HRESULT OpenLessTextService::CommitTextOnOwnerThread(
           composition_->owner_process_id != 0 && composition_process_id != 0 &&
           composition_->owner_process_id != composition_process_id;
       if (restart_recovery) {
-        // Rust will cancel the old process's context first, then retry the plain commit. Keep
-        // recovery classification even when the captured target is no longer focused; returning a
-        // generic E_ABORT would let the caller fall back beside the still-owned composition.
         *dispatched = true;
         return static_cast<HRESULT>(kStatusCompositionRecoveryRequired);
       }
-      // The native composition is live or its raw range is still recoverable, so callers must not
-      // treat this rejection as safe pre-dispatch fallback.
       *dispatched = true;
       return static_cast<HRESULT>(kStatusCompositionConflict);
     }
@@ -509,12 +478,9 @@ HRESULT OpenLessTextService::CommitTextOnOwnerThread(
       if ((op == OpenLessEditOp::kCancel || op == OpenLessEditOp::kFinish) &&
           !composition_->started && !composition_->terminated &&
           composition_->composition == nullptr) {
-        // An accepted async update may be canceled or finished before StartComposition. There is
-        // no native range to clean, so report a definite pre-dispatch result for fallback.
         *dispatched = false;
         return E_ABORT;
       }
-      // Finish/Cancel may not fall through to InsertText when the prime never opened a composition.
       *dispatched = true;
       return static_cast<HRESULT>(kStatusCompositionConflict);
     }
@@ -524,17 +490,12 @@ HRESULT OpenLessTextService::CommitTextOnOwnerThread(
         op == OpenLessEditOp::kUpdate && owner_mismatch && composition_->owner_process_id != 0 &&
         composition_->owner_process_id != composition_process_id;
     if (restart_recovery) {
-      // Rust will cancel the old process's context first. The subsequent update/commit validates
-      // the current focus independently; returning recovery here prevents unsafe fallback while
-      // the orphaned native composition is still live.
       *dispatched = true;
       return static_cast<HRESULT>(kStatusCompositionRecoveryRequired);
     }
     if (owner_mismatch &&
         !(op == OpenLessEditOp::kCancel && composition_->owner_process_id != 0 &&
           composition_->owner_process_id != composition_process_id)) {
-      // A different insertion in the same OpenLess process still owns the live composition. A
-      // changed process ID may issue only the recovery Cancel handled by the old context.
       *dispatched = true;
       return static_cast<HRESULT>(kStatusCompositionConflict);
     }
@@ -544,21 +505,14 @@ HRESULT OpenLessTextService::CommitTextOnOwnerThread(
       composition_->composition == nullptr && !composition_->terminated &&
       composition_->owner_token == 0 && target_window != 0 &&
       !TargetWindowIsFocused(target_window)) {
-    // The focus changed after Rust captured and reactivated the insertion target. Do not prime a
-    // composition in the new control; the caller must keep the original target or fall back.
     *dispatched = false;
     return E_ABORT;
   }
 
-  // A plain commit starts a dictation that never composed text. Drop any leftover state from
-  // an earlier composition that the host ended, so it cannot reject this dictation's updates.
-  // A live composition is left alone: the host still owns it until its final edit.
   if (op == OpenLessEditOp::kCommit && composition_ && composition_->composition == nullptr) {
     composition_->Reset();
   }
 
-  // Updates and the final replacement must land in the context that owns the
-  // composition, even if focus has moved since it was started.
   ITfContext *context = nullptr;
   if (op != OpenLessEditOp::kCommit && composition_ && composition_->context != nullptr) {
     context = composition_->context;
@@ -611,8 +565,6 @@ HRESULT OpenLessTextService::CommitTextOnOwnerThread(
     return edit_result;
   }
 
-  // Hosts such as Word refuse a synchronous lock; queue the edit instead and
-  // let the caller poll for its completion.
   auto completion = std::make_shared<OpenLessAsyncEditState>();
   auto *async_session = new (std::nothrow) OpenLessEditSession(
       context, text, op, composition_owner, composition_process_id, composition_,
@@ -654,8 +606,6 @@ LRESULT CALLBACK OpenLessTextService::MessageWindowProc(HWND window, UINT messag
     return DefWindowProcW(window, message, wparam, lparam);
   }
 
-  // Keep the service alive: committing can re-enter and let TSF deactivate and
-  // release it before this call returns.
   service->AddRef();
   LRESULT result = 0;
   try {
@@ -665,7 +615,6 @@ LRESULT CALLBACK OpenLessTextService::MessageWindowProc(HWND window, UINT messag
       service->RunPendingSubmit(static_cast<uint32_t>(wparam));
     }
   } catch (const std::bad_alloc &) {
-    // Never let an allocation or STL exception terminate the host process.
     result = StatusFromHResult(E_OUTOFMEMORY, false);
   } catch (...) {
     result = StatusFromHResult(E_UNEXPECTED, false);

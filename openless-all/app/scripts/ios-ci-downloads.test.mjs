@@ -1,4 +1,3 @@
-// Adapted from PR #1417; exercise the production resumable downloader offline.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';

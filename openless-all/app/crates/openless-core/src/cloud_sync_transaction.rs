@@ -73,7 +73,6 @@ impl RestoreTransaction {
                     }
                 }
                 if !restored {
-                    // Keep recovery copies if compensation fails. Never report a partial restore as success.
                     self.preserve_backups = true;
                     return Err(BackendError {
                         code: BackendErrorCode::OutcomeUnknown,

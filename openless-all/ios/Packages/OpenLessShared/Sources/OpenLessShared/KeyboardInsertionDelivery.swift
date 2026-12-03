@@ -1,8 +1,5 @@
 import Foundation
 
-/// Tracks native Core requests while the keyboard owns the final write. Leaving
-/// the destination releases those requests, but retains the text and durable
-/// attempt evidence in the mailbox.
 public struct KeyboardInsertionDelivery: Sendable {
   public struct Resolution: Equatable, Sendable {
     public let requestID: String
@@ -18,9 +15,6 @@ public struct KeyboardInsertionDelivery: Sendable {
   public init() {}
   public var pendingCount: Int { waiting.count }
 
-  /// A result can arrive after dismissal was already observed. Persist it for
-  /// manual recovery and resolve Core immediately instead of waiting 30 seconds
-  /// for an extension that no longer owns this document.
   public mutating func offer(_ insertion: InsertionRequest, requestID: String,
     mailbox: Mailbox) throws -> Resolution? {
     try mailbox.storeInsertion(insertion)
@@ -43,8 +37,6 @@ public struct KeyboardInsertionDelivery: Sendable {
       submitted: record.state == .submitted && command.receipt == .submitted)
   }
 
-  /// Returns each native reply at most once, even if the old keyboard's delayed
-  /// acknowledgement arrives after another keyboard has started a new session.
   public mutating func detach(sessionID: UUID, mailbox: Mailbox) throws -> [Resolution] {
     detachedSessions.insert(sessionID)
     var resolutions: [Resolution] = []
@@ -57,11 +49,6 @@ public struct KeyboardInsertionDelivery: Sendable {
     return resolutions
   }
 
-  /// A current idle probe means the attached keyboard owns no recording. The
-  /// document can remain identical after dismissal/reopening, so target equality
-  /// does not restore ownership. A keyboard that still owns a recording or its
-  /// delivery sends the session ID instead. Queued probes predating the session
-  /// cannot revoke its future result.
   public mutating func observeKeyboardOwnership(_ command: VoiceCommand, sessionID: UUID,
     startedAt: Date, recordingHasEnded: Bool,
     mailbox: Mailbox, now: Date = Date()) throws -> [Resolution]? {

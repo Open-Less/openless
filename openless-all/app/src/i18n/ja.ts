@@ -3,9 +3,6 @@ import { siwcJa as siwc } from './siwc';
 import type { zhCN } from './zh-CN';
 import { en } from './en';
 
-// Japanese (Beta) — AI machine translation based; native-speaker review recommended.
-// Structure mirrors zh-CN.ts. When adding new keys, update ja.ts / ko.ts as well
-// (keys not updated fall back to English via ...en).
 import { uiRefinementJa as uiRefinement } from './uiRefinement';
 import { experimentalAsrEn as experimentalAsr } from './experimentalAsr';
 
@@ -1011,13 +1008,14 @@ export const ja: typeof zhCN = {
       },
       structured: {
         name: '明確な構造',
-        desc: '開発の相談、技術的な問題解決、製品への意見を、用語を正確に保って整理します。',
-        sample: '1. トピック 1\na. ポイント\nb. ポイント\n2. トピック 2\na. ポイント\nb. ポイント',
+        desc: '完全な構造化と AI コーディング支援を統合し、誤認識を補正して見出しと番号付き階層に整理します。',
+        sample:
+          '1. 主要目的とモジュール更新\n   (a) 実行フローの分割...\n   (b) 正確なパラメータを保持...',
       },
       formal: {
         name: '正式な表現',
-        desc: '業務コミュニケーションやメール用途向け。よりプロフェッショナルで完成度の高い文体。',
-        sample: 'メール用途では挨拶 / 結びを自動認識します。空疎な定型句は持ち込みません。',
+        desc: '明快な整理と格調ある敬語表現を融合し、敬称と礼節を備えたビジネス文体に整えます。',
+        sample: '適切な敬称と丁寧な敬語表現を用い、礼儀正しく明快な業務連絡・報告文を作成します。',
       },
     },
     pack: {

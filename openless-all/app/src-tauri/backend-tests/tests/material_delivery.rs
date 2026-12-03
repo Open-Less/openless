@@ -1,4 +1,3 @@
-//! Exercise the production ordered transaction without a real user's clipboard.
 mod types { pub use openless_core::shared_types::InsertStatus; }
 #[path = "../../src/insertion/clipboard_delivery.rs"]
 mod clipboard_delivery;
@@ -154,13 +153,11 @@ fn unobservable_browser_caret_delivers_image_without_extra_text_and_respects_inp
     assert_eq!(board.sent, ["看这张图", "image:/Users/demo/openless/copy/copy1.png", " 谢谢"]);
     assert!(!board.sent.iter().any(|s| s.contains("file:///")));
 
-    // When image paste fails, emit only the short link.
     let mut rejected = Board { image_not_sent: true, ..Default::default() };
     let continuity = TargetContinuity::new(None, || true, || None, || Some(0));
     assert_eq!(material_delivery::deliver(&mut rejected, &short_parts, false, continuity), InsertStatus::PasteSent);
     assert_eq!(rejected.sent, ["看这张图", " file:///Users/demo/openless/copy/copy1.png", " 谢谢"]);
 
-    // Physical input activity mid-delivery still aborts safely.
     let mut navigated = Board { navigate_after: Some(2), ..Default::default() };
     let activity = navigated.activity.clone();
     let continuity = TargetContinuity::new(None, || true, || None, || Some(activity.load(Ordering::Acquire)));
@@ -173,17 +170,11 @@ fn unobservable_browser_caret_delivers_image_without_extra_text_and_respects_inp
 fn rich_editor_caret_normalization_and_transient_none_deliver_all_segments() {
     let mut board = Board::default();
     let positions = Arc::new(Mutex::new(std::collections::VecDeque::from([
-        // Part 0 before: matches initial (0, 0).
         Some((0, 0)),
-        // Part 0 after ("speech before", len 13): editor normalized to +12 (still >= 0, sel=0).
         Some((12, 0)),
-        // Part 1 before: async layout settled to (12, 0).
         Some((12, 0)),
-        // Part 1 after (image): rich attachment inserted 2 units.
         Some((14, 0)),
-        // Part 2 before: transient None from WebView AX.
         None,
-        // Part 2 after (" speech after"): transient None from WebView AX.
         None,
     ])));
     let pos_read = positions.clone();
@@ -271,8 +262,6 @@ impl TextInsertionSession for FinalMaterialInserter {
         let session = self.clone();
         Box::pin(async move {
             assert_eq!(text, ENRICHED);
-            // This is the same upstream gate called by Tauri insert_final,
-            // before its ordered transaction or ordinary-text fallback.
             let prepared = material_delivery::prepare(parts(), || {
                 session.calls.lock().unwrap().push("activate");
                 if session.activation_succeeds { Ok(()) } else { Err(target_unavailable()) }
@@ -309,8 +298,6 @@ impl DictationEngine for CopyDuringProcessing {
         let result = self.engine.finish(id, progress);
         let board = self.board.clone();
         Box::pin(async move {
-            // A stable user copy after capture, before the model result reaches
-            // final insertion. It is deliberately not one of our write receipts.
             { let mut board = board.lock().unwrap(); board.value = "external B".into(); board.revision += 1; board.receipt = None; }
             result.await
         })
@@ -350,8 +337,6 @@ async fn upstream_activation_failure_preserves_new_copy_and_full_failed_history(
     backend.start_dictation().await.unwrap();
     assert_eq!(backend.stop_dictation().await.unwrap_err(), target_unavailable());
     assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Idle);
-    // Core retries native cleanup only on Windows, where a composition can
-    // remain open after finalization errors. macOS already settled its barrier.
     let expected_calls = if cfg!(target_os = "windows") { vec!["activate", "cancel"] } else { vec!["activate"] };
     assert_eq!(*calls.lock().unwrap(), expected_calls);
     {
@@ -401,7 +386,6 @@ fn switching_to_sibling_window_of_same_process_blocks_text_and_image_delivery() 
     let mut board = Board::default();
     let captured_pid = 4242i32;
     let captured_window = 1001u32;
-    // Simulate switching from Window A (1001) to Window B (2002) of the same PID.
     let current_pid = captured_pid;
     let current_window = 2002u32;
     let continuity = TargetContinuity::new(

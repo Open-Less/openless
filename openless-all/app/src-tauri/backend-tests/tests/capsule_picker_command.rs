@@ -1,4 +1,3 @@
-//! Run the command's production admission helper before the real reservation.
 #![allow(dead_code)]
 #[path = "../../src/capsule_style_menu.rs"]
 mod capsule_style_menu;
@@ -32,8 +31,6 @@ fn style_open(
 ) -> Result<menu::Owner, String> {
     capsule_picker::dispatch(core, session, true, true, || {
         let owner = menu::reservation("capsule", session, request)?;
-        // Same ordering as set_style_menu_open: no native geometry before
-        // successful reservation; commit only after geometry succeeds.
         geometry.fetch_add(1, Ordering::SeqCst);
         menu::commit(owner.clone(), request)?;
         Ok(owner)
@@ -118,7 +115,6 @@ async fn command_precheck_classifies_old_style_requests_before_geometry() {
     assert_eq!(style_open(&backend, session, None, &geometry).unwrap_err(),
         "capsule_style_menu_target_unavailable", "real target/permission failures stay visible");
     focus_available.store(true, Ordering::SeqCst);
-    // Generate a fresh actual receipt after focus invalidated the earlier one.
     backend.toggle_dictation_style_with_epoch(session).unwrap();
     let (target, epoch) = backend.toggle_dictation_style_with_epoch(session).unwrap();
     let request = menu::hotkey_toggled(&target, epoch).unwrap();

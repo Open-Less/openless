@@ -1,4 +1,3 @@
-// Included in api::tests to exercise the public facade with the real pipeline.
 #[tokio::test]
 async fn submitted_segments_release_capture_and_isolate_success_failure_and_cancel() {
     use crate::ports::{
@@ -19,7 +18,6 @@ async fn submitted_segments_release_capture_and_isolate_success_failure_and_canc
     impl ActiveRecording for Recording {
         fn stop(self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
             Box::pin(async move {
-                // The last frame must join the same segment before release.
                 self.consumer.consume_pcm_chunk(&[self.index as u8, 3]);
                 assert_eq!(self.owner.swap(0, Ordering::SeqCst), self.index);
                 Ok(())
@@ -114,8 +112,6 @@ async fn submitted_segments_release_capture_and_isolate_success_failure_and_canc
             let release = self.release.clone();
             let entered = self.entered.clone();
             let fail = self.fail;
-            // Like Sherpa online: PCM enters a per-session worker queue; only
-            // native operations share the model executor, never session lifetime.
             tokio::spawn(async move {
                 loop {
                     let command = tokio::select! {
@@ -362,7 +358,6 @@ async fn submitted_segments_release_capture_and_isolate_success_failure_and_canc
                 }
                 assert!(sessions.lock().unwrap().is_empty());
             }
-            // Turn translation on and off in the same uninterrupted capture.
             assert!(!backend.snapshot().dictation.translation_active);
             backend
                 .toggle_dictation_translation_for_session(first)
@@ -479,8 +474,6 @@ async fn submitted_segments_release_capture_and_isolate_success_failure_and_canc
                 BackendErrorCode::Busy
             );
             let mut prefs = backend.get_preferences();
-            // Clearing the current global target is valid on desktop and the
-            // isolated mobile Core, and must not change either frozen segment.
             prefs.translation_target_language.clear();
             backend.set_preferences(prefs).unwrap();
             assert_eq!(
@@ -727,8 +720,6 @@ async fn rapid_three_submissions_keep_pcm_and_join_final_input_before_the_next()
             context: Arc<DictationContext>,
         ) -> BoxFuture<'static, Result<Arc<dyn crate::ports::TextInsertionSession>, BackendError>>
         {
-            // Deferred preparation preserves stable input preferences; Raw still
-            // performs only final delivery, whose ordering is asserted below.
             let preferences = crate::shared_types::UserPreferences::default();
             assert_eq!(context.insertion.streaming, preferences.streaming_insert);
             assert_eq!(
@@ -990,7 +981,6 @@ async fn async_cloud_startup_enters_recording_immediately_and_preserves_pcm_on_e
         .activate_style_pack(crate::style_packs::BUILTIN_STYLE_PACK_RAW_ID)
         .unwrap();
 
-    // Must enter Recording without waiting for cloud WebSocket handshake.
     let id = tokio::time::timeout(
         std::time::Duration::from_secs(1),
         backend.start_dictation(),
@@ -1000,7 +990,6 @@ async fn async_cloud_startup_enters_recording_immediately_and_preserves_pcm_on_e
     .unwrap();
     assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Recording);
 
-    // Stop before handshake finishes; capture must still release immediately.
     let owner = Arc::clone(&backend);
     let stopping = tokio::spawn(async move { owner.stop_dictation_session(id).await });
     tokio::time::timeout(
@@ -1010,7 +999,6 @@ async fn async_cloud_startup_enters_recording_immediately_and_preserves_pcm_on_e
     .await
     .expect("submission must not wait for cloud ASR connect");
 
-    // Release cloud connect; buffered PCM must be replayed completely.
     connect_gate.add_permits(1);
     let result = tokio::time::timeout(std::time::Duration::from_secs(2), stopping)
         .await
@@ -1172,30 +1160,25 @@ async fn concurrent_asr_finishes_out_of_order_while_stage_b_preserves_fifo_and_r
     prefs.polish_skip_max_chars = 0;
     backend.set_preferences(prefs).unwrap();
 
-    // Start & submit segment 1 (its ASR stays blocked).
     let id1 = backend.start_dictation().await.unwrap();
     let b1 = Arc::clone(&backend);
     let stop1 = tokio::spawn(async move { b1.stop_dictation_session(id1).await });
     backend.wait_for_dictation_submission(id1).await;
 
-    // Start & submit segment 2 while segment 1 has not finished ASR or persisted history.
     let id2 = backend.start_dictation().await.unwrap();
     let b2 = Arc::clone(&backend);
     let stop2 = tokio::spawn(async move { b2.stop_dictation_session(id2).await });
     backend.wait_for_dictation_submission(id2).await;
 
-    // Prove Stage A ran concurrently: segment 2 finishes ASR while segment 1 is still blocked.
     tokio::time::timeout(std::time::Duration::from_secs(2), seg2_asr_done.notified())
         .await
         .expect("segment 2 ASR must run concurrently while segment 1 ASR is in flight");
-    // Stage B must NOT let segment 2 polish ahead of segment 1.
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     assert!(
         polisher.calls.lock().unwrap().is_empty(),
         "segment 2 must wait in Stage B FIFO queue until segment 1 completes"
     );
 
-    // Release segment 1; both complete strictly in FIFO order, and segment 2 sees segment 1 in prior_turns.
     seg1_release.add_permits(1);
     let r1 = tokio::time::timeout(std::time::Duration::from_secs(2), stop1)
         .await
@@ -1344,7 +1327,6 @@ async fn toggle_hotkey_allows_rapid_consecutive_fn_segments_while_previous_is_pr
     backend.set_preferences(prefs).unwrap();
 
     let t0 = std::time::Instant::now();
-    // Tap 1: start segment 1.
     let started1 = backend
         .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
             press_id: 1,
@@ -1364,7 +1346,6 @@ async fn toggle_hotkey_allows_rapid_consecutive_fn_segments_while_previous_is_pr
         .await
         .unwrap();
 
-    // Tap 2: stop segment 1 (background task keeps processing while mic releases).
     let b1 = Arc::clone(&backend);
     let stop1 = tokio::spawn(async move {
         b1.dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
@@ -1387,7 +1368,6 @@ async fn toggle_hotkey_allows_rapid_consecutive_fn_segments_while_previous_is_pr
         .await
         .unwrap();
 
-    // Tap 3 immediately (40ms after tap 2): start segment 2 while segment 1 is still processing!
     let started2 = backend
         .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
             press_id: 3,
@@ -1408,7 +1388,6 @@ async fn toggle_hotkey_allows_rapid_consecutive_fn_segments_while_previous_is_pr
         .await
         .unwrap();
 
-    // Tap 4: stop segment 2.
     let b2 = Arc::clone(&backend);
     let stop2 = tokio::spawn(async move {
         b2.dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
@@ -1424,7 +1403,6 @@ async fn toggle_hotkey_allows_rapid_consecutive_fn_segments_while_previous_is_pr
     .await
     .expect("segment 2 must release capture immediately");
 
-    // Release segment 1 and verify both segments finish cleanly.
     release_first.add_permits(1);
     let res1 = tokio::time::timeout(std::time::Duration::from_secs(2), stop1)
         .await

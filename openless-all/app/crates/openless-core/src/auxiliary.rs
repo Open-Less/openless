@@ -1,8 +1,4 @@
 //! Shared use-cases for operating on previously captured text or audio.
-//!
-//! Hosts own file selection and optional foreground-application capture. The
-//! core owns style selection, immutable provider snapshots, cancellation and
-//! attribution so Tauri and egui cannot drift in their business behaviour.
 
 use std::sync::Arc;
 
@@ -422,8 +418,6 @@ async fn retranscribe_segment(
     let mut guard =
         RetranscriptionCancelGuard::new(Arc::clone(&session), Arc::clone(&service.task_spawner));
     if pace_replay {
-        // The realtime endpoint expects audio over time, including when
-        // playback is sourced from an archived recording.
         let mut chunks = pcm.chunks(crate::asr::volcengine::TARGET_AUDIO_CHUNK_BYTES);
         if let Some(first) = chunks.next() {
             session.consume_pcm_chunk(first);

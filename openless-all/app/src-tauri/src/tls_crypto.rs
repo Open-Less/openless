@@ -1,6 +1,4 @@
 pub(crate) fn install_tls_crypto_provider() {
-    // Select the process provider before any HTTP or WebSocket client is built,
-    // including on mobile. Repeated installation leaves the existing default intact.
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 

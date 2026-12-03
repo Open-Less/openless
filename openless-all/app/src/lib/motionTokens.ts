@@ -360,7 +360,6 @@ export function syncMotionCssVars(tokens = currentTokens) {
 
   const vars: Record<string, string> = {
     '--ol-m-playback-rate': String(tokens.playbackRate),
-    // 2a Menu / dropdown / popover
     '--ol-m-menu-squash': String(tokens.menu.squash),
     '--ol-m-menu-cross': String(tokens.menu.crossScale),
     '--ol-m-menu-offset': `${tokens.menu.offset}px`,
@@ -368,7 +367,6 @@ export function syncMotionCssVars(tokens = currentTokens) {
     '--ol-m-menu-opacity': s(tokens.menu.opacityMs, 'menu'),
     '--ol-m-menu-exit': s(tokens.menu.exitMs, 'menu'),
     '--ol-m-menu-curve': `cubic-bezier(0.2, ${tokens.menu.bounceY1}, 0.35, 1)`,
-    // 2b Submenu
     '--ol-m-submenu-squash': String(tokens.submenu.squash),
     '--ol-m-submenu-cross': String(tokens.submenu.crossScale),
     '--ol-m-submenu-offset': `${tokens.submenu.offset}px`,
@@ -376,7 +374,6 @@ export function syncMotionCssVars(tokens = currentTokens) {
     '--ol-m-submenu-opacity': s(tokens.submenu.opacityMs, 'submenu'),
     '--ol-m-submenu-exit': s(tokens.submenu.exitMs, 'submenu'),
     '--ol-m-submenu-curve': `cubic-bezier(0.2, ${tokens.submenu.bounceY1}, 0.35, 1)`,
-    // 2c Centred panel
     '--ol-m-panel-scale': String(tokens.panel.startScale),
     '--ol-m-panel-offset': `${tokens.panel.offsetY}px`,
     '--ol-m-panel-duration': s(tokens.panel.durationMs, 'panel'),
@@ -385,7 +382,6 @@ export function syncMotionCssVars(tokens = currentTokens) {
     '--ol-m-panel-spring': supportsCssLinearEasing()
       ? panelSpring.linear
       : 'cubic-bezier(0.18, 1.32, 0.32, 1)',
-    // 2e Toolbar
     '--ol-m-toolbar-opacity': s(tokens.toolbar.surfaceOpacityMs, 'toolbar'),
     '--ol-m-toolbar-transform': s(tokens.toolbar.surfaceTransformMs, 'toolbar'),
     '--ol-m-toolbar-material': s(tokens.toolbar.materialMs, 'toolbar'),
@@ -395,37 +391,30 @@ export function syncMotionCssVars(tokens = currentTokens) {
     '--ol-m-toolbar-button-duration': s(tokens.toolbar.buttonDurationMs, 'toolbar'),
     '--ol-m-toolbar-slide': `${tokens.toolbar.slidePx}px`,
     '--ol-m-toolbar-exit': s(tokens.toolbar.exitMs, 'toolbar'),
-    // 2f Tooltip
     '--ol-m-tooltip-duration': s(tokens.tooltip.durationMs, 'tooltip'),
     '--ol-m-tooltip-opacity': s(tokens.tooltip.opacityMs, 'tooltip'),
     '--ol-m-tooltip-offset': `${tokens.tooltip.offset}px`,
     '--ol-m-tooltip-scale': String(tokens.tooltip.startScale),
     '--ol-m-tooltip-exit': s(tokens.tooltip.exitMs, 'tooltip'),
-    // 2g Accordion
     '--ol-m-accordion-duration': s(tokens.accordion.durationMs, 'accordion'),
     '--ol-m-accordion-collapse': s(tokens.accordion.collapseMs, 'accordion'),
     '--ol-m-accordion-offset': `${tokens.accordion.offset}px`,
     '--ol-m-accordion-content-delay': s(tokens.accordion.contentDelayMs, 'accordion'),
-    // 2h List / Grid
     '--ol-m-list-duration': s(tokens.list.durationMs, 'list'),
     '--ol-m-list-offset': `${tokens.list.offset}px`,
     '--ol-m-list-stagger': s(tokens.list.staggerMs, 'list'),
-    // 2i Toast
     '--ol-m-toast-offset': `${tokens.toast.offset}px`,
     '--ol-m-toast-scale': String(tokens.toast.startScale),
     '--ol-m-toast-duration': s(toastSpring.durationMs, 'toast'),
     '--ol-m-toast-exit': s(tokens.toast.exitMs, 'toast'),
     '--ol-m-toast-spring': supportsCssLinearEasing() ? toastSpring.linear : 'cubic-bezier(0.22, 1, 0.36, 1)',
-    // 2j Page / Tab / Sheet / Drawer
     '--ol-m-page-duration': s(tokens.page.durationMs, 'page'),
     '--ol-m-page-opacity': s(tokens.page.opacityMs, 'page'),
     '--ol-m-page-exit': s(tokens.page.exitMs, 'page'),
     '--ol-m-page-offset': `${tokens.page.offset}px`,
-    // 1d Backdrop recession
     '--ol-m-backdrop-scale': String(tokens.backdrop.scale),
     '--ol-m-backdrop-blur': `${tokens.backdrop.blurPx}px`,
     '--ol-m-backdrop-duration': `${Math.round(tokens.backdrop.durationMs / tokens.playbackRate)}ms`,
-    // 1e Container-first content lag
     '--ol-m-content-lag': `${Math.round(25 / tokens.playbackRate)}ms`,
   };
 
@@ -491,7 +480,6 @@ export function markShortcutTrigger(now = performance.now()) {
 export function shouldSkipDelayedEntrance(now = performance.now(), tokens = currentTokens): boolean {
   if (!lastShortcutAt) return false;
   const elapsed = now - lastShortcutAt;
-  // Reset once consumed so unrelated later pointer opens are unaffected.
   lastShortcutAt = 0;
   return elapsed > tokens.panel.skipAfterMs && elapsed < 4000;
 }

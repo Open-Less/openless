@@ -81,7 +81,6 @@ function evaluateCfgTri(expression, targetOs) {
   }
   const osMatch = /^target_os\s*=\s*"([^"]+)"$/.exec(body);
   if (osMatch) return osMatch[1] === targetOs;
-  // Unknown cfg predicate (e.g., target_arch or feature): propagate unknown so `not(...)` stays conservative.
   return 'unknown';
 }
 
@@ -139,7 +138,6 @@ function parseCargoPackageAndPathDeps(manifestRelPath, repoRoot) {
       targetGuard = targetMatch[1] || targetMatch[2] || targetMatch[3] || null;
     }
 
-    // Handle inline table spanning multiple lines if needed
     let combined = line;
     if (combined.includes('{') && !combined.includes('}')) {
       while (i + 1 < lines.length && !combined.includes('}')) {
@@ -361,7 +359,6 @@ export function classifyFileImpact(rawFile, graph) {
   }
 
   if (reached.size === 0) {
-    // Unknown file: fail-open conservatively so required checks are never silently skipped.
     return new Set([...ALL_CORE_AREAS, 'android_emulator']);
   }
   return reached;
@@ -406,7 +403,6 @@ export function computeImpact({
   const desktopOnly = labelSet.has('ci:desktop-only');
   const validateLinux = labelSet.has('ci:validate-linux');
 
-  // Explicit single-platform override (e.g. workflow_dispatch platform=macos)
   if (platformFilter && platformFilter !== 'auto' && platformFilter !== 'all') {
     const selected = new Set(
       platformFilter
@@ -438,7 +434,6 @@ export function computeImpact({
 
   const files = changedFiles ?? (platformFilter === 'all' ? null : resolveChangedFiles(baseRef, repoRoot));
   if (!files) {
-    // Full run (push to main/beta, manual platform=all, or unreadable diff -> fail-open)
     return {
       mode: 'full',
       files: [],

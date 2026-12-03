@@ -29,8 +29,6 @@ final class OpenLessUITests: XCTestCase {
   }
   private func capture(_ app: XCUIApplication, name: String) {
     XCTAssertTrue(app.wait(for: .runningForeground, timeout: 3))
-    // App-scoped screenshots in the iOS 27 simulator can be cropped using
-    // stale portrait bounds after rotation. Capture the actual display.
     let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
     attachment.name = name
     attachment.lifetime = .keepAlways
@@ -38,8 +36,6 @@ final class OpenLessUITests: XCTestCase {
   }
   private func expectValue(_ value: String, on element: XCUIElement) {
     let update = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: element)
-    // Host text and keyboard actions cross process boundaries. This verifies
-    // the eventual edit, not simulator responsiveness under competing builds.
     XCTAssertEqual(XCTWaiter.wait(for: [update], timeout: 30), .completed, element.debugDescription)
   }
   private func typePinyin(_ text: String, in app: XCUIApplication, startingWith prefix: String = "") {
@@ -84,12 +80,7 @@ final class OpenLessUITests: XCTestCase {
   }
   private func selectOpenLess(_ app: XCUIApplication) {
     if keyboardModeEntry(in: app).waitForExistence(timeout: 3) { return }
-    // iOS can cycle only recently used keyboards on a short tap. Prefer the
-    // explicit input-method menu; retain cycling for runtimes that dismiss the
-    // menu when a synthetic long press lifts.
     for _ in 0..<6 {
-      // Fresh simulators show either the QuickPath or keyboard-switching
-      // tutorial. The latter may stay English even in a Chinese test run.
       let tutorial = app.staticTexts.matching(NSPredicate(format:
         "label IN %@", ["滑动手指将字母拼成词以快速键入。", "Quickly Change Keyboards",
                        "快速切换键盘", "Slide your finger across the letters to type."])).firstMatch
@@ -144,8 +135,6 @@ final class OpenLessUITests: XCTestCase {
         XCTAssertTrue(destination.exists, settings.debugDescription)
       }
     }
-    // The freshly installed extension first appears under the containing app's
-    // identifier. Wait for the actual extension row before opening its settings.
     let keyboard = settings.cells["app.openless.ios.keyboard"]
     if !keyboard.exists {
       let addPage = settings.navigationBars.matching(NSPredicate(format:
@@ -167,8 +156,6 @@ final class OpenLessUITests: XCTestCase {
         guard addPage.exists else { break }
       }
     }
-    // Normalize persisted simulator preferences, not a physical device. A
-    // previous manual run must not silently turn this into a Full Access test.
     XCTAssertTrue(keyboard.waitForExistence(timeout: 8), settings.debugDescription)
     let ready = XCTNSPredicateExpectation(
       predicate: NSPredicate(format: "hittable == true AND enabled == true"), object: keyboard)
@@ -177,14 +164,11 @@ final class OpenLessUITests: XCTestCase {
     for _ in 0..<3 {
       keyboard.tap()
       if access.waitForExistence(timeout: 8) { break }
-      // A freshly registered extension can leave Preferences on this list
-      // after the first tap. Retry only this idempotent navigation, never input.
       guard add.exists, keyboard.exists, keyboard.isHittable else { break }
     }
     XCTAssertTrue(access.exists, settings.debugDescription)
     let desiredAccess = fullAccess ? "1" : "0"
     if access.value as? String != desiredAccess {
-      // Prefer the nested switch over the enclosing accessibility row.
       if let toggle = settings.switches.allElementsBoundByIndex.first(where: { $0.frame.width < 100 && $0.isHittable }) {
         toggle.tap()
       } else { access.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
@@ -429,7 +413,6 @@ final class OpenLessUITests: XCTestCase {
     verifyKeyboardStylesAndComposition(in: app)
   }
 
-  /// For a dedicated QA device whose real keyboard/Full Access setup was already verified.
   func testKeyboardStylesAndCompositionWithInstalledKeyboard() {
     verifyKeyboardStylesAndComposition(in: launch())
   }
@@ -528,7 +511,6 @@ final class OpenLessUITests: XCTestCase {
     app.buttons["keyboardSpace"].tap()
     selectKeyboardMode("keyboardModePinyin", in: app)
     for _ in 0..<5 {
-      // Reopening honors voice-first preferences; enter typing before dismissing.
       selectKeyboardMode("keyboardModePinyin", in: app)
       app.buttons["收起键盘"].tap()
       editor.tap()
@@ -539,8 +521,6 @@ final class OpenLessUITests: XCTestCase {
       }
     }
     let systemDictation = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS %@", "dictat", "听写"))
-    // iOS can retain a disabled, visually hidden dictation element in AX.
-    // Its count is not a visibility test; also retain the full-screen proof.
     for button in systemDictation.allElementsBoundByIndex {
       XCTAssertFalse(button.isHittable, app.debugDescription)
       XCTAssertFalse(button.isEnabled)
@@ -659,8 +639,6 @@ final class OpenLessUITests: XCTestCase {
     XCTAssertTrue(app.buttons["keyboardModeVoice"].waitForExistence(timeout: 5))
   }
 
-  /// Synthetic service responses exercise real extension touches and durable delivery.
-  /// Serve Tests/Fixtures/voice-gesture.html on loopback and open it in the system browser.
   func testHeldVoiceLifecycleAcrossInputTranslationSendAndCancel() throws {
     #if !targetEnvironment(simulator)
     throw XCTSkip("The protocol fixture is restricted to the dedicated simulator.")
@@ -884,7 +862,6 @@ final class OpenLessUITests: XCTestCase {
     let editor = openEditor(app)
     selectOpenLess(app)
     selectKeyboardMode("keyboardModeEnglish", in: app)
-    // Consecutive identical/adjacent keys must produce one character per tap.
     for key in "ssddqwwe" { app.buttons["keyboardKey-" + String(key)].tap() }
     let typed = editor.value as? String ?? ""
     XCTAssertEqual(typed.lowercased(), "ssddqwwe")
@@ -969,7 +946,6 @@ final class OpenLessUITests: XCTestCase {
     app.buttons["keyboardKey-c"].tap()
     let space = app.buttons["keyboardSpace"]
     let start = space.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-    // KeyboardKit's standard long-press delay is 0.5s, not the old custom 0.35s.
     start.press(forDuration: 0.65, thenDragTo: start.withOffset(CGVector(dx: -32, dy: 0)))
     app.buttons["keyboardKey-x"].tap()
     let text = editor.value as? String ?? ""
@@ -1148,8 +1124,6 @@ final class OpenLessUITests: XCTestCase {
     capture(app, name: "settings-search-results")
   }
 
-  /// Synthetic completed transcript, real shared mailbox and real keyboard.
-  /// No test-only behavior is compiled into the application or extension.
   func testReturnedVoiceAutomaticallyInsertsIntoCurrentInputExactlyOnce() throws {
     try verifyAutomaticInsertion(install: true)
   }
@@ -1164,8 +1138,6 @@ final class OpenLessUITests: XCTestCase {
     }
     main.terminate()
     let app = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-    // Xcode may reinstall the extension while Safari retains a remote keyboard
-    // view from the previous run. Start a fresh host connection for this test.
     app.terminate()
     app.activate()
     let editor = app.textViews["Routing test input"]
@@ -1173,9 +1145,6 @@ final class OpenLessUITests: XCTestCase {
     app.buttons["Place test cursor"].tap()
     XCTAssertTrue(app.staticTexts["Cursor: 7-7"].waitForExistence(timeout: 5))
     selectOpenLess(app)
-    // XCTest's prebuilt Simulator runner does not inherit the test bundle's
-    // simulated App Group entitlement. The harness supplies the installed
-    // application's real shared-container path via simctl for this fixture.
     let group: URL
     #if targetEnvironment(simulator)
     if let path = ProcessInfo.processInfo.environment["OPENLESS_TEST_SHARED_CONTAINER"], !path.isEmpty {
@@ -1227,19 +1196,12 @@ final class OpenLessUITests: XCTestCase {
     capture(app, name: "voice-result-waits-for-input-and-inserts-on-reattach")
   }
 
-  /// Real keyboard -> cold host -> automatic capture -> original Safari field.
-  /// The local textarea fixture is served at localhost:8765 with microphone
-  /// permission granted on this test simulator before launch.
   func testKeyboardColdVoiceAutomaticallyReturnsAndKeepsInputPosition() {
     verifyColdVoiceReturn(install: true)
   }
   func testColdVoiceReturnWithInstalledKeyboard() {
     verifyColdVoiceReturn(install: false)
   }
-  /// Requires the installed OpenLess keyboard with Full Access, microphone
-  /// permission and prepared ASR assets. Safari must already display the real
-  /// localhost:8765 textarea fixture. No application/extension test hooks are used.
-  /// Simulator runners without App Group access also need OPENLESS_TEST_SHARED_CONTAINER.
   func testKeyboardVoiceSurvivesDismissalAndReopening() {
     executionTimeAllowance = 300
     let app = launch()
@@ -1249,8 +1211,6 @@ final class OpenLessUITests: XCTestCase {
     XCTAssertTrue(prepare.waitForExistence(timeout: 15))
     let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: prepare)
     XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 20), .completed)
-    // Preparation arms the independent output session without starting capture.
-    // All recordings below originate in the real Safari keyboard extension.
     prepare.tap()
     let session = app.buttons["toggleKeyboardVoice"]
     XCTAssertTrue(session.waitForExistence(timeout: 60), app.debugDescription)
@@ -1259,14 +1219,11 @@ final class OpenLessUITests: XCTestCase {
     capture(app, name: "keyboard-reopening-output-session-armed")
 
     let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-    // Discard a remote keyboard view retained across an extension reinstall.
     safari.terminate()
     safari.activate()
     XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 10))
     let editor = safari.textViews["Routing test input"]
     XCTAssertTrue(editor.waitForExistence(timeout: 15), safari.debugDescription)
-    // Safari can restore DOM focus without presenting the software keyboard.
-    // A real field tap establishes UIKit focus before positioning the caret.
     editor.tap()
     safari.buttons["Place test cursor"].tap()
     XCTAssertTrue(safari.staticTexts["Cursor: 7-7"].waitForExistence(timeout: 5), safari.debugDescription)
@@ -1303,8 +1260,6 @@ final class OpenLessUITests: XCTestCase {
       XCTFail("The cold recording must publish a real shared session.")
       return
     }
-    // The remote keyboard can receive real PCM and update its label before the
-    // foreground return animation finishes. Require the completed handoff too.
     var handoffStates: [String] = []
     let returned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
       let sourceState = safari.state
@@ -1344,7 +1299,6 @@ final class OpenLessUITests: XCTestCase {
     }
     let idle = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "点击说话"), object: speak)
     XCTAssertEqual(XCTWaiter.wait(for: [idle], timeout: 20), .completed)
-    // Do not tap the textarea again: typing must use the preserved caret.
     selectKeyboardMode("keyboardModeEnglish", in: safari)
     safari.buttons["keyboardKey-x"].tap()
     expectValue("prefix xsuffix", on: editor)
@@ -1449,8 +1403,6 @@ final class OpenLessUITests: XCTestCase {
       dismissKeyboard()
       waitWhileHidden(seconds)
       reopenKeyboard()
-      // Tap immediately after reattachment; readiness must be recovered by the
-      // explicit request even when the displayed snapshot has not caught up.
       let session = try startWarmRecording("keyboard-recording-after-hidden-\(seconds)s")
       XCTAssertNotEqual(session, lastSession)
       lastSession = session
@@ -1458,8 +1410,6 @@ final class OpenLessUITests: XCTestCase {
       waitFor("点击说话")
     }
 
-    // This direct keyboard session must stop when its input destination hides.
-    // Read only the real published state; never synthesize recognition output.
     let hiddenSession = try startWarmRecording("keyboard-recording-before-dismissal")
     dismissKeyboard()
     let stopDeadline = ProcessInfo.processInfo.systemUptime + 30
@@ -1478,16 +1428,12 @@ final class OpenLessUITests: XCTestCase {
     XCTAssertTrue(stopped, "Dismissing a direct keyboard recording must stop microphone capture.")
     capture(safari, name: "keyboard-hidden-after-capture-stopped")
     reopenKeyboard()
-    // The previous ASR request may still be processing. A new tap waits for it
-    // without a foreground handoff, then starts a distinct real recording.
     let resumedSession = try startWarmRecording("keyboard-recording-after-active-dismissal")
     XCTAssertNotEqual(resumedSession, hiddenSession)
     safari.buttons["取消录音"].tap()
     waitFor("点击说话")
   }
 
-  /// Uses the existing simulator's enabled keyboard/mic grant and the local
-  /// textarea fixture served at localhost:8765. No settings are reset.
   func testKeyboardVoiceStartsTwiceWithoutForegroundJump() {
     let app = launch()
     app.tabBars["primaryDock"].buttons["概览"].tap()
@@ -1541,7 +1487,6 @@ final class OpenLessUITests: XCTestCase {
 }
 
 #if targetEnvironment(simulator)
-/// A protocol peer confined to tests; it never accesses a microphone or a model.
 private final class HeldVoiceFixtureHost: @unchecked Sendable {
   private let mailbox: Mailbox
   private let queue = DispatchQueue(label: "OpenLess.HeldVoiceFixture")

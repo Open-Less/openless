@@ -19,7 +19,6 @@ export interface RemoteInputStartError {
 }
 
 export function listenRemoteInputStatusChanges(onChange: () => void): Promise<() => void> {
-  // Pairing details belong to the explicit status snapshot, not the broadcast.
   return listenTauriEvent('remote-input:running', onChange);
 }
 

@@ -6,11 +6,7 @@ import { toUserFacingError } from '../../lib/userFacingError';
 import { errorMessage } from './presentation';
 import { audioBytes } from './audio';
 
-/** Rendered when session.hasAudioRecording is true: loading is triggered by the detail action
- *  menu, and once bytes arrive it switches to native audio controls. The Blob URL is revoked on
- *  unmount to avoid leaks.
- *  `onMissing` fires when the backend returns 'recording not found' (wav pruned), letting the
- *  parent hide the button for good so the user stops hitting the same error. */
+/** Lazy-loads a session WAV into a Blob URL for native audio playback. */
 export function AudioRecordingPlayer({
   sessionId,
   onMissing,
@@ -30,7 +26,6 @@ export function AudioRecordingPlayer({
   const blobUrlRef = useRef<string | null>(null);
   const initialPlayRequestRef = useRef(playRequest);
 
-  // Revoke the Blob URL on unmount to avoid a memory leak.
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -58,7 +53,6 @@ export function AudioRecordingPlayer({
     try {
       const dataUrl = await readAudioRecording(sessionId);
       if (!mountedRef.current) return;
-      // A Blob URL works in WebKit WebViews where data URLs can decode with zero duration.
       const blob = new Blob([audioBytes(dataUrl)], { type: 'audio/wav' });
       const url = URL.createObjectURL(blob);
       if (!mountedRef.current) {
@@ -85,9 +79,6 @@ export function AudioRecordingPlayer({
   }, [onLoadingChange, onMissing, sessionId]);
 
   useEffect(() => {
-    // A newly mounted player may receive an old global counter while the user
-    // switches history entries. Only a request created after this instance
-    // mounted is allowed to trigger loading/autoplay.
     if (playRequest <= initialPlayRequestRef.current) return;
     void load();
   }, [load, playRequest]);

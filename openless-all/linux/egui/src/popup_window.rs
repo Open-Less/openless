@@ -1,43 +1,8 @@
-//! Overlay placement for the popup processes: bottom-centre, never take focus.
-//!
-//! The recording capsule is a pure overlay: it shows the recording state and
-//! offers cancel / confirm, but it must **never** take the keyboard — the user
-//! is dictating into *another* window, and stealing focus there would send the
-//! insert to the wrong place. Tauri gets exactly this guarantee on macOS from
-//! `NSWindow::orderFrontRegardless` ("visible but not the key window", see
-//! the Tauri host's `show_qa_window`). Wayland's xdg-shell offers
-//! neither an absolute position nor a focus opt-out, so this X11 path is used
-//! only in a native X11 session, where:
-//!
-//! * `WM_HINTS.input = False` makes the window manager never assign focus
-//!   (pointer clicks still reach the pill's ✕ / ✓ buttons),
-//! * `_NET_WM_WINDOW_TYPE_UTILITY` keeps KWin from applying its OSD-style
-//!   placement to the pill (the notification look is asked for explicitly with
-//!   `_NET_WM_STATE_ABOVE` + `SKIP_TASKBAR` instead), and
-//! * an explicit `ConfigureWindow` places it at the bottom centre of the work
-//!   area, with the ICCCM `USPosition` hint so the manager keeps those
-//!   coordinates, mirroring the Tauri host's
-//!   `position_capsule_bottom_center_with_style`.
-//!
-//! The focus is only taken back when `_NET_ACTIVE_WINDOW` really is the pill:
-//! re-reading it after the move keeps the overlay from yanking the keyboard
-//! away from whatever window the user moved on to.
-//!
-//! The maths lives in [`OverlayEnvironment`] so it is unit-testable, and every
-//! X11 mutation goes through the [`OverlayX11`] trait so the request sequence
-//! can be asserted without an X server.
+//! X11 overlay placement for popup processes (bottom-centre, non-focusing).
 
-/// Tauri's 460×180 Siri canvas plus the 40px raw-transcript rail and 8px gap.
-/// Classic/Typeless still paint at the bottom; phases never resize the host.
 pub const CAPSULE_WINDOW_SIZE: (u32, u32) = (460, 228);
-/// Gap between the capsule pill and the bottom of the work area — Tauri's
-/// `EDGE_GAP` for the classic / siri capsule styles.
 pub const CAPSULE_BOTTOM_GAP: i32 = 12;
-/// Selection-ask panel size (the chat panel) — Tauri `qa` window is 420×540.
 pub const QA_WINDOW_SIZE: (u32, u32) = (420, 540);
-// 旧的独立润色预览窗口（Tauri `selection-polish-preview` 640×440 / min 480×320）
-// 连同 `PREVIEW_WINDOW_SIZE`、`PREVIEW_MIN_SIZE` 一起下线，Tauri 侧的独立窗口也已
-// 删除：润色结果现在由选区助手面板（420×540）承载，见 `HostToPopup::PolishPreview`。
 
 /// Window size for one popup kind, in X11 pixels.
 pub fn popup_size(kind: crate::popup::PopupKind) -> (u32, u32) {
@@ -48,15 +13,7 @@ pub fn popup_size(kind: crate::popup::PopupKind) -> (u32, u32) {
     }
 }
 
-/// Where one popup is placed inside the work area.
-///
-/// The capsule hugs the bottom edge, centred: it is the transient overlay the
-/// eyes track while dictating, and Tauri's `position_capsule_bottom_center_*`
-/// puts it there too. The selection-ask panel and the polish preview are
-/// **centred** instead of stacked above the pill — Tauri shows both as centred
-/// cards, and stacking would overlap: a 520px panel sitting 50px above the
-/// work-area bottom runs into the 100px capsule strip that starts 112px above
-/// it.
+/// Returns the `(x, y)` placement coordinates for a popup within the work area.
 pub fn popup_position(
     environment: &OverlayEnvironment,
     kind: crate::popup::PopupKind,
@@ -86,32 +43,26 @@ impl X11Rect {
     }
 }
 
-/// Tauri `bottom_center_position`: centre horizontally, sit `bottom_gap` above
-/// the bottom edge, then pull the window back inside `area` if it overflows.
+/// Places `window` bottom-centred inside `area` with `bottom_gap`, clamped to `area`.
 pub fn bottom_center(area: X11Rect, window: (u32, u32), bottom_gap: i32) -> (i32, i32) {
     let x = area.x + (area.width.saturating_sub(window.0) / 2) as i32;
     let y = area.y + (area.height as i32 - bottom_gap - window.1 as i32).max(0);
     clamp_to_area(x, y, window, area)
 }
 
-/// Tauri `clamp_to_monitor`: keep the whole window inside `area`, tolerating an
-/// area that is smaller than the window.
 pub fn clamp_to_area(x: i32, y: i32, window: (u32, u32), area: X11Rect) -> (i32, i32) {
     let max_x = (area.x + area.width as i32 - window.0 as i32).max(area.x);
     let max_y = (area.y + area.height as i32 - window.1 as i32).max(area.y);
     (x.clamp(area.x, max_x), y.clamp(area.y, max_y))
 }
 
-/// Centre the window in `area` (both axes), then pull it back inside.
 pub fn centered(area: X11Rect, window: (u32, u32)) -> (i32, i32) {
     let x = area.x + (area.width.saturating_sub(window.0) / 2) as i32;
     let y = area.y + (area.height.saturating_sub(window.1) / 2) as i32;
     clamp_to_area(x, y, window, area)
 }
 
-/// Search the monitor list for the one holding `point` (Tauri follows the
-/// pointer on macOS and the foreground window on Windows; on X11 the pointer is
-/// what we can read before we map our own window).
+/// Finds the monitor rectangle containing `point`.
 pub fn monitor_containing(monitors: &[X11Rect], point: Option<(i32, i32)>) -> Option<X11Rect> {
     let point = point?;
     monitors
@@ -120,16 +71,13 @@ pub fn monitor_containing(monitors: &[X11Rect], point: Option<(i32, i32)>) -> Op
         .find(|monitor| monitor.contains(point))
 }
 
-/// Everything read from X11 *before* the popup maps its own window: the work
-/// area (taskbar excluded), the monitor list, the pointer position and whoever
-/// held the focus at the time.
+/// X11 work area, monitors, pointer position, and active window captured before mapping.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OverlayEnvironment {
     pub work_area: Option<X11Rect>,
     pub monitors: Vec<X11Rect>,
     pub cursor: Option<(i32, i32)>,
-    /// `_NET_ACTIVE_WINDOW` before the popup appeared, used to put the focus
-    /// back if the compositor handed it to us anyway.
+    /// `_NET_ACTIVE_WINDOW` captured before the popup appeared.
     pub active_window: Option<u32>,
 }
 
@@ -140,9 +88,6 @@ impl OverlayEnvironment {
         let monitor = monitor_containing(&self.monitors, self.cursor)
             .or(self.work_area)
             .or_else(|| self.monitors.first().copied())?;
-        // `_NET_WORKAREA` is a single rectangle for the whole virtual desktop;
-        // intersect it with the chosen monitor so the pill lands on the screen
-        // the user is looking at, still above the taskbar.
         match self.work_area {
             Some(work) => Some(intersect(work, monitor).unwrap_or(monitor)),
             None => Some(monitor),
@@ -154,13 +99,11 @@ impl OverlayEnvironment {
             .map(|area| bottom_center(area, window, bottom_gap))
     }
 
-    /// Centre `window` in the same area `position_for` uses.
     pub fn centred_for(&self, window: (u32, u32)) -> Option<(i32, i32)> {
         self.placement_area().map(|area| centered(area, window))
     }
 }
 
-/// Intersection of two rectangles, `None` when they do not overlap.
 pub fn intersect(a: X11Rect, b: X11Rect) -> Option<X11Rect> {
     let left = a.x.max(b.x);
     let top = a.y.max(b.y);
@@ -177,15 +120,10 @@ pub fn intersect(a: X11Rect, b: X11Rect) -> Option<X11Rect> {
     })
 }
 
-/// How the overlay window was identified in the X11 tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowMatch {
-    /// `_NET_WM_PID` matched our own pid — the reliable path.
     Pid,
-    /// Fallback: a window publishing no `_NET_WM_PID` whose `WM_CLASS`
-    /// mentions OpenLess.
     Class,
-    /// Fallback: same, matched on `_NET_WM_NAME` / `WM_NAME`.
     Name,
 }
 
@@ -199,7 +137,6 @@ impl WindowMatch {
     }
 }
 
-/// One window found in the X11 tree, with the properties the selector needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowCandidate {
     pub window: u32,
@@ -208,17 +145,7 @@ pub struct WindowCandidate {
     pub name: Option<String>,
 }
 
-/// Pick our own popup window out of the tree.
-///
-/// `_NET_WM_PID` is authoritative, but the window manager is free to keep it
-/// off the client window (or the client may not have published it yet when the
-/// pre-map pass runs), so `WM_CLASS` / `_NET_WM_NAME` are the documented
-/// fallbacks.
-///
-/// The fallback deliberately only looks at windows that carry **no**
-/// `_NET_WM_PID` at all: in an X11 session the *main* OpenLess window is also
-/// called "OpenLess" and does publish a pid, so restricting the fallback keeps
-/// the overlay from ever grabbing the main window.
+/// Selects our popup window from `candidates` by `_NET_WM_PID`, then `WM_CLASS`/`_NET_WM_NAME`.
 pub fn select_overlay_window(
     candidates: &[WindowCandidate],
     pid: u32,
@@ -240,8 +167,6 @@ pub fn select_overlay_window(
             .as_deref()
             .is_some_and(|class| class.to_ascii_lowercase().contains("openless"))
     })
-    // The popup is created after every other OpenLess window, and the tree
-    // lists children in creation order, so the last match is ours.
     {
         return Some((candidate.window, WindowMatch::Class));
     }
@@ -256,39 +181,28 @@ pub fn select_overlay_window(
     None
 }
 
-/// The X11 mutations the overlay needs. Split out so the whole placement
-/// sequence can be driven by a recording fake in tests.
+/// X11 window mutations needed for overlay placement.
 pub trait OverlayX11 {
-    /// Find our own window: `_NET_WM_PID` first, then the class / name
-    /// fallbacks, reporting which strategy matched.
     fn find_own_window(&mut self, pid: u32) -> Result<Option<(u32, WindowMatch)>, String>;
-    /// `WM_HINTS.input = False`: the window manager must never assign focus.
     fn set_never_focus(&mut self, window: u32) -> Result<(), String>;
     /// `_NET_WM_WINDOW_TYPE = _NET_WM_WINDOW_TYPE_UTILITY`.
     fn set_window_type(&mut self, window: u32) -> Result<(), String>;
-    /// ICCCM `WM_NORMAL_HINTS` with `USPosition`: the position was chosen by the
-    /// program, so the window manager must not re-place the window.
+    /// Sets ICCCM `WM_NORMAL_HINTS` with `USPosition`.
     fn mark_self_placed(&mut self, window: u32) -> Result<(), String>;
     /// `_NET_WM_STATE_ABOVE` + `_NET_WM_STATE_SKIP_TASKBAR`.
     fn set_overlay_states(&mut self, window: u32) -> Result<(), String>;
     fn move_window(&mut self, window: u32, position: (i32, i32)) -> Result<(), String>;
-    /// `_NET_ACTIVE_WINDOW` right now; `None` when the root has no value.
     fn active_window(&mut self) -> Result<Option<u32>, String>;
-    /// Hand the focus back to `window` (the one that had it before we mapped).
     fn restore_focus(&mut self, window: u32) -> Result<(), String>;
 }
 
-/// What [`place_overlay`] managed to do; the caller logs it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OverlayPlacement {
     pub window: Option<u32>,
-    /// How the window was identified (`pid` / `wm_class` / `wm_name`).
     pub matched: Option<WindowMatch>,
     pub moved_to: Option<(i32, i32)>,
-    /// The compositor had handed us the keyboard and we took it back.
     pub focus_was_stolen: bool,
     pub focus_restored: bool,
-    /// Non-fatal problems, in the order they happened.
     pub warnings: Vec<String>,
 }
 
@@ -298,9 +212,7 @@ impl OverlayPlacement {
     }
 }
 
-/// Place an interactive panel in the requested work area without changing its
-/// focus or taskbar policy. This is only a best-effort X11 post-map correction:
-/// Wayland clients cannot choose an xdg-toplevel position.
+/// Best-effort post-map X11 placement for an interactive panel without changing focus policy.
 pub fn place_panel(
     x11: &mut dyn OverlayX11,
     pid: u32,
@@ -344,12 +256,7 @@ pub fn place_panel(
     placement
 }
 
-/// Point the popup's own X11 window at the bottom centre of the work area and
-/// make sure it never holds the keyboard.
-///
-/// Best effort by design: the pill must still appear if any single step fails,
-/// so every failure is collected into [`OverlayPlacement::warnings`] instead of
-/// aborting.
+/// Places the popup X11 window bottom-centred in the work area and prevents keyboard focus.
 pub fn place_overlay(
     x11: &mut dyn OverlayX11,
     pid: u32,
@@ -406,9 +313,6 @@ pub fn place_overlay(
             .push("no usable work area or monitor".to_string());
     }
 
-    // Only fight the compositor when it really handed us the keyboard: read
-    // `_NET_ACTIVE_WINDOW` again and check it is *our* window before taking the
-    // focus away from whatever the user is actually looking at now.
     if let Some(previous) = environment.active_window {
         if previous != window {
             match x11.active_window() {
@@ -424,8 +328,6 @@ pub fn place_overlay(
                             .push(format!("focus restore failed: {error}"));
                     }
                 },
-                // We never took the focus (the `input = False` hint did its job,
-                // or the user already moved on): leave the focus alone.
                 Ok(_) => {}
                 Err(error) => placement
                     .warnings
@@ -438,8 +340,7 @@ pub fn place_overlay(
 
 #[cfg(all(target_os = "linux", feature = "x11-overlay"))]
 mod x11 {
-    //! The real connection. Kept behind a feature so the default build never
-    //! links X11 (the same binary also runs under pure Wayland).
+    //! Live X11 `OverlayX11` implementation (behind the X11 feature flag).
     use super::{OverlayEnvironment, OverlayX11, X11Rect};
     use x11rb::connection::Connection;
     use x11rb::protocol::randr::ConnectionExt as _;
@@ -596,9 +497,7 @@ mod x11 {
     }
 
     impl X11Overlay {
-        /// Every window the overlay could plausibly be: the root's children and
-        /// one level deeper, because a window manager may have reparented the
-        /// client into a frame window.
+        /// Lists root children and immediate reparented subwindows as overlay candidates.
         fn own_candidates(&self) -> Result<Vec<super::WindowCandidate>, String> {
             let tree = self
                 .connection
@@ -623,8 +522,6 @@ mod x11 {
                 candidates.push(super::WindowCandidate {
                     window,
                     pid: self.pid_of(window)?,
-                    // Class / name are only read for the fallback path (see
-                    // `own_candidate_details`), so they stay empty here.
                     wm_class: None,
                     name: None,
                 });
@@ -632,7 +529,6 @@ mod x11 {
             Ok(candidates)
         }
 
-        /// `WM_CLASS` instance + class, or `_NET_WM_NAME` / `WM_NAME`.
         fn own_candidate_details(
             &self,
             candidates: &mut [super::WindowCandidate],
@@ -678,8 +574,7 @@ mod x11 {
         }
     }
 
-    /// `WM_CLASS` holds two NUL separated strings (instance, class); join them
-    /// so the selector can look for "openless" in either one.
+    /// Decodes NUL-separated `WM_CLASS` instance and class strings.
     pub(super) fn decode_strings(bytes: &[u8]) -> Option<String> {
         let joined = bytes
             .split(|byte| *byte == 0)
@@ -696,7 +591,6 @@ mod x11 {
             pid: u32,
         ) -> Result<Option<(u32, super::WindowMatch)>, String> {
             let mut candidates = self.own_candidates()?;
-            // Fast path: the pid is published, so no class / name round trips.
             if let Some((window, matched)) = super::select_overlay_window(&candidates, pid) {
                 log::debug!(
                     "capsule x11: window {window:#x} matched by {}",
@@ -704,7 +598,6 @@ mod x11 {
                 );
                 return Ok(Some((window, matched)));
             }
-            // Slow path: only the pid-less windows are of interest.
             self.own_candidate_details(&mut candidates)?;
             Ok(super::select_overlay_window(&candidates, pid))
         }
@@ -722,8 +615,8 @@ mod x11 {
                 .unwrap_or_default();
             hints.resize(9, 0);
             const INPUT_HINT: u32 = 1 << 0;
-            hints[0] |= INPUT_HINT; // flags
-            hints[1] = 0; // input = False
+            hints[0] |= INPUT_HINT;
+            hints[1] = 0;
             self.connection
                 .change_property32(
                     PropMode::REPLACE,
@@ -736,16 +629,7 @@ mod x11 {
             self.connection.flush().map_err(|e| e.to_string())
         }
 
-        /// `_NET_WM_WINDOW_TYPE_UTILITY`.
-        ///
-        /// UTILITY rather than NOTIFICATION: KWin treats NOTIFICATION as a
-        /// special OSD-style window and applies its own placement / stacking
-        /// policy to it, which would fight the explicit geometry we ask for.
-        /// A utility window is an ordinary window as far as placement goes (it
-        /// honours the client position), while the two properties we *do* want
-        /// to inherit from the notification look — never focus, never in the
-        /// taskbar, always above — are set explicitly through `WM_HINTS` and
-        /// `_NET_WM_STATE` instead of relying on the window type.
+        /// Sets `_NET_WM_WINDOW_TYPE` to `_NET_WM_WINDOW_TYPE_UTILITY`.
         fn set_window_type(&mut self, window: u32) -> Result<(), String> {
             let property = self.atom(b"_NET_WM_WINDOW_TYPE")?;
             let utility = self.atom(b"_NET_WM_WINDOW_TYPE_UTILITY")?;
@@ -761,9 +645,7 @@ mod x11 {
             self.connection.flush().map_err(|e| e.to_string())
         }
 
-        /// ICCCM `WM_NORMAL_HINTS`: flag the position as program-specified
-        /// (`USPosition` | `PPosition`) so the window manager keeps the
-        /// coordinates instead of running its own placement.
+        /// Sets ICCCM `WM_NORMAL_HINTS` `USPosition | PPosition` flags.
         fn mark_self_placed(&mut self, window: u32) -> Result<(), String> {
             let reply = self
                 .connection
@@ -826,9 +708,7 @@ mod x11 {
                 32,
                 window,
                 atom,
-                // source indication 2 = pager: the compositor may refuse to let
-                // a normal application move the focus around, but a pager
-                // request is the documented way to hand it back.
+                // Source indication 2 = pager.
                 [2, 0, 0, 0, 0],
             );
             self.connection
@@ -847,7 +727,6 @@ mod x11 {
 #[cfg(all(target_os = "linux", feature = "x11-overlay"))]
 pub use x11::X11Overlay;
 
-/// Whether the host has an X server (XWayland counts) for the capsule to use.
 pub fn x11_available(display: Option<&str>) -> bool {
     display.is_some_and(|value| !value.trim().is_empty())
 }
@@ -869,7 +748,6 @@ mod tests {
     #[test]
     fn bottom_center_centres_on_a_1080p_screen() {
         let area = monitor(0, 0, 1920, 1080);
-        // 1920 - 200 = 1720 / 2 = 860; 1080 - 12 - 100 = 968
         assert_eq!(bottom_center(area, (200, 100), 12), (860, 968));
     }
 
@@ -902,8 +780,6 @@ mod tests {
             cursor: Some((2500, 500)),
             ..Default::default()
         };
-        // The work area is the whole desktop; intersecting it with the right
-        // hand monitor keeps the pill on that screen.
         assert_eq!(
             environment.placement_area(),
             Some(monitor(1920, 0, 1920, 1080))
@@ -936,8 +812,6 @@ mod tests {
             environment.placement_area(),
             Some(monitor(0, 40, 1920, 1040))
         );
-        // A 40px taskbar at the top moves the work area's *top* edge only, so
-        // the pill keeps hugging the same bottom edge (1080 - 112).
         assert_eq!(environment.position_for((200, 100), 12), Some((860, 968)));
     }
 
@@ -955,7 +829,6 @@ mod tests {
         window: Option<u32>,
         matched: Option<WindowMatch>,
         fail_input: bool,
-        /// `_NET_ACTIVE_WINDOW` when the placement re-reads it after the move.
         current_active: Option<u32>,
         calls: Vec<String>,
     }
@@ -1017,7 +890,6 @@ mod tests {
         assert_eq!(popup_size(PopupKind::Qa), QA_WINDOW_SIZE);
     }
 
-    /// The capsule hugs the bottom edge of the work area, centred.
     #[test]
     fn popup_position_puts_the_capsule_at_the_bottom_centre() {
         assert_eq!(
@@ -1026,13 +898,8 @@ mod tests {
         );
     }
 
-    /// The panels are centred dialogs, and centring is what keeps them from
-    /// running into the capsule strip: a 540px panel 50px above the bottom edge
-    /// would start at y=490 and end at 1030, i.e. inside the pill's 968..1068.
     #[test]
     fn popup_position_centres_the_panels_clear_of_the_capsule() {
-        // 尺寸取自 Tauri：qa 420×540（润色结果已并入这个面板，不再有独立预览窗口），
-        // 居中于 1920×1080 工作区。
         assert_eq!(
             popup_position(&environment(), PopupKind::Qa),
             Some((750, 270))
@@ -1053,8 +920,6 @@ mod tests {
         }
     }
 
-    /// A work area smaller than the window keeps the window at its origin
-    /// instead of producing a negative position.
     #[test]
     fn popup_position_keeps_an_oversized_panel_inside_a_tiny_area() {
         let environment = OverlayEnvironment {
@@ -1070,9 +935,6 @@ mod tests {
         );
     }
 
-    /// A capsule that did take the keyboard: everything is asserted on one
-    /// request sequence, including the order (input hint + window type +
-    /// position hint before the EWMH states and the move).
     #[test]
     fn place_overlay_never_focuses_moves_and_restores_the_previous_window() {
         let mut x11 = FakeX11 {
@@ -1085,13 +947,13 @@ mod tests {
             x11.calls,
             vec![
                 "find(4242)",
-                "never_focus(42)", // 0x2a
+                "never_focus(42)",
                 "window_type(42)",
                 "self_placed(42)",
                 "states(42)",
                 "move(42,730,840)",
                 "active_window",
-                "focus(64)", // 0x40
+                "focus(64)",
             ]
         );
         assert_eq!(placement.window, Some(0x2a));
@@ -1157,8 +1019,6 @@ mod tests {
         assert!(!x11.calls.iter().any(|call| call.starts_with("focus(")));
     }
 
-    /// The `WM_HINTS.input = False` hint (or the user moving on) means the
-    /// focus never landed on us: the overlay must not yank it to a stale window.
     #[test]
     fn place_overlay_leaves_the_focus_alone_when_it_was_never_stolen() {
         let mut x11 = FakeX11 {
@@ -1220,8 +1080,6 @@ mod tests {
         );
     }
 
-    /// The main window is also called "OpenLess" but publishes a pid, so the
-    /// class / name fallback must never claim it.
     #[test]
     fn select_overlay_window_ignores_windows_owned_by_another_process() {
         let candidates = vec![
@@ -1270,12 +1128,10 @@ mod tests {
     #[cfg(all(target_os = "linux", feature = "x11-overlay"))]
     #[test]
     fn wm_class_is_decoded_into_a_searchable_string() {
-        // `WM_CLASS` is two NUL separated strings: instance + class.
         assert_eq!(
             super::x11::decode_strings(b"openless\0OpenLess\0").as_deref(),
             Some("openless OpenLess")
         );
-        // Some clients send only the class (or nothing at all).
         assert_eq!(
             super::x11::decode_strings(b"OpenLess\0").as_deref(),
             Some("OpenLess")

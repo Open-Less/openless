@@ -1,5 +1,4 @@
-//! Native repository adapter for encrypted sync.
-//! Complete logical restoration is protected by an encrypted crash journal.
+//! Native repository adapter for encrypted sync with crash-recovery journaling.
 
 mod capture;
 pub mod extensions;
@@ -108,9 +107,7 @@ impl CoreSyncStore {
         self.inner.device.clone()
     }
 
-    /// Latest wall-clock modification timestamp across synced local config/data
-    /// files (excluding local dictation history). Used to recommend whether the
-    /// local or cloud bundle is newer when resolving a conflict.
+    /// Latest modification timestamp across synced local files (excluding history).
     pub fn local_modified_at(&self) -> Option<String> {
         const SYNCED_FILES: &[&str] = &[
             "preferences.json",
@@ -179,7 +176,6 @@ impl CoreSyncStore {
         Ok(())
     }
 
-    /// Install a real, absolute Host effects adapter before allowing restores.
     pub fn bind_runtime_effects(
         &self,
         effects: Arc<dyn crate::config::RestoreRuntimeEffects>,
@@ -217,7 +213,6 @@ impl CoreSyncStore {
             .map_err(|_| DocumentError::CaptureFailed)
     }
 
-    /// Ordinary runtime starts must check this while holding Core's shared runtime lock.
     pub fn is_recovering(&self) -> bool {
         self.inner.restoring.load(Ordering::Acquire)
             || self.inner.gate.recovery_required().unwrap_or(true)
@@ -230,7 +225,6 @@ impl CoreSyncStore {
         }
     }
 
-    /// Local-only eligibility sample. Callers recheck this stamp after credential reads.
     pub(crate) fn setup_prompt_state(
         &self,
     ) -> DocumentResult<Option<(crate::shared_types::UserPreferences, (Revision, u64))>> {
@@ -282,9 +276,6 @@ impl CoreSyncStore {
         if !promote {
             return Ok(captured);
         }
-        // An older client kept these values encrypted instead of applying them.
-        // Reuse the normal preflight, journal, runtime fence and readback rather
-        // than copying them into native files outside the restore transaction.
         let context = RestoreContext {
             scope,
             operation_id: uuid::Uuid::new_v4().to_string(),
@@ -318,7 +309,6 @@ impl CoreSyncStore {
         let plan = crate::cloud_sync_e2ee_documents::prepare_sync_restore(desired, context)?
             .with_android_revision(android_revision);
         let store = self.clone();
-        // Detach only the owned, journalled operation: dropping an IPC waiter cannot cancel it.
         self.spawn_owned(async move {
             let _metadata = store.inner.metadata.lock().await;
             let _runtime = store.begin_runtime_restore()?;
@@ -363,8 +353,6 @@ impl CoreSyncStore {
             use crate::cloud_sync_e2ee_documents::JournalStore;
             let _metadata = store.inner.metadata.lock().await;
             let _runtime = store.begin_runtime_restore()?;
-            // Recovery needs the same real Host adapter before reading protected journals
-            // or prompting for keys; unsupported recovery must leave the pending bytes intact.
             store.runtime_effects()?;
             let journal = store.journal();
             for scope in scopes {
@@ -395,9 +383,7 @@ impl CoreSyncStore {
         .await
     }
 
-    /// Runs an owned operation on the host task spawner and awaits its outcome.
-    /// Dropping the awaiting caller cannot cancel the operation: the spawned
-    /// task owns the sender side of the channel.
+    /// Runs an operation on the host task spawner so caller drops do not cancel it.
     async fn spawn_owned<T, F>(&self, operation: F) -> DocumentResult<T>
     where
         T: Send + 'static,
@@ -446,7 +432,6 @@ impl CoreSyncStore {
     }
 
     async fn reconcile_native(&self, permit: &ExclusivePermit) -> DocumentResult<()> {
-        // No UI mirror or sync key is required to reconcile an interrupted ordinary save.
         let repo = &self.inner.repositories;
         repo.preferences
             .sync_snapshot(permit)
@@ -714,8 +699,6 @@ impl RestoreLease for NativeLease {
         Box::pin(async move {
             self.store
                 .restore_local_rollback_state(&value, &self.permit)?;
-            // Excluded local grants/mirrors are restored after the logical rollback.
-            // The Host must converge to that final target before the fence is released.
             self.store.apply_runtime_effects(&self.permit).await
         })
     }
@@ -863,7 +846,6 @@ impl CoreSyncStore {
         export_validated_bundle(&captured.documents, options)
     }
 
-    /// Inspecting a bundle is deliberately independent of the native stores.
     pub fn inspect_local_bundle(bytes: &[u8]) -> Result<BundleInspection, BundleError> {
         crate::local_migration_bundle::inspect_bundle(bytes)
     }
@@ -915,7 +897,6 @@ impl CoreSyncStore {
                 .documents()
                 .documents
                 .iter()
-                // The native restore materializes missing preferences and built-in styles.
                 .filter(|doc| {
                     !matches!(
                         doc.kind,
@@ -948,8 +929,7 @@ impl CoreSyncStore {
         })
     }
 
-    /// Apply a previously inspected bundle under the same crash-safe gate used by sync.
-    /// The synthetic scope is internal state only; it never appears in the user bundle.
+    /// Imports a previously inspected local bundle under the exclusive restore gate.
     pub async fn import_local_bundle(
         &self,
         bytes: &[u8],
@@ -1154,9 +1134,6 @@ impl CoreSyncStore {
                         )
                     });
                     if has_secret {
-                        // Public configuration from a share is untrusted when it is
-                        // paired with a retained secret. Keep the existing provider
-                        // endpoint/model instead of sending that secret elsewhere.
                         channel
                             .value
                             .as_object_mut()
@@ -1192,7 +1169,6 @@ impl CoreSyncStore {
                     additions.push(credential);
                     continue;
                 }
-                // A changed provider identity must never inherit a receiver secret.
                 channel
                     .value
                     .as_object_mut()
@@ -1228,8 +1204,6 @@ impl CoreSyncStore {
             });
         }
 
-        // Replace imports must not delete receiver-only channels or their
-        // credentials merely because a redacted share cannot carry them.
         for (id, mut channel) in current_channels {
             if !imported_channels.contains(&id) {
                 if imported_active_namespaces.contains(

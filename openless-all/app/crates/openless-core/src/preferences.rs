@@ -27,8 +27,6 @@ fn read_preferences(path: &Path) -> Result<UserPreferences, BackendError> {
         Ok(preferences) => preferences,
         Err(_error) => {
             if read_only {
-                // Recovery owns the authoritative before/after images. Do not back up,
-                // migrate, or overwrite a partially restored file during construction.
                 return Ok(UserPreferences::salvage_from_json_bytes(&bytes));
             }
             log::error!(
@@ -126,7 +124,6 @@ fn strip_local_only_preferences(value: &mut serde_json::Value) {
         object.remove("lowLatencyDictationEnabled");
         object.remove("echoCancellationEnabled");
         object.remove("audioDsp");
-        // Retire the removed low-memory mode from legacy sync payloads.
         object.remove("lowMemoryBackgroundEnabled");
     }
 }
@@ -147,8 +144,6 @@ fn preserve_unknown_fields(
             }
         }
         (Value::Array(current), Value::Array(old)) => {
-            // Existing object arrays have stable identities. Preserve extensions across
-            // reordering/editing, and let explicit entity deletion remove its extensions.
             for item in current.iter_mut().filter(|item| item.is_object()) {
                 let key = ["packId", "code", "id"]
                     .into_iter()
@@ -227,7 +222,6 @@ impl Drop for PreferencesAccess<'_> {
 }
 
 impl PreferencesStore {
-    /// Opens a preferences document at a host-selected path.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, BackendError> {
         let path = path.into();
         if path.as_os_str().is_empty() {
@@ -249,8 +243,6 @@ impl PreferencesStore {
         })
     }
 
-    /// Creates an in-memory fallback. Mutating calls deliberately fail instead
-    /// of writing to an implicit temporary or platform directory.
     pub fn in_memory() -> Self {
         Self {
             path: PathBuf::new(),
@@ -259,8 +251,6 @@ impl PreferencesStore {
         }
     }
 
-    /// Creates a default-valued fallback at a path selected by the host.
-    /// An empty path retains the memory-only, fail-on-write behavior.
     pub fn fallback(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
@@ -290,12 +280,10 @@ impl PreferencesStore {
         }
     }
 
-    /// Immutable Host-selected path, used to check a write barrier before taking store locks.
     pub(crate) fn persistence_path(&self) -> &Path {
         &self.path
     }
 
-    /// Keep the live value locked until a coordinated restore has committed all of its files.
     pub(crate) fn cloud_sync_access(&self) -> (PreferencesAccess<'_>, &Path) {
         let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let enabled = state.cursor_context_enabled;
@@ -304,7 +292,6 @@ impl PreferencesStore {
 
     pub fn set(&self, mut preferences: UserPreferences) -> Result<(), BackendError> {
         self.update(|current| {
-            // The sync transaction owns this field; stale whole-document saves cannot reroute its token.
             preferences.sync_custom_server_origin = current.sync_custom_server_origin.clone();
             *current = preferences;
         })
@@ -366,10 +353,6 @@ impl PreferencesStore {
         Ok(())
     }
 
-    /// Change only a domain's owned fields while holding the persistence lock.
-    /// Long-running model preparation must not write back the whole snapshot
-    /// taken before an await: another settings request may have committed since.
-    /// Work on a clone so a failed disk write leaves the live state unchanged.
     pub(crate) fn update<R>(
         &self,
         update: impl FnOnce(&mut UserPreferences) -> R,

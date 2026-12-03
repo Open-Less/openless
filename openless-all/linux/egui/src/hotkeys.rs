@@ -5,11 +5,7 @@ use openless_core::{BackendError, BackendErrorCode};
 #[cfg(any(target_os = "linux", test))]
 static NEXT_PRESS_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Pairs every fcitx5 down/combined/up signal with one stable Core generation.
-///
-/// fcitx5 sends these as independent DBus signals, so arrival order is not a
-/// safe substitute for identity. Zero means no matching physical press exists;
-/// Core treats such a late release/combined edge as a harmless no-op.
+/// Pairs fcitx5 down/combined/up signals with a monotonic press generation.
 #[cfg(any(target_os = "linux", test))]
 #[derive(Default)]
 struct HotkeyPressIds {
@@ -18,7 +14,6 @@ struct HotkeyPressIds {
 
 #[cfg(any(target_os = "linux", test))]
 fn next_press_id() -> u64 {
-    // Relaxed is sufficient: uniqueness, not memory ordering, is the contract.
     NEXT_PRESS_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -254,8 +249,6 @@ fn event_from_signal(
 ) -> Option<LinuxHotkeyEvent> {
     match (member, is_press) {
         ("DictationKeyEvent", true) => {
-            // Repeated down signals reuse the active id. This lets Core suppress
-            // native key-repeat without mistaking it for a Toggle stop press.
             let press_id = match press_ids
                 .dictation
                 .load(std::sync::atomic::Ordering::Acquire)
@@ -284,8 +277,6 @@ fn event_from_signal(
                 .swap(0, std::sync::atomic::Ordering::AcqRel),
             at,
         }),
-        // Combined intentionally reads without clearing: the later key-up still
-        // carries the same id and can be rejected as belonging to that gesture.
         ("DictationKeyCombined", true) => Some(LinuxHotkeyEvent::DictationCombined {
             symbol,
             states,
@@ -294,9 +285,6 @@ fn event_from_signal(
                 .load(std::sync::atomic::Ordering::Acquire),
             at,
         }),
-        // Like the Tauri Linux bridge, action shortcuts are press notifications,
-        // not held-key generations. Focus changes and modifier-first release can
-        // omit key-up; latching here would disable the shortcut indefinitely.
         ("QaShortcutEvent", true) => Some(LinuxHotkeyEvent::QaPressed),
         ("QuickNoteEvent", true) => Some(LinuxHotkeyEvent::QuickNotePressed),
         ("SelectionPolishEvent", true) => Some(LinuxHotkeyEvent::SelectionPolishPressed),

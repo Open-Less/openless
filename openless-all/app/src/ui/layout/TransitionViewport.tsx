@@ -36,8 +36,6 @@ type Surface = Pick<Props, 'children' | 'header' | 'className' | 'style' | 'page
 type Phase = 'settled' | 'retained' | 'waiting' | 'enter' | 'exit' | 'restore';
 type Handoff = { requestId: number; stage: 'exit' | 'enter' };
 
-/** Both surfaces share one fixed viewport. A pending destination may show its own
- * loading surface after a brief wait; only the latest request can take over. */
 export function TransitionViewport({
   contentKey,
   children,
@@ -53,7 +51,6 @@ export function TransitionViewport({
   const request: Surface = { key: contentKey, children, header, className, style, page };
   const [committed, setCommitted] = useState<Surface>(request);
   const retained = useRef(committed);
-  // A generation distinguishes A → B → A requests from late callbacks for the first A.
   const [target, setTarget] = useState({ key: contentKey, id: 0 });
   if (target.key !== contentKey) setTarget({ key: contentKey, id: target.id + 1 });
   const latest = useRef({ request, id: target.id });
@@ -77,13 +74,10 @@ export function TransitionViewport({
       pendingEntry.current = true;
     }
     if (!switching && !restoring && pendingEntry.current) {
-      // Child layout effects have cleared inert by the time focus can be restored.
       pendingEntry.current = false;
       entered.current?.();
     }
   }, [contentKey, switching, restoring]);
-  // An animation can queue a commit just as navigation returns to the retained page.
-  // Only reuse the cached children when their key still belongs to the outgoing state.
   const outgoing = retained.current.key === committed.key ? retained.current : committed;
   const surfaces = switching ? [outgoing, request] : [request];
 
@@ -120,9 +114,6 @@ export function TransitionViewport({
             scrollRef={surface.key === contentKey ? scrollRef : undefined}
             page={surface.page}
             onReady={() => {
-              // ReadyFrame checks synchronously in useLayoutEffect before the parent
-              // layout effect advances latest.current.id, so <= accepts the current
-              // commit while still rejecting any stale callback from an older request.
               if (latest.current.id <= target.id) {
                 setHandoff({ requestId: target.id, stage: 'exit' });
               }
@@ -133,8 +124,6 @@ export function TransitionViewport({
                 setCommitted(latest.current.request);
                 setHandoff(null);
               } else {
-                // A queued exit can advance the retired request to its enter stage
-                // during this restore. Retire the whole request, not one stage object.
                 setHandoff((current) =>
                   current && current.requestId < target.id ? null : current,
                 );
@@ -219,7 +208,6 @@ function TransitionSurface({
         node.style.willChange = 'opacity, transform';
       }
       if (phase === 'enter' || phase === 'restore' || phase === 'exit') {
-        // The parent records the accepted request in its own layout effect.
         queueMicrotask(() => {
           if (!cancelled) {
             if (phase === 'exit') exited.current();
@@ -233,7 +221,6 @@ function TransitionSurface({
       return;
     }
     const leaving = phase === 'exit';
-    // 2j: Outgoing fades out over 120ms moving 8px away; incoming enters 8px from travel direction over 240ms (opacity 160ms).
     let from: { opacity: string; transform: string; filter: string };
     const freshEnter = phase === 'enter' && !interruptedPose.current && node.style.opacity === '0';
     if (interruptedPose.current) {
@@ -371,7 +358,6 @@ function TransitionSurface({
       attributes: true,
       attributeFilter: ['aria-busy', 'class'],
     });
-    // A slow module or local request can show its loading state on the new page.
     const deadline = window.setTimeout(finish, PAGE_READY_WAIT_MS);
     return () => {
       finished = true;
@@ -423,8 +409,6 @@ function TransitionSurface({
         ...(header ? undefined : style),
         ...initialPose.current,
         position: 'absolute',
-        // Keep sticky/z-index descendants inside their own retained page even
-        // after the incoming opacity animation releases its stacking context.
         isolation: 'isolate',
         inset: 0,
         width: '100%',

@@ -1,9 +1,4 @@
-//! Freedesktop StatusNotifierItem tray integration without GTK or Tauri.
-//!
-//! The D-Bus worker owns no Core state. It emits typed commands that the egui
-//! thread drains, and accepts menu snapshots for microphone checkmarks. A tray
-//! is considered available only after the session bus name is owned and the
-//! desktop watcher has acknowledged registration.
+//! Freedesktop StatusNotifierItem tray integration.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -103,8 +98,7 @@ pub struct LinuxTray {
 }
 
 impl LinuxTray {
-    /// Start and register a StatusNotifierItem. `Ok` means the desktop watcher
-    /// accepted it; callers may then truthfully expose `supports_tray=true`.
+    /// Starts and registers a StatusNotifierItem with the desktop watcher.
     pub fn start() -> Result<Self, TrayError> {
         #[cfg(target_os = "linux")]
         {
@@ -178,9 +172,7 @@ impl LinuxTray {
             .map_err(|_| TrayError::Worker("tray worker has stopped".into()))
     }
 
-    /// Set the UI language used for the tray menu labels. Callers should keep
-    /// this in sync with the persisted Linux-UI locale preference whenever it
-    /// changes so a system tray re-layout reads the right language.
+    /// Sets the UI language used for the tray menu labels.
     pub fn set_lang(&self, lang: Lang) -> Result<(), TrayError> {
         self.control
             .send(TrayControl::SetLang(lang))
@@ -250,8 +242,6 @@ fn run_dbus_worker(
         }),
     );
 
-    // The panel/extension can replace its watcher while the application stays
-    // alive. Keep the item registered with the new owner, without restarting UI.
     let registration_pending = Arc::new(AtomicBool::new(false));
     let owner_pending = Arc::clone(&registration_pending);
     connection
@@ -349,8 +339,7 @@ type IconPixmaps = Vec<(i32, i32, Vec<u8>)>;
 
 #[cfg(target_os = "linux")]
 fn tray_icon_pixmaps() -> Result<IconPixmaps, TrayError> {
-    // Same AppIcon as macOS, decoded once. SNI's a(iiay) payload requires
-    // unpremultiplied ARGB32 in network byte order, NOT RGBA or native-endian u32.
+    // SNI a(iiay) payload requires unpremultiplied ARGB32 in network byte order.
     let source = image::load_from_memory(include_bytes!("../../../app/public/AppIcon.png"))
         .map_err(|error| TrayError::Worker(format!("tray icon decoding failed: {error}")))?
         .into_rgba8();
@@ -547,8 +536,6 @@ fn handle_method_call(
         return Some(message.method_return().append1(INTROSPECTION_XML));
     }
     if path == ITEM_PATH && interface == ITEM_INTERFACE {
-        // Match macOS: primary click opens the window; right click belongs to
-        // the desktop's DBusMenu, and middle click has no application action.
         if member == "Activate" && commands.send(TrayCommand::ShowMain).is_ok() {
             command_waker.unpark();
         }
@@ -746,8 +733,6 @@ fn item_property(
         "Id" => Some(property("openless".to_string())),
         "Title" => Some(property("OpenLess".to_string())),
         "Status" => Some(property("Active".to_string())),
-        // Empty IconName forces the host to use our actual full-color pixels,
-        // not a theme override (in particular, a symbolic/monochrome icon).
         "IconName" | "OverlayIconName" | "AttentionIconName" | "AttentionMovieName"
         | "IconThemePath" => Some(property(String::new())),
         "IconPixmap" => Some(property(icon.clone())),

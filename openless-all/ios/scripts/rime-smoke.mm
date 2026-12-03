@@ -28,8 +28,6 @@ int main(int argc, const char *argv[]) {
             assert([state.committedText isEqualToString:pair.second]);
             assert(state.preedit.length == 0 && state.rawInput.length == 0);
         }
-        // Original input must survive even when Rime proposes valid Chinese,
-        // inserts syllable spaces, or formats v as an umlauted u in its preedit.
         for (const char *input : {"openless", "nihao", "nvse", "xi'an"}) {
             OLRimeSnapshot *state = nil;
             for (char key : std::string(input)) state = [session processKey:key];

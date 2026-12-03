@@ -21,10 +21,7 @@ impl RecordingProgressSink for NoopProgress {
     }
 }
 
-/// Exercise native cpal device discovery without making it part of the
-/// normal headless suite.  A machine may legitimately have no input device,
-/// so the contract accepts the classified platform/permission error and also
-/// verifies that a discovered stream can be stopped cleanly.
+/// Exercise native cpal input device discovery and stream teardown.
 #[tokio::test]
 #[ignore = "requires a Linux audio host; run explicitly on the native runner"]
 async fn cpal_device_discovery_and_lifecycle_are_classified() {

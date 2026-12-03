@@ -2,7 +2,6 @@
 pub(crate) fn unchanged(captured: Option<(u64, u64)>, current: Option<(u64, u64)>) -> bool {
     captured.is_some() && captured == current
 }
-/// HWND equality is insufficient for two web/editor fields in one native window.
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn same_control(captured: Option<&[i32]>, current: Option<&[i32]>) -> bool {
     captured.is_some_and(|identity| !identity.is_empty() && Some(identity) == current)

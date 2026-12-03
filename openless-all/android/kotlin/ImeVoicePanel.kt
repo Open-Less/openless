@@ -20,20 +20,7 @@ import android.widget.TextView
 import kotlin.math.abs
 import kotlin.math.min
 
-/**
- * 新版独立语音面板与其主按钮。
- *
- * 只做展示与手势判定：不持有 Service、不读 InputConnection、不触达 JNI，
- * 所有业务动作都通过构造参数里的回调交给宿主。
- *
- * 手势（均在 UP 时提交一次，阈值取系统 touch slop 与 28dp 的较大值）：
- * - 轻点 → TAP
- * - 上滑 → RAW
- * - 左滑 → QUICK_NOTE
- * - 右滑 → CLOUD_NOTE
- * - 下滑 → CANCEL（仅录音中；非录音时忽略）
- * ACTION_CANCEL / 多指只清除当前手势，不产生任何手势回调。
- */
+/** Standalone voice input panel and mic button dispatching tap and directional swipe gestures. */
 internal enum class ImeVoiceGesture { TAP, RAW, QUICK_NOTE, CLOUD_NOTE, REVIEW_CLOUD, CANCEL }
 
 internal class ImeVoiceButton(
@@ -122,12 +109,9 @@ internal class ImeVoiceButton(
         if (sampleCount < SAMPLE_COUNT) sampleCount++
     }
 
-    // --- 手势 ---
-
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!isEnabled) { clearGesture(); return true }
         if (event.pointerCount != 1) {
-            // 多指：只清除当前手势，绝不误提交。
             clearGesture()
             return true
         }
@@ -199,8 +183,6 @@ internal class ImeVoiceButton(
         clearGesture()
         super.onDetachedFromWindow()
     }
-
-    // --- 绘制 ---
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -462,7 +444,6 @@ internal class ImeVoicePanel(
 
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
         super.onSizeChanged(width, height, oldWidth, oldHeight)
-        // 220dp 级别的小屏：收起提示行，把高度让给中心按钮，避免与 footer 重叠。
         val compact = height < dp(300)
         val wanted = if (compact) View.GONE else View.VISIBLE
         if (modeHintRow.visibility != wanted) {
@@ -515,7 +496,6 @@ internal class ImeVoicePanel(
         }
     }
 
-    /** 下发统一互动策略：值变化时先中止旧 repeat/按下态；相同值不影响进行中的交互。 */
     fun applyInteractionPolicy(policy: ImeInteractionPolicy) {
         if (policy == this.policy) return
         stopBackspaceRepeat()
@@ -583,7 +563,6 @@ internal class ImeVoicePanel(
             isFocusable = true
             contentDescription = label
             setOnClickListener {
-                // 触摸路径的 DOWN 已反馈过（suppress 时不再重复）；无障碍 click 没有 DOWN，这里补一次。
                 if (!suppressFooterClickFeedback) onFeedback()
                 action()
             }
@@ -637,7 +616,6 @@ internal class ImeVoicePanel(
             backspaceRepeating = true
             action()
             onFeedback()
-            // 动作可能同步触发宿主 applyInteractionPolicy(不同值)/禁用/隐藏：排期前重新校验。
             if (backspacePressed && isAttachedToWindow && isShown) {
                 handler.postDelayed(this, policy.repeatIntervalMs)
             }

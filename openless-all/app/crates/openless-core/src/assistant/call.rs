@@ -15,7 +15,6 @@ use crate::usage_ledger::{
 };
 use crate::BackendError;
 
-/// Callbacks may be retained by an adapter. Closing the gate on drop prevents later emissions.
 pub(super) struct EventGuard {
     sink: Arc<Mutex<Option<AssistantEventSink>>>,
     cancellation: AskCancellation,

@@ -43,8 +43,6 @@ struct RootView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   private var dockVisible: Bool { !keyboardVisible && !(tab == 0 && !homePath.isEmpty) }
   var body: some View {
-    // Keep the selected page and its navigation chrome visible from the first
-    // frame. Fading a whole NavigationStack exposes UIKit's blank tab backing.
     TabView(selection: $tab) {
       NavigationStack(path: $homePath) {
         HomeView(controller: controller)
@@ -72,8 +70,6 @@ struct RootView: View {
     }
       .toolbar(.hidden, for: .tabBar)
     .background(DockSafeAreaBridge(height: dockVisible ? 78 : 0).frame(width: 0, height: 0))
-    // One persistent dock instance: fading it avoids a second copy (and duplicate
-    // accessibility elements) when the keyboard hides and shows in quick succession.
     .overlay(alignment: .bottom) {
       ZStack(alignment: .bottom) {
         DockScrim()
@@ -96,9 +92,6 @@ struct RootView: View {
       guard url.scheme == "openless-ios" else { return }
       if url.host == "settings" { tab = 2 }
       else if url.host == "styles" { tab = 4 }
-      // Voice activation is handled by KeyboardVoiceSceneDelegate so the
-      // system-provided source application survives the SwiftUI URL boundary.
-      // Only the matching, fresh keyboard voice request can authorize auto-start.
     }
     .sheet(item: Binding(get: { controller.hostActivation }, set: { value in
       if value == nil { controller.closeHostActivation() }

@@ -10,8 +10,6 @@ nonisolated struct OpenLessRecordingAttributes: ActivityAttributes {
   let startedAt: Date
 }
 
-/// System controls/Live Activities provide the broker context. An ordinary
-/// keyboard Button(intent:) was measured executing locally and is NOT used.
 @available(iOS 18.0, *)
 struct OpenLessRecordingControlIntent: SetValueIntent, AudioRecordingIntent, LiveActivityIntent {
   static let title: LocalizedStringResource = "OpenLess 录音开关"
@@ -29,7 +27,6 @@ struct OpenLessRecordingControlIntent: SetValueIntent, AudioRecordingIntent, Liv
     try await AppController.shared.setSystemRecording(value, sessionID: session)
     return .result()
     #else
-    // Never instantiate an audio engine, Core or credential store in an extension.
     throw RecordingIntentError.wrongProcess
     #endif
   }

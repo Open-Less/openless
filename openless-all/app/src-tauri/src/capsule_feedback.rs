@@ -19,8 +19,6 @@ pub(crate) fn dictation_completion_payload(
     current: &DictationStateSnapshot,
     style: CapsuleStyle,
 ) -> Option<CapsulePayload> {
-    // The event can arrive after its session reset, but must never reclaim a
-    // successor's capsule while that successor is still starting or recording.
     if current
         .session_id
         .is_some_and(|session| session != result.session_id)
@@ -193,7 +191,6 @@ mod tests {
             );
             assert_eq!(feedback.complete(&done, Some(&done), intent), Some(enabled));
             assert_eq!(feedback.complete(&done, Some(&done), intent), None);
-            // An automatic rearm without another click cannot repeat the hint.
             assert_eq!(feedback.complete(&pending, Some(&pending), intent), None);
             assert_eq!(feedback.complete(&done, Some(&done), intent), None);
         }
@@ -224,7 +221,7 @@ mod tests {
             feedback.complete(&listening, Some(&paused), Some((true, 5))),
             None
         );
-        feedback.request(None); // Resync is not a new user operation.
+        feedback.request(None);
         assert_eq!(
             feedback.complete(&listening, Some(&listening), Some((true, 5))),
             None

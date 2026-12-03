@@ -9,8 +9,7 @@ use openless_core::{
 
 use crate::LinuxCredentialStore;
 
-/// Linux 上实际注册的是 X11 keysym，而不是 macOS 的「Option」命名：界面上显示
-/// `RightOption` 会与「按下右 Alt」对不上，所以把旧名换成实际按键名。
+/// Formats a shortcut binding using X11 keysym labels.
 pub fn shortcut_display_label(binding: &ShortcutBinding) -> String {
     let primary = match legacy_modifier_trigger(binding) {
         Some(HotkeyTrigger::RightOption | HotkeyTrigger::RightAlt) => "Right Alt",
@@ -41,9 +40,6 @@ pub fn shortcut_display_label(binding: &ShortcutBinding) -> String {
 }
 
 /// Executes Linux-only settings effects from an explicit Core target.
-///
-/// Implementations must not read or write `UserPreferences`. This narrow seam
-/// lets contract tests replace DBus/keyring without involving an egui window.
 pub trait LinuxSettingsEffects: Send + Sync {
     fn apply_hotkeys(&self, target: &HotkeyRuntimeTarget) -> Result<(), BackendError>;
 
@@ -63,7 +59,6 @@ pub struct LinuxSettingsRuntime {
 }
 
 impl LinuxSettingsRuntime {
-    /// Build the production fcitx5 + Linux credential-metadata adapter.
     pub fn new(credentials: LinuxCredentialStore) -> Self {
         Self::with_effects(Arc::new(Fcitx5SettingsEffects {
             credentials: Some(credentials),
@@ -71,11 +66,7 @@ impl LinuxSettingsRuntime {
         }))
     }
 
-    /// Build the production fcitx5 adapter without active-provider storage.
-    ///
-    /// This is used only when a host injects a custom `CredentialStore` without
-    /// also injecting a matching `SettingsRuntime`. Active-provider changes then
-    /// fail explicitly with `Unsupported` instead of silently diverging.
+    /// Builds the production fcitx5 adapter without active-provider storage.
     pub fn hotkeys_only() -> Self {
         Self::with_effects(Arc::new(Fcitx5SettingsEffects {
             credentials: None,
@@ -126,7 +117,6 @@ impl SettingsRuntime for LinuxSettingsRuntime {
         let Some(change) = &plan.hotkeys else {
             return Ok(());
         };
-        // Retiring the Core-only binding is not a native hotkey change.
         if change.previous.coding_agent_voice != change.next.coding_agent_voice {
             let mut previous = change.previous.clone();
             previous.coding_agent_voice = change.next.coding_agent_voice.clone();
@@ -201,21 +191,13 @@ fn production_autostart() -> Result<crate::AutostartManager, String> {
 
 impl LinuxSettingsEffects for Fcitx5SettingsEffects {
     fn apply_hotkeys(&self, target: &HotkeyRuntimeTarget) -> Result<(), BackendError> {
-        // 一行摘要，用户可据此确认「到底注册了哪些键」；修饰键触发显示为
-        // modifier(LeftControl) 这样的形态。
         log::info!(
             "[fcitx] hotkey registration: {}",
             registration_summary(target)
         );
-        // 兼容无法重启的旧插件：先注销已删除功能的绑定，再注册普通快捷键。
         tolerate_optional_fcitx_method(apply_action_hotkey("SetLessComputerHotkeyRaw", None))?;
         apply_dictation_hotkey(&target.dictation)?;
-        // 宿主只把热键注册给插件，**从不改动输入法自己的配置**。曾短暂加过
-        // 「检测到引擎占用主键就去清空拼音的快速短语触发键」，实测证明那是假象：
-        // fcitx 的 `Key::check` 要求修饰位精确相等，分号与 `Ctrl+Shift+;` 并不
-        // 冲突（见 tests/fcitx5_config_contract.rs 锁死的不变量）。
         apply_action_hotkey("SetQaHotkeyRaw", target.qa.as_ref())?;
-        // Older installed plugins may not know the new Quick Note method.
         tolerate_optional_fcitx_method(apply_action_hotkey(
             "SetQuickNoteHotkeyRaw",
             target.quick_note.as_ref(),
@@ -236,7 +218,6 @@ impl LinuxSettingsEffects for Fcitx5SettingsEffects {
         let mut style_pack_hotkeys = Vec::with_capacity(target.style_packs.len());
         for hotkey in &target.style_packs {
             let (symbol, states) = registerable_raw(&hotkey.binding)?;
-            // symbol 0 = 没有可注册的键（空绑定），不报给插件。
             if symbol == 0 {
                 continue;
             }
@@ -299,12 +280,6 @@ fn tolerate_optional_fcitx_method(result: Result<(), BackendError>) -> Result<()
 }
 
 fn apply_dictation_hotkey(binding: &ShortcutBinding) -> Result<(), BackendError> {
-    // 「按住某个修饰键说话」是 Core 允许的形态（macOS 默认就是它）。
-    // Linux 侧的限制不在注册，而在**吞键**：插件只对非修饰键
-    // `filterAndAccept()`，按住期间若又按下别的键则判定为组合键并放弃触发
-    // （见 hotkey_match.h 的 shouldConsume）。所以这里照常注册。
-    // Zero unregisters all plugin dictation paths and persists the cleared key.
-    // Passing an empty custom-key string only rejects it, leaving the old key live.
     if binding.is_unassigned() || legacy_modifier_trigger(binding).is_some() {
         let raw = registerable_raw(binding)?;
         let result = crate::fcitx5::set_raw_hotkey("SetHotkeyRaw", raw.0, raw.1);
@@ -331,11 +306,6 @@ fn apply_action_hotkey(
     result
 }
 
-/// Record the exact `(sym, states)` pair handed to the addon and whether the
-/// call landed. A registration that silently failed (unknown method on an older
-/// addon, bad arguments) used to be swallowed by
-/// [`tolerate_optional_fcitx_method`], so "the hotkey does nothing" had no
-/// visible cause anywhere — this line is that cause.
 fn log_registration_result(method: &str, raw: (u32, u32), result: &Result<(), BackendError>) {
     match result {
         Ok(()) => log::info!(
@@ -354,17 +324,12 @@ fn log_registration_result(method: &str, raw: (u32, u32), result: &Result<(), Ba
     }
 }
 
-/// Convert a binding into the `(keysym, states)` pair fcitx5 should grab.
-///
-/// Modifier-only bindings (`LeftControl`, `Shift`, …) are registered as such:
-/// the plugin never consumes a modifier key, so "hold this key to talk" works
-/// without taking the modifier away from every other application.
+/// Converts a binding into the `(keysym, states)` pair for fcitx5.
 pub(crate) fn registerable_raw(binding: &ShortcutBinding) -> Result<(u32, u32), BackendError> {
     shortcut_to_raw(binding)
 }
 
-/// True for `primary` = a bare modifier with no other modifier held. Used by the
-/// registration summary so a modifier trigger is visible as such in the log.
+/// Returns `true` when `primary` is a bare modifier with no other modifiers held.
 pub fn is_bare_modifier_binding(binding: &ShortcutBinding) -> bool {
     if !binding.modifiers.is_empty() {
         return false;
@@ -393,13 +358,11 @@ pub fn is_bare_modifier_binding(binding: &ShortcutBinding) -> bool {
     )
 }
 
-/// One-line summary of what the next [`apply_hotkeys`] will register.
 pub(crate) fn registration_summary(target: &HotkeyRuntimeTarget) -> String {
     fn describe(binding: Option<&ShortcutBinding>) -> String {
         match binding {
             None => "-".to_string(),
             Some(binding) if is_bare_modifier_binding(binding) => {
-                // 修饰键触发：注册的是修饰键本身，插件按住期间不吞键。
                 format!("modifier({})", binding.primary)
             }
             Some(binding) => {
@@ -426,8 +389,7 @@ pub(crate) fn registration_summary(target: &HotkeyRuntimeTarget) -> String {
     )
 }
 
-/// Canonical lowercase tag for a modifier; unknown tags become empty so the
-/// caller can drop them instead of producing a meaningless combination.
+/// Returns the canonical lowercase modifier tag, or an empty string if unknown.
 pub(crate) fn normalize_modifier_tag(modifier: &str) -> String {
     match modifier.trim().to_ascii_lowercase().as_str() {
         "ctrl" | "control" => "ctrl".to_string(),
@@ -463,10 +425,6 @@ fn normalize_fcitx_primary(primary: &str) -> String {
     let trimmed = primary.trim();
     let stripped = trimmed.strip_prefix("Key").unwrap_or(trimmed);
     let lower = stripped.to_ascii_lowercase();
-    // fcitx5 的 Key::parse 按 X11 keysym 名做**大小写敏感**查表：实测
-    // `SetCustomDictationTrigger("Menu")` → sym=0xff67 有效，`("menu")` →
-    // invalid key（2026-10-22）。这里只把查表中确实首字母大写的名字还原，
-    // 其余继续交给小写（space / f5 / 单字符都已验证可用）。
     match lower.as_str() {
         "menu" => "Menu".to_string(),
         _ => lower,
@@ -486,8 +444,6 @@ pub(crate) fn shortcut_to_raw(binding: &ShortcutBinding) -> Result<(u32, u32), B
 
     let mut states = 0_u32;
     for modifier in &binding.modifiers {
-        // 未知修饰键只丢弃并告警：若直接返回 Err，整轮 apply_hotkeys 会中止，
-        // 后面的热键（含 QA）就全都注册不上——一个脏修饰键不该有这个后果。
         states |= match normalize_modifier_tag(modifier).as_str() {
             "shift" => 1,
             "ctrl" => 4,
@@ -604,9 +560,6 @@ mod tests {
 
     #[test]
     fn menu_primary_keeps_the_case_fcitx_expects() {
-        // fcitx5 的 Key::parse 用 X11 keysym 名做大小写敏感查表：'Menu' 有效、
-        // 'menu' 被拒（2026-10-22 实测 SetCustomDictationTrigger 返回
-        // "invalid key"）。主键名统一小写的旧逻辑会让 Menu 键永远注不上。
         let binding = ShortcutBinding {
             primary: "Menu".into(),
             modifiers: Vec::new(),
@@ -657,8 +610,6 @@ mod tests {
 
     #[test]
     fn modifier_only_bindings_register_the_modifier_keysym() {
-        // 「按住某个修饰键说话」是 Core 允许的形态（macOS 默认就是它）。Linux
-        // 侧的限制从注册挪到了插件：只观察不吞键（hotkey_match.h::shouldConsume）。
         for (primary, keysym) in [
             ("LeftControl", 0xffe3_u32),
             ("RightControl", 0xffe4),
@@ -681,20 +632,17 @@ mod tests {
                 "{primary} must register its own keysym with no modifier bits"
             );
         }
-        // Core 里 primary 就是 "shift" 的形态也照常注册。
         let shift = ShortcutBinding {
             primary: "Shift".into(),
             modifiers: Vec::new(),
         };
         assert_eq!(registerable_raw(&shift).unwrap(), (0xffe1, 0));
-        // 真实组合键照常注册。
         let qa = ShortcutBinding {
             primary: ":".into(),
             modifiers: vec!["ctrl".into(), "shift".into()],
         };
         assert!(!is_bare_modifier_binding(&qa));
         assert_eq!(registerable_raw(&qa).unwrap(), (b';' as u32, 5));
-        // 有修饰位时 primary 是字母，绝不算裸修饰键。
         let dictation = ShortcutBinding {
             primary: "A".into(),
             modifiers: vec!["alt".into()],
@@ -704,7 +652,6 @@ mod tests {
 
     #[test]
     fn unknown_modifiers_are_dropped_instead_of_aborting() {
-        // "cmd"/"Command" 是 macOS 写法；"banana" 是彻底未知的脏值。
         let binding = ShortcutBinding {
             primary: "Enter".into(),
             modifiers: vec!["cmd".into(), "shift".into(), "banana".into()],
@@ -763,10 +710,6 @@ mod tests {
 
     #[test]
     fn qa_default_binding_registers_the_base_key_with_ctrl_shift() {
-        // Core 的默认 QA 绑定写的是 ":"，宿主必须把它折算成**物理键** `;`(0x3b)
-        // + Ctrl|Shift(0x5)：插件侧按下时收到的是 level-applied 的 ':'(0x3a)，
-        // 靠 hotkey_match.h 的 base/shifted 折叠才算命中。真机取证：
-        //   registered SetQaHotkeyRaw sym=0x3b states=0x5
         let qa = ShortcutBinding {
             primary: ":".into(),
             modifiers: vec!["ctrl".into(), "shift".into()],

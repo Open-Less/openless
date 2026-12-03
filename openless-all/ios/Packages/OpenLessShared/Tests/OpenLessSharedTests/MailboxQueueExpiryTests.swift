@@ -16,8 +16,6 @@ struct MailboxQueueExpiryTests {
     let url = directory.appendingPathComponent("mailbox.sqlite")
     return (try Mailbox(url: url), url, directory)
   }
-  // Seed the actual pre-fix on-disk schema, without enqueue's new expiry cleanup.
-  // This represents queues left behind by an old extension while the host is absent.
   private func seedLegacyQueue(_ commands: [VoiceCommand], at url: URL) throws {
     var db: OpaquePointer?
     guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK,

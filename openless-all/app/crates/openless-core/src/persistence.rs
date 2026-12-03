@@ -53,7 +53,6 @@ pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), BackendEr
     }
 }
 
-/// Restore hooks require proof of the same exclusive gate; they emit one final batch change.
 pub(crate) fn atomic_write_for_sync(
     path: &Path,
     contents: &[u8],
@@ -130,7 +129,6 @@ fn atomic_replace(path: &Path, contents: &[u8]) -> Result<bool, BackendError> {
     Ok(true)
 }
 
-/// A read-back of an uncertain rename is complete only after its data and directory flush.
 pub(crate) fn ensure_durable_file(path: &Path) -> Result<(), BackendError> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -163,7 +161,6 @@ pub(crate) fn persistence_error(operation: &'static str) -> BackendError {
     BackendError::new(BackendErrorCode::Persistence, operation)
 }
 
-/// Sync must either preserve every stored field or report an unsupported schema.
 pub(crate) fn read_lossless_rows<T: DeserializeOwned + serde::Serialize>(
     path: &Path,
     aliases: &[&str],
@@ -201,8 +198,6 @@ pub(crate) fn read_lossless_rows<T: DeserializeOwned + serde::Serialize>(
         .collect()
 }
 
-/// Every explicit source value must remain representable. Canonical defaults may be added;
-/// aliases are allowed only at the root and must be explicitly registered by the caller.
 pub(crate) fn ensure_lossless_value(
     raw: &serde_json::Value,
     canonical: &serde_json::Value,

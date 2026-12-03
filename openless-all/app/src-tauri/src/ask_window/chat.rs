@@ -255,7 +255,6 @@ impl AskHost {
             .map(|original| (original.caret.clone(), original.context.clone()))
             .unwrap_or_default();
         let mut selection_context = locked.context;
-        // Recheck the switches after the asynchronous native read.
         let access = self.context_access();
         if !access.surrounding_text {
             original_context.before = None;
@@ -761,8 +760,6 @@ pub async fn ask_submit(
     let conversation_id = request.conversation_id;
     let active_desktop = desktop.as_ref().map(|desktop| Arc::clone(&**desktop));
     let (transient, cancellation, generation) = {
-        // Bind the permit to the checked conversation atomically with session
-        // changes and permission revocation. Never hold this gate across await.
         let _guard = host.attachment_gate.lock();
         host.require_current(conversation_id).map_err(wire::error)?;
         if !host.context.reference_submission_allowed(conversation_id) {
@@ -954,8 +951,6 @@ impl super::Integration for DesktopPorts {
             if let Some(desktop) = app.try_state::<Arc<super::Desktop>>() {
                 desktop.set_conversation(Some(conversation.to_string()));
             }
-            // Freeze the real webpage grant before the first Capture enters
-            // the queue. Never replace it with a later regrant after await.
             let browser = ask.context.capture_browser_authorization();
             let captured = ask
                 .targets

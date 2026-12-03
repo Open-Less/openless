@@ -128,7 +128,6 @@ fn style_library_import_enable_activate_remove_and_reopen_use_core_store() {
         c,
         json!({"action":"setStyleEnabled","id":id,"enabled":false}),
     );
-    // Core activation re-enables the pack; the Host doesn't invent this rule.
     run(h, c, json!({"action":"activateStyle","id":id}));
     assert_eq!(
         run(h, c, json!({"action":"styleDetail","id":id}))["pack"]["enabled"],
@@ -182,7 +181,7 @@ fn style_library_staging_rejects_traversal_links_oversize_and_invalid_zip_withou
         .enumerate()
         .filter_map(|(index, bytes)| (bytes == b"manifest.json").then_some(index))
         .collect();
-    assert!(positions.len() >= 2); // ZIP local and physical central headers.
+    assert!(positions.len() >= 2);
     for index in positions {
         traversal[index..index + 13].copy_from_slice(b"../escape.txt");
     }
@@ -214,7 +213,6 @@ fn style_library_staging_rejects_traversal_links_oversize_and_invalid_zip_withou
         );
         assert_eq!(owner.style_library().unwrap()["packs"], original);
     }
-    // Valid import is public but never opts normal mode into an LLM.
     run(
         h,
         c,
@@ -362,8 +360,6 @@ fn style_library_active_session_gate_allows_reads_but_rejects_mutations_and_netw
     ol_ios_destroy(h);
 }
 
-// A bounded loopback HTTP fixture exercises the real Core marketplace client;
-// no external service, OAuth, permissions or microphone is used.
 fn server(
     responses: Vec<(&'static str, Vec<u8>)>,
 ) -> (String, std::thread::JoinHandle<Vec<String>>) {
@@ -397,8 +393,6 @@ fn server(
                 assert!(request.len() < 8192);
             }
             let request = String::from_utf8(request).unwrap();
-            // Backend startup refreshes the app catalog on the same origin.
-            // It must not consume the next marketplace response.
             let (status, bytes) = if request.starts_with("GET /v1/app-catalog HTTP/1.1") {
                 (
                     "200 OK",
@@ -460,8 +454,6 @@ fn style_library_marketplace_uses_real_anonymous_core_list_detail_download_and_s
     let dir = tempfile::tempdir().unwrap();
     let (h, c) = marketplace_host(dir.path(), &url);
     let owner = host(h).unwrap();
-    // Exercise catalog routing deterministically, regardless of whether the
-    // background startup refresh wins the race to the first HTTP request.
     let routing = owner
         .executor
         .block_on(owner.backend.refresh_app_style_catalog())

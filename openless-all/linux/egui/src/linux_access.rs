@@ -19,7 +19,6 @@ pub enum KeyringState {
     Locked,
     MissingService,
     MissingCollection,
-    /// A session-only default cannot safely hold persistent channel credentials.
     TemporaryVault,
     Unavailable,
     RestartRequired,
@@ -34,8 +33,7 @@ pub struct LinuxAccessSnapshot {
     pub network_latency_ms: Option<u64>,
 }
 
-/// Same bounded GET probe as Tauri's `check_network`. Any HTTP response proves
-/// reachability to this OpenLess endpoint, NOT ASR/LLM authentication or health.
+/// Bounded GET probe for OpenLess endpoint reachability.
 pub async fn probe_network() -> (CheckState, Option<u64>) {
     let start = Instant::now();
     let url = format!("{}/packs?limit=1", openless_core::MARKETPLACE_BASE_URL);
@@ -63,8 +61,6 @@ pub fn probe_session() -> (KeyringState, CheckState) {
         "/org/freedesktop/DBus",
         Duration::from_secs(1),
     );
-    // Resolve unique owners so a disappeared service isn't auto-started by a
-    // later properties/introspection query, and we don't mix two daemon owners.
     let owner = |name: &str| -> Result<String, dbus::Error> {
         let (owner,): (String,) =
             bus.method_call("org.freedesktop.DBus", "GetNameOwner", (name,))?;
@@ -97,9 +93,6 @@ pub fn probe_session() -> (KeyringState, CheckState) {
                     match locked {
                         Err(_) => KeyringState::Unavailable,
                         Ok(true) => KeyringState::Locked,
-                        // v1 caches initialization errors for the process lifetime.
-                        // This checks only the adapter's session initialization;
-                        // no Entry, secret read/write or Unlock call is involved.
                         Ok(false) if keyring::Entry::store_status().is_err() => {
                             KeyringState::RestartRequired
                         }
@@ -134,8 +127,7 @@ fn temporary_collection(path: &str) -> bool {
     path == "/org/freedesktop/secrets/collection/session"
 }
 
-/// Refuse to read/write persistent channel configuration through an ephemeral
-/// default. Never unlock, create a collection, or choose a different daemon.
+/// Verify the default Secret Service collection is persistent.
 #[cfg(target_os = "linux")]
 pub(crate) fn ensure_persistent_vault() -> Result<(), openless_core::BackendError> {
     use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
@@ -189,9 +181,6 @@ pub fn probe_session() -> (KeyringState, CheckState) {
 
 #[cfg(target_os = "linux")]
 fn input_interface_ready(xml: &str) -> bool {
-    // fcitx5 的 introspection XML 带 DOCTYPE（D-Bus 标准格式），roxmltree 默认
-    // 拒绝 DTD，解析失败会让这里永远返回 false——「权限与数据」页就会把正常的
-    // 插件报成「不可用」。必须显式允许 DTD。
     let Ok(document) = roxmltree::Document::parse_with_options(
         xml,
         roxmltree::ParsingOptions {
@@ -239,8 +228,6 @@ mod tests {
         assert!(input_interface_ready("<node><interface name='org.fcitx.Fcitx.OpenLess1'><method name='CommitText'/><method name='GetSelectionText'/></interface></node>"));
     }
 
-    /// fcitx5 的 introspection 回复自带 DOCTYPE。解析器默认拒绝 DTD，一旦这里
-    /// 静默失败，「权限与数据」页就会把正常工作的插件报成「不可用」。
     #[test]
     fn the_standard_dbus_doctype_does_not_break_the_probe() {
         let xml = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"

@@ -1,7 +1,6 @@
 #!/bin/bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-# Read-only host library supplied by bootstrap; tests write only to mktemp dirs.
 LIB="${RIME_HOST_INSTALL:-$ROOT/.build/rime-host/install}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

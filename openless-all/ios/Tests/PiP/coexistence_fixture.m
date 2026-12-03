@@ -72,7 +72,6 @@ BOOL PCENativeStateRoundTrips(NSObject *proxy) {
     id state = ((PCETestProxy *)proxy).playbackState;
     PCETestState *baseline = [state copy];
     baseline.contentType = 4;
-    // Pegasus transports a Foundation dictionary diff, not an archived PGPlaybackState.
     NSDictionary *diff = [baseline diffFromPlaybackState:state];
     fprintf(stderr, "native diff=%s\n", [[diff description] UTF8String]);
     NSError *error = nil;

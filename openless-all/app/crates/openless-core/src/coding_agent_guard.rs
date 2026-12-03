@@ -1,7 +1,4 @@
-//! Shared Coding Agent risk policy and provider-specific guard configuration.
-//!
-//! Hosts own process creation and user approval UI. Risk classification and
-//! the deny/allow policy live here so Tauri and Linux cannot drift.
+//! Shared Coding Agent risk classification and provider guard policy.
 
 pub const HIGH_RISK_PATTERNS: &[(&str, &str)] = &[
     ("rm -rf", "递归强制删除"),
@@ -46,8 +43,7 @@ pub fn risk_equivalent_patterns(pattern: &str) -> Vec<&'static str> {
         .map_or_else(Vec::new, |group| group.to_vec())
 }
 
-/// Exact Claude deny rule that can safely be removed after explicit approval.
-/// System-level and shell-syntax risks remain denied even after forged input.
+/// Map an approved pattern to the exact Claude deny rule to remove.
 pub fn deny_rule_for_pattern(pattern: &str) -> Option<&'static str> {
     Some(match pattern {
         "rm -rf" => "Bash(rm -rf:*)",

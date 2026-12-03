@@ -12,19 +12,14 @@ parser.add_argument("--app", type=Path)
 parser.add_argument("--max-ios", default="16.0")
 args = parser.parse_args()
 
-
 def version(value):
     return tuple((list(map(int, value.split("."))) + [0, 0, 0])[:3])
-
 
 maximum = version(args.max_ios)
 files = {path: maximum for path in args.files}
 
-
 def add_native(path, ceiling):
-    # A dependency inspected in several contexts must satisfy the lowest floor.
     files[path] = min(files.get(path, ceiling), ceiling)
-
 
 def add_frameworks(directory, ceiling):
     for path in sorted(directory.glob("*.dylib")):
@@ -35,7 +30,6 @@ def add_frameworks(directory, ceiling):
         if metadata.get("MinimumOSVersion") and version(metadata["MinimumOSVersion"]) > ceiling:
             parser.error(f"Unsupported framework MinimumOSVersion in {framework}: {metadata['MinimumOSVersion']}")
         add_native(framework / metadata["CFBundleExecutable"], ceiling)
-
 
 if args.app:
     for bundle in [args.app, *sorted((args.app / "PlugIns").glob("*.appex"))]:
@@ -54,8 +48,6 @@ if args.app:
         for path in sorted(bundle.glob("*.dylib")):
             add_native(path, ceiling)
         add_frameworks(bundle / "Frameworks", ceiling)
-    # App-level shared frameworks were checked with the app ceiling above.
-    # Only binaries private to the widget receive the iOS 18 ceiling.
 
 if not files:
     parser.error("Provide native files or --app")

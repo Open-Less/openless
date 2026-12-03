@@ -121,7 +121,6 @@ impl AppStyleAssignment {
     }
 }
 
-/// Request-only metadata; no application history, window title or document text is used.
 pub(crate) fn input_scene_prefix(
     app: Option<&InputApp>,
     category: Option<&str>,
@@ -273,7 +272,6 @@ impl AppStyleStore {
                             "unknown application or category",
                         ));
                     }
-                    // A newly recognized identity must replace its older app-specific membership.
                     if member_id.starts_with("catalog:") {
                         for (id, entry) in &state.apps {
                             let app = InputApp {
@@ -498,7 +496,6 @@ mod tests {
                 })
                 .unwrap();
         }
-        // An official app can be moved before its first dictation.
         store
             .set(AppStyleAssignment::Membership {
                 member_id: "catalog:vscode".into(),

@@ -1,9 +1,4 @@
 //! Stamp the product version into the Linux egui binary.
-//!
-//! The egui host and the Tauri app ship as one product, so the version shown in
-//! the UI must track `package.json` — the release workflow derives the package
-//! version from the same file. `CARGO_PKG_VERSION` only carries the internal
-//! crate version (`0.1.0`), which is not what users should see.
 
 use std::path::PathBuf;
 
@@ -28,9 +23,7 @@ fn main() {
     println!("cargo:rustc-env=OPENLESS_APP_VERSION={expected}");
 }
 
-/// Extract the top-level `version` field. The build script stays
-/// dependency-free on purpose, so this is a small targeted scan rather than a
-/// JSON parse: `package.json` declares exactly one `"version"` key.
+/// Extract the top-level `version` field from `package.json`.
 fn read_package_version() -> Option<String> {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").ok()?);
     let raw = std::fs::read_to_string(manifest.join("../../app/package.json")).ok()?;

@@ -29,7 +29,6 @@ export function createAuxiliaryWindowSubscriptions() {
       if (closed) return false;
       const connection = await getSource();
       if (closed || !connection) return false;
-      // A mirror's targeted lifecycle events never change the primary window.
       const target =
         scope === 'window'
           ? { kind: 'WebviewWindow' as const, label: connection.label }

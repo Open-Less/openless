@@ -2,8 +2,6 @@ import OpenLessShared
 import SwiftUI
 import UIKit
 
-/// A separate native editing surface. SwiftUI's keyboard safe area handles
-/// the available height; no notification-driven extra padding or scroll hacks.
 struct KeyboardTrialView: View {
   @ObservedObject var controller: AppController
   @State private var focused = false

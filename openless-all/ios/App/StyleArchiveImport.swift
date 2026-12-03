@@ -1,7 +1,6 @@
 import Darwin
 import Foundation
 
-/// Only a bounded file copy lives in Swift. Core owns ZIP/content validation.
 enum StyleArchiveImport {
   nonisolated static let maximumBytes = 512 * 1024
   enum Failure: LocalizedError {
@@ -54,7 +53,6 @@ enum StyleArchiveImport {
       var total = 0
       while true {
         try Task.checkCancellation()
-        // Read at most limit + 1, even if the source grows after fstat.
         let count = buffer.withUnsafeMutableBytes { bytes in
           Darwin.read(input, bytes.baseAddress, min(bytes.count, limit - total + 1))
         }

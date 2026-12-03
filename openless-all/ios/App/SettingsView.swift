@@ -187,7 +187,6 @@ struct SettingsView: View {
 }
 
 private struct NativeAudioDsp: Codable {
-  // Keep shared fields round-trippable even though iOS does not expose every host-specific control.
   var aecMode = "off"
   var androidAecEnabled = false
   var androidNoiseSuppressionEnabled = false
@@ -349,7 +348,6 @@ private struct AccountSettingsDestination: View {
   }
 }
 
-/// One destination is shared by the bottom tab and the Settings shortcut.
 struct StyleLibrarySettingsDestination: View {
   @ObservedObject var controller: AppController
   @ObservedObject var productLibrary: ProductLibrary
@@ -466,7 +464,6 @@ struct SettingsLabel: View {
   }
 }
 
-/// Instructions only: adding a system control remains an explicit system action.
 struct SystemRecordingInstructions: View {
   var body: some View {
     if #available(iOS 18.0, *) {

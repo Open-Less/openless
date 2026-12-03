@@ -5,7 +5,6 @@ private nonisolated let delivery = NativeDelivery()
 private nonisolated struct CallbackKind: Decodable { let kind: String }
 private nonisolated let audioSinks = NativeAudioSinks()
 
-/// The C callback must not access MainActor's receivers table for local PCM.
 private nonisolated final class NativeAudioSinks: @unchecked Sendable {
   typealias Sink = @Sendable (String, Data) -> NativeAudioDisposition
   private let lock = NSLock()
@@ -101,7 +100,6 @@ private nonisolated let pcmCallback: OLCorePCM = { token, session, bytes, length
     return
   case .accept: break
   }
-  // Only the explicitly selected MainActor Apple backend needs this bounded hop.
   DispatchQueue.main.async {
     defer { delivery.releasePCM(token: token, session: id) }
     MainActor.assumeIsolated { CoreBridge.receivers[token]?.onAudio?(id, data) }
@@ -168,8 +166,6 @@ final class CoreBridge {
   private func completeControl(_ id: String, result: Result<Data, any Error>) {
     controlTimeouts.removeValue(forKey: id)?.cancel()
     let continuation = controls.removeValue(forKey: id)
-    // Multi-field Host operations may partially commit before failure/timeout.
-    // Invalidate consumers on every terminal mutation result, not success only.
     if mutationRequests.remove(id) != nil { onConfigurationMutation?() }
     if activeControlID == id { activeControlID = nil; sendNextControl() }
     continuation?.resume(with: result)
@@ -195,7 +191,7 @@ final class CoreBridge {
         let nested = (action["request"] as? [String: Any])?["command"] as? String
         let localRead = (name == "vocabularyBridge" && ["snapshot", "proposals"].contains(nested ?? ""))
           || (name == "accountSync" && nested == "status")
-          || name == "rewrite" // Supplied-text processing does not mutate provider settings.
+          || name == "rewrite"
         if !reads.contains(name), !localRead { mutationRequests.insert(id) }
       }
       var command = action

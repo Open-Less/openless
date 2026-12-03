@@ -1,5 +1,3 @@
-//! Disposable desktop capsule renderer for the optional spectral style. The
-//! OpenLess default capsule lives in [`crate::pill`].
 use super::{layout, siri_gl, theme};
 use crate::{CapsuleLabels, CapsulePopupState};
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,9 +10,7 @@ pub enum CapsuleAction {
 
 const PILL_WIDTH: f32 = 176.0;
 const PILL_HEIGHT: f32 = 42.0;
-/// Tauri `getCapsuleHostMetrics(.., 'classic').bottomInset`。
 const CAPSULE_BOTTOM_INSET: f32 = 16.0;
-/// 徽章与药丸之间的间距（Tauri `badgeGap`）。
 const CAPSULE_BADGE_GAP: f32 = 8.0;
 
 fn context_badge(ui: &mut egui::Ui, pill: egui::Rect, label: &str) {
@@ -50,7 +46,6 @@ fn context_badge(ui: &mut egui::Ui, pill: egui::Rect, label: &str) {
     );
 }
 
-/// A transparent spectral listening indicator without interactive controls.
 pub fn dictation_capsule(
     root_ui: &mut egui::Ui,
     state: &CapsulePopupState,
@@ -60,7 +55,6 @@ pub fn dictation_capsule(
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(root_ui, |ui| {
-            // Tauri 经典药丸宿主：窗口高 100，药丸水平居中、距底 16，徽章再上移 8。
             let available = ui.available_rect_before_wrap();
             let rect = egui::Rect::from_min_size(
                 egui::pos2(
@@ -86,8 +80,6 @@ pub fn dictation_capsule(
                 "starting" | "transcribing" | "polishing" | "inserting"
             );
             if phase == "recording" {
-                // Draw the spectral ribbons with egui primitives so they work on
-                // the Vulkan path too (the legacy GL shader callback is unavailable there).
                 let drive = siri_gl::SiriDrive {
                     level: state.audio_level.unwrap_or_default(),
                     resolved: 1.0,
@@ -104,7 +96,6 @@ pub fn dictation_capsule(
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(16));
             } else if processing {
-                // Collapse the listening waveform into a processing orb.
                 let drive = siri_gl::SiriDrive {
                     level: 0.0,
                     resolved: 0.0,
@@ -113,7 +104,6 @@ pub fn dictation_capsule(
                 };
                 let dt = ui.input(|input| input.stable_dt);
                 let clock = siri_gl::tick(ui.ctx(), "capsule-siri-orb", drive, dt);
-                // 0.3s 全聚圆心接住 wave 收拢的光点，再缓缓散开成环。
                 let gather = (1.0 - (clock.time / 0.9).clamp(0.0, 1.0)).clamp(0.0, 1.0);
                 let glow = siri_gl::SiriGlow::orb(clock.time, gather);
                 if !siri_gl::paint(ui, center, glow) {
@@ -145,7 +135,6 @@ pub fn dictation_capsule(
                     },
                 );
             } else {
-                // 11px/500 单行居中，超长省略（Tauri `getCapsuleMessageLayout`）。
                 let galley =
                     layout::text_galley(ui, &state.text, theme::INK_2, 11.0, center.width(), 1);
                 ui.painter().galley(

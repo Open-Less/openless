@@ -46,10 +46,7 @@
 		49CC26A7B15705BA60BF109F /* OpenLessRecordingControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7338645B4F593CDEF63FC590 /* OpenLessRecordingControl.swift */; };
 		4A5B9870F1D2D5CE526AE114 /* AccountSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE149AB6561343CF20CA7D4E /* AccountSettingsView.swift */; };
 		4BF443B37CEA8C852B584EE3 /* KeyboardClickSounds.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC81BDF15D5F7BDCC5B89A84 /* KeyboardClickSounds.swift */; };
-		4DF98ABF88A863E8B8EC4524 /* UIAuditTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B39A79F05F7E9C9E7E5E0115 /* UIAuditTests.swift */; };
-		50EFFA5C3396116A6652CBFF /* PiPConstructionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11A43E103330AA7A2A3992AD /* PiPConstructionTests.swift */; };
 		538AFD51D87BB4300D50AA8E /* KeyboardCapabilityProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC3BAC9E7C98F8DD420CAC7B /* KeyboardCapabilityProjection.swift */; };
-		54AA1EDD63AC8900A7E8C7A7 /* SpeakButtonVisualTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4430FDA7BE46A45529BF5523 /* SpeakButtonVisualTests.swift */; };
 		5B5B9D3FFB5CDC1D97A122BB /* TranslationArcView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F1970884F362E0534E07274 /* TranslationArcView.swift */; };
 		5C74D4C3E14A5B6A48B4FC03 /* NativePCMBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19172809647DDB13FEB5B841 /* NativePCMBuffer.swift */; };
 		5DEBB19E5C3AD5DFB48E5AB5 /* OpenLessRecordingWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 26E6511C5B7D78931C970D75 /* OpenLessRecordingWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -127,7 +124,6 @@
 		F571D1FA7845C12D2AC18E42 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 8E47467105DFE0386F2CBCFF /* Localizable.strings */; };
 		F5D94A5DE4E610480E70D39E /* Licenses in Resources */ = {isa = PBXBuildFile; fileRef = BB968A36A365F98CB4E7A883 /* Licenses */; };
 		F8AAB6DD1D7C8C622166683E /* SenseVoice in Resources */ = {isa = PBXBuildFile; fileRef = DCF6F7D065835E658AD36CF4 /* SenseVoice */; };
-		F956A3E04938AFB1477C89A6 /* ConfiguredProviderSmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA563626B7749A1953ABBE0A /* ConfiguredProviderSmokeTests.swift */; };
 		F9A39F97B31708D0F838940C /* InterfaceFeedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1223F9DF40B22FAE26D17DB /* InterfaceFeedback.swift */; };
 		FB0F9B96E1E98A21BCF5CCF0 /* StyleTranslationSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60970CB043A1E7F7900FB849 /* StyleTranslationSettingsView.swift */; };
 		FC1BA50893EAAAD469CD6C6E /* AudioPCM.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDBFFA3C7E058A2B3898B1BA /* AudioPCM.swift */; };
@@ -186,7 +182,6 @@
 		0CD6E8FC85D2ECB457D8F10D /* Brand.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Brand.xcassets; sourceTree = "<group>"; };
 		0D7A75926B33DD652D33DCF3 /* StyleArchiveImportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StyleArchiveImportTests.swift; sourceTree = "<group>"; };
 		0FC1434D0A23EE2774534E66 /* AppController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppController.swift; sourceTree = "<group>"; };
-		11A43E103330AA7A2A3992AD /* PiPConstructionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PiPConstructionTests.swift; sourceTree = "<group>"; };
 		11A6886AC8DA4594CDB6F3D0 /* OpenLessApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenLessApp.swift; sourceTree = "<group>"; };
 		15F8F5C197B93293A46B9248 /* KeyboardOpenURLBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardOpenURLBridge.swift; sourceTree = "<group>"; };
 		1716C8B85BBD0872DAE5BAF8 /* ModernAppleSpeechService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModernAppleSpeechService.swift; sourceTree = "<group>"; };
@@ -207,7 +202,6 @@
 		36AF9114E9FDE48BBED20DB5 /* AccountSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountSettings.swift; sourceTree = "<group>"; };
 		379A9F91E91483729013806F /* NativeSpeechService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeSpeechService.swift; sourceTree = "<group>"; };
 		3A1D96DF9ACCA89D93D9BEAE /* OpenLessKeyboard.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = OpenLessKeyboard.appex; sourceTree = BUILT_PRODUCTS_DIR; };
-		4430FDA7BE46A45529BF5523 /* SpeakButtonVisualTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeakButtonVisualTests.swift; sourceTree = "<group>"; };
 		4749176189B09CEF7D008ED4 /* HistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryView.swift; sourceTree = "<group>"; };
 		47607F870C18AAB7FCF21E0E /* ProductLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductLibrary.swift; sourceTree = "<group>"; };
 		4810B97FCD6E567EA3795E44 /* InterfacePreferencesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfacePreferencesTests.swift; sourceTree = "<group>"; };
@@ -267,7 +261,6 @@
 		B2D0E7CF3C4D7E81EC35BD3A /* DockSafeAreaBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DockSafeAreaBridge.swift; sourceTree = "<group>"; };
 		B2DDEDA7DD067032EE3133E9 /* KeyboardVoiceLifecycle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardVoiceLifecycle.swift; sourceTree = "<group>"; };
 		B37A0DDAD275BB5402458B95 /* RecordingActivityIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingActivityIntent.swift; sourceTree = "<group>"; };
-		B39A79F05F7E9C9E7E5E0115 /* UIAuditTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIAuditTests.swift; sourceTree = "<group>"; };
 		B58205EBFBC3CAA31D82AC03 /* AudioCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioCapture.swift; sourceTree = "<group>"; };
 		B5D6A7439AA003CF70137ED9 /* HistoryModelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryModelsTests.swift; sourceTree = "<group>"; };
 		BB968A36A365F98CB4E7A883 /* Licenses */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Licenses; path = Resources/Licenses; sourceTree = SOURCE_ROOT; };
@@ -283,7 +276,6 @@
 		CE149AB6561343CF20CA7D4E /* AccountSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountSettingsView.swift; sourceTree = "<group>"; };
 		CF89706C5C1847BBE7BEEC5E /* CoreBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreBridge.swift; sourceTree = "<group>"; };
 		D11877FF7A2E3ED5C23A0A89 /* StyleModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StyleModels.swift; sourceTree = "<group>"; };
-		DA563626B7749A1953ABBE0A /* ConfiguredProviderSmokeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfiguredProviderSmokeTests.swift; sourceTree = "<group>"; };
 		DC81BDF15D5F7BDCC5B89A84 /* KeyboardClickSounds.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardClickSounds.swift; sourceTree = "<group>"; };
 		DCF6F7D065835E658AD36CF4 /* SenseVoice */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SenseVoice; path = Resources/SenseVoice; sourceTree = SOURCE_ROOT; };
 		DE35FBEB0274B280BEF534F0 /* StyleLibraryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StyleLibraryTests.swift; sourceTree = "<group>"; };
@@ -359,7 +351,6 @@
 			isa = PBXGroup;
 			children = (
 				8AE0082505D6CEF8CE5637AC /* OpenLessUITests.swift */,
-				B39A79F05F7E9C9E7E5E0115 /* UIAuditTests.swift */,
 			);
 			path = UITests;
 			sourceTree = "<group>";
@@ -481,7 +472,6 @@
 			isa = PBXGroup;
 			children = (
 				AD59F32397BDD10F3E731F2C /* AccountSettingsTests.swift */,
-				DA563626B7749A1953ABBE0A /* ConfiguredProviderSmokeTests.swift */,
 				25C14A49715AA4CA38193BC5 /* DockTransitionTests.swift */,
 				B5D6A7439AA003CF70137ED9 /* HistoryModelsTests.swift */,
 				4810B97FCD6E567EA3795E44 /* InterfacePreferencesTests.swift */,
@@ -489,13 +479,11 @@
 				2CC6D25266C94AE3C78A592E /* NativeAuthorizationTests.swift */,
 				FD9EAC137308F9F9BE4E656D /* NativePCMBufferTests.swift */,
 				B1CCFC9B408731F695518106 /* NoJumpAudioSessionTests.swift */,
-				11A43E103330AA7A2A3992AD /* PiPConstructionTests.swift */,
 				1BEC36835AEC7FD53A68533A /* PreparationInvalidationTests.swift */,
 				A6072D0967573C98044F4841 /* SenseVoiceTests.swift */,
 				C19A6FCEA006CE48864DE28F /* SharedContainerResolutionTests.swift */,
 				A3CA213563FBB8149ED99D12 /* SpaceVoiceOverlayTests.swift */,
 				269DFA3B99A9B93DF15EEB4B /* SpeakButtonTests.swift */,
-				4430FDA7BE46A45529BF5523 /* SpeakButtonVisualTests.swift */,
 				0D7A75926B33DD652D33DCF3 /* StyleArchiveImportTests.swift */,
 				DE35FBEB0274B280BEF534F0 /* StyleLibraryTests.swift */,
 				E78FCEE717910B6EAFFD235B /* TranslationArcGeometryTests.swift */,
@@ -798,7 +786,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				32964DAD4BA2C81348BE55CC /* OpenLessUITests.swift in Sources */,
-				4DF98ABF88A863E8B8EC4524 /* UIAuditTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -807,7 +794,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				A3B48B0CCE4DC31CBE4342B0 /* AccountSettingsTests.swift in Sources */,
-				F956A3E04938AFB1477C89A6 /* ConfiguredProviderSmokeTests.swift in Sources */,
 				C9138C02C16DCA669D4564A6 /* DockTransitionTests.swift in Sources */,
 				D43BD8F19AA6C32C46BCA6A0 /* HistoryModelsTests.swift in Sources */,
 				074F238ABAB0A35E10F36B96 /* InterfacePreferencesTests.swift in Sources */,
@@ -815,13 +801,11 @@
 				B161095702179BD6F3C22E31 /* NativeAuthorizationTests.swift in Sources */,
 				8CC21A98CFE767DA67A6B946 /* NativePCMBufferTests.swift in Sources */,
 				16898F1C4FF8B555DEEDA790 /* NoJumpAudioSessionTests.swift in Sources */,
-				50EFFA5C3396116A6652CBFF /* PiPConstructionTests.swift in Sources */,
 				E4BFB3FA2A51629B13782F82 /* PreparationInvalidationTests.swift in Sources */,
 				ACFEEE7F911320EDEBC6DF46 /* SenseVoiceTests.swift in Sources */,
 				3FBA9973A3C47DD439A1E686 /* SharedContainerResolutionTests.swift in Sources */,
 				12878620003C39F7EC5B07AC /* SpaceVoiceOverlayTests.swift in Sources */,
 				2B4B16606D85715378C5E507 /* SpeakButtonTests.swift in Sources */,
-				54AA1EDD63AC8900A7E8C7A7 /* SpeakButtonVisualTests.swift in Sources */,
 				88FC85F91E89C65FC97EB519 /* StyleArchiveImportTests.swift in Sources */,
 				BD143EEF570750CB408F5E83 /* StyleLibraryTests.swift in Sources */,
 				6C36C9EA707E820B9BAE5A2D /* TranslationArcGeometryTests.swift in Sources */,

@@ -19,14 +19,12 @@ HDIUTIL = "/usr/bin/hdiutil"
 APP_ROOT = Path(__file__).resolve().parents[2] / "app"
 BACKGROUND_COLOR_KEYS = ("backgroundColorRed", "backgroundColorGreen", "backgroundColorBlue")
 
-
 def settings():
     tauri = APP_ROOT / "src-tauri"
     app = json.loads((tauri / "tauri.conf.json").read_text())
     dmg = json.loads((tauri / "tauri.macos.conf.json").read_text())["bundle"]["macOS"]["dmg"]
     style = json.loads((APP_ROOT.parent / "macos/dmg/layout.json").read_text())
     return app, dmg, style
-
 
 def conversion_source(args):
     """Only the expected native ARM64 bundle can be altered by this scoped wrapper."""
@@ -51,10 +49,8 @@ def conversion_source(args):
         raise ValueError("Refusing DMG layout changes outside the current Tauri bundle")
     return source
 
-
 @contextlib.contextmanager
 def mounted(image, writable=False):
-    # Do not recursively delete this directory: it may still contain a mounted volume.
     mountpoint = Path(tempfile.mkdtemp(prefix="openless-dmg-layout-", dir="/tmp")).resolve()
     device = None
     try:
@@ -74,14 +70,12 @@ def mounted(image, writable=False):
             subprocess.run([HDIUTIL, "detach", device or str(mountpoint)], check=True, stdout=subprocess.PIPE)
         mountpoint.rmdir()
 
-
 def ensure_targets(volume, app_name):
     if not (volume / app_name).is_dir():
         raise ValueError("Tauri app is missing from the DMG")
     applications = volume / "Applications"
     if not applications.is_symlink() or os.readlink(applications) != "/Applications":
         raise ValueError("Applications must be the real /Applications drag target")
-
 
 def write_layout(volume):
     app, dmg, style = settings()
@@ -93,7 +87,6 @@ def write_layout(volume):
     background = volume / ".background/installer-background.tiff"
     background.parent.mkdir(exist_ok=True)
     shutil.copyfile(background_source, background)
-    # mac_alias requires a canonical path to avoid /var vs /private/var alias drift.
     alias = Alias.for_file(str(background.resolve())).to_bytes()
     position, size = dmg["windowPosition"], dmg["windowSize"]
     bounds = "{{%d, %d}, {%d, %d}}" % (position["x"], position["y"], size["width"], size["height"])
@@ -112,13 +105,10 @@ def write_layout(volume):
             "gridOffsetX": 0.0, "gridOffsetY": 0.0, "gridSpacing": 64.0,
             "scrollPositionX": 0.0, "scrollPositionY": 0.0,
             "backgroundType": 2, "backgroundImageAlias": alias,
-            # Finder requires the complete RGB tuple even for picture mode.
-            # Without it macOS 27 ignores this icvp, including iconSize/alias.
             "backgroundColorRed": 1.0, "backgroundColorGreen": 1.0, "backgroundColorBlue": 1.0,
         }
         for name, key in [(app_name, "appPosition"), ("Applications", "applicationFolderPosition")]:
             store[name]["Iloc"] = (dmg[key]["x"], dmg[key]["y"])
-
 
 def verify_retina_background(background, size):
     result = subprocess.run(
@@ -131,7 +121,6 @@ def verify_retina_background(background, size):
     expected = [(size["width"], size["height"]), (size["width"] * 2, size["height"] * 2)]
     if dimensions != expected or resolutions != [(72.0, 72.0), (144.0, 144.0)]:
         raise ValueError("DMG background must contain matching 1x and 2x Retina representations")
-
 
 def verify_layout(image):
     app, dmg, style = settings()
@@ -166,7 +155,6 @@ def verify_layout(image):
             raise ValueError("DMG contains a different app version")
     print("✓ DMG: Retina background, large icons, window layout and Applications target verified")
 
-
 def main():
     if len(sys.argv) < 2:
         raise ValueError("Expected wrap or verify")
@@ -184,7 +172,6 @@ def main():
         os.execv(HDIUTIL, [HDIUTIL, *args])
     else:
         raise ValueError("Unknown DMG layout command")
-
 
 if __name__ == "__main__":
     main()

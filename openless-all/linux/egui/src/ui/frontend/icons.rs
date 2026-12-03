@@ -31,7 +31,6 @@ pub enum IconName {
     Send,
     Pin,
     Chat,
-    // GitHub avatar fallback isn't a Lucide icon in the Tauri UI.
     Github,
     More,
     ChevronRight,
@@ -40,24 +39,16 @@ pub enum IconName {
     Layout,
     Doc,
     Pencil,
-    /// 渠道卡片左侧的拖拽手柄（Tauri 用字符 `⠿`；egui 这边用同一套 Lucide
-    /// 图标的 GripVertical，字形风险比外字符小）。
     Grip,
     Cloud,
     Shield,
     Info,
     Help,
     External,
-    /// Tauri 侧 `Icon name="mac"` 的对位图标。Linux 上原本只给 Less Computer
-    /// 设置页用；该功能整体移除后没有调用点，但 Lucide 同步脚本要求每个图标
-    /// 都有 Rust 分支（`scripts/egui-icons-contract.test.mjs`），所以保留映射。
     #[allow(dead_code)]
     Monitor,
 }
 
-// These masks are generated from the pinned lucide-react package by
-// scripts/sync-egui-lucide-icons.mjs. Unlike the old hand-drawn approximations,
-// History, Vocab, Style, SelectionAsk and Settings retain every SVG path.
 fn lucide_svg(icon: IconName) -> Option<(&'static str, &'static str)> {
     Some(match icon {
         IconName::Overview => (
@@ -140,7 +131,7 @@ fn lucide_svg(icon: IconName) -> Option<(&'static str, &'static str)> {
     })
 }
 
-const ICON_PIXELS: usize = 48; // 3x the 16-point sidebar/control icon.
+const ICON_PIXELS: usize = 48;
 const ICON_SIZE: f32 = 16.0;
 
 fn rasterize_mask(source: &str) -> Option<egui::ColorImage> {
@@ -151,11 +142,6 @@ fn rasterize_mask(source: &str) -> Option<egui::ColorImage> {
         tiny_skia::Transform::from_scale(ICON_PIXELS as f32 / 24.0, ICON_PIXELS as f32 / 24.0),
         &mut pixmap.as_mut(),
     );
-    // tiny-skia returns premultiplied white; ColorImage expects straight RGBA.
-    // SVGs contain only white strokes, so opacity is the entire mask.
-    //
-    // 覆盖率做一次 0.75 次幂：Lucide 是 24px 下 2px 描边，缩到 13px 只剩约 1px，
-    // 边缘半透明像素一多，图标看着又细又尖。抬一下 alpha 让笔画更饱满、边缘更圆。
     let mut pixels = Vec::with_capacity(ICON_PIXELS * ICON_PIXELS * 4);
     for pixel in pixmap.data().as_chunks::<4>().0 {
         let alpha = pixel[3] as f32 / 255.0;
@@ -168,13 +154,11 @@ fn rasterize_mask(source: &str) -> Option<egui::ColorImage> {
     ))
 }
 
-/// Draw the same SVG outlines used by Tauri, recolored for this surface.
-/// Texture handles live in egui's context and are reused across frames/windows.
+/// Draw a Tauri SVG icon outline recolored for this surface.
 pub fn draw_icon(ui: &egui::Ui, center: egui::Pos2, icon: IconName, color: egui::Color32) {
     draw_icon_sized(ui, center, icon, color, ICON_SIZE);
 }
 
-/// Draw an icon at a caller-selected CSS-equivalent size.
 pub fn draw_icon_sized(
     ui: &egui::Ui,
     center: egui::Pos2,
@@ -183,8 +167,6 @@ pub fn draw_icon_sized(
     size: f32,
 ) {
     let Some((name, svg)) = lucide_svg(icon) else {
-        // Not part of Icon.tsx: the account avatar fallback is deliberately
-        // separate from the monochrome Lucide interface controls.
         let p = ui.painter();
         p.circle_filled(center, 7.0, color.gamma_multiply(0.75));
         p.circle_filled(center + egui::vec2(0.0, 3.0), 3.4, theme::SURFACE_2);

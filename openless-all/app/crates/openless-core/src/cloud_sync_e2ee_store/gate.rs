@@ -69,7 +69,6 @@ fn resolved_path(path: &Path) -> DocumentResult<PathBuf> {
                 return absolute_normalized(&resolved);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                // A dangling link must not be reinterpreted as an ordinary future directory.
                 if std::fs::symlink_metadata(&ancestor)
                     .is_ok_and(|metadata| metadata.file_type().is_symlink())
                 {
@@ -106,7 +105,6 @@ pub(crate) fn gate_for_path(path: &Path) -> DocumentResult<Option<Arc<SyncWriteG
     let final_is_symlink = std::fs::symlink_metadata(&absolute)
         .is_ok_and(|metadata| metadata.file_type().is_symlink());
     let resolved = resolved_path(&absolute)?;
-    // Root aliases must retain ownership even when a later symlink escapes that root.
     let ancestors: Vec<_> = absolute
         .ancestors()
         .filter_map(|ancestor| ancestor.canonicalize().ok())
@@ -115,8 +113,6 @@ pub(crate) fn gate_for_path(path: &Path) -> DocumentResult<Option<Arc<SyncWriteG
         .get_or_init(|| Mutex::new(BTreeMap::new()))
         .lock()
         .map_err(|_| DocumentError::RecoveryRequired)?;
-    // rename replaces the directory entry, not its symlink target. A managed
-    // final-file link must never borrow a different nested root's permit.
     if final_is_symlink
         && parent
             .as_ref()
@@ -152,7 +148,6 @@ pub(crate) fn gate_for_path(path: &Path) -> DocumentResult<Option<Arc<SyncWriteG
     }
 }
 
-/// Constructors may parse in memory but must not migrate, salvage-write, or normalize files.
 pub fn recovery_pending_for_path(path: &Path) -> bool {
     match gate_for_path(path) {
         Ok(Some(gate)) => gate.recovery_required().unwrap_or(true),
@@ -230,7 +225,6 @@ pub(crate) fn with_registered_mutation_deciding<T>(
             {
                 permit.abort_unmodified().map_err(backend_error)?;
             }
-            // Otherwise Drop retains the durable uncertain-write intent.
             Err(error)
         }
     }
@@ -265,7 +259,6 @@ fn tracked_file(path: &Path) -> bool {
 pub(crate) fn begin_unobserved_atomic(
     path: &Path,
 ) -> Result<Option<MutationPermit>, crate::BackendError> {
-    // Internal generation/extension files must bypass this lookup to avoid recursion.
     if !tracked_file(path) {
         return Ok(None);
     }
@@ -295,11 +288,9 @@ pub(crate) fn note_successful_write(path: &Path) {
                 .iter()
                 .filter(|entry| Arc::ptr_eq(&entry.gate, &gate))
                 .collect();
-            // All ancestors need a durable recovery intent if a later outer step fails.
             for entry in &matching {
                 entry.wrote.store(true, Ordering::Release);
             }
-            // Only the innermost owner counts this successful persistence.
             if let Some(owner) = matching.last() {
                 owner.dirty.store(true, Ordering::Release);
             }
@@ -404,7 +395,6 @@ fn contains_existing_sync_state(directory: &Path) -> DocumentResult<bool> {
 }
 
 impl SyncWriteGate {
-    /// An unreadable/corrupt counter is an error, never a reset to zero.
     pub fn open(state_path: PathBuf) -> DocumentResult<Arc<Self>> {
         let initialized_path = state_path.with_extension("initialized");
         let stored = match std::fs::read(&state_path) {
@@ -420,8 +410,6 @@ impl SyncWriteGate {
                 {
                     return Err(DocumentError::RecoveryRequired);
                 }
-                // Create a durable first-initialization sentinel before the initial counter.
-                // A crash in this small window fails closed instead of guessing generation zero.
                 crate::persistence::atomic_write(&initialized_path, b"openless-sync-generation-v1")
                     .map_err(|_| DocumentError::JournalUnavailable)?;
                 let state = PersistedState {
@@ -502,7 +490,6 @@ impl SyncWriteGate {
         Ok(scopes)
     }
 
-    /// Runtime hot paths never wait behind journal I/O or the write-state mutex.
     pub fn recovery_required(&self) -> DocumentResult<bool> {
         Ok(self.runtime_blocked.load(Ordering::Acquire))
     }
@@ -540,7 +527,6 @@ impl SyncWriteGate {
         })
     }
 
-    /// Fail fast while any mutation is active; never block a writer's nested operation.
     pub fn try_exclusive(self: &Arc<Self>) -> DocumentResult<ExclusivePermit> {
         let mut state = self.lock()?;
         if state.io_fault || orphaned(&state) || state.stored.pending_restore.is_some() {
@@ -611,7 +597,6 @@ impl SyncWriteGate {
 
     fn publish(&self, generation: Revision, origin: ChangeOrigin) {
         if origin != ChangeOrigin::LocalOnly {
-            // Concurrent commits can reach notification delivery out of order.
             self.changes.send_if_modified(|current| {
                 if generation < current.generation
                     || *current == (SyncChange { generation, origin })
@@ -629,9 +614,7 @@ fn orphaned(state: &State) -> bool {
     state.stored.incomplete_mutations != state.active
 }
 
-/// Names OpenLess itself writes under `encrypted-sync/` (and its protected subdirectories).
-/// Endpoint-security tools may drop decoy files into every new directory; those must not be
-/// mistaken for prior sync state, or a fresh install fails closed and never starts.
+/// Return whether `name` is an OpenLess-managed entry under `encrypted-sync/`.
 pub(crate) fn is_owned_sync_entry(name: &str) -> bool {
     matches!(
         name,
@@ -678,7 +661,6 @@ fn persist(path: &std::path::Path, state: &PersistedState) -> DocumentResult<()>
     crate::persistence::atomic_write(path, &bytes).map_err(|_| DocumentError::JournalUnavailable)
 }
 
-/// Owned and Send; keep it inside the actual task, not only its caller's cancellable future.
 pub struct MutationPermit {
     gate: Arc<SyncWriteGate>,
     id: String,
@@ -720,7 +702,6 @@ impl MutationPermit {
         Ok(generation)
     }
 
-    /// Only for a validation/no-op/error path known not to have persisted anything.
     pub fn abort_unmodified(mut self) -> DocumentResult<()> {
         let (generation, publish) = {
             let mut state = self.gate.lock()?;
@@ -750,7 +731,6 @@ impl Drop for MutationPermit {
             if let Ok(mut state) = self.gate.state.lock() {
                 state.active.remove(&self.id);
                 self.gate.refresh_runtime_flag(&state);
-                // The durable intent remains until an actual coherent capture reconciles state.
                 state.io_fault = true;
                 self.gate.runtime_blocked.store(true, Ordering::Release);
             }
@@ -779,8 +759,7 @@ impl ExclusivePermit {
         Ok(self.lease.gate.lock()?.stored.pending_restore.is_some())
     }
 
-    /// Called only after every store and credential source was successfully read/validated.
-    /// It records an observed recovery epoch, never declares an interrupted mutation successful.
+    /// Record an observed recovery epoch after all stores and credentials validate.
     pub(crate) fn accept_reconciled_capture(&self) -> DocumentResult<Revision> {
         let generation = {
             let mut state = self.lease.gate.lock()?;
@@ -1125,7 +1104,6 @@ mod tests {
         let temp = Temp::new();
         let directory = temp.0.join("encrypted-sync");
         std::fs::create_dir(&directory).unwrap();
-        // Endpoint-security software seeds new directories with bait documents.
         for decoy in ["Ak9AD813Sq.docx", "!antsec baitfile description.txt"] {
             std::fs::write(directory.join(decoy), b"decoy").unwrap();
         }

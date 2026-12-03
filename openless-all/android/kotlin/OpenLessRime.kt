@@ -13,12 +13,10 @@ internal object OpenLessRime {
     private var initialized = false
     private val dictionaryWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var nextDictionaryCheck = 0L
-    /** Bumped whenever the native side closed every session; a controller holding an older one starts a new one. */
     @Volatile var sessionGeneration = 0L
         private set
     external fun nativeRequest(operation: String, session: String, argument: String): String
 
-    /** Pre-warms Rime off the main thread so the first Chinese keystroke does not stall. */
     fun preloadAsync(context: Context) {
         if (isReady) return
         val appContext = context.applicationContext
@@ -33,7 +31,6 @@ internal object OpenLessRime {
 
     @Synchronized fun initialize(context: Context) {
         if (initialized) { refreshPublicDictionary(context); return }
-        // Rime replaced LitePinyin; its stores are no longer read or backed up.
         for (name in listOf("openless_pinyin_frequency", "openless_pinyin_learned_phrases")) context.deleteSharedPreferences(name)
         val shared = File(context.filesDir, "rime-shared-1.17.0-ice-da1fbe60-v1").apply { mkdirs() }
         val files = context.assets.list("rime") ?: error("Rime assets unavailable")
@@ -41,10 +38,6 @@ internal object OpenLessRime {
         val assetMarker = "openless-mobile-assets-v2"
         val upgradeAssets = assetMarker in files && !File(shared, assetMarker).exists()
         if (upgradeAssets) {
-            // The shared directory is generated data, not user state. Rebuild it
-            // as one unit so an older installation cannot retain stale pinyin
-            // schemas or Ice dictionaries that have the same names as the new
-            // assets. The user profile remains in the separate rime-user dir.
             check(shared.deleteRecursively()) { "Failed to reset stale Rime assets" }
             check(shared.mkdirs() || shared.isDirectory) { "Failed to recreate Rime assets" }
         }
@@ -96,10 +89,7 @@ internal object OpenLessRime {
         refreshPublicDictionary(context)
     }
 
-    /**
-     * Copies host-precompiled Rime binary tables into rime-user/build on first install
-     * (or data-version change) so librime skips 30–90s of on-device YAML compilation.
-     */
+    /** Copies precompiled Rime tables into rime-user/build on first install or data change. */
     private fun seedPrebuiltArtifacts(
         context: Context,
         profileDir: File,
@@ -148,13 +138,7 @@ internal object OpenLessRime {
         return response
     }
 
-    /**
-     * Creates a schema session on the maintenance queue and returns it together
-     * with the generation it belongs to. Auxiliary providers (stroke, English)
-     * use this so a dictionary import/export or redeploy cannot destroy the
-     * fresh handle between `create` and the generation they record for it —
-     * that stale stamp used to keep a dead handle "current" until restart.
-     */
+    /** Atomically creates a Rime schema session with its current generation on the maintenance queue. */
     fun createSession(schema: String): Pair<String, Long> = RimeTaskQueue.run {
         val generation = sessionGeneration
         val created = request("create", "", schema).getString("session")
@@ -182,7 +166,6 @@ internal object OpenLessRime {
         } finally { normalized.delete() }
     }
 
-    /** Rewrites both pinyin schemas' patches for [groups] and redeploys them. Off the main thread. */
     fun applyFuzzyPinyin(context: Context, groups: Set<String>) = RimeTaskQueue.run {
         initialize(context)
         val patch = RimeFuzzyPinyin.customYaml(groups)

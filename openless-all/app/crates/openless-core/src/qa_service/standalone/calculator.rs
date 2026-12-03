@@ -158,7 +158,6 @@ impl<'a> Parser<'a> {
             if power < 0 {
                 lhs = lhs.recip();
             }
-            // Reject oversized intermediates before exponentiating.
             let mut result = Number::one();
             let mut remaining = exponent;
             while remaining > 0 {

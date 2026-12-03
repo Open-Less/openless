@@ -1,7 +1,5 @@
 import Foundation
 
-/// Only an active keyboard recording requires heartbeats. Idle keyboards do
-/// not keep either process polling or the microphone alive.
 public struct KeyboardLease: Sendable {
   public let sessionID: UUID
   public let target: InputTarget

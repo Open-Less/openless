@@ -235,7 +235,6 @@ pub struct EncryptedUiPreferencesSnapshot {
     pub revision: Option<String>,
 }
 
-/// Local review scope only; this is not a server-side legal acceptance receipt.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConsentScope {

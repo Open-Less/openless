@@ -69,7 +69,6 @@ pub(crate) enum ControlAction {
         endpoint: String,
         model: String,
         api_key: Option<String>,
-        /// Provider-specific account names, restricted to the Core accounts below.
         #[serde(default)]
         credential_fields: HashMap<String, String>,
     },
@@ -215,8 +214,6 @@ impl Host {
             fail("developer mode required");
             return;
         }
-        // Admission and management share a synchronous gate, including the
-        // interval before Core has installed its own session. No start/save race.
         let admission = self.admission.lock().unwrap();
         if admission.is_some() && !matches!(action,
             ControlAction::AudioSettings | ControlAction::Snapshot | ControlAction::Library | ControlAction::SearchHistory { .. }
@@ -238,12 +235,9 @@ impl Host {
             | ControlAction::MarketplaceDetail { .. } | ControlAction::MarketplaceInstall { .. });
         self.executor.spawn(async move {
             let result = owner.control(action).await;
-            // Release before invoking Swift so it can immediately send Start.
             owner.control_busy.store(false, Ordering::Release);
             match result {
                 Ok(value) => owner.broker.emit(json!({"kind":"controlResult","requestID":request_id,"ok":true,"json":value.to_string()})),
-                // Provider errors can contain URLs/server responses. Never echo
-                // those across the FFI where a key could have been reflected.
                 Err(err) => owner.broker.emit(json!({"kind":"controlResult","requestID":request_id,"ok":false,
                     "message":if marketplace_action && err.code == BackendErrorCode::Provider {
                         "Marketplace request failed; network, server or archive verification may have failed".into()
@@ -281,8 +275,6 @@ impl Host {
     }
     async fn configuration(&self, kind: ProviderKind, id: &str) -> Result<Value, BackendError> {
         let (_, endpoint, model, api_key) = accounts(kind);
-        // Do not serialize arbitrary credentials; only these safe fields leave
-        // the vault. Provider-specific credentials are presence flags only.
         let mut has_credentials = serde_json::Map::new();
         for account in extra_accounts(kind) {
             has_credentials.insert(
@@ -420,8 +412,6 @@ impl Host {
             ControlAction::Vocabulary { offset, query, source } => {
                 if query.len() > 512 { return Err(invalid("search query too long")); }
                 let query = query.trim().to_lowercase();
-                // Same classification as Core's ASR vocabulary ordering. This is
-                // a domain category, not a claim about which device added it.
                 let entries: Vec<_> = self.backend.list_vocabulary()?.into_iter()
                     .filter(|entry| {
                         let learned = entry.note.as_deref() == Some(openless_core::shared_types::LEARNED_VOCAB_NOTE);
@@ -517,8 +507,6 @@ impl Host {
                 if let Some(key) = api_key.filter(|key| !key.trim().is_empty()) {
                     fields.push((key_account.into(), key));
                 }
-                // Empty/missing secret fields preserve existing values. Endpoint
-                // and model are explicit values: empty resets to Core defaults.
                 fields.extend(
                     credential_fields
                         .into_iter()
@@ -579,7 +567,6 @@ impl Host {
                 self.backend
                     .delete_channel(channel_kind(kind), channel_id.clone())
                     .await?;
-                // Core directory removes metadata, not credential records.
                 let (ns, endpoint, model, key) = accounts(kind);
                 for account in [endpoint, model, key]
                     .into_iter()
@@ -685,8 +672,6 @@ pub(crate) fn forward_previews(
                 BackendEventKind::PolishDelta(delta) => ("llm", openless_core::types::TranscriptDelta { text:delta.text, offset:delta.offset, is_final:delta.is_final }),
                 _ => continue,
             };
-            // Deltas use character offsets, not bytes. ASR and LLM must not
-            // share an accumulator or feed the native transcript input again.
             texts.retain(|(id, _), _| *id == session);
             let text = texts.entry((session,stage)).or_default();
             if text.apply(&delta).is_ok() {

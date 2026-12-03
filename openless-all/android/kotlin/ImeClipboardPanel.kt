@@ -12,7 +12,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-/** Local editing and clipboard presentation. Storage and editor access belong to the adapter. */
 internal class ImeClipboardPanel(
     context: Context,
     private val palette: ImePalette,
@@ -192,7 +191,6 @@ internal class ImeClipboardPanel(
         setBlocked(blocked)
     }
 
-    /** 下发统一互动策略：值变化时先中止旧触摸/计时器，再更新已存在与后续新建的全部按键。 */
     fun applyInteractionPolicy(policy: ImeInteractionPolicy) {
         if (policy == this.policy) return
         cancelInteractions()

@@ -12,11 +12,7 @@ use crate::qa::LinuxBackendSlot;
 
 const PIN_ACCOUNT: &str = "remote_input_pin";
 
-/// Map the process locale to one of the language bundles shipped by the
-/// Remote Input page. Linux commonly reports values such as `en_US.UTF-8` or
-/// `zh_HK`, while the Core contract deliberately accepts only canonical
-/// bundle identifiers. Keeping this conversion in the Host prevents ambient
-/// OS formatting from leaking into Core policy or making backend startup fail.
+/// Maps the process locale to a supported Remote Input bundle identifier.
 pub(crate) fn remote_input_locale(locale: &str) -> &'static str {
     let locale = locale
         .split(['.', '@'])
@@ -33,20 +29,14 @@ pub(crate) fn remote_input_locale(locale: &str) -> &'static str {
     } else if locale.starts_with("ko") {
         "ko"
     } else {
-        // English is the shipped fallback for unsupported or absent locales;
-        // it is preferable to refusing to start the whole Linux backend.
         "en"
     }
 }
 
 pub(crate) struct LinuxRemoteInputRuntime {
-    // See LinuxQaRuntime: the Weak slot avoids Backend -> Service -> Adapter ->
-    // Backend retention while exposing only Core's external-audio use-case.
     backend: LinuxBackendSlot,
     credentials: Arc<dyn CredentialStore>,
     data_dir: PathBuf,
-    // This is transport ownership only. RemoteInputService serializes start,
-    // stop, authentication, connection and stream state before invoking us.
     server: Arc<tokio::sync::Mutex<Option<LinuxRemoteServerHandle>>>,
 }
 
@@ -227,8 +217,6 @@ const AUDIO_IDLE_TIMEOUT_SECS: u64 = 15;
 #[cfg(target_os = "linux")]
 struct LinuxRemoteServerHandle {
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
-    // Accepted WebSocket tasks outlive the accept loop, so they receive a
-    // separate broadcast and release their Core connection/session leases.
     connections_shutdown: tokio::sync::watch::Sender<bool>,
     join: tokio::task::JoinHandle<()>,
     bound_port: u16,
@@ -385,8 +373,6 @@ async fn index(State(state): State<Arc<WebState>>) -> Html<String> {
         .status()
         .map(|status| status.locale)
         .unwrap_or_else(|_| "zh-CN".to_string());
-    // Read the current PC default on each page load. The page retains an explicit
-    // phone choice; only fixed literals may enter its inline script, never raw prefs.
     let default_mode = if state.backend.get_preferences().remote_input_default_mode == "hold" {
         "hold"
     } else {
@@ -510,8 +496,6 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
 
     let mut events = state.backend.subscribe();
     let mut remote_session = None;
-    // Poll finalization beside socket input. Awaiting it in the receive arm
-    // would prevent the phone from cancelling a slow provider request.
     let mut pending_stop: Option<(SessionId, BoxFuture<'static, Result<(), BackendError>>)> = None;
     let mut shutdown = state.connections_shutdown.clone();
     let mut keepalive = tokio::time::interval(Duration::from_secs(KEEPALIVE_PING_SECS));
@@ -566,8 +550,6 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
                         phase: openless_core::DictationPhase::Cancelled | openless_core::DictationPhase::Failed, ..
                     }));
                 for reply in remote_event(event.kind) {
-                    // Keep the recording already received even if a downstream send fails; the
-                    // outer loop continues transcription and persistence.
                     if socket.send(json_message(reply)).await.is_err() {
                         break 'connection;
                     }
@@ -576,9 +558,6 @@ async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: Ip
             }
             result = async { pending_stop.as_mut().expect("guarded pending stop").1.as_mut().await }, if pending_stop.is_some() => {
                 let (session_id, _) = pending_stop.take().expect("completed pending stop");
-                // Successful finalization queues done/result events. Keep their
-                // output owner until they are delivered, not merely until the
-                // future returns. Late errors after cancel must stay invisible.
                 if let Err(error) = result {
                     if remote_session == Some(session_id) {
                         remote_session = None;
@@ -687,11 +666,6 @@ async fn apply_control(
         "cancel" => {
             if let Some(session_id) = remote_session.take() {
                 let _ = remote.cancel_stream(connection_id, session_id).await;
-                // Core has now revoked the audio lease. A provider may leave
-                // its in-flight HTTP request pending until timeout; dropping
-                // that abandoned stop future lets the phone start immediately.
-                // If a terminal already cleared the owner, leave pending_stop
-                // alone so its remaining Core cleanup still gets polled.
                 *pending_stop = None;
                 return Some(serde_json::json!({"type":"status", "kind":"done"}));
             }
@@ -891,8 +865,6 @@ mod tests {
     #[derive(Default)]
     struct NeverFinishingRuntime(openless_core::testing::RecordingRemoteInputRuntime);
 
-    // Replace only the external provider wait. Authentication, session ownership,
-    // finalization state and cancellation still execute the real Core service.
     #[cfg(target_os = "linux")]
     impl RemoteInputRuntimeAdapter for NeverFinishingRuntime {
         fn load_pairing_pin(
@@ -967,8 +939,6 @@ mod tests {
             &mut pending_stop,
         )
         .await;
-        // Enter the actual Core finishing state and reach the never-ready Host
-        // wait, rather than merely testing a not-yet-polled stop future.
         assert!(futures_util::poll!(pending_stop.as_mut().unwrap().1.as_mut()).is_pending());
         assert_eq!(remote.status().unwrap().active_session_id, Some(first));
         apply_control(

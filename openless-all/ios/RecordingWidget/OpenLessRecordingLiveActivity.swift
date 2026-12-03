@@ -91,7 +91,6 @@ private struct RecordingStateLabel: View {
 private struct RecordingStopButton: View {
   let sessionID: String
   var body: some View {
-    // Keep cancellation reachable during preparation and stale presentation, too.
     Button(intent: OpenLessRecordingControlIntent(value: false, sessionID: sessionID)) {
       Label("停止", systemImage: "stop.fill")
         .frame(minWidth: 44, minHeight: 44)
@@ -103,7 +102,6 @@ private struct RecordingStopButton: View {
 
 private struct RecordingSettingsLink: View {
   var body: some View {
-    // Fixed app-owned URL. A Link explicitly brings the app to the foreground.
     if let settingsURL = URL(string: "openless-ios://settings") {
       Link(destination: settingsURL) {
         Image(systemName: "gearshape")

@@ -86,8 +86,6 @@ impl HarmonyCredentials {
         }
         let mut values = self.values.lock().map_err(failure)?;
         if legacy_omni {
-            // A provider-scoped Asset entry always wins over a legacy alias,
-            // independent of the order returned by the secure vault.
             values.entry(key).or_insert(value);
         } else {
             values.insert(key, value);

@@ -1,7 +1,5 @@
 import Foundation
 
-/// Presentation projection only. Numeric identity, permissions and sync support
-/// must come from a future Core contract, never from a GitHub display login.
 struct AccountStatus: Decodable {
   enum Authentication: Equatable {
     case signedOut, unverified, verifiedLogin(String), unsupported

@@ -10,11 +10,9 @@ import {
   syncVersion,
 } from '../../../scripts/cicd/lib/version.mjs';
 
-// 1. Live repository version consistency
 const live = checkVersionConsistency();
 assert.equal(live.ok, true, `Live version mismatch: ${live.mismatches.join('; ')}`);
 
-// 2. SemVer & tag parsing invariants
 const stable = parseVersion('2.0.3');
 assert.equal(stable.channel, 'stable');
 assert.equal(stable.msiSupported, true);
@@ -35,7 +33,6 @@ assert.throws(() => parseVersion('02.0.3'), /Invalid SemVer/);
 assert.throws(() => parseVersion('2.0.3-Beta.01'), /leading zeros/);
 assert.throws(() => parseReleaseTag('v2.0.4'), /Invalid Tauri release tag/);
 
-// 3. Isolated sandbox test of atomic multi-file sync + version-independent npm hash
 const sandbox = mkdtempSync(join(tmpdir(), 'openless-version-sync-'));
 try {
   const appDir = join(sandbox, 'openless-all', 'app');
@@ -116,24 +113,20 @@ try {
   assert.equal(res.state.iosMarketing, '2.1.0');
   assert.equal(res.state.iosBuild, '17');
 
-  // Keyring dependency version in Cargo.toml and Cargo.lock must NOT be touched!
   const cargoTomlAfter = readFileSync(join(appDir, 'src-tauri', 'Cargo.toml'), 'utf8');
   assert.match(cargoTomlAfter, /\[dependencies\.keyring\]\nversion = "3\.6\.3"/);
   const cargoLockAfter = readFileSync(join(appDir, 'src-tauri', 'Cargo.lock'), 'utf8');
   assert.match(cargoLockAfter, /name = "keyring"\nversion = "3\.6\.3"/);
 
-  // Version bump must NOT invalidate npm dependency hash!
   const hashAfter = computeNpmDependencyHash(sandbox);
   assert.equal(hashAfter, hashBefore, 'Bumping app version must not bust npm cache key');
 
-  // Invalid --revision must reject BEFORE mutating VERSION or manifests
   assert.throws(
     () => syncVersion({ repoRoot: sandbox, newVersion: '2.2.0', revision: '0' }),
     /Invalid package revision/,
   );
   assert.equal(readFileSync(join(sandbox, 'VERSION'), 'utf8').trim(), '2.1.0-Beta.1+build.20261201');
 
-  // Missing canonical VERSION file must fail consistency check
   rmSync(join(sandbox, 'VERSION'));
   const missingCheck = checkVersionConsistency({ repoRoot: sandbox });
   assert.equal(missingCheck.ok, false);

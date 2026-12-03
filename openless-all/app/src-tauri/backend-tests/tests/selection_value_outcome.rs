@@ -1,5 +1,3 @@
-//! Production native transaction -> delivery classification -> Core history.
-//! Provider faults occur after mutating the bound control, not as canned backend errors.
 #![allow(dead_code)]
 mod types {
     pub use openless_core::shared_types::InsertStatus;
@@ -219,8 +217,6 @@ impl SelectionRuntimeAdapter for Runtime {
                                     Ok(state.control == expected)
                                 }
                                 Fault::Win32LengthChanged => {
-                                    // Model a field shrinking between WM_GETTEXTLENGTH
-                                    // and WM_GETTEXT, just as production read() checks.
                                     let length = state.control.encode_utf16().count();
                                     state.control.pop();
                                     let copied = state.control.encode_utf16().count();
@@ -368,7 +364,6 @@ async fn post_submission_faults_remain_terminal_even_if_result_was_copied() {
         for later_copy in [false, true] {
             let (backend, runtime, directory, id) = fixture(fault).await;
             if later_copy {
-                // Even copying the *same* original text changes ownership.
                 clipboard_delivery::copy_with(
                     &mut Clipboard(runtime.state.clone()),
                     &runtime.original,

@@ -37,7 +37,7 @@ import Testing
     #expect(!VocabularyValidation.phrase("first\nsecond"))
     #expect(!VocabularyValidation.phrase(String(repeating: "长", count: 65)))
     #expect(!VocabularyValidation.phrase(" word "))
-    #expect(VocabularyValidation.phrase("OpenLess")) // Stored but not parsed as Mandarin by Rime.
+    #expect(VocabularyValidation.phrase("OpenLess"))
   }
   @Test func proposalsAreCorrectionOnlyAndExpireWithoutLearning() throws {
     let value = VocabularyProposals(generation: 3, proposals: [

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Validate exactly what the tag workflow uploads. No GUI session or AppImage required.
 set -euo pipefail
 APP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../app" && pwd)
 TARGET_DIR=${CARGO_TARGET_DIR:-"$APP_ROOT/target"}
@@ -13,9 +12,6 @@ test "${#rpms[@]}" -eq 1
 test "${#appimages[@]}" -eq 0
 test -s "$OUTPUT/SHA256SUMS"
 test "$(wc -l < "$OUTPUT/SHA256SUMS")" -eq 2
-# `SHA256SUMS` plus the two packages. `SHA256SUMS-linux` is an optional copy the
-# release workflow adds for the GitHub Release, where the desktop and Android
-# assets already own the name `SHA256SUMS`.
 expected_files=3
 [ -f "$OUTPUT/SHA256SUMS-linux" ] && expected_files=4
 actual_files=$(find "$OUTPUT" -maxdepth 1 \( -type f -o -type l \) | wc -l)
@@ -61,8 +57,6 @@ desktop-file-validate "$WORK/deb/usr/share/applications/openless.desktop"
 appstreamcli validate --no-net "$WORK/deb/usr/share/metainfo/top.openless.OpenLess.metainfo.xml"
 check_elf "$WORK/deb/usr/bin/openless"
 check_elf "$WORK/deb/usr/lib/x86_64-linux-gnu/fcitx5/libopenless.so"
-# Catch stale build-script output: dpkg metadata may say -N while the UI
-# still displays an older revision embedded in the binary.
 DEB_VERSION=$(dpkg-deb --field "${debs[0]}" Version)
 test "$("$WORK/deb/usr/bin/openless" --version)" = "OpenLess $DEB_VERSION"
 DEB_FILES=$(dpkg-deb --contents "${debs[0]}")
@@ -87,7 +81,6 @@ appstreamcli validate --no-net "$WORK/rpm/usr/share/metainfo/top.openless.OpenLe
 check_elf "$WORK/rpm/usr/bin/openless"
 check_elf "$WORK/rpm/usr/lib64/fcitx5/libopenless.so"
 test "$("$WORK/rpm/usr/bin/openless" --version)" = "OpenLess $DEB_VERSION"
-# Query our unsigned local artifact without touching the host's system RPM keyring.
 mkdir -p "$WORK/rpmdb"
 RPM_FILES=$(rpm --dbpath "$WORK/rpmdb" -qlp "${rpms[0]}")
 grep -Fxq '/usr/bin/openless' <<< "$RPM_FILES"

@@ -1,5 +1,4 @@
-//! Android SAF destinations are documents, not filesystem paths.
-//! Keep encoding/validation in Core; the host only chooses destination IO.
+//! Android SAF zip export/import adapter over Core zip encoding.
 
 pub(crate) fn export_zip<E>(
     target: &str,

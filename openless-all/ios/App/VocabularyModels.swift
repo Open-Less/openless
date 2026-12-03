@@ -1,6 +1,5 @@
 import Foundation
 
-/// Source is Core's classification, not a claim about which device/person added a word.
 enum VocabularySource: String, CaseIterable, Identifiable {
   case all, learned, manual, unknown
   var id: String { rawValue }
@@ -32,13 +31,11 @@ struct CoreVocabularyEntry: Decodable, Identifiable {
   let createdAt: String
   private let source: String?
 
-  // Keep this exact fallback aligned with Core shared_types::LEARNED_VOCAB_NOTE.
   static let learnedNote = "从手改中自动收集"
   var classifiedSource: VocabularySource {
     if let source {
       return [.learned, .manual].first { $0.rawValue == source } ?? .unknown
     }
-    // Core currently classifies all non-marker entries (including legacy/imports) as manual.
     return note == Self.learnedNote ? .learned : .manual
   }
 }

@@ -1,10 +1,4 @@
-//! Command surface for remote input (LAN phone recording).
-//!
-//! A phone on the same LAN opens the H5 recording page at `https://<PC-IP>:<port>` in a
-//! browser and pushes 16kHz PCM back to the PC over WSS; the shared Core feeds it into the
-//! existing dictation pipeline as a "phone microphone". This module exposes only the status
-//! query / PIN reset / locale sync commands the settings page needs;
-//! service start/stop is triggered by the prefs diff in set_settings (see settings.rs).
+//! IPC commands for LAN phone remote-input status, PIN reset, and locale sync.
 
 use super::*;
 
@@ -65,7 +59,6 @@ pub async fn regenerate_remote_pin(core: CoreState<'_>) -> Result<String, String
         .map_err(|error| error.message)
 }
 
-/// Sync the PC UI language to the remote input service; the H5 recording page displays that language.
 #[tauri::command]
 pub async fn set_remote_locale(
     app: AppHandle,

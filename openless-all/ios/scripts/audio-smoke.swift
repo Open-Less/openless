@@ -13,7 +13,6 @@ import Foundation
     }
     if legacy {
       let packet = try AudioPacket(copying: buffer)
-      // Legacy callbacks reuse their mutable storage after returning.
       for channel in 0..<Int(channels) { buffer.floatChannelData![channel].update(repeating: 0, count: Int(frames)) }
       return packet
     }
@@ -37,9 +36,6 @@ import Foundation
           for step in 0..<10 {
             let frames = AVAudioFrameCount(rate * (variablePackets ? (step % 2 == 0 ? 0.02 : 0.18) : 0.1))
             pcm.append(try await worker.convert(packet(rate: rate, channels: channels, frames: frames, offset: frameOffset, legacy: legacy)))
-            // The original 100 ms path is the frozen, loss-free oracle.
-            // Its variable-packet path loses samples at 44.1 kHz, so compare
-            // both new packetizations against the same complete waveform.
             let fixed = AVAudioFrameCount(rate / 10)
             expected.append(try await reference.convert(packet(rate: rate, channels: channels, frames: fixed, offset: step * Int(fixed), legacy: legacy)))
             frameOffset += Int(frames)

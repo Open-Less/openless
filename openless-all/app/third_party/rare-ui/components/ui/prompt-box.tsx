@@ -36,20 +36,17 @@ const DEFAULT_EFFORTS: PromptEffort[] = [
 ]
 
 const NEUTRAL: RGB = [134, 133, 147]
-// a press shorter than this is a tap, so it sends at the first effort
 const HOLD_DELAY = 180
 const LEVEL_MS = 650
 const LINE = 24
 const MAX_HEIGHT = 192
 const PLACEHOLDER_MS = 3200
-// past this many words the text fades as one block instead of flying word by word
 const MAX_WORDS = 80
 
 const SWAP: Transition = { duration: motionDuration.sm / 1000, ease: motionCurve.strong }
 const GROW: Transition = { duration: motionDuration.md / 1000, ease: motionCurve.move }
 const SETTLE: Transition = { type: 'spring', duration: motionDuration.md * 1.5 / 1000, bounce: 0 }
 const INSTANT: Transition = { duration: 0 }
-// the words rise toward the thread above the box, where the sent message lands
 const RISE = 32
 
 const swapVariants: Variants = {
@@ -97,7 +94,6 @@ export type PromptBoxProps = Omit<React.ComponentProps<'div'>, 'onSubmit' | 'chi
 
 type Ghost = { id: number; text: string; scroll: number; width: number; height: number }
 
-// a release this far outside the button still counts, since the button shrinks while charging
 const SLOP = 8
 
 function PromptBox({
@@ -152,7 +148,6 @@ function PromptBox({
     const [fieldWidth, setFieldWidth] = useState(0)
 
     const progress = useMotionValue(0)
-    // steps per level rather than blending, so the button never shows a color the label hasn't reached
     const tint = useMotionValue(rgba(stops[0], 1))
     const squeeze = useSpring(useTransform(progress, [0, top || 1], [1, 0.92]), { stiffness: 300, damping: 30 })
     const surface = useTransform(progress, (p) => {
@@ -186,7 +181,6 @@ function PromptBox({
         setLevel(next)
     })
 
-    // the height stays put while words rise out, so the box doesn't shrink under them
     useLayoutEffect(() => {
         const el = textareaRef.current
         const field = fieldRef.current
@@ -242,7 +236,6 @@ function PromptBox({
             }
             return seen
         })
-        // the whole flight stays under half a second however long the prompt is
         const step = Math.min(0.03, 0.3 / Math.max(words.length, 1))
         const flights = words.length
             ? words.map((word, i) =>
@@ -295,7 +288,6 @@ function PromptBox({
             return
         }
         press.current = source
-        // window-wide, so escape cancels a mouse hold even when the textarea isn't focused
         const onKey = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
                 event.preventDefault()
@@ -304,7 +296,6 @@ function PromptBox({
         }
         window.addEventListener('keydown', onKey)
         unlisten.current = () => window.removeEventListener('keydown', onKey)
-        // a press during the drain after escape would otherwise start from, and tap-send at, the leftover level
         progress.jump(0)
         levelRef.current = 0
         setLevel(0)
@@ -442,7 +433,6 @@ function PromptBox({
                 </motion.div>
 
                 {ghost && (
-                    // clipped to what the textarea showed, plus headroom above for the rise
                     <div
                         key={ghost.id}
                         ref={ghostRef}
@@ -578,7 +568,6 @@ function PromptBox({
                         disabled={!ready}
                         aria-label={streaming ? 'Stop' : 'Send, hold to think harder'}
                         style={{ scale: squeeze }}
-                        // keeps focus in the textarea, so a press doesn't blur it and drop the charge
                         onMouseDown={(event) => event.preventDefault()}
                         onContextMenu={(event) => event.preventDefault()}
                         onPointerDown={(event) => {
@@ -610,14 +599,12 @@ function PromptBox({
                             }
                         }}
                         onPointerCancel={cancel}
-                        // a mouse press can end with the button disabled and no click to clear the flag
                         onKeyDown={() => {
                             pointered.current = false
                         }}
                         onClick={() => {
                             const fromPointer = pointered.current
                             pointered.current = false
-                            // keyboard, screen readers and synthetic clicks arrive without a pointer press
                             if (!fromPointer) {
                                 if (streaming) {
                                     onStop?.()
@@ -625,7 +612,6 @@ function PromptBox({
                                     submit(efforts[0])
                                 }
                             } else if (stopPress.current && streaming) {
-                                // the click after a send lands on the stop button, so only a press that began while streaming stops
                                 stopPress.current = false
                                 onStop?.()
                             }
@@ -656,7 +642,6 @@ function PromptBox({
                         </motion.span>
                         <motion.span
                             ref={iconRef}
-                            // stays dark until the fill reaches it, or it vanishes on the white dark-mode button
                             className={cn('relative grid size-[18px] place-items-center transition-colors duration-200', charging && level > 0 && 'text-white')}
                         >
                             {/* both icons share one cell; popLayout mismeasures svgs and drops the square low */}

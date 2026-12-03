@@ -127,7 +127,6 @@
   text-wrap: balance;
 }
 
-/* Opt in only for full-width prose, under a container with a known usable measure. */
 .ol-dialog-body,
 .ol-model-description {
   container-name: ol-prose;

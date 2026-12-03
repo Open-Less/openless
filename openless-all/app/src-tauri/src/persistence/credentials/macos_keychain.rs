@@ -72,8 +72,6 @@ pub(super) fn read_primary() -> Result<Option<String>> {
 pub(super) fn write_primary(raw: &str) -> Result<()> {
     let unloaded = matches!(*reference().lock(), PrimaryReference::Unloaded);
     if unloaded {
-        // Only a newly created item lacks a reference after its first successful save.
-        // Do not create over a denied or unreadable existing item.
         read_primary()?;
     }
     let mut item = match &*reference().lock() {

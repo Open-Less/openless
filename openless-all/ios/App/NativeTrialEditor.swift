@@ -1,8 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// UIKit owns text, selection and first-responder state. SwiftUI only sizes
-/// this view in the native keyboard safe area.
 struct NativeTrialEditor: UIViewRepresentable {
   @Binding var text: String
   @Binding var focused: Bool
@@ -24,8 +22,6 @@ struct NativeTrialEditor: UIViewRepresentable {
     context.coordinator.updating = true
     defer { context.coordinator.updating = false }
     if view.text != text { view.text = text }
-    // Selection changes can arrive before didBeginEditing. Do not treat the
-    // initial false binding as a request to cancel UIKit's in-flight focus.
     let dismissRequested = context.coordinator.lastFocus && !focused
     context.coordinator.lastFocus = focused
     if dismissRequested && view.isFirstResponder { view.resignFirstResponder() }

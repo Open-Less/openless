@@ -1,12 +1,10 @@
-// Third-party source attribution is bundled in Resources/Licenses.
 import Foundation
 import ObjectiveC
 #if os(iOS)
 import AVKit
 #endif
 
-/// Private compatibility seam. Every selector is checked before invocation;
-/// missing/changed runtime contracts disable the hidden route.
+/// Private compatibility seam for PiP runtime selectors.
 nonisolated enum PiPRuntime {
   static func method(_ type: AnyClass, _ name: String, result: String, arguments: [String] = []) -> Method? {
     guard let method = class_getInstanceMethod(type, NSSelectorFromString(name)),
@@ -38,8 +36,6 @@ nonisolated enum PiPRuntime {
   }
 }
 
-/// Overrides only the adapter captured during our synchronous construction.
-/// The native getter is restored for that instance immediately afterwards.
 nonisolated enum PiPHiddenControls {
   private final class Construction { var adapter: NSObject? }
   nonisolated(unsafe) private static var construction: Construction?
@@ -88,8 +84,7 @@ nonisolated enum PiPHiddenControls {
   }
 }
 
-/// Ordinary VideoCall type 4 during startup, one type 6 request after didStart.
-/// Local submission is observable; remote coexistence is not an API guarantee.
+/// VideoCall PiP coexistence adapter (type 4 at startup, type 6 after didStart).
 nonisolated final class PiPCoexistenceAdapter: @unchecked Sendable {
   private final class Configuration: NSObject, @unchecked Sendable {
     weak var proxy: NSObject?
@@ -131,7 +126,6 @@ nonisolated final class PiPCoexistenceAdapter: @unchecked Sendable {
   }
   #endif
 
-  /// Install before the lazy proxy getter so its first content-type query sees 4.
   func prepare(adapter candidate: NSObject, obtainProxy: () -> NSObject?) -> Bool {
     guard Thread.isMainThread, adapter == nil,
       objc_getAssociatedObject(candidate, &Self.associationKey) == nil,
@@ -164,8 +158,6 @@ nonisolated final class PiPCoexistenceAdapter: @unchecked Sendable {
     scheduled = true
     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
       guard let self, self.generation == token else { return }
-      // Suspension can happen during the startup second. Allow a later resume
-      // event to schedule again, but never continuously force the private type.
       guard isStillActive() else { self.scheduled = false; return }
       self.submit(token: token, isStillActive: isStillActive)
     }
@@ -223,7 +215,6 @@ nonisolated final class PiPCoexistenceAdapter: @unchecked Sendable {
     return true
   }
 
-  /// Remove instance policy; class wrappers remain dormant and forward native behavior.
   func restore() {
     generation = nil
     scheduled = false

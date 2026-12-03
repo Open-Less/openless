@@ -1,4 +1,3 @@
-//! Controlled regression of the production clipboard-to-paste boundary, without OS I/O.
 mod types {
     pub use openless_core::shared_types::InsertStatus;
 }
@@ -125,7 +124,6 @@ fn original_protection_and_explicit_copy_cannot_replace_a_pending_paste() {
         let (copied_tx, copied_rx) = mpsc::channel();
         let protection = std::thread::spawn(move || {
             started_tx.send(()).unwrap();
-            // Both protect_original and explicit Copy use this production entry.
             clipboard_delivery::copy_with(&mut b, "  original B\n", || true).unwrap();
             copied_tx.send(()).unwrap();
         });
@@ -141,7 +139,6 @@ fn original_protection_and_explicit_copy_cannot_replace_a_pending_paste() {
         assert_eq!(delivery.join().unwrap(), InsertStatus::PasteSent);
         protection.join().unwrap();
         let board = board.lock().unwrap();
-        // Before the fix this is ["  original B\n"], despite an unchanged target.
         assert_eq!(board.dispatched, ["result A"]);
         assert_eq!(board.consumed, ["result A"]);
         assert!(!copied_before_consumption);
@@ -202,7 +199,6 @@ fn external_copy_during_consumption_beats_restore_and_conditional_result_fallbac
         let external = Arc::clone(&board);
         clipboard.during_consumption = Some(Box::new(move || {
             let mut board = external.lock().unwrap();
-            // None models a newly copied image with no text format.
             board.text = new_copy.map(str::to_string);
             board.revision += 1;
         }));
@@ -287,7 +283,6 @@ fn waiting_workflow_rechecks_cancellation_and_original_target_before_any_write()
         let (started_tx, started_rx) = mpsc::channel();
         let waiting = std::thread::spawn(move || {
             started_tx.send(()).unwrap();
-            // Controlled target adapter: the native caller supplies the same four checks.
             clipboard_delivery::insert_with(&mut clipboard, "result", true, Some(1), || {
                 let current = check.lock().unwrap();
                 !current.1 && current.0 == captured
@@ -411,7 +406,6 @@ fn a_successful_set_without_retained_text_is_not_a_copy_receipt() {
     }
     assert!(clipboard_delivery::copy_with(&mut Lost, "complete result", || true).is_err());
 }
-
 
 #[test]
 fn stable_ordinary_paste_restores_on_dispatch_without_requiring_a_receipt() {

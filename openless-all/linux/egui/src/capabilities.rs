@@ -50,18 +50,10 @@ impl LinuxCapabilitySnapshot {
                 supports_tray: desktop && tray_available,
                 supports_overlay: session == LinuxDesktopSession::X11,
                 supports_ime_input: desktop && fcitx5_ready,
-                // Linux ships no local inference engine (Generic/Qwen, MLX or
-                // Foundry). Report false on every desktop session so the UI and
-                // downstream gate on the honest answer.
                 supports_local_asr: false,
                 supports_local_qwen3_mlx: false,
                 supports_in_app_dictation: false,
-                // Linux ships deb/rpm only (no AppImage, no updater manifest),
-                // so the host can never replace its own package. Always false —
-                // the UI gates every update control on it.
                 supports_auto_update: false,
-                // Linux uses the separate egui/fcitx host; the Tauri Voice
-                // Edit coordinator and panel are not available in that host.
                 supports_voice_edit: false,
             },
             permissions: PermissionSnapshot {
@@ -228,14 +220,11 @@ fn enumerate_microphones() -> Result<Vec<MicrophoneDevice>, BackendError> {
         if !keep_microphone(&name, channels, source_id, &pulse) {
             continue;
         }
-        // 同一个设备会以多条节点出现（例如「内置音频 Pro」出现两次）。
         if out.iter().any(|existing| existing.name == name) {
             continue;
         }
         out.push(MicrophoneDevice {
             id: format!("cpal:{index}:{name}"),
-            // cpal 的 `default_input_device` 拿到的是 PipeWire 的 `default_input`
-            // 合成节点，永远不等于真实设备名；真正要标「默认」的是 pulse 的默认源。
             is_default: pulse.is_default(source_id)
                 || default_name.as_deref() == Some(name.as_str()),
             name,
@@ -268,7 +257,6 @@ struct PulseSource {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct PulseSources {
     sources: Vec<PulseSource>,
-    /// 默认采集源的稳定名称，不使用可能重名的 Description。
     default: Option<String>,
 }
 
@@ -293,7 +281,7 @@ impl PulseSources {
     }
 }
 
-/// 读 `pactl`。工具缺失或失败时返回空值：宁可多列（退回旧行为），也不误删用户的麦克风。
+/// 读取 `pactl` 采集源列表；工具缺失或失败时返回空值。
 #[cfg(target_os = "linux")]
 fn pulse_sources() -> PulseSources {
     let list = std::process::Command::new("pactl")
@@ -362,16 +350,7 @@ fn parse_pulse_sources(text: &str, default_name: Option<&str>) -> PulseSources {
     out
 }
 
-/// cpal 的 PipeWire 后端把**所有节点**都当成输入设备：输出监听（`sink-*`、
-/// `*.monitor`）、合成默认节点、以及 HDMI/环绕监听都会出现在 `input_devices()` 里，
-/// 同名设备还会重复出现。原样透传会让设置页的「首选麦克风」变成一个装满噪声的
-/// 下拉框（用户反馈「没有首选麦克风功能」），所以这里按可识别特征过滤：
-///
-/// * 合成节点（`default_input` / `default_sink` / `unknown`）——界面里已经有
-///   「系统默认」这一项；
-/// * PulseAudio/PipeWire 的 sink 与 monitor 命名；
-/// * 声道数 > 2 的节点（HDMI 与环绕监听），真实麦克风是 1 或 2 声道。取不到配置时
-///   保留（0 声道），宁可多列也不误删用户真正的麦克风。
+/// 过滤掉合成节点、监听源和 >2 声道的非麦克风输入设备。
 #[cfg(target_os = "linux")]
 fn selectable_microphone(name: &str, channels: u16) -> bool {
     let lowered = name.trim().to_ascii_lowercase();
@@ -392,8 +371,6 @@ fn selectable_microphone(name: &str, channels: u16) -> bool {
 mod microphone_filter_tests {
     use super::{keep_microphone, parse_pulse_sources, selectable_microphone};
 
-    /// 本机 `pactl list sources` 的真实形态（两个 sink 监听 + 一个真采集源），
-    /// 设备名沿用现场的转义写法。
     const PACTL_LIST_SOURCES: &str = "Source #57\n\
 \tName: alsa_output.pci-0000_01_00.1.pro-output-3.monitor\n\
 \tDescription: Monitor of TU116 High Definition Audio Controller Pro\n\
@@ -426,7 +403,6 @@ Source #5208\n\
         assert!(pulse.sources[0].monitor_of_sink.is_some());
         assert!(pulse.sources[1].monitor_of_sink.is_some());
         assert!(pulse.sources[2].monitor_of_sink.is_none());
-        // 默认采集源是那台真麦克风，不是任何监听。
         assert_eq!(
             pulse.default.as_deref(),
             Some("alsa_input.pci-0000_00_1f.3.pro-input-2")
@@ -441,7 +417,6 @@ Source #5208\n\
         );
         let keep =
             |name: &str, channels: u16, id: &str| keep_microphone(name, channels, Some(id), &pulse);
-        // 现场 cpal 给出的 8 个节点，逐个核对（raw 顺序即此）。
         assert!(!keep("default_sink", 2, "sink_default"));
         assert!(!keep("default_input", 2, "input_default"));
         assert!(!keep(
@@ -464,7 +439,6 @@ Source #5208\n\
             2,
             "alsa_output.pci-0000_00_1f.3.pro-output-0.monitor",
         ));
-        // 只有真麦克风留下来。
         assert!(keep(
             "\u{5185}\u{7f6e}\u{97f3}\u{9891} Pro 2",
             2,
@@ -532,7 +506,6 @@ Source #2\n\
 
     #[test]
     fn without_pactl_no_device_is_dropped() {
-        // 拿不到源列表时退回旧行为：宁可多列，也不能误删用户的麦克风。
         let pulse = parse_pulse_sources("", None);
         assert_eq!(pulse, super::PulseSources::default());
         assert!(keep_microphone("Some USB microphone", 1, None, &pulse));
@@ -542,7 +515,6 @@ Source #2\n\
 
     #[test]
     fn non_capture_nodes_are_not_offered_as_microphones() {
-        // 实测（本机 PipeWire）：这 5 个都出现在 cpal 的 input_devices() 里。
         for junk in [
             "default_sink",
             "default_input",
@@ -555,7 +527,6 @@ Source #2\n\
                 "{junk} is not a selectable microphone"
             );
         }
-        // HDMI/环绕监听是 6/8 声道。
         assert!(!selectable_microphone(
             "TU116 High Definition Audio Controller Pro 9",
             8
@@ -564,7 +535,6 @@ Source #2\n\
             "TU116 High Definition Audio Controller Pro",
             6
         ));
-        // 真实设备保留（含非 ASCII 描述名与取不到配置的兜底）。
         assert!(selectable_microphone(
             "\u{5185}\u{7f6e}\u{97f3}\u{9891} Pro",
             2
@@ -584,7 +554,6 @@ mod tests {
         assert_eq!(x11.session, LinuxDesktopSession::X11);
         assert!(x11.capabilities.supports_overlay);
         assert!(!x11.capabilities.supports_local_asr);
-        // deb/rpm 是本平台唯一的发布格式：宿主永远不能替换自己。
         assert!(!x11.capabilities.supports_auto_update);
 
         let wayland =

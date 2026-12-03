@@ -37,7 +37,6 @@ export function TypographySection() {
           ariaLabel={tr('family')}
           onChange={(next) => {
             const font = next as FontId;
-            // One font choice for interface and reading; code keeps its monospace setting.
             apply({
               ...value,
               fonts: { ...value.fonts, ui: font, body: font, title: font, numbers: font },

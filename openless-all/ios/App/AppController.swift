@@ -290,8 +290,6 @@ final class AppController: ObservableObject {
         throw DeveloperError.rejected("请先配置全模态提供商和模型。")
       }
       try await speech.prepare(provider: provider, allowDownload: allowDownload)
-      // Provider changes may arrive while an
-      // actor loads the model. Never publish the old preparation as ready.
       guard revision == speechPreparationRevision, !Task.isCancelled else { return }
       speechPrepared = true
       snapshot.phase = .ready
@@ -343,9 +341,6 @@ final class AppController: ObservableObject {
         if revision != self.speechPreparationRevision { self.scheduleKeyboardPreparation() }
       }
       guard !Task.isCancelled, revision == self.speechPreparationRevision, !self.restarting else { return }
-      // This refresh owns no capture engine and does not reactivate audio.
-      // A language switch therefore keeps the already activated background
-      // session usable instead of leaving canStart=false until another jump.
       await self.prepareSpeech(allowDownload: false, activateKeyboardSession: false)
     }
   }
@@ -386,8 +381,6 @@ final class AppController: ObservableObject {
     for task in pendingNativeTasks { task.cancel() }
     for task in pendingNativeTasks { await task.value }
     nativeTasks.removeAll()
-    // Drain a queued preparation before releasing its recognizer or replacing
-    // Core. Its cancelled continuation must not mutate the replacement runtime.
     await previousKeyboardPreparation?.value
     keepAlive.stop()
     keyboardAudio.deactivate()
@@ -423,8 +416,6 @@ final class AppController: ObservableObject {
     if foreground {
       presentPendingHostActivation()
       scheduleAutomaticHostActivation()
-      // The first PCM callback can arrive during scene activation. Recheck on
-      // activation as well, so return does not depend on another level event.
       returnToKeyboardAfterCaptureStarted()
     }
     if !foreground, active?.coreFinished == true { cancel() }
@@ -437,9 +428,6 @@ final class AppController: ObservableObject {
   }
   func start() { begin(client: UUID(), target: nil, language: preferences.language) }
 
-  /// Invoked only by the system's user-operated recording control. The intent
-  /// stays alive until real capture arrives; a successful command enqueue is
-  /// not evidence that iOS admitted microphone access.
   @available(iOS 18.0, *)
   func setSystemRecording(_ enabled: Bool, sessionID: UUID? = nil) async throws {
     if !enabled {
@@ -670,7 +658,6 @@ final class AppController: ObservableObject {
     if deferredKeyboardCommand != nil { cancelDeferredKeyboardStart(); return }
     guard var active, !active.stopping, !active.cancelled else { return }
     if active.spaceDelivery != nil && active.spaceDelivery?.decision == nil {
-      // A lease timeout or system interruption cannot invent a release choice.
       cancel(); return
     }
     clearDeadlines()
@@ -1124,8 +1111,6 @@ final class AppController: ObservableObject {
           snapshot.message = "正在提交文字"
         }
         publish(force: true)
-      // Reply is driven by the keyboard's durable receipt, not a timer
-      // pretending the target accepted the text.
       default: throw ContractError.invalidTransition
       }
     } catch {
@@ -1175,8 +1160,6 @@ final class AppController: ObservableObject {
     do {
       guard let request = try mailbox.value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey),
         request.isValid() else { hostActivation = nil; return }
-      // The keyboard may have consumed A and created B while this App was away.
-      // Reconcile with the durable request instead of retaining A's old sheet.
       if request.phase == .requested {
         hostActivation = request
       } else if hostActivation?.id == request.id,
@@ -1224,9 +1207,6 @@ final class AppController: ObservableObject {
   private func scheduleReturnToSource(_ id: UUID) {
     guard automaticReturnTask == nil, automaticReturnID == id,
       hostActivation?.id == id, inForeground else { return }
-    // Keep this request's destination through preparation, UIKit transitions,
-    // and (if needed) result completion. A successful API call is not itself
-    // proof that the app left the foreground.
     let destination = automaticReturnTarget?.bundleIdentifier ?? hostActivation?.sourceApplication
     automaticReturnTask = Task { [weak self] in
       guard let self else { return }
@@ -1253,7 +1233,6 @@ final class AppController: ObservableObject {
       } else {
         NSLog("OPENLESS_VOICE_HANDOFF return-not-observed request=%@ destination=%@ appState=%ld",
           id.uuidString, destination ?? "nil", UIApplication.shared.applicationState.rawValue)
-        // One further bounded attempt is allowed when the result becomes ready.
         self.automaticReturnTarget = OLHostApplicationCaptureReturnTarget(destination)
       }
     }
@@ -1305,7 +1284,6 @@ final class AppController: ObservableObject {
     if active?.activationID != nil {
       cancel()
     } else if hostActivation?.phase == .requested || hostActivation?.phase == .starting {
-      // Closing an unstarted request must not present it again next foreground.
       updateHostActivation(phase: .cancelled, message: "已取消")
     }
     hostActivation = nil
@@ -1422,8 +1400,6 @@ final class AppController: ObservableObject {
       snapshot.phase = .awaitingInsertion; snapshot.message = "正在提交帮写结果"
       publish(force: true)
     } catch {
-      // End the failed confirmation explicitly so the keyboard cannot remain
-      // locked on an unchanged preview. Retain the generated result in the App.
       try? mailbox.revokeInsertion(insertion.id)
       previewExpiryTask?.cancel(); previewExpiryTask = nil
       snapshot.generatedPreview = nil; snapshot.insertion = nil
@@ -1457,8 +1433,6 @@ final class AppController: ObservableObject {
         if choice.kind == .translate {
           guard let language = choice.targetLanguage,
             current.spaceTranslationTargets.contains(language) else { throw VoiceFailure.cancelled }
-          // A separate, explicit supplied-text operation after ASR completion.
-          // Core owns the prompt/provider work; recording's frozen intent stays unchanged.
           let data = try await core.control(["action": "rewrite", "text": source,
             "instruction": "Translate the supplied text into \(language). Return only the translated text, without commentary or quotation marks."])
           struct RewriteResult: Decodable { let text: String }

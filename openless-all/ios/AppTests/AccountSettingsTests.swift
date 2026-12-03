@@ -309,7 +309,7 @@ struct AccountSettingsTests {
     continuation?.resume(returning: try fixture.data(["status": "signed_in", "state": fixture.state("signed_in")]))
     await poll.value
     #expect(model.status?.authentication == .verifiedLogin("verified-login"))
-    #expect(statusDecodes == 1) // Nested poll status uses the replaceable decoder too.
+    #expect(statusDecodes == 1)
     #expect(model.userCode == nil && model.operation == nil)
     #expect(fixture.commands == ["beginSignIn"])
   }

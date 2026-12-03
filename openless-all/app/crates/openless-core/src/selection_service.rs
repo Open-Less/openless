@@ -248,8 +248,6 @@ impl SelectionServiceInner {
         }
         let mut state = self.state.write().expect("selection state lock poisoned");
         Self::ensure_active(&state, session_id)?;
-        // Cancellation must settle an existing original, rather than race a
-        // late insert that would leave a permanent selectionProcessing row.
         self.persist_original(session_id, capture, style_pack)?;
         state.snapshot.source_text = Some(capture.text.clone());
         state.source_app = capture.source_app.clone();
@@ -296,7 +294,6 @@ impl SelectionServiceInner {
                 &preferences,
             )
             .await?;
-            // Only the active pipeline's text channel is required.
             match mode {
                 PipelineMode::Multimodal => (
                     ProviderInvocation::for_provider(preferences.active_llm_provider.clone()),
@@ -486,8 +483,6 @@ impl SelectionServiceInner {
         state.snapshot.insert_outcome = Some(outcome);
         state.revoke_capture_authorization();
         state.snapshot.phase = SelectionPhase::Completed;
-        // Completion makes a new capture admissible. Freeze all history fields
-        // before publishing it so a successor cannot replace this turn's text.
         let completed = state.clone();
         let duration_ms = state
             .started_at
@@ -613,10 +608,6 @@ impl SelectionServiceInner {
 
     fn fail_if_active(&self, session_id: SessionId, cause: &BackendError) -> bool {
         let mut state = self.state.write().expect("selection state lock poisoned");
-        // Settle only sessions still in progress: Cancelled means the user ended it;
-        // Completed means paste succeeded (race: the narrow window between the
-        // complete and fail checks — wrongly marking Failed would overwrite the
-        // success state).
         if state.snapshot.session_id == Some(session_id)
             && matches!(
                 state.snapshot.phase,
@@ -652,11 +643,6 @@ impl SelectionServiceInner {
         }
     }
 
-    /// confirm-failure settlement: a dead session (stale / target changed / occupied
-    /// concurrently) settles to Failed and hides the preview; transient platform
-    /// errors (focus restore / target recheck jitter) fall back to Preview and stay
-    /// retryable — failing outright would hide the preview window, lose the edited
-    /// content, and leave the user with an unresponsive-looking confirm button.
     fn settle_confirm_failure(&self, session_id: SessionId, error: &BackendError) -> bool {
         let settled = matches!(
             error.code,
@@ -792,9 +778,6 @@ impl SelectionApi for SelectionService {
             let _runtime = inner.begin_runtime_work()?;
             let (session_id, authorization) = inner.begin(&request)?;
             let result = async {
-                // The original row and every later outcome must identify the
-                // same authored style, even if preferences or the catalog change
-                // during capture, clipboard protection or provider resolution.
                 let preferences = inner.preferences.get();
                 let style_pack = inner.style_packs
                     .get_or_default_active(&preferences.selection_polish_style_pack_id)?;
@@ -815,15 +798,6 @@ impl SelectionApi for SelectionService {
                 inner.set_context(session_id, Arc::clone(&context))?;
                 let (output, polish_ms) = if uses_llm {
                     let polish_started = std::time::Instant::now();
-                    // Option C: selection polish previously missed the
-                    // simplified/traditional preference (the voice-input path already
-                    // applies apply_chinese_script_preference at finish). Align here —
-                    // LLM output gets a deterministic script conversion per user
-                    // setting, independent of the prompt, keeping small-model
-                    // simplified-script drift out of the preview/replacement. The
-                    // non-LLM branch only echoes the raw selection and does no
-                    // conversion.
-                    // Copy preference is read before the provider call.
                     let script_pref = context.polish.chinese_script_preference;
                     let mut output = if context.pipeline_mode == PipelineMode::Multimodal {
                         crate::cloud_providers::polish_with_omni_text(
@@ -843,15 +817,6 @@ impl SelectionApi for SelectionService {
                             )
                             .await?
                     };
-                    // Scaffolding stripping (2026-09-11 spider-story incident): small
-                    // models intermittently echo the user-message template lines and
-                    // the <raw_transcript> envelope along with the body text. The
-                    // prompt-level ban only partially works on 35B-class models, so
-                    // this deterministic post-processing (model-independent) runs
-                    // here: a live tag can only come from an echo — tags were already
-                    // sanitized out of the user text before it entered the LLM, and a
-                    // well-formed output cannot contain live tags, so extracting the
-                    // text inside the tag has zero false positives.
                     let before_strip = output.text.clone();
                     let stripped = crate::streaming_insert::strip_echoed_scaffolding(&output.text);
                     if stripped != before_strip {
@@ -943,11 +908,6 @@ impl SelectionApi for SelectionService {
                     Ok(())
                 }
                 Err(error) => {
-                    // Triage: a dead session (stale / concurrent confirm) must
-                    // settle; transient platform errors (focus restore / target
-                    // recheck jitter) keep the preview retryable — otherwise the
-                    // window is hidden and busy sticks, looking like an unresponsive
-                    // confirm button.
                     if inner.settle_confirm_failure(session_id, &error) {
                         inner.cancel_runtime_best_effort(session_id).await;
                         inner.hide_preview();
@@ -978,9 +938,6 @@ impl SelectionApi for SelectionService {
                 if state.snapshot.phase == SelectionPhase::Cancelled {
                     return Ok(());
                 }
-                // Revoke even if the host has not received capture(A) yet.
-                // This is a local atomic store, never an adapter callback under
-                // the Core state lock. B cannot become active before it.
                 state.revoke_capture_authorization();
                 if matches!(
                     state.snapshot.phase,
@@ -1007,8 +964,6 @@ impl SelectionApi for SelectionService {
             inner.publish_history_changed();
             inner.hide_preview();
             let active_session = active_session.0;
-            // The host synchronously invalidates pending native work at this
-            // call boundary; do not postpone it behind provider cancellation.
             let runtime_cancel = inner.runtime.cancel(active_session);
             let (runtime_result, polish_result) = futures_util::future::join(
                 runtime_cancel, inner.polisher.cancel(active_session),
@@ -1042,7 +997,6 @@ impl TextStreamSink for DiscardTextStreamSink {
     }
 }
 
-/// A provisional row in the existing history store; raw_transcript is immutable input.
 pub(crate) fn original_record(
     id: SessionId,
     capture: &SelectionCapture,
@@ -1080,7 +1034,6 @@ pub(crate) fn original_record(
     }
 }
 
-/// Update only terminal/progress fields; never replace the persisted original.
 pub(crate) fn update_original_record(
     history: &HistoryStore,
     id: SessionId,

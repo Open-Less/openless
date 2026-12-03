@@ -3,9 +3,6 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-// Reuse the official art, never draw a substitute
-// logo. The app icon is flattened onto white solely to satisfy iOS's no-alpha
-// requirement. The transparent in-product mark is maintained separately.
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
 let canonical = root.deletingLastPathComponent().appendingPathComponent("app/src-tauri/icons")
 let assets = root.appendingPathComponent("Resources/Assets.xcassets")
@@ -42,7 +39,6 @@ guard let opaque = context.makeImage(),
 }
 CGImageDestinationAddImage(output, opaque, nil)
 guard CGImageDestinationFinalize(output) else { fatalError("Cannot save AppIcon.png") }
-// Do not overwrite the transparent in-product mark with the SpringBoard tile.
 guard FileManager.default.fileExists(atPath: mark.appendingPathComponent("OpenLessBrand.png").path) else {
     fatalError("Missing transparent OpenLessBrand.png from the checked-in asset catalog")
 }

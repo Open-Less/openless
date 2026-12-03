@@ -9,7 +9,6 @@ IOS = Path(__file__).resolve().parents[1]
 STRING = re.compile(r'"(?:\\.|[^"\\])*"')
 HAN = re.compile(r'[\u3400-\u9fff]')
 
-
 def read_strings(language):
     result = {}
     path = IOS / 'Resources' / f'{language}.lproj' / 'Localizable.strings'
@@ -24,7 +23,6 @@ def read_strings(language):
             raise AssertionError(f'{path}:{number}: duplicate key {key}')
         result[key] = value
     return result
-
 
 class InterfaceResourceTests(unittest.TestCase):
     @classmethod
@@ -54,7 +52,6 @@ class InterfaceResourceTests(unittest.TestCase):
                     self.assertIn(f'"{key}"', helper)
 
     def test_current_chinese_static_literals_have_resources(self):
-        # Interpolated strings use explicit format keys; this checks static literals.
         paths = [*IOS.glob('App/**/*.swift'), *IOS.glob('Keyboard/**/*.swift'),
                  *IOS.glob('PlatformShared/**/*.swift'),
                  IOS / 'Packages/OpenLessShared/Sources/OpenLessShared/Contract.swift']
@@ -73,7 +70,6 @@ class InterfaceResourceTests(unittest.TestCase):
         self.assertGreaterEqual(len(reused), 60)
         for entry in reused:
             self.assertTrue(entry['translationSource'].startswith('app/src/i18n/{zh-CN,en}.ts:'))
-
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

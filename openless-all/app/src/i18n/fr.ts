@@ -872,7 +872,8 @@ export const fr: typeof zhCN = {
       polishFailed: 'Échec du traitement',
       insertFailed: 'Échec de l’insertion',
     },
-    audioRetranscribeHint: 'Enregistrement original conservé. Vous pouvez le réécouter ou le retranscrire.',
+    audioRetranscribeHint:
+      'Enregistrement original conservé. Vous pouvez le réécouter ou le retranscrire.',
     audioPlayableHint: 'Enregistrement original conservé.',
     audioUnavailableHint: 'Aucun enregistrement exploitable conservé ; retranscription impossible.',
     showRaw: 'Afficher la transcription brute',
@@ -1050,14 +1051,15 @@ export const fr: typeof zhCN = {
       },
       structured: {
         name: 'Structuré',
-        desc: 'Structure les échanges de programmation, le dépannage et les retours produit avec une terminologie précise.',
-        sample: '1. Premier sujet\na. Point\nb. Point\n2. Deuxième sujet\na. Point\nb. Point',
+        desc: 'Associe structuration complète et aide au code IA : corrige les erreurs et hiérarchise avec titres et numéros.',
+        sample:
+          '1. Objectif et mise à jour des modules\n   (a) Séparer le flux...\n   (b) Préserver les paramètres exacts...',
       },
       formal: {
         name: 'Formel',
-        desc: 'Un ton adapté aux courriels et au travail : plus complet et professionnel.',
+        desc: 'Allie clarté structurelle et registre soutenu avec vouvoiement et formules de politesse soignées.',
         sample:
-          'Détecte les salutations et les formules de clôture des courriels, sans ajouter de politesses inutiles.',
+          'Adopte un vouvoiement courtois et des tournures soignées pour des échanges professionnels mesurés.',
       },
     },
     pack: {

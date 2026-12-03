@@ -1,8 +1,4 @@
 //! Framework-independent OpenLess application core.
-//!
-//! This crate deliberately has no dependency on Tauri, WebView, egui, or eframe.
-//! Host applications provide platform integrations through [`ports`] and consume
-//! semantic state changes through [`events`].
 
 pub mod activity;
 pub mod app_catalog;
@@ -95,8 +91,6 @@ pub mod streaming_insert;
 mod style_pack_archive;
 pub mod style_pack_store;
 pub mod style_packs;
-#[cfg(test)]
-mod intent_style_tests;
 pub mod testing;
 pub mod types;
 pub mod usage_ledger;
@@ -111,10 +105,6 @@ mod local_asr_service;
 mod shortcut_types;
 
 /// Version of the public host-facing DTO/event/lifecycle contract.
-///
-/// This is independent from the application release version.  Increment the
-/// major component for a breaking host contract change and update
-/// `openless-all/app/contract/backend-2.0.json`.
 pub const BACKEND_CONTRACT_VERSION: &str = "2.0.0";
 
 pub use cloud_sync::{
@@ -133,11 +123,7 @@ pub fn require_backend_contract_version(version: &str) -> Result<(), errors::Bac
     }
 }
 
-/// Versioned host-facing contract used by the Linux UI crate.
-///
-/// Tauri compatibility code may continue to use the broader crate surface
-/// while it is migrated. New non-Tauri hosts should depend on this module so
-/// repository and implementation details do not accidentally become UI API.
+/// Versioned host-facing contract used by non-Tauri UI hosts.
 pub mod contract {
     pub use crate::android_types::{
         AndroidInsertStrategy, AndroidOverlayActivationMode, AndroidOverlayCancelSwipeDirection,

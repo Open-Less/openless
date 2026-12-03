@@ -101,7 +101,6 @@ fn update_status(phase: Phase, bytes: u64, error: Option<String>) {
 
 pub(crate) fn cancel() {
     let state = STATE.lock();
-    // Loading commits verified files and opens the libraries as one non-cancellable step.
     if state.status.phase != Phase::Loading {
         if let Some(job) = &state.job {
             job.cancel.send_replace(true);
@@ -129,8 +128,6 @@ pub(crate) async fn remove() -> Result<()> {
     Ok(())
 }
 
-/// All UI windows and backend model requests await the same job and terminal result.
-/// Dropping an IPC future does not cancel the installation for another consumer.
 pub(crate) async fn prepare() -> Result<()> {
     prepare_in(crate::persistence::data_dir()?, true).await
 }
@@ -236,8 +233,6 @@ async fn install(
     let asset = assets::current()?;
     let root = data_dir.join("runtimes/sherpa-onnx");
     let dir = root.join(VERSION);
-    // Different app instances/architectures can share the same data directory. The OS
-    // releases this lock on process exit, so an interrupted installation is recoverable.
     let lock_root = root.clone();
     let acquire = tokio::task::spawn_blocking(move || -> Result<fs::File> {
         fs::create_dir_all(&lock_root)?;
@@ -255,8 +250,6 @@ async fn install(
         _ = cancel.wait_for(|c| *c) => anyhow::bail!("Sherpa installation cancelled"),
         result = acquire => result??,
     };
-    // Previous processes can leave .part files if the OS kills them mid-download.
-    // A private fixed staging directory, protected by the lock, also bounds disk usage.
     let work = root.join(".installing-v1.13.8");
     if work.try_exists()? {
         fs::remove_dir_all(&work)?;
@@ -330,8 +323,6 @@ async fn install(
             check_cancel(&cancel)?;
             let mut entry = entry?;
             let path = entry.path()?;
-            // Write only exact allowlisted regular files. Ignore archive links, directories,
-            // import libraries and the unused C++ API. Never unpack an archive-supplied path.
             if let Some(&(name, _)) = asset
                 .libraries
                 .iter()

@@ -848,8 +848,6 @@ async fn local_asr_activation_owns_channel_creation_and_enabling() {
                 }
             }
 
-            // Even an unavailable/broken native loader must not be called just
-            // because a downloaded model is enabled.
             runtime
                 .fail_prepare
                 .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -933,8 +931,6 @@ async fn local_asr_activation_preserves_settings_edited_during_validation_and_ro
             .store(fail_commit, std::sync::atomic::Ordering::SeqCst);
         let weak = Arc::downgrade(&backend);
         *runtime.during_validation.lock().unwrap() = Some(Box::new(move || {
-            // A settings IPC can finish while native preparation is pending.
-            // Activation and rollback own the model choice, not this setting.
             let backend = weak.upgrade().unwrap();
             let mut next = backend.get_preferences();
             next.microphone_device_name = "new microphone".into();
@@ -1044,8 +1040,6 @@ async fn local_asr_activation_keeps_channel_id_and_provider_type_distinct() {
         "foundry-local-whisper"
     );
 
-    // The model page names the provider type. A reused canonical ID must not
-    // route it into another protocol or make it create a duplicate local card.
     backend
         .set_channel_provider_type(ChannelKind::Asr, first, "openai-compatible".into())
         .await
@@ -1300,8 +1294,6 @@ async fn failed_activation_restores_the_channel_selected_during_native_preparati
     let backend = Arc::new(backend);
     let weak = Arc::downgrade(&backend);
     *runtime.during_validation.lock().unwrap() = Some(Box::new(move || {
-        // The in-memory store completes synchronously. This models the user
-        // choosing C while validation for B is still awaiting native work.
         credentials
             .set_active_provider(ProviderSlot::Asr, cloud_id.clone())
             .now_or_never()
@@ -1356,7 +1348,6 @@ async fn switching_models_releases_old_inference_but_does_not_load_the_selection
             .await
             .unwrap();
         assert!(runtime.loaded_models.lock().unwrap().is_empty());
-        // Explicit loading remains possible; activation alone never calls it.
         backend
             .services()
             .local_asr

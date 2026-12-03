@@ -17,7 +17,6 @@ import { CloudSyncSection, CloudSyncTermsDialog, prepareEncryptedSync } from './
 import { PresenceModal } from '../../ui/overlays/Modal';
 import { Button } from '../../ui/controls/Button';
 
-/** Core owns eligibility and the durable once-per-installation claim. */
 export function CloudSyncSetupPrompt({
   blocked,
   onSetup,
@@ -110,7 +109,6 @@ export function CloudSyncSetupPrompt({
       setReview(null);
     };
     const eligibilityChanged = () => {
-      // Recheck a displayed review without resetting its acknowledgement.
       if (!reviewRef.current || document.visibilityState !== 'visible') invalidate();
       schedule();
     };
@@ -154,8 +152,6 @@ export function CloudSyncSetupPrompt({
     };
   }, [open, blocked]);
 
-  // The eligibility gate revokes interaction immediately; keep only the inert
-  // last frame long enough to fade rather than flashing away.
   const closeReview = () => {
     if (busyRef.current) return;
     dismissed.current = review;
@@ -269,7 +265,6 @@ export function CloudSyncSetupPrompt({
   );
 }
 
-/** Available before API-key setup. Opening this never enables sync or uploads. */
 export function CloudSyncWelcome({ inline = false }: { inline?: boolean }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);

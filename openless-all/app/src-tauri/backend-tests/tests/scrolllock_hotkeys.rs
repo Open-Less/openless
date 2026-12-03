@@ -1,6 +1,3 @@
-//! Execute shared hotkey matching and Windows key normalization without Tauri's
-//! native ASR DLLs. Windows additionally exercises its production VK mapper.
-
 #[path = "../../../crates/openless-core/tests/scrolllock_hotkeys.rs"]
 mod core_contract;
 
@@ -14,7 +11,6 @@ mod types {
 mod shortcut_binding {
     pub use openless_core::{is_side_specific_modifier_tag, normalize_side_modifier_tag};
 
-    // The monitor needs input validation only; the native parser has its own app tests.
     pub fn parse_primary(primary: &str) -> Result<(), openless_core::ShortcutBindingError> {
         openless_core::validate_shortcut_binding(&crate::types::ShortcutBinding {
             primary: primary.into(),
@@ -23,7 +19,6 @@ mod shortcut_binding {
     }
 }
 
-// Reuse only the event/error DTOs, not these stubs' registration methods.
 #[allow(dead_code)]
 #[path = "../../src/mobile_stubs/hotkey.rs"]
 mod hotkey;

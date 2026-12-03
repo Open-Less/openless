@@ -82,8 +82,6 @@ async fn dispatch_edge(
         }
         return Ok(openless_core::CliDispatchOutcome::Noop);
     }
-    // Preserve FIFO through admission/device release, then let this segment's
-    // result continue in its owned task instead of blocking the hotkey reader.
     let previous = inner.backend.snapshot().dictation.session_id;
     let backend = Arc::clone(&inner.backend);
     let (send, mut receive) = tokio::sync::oneshot::channel();

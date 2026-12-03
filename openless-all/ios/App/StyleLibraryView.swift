@@ -23,8 +23,6 @@ enum StyleLibrarySection: String, CaseIterable, Identifiable {
   }
 }
 
-/// The tab and Settings shortcut share the same native surface and Core consumer.
-/// Changing sections never creates another provider, request pipeline or credential store.
 struct StyleLibraryView: View {
   let core: CoreBridge?
   let isBusy: Bool
@@ -67,7 +65,6 @@ struct StyleLibraryView: View {
     .background(AppDesign.canvas.ignoresSafeArea())
     .navigationTitle(LocalizedStringKey(section.navigationTitle))
     .navigationBarTitleDisplayMode(.inline)
-    // Navigation chrome belongs to this stable shell, not the switched List child.
     .toolbar {
       if section == .library {
         ToolbarItem(placement: .navigationBarTrailing) {
@@ -100,8 +97,7 @@ struct StyleLibraryView: View {
       let nextCoreID = core.map(ObjectIdentifier.init)
       if connectedCoreID != nextCoreID { library.connect(core); connectedCoreID = nextCoreID }
       library.setActivityBusy(isBusy)
-      // Silent: re-entering this tab must not show a progress row or dim the cards.
-      await library.load(silent: true) // Market loads only when its visible section is entered.
+      await library.load(silent: true)
     }
     .onChange(of: isBusy) {
       library.setActivityBusy($0)
@@ -133,7 +129,6 @@ struct StyleLibraryView: View {
     Task { @MainActor in
       guard configurationRefreshPending, !library.blocked else { return }
       configurationRefreshPending = false
-      // Refresh the existing consumer; reconnecting would discard market/import state.
       await library.load(silent: true)
     }
   }
@@ -240,7 +235,6 @@ struct StyleLibraryView: View {
   }
 }
 
-/// One compact row per style: detail on the left, a single clear selection control on the right.
 private struct StyleCard: View {
   @ObservedObject var library: StyleLibrary
   let style: InstalledStyle
@@ -255,7 +249,7 @@ private struct StyleCard: View {
         if style.active { Image(systemName: "checkmark").font(.caption.weight(.bold)) }
         Text(style.active ? "使用中" : "使用").font(.footnote.weight(.semibold))
       }
-      .opacity(activating ? 0 : 1) // keep the pill's size; the spinner replaces the label in place
+      .opacity(activating ? 0 : 1)
       .overlay { if activating { ProgressView().controlSize(.small).tint(style.active ? .white : AppDesign.accent) } }
       .frame(minWidth: 56, minHeight: 32).padding(.horizontal, 10)
       .foregroundStyle(style.active ? Color.white : AppDesign.accent)
@@ -448,12 +442,10 @@ private struct MarketStyleDetailView: View {
     } message: {
       Text("将安装独立副本；不会自动使用。")
     }
-    // Opening a specific detail is the user's request. Tabs and list rows do not prefetch.
     .task(id: item.id) { await load() }
   }
 }
 
-/// System text styles, with bounded values *before* SwiftUI measures them.
 private struct StyleSummary: View {
   let name: String
   let summary: String
@@ -497,11 +489,8 @@ private struct StylePrimaryAction: View {
   }
 }
 
-/// Each field is collapsed initially. Expanding lays out a single bounded page,
-/// never the entire prompt (including maliciously long grapheme clusters).
 private struct StylePagedText: View {
   let title: String
-  // Retain the immutable string owning the cursor indices for this pager's lifetime.
   @State private var document: String
   @State private var expanded = false
   @State private var starts: [String.Index] = []
@@ -577,7 +566,6 @@ private struct StyleExamples: View {
   }
 }
 
-/// Keep the original collection. Only the selected tag creates a bounded pager.
 private struct StyleTags: View {
   let tags: [String]
   @State private var expanded = false
@@ -601,7 +589,6 @@ private struct StyleTags: View {
   }
 }
 
-// Kept Foundation-only so the pathological-text budget can be checked without UI tests.
 private enum StyleTextBudget {
   struct Page {
     let text: String

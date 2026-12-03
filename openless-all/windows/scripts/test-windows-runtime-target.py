@@ -11,13 +11,10 @@ import tempfile
 app = Path(__file__).resolve().parents[2] / "app"
 vendor = app / 'src-tauri/vendor/tauri-runtime-wry'
 helper = vendor / 'src/owner_thread.rs'
-# CI reuses the already-restored host target. Local runs retain the isolated
-# default; never hardcode an executable path separate from Cargo's target.
 target = Path(os.environ.get('CARGO_TARGET_DIR') or app / 'src-tauri/target/ownership-harness').resolve()
 parser = argparse.ArgumentParser()
 parser.add_argument('--runtime', action='store_true')
 args = parser.parse_args()
-
 
 def cargo(root, *arguments, capture=False):
     env = os.environ.copy()
@@ -26,7 +23,6 @@ def cargo(root, *arguments, capture=False):
         ['cargo', *arguments, '--manifest-path', str(root / 'Cargo.toml')],
         check=True, text=True, encoding='utf-8', capture_output=capture, env=env,
     )
-
 
 with tempfile.TemporaryDirectory(prefix='openless-owner-tests-') as directory:
     root = Path(directory)
@@ -85,8 +81,6 @@ edition = "2024"
         (root / 'Cargo.toml').write_text(manifest, encoding='utf-8')
         shutil.copyfile(app / 'src-tauri/Cargo.lock', root / 'Cargo.lock')
         shutil.copyfile(app / '../windows/scripts/windows-runtime-target-main.rs', root / 'src/main.rs')
-        # A temporary package has a different root entry. Seed with the app lock,
-        # resolve once on Actions, then reject any dependency version/source drift.
         isolated = json.loads(cargo(root, 'metadata', '--format-version=1', capture=True).stdout)
         expected = {(p['name'], p['version'], p['source']) for p in metadata['packages']}
         for p in isolated['packages']:

@@ -1,6 +1,3 @@
-// Theme preference: localStorage boot cache + Rust UserPreferences.theme_mode authority.
-// Applies via html[data-ol-theme] + CSS variables — no React re-render for color changes.
-
 import { getSettings } from './ipc/settings';
 import { isTauri } from './ipc/shared';
 import { syncWindowsCaptionTheme } from './platform';
@@ -81,8 +78,6 @@ export function applyThemeMode(resolved: ResolvedTheme): void {
 
 function syncNativeAppearance(preference: ThemePreference): Promise<void> {
   return syncMacOSWindowTheme(preference).then((applied) => {
-    // matchMedia may still reflect the old explicit native appearance until
-    // NSApplication's override has been cleared. Re-read it after that change.
     if (applied && preference === 'system' && activePreference === preference) {
       applyThemeMode(resolveTheme(preference));
     }
@@ -121,8 +116,6 @@ export function initThemeMode(): void {
 
   if (!isTauri) return;
   const requestedRevision = preferenceRevision;
-  // This subscription belongs to the WebView lifetime, including hidden capsules
-  // and transcript mirrors that never mount HotkeySettingsProvider.
   initialTheme = (async () => {
     try {
       const { listen } = await import('@tauri-apps/api/event');
@@ -135,15 +128,11 @@ export function initThemeMode(): void {
     } catch (error) {
       console.warn('[theme] failed to subscribe to preference changes', error);
     }
-    // Subscribe before the boot read. A newer event or local choice invalidates
-    // this response even if a hidden WebView's initial IPC finishes late.
     return getSettings();
   })()
     .then((prefs) => {
       if (requestedRevision !== preferenceRevision) return;
       const rustPref = prefs.themeMode ?? 'system';
-      // The boot cache paints the page only. Rust has already initialized
-      // native appearance, so a stale cache must never overwrite it.
       if (rustPref === activePreference) {
         return syncNativeAppearance(rustPref);
       } else {

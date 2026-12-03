@@ -31,8 +31,6 @@ struct SenseVoiceTests {
     let runtime = SenseVoiceRuntime()
     try await runtime.prepare(model: model, tokens: tokens, language: "zh")
     let text = try await runtime.recognize(pcm: pcm, cancellation: LocalSpeechCancellation())
-    // The upstream fixture is public speech without an accompanying gold
-    // transcript. This is a real-model integration smoke, not an accuracy benchmark.
     #expect(!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     #expect(text.range(of: "\\p{Han}", options: .regularExpression) != nil, "Actual local result: \(text)")
     await runtime.release()

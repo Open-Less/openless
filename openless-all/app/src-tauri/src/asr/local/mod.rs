@@ -25,7 +25,6 @@ pub use sherpa_provider::SherpaOnnxAsr;
 #[allow(unused_imports)]
 pub use sherpa_runtime::SherpaOnnxRuntime;
 
-/// Retired channel IDs are used only for UI retirement and scoped cleanup.
 pub const PROVIDER_ID: &str = "local-qwen3";
 pub const LOCAL_QWEN3_MLX_PROVIDER_ID: &str = "local-qwen3-mlx";
 pub const LOCAL_QWEN3_C_PROVIDER_ID: &str = "local-qwen3-c";

@@ -4,8 +4,6 @@ import { readFile } from 'node:fs/promises';
 const app = new URL('../', import.meta.url);
 const read = async (path) => (await readFile(new URL(path, app), 'utf8')).replace(/\r\n/g, '\n');
 const pkg = JSON.parse(await read('package.json'));
-// A release smoke test can pass an exact expected version; ordinary CI ensures
-// all consumers agree with the package manifest across release channels.
 const version = process.argv[2] ?? pkg.version;
 assert.match(
   version,

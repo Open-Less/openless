@@ -1,7 +1,4 @@
 //! Shared Local ASR orchestration.
-//!
-//! Model/runtime policy and preference transactions live here. `ModelStore`
-//! owns downloads and model files; the host Adapter only supplies native engines.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -57,9 +54,6 @@ fn unsupported<T>(operation: &'static str) -> BoxFuture<'static, Result<T, Backe
 }
 
 /// Host seam for native Local ASR engines.
-///
-/// Defaults fail explicitly so a platform can implement only capabilities it
-/// genuinely supports without reporting fake success.
 pub trait ModelRuntimeAdapter: Send + Sync {
     fn engine_available(&self, _runtime: LocalAsrRuntime) -> bool {
         false
@@ -85,8 +79,7 @@ pub trait ModelRuntimeAdapter: Send + Sync {
         Box::pin(async { Ok(Vec::new()) })
     }
 
-    /// Some vendor SDKs initialize their runtime while downloading. After that
-    /// explicit operation, block further use until a fresh application process.
+    /// Whether a prior vendor SDK download requires a process restart.
     fn restart_required(&self, _runtime: LocalAsrRuntime) -> bool {
         false
     }
@@ -158,8 +151,7 @@ pub trait ModelRuntimeAdapter: Send + Sync {
         self.release(lease.target.runtime)
     }
 
-    /// Adopt an already loaded model before starting an activation transaction.
-    /// A later ordinary preload/use must revoke this lease's cleanup authority.
+    /// Claim an already-loaded model lease before activation.
     fn claim_lease(&self, _lease: LocalAsrRuntimeLease) {}
 
     fn preload(
@@ -171,8 +163,7 @@ pub trait ModelRuntimeAdapter: Send + Sync {
         unsupported("runtime preload")
     }
 
-    /// Activation-owned preload. Hosts with independent caches retain this
-    /// identity so releasing an old lease cannot evict a newer use of the model.
+    /// Preload an activation-owned model lease.
     fn preload_lease(
         &self,
         lease: LocalAsrRuntimeLease,
@@ -190,9 +181,7 @@ pub trait ModelRuntimeAdapter: Send + Sync {
         unsupported("model test")
     }
 
-    /// Test using an explicit channel/provider backend. The default keeps
-    /// existing host adapters source-compatible; adapters that have multiple
-    /// native backends can override it to avoid consulting global preferences.
+    /// Smoke-test a model using an explicit channel/provider backend.
     fn test_model_for_provider(
         &self,
         target: LocalAsrTarget,
@@ -543,8 +532,6 @@ fn restore_activation_preferences(
     let mut applied = previous_preferences.clone();
     LocalAsrService::apply_activation(&mut applied, &request.target, provider_type);
     if let Err(error) = preferences.update(|current| {
-        // Compensation owns only fields changed by this activation. A later
-        // user edit (including to the same model field) must survive rollback.
         for (value, before, after) in [
             (
                 &mut current.active_asr_provider,
@@ -619,9 +606,6 @@ impl LocalAsrApi for LocalAsrService {
             let _guard = activation_lock.lock().await;
             let previous_preferences = preferences.get();
             let channels = credentials.list_channels(ChannelKind::Asr).await?;
-            // A model page can name a provider before it has a channel. Existing
-            // channel IDs remain distinct from provider types, including renamed
-            // cards whose old ID now names another protocol.
             let channel = channels
                 .iter()
                 .find(|channel| {
@@ -653,8 +637,6 @@ impl LocalAsrApi for LocalAsrService {
                 target != &request.target
                     || previous_preferences.active_asr_provider != provider_type
             }) {
-                // Evict the old cache without aborting a recording that already
-                // owns its engine. Never reload it if metadata commit later fails.
                 let lease = LocalAsrRuntimeLease {
                     target: previous,
                     generation,
@@ -688,8 +670,6 @@ impl LocalAsrApi for LocalAsrService {
                         &request,
                         &provider_type,
                     );
-                    // Never reload the previous model during compensation. It
-                    // stays selected and can load on the next explicit use.
                     return Err(activation_error(error, rollback));
                 }
             };
@@ -712,7 +692,6 @@ impl LocalAsrApi for LocalAsrService {
                 target: request.target.clone(),
                 provider_id,
                 generation,
-                // Kept for wire compatibility; activation no longer prepares a model.
                 prepared_model: request.target.model_id().to_string(),
             })
         })
@@ -856,8 +835,6 @@ impl LocalAsrApi for LocalAsrService {
         let activation_lock = Arc::clone(&self.activation_lock);
         Box::pin(async move {
             let _activation_guard = activation_lock.lock().await;
-            // A second directory request may be queued behind an in-flight
-            // relocation. Resolve the starting root only after owning the lock.
             let current_preferences = preferences.get();
             let current = Self::normalized_base_dir(Some(PathBuf::from(
                 current_preferences.local_asr_models_base_dir.clone(),
@@ -1092,7 +1069,6 @@ impl LocalAsrApi for LocalAsrService {
                     .download_native_model(target, source, progress)
                     .await
             } else {
-                // No adapter calls here: downloading files cannot initialize inference.
                 store.download_target(target, mirror).await.map(|_| ())
             }
         })
@@ -1159,9 +1135,6 @@ impl LocalAsrApi for LocalAsrService {
         let adapter = Arc::clone(&self.runtime);
         let model_store = Arc::clone(&self.model_store);
         Box::pin(async move {
-            // Explicit preload is allowed only for the enabled, selected channel.
-            // Do not trust legacy preferences: channel IDs can be UUIDs and a
-            // disabled channel may still have a saved model in preferences.
             let active = credentials
                 .active_provider(crate::ProviderSlot::Asr)
                 .await?;

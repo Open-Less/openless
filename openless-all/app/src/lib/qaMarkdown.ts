@@ -55,7 +55,6 @@ export function renderQaPlainText(raw: string): string {
 }
 
 export function renderQaMarkdown(markdown: string): string {
-  // Keep markdown semantics (code blocks especially) but escape raw HTML tokens to plain text to avoid injection.
   return marked.parse(markdown, {
     async: false,
     gfm: true,

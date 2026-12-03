@@ -1,4 +1,3 @@
-// Navigation-relative milestones; UI paint is an rAF estimate, not native process launch time.
 export type StartupStage = 'frontend' | 'react' | 'backend' | 'interactive' | 'sync';
 export function markStartup(stage: StartupStage) {
   const name = `openless:${stage}`;

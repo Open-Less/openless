@@ -11,7 +11,6 @@ import android.util.TypedValue
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-/** Native equivalents of iOS AppDesign; platform fonts only, no bundled assets. */
 data class MainUiTheme(
     val canvas: Int,
     val surface: Int,

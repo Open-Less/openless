@@ -5,7 +5,6 @@ export class ClipboardEntry {
   usedAt: number = 0;
 }
 
-// App-local text history populated by the active input method's clipboard reader.
 export class ClipboardHistory {
   private rows: ClipboardEntry[] = [];
 

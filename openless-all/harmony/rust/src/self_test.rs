@@ -60,7 +60,6 @@ pub fn styles(owner: &Host) -> Result<Value, String> {
         }) {
             return Err("channel test result was not persisted".into());
         }
-        // Exercise shared IPC argument names and persistence without touching user data.
         dispatch(&test, "add_learned_vocab", json!({"phrase":"鸿蒙接线测试"}))?;
         dispatch(&test, "add_learned_vocab", json!({"phrase":"鸿蒙接线测试"}))?;
         let vocab = dispatch(&test, "list_vocab", json!({}))?;
@@ -167,8 +166,6 @@ pub fn styles(owner: &Host) -> Result<Value, String> {
     result
 }
 
-/// Verifies the host's actual dictation dispatcher with fixture providers only.
-/// This deliberately has no microphone, network access or user credentials.
 pub fn voice(owner: &Host) -> Result<Value, String> {
     use openless_core::{credentials::*, testing::*, SessionId};
     let root = owner.backend.config().cache_dir.join(format!(

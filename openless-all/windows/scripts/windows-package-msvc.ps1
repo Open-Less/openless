@@ -156,9 +156,6 @@ function Invoke-MsvcBuild {
   $msiPath = Get-MsiPath
   Remove-Item -LiteralPath $msiPath -Force -ErrorAction SilentlyContinue
 
-  # cmd expands %PATH% before executing `call VsDevCmd`, which would discard
-  # the MSVC paths and select Git/MSYS `link.exe`. Delayed expansion keeps the
-  # environment produced by VsDevCmd intact for Cargo and Tauri.
   $buildCommand = "call `"$VsDevCmd`" -arch=x64 -host_arch=x64 && set `"PATH=$CargoBin;!PATH!`" && set `"OPENLESS_IME_DLL_X64=$env:OPENLESS_IME_DLL_X64`" && set `"OPENLESS_IME_DLL_X86=$env:OPENLESS_IME_DLL_X86`" && npm.cmd run tauri build -- --target x86_64-pc-windows-msvc --bundles msi"
   & cmd.exe /V:ON /d /c $buildCommand
   if ($LASTEXITCODE -ne 0) {
@@ -204,9 +201,6 @@ function Repair-TauriMsiBundle {
   Remove-Item -LiteralPath $msiPath -Force -ErrorAction SilentlyContinue
 
   $light = Find-WixTool "light.exe"
-  # -sice:ICE80：x86 IME DLL 与 x64 一起装进 INSTALLDIR\windows-ime\，
-  # 32-bit Component 落在 64-bit Directory 下是 ICE80 的告警，但本场景路径
-  # 绝对指向、不依赖 SysWOW64 重定向，是 Microsoft 文档允许的合法用法。
   & $light -nologo -sice:ICE80 -ext WixUIExtension -ext WixUtilExtension -loc $locale -out $msiPath $mainObject $imeObject
   if ($LASTEXITCODE -ne 0) {
     throw "WiX light.exe failed with exit code $LASTEXITCODE."

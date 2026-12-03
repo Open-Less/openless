@@ -1,21 +1,10 @@
 #![allow(dead_code, unused_imports, unused_variables)]
-//! Wire format shared with `openless-all/windows/ime/src/text_service.cpp`.
-//!
-//! OpenLess sends `WM_COPYDATA` to the message-only window the IME creates on
-//! the host's TSF thread. A submit carries a token plus the text and is only
-//! acknowledged; the commit result is then polled with query messages carrying
-//! the same token. Replies travel back as the message result.
+//! `WM_COPYDATA` wire format shared with `openless-all/windows/ime/src/text_service.cpp`.
 use serde::{Deserialize, Serialize};
 
 pub const OPENLESS_IME_MESSAGE_WINDOW_CLASS: &str = "OpenLessImeMessageWindow";
 
-/// `COPYDATASTRUCT::dwData` tags: "OLS1" (legacy token + UTF-16LE text), "OLS2" (token +
-/// sender process + focus HWND + UTF-16LE text), "OLU1"/"OLF1"/"OLC1" (token + composition
-/// owner + sender process + focus HWND + UTF-16LE text), "OLQ1" (token), and "OLV1" (empty
-/// protocol-version probe).
-///
-/// OLS2 is deliberately a new tag: an old in-host DLL must reject it rather than interpret the
-/// recovery metadata as text and report a false successful commit.
+/// `COPYDATASTRUCT::dwData` command tags (`OLS2`, `OLU1`, `OLF1`, `OLC1`, `OLQ1`, `OLV1`).
 pub const IME_COPYDATA_SUBMIT: usize = 0x4F4C_5332;
 pub const IME_COPYDATA_QUERY: usize = 0x4F4C_5131;
 /// "OLU1": replace the live composition with the transcript so far (starting one if needed).
@@ -24,21 +13,16 @@ pub const IME_COPYDATA_UPDATE: usize = 0x4F4C_5531;
 pub const IME_COPYDATA_FINISH: usize = 0x4F4C_4631;
 /// "OLC1": restore the original selection and cancel the live composition.
 pub const IME_COPYDATA_CANCEL: usize = 0x4F4C_4331;
-/// "OLV1": a zero-length protocol probe used to distinguish the current DLL from a stale
-/// in-process registration before sending a composition payload.
+/// "OLV1": zero-length protocol-version probe.
 pub const IME_COPYDATA_VERSION: usize = 0x4F4C_5631;
 
 /// What one submit does in the host document. Mirrors `OpenLessEditOp` in the DLL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ImeSubmitOp {
-    /// Insert the text at the selection (the classic dictation commit).
     #[default]
     Commit,
-    /// Show the text as an underlined composition, replacing the previous update.
     Update,
-    /// Replace the composition with the final text and end it.
     Finish,
-    /// Restore the original selection and end the composition without committing.
     Cancel,
 }
 
@@ -63,24 +47,16 @@ impl ImeSubmitOp {
 }
 pub const IME_MAX_SUBMIT_BYTES: usize = 1024 * 1024;
 
-/// Replies are nonzero so they differ from an unhandled message (0). A failed
-/// commit is reported as its HRESULT, which always has the high bit set.
+/// Nonzero status replies (failures return negative `HRESULT`s).
 pub const IME_STATUS_ACCEPTED: u32 = 0x4F4C_0001;
 pub const IME_STATUS_PENDING: u32 = 0x4F4C_0002;
 pub const IME_STATUS_COMMITTED: u32 = 0x4F4C_0003;
 pub const IME_STATUS_UNKNOWN_TOKEN: u32 = 0x4F4C_0004;
 pub const IME_STATUS_BAD_REQUEST: u32 = 0x4F4C_0005;
-/// The edit request was rejected before TSF dispatched the edit session. No native composition
-/// can have been opened, so callers may use their configured non-TSF fallback.
 pub const IME_STATUS_NOT_DISPATCHED: u32 = 0x4F4C_0006;
 
-/// The request was rejected because another insertion still owns a live or externally terminated
-/// composition. Fallback must not replay text beside that composition.
 pub const IME_STATUS_COMPOSITION_CONFLICT: u32 = 0x4F4C_0007;
-/// The native service has an orphaned composition from a previous OpenLess process; the caller
-/// must cancel it and retry the update against the current focus.
 pub const IME_STATUS_COMPOSITION_RECOVERY_REQUIRED: u32 = 0x4F4C_0008;
-/// The installed DLL answered the protocol probe and reports the current wire format.
 pub const IME_STATUS_PROTOCOL_VERSION: u32 = 0x4F4C_0009;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -107,8 +83,6 @@ pub fn encode_submit_payload(token: u32, text: &str) -> Vec<u8> {
     payload
 }
 
-/// Plain commits carry the sender process and captured focus HWND too, so the native service can
-/// distinguish an orphaned composition from another live insertion in the same process.
 pub fn encode_commit_submit_payload(
     token: u32,
     sender_process: u32,
@@ -125,9 +99,6 @@ pub fn encode_commit_submit_payload(
     payload
 }
 
-/// Composition submits carry a stable owner and captured focus window after the per-request query
-/// token. The native service rejects a later dictation from reusing an abandoned range or priming
-/// against a changed focus.
 pub fn encode_composition_submit_payload(
     token: u32,
     owner: u32,

@@ -1,8 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// SwiftUI's URL value omits the system's sourceApplication. Its documented
-/// app/scene delegate adaptor preserves that context for a keyboard round trip.
 final class KeyboardVoiceAppDelegate: NSObject, UIApplicationDelegate {
   func application(_ application: UIApplication,
     configurationForConnecting session: UISceneSession,

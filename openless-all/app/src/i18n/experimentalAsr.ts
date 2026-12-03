@@ -1,4 +1,3 @@
-// Shared experimental-package copy; other locales use explicit English fallback.
 export const experimentalAsrEn = {
   title: 'Experimental local speech models',
   retiredLabel: 'Removed',

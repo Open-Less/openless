@@ -1,7 +1,5 @@
 import Foundation
 
-/// A durable keyboard handoff. Only a fresh user-initiated request plus its matching URL
-/// may start automatically; restoring an old mailbox entry never starts recording.
 public struct HostVoiceActivation: Codable, Equatable, Identifiable, Sendable {
   public enum Phase: String, Codable, Sendable { case requested, starting, recording, processing, ready, consumed, cancelled, failed }
   public static let mailboxKey = "voice.activation.v1"
@@ -37,7 +35,6 @@ public struct HostVoiceActivation: Codable, Equatable, Identifiable, Sendable {
     return true
   }
   public var activationURL: URL {
-    // UUID is generated locally; no transcript or app identity enters the URL.
     URL(string: "openless-ios://activate?request=" + id.uuidString.lowercased())!
   }
 }

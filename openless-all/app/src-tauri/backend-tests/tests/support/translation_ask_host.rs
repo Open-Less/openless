@@ -1,5 +1,3 @@
-//! The production Ask keyboard controller runs against inert desktop effects.
-//! Native::key_edge, pairing, physical modifiers and runtime routing are real.
 use std::{future::Future, pin::Pin, time::Duration};
 use openless_core::DictationHotkeyEdge;
 

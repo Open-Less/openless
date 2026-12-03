@@ -35,7 +35,6 @@ struct HomeView: View {
   private var levelScale: CGFloat { reduceMotion || !recording ? 1 : 1 + 0.12 * CGFloat(min(1, max(0, controller.snapshot.level))) }
   private var statusColor: Color { recording ? AppDesign.danger : controller.speechPrepared ? AppDesign.accent : Color.secondary.opacity(0.45) }
 
-  /// Primary action first: state, microphone control, hint and language live in one card.
   private var voiceCard: some View {
     VStack(spacing: 16) {
       HStack(spacing: 8) {

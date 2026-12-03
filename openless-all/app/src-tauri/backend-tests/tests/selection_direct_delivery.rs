@@ -1,4 +1,3 @@
-//! Exercise the production selection handoff and clipboard ownership transaction.
 #![allow(dead_code)]
 mod types {
     pub use openless_core::shared_types::InsertStatus;

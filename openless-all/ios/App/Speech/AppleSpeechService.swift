@@ -13,8 +13,6 @@ protocol AppleSpeechBackend: AnyObject {
   func cancel(id: String?) async
 }
 
-/// Apple is an explicitly selected developer provider. Normal mode keeps
-/// SenseVoice on every supported OS; this is never an automatic cloud fallback.
 final class AppleSpeechService {
   private var backend: (any AppleSpeechBackend)?
 

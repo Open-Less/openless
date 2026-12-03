@@ -16,10 +16,7 @@ import com.openless.app.mainui.core.NativeUiGatewayOwner
 import com.openless.app.mainui.core.NativeRuntimeGateway
 import com.openless.app.mainui.navigation.NativeEntryPoints
 
-/** Native process owner. IME/overlay keep Core alive independently of screens.
- * No UI is created to warm the backend and no permission is silently granted.
- * https://developer.android.com/guide/components/activities/activity-lifecycle
- */
+/** Process-level Application owning Core independently of screen lifecycles. */
 class OpenLessApplication : Application(), Application.ActivityLifecycleCallbacks, NativeCoreEvents.Listener, NativeUiGatewayOwner, com.openless.app.mainui.capture.CaptureGatewayOwner, com.openless.app.mainui.capture.MainRecordingOwner, OpenLessProducerCaptureOwner {
     override val nativeUiGateway: NativeUiGateway get() = NativeRuntimeGateway
     override val captureGateway: com.openless.app.mainui.capture.CaptureGateway by lazy(LazyThreadSafetyMode.NONE) {
@@ -89,8 +86,6 @@ class OpenLessApplication : Application(), Application.ActivityLifecycleCallback
     }
 
     private fun reconcileOverlay() {
-        // A running repository Core is NOT an operational overlay/voice port.
-        // The current migration slice is deliberately unable to start it.
         if (!NativeRuntime.canRunOverlay()) return
         val mode = OpenLessAndroidPreferences.overlayTriggerMode(this)
         when (NativeOverlayPolicy.action(

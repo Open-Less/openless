@@ -1,7 +1,4 @@
-//! Persistence of pure Linux-UI state (view-model preferences that are *not*
-//! business truth). Business truth lives in Core's `UserPreferences`; this
-//! module keeps only UI-surface state such as the chosen display language,
-//! stored on disk beside Core but never inside a Core-owned document.
+//! Persistence of Linux-UI surface state stored separately from Core preferences.
 
 use std::path::PathBuf;
 
@@ -34,10 +31,7 @@ fn io_error(operation: &'static str, source: std::io::Error) -> UiStateError {
     UiStateError::Io { operation, source }
 }
 
-/// The application data directory, mirroring the runtime's `backend_config`
-/// derivation (XDG_DATA_HOME, falling back to `~/.local/share`). Kept here so
-/// the main window *and* the separate popup window resolve the exact same
-/// state file without sharing a process-local handle.
+/// Returns the application data directory (`XDG_DATA_HOME` or `~/.local/share`).
 pub fn ui_state_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
     let base = std::env::var_os("XDG_DATA_HOME")
@@ -46,15 +40,11 @@ pub fn ui_state_dir() -> Option<PathBuf> {
     Some(base.join("OpenLess"))
 }
 
-/// Absolute path to the persisted Linux-UI state document.
 pub fn ui_state_path() -> Option<PathBuf> {
     ui_state_dir().map(|dir| dir.join(STATE_FILE))
 }
 
-/// Read the persisted locale preference. A missing, empty or unreadable file
-/// (plus any unrecognised value) degrades to `LocalePref::System` — following
-/// the OS locale — so a corrupt state can never wedge the UI on the wrong
-/// language.
+/// Reads the persisted locale preference, defaulting to `LocalePref::System`.
 pub fn load_locale_pref() -> LocalePref {
     let Some(path) = ui_state_path() else {
         return LocalePref::System;
@@ -73,15 +63,12 @@ pub fn load_locale_pref() -> LocalePref {
     }
 }
 
-/// Persist the locale preference atomically. Returns an error only when the
-/// state cannot be written at all; unknown environments (no HOME) simply leave
-/// the preference unsaved and are reported as a recoverable failure.
+/// Atomically persists the locale preference.
 pub fn save_locale_pref(pref: LocalePref) -> Result<(), UiStateError> {
     write_state_value("locale", serde_json::Value::String(pref.to_tag()))
 }
 
-/// The state document as a JSON object. Unreadable or non-object content
-/// degrades to an empty map so one bad field can never wedge the whole file.
+/// Reads the state document as a JSON object, defaulting to an empty map.
 fn read_state_object() -> serde_json::Map<String, serde_json::Value> {
     let Some(path) = ui_state_path() else {
         return serde_json::Map::new();
@@ -125,8 +112,7 @@ fn write_state_value(key: &str, value: serde_json::Value) -> Result<(), UiStateE
         })
 }
 
-/// Reading typography (font family / scale / content width). Missing or
-/// unreadable fields fall back to the Tauri defaults instead of failing.
+/// Reads persisted reading typography, falling back to defaults.
 pub fn load_typography() -> crate::typography::Typography {
     use crate::typography::{ContentWidth, FontScale, Typography, UiFont};
     let document = read_state_object();
@@ -144,8 +130,6 @@ pub fn load_typography() -> crate::typography::Typography {
     }
 }
 
-/// Persist the whole typography document. Every field is written so a partial
-/// write can never leave the three controls disagreeing with each other.
 pub fn save_typography(typography: crate::typography::Typography) -> Result<(), UiStateError> {
     write_state_values(&[
         (
@@ -195,8 +179,7 @@ fn write_state_values(entries: &[(&str, serde_json::Value)]) -> Result<(), UiSta
         })
 }
 
-/// Whether the user dismissed the shortcut card on the Quick Note page.
-/// A missing key keeps the card visible, matching the upstream default.
+/// Returns whether the Quick Note shortcut card is hidden.
 pub fn load_quick_note_shortcut_hidden() -> bool {
     read_state_object()
         .get("quick_note_shortcut_hidden")
@@ -211,9 +194,7 @@ pub fn save_quick_note_shortcut_hidden(hidden: bool) -> Result<(), UiStateError>
     )
 }
 
-/// 胶囊「预备 → 就绪」的平均耗时（ms）：Tauri 存在 localStorage
-/// (`ol-capsule-warmup-ms`)，Linux 这边落在同一份 UI 状态文档里（`capsule_warmup_ms`）。
-/// 缺失 / 越界一律回落到默认值，学习值也不可能把动画带飞。
+/// Reads the learned capsule warmup duration in milliseconds.
 pub fn load_capsule_warmup_ms() -> f32 {
     let stored = read_state_object()
         .get("capsule_warmup_ms")
@@ -227,11 +208,7 @@ pub fn load_capsule_warmup_ms() -> f32 {
     }
 }
 
-/// 用一次实测的「预备 → 就绪」耗时更新学习值，并把新值落盘、返回给调用方。
-///
-/// 异常样本直接丢弃（返回 `None`）：<20ms 多半不是真入场，>3s 多半是首次设备授权或
-/// 系统卡顿，都不代表常态。公式与 Tauri `Capsule.tsx` 完全一致：
-/// `clamp(prev * 0.7 + observed * 0.3, 60, 600)`。
+/// Updates and persists the EMA capsule warmup duration from `observed_ms`.
 pub fn learn_capsule_warmup_ms(observed_ms: f32) -> Option<f32> {
     if !observed_ms.is_finite() || !(20.0..=3000.0).contains(&observed_ms) {
         return None;
@@ -258,22 +235,18 @@ mod tests {
     use crate::i18n::Lang;
     use std::sync::{Mutex, OnceLock};
 
-    /// Env vars are process-global, so these tests must not interleave.
     fn test_lock() -> &'static Mutex<()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
     }
 
     fn with_tmp_state(run: impl FnOnce(PathBuf)) {
-        // Recover a poisoned lock (from an earlier assertion) rather than
-        // failing the whole module: env vars must stay consistent per test.
         let _guard = test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let dir =
             std::env::temp_dir().join(format!("openless-ui-state-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        // Point every data-dir resolver at the temp dir via XDG_DATA_HOME.
         let previous = std::env::var_os("XDG_DATA_HOME");
         std::env::set_var("XDG_DATA_HOME", &dir);
         run(dir.clone());
@@ -288,7 +261,6 @@ mod tests {
     #[test]
     fn absent_state_resolves_to_follow_system() {
         with_tmp_state(|dir| {
-            // No file has been written in this fresh dir.
             assert_eq!(load_locale_pref(), LocalePref::System);
             std::fs::remove_dir_all(&dir).ok();
         });
@@ -309,12 +281,10 @@ mod tests {
     #[test]
     fn quick_note_shortcut_visibility_roundtrips_without_clobbering_locale() {
         with_tmp_state(|_dir| {
-            // Absent key = the card is visible, matching the upstream default.
             assert!(!load_quick_note_shortcut_hidden());
             save_locale_pref(LocalePref::Lang(Lang::Ja)).unwrap();
             save_quick_note_shortcut_hidden(true).unwrap();
             assert!(load_quick_note_shortcut_hidden());
-            // Writing one key must not drop the other.
             assert_eq!(load_locale_pref(), LocalePref::Lang(Lang::Ja));
             save_quick_note_shortcut_hidden(false).unwrap();
             assert!(!load_quick_note_shortcut_hidden());
@@ -329,7 +299,6 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, "{ not json").unwrap();
             assert_eq!(load_locale_pref(), LocalePref::System);
-            // A later valid write repairs the state.
             save_locale_pref(LocalePref::Lang(Lang::Ja)).unwrap();
             assert_eq!(load_locale_pref(), LocalePref::Lang(Lang::Ja));
         });
@@ -338,7 +307,6 @@ mod tests {
     #[test]
     fn capsule_warmup_defaults_and_learns_a_bounded_average() {
         with_tmp_state(|_dir| {
-            // 缺省 = Tauri 的 150ms；损坏 / 越界值也回落默认。
             assert_eq!(
                 load_capsule_warmup_ms(),
                 crate::siri_wgpu::DEFAULT_WARMUP_MS
@@ -353,15 +321,12 @@ mod tests {
     #[test]
     fn capsule_warmup_learning_moves_towards_the_observation() {
         with_tmp_state(|_dir| {
-            // 异常样本（太快 / 太慢 / 非数）一律丢弃。
             assert_eq!(learn_capsule_warmup_ms(5.0), None);
             assert_eq!(learn_capsule_warmup_ms(9_000.0), None);
             assert_eq!(learn_capsule_warmup_ms(f32::NAN), None);
-            // 正常样本：EMA 向观测值靠（150*0.7 + 500*0.3 = 255）。
             let learned = learn_capsule_warmup_ms(500.0).expect("sample is plausible");
             assert!((learned - 255.0).abs() < 0.01, "{learned}");
             assert!((load_capsule_warmup_ms() - 255.0).abs() < 0.01);
-            // 连续更快就绪会把估计拉下来（但不会越出下限）。
             let mut value = learned;
             for _ in 0..40 {
                 value = learn_capsule_warmup_ms(25.0).expect("sample is plausible");

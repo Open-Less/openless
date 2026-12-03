@@ -21,20 +21,13 @@ pub(crate) fn bind_backend(slot: &LinuxBackendSlot, backend: &Arc<OpenLessBacken
 
 #[derive(Clone)]
 pub struct LinuxQaRuntime {
-    // The backend owns this adapter through QaService. A Weak slot breaks that
-    // ownership cycle while still letting host effects reuse Core's canonical
-    // context/audio entry points after construction has completed.
     backend: LinuxBackendSlot,
     credentials: Arc<dyn CredentialStore>,
-    // Core owns the QA phase, Busy rule and terminal event. This table owns
-    // only opaque Host resources that must survive across async adapter calls.
     sessions: Arc<Mutex<HashMap<SessionId, Arc<LinuxQaSession>>>>,
 }
 
 struct LinuxQaSession {
     context: Mutex<Option<Arc<DictationContext>>>,
-    // Finish borrows this shared handle; cancel retains provider access until
-    // the entire turn completes, including an in-flight final ASR response.
     voice_capture: Mutex<Option<Arc<openless_core::QaVoiceCaptureSession>>>,
     audio_wav: Mutex<Option<Vec<u8>>>,
     selection_text: Option<String>,
@@ -153,8 +146,6 @@ impl LinuxQaRuntime {
             voice_turn: false,
             cancelled: Arc::new(AtomicBool::new(false)),
         });
-        // Register before the first await so cancel owns the selection target
-        // and can revoke preparation while host context capture is pending.
         self.insert_session(session_id, Arc::clone(&session))?;
         let result = async {
             let context = self
@@ -281,13 +272,9 @@ impl QaRuntimeAdapter for LinuxQaRuntime {
                 }
             };
             if !installed {
-                // Startup may return after cancel removed the owner. Release
-                // this late capture directly instead of reviving the turn.
                 let _ = capture.cancel().await;
                 return Err(Self::cancelled_error());
             }
-            // Audio startup may already have queued silence or a Fatal event.
-            // Release it only now, when stop/cancel can reach the capture.
             capture.arm_recording_progress();
             if session.cancelled.load(Ordering::Acquire) {
                 let _ = capture.cancel().await;
@@ -305,8 +292,6 @@ impl QaRuntimeAdapter for LinuxQaRuntime {
         let sessions = Arc::clone(&self.sessions);
         Box::pin(async move {
             let session = session?;
-            // Keep the shared handle registered throughout provider finish.
-            // Core claims finish once; cancel can still abort the same ASR.
             let capture = session
                 .voice_capture
                 .lock()

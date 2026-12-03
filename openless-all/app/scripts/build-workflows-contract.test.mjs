@@ -45,7 +45,6 @@ for (const wfName of workflowFiles) {
       );
     }
 
-      // Privileged jobs must neither execute third-party actions nor run npm lifecycle scripts
       if (hasWrite) {
         for (const step of job.steps ?? []) {
           if (!step.uses) continue;

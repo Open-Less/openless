@@ -12,7 +12,6 @@ pub fn settings(ui: &mut egui::Ui, config: &mut AudioDspConfig, lang: Lang, enab
         ui.small(label("settings.audioDsp.RNNoise_is_lightweight_PureVox_uses_more_CPU_Changes_apply_to_the_next_recording"));
         ui.add_space(8.0);
         ui.strong(label("settings.audioDsp.echoStage"));
-        // 三选一：轻量 NLMS 省 CPU（弱机可用），aec7 模型抑制更强但约 3 倍开销。
         let aec_labels = [
             (AecMode::Off, label("settings.audioDsp.aecOff")),
             (AecMode::Light, label("settings.audioDsp.aecLight")),
@@ -62,8 +61,6 @@ pub fn settings(ui: &mut egui::Ui, config: &mut AudioDspConfig, lang: Lang, enab
             ui.small(label("settings.audioDsp.A_high_threshold_can_remove_quiet_speech"));
         }
         ui.add_space(8.0);
-        // 房间/音色只剩「梳状滤波」一项：十段均衡器按需求移除（配置字段保留，
-        // 旧 preferences 仍能反序列化），界面上不再暴露。
         ui.add_space(8.0);
         ui.strong(label("settings.audioDsp.roomStage"));
         ui.small(label("settings.audioDsp.The_MicYou_comb_filter_can_color_speech_Start_at_0"));

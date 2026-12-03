@@ -487,7 +487,6 @@ async function main() {
       await handlePlatformBuild(positionals[1] || detectHostPlatform(), flags);
       break;
     default:
-      // Direct shorthand: `./build macos`, `./build android --abi all`, etc.
       await handlePlatformBuild(command, flags);
       break;
   }

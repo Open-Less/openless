@@ -13,42 +13,8 @@
  * GNU General Public License for more details.
  */
 
-//! `micyou-infer` — a tiny, dependency-free inference VM for **statically
-//! compiled** MCYI model blobs.
-//!
-//! This crate replaces `ort`/ONNX Runtime for the PureVox6 noise suppressor
-//! and the AEC7 echo canceller. The models are compiled ahead of time by the
-//! `tools/onnx-port` compiler in the experimental
-//! [libmicyou](https://github.com/OrientCOMPASS/libmicyou) repository (numpy
-//! reference interpreter → constant-folded static instruction stream + flat
-//! f32 weight blob), following the same methodology as the silero-v4
-//! pure-Rust port. Compilation folds every shape-structural node away, so at
-//! runtime the VM only executes numeric kernels over a pre-packed f32 arena —
-//! no graph parsing, no dynamic shapes, no allocations per frame.
-//!
-//! # Semantics contract
-//!
-//! The executable specification of the blob format and every kernel is
-//! `onnxref/replay.py` (numpy) in the libmicyou repository. The Rust kernels
-//! are a mechanical transcription, verified three ways there:
-//!
-//! 1. `parity_ort.py` — numpy interpreter ↔ onnxruntime, streaming frames,
-//!    bit-approximate (≤ ~2e-5 f32 noise);
-//! 2. `replay_check.py` — compiled blob ↔ interpreter (numpy replay);
-//! 3. golden fixtures (`gen_golden.py`) — per-op kernels and full end-to-end
-//!    streaming sequences.
-//!
-//! This repository ships only the runtime artifacts (VM + compiled blobs);
-//! `docs/pure-rust-inference.md` records the verification matrix and results.
-//!
-//! # Safety model
-//!
-//! Kernels operate on raw `*const f32`/`*mut f32` into a single arena.
-//! Soundness rests on one invariant, enforced by the compiler's live-range
-//! packing and re-checked in debug builds ([`Graph::validate_layout`]):
-//! at every op, the output region never overlaps any input region.
+//! `micyou-infer` — dependency-free inference VM for statically compiled MCYI model blobs.
 
-// Preserve upstream numerical kernels and operation signatures for reproducible imports.
 #![allow(
     clippy::needless_range_loop,
     clippy::excessive_precision,
@@ -65,23 +31,20 @@ use std::fmt;
 
 mod ops;
 
-// ─── blob format constants (keep in sync with onnxref/compiler.py) ───────
+// Blob format constants.
 
-/// Blob magic: `MCYI` (MiCYou Inference).
 pub const MAGIC: [u8; 4] = *b"MCYI";
-/// Blob format version produced by the onnx-port compiler and expected here.
 pub const VERSION: u32 = 1;
 
 /// Sentinel input position meaning "absent optional input".
 pub const NULL_SLOT: u32 = u32::MAX;
 
-// Slot kinds
 const SLOT_INPUT: u8 = 0;
 const SLOT_CONST: u8 = 1;
 const SLOT_ARENA: u8 = 2;
 const SLOT_ALIAS: u8 = 3;
 
-// Opcodes (mirror onnxref/compiler.py OPS)
+// VM opcodes.
 const OP_ADD: u16 = 1;
 const OP_SUB: u16 = 2;
 const OP_MUL: u16 = 3;
@@ -108,7 +71,6 @@ const OP_REDUCE_L2: u16 = 23;
 const OP_RESIZE: u16 = 24;
 const OP_COPY: u16 = 25;
 
-/// Errors surfaced by parsing or execution.
 #[derive(Debug)]
 pub enum InferError {
     BadMagic,
@@ -161,8 +123,6 @@ impl std::error::Error for InferError {}
 
 type Result<T> = std::result::Result<T, InferError>;
 
-// ─── little-endian reader ────────────────────────────────────────────────
-
 struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
@@ -211,17 +171,13 @@ impl<'a> Reader<'a> {
     }
 }
 
-// ─── graph ───────────────────────────────────────────────────────────────
-
 #[derive(Debug)]
 struct Slot {
     kind: u8,
     /// Own shape of this slot (aliases carry the reshaped view).
     shape: Box<[u32]>,
     numel: usize,
-    /// CONST: element offset into `const_data`. ARENA: element offset into
-    /// the session arena. ALIAS: index of the aliased slot. INPUT: index
-    /// into the bound-input table (filled at parse).
+    /// Slot offset: const_data index (CONST), arena index (ARENA), target slot (ALIAS), or input table index (INPUT).
     off: u32,
     /// Storage-owning slot after alias resolution (== own id unless alias).
     root: u32,
@@ -236,21 +192,16 @@ struct Op {
     f32: Box<[f32]>,
 }
 
-/// A parsed, immutable MCYI graph. Cheap to share between sessions
-/// (`Sync`); parsing copies the weight blob into aligned storage once.
 pub struct Graph {
     slots: Vec<Slot>,
     ops: Vec<Op>,
-    /// Slot ids of the model inputs, in blob order.
     inputs: Vec<u32>,
-    /// Slot ids of the model outputs, in blob order.
     outputs: Vec<u32>,
     const_data: Box<[f32]>,
     arena_len: usize,
 }
 
 impl Graph {
-    /// Parse an MCYI blob. `data` is typically an `include_bytes!` asset.
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data);
         let magic = r.take(4)?;
@@ -277,14 +228,13 @@ impl Graph {
             outputs.push(r.u32()?);
         }
 
-        // slot table (byte-length prefixed)
         let slot_bytes = r.u32()? as usize;
         let slot_end = r.pos + slot_bytes;
         let mut slots: Vec<Slot> = Vec::with_capacity(n_slots);
         for _ in 0..n_slots {
             let kind = r.u8()?;
             let ndim = r.u8()? as usize;
-            r.skip(2)?; // pad u16
+            r.skip(2)?;
             let off = r.i32()? as u32;
             let mut shape = Vec::with_capacity(ndim);
             for _ in 0..ndim {
@@ -307,7 +257,6 @@ impl Graph {
             return Err(InferError::Truncated);
         }
 
-        // op table (byte-length prefixed)
         let op_bytes = r.u32()? as usize;
         let op_end = r.pos + op_bytes;
         let mut op_vec: Vec<Op> = Vec::with_capacity(n_ops);
@@ -345,7 +294,6 @@ impl Graph {
             return Err(InferError::Truncated);
         }
 
-        // const data (f32 LE)
         let bytes = r.take(const_len * 4)?;
         let mut const_data = Vec::with_capacity(const_len);
         for chunk in bytes.chunks_exact(4) {
@@ -364,11 +312,8 @@ impl Graph {
         Ok(g)
     }
 
-    /// Resolve alias chains, map input slots to bound-input indices and
-    /// sanity-check references.
     fn finalize(&mut self) -> Result<()> {
         let n = self.slots.len() as u32;
-        // alias roots (chains are acyclic by construction; guard anyway)
         for sid in 0..self.slots.len() {
             let mut root = sid as u32;
             let mut depth = 0u32;
@@ -381,7 +326,6 @@ impl Graph {
             }
             self.slots[sid].root = root;
         }
-        // input slots get their bound-table index in `off`
         for (i, &sid) in self.inputs.iter().enumerate() {
             if sid as usize >= self.slots.len() {
                 return Err(InferError::BadSlot(sid));
@@ -428,8 +372,7 @@ impl Graph {
         Ok(())
     }
 
-    /// Debug-build check of the core soundness invariant: per op, output
-    /// regions never overlap input regions of the same op.
+    /// Verifies per-op output regions never overlap input regions.
     #[cfg(debug_assertions)]
     fn validate_layout(&self) -> Result<()> {
         for (oi, op) in self.ops.iter().enumerate() {
@@ -461,7 +404,6 @@ impl Graph {
                     if i == j {
                         continue;
                     }
-                    // inputs may overlap each other (read-read is fine)
                     if !regions[j].2 && regions[i].0 < regions[j].1 && regions[j].0 < regions[i].1 {
                         return Err(InferError::LayoutOverlap { op: oi });
                     }
@@ -471,78 +413,59 @@ impl Graph {
         Ok(())
     }
 
-    /// Number of model inputs.
     pub fn num_inputs(&self) -> usize {
         self.inputs.len()
     }
-    /// Number of model outputs.
     pub fn num_outputs(&self) -> usize {
         self.outputs.len()
     }
-    /// Shape (f32 element counts per axis) of model input `i`.
     pub fn input_shape(&self, i: usize) -> Option<&[u32]> {
         self.inputs
             .get(i)
             .map(|&sid| &*self.slots[sid as usize].shape)
     }
-    /// Shape of model output `i`.
     pub fn output_shape(&self, i: usize) -> Option<&[u32]> {
         self.outputs
             .get(i)
             .map(|&sid| &*self.slots[sid as usize].shape)
     }
-    /// Element count expected for model input `i`.
     pub fn input_len(&self, i: usize) -> Option<usize> {
         self.inputs
             .get(i)
             .map(|&sid| self.slots[sid as usize].numel)
     }
-    /// Element count of model output `i`.
     pub fn output_len(&self, i: usize) -> Option<usize> {
         self.outputs
             .get(i)
             .map(|&sid| self.slots[sid as usize].numel)
     }
-    /// Total f32 elements in the embedded weight/constant blob.
     pub fn const_len(&self) -> usize {
         self.const_data.len()
     }
-    /// Total f32 elements in the runtime arena.
     pub fn arena_len(&self) -> usize {
         self.arena_len
     }
-    /// Number of emitted ops.
     pub fn num_ops(&self) -> usize {
         self.ops.len()
     }
 }
 
-// ─── session ─────────────────────────────────────────────────────────────
-
 struct Bound {
     ptr: *const f32,
 }
 
-/// Mutable execution context over a [`Graph`]: owns the f32 arena and the
-/// per-run scratch buffer. Not `Clone`; create one per audio channel.
+/// Execution context over a `Graph` owning the arena and scratch buffer.
 pub struct Session<'g> {
     g: &'g Graph,
     arena: Vec<f32>,
     bound: Vec<Bound>,
     scratch: Vec<f32>,
     scratch2: Vec<f32>,
-    /// Per-op pre-transposed GRU weight tables `(Wt, Rt)` for GRU ops whose
-    /// W/R inputs are constant (the shipped models). Layout per direction:
-    /// `Wt[dir][k][j] = W[dir][j][k]`, `Rt[dir][k][j] = R[dir][j][k]`.
-    /// Built once here so the audio thread never re-transposes (~0.6 ms per
-    /// AEC7 frame otherwise). Parallel to `g.ops`; `None` for other opcodes.
+    /// Pre-transposed GRU weight tables `(Wt, Rt)` for constant-weight GRU ops.
     gru_pre: Vec<Option<(Box<[f32]>, Box<[f32]>)>>,
 }
 
-// SAFETY: `bound` holds caller pointers that are only dereferenced during
-// `run()` and are cleared (set to dangling-empty) before `run` returns, so
-// a `Session` never carries live references to another thread's memory.
-// Everything else (arena, scratch, graph ref) is plain owned/shared data.
+// SAFETY: `bound` pointers are cleared before `run()` returns; all other fields are owned or shared.
 unsafe impl Send for Session<'_> {}
 
 impl<'g> Session<'g> {
@@ -568,10 +491,7 @@ impl<'g> Session<'g> {
         }
     }
 
-    /// Execute one frame. `inputs` must match [`Graph::num_inputs`] in
-    /// order, each with exactly [`Graph::input_len`] elements. Outputs are
-    /// read afterwards via [`Session::output`]; they stay valid until the
-    /// next `run`.
+    /// Execute one frame; outputs stay valid until the next `run()`.
     pub fn run(&mut self, inputs: &[&[f32]]) -> Result<()> {
         if inputs.len() != self.g.inputs.len() {
             return Err(InferError::BadInputCount {
@@ -597,12 +517,10 @@ impl<'g> Session<'g> {
         for oi in 0..n_ops {
             self.exec(oi)?;
         }
-        // Do not let caller pointers outlive the call.
         self.bound.clear();
         Ok(())
     }
 
-    /// Output `i` of the last [`Session::run`]. Valid until the next run.
     pub fn output(&self, i: usize) -> Result<&[f32]> {
         let &sid = self.g.outputs.get(i).ok_or(InferError::BadOutput(i))?;
         let s = &self.g.slots[sid as usize];
@@ -614,7 +532,6 @@ impl<'g> Session<'g> {
         }
     }
 
-    /// Copy output `i` into `dst` (must be exactly `output_len(i)` long).
     pub fn copy_output(&self, i: usize, dst: &mut [f32]) -> Result<()> {
         let src = self.output(i)?;
         if dst.len() != src.len() {
@@ -624,13 +541,7 @@ impl<'g> Session<'g> {
         Ok(())
     }
 
-    // ── internals ──
-
-    /// Resolve a slot to (storage pointer, element count).
-    ///
-    /// SAFETY: caller must hold the borrow of self for the pointer's
-    /// lifetime; INPUT pointers are only valid while `bound` is populated
-    /// (i.e. during `run`).
+    /// Resolve a slot to `(ptr, len)`; caller must hold `&self` (and only during `run()` for INPUT slots).
     fn slot_ptr(&self, sid: u32) -> Result<(*const f32, usize)> {
         let s = &self.g.slots[sid as usize];
         let root = &self.g.slots[s.root as usize];
@@ -655,7 +566,6 @@ impl<'g> Session<'g> {
         let op = &self.g.ops[oi];
         let g = self.g;
 
-        // Resolve inputs (≤16) and outputs (≤2) to raw pointers + shapes.
         let mut ip: [*const f32; 16] = [std::ptr::null(); 16];
         let mut ilen: [usize; 16] = [0; 16];
         if op.ins.len() > 16 {
@@ -676,7 +586,6 @@ impl<'g> Session<'g> {
         let scratch = &mut self.scratch;
         let scratch2 = &mut self.scratch2;
 
-        // shape borrows (from the immutable graph)
         let sh = |sid: u32| -> &[u32] { &g.slots[sid as usize].shape };
 
         match op.code {
@@ -952,7 +861,6 @@ impl<'g> Session<'g> {
     }
 }
 
-/// Pre-transpose constant GRU W/R into projection-friendly layouts.
 fn build_gru_pre(g: &Graph, op: &Op) -> Option<(Box<[f32]>, Box<[f32]>)> {
     let w_slot = &g.slots[op.ins[1] as usize];
     let r_slot = &g.slots[op.ins[2] as usize];

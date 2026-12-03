@@ -21,7 +21,6 @@ import {
 import './CapsuleStyles.css';
 import './OpenLessCapsule.css';
 
-// Measured from the 60 fps reference: 232×64 physical pixels at 2×.
 const ENVELOPE = [0.22, 0.34, 0.48, 0.65, 0.82, 1, 0.82, 0.65, 0.48, 0.34, 0.22];
 export const DEFAULT_CAPSULE_EXIT_MS = motionDuration.exitSm;
 
@@ -53,8 +52,6 @@ const CapsuleWaterWave = memo(function CapsuleWaterWave({
     const computed = getComputedStyle(progress).transform;
     const fromTransform =
       computed && computed !== 'none' ? computed : 'translate3d(-7%, 0, 0)';
-    // Hand off from the CSS deceleration keyframe at the exact rendered pixel to
-    // a fast ease-out surge to 100%, then dissolve cleanly once full.
     progress.style.animation = 'none';
     progress.style.transform = fromTransform;
 
@@ -97,8 +94,7 @@ const CapsuleWaterWave = memo(function CapsuleWaterWave({
     };
   }, [completing, onCompleteFinished]);
 
-  // Single unified path for body + gentle sinusoidal right crest: guarantees uniform
-  // translucency with zero alpha-overlap seam, looping seamlessly over a 32px period.
+  // Unified path for body and sinusoidal crest to avoid alpha-overlap seams.
   const waveCurve =
     'M 124 0 C 127.5 5.3, 127.5 10.7, 124 16 C 120.5 21.3, 120.5 26.7, 124 32 C 127.5 37.3, 127.5 42.7, 124 48 C 120.5 53.3, 120.5 58.7, 124 64';
   const fillPath = `M 0 0 L 124 0 C 127.5 5.3, 127.5 10.7, 124 16 C 120.5 21.3, 120.5 26.7, 124 32 C 127.5 37.3, 127.5 42.7, 124 48 C 120.5 53.3, 120.5 58.7, 124 64 L 0 64 Z`;
@@ -177,8 +173,6 @@ function useCapsulePresence(ref: RefObject<HTMLDivElement>, leaving: boolean, pr
     const node = ref.current;
     if (!node) return;
     const tokens = getMotionTokens();
-    // 2e: Floating toolbar over content — no overshoot; surface fades in 140ms + settles from
-    // translateY(-3px) scale(0.96) over 160ms ease; inner controls slide 30ms behind.
     const visible = { opacity: 1, transform: 'none' };
     const hidden = {
       opacity: 0,
@@ -223,7 +217,6 @@ function useCapsulePresence(ref: RefObject<HTMLDivElement>, leaving: boolean, pr
         },
       );
     }
-    // 2e: Buttons trail by lagMs (30ms), sliding from 6-10px left & opacity 0.72 over 280ms.
     const buttonAnims: Animation[] = [];
     if (!leaving && !reduced) {
       const delay = scaledDuration(tokens.toolbar.lagMs, 'toolbar', tokens);
@@ -289,7 +282,6 @@ export function CapsuleWaveform({ level, active = true }: { level: number; activ
       const voice = active ? Math.min(1, Math.max(0, (input.current - 0.008) / 0.32)) : 0;
       smoothed += (voice - smoothed) * (1 - Math.exp(-dt / (voice > smoothed ? 35 : 90)));
       ENVELOPE.forEach((envelope, index) => {
-        // GPU transform scaleY avoids 60fps per-bar layout reflow on macOS and Windows.
         const ripple = reduced ? 1 : 0.86 + 0.14 * Math.sin(now / 85 + index * 0.8);
         const heightPx = 1.5 + 14.5 * Math.pow(smoothed, 0.6) * envelope * ripple;
         (bars[index] as HTMLElement).style.transform = `scaleY(${(heightPx / 16).toFixed(3)})`;
@@ -324,7 +316,6 @@ interface OpenLessPillProps {
   preview?: boolean;
 }
 
-/** A persistent shell clips the outgoing controls as it contracts. Content never scales. */
 export function OpenLessPill({
   sessionId = '',
   state,
@@ -399,7 +390,6 @@ export function OpenLessPill({
   const labelRef = useRef<HTMLSpanElement>(null);
   const [statusWidth, setStatusWidth] = useState(116);
   useLayoutEffect(() => {
-    // Only error states expand beyond 116px; skip ResizeObserver during 60Hz recording/processing.
     if (state !== 'error') return;
     const element = labelRef.current;
     if (!element) return;
@@ -415,8 +405,6 @@ export function OpenLessPill({
     observer.observe(element);
     return () => observer.disconnect();
   }, [label, state, t]);
-  // Keep capsule width constant at 116px during recording, processing, done, and cancelled;
-  // processing copy is clipped inside the capsule instead of expanding it.
   const targetWidth =
     leaving || warming ? 68 : state === 'error' ? statusWidth : 116;
   return (

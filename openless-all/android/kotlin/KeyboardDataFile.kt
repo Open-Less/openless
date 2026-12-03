@@ -6,18 +6,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/**
- * The keyboard settings page's own export/import, in one JSON file: that
- * page's preferences (keyboard size, haptics and the other switches), the
- * Rime pinyin user dictionary, the stroke and association picks, and the
- * cloud notes webhook (its token in plaintext). App
- * settings are not part of it; they travel through cloud sync and the
- * migration bundle. Importing merges the learning data into what this
- * device already learned and never deletes it.
- */
+/** JSON export/import for keyboard preferences, Rime user dict, picks, and cloud notes webhook. */
 internal object KeyboardDataFile {
     const val VERSION = 1
-    // The pinyin snapshot alone may reach RimeUserDictionaryFile.MAX_BYTES.
     const val MAX_BYTES = 48 * 1024 * 1024
     private const val MAX_PICKS = 50_000
     private const val PREFS_STORE = "openless_ime_ui"
@@ -30,13 +21,10 @@ internal object KeyboardDataFile {
         CLOUD_NOTES("cloudNotes", "云笔记地址 / Token（明文）", "Cloud notes URL / token (plaintext)"),
     }
 
-    /** An export starts with everything checked, the plaintext token included (the checklist marks it). */
     val defaultExport: Set<Section> = Section.entries.toSet()
 
-    /** An import starts without the token, so another file never replaces this device's by accident. */
     val defaultImport: Set<Section> = Section.entries.toSet() - Section.CLOUD_NOTES
 
-    /** One preference of the keyboard settings page: its file key, preference key and accepted values. */
     private class Setting(val key: String, val pref: String, val accepts: (Any) -> Boolean, val read: (SharedPreferences) -> Any)
 
     private fun bool(key: String, pref: String, default: Boolean) =
@@ -52,7 +40,6 @@ internal object KeyboardDataFile {
             OpenLessImeService.MIN_KEYBOARD_RAISE_DP..OpenLessImeService.MAX_KEYBOARD_RAISE_DP, OpenLessImeService.DEFAULT_KEYBOARD_RAISE_DP),
         bool("hapticEnabled", "key_haptic_enabled", true),
         int("hapticAmplitude", "key_haptic_amplitude", 1..255, 55),
-        // Stored as a Long; the page's slider keeps it at 1..125.
         Setting("hapticDurationMs", "key_haptic_duration_ms", { it is Int && it in 1..1000 }) {
             it.getLong("key_haptic_duration_ms", 12L).coerceIn(1L, 1000L).toInt()
         },
@@ -65,10 +52,8 @@ internal object KeyboardDataFile {
         }) { RimeFuzzyPinyin.selected(it).toList() },
     )
 
-    /** Whether [value] (a JSON value with arrays as lists) is acceptable for the keyboard setting [key]. */
     fun acceptsSetting(key: String, value: Any): Boolean = settings.firstOrNull { it.key == key }?.accepts?.invoke(value) == true
 
-    /** Whether a cloud notes webhook address may be imported: blank, or http(s). */
     fun acceptsWebhookUrl(url: String): Boolean =
         url.isBlank() || runCatching { java.net.URI(url).scheme in listOf("http", "https") }.getOrDefault(false)
 
@@ -89,11 +74,9 @@ internal object KeyboardDataFile {
             Section.CLOUD_NOTES -> if (cloudNotes == null) 0 else 1
         }
 
-        /** Sections that hold something to import. */
         fun present(): List<Section> = Section.entries.filter { count(it) > 0 }
     }
 
-    /** The chosen [sections] as a file. Off the main thread: reading the pinyin dictionary closes the open Rime sessions. */
     fun export(context: Context, sections: Set<Section>): String {
         val app = context.applicationContext
         val prefs = app.getSharedPreferences(PREFS_STORE, Context.MODE_PRIVATE)
@@ -129,7 +112,6 @@ internal object KeyboardDataFile {
         }.toString()
     }
 
-    /** Parses and checks every section; throws IllegalArgumentException for anything that is not a valid keyboard data file. */
     fun read(json: String): Contents {
         val root = runCatching { JSONObject(json) }.getOrElse { throw IllegalArgumentException("Not JSON") }
         require(root.optInt("openlessKeyboardDataVersion", 0) == VERSION) { "Unsupported keyboard data version" }
@@ -180,14 +162,11 @@ internal object KeyboardDataFile {
         return entries
     }
 
-    /** Applies the chosen [sections] of [contents]: settings and cloud notes are set, learning data is merged. Off the main thread. */
     fun import(context: Context, contents: Contents, sections: Set<Section>) {
         val app = context.applicationContext
         val prefs = app.getSharedPreferences(PREFS_STORE, Context.MODE_PRIVATE)
         if (Section.SETTINGS in sections && contents.settings.isNotEmpty()) {
             val fuzzyBefore = RimeFuzzyPinyin.selected(prefs)
-            // Haptics, English suggestions and debug features are also in the
-            // migration bundle, so the write goes through its fence.
             check(OpenLessMigrationState.settings {
                 val editor = prefs.edit()
                 for ((key, value) in contents.settings) {
@@ -205,7 +184,6 @@ internal object KeyboardDataFile {
             if (fuzzyAfter != fuzzyBefore) OpenLessRime.applyFuzzyPinyin(app, fuzzyAfter)
         }
         if (Section.PINYIN in sections && contents.pinyinSnapshot != null) {
-            // Rime parses a snapshot as text only when its name ends in .userdb.txt.
             val scratch = File(app.cacheDir, "import-pinyin_simp.userdb.txt")
             try {
                 scratch.writeText(contents.pinyinSnapshot)

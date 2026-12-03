@@ -11,7 +11,6 @@ python3 "$ROOT/scripts/validate-project.py"
 GENERATOR="$(bash "$ROOT/scripts/resolve-xcodegen.sh")"
 (cd "$ROOT"; "$GENERATOR" generate)
 xcrun simctl bootstatus "$DEVICE" -b
-# This is a product build, never a test run. No XCTest runner is installed.
 xcodebuild -project "$ROOT/OpenLess.xcodeproj" -scheme OpenLess -configuration Personal \
   -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath "$ROOT/DerivedData" \
   CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= build

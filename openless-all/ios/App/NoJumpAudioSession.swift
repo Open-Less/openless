@@ -2,8 +2,6 @@ import AVFoundation
 import Foundation
 import UIKit
 
-/// Owns audio only while recording, playing history, or starting PiP. Idle
-/// eligibility belongs to the live PiP controller, never a silent render loop.
 @MainActor
 final class NoJumpAudioSession {
   enum CaptureAdmission { case foreground, system, keyboard(UUID) }
@@ -60,7 +58,6 @@ final class NoJumpAudioSession {
       throw VoiceFailure.cancelled
     }
     if activationGeneration == nil { activationGeneration = UUID() }
-    // No AVAudioEngine, input node, render timer or active audio session here.
     NSLog("OPENLESS_AUDIO_ARM %@", diagnosticReport)
     onChange?()
   }
@@ -81,8 +78,6 @@ final class NoJumpAudioSession {
     deactivate()
   }
 
-  /// AVKit may need a playback session during startup, but it must not leave
-  /// the route in playAndRecord or keep audio active after PiP has started.
   func preparePiPStart() throws {
     guard hasActivationIntent, permission(), unlocked(), !protectedDataUnavailable,
       !systemInterrupted, mediaServicesAvailable else { throw VoiceFailure.cancelled }
@@ -93,7 +88,6 @@ final class NoJumpAudioSession {
       ownsAudioSession = true
       preparingPiP = true
     } catch {
-      // setCategory may have succeeded before setActive failed.
       ownsAudioSession = true
       releaseIdleAudio()
       throw error
@@ -107,7 +101,6 @@ final class NoJumpAudioSession {
   }
 
   func backgroundCapabilityDidChange() {
-    // Capability changes affect the next request; they do not restart a mic.
     onChange?()
   }
 
@@ -126,7 +119,7 @@ final class NoJumpAudioSession {
       guard admits(generation), isBackgroundCaptureAvailable() else { throw VoiceFailure.cancelled }
     case .foreground:
       guard foreground() else { throw VoiceFailure.cancelled }
-    case .system: break // AppController separately holds system recording admission.
+    case .system: break
     }
     cancelIdleRelease()
     do {
@@ -185,8 +178,6 @@ final class NoJumpAudioSession {
       cancelIdleRelease()
       NSLog("OPENLESS_AUDIO_IDLE_RELEASED %@", diagnosticReport)
     } catch {
-      // Keep the ownership flag so the next release retries; never report a
-      // failed release as successful or repeatedly reactivate a receiver route.
       NSLog("OPENLESS_AUDIO_RELEASE_FAILED error=%@ %@", error.localizedDescription, diagnosticReport)
       if scheduleRetry { scheduleIdleRelease() }
     }
@@ -237,8 +228,6 @@ final class NoJumpAudioSession {
     }
   }
 
-  // Internal so tests can exercise the same notification ordering without
-  // changing the user's audio devices or posting global notifications.
   func handle(_ notification: Notification) {
     var appDeactivation = false
     if #available(iOS 27, *),
@@ -273,15 +262,12 @@ final class NoJumpAudioSession {
         interruptCapture()
       } else if type == AVAudioSession.InterruptionType.ended.rawValue {
         systemInterrupted = false
-        // No automatic playback or capture: shouldResume is irrelevant to a
-        // fresh, explicit keyboard request after this interruption has ended.
       }
     } else if name == AVAudioSession.routeChangeNotification {
       let reason = route
       if [AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue,
         AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue,
         AVAudioSession.RouteChangeReason.noSuitableRouteForCategory.rawValue].contains(reason ?? 0) {
-        // Idle output selection in another app must never reactivate our audio.
         interruptCapture()
       }
     } else if #available(iOS 27, *), name == AVAudioSession.didBecomeInactiveNotification {
@@ -334,8 +320,6 @@ struct SystemKeyboardAudioSessionDriver: KeyboardAudioSessionDriver {
   }
   func release() throws {
     try session.setActive(false, options: .notifyOthersOnDeactivation)
-    // Remove receiver/HFP category semantics while retaining PiP eligibility.
-    // Do not call overrideOutputAudioPort: the user's route stays theirs.
     try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
   }
 }

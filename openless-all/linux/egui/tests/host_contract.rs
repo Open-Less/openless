@@ -17,7 +17,6 @@ use openless_linux_egui::{
 fn history_session(id: &str) -> DictationSession {
     DictationSession {
         id: id.to_string(),
-        // Keep this inside the 30-day retention window regardless of when CI runs.
         created_at: chrono::Utc::now().to_rfc3339(),
         source: HistorySource::Voice,
         raw_transcript: "raw".to_string(),
@@ -452,11 +451,6 @@ fn linux_public_settings_contract_is_validated_transactional_and_runtime_backed(
     assert_eq!(backend.snapshot().preferences_revision, revision + 1);
     assert_eq!(events.try_recv(), Err(EventRecvError::Empty));
 
-    // Windows-only effects must stay explicit on the Linux host: since the
-    // Windows keyboard target is derived from the insertion mode, a raw
-    // keyboard-list toggle under the default TSF mode has no effective target
-    // and is accepted, while a change that would drive the Windows language
-    // profile is rejected as Unsupported.
     let mut no_windows_effect = backend.get_preferences();
     no_windows_effect.windows_show_openless_in_keyboard_list =
         !no_windows_effect.windows_show_openless_in_keyboard_list;
@@ -478,8 +472,6 @@ fn linux_public_settings_contract_is_validated_transactional_and_runtime_backed(
     assert_eq!(unsupported.code, BackendErrorCode::Unsupported);
     assert_eq!(backend.snapshot().preferences_revision, revision + 2);
     assert_eq!(events.try_recv(), Err(EventRecvError::Empty));
-    // Less Computer 在 Linux 端已删除：即使 Core 偏好里打开它，宿主也不再注册
-    // 任何触发键、不再拉起面板。这里只确认设置仍能被接受（字段属于 Core）。
     for enabled in [true, false] {
         let mut preferences = backend.get_preferences();
         preferences.coding_agent_enabled = enabled;
@@ -578,7 +570,6 @@ fn linux_settings_saves_release_removed_agent_bindings() {
         legacy.coding_agent_enabled = document_save;
         legacy.testing_features_enabled = document_save;
         legacy.coding_agent_model = Some("retained-model".into());
-        // Seed the old on-disk configuration without the Linux save boundary.
         backend
             .repositories()
             .preferences

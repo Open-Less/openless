@@ -147,8 +147,6 @@ export function useDesktopGuide({ onComplete }: { onComplete: () => void | Promi
   };
   const leaveGuide = (finished: boolean) =>
     run(async () => {
-      // Persist before the parent swaps surfaces; the main WebView may be destroyed after the
-      // handoff, so completion cannot depend on a post-handoff localStorage write.
       deferPostGuidePrompts();
       const next = { ...progress, name: name.trim().slice(0, 40), finished };
       const hasProgress = Boolean(next.name || Object.keys(next.answers).length);
@@ -161,7 +159,6 @@ export function useDesktopGuide({ onComplete }: { onComplete: () => void | Promi
           setStorageError(true);
         }
       }
-      // Anyone who finished, or left while on a tutorial page, has already met the tutorial.
       if (finished || steps.indexOf(step) >= steps.indexOf('tutorialShortcut')) {
         await markTutorialSeen(DESKTOP_GUIDE_TUTORIAL, APP_VERSION, { skipped: !finished }).catch(
           (reason) => console.warn('[onboarding] tutorial record failed', reason),
@@ -183,9 +180,7 @@ export function useDesktopGuide({ onComplete }: { onComplete: () => void | Promi
       if (mic && os === 'win') {
         await openSystemSettings('microphone');
       } else {
-        // Accessibility authorization can remain stale after an ad-hoc update. The native
-        // request command resets this app's TCC row before asking macOS to show its prompt;
-        // only fall back to System Settings when the prompt did not grant access.
+        // Reset stale TCC entry and prompt; open System Settings if still not granted.
         const next = await (mic ? requestMicrophonePermission() : requestAccessibilityPermission());
         if (mic) setMicrophone(next);
         else setAccessibility(next);

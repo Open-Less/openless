@@ -30,8 +30,6 @@ export function hasCachedXcodeGen(iosRoot = IOS_ROOT, env = process.env) {
   const localBin = join(iosRoot, '.build-tools', 'XcodeGen', '.build', 'release', 'xcodegen');
   const localPresets = join(iosRoot, '.build-tools', 'XcodeGen', 'SettingPresets', 'base.yml');
   if (existsSync(localBin)) {
-    // XcodeGen resolves ../../SettingPresets relative to its executable; without
-    // SettingPresets/base.yml it silently drops CLANG_ENABLE_OBJC_ARC=YES.
     return existsSync(localPresets);
   }
   return commandExists('xcodegen', env);

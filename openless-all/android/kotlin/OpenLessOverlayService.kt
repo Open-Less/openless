@@ -28,7 +28,6 @@ import java.util.concurrent.atomic.AtomicLong
 internal fun shouldIgnoreOverlayRecordingFrame(processing: Boolean, message: String?): Boolean =
     processing && message.isNullOrBlank()
 
-/** 悬浮球收到全局录音帧时允许执行的自动动作。 */
 internal enum class OverlayRecordingFrameAction {
     /** 排队中的电平帧，忽略。 */
     IGNORE,
@@ -50,16 +49,9 @@ internal fun overlayRecordingFrameAction(
     else -> OverlayRecordingFrameAction.PROMOTE_AND_SHOW
 }
 
-/**
- * 只有本入口发起的录音，自动失败清理才可以取消会话；外部（IME/热键）发起的会话
- * 必须交由对应入口处理，避免悬浮球自动清理误取消别人的听写。
- *
- * 注意：这是"启动意图"级别的守卫，不是强 session 归属绑定——NativeStart 是异步的，
- * 且桥接回调不带 sessionId，无法在本层验证被抓的到底是不是本次 start 的会话。
- */
+/** Guards auto-cancel so only overlay-initiated sessions are cancelled on failure. */
 internal fun shouldAutoCancelOwnedSession(ownsSession: Boolean): Boolean = ownsSession
 
-/** 悬浮球自身"已发起录音"的启动意图状态；终态/取消/失败/手动手势都释放。 */
 internal class OverlaySessionOwnership {
     var owned: Boolean = false
         private set
@@ -79,19 +71,6 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     private var windowManager: WindowManager? = null
     private var rootView: FrameLayout? = null
     private var layoutParams: WindowManager.LayoutParams? = null
-    // Custom setter, not a plain field: tryPromoteRecordingForeground()
-    // posts the FOREGROUND_SERVICE_TYPE_MICROPHONE "录音中" notification
-    // Android requires while actually recording in the background, but
-    // there used to be exactly one place that tore it back down
-    // (ACTION_HIDE, i.e. only when the whole overlay is dismissed) — every
-    // other path that ends a recording (onCapsuleStateChanged()'s
-    // "transcribing"/"polishing"/"done"/"error"/"cancelled"/"idle"
-    // branches, stopRecordingFromOverlay(), the error branches in
-    // beginDictationFromOverlay()/stopRecordingFromOverlay()) just flipped
-    // this flag to false and left the notification up — which is exactly
-    // the "stuck showing 录音中 even when nothing is recording" bug this
-    // catches structurally: demoting on every true->false transition here
-    // means no call site can forget to do it, present or future.
     private var recording = false
         set(value) {
             val wasRecording = field
@@ -111,7 +90,6 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     private var swipeConsumed = false
     private val sessionOwnership = OverlaySessionOwnership()
 
-    // Native ownership is a separate path; shared code never imports mainui.*.
     private var nativeCapture: OpenLessProducerCaptureBridge? = null
     private val nativeGeneration = nextNativeIdentity()
     private var nativeTargetEpoch = 0L
@@ -121,9 +99,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     private var nativeMirrorSession: String? = null
     private var nativeAlive = false
 
-    /** Captured by every native root listener. Never consult only the latest
-     * request: a retained listener from a removed root must be inert before it
-     * can change gesture state, coordinates, or the new binding's commands. */
+    /** Verifies [root] and [binding] are still the active overlay instance. */
     private fun nativeListenerLive(root: View, binding: OverlayProducerBinding): Boolean =
         nativeAlive && nativeCapture != null && nativeRoot === root && rootView === root &&
             nativeBinding === binding && binding.owner.generation == nativeGeneration &&
@@ -173,7 +149,6 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         if (nativeCapture == null) return
         val binding = nativeBinding
         val previousRoot = nativeRoot
-        // Invalidate identity first, before unsubscribe/revoke can deliver callbacks.
         nativeBinding = null
         nativeRoot = null
         previousRoot?.let {
@@ -189,7 +164,6 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             binding.revoke()
             runCatching { nativeCapture?.revokeOwner(binding.owner) }
         }
-        // Display state is not a microphone resource/foreground-service lease.
         if (nativeCapture != null) { recording = false; processing = false }
         pendingSwipe = null
         longPressRecording = false
@@ -210,9 +184,8 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                 if (command.action == "start") binding.rejected(command.requestId)
                 showToast("语音操作未被接受，请检查 OpenLess 中的配置")
                 false
-            } else true // Enqueued is NOT Core start or microphone release.
+            } else true
         } catch (_: RuntimeException) {
-            // Transport outcome is uncertain. Keep identity so cancel remains scoped.
             showToast("语音操作确认失败，可重试取消；不会控制其他录音")
             false
         }
@@ -228,8 +201,6 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         val session = event.optString("sessionId").takeUnless { it.isBlank() || it == "null" }
         when (event.optString("kind")) {
             "notice" -> {
-                // Non-terminal auxiliary failure belongs only to this exact
-                // live request/session; never release, stop or cancel for it.
                 if (session == null || !binding.owns(request, session) || event.opt("terminal") != false) return
                 if (event.optString("error") == "StyleChangeFailed") {
                     showToast("风格切换失败；当前录音仍可继续或取消")
@@ -241,8 +212,6 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                 val pending = binding.started(request, session)
                 if (!binding.owns(request, session) || alreadyBound) return
                 nativeMirrorSession = null
-                // Core reservation/binding does not prove AudioRecord/PCM ready.
-                // Keep warming until a matching recordingReady Core frame arrives.
                 recording = false
                 processing = binding.ending
                 setArmed(!binding.ending)
@@ -266,7 +235,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun beginNative(translation: Boolean = false) {
-        if (nativeMirrorSession != null) return // Passive external mirror is never a controller.
+        if (nativeMirrorSession != null) return
         val binding = nativeBinding ?: return
         val command = binding.start(translation) ?: return
         processing = false
@@ -302,8 +271,6 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                     "recording" -> if (!binding.ending) { recording = true; processing = false; applyVisualState(OverlayVisualState.Recording) }
                     "transcribing", "polishing" -> { recording = false; processing = true; applyVisualState(OverlayVisualState.Processing) }
                     "done", "idle", "cancelled", "error" -> {
-                        // Only scoped producer completion retires the request. A
-                        // global terminal frame cannot prove microphone release.
                         recording = false
                         processing = true
                         applyVisualState(OverlayVisualState.Processing)
@@ -340,10 +307,6 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             OpenLessOverlayBridge.listener = this
             return
         }
-        // #region agent log
-        // Overlay mode must register its own Service Context: RuntimeService only
-        // lives while the IME is active, so pure-floating-window dictation otherwise
-        // hits "no live Android Activity context registered" on every capsule notify.
         runCatching {
             OpenLessNative.nativeRegisterActivityContext(this)
             android.util.Log.i(
@@ -356,7 +319,6 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                 """{"sessionId":"58c22b","hypothesisId":"A","location":"OpenLessOverlayService.onCreate","message":"overlay register failed","data":{"error":"${error.message}"},"timestamp":${System.currentTimeMillis()}}""",
             )
         }
-        // #endregion
         try {
             OpenLessNative.requireBackendContract()
         } catch (error: Throwable) {
@@ -377,8 +339,6 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             null, ACTION_SHOW -> showOverlay()
             ACTION_START_RECORDING -> {
                 if (nativeCapture != null) {
-                    // An Intent is not a fresh user gesture. Reveal controls;
-                    // permission/activity completion cannot silently start capture.
                     showOverlay()
                     showToast("请点悬浮球开始语音输入")
                     return START_NOT_STICKY
@@ -424,9 +384,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         if (instance === this) {
             instance = null
         }
-        // Also reached when the system kills the foreground service: sync native OVERLAY_VISIBLE=false so the state never sticks at true.
         if (nativeCapture == null) runCatching { OpenLessNative.nativeNotifyOverlayDestroyed() }
-        // #region agent log
         android.util.Log.i(
             "OpenLessDbg58c22b",
             """{"sessionId":"58c22b","hypothesisId":"A","location":"OpenLessOverlayService.onDestroy","message":"unregistering overlay service context","timestamp":${System.currentTimeMillis()}}""",
@@ -435,19 +393,16 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
             runCatching { OpenLessNative.nativeUnregisterActivityContext(this) }
             runCatching { OpenLessNative.nativeRegisterActivityContext(applicationContext) }
         }
-        // #endregion
         super.onDestroy()
     }
 
     override fun onCapsuleStateChanged(state: String, message: String?, level: Float) {
-        if (nativeCapture != null) return // Unscoped legacy frames never grant native control.
+        if (nativeCapture != null) return
         when (state) {
             "recording" -> {
                 when (overlayRecordingFrameAction(sessionOwnership.owned, processing, message)) {
                     OverlayRecordingFrameAction.IGNORE -> return
                     OverlayRecordingFrameAction.MIRROR_ONLY -> {
-                        // 外部入口（IME/热键）发起的录音：只镜像显示。
-                        // 不做麦克风 FGS 提升，也不在失败时取消别人的会话。
                         recording = true
                         processing = false
                         applyVisualState(OverlayVisualState.Recording)
@@ -998,8 +953,6 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
                 "translation" -> endNative(translation = true)
                 "cancel" -> endNative(cancel = true)
                 "style_pack", "voice_edit" -> {
-                    // No ordinary stop fallback: unsupported auxiliary actions
-                    // must leave this exact request available for cancellation.
                     val action = if (gestureAction(direction) == "style_pack") "style" else "voice_edit"
                     val command = binding.auxiliary(action)
                     if (command != null) sendNative(command)
@@ -1105,12 +1058,6 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         } catch (error: Throwable) {
             sessionOwnership.release()
             Log.w(TAG, "start dictation bridge unavailable", error)
-            // recording was never set true on this path (the native start
-            // call itself threw), so the `recording` setter's own
-            // true->false demote never fires — but tryPromoteRecordingForeground()
-            // already posted the notification before this function was even
-            // called, so it needs tearing down here explicitly or it's
-            // orphaned with nothing left to ever clear it.
             demoteFromRecordingForeground()
             recording = false
             processing = false
@@ -1152,9 +1099,8 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
         }
     }
 
-    /** Tears down the mic foreground-service notification — see `recording`'s own setter for why every recording-ends path routes through this one place. Safe to call even when not currently foreground-promoted (stopForeground() no-ops then). */
     private fun demoteFromRecordingForeground() {
-        if (nativeCapture != null) return // actual MicrophoneCaptureService owns its typed lease
+        if (nativeCapture != null) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -1180,7 +1126,7 @@ class OpenLessOverlayService : Service(), OpenLessOverlayBridge.OverlayStateList
     }
 
     private fun tryPromoteRecordingForeground(): Boolean {
-        if (nativeCapture != null) return false // native broker, never this display service
+        if (nativeCapture != null) return false
         if (
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
                 PackageManager.PERMISSION_GRANTED

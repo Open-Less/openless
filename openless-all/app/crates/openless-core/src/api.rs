@@ -140,9 +140,7 @@ pub struct DictationHotkeyDispatchOptions {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DictationContextPurpose {
     Dictation,
-    /// Selection Voice + Less Computer: respect `effective_pipeline_mode`, but
-    /// skip resolving an unused LLM at capture time (intent/EditPlan/Agent run
-    /// later). Replaces the old `AsrOnly` force-Traditional gate (#1119 B).
+    /// Selection Voice and Less Computer voice capture mode.
     AuxiliaryVoice,
     QaText,
     QaVoice,
@@ -205,10 +203,6 @@ impl Drop for PendingAudioCaptureAbortGuard {
 }
 
 /// Core-owned audio-to-Agent session shared by native hosts.
-///
-/// Hosts feed only canonical PCM and observe the existing `TranscriptDelta` /
-/// `LessComputerEvent` stream. Provider/model selection, cancellation and Agent
-/// submission stay inside Core so Tauri and Linux cannot drift apart.
 pub struct LessComputerVoiceSession {
     session_id: SessionId,
     control: Arc<VoiceCaptureControl>,
@@ -221,12 +215,9 @@ pub struct LessComputerVoiceSession {
     feedback: Arc<LessVoiceFeedback>,
 }
 
-/// Start options for a Core-owned Less Computer voice capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LessComputerVoiceOptions {
     pub mode: crate::events::LessComputerVoiceMode,
-    /// Hotkey captures surface start failures in the conversation stream. A
-    /// panel request receives the error from its command and shows it inline.
     pub publish_start_error: bool,
 }
 
@@ -239,23 +230,18 @@ impl Default for LessComputerVoiceOptions {
     }
 }
 
-/// How a finished Less Computer capture was delivered.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LessComputerVoiceFinish {
     /// The transcript became an Agent turn (hotkey / voice-mode semantics).
     Submitted(crate::domains::LessComputerRunResult),
-    /// Dictation only: the transcript was published for the host composer.
-    /// An empty transcript means nothing was recognized.
+    /// Dictation-only transcript published for the host composer.
     Dictated { transcript: String },
 }
 
 pub struct VoiceTranscriptionSession {
     session_id: SessionId,
-    /// Traditional ASR session. Absent when multimodal Omni will produce text.
     transcription: Option<Arc<dyn TranscriptionSession>>,
-    /// Multimodal PCM buffer filled by `start_audio_capture` (or host feed).
     pcm: Option<Arc<CapturedPcm>>,
-    /// Credentials + context + prompt for Omni finish. Present with `pcm`.
     omni: Option<AuxiliaryOmniFinish>,
     recording: Mutex<Option<Box<dyn crate::ports::ActiveRecording>>>,
     partials: Arc<VoiceTranscriptSink>,
@@ -263,7 +249,6 @@ pub struct VoiceTranscriptionSession {
     task_spawner: Arc<dyn TaskSpawner>,
 }
 
-/// Shared Omni finish inputs for Selection Voice / Less Computer multimodal.
 #[derive(Clone)]
 struct AuxiliaryOmniFinish {
     credentials: Arc<dyn CredentialStore>,
@@ -290,9 +275,7 @@ enum VoiceCapturePhase {
     Cancelled,
 }
 
-/// Stopping the microphone begins provider finalization; it does not close
-/// the cancellation window. Both voice entry points retain this shared state
-/// until the provider result is committed or cancellation wins.
+/// Shared cancellation and finalization phase for a voice capture.
 #[derive(Default)]
 struct VoiceCaptureLifecycle {
     phase: Mutex<VoiceCapturePhase>,
@@ -347,9 +330,6 @@ impl VoiceCaptureLifecycle {
             == VoiceCapturePhase::Cancelled
     }
 
-    /// The winner alone owns provider cancellation. Recorder ownership is
-    /// independently transferred with take(), so concurrent finish/cancel can
-    /// never stop the native recorder or discard its archive twice.
     fn claim_cancel(&self) -> bool {
         let mut phase = self
             .phase
@@ -394,11 +374,7 @@ pub struct QaVoiceCaptureResult {
     pub duration_ms: u64,
 }
 
-/// Core-side recording observer for Selection Voice.
-///
-/// The audio adapter reports only measurements and typed faults. This observer
-/// owns the silence state machine and asks the host to close its opaque capture
-/// only after Core has chosen the product-level Stop/Cancel outcome.
+/// Core-side recording observer owning silence detection and stop/cancel routing for Selection Voice.
 struct SelectionVoiceRecordingProgress {
     session_id: SessionId,
     selection_voice: Arc<dyn crate::domains::SelectionVoiceApi>,
@@ -409,8 +385,6 @@ struct SelectionVoiceRecordingProgress {
     silence: Mutex<Option<crate::silence_auto_stop::SilenceAutoStop>>,
 }
 
-/// Voice entries without a product-specific level surface intentionally drop
-/// meter updates; their capture/session state is still owned by Core.
 #[cfg(test)]
 struct VoiceRecordingProgress;
 
@@ -421,9 +395,7 @@ impl crate::ports::RecordingProgressSink for VoiceRecordingProgress {
     }
 }
 
-/// Core policy wrapper for Less Computer capture. As with Selection Voice,
-/// Stop/Cancel are decisions; closing the platform-owned capture is a narrow
-/// host effect requested through `RecordingControlSink`.
+/// Core recording observer for Less Computer capture.
 struct LessComputerRecordingProgress {
     session_id: SessionId,
     less_computer: Arc<dyn crate::domains::LessComputerApi>,
@@ -529,9 +501,7 @@ impl crate::ports::RecordingProgressSink for LessComputerRecordingProgress {
     }
 }
 
-/// Core policy wrapper for a QA microphone stream. Meter rendering remains a
-/// Host effect delegated to `progress`; fault, silence and terminal routing do
-/// not leave Core and therefore cannot drift between desktop frontends.
+/// Core recording observer for a QA microphone stream.
 struct QaRecordingProgress {
     session_id: SessionId,
     qa: Arc<dyn crate::domains::QaApi>,
@@ -563,9 +533,6 @@ impl QaRecordingProgress {
                 return;
             }
             if !state.armed {
-                // The recorder may fail while `start_qa_voice_capture` is
-                // still returning. Keep the first terminal until the Host has
-                // installed the capture handle that the Core action will use.
                 state.pending.get_or_insert(terminal);
                 return;
             }
@@ -616,9 +583,6 @@ impl crate::ports::RecordingProgressSink for QaRecordingProgress {
             .expect("QA silence lock poisoned")
             .as_mut()
             .and_then(|detector| {
-                // Recorder elapsed time is monotonic and testable; anchoring it
-                // here also avoids wall-clock adjustments changing silence
-                // semantics midway through a capture.
                 let now = self
                     .started_at
                     .checked_add(std::time::Duration::from_millis(elapsed_ms))
@@ -629,9 +593,6 @@ impl crate::ports::RecordingProgressSink for QaRecordingProgress {
             return Ok(());
         };
 
-        // `Stop` performs the ordinary finish/transcribe/answer path. A
-        // ten-second no-speech result is cancellation, so it must never
-        // manufacture an empty QA question.
         self.submit_terminal(match decision {
             crate::silence_auto_stop::SilenceDecision::Stop => QaRecordingTerminal::Stop,
             crate::silence_auto_stop::SilenceDecision::Cancel => QaRecordingTerminal::Cancel,
@@ -663,8 +624,6 @@ impl crate::ports::RecordingProgressSink for SelectionVoiceRecordingProgress {
         } else {
             0.0
         };
-        // Shared capsule (Siri / bars) needs live meter updates; silence policy
-        // alone previously swallowed every level and left the waveform flat.
         self.events.publish(
             Some(self.session_id),
             BackendEventKind::SelectionVoiceLevel(crate::events::SelectionVoiceRecordingLevel {
@@ -698,9 +657,6 @@ impl crate::ports::RecordingProgressSink for SelectionVoiceRecordingProgress {
                     crate::events::RecordingControlAction::Stop
                 }
                 crate::silence_auto_stop::SilenceDecision::Cancel => {
-                    // No-speech is a Core terminal state. Publish it before
-                    // telling the host to tear down capture so a late native
-                    // callback cannot revive the same generation.
                     if let Err(error) = selection_voice.cancel(Some(session_id)).await {
                         log::warn!("failed to cancel silent selection voice session: {error}");
                     }
@@ -735,8 +691,6 @@ impl crate::ports::RecordingProgressSink for SelectionVoiceRecordingProgress {
                 let session_id = self.session_id;
                 let selection_voice = Arc::clone(&self.selection_voice);
                 self.task_spawner.spawn(Box::pin(async move {
-                    // The service owns both the terminal state and its one
-                    // registered Host cleanup callback, including cold starts.
                     match selection_voice.recording_fault(session_id, error).await {
                         Ok(()) => {}
                         Err(error) if error.code == BackendErrorCode::Cancelled => {}
@@ -755,8 +709,6 @@ struct VoiceTranscriptSink {
     publisher: crate::events::BackendEventPublisher,
     session_id: SessionId,
     transcript: Mutex<crate::types::TranscriptAccumulator>,
-    /// Less Computer mirrors the accumulated transcript into its voice
-    /// projection; other voice surfaces only publish `TranscriptDelta`.
     feedback: Option<Arc<LessVoiceFeedback>>,
 }
 
@@ -820,8 +772,6 @@ impl LessVoiceFeedback {
         }
         state.phase = phase;
         state.level = 0.0;
-        // Only a delivered transcript survives into the terminal snapshot;
-        // cancelled or failed captures must not leave partial text behind.
         if phase == crate::events::LessComputerVoicePhase::Idle
             && !matches!(
                 state.outcome,
@@ -845,8 +795,6 @@ impl LessVoiceFeedback {
         ) {
             return;
         }
-        // AudioRecorder reports levels only after consuming a non-empty PCM
-        // frame. A native start receipt alone cannot make capture look ready.
         state.phase = crate::events::LessComputerVoicePhase::Recording;
         state.elapsed_ms = elapsed_ms;
         state.level = level.clamp(0.0, 1.0);
@@ -863,8 +811,7 @@ impl LessVoiceFeedback {
         self.emit(&state);
     }
 
-    /// Record how the capture ends. The terminal `idle` snapshot emitted when
-    /// the feedback guard drops carries it; the first recorded outcome wins.
+    /// Record the terminal outcome for the snapshot emitted on drop.
     fn settle(&self, outcome: crate::events::LessComputerVoiceOutcome, transcript: Option<String>) {
         let mut state = self.state.lock().expect("voice feedback lock poisoned");
         if state.phase == crate::events::LessComputerVoicePhase::Idle || state.outcome.is_some() {
@@ -903,9 +850,7 @@ impl Drop for LessVoiceFeedbackGuard {
     }
 }
 
-/// Committed native effects outlive the caller waiting on their reply. In
-/// particular, dropping an IPC future cannot release a hold while a native
-/// spawn_blocking recorder stop or decoder is still running.
+/// Spawn a committed native effect that outlives the caller's future.
 fn own_voice_effect<T: Send + 'static>(
     spawner: &Arc<dyn TaskSpawner>,
     effect: futures_util::future::BoxFuture<'static, Result<T, BackendError>>,
@@ -943,8 +888,6 @@ async fn own_voice_start<T: Send + 'static>(
             return;
         }
         let result = start.await;
-        // Even an adapter which cannot interrupt initialization must close a
-        // late handle. The resource hold remains live through this cleanup.
         if resources.cancel.is_cancelled() {
             if let Ok(resource) = result {
                 let _ = cleanup(resource).await;
@@ -956,9 +899,6 @@ async fn own_voice_start<T: Send + 'static>(
                     *task_slot
                         .lock()
                         .expect("voice startup handoff lock poisoned") = Some(resource);
-                    // Keep the native handle here until the caller actually
-                    // claims it. Sending a handle through oneshot directly can
-                    // drop it without stop() if the reply is never consumed.
                     if sender.send(Ok(())).is_err() || claim.await.is_err() {
                         let resource = task_slot
                             .lock()
@@ -1018,8 +958,6 @@ async fn fail_less_voice_capture(
         let _ = less_computer.abort_capture(session_id);
         return VoiceCaptureLifecycle::cancelled_error();
     }
-    // Use the service's atomic terminal claim, shared with native faults and
-    // user cancellation. Never expose provider URLs, headers or raw errors.
     let public = BackendError::new(error.code, crate::less_computer::VOICE_CAPTURE_FAILED)
         .retryable(error.retryable);
     match less_computer
@@ -1082,8 +1020,6 @@ struct VoiceControlGuard {
 
 impl Drop for VoiceControlGuard {
     fn drop(&mut self) {
-        // Release the hold first: observers of the terminal idle snapshot may
-        // immediately start another capture or text turn.
         self.control
             .resources
             .lock()
@@ -1392,7 +1328,6 @@ impl LessComputerVoiceSession {
                 let transcript = transcript.trim().to_string();
                 if transcript.is_empty() {
                     if mode == LessComputerVoiceMode::Dictate {
-                        // Silence is not an error for dictation; the composer shows a hint.
                         feedback.settle(LessComputerVoiceOutcome::Empty, Some(String::new()));
                         let _ = less_computer.abort_capture(session_id);
                         drop(resources);
@@ -1413,9 +1348,6 @@ impl LessComputerVoiceSession {
                     )
                     .await);
                 }
-                // Preserve failed/debug audio, but successful voice-agent ASR obeys
-                // the same retention switch as ordinary 1.x dictation. Agent failure
-                // after this point is not an ASR failure and must not retain the WAV.
                 if !archive_successful_recording {
                     if let Some(archive) = archive.filter(|archive| archive.is_available()) {
                         if let Err(error) = archive.discard().await {
@@ -1437,8 +1369,6 @@ impl LessComputerVoiceSession {
                     return Err(error);
                 }
                 if mode == LessComputerVoiceMode::Dictate {
-                    // Release the capture before the terminal snapshot so a text
-                    // submit triggered by the composer never observes it as busy.
                     let _ = less_computer.abort_capture(session_id);
                     drop(resources);
                     feedback.settle(
@@ -1453,9 +1383,6 @@ impl LessComputerVoiceSession {
                     Some(transcript.clone()),
                 );
                 drop(_guard);
-                // Keep the hold through capture -> run promotion. If cancellation
-                // won immediately before submit, acquire() must reject this old id
-                // instead of treating its removed capture as a fresh text request.
                 let _resources = resources;
                 let mut request = request;
                 request.transcript = transcript;
@@ -1471,9 +1398,7 @@ impl LessComputerVoiceSession {
     }
 }
 
-/// Terminal failure while finishing a capture. Agent-bound captures keep the
-/// existing conversation error; dictation never became a turn, so it only
-/// releases the capture and reports through its idle snapshot.
+/// Handle terminal failure while finishing a capture.
 async fn fail_less_voice_finish(
     less_computer: &Arc<dyn crate::domains::LessComputerApi>,
     session_id: SessionId,
@@ -1550,8 +1475,6 @@ impl VoiceTranscriptionSession {
                             transcription.finish().await?.text.trim().to_string()
                         }
                         (None, Some(pcm), Some(omni)) => {
-                            // #1119 B: multimodal first stage — Omni audio→instruction text.
-                            // Host keeps finish() -> String so selection_voice_session stays thin.
                             let wav = crate::audio::encode_dictation_wav(&pcm.snapshot())?;
                             crate::cloud_providers::complete_omni_instruction_from_wav(
                                 omni.credentials.as_ref(),
@@ -1635,8 +1558,6 @@ impl QaVoiceCaptureSession {
         Arc::clone(&self.context)
     }
 
-    /// Allow queued silence/fault decisions to enter the QA state machine only
-    /// after the Host has installed this capture in its session registry.
     #[doc(hidden)]
     pub fn arm_recording_progress(&self) {
         self.recording_progress.arm();
@@ -1773,10 +1694,6 @@ impl AudioConsumer for LessComputerVoiceSession {
 }
 
 /// Repository bundle shared by every host-facing facade in one process.
-///
-/// Tauri's compatibility coordinator and the new core facade must use the same
-/// instances; opening the same JSON files twice would create divergent
-/// in-memory snapshots even though the paths are identical.
 #[derive(Clone)]
 pub struct BackendRepositories {
     pub preferences: Arc<PreferencesStore>,
@@ -1823,20 +1740,11 @@ struct MutableState {
     dictation: DictationStateSnapshot,
     processing_dictations: HashMap<SessionId, SubmittedDictation>,
     dictation_context: Option<Arc<DictationContext>>,
-    /// The requested output target is published before async context capture
-    /// completes, so a second quick-note hotkey edge can still resolve the
-    /// Starting session instead of being swallowed.
     dictation_start_output_target: Option<DictationOutputTarget>,
-    /// Session-local intent, including a modifier pressed while AX/credentials
-    /// are still being captured. The accepted request is applied before finish
-    /// by every stop entry; no Host latch survives into the next session.
     dictation_translation_requested: Option<bool>,
     dictation_style_selection: Option<DictationStyleSelection>,
-    /// Internal host-intent fence. Never reset or serialized into a UI frame.
     dictation_style_epoch: u64,
     dictation_style_picker_enabled: bool,
-    /// Style intent not yet included in the snapshot handed to engine.start.
-    /// The current selection above also exists for an unchanged initial choice.
     dictation_style_needs_update: bool,
     dictation_destination_changed: bool,
     credentials: CredentialsStatus,
@@ -1852,12 +1760,6 @@ struct SubmittedDictation {
 }
 
 /// Strict FIFO delivery queue keyed by submission order.
-///
-/// Segments run Stage A (ASR finalization) concurrently, then wait for their
-/// ticket here before refreshing `prior_turns`, preparing deferred text
-/// insertion, polishing, inserting, and persisting history. Early failures or
-/// cancellations retire their ticket without allowing later segments to
-/// overtake an earlier in-flight segment.
 #[derive(Default)]
 struct OrderedDeliveryQueue {
     state: Mutex<OrderedDeliveryState>,
@@ -2056,9 +1958,6 @@ struct SilenceMonitor {
     detector: crate::silence_auto_stop::SilenceAutoStop,
 }
 
-// Preparation itself can switch a native input source. Register one shared
-// future before polling it so cancellation can join and restore even when the
-// original start caller is dropped. Synchronous progress only sees ready values.
 type TextInsertionPreparation = futures_util::future::Shared<
     futures_util::future::BoxFuture<'static, Result<Arc<ActiveTextInsertion>, BackendError>>,
 >;
@@ -2077,14 +1976,8 @@ struct ActiveTextInsertion {
     task_spawner: Arc<dyn TaskSpawner>,
     _resources: Mutex<Option<Arc<crate::voice_session::VoiceResourceHold>>>,
     cancel_result: Mutex<Option<Result<(), BackendError>>>,
-    /// Only one native-cleanup retry worker may operate on an insertion at a time. The resource
-    /// hold remains retained until native cleanup succeeds, while the worker keeps retrying with
-    /// a bounded backoff rather than leaving the session with no cleanup path.
     cleanup_retry_running: AtomicBool,
-    // 0: open, 1: native finalization in flight, 2: cancellation owns cleanup,
-    // 3: native finalization settled, 4: cancellation cleanup settled.
-    // Cancellation must join state 1 or 2 rather
-    // than release the next voice session while its committed input continues.
+    // States: 0=open, 1=finalizing, 2=cancel cleanup, 3=finalized, 4=cancelled.
     terminal: AtomicU8,
 }
 
@@ -2113,9 +2006,6 @@ impl ActiveTextInsertion {
             && context.insertion.windows_insertion_mode
                 != crate::shared_types::WindowsInsertionMode::SendInput;
         let platform_streaming = platform.supports_streaming();
-        // Composition already owns the target text until finish replaces it. Streaming
-        // polish chunks would type alongside (or into) that composition and leave the
-        // raw transcript behind, so the two paths are mutually exclusive.
         let composition_input = context.insertion.composition_input;
         Arc::new(Self {
             session_id,
@@ -2155,9 +2045,6 @@ impl ActiveTextInsertion {
     }
 
     fn abandon_cleanup_retry(&self) {
-        // The target can disappear permanently (for example, after its process exits). Release
-        // this insertion's resource hold once the bounded cleanup window is exhausted; retaining
-        // it forever would make every later dictation appear busy until restart.
         self._resources
             .lock()
             .expect("text insertion resources lock poisoned")
@@ -2264,8 +2151,6 @@ impl ActiveTextInsertion {
                 }
                 let delta = state.stream.take_ready_prefix();
                 if delta.is_empty() {
-                    // Whitespace alone waits for another delta, not another timer
-                    // tick. Final reconciliation will flush a trailing suffix.
                     state.scheduled = false;
                     self.drained.notify_waiters();
                     return;
@@ -2303,8 +2188,7 @@ impl ActiveTextInsertion {
         }
     }
 
-    /// Coalesces transcript partials: only the newest one matters, so a slow host
-    /// never builds a backlog of stale compositions.
+    /// Coalesce transcript partials, keeping only the newest update.
     fn push_partial(self: &Arc<Self>, text: String) {
         let chars = text.chars().count();
         if !self.composition_input {
@@ -2413,8 +2297,6 @@ impl ActiveTextInsertion {
 
     async fn finish(self: &Arc<Self>, final_text: String) -> Result<InsertOutcome, BackendError> {
         self.wait_for_stream_drain().await;
-        // The final text must replace the composition only after the last
-        // partial update has landed, or that update would overwrite it.
         self.close_partials();
         self.wait_for_partial_drain().await;
         self.terminal
@@ -2425,16 +2307,10 @@ impl ActiveTextInsertion {
                     "text insertion session was cancelled before completion",
                 )
             })?;
-        // Once native finalization is committed, a dropped IPC/stop future
-        // must not abandon its input-source restoration or leave terminal=1
-        // forever. The host executor owns this effect until it settles; the
-        // caller only owns its response, and cancel() joins the same operation.
         let insertion = Arc::clone(self);
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         self.task_spawner.spawn(Box::pin(async move {
             let result = insertion.finish_committed(final_text).await;
-            // Only Windows TSF can retain a composition after failed finalization. Other hosts
-            // have already settled cleanup and may cache the delivery error in their terminal.
             insertion.terminal.store(
                 if cfg!(target_os = "windows") && result.is_err() {
                     0
@@ -2526,11 +2402,6 @@ impl ActiveTextInsertion {
             state.stream.pending.clear();
             state.stream.failed = Some("text insertion session was cancelled".to_string());
         }
-        // A late starter and an explicit cancel can reach this same session.
-        // Both must await the single cleanup; treating the second call as an
-        // immediate success would admit B while A still restores its source.
-        // A failed finalization returns terminal to 0, so cancellation must
-        // retry ownership instead of treating that transition as success.
         let mut cleanup_retries = 0;
         loop {
             let notified = self.drained.notified();
@@ -2546,8 +2417,6 @@ impl ActiveTextInsertion {
                         let insertion = Arc::clone(self);
                         self.task_spawner.spawn(Box::pin(async move {
                             insertion.wait_for_stream_drain().await;
-                            // An in-flight composition update must land before the cancel clears
-                            // the composition, or it would leave the transcript behind.
                             insertion.wait_for_partial_drain().await;
                             let result = insertion.platform.cancel().await;
                             log::info!(
@@ -2691,8 +2560,6 @@ impl EngineProgressSink for BackendEngineProgress {
                     || state.dictation.elapsed_ms != elapsed_ms
                     || state.dictation.level != level
                 {
-                    // A silent first frame at 0 ms is still proof that capture
-                    // is live. Do not deduplicate it against initial zeroes.
                     state.dictation.recording_ready = true;
                     state.dictation.elapsed_ms = elapsed_ms;
                     state.dictation.level = level;
@@ -2803,7 +2670,6 @@ impl EngineProgressSink for BackendEngineProgress {
                         "transcript delta arrived after transcription completed",
                     ));
                 }
-                // Traditional final text was cleaned before correction and polishing.
                 let activation_phrases = state
                     .session_context(session_id)
                     .filter(|context| {
@@ -2848,8 +2714,6 @@ impl EngineProgressSink for BackendEngineProgress {
                     && state.session(session_id).unwrap().elapsed_ms
                         > crate::long_recording::THRESHOLD_MS
                 {
-                    // Keep the whole ASR text recoverable before an expensive LLM call.
-                    // The state lock prevents a late final delta overwriting cancellation.
                     let saved = (|| -> Result<bool, BackendError> {
                         let context = state.session_context(session_id).ok_or_else(|| {
                             BackendError::new(
@@ -2965,21 +2829,17 @@ impl EngineProgressSink for BackendEngineProgress {
     }
 }
 
-/// Which kind of recognizer the next dictation uses — see OpenLessBackend::asr_route().
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AsrRoute {
     Cloud,
     Local,
-    /// Local recognition with no usable polish channel: the raw transcript
-    /// is the output (see capture_dictation_context_with_host).
+    /// Local recognition with no usable polish channel; outputs raw transcript.
     LocalRaw,
     /// No usable channel: the next dictation would fail to start.
     Unavailable,
 }
 
-/// Which recognizer produced the dictations in history — see
-/// OpenLessBackend::asr_usage().
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AsrUsage {
     pub local: u64,
@@ -3020,7 +2880,6 @@ pub struct OpenLessBackend {
     dictation_provider_warmth: Mutex<Option<DictationProviderWarmth>>,
     provider_credentials_revision: AtomicU64,
     settings_write_gate: Arc<Mutex<()>>,
-    // Serialize channel ownership changes through runtime cleanup, not status reads.
     local_asr_channel_gate: tokio::sync::Mutex<()>,
     dictation_delivery_queue: Arc<OrderedDeliveryQueue>,
     capture_stopping_count: Arc<std::sync::atomic::AtomicUsize>,
@@ -3159,9 +3018,6 @@ impl EditObservationSink for CoreEditObservationSink {
     }
 
     fn publish(&self, edit: crate::host_document::EditPair) -> bool {
-        // Dropping the native watcher is asynchronous on macOS: a queued AX
-        // callback may still arrive after the next session starts. The Core
-        // generation is therefore the authoritative stale-report barrier.
         if self.generation.load(Ordering::Acquire) != self.expected_generation {
             return false;
         }
@@ -3181,8 +3037,6 @@ impl EditObservationSink for CoreEditObservationSink {
             if known.iter().any(|entry| entry.phrase == rule.replacement) {
                 continue;
             }
-            // Validate the recovered word, not a lone changed character (or
-            // an empty spelling insertion). Reject words absent from this insertion.
             if !self.typed_text.contains(&rule.pattern) {
                 log::debug!("observed vocabulary candidate outside inserted text");
                 continue;
@@ -3406,9 +3260,7 @@ fn voice_activation_failure_phase(
 }
 
 impl OpenLessBackend {
-    /// Construct an explicitly unavailable Core so the native shell can show
-    /// its startup error instead of panicking before any window is visible.
-    /// This path never opens the user's files or a credential store.
+    /// Construct an unavailable backend so the shell can display a startup error.
     pub fn blocked_startup(config: BackendConfig, error: BackendError) -> Self {
         let isolated_path =
             std::env::temp_dir().join(format!("openless-startup-blocked-{}", uuid::Uuid::new_v4()));
@@ -3420,7 +3272,6 @@ impl OpenLessBackend {
         error: BackendError,
         isolated_path: std::path::PathBuf,
     ) -> Self {
-        // A blocked backend must not touch either the failed data path or this placeholder.
         config.data_dir = isolated_path;
         let repositories = BackendRepositories {
             preferences: Arc::new(PreferencesStore::in_memory()),
@@ -3433,9 +3284,6 @@ impl OpenLessBackend {
         };
         let denied = error.clone();
         let guard: crate::domains::RuntimeRestoreGuard = Arc::new(move || Err(denied.clone()));
-        // The constructor binds the runtime guard for every runtime entry point.
-        // Supply the blocked guard during construction so it is not replaced after
-        // the OnceLock-based bindings have already been initialized.
         let mut backend = Self::new_with_repositories_and_clock_and_restore_guard(
             config,
             BackendDependencies::unsupported(),
@@ -3480,8 +3328,7 @@ impl OpenLessBackend {
         Ok(())
     }
 
-    /// Called after a complete journal target has reached its Host effects.
-    /// This resets ephemeral interpreters only; it never writes repositories.
+    /// Reset ephemeral runtime preferences after a journal target restore.
     pub fn reset_restored_runtime_preferences(&self) {
         self.hotkey
             .lock()
@@ -3563,9 +3410,6 @@ impl OpenLessBackend {
             )
         };
         let events = Arc::new(EventBus::new(256));
-        // 保留裁剪与「最近 N 分钟」必须跟着注入的时钟走：同一个后端里
-        // `created_at` 已经用 `clock` 生成，裁剪却偷读系统时钟的话，测试/
-        // 回放的固定时钟下刚写入的条目会在写入瞬间被判超期。
         repositories.history.attach_clock(Arc::clone(&clock));
         let preferences_revision = Arc::new(AtomicU64::new(0));
         let style_pack_revision = Arc::new(AtomicU64::new(0));
@@ -3721,7 +3565,6 @@ impl OpenLessBackend {
             None
         };
         let local_migration_store = if restore_guard.is_some() {
-            // Blocked startup must not depend on filesystem or credential availability.
             None
         } else if let Some(store) = &encrypted_sync_store {
             Some(Arc::clone(store))
@@ -3846,9 +3689,6 @@ impl OpenLessBackend {
             let qa = Arc::downgrade(&deps.services.qa);
             let selection = Arc::downgrade(&deps.services.selection);
             let selection_voice = Arc::downgrade(&deps.services.selection_voice);
-            // Each probe releases its lock before the next one. Starts check
-            // Store's already-raised flag while holding the matching lock.
-            // Both directions are weak, so neither binding owns the backend.
             if let Some(store) = &local_migration_store {
                 store
                     .bind_runtime_idle_probe(Arc::new(move || {
@@ -3947,9 +3787,7 @@ impl OpenLessBackend {
         })
     }
 
-    /// Hosts can inspect settings during recovery, but must defer runtime
-    /// startup effects until this succeeds. Task admission itself is also
-    /// guarded under Core's runtime locks; this check is not a session lease.
+    /// Return startup error if runtime initialization is blocked.
     pub fn ensure_runtime_ready(&self) -> Result<(), BackendError> {
         if let Some(error) = &self.startup_error {
             return Err(error.clone());
@@ -4075,8 +3913,6 @@ impl OpenLessBackend {
                         state.finalize_generation = Some(handoff);
                     }
                 }
-                // A handoff may already own staged body PCM before it has a
-                // session ID. Keep its ticket valid until that body can finish.
                 if handoff != 0 && state.finalize_generation == Some(handoff) {
                     self.voice_activation_generation.load(Ordering::Acquire)
                 } else {
@@ -4144,7 +3980,6 @@ impl OpenLessBackend {
                 .flatten()
         });
         if let Some(session_id) = session_id {
-            // Recorder stop can reconfigure activation: never hold configure_gate here.
             if let Err(error) = self.stop_dictation_session(session_id).await {
                 if !matches!(
                     error.code,
@@ -4172,9 +4007,7 @@ impl OpenLessBackend {
         }
     }
 
-    /// Configure the opt-in local voice activation listener from the current
-    /// preference snapshot. Reconfiguration replaces the previous native
-    /// handle only after it has been stopped, so one process owns one mic.
+    /// Configure the local voice activation listener from current preferences.
     pub async fn configure_voice_activation(&self) -> Result<(), BackendError> {
         self.voice_activation_intent();
         let _configure_gate = self.voice_activation_configure_gate.lock().await;
@@ -4201,8 +4034,6 @@ impl OpenLessBackend {
         {
             return Ok(());
         }
-        // Invalidate callbacks before awaiting the old runtime. Sherpa may have
-        // queued a final callback while its cancellation is being observed.
         let generation = self
             .voice_activation_generation
             .fetch_add(1, Ordering::AcqRel)
@@ -4228,10 +4059,6 @@ impl OpenLessBackend {
             || self.backend_shutdown_requested.load(Ordering::Acquire)
             || !self.snapshot().running
         {
-            // Do not add a synthetic event to the first startup transition when
-            // activation was never enabled. Existing subscribers expect
-            // BackendStarted to be the first startup event; later disable/error
-            // transitions still publish Disabled below when a visible state exists.
             let should_publish_disabled = paused
                 || had_previous_handle
                 || self
@@ -4486,9 +4313,7 @@ impl OpenLessBackend {
         self.voice_activation_generation.load(Ordering::Acquire) == generation
     }
 
-    /// Called by the host runtime after it recognizes a semantic command. The
-    /// host callback is synchronous, so the actual handoff/finalization is
-    /// owned by Core's task spawner and survives a dropped IPC request.
+    /// Handle a recognized voice activation command via Core's task spawner.
     pub fn handle_voice_activation_signal(
         self: &Arc<Self>,
         signal: crate::voice_activation::VoiceActivationSignal,
@@ -4813,7 +4638,6 @@ impl OpenLessBackend {
         let _ = self
             .stop_voice_activation(crate::voice_activation::VoiceActivationStopReason::Cancelled)
             .await;
-        // Paused is a durable enabled-but-idle state, not Disabled.
         let _ = self.configure_voice_activation().await;
     }
 
@@ -4871,10 +4695,6 @@ impl OpenLessBackend {
     }
 
     /// Return the versioned domain interfaces used by non-Tauri hosts.
-    ///
-    /// Each service is an independently replaceable port.  A missing adapter
-    /// returns `BackendErrorCode::Unsupported`; callers never need to inspect
-    /// the concrete implementation.
     pub fn services(&self) -> &crate::domains::BackendServices {
         &self.deps.services
     }
@@ -4947,7 +4767,6 @@ impl OpenLessBackend {
             .await
     }
 
-    /// The caller must obtain the user's confirmation before replacing local portable data.
     pub async fn cloud_sync_restore(&self) -> Result<crate::CloudSyncRestoreResult, BackendError> {
         let restored = self.cloud_sync_service()?.restore().await?;
         self.publish_preferences_changed();
@@ -4963,13 +4782,7 @@ impl OpenLessBackend {
         self.cloud_sync_service()?.delete(base_revision).await
     }
 
-    /// Reserve one Less Computer voice-capture session before a host starts
-    /// its recorder/native ASR resources.
-    ///
-    /// Core owns the session lease and cancellation identity; the host owns
-    /// only the platform capture handles.  The same `session_id` must later be
-    /// passed to [`Self::submit_less_computer_with_session`], or released with
-    /// [`Self::abort_less_computer_capture`].
+    /// Reserve a Less Computer voice-capture session before starting host capture.
     pub fn begin_less_computer_capture(&self, session_id: SessionId) -> Result<(), BackendError> {
         let _runtime = self.runtime_start_work.acquire()?;
         if !self.get_preferences().less_computer_available() {
@@ -4989,18 +4802,14 @@ impl OpenLessBackend {
         self.deps.services.less_computer.begin_capture(session_id)
     }
 
-    /// Require this device's explicit opt-in for unfinished features.
     pub fn ensure_testing_features_enabled(&self) -> Result<(), BackendError> {
         crate::settings::ensure_testing_features_enabled(&self.get_preferences())
     }
 
-    /// Return the current Less Computer capture/run session, if any.
     pub fn less_computer_active_session(&self) -> Option<SessionId> {
         self.deps.services.less_computer.active_session()
     }
 
-    /// A host capture is invalid after cancellation, release, replacement or
-    /// promotion to an Agent run; only its matching live capture may continue.
     pub fn less_computer_capture_cancelled(&self, session_id: SessionId) -> bool {
         self.deps
             .services
@@ -5013,8 +4822,7 @@ impl OpenLessBackend {
         self.deps.services.less_computer.abort_capture(session_id)
     }
 
-    /// Start a Core-owned voice session. The host only needs to feed PCM and
-    /// call `finish`/`cancel`; all provider and Agent policy is snapshotted here.
+    /// Start a Core-owned Less Computer voice session.
     pub async fn start_less_computer_voice(
         &self,
         session_id: SessionId,
@@ -5028,8 +4836,7 @@ impl OpenLessBackend {
         .await
     }
 
-    /// Same as [`Self::start_less_computer_voice`], with an explicit delivery
-    /// mode and start-error surface (panel requests report errors inline).
+    /// Start a Core-owned Less Computer voice session with explicit delivery mode and error surface.
     pub async fn start_less_computer_voice_with(
         &self,
         session_id: SessionId,
@@ -5062,7 +4869,6 @@ impl OpenLessBackend {
         feedback.phase(crate::events::LessComputerVoicePhase::Starting);
         let feedback_guard = LessVoiceFeedbackGuard(Arc::clone(&feedback));
         let result = async {
-            // Reserve before the first await so Esc can revoke even a cold start.
             let ensure_capture = || {
                 if self.less_computer_capture_cancelled(session_id) {
                     let _ = self.deps.services.less_computer.abort_capture(session_id);
@@ -5176,7 +4982,6 @@ impl OpenLessBackend {
                         Some(omni_finish),
                     ),
                     Err(error) if error.code == BackendErrorCode::Unsupported => {
-                        // Host/external PCM feed path (same seam as ASR Unsupported).
                         ensure_capture()?;
                         (
                             None,
@@ -5449,8 +5254,6 @@ impl OpenLessBackend {
         let mut context = self
             .capture_dictation_context(&options, DictationContextPurpose::QaVoice)
             .await?;
-        // QA audio is private and memory-only in both ASR and Omni modes,
-        // independent of the main dictation debug-recording preference.
         context.recording.archive_enabled = false;
         let context = Arc::new(context);
         let started_at = std::time::Instant::now();
@@ -5520,8 +5323,7 @@ impl OpenLessBackend {
         }
     }
 
-    /// Interpret Less Computer hotkey edges with the same Hold/Toggle/Auto
-    /// preference used by the other voice entry points.
+    /// Dispatch Less Computer hotkey edges using shared Hold/Toggle/Auto rules.
     pub fn dispatch_less_computer_hotkey_edge(
         &self,
         edge: DictationHotkeyEdge,
@@ -5587,10 +5389,7 @@ impl OpenLessBackend {
         }
     }
 
-    /// Run one Less Computer turn using the preferences snapshot owned by
-    /// Core. Hosts pass only user text; provider, model, permission, workdir,
-    /// continuation and guard policy are resolved here before reaching the
-    /// native runtime Adapter.
+    /// Run one Less Computer turn using Core-resolved preferences and policy.
     pub async fn submit_less_computer(
         &self,
         transcript: String,
@@ -5600,11 +5399,6 @@ impl OpenLessBackend {
     }
 
     /// Run one Less Computer turn with a host-owned session identifier.
-    ///
-    /// Audio-capable hosts use this overload so a physical hotkey release or
-    /// Esc can cancel the same Core run that owns the transcript.  The host
-    /// still supplies no provider policy; all preferences and safety rules are
-    /// resolved here exactly as in [`Self::submit_less_computer`].
     pub async fn submit_less_computer_with_session(
         &self,
         session_id: SessionId,
@@ -5763,9 +5557,7 @@ impl OpenLessBackend {
         ))
     }
 
-    /// Capture the immutable response-provider/preferences snapshot for a QA
-    /// text turn. ASR is not required; QA voice captures both stages through
-    /// `start_qa_voice_capture`. This is an adapter seam, not a UI use-case.
+    /// Capture the immutable response-provider and preferences snapshot for a QA text turn.
     #[doc(hidden)]
     pub async fn capture_host_dictation_context(
         &self,
@@ -5782,16 +5574,11 @@ impl OpenLessBackend {
     }
 
     /// Replay the bounded instance-local event tail after `sequence`.
-    ///
-    /// Hosts use this after a cold UI mount or a lag notification. A truncated
-    /// result means the caller must rebuild its complete view model from the
-    /// current snapshots before applying the returned tail.
     pub fn replay_events_after(&self, sequence: u64) -> EventReplay {
         self.events.replay_after(sequence)
     }
 
-    /// Return a typed publisher for platform/transport Adapters that need to
-    /// report progress or capability changes on the backend event stream.
+    /// Return a typed publisher for platform and transport adapters.
     pub fn event_publisher(&self) -> BackendEventPublisher {
         BackendEventPublisher::new(Arc::clone(&self.events))
     }
@@ -5822,9 +5609,6 @@ impl OpenLessBackend {
         if let Some(error) = &self.startup_error {
             return Err(error.clone());
         }
-        // Native status warms only through the already-bound sync gate. A
-        // pending journal therefore uses the Host's read-only loader before
-        // startup recovery/auto-sync tries to capture credentials.
         if !self.snapshot().running {
             let catalog = Arc::clone(&self.app_styles.catalog);
             self.deps.task_spawner.spawn(Box::pin(async move {
@@ -5839,19 +5623,12 @@ impl OpenLessBackend {
             crate::deepseek_suite::credentials_status(self.deps.credential_store.as_ref(), before)
                 .await;
         if let Some(sync) = &self.encrypted_sync {
-            // Keep Settings available even after a denied/failed warm read.
-            // The service records its own retryable recovery/storage error;
-            // runtime admission remains fenced until recovery is complete.
             let _ = sync.start(Arc::clone(&self.deps.task_spawner)).await;
         } else {
-            // Local migration has the same crash journal as cloud sync, but it
-            // has no service startup hook when the user is signed out.
             let _ = self.local_migration_store()?.recover_registered().await;
         }
         let preferences = self.get_preferences();
         let status = match warmed {
-            // Recovery can replace both preferences and credentials. Recompute
-            // from the new in-memory target after it has settled.
             Ok(_) if self.encrypted_sync.is_some() => {
                 crate::deepseek_suite::credentials_status(
                     self.deps.credential_store.as_ref(),
@@ -5979,9 +5756,6 @@ impl OpenLessBackend {
         if !was_running {
             return Ok(());
         }
-        // Mirror cancel_dictation: settle provisional recording drafts before
-        // adapter teardown so shutdown cannot leave orphan `recording` rows
-        // (including when no abandoned starter remains to reconcile them).
         if let Some(session_id) = active_session {
             if preserve_quick_note {
                 if let Ok(entries) = self.list_history() {
@@ -6001,8 +5775,6 @@ impl OpenLessBackend {
             }
         }
         self.disarm_edit_observation();
-        // Start native teardown before awaiting unrelated domain shutdown.
-        // This also retains a cleanup hold if the shutdown caller disappears.
         let dictation_cleanup =
             active_session.map(|session_id| self.cancel_session_adapters(session_id));
         let selection_result = match self.deps.services.selection.snapshot().await {
@@ -6092,16 +5864,12 @@ impl OpenLessBackend {
         remote_input_result
     }
 
-    /// Speech coordinates exclude material text, so later copies cannot shift
-    /// earlier anchors. A new recording has a valid empty (zero) coordinate.
     pub fn dictation_reference_anchor(&self, session_id: SessionId) -> Option<usize> {
         let state = self.state.read().expect("backend state lock poisoned");
         state.session(session_id)?;
         Some(state.transcripts.get(&session_id).map_or(0, |text| text.text().chars().count()))
     }
 
-    /// Refresh even when ASR is silent. This never feeds material bytes back to
-    /// the ASR accumulator and shares its ordering gate with transcript updates.
     pub fn refresh_dictation_references(&self, session_id: SessionId) {
         let state = self.state.write().expect("backend state lock poisoned");
         let Some(session) = state.session(session_id) else { return; };
@@ -6144,7 +5912,6 @@ impl OpenLessBackend {
             .or(state.dictation_start_output_target)
     }
 
-    /// Immutable final mode, language, context and materials for a submitted segment.
     pub fn submitted_dictation_context(
         &self,
         session_id: SessionId,
@@ -6169,7 +5936,6 @@ impl OpenLessBackend {
         }
     }
 
-    /// Resolve an explicit owner before a UI/CLI cancellation crosses an await.
     pub fn dictation_cancel_target(&self) -> Option<SessionId> {
         let state = self.state.read().expect("backend state lock poisoned");
         state.dictation.session_id.or_else(|| {
@@ -6180,8 +5946,7 @@ impl OpenLessBackend {
         })
     }
 
-    /// Dispatch a launcher/single-instance intent through the same state
-    /// machine and domain Interfaces used by normal host calls.
+    /// Dispatch a launcher or single-instance intent through Core domain interfaces.
     pub async fn dispatch_cli_intent(
         &self,
         intent: crate::cli::CliIntent,
@@ -6222,8 +5987,6 @@ impl OpenLessBackend {
                 if let Some(session_id) = self.dictation_cancel_target() {
                     self.cancel_dictation(Some(session_id)).await?;
                 } else if let Some(session_id) = self.less_computer_active_session() {
-                    // 1.x voice_agent shared the dictation cancellation scope.
-                    // Keep the separate QA domain outside this launcher intent.
                     self.cancel_less_computer(Some(session_id)).await?;
                 } else {
                     return Ok(CliDispatchOutcome::Noop);
@@ -6332,9 +6095,6 @@ impl OpenLessBackend {
     }
 
     /// Apply physical dictation-key edges using the shared hotkey-mode rules.
-    ///
-    /// Native listeners provide a stable physical-press id plus monotonic event
-    /// timestamps; Core owns deduplication, arbitration, duration and cooldown.
     pub async fn dispatch_dictation_hotkey_edge(
         &self,
         edge: DictationHotkeyEdge,
@@ -6347,10 +6107,6 @@ impl OpenLessBackend {
     }
 
     /// Apply a physical dictation-key edge with host-captured start options.
-    ///
-    /// This is primarily used by native hotkey adapters that receive a
-    /// translation modifier before the dictation press. The options are only
-    /// consumed when this edge actually starts a new session.
     pub async fn dispatch_dictation_hotkey_edge_with_options(
         &self,
         edge: DictationHotkeyEdge,
@@ -6367,11 +6123,6 @@ impl OpenLessBackend {
     }
 
     /// Apply a physical hotkey edge with host-captured start and stop options.
-    ///
-    /// Start options are consumed only when the edge creates a session. Stop
-    /// options are consumed only when it finalizes one. This preserves desktop
-    /// translation-modifier semantics without making the host duplicate the
-    /// Toggle/Hold/Auto state machine.
     pub async fn dispatch_dictation_hotkey_edge_with_session_options(
         &self,
         edge: DictationHotkeyEdge,
@@ -6412,10 +6163,6 @@ impl OpenLessBackend {
             return Ok(CliDispatchOutcome::Noop);
         }
 
-        // Pressed and Released stay FIFO for toggle-like modes even though start/finalize await
-        // native work. Hold-mode release deliberately bypasses the gate so a physical key-up can
-        // cancel native startup instead of waiting for the recorder to become live. Combined also
-        // bypasses this gate because it has a dedicated low-latency host bridge.
         let preferences = self.get_preferences();
         let mode = preferences.hotkey.mode;
         let bypass_dispatch_gate = matches!(edge, DictationHotkeyEdge::Combined { .. })
@@ -6429,9 +6176,6 @@ impl OpenLessBackend {
         if still_held.is_some_and(|check| !check()) {
             return Ok(CliDispatchOutcome::Noop);
         }
-        // If a previous segment is in the brief millisecond window closing the
-        // physical microphone before moving into `processing_dictations`, wait
-        // for that release so rapid Hold re-presses are admitted cleanly.
         if matches!(edge, DictationHotkeyEdge::Pressed { .. })
             && self.capture_stopping_count.load(Ordering::Acquire) > 0
         {
@@ -6501,8 +6245,6 @@ impl OpenLessBackend {
         }
         let (intent, reservation) = if let HotkeyIntent::WaitForModifierGrace { press_id } = intent
         {
-            // Only modifier-only triggers pay this delay. The separate Combined
-            // bridge can mark the same generation while this task is sleeping.
             let remaining_grace = match edge {
                 DictationHotkeyEdge::Pressed { at, .. } => {
                     crate::hotkey_interpreter::HotkeyInterpreter::MODIFIER_ARBITRATION_GRACE
@@ -6572,9 +6314,6 @@ impl OpenLessBackend {
                 Ok(CliDispatchOutcome::Noop)
             }
             HotkeyIntent::Start { press_id } => {
-                // Reservation already claimed the session slot; release the
-                // hotkey dispatch gate before awaiting platform startup so a
-                // Toggle stop or cancel edge is never blocked behind startup.
                 drop(_dispatch_guard);
                 let result = match reservation.expect("Start intent must claim its session") {
                     Ok(reservation) => {
@@ -6588,8 +6327,6 @@ impl OpenLessBackend {
                         Err(error)
                     }
                 };
-                // Microphone and ASR startup can take long enough for Combined
-                // to overtake this task. Re-check before reporting a live session.
                 let combined = self
                     .hotkey
                     .lock()
@@ -6638,9 +6375,7 @@ impl OpenLessBackend {
         }
     }
 
-    /// Transfer the recording-key prefix into a fresh voice question. Serialize
-    /// with physical dictation edges so a delayed prefix release cannot restart
-    /// dictation after QA has acquired the microphone.
+    /// Transfer the recording-key prefix into a fresh voice question.
     pub async fn start_voice_question_from_recording_key(&self) -> Result<(), BackendError> {
         self.deps.services.qa.ensure_questions_available()?;
         let _dispatch = self.hotkey_dispatch_gate.lock().await;
@@ -6656,8 +6391,6 @@ impl OpenLessBackend {
                 ));
             }
             if let Err(error) = self.cancel_dictation(Some(session_id)).await {
-                // The independent combo-abort bridge may have claimed this same
-                // prefix already. Its native cleanup still owns the voice lease.
                 if self.snapshot().dictation.session_id.is_some()
                     || error.code != BackendErrorCode::InvalidState
                 {
@@ -6678,8 +6411,6 @@ impl OpenLessBackend {
             .lock()
             .expect("hotkey interpreter lock poisoned")
             .reset();
-        // Logical cancellation can precede the final native cleanup hold. Never
-        // cancel another domain or open a second microphone during that interval.
         for _ in 0..25 {
             if self.voice_sessions.runtime_restore_idle() {
                 return self.deps.services.qa.start_question().await;
@@ -6692,9 +6423,7 @@ impl OpenLessBackend {
         ))
     }
 
-    /// Accept the only mutable dictation intent into the current session. The
-    /// engine only uses it during final polish, so synchronize at the common
-    /// stop boundary instead of racing engine registration during Starting.
+    /// Record mutable dictation translation intent for the current session.
     pub async fn update_dictation_translation_requested(
         &self,
         requested: bool,
@@ -6702,8 +6431,7 @@ impl OpenLessBackend {
         self.change_dictation_translation(None, Some(requested))
     }
 
-    /// Toggle only the capture that owned the completed native Shift gesture.
-    /// Startup retains raw intent until context capture resolves the effective mode.
+    /// Toggle translation for the capture owning the completed Shift gesture.
     pub fn toggle_dictation_translation_for_session(
         &self,
         session_id: SessionId,
@@ -6753,9 +6481,6 @@ impl OpenLessBackend {
                 state.dictation_context = Some(updated);
                 effective
             } else {
-                // Startup has not frozen its context yet. Retain the raw intent
-                // above; capture completion resolves it against the frozen
-                // target/working languages, rather than losing this key edge.
                 crate::shared_types::translation_effective(
                     requested,
                     &preferences.translation_target_language,
@@ -6793,15 +6518,12 @@ impl OpenLessBackend {
         Self::style_target(&state)
     }
 
-    /// Rust host-only receipt/view; the public style DTO and IPC stay unchanged.
-    /// Target, epoch and picker eligibility come from the same state lock.
     pub fn dictation_style_target_with_epoch(&self) -> Option<(DictationStyleTarget, u64, bool)> {
         let state = self.state.read().expect("backend state lock poisoned");
         Some((Self::style_target(&state)?, state.dictation_style_epoch,
             state.dictation_style_picker_enabled))
     }
 
-    /// Also available when the session has ended, to fence an absent host view.
     pub fn dictation_style_epoch(&self) -> u64 {
         self.state.read().expect("backend state lock poisoned").dictation_style_epoch
     }
@@ -6838,7 +6560,6 @@ impl OpenLessBackend {
         self.toggle_dictation_style_with_epoch(session_id).map(|(target, _)| target)
     }
 
-    /// A true hotkey must use this receipt, never mutate then read a newer epoch.
     pub fn toggle_dictation_style_with_epoch(
         &self,
         session_id: SessionId,
@@ -6882,8 +6603,7 @@ impl OpenLessBackend {
         Ok((result, state.dictation_style_epoch))
     }
 
-    /// Explicitly retarget this recording and remember the choice. Ordinary settings
-    /// edits still leave an in-flight recording's frozen context untouched.
+    /// Retarget translation language for this recording and persist the choice.
     pub fn select_dictation_translation_target(
         &self,
         session_id: SessionId,
@@ -6936,12 +6656,9 @@ impl OpenLessBackend {
             working_languages: updated.polish.working_languages.clone(),
             mutable: true,
         };
-        // Keep finalization outside this critical section. A failed save changes neither
-        // the active target nor the remembered choice, and no other preference is overwritten.
         self.preferences
             .update(|preferences| preferences.translation_target_language = target)?;
         state.dictation_context = Some(Arc::new(updated));
-        // The common stop boundary must also send the changed context to a streaming engine.
         state.dictation_translation_requested = Some(true);
         drop(state);
         self.publish_preferences_changed();
@@ -6981,7 +6698,6 @@ impl OpenLessBackend {
             .begin_sign_in(channel.clone(), new_account, enable_usage)
             .await
             .map_err(crate::siwc::SiwcError::into_backend)?;
-        // Storage/browser preparation can race channel deletion or a provider switch.
         let current = self.siwc_for_channel(&channel).await;
         if current.is_ok() && service.authorizing(&channel, &launch.attempt_id) {
             return Ok(launch);
@@ -7405,8 +7121,6 @@ impl OpenLessBackend {
             .set_active_provider(slot, provider_id)
             .await?;
         let retirement = self.release_previous_asr_owner(previous).await;
-        // No runtime cleanup may trail an asynchronous credentials refresh: a
-        // replacement channel/recording can already own the same runtime then.
         drop(owner_guard);
         let status = self.refresh_and_publish_credentials().await?;
         retirement?;
@@ -7455,7 +7169,6 @@ impl OpenLessBackend {
         let result = self.deps.credential_store.mutate_channel(mutation).await?;
         let retirement = self.release_previous_asr_owner(previous).await;
         drop(owner_guard);
-        // The metadata commit still needs publishing when native cleanup fails.
         self.refresh_and_publish_credentials().await?;
         retirement?;
         Ok(result)
@@ -7489,7 +7202,7 @@ impl OpenLessBackend {
             match channels.into_iter().find(|channel| channel.id == id) {
                 Some(channel) if channel.enabled => Some((id, channel.provider_type)),
                 Some(_) => None,
-                None => Some((id.clone(), id)), // Legacy provider-only selection.
+                None => Some((id.clone(), id)),
             },
         )
     }
@@ -7502,9 +7215,6 @@ impl OpenLessBackend {
             return Ok(());
         };
         if let Some(current) = self.asr_channel_owner().await? {
-            // Editing an unrelated channel is not runtime retirement. A new
-            // channel using the same shared runtime also keeps ownership; its
-            // model can be replaced by the next explicit use, not a stale unload.
             if current == previous
                 || current.1 == previous.1
                 || Self::local_asr_runtime(&previous.1)
@@ -7516,9 +7226,7 @@ impl OpenLessBackend {
         self.release_local_asr_provider(&previous.1).await
     }
 
-    /// Whether the selected channel is one of the shared cloud ASR providers.
-    /// Disabled channel errors also occur for local channels, which must not
-    /// silently switch to another local model.
+    /// Return whether the selected ASR channel is a shared cloud provider.
     async fn selected_asr_channel_is_shared_cloud(&self, preference_fallback: &str) -> bool {
         let selected_id = match self
             .deps
@@ -7548,11 +7256,7 @@ impl OpenLessBackend {
         crate::cloud_providers::SHARED_CLOUD_ASR_PROVIDER_TYPES.contains(&provider_type.as_str())
     }
 
-    /// The local model dictation switches to when the selected cloud ASR
-    /// channel is turned off or unconfigured: only where local ASR runs, with a sherpa-onnx
-    /// model selected and its files installed — otherwise the disabled-channel
-    /// error stands. Model, language and keep-loaded time are filled in from
-    /// the same preferences a manual switch would use (DictationContext::capture).
+    /// Resolve the installed local sherpa-onnx target for cloud ASR fallback.
     fn local_asr_switch_target(
         &self,
         preferences: &crate::UserPreferences,
@@ -7644,10 +7348,7 @@ impl OpenLessBackend {
             })
     }
 
-    /// Which recognizer the next dictation will use, for hosts that show it
-    /// (the Android keyboard's status dot): the selected channel's own kind,
-    /// or Local when that channel is disabled or unconfigured and an installed
-    /// local model steps in.
+    /// Return which recognizer kind the next dictation will use.
     pub async fn asr_route(&self) -> AsrRoute {
         let preferences = self.get_preferences();
         let local = match self.resolve_dictation_asr_provider(&preferences).await {
@@ -7659,10 +7360,6 @@ impl OpenLessBackend {
                     return AsrRoute::Unavailable;
                 }
                 if runtime == crate::LocalAsrRuntime::Foundry {
-                    // Foundry's engine is compiled in even when the selected
-                    // native model receipt is missing or a download/storage
-                    // operation requires a process restart. Do not advertise a
-                    // route that the next prepare call will reject.
                     let status = match self.deps.services.local_asr.runtime_status(runtime).await {
                         Ok(status) => status,
                         Err(_) => return AsrRoute::Unavailable,
@@ -7675,9 +7372,6 @@ impl OpenLessBackend {
                         return AsrRoute::Unavailable;
                     }
                 }
-                // Sherpa is a real local route only when the selected model is
-                // installed on this ABI. The native engine otherwise rejects
-                // the dictation after the route has already been displayed.
                 if runtime == crate::LocalAsrRuntime::SherpaOnnx
                     && self.local_asr_switch_target(&preferences).is_none()
                 {
@@ -7690,8 +7384,6 @@ impl OpenLessBackend {
         if !local {
             return AsrRoute::Cloud;
         }
-        // Same test the dictation context applies: a polish channel that is
-        // turned off or not configured means raw output.
         let polish_usable = match self
             .resolve_session_provider(ProviderSlot::Llm, &preferences.active_llm_provider)
             .await
@@ -7714,15 +7406,11 @@ impl OpenLessBackend {
         }
     }
 
-    /// How many dictations in history the local model and the cloud each
-    /// recognized, and which one the latest used. Counted from history, so it
-    /// survives restarts and follows the user's retention and deletions.
+    /// Count local and cloud recognized dictations in history and report the latest.
     pub fn asr_usage(&self) -> Result<AsrUsage, BackendError> {
         let mut usage = AsrUsage::default();
         let mut latest: Option<(String, bool)> = None;
         for entry in self.history.list()? {
-            // Recording drafts and terminal ASR failures retain the provider
-            // selected at start-up, but they never produced a recognition.
             if matches!(
                 entry.error_code.as_deref(),
                 Some(
@@ -7813,17 +7501,7 @@ impl OpenLessBackend {
         self.preferences.get()
     }
 
-    /// Consumes the "first launch of this major version" splash PV marker:
-    /// returns false when the config's `splash_seen_version` matches the
-    /// given current major (no replay); on mismatch it writes back the major
-    /// and returns true, and the frontend plays the bundled splash animation
-    /// (2.x upgrades and restarts within the same generation never replay).
-    /// Returns true even when the disk write fails — better to replay once
-    /// than silently swallow the first-launch experience; the marker retries
-    /// on next launch. A successful write goes through
-    /// publish_preferences_changed to bump the revision so in-flight settings
-    /// pages with optimistic submits re-reconcile instead of wiping the
-    /// marker with a stale document.
+    /// Consume the once-per-major-version splash playback marker and return whether to play.
     pub fn take_splash_playback(&self, current_major: &str) -> bool {
         match self.preferences.update(|preferences| {
             if preferences.splash_seen_version == current_major {
@@ -7861,8 +7539,7 @@ impl OpenLessBackend {
         Ok(())
     }
 
-    /// Persist a host-facing settings document after applying the shared
-    /// shortcut compatibility and collision rules.
+    /// Persist settings after applying shared shortcut compatibility and collision rules.
     #[cfg(test)]
     pub(crate) fn set_preferences_validated(
         &self,
@@ -7940,11 +7617,6 @@ impl OpenLessBackend {
             };
         crate::sync_dictation_hotkey_legacy_fields(&mut previous);
         crate::sync_dictation_hotkey_legacy_fields(&mut preferences);
-        // The splash marker may only advance via take_splash_playback: when a
-        // whole-document submit (old frontend, or a request that hasn't read
-        // the marker back) omits the field, serde's default would write the
-        // empty string and replay the splash PV on next launch. Always keep
-        // the on-disk current value here.
         preferences.splash_seen_version = previous.splash_seen_version.clone();
         if options.preserve_current_style {
             preferences.preserve_style_preferences_from(&previous);
@@ -8055,8 +7727,6 @@ impl OpenLessBackend {
             self.dismiss_pending_corrections();
         }
         if previous.testing_features_enabled && !preferences.testing_features_enabled {
-            // Capture the old owners while settings admission is still locked.
-            // A later opt-in must not let cleanup cancel a replacement task.
             let cancellation = self
                 .less_computer_active_session()
                 .map(|session_id| self.less_computer_cancellation(session_id));
@@ -8079,9 +7749,6 @@ impl OpenLessBackend {
 
     fn publish_preferences_changed(&self) {
         {
-            // All preferences entry points converge here before publishing.
-            // Observe picker off/on under the same fence as style mutations,
-            // even when the Host misses both intermediate settings events.
             let mut state = self.state.write().expect("backend state lock poisoned");
             let enabled = self.preferences.get().skip_auto_style_picker_enabled;
             if enabled != state.dictation_style_picker_enabled {
@@ -8130,9 +7797,7 @@ impl OpenLessBackend {
         self.style_packs.list_with_active(active_id)
     }
 
-    /// Return settings-page prompt diagnostics assembled by Core. The DTO is
-    /// owned and safe for any host to render; hosts must not duplicate prompt
-    /// composition or hotword filtering.
+    /// Assemble settings-page prompt diagnostics in Core.
     pub fn preview_style_pack_runtime(
         &self,
         style_pack: &StylePack,
@@ -8142,10 +7807,7 @@ impl OpenLessBackend {
         crate::style_packs::build_style_pack_runtime_diagnostics(style_pack, &preferences, hotwords)
     }
 
-    /// Persist the microphone selected by a host-owned menu or device picker.
-    ///
-    /// This focused use-case keeps callers away from whole-document writes and
-    /// shares the settings write gate with validated settings transactions.
+    /// Persist the microphone selected by a host menu or device picker.
     pub fn select_microphone_device(&self, device_name: String) -> Result<(), BackendError> {
         let _write_guard = self
             .settings_write_gate
@@ -8158,10 +7820,7 @@ impl OpenLessBackend {
         Ok(())
     }
 
-    /// Select the previous enabled style pack in the stable store order.
-    ///
-    /// Returns `None` when cycling is not meaningful (zero or one enabled pack).
-    /// Window feedback and tray refresh remain host responsibilities.
+    /// Select the previous enabled style pack in store order.
     pub fn activate_previous_style_pack(&self) -> Result<Option<StylePack>, BackendError> {
         let _write_guard = self
             .settings_write_gate
@@ -8539,9 +8198,6 @@ impl OpenLessBackend {
         asr_call_label: &crate::auxiliary::AsrCallLabel,
         asr_ms: u64,
     ) -> Result<DictationSession, BackendError> {
-        // The host supplies only bytes and the measured provider result. All
-        // record attribution/mutation stays here so Tauri and future hosts
-        // cannot retain different meanings for a successful retranscription.
         if text.trim().is_empty() {
             return Err(BackendError::new(
                 BackendErrorCode::InvalidArgument,
@@ -8597,8 +8253,7 @@ impl OpenLessBackend {
         self.vocabulary.list()
     }
 
-    /// Return effective vocabulary phrases in persisted order. Hosts reuse this
-    /// owned projection instead of duplicating the filtering rule.
+    /// Return effective vocabulary phrases in persisted order.
     pub fn enabled_vocabulary_phrases(&self) -> Vec<String> {
         self.vocabulary.effective_phrases().unwrap_or_default()
     }
@@ -8619,8 +8274,7 @@ impl OpenLessBackend {
         crate::vocabulary::prioritize_vocabulary_for_asr(entries)
     }
 
-    /// Return the instance-local correction suggestions awaiting a user
-    /// decision. The returned value is owned and safe to render on any host.
+    /// Return pending correction suggestions awaiting user confirmation.
     pub fn pending_corrections(&self) -> Vec<PendingCorrection> {
         let mut pending = self
             .pending_corrections
@@ -8677,8 +8331,7 @@ impl OpenLessBackend {
         Ok(())
     }
 
-    /// Queue one observed manual correction. Duplicate pairs are ignored and
-    /// the oldest item is dropped when the bounded card capacity is reached.
+    /// Queue an observed manual correction suggestion.
     pub fn queue_pending_correction(
         &self,
         pattern: String,
@@ -8709,16 +8362,10 @@ impl OpenLessBackend {
         insert_outcome: Option<InsertOutcome>,
         typed_text: &str,
     ) {
-        // Privacy changes are not a frozen dictation option. Serialize this
-        // native registration with settings updates so a mid-session opt-out
-        // cannot be undone by an older dictation completing afterwards.
         let _settings_guard = self
             .settings_write_gate
             .lock()
             .expect("settings write gate poisoned");
-        // Native settings can hold this gate while A completes, is cancelled,
-        // and B starts. Recheck ownership after the wait, before disarming or
-        // reading any document for an obsolete completion.
         {
             let state = self.state.read().expect("backend state lock poisoned");
             if state
@@ -8790,15 +8437,11 @@ impl OpenLessBackend {
             log::warn!("failed to arm edit observation: {error}");
         }
         if self.edit_observation_generation.load(Ordering::Acquire) != expected_generation {
-            // A new start may disarm during the synchronous Host call. Another
-            // completion cannot arm while this settings guard is held, so only
-            // the obsolete registration is removed; preserve B's generation.
             self.deps.services.edit_observation.disarm();
         }
     }
 
-    /// Accept one suggestion and atomically remove it only after the shared
-    /// vocabulary mutation succeeds. Repeated or stale ids are idempotent.
+    /// Accept a suggestion and remove it after the shared vocabulary mutation succeeds.
     pub fn accept_pending_correction(
         &self,
         id: &str,
@@ -8864,8 +8507,7 @@ impl OpenLessBackend {
         true
     }
 
-    /// Dismiss the complete card. Empty dismissals are idempotent and do not
-    /// publish redundant events.
+    /// Dismiss all pending correction suggestions.
     pub fn dismiss_pending_corrections(&self) {
         let changed = {
             let mut pending = self
@@ -8887,8 +8529,7 @@ impl OpenLessBackend {
         }
     }
 
-    /// Explicit user-confirmed vocabulary collection from an in-app editor.
-    /// This path intentionally does not require permission to read other apps.
+    /// Add user-confirmed vocabulary from an in-app editor.
     pub fn add_learned_vocabulary(
         &self,
         phrase: String,
@@ -9120,8 +8761,6 @@ impl OpenLessBackend {
             crate::voice_session::VoiceSessionKind::Dictation,
         )?;
         let starting_resources = self.voice_sessions.hold_resources(session_id)?;
-        // Freeze the destination and its matching host-context reader before context/credential
-        // awaits or feedback can change foreground focus. No native preparation happens yet.
         let (inserter, host_context) = if options.insert_text {
             match self
                 .deps
@@ -9141,9 +8780,6 @@ impl OpenLessBackend {
             )
         };
         self.disarm_edit_observation();
-        // Context capture can await AX, a keyring, or another host service.
-        // Publish ownership before that first await so Esc/stop see Starting
-        // instead of an invisible lease which would begin recording later.
         {
             let mut state = self.state.write().expect("backend state lock poisoned");
             if let Err(error) = ensure_running(&state) {
@@ -9159,8 +8795,6 @@ impl OpenLessBackend {
             state.dictation_start_output_target = Some(options.output_target);
             state.advance_dictation_style_epoch();
             state.dictation_translation_requested = None;
-            // Publish the actual initial choice with Starting, before host or
-            // credential capture can suspend and a style gesture can overtake it.
             state.dictation_style_selection = Some(if options.skip_auto_style {
                 DictationStyleSelection::SkipAuto
             } else {
@@ -9203,14 +8837,7 @@ impl OpenLessBackend {
             .await
     }
 
-    /// Bind a host's already-authorized request to the actual Core session before
-    /// context/credential awaits or any recording engine can run. The observer is
-    /// synchronous bookkeeping only: it must not call platform/UI services or
-    /// wait for another task. It does not itself grant platform permission.
-    ///
-    /// Unlike inspecting a first-poll snapshot, this boundary also works when all
-    /// preparation futures are immediately ready. Rejection/panic cancels only
-    /// this reservation, never a successor, and no engine start is issued.
+    /// Bind a host request to a Core session before awaits or recording start.
     pub async fn start_dictation_with_reservation_observer(
         &self,
         options: DictationStartOptions,
@@ -9228,8 +8855,6 @@ impl OpenLessBackend {
                 });
         if let Err(error) = admission {
             self.schedule_pending_audio_capture_discard(reservation.pending_capture.take());
-            // Core owns cleanup/lease retirement. If another path already
-            // cancelled this identity, the session-bound request cannot touch it.
             let _ = self.cancel_dictation(Some(session_id)).await;
             return Err(error);
         }
@@ -9353,8 +8978,6 @@ impl OpenLessBackend {
                 Some(requested) => Arc::new(context.with_translation_requested(requested)),
                 None => context,
             };
-            // An unchanged initial choice already belongs to the captured context;
-            // keep its prompt additions and fallback state intact.
             let context = match state.dictation_style_selection.clone() {
                 Some(selection) if selection != context.style_choices.selection => {
                     Arc::new(context.with_style_selection(selection)?)
@@ -9389,17 +9012,11 @@ impl OpenLessBackend {
             state.dictation.style_pack_id = Some(context.polish.style_pack_id.clone());
             state.dictation.style_pack_name = Some(context.polish.style_pack_name.clone());
             state.dictation_context = Some(Arc::clone(&context));
-            // This exact local snapshot will be passed to engine.start, even if
-            // insertion preparation or engine startup suspends. Consume only the
-            // changes it includes, under the same lock as style requests; later
-            // changes must survive through startup and be synchronized at stop.
             state.dictation_style_needs_update = false;
             state.dictation_start_output_target = None;
             context
         };
 
-        // 一次听写的起点。日志从「按下热键」到第一条识别结果之间原本是空白，
-        // 于是「按了没反应」与「录上了但没识别」在日志里长得一样。
         log::info!(
             "[dictation] start session_id={} target={:?} asr={} insert={} translate={} silence_after_ms={:?}",
             session_id,
@@ -9422,8 +9039,6 @@ impl OpenLessBackend {
                 if resources.cancel.is_cancelled() {
                     return Err(VoiceCaptureLifecycle::cancelled_error());
                 }
-                // Shift and stop options are sealed before deferred preparation.
-                // Use this session's submitted context, never the next capture's.
                 let insertion_context = if defer_preparation {
                     preparation_state
                         .read()
@@ -9447,9 +9062,6 @@ impl OpenLessBackend {
             });
             let preparation = futures_util::FutureExt::shared(preparing);
             {
-                // Publish preparation while ownership is still checked under
-                // the same state lock cancellation uses. No native effect is
-                // polled before its cancellable registry entry exists.
                 let state = self.state.read().expect("backend state lock poisoned");
                 if let Err(error) = ensure_active_session(&state, session_id) {
                     drop(state);
@@ -9528,9 +9140,6 @@ impl OpenLessBackend {
         let engine_context = Arc::clone(&context);
         let progress = self.engine_progress_sink();
         let resources = Arc::clone(&starting_resources);
-        // Recorder startup can own a blocking native operation even when the
-        // start caller disappears. Keep its hold in the executor, and perform
-        // late cancellation here rather than relying on that caller to resume.
         let starting = own_voice_effect(
             &self.deps.task_spawner,
             Box::pin(async move {
@@ -9616,8 +9225,6 @@ impl OpenLessBackend {
     }
 
     /// Transfer finalization to an owned task and return once capture is released.
-    /// Terminal result/history/events still use this session's identity; dropping
-    /// an IPC reply cannot abandon that work. Legacy stop APIs keep awaiting it.
     pub async fn submit_dictation_session(
         self: &Arc<Self>,
         session_id: SessionId,
@@ -9681,8 +9288,6 @@ impl OpenLessBackend {
         output_target: Option<DictationOutputTarget>,
     ) -> Result<DictationResult, BackendError> {
         let (session_id, context, context_changed) = loop {
-            // Register before inspecting the phase so a Starting -> Recording
-            // transition cannot be lost between the state read and await.
             let changed = self.phase_changed.notified();
             let ready = {
                 let mut state = self.state.write().expect("backend state lock poisoned");
@@ -9693,10 +9298,6 @@ impl OpenLessBackend {
                         "no active dictation session",
                     )
                 })?;
-                // A caller without an explicit ID means "stop this session",
-                // not "stop whichever session exists after Starting wakes".
-                // Bind under the state lock before the first await: cancelling
-                // A and starting B must never retarget A's queued stop to B.
                 if *expected_session_id.get_or_insert(session_id) != session_id {
                     return Err(BackendError::new(
                         BackendErrorCode::InvalidState,
@@ -9792,7 +9393,6 @@ impl OpenLessBackend {
                         let changed = phase_changed.notified();
                         match engine.stop_recording(session_id).await {
                             Ok(false) => {}
-                            // finish() reports cached stop errors without discarding recovery audio.
                             Ok(true) | Err(_) => return Ok(()),
                         }
                         {
@@ -9814,14 +9414,8 @@ impl OpenLessBackend {
             changed.await;
         };
 
-        // Reset removes the visible job before terminal history is persisted.
-        // Keep restore admission busy until every finalization write has ended.
         let _finalization_resources = self.voice_sessions.hold_resources(session_id)?;
 
-        // Android's undecided capture prepared a non-streaming insertion
-        // resource so an ordinary tap can still finish normally. A quick-note
-        // gesture changes the target at the stop boundary, so cancel that
-        // unused foreground insertion before the engine finalizes.
         if !context.insertion.enabled {
             let _ = self.cancel_text_insertion(session_id).await;
         }
@@ -9875,8 +9469,6 @@ impl OpenLessBackend {
             }
         }
 
-        // Native stop joins the audio producer before capture can be reassigned.
-        // An error cannot prove release; keep the capture lease through cleanup.
         let stopping_guard = CaptureStoppingGuard::enter(
             Arc::clone(&self.capture_stopping_count),
             Arc::clone(&self.phase_changed),
@@ -9887,9 +9479,6 @@ impl OpenLessBackend {
             .stop_recording(session_id)
             .await
             .unwrap_or(false);
-        // Claim the strict FIFO delivery ticket at submission order so
-        // concurrent Stage A ASR completions can never overtake an earlier
-        // segment during polishing, text insertion, or history persistence.
         let (delivery_waiter, _delivery_release_guard) = if capture_released {
             let mut hotkey = self
                 .hotkey
@@ -9914,7 +9503,6 @@ impl OpenLessBackend {
             state.silence_monitor = None;
             hotkey.submitted();
             self.voice_sessions.submit(session_id);
-            // Reuse the semantic event; consumers re-read the capture and job snapshots.
             self.events.publish(
                 Some(session_id),
                 BackendEventKind::DictationJobsChanged(state.processing_snapshots()),
@@ -9945,9 +9533,6 @@ impl OpenLessBackend {
                 if delivery_cancel.is_cancelled() {
                     return Err(VoiceCaptureLifecycle::cancelled_error());
                 }
-                // Refresh `prior_turns` now that every earlier submitted segment has
-                // finished polishing, insertion, and history persistence. The static
-                // system prompt prefix stays intact to preserve Prompt Cache routing.
                 let mut refreshed_context: Option<Arc<DictationContext>> = None;
                 let current_context = {
                     let guard = delivery_state
@@ -9995,16 +9580,12 @@ impl OpenLessBackend {
                         }
                     }
                 }
-                // Prepare the captured destination only after the predecessor has fully
-                // delivered. This enables stable polish streaming/TSF composition without
-                // acquiring native input resources during an overlapping recording.
                 let preparation = delivery_insertions
                     .lock()
                     .expect("text insertion registry lock poisoned")
                     .get(&session_id)
                     .cloned();
                 if let Some(preparation) = preparation {
-                    // Final insertion reports preparation errors after retaining the transcript.
                     let _ = preparation.await;
                 }
                 Ok(refreshed_context)
@@ -10015,9 +9596,6 @@ impl OpenLessBackend {
             progress,
             before_polish,
         );
-        // finish() has taken the recorder out of the engine's registry. Cancel
-        // can no longer join that stop through engine.cancel(), so its original
-        // owner must retain the shared lease even without a text insertion.
         let mut engine_result = match own_voice_effect(
             &self.deps.task_spawner,
             Box::pin(async move {
@@ -10081,8 +9659,6 @@ impl OpenLessBackend {
                         llm_call_label,
                     );
                 }
-                // A failed finish can leave provider/recorder state in the engine.
-                // Close both adapters before releasing this session's voice lease.
                 let _ = self.cancel_session_adapters(session_id).await;
                 let _ = self.hide_dictation_feedback(session_id);
                 self.reset_dictation_session(session_id);
@@ -10173,8 +9749,6 @@ impl OpenLessBackend {
             session_id, engine_result.polished_text, engine_result.duration_ms,
         );
 
-        // Cancellation may happen while ASR/LLM work is in flight. Never
-        // insert a result after the session has been cancelled or replaced.
         let cancelled_before_insertion = {
             let state = self.state.read().expect("backend state lock poisoned");
             state.session(session_id).is_none()
@@ -10339,9 +9913,6 @@ impl OpenLessBackend {
             &result.polished_text,
         );
         let host_result = self.hide_dictation_feedback(session_id);
-        // Reuse the same identity-checked reset as failure/cancellation. A
-        // delayed successful completion must not clear its successor's state,
-        // transcript, silence detector or physical-hotkey generation.
         self.reset_dictation_session(session_id);
         self.cleanup_voice_activation_after_dictation(session_id)
             .await;
@@ -10400,9 +9971,6 @@ impl OpenLessBackend {
                 "dictation session was cancelled before recording history was persisted",
             ));
         }
-        // Keep the state write lock across the draft write. Cancellation also
-        // needs this lock before it can update the same history row, so it
-        // cannot overwrite a terminal result with a late recording draft.
         self.persist_recording_started(context, session_id);
         Ok(())
     }
@@ -10420,9 +9988,6 @@ impl OpenLessBackend {
     }
 
     fn reconcile_aborted_recording_draft(&self, session_id: SessionId, context: &DictationContext) {
-        // Quick Note cancellations must keep the provisional row (rewritten to
-        // cancelled) so playback/export still work. A racing cancel_dictation may
-        // already have done that rewrite; only touch still-provisional rows.
         if context.output_target == DictationOutputTarget::QuickNote {
             let id = session_id.to_string();
             if let Some(mut entry) = self
@@ -10707,20 +10272,12 @@ impl OpenLessBackend {
         {
             return Ok(());
         }
-        // Cancellation resets its snapshot before awaiting native cleanup, so
-        // Idle still permits its Hide. Any live successor suppresses it. Keep
-        // the check and synchronous Host enqueue under one read guard so the
-        // successor's Show cannot overtake an old terminal action. All success,
-        // failure, cancellation and shutdown exits share this same boundary.
         self.deps
             .host_actions
             .request(HostAction::HideDictationFeedback)
     }
 
     fn reset_dictation_session(&self, session_id: SessionId) {
-        // Match modifier-grace dispatch's hotkey -> state lock order. Clearing
-        // the physical generation must precede exposing Idle/releasing audio;
-        // otherwise an accepted successor press can be erased by this terminal.
         let mut hotkey = self
             .hotkey
             .lock()
@@ -10769,9 +10326,6 @@ impl OpenLessBackend {
         let engine = Arc::clone(&self.deps.dictation_engine);
         let resources = self.voice_sessions.hold_resources(session_id).ok();
         let insertion = self.cancel_text_insertion(session_id);
-        // Revoke startup before scheduling cleanup. A queued engine.start must
-        // observe cancellation even when its original caller has disappeared.
-        // The owned cleanup hold keeps Busy until native stop/restore settles.
         self.voice_sessions.release(session_id);
         own_voice_effect(
             &self.deps.task_spawner,
@@ -10841,7 +10395,6 @@ impl OpenLessBackend {
             let insertion = match preparation.await {
                 Ok(insertion) => insertion,
                 Err(error) => {
-                    // Preparation never created a native session, so there is nothing to retry.
                     let mut insertions = text_insertions
                         .lock()
                         .expect("text insertion registry lock poisoned");
@@ -10863,8 +10416,6 @@ impl OpenLessBackend {
             };
             let result = insertion.cancel().await;
             if result.is_ok() || !cfg!(target_os = "windows") {
-                // Only Windows TSF retains a native cleanup obligation after an error.
-                // Never remove a newer replacement session.
                 let mut insertions = text_insertions
                     .lock()
                     .expect("text insertion registry lock poisoned");
@@ -10931,9 +10482,6 @@ impl OpenLessBackend {
                                 return;
                             }
                             Err(_) => {
-                                // A native cleanup failure may still represent a live composition.
-                                // Keep its resource hold and retry indefinitely rather than releasing
-                                // it beside a composition that the host may still own.
                                 target_unavailable_since = None;
                                 delay_ms = delay_ms.saturating_mul(2).min(30_000);
                             }
@@ -10980,10 +10528,6 @@ impl OpenLessBackend {
                     .unwrap_or_default(),
             )
         };
-        // RecordingProgressForwarder marks the state Failed immediately so UI
-        // feedback is real-time. The adapter then calls this method to perform
-        // async cancellation/persistence; accepting that already-Failed phase
-        // closes the two halves without emitting a second terminal event.
         if !already_failed {
             self.mark_dictation_failed(session_id, &error);
         }
@@ -11096,10 +10640,6 @@ impl OpenLessBackend {
             self.phase_changed.notify_waiters();
             (active, preserve_quick_note)
         };
-        // Settle history before tearing down adapters. The abandoned starter can
-        // observe Cancelled as soon as cancel_session_adapters runs; rewriting or
-        // deleting the draft first prevents it from racing remove_recording_draft
-        // against a still-provisional Quick Note row.
         let history_result = if preserve_quick_note {
             self.list_history().map(|entries| {
                 if let Some(mut entry) = entries
@@ -11112,16 +10652,12 @@ impl OpenLessBackend {
                 }
             })
         } else {
-            // Undecided captures that are explicitly cancelled are not notes.
             let _ = self.delete_history(&active.to_string());
             Ok(())
         };
         self.trace_main_dictation_history(active, "cancelled");
         let cancel_result = self.cancel_session_adapters(active).await;
         self.cleanup_voice_activation_after_dictation(active).await;
-        // The state can already display cancellation, but native audio/input
-        // cleanup still owns the shared resource. Reject new capture until that
-        // cleanup finishes, including on its error path.
         self.voice_sessions.release(active);
         let host_result = self.hide_dictation_feedback(active);
         let first_error = cancel_result
@@ -11155,8 +10691,6 @@ impl OpenLessBackend {
         host_context: &dyn HostContextAdapter,
     ) -> Result<DictationContext, BackendError> {
         let revision = self.dictation_provider_revision();
-        // Freeze data consent before any capture/configuration await. The
-        // permission belongs to this request, not to mutable style preferences.
         let (preferences, document_permission) = self.preferences.capture_document_permission();
         let foreground_output = purpose == DictationContextPurpose::Dictation
             && options.insert_text
@@ -11170,8 +10704,6 @@ impl OpenLessBackend {
             .style_pack_id
             .as_deref()
             .filter(|id| !id.trim().is_empty());
-        // Capture target metadata and optional AX context in parallel so slow UI
-        // accessibility trees do not serialize ahead of microphone promotion.
         let allow_document_context = document_permission
             .as_ref()
             .is_some_and(|permit| permit.is_valid());
@@ -11215,8 +10747,6 @@ impl OpenLessBackend {
                     ),
                 )
             });
-        // Caller-supplied app context preserves the existing manual-style fallback.
-        // The actual target still supplies scene metadata independently of style routing.
         if explicit_style.is_some() || options.front_app.is_some() {
             assigned_ids.clear();
         }
@@ -11226,9 +10756,6 @@ impl OpenLessBackend {
         )?;
         let mut captured_options = options.clone();
         if !allow_document_context {
-            // This switch controls document text, including text supplied by
-            // callers. Front-application metadata is still needed for history,
-            // application-aware polish, and macOS Auto newline selection.
             captured_options.cursor_context = None;
         }
         if let Some(capture_result) = host_capture {
@@ -11326,12 +10853,6 @@ impl OpenLessBackend {
                 }
             }
         }
-        // Issue #1032: when the LLM channel is not configured, mark the
-        // session as eligible for the Raw fallback instead of dispatching a
-        // polish request that cannot succeed. The context keeps its original
-        // style until the destination is known, so a later Cloud Note or
-        // translation choice can still take the polish path. A configured
-        // channel whose call fails still takes the polish fallback path below.
         if purpose == DictationContextPurpose::Dictation
             && traditional
             && deferred_llm_error.is_none()
@@ -11346,9 +10867,6 @@ impl OpenLessBackend {
         {
             context = context.with_unconfigured_llm_raw();
         }
-        // Pure local: recognition runs on this device and the polish channel
-        // is turned off too — output the raw transcript instead of refusing to
-        // start. The error is kept below for a later translation request.
         if purpose == DictationContextPurpose::Dictation
             && traditional
             && deferred_llm_error.is_some()
@@ -11369,8 +10887,6 @@ impl OpenLessBackend {
             .into_iter()
             .filter(|rule| rule.enabled)
             .collect();
-        // Must follow llm_channel_configured and every other capture await.
-        // Retain the invalid token so a later grant cannot revive old data.
         context.discard_invalid_document_context();
         Ok(context)
     }
@@ -11540,7 +11056,6 @@ impl OpenLessBackend {
     }
 
     fn mark_dictation_failed(&self, session_id: SessionId, error: &BackendError) {
-        // 诊断：失败只写 errorCode 时无法定位是录音停止、转写还是插入哪一步出的错。
         log::warn!(
             "[dictation] session {} failed: code={:?} message={}",
             session_id,
@@ -11944,7 +11459,6 @@ mod tests {
         );
         let mut translated_options = options.clone();
         translated_options.translation_requested = true;
-        // Enable an effective target while keeping the original profile frozen.
         let mut prefs = backend.get_preferences();
         prefs.translation_target_language = "English".into();
         prefs.working_languages = vec!["简体中文".into()];
@@ -12176,12 +11690,8 @@ mod tests {
         assert!(backend.enabled_vocabulary_phrases().contains(&"VIP".to_string()));
         assert!(backend.list_correction_rules().unwrap().is_empty());
 
-        // A matching changed letter is insufficient when the recovered word
-        // came from outside this insertion.
         assert!(!sink.publish(crate::host_document::minimal_edit("Zebra", "Vebra").unwrap()));
         assert_eq!(backend.pending_corrections().len(), 1);
-        // Confirmation is the commit boundary. A later recording snapshots
-        // the complete corrected name for ASR and postprocessing, never "x".
         backend
             .accept_pending_correction(&suggestions[1].id)
             .unwrap();
@@ -12705,9 +12215,6 @@ mod tests {
     async fn old_cli_completion_cannot_erase_an_accepted_physical_hold_press() {
         use crate::shared_types::{HotkeyMode, ShortcutBinding};
 
-        // Hold the interpreter while the public key entry and a CLI-style stop
-        // queue on separate threads. Mutex wake order is not a contract, so
-        // repeat the overlap and check every new press that was accepted.
         for iteration in 0..32 {
             let (backend, _) = backend();
             let backend = Arc::new(backend);
@@ -12756,8 +12263,6 @@ mod tests {
             })
             .await
             .unwrap();
-            // The key entry owns the FIFO dispatch gate and is waiting for the
-            // interpreter. Starting/stopping by another public entry is legal.
             tokio::time::sleep(std::time::Duration::from_millis(2)).await;
             let first = backend.start_dictation().await.unwrap();
             let stopping = tokio::spawn({
@@ -13679,7 +13184,6 @@ mod tests {
             committed
         );
 
-        // The composer can send the edited text immediately after dictation.
         backend
             .submit_less_computer("打开设置并截图".into())
             .await
@@ -13701,7 +13205,6 @@ mod tests {
             )
             .await
             .unwrap();
-        // Valid quiet PCM reaches ASR; an empty transcript is distinct from a missing microphone input.
         silent.feed_pcm(&[1u8, 0, 2, 0].repeat(800)).unwrap();
         assert_eq!(
             silent.finish().await.unwrap(),
@@ -13987,7 +13490,6 @@ mod tests {
             .start_selection_voice_capture(multimodal_id, Arc::new(FakeRecordingControl::default()))
             .await
             .unwrap();
-        // Multimodal finish needs Omni credentials; capture must not feed ASR.
         assert!(multimodal.finish().await.is_err());
         assert_eq!(transcription.pcm().len(), asr_pcm_before);
         assert_eq!(recorder.stop_count(), 2);
@@ -14016,8 +13518,6 @@ mod tests {
                 Box::pin(async move {
                     entered.add_permits(1);
                     gate.acquire().await.unwrap().forget();
-                    // Model a provider which still returns a buffered result
-                    // after abort. Core must suppress this late success.
                     Ok(crate::TranscriptOutput {
                         text: "late question".into(),
                         duration_ms: 10,
@@ -14392,10 +13892,6 @@ mod tests {
     #[tokio::test]
     async fn selection_voice_capture_uses_core_silence_policy_before_host_control() {
         let data_dir = TestDataDir::new("selection-voice-silence");
-        // Three voiced blocks establish speech; the later quiet block crosses
-        // the configured one-second threshold and must request exactly one
-        // host Stop. The fixture timestamps make this deterministic without a
-        // wall-clock sleep.
         let recorder = Arc::new(crate::testing::FixtureAudioRecorder::new(
             vec![[1u8, 0, 2, 0].repeat(800)],
             vec![(10, 0.1), (20, 0.1), (30, 0.1), (1_100, 0.0), (2_000, 0.0)],
@@ -14489,8 +13985,6 @@ mod tests {
             .unwrap();
     }
 
-    /// Dictation fixtures exercise the polish path, so they run with a configured
-    /// default LLM channel (`ark`). Unconfigured channels now run as Raw (issue #1032).
     fn llm_configured_credentials() -> Arc<crate::credentials::InMemoryCredentialStore> {
         Arc::new(
             crate::credentials::InMemoryCredentialStore::default().with_secret(
@@ -14585,7 +14079,6 @@ mod tests {
             let mut entry = history_session(id);
             entry.created_at = (start + chrono::Duration::minutes(offset_minutes)).to_rfc3339();
             entry.asr_provider = provider.map(Into::into);
-            // Fixed timestamps determine ordering. Age-based retention is tested separately.
             backend.append_history(entry, 0, None).unwrap();
         }
 
@@ -16210,8 +15703,6 @@ mod tests {
         assert!(next.asr.prompt.as_deref().is_some_and(|prompt| prompt.contains("codex")));
         assert!(!before.polish.hotwords.iter().any(|word| word == "codex"));
         assert!(!before.asr.prompt.as_deref().is_some_and(|prompt| prompt.contains("codex")));
-        // A second settled report against the same original insertion must
-        // not offer the already confirmed word again.
         assert!(!sink.publish(crate::host_document::minimal_edit("请使用 codx 完成任务", "请使用 codex 完成任务").unwrap()));
         assert!(backend.pending_corrections().is_empty());
     }
@@ -16672,8 +16163,6 @@ mod tests {
         let first = backend.start_dictation().await.unwrap();
         let mut cancelling = Box::pin(backend.cancel_dictation(Some(first)));
         assert!(futures_util::poll!(cancelling.as_mut()).is_pending());
-        // Run executor-owned native cleanup, but intentionally do not resume
-        // its caller. Releasing resources must not authorize a late Hide of B.
         let second = tokio::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
                 match backend.start_dictation().await {
@@ -16774,11 +16263,6 @@ mod tests {
             }
         }
 
-        // This fixture acknowledges device release before delaying observation;
-        // a legacy engine without that acknowledgement must retain capture ownership.
-        // Settings effects may synchronously wait for native hotkey registration.
-        // Leave executor workers available while stop waits on that native
-        // gate, so cancellation and a successor can make progress normally.
         let data_dir = TestDataDir::new("completed-callback-owner");
         let observation = Arc::new(FakeEditObservation::default());
         let host = Arc::new(FakeHost::default());
@@ -17269,7 +16753,6 @@ mod tests {
         assert!(!context.insertion.enabled);
         assert!(!context.insertion.streaming);
         assert!(context.uses_llm_polisher());
-        // Later instructions use the same output contract without another foreground handoff.
         let instruction = backend
             .start_dictation_with_options(DictationStartOptions {
                 insert_text: false,
@@ -18212,7 +17695,6 @@ mod tests {
             );
             assert!(backend.set_dictation_cloud_note(id, true).is_err());
             backend.shutdown().await.unwrap();
-            // Crash recovery may only remove recordings with an explicit cleanup marker.
             std::fs::create_dir_all(data_dir.join("cloud-note-cleanup")).unwrap();
             std::fs::write(data_dir.join("cloud-note-cleanup").join(id.to_string()), "").unwrap();
             let private_wav = data_dir.join("recordings").join(format!("{id}.wav"));
@@ -18227,9 +17709,6 @@ mod tests {
         }
     }
 
-    /// Android IME contract: the caret snapshot taken at start informs polish for
-    /// ordinary dictation, quick notes and cloud notes alike, yet the result carries
-    /// only the polished text and nothing on disk ever holds the snapshot.
     #[tokio::test]
     async fn cursor_context_informs_polish_for_every_target_but_is_never_persisted() {
         struct ContextRecordingPolisher(Arc<Mutex<Vec<Option<String>>>>);
@@ -18339,7 +17818,6 @@ mod tests {
                 leaked.is_empty(),
                 "{target}: cursor context persisted in {leaked:?}"
             );
-            // The scan is meaningful: what does get stored is readable the same way.
             let mut stored = Vec::new();
             files_containing(&data_dir, "polished words", &mut stored);
             assert_eq!(stored.is_empty(), target == "cloud_note", "{target}");
@@ -18543,9 +18021,6 @@ mod tests {
             Some("polished source".to_string()),
             1250,
         );
-        // FixedClock stamps history/activity; retain_with_policy still uses wall-clock
-        // Utc::now(). Keep the stamp within the last day so a 30-day retention window
-        // never prunes the just-written entry as the calendar advances.
         use chrono::Timelike;
         let stamp = (chrono::Utc::now() - chrono::Duration::days(1))
             .with_nanosecond(0)
@@ -18578,8 +18053,6 @@ mod tests {
         let mut preferences = backend.get_preferences();
         preferences.translation_target_language = "English".to_string();
         preferences.working_languages = vec!["简体中文".to_string()];
-        // This fixed-clock test checks snapshot persistence, not wall-clock retention.
-        // Retention is covered independently by history::tests.
         preferences.history_retention_days = 0;
         preferences.history_max_entries = Some(20);
         backend.set_preferences(preferences).unwrap();
@@ -18895,8 +18368,6 @@ mod tests {
         let mut prefs = backend.get_preferences();
         prefs.record_audio_for_debug = false;
         backend.set_preferences(prefs).unwrap();
-        // Configure the default LLM channel so the polish call is actually dispatched
-        // and fails; an unconfigured channel now runs as Raw (issue #1032).
         backend
             .set_credential(
                 CredentialKey::new(
@@ -18926,8 +18397,6 @@ mod tests {
 
     #[tokio::test]
     async fn unconfigured_llm_runs_as_raw_without_polish_failure() {
-        // Issue #1032: with no LLM API key the default Light mode must not dispatch
-        // polish (which would fail and record polishFailed); the dictation runs as Raw.
         let data_dir = std::env::temp_dir().join(format!(
             "openless-core-unconfigured-llm-history-{}",
             uuid::Uuid::new_v4().simple()
@@ -19337,7 +18806,6 @@ mod tests {
         assert_eq!(preserved[0].id, session_id.to_string());
         assert_eq!(preserved[0].raw_transcript, "draft before provider failure");
 
-        // Five is the smallest supported cap for ordinary dictation history.
         let mut preferences = backend.get_preferences();
         preferences.history_max_entries = Some(5);
         backend.set_preferences(preferences).unwrap();
@@ -19393,8 +18861,6 @@ mod tests {
         .unwrap();
         backend.activate_style_pack("builtin.raw").unwrap();
         backend.start().await.unwrap();
-        // Exercise the production backend progress validator, not the loose
-        // sink used by engine-only tests; Raw never enters the LLM stage.
         for _ in 0..2 {
             backend.start_dictation().await.unwrap();
             let result = backend
@@ -19520,7 +18986,6 @@ mod tests {
             .set_channel_enabled(ChannelKind::Llm, llm, false)
             .await
             .unwrap();
-        // A polishing style: with cloud ASR this start would be refused.
         backend.activate_style_pack("builtin.light").unwrap();
         backend.start().await.unwrap();
 
@@ -19565,8 +19030,6 @@ mod tests {
             .unwrap();
         let mut preferences = backend.get_preferences();
         preferences.active_llm_provider = llm.clone();
-        // Cloud ASR: with local recognition a disabled LLM means raw output
-        // instead (local_recognition_with_a_disabled_llm_dictates_raw_text).
         preferences.active_asr_provider = "volcengine".to_string();
         preferences.working_languages = vec!["简体中文".to_string()];
         preferences.translation_target_language = "English".to_string();
@@ -19589,8 +19052,6 @@ mod tests {
         let result = backend.stop_dictation().await.unwrap();
         assert_eq!(result.polished_text, "raw words");
 
-        // A late translation gesture may use only the start-time channel
-        // snapshot, not the channel the user enables during this recording.
         backend.start_dictation().await.unwrap();
         backend
             .set_channel_enabled(ChannelKind::Llm, llm.clone(), true)
@@ -19606,7 +19067,6 @@ mod tests {
         assert_eq!(error.code, BackendErrorCode::InvalidState);
         assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Idle);
 
-        // Unlike Raw, a normal polish route still rejects a disabled LLM.
         backend
             .set_channel_enabled(ChannelKind::Llm, llm, false)
             .await
@@ -20212,8 +19672,6 @@ mod tests {
             .unwrap()
             .forget();
         if ending == NativeInsertionEnd::Complete {
-            // Hold both the streamed prefix and the final reconciliation tail.
-            // An LLM final delta must not end feedback before either native write.
             for write_index in 0..if streaming { 2 } else { 1 } {
                 if write_index > 0 {
                     tokio::time::timeout(std::time::Duration::from_secs(2), started.acquire())
@@ -20273,9 +19731,6 @@ mod tests {
             tokio::task::yield_now().await;
         }
 
-        // The write represents a native, non-interruptible CGEvent/SendInput
-        // chunk. Cancelling may discard queued text but must not restore TIS or
-        // admit another voice session before this in-flight effect has drained.
         let mut cancel = std::pin::pin!(backend.cancel_dictation(Some(session_id)));
         assert!(futures_util::poll!(cancel.as_mut()).is_pending());
         assert_eq!(*actions.lock().unwrap(), vec!["write started"]);
@@ -20668,8 +20123,6 @@ mod tests {
             InsertOutcome::Inserted
         );
         let entries = log.lock().unwrap().clone();
-        // Partials may be coalesced or dropped at close, but the final text always comes last
-        // and never before an update that was already in flight.
         assert_eq!(entries.last().map(String::as_str), Some("finish:你好。"));
         assert!(entries[..entries.len() - 1]
             .iter()
@@ -20742,7 +20195,6 @@ mod tests {
         let mut context = DictationContext::default();
         context.insertion.composition_input = true;
         context.insertion.streaming = true;
-        // SendInput would otherwise allow streaming; composition must still win.
         context.insertion.windows_insertion_mode =
             crate::shared_types::WindowsInsertionMode::SendInput;
         context.polish.mode = crate::types::PolishMode::Formal;
@@ -20910,16 +20362,12 @@ mod tests {
         };
 
         let backend = make();
-        // First launch: marker missing -> play once and write back the major.
         assert!(backend.take_splash_playback("2"));
         assert_eq!(backend.get_preferences().splash_seen_version, "2");
-        // A restart within the same generation doesn't replay.
         assert!(!backend.take_splash_playback("2"));
 
-        // Simulated process restart: the marker was read back from preferences.json.
         let reopened = make();
         assert!(!reopened.take_splash_playback("2"));
-        // A new major generation: plays the new PV once, then settles the same way.
         assert!(reopened.take_splash_playback("3"));
         assert!(!reopened.take_splash_playback("3"));
         assert_eq!(reopened.get_preferences().splash_seen_version, "3");
@@ -21168,8 +20616,6 @@ mod tests {
             insert_text: false,
             ..DictationStartOptions::default()
         }));
-        // Drive the starter until the provisional recording draft is written and
-        // the delayed engine is waiting inside start().
         let wait_entered = entered.notified();
         tokio::pin!(wait_entered);
         tokio::select! {
@@ -21187,8 +20633,6 @@ mod tests {
             "undecided startup must persist a provisional recording draft"
         );
 
-        // Shutdown settles provisional drafts immediately; the abandoned starter
-        // must still observe Cancelled without leaving a recording row behind.
         backend.shutdown().await.unwrap();
         release.add_permits(1);
         let error = starting.await.unwrap_err();
@@ -21939,10 +21383,6 @@ mod tests {
                         Some(stopping) => stopping.await,
                         None => backend.stop_dictation().await,
                     };
-                    // 录音流的 `stop()` 失败（蓝牙麦掉线、PipeWire 节点被挂起）不再
-                    // 中止这次听写：已经流进 ASR 的音频要照常转写并插入。断言因此
-                    // 与成功路径一致 —— 差别只剩「有没有打过那条 warn」，行为对
-                    // 用户不该有区别。
                     let result = result.unwrap();
                     assert_eq!(result.session_id, session_id);
                     assert_eq!(result.polished_text, "captured prefix");
@@ -22051,13 +21491,9 @@ mod tests {
             BackendErrorCode::Busy
         );
         if drop_start {
-            // Cancellation still owns the shared preparation even if the IPC
-            // caller disappears; dropping its response cannot abandon TIS.
             drop(starting.take());
         }
         preparing.add_permits(1);
-        // The late starter and explicit cancel both reach the same prepared
-        // session. Exactly one restores it; the other must join that cleanup.
         if let Some(starting) = starting.as_mut() {
             assert!(futures_util::poll!(starting.as_mut()).is_pending());
         }
@@ -22117,9 +21553,6 @@ mod tests {
         .unwrap();
         backend.start().await.unwrap();
 
-        // Poll the public requests explicitly: the old stop has already seen
-        // Starting, but cannot resume until after cancellation and replacement.
-        // This fixes the interleaving without relying on scheduler timing.
         let mut first_start = std::pin::pin!(backend.start_dictation());
         assert!(futures_util::poll!(first_start.as_mut()).is_pending());
         let first_session = backend.snapshot().dictation.session_id.unwrap();
@@ -22130,9 +21563,6 @@ mod tests {
             backend.start_dictation().await.unwrap_err().code,
             BackendErrorCode::Busy
         );
-        // Native startup still owns resources after logical cancellation. Let
-        // it clean up before B starts, while deliberately not polling A's old
-        // stop request: that request must remain bound to A after B is ready.
         release.notify_one();
         assert_eq!(
             first_start.await.unwrap_err().code,
@@ -22143,8 +21573,6 @@ mod tests {
         assert!(futures_util::poll!(second_start.as_mut()).is_pending());
         let second_session = backend.snapshot().dictation.session_id.unwrap();
         assert_ne!(first_session, second_session);
-        // Owned startup may not have polled the engine yet. Keep the permit
-        // instead of sending a broadcast which only wakes existing waiters.
         release.notify_one();
         assert_eq!(second_start.await.unwrap(), second_session);
 
@@ -22267,8 +21695,6 @@ mod tests {
             let at = std::time::Instant::now();
             let mut press = std::pin::pin!(backend
                 .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed { press_id: 1, at }));
-            // Poll the real public API until it waits. A companion key arrives
-            // before the grace expires, so even native startup must stay idle.
             assert!(futures_util::poll!(press.as_mut()).is_pending());
             assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Idle);
             assert!(engine.actions().is_empty());
@@ -22285,7 +21711,6 @@ mod tests {
             assert_eq!(press.await.unwrap(), CliDispatchOutcome::Noop);
             assert!(engine.actions().is_empty());
 
-            // A later chord without a companion remains a working trigger.
             assert!(matches!(
                 backend
                     .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Pressed {
@@ -22315,8 +21740,6 @@ mod tests {
         backend.start().await.unwrap();
         let mut preferences = backend.get_preferences();
         preferences.hotkey.mode = crate::shared_types::HotkeyMode::Hold;
-        // An explicit combo has no modifier-only ambiguity, so this test
-        // isolates the start/Combined race instead of waiting for grace.
         preferences.dictation_hotkey = crate::shared_types::ShortcutBinding {
             primary: "F9".into(),
             modifiers: vec!["ctrl".into()],
@@ -22335,8 +21758,6 @@ mod tests {
         });
         entered.notified().await;
 
-        // Combined bypasses the serialized Pressed/Released gate. The stable
-        // press id lets it cancel only the session opened by this physical key.
         assert_eq!(
             backend
                 .dispatch_dictation_hotkey_edge(DictationHotkeyEdge::Combined {
@@ -22561,7 +21982,6 @@ mod tests {
             deps,
         )
         .unwrap();
-        // This fixture exercises local admission only; do not start the network sync worker.
         backend.state.write().unwrap().running = true;
         TestBackend {
             backend,
@@ -22589,7 +22009,7 @@ mod tests {
         backend.begin_less_computer_capture(owner).unwrap();
         let gate = crate::cloud_sync_e2ee_store::gate::open_for_data_dir(backend._data_dir.path())
             .unwrap();
-        drop(gate.begin_mutation().unwrap()); // model an interrupted save that requires reconciliation
+        drop(gate.begin_mutation().unwrap());
         let before = std::fs::read(
             backend
                 ._data_dir

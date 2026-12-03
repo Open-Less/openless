@@ -3,8 +3,6 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 
-// Validate each runtime method's complete ABI before invoking it. A return
-// destination belongs only to the current activation; never enumerate apps.
 static BOOL OLMethodMatches(id object, SEL selector, const char *result,
                             const char *argument) {
   if (!object) return NO;
@@ -71,7 +69,6 @@ OLHostApplicationReturnTarget *OLHostApplicationCaptureReturnTarget(NSString *ex
     }
     id destinations = ((id (*)(id, SEL))objc_msgSend)(action, destinationsSelector);
     if (![destinations isKindOfClass:NSArray.class]) return target;
-    // An unknown host cannot be resolved by arbitrarily choosing a destination.
     if (!expectedBundleID && [destinations count] != 1) {
       NSLog(@"OPENLESS_HOST_RETURN capture ambiguous-destinations count=%lu", (unsigned long)[destinations count]);
       return nil;
@@ -112,7 +109,6 @@ BOOL OLHostApplicationReturn(OLHostApplicationReturnTarget *target) {
         if (accepted) return YES;
       }
     }
-    // Use only the exact host captured for this request, never an app list.
     Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
     SEL workspaceSelector = NSSelectorFromString(@"defaultWorkspace");
     SEL openSelector = NSSelectorFromString(@"openApplicationWithBundleID:");

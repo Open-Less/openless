@@ -1,4 +1,3 @@
-//! Native window behavior, kept out of the shared capsule painter.
 use eframe::egui;
 
 pub fn configure_early() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -86,7 +85,6 @@ unsafe extern "system" fn keep_overlay_style(
         },
     };
     if message == WM_STYLECHANGING && wparam.0 as i32 == GWL_EXSTYLE.0 {
-        // Winit rewrites extended styles on show/passthrough changes; retain the overlay contract.
         let styles = &mut *(lparam.0 as *mut STYLESTRUCT);
         styles.styleNew =
             (styles.styleNew | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
@@ -137,9 +135,6 @@ mod macos {
     ) -> *mut AnyObject {
         let init = INITIALIZERS.get().expect("window initializer installed");
         let original = (&*window).class();
-        // Winit 0.30's allocated subclass has no ivars. Convert before either
-        // NSWindow initialization or KVO registration, preserving AppKit's
-        // internal observers and the delegate's effectiveAppearance observer.
         if original.name() == "WinitWindow"
             && original.instance_size() == NSWindow::class().instance_size()
             && original.instance_size() >= init.panel_class.instance_size()
@@ -180,8 +175,6 @@ mod macos {
                     panel_class: builder.register(),
                 })
                 .map_err(|_| "native panel initializer already installed")?;
-            // Only the disposable helper uses this temporary hook. It is
-            // removed as soon as eframe supplies the initialized native view.
             window.set_implementation(std::mem::transmute::<InitWindow, Imp>(init_window));
         }
         Ok(())
@@ -227,7 +220,6 @@ mod macos {
     }
 }
 
-/// The system "reduce motion" setting, as WebView's `prefers-reduced-motion`.
 pub fn reduce_motion() -> bool {
     #[cfg(target_os = "macos")]
     return macos::reduce_motion();
@@ -267,7 +259,6 @@ pub fn place(window: &winit::window::Window, bounds: [i32; 4]) {
     ));
 }
 
-/// Re-evaluate native screen coordinates even when the window currently ignores the mouse.
 pub fn update_input_regions(window: &winit::window::Window, regions: &[egui::Rect], pixels_per_point: f32) {
     #[cfg(target_os = "macos")]
     unsafe {

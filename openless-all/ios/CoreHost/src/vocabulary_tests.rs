@@ -7,7 +7,6 @@ fn source_and_search_are_filtered_before_total_and_pagination() {
     let dir = tempfile::tempdir().unwrap();
     let (handle, context) = open_at(dir.path(), false, Arc::new(credentials::MemoryVault::default()));
     let owner = host(handle).unwrap();
-    // More than one page; source interleaving must not produce sparse pages.
     for index in 0..105 {
         owner.backend.add_vocabulary_if_absent(format!("Example learned {index}"), Some(LEARNED_VOCAB_NOTE.into())).unwrap();
         owner.backend.add_vocabulary_if_absent(format!("Example manual {index}"), None).unwrap();

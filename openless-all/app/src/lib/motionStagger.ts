@@ -1,7 +1,4 @@
-/**
- * Stagger timing helper: items follow `stepMs` apart up to `maxItems` (default 8),
- * then the remaining items enter together at the capped delay.
- */
+/** Compute stagger delay in ms, capped after maxItems. */
 export function staggerDelayMs(
   index: number,
   stepMs = 30,

@@ -1,7 +1,6 @@
 import Foundation
 
 public enum KeyboardSizing {
-  // Key rows and toolbar dimensions are independent of the system safe area.
   public static let defaultBodyHeight = 208.0
   public static let singleKeyboardBodyHeight = 208.0
   public static let scaleRange = 0.9...1.2
@@ -15,8 +14,6 @@ public enum KeyboardSizing {
   }
 }
 
-/// Keyboard-only preference. Keep it independent of host preferences so a
-/// delayed host settings snapshot cannot overwrite the user's latest style.
 public enum KeyboardStyleSelection {
   public static let key = "ol.keyboard.selectedStyleID"
   public static func load(from defaults: UserDefaults = .standard) -> String? {
@@ -33,8 +30,6 @@ public enum KeyboardStyleSelection {
 }
 
 public enum VoiceWaveform {
-  /// Convert real RMS to a speech-visible range. Below -55 dB remains silence;
-  /// there is no synthetic oscillation when microphone samples are absent.
   public static func amplitude(rms: Float) -> Double {
     guard rms.isFinite, rms > 0 else { return 0 }
     let decibels = 20 * log10(Double(min(1, rms)))

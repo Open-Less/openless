@@ -49,7 +49,6 @@ fn renamed_removed_disabled_and_reused_identity_cannot_export() {
     let b = backend(dir.path());
     let entry = b.add_vocabulary("原词".into(), None).unwrap();
     confirm(&b, dir.path(), &entry, 0).unwrap();
-    // Fingerprint mismatch is fail closed even if a caller missed a hook.
     b.update_vocabulary_phrase(&entry.id, "新词".into())
         .unwrap();
     assert_eq!(snapshot(&b, dir.path())["entries"], json!([]));
@@ -136,7 +135,6 @@ fn proposals_are_real_core_corrections_deduped_and_acceptance_is_explicit() {
 fn interrupted_or_failed_metadata_writes_never_infer_confirmation() {
     let dir = tempfile::tempdir().unwrap();
     let b = backend(dir.path());
-    // A crash after Core acceptance/manual add but before metadata rename.
     let entry = b
         .add_learned_vocabulary("崩溃后词条".into())
         .unwrap()
@@ -147,8 +145,6 @@ fn interrupted_or_failed_metadata_writes_never_infer_confirmation() {
     )
     .unwrap();
     assert_eq!(snapshot(&b, dir.path())["entries"], json!([]));
-    // Existing target directory forces atomic rename failure, without relying
-    // on permissions (which privileged test processes could bypass).
     fs::create_dir(dir.path().join(FILE)).unwrap();
     assert!(confirm(&b, dir.path(), &entry, 0).is_err());
     fs::remove_dir(dir.path().join(FILE)).unwrap();

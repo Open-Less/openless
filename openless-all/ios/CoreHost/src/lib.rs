@@ -1,5 +1,4 @@
-//! The iOS host owns only native adapters and executor/FFI lifetime.
-//! Session, cancellation, history and insertion orchestration remain in Core.
+//! iOS host owning native adapters and executor/FFI lifetime.
 use futures_util::future::BoxFuture;
 use openless_core::credentials::{ChannelKind, ChannelMutation, ProviderSlot};
 use openless_core::provider_registry::{
@@ -92,8 +91,6 @@ struct Broker {
 }
 impl Broker {
     fn emit(&self, value: Value) {
-        // Copy the callbacks under lock; native callback must never run while
-        // holding a lock that can be reentered by a reply/feed call.
         let callback = *self.callbacks.lock().unwrap();
         if let Some(callback) = callback {
             if let Ok(data) = serde_json::to_vec(&value) {
@@ -180,7 +177,6 @@ impl AudioRecorder for NativeRecorder {
         let broker = self.0.clone();
         let directory = self.1.clone();
         Box::pin(async move {
-            // Archiving is optional: storage failures must not disable typing or ASR.
             let archive = context.recording.archive_enabled
                 .then(|| recordings::WavArchive::create(&directory, id).ok()).flatten();
             broker.captures.lock().unwrap().insert(
@@ -209,7 +205,6 @@ impl ActiveRecording for Recording {
     }
     fn stop(self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
         Box::pin(async move {
-            // Swift stops the hardware, then drains already captured chunks.
             let result = self
                 .broker
                 .request("captureStop", self.id, Value::Null)
@@ -541,8 +536,6 @@ fn create_with_marketplace(
             "absolute data directory required",
         ));
     }
-    // Register the durable write gate before opening stores or applying startup
-    // preferences. Reopened roots must not be mistaken for an unowned restore.
     let _write_gate = openless_core::cloud_sync_e2ee_store::gate::open_for_data_dir(&config.data_dir)
         .map_err(|failure| error(BackendErrorCode::InvalidState, &failure.to_string()))?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -589,16 +582,12 @@ fn create_with_marketplace(
         .map_err(|_| error(BackendErrorCode::Persistence, "data directory is unavailable"))?;
     let mut prefs: UserPreferences = repos.preferences.get();
     if !has_saved_preferences {
-        // Entering developer mode does not opt the user into an unconfigured
-        // LLM. Later explicit choices remain untouched on every reload.
         prefs.default_mode = PolishMode::Raw;
         prefs.active_style_pack_id = "builtin.raw".into();
         prefs.pipeline_mode = openless_core::shared_types::PipelineMode::Traditional;
         prefs.multimodal_pipeline_enabled = false;
     }
     if !config.developer_mode {
-        // Core reconciles disabled selections to another enabled style. Keep
-        // ordinary mode raw even when this data root was used by a developer.
         if !repos.style_packs.get("builtin.raw")?.enabled {
             repos.style_packs.set_enabled("builtin.raw", true)?;
         }
@@ -608,8 +597,6 @@ fn create_with_marketplace(
         prefs.pipeline_mode = openless_core::shared_types::PipelineMode::Traditional;
         prefs.multimodal_pipeline_enabled = false;
     }
-    // iOS never streams insertion or performs desktop hardware side effects.
-    // Do not overwrite developer channel/style/pipeline choices on reload.
     prefs.streaming_insert = false;
     prefs.streaming_insert_save_clipboard = false;
     prefs.stable_transcription_enabled = false;
@@ -667,7 +654,6 @@ fn create_with_marketplace(
         Arc::new(control_tests::ModelListFixture),
     );
     deps.services.provider = Arc::new(provider_service.with_native_transcription(transcription.clone()));
-    // Constructing the public marketplace service performs no request.
     deps.marketplace_config = Some(marketplace);
     deps.services.configure_auxiliary_runtime(polisher.clone(), transcription);
     deps.selection_runtime = Some(Arc::new(selection::SuppliedTextRuntime));
@@ -690,7 +676,6 @@ fn create_with_marketplace(
     };
     let backend = Arc::new(OpenLessBackend::new_with_repositories(config, deps, repos)?);
     runtime.block_on(backend.start())?;
-    // Before publishing the Host handle; never scan an active capture.
     match recording_maintenance::at_startup(&backend, &recordings_directory) {
         Ok(report) if !report.recovered.is_empty() || !report.quarantined.is_empty()
             || !report.removed.is_empty() || !report.rejected.is_empty() =>

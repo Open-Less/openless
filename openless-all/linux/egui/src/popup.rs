@@ -1,8 +1,4 @@
-//! Native popup process protocol and lifecycle management.
-//!
-//! The egui frame must never own or wait for a child process.  [`PopupSupervisor`]
-//! moves the child, its pipes and all waiting into Tokio tasks and exposes only
-//! non-blocking `try_*` methods to the UI thread.
+//! Native popup process protocol and non-blocking lifecycle management.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -24,7 +20,6 @@ pub const MAX_JSONL_LINE_BYTES: usize = 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PopupKind {
-    /// 选区助手面板：提问对话 + 润色结果编辑（合并后唯一的选区弹窗）。
     Qa,
     Capsule,
 }
@@ -47,14 +42,9 @@ pub struct PopupChatMessage {
 }
 
 /// Messages written by the Linux host to a popup's stdin.
-///
-/// Every variant is independently versioned and ordered.  This deliberately
-/// avoids an unversioned outer envelope that can accidentally be discarded by
-/// a future enum deserializer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostToPopup {
-    /// 润色结果：送进**选区助手面板**的「润色结果」模式（不再有独立预览窗口）。
     PolishPreview {
         version: u16,
         session_id: String,
@@ -74,16 +64,12 @@ pub enum HostToPopup {
         streaming_answer: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
-        /// 「编辑指令」勾选框状态（Core `QaSnapshot.edit_instruction_mode`）。
         #[serde(default)]
         edit_instruction_mode: bool,
-        /// 预览可用：底部出现「预览并确认插入」。
         #[serde(default)]
         edit_apply_available: bool,
-        /// 可一键回退：额外出现「保留上一版本」。
         #[serde(default)]
         edit_revert_available: bool,
-        /// 固定（不自动关闭）。Tauri `qa.pinTooltip` / `qa.unpinTooltip`。
         #[serde(default)]
         pinned: bool,
         /// GitHub 登录名，用于 `https://github.com/{login}.png` 头像。
@@ -103,15 +89,11 @@ pub enum HostToPopup {
         transcript_font_size: u8,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         audio_level: Option<f32>,
-        /// 正在翻译：药丸上方显示「正在翻译」徽章（Tauri `capsule.translating`）。
         #[serde(default)]
         translation_active: bool,
-        /// 胶囊样式：`siri` / `classic` / `typeless`（Tauri `capsuleStyle`）。
+        /// 胶囊样式：`siri` / `classic` / `typeless`。
         #[serde(default)]
         style: String,
-        /// 「要记住这个词吗？」卡片：非空时胶囊窗改画确认卡（Tauri
-        /// `VocabSuggestionCard`）。音频会话已经结束时也会发（phase 为空），
-        /// 因为这张卡只在**没有**会话时出现。
         #[serde(default)]
         suggestions: Vec<CapsuleSuggestion>,
     },
@@ -131,10 +113,7 @@ pub enum HostToPopup {
         session_id: String,
         sequence: u64,
     },
-    /// 本地热键匹配所需的配置（见 `crate::local_hotkeys` 的模块文档）。
-    ///
-    /// 面板有焦点时 fcitx5 收不到按键，所以面板自己按这份配置匹配，命中后
-    /// 用 [`PopupToHost::Hotkey`] 报回宿主。
+    /// 本地热键匹配所需的配置。
     Hotkeys {
         version: u16,
         session_id: String,
@@ -149,8 +128,6 @@ pub enum HostToPopup {
 }
 
 impl HostToPopup {
-    /// 宿主是弹窗序列号的唯一所有者：窗口动作与失败可能在**没有新 Core 事件**时
-    /// 发生，只有递增序号才能让弹窗接受新的快照（同序号会被当成旧消息丢弃）。
     pub fn set_sequence(&mut self, value: u64) {
         match self {
             Self::PolishPreview { sequence, .. }
@@ -201,12 +178,9 @@ impl HostToPopup {
 
     pub fn content_kind(&self) -> Option<PopupKind> {
         match self {
-            // 润色结果现在由选区助手面板承载。
             Self::PolishPreview { .. } => Some(PopupKind::Qa),
             Self::QaSnapshot { .. } => Some(PopupKind::Qa),
             Self::Capsule { .. } | Self::References { .. } => Some(PopupKind::Capsule),
-            // 配置不属于任何一种面板内容，
-            // 不能拿它当“这个帧是给谁的”。
             Self::Hotkeys { .. } => None,
             Self::Hide { .. } | Self::Shutdown { .. } => None,
         }
@@ -223,22 +197,18 @@ pub enum PopupToHost {
         sequence: u64,
         kind: PopupKind,
     },
-    /// 本面板内命中的热键（面板有焦点时 fcitx5 收不到按键）。
     Hotkey {
         version: u16,
         session_id: String,
         sequence: u64,
         edge: crate::LocalHotkeyEdge,
     },
-    /// 确认用编辑后的文本替换选区（由选区助手面板发出）。
     ConfirmPolish {
         version: u16,
         session_id: String,
         sequence: u64,
         text: String,
     },
-    /// 卡片上的一次「记住 / 不用」（Tauri `acceptPendingCorrection` /
-    /// `rejectPendingCorrection`）。`id` 是 Core 给的候选 id。
     VocabSuggestion {
         version: u16,
         session_id: String,
@@ -246,7 +216,6 @@ pub enum PopupToHost {
         id: String,
         accept: bool,
     },
-    /// 取消本次润色（由选区助手面板发出）。
     CancelPolish {
         version: u16,
         session_id: String,
@@ -273,39 +242,33 @@ pub enum PopupToHost {
         session_id: String,
         sequence: u64,
     },
-    /// 胶囊上的 ✕：放弃这次听写（Tauri `cancelDictation`）。
     CancelDictation {
         version: u16,
         session_id: String,
         sequence: u64,
     },
-    /// 胶囊上的 ✓：结束录音并落字（Tauri `stopDictation`）。
     StopDictation {
         version: u16,
         session_id: String,
         sequence: u64,
     },
-    /// 划词追问头部图钉：固定后宿主不再自动收起（Tauri `qa.pinTooltip`）。
     SetPinned {
         version: u16,
         session_id: String,
         sequence: u64,
         pinned: bool,
     },
-    /// 输入组左下角「编辑指令」勾选框。
     SetEditInstructionMode {
         version: u16,
         session_id: String,
         sequence: u64,
         enabled: bool,
     },
-    /// 「预览并确认插入」：把编辑结果写回选区（Tauri `qa.editApplyReplace`）。
     ApplyEdit {
         version: u16,
         session_id: String,
         sequence: u64,
     },
-    /// 「保留上一版本」：回退这一轮的编辑预览（Tauri `qa.editRevertPrevious`）。
     RevertEdit {
         version: u16,
         session_id: String,
@@ -378,8 +341,6 @@ impl PopupToHost {
         match self {
             Self::Ready { kind, .. } => *kind,
             Self::ConfirmPolish { .. } | Self::CancelPolish { .. } => PopupKind::Qa,
-            // 本地热键边沿只由接受键盘的面板发出；`kind()` 的调用方（宿主）
-            // 已先按发消息的面板分支处理，这里给 Qa 只是让类型上有个确定值。
             Self::Hotkey { .. } => PopupKind::Qa,
             Self::SubmitQa { .. }
             | Self::ToggleQaRecording { .. }
@@ -513,7 +474,6 @@ pub fn write_jsonl<T: Serialize>(writer: &mut impl Write, value: &T) -> Result<(
         .map_err(|error| ProtocolError::new(ProtocolErrorKind::Io, error.to_string()))
 }
 
-/// Read one complete, bounded JSONL frame.
 pub fn read_jsonl<T>(reader: &mut impl BufRead) -> Result<T, ProtocolError>
 where
     T: DeserializeOwned + VersionedMessage,
@@ -672,7 +632,6 @@ pub struct QaPopupState {
     pub streaming_answer: String,
     pub error: Option<String>,
     pub edit_instruction_mode: bool,
-    /// 润色结果模式：Some = 正在编辑润色结果（替代原来的独立预览窗口）。
     pub polish: Option<QaPolishState>,
     pub edit_apply_available: bool,
     pub edit_revert_available: bool,
@@ -698,8 +657,6 @@ pub struct CapsulePopupState {
     pub translation_active: bool,
     /// 胶囊样式（`siri` / `classic` / `typeless`）。
     pub style: String,
-    /// 「要记住这个词吗？」卡片的内容（Tauri `PendingCorrection`）。非空时整窗只画
-    /// 这张卡 —— 它就是「确认式词库学习」的确认入口，没有它自动学词永远不会落库。
     pub suggestions: Vec<CapsuleSuggestion>,
 }
 
@@ -722,14 +679,10 @@ impl Default for CapsulePopupState {
     }
 }
 
-/// 卡片上的一行：用户手改出来的「错误写法 → 想要的写法」（Core
-/// `PendingCorrection`，只在这里展示，不落库；接受才写进词库）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CapsuleSuggestion {
     pub id: String,
-    /// 手改前的写法，只用于让用户看清改了什么。
     pub pattern: String,
-    /// 用户最终想要的写法 —— 点「记住」后进词库的是它。
     pub replacement: String,
 }
 
@@ -741,7 +694,6 @@ pub struct PopupState {
     pub shutdown_requested: bool,
     pub qa: QaPopupState,
     pub capsule: CapsulePopupState,
-    /// 宿主下发的本地热键配置；没有它就不做本地匹配。
     pub hotkeys: Option<openless_core::HotkeyRuntimeTarget>,
     retired_sessions: HashSet<String>,
 }
@@ -757,8 +709,6 @@ impl PopupState {
     /// Apply a host event while rejecting late messages from an old session or
     /// duplicate/out-of-order sequence numbers.
     pub fn apply(&mut self, message: HostToPopup) -> ApplyOutcome {
-        // 热键配置不是“会话内容”：它不推进会话、不参与序号排序（宿主可能在面板
-        // 刚重连、还没收到第一条内容帧时先发它），所以在这里提前收下就返回。
         if let HostToPopup::Hotkeys { bindings, .. } = message {
             self.hotkeys = Some(*bindings);
             return ApplyOutcome::Applied;
@@ -793,7 +743,6 @@ impl PopupState {
         self.last_sequence = sequence;
         match message {
             HostToPopup::PolishPreview { text, source, .. } => {
-                // 润色结果落到选区助手面板的「润色结果」模式。
                 self.qa.polish = Some(QaPolishState { text, source });
                 self.visible = true;
             }
@@ -864,16 +813,13 @@ impl PopupState {
                 self.shutdown_requested = true;
                 return ApplyOutcome::Shutdown;
             }
-            // 上面已提前收下：热键配置不参与会话与序号排序。
             HostToPopup::Hotkeys { .. } => {}
         }
         ApplyOutcome::Applied
     }
 }
 
-/// Blocking popup-side protocol driver, intended to run on the popup's stdin
-/// reader thread. UI mutation must be forwarded by `on_message` to the popup
-/// frame through a channel.
+/// Blocking popup-side stdin protocol driver; forwards events via `on_message`.
 pub fn run_popup(
     reader: &mut impl BufRead,
     mut on_message: impl FnMut(HostToPopup),
@@ -912,10 +858,7 @@ enum SupervisorCommand {
     Shutdown,
 }
 
-/// Whether this popup must be pushed onto X11 (XWayland counts).
-///
-/// The capsule may use X11 only in a native X11 session. A Wayland session must
-/// never be routed through XWayland, even when DISPLAY is present.
+/// Returns whether this popup must use X11 (only for the capsule in a native X11 session).
 pub fn force_x11_for(
     kind: PopupKind,
     display: Option<&str>,
@@ -926,7 +869,6 @@ pub fn force_x11_for(
         && display.is_some_and(|value| !value.trim().is_empty())
 }
 
-/// Build the popup child command, including the backend choice above.
 pub fn popup_command(
     executable: impl AsRef<Path>,
     kind: PopupKind,
@@ -942,9 +884,6 @@ pub fn popup_command(
     } else if kind == PopupKind::Capsule
         && crate::popup_layer::wayland_display_available(wayland_display)
     {
-        // Pin the Wayland backend explicitly, even if the parent environment
-        // contains an X11 test override. Without layer-shell, use native
-        // xdg-shell and accept compositor-managed placement.
         command.env(
             crate::popup_layer::CAPSULE_PATH_ENV,
             if layer_shell { "layer" } else { "plain" },
@@ -980,7 +919,6 @@ impl PopupSupervisor {
         )
     }
 
-    /// Low-level construction seam used by tests and alternative launchers.
     pub fn spawn_command(runtime: &Handle, mut command: Command) -> Self {
         let (command_tx, command_rx) = tokio_mpsc::channel(64);
         let (event_tx, event_rx) = mpsc::sync_channel(256);
@@ -1003,7 +941,6 @@ impl PopupSupervisor {
         }
     }
 
-    /// Queue a message without ever waiting in an egui frame.
     pub fn try_send(&self, message: HostToPopup) -> Result<(), PopupSendError> {
         match self.commands.try_send(SupervisorCommand::Send(message)) {
             Ok(()) => Ok(()),
@@ -1012,7 +949,6 @@ impl PopupSupervisor {
         }
     }
 
-    /// Poll one child event without blocking the egui frame.
     pub fn try_recv(&self) -> Result<PopupSupervisorEvent, mpsc::TryRecvError> {
         self.events.try_recv()
     }
@@ -1258,14 +1194,11 @@ mod tests {
         assert!(force_x11_for(PopupKind::Capsule, Some(":0"), None));
         assert!(!force_x11_for(PopupKind::Capsule, None, None));
         assert!(!force_x11_for(PopupKind::Capsule, Some("  "), None));
-        // DISPLAY can be XWayland: never switch away from native Wayland.
         assert!(!force_x11_for(
             PopupKind::Capsule,
             Some(":0"),
             Some("wayland-0")
         ));
-        // The panels take keyboard input, so they keep their Wayland windows
-        // （选区助手面板现在也承担润色结果，同样是键盘输入的窗口）。
         assert!(!force_x11_for(PopupKind::Qa, Some(":0"), None));
     }
 
@@ -1298,9 +1231,6 @@ mod tests {
         assert_eq!(args, vec!["--openless-egui-popup", "--capsule"]);
     }
 
-    /// A Wayland session with XWayland installed remains a native Wayland app: the
-    /// capsule keeps the session's own Wayland display and only gets the layer-shell
-    /// path hint.
     #[test]
     fn capsule_command_stays_on_native_wayland_when_layer_shell_is_available() {
         let command = popup_command(
@@ -1311,8 +1241,6 @@ mod tests {
             true,
         );
         let envs: Vec<_> = command.as_std().get_envs().collect();
-        // `env_remove` would still show up here (with a `None` value), so "no entry at
-        // all" is what proves the child inherits the session's Wayland display.
         assert!(
             !envs
                 .iter()
@@ -1371,7 +1299,6 @@ mod tests {
         let mut state = PopupState::default();
         assert_eq!(state.apply(message), ApplyOutcome::Applied);
         assert!(state.hotkeys.is_some());
-        // 配置不是会话内容：后面的内容帧序号照常从 1 开始被采纳。
         assert_eq!(state.session_id, None);
         assert_eq!(state.last_sequence, 0);
         let mut content = polish_preview("x".to_owned());
@@ -1436,7 +1363,6 @@ mod tests {
         assert!(state.qa.pinned);
         assert_eq!(state.qa.viewer_login, "octocat");
 
-        // 老宿主（协议 v2）没有这些字段时保持默认值，而不是解析失败。
         let legacy = r#"{"type":"qa_snapshot","version":2,"session_id":"qa","sequence":12,"phase":"IDLE","messages":[],"streaming_answer":""}"#;
         let legacy: HostToPopup = serde_json::from_str(legacy).expect("legacy snapshot");
         let mut state = PopupState::default();
@@ -1468,9 +1394,7 @@ mod tests {
         assert_eq!(state.apply(message), ApplyOutcome::Applied);
         assert_eq!(state.capsule.suggestions.len(), 1);
         assert_eq!(state.capsule.suggestions[0].replacement, "bananas");
-        // 卡片与听写会话无关：消息不带会话 id 也要能落地。
         assert!(state.capsule.phase.is_empty());
-        // 决策消息归胶囊窗，宿主按它回写词库。
         let decision = PopupToHost::VocabSuggestion {
             version: POPUP_PROTOCOL_VERSION,
             session_id: String::new(),
@@ -1482,7 +1406,6 @@ mod tests {
         assert_eq!(decision.version(), POPUP_PROTOCOL_VERSION);
     }
 
-    /// 老宿主（协议 v2）不带 `suggestions` 时按空卡片解析，不能报错。
     #[test]
     fn a_capsule_without_suggestions_still_parses() {
         let legacy =
@@ -1521,7 +1444,6 @@ mod tests {
 
     #[test]
     fn a_legacy_capsule_frame_without_a_style_still_applies() {
-        // 协议 v4 的帧没有 style 字段：必须按默认（siri）应用，而不是整帧丢弃。
         let legacy = r#"{"type":"capsule","version":4,"session_id":"dictation","sequence":7,"phase":"Recording","text":"","audio_level":0.3,"translation_active":false}"#;
         let legacy: HostToPopup = serde_json::from_str(legacy).expect("legacy capsule frame");
         let mut state = PopupState::default();
@@ -1558,9 +1480,7 @@ mod tests {
             assert_eq!(message.kind(), PopupKind::Qa);
             let mut guard = PopupActionGuard::default();
             assert!(guard.accept(PopupKind::Qa, &message, "qa"));
-            // 同一个 sequence 不能重复执行。
             assert!(!guard.accept(PopupKind::Qa, &message, "qa"));
-            // 其它弹窗进程的同一 sequence 不受影响（各自独立）。
             let mut capsule = PopupActionGuard::default();
             assert!(!capsule.accept(PopupKind::Capsule, &message, "qa"));
         }
@@ -1708,8 +1628,6 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_ends_the_popup_process_so_nothing_is_left_on_screen() {
-        // 自动收起（听写终态 2 秒/取消立即）靠的是结束弹窗进程：胶囊的
-        // layer surface 只能随进程销毁，进程留着就会有一颗药丸永远贴屏。
         let mut command = Command::new("/bin/sh");
         command.arg("-c").arg("sleep 30");
         let supervisor = PopupSupervisor::spawn_command(&Handle::current(), command);

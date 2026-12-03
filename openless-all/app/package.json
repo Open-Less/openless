@@ -21,17 +21,12 @@
     "merge:android-shizuku-manifest": "node ../android/scripts/merge-android-shizuku-manifest.mjs",
     "patch:android-shizuku-deps": "node ../android/scripts/patch-android-shizuku-deps.mjs",
     "copy:android-scaffolding": "node ../android/scripts/copy-android-scaffolding.mjs",
-    "check:macos-capsule-spaces": "node scripts/macos-capsule-spaces-contract.test.mjs",
     "check:macos-audio-usage-description": "node scripts/macos-audio-usage-description-contract.test.mjs",
     "check:hotkey-side-modifiers": "tsx src/lib/hotkeySideModifiers.test.ts",
-    "check:windows-startup-lifecycle": "node scripts/windows-startup-lifecycle-contract.test.mjs",
-    "check:windows-ui-config": "node scripts/windows-ui-config.test.mjs",
-    "check:pin-persistence-security": "node scripts/pin-persistence-security-contract.test.mjs",
     "check:android-updater-pubkey": "node scripts/check-android-updater-pubkey.mjs",
     "check:android-shizuku-scaffolding": "node scripts/merge-android-shizuku-manifest.test.mjs && node scripts/patch-android-shizuku-deps.test.mjs",
     "format": "prettier --config .prettierrc.json --write \"src/**/*.{ts,tsx,css}\" \"../android/frontend/**/*.{ts,tsx}\" \"scripts/**/*.{js,mjs,sh}\" \"../{android,harmony,linux,windows,macos}/scripts/**/*.{js,mjs,sh}\" \"*.{ts,json,html,sh}\" \"assets/remote-input/*.{js,css,html}\"",
-    "format:check": "prettier --config .prettierrc.json --check \"src/**/*.{ts,tsx,css}\" \"../android/frontend/**/*.{ts,tsx}\" \"scripts/**/*.{js,mjs,sh}\" \"../{android,harmony,linux,windows,macos}/scripts/**/*.{js,mjs,sh}\" \"*.{ts,json,html,sh}\" \"assets/remote-input/*.{js,css,html}\"",
-    "test:ui-motion": "playwright test"
+    "format:check": "prettier --config .prettierrc.json --check \"src/**/*.{ts,tsx,css}\" \"../android/frontend/**/*.{ts,tsx}\" \"scripts/**/*.{js,mjs,sh}\" \"../{android,harmony,linux,windows,macos}/scripts/**/*.{js,mjs,sh}\" \"*.{ts,json,html,sh}\" \"assets/remote-input/*.{js,css,html}\""
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",

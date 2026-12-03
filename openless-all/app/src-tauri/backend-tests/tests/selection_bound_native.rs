@@ -1,5 +1,3 @@
-//! Production bound transaction with object-addressed reads/writes, not a fake
-//! success boolean. A/B deliberately share a window, source and selected range.
 #![allow(dead_code)]
 #[path = "../../src/selection/bound_native.rs"]
 mod bound_native;
@@ -82,7 +80,6 @@ impl Native for Desktop {
         if self.switch_during_gate.replace(false) {
             self.focus.set(2);
             self.focus_trace.borrow_mut().push(2);
-            // A current-focus supplier at this instant would return B.
             self.focus.set(1);
             self.focus_trace.borrow_mut().push(1);
         }

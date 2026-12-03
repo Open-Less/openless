@@ -30,7 +30,6 @@ enum SettingsIcon {
 
 impl SettingsSection {
     fn label(self, lang: Lang) -> &'static str {
-        // Keys are spelled out per arm so the i18n sync script can see them.
         match self {
             Self::General => tr_l10n(lang, "modal.sections.general"),
             Self::Shortcuts => tr_l10n(lang, "modal.sections.shortcuts"),
@@ -43,7 +42,6 @@ impl SettingsSection {
     }
 
     fn description(self, lang: Lang) -> &'static str {
-        // Keys are spelled out per arm so the i18n sync script can see them.
         match self {
             Self::General => tr_l10n(lang, "modal.descriptions.general"),
             Self::Shortcuts => tr_l10n(lang, "modal.descriptions.shortcuts"),
@@ -68,23 +66,17 @@ impl SettingsSection {
     }
 }
 
-/// Paint the in-window settings modal. Actions are pushed into the provided vec.
 pub fn settings_page(
     ctx: &egui::Context,
     vm: &mut FrontendViewModel,
     actions: &mut Vec<FrontendAction>,
     body: egui::Rect,
 ) {
-    // 设置是一整页：不铺磨砂遮罩、不压暗、没有落影，也**不内缩**。
-    // 以前内缩 8px 让圆角"露出来"，代价是上边和右边各多出一条白边（页面底色
-    // 透出来）。现在贴满内容区，圆角只留在左栏的左上/左下（底色是 CONTENT_BG，
-    // 内缩的那一点由它填，不会露出白色），窗口自身的圆角负责外轮廓。
     const RADIUS: u8 = 14;
     let surface = body;
     let size = surface.size();
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique("openless-settings-card-rect"), surface));
     egui::Area::new(egui::Id::unique("openless-settings-page"))
-        // 仍是 Foreground：页内还有下拉菜单（`Order::Foreground`）需要压在上面。
         .order(egui::Order::Foreground)
         .fixed_pos(surface.min)
         .constrain(false)
@@ -93,7 +85,6 @@ pub fn settings_page(
                 ui.set_min_size(size);
                 ui.set_max_size(size);
                 egui::Frame::new()
-                    // Tauri `--ol-settings-content-bg`：整页浅灰底，卡片才是白色。
                     .fill(theme::CONTENT_BG)
                     .corner_radius(egui::CornerRadius::same(RADIUS))
                     .show(ui, |ui| {
@@ -108,7 +99,6 @@ pub fn settings_page(
                                     ui.set_min_size(egui::vec2(RAIL_WIDTH, body_height));
                                     ui.set_max_size(egui::vec2(RAIL_WIDTH, body_height));
                                     let column = ui.max_rect();
-                                    // 左栏只圆左上/左下：右边缘要和内容区拼在一起。
                                     ui.painter().rect_filled(
                                         column,
                                         egui::CornerRadius {
@@ -147,9 +137,6 @@ pub fn settings_page(
                                 egui::vec2((size.x - RAIL_WIDTH - gutters).max(0.0), body_height),
                                 egui::Layout::top_down(egui::Align::Min),
                                 |ui| {
-                                    // 内容区白底（Tauri `ol-settings-surface` 白、左栏
-                                    // `--ol-settings-rail-bg` 灰）。整页统一用 CONTENT_BG
-                                    // 的话，白底上的灰色选中块会变成"灰底灰块"。
                                     let column = ui.max_rect();
                                     ui.painter().rect_filled(
                                         column,
@@ -162,8 +149,6 @@ pub fn settings_page(
                                         theme::SURFACE,
                                     );
                                     ui.set_min_height(body_height);
-                                    // 渠道编辑器 portal 进「AI 服务与模型」这一页的右栏，
-                                    // 覆盖范围必须跟着分区走。
                                     let editor_here = vm.provider_editor.is_some()
                                         && vm.settings_section == SettingsSection::Services;
                                     if editor_here {
@@ -181,10 +166,7 @@ pub fn settings_page(
 
 fn rail(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<FrontendAction>) {
     let lang = vm.lang;
-    // 底色与右侧分隔线由调用方按整栏高度铺好（见 settings_sheet）。
     ui.vertical(|ui| {
-        // Tauri `ol-settings-return`：关闭设置回到应用，位置在左栏最上方
-        // （搜索框之上），不再是右栏顶栏的 ✕。
         let back = tr_l10n(lang, "uiRefinement.back");
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::click());
@@ -218,7 +200,6 @@ fn rail(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fronten
             actions.push(FrontendAction::CloseSettings);
         }
         ui.add_space(6.0);
-        // Section search, like the Tauri rail.
         egui::Frame::new()
             .fill(theme::SURFACE)
             .stroke(egui::Stroke::new(0.5, theme::LINE_STRONG))
@@ -232,8 +213,6 @@ fn rail(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fronten
                     egui::TextEdit::singleline(&mut vm.settings_query)
                         .id(egui::Id::unique("openless-settings-search"))
                         .hint_text(tr_l10n(lang, "modal.search_placeholder"))
-                        // 明确文字颜色：默认的控件前景色在浅底上过淡，
-                        // 看上去像「输入了但没有显示字符」。
                         .text_color(theme::INK)
                         .frame(egui::Frame::NONE)
                         .align(egui::Align2::CENTER_CENTER),
@@ -242,7 +221,6 @@ fn rail(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fronten
         ui.add_space(10.0);
 
         let query = vm.settings_query.trim().to_lowercase();
-        // Tauri's rail order.
         for section in [
             SettingsSection::General,
             SettingsSection::Shortcuts,
@@ -294,8 +272,7 @@ fn rail(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fronten
     });
 }
 
-/// Tauri `visibleSettingsSections(supportsDesktopHotkey)`：没有桌面热键后端时
-/// 整个「快捷键」分区不出现（其余分区与平台无关）。
+/// Hides the Shortcuts section when the platform has no desktop hotkey backend.
 fn rail_section_visible(section: SettingsSection, hotkeys_supported: bool) -> bool {
     section != SettingsSection::Shortcuts || hotkeys_supported
 }
@@ -303,8 +280,6 @@ fn rail_section_visible(section: SettingsSection, hotkeys_supported: bool) -> bo
 fn rail_item(ui: &mut egui::Ui, label: &str, icon: SettingsIcon, active: bool) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::click());
-    // Tauri：激活项是 --ol-blue-soft 底 + --ol-blue 字（滑动块），悬停是
-    // --ol-nav-hover-bg + --ol-ink。
     if active {
         ui.painter()
             .rect_filled(rect, egui::CornerRadius::same(8), theme::BLUE_SOFT);
@@ -353,8 +328,6 @@ fn panel(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fronte
         .inner_margin(egui::Margin::symmetric(24, 16))
         .show(ui, |ui| {
             {
-                // 控件（下拉/输入框/按钮）统一成 Tauri 的 SelectLite / inputStyle：
-                // 白底、0.5px --ol-line-strong 描边、r8、高 30。
                 let style = ui.style_mut();
                 style.visuals.menu_corner_radius = egui::CornerRadius::same(10);
                 style.visuals.extreme_bg_color = theme::SURFACE;
@@ -372,8 +345,6 @@ fn panel(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fronte
                     widget.weak_bg_fill = theme::SURFACE;
                 }
             }
-            // 实验与扩展的下钻页把标题换成子页标题，并在左侧给出返回箭头
-            // （Tauri 的 `activeAdvancedPage` 顶栏）。
             let detail = if vm.settings_section == SettingsSection::Advanced {
                 advanced_page_title(vm, lang)
             } else {
@@ -423,8 +394,6 @@ fn panel(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fronte
                             .color(theme::INK),
                     );
                 }
-                // Tauri（beta 4+）：关闭设置搬到了左栏顶部的「‹ 返回应用」，
-                // 右栏顶栏只剩自动保存提示。
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         egui::RichText::new(tr_l10n(lang, "modal.auto_save_hint"))
@@ -500,15 +469,11 @@ fn advanced_page_title(vm: &FrontendViewModel, lang: Lang) -> Option<(&'static s
 fn general(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<FrontendAction>) {
     let lang = vm.lang;
 
-    // 录音与输入（Tauri RecordingInputSection）
-    // 行的顺序与 Tauri 保持一致：快捷键 → 录音方式 → 静音自动停止 → 麦克风 →
-    // 音频增强 → 胶囊 → 胶囊样式/字幕 → 稳定模式 → 录音期间静音 → 提示音。
     card(
         ui,
         tr_l10n(lang, "settings.recording.title"),
         tr_l10n(lang, "settings.recording.desc"),
         |ui| {
-            // 与快捷键页同一个录制器：键帽 + ↻ 重置 + ✕ 清空，点键帽直接录。
             shortcut_recorder_row(
                 ui,
                 vm,
@@ -540,7 +505,6 @@ fn general(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fron
                     ));
                 },
             );
-            // 「静音后自动停止」只在切换式模式下可用（Tauri 同样只在该模式渲染）。
             if vm.settings.recording_mode == 0 {
                 toggle_row(
                     ui,
@@ -601,8 +565,6 @@ fn general(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fron
                     ));
                 },
             );
-            // #3：设备列表读失败或一台设备都没有时必须说明（Tauri
-            // `microphoneLoadError`），否则「只有系统默认」看起来像功能没做。
             if let Some(error) = vm.settings.microphone_error.clone() {
                 hint_line(
                     ui,
@@ -630,8 +592,6 @@ fn general(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fron
             ) {
                 actions.push(FrontendAction::SettingsAudioDsp(vm.settings.audio_dsp));
             }
-            // AEC 需要「扬声器此刻在放什么」：让用户挑回环源（自动 / 不采集 / 具名
-            // 监听设备）。没有回环源时这里只有前两项，AEC 会退化为无参考。
             if vm.settings.audio_dsp.aec_mode != openless_core::AecMode::Off {
                 let mut options: Vec<&str> = vec![
                     tr_l10n(lang, "settings.audioDsp.aecReferenceAuto"),
@@ -654,7 +614,6 @@ fn general(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fron
                     },
                 );
             }
-            // #4：录音胶囊开关与样式（Tauri `capsuleLabel` / `capsuleStyleLabel`）。
             toggle_row(
                 ui,
                 tr_l10n(lang, "settings.recording.capsule_label"),
@@ -683,8 +642,6 @@ fn general(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fron
                 },
             );
             capsule_style_preview(ui, vm.settings.capsule_style.min(2));
-            // Tauri 这两行只受平台限制，不跟胶囊开关联动（关掉胶囊也仍可预设字幕
-            // 与字号），这里保持一致。
             toggle_row(
                 ui,
                 tr_l10n(lang, "settings.recording.capsuleTranscriptLabel"),
@@ -711,8 +668,6 @@ fn general(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fron
                     },
                 );
             }
-            // 上游 #1082（稳定模式：先录音后识别）：录音期间不连接 ASR，停止后提交整段
-            // 音频；结果更晚，但录音不受建连延迟与网络抖动影响。
             toggle_row(
                 ui,
                 tr_l10n(lang, "settings.recording.stable_transcription_label"),
@@ -735,7 +690,6 @@ fn general(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fron
                     ));
                 },
             );
-            // #5：提示音开关旁的「试听」按钮（Tauri `audioCuePreview`）。
             row_desc(
                 ui,
                 tr_l10n(lang, "settings.recording.audio_cue_label"),
@@ -774,7 +728,6 @@ fn general(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fron
         },
     );
 
-    // 插入与剪贴板（Tauri：可折叠分组，含流式输入）
     card_group(
         ui,
         tr_l10n(lang, "settings.recording.insert_group_title"),
@@ -823,8 +776,6 @@ fn general(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fron
         },
     );
 
-    // 启动（Tauri `RecordingInputSection` 的 startup 折叠组，顺序一致：
-    // 开机自启 → 启动时静默运行 → 自动检查更新）
     card_group(
         ui,
         tr_l10n(lang, "settings.recording.startup_group_title"),
@@ -849,19 +800,9 @@ fn general(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fron
                     ));
                 },
             );
-            // Tauri 也画了「自动检查更新」，但 Linux 版本没有任何更新器
-            // （`supports_auto_update == false`，`auto_update_check` 存下来后没人读），
-            // 画一个点了没反应的开关不算对齐。等真有更新通道再加回来。
         },
     );
 
-    // 选区助手（Tauri `SelectionWorkspaceSection`，录音与输入标签页里
-    // showShortcut=false：润色快捷键在快捷键页，这里只放行为设置）。
-    //
-    // Linux 上没有独立的 Voice Edit 面板（supports_voice_edit=false），所以不画
-    // Tauri 的「语音编辑 + 打开面板」那一行；但语音编辑本身在 Linux 是活的
-    // （core 的 selection_voice_service 按 selection_voice_enabled 决定口述改选区），
-    // 所以开关、意图判定、编辑方案这些设置项都要给入口。
     card_group(
         ui,
         tr_l10n(lang, "settings.selection_workspace.title"),
@@ -933,7 +874,6 @@ fn general(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fron
                         ));
                     },
                 );
-                // 关掉自动判断才用得上线索词（Tauri 同样只在此时渲染）。
                 if !vm.settings.selection_voice_auto_intent {
                     text_area_row(
                         ui,
@@ -1005,7 +945,6 @@ fn general(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fron
         },
     );
 
-    // 远程输入（Tauri RemoteInputSection）
     card_group(ui, tr_l10n(lang, "settings.remote_input.title"), |ui| {
         hint_line(ui, tr_l10n(lang, "settings.remote_input.security_hint"));
         toggle_row(
@@ -1036,8 +975,6 @@ fn general(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fron
                 val,
             ));
         });
-        // 连接细节（配对码 / 网址 / 证书指纹）只在服务真的在监听、且地址未过期时
-        // 展示：过期地址可能指向别的主机，展示它等于诱导用户在错误地址上配对。
         let cert_state = remote_cert_fingerprint_state(
             vm.remote_running,
             vm.remote_urls_stale,
@@ -1075,8 +1012,6 @@ fn general(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fron
                         .color(theme::INK_4),
                 );
             } else {
-                // 拿不到可核验的完整指纹时必须显式告警：静默省略会让人以为
-                // 「不用核对证书也能连」。
                 ui.colored_label(
                     theme::WARN,
                     tr_l10n(lang, "settings.remote_input.cert_fingerprint_unavailable"),
@@ -1086,15 +1021,11 @@ fn general(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fron
     });
 }
 
-/// 证书指纹的展示决定（对齐 Tauri `RemoteInputSection`）：服务未监听或地址已过期
-/// 时整块连接细节都不展示；服务在监听但没有可核验的完整指纹时必须显式告警。
+/// Display state for the remote-input certificate fingerprint block.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum RemoteCertFingerprintState {
-    /// 没有可展示的连接细节。
     Hidden,
-    /// 在监听但拿不到完整指纹 → 必须显式告警。
     Unavailable,
-    /// 有完整指纹 → 展示并可复制。
     Available,
 }
 
@@ -1112,17 +1043,12 @@ fn remote_cert_fingerprint_state(
     }
 }
 
-/// 完整 SHA-256 指纹 = 64 个十六进制字符；截断/非十六进制的值不能当作可核验指纹。
 fn is_complete_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn shortcuts(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<FrontendAction>) {
     let lang = vm.lang;
-    // Tauri `ShortcutsSection`：搜索 + 计数 / 分类与分配状态筛选 / 命令行。
-    //
-    // 搜索词与两个筛选是**纯 UI 状态**，存在 egui 自己的记忆里：以前它们走
-    // `FrontendAction` 回宿主再整份快照推回来，连点筛选会明显卡顿。
     #[derive(Clone, Copy, Default)]
     struct Filters {
         category: u8,
@@ -1242,7 +1168,6 @@ fn shortcuts(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fr
     let total = command_total + packs.len() + 1;
     let count = visible.len() + visible_packs.len() + usize::from(readonly_visible);
 
-    // ── 工具栏 ────────────────────────────────────────────────────────
     ui.horizontal(|ui| {
         if search_field(ui, &mut query, query_id).changed() {
             ui.data_mut(|data| data.insert_temp(query_id, query.clone()));
@@ -1257,7 +1182,6 @@ fn shortcuts(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fr
     ui.add_space(16.0);
 
     ui.horizontal_top(|ui| {
-        // ── 左：筛选（140px，不参与滚动） ───────────────────────────────
         ui.allocate_ui_with_layout(
             egui::vec2(FILTER_COLUMN_WIDTH, 10.0),
             egui::Layout::top_down(egui::Align::Min),
@@ -1295,7 +1219,6 @@ fn shortcuts(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fr
             },
         );
         ui.add_space(28.0);
-        // ── 右：命令行 ──────────────────────────────────────────────────
         ui.vertical(|ui| {
             ui.set_width(ui.available_width());
             ui.label(
@@ -1330,12 +1253,9 @@ fn shortcuts(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fr
 }
 
 const FILTER_COLUMN_WIDTH: f32 = 140.0;
-/// 录制器区域宽度上限（Tauri `.ol-shortcut-row` 的第二列 `minmax(150px, 260px)`）。
 const RECORDER_MAX_WIDTH: f32 = 260.0;
-/// 命令行最小高度（Tauri `.ol-shortcut-row` 的 `min-height: 64px`）。
 const SHORTCUT_ROW_HEIGHT: f32 = 64.0;
 
-/// 设置页的搜索框（Tauri `.ol-settings-search-field`）：36 高、1px 描边、r8、白底。
 fn search_field(ui: &mut egui::Ui, value: &mut String, id: egui::Id) -> egui::Response {
     let width = ui.available_width().min(520.0);
     let (outer, _) = ui.allocate_exact_size(egui::vec2(width, 36.0), egui::Sense::hover());
@@ -1387,12 +1307,6 @@ fn filter_group(
     ui.add_space(4.0);
     for (label, value) in options {
         let selected = active == *value;
-        // id 由「分组标题 + 选项」经 `push_id` 派生：
-        //  * 不能跟着 `ui.scope_id()` 走 —— 切换筛选会改变可见行数、连带改变 auto-id；
-        //  * 也不能只用选项文字 —— 分类与分配状态两组各有一个「全部」，
-        //    只按文字区分会让两个按钮抢同一个 id（日志里 `Second use of widget ID`）。
-        // 交互用 `allocate_exact_size` 自己返回的 response：对同一矩形再 `interact`
-        // 会出现两个控件抢同一次点击，点击就丢了。
         let (rect, response) = ui
             .push_id(("openless-shortcut-filter", title, *label), |ui| {
                 ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click())
@@ -1425,7 +1339,6 @@ fn filter_group(
         );
         #[cfg(test)]
         ui.ctx().data_mut(|data| {
-            // 按「分组 + 选项」记录：两组各有一个「全部」，只按文字存会互相覆盖。
             let mut rects: std::collections::BTreeMap<(String, String), egui::Rect> = data
                 .get_temp(egui::Id::unique("shortcut-filter-rects"))
                 .unwrap_or_default();
@@ -1438,11 +1351,7 @@ fn filter_group(
     }
 }
 
-/// 一条命令行：左侧标签（+说明），右侧录制器（键帽 + ↻ + ✕），底部一条细线。
-///
-/// 布局用**显式矩形**而不是 `allocate_ui_with_layout`：后者按内容收缩
-/// （`top_down` 会 shrink-wrap），标签列只占文字宽度，录制器就贴不到右边缘
-/// （表现是"右对齐不对"）。这里把行切成「标签区 + 20px 间距 + 录制器区」。
+/// Renders a shortcut row with label on the left and recorder on the right.
 fn shortcut_row_layout(
     ui: &mut egui::Ui,
     row_label: &str,
@@ -1450,7 +1359,6 @@ fn shortcut_row_layout(
     body: impl FnOnce(&mut egui::Ui, egui::Rect),
 ) {
     let width = ui.available_width();
-    // 没有标签时（速记页的卡片只有键帽）用紧凑行高：64px 会把那张卡片撑出可视区。
     let height = if row_label.is_empty() {
         44.0
     } else {
@@ -1509,7 +1417,6 @@ pub(super) fn shortcut_recorder_row(
             recording_panel(ui, vm, actions, row.field);
             return;
         }
-        // 从右往左：✕ 清空 → ↻ 重置 → 键帽组。
         if row.can_disable
             && bordered_icon_button(ui, IconName::Close, ("shortcut-clear", row.field))
         {
@@ -1561,8 +1468,6 @@ fn style_pack_recorder_row(
     row: &StylePackHotkeyRow,
 ) {
     let recording = vm.shortcut_recording == Some(ShortcutField::StylePack(index));
-    // 左侧是风格包选择器（不是纯文本），所以这一行用「选择器 + 录制器」两列，
-    // 录制器同样贴右边缘。
     let width = ui.available_width();
     let recorder_width = RECORDER_MAX_WIDTH.min((width * 0.5).max(150.0));
     let (row_rect, _) =
@@ -1703,8 +1608,7 @@ fn chips_width(ui: &egui::Ui, combo: &str) -> f32 {
     }
 }
 
-/// 在给定矩形内画键帽：左→右、修饰键在前（`Alt` `Z`）。尺寸照 Tauri 的 `Kbd`：
-/// 高 21、圆角 5、11.5px、底色 `SURFACE_2`、0.5px 描边 + 一条底边阴影线。
+/// Draws shortcut keycaps inside `rect` from left to right.
 fn keycaps_in_rect(ui: &mut egui::Ui, rect: egui::Rect, combo: &str) {
     let mut x = rect.left();
     for part in combo
@@ -1725,7 +1629,6 @@ fn keycaps_in_rect(ui: &mut egui::Ui, rect: egui::Rect, combo: &str) {
             egui::Stroke::new(0.5, theme::LINE_STRONG),
             egui::StrokeKind::Inside,
         );
-        // 键帽底边那一道更深的线（Tauri `Kbd` 的 `box-shadow: inset 0 -1px`）。
         ui.painter().rect_filled(
             egui::Rect::from_min_max(
                 egui::pos2(key.left() + 1.0, key.bottom() - 1.0),
@@ -1745,7 +1648,6 @@ fn keycaps_in_rect(ui: &mut egui::Ui, rect: egui::Rect, combo: &str) {
     }
 }
 
-/// 带边框的小图标按钮（Tauri `menuButtonStyle`：0.5px 描边 / r6 / 透明底）。
 fn bordered_icon_button(
     ui: &mut egui::Ui,
     icon: IconName,
@@ -1782,16 +1684,12 @@ fn bordered_icon_button(
 pub(super) struct ShortcutRow {
     field: ShortcutField,
     label: &'static str,
-    /// 已格式化的键帽文本（`Ctrl+Shift+;`），空串 = 未设置。
     value: String,
-    /// 已配置的快捷键均可清空；尚未保存的草稿不提供停用操作。
     can_disable: bool,
-    /// 行下方的补充说明（录音行显示当前录音方式后缀）。
     hint: String,
 }
 
 impl ShortcutRow {
-    /// 供设置页之外的页面（速记页的快捷键卡片）构造同一套控件。
     pub(super) fn new(
         field: ShortcutField,
         label: &'static str,
@@ -1818,8 +1716,6 @@ fn recording_panel(
 ) {
     let lang = vm.lang;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(240.0, 44.0), egui::Sense::hover());
-    // 录制面板的矩形交给主循环：点别处就取消录制（Tauri 的 Popover 点外部关闭）。
-    // 记下"是否已经武装"——进入录制的那一帧是按下鼠标的那一帧，不能立刻取消。
     let cancel_id = egui::Id::unique("openless-shortcut-recording");
     let armed = ui
         .data(|data| data.get_temp::<(egui::Rect, bool)>(cancel_id))
@@ -1858,23 +1754,11 @@ fn recording_panel(
     }
 }
 
-/// 读本帧按下的第一个「真键」+ 当时按住的修饰键，转成 Core 的
-/// `ShortcutBinding` 形式（primary + modifiers）。
-///
-/// 修饰键自身在 egui 里没有 Key 事件（`Key` 枚举只有 `Colon`/`Semicolon` 这类
-/// 具体键，修饰键只在 `Modifiers` 里），所以「按住某个修饰键当热键」只能跨帧判断：
-/// 按住期间没有按下任何真键 → 松开时记为修饰键触发。`pending` 就是这份挂起状态。
-/// egui 分不清左右修饰键，因此统一记左侧名（Core 的 legacy trigger 表接受
-/// LeftControl/LeftShift/LeftAlt/LeftSuper）。
-///
-/// 窗口进程的本地热键匹配（`crate::local_hotkeys`）复用同一个函数：那里没有
-/// `Ui`（帧由别处的面板渲染），所以这里取 `Context`。
+/// Reads a key press (or bare modifier release) from `ctx` into a `ShortcutBinding`.
 pub(crate) fn captured_binding(
     ctx: &egui::Context,
     pending: &mut Option<String>,
 ) -> Option<(String, Vec<String>)> {
-    // 用按键事件自带的修饰键（RawInput.modifiers 在某些输入法/后端下会滞后），
-    // 并跳过 egui 合成的剪贴板命令与 Escape（后者由调用方当取消处理）。
     if let Some((key, modifiers)) = ctx.input(|input| {
         input.events.iter().find_map(|event| match event {
             egui::Event::Key {
@@ -1893,7 +1777,6 @@ pub(crate) fn captured_binding(
             _ => None,
         })
     }) {
-        // 按下真键 = 组合键，之前挂起的修饰键作废。
         *pending = None;
         let primary = shortcut_primary(key)?;
         return Some((primary, modifier_tags(modifiers)));
@@ -1908,7 +1791,6 @@ pub(crate) fn captured_binding(
             None
         }
         None if modifiers.any() => {
-            // 多个修饰键同按：不当作修饰键热键（松手也不触发）。
             *pending = None;
             None
         }
@@ -1933,9 +1815,7 @@ pub(crate) fn modifier_tags(modifiers: egui::Modifiers) -> Vec<String> {
     tags
 }
 
-/// 恰好按住「一个类别」的修饰键时返回它的 Core 主键名，否则 `None`。
-/// 顺序 ctrl → alt → shift → super：egui 在 Linux 上把 Ctrl 同时标成
-/// `command`，所以先判 ctrl。
+/// Returns the Core modifier name when a single modifier category is held.
 pub(crate) fn bare_modifier_name(modifiers: egui::Modifiers) -> Option<&'static str> {
     let categories = [
         modifiers.ctrl || modifiers.command,
@@ -2051,7 +1931,6 @@ fn shortcut_primary(key: egui::Key) -> Option<String> {
     Some(name)
 }
 
-/// 只读键帽行（Tauri 的 `readonlyRows`：取消本次录音 = Esc）。
 fn readonly_keycap_row(ui: &mut egui::Ui, label: &str, desc: &str, combo: &str) {
     shortcut_row_layout(ui, label, desc, |ui, _rect| {
         let width = chips_width(ui, combo).min(ui.available_width());
@@ -2067,7 +1946,6 @@ fn style_pack_pick_action(row: Option<usize>, next: usize) -> FrontendAction {
     }
 }
 
-/// 风格包选择器（Tauri 的 `SelectLite`）：显示名 +「（已停用）」后缀，整表替换。
 #[allow(clippy::too_many_arguments)]
 fn style_pack_picker(
     ui: &mut egui::Ui,
@@ -2097,7 +1975,6 @@ fn style_pack_picker(
         .position(|pack| pack.id == current_pack_id)
         .unwrap_or(0);
     let mut next = selected;
-    // 草稿行的选择器也要有稳定且互不冲突的 id。
     let picker_salt = match row {
         Some(index) => format!("style-pack-hotkey-{index}"),
         None => "style-pack-hotkey-draft".to_string(),
@@ -2137,7 +2014,6 @@ fn recording_mode_hint(lang: Lang, mode: usize) -> String {
     .to_string()
 }
 
-/// 行下方的小字提示（可见文字，不靠悬停）。空串不占位。
 fn hint_line(ui: &mut egui::Ui, text: &str) {
     if text.is_empty() {
         return;
@@ -2187,13 +2063,9 @@ fn appearance(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<F
             },
         );
     });
-    // 排版（Tauri `TypographySection`）：字族 / 字号 / 阅读宽度。
     let typography = vm.typography;
     card(ui, tr_l10n(lang, "uiRefinement.typography"), "", |ui| {
         use openless_linux_egui::typography::{ContentWidth, FontScale, TypographyField, UiFont};
-        // 与 Tauri 的 FontCatalog 一致：只有「系统默认」是本地化文案，
-        // 其余直接显示字体本名（不翻译）。这里必须写成字面量，否则
-        // i18n 同步脚本扫不到 key，界面上会直接显示 `uiRefinement.native`。
         let fonts: Vec<&str> = vec![
             tr_l10n(lang, "uiRefinement.native"),
             "Avenir Next · Aptos",
@@ -2298,10 +2170,7 @@ fn appearance(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<F
     );
 }
 
-/// AI-services sub-views. The list mirrors the Tauri `availableServiceViews`
-/// gate: the multimodal view appears once the pipeline is enabled, the local
-/// model view only when the host really has a local engine, and the tab strip
-/// always ends with the connection settings.
+/// Sub-views of the AI-services settings tab.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ServiceView {
     Llm,
@@ -2733,8 +2602,6 @@ fn services(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
                 };
                 let add = tr_l10n(lang, "settings.channels.add");
                 let mut add_clicked = false;
-                // 卡片头：标题在左、＋添加渠道在右（Tauri 的 ProvidersSection），
-                // 标题下方一行说明，再下面是渠道行。
                 card_header(
                     ui,
                     title,
@@ -2793,7 +2660,6 @@ fn services(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
                     },
                 );
                 if add_clicked {
-                    // Tauri `startCreate`：先建空渠道再开同一个弹窗（草稿模式）。
                     actions.push(FrontendAction::SettingsChannelDraft);
                 }
             }
@@ -2811,9 +2677,6 @@ fn services(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
 
 fn privacy(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<FrontendAction>) {
     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-        // 与 Tauri 的隐私页同序：权限 → 数据与存储 → 云端同步。
-        // 权限卡先给结论（麦克风 / 快捷键 / 网络 / 文字插入 / 保险库），
-        // 再让用户改留存与同步设置。
         privacy_access(ui, vm, actions);
         privacy_data(ui, vm, actions);
         super::cloud_sync::cloud_sync_card(ui, vm, actions);
@@ -2840,9 +2703,8 @@ fn privacy_access(
     card_header(
         ui,
         tr_l10n(lang, "settings.permissions.title"),
-        "", // 说明放在卡片正文里，标题行只留结论与动作
+        "",
         |ui| {
-            // 标题行右侧：重新检查（Tauri 的 Retry 按钮等价物）
             refresh = ui
                 .add_enabled(
                     !checking,
@@ -3126,9 +2988,6 @@ fn privacy_data(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec
 
 fn advanced(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<FrontendAction>) {
     let lang = vm.lang;
-    // The Tauri page is a list of drill-in rows; the panel swaps to the detail
-    // page (title + back button) while `advanced_open` is set.
-    // Keep existing drill-in IDs, but the pipeline now lives only on Services.
     let rows = [(
         2,
         SettingsIcon::Bolt,
@@ -3148,8 +3007,6 @@ fn advanced(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
                     ));
                 },
             );
-            // 调试录音保存哪一份：两个独立开关，可以只留处理前、只留处理后，
-            // 或者两份都留来做 A/B 对照。主开关关掉时这两项无意义。
             if vm.settings.record_audio_for_debug {
                 ui.add_enabled_ui(vm.settings.record_audio_for_debug, |ui| {
                     toggle_row(
@@ -3222,8 +3079,7 @@ fn advanced(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fro
     });
 }
 
-/// A drill-in row: icon + bold title + description + chevron. Returns true when
-/// the row was clicked (the panel then swaps to that detail page).
+/// Renders a drill-in row and returns `true` when clicked.
 fn drill_row(ui: &mut egui::Ui, icon: SettingsIcon, title: &str, description: &str) -> bool {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 54.0), egui::Sense::click());
@@ -3322,7 +3178,6 @@ fn about(ui: &mut egui::Ui, vm: &mut FrontendViewModel, actions: &mut Vec<Fronte
             ui.label(egui::RichText::new(notice).size(11.0).color(theme::BLUE));
         }
     });
-    // The Tauri link card groups documentation links above a divider.
     ui.add_space(-8.0);
     card(ui, tr_l10n(lang, "settings.about.links_title"), "", |ui| {
         link_row(
@@ -3377,12 +3232,7 @@ struct ChannelDrag {
     pending: Option<(String, isize)>,
 }
 
-/// 一个渠道卡片（Tauri `ChannelList` 的行）。
-///
-/// 结构照抄 Tauri：左侧拖拽手柄 → 名称 + 徽章 → `provider · model`（模型用等宽）
-/// → 「上次验证 …」状态块；右侧「重新验证 / 启用 / 编辑 ›」。
-/// 换顺序靠手柄拖动 —— Tauri 那边同样是拖动重排，没有上下箭头按钮，
-/// 渠道类型与删除都在编辑页里。
+/// Renders a channel row with drag handle, status, and actions.
 fn channel_row(
     ui: &mut egui::Ui,
     channel: &super::view_model::SettingsChannel,
@@ -3391,13 +3241,10 @@ fn channel_row(
     lang: Lang,
     actions: &mut Vec<FrontendAction>,
 ) {
-    // 拖动身份不随排序变化；同一次交换等宿主确认后再提交下一次。
     let drag_id = egui::Id::unique("openless-settings-channel-drag");
     let dragging = ui.data(|data| data.get_temp::<ChannelDrag>(drag_id));
 
     let card = egui::Frame::new()
-        // 当前使用中的渠道：中性灰底 + 细描边。Tauri 特意不用蓝底竖条 ——
-        //「当前使用」徽章已经说明问题，整行染色太花哨。
         .fill(if channel.is_active {
             theme::SURFACE_2
         } else {
@@ -3414,7 +3261,6 @@ fn channel_row(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
 
-                // ── 拖拽手柄（Tauri 的 `⠿`）
                 let (handle_rect, handle) =
                     ui.allocate_exact_size(egui::vec2(16.0, 24.0), egui::Sense::drag());
                 let lifted = dragging
@@ -3454,8 +3300,6 @@ fn channel_row(
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        // Tauri：`const label = channel.name.trim() || providerLabel`
-                        // —— 用户没给渠道起名时，标题就是供应商名。
                         let title = if channel.name.trim().is_empty() {
                             channel.provider.as_str()
                         } else {
@@ -3500,12 +3344,9 @@ fn channel_row(
                                 });
                         }
                     });
-                    // 第二行：`provider · model`，模型用等宽（Tauri 的 ol-font-mono）。
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        // 第二行的供应商前缀只在标题用了自定义名字时才加，否则
-                        // 会和标题重复（Tauri 的 `{channel.name.trim() && …}`）。
                         if !channel.name.trim().is_empty() {
                             ui.label(
                                 egui::RichText::new(format!("{} ·", channel.provider))
@@ -3528,7 +3369,6 @@ fn channel_row(
                     channel_status_line(ui, channel, lang);
                 });
 
-                // ── 右侧动作：与 Tauri 同序（右到左压栈 → 屏幕顺序：验证、启用、编辑）
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     channel_edit_button(ui, lang, || {
                         actions.push(FrontendAction::SettingsChannelSelect(index));
@@ -3613,12 +3453,8 @@ fn channel_row(
     }
 }
 
-/// 验证请求在飞的那几秒：按钮变「正在验证…」并禁用。
-///
-/// Tauri 的 `testingIds` 同样是**界面本地**状态（promise 落地即清除），所以这里
-/// 也放在 egui 的临时数据里：结果回包（`last_check_age_seconds` 变新）或超时即恢复。
+/// Returns whether a channel is currently running a validation check.
 fn channel_testing(ui: &egui::Ui, channel: &super::view_model::SettingsChannel) -> bool {
-    /// 快照里出现这么新的结果就算回包了。
     const FRESH_RESULT_SECONDS: i64 = 30;
 
     let id = egui::Id::unique(("settings-channel-testing", &channel.id));
@@ -3637,14 +3473,12 @@ fn channel_testing(ui: &egui::Ui, channel: &super::view_model::SettingsChannel) 
 }
 
 fn mark_channel_testing(ui: &egui::Ui, channel: &super::view_model::SettingsChannel) {
-    /// 与 `channel_testing` 的上限一致。
     const MAX_TESTING_SECONDS: f64 = 30.0;
     let id = egui::Id::unique(("settings-channel-testing", &channel.id));
     let now = ui.input(|input| input.time);
     ui.data_mut(|data| data.insert_temp(id, now + MAX_TESTING_SECONDS));
 }
 
-/// Tauri 的 `.ol-channel-edit-button`：铅笔 + 「编辑」+ 右尖括号。
 fn channel_edit_button(ui: &mut egui::Ui, lang: Lang, mut on_click: impl FnMut()) {
     let label = tr_l10n(lang, "settings.channels.edit");
     let width = 14.0 + 6.0 + layout::text_width(ui, label, 11.0) + 6.0 + 14.0 + 12.0;
@@ -3683,16 +3517,12 @@ fn channel_edit_button(ui: &mut egui::Ui, lang: Lang, mut on_click: impl FnMut()
     }
 }
 
-/// 「上次验证 …」状态块（Tauri `ChannelList` 的 `ChannelTestStatus`）。
-///
-/// 结构：`上次验证` + 结果（通过 + 耗时，或失败 + 错误 + 「验证失败不会自动停用」
-/// 说明）+ 多久以前；结果超过 24 小时再加一条过期提示。
+/// Renders the last validation status line for a channel.
 fn channel_status_line(
     ui: &mut egui::Ui,
     channel: &super::view_model::SettingsChannel,
     lang: Lang,
 ) {
-    /// 与 Tauri `STALE_TEST_SECONDS` 一致：一天前的验证结果不可信。
     const STALE_AFTER_SECONDS: i64 = 24 * 60 * 60;
 
     ui.add_space(2.0);
@@ -3759,7 +3589,6 @@ fn channel_status_line(
     });
 }
 
-/// 「刚刚 / N 分钟前 / N 小时前 / N 天前」，与 Tauri `relativeTime` 同规则。
 fn relative_check_age(lang: Lang, seconds: i64) -> String {
     if seconds < 60 {
         return tr_l10n(lang, "settings.channels.just_now").to_string();
@@ -3775,18 +3604,7 @@ fn relative_check_age(lang: Lang, seconds: i64) -> String {
     fmt_l10n(lang, "settings.channels.days_ago", &[&(hours / 24)])
 }
 
-/// Provider + name form used by "add channel".
-/// One editor text row. The pushed value is the post-edit text: pushing the
-/// pre-edit copy would make the host write the old value straight back into the
-/// field on every keystroke.
-/// 模型设置块：对应 Tauri `ProvidersSection` 里的「模型设置」分区。
-///
-/// - 模型字段（`ChannelModelField`）：descriptor 带 `staticModels` 时是一个预设下拉，
-///   末尾附「自定义模型…」逃生口切到手输；没预设时是普通输入框。值为空且有
-///   `defaultModel` 时给一个「填入默认」。
-/// - 可用模型（`ProviderTools`）：当前 endpoint 命中带文档页的预设时按钮是
-///   「查看支持的模型」（打开文档）；否则是「拉取模型」。拉到后下拉选择，
-///   **选中即落地凭据**（Tauri `applyModel`）。
+/// Renders the model selector, custom input toggle, and fetched model list for a channel.
 fn provider_model_block(
     ui: &mut egui::Ui,
     editor: &SettingsProviderEditor,
@@ -3810,11 +3628,9 @@ fn provider_model_block(
     );
     ui.add_space(4.0);
 
-    // 模型字段：预设下拉 ⇄ 自定义输入。
     modal_form_row(ui, tr_l10n(lang, "settings.providers.modelLabel"), |ui| {
         let show_presets = !editor.static_models.is_empty() && !editor.custom_model;
         if show_presets {
-            // Tauri 会把当前值（不在清单里时）也塞进选项，否则下拉会显示空白。
             let mut options: Vec<String> = editor.static_models.clone();
             let current = editor.model.trim();
             if !current.is_empty() && !options.iter().any(|option| option == current) {
@@ -3853,8 +3669,6 @@ fn provider_model_block(
                 ));
             }
         } else {
-            // 手输框与「回到预设列表」是上下两行（Tauri 的模型工具都在字段下方），
-            // 同一行会让按钮被挤出右边界、根本画不出来。
             ui.vertical(|ui| {
                 let mut draft = editor.model.clone();
                 let id = egui::Id::unique("openless-settings-provider-model");
@@ -3900,7 +3714,6 @@ fn provider_model_block(
                 .color(theme::INK_4),
         );
     }
-    // Tauri disables catalog fetching for these ASR credential shapes.
     if matches!(
         editor.auth,
         SettingsProviderAuth::Volcengine
@@ -3909,7 +3722,6 @@ fn provider_model_block(
     ) {
         return;
     }
-    // 可用模型：拉取（或看文档）→ 选择 → 写入模型字段并保存。
     ui.add_space(2.0);
     if editor.has_models_url {
         if provider_small_button(ui, lang, "settings.providers.viewModels", false) {
@@ -3936,8 +3748,6 @@ fn provider_model_block(
             .size(11.0)
             .color(theme::INK_3),
     );
-    // Tauri 的「可用模型」是可搜索下拉（OrcaRouter 这类目录很大）；这里同样在下拉里
-    // 带一个搜索框，并把过滤词存在 egui 自己的临时存储里。
     let filter_id = egui::Id::unique("openless-settings-provider-model-filter");
     let mut filter: String = ui.data(|data| data.get_temp(filter_id).unwrap_or_default());
     egui::ComboBox::from_id_salt("settings-provider-model-catalog")
@@ -4002,17 +3812,8 @@ fn provider_field_hint(
     lang: Lang,
     actions: &mut Vec<FrontendAction>,
 ) {
-    /// Tauri 渠道弹窗里的输入框：整列宽、38px 高。
     const MODAL_INPUT_HEIGHT: f32 = 38.0;
     let mut row = |ui: &mut egui::Ui| {
-        // 草稿按「渠道 + 字段」保存：光标与编辑状态由同一个缓冲维护，不再每帧从
-        // 宿主回显的值重建（那会让光标错位、吞字）。
-        //
-        // 早期只按字段类型做 key，没有渠道维度，于是：
-        //   * 第一次渲染时若编辑器还没加载完（value 为空），这个空缓冲会被一直写回，
-        //     之后加载出来的 endpoint/model 再也进不了输入框——「编辑已有渠道读不到配置」；
-        //   * 编辑完 A 再编辑 B，B 显示的是 A 的文字。
-        // 现在额外记一份「播种时的宿主值」：宿主值变了就重新播种，没变就保留用户输入。
         let id = egui::Id::unique((
             "openless-settings-provider-field",
             channel_id,
@@ -4026,7 +3827,6 @@ fn provider_field_hint(
             _ => value.to_string(),
         };
         let width = ui.available_width().min(420.0);
-        // 密钥默认打码，但可以点一下看明文（Tauri `CredentialField` 的眼睛按钮）。
         let reveal_id = id.with("reveal");
         let mut revealed = ui
             .data(|data| data.get_temp::<bool>(reveal_id))
@@ -4105,7 +3905,7 @@ fn editor_autosave_id() -> egui::Id {
     egui::Id::unique("openless-channel-editor-autosave")
 }
 
-/// Match Tauri's debounce: persist 300ms after the last edit.
+/// Debounce delay before persisting edits.
 fn editor_mark_dirty(ui: &egui::Ui) {
     const AUTO_SAVE_DELAY: f64 = 0.3;
     let deadline = ui.input(|input| input.time) + AUTO_SAVE_DELAY;
@@ -4114,7 +3914,6 @@ fn editor_mark_dirty(ui: &egui::Ui) {
         .request_repaint_after(std::time::Duration::from_millis(300));
 }
 
-/// 到点就落盘。返回是否推了保存。
 fn editor_auto_save(ui: &egui::Ui, actions: &mut Vec<FrontendAction>) -> bool {
     let Some(deadline) = ui.data(|data| data.get_temp::<f64>(editor_autosave_id())) else {
         return false;
@@ -4132,7 +3931,6 @@ fn editor_auto_save(ui: &egui::Ui, actions: &mut Vec<FrontendAction>) -> bool {
     true
 }
 
-/// 关闭编辑器：先把还没落盘的改动冲掉（Tauri 的 flush-on-leave），再关。
 fn editor_close(ui: &egui::Ui, actions: &mut Vec<FrontendAction>) {
     if ui
         .data(|data| data.get_temp::<f64>(editor_autosave_id()))
@@ -4144,27 +3942,15 @@ fn editor_close(ui: &egui::Ui, actions: &mut Vec<FrontendAction>) {
     actions.push(FrontendAction::SettingsProviderClose);
 }
 
-/// Tauri 的渠道编辑器在桌面端是 **embedded**：`ChannelModal` 被 portal 进右侧内容栏
-/// （`.ol-settings-content-pane`），靠 `.ol-channel-dialog-embedded { position: absolute;
-/// inset: 0; background: var(--ol-sidebar-bg) }` 整栏盖住——不是全窗口遮罩加居中卡片。
-///
-/// 所以这里是「在右栏里覆盖一层」：灰底（`--ol-sidebar-bg`）+ 头部（返回按钮 + 标题 +
-/// 渠道种类徽章 + 自动保存说明）+ 中部滚动区（白底圆角表单卡：服务连接 → 供应商 →
-/// 渠道名称 → 凭据 → 模型）+ 底部（删除渠道 / 完成）。
+/// Renders the channel editor overlay covering the settings content pane.
 fn channel_editor_panel(
     ui: &mut egui::Ui,
     vm: &FrontendViewModel,
     actions: &mut Vec<FrontendAction>,
 ) {
-    /// Tauri `.ol-channel-dialog-embedded .ol-channel-dialog-header { padding: 18px 24px }`
-    /// + 标题行与说明行。
     const HEADER_HEIGHT: f32 = 92.0;
-    /// Tauri `.ol-channel-dialog-embedded .ol-channel-dialog-footer { padding: 16px 24px }`
-    /// + 34px 按钮 + 1px 顶线。
     const FOOTER_HEIGHT: f32 = 67.0;
-    /// 左右内边距（Tauri 的 `24px`）。
     const SIDE_PADDING: f32 = 24.0;
-    /// `.ol-channel-dialog-embedded .ol-channel-form-sheet { padding: 18px }`。
     const SHEET_PADDING: f32 = 18.0;
 
     let Some(editor) = vm.provider_editor.as_ref() else {
@@ -4174,8 +3960,6 @@ fn channel_editor_panel(
     if editor.busy {
         ui.disable();
     }
-    // Tauri：字段修改后自动保存（300ms 防抖 + 失焦/离开前 flush）。这里到点就推一次
-    // `SettingsProviderSave`；没到点则请求下一帧再看。
     let protocol_valid = editor.protocol.validate().is_ok();
     if protocol_valid && !editor.busy {
         editor_auto_save(ui, actions);
@@ -4196,7 +3980,6 @@ fn channel_editor_panel(
         theme::RAIL_BG,
     );
 
-    // ── 头部：返回按钮 + 标题/徽章 + 说明 ────────────────────────────────────
     let header = egui::Rect::from_min_size(
         column.min,
         egui::vec2(column.width(), HEADER_HEIGHT.min(column.height())),
@@ -4209,7 +3992,6 @@ fn channel_editor_panel(
         egui::CornerRadius::ZERO,
         theme::LINE,
     );
-    // Tauri `.ol-settings-back`：32×30、白底、0.5px 强描边、圆角 8。
     let back = egui::Rect::from_min_size(
         egui::pos2(column.left() + SIDE_PADDING, column.top() + 18.0),
         egui::vec2(32.0, 30.0),
@@ -4297,7 +4079,6 @@ fn channel_editor_panel(
         theme::INK_3,
     );
 
-    // ── 底部：删除渠道（两步确认）+ 完成 ────────────────────────────────────
     let footer = egui::Rect::from_min_size(
         egui::pos2(
             column.left(),
@@ -4316,7 +4097,6 @@ fn channel_editor_panel(
         theme::LINE,
     );
 
-    // ── 中部：滚动区里的白色表单卡 ─────────────────────────────────────────
     let body = egui::Rect::from_min_max(
         egui::pos2(column.left(), header.bottom()),
         egui::pos2(column.right(), footer.top()),
@@ -4357,7 +4137,6 @@ fn channel_editor_panel(
             });
     });
 
-    // ── 底部按钮 ───────────────────────────────────────────────────────────
     let confirm_id = egui::Id::unique(("settings-channel-delete", &editor.channel_id));
     let confirming = ui.data(|data| data.get_temp::<bool>(confirm_id).unwrap_or(false));
     let mut footer_ui = ui.new_child(
@@ -4401,7 +4180,6 @@ fn channel_editor_panel(
                 .color(theme::INK_4),
         );
     }
-    // 右侧组（Tauri `.ol-channel-dialog-footer-end`）：自动保存提示 + 保存/清除 + 完成。
     let hint = footer_ui.painter().layout_no_wrap(
         tr_l10n(lang, "modal.auto_save_hint").to_owned(),
         egui::FontId::proportional(11.5),
@@ -4470,7 +4248,6 @@ fn channel_editor_panel(
     }
 }
 
-/// 次要按钮（白底 + 0.8px 描边 + 圆角 8），用于弹窗底部的保存/清除。
 fn paint_ghost_small_button(
     ui: &egui::Ui,
     rect: egui::Rect,
@@ -4502,7 +4279,6 @@ fn paint_ghost_small_button(
     );
 }
 
-/// 危险按钮（Tauri `.ol-channel-delete-button`：淡红底、红描边、红字 + 垃圾桶图标）。
 fn danger_button(ui: &mut egui::Ui, label: &str, icon: Option<IconName>) -> bool {
     let text_width = layout::text_width(ui, label, 12.5);
     let icon_space = if icon.is_some() { 21.0 } else { 0.0 };
@@ -4546,8 +4322,6 @@ fn danger_button(ui: &mut egui::Ui, label: &str, icon: Option<IconName>) -> bool
     response.clicked()
 }
 
-/// 弹窗正文：Tauri 的 `.ol-channel-form-sheet`——`服务连接` 分区 + 供应商 + 名称，
-/// 之后是 Core 决定形状的凭据字段与模型块。
 fn provider_editor_body(
     ui: &mut egui::Ui,
     editor: &SettingsProviderEditor,
@@ -4557,7 +4331,6 @@ fn provider_editor_body(
     llm_thinking_enabled: bool,
     actions: &mut Vec<FrontendAction>,
 ) {
-    // 分区标题：云图标 + 「服务连接」（Tauri `ChannelSectionHeading`）。
     ui.horizontal(|ui| {
         icons::draw_icon_sized(
             ui,
@@ -4943,7 +4716,7 @@ fn provider_editor_body(
     }
 }
 
-/// The same non-secret accounts and conditional controls as Tauri LlmProtocolFields.
+/// Renders non-secret channel protocol accounts and conditional controls.
 fn provider_protocol_block(
     ui: &mut egui::Ui,
     editor: &SettingsProviderEditor,
@@ -5102,20 +4875,13 @@ fn provider_protocol_block(
     }
 }
 
-/// Tauri `.ol-channel-form-row`：`grid-template-columns: 140px minmax(0, 1fr)`，
-/// 标签与控件同一行、标签顶部对齐（label `padding-top: 9px`）。
 fn modal_form_row<R>(
     ui: &mut egui::Ui,
     label: &str,
     control: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    /// Tauri 的标签列宽。
     const LABEL_WIDTH: f32 = 140.0;
-    /// Tauri `gap: 8px 20px`。
     const COLUMN_GAP: f32 = 20.0;
-    /// Tauri 渠道弹窗里的控件高 38，标签用 `padding-top: 9px` 与它对齐；标签格就取
-    /// 同一行高，不要用 `available_height()`——在纵向布局里那可能是整屏高度，会把
-    /// 这一行撑开、后面的控件被挤出可见区。
     const ROW_HEIGHT: f32 = 38.0;
     ui.horizontal(|ui| {
         let (label_rect, _) =
@@ -5156,11 +4922,7 @@ fn link_row(
     });
 }
 
-// ── Card & row helpers ──────────────────────────────────────────────────────
-
-/// A settings card. Tauri hides every `SectionDesc` (the only visible
-/// description is the one under the pane title), so the second argument is a
-/// hover hint attached to a 「?」 next to the card title.
+/// Renders a settings card with a title and optional hover help hint.
 pub(super) fn card(
     ui: &mut egui::Ui,
     title: &str,
@@ -5181,8 +4943,7 @@ pub(super) fn card(
     ui.add_space(16.0);
 }
 
-/// A collapsible card group (Tauri wraps 插入与剪贴板 / 启动 in a `Collapsible`).
-/// The open state lives in egui memory, keyed by the group title.
+/// Renders a collapsible card group whose open state is stored by title.
 pub(super) fn card_group(ui: &mut egui::Ui, title: &str, contents: impl FnOnce(&mut egui::Ui)) {
     let id = egui::Id::unique(("openless-settings-group", title));
     let mut open = ui.data(|data| data.get_temp::<bool>(id).unwrap_or(true));
@@ -5256,8 +5017,7 @@ fn card_header(
     ui.add_space(16.0);
 }
 
-/// The AI-services tab strip: Tauri uses underline tabs (active = blue label +
-/// blue underline, required services carry a red/yellow status dot).
+/// Renders the AI-services underline tab strip with configuration status dots.
 fn service_tabs(
     ui: &mut egui::Ui,
     items: &[(&str, Option<egui::Color32>, bool)],
@@ -5356,7 +5116,6 @@ fn service_tabs(
 fn card_title(ui: &mut egui::Ui, title: &str, hint: &str) {
     ui.horizontal(|ui| {
         let title_response = ui.label(
-            // Tauri `SectionTitle`: font-size 14 / font-weight 600。
             egui::RichText::new(title)
                 .size(14.0)
                 .strong()
@@ -5369,8 +5128,6 @@ fn card_title(ui: &mut egui::Ui, title: &str, hint: &str) {
     ui.add_space(6.0);
 }
 
-/// The small 「?」 Tauri renders next to a setting label: hover for the full
-/// explanation instead of spending a permanent paragraph on it.
 fn help_dot(ui: &mut egui::Ui, hint: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
     ui.painter().circle_stroke(
@@ -5430,8 +5187,6 @@ fn combo_index_row(
     });
 }
 
-/// A row whose control is a segmented picker (Tauri uses one for the recording
-/// mode and the selection-polish delivery).
 fn segmented_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -5567,8 +5322,6 @@ fn remote_mode_row(ui: &mut egui::Ui, lang: Lang, selected: usize, on_select: im
 fn capsule_style_preview(ui: &mut egui::Ui, style: usize) {
     ui.horizontal(|ui| {
         ui.add_space(216.0);
-        // Half-size Siri stage, matching Tauri's 230×90 preview. Keep its
-        // aspect ratio instead of squeezing the ribbons into a pill.
         let size = if style == 0 {
             egui::vec2(230.0, 90.0)
         } else {
@@ -5577,8 +5330,6 @@ fn capsule_style_preview(ui: &mut egui::Ui, style: usize) {
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         match style {
             0 => {
-                // Match the transparent, drifting spectral ribbons used by the
-                // live Siri capsule instead of showing unrelated loading dots.
                 let dt = ui.input(|input| input.stable_dt);
                 let clock = super::siri_wgpu::tick(
                     ui.ctx(),
@@ -5671,7 +5422,6 @@ pub(super) fn text_edit_row(
     });
 }
 
-/// 多行文本行（Tauri 的 textarea 设置项：线索词、系统提示词）。
 fn text_area_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -5732,7 +5482,6 @@ fn status_row(ui: &mut egui::Ui, label: &str, desc: &str, status: &str, color: e
     });
 }
 
-/// A row whose right-hand control is an action button.
 fn action_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -5767,9 +5516,6 @@ pub(super) fn row_desc(
     desc: &str,
     control: impl FnOnce(&mut egui::Ui),
 ) {
-    // Tauri `SettingRow` 是 grid `minmax(0,200px) minmax(0,1fr)` + gap 16，控件在第二列里
-    // **左对齐**（`justify-content: flex-start`），所以每一行的控件起点都固定在同一 x，
-    // 而不是各自贴右边缘 —— 贴右会让不同宽度的控件彼此错开。
     const LABEL_COLUMN: f32 = 200.0;
     const COLUMN_GAP: f32 = 16.0;
     let row_width = ui.available_width();
@@ -5777,19 +5523,13 @@ pub(super) fn row_desc(
         egui::vec2(row_width, 46.0),
         egui::Layout::left_to_right(egui::Align::Center),
         |row| {
-            // 窄窗口下标签列最多占一半宽度，避免控件列被挤没。
             let label_width = LABEL_COLUMN.min(row_width * 0.5);
             row.allocate_ui_with_layout(
                 egui::vec2(label_width, 46.0),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    // `allocate_ui_with_layout` 只按内容实际宽度推进光标：不显式撑开
-                    // 最小宽度，标签列就会塌缩成文字宽度，控件紧贴在标签后面（用户报
-                    // 「都被向左对齐了」）。Tauri 的 `minmax(0,200px)` 是硬列宽。
                     ui.set_min_width(label_width);
                     if !label.is_empty() {
-                        // Reserve both the help glyph and egui's inter-item gap;
-                        // otherwise described rows grow the label column by 4px.
                         let help_width = if desc.is_empty() {
                             0.0
                         } else {
@@ -5825,7 +5565,6 @@ pub(super) fn row_desc(
     );
 }
 
-/// 仅供测试：直接渲染一个可折叠分组，用来验证「点标题行切换开合」。
 #[cfg(test)]
 pub(crate) fn test_group_toggle(ui: &mut egui::Ui) {
     card_group(ui, "group-toggle-probe", |ui| {
@@ -6008,8 +5747,6 @@ fn siwc_editor(
 
 #[cfg(test)]
 mod tests {
-    /// 点「验证」后按钮要立刻变成「正在验证…」并禁用，直到结果回包或超时。
-    /// Tauri 用 `testingIds` 做同一件事（组件本地状态）。
     #[test]
     fn a_verify_click_marks_the_channel_as_testing_until_the_result_arrives() {
         let ctx = eframe::egui::Context::default();
@@ -6039,7 +5776,6 @@ mod tests {
             "the button flips to the checking state right away"
         );
 
-        // 快照里出现新结果（或超时）就不再自称「正在验证」。
         let answered = super::super::view_model::SettingsChannel {
             last_check_age_seconds: Some(3),
             last_ok: Some(true),
@@ -6365,8 +6101,6 @@ mod tests {
         assert!(text.galley.rows.iter().all(|row| row.pos.x.abs() < 0.5));
     }
 
-    /// 速记页的快捷键卡片现在复用设置页的内联录制器：键帽在右、↻/✕ 有描边，
-    /// 不再有 chevron 菜单。
     #[test]
     fn quick_note_shortcut_uses_the_inline_recorder() {
         let ctx = egui::Context::default();
@@ -6393,7 +6127,6 @@ mod tests {
                 shortcut_recorder_row(ui, &mut vm, &mut actions, &row, true);
             },
         );
-        // 收集画出来的文字（`painted_text_of` 在 linux_app 的测试模块里，不可见）。
         let painted = {
             fn collect(shape: &egui::Shape, out: &mut String) {
                 match shape {
@@ -6415,8 +6148,6 @@ mod tests {
             }
             text
         };
-        // 三个键帽都画出来了，顺序是 Ctrl → Shift → S。
-        // 注意 `S` 也是 `Shift` 的首字母，所以按"行"比较而不是按字符查找。
         let order: Vec<&str> = painted.lines().map(str::trim).collect();
         let ctrl = order
             .iter()
@@ -6435,9 +6166,6 @@ mod tests {
 
     #[test]
     fn the_shortcut_section_hides_without_a_hotkey_backend() {
-        // Tauri 的 `visibleSettingsSections` 只在 supportsDesktopHotkey 为真时才列出
-        // 「快捷键」；没有 fcitx5 监听器时要跟着隐藏，否则用户会进到一个改不动任何
-        // 东西的分区。其余分区的可见性不受该能力影响。
         for section in [
             SettingsSection::General,
             SettingsSection::Services,
@@ -6453,10 +6181,6 @@ mod tests {
         assert!(!rail_section_visible(SettingsSection::Shortcuts, false));
     }
 
-    /// Tauri 的 `SettingRow` 是 grid `minmax(0,200px) minmax(0,1fr)`：每一行的控件
-    /// 都从同一条竖直线开始（第一列固定 200px，第二列里左对齐）。egui 的
-    /// `allocate_ui_with_layout` 只按内容实际宽度推进光标，标签列会塌缩成文字宽度，
-    /// 控件就紧贴在标签后面——用户看到的就是「都被向左对齐了」。
     #[test]
     fn setting_rows_put_every_control_on_one_column() {
         let ctx = egui::Context::default();
@@ -6492,14 +6216,12 @@ mod tests {
             columns.iter().all(|x| (x - first).abs() < 0.5),
             "every toggle must start on the same column: {columns:?}"
         );
-        // 固定 200px 标签列 + 16px 间距 ⇒ 控件不可能落在 200px 以内。
         assert!(
             first > 200.0,
             "the label column must be reserved: toggle at x={first}"
         );
     }
 
-    /// 「录音与输入」页上的开关都是 36×20 的圆角矩形，把它们的左边缘收出来。
     fn collect_toggle_columns(shape: &egui::Shape, out: &mut Vec<f32>) {
         match shape {
             egui::Shape::Rect(rect)
@@ -6519,8 +6241,6 @@ mod tests {
 
     #[test]
     fn provider_editor_renders_every_auth_shape() {
-        // 描述符决定渲染哪组字段：六种形态都必须能画出来，且静态渲染不得产生任何
-        // 动作（否则每帧都会往宿主推重复的写入）。
         let shapes = [
             SettingsProviderAuth::None,
             SettingsProviderAuth::OAuth,
@@ -6570,8 +6290,6 @@ mod tests {
         }
     }
 
-    /// 模型块照 Core descriptor 走：有 `staticModels` 时是一个带当前值的预设下拉，
-    /// 有文档页时按钮变成「查看支持的模型」而不是拉取，自定义模式下能切回预设列表。
     #[test]
     fn provider_model_block_follows_the_descriptor() {
         let editor = |static_models: Vec<String>, has_models_url: bool, custom_model: bool| {
@@ -6605,7 +6323,6 @@ mod tests {
         };
         let presets = vec!["doubao-lite".to_string(), "doubao-pro".to_string()];
 
-        // 预设模式：分区标题、提示、当前值、可用模型的选择入口都在。
         let painted = painted_provider_editor(&editor(presets.clone(), false, false));
         for expected in [
             tr_l10n(Lang::ZhCn, "settings.channels.modelTitle"),
@@ -6619,7 +6336,6 @@ mod tests {
             );
         }
 
-        // 服务商只提供文档页（例如火山方舟）：改成引导去看文档，说明也换成套餐提示。
         let painted = painted_provider_editor(&editor(Vec::new(), true, false));
         assert!(
             painted.contains(tr_l10n(Lang::ZhCn, "settings.providers.viewModels")),
@@ -6630,7 +6346,6 @@ mod tests {
             "{painted}"
         );
 
-        // 「自定义模型…」模式：手输框旁边给出回到预设列表的入口。
         let painted = painted_provider_editor(&editor(presets, false, true));
         assert!(
             painted.contains(tr_l10n(Lang::ZhCn, "settings.providers.presetListLabel")),
@@ -6638,7 +6353,6 @@ mod tests {
         );
     }
 
-    /// Tauri 的自动保存：字段改动后防抖落盘；关闭前先把未落盘的改动冲掉。
     #[test]
     fn editor_auto_save_debounces_and_flushes_before_closing() {
         let ctx = egui::Context::default();
@@ -6652,7 +6366,6 @@ mod tests {
             ..Default::default()
         };
 
-        // 第一帧：标脏，未到防抖截止 → 不保存。
         crate::ui::frontend::run_pass(&ctx, raw(10.0), |ui| {
             editor_mark_dirty(ui);
             assert!(
@@ -6665,7 +6378,6 @@ mod tests {
             "nothing may be saved during the debounce"
         );
 
-        // 时间推进到截止之后 → 推一次保存，并且只推一次。
         crate::ui::frontend::run_pass(&ctx, raw(11.0), |ui| {
             assert!(
                 editor_auto_save(ui, &mut actions),
@@ -6679,7 +6391,6 @@ mod tests {
         assert_eq!(actions.len(), 1);
         assert!(matches!(actions[0], FrontendAction::SettingsProviderSave));
 
-        // 关闭时：脏则先保存再关；干净则只关。
         actions.clear();
         crate::ui::frontend::run_pass(&ctx, raw(12.0), |ui| {
             editor_mark_dirty(ui);
@@ -6703,8 +6414,6 @@ mod tests {
         assert!(matches!(actions[0], FrontendAction::SettingsProviderClose));
     }
 
-    /// 渠道编辑器在桌面端是**右栏覆盖**（Tauri 的 embedded 形态）：整栏画灰底、
-    /// 头部是返回按钮而不是关闭按钮，正文是白底圆角表单卡，底部有删除与完成。
     #[test]
     fn the_channel_editor_covers_the_content_column_with_tauri_chrome() {
         use super::super::view_model::{SettingsChannel, SettingsChannelProvider};
@@ -6792,14 +6501,12 @@ mod tests {
                 "{key} must be painted inside the channel editor, got {text:?}"
             );
         }
-        // 右栏覆盖不该出现设置页自己的标题（编辑器整栏盖住内容区）。
         let section_title = tr_l10n(Lang::ZhCn, "modal.service_views.llm");
         assert!(
             !painted(section_title),
             "the settings section body must not show through the editor"
         );
 
-        // 草稿模式（Tauri `isDraft`）：标题换成「添加渠道」。
         let mut draft_vm = vm;
         if let Some(editor) = draft_vm.provider_editor.as_mut() {
             editor.is_draft = true;
@@ -6873,9 +6580,6 @@ mod tests {
 
     #[test]
     fn style_pack_draft_selection_only_touches_the_draft() {
-        // 草稿行的选择器必须走 StyleHotkeyDraftPack：以前传的是 draft_pack 下标，
-        // 于是「＋ 添加风格快捷键 → 选另一个包」会把**已有行**的包换掉，而
-        // StyleHotkeyDraftPack 从未被构造（编译告警）。
         assert!(matches!(
             style_pack_pick_action(None, 3),
             FrontendAction::StyleHotkeyDraftPack(3)
@@ -6893,7 +6597,6 @@ mod tests {
             remote_cert_fingerprint_state(true, false, Some(&fingerprint)),
             RemoteCertFingerprintState::Available
         );
-        // 服务没在跑 / 地址已过期 → 配对码与旧地址都不能展示。
         assert_eq!(
             remote_cert_fingerprint_state(false, false, Some(&fingerprint)),
             RemoteCertFingerprintState::Hidden
@@ -6902,7 +6605,6 @@ mod tests {
             remote_cert_fingerprint_state(true, true, Some(&fingerprint)),
             RemoteCertFingerprintState::Hidden
         );
-        // 在监听但指纹缺失 / 被截断 / 不是十六进制 → 必须走「不可用」告警。
         assert_eq!(
             remote_cert_fingerprint_state(true, false, None),
             RemoteCertFingerprintState::Unavailable

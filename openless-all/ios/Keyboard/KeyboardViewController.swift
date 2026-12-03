@@ -68,8 +68,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
   private var pendingGeneratedPreview: KeyboardGeneratedPreview?
   private var returnedHostActivation: HostVoiceActivation?
   private var liveHostActivation: HostVoiceActivation?
-  // Frozen when attaching. A transient mailbox miss must not turn a host
-  // recording into a direct keyboard session for lifecycle cancellation.
   private var activeHostActivationID: UUID?
   private var ignoredHostActivationID: UUID?
   private var keyboardIsVisible = false
@@ -214,8 +212,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
   }
   override func viewDidLoad() {
     super.viewDidLoad()
-    // UIInputView already supplies the native keyboard material and outer shape.
-    // An opaque fill here creates seams against the system's top and bottom areas.
     view.backgroundColor = .clear
     view.isOpaque = false
     services.feedbackService = SystemKeyboardFeedbackService()
@@ -231,8 +227,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
   }
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
-    // The host queries keyboard capabilities before the view is loaded and
-    // can reconnect the extension later. Supply it at both lifecycle points.
     hasDictationKey = true
     libraryDocumentID = nil
     reconnect()
@@ -277,7 +271,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     rootTrailing?.constant = -inset
     syncLibraryContext()
     candidateHeight?.constant = 44
-    // All modes share one viewport; TypingKeyboard scales its contents to fit.
     let contentHeight = CGFloat(KeyboardSizing.bodyHeight(scale: preferences.keyboardScale, landscape: view.bounds.width > 600, experience: preferences.experience))
     bodyHeight?.constant = contentHeight
     voiceControlHeight?.constant = 112
@@ -298,7 +291,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
   }
   override func viewWillLayoutSubviews() {
     super.viewWillLayoutSubviews()
-    // The host can detach before UIKit finishes its final layout callbacks.
     guard view.window != nil, DocumentIdentity.read(from: textDocumentProxy) != nil else {
       globe.isHidden = true
       voiceGlobe.isHidden = true
@@ -331,8 +323,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
       refreshVoice()
       return
     }
-    // Reattaching the same field after the voice handoff emits UIKit change
-    // callbacks even when neither text nor caret moved. Preserve its revision.
     let unchangedHandoff = handoffInputAnchor.map { anchor in
       anchor.target == target && anchor.before == textDocumentProxy.documentContextBeforeInput
         && anchor.after == textDocumentProxy.documentContextAfterInput
@@ -412,8 +402,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
       let user = try FileManager.default.url(
         for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
       ).appendingPathComponent("RimeUser")
-      // Deliberately stays in this extension's private container, including
-      // when Full Access is off. No shared mutable dictionary writer.
       rime = try OLRimeSession(sharedDataPath: resources.path, userDataPath: user.path)
       refreshRimeVocabulary()
     } catch {
@@ -447,7 +435,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     var brandConfiguration = UIButton.Configuration.plain()
     brandConfiguration.title = "OL"
     if let artwork = UIImage(named: "OpenLessBrand") {
-      // Render at display scale; a 24-pixel thumbnail is blurry at 3x.
       let size = CGSize(width: 24, height: 24)
       brandConfiguration.title = nil
       brandConfiguration.image = UIGraphicsImageRenderer(size: size).image { _ in
@@ -475,7 +462,7 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     modeWidth.priority = UILayoutPriority(749)
     modeWidth.isActive = true
     let modeMinimumWidth = pageControl.widthAnchor.constraint(greaterThanOrEqualToConstant: 138)
-    modeMinimumWidth.priority = UILayoutPriority(999) // Hidden while recording.
+    modeMinimumWidth.priority = UILayoutPriority(999)
     modeMinimumWidth.isActive = true
     pageControl.heightAnchor.constraint(equalToConstant: 44).isActive = true
     pageControl.onSelect = { [weak self] in
@@ -513,7 +500,7 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     styleWidth.priority = UILayoutPriority(748)
     styleWidth.isActive = true
     let styleMinimumWidth = styleButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44)
-    styleMinimumWidth.priority = UILayoutPriority(999) // UIStackView collapses hidden controls.
+    styleMinimumWidth.priority = UILayoutPriority(999)
     styleMinimumWidth.isActive = true
     styleButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
     styleButton.titleLabel?.lineBreakMode = .byTruncatingTail
@@ -656,7 +643,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     cancelWidth.priority = .defaultHigh
     cancelWidth.isActive = true
     cancelButton.addAction(UIAction { [weak self] _ in self?.voiceAction(.cancel) }, for: .touchUpInside)
-    // Full-height capsules: the 44pt row is the visual size too, not an inset 36-40pt pill.
     voiceDelete.layer.cornerRadius = 22
     voiceReturn.layer.cornerRadius = 24
     voiceReturn.titleLabel?.font = .systemFont(ofSize: 20, weight: .semibold)
@@ -734,8 +720,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
       toolWidth.isActive = true
       control.heightAnchor.constraint(equalToConstant: 44).isActive = true
     }
-    // Give the primary action the spare width; compact screens can contract it
-    // without shrinking the other touch targets or clipping their icons.
     let returnWidth = voiceReturn.widthAnchor.constraint(equalToConstant: 116)
     returnWidth.priority = UILayoutPriority(749)
     let returnMinimumWidth = voiceReturn.widthAnchor.constraint(greaterThanOrEqualToConstant: 44)
@@ -779,7 +763,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
       else { self?.finishSpaceVoice(action) }
     }
     let pan = UIPanGestureRecognizer(target: self, action: #selector(pagePan(_:)))
-    // Only the toolbar pans; never intercept keys, candidates or the spacebar.
     pan.delegate = self
     pan.maximumNumberOfTouches = 1
     top.addGestureRecognizer(pan)
@@ -790,8 +773,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     candidateScroll.showsHorizontalScrollIndicator = false
     candidateScroll.contentInsetAdjustmentBehavior = .never
     if #available(iOS 26, *) {
-      // The compact candidate row has no chrome above or below it. Automatic
-      // scroll edge effects otherwise overlap and blur the entire 44pt row.
       candidateScroll.topEdgeEffect.isHidden = true
       candidateScroll.bottomEdgeEffect.isHidden = true
       candidateScroll.leftEdgeEffect.isHidden = true
@@ -825,7 +806,7 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
       button.translatesAutoresizingMaskIntoConstraints = false
       voice.addSubview(button)
       let buttonWidth = button.widthAnchor.constraint(equalToConstant: 44)
-      buttonWidth.priority = .defaultHigh // UIStackView can collapse hidden tools.
+      buttonWidth.priority = .defaultHigh
       buttonWidth.isActive = true
       button.heightAnchor.constraint(equalToConstant: 44).isActive = true
     }
@@ -846,7 +827,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     helpPrompt.lineBreakMode = .byTruncatingTail
     helpPrompt.translatesAutoresizingMaskIntoConstraints = false
     voice.addSubview(helpPrompt)
-    // Six 44pt targets fit a 320pt screen without stacking edit controls.
     voiceTools.axis = .horizontal
     voiceTools.distribution = .equalSpacing
     voiceTools.alignment = .center
@@ -930,8 +910,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     if let capabilities, capabilities.allows(intent), snapshot.canStart, snapshot.inForeground || snapshot.backgroundReady {
       beginVoice(intent: intent, capabilities: capabilities)
     } else {
-      // A stale snapshot does not prove the host was killed. Ask the running
-      // service first; only an unavailable service needs a foreground handoff.
       beginVoice(intent: intent, capabilities: configuredCapabilities)
     }
   }
@@ -1006,8 +984,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
         configuredCapabilities?.translationTargets.isEmpty == false,
         activeStart == nil || activeStart?.intent.kind == .dictation else { return false }
       NSLog("OPENLESS_TRANSLATION_SELECTION takeover client=%@", activeClient?.uuidString ?? "nil")
-      // Discard the provisional dictation, including a pending foreground
-      // lookup. The selected language starts a separate, immutable request.
       voiceAction(.cancel)
       showTranslationArc()
       guard !translationArc.isHidden else { return false }
@@ -1027,9 +1003,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     case .began: showTranslationArc()
     case .changed: moveTranslationSelection(to: recognizer.location(in: translationArc))
     case .ended:
-      // UIKit may deliver a final location without a matching .changed event.
-      // Recheck the release point so moving into the cancel area never commits
-      // the target selected by an earlier event.
       finishTranslationSelection(at: recognizer.location(in: translationArc))
     case .cancelled, .failed: hideTranslationArc()
     default: break
@@ -1038,7 +1011,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
   private func updateVoiceGeometry() {
     let help = activeStart?.intent.kind == .helpWrite && localPhase == .recording
     speakCenterX?.constant = help ? -voice.bounds.width / 2 + 46 : 0
-    // Ready, preparation and processing share one center above the tool row.
     speakCenterY?.constant = -26
   }
   private func confirmHelpWriteInsertion() {
@@ -1136,7 +1108,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     updateCandidates()
     refreshVoice()
   }
-  /// `.control` = ordinary UI action: haptic only, no key-click sound.
   private enum FeedbackKind { case input, delete, modifier, control }
   private func prepareFeedback() {
     guard preferences.haptics && hasFullAccess else { return }
@@ -1163,7 +1134,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
       let generator = starting ? voiceStartFeedback : voiceStopFeedback
       generator.impactOccurred(intensity: 1.0)
     }
-    // Recording start/stop: haptic only, so no click is picked up by the mic.
   }
   private func voiceFailureFeedback() {
     guard preferences.haptics && hasFullAccess else { return }
@@ -1351,8 +1321,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     switch gesture {
     case .press: beginDelete()
     case .release, .end: endDelete()
-    // The shared timer owns all repeats. Consuming these prevents KeyboardKit
-    // from deleting again on long press, release or its independent timer.
     default: break
     }
     return true
@@ -1364,7 +1332,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
   private func pressReturn() {
     guard primaryKeyEnabled else { return }
     if !preedit.isEmpty {
-      // First confirm the typed letters; a second tap performs the host action.
       commitRawComposition()
       return
     }
@@ -1409,7 +1376,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     let input = KeyboardPredictionEngine.EnglishInput.parse(anchor.before)
     englishWord = input.prefix
     candidateAnchor = anchor
-    // Do not replace a partial word when the cursor is in its middle.
     if anchor.after.first.map(KeyboardPredictionEngine.EnglishInput.isWordCharacter) == true {
       candidates = []
     } else {
@@ -1449,8 +1415,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     guard preedit.isEmpty else { return }
     candidateAnchor = predictionAllowed ? currentCandidateAnchor : nil
     candidates = candidateAnchor.map { anchor in
-      // A continuation at an insertion point inside an existing Chinese word
-      // would duplicate its remaining text.
       let nextIsHan = anchor.after.first?.unicodeScalars.contains {
         (0x3400...0x9fff).contains($0.value)
       } == true
@@ -1481,8 +1445,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
       candidateRow.addArrangedSubview(label)
     }
     let isPrediction = preedit.isEmpty
-    // Predictions remain useful after a commit, while this fixed first action
-    // always restores the language/voice/style toolbar with a 44pt target.
     if isPrediction && !candidates.isEmpty {
       let close = UIButton(type: .system)
       close.setImage(UIImage(systemName: "chevron.backward"), for: .normal)
@@ -1646,8 +1608,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     guard view.window != nil, !UIAccessibility.isReduceMotionEnabled else {
       change(); finish(); return
     }
-    // Animate live surfaces for interruptible transitions without rasterizing
-    // candidate glyphs or replacing the active touch targets.
     let animator = UIViewPropertyAnimator(duration: 0.16, curve: .easeInOut, animations: change)
     headerMotion = animator
     animator.addCompletion { _ in finish() }
@@ -1687,7 +1647,7 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     switch gesture {
     case .press:
       spaceTerminalPoint = nil
-      return false // Preserve the normal tap feedback path.
+      return false
     case .longPress:
       spaceHoldArmed = true
       beginSpaceVoice()
@@ -1695,7 +1655,7 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     case .release, .end:
       guard spaceHoldArmed else { return false }
       scheduleSpaceRelease()
-      return true // Consume the hold callbacks so no space is inserted.
+      return true
     default: return spaceHoldArmed
     }
   }
@@ -1710,8 +1670,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
   private func scheduleSpaceRelease() {
     guard !spaceFinishScheduled else { return }
     spaceFinishScheduled = true
-    // Both recognizers finish in the same event. Defer one main-queue turn so
-    // the terminal coordinate wins regardless of callback order.
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
       self.spaceFinishScheduled = false
@@ -1771,7 +1729,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
       voiceAction(.stop)
       guard spaceSessionID == client, activeClient == client, awaitingSpaceTranslation else { return }
       if spaceUsesFixedOutput, let output = spaceOutputTarget {
-        // Stop and selection use the same session and the target frozen at start.
         chooseTranslation(output.id)
         return
       }
@@ -1813,8 +1770,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
         spaceVoiceOverlay.dismiss(); spaceSessionID = nil; spaceFinish = nil
         awaitingSpaceTranslation = false; submitIntent = nil
       }
-      // Host resolution may complete after the user cancels preparation.
-      // Retire its request ID before any callback can open the containing app.
       if foregroundHandoffID != nil {
         foregroundHandoffID = nil
         handoffInputAnchor = nil
@@ -1849,7 +1804,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
       let kind: CommandKind = action == .cancel ? .cancel : .stop
       if action == .stop && localPhase == .recording { voiceFeedback(starting: false) }
       guard send(kind, session: client, target: target) else {
-        // Best-effort cancellation; the host's missing lease is also terminal.
         if kind != .cancel { _ = send(.cancel, session: client, target: target) }
         spaceVoiceOverlay.dismiss(); spaceSessionID = nil; spaceFinish = nil; submitIntent = nil
         awaitingSpaceTranslation = false
@@ -1879,8 +1833,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     activeStart = KeyboardVoiceStart(intent: intent, capabilities: capabilities, language: preferences.language)
     activeTranslationTitle = capabilities?.translationTargets.first { $0.id == intent.targetLanguage }?.title
     pendingGeneratedPreview = nil; confirmedPreviewID = nil
-    // Freeze the destination before yielding to UIKit: a tap must never migrate
-    // to a field selected before the asynchronous handshake callback runs.
     let requestedTarget = target
     let client = UUID()
     if startingSpaceVoice { spaceSessionID = client }
@@ -1905,8 +1857,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
       self.advancePendingStart()
     }
   }
-  // VoiceSnapshot is a four-second liveness lease. Keep it renewed while
-  // this keyboard is visible, including the idle interval before a recording.
   private func startIdleHeartbeat() {
     idleHeartbeat?.invalidate()
     idleHeartbeat = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
@@ -1914,7 +1864,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
         guard let self else { return true }
         guard self.viewIfLoaded?.window != nil, self.activeClient == nil else { return false }
         self.refreshConnectionIfNeeded()
-        // Renew only a live host lease. Explicit entry/tap handshakes may reconnect a stale host.
         if self.snapshot.isFresh(), self.hasFullAccess, self.mailbox != nil, let target = self.target {
           self.send(.ping, session: nil, target: target)
         }
@@ -1932,9 +1881,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     }
     guard mailbox != nil, let target else { return }
     if let activeClient, let activeTarget {
-      // Reattachment probes must preserve ownership of a recording/result that
-      // this controller still holds. A nil-session ping explicitly means the
-      // keyboard no longer owns the old session, even if its document matches.
       send(.ping, session: activeClient, target: activeTarget)
       return
     }
@@ -1943,8 +1889,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     requestTimeout = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: false) { [weak self] _ in
       MainActor.assumeIsolated {
         guard let self else { return }
-        // An absent host is normal while typing. Report timeouts only for an
-        // explicit preparation/start handshake, not the idle connection probe.
         if self.pendingPreparation {
           self.pendingPreparation = false
           self.notice = "无法连接语音。请手动打开 OpenLess 检查。"
@@ -2079,7 +2023,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
         } ?? false
         guard self.snapshot.isFresh(), !previewExpired else {
           if self.activeHostActivationID == client {
-            // This timer is not a user cancel. Detach only; the App owns capture.
             self.stopForDestinationChange()
             self.notice = "键盘连接已断开，请在主应用或系统录音控制中检查。"
           } else {
@@ -2150,7 +2093,7 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
         phrases = value.entries.map(\.phrase)
         revision = value.scope + ":" + String(value.generation)
       }
-    } catch { /* Revoke unreadable projections; keep base pinyin usable. */ }
+    } catch {  }
     let changed = revision != lastVocabularyRevision || phrases != lastVocabularyPhrases
     guard changed || rime.vocabularyImportError != nil else { return }
     guard Date() >= vocabularyRetryAfter else { return }
@@ -2221,8 +2164,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
         }
       }
       guard let next = try mailbox?.value(VoiceSnapshot.self, for: SharedContract.snapshotKey) else { return }
-      // Public configuration can offer a foreground handoff after the host lease
-      // expires. Live phase, insertion and canStart remain behind the freshness gate.
       cachedConfiguredCapabilities = next.configuredVoiceCapabilities
       guard next.isFresh() else { refreshVoice(); return }
       let hostChanged = activeClient != nil && activeHostEpoch != nil && activeHostEpoch != next.hostEpoch
@@ -2311,8 +2252,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
       refreshVoice()
     } catch { notice = "暂时无法连接语音，请重试。"; refreshVoice() }
   }
-  // True means UIKit received insertText, even if the durable receipt failed.
-  // Such a write must never be retried under the same delivery ID.
   private func insert(_ request: InsertionRequest) throws -> Bool {
     guard let mailbox else { return false }
     guard let target else { receipt(request, state: .targetChanged); return false }
@@ -2324,8 +2263,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
       }
       return false
     }
-    // A delayed UIKit text/selection notification for OUR write must not
-    // cancel a successfully delivered Core session.
     activeClient = nil; activeHostActivationID = nil
     activeTarget = nil
     activeStart = nil
@@ -2346,8 +2283,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
       didInsert = true
     }
     guard didInsert else {
-      // edit can refuse a detached document after the durable claim succeeded.
-      // Revoke conservatively; do not acknowledge a write that never happened.
       try? mailbox.revokeInsertion(claimed.id)
       localPhase = .error
       notice = "输入框已断开，文字未写入；请在主应用复制结果。"
@@ -2361,8 +2296,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     }
     spaceSessionID = nil; spaceFinish = nil; awaitingSpaceTranslation = false
     voiceProgress.reset()
-    // UIKit has already accepted the write. Settle local UI even if durable
-    // acknowledgement fails; never retry insertText for this delivery ID.
     pendingGeneratedPreview = nil; confirmedPreviewID = nil; activeHostEpoch = nil
     localPhase = .done
     do {
@@ -2404,7 +2337,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
       && voicePresentation != .idle && !awaitingSpaceTranslation
     if showingSpaceVoice { spaceVoiceOverlay.update(presentation: voicePresentation, level: snapshot.level) }
     else { spaceVoiceOverlay.dismiss() }
-    // Keep the original key attached so the held touch receives its terminal event.
     root.layer.opacity = showingSpaceVoice ? 0 : 1
     root.accessibilityElementsHidden = showingSpaceVoice
     speak.presentation = help ? .helpWrite : .video
@@ -2450,8 +2382,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     helpWriteButton.accessibilityHint = helpWriteButton.isEnabled ? "描述要写的内容，不读取选区，不应用听写风格。" : "在 OpenLess 中设置文字模型。"
     translationButton.accessibilityHint = translationButton.isEnabled ? "点按后可逐项选择，或按住向上滑动。" : "在 OpenLess 中添加翻译目标。"
     previewPanel.isHidden = pendingGeneratedPreview == nil
-    // Hiding a UIControl cancels its tracked touch. Keep the speech control
-    // attached beneath the arc until the selecting finger releases.
     speak.isHidden = pendingGeneratedPreview != nil || (choosingTranslation && !speak.isSelectingTranslation)
     speak.layer.opacity = choosingTranslation ? 0 : 1
     if let preview = pendingGeneratedPreview { previewText.text = preview.text }
@@ -2505,8 +2435,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     cancelButton.isHidden = returnedHostActivation == nil && (!localPhase.isBusy || activeClient == nil)
     [voiceDelete, voiceReturn, helpWriteButton]
       .forEach { $0.isHidden = localPhase.isBusy || overlayVisible }
-    // Keep the long-press recognizer's view attached and visible to UIKit while
-    // its finger is down. Only suppress its drawing beneath the clear overlay.
     translationButton.isHidden = localPhase.isBusy || pendingGeneratedPreview != nil || returnedHostActivation != nil
     translationButton.layer.opacity = choosingTranslation ? 0 : 1
     let invalidCapabilities = snapshot.capabilities.map { !$0.isValid } ?? false
@@ -2515,8 +2443,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     voiceReturn.isEnabled = !localPhase.isBusy && primaryKeyEnabled
     let canUndo = undoRecord?.matches(target: target, before: textDocumentProxy.documentContextBeforeInput,
       after: textDocumentProxy.documentContextAfterInput, selection: textDocumentProxy.selectedText) == true
-    // @ stays available after dictation. Undo is a secondary long-press action
-    // on that same edit control, never a replacement for its normal tap.
     atButton.isHidden = localPhase.isBusy || overlayVisible
     atButton.menu = canUndo ? UIMenu(children: [UIAction(title: uiText.text("撤销"),
       image: UIImage(systemName: "arrow.uturn.backward")) { [weak self] _ in self?.undoLastInsertion() }]) : nil
@@ -2551,7 +2477,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     }
     undoRecord = nil
     var expected = record.before
-    // Stop if a host transforms context; never delete unrelated text.
     for _ in record.text {
       guard DocumentIdentity.read(from: textDocumentProxy) == record.target.documentID,
         textDocumentProxy.documentContextBeforeInput == expected,
@@ -2646,9 +2571,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
       activeClient?.uuidString ?? "nil", pendingStart != nil, activeHostActivationID != nil, snapshot.backgroundReady)
     foregroundHandoffID = nil
     clearStartHandshake()
-    // Foreground/system recordings deliver through a later explicit preview.
-    // UIKit reattachment and selection callbacks must not stop that independent
-    // recording. Direct keyboard sessions still freeze their original target.
     if let client = activeClient, activeHostActivationID != client, let activeTarget, pendingStart == nil {
       let mayFinishDictation = !wasSpaceSession && localPhase == .recording && activeStart?.intent.kind == .dictation
       send(mayFinishDictation ? .stop : .cancel, session: client, target: activeTarget)
@@ -2737,9 +2659,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
       let returned = returnedHostActivation, let mailbox, returned.isValid(), target != nil else { return }
     deliveringReturnedInsertion = true
     defer { deliveringReturnedInsertion = false }
-    // The user's recording is meant for the field available after the return.
-    // Rebind here; a new keyboard UUID/revision is normal across an app switch.
-    // The durable claim and insertText remain synchronous and at-most-once.
     commitComposition()
     guard let destination = target else { return }
     do {
@@ -2787,7 +2706,7 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     self.voicePage = voicePage
     pageControl.select(voicePage ? 0 : preferences.language == .english ? 1 : 2, animated: animated)
     view.setNeedsLayout()
-    let width = max(1, body.bounds.width) + 8 // clear the clipped edge, including antialiasing
+    let width = max(1, body.bounds.width) + 8
     voice.isHidden = false
     keys.isHidden = false
     let changes = {
@@ -2823,7 +2742,6 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     if gestureRecognizer.view === body && !voicePage { return false }
     var touched = touch.view
     while let current = touched, current !== view {
-      // Never steal mic hold/drag-out, candidate taps, space tracking or keys.
       if current is UIControl || current === keys { return false }
       touched = current.superview
     }
@@ -2831,7 +2749,7 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
   }
   @objc private func pagePan(_ recognizer: UIPanGestureRecognizer) {
     guard preferences.experience == .voiceFocused, !localPhase.isBusy else { return }
-    let width = max(1, body.bounds.width) + 8 // clear the clipped edge, including antialiasing
+    let width = max(1, body.bounds.width) + 8
     switch recognizer.state {
     case .began:
       motion?.stopAnimation(false)

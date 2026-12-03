@@ -1,7 +1,5 @@
 import Foundation
 
-/// Grants one unlock recovery attempt only for work observed at lock time.
-/// An ordinary background stop cannot create a recovery grant.
 nonisolated struct PiPLockRecovery {
   private var isLocked = false
   private var activeGeneration: UUID?
@@ -19,8 +17,6 @@ nonisolated struct PiPLockRecovery {
   }
 
   mutating func consumeOnUnlock(generation: UUID, active: Bool) -> Bool {
-    // AVKit can flip active before delivering didStop. Match the generation
-    // observed at lock so an unrelated replacement cannot claim that stop.
     let needsRecovery = !active && (interrupted || (isLocked && activeGeneration == generation))
     self = Self()
     return needsRecovery

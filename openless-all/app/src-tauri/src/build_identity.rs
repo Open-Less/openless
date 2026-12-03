@@ -3,7 +3,6 @@ pub(crate) const DIRECTORY: &str = "OpenLess";
 pub(crate) const BUNDLE_ID: &str = "com.openless.app";
 pub(crate) const SIWC_SERVICE: &str = "com.openless.app.siwc";
 
-// Temporary product hold. Keep native window, shortcut and request gates aligned.
 pub(crate) fn ask_anything_available() -> bool {
     ask_anything_available_for_version(
         env!("CARGO_PKG_VERSION_PRE"),

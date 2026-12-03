@@ -1,8 +1,4 @@
-//! Core semantic-event to legacy React event bridge.
-//!
-//! This module is the only place where core change notifications are translated
-//! into WebView event names. Window-specific state remains owned by the Tauri
-//! host; the core never sees labels such as `main` or `capsule`.
+//! Translates Core semantic events into Tauri WebView events.
 
 use std::sync::Arc;
 
@@ -16,12 +12,7 @@ use tauri::{AppHandle, Emitter, Manager};
 #[derive(Default)]
 struct CapsuleOwners {
     transcription_notice: Option<SessionId>,
-    // Presentation ownership only: Recording/level proves this turn used audio.
-    // Keep a known owner across resync; a Thinking snapshot alone cannot tell a
-    // voice turn from a text turn if its initial Recording event was dropped.
     qa_voice: Option<SessionId>,
-    // Keep the last successful native epoch after rejection: a late CPU notice
-    // or resync for that same turn must not reclaim a replaced display.
     qa_capsule: Option<(SessionId, u64)>,
 }
 
@@ -38,10 +29,6 @@ pub fn start(app: AppHandle, backend: Arc<OpenLessBackend>) {
                     if let Some(coordinator) =
                         app.try_state::<Arc<crate::coordinator::Coordinator>>()
                     {
-                        // Advance the transcript watermark before legacy
-                        // capsule presentation. present_core_capsule then
-                        // commits the matching payload under the same native
-                        // snapshot lock before queueing the HWND work.
                         coordinator.tauri_host().record_backend_event(&event);
                     }
                     forward_legacy_event(
@@ -99,9 +86,6 @@ pub fn start(app: AppHandle, backend: Arc<OpenLessBackend>) {
     });
 }
 
-/// Publish a typed semantic event through the backend instance managed by the
-/// Tauri host. Platform adapters use this instead of creating a second,
-/// host-only event stream.
 pub(crate) fn publish<R: tauri::Runtime>(
     app: &AppHandle<R>,
     session_id: Option<SessionId>,
@@ -149,8 +133,6 @@ async fn forward_legacy_event(
     ) {
         let selection = backend.services().selection.snapshot().await.ok();
         let selection_voice = backend.services().selection_voice.snapshot().await.ok();
-        // Read QA after the other async snapshots. Queued levels/terminals from
-        // an old turn must not be presented over its successor or another voice.
         let qa = backend.services().qa.snapshot().await.ok();
         let other_voice_active = qa_capsule_blocked(
             backend.snapshot().dictation.phase,
@@ -194,8 +176,6 @@ async fn forward_legacy_event(
             let _ = app.emit("credentials:changed", status);
         }
         BackendEventKind::VocabularyChanged(_) => {
-            // Legacy listeners use this only as an invalidation signal.  Do not
-            // send the core revision as the old hit-count payload.
             let _ = app.emit("vocab:updated", ());
         }
         BackendEventKind::DictationStateChanged(snapshot) => {
@@ -305,9 +285,6 @@ async fn forward_legacy_event(
                 ..
             } = &event.kind
             {
-                // The capsule shows only the Core voice snapshot. Other sessions that already
-                // started own the shared window, and an older session's terminal state must not
-                // overwrite it.
                 let current = backend.less_computer_active_session();
                 if !current.is_some_and(|current| current != *session_id)
                     && backend.snapshot().dictation.phase == DictationPhase::Idle
@@ -416,7 +393,6 @@ async fn forward_legacy_event(
                         style_pack_id: None,
                         style_pack_name: None,
                         operating: false,
-                        // First PCM frame proves capture is live (mirrors QA / Less Computer).
                         warming: false,
                         capsule_style: backend.get_preferences().capsule_style,
                         selection_polish: false,
@@ -438,8 +414,6 @@ async fn forward_legacy_event(
                     openless_core::LessComputerEventKind::VoiceState { session_id, .. }
                         if backend.less_computer_active_session() == Some(*session_id))
                 });
-            // Recheck the current owner after awaiting QA. A queued callback
-            // from a cancelled native operation must not replace a new capsule.
             let qa_notice =
                 session_id.is_some() && qa.as_ref().is_some_and(|qa| qa.session_id == session_id);
             if let Some(payload) = (!qa_notice || cfg!(mobile))
@@ -460,8 +434,6 @@ async fn forward_legacy_event(
                         qa.as_ref()
                             .is_some_and(|snapshot| snapshot.session_id == Some(*id))
                     }) {
-                        // A live native-ASR notice also proves audio ownership
-                        // when the initial Recording event was lost to lag.
                         if present_qa_capsule(
                             capsule_owners,
                             owner,
@@ -494,8 +466,6 @@ async fn forward_legacy_event(
             let _ = app.emit("remote-input:error", error);
         }
         BackendEventKind::VocabularySuggestionsChanged(_) => {
-            // Concurrent producers can enqueue an older snapshot after a
-            // dismissal. Present current Core state, never resurrect that card.
             let suggestions = backend.pending_corrections();
             #[cfg(target_os = "android")]
             crate::android::edit_observation::show_suggestions(&suggestions);
@@ -504,8 +474,6 @@ async fn forward_legacy_event(
             }
             let _ = app.emit_to("capsule", "vocab:suggested", suggestions);
         }
-        // These domains either have no legacy push event or require a
-        // window-specific payload that remains owned by the compatibility host.
         BackendEventKind::BackendStarted
         | BackendEventKind::SelectionStateChanged(_)
         | BackendEventKind::SelectionVoiceStateChanged(_)
@@ -626,8 +594,6 @@ fn emit_preferences(app: &AppHandle, backend: &OpenLessBackend) {
             }
         });
     }
-    // Cloud restore also changes preferences directly through Core. Keep native
-    // capsule geometry and hit testing current for every source of a preference change.
     if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
         coordinator.sync_capsule_style_from_preferences();
         #[cfg(not(mobile))]
@@ -728,8 +694,6 @@ fn mobile_qa_capsule_payload(
     use openless_core::{QaPhase, QaStateKind};
 
     if other_voice_active {
-        // Once another domain owns the capsule, a later QA terminal must not
-        // regain its old display merely because that domain has just finished.
         let previous = owners.qa_voice.take();
         if owners.transcription_notice == previous {
             owners.transcription_notice = None;
@@ -781,8 +745,6 @@ fn mobile_qa_capsule_payload(
             _ => return None,
         }
     } else if owners.qa_voice.is_some() && session_id.is_some() && session_id == qa.session_id {
-        // A following text turn owns no voice feedback. Retire only the old QA
-        // display; do not show its Loading/Thinking events as a new recording.
         CapsuleState::Idle
     } else {
         return None;
@@ -819,8 +781,6 @@ fn mobile_qa_capsule_payload(
         style_pack_id: None,
         style_pack_name: None,
         operating: false,
-        // Core announces Recording before native startup completes; only a
-        // real PCM level proves the microphone is ready, including level zero.
         warming: state == CapsuleState::Recording && !matches!(event, BackendEventKind::QaLevel(_)),
         capsule_style: style,
         selection_polish: false,
@@ -995,8 +955,6 @@ mod tests {
         ));
         assert_eq!(owners.qa_capsule, Some((session_id, 11)));
         for _ in 0..3 {
-            // The first call is the delayed QA state; later calls use the same
-            // production exit for native notices and snapshot replay.
             assert!(!present_qa_capsule(
                 &mut owners,
                 session_id,

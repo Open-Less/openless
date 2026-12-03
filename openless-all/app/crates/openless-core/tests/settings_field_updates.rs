@@ -1,5 +1,4 @@
-//! Exercise the public Core boundary used by native update_setting_fields,
-//! including its real settings transaction and on-disk store (no preview IPC).
+//! Tests the Core preference-patch and settings-transaction boundary.
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use openless_core::preference_patch::update_fields;
@@ -51,8 +50,6 @@ fn backend(path: &Path) -> OpenLessBackend {
     .unwrap()
 }
 
-// Same public Core read/patch/transaction sequence as commands/settings.rs::
-// persist_setting_fields; only the platform side-effect runtime is a no-op.
 fn update_setting_fields(
     backend: &OpenLessBackend,
     edits: &BTreeMap<String, Value>,
@@ -91,7 +88,6 @@ fn native_field_updates_persist_first_choice_and_explicit_default_after_reopen()
         .get("translationShiftTapCount")
         .is_none());
 
-    // An unrelated native save must not turn the implicit default into an explicit choice.
     update_setting_fields(
         &core,
         &BTreeMap::from([("/showCapsule".into(), json!(false))]),

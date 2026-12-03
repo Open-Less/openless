@@ -44,8 +44,6 @@ for package in sorted(metadata["packages"], key=lambda item: (item["name"], item
     if not files:
         standard = output.parent / ("SPDX-" + str(package["license"]) + ".txt")
         if standard.is_file():
-            # Some upstream crates declare a license but omit its standalone file.
-            # Preserve their metadata alongside the corresponding standard text.
             vcs = directory / ".cargo_vcs_info.json"
             revision = json.loads(vcs.read_text())["git"]["sha1"] if vcs.is_file() else None
             name = f"{package['name']}-{package['version']}-UPSTREAM-NOTICE.txt"

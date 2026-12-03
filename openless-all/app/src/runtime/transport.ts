@@ -55,7 +55,6 @@ export function requireBackendReady(): Promise<StartupSnapshot> {
     .then(() => invokeNative<StartupSnapshot>(host, 'get_startup_snapshot'))
     .then(validateStartupSnapshot)
     .catch((error: unknown) => {
-      // A later retry can wait for a bridge that was missing during the first boot.
       backendReady = undefined;
       throw error;
     });

@@ -1,4 +1,3 @@
-//! Production picker protocol plus a real Core session, without native UI/audio.
 #![allow(dead_code)]
 #[path = "../../src/capsule_style_menu.rs"]
 mod capsule_style_menu;
@@ -9,7 +8,6 @@ use openless_core::{BackendConfig, BackendDependencies, DictationStartOptions,
     DictationStyleSelection as Selection, OpenLessBackend, SessionId};
 
 fn actual_toggle(core: &OpenLessBackend, session: SessionId) -> (openless_core::DictationStyleTarget, u64) {
-    // Exactly the atomic Core mutation/receipt used by the native coordinator.
     core.toggle_dictation_style_with_epoch(session).unwrap()
 }
 fn request(core: &OpenLessBackend, session: SessionId) -> (menu::Request, openless_core::DictationStyleTarget, u64) {
@@ -23,7 +21,6 @@ fn open(request: &menu::Request) -> menu::Owner {
     owner
 }
 fn automatic_skip(core: &OpenLessBackend, session: SessionId) {
-    // No refresh, menu callback, or broadcast consumption between these calls.
     core.update_dictation_style(session, Selection::Automatic).unwrap();
     core.update_dictation_style(session, Selection::SkipAuto).unwrap();
 }
@@ -42,7 +39,6 @@ fn deliver(events: &[openless_core::BackendEvent]) {
     for event in events {
         if matches!(&event.kind, openless_core::BackendEventKind::DictationStateChanged(_)
             | openless_core::BackendEventKind::PreferencesChanged(_)) {
-            // Production event handling refreshes from Core, never the payload.
             menu::refresh();
         }
     }
@@ -54,8 +50,6 @@ fn set_picker(core: &OpenLessBackend, enabled: bool) {
         &openless_core::NoopSettingsRuntime).unwrap();
 }
 
-// One fixture owns the process-global production Runtime throughout these real
-// Core sequences; the module's other tests use independent, local State values.
 #[tokio::test]
 async fn real_core_style_mutations_fence_pending_prepared_active_and_late_host_delivery() {
     let directory = tempfile::tempdir().unwrap();
@@ -84,8 +78,6 @@ async fn real_core_style_mutations_fence_pending_prepared_active_and_late_host_d
         let disturbance = source_disturb.load(Ordering::SeqCst);
         if disturbance != 0 {
             if disturbance == 1 { source_disturb.store(0, Ordering::SeqCst); }
-            // A real Core transition occurs after taking a view, just like an
-            // asynchronous native focus query crossing an API transaction.
             automatic_skip(&core, target.session_id);
         }
         Some(menu::Context { session_id: target.session_id, style_epoch, mutable: target.mutable,
@@ -104,8 +96,6 @@ async fn real_core_style_mutations_fence_pending_prepared_active_and_late_host_d
     backend.update_dictation_style(session, Selection::SkipAuto).unwrap();
     assert_eq!(unchanged, backend.dictation_style_epoch(), "an idempotent write is not a style transition");
 
-    // R1: r1 exists, but Host observes neither intermediate Core frame. Reading
-    // latest SkipAuto=true must not resurrect the previous request or token.
     let (r1, old_target, old_epoch) = request(&backend, session);
     let mut events = backend.subscribe();
     automatic_skip(&backend, session);
@@ -123,14 +113,11 @@ async fn real_core_style_mutations_fence_pending_prepared_active_and_late_host_d
         openless_core::BackendEventKind::DictationStateChanged(state) if state.skip_auto_style)));
     deliver(&delayed);
     assert!(menu::pending("capsule").is_none());
-    // Also reject directly at prepare, before any getter/refresh cleans up r1.
     let (stale_prepare, _, _) = request(&backend, session);
     automatic_skip(&backend, session);
     assert_eq!(menu::reservation("capsule", session, Some(&stale_prepare.request_id)).unwrap_err(),
         "capsule_style_request_stale");
 
-    // Geometry reservation completed, but native commit is delayed across the
-    // same real Core transitions. The old reservation must not gain ownership.
     let (prepared_request, _, _) = request(&backend, session);
     let prepared = menu::reservation("capsule", session, Some(&prepared_request.request_id)).unwrap();
     automatic_skip(&backend, session);
@@ -140,8 +127,6 @@ async fn real_core_style_mutations_fence_pending_prepared_active_and_late_host_d
     assert!(!menu::key(menu::Key::Enter, true, false, false));
     assert!(!menu::key(menu::Key::Enter, false, false, false));
 
-    // An active owner is fenced on the very next key/owner check, without first
-    // consuming a state event. Retain captured releases, never steal passed ups.
     let (active_request, _, _) = request(&backend, session);
     let active = open(&active_request);
     assert!(menu::key(menu::Key::Enter, true, false, false));
@@ -165,8 +150,6 @@ async fn real_core_style_mutations_fence_pending_prepared_active_and_late_host_d
     assert!(!menu::key(menu::Key::ArrowUp, false, false, false));
     backend.update_dictation_style(session, Selection::SkipAuto).unwrap();
 
-    // A new *real mutation receipt* can open again; old broadcasts and both
-    // kinds of old hotkey receipt must not cancel or reopen that newer owner.
     let (old_auto, old_auto_epoch) = actual_toggle(&backend, session);
     let (new_skip, new_epoch) = actual_toggle(&backend, session);
     let current_request = menu::hotkey_toggled(&new_skip, new_epoch).unwrap();
@@ -196,8 +179,6 @@ async fn real_core_style_mutations_fence_pending_prepared_active_and_late_host_d
     assert!(menu::hotkey_toggled(&new_skip, new_epoch).is_none(), "closed receipt cannot reopen");
     assert!(menu::pending("capsule").is_none());
 
-    // A stale native-context snapshot is rejected against the cheap Core fence;
-    // continuous changes decline fresh keys but still drain existing pairs.
     let (racing_request, _, _) = request(&backend, session);
     disturb.store(1, Ordering::SeqCst);
     assert!(menu::pending("capsule").is_none());
@@ -215,8 +196,6 @@ async fn real_core_style_mutations_fence_pending_prepared_active_and_late_host_d
     assert!(!menu::owner_current(&unstable_owner));
     assert!(!menu::key(menu::Key::ArrowUp, false, false, false));
 
-    // Turning the picker off/on is also remembered even with delayed settings
-    // events, in pending, prepared and active stages of the real protocol.
     for stage in 0..4 {
         let (r, _, _) = request(&backend, session);
         let owner = (stage != 0).then(|| menu::reservation("capsule", session, Some(&r.request_id)).unwrap());
@@ -247,7 +226,6 @@ async fn real_core_style_mutations_fence_pending_prepared_active_and_late_host_d
         }
     }
 
-    // Cancellation removes qualification, with the same retained pair rules.
     let (last, last_target, last_epoch) = request(&backend, session);
     let last_owner = open(&last);
     assert!(menu::key(menu::Key::Enter, true, false, false));

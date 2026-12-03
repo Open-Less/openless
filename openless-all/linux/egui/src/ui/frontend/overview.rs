@@ -31,10 +31,6 @@ use super::view_model::{
 
 const GAP: f32 = 12.0;
 const SECTION_GAP: f32 = 14.0;
-/// 窄屏断点。Tauri 用的是**整个窗口**宽度（`useMobileLayout(720)`：
-/// `window.innerWidth < 720`），不是内容区宽度；egui 这里换算回窗口宽度，
-/// 否则主窗口缩到最小（960）时内容区 ≈748 < 原来的 760 阀值 → 两块卡片会错误地
-/// 上下堆叠（用户报的「窗口缩到最小后星期几张图被遮住」）。
 const MOBILE_BREAKPOINT: f32 = 720.0;
 const METRIC_CARD_HEIGHT: f32 = 92.0;
 const PROVIDER_CARD_HEIGHT: f32 = 104.0;
@@ -44,21 +40,14 @@ const HEATMAP_MIN_HEIGHT: f32 = 90.0;
 const LINE_SOFT: egui::Color32 = theme::LINE_SOFT;
 const MONO: f32 = 12.0;
 
-// ── Entry point ─────────────────────────────────────────────────────────────
-
-/// Minimum height the single-screen dashboard needs before it starts
-/// scrolling: header + stats row + chart row + heatmap.
 const OVERVIEW_MIN_HEIGHT: f32 = 600.0;
 
 pub fn page(ui: &mut egui::Ui, vm: &FrontendViewModel, actions: &mut Vec<FrontendAction>) {
     let width = (ui.available_width() - 24.0).max(1.0);
     ui.set_min_width(width);
     ui.set_max_width(width);
-    // `width` 是内容区宽度（还减了 24px 滚动条/内边距），换算回窗口宽度再比断点。
     let mobile = width + 24.0 + layout::SIDEBAR_WIDTH < MOBILE_BREAKPOINT;
 
-    // 单屏仪表盘优先；窗口高度不够时整页滚动，而不是把底部的年度活动热力图裁掉
-    // （裁掉就完全摸不到了）。
     let min_height = overview_min_height(ui, width, vm, mobile);
     if ui.available_height() < min_height {
         let scroll_output = egui::ScrollArea::vertical()
@@ -87,10 +76,6 @@ pub fn page(ui: &mut egui::Ui, vm: &FrontendViewModel, actions: &mut Vec<Fronten
     body(ui, width, vm, actions, 0.0, mobile);
 }
 
-/// Reserve enough room for the sections actually shown. A fixed 600px cutoff
-/// did not account for unconfigured provider cards + the yearly heatmap: at
-/// intermediate window heights the body shrank/dropped the heatmap without
-/// ever entering its scrollable layout.
 fn overview_min_height(ui: &egui::Ui, width: f32, vm: &FrontendViewModel, mobile: bool) -> f32 {
     let base = OVERVIEW_MIN_HEIGHT + if mobile { BOTTOM_MIN_HEIGHT } else { 0.0 };
     let Some(summary) = vm
@@ -181,11 +166,6 @@ fn body(
     stats_section(ui, width, summary, lang, mobile);
     ui.add_space(SECTION_GAP);
 
-    // The bottom row absorbs the leftover height; the heatmap keeps its
-    // natural size unless the window is too short, in which case it shrinks
-    // (and below `HEATMAP_MIN_HEIGHT` it is dropped) so nothing overflows.
-    // It is only shown when the preference is on and there is activity to draw
-    // (matching the Tauri `showOverviewActivityHeatmap` gate).
     let available = if forced_total > 0.0 {
         (forced_total - (ui.cursor().min.y - start_y)).max(BOTTOM_MIN_HEIGHT)
     } else {
@@ -194,9 +174,6 @@ fn body(
     let heatmap_cols = heatmap_columns(summary.heatmap_year, summary.heatmap.len());
     let ideal_heatmap = heatmap_card_height(width, heatmap_cols);
     let mut heatmap_height = ideal_heatmap;
-    // egui advances the cursor by item_spacing after bottom_row's allocated
-    // widget. Without reserving it, the heatmap slips under the white bottom
-    // gutter (the bottom few pixels are clipped by content_panel).
     let row_spacing = ui.spacing().item_spacing.y;
     if available - heatmap_height - SECTION_GAP - row_spacing < BOTTOM_MIN_HEIGHT {
         heatmap_height = (available - BOTTOM_MIN_HEIGHT - SECTION_GAP - row_spacing).max(0.0);
@@ -217,8 +194,6 @@ fn body(
         heatmap_card(ui, width, heatmap_height, heatmap_cols, summary, lang);
     }
 }
-
-// ── Header ──────────────────────────────────────────────────────────────────
 
 fn header(ui: &mut egui::Ui, width: f32, lang: Lang, actions: &mut Vec<FrontendAction>) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::hover());
@@ -285,8 +260,6 @@ fn placeholder_card(
     }
 }
 
-// ── Providers ───────────────────────────────────────────────────────────────
-
 fn providers_section(
     ui: &mut egui::Ui,
     width: f32,
@@ -305,7 +278,6 @@ fn providers_section(
     );
     ui.add_space(8.0);
 
-    // Only providers still waiting for configuration are worth a card.
     let mut pending: Vec<(&'static str, String, &'static str, IconName)> = Vec::new();
     if !summary.asr_configured {
         pending.push((
@@ -327,7 +299,6 @@ fn providers_section(
         return;
     }
 
-    // Tauri：`mobile || pendingProviders.length < 2` → 单列，否则两列。
     let columns = if pending.len() < 2 || mobile { 1 } else { 2 };
     let mut index = 0;
     while index < pending.len() {
@@ -413,7 +384,6 @@ fn provider_card(
             theme::INK,
         );
 
-        // Bottom row: help text on the left, configure action on the right.
         let label = tr_l10n(lang, "overview.configure_provider");
         let button_width = layout::text_width(ui, label, 12.5) + 34.0;
         let button_rect = egui::Rect::from_min_size(
@@ -444,8 +414,6 @@ fn provider_card(
         }
     });
 }
-
-// ── Usage metrics ───────────────────────────────────────────────────────────
 
 fn stats_section(
     ui: &mut egui::Ui,
@@ -552,8 +520,6 @@ fn metric_card(
         );
     });
 }
-
-// ── Bottom row: period chart + recent list ──────────────────────────────────
 
 fn bottom_row(
     ui: &mut egui::Ui,
@@ -796,8 +762,6 @@ fn period_chart(
     }
 }
 
-// ── Recent list ─────────────────────────────────────────────────────────────
-
 fn recent_card(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -979,14 +943,10 @@ fn mode_label(lang: Lang, mode: OverviewMode) -> &'static str {
     }
 }
 
-// ── Annual activity heatmap ─────────────────────────────────────────────────
-
 fn heatmap_card_height(width: f32, columns: f32) -> f32 {
     let inner_width = (width - CARD_PADDING * 2.0).max(1.0);
     let (_, cell, gap) = heatmap_cell(inner_width, columns);
     let grid_height = 7.0 * cell + 6.0 * gap + 16.0;
-    // The card must be tall enough that the height-constrained cell equals the
-    // width-constrained cell, otherwise the grid stops short of the right edge.
     CARD_PADDING * 2.0 + 24.0 + grid_height
 }
 
@@ -1061,7 +1021,6 @@ fn heatmap_grid(
     let grid_left = rect.left() + label_width;
     let grid_top = rect.top() + month_row;
 
-    // Calendar-year grid, Sunday-first, like the Tauri Heatmap component.
     let first = chrono::NaiveDate::from_ymd_opt(summary.heatmap_year, 1, 1);
     let Some(first) = first else {
         return;
@@ -1139,8 +1098,6 @@ fn heat_color(count: u32, max: u32) -> egui::Color32 {
     )
 }
 
-// ── Layout primitives ───────────────────────────────────────────────────────
-
 fn cards_row(
     ui: &mut egui::Ui,
     width: f32,
@@ -1181,8 +1138,6 @@ fn card_scope(
 ) {
     paint_card(ui.painter(), rect);
     let inner = rect.shrink(padding);
-    // `fixed_ui` (not `scope_builder`) so painting card contents never rewinds
-    // the page cursor and overlaps the next row.
     layout::fixed_ui(ui, inner, layout::card_salt(rect), |ui| contents(ui, inner));
 }
 
@@ -1250,8 +1205,6 @@ fn segmented(
     }
     clicked
 }
-
-// ── Text / value helpers ────────────────────────────────────────────────────
 
 fn split_labels(value: &str) -> Vec<&str> {
     value.split('|').collect()
@@ -1347,7 +1300,6 @@ fn format_metric_value(value: f64, metric: usize, lang: Lang) -> String {
     }
 }
 
-/// Seconds/minutes/hours for a period total (`formatLongDuration`).
 fn long_duration(ms: u64, lang: Lang) -> String {
     if ms == 0 {
         return "0".to_string();
@@ -1367,7 +1319,6 @@ fn long_duration(ms: u64, lang: Lang) -> String {
     )
 }
 
-/// `formatDuration`: `—` / `3.1 秒` / `3:05`.
 fn short_duration(ms: u64, lang: Lang) -> String {
     if ms == 0 {
         return "—".to_string();

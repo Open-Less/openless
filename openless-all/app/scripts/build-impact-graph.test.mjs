@@ -5,7 +5,6 @@ import {
   evaluateCfg,
 } from '../../../scripts/cicd/lib/impact.mjs';
 
-// 1. cfg() predicate evaluation
 assert.equal(evaluateCfg('cfg(target_os = "macos")', 'macos'), true);
 assert.equal(evaluateCfg('cfg(target_os = "macos")', 'windows'), false);
 assert.equal(
@@ -24,7 +23,6 @@ assert.equal(
   'Negated unknown cfg predicate must remain conservative (true, never false)',
 );
 
-// 2. Cargo workspace closure verification (pure JS, zero cargo invocation)
 const graph = buildRustWorkspaceGraph();
 assert.ok(graph.closures.get('macos').has('openless-core'));
 assert.ok(graph.closures.get('windows').has('openless-core'));
@@ -38,7 +36,6 @@ assert.equal(
   'Android excludes desktop-only openless-capsule via cfg(not(any(android, ios)))',
 );
 
-// 3. Incremental impact isolation
 const docsOnly = computeImpact({ changedFiles: ['README.md', 'docs/architecture.md', 'Casks/openless.rb'] });
 assert.equal(docsOnly.frontend, false);
 assert.equal(docsOnly.macos, false);
@@ -70,7 +67,6 @@ assert.equal(capsuleChange.macos, true);
 assert.equal(capsuleChange.windows, true);
 assert.equal(capsuleChange.ios, false);
 
-// 4. Fail-open when baseRef is empty (push to main/beta) or unknown file
 const fullRun = computeImpact({ baseRef: '' });
 assert.equal(fullRun.mode, 'full');
 assert.equal(fullRun.macos, true);

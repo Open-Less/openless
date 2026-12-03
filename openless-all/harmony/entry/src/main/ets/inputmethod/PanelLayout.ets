@@ -3,7 +3,6 @@ import { display } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
 import { imeStorage } from './InputSession';
 
-// These are IME panel modes, not application overlay windows.
 class PanelLayout {
   private panel?: inputMethodEngine.Panel;
   private settings?: preferences.Preferences;
@@ -51,11 +50,8 @@ class PanelLayout {
     const density = screen.densityPixels;
     const floating = this.mode === 'floating';
     const geometry = screen.width + ':' + screen.height + ':' + density + ':' + this.mode + ':' + this.scale;
-    // A resize can itself emit display/keyboard notifications. Do not resize
-    // again unless the screen or requested layout actually changed.
     if (this.geometry === geometry) return;
     this.geometry = '';
-    // Keep all five rows visible in landscape as well as portrait.
     const requestedHeight = floating ? Math.round(304 * this.scale) : 328;
     const maxPanelVp = Math.min(requestedHeight, Math.floor(screen.height * 0.65 / density));
     const showNumberRow = !floating && maxPanelVp >= 300;
@@ -65,8 +61,6 @@ class PanelLayout {
     const gap = this.mode === 'standard' ? 7 : 5;
     const columns = split ? 12 : 10;
     const gaps = split ? 10 : 9;
-    // Fill the panel width, but keep a compact row height. On a wide tablet
-    // this deliberately produces wider keys instead of a taller keyboard.
     const keyboardWidth = this.mode === 'onehand' ? Math.min(420, this.width / density * 0.72) - 12 : this.width / density - 12;
     const keyWidth = (keyboardWidth - gaps * gap) / columns;
     const keyHeight = Math.max(12, Math.floor(Math.min(floating ? keyWidth : maxPanelVp,

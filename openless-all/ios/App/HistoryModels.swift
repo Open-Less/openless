@@ -68,7 +68,6 @@ struct TodayMetrics {
 }
 enum HistoryFormatting {
   static func newestFirst(_ entries: [CoreHistoryEntry]) -> [CoreHistoryEntry] {
-    // Parse once per row. Equal or absent dates keep their original relative order.
     let dated: [(index: Int, entry: CoreHistoryEntry, date: Date)] = entries.enumerated().map {
       (index: $0.offset, entry: $0.element, date: $0.element.date ?? Date.distantPast)
     }

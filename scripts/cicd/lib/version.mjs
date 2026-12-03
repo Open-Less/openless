@@ -332,11 +332,7 @@ export function syncVersion({
   return verification;
 }
 
-/**
- * Compute a deterministic SHA-256 of npm dependencies in package-lock.json
- * while ignoring the root application version fields so version bumps never
- * invalidate multi-OS npm caches.
- */
+/** Compute a deterministic SHA-256 of npm dependencies in package-lock.json, ignoring the root app version. */
 export function computeNpmDependencyHash(repoRoot = REPO_ROOT) {
   const { packageLock } = versionPaths(repoRoot);
   const lock = JSON.parse(readFileSync(packageLock, 'utf8'));

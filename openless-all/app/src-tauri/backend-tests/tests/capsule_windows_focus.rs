@@ -1,5 +1,3 @@
-//! Windows runtime gate: real STA windows, real UIA and production MTA owner.
-//! Requires an interactive Windows test desktop; missing UIA/focus is a failure.
 #![cfg(target_os = "windows")]
 #![allow(dead_code)]
 #[path = "../../src/capsule_style_menu.rs"]
@@ -78,8 +76,6 @@ impl Desktop {
     unsafe fn new() -> Self {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
         let initial_apartment = apartment();
-        // COM distinguishes the process's main STA from other STAs. Both
-        // must stay exactly as initialized throughout the UI-side checks.
         assert!(
             initial_apartment == APTTYPE_STA || initial_apartment == APTTYPE_MAINSTA,
             "UI test thread must initialize as STA or MAINSTA, got {initial_apartment:?}"
@@ -208,8 +204,6 @@ fn real_sta_getter_reserve_delivery_and_late_mta_completion_preserve_focus_owner
             .is_some_and(|(_, _, verified)| verified)
     });
     let request = issue(&owner, scope);
-    // These are the production calls made by STA request delivery, getter,
-    // reservation, geometry completion, watch and queued key delivery.
     assert_eq!(menu::pending("capsule"), Some(request.clone()));
     let reserved = menu::reservation("capsule", scope.session, Some(&request.request_id)).unwrap();
     assert!(
@@ -249,8 +243,6 @@ fn real_sta_getter_reserve_delivery_and_late_mta_completion_preserve_focus_owner
     assert!(!menu::key(menu::Key::ArrowDown, false, false, false));
     assert!(menu::reservation("capsule", scope.session, Some(&request.request_id)).is_err());
 
-    // Hold a real owner job, then replace the Core receipt while it is late.
-    // The old COM completion must not authorize that new session/epoch.
     let (entered, began) = mpsc::channel();
     let (release, resume) = mpsc::channel();
     until(|| {
@@ -302,7 +294,6 @@ fn real_sta_getter_reserve_delivery_and_late_mta_completion_preserve_focus_owner
     assert!(!menu::key(menu::Key::ArrowUp, false, false, false));
     assert_eq!(apartment(), desktop.apartment);
 
-    // A blocked/late owner must not grant an unlimited cached keyboard lease.
     let fresh = windows_focus::Scope {
         session: next.session,
         epoch: 3,
@@ -344,7 +335,6 @@ fn real_sta_getter_reserve_delivery_and_late_mta_completion_preserve_focus_owner
     assert!(menu::pending("capsule").is_none());
     assert!(!menu::owner_current(&fresh_owner));
 
-    // Expiry also breaks a prepared token when no UI reader observed the gap.
     let prepared_scope = windows_focus::Scope {
         session: fresh.session,
         epoch: 4,
@@ -381,9 +371,6 @@ fn real_sta_getter_reserve_delivery_and_late_mta_completion_preserve_focus_owner
     menu::configure(Arc::new(|| None), Arc::new(|_| false));
     drop(owner);
 
-    // Real HWND/event ownership still applies when UIA cannot be established.
-    // This test-only seam disables UIA creation, not the production native
-    // focus capture, event hooks, COM owner runtime or protocol.
     let fallback = windows_focus::Owner::without_uia_for_test().unwrap();
     let source = fallback.clone();
     let fallback_scope = windows_focus::Scope {

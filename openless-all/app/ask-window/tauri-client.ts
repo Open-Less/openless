@@ -10,7 +10,6 @@ async function onWindowMessage<Payload>(event: string, handler: (payload: Payloa
 export const tauriAskClient: AskClient = {
   current: () => invoke('ask_current'),
   newConversation: () => invoke('ask_new_conversation'),
-  // The isolated Ask window cannot call the main window's startup handshake.
   setTurnReference: (conversationId, text) => invoke('ask_set_turn_reference', { conversationId, text }),
   revokeTurnReference: (conversationId) => invoke('ask_revoke_turn_reference', { conversationId }),
   endConversation: (conversationId) => invoke('ask_end_conversation', { conversationId }),

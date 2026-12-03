@@ -1,8 +1,6 @@
 import Combine
 import Foundation
 
-/// Main-app product data. Core remains the only writer of history, activity and
-/// vocabulary. No preview or pending result silently replaces a stored original.
 final class ProductLibrary: ObservableObject {
   @Published private(set) var history: [CoreHistoryEntry] = []
   @Published private(set) var activity: [CoreActivityDay] = []

@@ -173,7 +173,6 @@ fn stale_client_cannot_cancel_another_session() {
         ),
         0
     );
-    // The native startup must not be completed after its caller cancelled.
     let data = serde_json::to_vec(&json!({"requestID":first["requestID"],"ok":true,"value":null}))
         .unwrap();
     assert_eq!(

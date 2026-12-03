@@ -1,5 +1,4 @@
-//! Structured edit plans produced by the selection-voice LLM and applied
-//! deterministically to a draft (issue #987 desktop MVP; EditPlan shape refs #900).
+//! Structured edit plans produced by the selection-voice LLM.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -241,7 +240,7 @@ fn extract_element_block(
     from: usize,
 ) -> Result<(String, String, usize), String> {
     let start = find_open_tag(content, tag, from).ok_or_else(|| format!("<{tag}> not found"))?;
-    let after_name = start + tag.len() + 1; // '<' + tag
+    let after_name = start + tag.len() + 1;
     let open_end_rel = content[after_name..]
         .find('>')
         .ok_or_else(|| format!("<{tag}> opening tag incomplete"))?;
@@ -572,7 +571,6 @@ pub fn apply_edit_plan(draft: &str, plan: &EditPlan) -> Result<String, EditApply
     apply_plan(draft, plan, false)
 }
 
-/// Selection replacement text must remain complete, regardless of its length.
 pub(crate) fn apply_selection_edit_plan(draft: &str, plan: &EditPlan) -> Result<String, EditApplyError> {
     apply_plan(draft, plan, true)
 }

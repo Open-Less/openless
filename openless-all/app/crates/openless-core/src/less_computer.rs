@@ -61,8 +61,7 @@ struct CompletedTurn {
     outcome: LessComputerRunOutcome,
 }
 
-/// Core-owned Less Computer state shared by every host adapter for one backend
-/// instance. Clones point to the same conversation and approval registry.
+/// Core-owned Less Computer state shared by all host adapters of one backend.
 #[derive(Clone)]
 pub struct LessComputerService {
     state: Arc<LessComputerState>,
@@ -499,10 +498,6 @@ impl LessComputerApi for LessComputerService {
                 ));
             }
 
-            // The recorder callback can race with Esc or another native fault.
-            // Only the first terminal reporter owns the visible Error event;
-            // every path may still call abort because lease release is
-            // idempotent and scoped to `active_session`.
             let first = !cancel.swap(true, Ordering::AcqRel);
             service.cancel_pending();
             if !first {

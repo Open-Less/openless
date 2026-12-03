@@ -1,13 +1,5 @@
 #!/usr/bin/env bash
-# Copy the dsh-events plugin into OpenLess.
-#
-# The plugin's source of truth is github.com/bigsongeth/dsh-events. OpenLess
-# embeds the source with its provenance and MIT license (via include_str!) so
-# the app needs no npm install and no network at runtime. Nothing syncs the two automatically —
-# run this after the upstream plugin changes, then run the dsh live acceptance
-# (see coding_agent::dsh::live) to confirm the Rust parser still agrees with it.
-#
-#   scripts/vendor-dsh-events.sh ~/Personal/dsh-events
+# Vendor dsh-events plugin source and license into OpenLess: scripts/vendor-dsh-events.sh <src-dir>
 set -euo pipefail
 
 SRC="${1:-}"

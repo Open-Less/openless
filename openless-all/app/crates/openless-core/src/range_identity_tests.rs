@@ -68,9 +68,6 @@ mod range_identity_regressions {
         let mut events = backend.subscribe();
         let mut range = RangeObservation::delivered(identity, 64, original.into(), total).unwrap();
 
-        // Only edits OUTSIDE S: insert before P, then delete in far T.
-        // The original S never changes; numeric [64,64+L) loses its last "！"
-        // and borrows a leading "！". Both 32-character anchors still match.
         let first = format!("！{document}");
         let mut restored = first.clone();
         assert_eq!(restored.pop(), Some('L'));
@@ -92,8 +89,6 @@ mod range_identity_regressions {
         let mut text_reads = 0;
         let mut sink_calls = 0;
         for document in notifications {
-            // Exactly the admission used by the native AX entry: no real
-            // edit-span/revision evidence, even if total/caret/anchors match.
             assert!(!range.sample_revision(
                 None,
                 |start, count| {
@@ -133,8 +128,6 @@ mod range_identity_regressions {
 
     #[test]
     fn synthetic_trusted_edit_span_chain_reaches_real_sinks_only_with_explicit_word_confirmation() {
-        // Contract fixture only: no native AX/UIA or real editor callback is
-        // represented by these hand-authored owner/revision records.
         let (backend, _) = backend();
         let mut preferences = backend.get_preferences();
         preferences.vocabulary_learning_enabled = true;
@@ -153,8 +146,6 @@ mod range_identity_regressions {
         let sink = sink(&backend, original, identity, Arc::clone(&profile));
         let mut range = RangeObservation::delivered(identity, 10, original.into(), total).unwrap();
         let mut read_bounds = Vec::new();
-        // A trusted owner reports delete, type, and another local correction,
-        // each in the SAME successful insertion; no full-field diff is used.
         for (revision, removed, inserted, before, after, text) in [
             (1, 4, 0, total, total - 4, "请使用  完成任务"),
             (2, 0, 5, total - 4, total + 1, edited),

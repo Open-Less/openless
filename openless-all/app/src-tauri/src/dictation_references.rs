@@ -14,8 +14,6 @@ static WRITES: OnceLock<Mutex<OwnWrites>> = OnceLock::new();
 fn writes() -> &'static Mutex<OwnWrites> { WRITES.get_or_init(Default::default) }
 pub(crate) struct SelfWrite;
 impl SelfWrite {
-    /// Call only after a successful actual write, or a stable observed synthetic
-    /// copy. Merely holding/dropping the suppression guard claims no revision.
     pub(crate) fn commit_revision(&self, revision: Option<u64>) {
         if let Some(revision) = revision {
             let mut writes = writes().lock();
@@ -25,7 +23,6 @@ impl SelfWrite {
     }
 }
 pub(crate) fn self_write() -> SelfWrite {
-    // Also track writes that overlap recording startup (before a session exists).
     writes().lock().depth += 1;
     SelfWrite
 }
@@ -82,8 +79,6 @@ fn store() -> Option<ReferenceStore> {
     }).clone()
 }
 pub(crate) fn cleanup() {
-    // Initialized once by setup, after the single-instance plugin. Retirement
-    // only releases session memory; all copies retain the process store lease.
     let _ = store();
 }
 pub(crate) struct RecordingLease { id: SessionId }
@@ -128,8 +123,6 @@ impl RecordingLease {
 }
 impl StoppedCollection {
     pub(crate) fn finish(self) {
-        // Only persist the frozen value here. Recorder teardown and a new
-        // recording may already have changed the global clipboard.
         if let Some(snapshot) = self.snapshot {
             if !authorized(&self.session) { return; }
             let mut data = self.session.data.lock();
@@ -176,9 +169,6 @@ pub(crate) fn start(id: SessionId, backend: &Arc<openless_core::OpenLessBackend>
 }
 pub(crate) fn active(id: SessionId) -> bool { session(id).is_some_and(|s| !s.data.lock().collector.references.is_empty()) }
 pub(crate) fn discard_capture_revision(revision: u64) {
-    // Synthetic Ctrl/Cmd+C is a request to another process, not an attributable
-    // OpenLess write. If its conditional restoration failed, drop that ambiguous
-    // capture with visible failure feedback; never register a user revision as own.
     let live = sessions().lock().values().cloned().collect::<Vec<_>>();
     for session in live.into_iter().filter(|s| s.collecting.load(Ordering::Acquire)) {
         let mut data = session.data.lock();
@@ -210,7 +200,6 @@ pub(crate) fn delivery_plan(id: SessionId, text: &str) -> Vec<DeliveryPart> {
 pub(crate) fn project(payload: &mut crate::types::CapsulePayload) {
     let s = sessions().lock().iter().find_map(|(id, s)| (payload.session_id.as_deref() == Some(id.to_string().as_str())).then(|| Arc::clone(s)));
     if let Some(s) = s {
-        // Feedback must not wait on native reads / a slow filesystem.
         let feedback = s.feedback.lock();
         payload.reference_count = feedback.0;
         payload.reference_notice = s.notice_clock.lock().project(feedback.1.as_deref());
@@ -292,7 +281,6 @@ fn poll_revision(session: &Session, revision: u64, stopped: bool) {
     drop(own);
     if crate::insertion::owned_clipboard::is_own_offer() { s.filter.observe(revision, 0, 0, true); return; }
     let content = clipboard_content();
-    // Ownership may have changed during a delayed clipboard render/read.
     let own = writes().lock();
     if own.depth > 0 || crate::insertion::clipboard_sequence() != Some(revision) { return; }
     drop(own);
@@ -319,8 +307,6 @@ fn apply_content(s: &mut Collection, revision: u64, elapsed_ms: u64, content: Re
         Ok(None) => { s.filter.observe(revision, 0, 0, false); }
         Err("tooLarge") => collect_at(s, revision, elapsed_ms, Content::TooLarge),
         Err(notice) => {
-            // Native contention already received short bounded retries. Do not
-            // repeatedly decode the same malformed payload every 100ms.
             s.filter.observe(revision, 0, 0, false);
             s.notice = Some(notice.into());
         }
@@ -362,8 +348,6 @@ mod tests {
         let revision = std::sync::atomic::AtomicU64::new(12345671);
         let snapshot = freeze_clipboard(&old, || Some(revision.load(Ordering::Acquire)), || Ok(Some(Content::Text("last pre-stop copy\nkept in full".into()))));
         assert!(!old.collecting.load(Ordering::Acquire));
-        // The native recorder is still shutting down while another recording
-        // starts and the user overwrites CLIPBOARD. Finish must not read it.
         revision.store(12345672, Ordering::Release);
         let mut new = collection(store.begin("new", 0).unwrap());
         collect(&mut new, 12345672, Content::Text("new recording only".into()));
@@ -403,7 +387,6 @@ mod tests {
         let user_revision = 98765432101;
         {
             let _failed_lock_or_backup = self_write();
-            // No successful write: no explicit revision commit.
         }
         assert!(!writes().lock().revisions.contains(&user_revision));
         let mut filter = ClipboardFilter::new(user_revision - 1);

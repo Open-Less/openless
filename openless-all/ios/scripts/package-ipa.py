@@ -12,13 +12,11 @@ import sys
 import tempfile
 import zipfile
 
-
 def digest(stream):
     result = hashlib.sha256()
     for block in iter(lambda: stream.read(1024 * 1024), b""):
         result.update(block)
     return result.hexdigest()
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -62,7 +60,6 @@ def main():
                         raise ValueError(f"Archive content mismatch: {name}")
                 if stat.S_IMODE(archive.getinfo(name).external_attr >> 16) != mode:
                     raise ValueError(f"Archive permissions mismatch: {name}")
-        # A hard link publishes atomically and fails if another process created output.
         temporary.chmod(0o644)
         os.link(temporary, output)
     finally:
@@ -72,7 +69,6 @@ def main():
     print(json.dumps({"ipa": str(output), "version": metadata["CFBundleShortVersionString"],
                       "build": metadata["CFBundleVersion"], "bytes": output.stat().st_size,
                       "sha256": checksum, "files": len(expected)}, indent=2))
-
 
 if __name__ == "__main__":
     main()

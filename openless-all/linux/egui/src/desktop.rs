@@ -1,9 +1,4 @@
-//! Linux desktop integration that does not depend on Tauri.
-//!
-//! The functions in this module deliberately report failures instead of
-//! treating a best-effort desktop operation as successful.  Slow operations
-//! (D-Bus and process execution) are blocking and should be dispatched with
-//! `tokio::task::spawn_blocking` by the UI bridge.
+//! Blocking Linux desktop integration (autostart, notifications, launcher, atomic save).
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -56,7 +51,6 @@ fn io_error(operation: &'static str, source: io::Error) -> DesktopError {
     DesktopError::Io { operation, source }
 }
 
-/// Manages the per-user XDG autostart entry for OpenLess.
 #[derive(Debug, Clone)]
 pub struct AutostartManager {
     entry_path: PathBuf,
@@ -116,8 +110,6 @@ impl AutostartManager {
 
     pub fn set_enabled(&self, enabled: bool) -> Result<(), DesktopError> {
         if enabled {
-            // Inspect first so a hostile/pre-existing symlink is never silently
-            // replaced and reported as a successfully managed entry.
             let _ = self.is_enabled()?;
             let contents = desktop_entry(&self.executable)?;
             atomic_write(&self.entry_path, contents.as_bytes(), Some(0o600))
@@ -172,7 +164,6 @@ fn desktop_entry(executable: &Path) -> Result<String, DesktopError> {
     ))
 }
 
-/// A freedesktop.org desktop notification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notification<'a> {
     pub summary: &'a str,
@@ -182,7 +173,6 @@ pub struct Notification<'a> {
     pub timeout_ms: i32,
 }
 
-/// Sends a notification and returns the notification server's identifier.
 #[cfg(target_os = "linux")]
 pub fn notify(request: Notification<'_>) -> Result<u32, DesktopError> {
     use dbus::arg::PropMap;
@@ -227,14 +217,12 @@ pub fn notify(_request: Notification<'_>) -> Result<u32, DesktopError> {
     ))
 }
 
-/// Opens an HTTP(S) URL using a desktop launcher and waits for the launcher to
-/// acknowledge the request.  Returning `Ok` never means merely "spawned".
+/// Opens an HTTP(S) URL via a desktop launcher and waits for acknowledgment.
 pub fn open_external(url: &str) -> Result<(), DesktopError> {
     validate_external_url(url)?;
     open_external_with(url, &[("xdg-open", &[]), ("gio", &["open"])])
 }
 
-/// Opens a validated regular local file with the user's desktop handler.
 pub fn open_local_file(path: &Path) -> Result<(), DesktopError> {
     if !path.is_absolute() {
         return Err(DesktopError::InvalidInput(
@@ -284,7 +272,6 @@ fn validate_external_url(url: &str) -> Result<(), DesktopError> {
 fn open_external_with(url: &str, launchers: &[(&str, &[&str])]) -> Result<(), DesktopError> {
     let mut unavailable = Vec::new();
     for (program, prefix) in launchers {
-        // Desktop launchers may echo a failed OAuth URL, including id_token_hint.
         match Command::new(program).args(*prefix).arg(url)
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status() {
             Ok(status) if status.success() => return Ok(()),
@@ -303,7 +290,6 @@ fn open_external_with(url: &str, launchers: &[(&str, &[&str])]) -> Result<(), De
     Err(DesktopError::LauncherUnavailable(unavailable))
 }
 
-/// Validates a user-selected destination for a safe atomic save.
 pub fn validate_save_path(path: &Path) -> Result<PathBuf, DesktopError> {
     if !path.is_absolute() || path.file_name().is_none() {
         return Err(DesktopError::InvalidInput(
@@ -336,7 +322,6 @@ pub fn validate_save_path(path: &Path) -> Result<PathBuf, DesktopError> {
     }
 }
 
-/// Atomically saves bytes without following an existing destination symlink.
 pub fn atomic_save(path: &Path, bytes: &[u8]) -> Result<PathBuf, DesktopError> {
     let validated = validate_save_path(path)?;
     atomic_write(&validated, bytes, Some(0o600))?;

@@ -2,8 +2,6 @@ use super::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// 设置页里的外链目标，与 Tauri 的 `AboutSection` / `SettingsModal` 一字不差
-/// （`HELP_URL` / `RELEASE_NOTES_URL` 及仓库、issue 页）。
 pub(crate) const REPOSITORY_URL: &str = "https://github.com/Open-Less/openless";
 pub(crate) const HELP_URL: &str = "https://github.com/Open-Less/openless#readme";
 pub(crate) const RELEASE_NOTES_URL: &str = "https://github.com/Open-Less/openless/releases";
@@ -35,8 +33,6 @@ impl SettingsSave {
                 if previous[key] == *value {
                     continue;
                 }
-                // Mode and trigger are separate edits; shortcut bindings and
-                // style-hotkey collections are atomic preference fields.
                 if key == "hotkey" {
                     for (field, value) in value.as_object().expect("hotkey document") {
                         if previous[key][field] != *value {
@@ -137,8 +133,6 @@ impl OpenLessEguiApp {
             self.snapshot = Some(backend.snapshot());
         }
         self.hydrate_text_fields = true;
-        // 设置写入是「用户改了东西但看起来没保存」类问题的分界线：
-        // 成功一条 debug，失败一条 warn（带字段数），不问就不知道卡在哪一段。
         match &result {
             Ok(()) => log::debug!("[settings] saved request={request}"),
             Err(error) => log::warn!("[settings] save request={request} failed: {error}"),
@@ -194,7 +188,6 @@ impl OpenLessEguiApp {
                 preferences.selection_voice_enabled = !preferences.selection_voice_enabled;
             }
             frontend::view_model::SettingsField::SelectionVoiceAutoIntent => {
-                // Tauri 的开关只有两态：当前是 Auto 就关掉（退回启发式），否则打开。
                 preferences.selection_voice_intent_mode = if matches!(
                     preferences.selection_voice_intent_mode,
                     openless_core::shared_types::SelectionVoiceIntentMode::Auto
@@ -219,7 +212,6 @@ impl OpenLessEguiApp {
             frontend::view_model::SettingsField::ShowCapsule => {
                 preferences.show_capsule = !preferences.show_capsule;
 
-                // 关掉就要立刻收起，否则药丸会留在屏幕上直到下一次录音。
                 if !preferences.show_capsule {
                     self.dismiss_capsule();
                 }
@@ -235,8 +227,6 @@ impl OpenLessEguiApp {
             }
             frontend::view_model::SettingsField::RecordAudioForDebug => {
                 preferences.record_audio_for_debug = !preferences.record_audio_for_debug;
-                // 打开主开关时默认选「处理后」，否则主开关打开了却什么都不落盘、
-                // 用户以为坏了；「处理前」保持用户上一次的选择。
                 if preferences.record_audio_for_debug
                     && !preferences.debug_archive_processed
                     && !preferences.debug_archive_raw
@@ -264,14 +254,11 @@ impl OpenLessEguiApp {
         self.save_settings_if_dirty();
     }
 
-    /// Apply a settings combo change from the frontend.
     pub(super) fn apply_settings_combo(
         &mut self,
         field: frontend::view_model::SettingsComboField,
         index: usize,
     ) {
-        // AEC 参考源是 Core 偏好里的字符串（空 = 自动，"off" = 不采集），
-        // 界面用下标表达，这里换算回去。
         if matches!(field, frontend::view_model::SettingsComboField::AecReference) {
             let value = match index {
                 0 => String::new(),
@@ -292,9 +279,6 @@ impl OpenLessEguiApp {
             return;
         }
 
-        // 日志级别是宿主本地设置（`<data_dir>/logs/level`），不经过 Core 偏好，
-        // 因此要放在下面 `self.preferences` 的守卫之前 —— 否则偏好还没加载时
-        // 连日志级别都改不了。
         if matches!(field, frontend::view_model::SettingsComboField::LogLevel) {
             let Some(backend) = self.backend() else {
                 return;
@@ -324,9 +308,7 @@ impl OpenLessEguiApp {
             return;
         };
         match field {
-            // 已在函数开头处理（不走 Core 偏好）。
             frontend::view_model::SettingsComboField::LogLevel => {}
-            // 已在函数开头处理（换算成偏好里的设备名字符串）。
             frontend::view_model::SettingsComboField::AecReference => {}
             frontend::view_model::SettingsComboField::Theme => {
                 preferences.theme_mode = match index {
@@ -352,7 +334,6 @@ impl OpenLessEguiApp {
                 self.frontend_vm.settings.language = index;
             }
             frontend::view_model::SettingsComboField::RecordingMode => {
-                // Tauri 的三档：切换式 / 按住说话 / 自动识别。
                 preferences.hotkey.mode = match index {
                     1 => openless_core::shared_types::HotkeyMode::Hold,
                     2 => openless_core::shared_types::HotkeyMode::Auto,
@@ -373,8 +354,6 @@ impl OpenLessEguiApp {
                 };
             }
             frontend::view_model::SettingsComboField::PipelineMode => {
-                // Tauri's selector enables the pipeline flag in both modes;
-                // only the selected mode is consumed, and both namespaces survive.
                 preferences.multimodal_pipeline_enabled = true;
                 preferences.pipeline_mode = if index == 1 {
                     openless_core::shared_types::PipelineMode::Multimodal
@@ -418,7 +397,6 @@ impl OpenLessEguiApp {
         self.save_settings_if_dirty();
     }
 
-    /// 快捷键录入完成：写入对应偏好，并以 strict 模式保存以便立即应用热键副作用。
     pub(super) fn apply_shortcut_captured(
         &mut self,
         field: frontend::view_model::ShortcutField,
@@ -435,8 +413,6 @@ impl OpenLessEguiApp {
             self.frontend_vm.shortcut_recording = None;
             return;
         }
-        // 修饰键触发（按住说话）照常保存：插件只观察不吞修饰键，
-        // 按住期间若又按了别的键就判定为组合键、放弃触发。
         let draft_pack_id = self
             .frontend_vm
             .style_packs
@@ -478,7 +454,6 @@ impl OpenLessEguiApp {
         self.save_settings_if_dirty();
     }
 
-    /// 清空快捷键；录音和翻译使用显式空绑定，避免重新加载时恢复默认键。
     pub(super) fn apply_shortcut_disable(&mut self, field: frontend::view_model::ShortcutField) {
         let Some(preferences) = self.preferences.as_mut() else {
             return;
@@ -506,7 +481,6 @@ impl OpenLessEguiApp {
                         .retain(|entry| entry.pack_id != pack_id);
                 }
             }
-            // 草稿行还没有已保存的绑定。
             ShortcutField::StyleDraft => {
                 return;
             }
@@ -515,8 +489,6 @@ impl OpenLessEguiApp {
         self.save_settings_if_dirty();
     }
 
-    /// 恢复出厂默认绑定：默认值来自 `UserPreferences::default()`，与 Core 的
-    /// 序列化默认保持一致（不在这里另抄一份键位）。
     pub(super) fn apply_shortcut_reset(&mut self, field: frontend::view_model::ShortcutField) {
         let defaults = openless_core::shared_types::UserPreferences::default();
         let Some(preferences) = self.preferences.as_mut() else {
@@ -537,7 +509,6 @@ impl OpenLessEguiApp {
             ShortcutField::SelectionPolish => {
                 preferences.selection_polish_hotkey = defaults.selection_polish_hotkey
             }
-            // 风格直达键与草稿行没有出厂默认。
             ShortcutField::StylePack(_) | ShortcutField::StyleDraft => {
                 return;
             }
@@ -565,7 +536,6 @@ impl OpenLessEguiApp {
         self.save_settings_if_dirty();
     }
 
-    /// 换绑到另一个风格包（目标包已有绑定时忽略，与 Tauri 的下拉置灰同义）。
     pub(super) fn apply_style_hotkey_repack(&mut self, index: usize, pack_index: usize) {
         let pack_id = self
             .frontend_vm
@@ -604,7 +574,6 @@ impl OpenLessEguiApp {
         self.save_settings_if_dirty();
     }
 
-    /// Apply a settings text field change from the frontend.
     pub(super) fn apply_settings_text(
         &mut self,
         field: frontend::view_model::SettingsTextField,
@@ -634,7 +603,6 @@ impl OpenLessEguiApp {
                 self.frontend_vm.settings.polish_context_window = parsed.to_string();
             }
             frontend::view_model::SettingsTextField::PolishSkipMaxChars => {
-                // Issue #1032: 0 = off. Cap at 50 to keep the skip limited to short fragments.
                 let parsed = text.trim().parse::<u32>().unwrap_or(0).min(50);
                 preferences.polish_skip_max_chars = parsed;
 
@@ -655,7 +623,6 @@ impl OpenLessEguiApp {
                 self.frontend_vm.settings.audio_recording_max_entries = text;
             }
             frontend::view_model::SettingsTextField::SelectionVoiceKeywords => {
-                // Tauri：一行一条，空行丢弃。
                 preferences.selection_voice_edit_keywords = text
                     .lines()
                     .map(str::trim)
@@ -683,7 +650,6 @@ impl OpenLessEguiApp {
         self.save_settings_if_dirty();
     }
 
-    /// Apply a settings action button from the frontend.
     pub(super) fn apply_settings_action(
         &mut self,
         field: frontend::view_model::SettingsActionField,
@@ -706,8 +672,6 @@ impl OpenLessEguiApp {
                     self.spawn(async move {
                         let destination = tokio::task::spawn_blocking(|| {
                             rfd::FileDialog::new()
-                                // 导出的是「当前 + 全部轮转历史」，默认名字别再叫 openless.log，
-                                // 否则用户会以为是那个单文件。
                                 .add_filter("Log", &["log", "txt"])
                                 .set_file_name("openless-diagnostics.log")
                                 .save_file()
@@ -780,7 +744,6 @@ impl OpenLessEguiApp {
                 self.frontend_vm.settings.selection_voice_system_prompt = String::new();
             }
             frontend::view_model::SettingsActionField::PreviewAudioCue => {
-                // 与真实录音开始时同一段合成提示音（Tauri `playRecordStartCue`）。
                 openless_linux_egui::play_cue_start();
             }
             frontend::view_model::SettingsActionField::OpenGitHub => {
@@ -945,7 +908,6 @@ mod tests {
         external.microphone_device_name = "external microphone".into();
         let merged = openless_linux_egui::patch_preferences(&external, &edits).unwrap();
         draft.microphone_device_name = external.microphone_device_name;
-        // PreviewConfirm is a readable legacy value; deserialization normalizes it to DirectReplace.
         draft.selection_polish_output_mode =
             openless_core::shared_types::SelectionPolishOutputMode::DirectReplace;
         assert_eq!(
@@ -956,7 +918,6 @@ mod tests {
         assert!(edits.contains_key("/hotkey/mode"));
     }
 
-    /// 外链必须指向与 Tauri 相同的仓库/页面（回归：曾经指向 earendil-works）。
     #[test]
     fn settings_links_match_the_tauri_targets() {
         assert_eq!(REPOSITORY_URL, "https://github.com/Open-Less/openless");

@@ -1,15 +1,11 @@
 import SwiftUI
 import UIKit
 
-/// A mounted SwiftUI environment supplies the public OpenURLAction. UIKit's
-/// existing buttons keep their own visuals, accessibility and touch handling.
 @MainActor
 final class KeyboardOpenURLBridge {
   private var host: UIHostingController<OpenURLEnvironmentCapture>?
   private var environmentAction: OpenURLAction?
 
-  /// Call once from KeyboardViewController.viewDidLoad, after its main layout.
-  /// Keep this bridge as a controller property for the keyboard's lifetime.
   func install(in parent: UIViewController) {
     guard host == nil else { return }
     let content = OpenURLEnvironmentCapture(
@@ -32,9 +28,6 @@ final class KeyboardOpenURLBridge {
     self.host = host
   }
 
-  /// Call synchronously from the existing UIButton/UIControl user action,
-  /// after the HostVoiceActivation request has been durably saved, if needed.
-  /// Returns false when the SwiftUI environment is not mounted/visible yet.
   @discardableResult
   func open(_ url: URL, completion: @escaping @MainActor (Bool) -> Void) -> Bool {
     guard url.scheme == "openless-ios", ["settings", "styles", "activate"].contains(url.host ?? ""),
@@ -45,7 +38,6 @@ final class KeyboardOpenURLBridge {
     return true
   }
 
-  /// Explicitly tear down if the containing controller replaces its UI tree.
   func uninstall() {
     environmentAction = nil
     guard let host else { return }

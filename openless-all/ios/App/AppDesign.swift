@@ -7,7 +7,6 @@ enum AppTheme: String, CaseIterable {
   var scheme: ColorScheme? { switch self { case .system: nil; case .light: .light; case .dark: .dark } }
 }
 
-/// Shared colors for product screens and controls.
 enum AppDesign {
   static let canvas = Color(uiColor: UIColor { traits in
     traits.userInterfaceStyle == .dark
@@ -38,7 +37,6 @@ enum AppDesign {
   }
 }
 
-/// Shared motion tokens. Reduce Motion keeps only a short opacity change.
 enum ProductMotion {
   static let quick = Animation.easeOut(duration: 0.16)
   static let standard = Animation.spring(response: 0.34, dampingFraction: 0.88)
@@ -46,7 +44,6 @@ enum ProductMotion {
   static func resolve(_ animation: Animation, reduce: Bool) -> Animation { reduce ? reduced : animation }
 }
 
-/// Fades page content out behind the floating dock instead of letting it show through the glass.
 struct DockScrim: View {
   var body: some View {
     LinearGradient(colors: [AppDesign.canvas.opacity(0), AppDesign.canvas.opacity(0.94), AppDesign.canvas],
@@ -93,7 +90,6 @@ extension View {
   }
 }
 
-/// Feedback for occasional actions, not for individual keyboard keystrokes.
 struct PressFeedbackStyle: ButtonStyle {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   func makeBody(configuration: Configuration) -> some View {
@@ -150,8 +146,6 @@ struct ProductRow: View {
   }
 }
 
-/// Labels and menu values use separate lines at accessibility sizes instead
-/// of squeezing both into narrow, vertically broken columns.
 struct AdaptiveRow<Content: View>: View {
   let title: String
   var icon: String? = nil

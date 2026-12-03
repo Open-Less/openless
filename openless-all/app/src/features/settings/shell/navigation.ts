@@ -146,8 +146,6 @@ export function visibleAdvancedPages(
   });
 }
 
-// Native readers exist on macOS, Windows, and Android. Generic mobile and Harmony
-// have no cursor-context capture, so the toggle stays hidden there.
 export function showsCursorContextControl(platform: PlatformKind | undefined, os: OS): boolean {
   if (platform === 'mobile' || platform === 'harmony' || os === 'harmony') return false;
   if (platform === 'android' || os === 'android') return true;

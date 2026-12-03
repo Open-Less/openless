@@ -1,26 +1,20 @@
 import OpenLessShared
 import UIKit
 
-/// Shared UIKit control so the main-app trial and keyboard use identical touch
-/// arbitration. Layout changes never replace the currently tracked control.
 final class SpeakButton: UIControl {
   var onAction: ((VoiceGesture.Action) -> Void)?
   var onUnavailable: (() -> Void)?
   enum TranslationTouch { case began, moved, ended, cancelled }
-  /// Points are in this control's coordinates. The owner keeps the control
-  /// attached while the arc takes over drawing and resolves the terminal hit.
   var onTranslationTouch: ((TranslationTouch, CGPoint) -> Bool)?
   private var translationGesture = VoiceTranslationGesture()
   private var pressOrigin = CGPoint.zero
   private var pressLocation = CGPoint.zero
   var isSelectingTranslation: Bool { translationGesture.isSelecting }
-  /// Optional idle-action tint, independent of recording/processing colors.
   var unavailableTitleColor: UIColor?
   var interfaceLanguage: InterfaceLanguage = .system
   private var unavailablePress = false
   enum Presentation { case standard, video, helpWrite }
   var presentation: Presentation = .standard
-  /// The owner supplies page visibility; off-page controls must not keep animating.
   var presentationIsVisible = true { didSet { updateProcessingAnimation() } }
   private var renderedPresentation: Presentation = .standard
   private let processingSweep = CAGradientLayer()
@@ -180,8 +174,6 @@ final class SpeakButton: UIControl {
       waves.transform = presentation == .helpWrite ? CGAffineTransform(scaleX: 0.55, y: 0.55) : .identity
     }
     let preparationColor = !phase.isBusy && presentation != .video ? unavailableTitleColor : nil
-    // Both idle actions keep the same tint, surface, label and optical center.
-    // Recording is the only red state; idle/processing keep the neutral brand surface.
     let surface: UIColor = recording ? .systemRed : (preparationColor == nil ? .label : .secondarySystemBackground)
     if !(changed || presentationChanged) { shape.backgroundColor = surface }
     ring.backgroundColor = recording ? UIColor.systemRed.withAlphaComponent(0.16) : UIColor.label.withAlphaComponent(0.08)
@@ -285,7 +277,6 @@ final class SpeakButton: UIControl {
     updateProcessingAnimation()
   }
   private func updateProcessingAnimation() {
-    // Never animate an idle, hidden, offscreen, detached or reduced-motion view.
     var visible = presentationIsVisible && applicationIsActive && window != nil
     var ancestor: UIView? = self
     while let current = ancestor {
@@ -363,8 +354,6 @@ final class SpeakButton: UIControl {
     }
     holdTimer?.invalidate(); holdTimer = nil
     unavailablePress = false
-    // The owner cancelled the provisional dictation before showing the arc.
-    // Retire the old press so its later release cannot stop the new recording.
     _ = gesture.cancel()
     return true
   }

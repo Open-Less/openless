@@ -1,16 +1,4 @@
-//! Three auxiliary windows: the dictation capsule, the selection-ask panel and
-//! the selection-polish preview.
-//!
-//! Like the page layer this module is a pure renderer: it reads the popup
-//! snapshot and returns at most one action, which the popup host translates into
-//! a `PopupToHost` message. Layout, spacing, colours and copy mirror the Tauri
-//! windows — `src/components/Capsule.tsx` (classic pill) and `src/pages/QaPanel.tsx`
-//! (shadcn chat card, which since the preview merge also hosts the read-only
-//! polish result mode).
-//!
-//! The chat panel renders in the shadcn zinc palette, which maps onto the theme
-//! tokens: white [`theme::SURFACE`], [`theme::INK`] foreground, [`theme::SURFACE_2`]
-//! muted fill, [`theme::INK_3`] muted text, [`theme::LINE`] border.
+//! Pure egui renderers for the dictation capsule and selection-ask/polish panel.
 
 use eframe::egui;
 
@@ -20,68 +8,44 @@ use openless_linux_egui::{
     QaPolishState, QaPopupState,
 };
 
-/// Result of rendering the polish-result mode inside the selection-ask panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PolishResultAction {
     None,
-    /// ✕ / 取消 → the host sends `CancelPolish`.
     Cancel,
-    /// ✓ 确认并替换（即「插入」：把结果写回原选区）→ the host sends `ConfirmPolish`.
     Confirm(String),
 }
 
-/// Result of rendering the selection-ask panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QaAction {
     None,
-    /// ✕ → the host sends `DismissQa`.
     Dismiss,
-    /// Enter / 发送 → the host sends `SubmitQa`.
     Submit(String),
-    /// 润色结果模式：✓ 确认并替换 → 宿主发 `ConfirmPolish`。
     ConfirmPolish(String),
-    /// 润色结果模式：取消 → 宿主发 `CancelPolish`。
     CancelPolish,
-    /// 麦克风按钮 → the host sends `ToggleQaRecording`.
     ToggleRecording,
-    /// 图钉 → the host sends `SetPinned`（固定后不再自动收起）。
     SetPinned(bool),
-    /// 「编辑指令」勾选框 → the host sends `SetEditInstructionMode`.
     SetEditInstructionMode(bool),
-    /// 「预览并确认插入」→ the host sends `ApplyEdit`.
     ApplyEdit,
-    /// 「保留上一版本」→ the host sends `RevertEdit`.
     RevertEdit,
 }
 
-/// Result of rendering the dictation capsule.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CapsuleAction {
     None,
-    /// ✕ → the host cancels the dictation.
     Cancel,
-    /// ✓ → the host stops the dictation and inserts.
     Confirm,
-    /// 「要记住这个词吗？」卡片上点了「记住」（Tauri `acceptPendingCorrection`）。
     AcceptSuggestion(String),
-    /// 卡片上点了「不用」（Tauri `rejectPendingCorrection`）。
     RejectSuggestion(String),
 }
 
-/// 「要记住这个词吗？」卡片的尺寸，与 Tauri `VocabSuggestionCard` 一致：
-/// 宽 320、标题区 72、每行 36（`VOCAB_CARD_*`）。
 const CARD_WIDTH: f32 = 320.0;
 const CARD_CHROME: f32 = 72.0;
 const CARD_ROW: f32 = 36.0;
-// The card fills its dynamically sized window; the host applies the 24px screen-edge gap.
 const CARD_EDGE: f32 = 0.0;
-// Fallback while a compositor has not acknowledged the new window size yet.
 const CARD_CHROME_MIN: f32 = 44.0;
 const CARD_BUTTON: f32 = 28.0;
-/// 标题占的高度（画的时候用固定值，几何才能是纯函数、测试才点得中按钮）。
 const CARD_TITLE_BLOCK: f32 = 24.0;
 
-/// 卡片几何：一列行 + 每行右侧「不用 / 记住」两颗圆钮。
 pub(crate) struct VocabCardLayout {
     pub card: egui::Rect,
     pub rows: Vec<VocabCardRow>,
@@ -93,7 +57,6 @@ pub(crate) struct VocabCardRow {
     pub reject: egui::Rect,
 }
 
-// Tauri VocabSuggestionCard window size; recording keeps the fixed Siri stage.
 pub(crate) fn capsule_window_size(state: &CapsulePopupState) -> (u32, u32) {
     if state.suggestions.is_empty() {
         openless_linux_egui::CAPSULE_WINDOW_SIZE
@@ -125,7 +88,6 @@ pub(crate) fn vocab_card_layout(stage: egui::Rect, rows: usize) -> VocabCardLayo
     let inner = card.shrink(12.0);
     let top = inner.top() + CARD_TITLE_BLOCK;
     let row_height = row_height.min(((inner.bottom() - top) / count).max(1.0));
-    // 行被压缩时按钮必须跟着缩：Core 允许一张卡 5 条，硬塞 28px 圆钮会让相邻两行叠在一起。
     let button = CARD_BUTTON.min((row_height - 2.0).max(14.0));
     let rows = (0..rows)
         .map(|index| {
@@ -133,7 +95,6 @@ pub(crate) fn vocab_card_layout(stage: egui::Rect, rows: usize) -> VocabCardLayo
                 egui::pos2(inner.left(), top + row_height * index as f32),
                 egui::vec2(inner.width(), row_height),
             );
-            // 两颗 28 宽圆钮 + 8 间距（Tauri 的 `CardButton` 就是胶囊确认/取消那一对）。
             let accept = egui::Rect::from_center_size(
                 egui::pos2(row.right() - button / 2.0, row.center().y),
                 egui::vec2(button, button),
@@ -155,56 +116,31 @@ pub(crate) fn vocab_card_layout(stage: egui::Rect, rows: usize) -> VocabCardLayo
     VocabCardLayout { card, rows }
 }
 
-/// Tauri `selection-polish-preview` 面板的边距（`padding: 18`）。
-/// **只服务旧的独立预览窗口**的常量已随窗口一起删除；合并后由选区助手
-/// 面板的 `CARD_SPACING` 承载。
-/// The QA card uses `--card-spacing` (14px) for its header/footer gutters.
 const CARD_SPACING: f32 = 14.0;
-/// Composer row height (Tauri `InputGroup`).
 const COMPOSER_HEIGHT: f32 = 40.0;
-/// Classic capsule pill metrics (Tauri `CLASSIC_PILL_METRICS`).
 const PILL_WIDTH: f32 = 176.0;
 const PILL_HEIGHT: f32 = 42.0;
-/// Round icon buttons in the capsule / composer.
 const ROUND_BUTTON: f32 = 28.0;
-/// Tauri `getCapsuleHostMetrics(.., 'classic').bottomInset`。
 const CAPSULE_BOTTOM_INSET: f32 = 16.0;
-/// Linux egui 让 Typeless 复用 OpenLess 经典药丸的可见 footprint，避免录音、thinking、
-/// 完成和错误状态之间发生尺寸跳变；颜色、11 根波形和状态按钮仍保留 Typeless 风格。
 const TYPELESS_SCALE: f32 = 1.0;
 const TYPELESS_WIDTH: f32 = PILL_WIDTH;
 const TYPELESS_HEIGHT: f32 = PILL_HEIGHT;
 const TYPELESS_BUTTON: f32 = ROUND_BUTTON;
 const TYPELESS_STOP_BUTTON: f32 = 24.0;
 const TYPELESS_TEXT_SIZE: f32 = 16.0;
-/// `.ol-typeless-*` 调色板。
 const TYPELESS_BG: egui::Color32 = egui::Color32::from_rgb(0x18, 0x18, 0x1b);
 const TYPELESS_BORDER: egui::Color32 = egui::Color32::from_rgb(0x52, 0x52, 0x5b);
 const TYPELESS_INK: egui::Color32 = egui::Color32::from_rgb(0xfa, 0xfa, 0xfa);
 const TYPELESS_BUTTON_BG: egui::Color32 = egui::Color32::from_rgb(0x3f, 0x3f, 0x46);
-/// 徽章与药丸之间的间距（Tauri `badgeGap`）。
 const CAPSULE_BADGE_GAP: f32 = 8.0;
 
-// ── 润色结果模式（选区助手面板内的第二套 UI） ──────────────────────────────
-
-/// 润色结果：标题 + 副标题 + ✕、**只读**结果框、原文摘要、取消 / 确认并替换。
-///
-/// 视觉与 Tauri 选区助手面板（`src/pages/QaPanel.tsx`）一致 —— 原先那个独立
-/// 预览窗口已下线，两侧现在都把润色结果画在选区助手面板里（宿主侧的
-/// `HostAction::ShowSelectionPreview` 落到这里）。按用户要求，
-/// 结果**只读**（不做就地编辑）；「确认并替换」就是把结果写回原选区的「插入」。
+/// Renders the read-only polish-result view inside the selection-ask panel.
 pub fn polish_result_mode(
     ui: &mut egui::Ui,
     state: &QaPolishState,
     lang: Lang,
 ) -> PolishResultAction {
     let mut action = PolishResultAction::None;
-    // 与选区助手面板（`selection_ask`）共用同一套外壳：
-    //   CardHeader  = 14px 横向 / 12px 纵向留白 + 底部 hairline（整条可拖）
-    //   CardContent = 左右 14px 留白
-    //   CardFooter  = 顶部 hairline + 14px / 12px 留白
-    // 润色结果只把中间换成「只读结果 + 原文摘要」，头尾的尺寸、间距、分隔线与
-    // 选区助手完全一致 —— 不再是自己一套排版（那看着就像旧的独立预览窗口）。
     egui::Frame::NONE
         .inner_margin(egui::Margin::symmetric(CARD_SPACING as i8, 12))
         .show(ui, |ui| {
@@ -237,21 +173,17 @@ pub fn polish_result_mode(
                 .interact(egui::Sense::drag());
             if row.drag_started() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                // 弹窗也是「按下即交给合成器」，同样会丢掉这次手势的释放。
                 super::layout::note_window_gesture_handoff(ui.ctx());
             }
         });
     hairline(ui, theme::LINE_SOFT);
 
-    // 底部固定高度：与选区助手一样是「14px / 12px 留白 + 34px 按钮」。
     let footer_height = CARD_SPACING * 2.0 + 34.0;
     let source_height = if state.source.is_empty() { 0.0 } else { 48.0 };
     egui::Frame::NONE
         .inner_margin(egui::Margin::symmetric(CARD_SPACING as i8, 0))
         .show(ui, |ui| {
             ui.add_space(CARD_SPACING);
-            // 只读结果框：撑满剩余高度（Tauri `flex: 1; min-height: 150`），
-            // 文本可选可滚动，但没有光标、不会回到宿主。
             let editor_height = (ui.available_height() - footer_height - source_height).max(150.0);
             let width = ui.available_width();
             egui::Frame::new()
@@ -264,8 +196,6 @@ pub fn polish_result_mode(
                     egui::ScrollArea::vertical()
                         .id_salt("openless-polish-result")
                         .auto_shrink([false, false])
-                        // 上限卡在算好的框高上：`set_min_size` 不限制上限，
-                        // 不限的话滚动区会把下面的原文摘要顶出可视区。
                         .max_height((editor_height - 24.0).max(60.0))
                         .show(ui, |ui| {
                             ui.set_min_width(width - 24.0);
@@ -350,10 +280,7 @@ pub fn polish_result_mode(
     action
 }
 
-// ── 划词追问 ────────────────────────────────────────────────────────────────
-
-/// 划词追问面板：卡片头（标题 + 副行 + ✕）、消息流（空状态 / 对话 / 思考中 /
-/// 出错）、底部输入组（选区条 + 输入框 + 麦克风 + 发送）。
+/// Renders the selection-ask panel (header, message stream, and composer).
 pub fn selection_ask(
     root_ui: &mut egui::Ui,
     state: &QaPopupState,
@@ -370,8 +297,6 @@ pub fn selection_ask(
     };
     let phase = state.phase.to_ascii_lowercase();
     let recording = phase == "recording";
-    // Tauri 在 loading / thinking / awaiting_approval 以及流式增量期间都保持
-    // 「思考中」：转圈不停，但已经有流式正文时不再重复显示思考行。
     let thinking = matches!(
         phase.as_str(),
         "loading" | "thinking" | "awaiting_approval" | "answerdelta" | "answer"
@@ -385,9 +310,6 @@ pub fn selection_ask(
                 .stroke(egui::Stroke::new(0.5, theme::LINE)),
         )
         .show(root_ui, |ui| {
-            // 首帧只编译不绘制地把三个程序编译好（进程内只排一次），
-            // 免得录音/思考的第一帧才发现要编译——那是按热键后「慢一拍」的来源。
-            // ── 润色结果模式：同一个面板，第二套 UI（原独立预览窗口的同一套视觉）。
             if let Some(polish) = state.polish.as_ref() {
                 action = match polish_result_mode(ui, polish, lang) {
                     PolishResultAction::None => QaAction::None,
@@ -396,7 +318,6 @@ pub fn selection_ask(
                 };
                 return;
             }
-            // ── CardHeader：整条可拖，✕ 在右 ─────────────────────────────
             egui::Frame::NONE
                 .inner_margin(egui::Margin::symmetric(CARD_SPACING as i8, 12))
                 .show(ui, |ui| {
@@ -425,8 +346,6 @@ pub fn selection_ask(
                                 {
                                     action = QaAction::Dismiss;
                                 }
-                                // 图钉：固定后宿主不再自动收起（Tauri 的
-                                // qa.pinTooltip / qa.unpinTooltip）。
                                 let pin_color = if state.pinned {
                                     theme::BLUE
                                 } else {
@@ -454,9 +373,6 @@ pub fn selection_ask(
                 });
             hairline(ui, theme::LINE_SOFT);
 
-            // ── CardContent ──────────────────────────────────────────────
-            // 底部高度必须把新增的「编辑指令」勾选框与「保留上一版本 / 预览并确认
-            // 插入」按钮算进去，否则线程区会把它们挤出窗口底部。
             let edit_block = if state.edit_apply_available && phase == "idle" {
                 (if state.edit_revert_available {
                     38.0
@@ -478,8 +394,6 @@ pub fn selection_ask(
                 + mode_toggle_height
                 + recording_selection_height
                 + edit_block;
-            // Never force an 80px thread area: on short work areas that
-            // minimum overlaps the fixed composer and clips its bottom edge.
             let content_height = (ui.available_height() - footer_height).max(0.0);
             let has_thread = !state.messages.is_empty()
                 || !state.streaming_answer.is_empty()
@@ -543,13 +457,10 @@ pub fn selection_ask(
                     }
                 });
 
-            // ── CardFooter：选区条 + 输入组 ──────────────────────────────
             egui::Frame::NONE
                 .inner_margin(egui::Margin::symmetric(CARD_SPACING as i8, 12))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    // 编辑结果：底部出现「保留上一版本 / 预览并确认插入」
-                    // （只在轮到 idle 且预览可用时）。
                     if state.edit_apply_available && phase == "idle" {
                         if state.edit_revert_available {
                             if wide_button(ui, tr_l10n(lang, "qa.edit_revert_previous")) {
@@ -572,7 +483,6 @@ pub fn selection_ask(
                             ui.add_space(8.0);
                         }
                     }
-                    // 「编辑指令」勾选框（Tauri Composer 左下角，busy 时禁用）。
                     if !edit_only {
                         let busy = thinking || recording;
                         let checkbox_label = tr_l10n(lang, "qa.edit_instruction_mode");
@@ -633,9 +543,7 @@ pub fn selection_ask(
                         egui::Stroke::new(0.5, theme::LINE_STRONG),
                         egui::StrokeKind::Inside,
                     );
-                    // olchat-ring：录音红光 / 思考黑光绕输入组转圈。GPU 路径用
-                    // 圆角矩形 SDF 片元着色器（时间/尺寸/圆角/颜色 4 组 uniform），
-                    // 驱动拒绝着色器时回落到 CPU 采样版。
+                    // Renders the recording/thinking perimeter ring via GPU SDF shader with CPU fallback.
                     if recording || thinking {
                         let tint = if recording {
                             color_to_f32(theme::ERR)
@@ -645,7 +553,6 @@ pub fn selection_ask(
                         let drive = siri_wgpu::SiriDrive {
                             level: 0.0,
                             resolved: if recording { 1.0 } else { 0.0 },
-                            // 思考态转得更快，和 Tauri 的 state→speed 语义一致。
                             speed: if recording { 1.0 } else { 1.45 },
                             ..Default::default()
                         };
@@ -768,7 +675,6 @@ pub fn selection_ask(
     action
 }
 
-/// 空状态：居中图标 + 标题 + 说明（Tauri `<Empty>`）。
 fn empty_state(ui: &mut egui::Ui, lang: Lang, height: f32) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
@@ -852,7 +758,6 @@ fn message_row(
     assistant_row(ui, |ui| render_markdown(ui, &message.content));
 }
 
-/// 助手行：深色思考头像 + 内容（内容由调用方渲染在头像右侧）。
 fn assistant_row(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal_top(|ui| {
         ai_avatar(ui);
@@ -864,7 +769,6 @@ fn assistant_row(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
-/// 一个聊天气泡：`rounded-3xl` = 24px，padding 12/10。
 fn bubble(
     ui: &mut egui::Ui,
     fill: egui::Color32,
@@ -879,7 +783,6 @@ fn bubble(
         .show(ui, contents);
 }
 
-/// 出错气泡（Tauri `variant="destructive"`）：红底红字。
 fn destructive_bubble(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(theme::DANGER_SOFT)
@@ -888,8 +791,7 @@ fn destructive_bubble(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
         .show(ui, contents);
 }
 
-/// 用户头像：已登录 GitHub 时画真实头像（`github.com/{login}.png`，圆形裁切），
-/// 未登录 / 取图失败回落 GitHub 图标（Tauri `UserAvatar`）。
+/// Renders the circular user avatar, falling back to the GitHub icon.
 fn user_avatar(ui: &mut egui::Ui, avatar: Option<&egui::TextureHandle>) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ROUND_BUTTON + 4.0, ROUND_BUTTON + 4.0),
@@ -933,7 +835,6 @@ fn textured_circle(ui: &egui::Ui, center: egui::Pos2, radius: f32, texture: &egu
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
-/// 输入区上方的整宽次级按钮（Tauri `Button variant="outline"`）。
 fn wide_button(ui: &mut egui::Ui, label: &str) -> bool {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
@@ -960,7 +861,6 @@ fn wide_button(ui: &mut egui::Ui, label: &str) -> bool {
     response.clicked()
 }
 
-/// 输入区上方的整宽主按钮（Tauri `Button`，带 ✓）。
 fn wide_button_primary(ui: &mut egui::Ui, label: &str, icon: icons::IconName) -> bool {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
@@ -975,7 +875,6 @@ fn wide_button_primary(ui: &mut egui::Ui, label: &str, icon: icons::IconName) ->
     response.clicked()
 }
 
-/// 助手头像：深色圆底 + 旋转的思考光点（Tauri 的 `OrbAvatar`）。
 fn ai_avatar(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ROUND_BUTTON + 4.0, ROUND_BUTTON + 4.0),
@@ -1008,7 +907,6 @@ fn ai_avatar(ui: &mut egui::Ui) {
     );
 }
 
-/// 录音时的选区上下文条（Tauri `SelectionChip`）。
 fn selection_chip(ui: &mut egui::Ui, text: &str, lang: Lang) {
     egui::Frame::new()
         .fill(theme::SURFACE_2)
@@ -1031,8 +929,6 @@ fn selection_chip(ui: &mut egui::Ui, text: &str, lang: Lang) {
         });
 }
 
-/// 输入组外圈：Tauri 用 conic-gradient 假 border，这里按圆角矩形周长采样做出
-/// 同样的「转圈高光」（egui 没有锥形渐变）。
 fn spinner_ring(ui: &egui::Ui, rect: egui::Rect, color: egui::Color32) {
     let time = ui.input(|input| input.time) as f32;
     let points = rounded_rect_points(rect.expand(2.0), 10.0, 64);
@@ -1091,8 +987,6 @@ fn rounded_rect_points(rect: egui::Rect, radius: f32, segments: usize) -> Vec<eg
     points
 }
 
-/// egui color → the shader's `uTint` (linear 0..1, gamma-space value is fine
-/// here because the effect is additive on a translucent window).
 fn color_to_f32(color: egui::Color32) -> [f32; 3] {
     [
         f32::from(color.r()) / 255.0,
@@ -1111,10 +1005,6 @@ fn hairline(ui: &mut egui::Ui, color: egui::Color32) {
     );
 }
 
-// ── 录音胶囊 ────────────────────────────────────────────────────────────────
-
-/// 药丸上方的「正在翻译」徽章（Tauri `ClassicCapsule` 的 `capsule.translating`）：
-/// 蓝点 + 蓝字、圆角胶囊、`--ol-capsule-badge-bg` 底、`--ol-capsule-badge-border` 边。
 fn translating_badge(ui: &mut egui::Ui, pill: egui::Rect, lang: Lang, scale: f32) {
     let label = tr_l10n(lang, "capsule.translating");
     let text_width = layout::text_width(ui, label, 10.5 * scale);
@@ -1148,10 +1038,7 @@ fn translating_badge(ui: &mut egui::Ui, pill: egui::Rect, lang: Lang, scale: f32
     );
 }
 
-/// 录音胶囊：经典药丸（Tauri `ClassicPill`）—— 左 ✕、中间状态、右 ✓。
-///
-/// `warmup_ms` 是学出来的「预备 → 就绪」平均耗时，驱动光条的预测式展开（Tauri `warmupMs`
-/// prop；那边存在 localStorage，这边由宿主量、存在 UI 状态文档里）。
+/// Renders the dictation capsule (Siri, classic, or typeless style).
 pub fn dictation_capsule(
     root_ui: &mut egui::Ui,
     state: &CapsulePopupState,
@@ -1160,7 +1047,6 @@ pub fn dictation_capsule(
 ) -> CapsuleAction {
     let mut action = CapsuleAction::None;
     let phase = state.phase.to_ascii_lowercase();
-    // 「要记住这个词吗？」卡片与录音胶囊共用一个窗口：有候选时整窗只画这张卡。
     if !state.suggestions.is_empty() {
         super::transcript_motion::clear(root_ui);
         egui::CentralPanel::default()
@@ -1173,12 +1059,8 @@ pub fn dictation_capsule(
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(root_ui, |ui| {
-            // 胶囊进程的首帧预热（同 QA 面板；录音环与 Siri 波都是 GPU 路径）。
-            // Tauri `capsuleStyle`：siri = 流光药丸（GPU 波/环），classic = 经典药丸 +
-            // 五根音量条，typeless = 176×64 深色胶囊 + 11 根波形。
             let style = state.style.as_str();
             let typeless = style == "typeless";
-            // 未知/空值走 siri（默认样式），只有显式选择 classic 才关掉 GPU 光效。
             let use_gpu = !typeless && style != "classic";
             let (pill_width, pill_height, button, bar_count) = if typeless {
                 (TYPELESS_WIDTH, TYPELESS_HEIGHT, TYPELESS_BUTTON, 11)
@@ -1197,7 +1079,6 @@ pub fn dictation_capsule(
             } else {
                 (theme::SURFACE, theme::LINE, theme::INK_2)
             };
-            // Tauri 经典药丸宿主：窗口高 100，药丸水平居中、距底 16，徽章再上移 8。
             let available = ui.available_rect_before_wrap();
             let rect = egui::Rect::from_min_size(
                 egui::pos2(
@@ -1226,10 +1107,6 @@ pub fn dictation_capsule(
                     ui.painter().galley(egui::pos2(badge.left() + 10.0, badge.center().y - galley.size().y / 2.0), galley, theme::INK_2);
                 }
             }
-            // The capsule footprint is invariant across recording, thinking and
-            // terminal frames. The old volume scale made the pill visibly jump
-            // smaller when thinking ended, just before the hide deadline.
-            // Motion belongs to the centre effect, never to the host geometry.
             let pill = rect;
             if !siri {
                 ui.painter().rect_filled(
@@ -1248,14 +1125,10 @@ pub fn dictation_capsule(
                 phase.as_str(),
                 "starting" | "transcribing" | "polishing" | "inserting"
             );
-            // 终态：光点做「六点合回一颗圆」的收尾，转速回落 1.0（Tauri `VoiceOrbStage`
-            // 的 `merging` / `speed`）。
             let terminal = matches!(
                 phase.as_str(),
                 "completed" | "done" | "inserted" | "cancelled" | "failed" | "error"
             );
-            // One capsule timeline and one animation clock survive every phase.
-            // Only a new recording session resets them.
             let now = ui.input(|input| input.time);
             let motion_id = egui::Id::unique("openless-capsule-motion");
             let mut motion = ui.ctx().data_mut(|data| {
@@ -1294,13 +1167,7 @@ pub fn dictation_capsule(
             };
             ui.ctx()
                 .data_mut(|data| data.insert_temp(motion_id, motion));
-            // Siri is a clean, transparent listening indicator. Classic keeps
-            // both actions visible; Typeless follows Tauri and shows the two
-            // large actions only while recording, then only its small stop
-            // action while processing.
             let center = if siri {
-                // Keep the light stage at 460×180; the sibling transcript rail
-                // owns the extra 48px above it, never stretches the shader.
                 egui::Rect::from_min_max(
                     egui::pos2(
                         available.left(),
@@ -1427,7 +1294,6 @@ pub fn dictation_capsule(
                     pill_ink,
                 );
             } else if processing {
-                // 经典 / typeless 的「思考中」：文案 + 扫光（Tauri `cap-shine`）。
                 paint_thinking_label(
                     ui,
                     center,
@@ -1450,10 +1316,6 @@ pub fn dictation_capsule(
                 let size = if typeless {
                     TYPELESS_TEXT_SIZE
                 } else if processing || matches!(phase.as_str(), "completed" | "done" | "idle") {
-                    // A terminal snapshot can briefly have no result text. Keep
-                    // its thinking placeholder at the processing size until the
-                    // popup is actually dismissed; never render a tiny final
-                    // "thinking" frame.
                     17.0
                 } else {
                     11.0
@@ -1472,7 +1334,6 @@ pub fn dictation_capsule(
                     },
                 );
             } else {
-                // 11px/500 单行居中，超长省略（Tauri `getCapsuleMessageLayout`）。
                 let galley = layout::text_galley(
                     ui,
                     &state.text,
@@ -1494,10 +1355,6 @@ pub fn dictation_capsule(
     action
 }
 
-/// Siri 舞台的错误提示（Tauri `VoiceOrbStage` 的 `errorGlowTextStyle`）：底部居中的
-/// 红字药丸；文案优先用宿主给的 `message`（例如选区润色的「未选中内容」），缺省才是
-/// 通用的「出现错误」。
-/// Raw ASR belongs above the light/pill, never replaces audio feedback or controls.
 fn paint_capsule_transcript(
     ui: &egui::Ui,
     stage: egui::Rect,
@@ -1581,9 +1438,7 @@ pub fn paint_siri_error(ui: &egui::Ui, center: egui::Rect, state: &CapsulePopupS
     );
 }
 
-/// 经典药丸「思考中」文案 + 扫光（Tauri `cap-shine`）：把同一段文字在一条移动的高光带内
-/// 用蓝色重绘一遍。带子由窄到宽分三层（越宽越淡），扫过字面 —— 等价于 Tauri 用
-/// `background-clip: text` 做的高光；进入流式的头 2 秒走快周期，之后回落稳态。
+/// Renders the classic pill thinking label with a three-layer sweeping highlight.
 fn paint_thinking_label(
     ui: &egui::Ui,
     center: egui::Rect,
@@ -1625,12 +1480,7 @@ fn paint_thinking_label(
     }
 }
 
-/// 圆形按钮（classic 为 28×28；Typeless 按 Tauri 的 zoom 比例缩放）。
-/// 确认式词库学习的确认入口（Tauri `VocabSuggestionCard`）。
-///
-/// 用户手改一个词之后 Core 把它攒成候选（`pending_corrections`）：「自动收集」在真机
-/// 上大约五条错四条，所以每一条都要人过一眼 —— 接受写进词库（词库页的「确认收集」
-/// 分段），拒绝只是丢掉，不留黑名单。
+/// Renders the pending-correction vocab suggestion card.
 fn capsule_suggestion_card(
     ui: &mut egui::Ui,
     state: &CapsulePopupState,
@@ -1668,7 +1518,6 @@ fn capsule_suggestion_card(
         job.wrap.max_width = text_rect.width();
         job.wrap.max_rows = 1;
         let mono = egui::FontId::new(12.5, egui::FontFamily::Monospace);
-        // 改前（暗）→ 改后（亮）：一眼能看出这次手改把什么改成了什么。
         job.append(
             &suggestion.pattern,
             0.0,
@@ -1771,11 +1620,9 @@ fn round_button(
     icons::draw_icon_sized(ui, rect.center(), icon, ink, icon_size);
 }
 
-/// 音量条：Tauri `AudioBars`（5 根 3px 竖条，包络 0.55/0.85/1/0.85/0.55，
-/// 过静音门限后按 0.42 次幂提亮）。
+/// Renders the capsule audio level bars.
 fn audio_bars(ui: &egui::Ui, rect: egui::Rect, level: f32, bar_count: usize, ink: egui::Color32) {
     const CLASSIC_ENVELOPE: [f32; 5] = [0.55, 0.85, 1.0, 0.85, 0.55];
-    // Tauri `WAVE_ENVELOPE`（Typeless 的 11 根）。
     const TYPELESS_ENVELOPE: [f32; 11] = [
         0.28, 0.44, 0.63, 0.82, 0.96, 1.0, 0.96, 0.82, 0.63, 0.44, 0.28,
     ];
@@ -1817,9 +1664,6 @@ fn audio_bars(ui: &egui::Ui, rect: egui::Rect, level: f32, bar_count: usize, ink
     }
 }
 
-// ── 共享小件 ────────────────────────────────────────────────────────────────
-
-/// 30×30 无底色图标按钮（Tauri `size-icon-sm` ghost）。
 fn icon_button(ui: &mut egui::Ui, icon: icons::IconName, color: egui::Color32) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
     if response.hovered() {
@@ -1830,7 +1674,6 @@ fn icon_button(ui: &mut egui::Ui, icon: icons::IconName, color: egui::Color32) -
     response
 }
 
-/// 在矩形内居中画「[图标] 文字」。
 fn icon_text(
     ui: &egui::Ui,
     rect: egui::Rect,
@@ -1859,8 +1702,7 @@ fn icon_text(
     );
 }
 
-/// 极简 Markdown：标题 / 列表 / 代码块 / `**粗体**` / `*斜体*` / `` `等宽` ``。
-/// 覆盖 Tauri `AssistantMarkdown` 会产出的块级结构；不做表格与引用块。
+/// Renders minimal Markdown (headings, lists, code blocks, bold, italic, inline code).
 pub fn render_markdown(ui: &mut egui::Ui, markdown: &str) {
     let mut code = String::new();
     let mut in_code = false;
@@ -1916,7 +1758,6 @@ fn inline_job(ui: &egui::Ui, text: &str, size: f32, strong: bool) -> egui::text:
     job
 }
 
-/// 行内样式：`**粗体**`、`*斜体*`、`` `等宽` ``。
 fn append_inline(
     job: &mut egui::text::LayoutJob,
     text: &str,
@@ -2025,7 +1866,6 @@ fn truncate(text: &str, max: usize) -> String {
     out
 }
 
-/// 格式化「已插入 N」文案（宿主在 Completed 阶段缺少 Core message 时使用）。
 pub fn inserted_message(lang: Lang, chars: usize) -> String {
     fmt_l10n(lang, "capsule.inserted", &[&chars])
 }
@@ -2064,22 +1904,15 @@ mod tests {
         }
     }
 
-    /// Glyphs are collected row by row, so wrapped copy contains newlines.
-    /// Compare whitespace-insensitively.
     fn flat(text: &str) -> String {
         text.chars().filter(|c| !c.is_whitespace()).collect()
     }
 
-    /// Whether the painted output contains `needle`, ignoring line wrapping.
     fn has(painted: &str, needle: &str) -> bool {
         flat(painted).contains(&flat(needle))
     }
 
-    /// Render one popup for two frames (egui sizes some widgets lazily) and
-    /// return everything it painted.
     fn run(size: egui::Vec2, mut render: impl FnMut(&mut egui::Ui) -> String) -> String {
-        // Every popup test renders the same frontend as the GPU-state tests, so
-        // they share the process-global effect flags and must not run in parallel.
         let ctx = egui::Context::default();
         let mut painted = String::new();
         for _ in 0..2 {
@@ -2098,8 +1931,6 @@ mod tests {
         painted
     }
 
-    /// 渲染胶囊并把结果动作交出来；`click` 给一个坐标时会合成一次点击（按下+抬起
-    /// 同一帧，和真实点击等价）。
     fn run_capsule(
         state: &CapsulePopupState,
         size: egui::Vec2,
@@ -2138,9 +1969,6 @@ mod tests {
         (action, painted)
     }
 
-    /// 「要记住这个词吗？」卡片：有候选时整窗只画卡片（没有药丸），点「记住」把候选 id
-    /// 发回宿主，点「不用」发拒绝 —— 这就是确认式词库学习的确认入口（Tauri
-    /// `VocabSuggestionCard` + `PendingCorrection`）。
     #[test]
     fn the_vocab_card_asks_before_remembering() {
         let state = CapsulePopupState {
@@ -2172,7 +2000,6 @@ mod tests {
         for text in ["banana", "bananas", "teh", "the"] {
             assert!(painted.contains(text), "row text {text} missing: {painted}");
         }
-        // 每行两颗圆钮都在（图标画的是 Check / Close）。
         assert_eq!(
             painted
                 .matches(tr_l10n(Lang::ZhCn, "vocabCard.title"))
@@ -2185,7 +2012,6 @@ mod tests {
             state.suggestions.len(),
         );
         assert_eq!(layout.rows.len(), 2, "one row per suggestion");
-        // 两行不重叠：第二行在第一行下面。
         assert!(
             layout.rows[0].accept.bottom() <= layout.rows[1].accept.top(),
             "rows must not overlap"
@@ -2202,7 +2028,6 @@ mod tests {
         );
     }
 
-    /// 行数拉满（Core 上限 5 条）时卡片仍然整张落在舞台里，不露在窗外。
     #[test]
     fn a_full_vocab_card_still_fits_the_capsule_stage() {
         let stage = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(460.0, 180.0));
@@ -2230,14 +2055,12 @@ mod tests {
                 .all(|pair| pair[0].accept.bottom() <= pair[1].accept.top()),
             "rows must not overlap at the cap"
         );
-        // 压缩后按钮也不能叠上去。
         assert!(
             layout.rows.iter().all(|row| row.accept.height() >= 14.0),
             "buttons must stay tappable when the rows are compressed"
         );
     }
 
-    /// 与 `run` 同款流程，但把最后一帧的 `FullOutput` 交出来（要按形状断言时用）。
     fn run_output(
         size: egui::Vec2,
         mut render: impl FnMut(&mut egui::Ui) -> String,
@@ -2283,10 +2106,6 @@ mod tests {
         out
     }
 
-    /// 润色结果模式必须沿用选区助手面板的外壳：同一套头/尾分隔线。
-    ///
-    /// 回归背景：合并之后 egui 侧曾自己一套排版（没有分隔线、没有 14px 内容
-    /// 边距），看着就像已经下线的独立预览窗口。
     #[test]
     fn the_polish_result_reuses_the_selection_ask_chrome() {
         let polish = QaPopupState {
@@ -2318,7 +2137,6 @@ mod tests {
             "the polish mode must paint header + footer separators, got {:?}",
             polish_lines
         );
-        // 第一条（头部下方那条）必须与选区助手面板的位置与宽度一致。
         let (py, px0, px1) = polish_lines[0];
         let (ay, ax0, ax1) = ask_lines[0];
         assert!(
@@ -2329,8 +2147,6 @@ mod tests {
         );
     }
 
-    /// 合并后：润色结果就画在**选区助手面板**里（同一弹窗的第二套 UI），
-    /// 原独立预览窗口的文案与动作必须一模一样地出现。
     #[test]
     fn the_polish_result_renders_inside_the_ask_panel() {
         let state = QaPopupState {
@@ -2361,8 +2177,6 @@ mod tests {
         }
     }
 
-    /// 润色结果**只读**：签名拿的是 `&QaPolishState`（根本改不动），框里必须
-    /// 把结果原文画出来——「确认并替换」（即用户说的「插入」）写回的就是这段原文。
     #[test]
     fn the_polish_result_is_read_only_and_paints_the_text() {
         let state = QaPolishState {
@@ -2389,8 +2203,6 @@ mod tests {
         assert_eq!(state.text, "polished result text");
     }
 
-    /// 润色结果模式下，面板的其余部分（提问对话、输入框、麦克风）不得出现：
-    /// 同一个面板的两套 UI 不能同时画。
     #[test]
     fn the_polish_result_mode_replaces_the_ask_conversation() {
         let state = QaPopupState {
@@ -2496,8 +2308,6 @@ mod tests {
         );
     }
 
-    /// Recording and thinking each queue exactly one WGPU centre effect. Terminal
-    /// states must not leave a callback behind while the popup waits to dismiss.
     #[test]
     fn capsule_queues_only_the_active_wgpu_centre_effect() {
         let frame = |state: CapsulePopupState| {
@@ -2629,13 +2439,11 @@ mod tests {
             has(&painted, tr_l10n(Lang::ZhCn, "qa.edit_revert_previous")),
             "{painted}"
         );
-        // 「编辑指令」勾选框常驻在输入组左下角。
         assert!(
             has(&painted, tr_l10n(Lang::ZhCn, "qa.edit_instruction_mode")),
             "{painted}"
         );
 
-        // 只有可回退时才出现「保留上一版本」。
         let apply_only = QaPopupState {
             phase: "idle".to_string(),
             edit_apply_available: true,
@@ -2657,8 +2465,6 @@ mod tests {
 
     #[test]
     fn qa_panel_paints_the_pin_affordance_in_both_states() {
-        // 图钉是无文字的图标按钮：这里断言两种状态都能整帧渲染（含 tooltip 绑定），
-        // 动作本身由 popup.rs 的协议测试覆盖。
         for pinned in [false, true] {
             let state = QaPopupState {
                 phase: "idle".to_string(),
@@ -2712,8 +2518,6 @@ mod tests {
         assert!(has(&painted, "hello"), "{painted}");
     }
 
-    /// Every fill / stroke colour the frame painted, so a test can assert the
-    /// classic pill never grows a coloured outline again.
     fn painted_colors(shape: &egui::Shape, out: &mut Vec<egui::Color32>) {
         match shape {
             egui::Shape::Rect(rect) => {
@@ -2729,7 +2533,6 @@ mod tests {
         }
     }
 
-    /// 文本的声明颜色（扫光靠重绘另一份 galley 实现，所以要看 Text 的 section 颜色）。
     fn painted_text_colors(shape: &egui::Shape, out: &mut Vec<egui::Color32>) {
         match shape {
             egui::Shape::Text(text) => {
@@ -2746,13 +2549,10 @@ mod tests {
         }
     }
 
-    /// 偏蓝 = 扫光那一遍（INK 是中性灰，TYPELESS 是白）。
     fn is_bluish(color: egui::Color32) -> bool {
         color.b() > color.r().saturating_add(24) && color.b() > color.g()
     }
 
-    /// 经典药丸的「思考中」扫光（Tauri `cap-shine`）：高光带扫过字面时，文字会被蓝色
-    /// 重绘一遍；Siri 舞台没有这段文字，自然也不会有。
     #[test]
     fn the_classic_thinking_label_sweeps_a_shine_band() {
         let collect = |time: f64, style: &str| {
@@ -2764,7 +2564,6 @@ mod tests {
                 ..Default::default()
             };
             let mut colors = Vec::new();
-            // 两帧：第一帧确定相位起点，第二帧才是被测的那一帧。
             for frame in [0.0, time] {
                 let output = crate::ui::frontend::run_pass(
                     &ctx,
@@ -2788,25 +2587,20 @@ mod tests {
             }
             colors
         };
-        // 高速 burst 周期 0.9s：t=0.45 时高光带正扫到字面中部。
         assert!(
             collect(0.45, "classic").iter().copied().any(is_bluish),
             "the sweep must repaint the label in blue"
         );
-        // 慢速阶段（>2s）同样扫，只是周期变长。
         assert!(
             collect(2.7, "classic").iter().copied().any(is_bluish),
             "the sweep must keep running after the initial burst"
         );
-        // Siri 舞台没有这段文案。
         assert!(
             !collect(0.45, "siri").iter().copied().any(is_bluish),
             "the Siri stage has no caption to sweep"
         );
     }
 
-    /// Siri 舞台出错时给的是宿主的具体文案（Tauri `message || t('capsule.error')`），
-    /// 不是笼统的「出现错误」。
     #[test]
     fn the_siri_stage_prefers_the_host_error_message() {
         let message = tr_l10n(Lang::ZhCn, "capsule.selectionPolish.noSelection");
@@ -2826,7 +2620,6 @@ mod tests {
             !has(&painted, tr_l10n(Lang::ZhCn, "capsule.error")),
             "the generic error text must not replace the host message: {painted}"
         );
-        // 没有具体文案时才是通用文案。
         let bare = CapsulePopupState {
             text: String::new(),
             ..failed.clone()
@@ -2841,7 +2634,6 @@ mod tests {
         );
     }
 
-    /// The entire lifecycle uses one morph callback, including a fast LLM.
     #[test]
     fn the_capsule_morph_never_overlays_two_callbacks() {
         let ctx = egui::Context::default();
@@ -2888,8 +2680,6 @@ mod tests {
         );
     }
 
-    /// Render one capsule frame and collect the colours, the GPU callback count
-    /// and the number of centre effect strokes (the CPU wave lines).
     fn capsule_frame(state: &CapsulePopupState) -> (Vec<egui::Color32>, usize, usize) {
         let ctx = egui::Context::default();
         let mut colors = Vec::new();
@@ -2923,8 +2713,7 @@ mod tests {
         (colors, callbacks, effect)
     }
 
-    /// Classic fallback primitives still expose a centre visual for tests; Siri
-    /// states are represented by one WGPU callback instead.
+    /// Counts classic centre-effect strokes in `shape`.
     fn count_centre_effect(shape: &egui::Shape, out: &mut usize) {
         match shape {
             egui::Shape::Path(path) if path.points.len() >= 8 => *out += 1,
@@ -2938,7 +2727,6 @@ mod tests {
         }
     }
 
-    /// Whether a colour reads as the OpenLess error red (the old ring tint).
     fn is_reddish(color: egui::Color32) -> bool {
         color.a() > 40 && color.r() > 150 && color.g() < 110 && color.b() < 110
     }
@@ -2962,8 +2750,6 @@ mod tests {
                     ..Default::default()
                 };
                 let painted = run(egui::vec2(460.0, 228.0), |ui| {
-                    // This checks visibility, not the separately animated birth
-                    // of each grapheme. Render the settled/reduced-motion rail.
                     ui.style_mut().animation_time = 0.0;
                     dictation_capsule(ui, &state, Lang::En, siri_wgpu::DEFAULT_WARMUP_MS);
                     String::new()
@@ -2979,10 +2765,6 @@ mod tests {
 
     #[test]
     fn recording_capsule_paints_no_coloured_outline() {
-        // Tauri 的经典药丸只有 1px 中性描边（Capsule.tsx：border 1px
-        // var(--ol-capsule-pill-border)）；录音音量只驱动中心波形。
-        // 外圈红/黑扫光是本仓自己加的，用户报「语音输入弹窗有一个红边」——
-        // 这条测试锁死它不许回来。
         for phase in ["Recording", "Transcribing", "Polishing"] {
             let state = CapsulePopupState {
                 phase: phase.to_string(),
@@ -3013,8 +2795,6 @@ mod tests {
 
     #[test]
     fn recording_capsule_keeps_its_centre_visual() {
-        // 去掉外圈之后，录音相位的运动感来自药丸中心（GPU 波形，失败时回退成
-        // Tauri 的 5 根音量竖条）——两者至少有一个必须在。
         let state = CapsulePopupState {
             phase: "Recording".to_string(),
             text: String::new(),
@@ -3030,7 +2810,6 @@ mod tests {
             suggestions: Vec::new(),
         };
         let (colors, callbacks, effect) = capsule_frame(&state);
-        // 音量竖条是 3px 宽的小圆角矩形：数一下细长条形的填充个数。
         let fills = colors.iter().filter(|color| color.a() > 0).count();
         assert!(
             callbacks > 0 || fills >= 6 || effect > 0,
@@ -3039,13 +2818,9 @@ mod tests {
         );
     }
 
-    /// 胶囊在 layer-shell 表面上**只有指针输入**（层表面拿不到键盘与输入法），
-    /// 所以「两个圆钮必须可点」是它唯一能用的交互。这条测试把指针按到 ✕ / ✓
-    /// 的圆心，必须分别返回 Cancel / Confirm。
     #[test]
     fn the_capsule_buttons_report_cancel_and_confirm() {
         let size = egui::vec2(460.0, 180.0);
-        // 与渲染同源的几何：药丸 176×42，水平居中、距底 16；圆钮 28、内缩 8。
         let pill_left = size.x / 2.0 - PILL_WIDTH / 2.0;
         let pill_right = pill_left + PILL_WIDTH;
         let centre_y = size.y - CAPSULE_BOTTOM_INSET - PILL_HEIGHT / 2.0;
@@ -3065,7 +2840,6 @@ mod tests {
                     ..Default::default()
                 };
                 let mut action = CapsuleAction::None;
-                // 三帧：第一帧布局，第二帧按下，第三帧松开（egui 的点击需要成对事件）。
                 for events in [
                     vec![egui::Event::PointerMoved(position)],
                     vec![egui::Event::PointerButton {
@@ -3106,8 +2880,6 @@ mod tests {
         }
     }
 
-    /// 经典药丸的「思考中」文案必须本地化并在每一个处理相位都在；Siri 舞台反过来 ——
-    /// 它没有文案（Tauri `VoiceOrbStage` 只有 error 才给字），反馈全靠光效。
     #[test]
     fn classic_processing_caption_is_localized_and_siri_has_none() {
         for lang in [Lang::ZhCn, Lang::En] {
@@ -3198,7 +2970,6 @@ mod tests {
             "recording capsule shows level bars, not the thinking label: {painted}"
         );
 
-        // classic 样式：中心走 Tauri 的竖条/文字（`use_gpu` 为假）。
         let transcribing = CapsulePopupState {
             phase: "Transcribing".to_string(),
             style: "classic".to_string(),
@@ -3214,7 +2985,6 @@ mod tests {
             "{painted}"
         );
 
-        // Siri 舞台没有文案：光点换乘「收尾合并」，字都交给光效（Tauri `VoiceOrbStage`）。
         let transcribing_siri = CapsulePopupState {
             phase: "Transcribing".to_string(),
             style: "siri".to_string(),
@@ -3235,7 +3005,6 @@ mod tests {
             "siri transcribing must not paint a caption: {painted}"
         );
 
-        // 「已插入 N 字」是经典药丸的文案；Siri 舞台不画它。
         let done = CapsulePopupState {
             phase: "Completed".to_string(),
             text: inserted_message(Lang::ZhCn, 12),

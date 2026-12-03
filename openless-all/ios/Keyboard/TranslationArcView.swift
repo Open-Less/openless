@@ -1,8 +1,6 @@
 import OpenLessShared
 import UIKit
 
-/// Three visible targets form an arc; paging keeps every advertised target reachable.
-/// All geometry lives in this view so a release is tested against the visible page.
 final class TranslationArcView: UIView {
   var onChoose: ((String) -> Void)?
   var onCancel: (() -> Void)?
@@ -102,9 +100,6 @@ final class TranslationArcView: UIView {
       button.layer.cornerRadius = min(buttonWidth, buttonHeight) / 2
       button.transform = vertical ? .identity : CGAffineTransform(rotationAngle: offset * 0.13)
     }
-    // A broad curved cancellation region mirrors the reference and gives users
-    // an unambiguous place to release outside every target. Large type can scroll.
-    // Include the lower edge of rotated outer targets, not just the unrotated row.
     let targetsBottom = buttons.map { $0.frame.maxY }.max() ?? rowY
     let cancelY = targetsBottom + (compact ? 6 : 16)
     let pageTitleHeight = max(previous.titleLabel?.intrinsicContentSize.height ?? 20,
@@ -170,8 +165,6 @@ final class TranslationArcView: UIView {
     gesture.move(hitID: target(at: point))
     updateSelection()
   }
-  /// The terminal touch is authoritative, even if UIKit coalesced the last move.
-  /// Releasing at a paging edge never changes pages and selects an unseen target.
   func release(at point: CGPoint) -> String? {
     guard !isHidden else { interrupt(); return nil }
     layoutIfNeeded()
@@ -188,7 +181,6 @@ final class TranslationArcView: UIView {
   }
   private func target(at point: CGPoint) -> String? {
     guard bounds.contains(point), gesture.isSelecting else { return nil }
-    // Convert into each rotated button, not its enclosing axis-aligned rectangle.
     return buttons.enumerated().first { _, button in
       button.point(inside: button.convert(point, from: self), with: nil)
     }.map { targets[page * 3 + $0.offset].id }
@@ -215,7 +207,6 @@ final class TranslationArcView: UIView {
   }
 }
 
-/// Static, inexpensive shading; it never implies recording or processing activity.
 private final class TranslationCancellationSurface: UIView {
   private let gradient = CAGradientLayer()
   private let outline = CAShapeLayer()

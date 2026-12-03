@@ -1,4 +1,3 @@
-//! Production native keyboard dispatch and pure gesture tests, without Tauri/model runtimes.
 #![allow(dead_code)]
 mod types {
     pub use openless_core::shared_types::{
@@ -22,7 +21,6 @@ mod shortcut_binding {
     }
 }
 mod selection {
-    // Selection capture is unrelated to keyboard classification in this test harness.
     pub fn prefetch_selection_workspace_capture() {}
 }
 #[cfg(target_os = "macos")]
@@ -32,7 +30,6 @@ pub mod async_runtime { pub use tokio::spawn; }
 #[cfg(target_os = "macos")]
 #[path = "support/translation_ask_host.rs"]
 mod ask_window;
-// Other platforms retain the stock route; no window/device runtime is needed.
 #[cfg(not(target_os = "macos"))]
 mod ask_window {
     pub fn active_space_epoch() -> u64 { 0 }
@@ -76,7 +73,6 @@ async fn skip_auto_style_held_recording_key_uses_real_ask_keyboard_route() {
         types::HotkeyMode::Hold,
     );
     hotkey::platform::tests::skip_auto_style_mac_held_ask_controller();
-    // Drop desktop: subsequent cases revert to the stock route.
 }
 
 #[cfg(target_os = "macos")]

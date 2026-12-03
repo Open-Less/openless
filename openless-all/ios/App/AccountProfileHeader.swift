@@ -12,7 +12,6 @@ struct AccountProfileHeader: View {
   var compact = false
   private var login: String? { status?.profileLogin }
   private var avatarURL: URL? {
-    // Login has already passed AccountStatus's ASCII GitHub-name validation.
     login.flatMap { URL(string: "https://github.com/\($0).png?size=256") }
   }
   private var avatar: some View {

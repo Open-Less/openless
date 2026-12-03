@@ -58,8 +58,6 @@ pub(super) fn error(error: BackendError) -> Value {
         _ => "",
     };
     let (reason, message) = if public_message.is_empty() {
-        // Provider messages/details may include URLs, credentials or private
-        // tool evidence. Only the typed code crosses this public boundary.
         let message = match error.code {
             BackendErrorCode::InvalidArgument => "This request is invalid.",
             BackendErrorCode::InvalidState => "This request is no longer available.",

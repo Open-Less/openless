@@ -73,7 +73,6 @@ struct KeyboardPresentationTests {
     KeyboardStyleSelection.save("style.polish", to: first)
     let reopened = try #require(UserDefaults(suiteName: suite))
     #expect(KeyboardStyleSelection.load(from: reopened) == "style.polish")
-    // Reading unrelated host settings does not mutate the keyboard-only choice.
     _ = try JSONDecoder().decode(KeyboardPreferences.self, from: Data("{}".utf8))
     #expect(KeyboardStyleSelection.load(from: reopened) == "style.polish")
     KeyboardStyleSelection.save(nil, to: reopened)

@@ -1,8 +1,6 @@
 import Foundation
 import SQLite3
 
-/// A read-only, bounded-cache statistical dictionary. No document or user words
-/// are persisted, and no network/full-access permission is required.
 nonisolated final class KeyboardPredictionEngine {
   struct SupplementaryEntry: Sendable, Equatable {
     let input: String
@@ -41,7 +39,6 @@ nonisolated final class KeyboardPredictionEngine {
       .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US"))
   }
 
-  /// Supplementary words stay in memory and are never copied to the user dictionary.
   func setSupplementaryEntries(_ entries: [SupplementaryEntry]) {
     supplementary = entries.prefix(2048).filter {
       !$0.input.isEmpty && !$0.text.isEmpty && $0.input.utf8.count <= 128 && $0.text.utf8.count <= 512
@@ -99,8 +96,6 @@ nonisolated final class KeyboardPredictionEngine {
     let personal = supplementaryCandidates(for: input.prefix)
     words += personal
     words += corrections.prefix(2)
-    // Explicit next-word predictions disappear at sentence boundaries. Empty
-    // editors keep their mode toolbar, instead of inventing a first word.
     if !input.previousWord.isEmpty {
       words += query(
         "SELECT word FROM bigram WHERE context=? AND word>=? AND word<? ORDER BY frequency DESC LIMIT 8",
@@ -125,13 +120,11 @@ nonisolated final class KeyboardPredictionEngine {
       if input.startsSentence || input.prefix.first?.isUppercase == true {
         return word.prefix(1).uppercased() + word.dropFirst()
       }
-      // The English first-person pronoun is capitalized even mid-sentence.
       return word == "i" ? "I" : word
     }.prefix(max(0, limit)).map { $0 }
   }
 
-  /// Returns only the untyped suffix, not the whole phrase. Prefer the longest
-  /// matching context; back off to shorter Han suffixes when needed.
+  /// Returns untyped Han suffix candidates using longest-context backoff.
   func chineseCandidates(before context: String, limit: Int = 8) -> [String] {
     guard limit > 0 else { return [] }
     let tail = String(context.reversed().prefix(while: { character in

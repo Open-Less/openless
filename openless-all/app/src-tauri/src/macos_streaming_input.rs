@@ -1,9 +1,4 @@
-//! Serial macOS keyboard posting with one terminal AX delivery barrier.
-//!
-//! AX references are created, used and released on the worker thread. The
-//! cloneable handle contains only channels and completion state, never raw AX
-//! pointers. Once a write is queued, dropping its future does not revoke it;
-//! callers must await `finish` before restoring TIS, including on cancellation.
+//! Serial macOS keyboard poster with a worker-owned AX delivery barrier.
 
 #![cfg(target_os = "macos")]
 
@@ -25,7 +20,6 @@ pub(crate) struct MacStreamingInput {
 }
 
 struct WorkerHandle {
-    // Taking the sender seals the queue atomically with respect to new writes.
     commands: Mutex<Option<mpsc::Sender<Command>>>,
     completion: Arc<Completion>,
     closed: Arc<AtomicBool>,
@@ -63,7 +57,6 @@ impl Completion {
     }
 }
 
-// A panic or an unexpectedly abandoned channel must wake all terminal waiters.
 struct WorkerExit(Arc<Completion>);
 
 impl Drop for WorkerExit {
@@ -74,8 +67,6 @@ impl Drop for WorkerExit {
 
 impl Drop for WorkerHandle {
     fn drop(&mut self) {
-        // Best effort cleanup when the last handle goes away. This cannot
-        // replace awaiting finish before restoring the caller's input source.
         if let Some(sender) = self.commands.get_mut().take() {
             if sender.send(Command::Finish).is_err() {
                 self.completion.settle(Err(worker_stopped()));
@@ -102,7 +93,6 @@ impl MacStreamingInput {
         )
     }
 
-    // B need not be Send: it is constructed and destroyed inside this thread.
     fn spawn_with_backend<B: InputBackend + 'static>(
         create: impl FnOnce() -> B + Send + 'static,
         closed: Arc<AtomicBool>,
@@ -135,15 +125,11 @@ impl MacStreamingInput {
                                 }
                                 _ => {}
                             }
-                            // A dropped receiver does not abandon a committed
-                            // native write or the terminal delivery barrier.
                             let _ = reply.send(result);
                         }
                         Command::Finish => break,
                     }
                 }
-                // Previous write failures were reported to Core already. Its
-                // clipboard reconciliation must still be able to finish cleanup.
                 let result = input.finish();
                 worker_completion.settle(result);
             })
@@ -177,10 +163,7 @@ impl MacStreamingInput {
         receiver.await.map_err(|_| worker_stopped())?
     }
 
-    /// Seal writes, drain everything already posted, then confirm the cumulative
-    /// caret. Concurrent or cancelled finish callers share one terminal result.
-    /// The caller may set `closed` to cancel not-yet-started writes, but finish
-    /// itself does not cancel writes that were accepted before this barrier.
+    /// Seals writes, drains queued keystrokes, and waits for the terminal caret barrier.
     pub(crate) async fn finish(&self) -> Result<(), BackendError> {
         {
             if let Some(sender) = self.inner.commands.lock().take() {
@@ -207,8 +190,6 @@ fn worker_stopped() -> BackendError {
     )
 }
 
-/// Only native side effects are replaceable in tests; queueing, target guards,
-/// prefix accounting and terminal ordering exercise the production code.
 trait InputBackend {
     type Delivery;
     fn restore_target(&mut self) -> bool;
@@ -265,8 +246,6 @@ impl<B: InputBackend> InputState<B> {
                 "original text insertion control lost focus",
             ));
         }
-        // Restoring focus / AX capture can take time. A cancellation that won
-        // during those operations must not start posting a fresh batch.
         if closed.load(Ordering::Acquire) {
             return Err(input_closed());
         }
@@ -307,9 +286,6 @@ impl InputBackend for NativeInput {
     }
 
     fn is_focused(&mut self, delivery: &mut Self::Delivery) -> bool {
-        // Explicit Return mode can submit/replace the focused control. Preserve
-        // its existing posted-input fallback after an actual submitting key;
-        // the original application check still runs before every later batch.
         if self.submitted_return {
             return true;
         }
@@ -348,8 +324,6 @@ impl InputBackend for NativeInput {
         if outcome != KeyboardDeliveryOutcome::Delivered {
             log::warn!("[insertion] using posted-input completion; caret outcome={outcome:?}");
         }
-        // Unsupported/stalled AX targets already use posting completion. Never
-        // turn an unobservable caret into a retry/paste of text already sent.
         Ok(())
     }
 }
@@ -386,7 +360,6 @@ mod tests {
         }
     }
 
-    // Rc deliberately makes the receipt !Send, like the real AX reference.
     impl InputBackend for FakeInput {
         type Delivery = (Rc<()>, String);
         fn restore_target(&mut self) -> bool {

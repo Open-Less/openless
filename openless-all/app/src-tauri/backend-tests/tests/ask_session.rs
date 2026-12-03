@@ -1,5 +1,3 @@
-//! Production session transitions with real Core admission and write claims;
-//! no Tauri window, native editor, microphone, or provider connection.
 #![allow(dead_code)]
 
 #[path = "../../src/ask_window/context.rs"]
@@ -319,8 +317,6 @@ async fn real_submit_binds_desktop_browser_only_after_successful_admission_and_o
     assert!(f.service.snapshot(id).unwrap().turns.is_empty());
     assert_eq!(reads.load(Ordering::Acquire), 0);
 
-    // No direct begin_turn call: actual Core admission dispatches through
-    // Arc<dyn ask::ContextProvider> to DesktopContext's authorization state.
     let turn_id = bounded(f.service.submit_prepared(input.clone(), || async {
         Ok(AskPreparation::default())
     })).await.unwrap();
@@ -400,7 +396,6 @@ async fn transitions_revoke_prepared_context_while_model_factory_is_paused() {
         bounded(waiting).await.unwrap();
         assert!(f.service.snapshot(id).unwrap().current_turn_id.is_none());
         f.transition(new_conversation);
-        // Cancellation must finish admission even while prepare() is blocked.
         assert_eq!(
             bounded(pending).await.unwrap().unwrap_err().code,
             BackendErrorCode::Cancelled
@@ -493,7 +488,6 @@ async fn new_persistent_conversation_keeps_completed_dialogue_and_history() {
     let mut events = f.service.subscribe();
     let old = f.submit("answer", AskPreparation::default()).await;
     assert_eq!(terminal(&mut events, old).await, AskTurnStatus::Completed);
-    // finish() emits before invoking the history sink; let that same task finish.
     tokio::task::yield_now().await;
     assert_eq!(
         &*f.history.lock(),

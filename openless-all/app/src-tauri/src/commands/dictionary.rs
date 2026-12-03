@@ -91,8 +91,7 @@ pub fn add_correction_rule(
         .map_err(|e| e.to_string())
 }
 
-/// Checkmark clicked on the card: add the word to the vocabulary with the "auto-collected"
-/// marker; it can be deleted from the vocabulary page at any time.
+/// Accepts a pending correction card entry into the vocabulary.
 #[tauri::command]
 pub fn accept_pending_correction(
     core: CoreState<'_>,
@@ -109,7 +108,6 @@ pub fn accept_pending_correction(
     Ok(())
 }
 
-/// X clicked on the card: drop this entry and record nothing (there is no reject list).
 #[tauri::command]
 pub fn reject_pending_correction(core: CoreState<'_>, coord: CoordinatorState<'_>, id: String) {
     if core.reject_pending_correction(&id) {
@@ -117,20 +115,13 @@ pub fn reject_pending_correction(core: CoreState<'_>, coord: CoordinatorState<'_
     }
 }
 
-/// The card expired after 10 seconds, or a new dictation round started.
 #[tauri::command]
 pub fn dismiss_vocab_suggestions(core: CoreState<'_>, coord: CoordinatorState<'_>) {
     core.dismiss_pending_corrections();
     coord.refresh_vocab_suggestion_presentation(false);
 }
 
-/// "Copy" clicked on the insertion-failure fallback card.
-///
-/// **Goes through the backend, not the frontend's `navigator.clipboard`**: the card floats
-/// above another app and the button deliberately `preventDefault`s so it never takes focus
-/// (taking focus would destroy the cursor where the user is writing), and calling
-/// `navigator.clipboard.writeText` from an unfocused document throws
-/// `Document is not focused`.
+/// Copies text to the system clipboard from an unfocused fallback card.
 #[tauri::command]
 pub async fn copy_text_to_clipboard(text: String) -> Result<(), String> {
     if text.is_empty() {
@@ -141,14 +132,11 @@ pub async fn copy_text_to_clipboard(text: String) -> Result<(), String> {
         .map_err(|error| error.to_string())?
 }
 
-/// The fallback card closed itself (user clicked close / TTL expired).
 #[tauri::command]
 pub fn dismiss_insert_fallback_card(coord: CoordinatorState<'_>) {
     coord.dismiss_insert_fallback_card();
 }
 
-/// The frontend reports the card height from real line-wrapping; presentation_id ignores late
-/// ResizeObserver callbacks from stale components.
 #[tauri::command]
 pub fn report_insert_fallback_card_height(
     coord: CoordinatorState<'_>,

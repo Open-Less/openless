@@ -16,7 +16,6 @@ fn skip_auto_style_preferences_upgrade_clear_patch_and_roundtrip() {
         defaults.skip_auto_style_hotkey
     );
     assert!(!upgraded.skip_auto_style_picker_enabled);
-    // Exercise collision migration even where the new default is unassigned.
     let proposed = if cfg!(target_os = "windows") {
         ShortcutBinding { primary: "LeftAlt".into(), modifiers: vec![] }
     } else {
@@ -77,7 +76,6 @@ fn skip_auto_style_defaults_and_conflicts_cover_every_owner() {
     reject_hotkey_collisions(&defaults).unwrap();
     for owner in 0..10 {
         let mut prefs = defaults.clone();
-        // Use a supported, assigned combination on every platform.
         prefs.skip_auto_style_hotkey = ShortcutBinding {
             primary: "K".into(), modifiers: vec!["ctrl".into(), "shift".into()],
         };

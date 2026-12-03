@@ -14,14 +14,12 @@ macro_rules! symbols {
         #[allow(non_snake_case)]
         pub(super) struct Api {
             $(pub(super) $name: unsafe extern "C" fn($($arg),*) -> $ret,)+
-            // Drop the C API before its ONNX dependency if symbol/version validation fails.
             _sherpa: libloading::Library,
             _onnx: libloading::Library,
         }
         impl Api {
             pub(super) fn resolve(sherpa: libloading::Library, onnx: libloading::Library) -> anyhow::Result<Self> {
                 Ok(Self {
-                    // Each signature and symbol name is generated from the pinned C header.
                     $($name: unsafe { *sherpa.get(concat!(stringify!($name), "\0").as_bytes())? },)+
                     _sherpa: sherpa,
                     _onnx: onnx,
@@ -56,7 +54,6 @@ pub(super) fn load(dir: &Path) -> Result<()> {
         library.with_context(|| format!("Load {}", path.display()))
     }
     #[cfg(target_os = "macos")]
-    // Both upstream architectures use @rpath/libonnxruntime.dylib with LC_RPATH @loader_path.
     let (onnx, sherpa) = ("libonnxruntime.dylib", "libsherpa-onnx-c-api.dylib");
     #[cfg(target_os = "windows")]
     let (onnx, sherpa) = ("onnxruntime.dll", "sherpa-onnx-c-api.dll");
@@ -78,8 +75,6 @@ fn features() -> ffi::FeatureConfig {
     }
 }
 
-// C copies config strings during Create*Recognizer. Moving a CString in this vector
-// does not move its heap allocation. The vector outlives the complete constructor call.
 struct Paths<'a> {
     dir: &'a Path,
     values: Vec<CString>,
@@ -99,7 +94,6 @@ pub(crate) struct Transcript {
     pub(crate) text: String,
 }
 
-// Read the upstream JSON and always release it with the paired allocator.
 unsafe fn result(
     ptr: *const c_char,
     destroy: unsafe extern "C" fn(*const c_char),
@@ -116,8 +110,6 @@ pub(crate) struct OfflineRecognizer {
     api: &'static ffi::Api,
     ptr: *const ffi::OfflineRecognizer,
 }
-// As with upstream's Rust adapter, handles may move between workers. The runtime
-// serializes calls through its offline decode permit or experimental model lock.
 unsafe impl Send for OfflineRecognizer {}
 unsafe impl Sync for OfflineRecognizer {}
 impl OfflineRecognizer {
@@ -249,7 +241,6 @@ mod online {
         api: &'static ffi::Api,
         ptr: *const ffi::OnlineRecognizer,
     }
-    // SherpaOnnxRuntime serializes all operations on a recognizer, including stream destruction.
     unsafe impl Send for OnlineRecognizer {}
     unsafe impl Sync for OnlineRecognizer {}
     pub(crate) struct OnlineStream {

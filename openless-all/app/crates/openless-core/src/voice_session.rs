@@ -40,13 +40,10 @@ impl VoiceSessionGate {
     }
 
     pub(crate) fn runtime_restore_idle(&self) -> bool {
-        // A released owner with native cleanup holds is deliberately not idle.
         self.active.lock().is_ok_and(|active| active.is_none())
             && self.submitted.lock().is_ok_and(|submitted| submitted.is_empty())
     }
 
-    /// Called only after the recorder confirms device release. Processing holds
-    /// retain cancellation/restore ownership without retaining the microphone.
     pub(crate) fn submit(&self, session_id: SessionId) {
         let mut active = self.active.lock().expect("voice session lock poisoned");
         if active.as_ref().is_some_and(|current| current.session_id == session_id) {
@@ -74,8 +71,6 @@ impl VoiceSessionGate {
                 format!("another voice session is active: {:?}", current.kind),
             )),
             None => {
-                // Same mutex as the restore idle probe: the restoring flag is
-                // checked before claiming the owner, without a check/claim gap.
                 if let Some(guard) = self.restore_guard.get() {
                     guard()?;
                 }
@@ -112,8 +107,6 @@ impl VoiceSessionGate {
         }
     }
 
-    /// Logical cancellation invalidates the token immediately. Native startup,
-    /// stop and provider cleanup keep this hold until their last owned task ends.
     pub(crate) fn hold_resources(
         self: &Arc<Self>,
         session_id: SessionId,
@@ -168,9 +161,6 @@ impl Drop for VoiceResourceHold {
     }
 }
 
-/// Counts non-audio runtime work without taking the exclusive voice slot.
-/// Domain callers acquire a work lease while holding their own state lock;
-/// probes read that same state lock before this short counter mutex.
 #[derive(Default)]
 pub(crate) struct RuntimeActivityGate {
     state: Mutex<RuntimeActivityState>,
@@ -218,9 +208,6 @@ impl RuntimeActivityGate {
         })
     }
 
-    /// Continue an owner already validated under the domain state lock.
-    /// Its active phase makes the restore probe reject admission, even if a
-    /// restore attempt has raised its flag immediately before that probe.
     pub(crate) fn existing_work(self: &Arc<Self>) -> RuntimeActivityHold {
         let mut state = self.state.lock().expect("runtime activity lock poisoned");
         state.active = state
@@ -283,9 +270,6 @@ impl RuntimeActivityGate {
             .is_ok_and(|state| state.active == 0 && !state.abandoned_cleanup)
     }
 
-    /// A restore-enabled Host owns cleanup through its existing TaskSpawner.
-    /// Dropping the IPC waiter does not release the lease or cancel cleanup.
-    /// Hosts without restore binding retain their original executor behavior.
     pub(crate) fn cleanup<T: Send + 'static>(
         self: &Arc<Self>,
         work: futures_util::future::BoxFuture<'static, Result<T, BackendError>>,
@@ -304,8 +288,6 @@ pub(crate) struct RuntimeActivityHold {
 }
 impl RuntimeActivityHold {
     pub(crate) fn complete(mut self) {
-        // Consume the whole guard so async field capture cannot leave its
-        // Drop on the caller while moving only the Copy completion flag.
         self.clean = true;
     }
 }

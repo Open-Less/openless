@@ -1,8 +1,7 @@
 import CSQLite
 import Foundation
 
-/// Cross-process persistence. This lock protects the SQLite handle; SQLite WAL
-/// transactions provide the separate, process-to-process consistency boundary.
+/// Cross-process SQLite WAL mailbox for shared App Group state.
 public final class Mailbox: @unchecked Sendable {
   private let lock = NSRecursiveLock()
   private var db: OpaquePointer?
@@ -67,8 +66,6 @@ public final class Mailbox: @unchecked Sendable {
   public func enqueue(_ command: VoiceCommand, now: Date = Date()) throws {
     let payload = try SharedContract.encode(command)
     try transaction {
-      // Match VoiceCommand.rejection's strict deadline boundary. Reclaim stale
-      // unclaimed commands even when the host has not run to claim/prune them.
       let prune = try prepare("DELETE FROM commands WHERE consumed=0 AND deadline<?")
       defer { sqlite3_finalize(prune) }
       sqlite3_bind_double(prune, 1, now.timeIntervalSince1970)
@@ -83,8 +80,6 @@ public final class Mailbox: @unchecked Sendable {
       try done(stmt)
     }
   }
-  /// Claims a batch before dispatch. A host crash must lead to a client timeout,
-  /// not blind replay of an operation which may already have opened the mic.
   public func claimCommands(now: Date = Date()) throws -> [VoiceCommand] {
     try transaction {
       let stmt = try prepare(
@@ -143,8 +138,6 @@ public final class Mailbox: @unchecked Sendable {
       return item
     }
   }
-  /// Commits 'attempting' BEFORE UIKit is called. Retrying an uncertain write
-  /// requires a separate explicit user action, never the same delivery ID.
   public func claimInsertion(_ id: UUID, target: InputTarget, now: Date = Date()) throws
     -> InsertionRequest?
   {
@@ -167,7 +160,6 @@ public final class Mailbox: @unchecked Sendable {
       try setInsertionState(id, .submitted)
     }
   }
-  /// Revoke an offer without erasing evidence of a write already attempted.
   public func revokeInsertion(_ id: UUID) throws {
     try transaction {
       guard let item = try insertion(id) else { return }
@@ -205,9 +197,6 @@ public final class Mailbox: @unchecked Sendable {
     try transaction {
       if let current = try value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey),
         current.isValid(at: now), [.starting, .recording, .processing].contains(current.phase) {
-        // A terminated host cannot finish its old request. Only a caller that
-        // already tried the live IPC handshake may replace it, and a renewed
-        // host snapshot wins this race inside the same SQLite transaction.
         let snapshot = try value(VoiceSnapshot.self, for: SharedContract.snapshotKey)
         guard replacingUnresponsiveHost, snapshot?.isFresh(at: now) != true else {
           throw ContractError.invalidTransition
@@ -223,8 +212,6 @@ public final class Mailbox: @unchecked Sendable {
       try set(value, for: HostVoiceActivation.mailboxKey)
     }
   }
-  /// Bind a completed result to the currently attached input. One result can
-  /// create at most one durable delivery even if the extension restarts.
   public func prepareHostVoiceInsertion(_ id: UUID, target: InputTarget, now: Date = Date()) throws -> InsertionRequest {
     try transaction {
       guard var handoff = try value(HostVoiceActivation.self, for: HostVoiceActivation.mailboxKey),

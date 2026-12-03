@@ -37,53 +37,40 @@ pub struct HostContextCapture {
     pub cursor_context: Option<String>,
 }
 
-/// The native destination and host-context reader captured from one foreground-target snapshot.
-/// Keeping the two adapters together prevents an asynchronous dictation start from reading
-/// context from a different application than the one that will receive the insertion.
+/// Native destination and host-context reader captured from one foreground snapshot.
 pub struct CapturedTextTarget {
     pub inserter: Arc<dyn TextInserter>,
     pub host_context: Arc<dyn HostContextAdapter>,
 }
 
 pub trait HostContextAdapter: Send + Sync {
-    /// Optional structured text from this session's frozen original control.
-    /// Called only with cursor-context consent. No native identity or scene
-    /// metadata belongs in this value. Legacy hosts keep the existing capture.
+    /// Captures bounded structured text around the cursor from the frozen control.
     fn capture_document_context(
         &self,
     ) -> BoxFuture<'static, Option<crate::host_document::CursorContext>> {
         Box::pin(async { None })
     }
-    /// Local destination evidence from capture time. This is deliberately kept
-    /// separate from HostContextCapture, whose text may be sent to a model.
+    /// Local destination identity captured from the focused target.
     fn target_identity(&self) -> Option<crate::host_document::target::HostTargetIdentity> {
         None
     }
-    /// Native checks may block; hosts must run them off the async worker.
     fn validate_target(
         &self,
     ) -> BoxFuture<'static, crate::host_document::target::HostTargetValidation> {
         Box::pin(async { crate::host_document::target::HostTargetValidation::Unavailable })
     }
-    /// Stable identity, when this adapter is attached to a frozen insertion target.
     fn input_app(&self) -> Option<crate::app_style_routing::InputApp> {
         None
     }
-    /// Reliable semantic location from the same frozen insertion target, never inferred
-    /// from document text or window titles. Called only with cursor context enabled.
-    /// Hosts without a trusted control label/role leave this unavailable.
+    /// Trusted control role/location label from the frozen insertion target.
     fn input_location(&self) -> Option<String> {
         None
     }
-    /// Optional blocking-host implementation. The result is trusted semantic
-    /// vocabulary only; URL/title/page text require a separate per-turn grant.
     fn capture_input_location(&self) -> BoxFuture<'static, Option<String>> {
         let location = self.input_location();
         Box::pin(async move { location })
     }
-    /// Capture foreground application metadata for attribution and input policy.
-    /// `include_cursor=false` forbids reading document/AX text, not querying the
-    /// application identity. Hosts must honor this before any document access.
+    /// Captures foreground app metadata (without document text when include_cursor is false).
     fn capture(
         &self,
         include_cursor: bool,
@@ -109,9 +96,7 @@ impl HostActions for NoopHostActions {
     }
 }
 
-/// Host-owned sink for semantic voice activation signals. Standby recognition
-/// must only publish wake/finish commands and runtime state; it must never
-/// publish the recognized standby text as a normal transcript delta.
+/// Sink for semantic wake/finish voice-activation signals.
 pub trait VoiceActivationSink: Send + Sync {
     fn publish(&self, signal: VoiceActivationSignal) -> Result<(), BackendError>;
 }
@@ -149,11 +134,8 @@ pub struct VoiceDictationHandoff {
     pub capture: Box<dyn PendingAudioCapture>,
 }
 
-/// A single host-owned microphone/runtime seam for voice activation. The Core
-/// decides lifecycle and stale-event policy; the host decides how local ASR and
-/// the native capture stream are implemented.
+/// Host-owned microphone/runtime seam for voice activation.
 pub trait VoiceActivationRuntime: Send + Sync + 'static {
-    /// Apply runtime-only standby intent even before a recognizer exists.
     fn set_capture_paused(&self, _revision: u64, _paused: bool) {}
 
     fn configure(
@@ -164,8 +146,7 @@ pub trait VoiceActivationRuntime: Send + Sync + 'static {
 }
 
 pub trait VoiceActivationHandle: Send + Sync {
-    /// Bind the Core-owned dictation session so finish signals can carry the
-    /// same session identity even though the host performs recognition.
+    /// Binds the Core-owned dictation SessionId to the standby runtime.
     fn bind_dictation_session(&self, _session_id: SessionId) {}
 
     fn handoff_to_dictation(
@@ -191,13 +172,11 @@ impl VoiceActivationRuntime for UnsupportedVoiceActivationRuntime {
     }
 }
 
-/// Resolve a packaged resource without exposing a framework-specific resource
-/// directory object to the core or UI.
+/// Resolves a packaged resource path relative to the host bundle.
 pub trait ResourceResolver: Send + Sync {
     fn resolve(&self, relative: &Path) -> Result<PathBuf, BackendError>;
 }
 
-/// Directory-backed resolver shared by native hosts and tests.
 #[derive(Debug, Clone)]
 pub struct DirectoryResourceResolver {
     root: PathBuf,
@@ -341,14 +320,7 @@ pub trait EngineProgressSink: Send + Sync {
     fn publish(&self, session_id: SessionId, progress: EngineProgress) -> Result<(), BackendError>;
 }
 
-/// Async hook invoked by two-stage [`DictationEngine`] implementations after
-/// transcription completes and before polishing begins.
-///
-/// The hook acquires the backend's strict FIFO delivery turn (waiting for all
-/// earlier submitted segments to complete polishing, insertion, and history
-/// persistence), refreshes the session context (e.g., latest `prior_turns`),
-/// prepares deferred text insertion, and returns `Some(context)` only when the
-/// session context actually changed (or `None` when unchanged).
+/// Async hook run after ASR and before polish to acquire the FIFO delivery turn.
 pub type BeforePolishHook = Box<
     dyn FnOnce(
             SessionId,
@@ -357,9 +329,7 @@ pub type BeforePolishHook = Box<
 >;
 
 pub trait DictationEngine: Send + Sync + 'static {
-    /// Begin host-owned, memory-only capture as soon as a physical generation
-    /// is accepted. The returned ticket must be committed or discarded exactly
-    /// once by the Core session lifecycle.
+    /// Arms provisional memory-only audio capture for a physical hotkey generation.
     fn arm_audio_capture(
         &self,
         _request: CaptureStartRequest,
@@ -370,10 +340,7 @@ pub trait DictationEngine: Send + Sync + 'static {
         ))
     }
 
-    /// Start a session by promoting a capture that was armed for the same
-    /// physical hotkey generation. The default preserves compatibility with
-    /// engines that do not implement provisional capture and discards the
-    /// ticket instead of leaking native resources.
+    /// Starts a session by promoting a provisionally armed audio capture.
     fn start_with_audio_capture(
         &self,
         _session_id: SessionId,
@@ -403,14 +370,7 @@ pub trait DictationEngine: Send + Sync + 'static {
         progress: std::sync::Arc<dyn EngineProgressSink>,
     ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>>;
 
-    /// Finalize transcription concurrently when supported, then invoke
-    /// `before_polish` to enter the backend's strict FIFO delivery turn and
-    /// receive refreshed context (such as newly persisted `prior_turns`) before
-    /// polishing begins.
-    ///
-    /// Engines that do not split transcription and polishing (such as Omni or
-    /// legacy test doubles) inherit this default, which acquires the FIFO turn
-    /// first, refreshes context when supported, and delegates to [`Self::finish`].
+    /// Finalizes transcription and runs before_polish to enter the FIFO delivery turn.
     fn finish_with_polish_gate(
         self: Arc<Self>,
         session_id: SessionId,
@@ -432,8 +392,7 @@ pub trait DictationEngine: Send + Sync + 'static {
         })
     }
 
-    /// Retain an early stop request, preserving PCM and stop errors for finish().
-    /// Returns false until the session is registered, or for legacy engines.
+    /// Stops recording early while preserving PCM and stop errors for finish().
     fn stop_recording(
         &self,
         _session_id: SessionId,
@@ -441,10 +400,7 @@ pub trait DictationEngine: Send + Sync + 'static {
         Box::pin(async { Ok(false) })
     }
 
-    /// Replace the immutable session snapshot before finalization when a host
-    /// action (translation, destination or output-style selection) changes the
-    /// final polish intent. Implementations that retain the context must override this
-    /// method; settings are never re-read here.
+    /// Updates the session context before finalization when user intent changes.
     fn update_context(
         &self,
         _session_id: SessionId,
@@ -458,11 +414,7 @@ pub trait DictationEngine: Send + Sync + 'static {
         })
     }
 
-    /// Start only the provider-facing transcription side of a session.
-    ///
-    /// Voice Agent hosts feed canonical PCM themselves and therefore do not
-    /// need the normal recorder/polisher pipeline. Implementations that own a
-    /// transcription router can expose the same session-pinned provider here.
+    /// Starts a provider-only transcription session for externally fed PCM.
     fn start_transcription(
         &self,
         _session_id: SessionId,
@@ -477,9 +429,7 @@ pub trait DictationEngine: Send + Sync + 'static {
         })
     }
 
-    /// Resolve the provider-facing side before the host starts recording.
-    /// Legacy implementations defer their existing provider-only start until
-    /// the returned prepared session is actually started.
+    /// Resolves provider configuration before recording starts without connecting yet.
     fn prepare_transcription(
         self: Arc<Self>,
         session_id: SessionId,
@@ -494,8 +444,7 @@ pub trait DictationEngine: Send + Sync + 'static {
         })
     }
 
-    /// Provider-only capture variant used by hosts that own the microphone.
-    /// It uses the same buffered lifecycle as normal voice capture.
+    /// Starts provider-only transcription with progress callbacks.
     fn start_transcription_with_progress(
         self: Arc<Self>,
         task_spawner: Arc<dyn crate::TaskSpawner>,
@@ -517,10 +466,7 @@ pub trait DictationEngine: Send + Sync + 'static {
         })
     }
 
-    /// Start the microphone before ASR and buffer PCM while the provider connects.
-    /// Stable sessions defer provider startup until `TranscriptionSession::finish`.
-    /// A handle produced after cancellation must be stopped before this future
-    /// settles; Core keeps the voice resource hold for that lifetime.
+    /// Starts voice capture and buffers PCM while the provider connects.
     fn start_voice_capture(
         &self,
         _session_id: SessionId,
@@ -538,7 +484,6 @@ pub trait DictationEngine: Send + Sync + 'static {
     }
 
     #[doc(hidden)]
-    /// Recorder-only variant with the same cancellation and cleanup contract.
     fn start_audio_capture(
         &self,
         _session_id: SessionId,
@@ -554,7 +499,6 @@ pub trait DictationEngine: Send + Sync + 'static {
         })
     }
 
-    /// Feed canonical PCM into an active externally sourced session.
     fn feed_audio(&self, _session_id: SessionId, _pcm: &[u8]) -> Result<(), BackendError> {
         Err(BackendError::new(
             BackendErrorCode::Unsupported,
@@ -562,9 +506,7 @@ pub trait DictationEngine: Send + Sync + 'static {
         ))
     }
 
-    /// Retain an existing archive during fault cleanup. Availability must be
-    /// checked after cancellation has drained the recorder. This never enables
-    /// recording storage for a session whose policy did not already allow it.
+    /// Retains an available recording archive during fault cleanup.
     fn retain_failed_recording(&self, _session_id: SessionId) -> Option<Arc<dyn RecordingArchive>> {
         None
     }
@@ -615,7 +557,6 @@ pub trait AudioConsumer: Send + Sync {
     fn consume_pcm_chunk(&self, pcm: &[u8]);
 }
 
-/// Recording-time progress. Implementations must keep callbacks non-blocking.
 #[derive(Debug, Clone)]
 pub enum RecordingEvent {
     Level { elapsed_ms: u64, level: f32 },
@@ -638,9 +579,7 @@ pub trait RecordingProgressSink: Send + Sync {
     }
 }
 
-/// Narrow callback for a Core-owned recording policy to request a platform
-/// effect. The Core decides *when* silence means stop/cancel; the host only
-/// closes the opaque microphone/transcription handles it already owns.
+/// Host callback allowing Core recording policy to stop or cancel capture.
 pub trait RecordingControlSink: Send + Sync {
     fn request(
         &self,
@@ -649,28 +588,21 @@ pub trait RecordingControlSink: Send + Sync {
     ) -> Result<(), BackendError>;
 }
 
-/// A recoverable recording archive owned by the platform adapter.
-///
-/// The handle outlives [`ActiveRecording::stop`] so the pipeline can preserve
-/// failed recordings while discarding successful recordings according to the
-/// immutable session policy.
+/// Recoverable recording archive owned by the platform adapter.
 pub trait RecordingArchive: Send + Sync {
     fn is_available(&self) -> bool;
 
-    /// Validate the finalized canonical archive without loading all audio when
-    /// the host can inspect its header and file metadata directly.
+    /// Returns the canonical PCM byte length of the finalized archive.
     fn pcm_byte_len(&self) -> BoxFuture<'static, Result<u64, BackendError>> {
         let read = self.read_pcm();
         Box::pin(async move { read.await.map(|pcm| pcm.len() as u64) })
     }
 
-    /// Move an undecided capture into the permanent quick-note archive.
-    /// Hosts that do not need separate storage can keep the default no-op.
+    /// Promotes an undecided capture into the permanent quick-note archive.
     fn promote_to_quick_note(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         Box::pin(async { Ok(()) })
     }
 
-    /// Move a retained undecided capture back into ordinary debug storage.
     fn demote_to_ordinary_recording(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         Box::pin(async { Ok(()) })
     }
@@ -705,11 +637,7 @@ pub trait RecordingArchive: Send + Sync {
     fn discard(&self) -> BoxFuture<'static, Result<(), BackendError>>;
 }
 
-/// A physical hotkey generation that may begin microphone capture before the
-/// Core session has finished preparing its provider and insertion context.
-///
-/// Hosts must keep the timestamp monotonic and must never reuse a press id for
-/// another physical generation.
+/// Physical hotkey generation request for provisional audio capture.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureStartRequest {
     pub press_id: u64,
@@ -720,9 +648,7 @@ pub struct CaptureStartRequest {
     pub audio_processing: AudioProcessingConfig,
 }
 
-/// An optional host-owned capture that starts before a dictation session is
-/// public. The host keeps PCM in memory until Core promotes or discards this
-/// generation; no archive or provider may observe it before promotion.
+/// Provisional in-memory audio capture awaiting Core promotion or discard.
 pub trait PendingAudioCapture: Send {
     fn commit(
         self: Box<Self>,
@@ -735,13 +661,9 @@ pub trait PendingAudioCapture: Send {
     fn discard(self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>>;
 }
 
-/// Platform audio capture adapter. The core owns the canonical PCM contract;
-/// each host owns device selection, permissions, resampling and the native
-/// stream implementation.
+/// Platform audio capture adapter producing canonical 16 kHz / mono / s16le PCM.
 pub trait AudioRecorder: Send + Sync {
-    /// Arm memory-only capture for a physical hotkey generation. Hosts that do
-    /// not support provisional capture keep the existing start path by
-    /// returning Unsupported.
+    /// Arms provisional memory-only capture (returns Unsupported if unimplemented).
     fn arm_capture(
         &self,
         _request: CaptureStartRequest,
@@ -752,8 +674,7 @@ pub trait AudioRecorder: Send + Sync {
         ))
     }
 
-    /// Discard a previously armed generation. This is deliberately async so a
-    /// host can join a native startup thread and stop a late stream.
+    /// Discards a previously armed capture and stops any late native stream.
     fn discard_capture(&self, _press_id: u64) -> BoxFuture<'static, Result<(), BackendError>> {
         Box::pin(async {
             Err(BackendError::new(
@@ -771,7 +692,6 @@ pub trait AudioRecorder: Send + Sync {
         progress: Arc<dyn RecordingProgressSink>,
     ) -> BoxFuture<'static, Result<Box<dyn ActiveRecording>, BackendError>>;
 
-    /// Feed canonical PCM into an active externally sourced recording.
     fn feed_pcm(&self, _session_id: SessionId, _pcm: &[u8]) -> Result<(), BackendError> {
         Err(BackendError::new(
             BackendErrorCode::Unsupported,
@@ -780,11 +700,8 @@ pub trait AudioRecorder: Send + Sync {
     }
 }
 
-/// One active recording resource. `stop` consumes the handle so release can
-/// happen at most once even when finish and cancel race.
+/// Active recording handle consumed once by stop.
 pub trait ActiveRecording: Send {
-    /// Returns the exact archive created for this recording. `None` means the
-    /// adapter does not expose archive capability.
     fn archive(&self) -> Option<Arc<dyn RecordingArchive>> {
         None
     }
@@ -792,17 +709,13 @@ pub trait ActiveRecording: Send {
     fn stop(self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>>;
 }
 
-/// Legacy capture handles retained below are intentionally defined after the
-/// optional staging contract so both paths share the same resource ownership.
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextStreamChunk {
     pub text: String,
     pub offset: u64,
 }
 
-/// Optional non-final provider deltas. The pipeline owns the final delta so
-/// every implementation has identical terminal-event semantics.
+/// Sink for non-final streaming transcript deltas.
 pub trait TextStreamSink: Send + Sync {
     fn publish(&self, chunk: TextStreamChunk) -> Result<(), BackendError>;
 }
@@ -815,13 +728,10 @@ pub struct TranscriptOutput {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TranscriptMetadata {
-    /// Detected language, when the ASR provider reports one.
     pub language: Option<String>,
-    /// Provider confidence in the final transcript, when available.
     pub confidence: Option<f32>,
 }
 
-/// One provider transcription session that receives PCM while recording.
 pub trait TranscriptionSession: AudioConsumer {
     fn asr_call_label(&self) -> Option<crate::auxiliary::AsrCallLabel> {
         None
@@ -831,9 +741,7 @@ pub trait TranscriptionSession: AudioConsumer {
         TranscriptMetadata::default()
     }
 
-    /// Drain provider notices discovered during finalization. This lets a
-    /// native adapter report facts such as Foundry GPU-to-CPU fallback without
-    /// publishing UI events or inventing host-only callback policy.
+    /// Drains provider notices discovered during finalization.
     fn take_progress_notifications(&self) -> Vec<crate::types::NotificationPayload> {
         Vec::new()
     }
@@ -842,9 +750,7 @@ pub trait TranscriptionSession: AudioConsumer {
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>>;
 }
 
-/// Provider/channel configuration fixed before recording starts. Creating this
-/// object must not open a network connection; [`Self::start`] is the delayed
-/// provider startup point.
+/// Deferred provider configuration started when recording stops.
 pub trait PreparedTranscription: Send + Sync {
     fn start(
         &self,
@@ -921,22 +827,16 @@ pub trait TextPolisher: Send + Sync {
 
 pub trait TextInserter: Send + Sync {
     fn dictation_references(&self, _session_id: SessionId) -> Vec<crate::dictation_references::Reference> { Vec::new() }
-    /// Optional desktop reference enrichment after all text processing, before history/delivery.
-    /// Other hosts retain exact legacy behavior without implementing this hook.
+    /// Optional post-processing enrichment before history and delivery.
     fn enrich_dictation_text(&self, _session_id: SessionId, text: String, _duration_ms: u64) -> String { text }
-    /// Desktop keyboard/input-source preparation must run in the serialized
-    /// processing lane, so a recording never owns another segment's native state.
     fn defer_preparation_until_stop(&self) -> bool {
         false
     }
-    /// Freeze the native destination and its matching host-context reader before context or
-    /// credentials can await. Only capture identity here; input-source changes belong to `begin`
-    /// and its existing cancellation cleanup. Target-independent adapters use None.
+    /// Freezes the foreground insertion target and context reader at session start.
     fn capture_target(&self) -> Option<CapturedTextTarget> {
         None
     }
 
-    /// Host-owned editors can bind feedback to this exact recording before Starting is emitted.
     fn capture_target_for_session(&self, _session_id: SessionId) -> Option<CapturedTextTarget> {
         self.capture_target()
     }
@@ -949,18 +849,13 @@ pub trait TextInserter: Send + Sync {
 }
 
 pub trait TextInsertionSession: Send + Sync {
-    /// Native preparation can decline streaming while retaining final paste
-    /// support (for example when macOS cannot switch the keyboard input source).
-    /// Core owns the fallback decision; adapters must never acknowledge chunks
-    /// they did not consume just to keep the stream alive.
+    /// Returns whether streaming insertion is supported for the current input state.
     fn supports_streaming(&self) -> bool {
         true
     }
 
     fn write(&self, text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>>;
-    /// Shows the transcript so far as an in-place composition (underlined, not yet
-    /// committed) in the target document. Each call replaces the previous one; the
-    /// final text still arrives through `finish`, which replaces the composition.
+    /// Updates the in-place underlined composition text in the target document.
     fn update_composition(&self, text: String) -> BoxFuture<'static, Result<(), BackendError>> {
         let _ = text;
         Box::pin(async {
@@ -976,15 +871,8 @@ pub trait TextInsertionSession: Send + Sync {
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>>;
 }
 
-/// Core-side decision point for a native document edit observation.
-///
-/// The boolean is an acknowledgement: `true` means Core accepted the edit as
-/// belonging to the inserted text, so the native watcher may advance its
-/// document baseline. Keeping that decision here prevents macOS AX code from
-/// owning vocabulary policy or accepting a report from a stale generation.
+/// Core-side sink deciding whether a native document edit matches an insertion.
 pub trait EditObservationSink: Send + Sync {
-    /// Snapshot-based native evidence may propose confirmed words only.
-    /// Expression samples need the explicit history feedback choice.
     fn publish_vocabulary_only(&self, edit: crate::host_document::EditPair) -> bool {
         let _ = edit;
         false
@@ -1005,8 +893,6 @@ pub trait EditObservationSink: Send + Sync {
     fn publish(&self, edit: crate::host_document::EditPair) -> bool;
 }
 
-/// Narrow native watcher seam. Hosts observe document changes and own the
-/// platform resource; Core owns arming policy, generation and deduplication.
 pub trait EditObservationAdapter: Send + Sync {
     fn arm(
         &self,

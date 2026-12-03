@@ -1,5 +1,3 @@
-// General → Selection Assistant: merges selection polish and selection voice editing so users don't confuse the two jobs.
-
 import type { PlatformCapabilities } from '../../api/contracts';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';

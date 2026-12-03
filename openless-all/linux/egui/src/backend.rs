@@ -24,9 +24,7 @@ pub struct LinuxBackendRuntime {
     pub settings_runtime: Arc<dyn SettingsRuntime>,
 }
 
-/// Own the executor handle, not the executor. cpal and native teardown may call
-/// Core from plain OS threads; they must enqueue on the already-running host
-/// runtime even though those threads have no Tokio thread-local context.
+/// Enqueues Core tasks on the host Tokio runtime from non-Tokio OS threads.
 struct LinuxTaskSpawner(tokio::runtime::Handle);
 
 impl LinuxTaskSpawner {
@@ -46,11 +44,7 @@ impl openless_core::TaskSpawner for LinuxTaskSpawner {
     }
 }
 
-/// Assemble the non-UI Linux runtime from shared provider Interfaces.
-///
-/// The egui team only supplies a repaint callback and consumes the returned
-/// backend/actions. Recorder, insertion, credentials and core pipeline
-/// ownership remain outside the UI.
+/// Assembles the non-UI Linux backend from shared provider interfaces.
 pub struct LinuxBackendBuilder {
     config: BackendConfig,
     transcription: Arc<dyn TranscriptionEngine>,
@@ -68,29 +62,13 @@ pub struct LinuxBackendBuilder {
 }
 
 impl LinuxBackendBuilder {
-    /// Assemble the production Linux host with the cloud provider
-    /// implementations and credential routing owned by shared core.
-    ///
-    /// The egui layer supplies only [`BackendConfig`]. It does not select
-    /// protocol implementations or read credential accounts. Call inside the
-    /// host's Tokio runtime (or a scoped `Handle::enter`) so native callbacks can
-    /// retain that executor; this factory never creates a second runtime.
+    /// Assemble the production Linux host using shared Core providers.
     pub fn from_shared_providers(config: BackendConfig) -> Result<Self, BackendError> {
-        // Resolve before touching stores: missing executor is a construction
-        // error, not a reason to create credentials/directories then lose work.
         let task_spawner: Arc<dyn openless_core::TaskSpawner> =
             Arc::new(LinuxTaskSpawner::capture_current()?);
         let store = LinuxCredentialStore::open(&config.data_dir)?;
-        // Only a host that supplies a home directory opts into reading legacy
-        // credentials. Data-only builders and integration tests leave it unset;
-        // their isolation must also hold when linked against a production lib.
         if let Some(home_dir) = config.home_dir.as_deref() {
             if let Err(error) = store.migrate_legacy(home_dir) {
-                // A locked/unavailable Secret Service is not a reason to block
-                // construction: the migration marker remains unset, so unlocking
-                // and restarting retries the original sources. Log only the
-                // classification, never a provider/keyring message that might
-                // contain secret values.
                 log::warn!(
                     "Legacy credential migration is incomplete ({:?}); unlock the credential vault and restart to retry. Original credentials were retained.",
                     error.code
@@ -108,8 +86,6 @@ impl LinuxBackendBuilder {
         for provider_type in SHARED_CLOUD_ASR_PROVIDER_TYPES {
             transcription.register(*provider_type, Arc::clone(&cloud_transcription))?;
         }
-        // Linux has no local inference runtime: only shared cloud ASR providers
-        // are registered above, and local-ASR requests stay unsupported in Core.
         let polisher = Arc::new(TextPolisherRouter::default());
         let cloud_polisher: Arc<dyn TextPolisher> =
             Arc::new(SharedCloudTextPolisher::new(Arc::clone(&credential_store)));
@@ -133,14 +109,8 @@ impl LinuxBackendBuilder {
             .with_auxiliary_polisher(auxiliary_polisher)
             .with_credential_store(credential_store)
             .with_services(services)
-            // 加密云同步是 Marketplace 的可选扩展：不装这个配置，Core 里
-            // `encrypted_sync` 永远是 None，界面上任何同步动作都会得到
-            // `service_unavailable`（用户看到「同步暂不可用」）。
-            // Tauri 在 coordinator.rs 里也是这么接的，两边保持一致。
             .with_marketplace_config(MarketplaceConfig::production().with_encrypted_sync(
                 openless_core::cloud_sync_e2ee::EncryptedSyncConfig {
-                    // 自建源是运行时偏好；这里固定本地加密存储的身份，
-                    // 换服务器不会改变本地保险库标识。
                     service_origin:
                         openless_core::cloud_sync_e2ee::DEFAULT_SYNC_SERVICE_ORIGIN.into(),
                     app_version: env!("CARGO_PKG_VERSION").into(),
@@ -150,7 +120,6 @@ impl LinuxBackendBuilder {
     }
 
     /// Assemble a custom/test host with explicitly supplied provider engines.
-    /// Production egui code should use [`Self::from_shared_providers`].
     pub fn new(
         config: BackendConfig,
         transcription: Arc<dyn TranscriptionEngine>,
@@ -173,8 +142,6 @@ impl LinuxBackendBuilder {
         }
     }
 
-    /// Custom hosts built outside Tokio must supply an executor that accepts
-    /// calls from arbitrary native threads and remains alive through shutdown.
     pub fn with_task_spawner(mut self, task_spawner: Arc<dyn openless_core::TaskSpawner>) -> Self {
         self.task_spawner = Some(task_spawner);
         self
@@ -297,9 +264,6 @@ impl LinuxBackendBuilder {
                 credential_store,
                 voice_activation_runtime: None,
                 services,
-                // Linux ships no local inference runtime. Leaving this unset
-                // makes every local-ASR call resolve to Core's unsupported
-                // adapter instead of fabricating a local capability.
                 local_asr_runtime: None,
                 marketplace_config: self.marketplace_config,
                 selection_runtime: Some(Arc::new(LinuxSelectionRuntime::new())),
@@ -361,9 +325,6 @@ mod tests {
             "executor errors precede persistence effects"
         );
 
-        // A host may construct synchronously if it explicitly supplies its own
-        // existing runtime handle. Keeping the Runtime here models host lifetime;
-        // the adapter itself never creates or owns an executor.
         let executor = tokio::runtime::Runtime::new().unwrap();
         let backend = custom()
             .with_task_spawner(Arc::new(LinuxTaskSpawner(executor.handle().clone())))
@@ -445,9 +406,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(data_dir);
     }
 
-    /// 加密云同步必须由宿主显式装配。漏掉 `with_encrypted_sync` 时 Core 的
-    /// `encrypted_sync` 是 `None`，界面每个同步动作都返回 `service_unavailable`，
-    /// 用户只能看到「暂不可用」——这正是之前那块卡片「用不了」的原因。
     #[tokio::test]
     async fn shared_provider_builder_wires_encrypted_cloud_sync() {
         let data_dir = std::env::temp_dir().join(format!(
@@ -512,8 +470,6 @@ mod tests {
             std::process::id(),
             uuid::Uuid::new_v4().simple()
         ));
-        // The shared engine now rejects captures below 100ms. Keep this
-        // pipeline fixture valid while preserving the exact PCM assertion.
         let fixture_pcm = [1, 0, 2, 0].repeat(1600);
         let recorder = FixtureAudioRecorder::new(vec![fixture_pcm.clone()], vec![(200, 0.5)]);
         let transcription = FixtureTranscriptionEngine::successful("fixture raw", 200);
@@ -659,8 +615,6 @@ mod tests {
         .build()
         .unwrap();
 
-        // Linux ships no local inference runtime: Core must answer Unsupported
-        // rather than fabricate a Generic/Qwen capability.
         let error = runtime
             .backend
             .services()

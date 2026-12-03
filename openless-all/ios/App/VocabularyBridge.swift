@@ -2,8 +2,6 @@ import Combine
 import Foundation
 import OpenLessShared
 
-/// Main-App owner. The transport is CoreBridge.control; the keyboard receives
-/// only bounded projections and sends an explicit VocabularyDecision via parent IPC.
 @MainActor final class VocabularyBridge: ObservableObject {
   typealias Control = @MainActor ([String: Any]) async throws -> Data
   @Published private(set) var snapshot = VocabularySnapshot(generation: 0, entries: [])
@@ -24,8 +22,6 @@ import OpenLessShared
     do { try await load(); errorMessage = nil }
     catch { clearPublishedState(); throw error }
   }
-  /// Call only from an explicit confirmation UI (including manual add/update).
-  /// Never invoke this for all rows returned by a vocabulary refresh.
   func confirmEntry(id: String, phrase: String) async throws {
     try await mutate(["command": "confirmEntry", "id": id, "phrase": phrase,
                       "expectedGeneration": snapshot.generation])
@@ -62,14 +58,11 @@ import OpenLessShared
     let candidates = try JSONDecoder().decode(VocabularyProposals.self, from: await send(["command": "proposals"]))
     try candidates.validate()
     guard candidates.generation == next.generation else { throw VocabularyBridgeError.stale }
-    // Shared writes contain neither private ledger nor account identifiers.
     try mailbox?.set(next, for: VocabularySnapshot.mailboxKey)
     try mailbox?.set(candidates, for: VocabularyProposals.mailboxKey)
     snapshot = next
     proposals = candidates
   }
-  /// Call on account transition as well. Authenticated export is unsupported;
-  /// the parent must not relabel local consent with a login/account identity.
   func clearPublishedState() {
     snapshot = VocabularySnapshot(generation: 0, entries: [])
     proposals = VocabularyProposals(generation: 0, proposals: [])

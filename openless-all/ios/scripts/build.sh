@@ -29,7 +29,6 @@ if [ "$SIGNING" = signed ]; then
 elif [ "$SIGNING" != unsigned ]; then
   echo 'Expected unsigned or signed.' >&2; exit 2
 elif [ "$PLATFORM" = simulator ]; then
-  # Simulator App Groups still need Xcode's embedded simulated entitlements.
   SIGN=(CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=)
 else
   VALIDATE_UNSIGNED=1

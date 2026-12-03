@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Ordered targets are persisted and validated by Core, never in UI preferences.
 struct StyleTranslationSettingsView: View {
   @ObservedObject var library: StyleLibrary
   var onConfigureModels: (() -> Void)? = nil
@@ -13,7 +12,6 @@ struct StyleTranslationSettingsView: View {
             Text("还没有翻译目标，点击右上角添加。").foregroundStyle(.secondary)
           }
           ForEach(configuration.orderedTargets, id: \.self) { target in
-            // Targets are only a list; there is no global default to pick.
             Text(verbatim: target).foregroundStyle(.primary)
               .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
               .accessibilityIdentifier("translationTarget-\(target)")
@@ -57,7 +55,6 @@ struct StyleTranslationSettingsView: View {
   }
 }
 
-/// Uses the shell's search binding and dismisses only after Core confirms addition.
 struct TranslationTargetPickerView: View {
   @ObservedObject var library: StyleLibrary
   @Environment(\.dismiss) private var dismiss

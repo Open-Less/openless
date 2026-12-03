@@ -1,18 +1,4 @@
-//! 大集合的分页：快照只带每个集合的第一页，其余由窗口按需拉取。
-//!
-//! 背景：视图模型里有一批「随使用无限增长」的集合（历史、词库、纠错规则、
-//! 市场列表、风格包含 base64 图标）。整份发过去的做法在数据变大后会把 IPC 帧
-//! 顶到上限，窗口要么拿不到数据、要么（旧实现）被宿主断开重开。
-//!
-//! 约定：
-//! * 宿主侧的集合顺序与窗口看到的顺序**始终一致**（都是宿主存储的前缀），
-//!   因此分页按前缀拼接；历史操作另用稳定记录 ID，避免快照刷新后错位。
-//! * 快照里的 `*_entries` 只是第一页，`*_total` 才是真实条数；窗口据此显示
-//!   「已载入 X / 共 Y」并发出 [`FrontendAction::LoadMore`]。
-//! * 过滤/搜索仍由窗口在**已载入**的前缀上做（历史搜索除外，见 `linux_app`），
-//!   所以筛选不会与分页错位：窗口发出的下标永远是它自己那份列表的下标。
-//!
-//! 条目数先到上限就停：按字节预算需要逐条序列化，而它每帧都会跑一遍，代价太大。
+//! On-demand pagination for growing view-model collections.
 
 use eframe::egui;
 use openless_linux_egui::{fmt_l10n, tr_l10n, Lang};
@@ -25,11 +11,9 @@ use super::view_model::{
     VocabEntry,
 };
 
-/// 一页最多多少条。
 pub const PAGE_MAX_ITEMS: usize = 200;
 
-/// 一次发多少条。`OPENLESS_UI_PAGE_ITEMS=<n>` 可以压低它，用来在设备上
-/// 演练「已载入 X / 共 Y + 加载更多」（否则要攒够 200 条才有分页可看）。
+/// Reads `OPENLESS_UI_PAGE_ITEMS`, defaulting to `PAGE_MAX_ITEMS`.
 pub fn page_limit() -> usize {
     std::env::var("OPENLESS_UI_PAGE_ITEMS")
         .ok()
@@ -38,17 +22,13 @@ pub fn page_limit() -> usize {
         .unwrap_or(PAGE_MAX_ITEMS)
 }
 
-/// 从 `items[offset..]` 取一页。宿主发第一页和后续页都走这里，保证两边
-/// 看到的是同一个顺序前缀 —— 窗口按下标拼接、宿主按下标解析动作，靠的就是它。
+/// Slices `items[offset..]` up to `limit` items.
 pub fn slice_page<T: Clone>(items: &[T], offset: usize, limit: usize) -> Vec<T> {
     items.iter().skip(offset).take(limit).cloned().collect()
 }
 
-/// 自动加载的上限：搜索/筛选把可见条目压得很小时窗口会替用户往下拉，
-/// 但拉到这个条数就停在按钮上，避免一次查询把整个库都灌进来。
 pub const AUTO_LOAD_MAX_ITEMS: usize = 5_000;
 
-/// 五个可增长的集合。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Collection {
     History,
@@ -59,7 +39,6 @@ pub enum Collection {
 }
 
 impl Collection {
-    /// 一页数据回包时用的名字（日志与测试里可读）。
     pub fn tag(self) -> &'static str {
         match self {
             Collection::History => "history",
@@ -70,7 +49,6 @@ impl Collection {
         }
     }
 
-    /// 窗口当前已载入这个集合的多少条。
     pub fn loaded(self, view_model: &FrontendViewModel) -> usize {
         match self {
             Collection::History => view_model.history_entries.len(),
@@ -81,7 +59,6 @@ impl Collection {
         }
     }
 
-    /// 宿主侧一共有多少条（快照带来的真实条数）。
     pub fn total(self, view_model: &FrontendViewModel) -> usize {
         match self {
             Collection::History => view_model.history_list_total,
@@ -93,7 +70,6 @@ impl Collection {
     }
 }
 
-/// 一页的数据。每个变体对应 [`Collection`] 的一个集合。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum CollectionItems {
     History(Vec<HistoryEntry>),
@@ -116,13 +92,7 @@ impl CollectionItems {
 }
 
 impl FrontendViewModel {
-    /// 收下一页数据。返回是否真的并进去了。
-    ///
-    /// * `offset == loaded`：正常追加（用户点了「加载更多」或自动加载）。
-    /// * `offset < loaded`：回包比手上更旧 —— 截断到 `offset` 再补上新的一页，
-    ///   这样「先发出去的请求晚回来」也不会把列表拼歪。
-    /// * `offset > loaded`：中间那页还没到（帧被跳过或请求乱序），先丢掉；
-    ///   下一帧的快照会给回正确的前缀。
+    /// Applies a fetched page at `offset`, truncating stale suffixes or dropping out-of-order pages.
     pub fn apply_page(
         &mut self,
         collection: Collection,
@@ -175,7 +145,6 @@ impl FrontendViewModel {
     }
 }
 
-/// 把 `items` 放到 `list[offset..]`：先截断到 `offset`（等于追加时是空操作）。
 fn rewrite<T>(list: &mut Vec<T>, offset: usize, items: Vec<T>) -> bool {
     if items.is_empty() && offset == list.len() {
         return false;
@@ -185,10 +154,7 @@ fn rewrite<T>(list: &mut Vec<T>, offset: usize, items: Vec<T>) -> bool {
     true
 }
 
-/// 列表底部的「已载入 X / 共 Y」+「加载更多」。
-///
-/// 只有还有没载入的条目时才画；`auto` 为真表示窗口正在替用户自动加载
-/// （搜索/筛选把可见条目压得很小时），这时只显示进度、不画按钮。
+/// Renders the "loaded X / Y" footer and load-more button (or spinner when `auto` is set).
 pub fn load_more_footer(
     ui: &mut egui::Ui,
     lang: Lang,
@@ -221,8 +187,6 @@ pub fn load_more_footer(
             egui::FontId::proportional(11.0),
             theme::INK_4,
         );
-        // 搜索/筛选下的自动加载：宿主一个 tick 内就回包，下一帧 loaded 变大，
-        // 条件自然不再成立；到上限后停在按钮上，交回给用户。
         actions.push(FrontendAction::LoadMore {
             collection,
             offset: loaded,
@@ -278,7 +242,6 @@ mod tests {
 
     #[test]
     fn a_late_page_replaces_the_tail_instead_of_duplicating() {
-        // 先发出的请求晚回来：offset 比手上更旧，必须截断重写，不能拼歪。
         let mut view_model = FrontendViewModel {
             history_entries: history_entries(5),
             history_list_total: 9,
@@ -336,7 +299,6 @@ mod tests {
 
         assert_eq!(slice_page(&items, 0, 2), vec!["i0", "i1"]);
         assert_eq!(slice_page(&items, 2, 2), vec!["i2", "i3"]);
-        // 越界只给剩下的那几条，不会报错也不会绕回开头。
         assert_eq!(slice_page(&items, 4, 9), vec!["i4"]);
         assert!(slice_page(&items, 9, 2).is_empty());
     }

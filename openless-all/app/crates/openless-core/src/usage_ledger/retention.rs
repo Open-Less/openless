@@ -62,8 +62,6 @@ pub(super) fn retention_key(record: &UsageRecord) -> (i64, Uuid) {
 }
 
 fn encode_retained_records(records: &mut Vec<UsageRecord>) -> Result<Vec<u8>, BackendError> {
-    // A deterministic newest suffix also makes an evicted replay a no-op while
-    // its newer records remain. A time tie cannot depend on insertion order.
     records.sort_unstable_by_key(retention_key);
     records.drain(..records.len().saturating_sub(MAX_RECORDS));
     let mut bytes = DOCUMENT_PREFIX.to_vec();

@@ -1,6 +1,3 @@
-/* 12-column content grid. A pane is the grid; navigation rails stay outside it.
-   Spans are whole columns so neighboring rows share edges. */
-
 .ol-grid-12,
 .ol-form-12 {
   display: grid;
@@ -89,7 +86,6 @@
   grid-column: auto;
 }
 
-/* Three cards across, then two, then one. */
 .ol-grid-cards > * {
   grid-column: span 4;
 }
@@ -106,7 +102,6 @@
   }
 }
 
-/* Four metric tiles across. */
 .ol-grid-stats > * {
   grid-column: span 3;
 }
@@ -123,7 +118,6 @@
   }
 }
 
-/* Three metadata fields share one row. */
 .ol-grid-meta > * {
   grid-column: span 4;
 }
@@ -134,7 +128,6 @@
   }
 }
 
-/* Four record fields share one row. */
 .ol-grid-quarters > * {
   grid-column: span 3;
 }
@@ -151,7 +144,6 @@
   }
 }
 
-/* Ten equalizer bands: six across, then four, then two. */
 .ol-grid-bands > * {
   grid-column: span 2;
 }
@@ -168,7 +160,6 @@
   }
 }
 
-/* Paired fields take half the pane. Five steps cannot divide 12, so each takes four columns. */
 .ol-grid-fields > * {
   grid-column: span 6;
 }

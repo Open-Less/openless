@@ -1,8 +1,4 @@
-//! Vulkan/WGPU Siri visuals.
-//!
-//! Siri is rendered as an egui WGPU paint callback. There are deliberately no
-//! legacy graphics paths: the normal eframe renderer and the native
-//! Wayland layer-shell renderer both use the same WGSL pipeline.
+//! Vulkan/WGPU Siri visuals rendered as an egui WGPU paint callback.
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
@@ -33,7 +29,7 @@ pub struct SiriEffect {
     pub radius: f32,
     pub thickness: f32,
     pub tint: [f32; 3],
-    /// 整体不透明度（预乘 alpha）：wave→orb 交叉淡出用，`1.0` = 原样。
+    /// Overall premultiplied alpha opacity (`1.0` = opaque).
     pub opacity: f32,
 }
 
@@ -94,7 +90,6 @@ impl SiriEffect {
         self
     }
 
-    /// 预乘 alpha 的整体淡出（wave→orb 交叉淡出；Tauri `opacity .6s ease-out .55s`）。
     pub fn with_opacity(mut self, opacity: f32) -> Self {
         self.opacity = opacity.clamp(0.0, 1.0);
         self
@@ -108,9 +103,7 @@ pub struct SiriDrive {
     pub resolved: f32,
     pub speed: f32,
     pub warming: bool,
-    /// 预备态预期时长（ms），驱动光条的「预测式展开」（Tauri `warmupMs`）。
     pub warmup_ms: f32,
-    /// 思考圆点的收尾：`true` 时六点干脆合回中央一颗圆（Tauri `merging`）。
     pub merging: bool,
 }
 
@@ -133,7 +126,7 @@ pub struct SiriClock {
     pub level: f32,
     pub resolved: f32,
     pub speed: f32,
-    /// 预备态展开进度（0 = 收拢/加载中，1 = 展开到位）。对齐 Tauri `warmProgress`。
+    /// Warmup expansion progress (`0.0` = collapsed, `1.0` = expanded).
     pub warm_progress: f32,
     /// 思考圆点的「聚拢度」：1 = 六点全在圆心（出场那一拍），0 = 散开成环。
     pub gather: f32,
@@ -141,14 +134,11 @@ pub struct SiriClock {
     pub elapsed: f32,
 }
 
-/// 预备态光条的「收拢度」：wave 停在 0.2 —— 光条明显还没展开（「加载中」）。
-/// 与 Tauri `SiriGL.tsx` 的 `WARMING_RESOLVED` 同值。
+/// Initial collapsed resolved progress during warmup.
 pub const WARMING_RESOLVED: f32 = 0.2;
-/// 思考圆点出场时「全聚圆心」保持的时长，之后才缓缓散开成环（Tauri `GATHER_HOLD_S`）。
+/// Seconds the thinking orb holds gathered at the centre before spreading.
 const GATHER_HOLD_SECONDS: f32 = 0.3;
-/// 预备态预期时长的默认值（Tauri `WARMUP_MS_DEFAULT`）。
 pub const DEFAULT_WARMUP_MS: f32 = 150.0;
-/// 学习出来的预热时长上下限（Tauri `readWarmupMs` 的 clamp）。
 pub const MIN_WARMUP_MS: f32 = 60.0;
 pub const MAX_WARMUP_MS: f32 = 600.0;
 
@@ -167,7 +157,6 @@ pub fn tick(ctx: &egui::Context, id: &str, drive: SiriDrive, dt: f32) -> SiriClo
         data.get_temp::<SiriClock>(key).unwrap_or(SiriClock {
             time: 0.0,
             level: 0.0,
-            // 预备态一上场就从收拢态起步（未成形 = 加载中），避免「先展开一下又收拢」。
             resolved: if drive.warming {
                 WARMING_RESOLVED
             } else {
@@ -175,7 +164,6 @@ pub fn tick(ctx: &egui::Context, id: &str, drive: SiriDrive, dt: f32) -> SiriClo
             },
             speed: drive.speed,
             warm_progress: if drive.warming { 0.0 } else { 1.0 },
-            // 圆点出场那一拍：六点全聚在圆心。
             gather: 1.0,
             elapsed: 0.0,
         })
@@ -184,9 +172,6 @@ pub fn tick(ctx: &egui::Context, id: &str, drive: SiriDrive, dt: f32) -> SiriClo
     clock.time += dt * clock.speed;
     clock.elapsed += dt;
 
-    // 预测式展开（Tauri 用户方案）：入场不再死等就绪信号，而是按历史平均加载时长
-    // `warmup_ms` 从按下就平滑推进；未就绪 cap 在 0.9（留一截给就绪收尾），一旦就绪
-    // 快速补到 1 —— 就绪早 = 剩得多，看上去「迅速展开完成」。
     let warmup_sec = (drive.warmup_ms.clamp(MIN_WARMUP_MS, MAX_WARMUP_MS) / 1000.0).max(0.06);
     if drive.warming {
         clock.warm_progress = (clock.warm_progress + dt / warmup_sec).min(0.9);
@@ -194,8 +179,6 @@ pub fn tick(ctx: &egui::Context, id: &str, drive: SiriDrive, dt: f32) -> SiriClo
         clock.warm_progress += (1.0 - clock.warm_progress) * (1.0 - (-dt * 9.0).exp());
     }
 
-    // resolved：思考态（0）走 Tauri 原版的「从容汇聚」；入场/录音由 warmProgress
-    // 从收拢态展开到满。
     let thinking = drive.resolved < 0.5;
     let resolved_target = if thinking {
         drive.resolved
@@ -219,8 +202,6 @@ pub fn tick(ctx: &egui::Context, id: &str, drive: SiriDrive, dt: f32) -> SiriClo
     };
     clock.level += (level_target - clock.level) * (1.0 - (-dt * attack).exp());
 
-    // 圆点环的生命周期（Tauri 用户拍板）：出场全聚圆心接住 wave 收缩成的光点 →
-    // 稳住一拍后缓缓「从中心散开」成环转动 → `merging`（终态）时干脆地合回中央一颗圆。
     if drive.merging {
         clock.gather += (1.0 - clock.gather) * (1.0 - (-dt * 4.0).exp());
     } else if clock.elapsed > GATHER_HOLD_SECONDS {
@@ -231,10 +212,7 @@ pub fn tick(ctx: &egui::Context, id: &str, drive: SiriDrive, dt: f32) -> SiriClo
     clock
 }
 
-/// 丢掉某个时钟，让入场动画（wave 展开 / 圆点聚拢）从头走一遍。
-///
-/// Tauri 里胶囊组件每次会话重新挂载，动画状态天然是新的；Linux 这边两个窗口进程都
-/// 常驻，所以由调用方在新会话开始时显式复位。
+/// Resets the named animation clock so entry animations replay.
 pub fn reset(ctx: &egui::Context, id: &str) {
     let key = egui::Id::unique(("openless-siri-clock", id));
     ctx.data_mut(|data| {
@@ -532,9 +510,7 @@ fn uniform_bytes(uniforms: SiriUniforms) -> [u8; 64] {
         uniforms.size[0],
         uniforms.size[1],
     ];
-    // WGSL's uniform layout rounds the trailing `vec2` padding to 16-byte
-    // alignment: 14 values (56 bytes) are followed by `_pad2: vec2<f32>`.
-    // wgpu validates the complete binding size when this callback is drawn.
+    // 14 floats (56 bytes) + trailing `vec2<f32>` padding = 64-byte uniform buffer.
     let mut bytes = [0_u8; 64];
     for (index, value) in values.into_iter().enumerate() {
         bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_ne_bytes());
@@ -635,8 +611,6 @@ pub fn install_renderer(
 
 struct SiriCallback {
     uniforms: SiriUniforms,
-    // egui prepares every callback before painting any of them. A shared
-    // queue-written uniform would make every draw use the last effect's data.
     binding: OnceLock<egui_wgpu::wgpu::BindGroup>,
 }
 
@@ -688,8 +662,7 @@ impl egui_wgpu::CallbackTrait for SiriCallback {
     }
 }
 
-/// Queue one Vulkan/WGPU paint callback. Returning `true` means the caller must
-/// not draw an egui fallback over it.
+/// Queues one Vulkan/WGPU paint callback; returns `true` when queued.
 pub fn paint(ui: &egui::Ui, rect: egui::Rect, effect: SiriEffect) -> bool {
     if !rect.is_positive() || !rect.is_finite() {
         return false;
@@ -781,7 +754,6 @@ mod tests {
         assert!(after.time - before < 0.06);
     }
 
-    /// 预备态：光条从收拢态起步，按 `warmup_ms` 预测式展开，就绪后快速补满。
     #[test]
     fn the_wave_expands_on_the_learned_warmup_schedule() {
         let ctx = egui::Context::default();
@@ -812,7 +784,6 @@ mod tests {
             }
             clock.resolved
         };
-        // 挂载那一帧：收拢（未成形），而不是直接展开。
         let mount = tick(
             &ctx,
             "mount",
@@ -824,7 +795,6 @@ mod tests {
         );
         assert!((mount.resolved - WARMING_RESOLVED).abs() < 1e-6);
         assert_eq!(mount.warm_progress, 0.0);
-        // 200ms 的预期时长：越等越展开，但未就绪时封在 0.9 的 cap 之下。
         let early = predict(0.0);
         let halfway = predict(100.0);
         let capped = predict(400.0);
@@ -836,7 +806,6 @@ mod tests {
             capped < 1.0,
             "warming must stay short of fully open: {capped}"
         );
-        // 就绪：快速补到满。
         let mut clock = tick(
             &ctx,
             "ready",
@@ -869,7 +838,6 @@ mod tests {
         );
     }
 
-    /// 思考圆点：出场全聚圆心 → 稳住 0.3s → 散开成环；终态 `merging` 时合回一颗圆。
     #[test]
     fn the_orb_gathers_then_spreads_and_merges_at_the_end() {
         let ctx = egui::Context::default();
@@ -884,18 +852,15 @@ mod tests {
         let mount = tick(&ctx, "orb", orb(false), 0.0);
         assert_eq!(mount.gather, 1.0, "the six dots start merged in the centre");
         let mut clock = mount;
-        // 0.2s（还在 hold 里）：仍是全聚。
         for _ in 0..12 {
             clock = tick(&ctx, "orb", orb(false), 1.0 / 60.0);
         }
         assert!(clock.elapsed < GATHER_HOLD_SECONDS);
         assert!(clock.gather > 0.99, "hold: {}", clock.gather);
-        // 又过了 1.5s：应该已经散开成环。
         for _ in 0..90 {
             clock = tick(&ctx, "orb", orb(false), 1.0 / 60.0);
         }
         assert!(clock.gather < 0.2, "spread into a ring: {}", clock.gather);
-        // 终态：合回中央一颗圆。
         for _ in 0..60 {
             clock = tick(&ctx, "orb", orb(true), 1.0 / 60.0);
         }
@@ -906,7 +871,6 @@ mod tests {
         );
     }
 
-    /// 新会话复位：时钟丢掉之后，下一帧回到「刚出场」的状态。
     #[test]
     fn resetting_the_clock_replays_the_entry_animation() {
         let ctx = egui::Context::default();
@@ -930,7 +894,6 @@ mod tests {
         assert!((fresh.resolved - WARMING_RESOLVED).abs() < 1e-6);
     }
 
-    /// 整体不透明度（预乘 alpha）写进 tint 的第四个分量。
     #[test]
     fn opacity_lands_in_the_tint_alpha_channel() {
         let opaque = uniform_bytes(SiriUniforms {

@@ -68,7 +68,7 @@ struct HistoryView: View {
       }.padding(20)
     }.background(AppDesign.canvas).navigationTitle("历史")
       .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索历史")
-      .navigationBarTitleDisplayMode(.inline) // fixed title: a large title + search drawer + refresh fought over the top inset
+      .navigationBarTitleDisplayMode(.inline)
       .task(id: query) {
         do { try await Task.sleep(for: .milliseconds(250)); try Task.checkCancellation() }
         catch { return }
@@ -97,7 +97,6 @@ struct HistoryView: View {
       .refreshable { await library.refresh() }
   }
 
-  /// Scrolls with the list, so the native large title, search drawer and pull-to-refresh own the top edge.
   private var dateFilterRow: some View {
     VStack(spacing: 8) {
       HStack {

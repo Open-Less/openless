@@ -92,8 +92,6 @@ fn finish_native(h: u64, c: u64, instruction: &str) -> Value {
         }
     }
 }
-/// Loopback-only provider fixture; never connects to a real service. The reply
-/// can be held until after cancellation to exercise a late provider response.
 fn provider_fixture(
     output: &str,
 ) -> (
@@ -247,8 +245,6 @@ fn voice_intent_helpwrite_uses_spoken_instruction_frozen_request_and_preview_onl
     );
     let (client, session) = start(h, c, Some(json!({"kind":"helpWrite"})));
     let owner = host(h).unwrap();
-    // Bypass Host management deliberately: even direct Core/vault mutations
-    // must not change the prepared invocation or chosen source/style.
     let mut prefs = owner.backend.get_preferences();
     prefs.active_style_pack_id = "builtin.formal".into();
     owner
@@ -286,7 +282,6 @@ fn voice_intent_helpwrite_uses_spoken_instruction_frozen_request_and_preview_onl
         send(h, json!({"operation":"stop","clientSessionID":client})),
         0
     );
-    // Answer only native operations; provider waits for the explicit fixture release.
     loop {
         let event = next(c);
         if event["kind"] == "level" {
@@ -377,7 +372,6 @@ fn voice_intent_translation_freezes_configured_target_and_style() {
             &openless_core::NoopSettingsRuntime,
         )
         .unwrap();
-    // This request opted into insertion, so acknowledge the normal final receipt.
     assert_eq!(
         send(h, json!({"operation":"stop","clientSessionID":client})),
         0
@@ -502,7 +496,6 @@ fn voice_intent_cancel_pending_llm_suppresses_late_preview_and_releases_admissio
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(host(h).unwrap().admission.lock().unwrap().is_none());
-    // A subsequent valid request creates an event fence: no late completed event.
     assert_eq!(send(h, json!({"operation":"history"})), 0);
     loop {
         let event = next(c);
@@ -557,7 +550,6 @@ fn voice_intent_old_start_and_ordinary_custom_raw_never_invoke_llm() {
 #[test]
 fn voice_intent_cancel_pending_asr_rejects_late_transcript_and_never_composes() {
     let (h, c, _dir) = opened(true);
-    // This endpoint is never contacted: cancellation occurs before composition.
     configure(h, c, "http://127.0.0.1:1/v1");
     let (client, _) = start(h, c, Some(json!({"kind":"helpWrite"})));
     assert_eq!(
@@ -579,8 +571,6 @@ fn voice_intent_cancel_pending_asr_rejects_late_transcript_and_never_composes() 
         send(h, json!({"operation":"cancel","clientSessionID":client})),
         0
     );
-    // The cancelled event may precede the finish owner's native cleanup.
-    // Acknowledge that cleanup before expecting its admission to be released.
     let mut cancelled = false;
     let mut speech_cancelled = false;
     while !cancelled || !speech_cancelled {

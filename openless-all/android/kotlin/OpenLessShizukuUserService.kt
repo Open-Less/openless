@@ -10,10 +10,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import org.json.JSONObject
 
-/**
- * Runs in a Shizuku UserService process with shell/root identity. Best-effort accessibility
- * recovery — Secure Settings writes are not compare-and-set.
- */
+/** Shizuku UserService running with shell/root identity for accessibility recovery. */
 @Keep
 class OpenLessShizukuUserService @JvmOverloads constructor(private val appPackage: String = "") :
     IOpenLessShizukuUserService.Stub() {
@@ -46,7 +43,6 @@ class OpenLessShizukuUserService @JvmOverloads constructor(private val appPackag
                     )
                 }
                 is RecoveryAttemptResult.Retry -> {
-                    // Try again after a concurrent settings change.
                 }
                 is RecoveryAttemptResult.Failure -> {
                     return recoveryJson(attemptResult.outcome, attemptResult.messageKey)

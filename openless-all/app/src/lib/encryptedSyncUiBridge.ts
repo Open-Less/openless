@@ -1,5 +1,3 @@
-// The main native window owns the device-local UI mirror. Every write shares
-// this queue and a native revision, including the initial consent preparation.
 import { invokeOrMock, isTauriNow } from './ipc/shared';
 import {
   getLocalePreference,
@@ -106,9 +104,6 @@ async function install(): Promise<void> {
       if (explicit) throw new Error('cloud_sync_ui_restore_pending');
       return;
     }
-    // A restore or rollback may have happened without its notification reaching
-    // this WebView. Rebase from native, but never replay the old user's intent
-    // over that revision. A subsequent edit uses the refreshed revision.
     if (current.revision !== known.revision) {
       known = current;
       invalidate(epoch);
@@ -137,8 +132,6 @@ async function install(): Promise<void> {
       );
       await reconcile(epoch);
     } catch (error) {
-      // Refresh even after CAS failure or an uncertain reply. Keeping the old
-      // revision would make future edits fail until the WebView restarts.
       await reconcile(epoch);
       throw error;
     }
@@ -159,7 +152,6 @@ async function install(): Promise<void> {
     for (const key of keys) choices.set(key, { epoch, value: values[key] });
     if (ready) void enqueue(() => persist(false, epoch)).catch(() => {});
   };
-  // Capture edits while the initial native mirror is still loading.
   window.addEventListener('openless:ui-preferences-changed', changed);
   window.addEventListener('storage', (event) => {
     if (event.key === 'ol-font-scale' || event.key?.includes('locale')) changed(event);
@@ -174,9 +166,6 @@ async function install(): Promise<void> {
       return;
     const eventChoiceEpoch = choiceEpoch;
     const notificationEpoch = ++restorationEpoch;
-    // Pause old writes immediately, but retain their choices until native has
-    // verified this event's scope. A late event from another vault must not
-    // discard the current user's pending changes.
     void enqueue(async () => {
       try {
         if (BigInt(payload.sequence) <= restoredSequence) return;

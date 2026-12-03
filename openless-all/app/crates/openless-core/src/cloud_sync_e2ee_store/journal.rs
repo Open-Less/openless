@@ -92,7 +92,6 @@ impl JournalStore for FileJournalStore {
                 return Err(DocumentError::JournalUnavailable);
             }
             tokio::task::spawn_blocking(move || {
-                // This clone keeps ordinary writes blocked even if the waiting future is dropped.
                 let _guard = guard;
                 let mut bytes = Vec::with_capacity(44 + journal.ciphertext.len());
                 bytes.extend_from_slice(MAGIC);

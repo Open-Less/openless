@@ -1,5 +1,4 @@
-//! Disposable rendering process. It has no credentials, microphone, models,
-//! hotkey listener, or business state. Closing the parent pipe closes this UI.
+//! Disposable rendering process; closes when the parent pipe closes.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 use eframe::egui;
 use openless_capsule::pill::{self, DefaultCapsule};
@@ -44,7 +43,6 @@ impl eframe::App for CapsuleApp {
                     {
                         continue;
                     }
-                    // Do not show an empty renderer during font/window initialization.
                     if let Some(bounds) = frame.bounds {
                         platform::place(&self.window, bounds);
                     }
@@ -91,7 +89,6 @@ impl eframe::App for CapsuleApp {
             action
         };
         platform::update_input_regions(&self.window, &self.capsule.input_regions(frame), ui.ctx().pixels_per_point());
-        // The process exits at idle; while visible this also detects entry from a click-through area.
         #[cfg(target_os = "macos")]
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
         let action_session = if action == CapsuleAction::CancelProcessing {
@@ -119,7 +116,6 @@ impl eframe::App for CapsuleApp {
     }
 }
 
-/// The spectral style keeps a compact transcript strip above the orb.
 fn siri_transcript(ui: &egui::Ui, frame: &Frame) {
     if !frame.show_transcript || frame.transcript.is_empty() {
         return;
@@ -147,8 +143,7 @@ fn siri_transcript(ui: &egui::Ui, frame: &Frame) {
     );
 }
 
-/// One fallback slot: the candidate (file, face) for the regular, medium and
-/// semibold families, as CSS weight matching picks static faces.
+/// Candidate (file, face) triplets for regular, medium, and semibold weights.
 type Slot = [Vec<(PathBuf, u32)>; 3];
 
 fn same(path: impl Into<PathBuf>, faces: [u32; 3]) -> Slot {
@@ -156,12 +151,8 @@ fn same(path: impl Into<PathBuf>, faces: [u32; 3]) -> Slot {
     faces.map(|face| vec![(path.clone(), face)])
 }
 
-/// `--ol-font-sans` (system-ui, -apple-system, 'PingFang SC', 'Microsoft
-/// YaHei') followed by the system fallbacks for Hangul and symbols.
 #[cfg(target_os = "macos")]
 fn font_slots() -> Vec<Slot> {
-    // PingFang SC ships as an on-demand font asset; the UI copy
-    // (PingFangUI.ttc) uses an outline format egui cannot draw.
     let pingfang = std::fs::read_dir("/System/Library/AssetsV2")
         .into_iter()
         .flatten()
@@ -207,9 +198,7 @@ fn font_slots() -> Vec<Slot> {
     ]
 }
 
-/// Installs the regular family plus the medium and semibold families the
-/// pill asks for. Files are memory-mapped, so only pages holding drawn glyphs
-/// become resident instead of reading ~60 MB of collections per helper.
+/// Memory-maps and installs the regular, medium, and semibold font families.
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let bundled = fonts
@@ -238,8 +227,6 @@ fn install_fonts(ctx: &egui::Context) {
                 continue;
             };
             if !fonts.font_data.contains_key(&name) {
-                // egui centres a fallback face's own line box in the row;
-                // CSS keeps every glyph on the primary face's baseline.
                 let primary = *primary_baseline.get_or_insert(baseline);
                 let tweak = egui::FontTweak {
                     y_offset_factor: primary - baseline,
@@ -257,16 +244,13 @@ fn install_fonts(ctx: &egui::Context) {
         (egui::FontFamily::Name(pill::MEDIUM_FAMILY.into()), medium),
         (egui::FontFamily::Name(pill::SEMIBOLD_FAMILY.into()), semibold),
     ] {
-        // egui's bundled faces stay behind the system ones as a last resort.
         let names = chain.into_iter().chain(bundled.iter().cloned()).collect();
         fonts.families.insert(family, names);
     }
     ctx.set_fonts(fonts);
 }
 
-/// Baseline below the centre of egui's line box for this face, in em: half
-/// of ascent + descent − line gap (descent is negative). Faces without
-/// supported outlines are rejected before entering the fallback chain.
+/// Baseline offset below egui's line box centre in em: (ascent + descent - line gap) / 2.
 fn baseline(bytes: &[u8], face: u32) -> Option<f32> {
     use skrifa::{instance::LocationRef, instance::Size, raw::TableProvider, MetadataProvider, Tag};
     let font = skrifa::FontRef::from_index(bytes, face).ok()?;

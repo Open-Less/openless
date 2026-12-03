@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import tempfile
 
-
 IOS = Path(__file__).resolve().parents[1]
 APP = IOS.parent / "app"
 CORE = APP / "crates/openless-core"
@@ -18,15 +17,12 @@ PATCH = IOS / "CoreHost/Patches/ios-input-contracts.patch"
 BUILD = IOS / "CoreHost/.build"
 OUTPUT = BUILD / "core-source"
 
-
 def checksum(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
 
 def generated_files(root):
     return {str(path.relative_to(root)): checksum(path)
             for path in sorted(root.rglob("*")) if path.is_file()}
-
 
 def main():
     repository = Path(subprocess.check_output(
@@ -64,11 +60,9 @@ def main():
                 destination = staging / source.relative_to(APP)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, destination)
-            # Unmodified sibling crates and include_str resources remain shared and read-only.
             for sibling in (APP / "crates").iterdir():
                 if sibling.name != "openless-core" and sibling.is_dir():
                     (staging / "crates" / sibling.name).symlink_to(sibling, target_is_directory=True)
-            # Core integration tests also compile the production target-range helper.
             for name in ["assets", "contract", "src", "src-tauri"]:
                 (staging / name).symlink_to(APP / name, target_is_directory=True)
             (staging / "linux-egui").symlink_to(IOS.parent / "linux/egui", target_is_directory=True)
@@ -92,7 +86,6 @@ def main():
             if staging.exists():
                 shutil.rmtree(staging)
     print(f"Prepared isolated iOS Core source: {OUTPUT}")
-
 
 if __name__ == "__main__":
     main()

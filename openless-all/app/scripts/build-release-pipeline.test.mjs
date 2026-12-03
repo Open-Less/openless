@@ -21,7 +21,6 @@ import { buildCargoEnv, sanitizeSigningEnv } from '../../../scripts/cicd/lib/too
 
 const sandbox = mkdtempSync(join(tmpdir(), 'openless-release-test-'));
 try {
-  // 1. Updater manifests + signature consolidation + unified SHA256SUMS
   const stageDir = join(sandbox, 'stage');
   const updaterDir = join(sandbox, 'updater');
   const aliasDir = join(sandbox, 'aliases');
@@ -82,7 +81,6 @@ try {
   assert.match(sumsContent, /OpenLess-Linux-egui-2\.0\.3-Beta\.6-94-x86_64\.deb/);
   assert.match(sumsContent, /updater-signatures\.json/);
 
-  // 2. Homebrew Cask updater safety
   const caskVersion = resolveCaskVersionFromDmgs('v2.0.3-tauri', [
     'OpenLess_2.0.3+build.20261201_aarch64.dmg',
     'OpenLess_2.0.3+build.20261201_x64.dmg',
@@ -97,7 +95,6 @@ try {
   assert.match(updatedCask, /arch arm: "aarch64", intel: "x64"/);
   assert.match(updatedCask, /version "2\.0\.3\+build\.20261201"/);
 
-  // 3. Cache budget pruning plan
   const GB = 1024 * 1024 * 1024;
   const plan = planCachePruning(
     [
@@ -115,14 +112,12 @@ try {
     [1, 2, 3, 6],
   );
 
-  // When open PR inventory cannot be fetched (null), PR caches must NOT be evicted blindly
   const safePlan = planCachePruning(
     [{ id: 99, ref: 'refs/pull/100/merge', key: 'v2-rust-win', size_in_bytes: 0.5 * GB, created_at: '2026-12-01T10:00:00Z' }],
     { openPrNumbers: null, keepPerFamily: 2, limitBytes: 8 * GB },
   );
   assert.equal(safePlan.toDelete.length, 0);
 
-  // 4. Python syntax & behavioral verification of mirror-oss.py and windows-symbol-pair.py
   const py = resolvePythonCommand();
   const pyEnv = {
     ...process.env,
@@ -172,7 +167,6 @@ assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
   );
   assert.equal(pyUnit.status, 0, pyUnit.stderr);
 
-  // 5. Empty-string secret env sanitization (prevents Tauri Bundler 0-byte PKCS#12 import failure)
   const sanitized = sanitizeSigningEnv({
     APPLE_CERTIFICATE: '',
     APPLE_CERTIFICATE_PASSWORD: '   ',
@@ -210,7 +204,6 @@ assert mod.tag_version("v2.0.3-Beta.6-tauri") == "2.0.3-Beta.6"
   assert.equal('APPLE_ID' in adhocSigning.env, false);
   assert.equal('APPLE_TEAM_ID' in adhocSigning.env, false);
 
-  // 6. iOS warm-cache readiness requires librime headers (rime_api.h) alongside libOpenLessRime.a
   const fakeIosRoot = join(sandbox, 'ios-cache-root');
   for (const rel of [
     'Frameworks/device/libOpenLessRime.a',

@@ -181,8 +181,6 @@ async fn projected_builtin_and_edited_alias_restore_without_losing_selection() {
     }
 }
 
-// The runner executes these phases in separate processes with the real released
-// implementation in between. Ordinary unit tests never read a user's snapshots.
 #[tokio::test]
 async fn v1_release_exchange_current() {
     let Ok(dir) = std::env::var("OPENLESS_V1_COMPAT_DIR") else {
@@ -317,8 +315,6 @@ async fn v1_release_exchange_current() {
             .get_or_default_active(&prefs.active_style_pack_id)
             .unwrap();
         assert_eq!(active.id, prefs.active_style_pack_id);
-        // Upgrade the actual old release's durable native files and extension
-        // state, rather than manufacturing an approximation with today's codec.
         let mut upgraded = fixture_for_device("old-device");
         upgraded.scope =
             serde_json::from_slice(&std::fs::read(dir.join("old-scope.json")).unwrap()).unwrap();

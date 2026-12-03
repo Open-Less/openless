@@ -1,9 +1,4 @@
-//! Encrypted cloud sync card + its dialogs (Tauri `CloudSyncSection` parity).
-//!
-//! The card is a status mirror: everything it shows comes from
-//! `CloudSyncUi::status`, and every gesture is a [`CloudSyncAction`] the host
-//! turns into a Core call. Passwords live in `CloudSyncUi` only while the form is
-//! open and are cleared on dispatch or close.
+//! Encrypted cloud sync card and modal dialogs.
 
 use openless_core::cloud_sync_e2ee::{ConflictSide, KeyState, RestoreMode, RestorePreview};
 use openless_linux_egui::cloud_sync_ui::{
@@ -35,7 +30,6 @@ fn sync_disclosure(lang: Lang) -> &'static serde_json::Value {
     }]
 }
 
-/// The privacy section's cloud sync card.
 pub fn cloud_sync_card(
     ui: &mut egui::Ui,
     vm: &mut FrontendViewModel,
@@ -44,7 +38,6 @@ pub fn cloud_sync_card(
     let lang = vm.lang;
     let state = &vm.cloud_sync;
     card(ui, "", "", |ui| {
-        // ── header ────────────────────────────────────────────────────────
         row_desc(
             ui,
             tr_l10n(lang, "cloudSyncE2ee.title"),
@@ -57,7 +50,6 @@ pub fn cloud_sync_card(
             },
         );
 
-        // ── master toggle ────────────────────────────────────────────────
         let toggle_enabled = state.toggle_enabled();
         toggle_row(
             ui,
@@ -76,7 +68,6 @@ pub fn cloud_sync_card(
             note(ui, tr_l10n(lang, "cloudSyncE2ee.loading"), theme::INK_3);
         }
 
-        // ── identity ─────────────────────────────────────────────────────
         let custom_configured = !state.saved_origin.trim().is_empty();
         if !custom_configured
             && !state.signed_in_to_sync()
@@ -108,7 +99,6 @@ pub fn cloud_sync_card(
             });
         }
 
-        // ── status block ─────────────────────────────────────────────────
         if let Some(status) = &state.status {
             let (title_key, detail_key) = state.focus_keys();
             ui.label(
@@ -157,7 +147,6 @@ pub fn cloud_sync_card(
                 })));
             }
 
-            // ── actions ──────────────────────────────────────────────────
             ui.horizontal_wrapped(|ui| {
                 let locked = status.key_state != KeyState::Unlocked;
                 if locked
@@ -237,7 +226,6 @@ pub fn cloud_sync_card(
             });
         }
 
-        // ── working / notices ────────────────────────────────────────────
         if state.working() {
             ui.horizontal(|ui| {
                 note(ui, tr_l10n(lang, "cloudSyncE2ee.working"), theme::INK_2);
@@ -253,11 +241,8 @@ pub fn cloud_sync_card(
             });
         }
         if let Some(notice) = &state.notice {
-            // Dynamic key: `tr_l10n` only takes `&'static str`.
             note(ui, &fmt_l10n(lang, notice, &[]), theme::BLUE);
         }
-        // 键必须是 catalog 里真实存在的字面量：之前用 `format!` 拼键，界面上
-        // 出现的是裸键（`cloudSyncE2ee.errors.service_unavailable`）。
         if let Some(error) = &state.error {
             let key = openless_linux_egui::cloud_sync_ui::error_key(error);
             note(ui, tr_l10n(lang, key), theme::ERR);
@@ -275,7 +260,6 @@ pub fn cloud_sync_card(
             theme::INK_3,
         );
 
-        // ── custom server ────────────────────────────────────────────────
         row_desc(
             ui,
             tr_l10n(lang, "cloudSyncE2ee.customServerTitle"),
@@ -367,8 +351,7 @@ fn note(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
     );
 }
 
-/// Modal shell for every cloud-sync dialog. Painted above the settings sheet so
-/// the card underneath cannot be clicked while a decision is pending.
+/// Modal shell for cloud-sync dialogs rendered above the settings sheet.
 pub fn cloud_sync_overlay(
     ctx: &egui::Context,
     body: egui::Rect,
@@ -418,7 +401,6 @@ fn dialog_contents(
     actions: &mut Vec<FrontendAction>,
 ) {
     let dialog = state.dialog.clone();
-    // `busy` freezes the forms: a second click must not queue another Core call.
     let busy = state.busy;
     match dialog {
         CloudSyncDialog::None => {}
@@ -527,7 +509,6 @@ fn dialog_contents(
                 false,
                 false,
             );
-            // `intent` 只用于解锁后的下一步，表单本身不区分。
             let _ = intent;
         }
         CloudSyncDialog::ChangePassword => {
@@ -739,7 +720,6 @@ fn restore_review(
         );
     }
 
-    // 冲突必须先逐条选定一侧，否则 Core 会拒绝应用。
     if !preview.conflicts.is_empty() {
         note(
             ui,

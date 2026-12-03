@@ -215,7 +215,6 @@ export function useSettingsNavigation({
       setQuery(next);
       return;
     }
-    // The latest search text is kept while a previously edited channel flushes.
     pendingQuery.current = next;
     void beforeLeave(() => {
       channelCloseRef.current?.();
@@ -251,7 +250,6 @@ export function useSettingsNavigation({
   };
   const focusReturnedEntry = () => {
     if (focusHeading.current) {
-      // The heading belongs to the incoming surface and cannot receive focus while inert.
       const heading = surfaceRef.current?.querySelector<HTMLElement>(
         '[data-transition-phase="settled"] h2',
       );

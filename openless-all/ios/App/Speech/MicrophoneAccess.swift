@@ -1,7 +1,6 @@
 import AVFoundation
 import OpenLessShared
 
-/// The app owns permission requests. Keyboard extensions never request capture.
 enum MicrophoneAccess {
   static var isGranted: Bool {
     if #available(iOS 17, *) { return AVAudioApplication.shared.recordPermission == .granted }

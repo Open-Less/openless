@@ -1,5 +1,3 @@
-//! Cross-module ordering: real Core reservations + the native admission registry.
-//! Only the recording engine is a test double; no Android/JNI/microphone is used.
 use futures_util::future::BoxFuture;
 use openless_core::{
     BackendConfig, BackendDependencies, BackendError, BackendErrorCode, DictationContext,
@@ -149,7 +147,6 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        // Only a unique fixture-owned directory, never the application's data root.
         if self
             .root
             .file_name()
@@ -177,7 +174,6 @@ async fn actual_core_session_is_bound_before_synchronous_engine_authorization() 
         assert_eq!(f.registry.identity(id).unwrap().admission_id, f.admission);
         assert_eq!(f.starts.load(Ordering::SeqCst), 1);
         f.backend.cancel_dictation(Some(id)).await.unwrap();
-        // Test engine owns no native resources; do not infer this from a real Core terminal event.
         f.registry
             .settle_start_without_native_capture(f.admission, id)
             .unwrap();

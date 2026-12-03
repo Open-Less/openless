@@ -1,10 +1,6 @@
-//! Admission for an independently tracked insertion, never text/length matching.
-
 use super::{minimal_edit, EditPair};
 
-/// Bounded snapshot evidence from ordinary native controls. This is deliberately
-/// separate from trusted owner revisions: AX notifications are not edit spans.
-/// The host supplies consecutive keyboard/notification samples of the SAME owner.
+/// Bounded snapshot evidence from consecutive samples of one native control.
 pub struct SnapshotObservation {
     original: String,
     previous: Vec<u16>,
@@ -27,8 +23,6 @@ impl SnapshotObservation {
 
     pub fn sample(&mut self, field: &str, selection: (usize, usize), sequence: u64) -> Option<EditPair> {
         if !self.valid { return None; }
-        // Duplicate/no-change notifications and skipped keyboard events are a
-        // discontinuity; a later equal value cannot resurrect this observation.
         self.valid = false;
         if Some(sequence) != self.sequence.checked_add(1) { return None; }
         let next: Vec<u16> = field.encode_utf16().collect();
@@ -54,9 +48,7 @@ impl SnapshotObservation {
     pub fn original(&self) -> &str { &self.original }
 }
 
-/// Host-local identity of one frozen owner and one successful delivery in one
-/// recording. Not IPC/model/history data. A future trusted editor adapter must
-/// obtain these identities from its owner, not from the document's contents.
+/// Host-local identity of a frozen owner and one delivered insertion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnedRangeIdentity {
     pub session_id: crate::SessionId,
@@ -64,9 +56,7 @@ pub struct OwnedRangeIdentity {
     pub insertion_id: uuid::Uuid,
 }
 
-/// Exact edit-span callback from that owner. Every edit revision must arrive,
-/// including edits outside the insertion (which invalidate this observation).
-/// AXValueChanged, field length, caret and matching text cannot supply this.
+/// Exact edit-span revision callback from a trusted editor owner.
 pub struct OwnedRangeChange {
     pub identity: OwnedRangeIdentity,
     pub revision: u64,
@@ -77,9 +67,7 @@ pub struct OwnedRangeChange {
     pub total_after: usize,
 }
 
-/// The same trusted owner must attest the revision AND selection under which
-/// the bounded read runs. The read closure must revalidate that revision before
-/// returning. Ordinary AX/UIA snapshots cannot manufacture this evidence.
+/// Attested owner revision and UTF-16 selection range for a bounded read.
 pub struct OwnedRangeRevision {
     pub identity: OwnedRangeIdentity,
     pub revision: u64,
@@ -101,8 +89,6 @@ pub struct RangeObservation {
 impl RangeObservation {
     pub const MAX_INSERTION_UTF16: usize = 16_384;
 
-    /// Only a successful delivery receipt from the trusted owner can establish
-    /// revision zero. This alone does not authorize any subsequent text read.
     pub fn delivered(
         identity: OwnedRangeIdentity,
         start: usize,
@@ -161,9 +147,7 @@ impl RangeObservation {
         true
     }
 
-    /// Shared native-entry/sampling gate. Missing evidence permanently rejects
-    /// even a single equal-length batch; a restored length cannot revive it.
-    /// Coordinates and text equality are never a substitute for continuity.
+    /// Validates revision continuity and rejects out-of-range edits.
     pub fn admit_revision(
         &mut self,
         evidence: Option<OwnedRangeRevision>,
@@ -193,9 +177,7 @@ impl RangeObservation {
         self.valid = false;
     }
 
-    /// Admission precedes ALL subsequent body reads. The only readable range
-    /// is the independently tracked insertion, in native UTF-16 coordinates.
-    /// This is a contract for a future trusted adapter, not AX/UIA support.
+    /// Reads the tracked insertion range in native UTF-16 coordinates after admission.
     pub fn sample_revision(
         &mut self,
         evidence: Option<OwnedRangeRevision>,
@@ -232,7 +214,6 @@ mod tests {
         assert_eq!(edit.source, "");
         assert_eq!(edit.target, "e");
         assert!(proof.is_valid());
-        // Equal total length never establishes range: an outside change ends it.
         assert!(proof.sample("HEAd 请使用 codex 完成任务 TAIL", (14, 0), 12).is_none());
         assert!(!proof.is_valid());
         assert!(proof.sample("HEAD 请使用 codx 完成任务 TAIL", (13, 0), 13).is_none());
@@ -256,7 +237,6 @@ mod tests {
 
     #[test]
     fn trusted_owner_delete_then_type_and_multiple_corrections_contract() {
-        // Synthetic trusted editor callbacks, NOT evidence of native AX support.
         let identity = identity();
         let original = "请使用 codx 完成任务";
         let mut range = RangeObservation::delivered(identity, 10, original.into(), 40).unwrap();

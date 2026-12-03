@@ -11,16 +11,10 @@ use crate::persistence::{atomic_write, persistence_error};
 use crate::shared_types::LEARNED_VOCAB_NOTE;
 use crate::types::{DictionaryEntry, VocabPreset, VocabPresetStore};
 
-/// Number of recently added manual entries that are guaranteed ASR hotword
-/// seats before hit-count ranking is applied.
+/// Number of newest manual entries guaranteed ASR hotword seats before hit-count ranking.
 pub(crate) const FRESH_VOCAB_SEATS: usize = 5;
 
-/// Order enabled vocabulary entries for ASR hotword biasing.
-///
-/// The persisted dictionary keeps the newest manual entries first. Reserve a
-/// bounded number of those entries, rank the remainder by hit count, then
-/// collapse case variants while keeping the highest-hit spelling at the first
-/// position. This is a pure Core rule shared by every host.
+/// Orders enabled vocabulary entries for ASR hotword biasing (recent manual seats, then hit count).
 pub(crate) fn prioritize_vocabulary_for_asr(entries: Vec<DictionaryEntry>) -> Vec<String> {
     let mut fresh_manual = Vec::with_capacity(FRESH_VOCAB_SEATS.min(entries.len()));
     let mut ranked = Vec::with_capacity(entries.len());
@@ -157,14 +151,12 @@ impl DictionaryStore {
         crate::persistence::atomic_write_for_sync(&self.path, &bytes, permit)
     }
 
-    /// Cloud restore locks every participating store before preparing or replacing any file.
     pub(crate) fn cloud_sync_access(
         &self,
     ) -> Result<(std::sync::MutexGuard<'_, ()>, &Path), BackendError> {
         Ok((self.lock_store()?, &self.path))
     }
 
-    /// Manual entries are intentionally inserted at the front.
     pub fn add(
         &self,
         phrase: String,
@@ -253,8 +245,6 @@ impl DictionaryStore {
         )
     }
 
-    /// Rename an entry in place so its id / hits / enabled state survive the edit.
-    /// Empty phrases and phrases colliding with another entry are rejected.
     pub fn update_phrase(&self, id: &str, phrase: String) -> Result<(), BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
             &self.path,
@@ -435,7 +425,6 @@ pub(crate) fn write_vocab_group(
     mutate_vocab_presets(data_dir, |store| {
         let current = store.custom.iter_mut().find(|group| group.id == draft.id);
         match (current, expected) {
-            // A retry can arrive after the previous attempt replaced the file.
             (Some(current), _) if *current == draft => Ok((draft, false)),
             (Some(current), Some(expected)) if *current == expected => {
                 *current = draft.clone();

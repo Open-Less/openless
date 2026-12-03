@@ -1,6 +1,3 @@
-//! iOS-private confirmation metadata; Core remains the sole vocabulary owner.
-//! No legacy source/note value is evidence of consent. This local scope cannot
-//! be uploaded as an authenticated account or used to enable remote sync.
 use openless_core::types::DictionaryEntry;
 use openless_core::{BackendError, BackendErrorCode, OpenLessBackend};
 use serde::{Deserialize, Serialize};
@@ -69,7 +66,6 @@ fn bounded(phrase: &str) -> bool {
         && !phrase.chars().any(char::is_control)
 }
 fn fingerprint(entry: &DictionaryEntry) -> String {
-    // Include creation identity to reject ID reuse, but not mutable usage hits.
     let bytes =
         serde_json::to_vec(&(&entry.id, &entry.phrase, &entry.created_at, entry.enabled)).unwrap();
     format!("{:x}", Sha256::digest(bytes))
@@ -170,9 +166,6 @@ impl Ledger {
     }
 }
 
-/// Parent must call this BEFORE every rename, enable/disable or removal. A failed
-/// invalidation aborts the Core mutation. Rename-back cannot revive old consent.
-/// Serialize with execute and Core mutations on Host's control admission gate.
 pub(crate) fn invalidate_entry(directory: &Path, id: &str) -> Result<(), BackendError> {
     let mut ledger = Ledger::load(directory)?;
     ledger.records.remove(id);
@@ -180,11 +173,6 @@ pub(crate) fn invalidate_entry(directory: &Path, id: &str) -> Result<(), Backend
     ledger.save(directory)
 }
 
-/// Only the parent AddVocabulary/UpdateVocabulary control branches may use
-/// this after their explicit user mutation. Do not call from list/refresh/sync.
-/// Core may already be changed if this returns an error; retry requires explicit
-/// confirmation rather than rollback or inferred consent. False means saved
-/// Core content is outside this bounded enabled projection (not a CRUD error).
 pub(crate) fn confirm_explicit_edit(
     backend: &OpenLessBackend,
     directory: &Path,
@@ -205,8 +193,6 @@ pub(crate) fn confirm_explicit_edit(
     Ok(true)
 }
 
-/// Main-App only, under Host control admission. No keyboard may call Core or
-/// directly write the private metadata file. Missing/corrupt metadata fails closed.
 pub(crate) fn execute(
     backend: &OpenLessBackend,
     directory: &Path,
@@ -274,9 +260,6 @@ pub(crate) fn execute(
             {
                 return Err(failure("vocabulary_proposal_duplicate_or_invalid"));
             }
-            // Core owns expiry checks and acceptance. If metadata persistence
-            // fails after this mutation, the new row stays UNCONFIRMED. Recovery
-            // is an explicit confirmEntry, never inference from the learned note.
             backend
                 .accept_pending_correction(&id)?
                 .ok_or_else(|| failure("vocabulary_proposal_expired"))?;

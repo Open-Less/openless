@@ -6,8 +6,6 @@
 NSString *OLKeyboardHostBundleIdentifier(UIInputViewController *controller) {
   if (!NSThread.isMainThread || !controller.isViewLoaded || !controller.view.window) return nil;
   @try {
-    // Probe the attached extension parent and validate the optional getter's
-    // ABI. A missing getter falls through to the request-scoped host query.
     SEL selector = NSSelectorFromString(@"_hostBundleID");
     UIViewController *candidate = controller;
     for (NSUInteger depth = 0; candidate && depth < 4; depth++, candidate = candidate.parentViewController) {
@@ -33,8 +31,6 @@ NSString *OLKeyboardHostBundleIdentifier(UIInputViewController *controller) {
   return nil;
 }
 
-// Runtime hooks require matching signatures. Query generations prevent a
-// delayed callback from resolving a replacement keyboard's destination.
 static os_unfair_lock OLHostLock = OS_UNFAIR_LOCK_INIT;
 static uint64_t OLHostGeneration;
 static uint64_t OLHostActiveQueryID;
@@ -106,7 +102,6 @@ static BOOL OLHostHandledMethodMatches(Method method) {
 }
 
 static void OLHostLogConnectionMethods(Class client) {
-  // Metadata only: do not invoke connection/reset methods to force a callback.
   for (NSUInteger kind = 0; kind < 2; kind++) {
     Class inspected = kind == 0 ? client : object_getClass(client);
     unsigned int count = 0;
@@ -126,9 +121,6 @@ static BOOL OLHostQueryIsAttached(OLKeyboardHostQuery *query) {
   @try {
     UIInputViewController *controller = query.controller;
     UIWindow *window = query.window;
-    // Remote keyboard windows do not necessarily mirror their host scene's
-    // activation/visibility/geometry. The caller owns viewDidAppear/disappear
-    // cancellation; bind this query to the same attached view and document.
     if (!controller || !window || !controller.isViewLoaded || controller.view.window != window) return NO;
     NSUUID *identifier = controller.textDocumentProxy.documentIdentifier;
     return [identifier isKindOfClass:NSUUID.class] && [identifier isEqual:query.documentIdentifier];
@@ -170,8 +162,6 @@ static BOOL OLHostPing(void) {
     if (!OLHostMethodMatches(class_getClassMethod(clientClass, shared), @encode(id), 0)) return NO;
     id client = ((id (*)(id, SEL))objc_msgSend)(clientClass, shared);
     if (!client || !OLHostMethodMatches(class_getInstanceMethod(object_getClass(client), check), @encode(void), 0)) return NO;
-    // Observed iOS 27 runtime: -stopConnection v16@0:8. Reconnect for
-    // each observation so checkConnection cannot reuse an old destination.
     SEL stop = NSSelectorFromString(@"stopConnection");
     if (!OLHostMethodMatches(class_getInstanceMethod(object_getClass(client), stop), @encode(void), 0)) return NO;
     ((void (*)(id, SEL))objc_msgSend)(client, stop);
@@ -190,15 +180,10 @@ static void OLHostObserve(uint64_t queryID, uint64_t generation, NSString *bundl
     OLHostFinish(query, nil);
     return;
   }
-  // stopConnection/checkConnection can first report a destination being
-  // cleared. That is not a completed source lookup; wait for the new host
-  // event within the existing deadline. Still require two matching hosts.
   if (!bundle) return;
   if (query.phase == 0) {
     query.firstBundle = bundle;
     query.phase = 1;
-    // Exclude every event already captured, including callbacks waiting on the
-    // main queue. Require another event after a distinct second ping.
     dispatch_async(dispatch_get_main_queue(), ^{
       if (OLHostQuery != query) return;
       if (!OLHostQueryIsAttached(query)) { query.finishReason = @"detached-before-second-ping"; OLHostFinish(query, nil); return; }
@@ -209,8 +194,6 @@ static void OLHostObserve(uint64_t queryID, uint64_t generation, NSString *bundl
       if (!OLHostPing()) { query.finishReason = @"second-ping-unavailable"; OLHostFinish(query, nil); }
     });
   } else if (![query.firstBundle isEqualToString:bundle]) {
-    // A destination change during the gap between pings also invalidates the
-    // request; never wait for it to change back to the first observation.
     query.finishReason = @"observed-different-host"; OLHostFinish(query, nil);
   } else if (query.phase == 2) {
     query.finishReason = @"two-fresh-matching-observations";
@@ -237,7 +220,6 @@ static void OLHostCaptureObservation(id change, SEL selector) {
 }
 
 static void OLHostChanged(id object, SEL selector, id change, id completion) {
-  // Always preserve UIKit's original callback, including its completion block.
   if (OLHostOriginalChanged) {
     ((void (*)(id, SEL, id, id))OLHostOriginalChanged)(object, selector, change, completion);
   }
@@ -245,8 +227,6 @@ static void OLHostChanged(id object, SEL selector, id change, id completion) {
 }
 
 static BOOL OLHostHandled(id object, SEL selector, id change, BOOL snapshot, BOOL local) {
-  // iOS 27's observed direct dispatch bypasses queue_keyboardChanged:. Its
-  // scalar parameters must match the runtime ABI before this hook is installed.
   BOOL result = NO;
   if (OLHostOriginalHandled) {
     result = ((BOOL (*)(id, SEL, id, BOOL, BOOL))OLHostOriginalHandled)(object, selector, change, snapshot, local);
@@ -283,8 +263,6 @@ static BOOL OLHostInstallHooks(void) {
         || !OLHostMethodMatches(shared, @encode(id), 0)
         || !OLHostMethodMatches(check, @encode(void), 0)) return NO;
     OLHostOriginalEnabled = method_getImplementation(enabled);
-    // Observe one dispatch layer. Hooking both could count the same change
-    // twice when queue_keyboardChanged: eventually calls the handled method.
     OLHostOriginalChanged = canHookChanged && !canHookHandled ? method_getImplementation(changed) : NULL;
     OLHostOriginalHandled = canHookHandled ? method_getImplementation(handled) : NULL;
     if (!OLHostOriginalEnabled || (!OLHostOriginalChanged && !OLHostOriginalHandled)) return NO;
@@ -300,8 +278,6 @@ static BOOL OLHostInstallHooks(void) {
 
 static void OLHostBeginQuery(UIInputViewController *controller,
                              void (^completion)(NSString * _Nullable)) {
-  // A replacement owns the slot before the previous completion runs, so a
-  // completion that itself starts a query cannot be overwritten afterward.
   OLKeyboardHostQuery *previous = OLHostQuery;
   OLKeyboardHostQuery *query = [OLKeyboardHostQuery new];
   query.controller = controller;

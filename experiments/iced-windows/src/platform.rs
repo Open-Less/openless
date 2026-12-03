@@ -64,8 +64,6 @@ pub fn capture() -> Option<Target> {
     }
 }
 
-/// Never restore focus or overwrite the clipboard. SendInput acceptance does not
-/// prove that a particular editor consumed the text; the harness checks that too.
 pub fn insert(target: Target, text: &str) -> Result<(), String> {
     if capture() != Some(target) {
         return Err("Target changed; result kept in history / 目标已改变，结果保留在历史中".into());

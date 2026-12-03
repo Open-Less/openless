@@ -64,8 +64,6 @@ def fetch(name, url):
         if sys.version_info >= (3, 12):
             tar.extractall(unpack, filter='data')
         else:
-            # Python 3.11 and older do not support TarFile's data filter. Reject
-            # traversal and link entries before extracting with the legacy API.
             root = os.path.realpath(unpack)
             for member in tar.getmembers():
                 target = os.path.realpath(os.path.join(root, member.name))
@@ -90,7 +88,6 @@ def run(*args):
     subprocess.run([str(x) for x in args], check=True)
 
 def build_prediction_data(src, boost, rime_build, data):
-    # The upstream DB builder is a host executable, not a target binary.
     root = CACHE / 'build-predict-host'
     root.mkdir(exist_ok=True)
     executable = root / ('build_predict.exe' if os.name == 'nt' else 'build_predict')
@@ -103,8 +100,6 @@ def build_prediction_data(src, boost, rime_build, data):
         predict / 'tools/build_predict.cc', predict / 'src/predict_db.cc',
         rime / 'src/rime/dict/mapped_file.cc', rime / 'src/rime/dict/string_table.cc',
         *sorted((marisa / 'lib').rglob('*.cc')), '-o', executable)
-    # Use the same simplified corpus as the mobile schemas. Limit the
-    # secondary ranking index to common phrases, not the entire dictionary.
     counts = {}
     with (src['ice'] / 'cn_dicts/base.dict.yaml').open(encoding='utf-8') as corpus:
         for line in corpus:
@@ -133,7 +128,6 @@ def build_prediction_data(src, boost, rime_build, data):
     shutil.copy2(temporary, data / 'predict.db')
     shutil.copy2(predict / 'LICENSE', data / 'librime-predict-LICENSE')
 
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('platform', choices=['harmony', 'android'])
@@ -161,8 +155,6 @@ def main():
         boost_future = pool.submit(fetch, 'boost-1.85.0', 'https://archives.boost.io/release/1.85.0/source/boost_1_85_0.tar.bz2')
         src = {name: future.result() for name, future in futures.items()}
         boost = boost_future.result()
-    # OHOS, like Android, has no pthread cancellation API. Keep atomic
-    # shared_ptr synchronization; skip only cancellation around nanosleep.
     compatibility = boost / 'boost/core/detail/sp_thread_sleep.hpp'
     code = compatibility.read_text()
     if '&& !defined(__OHOS__)' not in code:
@@ -228,7 +220,6 @@ def main():
         for filename in ['LICENSE', 'LICENSE.txt', 'COPYING']:
             if (src[name] / filename).exists():
                 shutil.copy2(src[name] / filename, data / (name + '-' + filename))
-    # The bundled stroke dictionary is already attributed by this repository.
     shutil.copy2(APP / 'third_party/rime-stroke/stroke.dict.yaml', data / 'stroke.dict.yaml')
     (data / 'stroke.schema.yaml').write_text(
         'schema:\n  schema_id: stroke\n  name: 笔画\n'
@@ -248,8 +239,6 @@ def main():
         '  menu/page_size: 8\n',
         encoding='utf-8',
     )
-    # Native Rime dictionary/spelling from upstream Ice. Lua utility processors
-    # are not required for its dictionaries and are intentionally not advertised.
     ice = src['ice']
     notice = '# OpenLess modification (2026-10-17): flattened import names for mobile assets.\n'
     dictionary = notice + (ice / 'rime_ice.dict.yaml').read_text()
@@ -260,9 +249,7 @@ def main():
         content = content.replace('name: cn_dicts/' + table, 'name: ice_' + table, 1)
         (data / ('ice_' + table + '.dict.yaml')).write_text(notice + content)
     (data / 'rime_ice.dict.yaml').write_text(dictionary)
-    # English (melt_eng) ships inside rime-ice: schema + dict + en_dicts.
     shutil.copy2(ice / 'melt_eng.schema.yaml', data / 'melt_eng.schema.yaml')
-    # Mobile asset extraction and public-update snapshots copy flat files only.
     melt = (ice / 'melt_eng.dict.yaml').read_text(encoding='utf-8').replace('en_dicts/', 'melt_')
     (data / 'melt_eng.dict.yaml').write_text(melt, encoding='utf-8')
     for path in (ice / 'en_dicts').glob('*.dict.yaml'):
@@ -284,8 +271,6 @@ def main():
     base_schema = base_schema.replace('\ntranslator:\n', '\ntranslator:\n  enable_word_completion: true\n')
     base_schema = base_schema.replace('  segmentors:', '  filters: [uniquifier]\n  segmentors:')
     (data / 'openless-data-version.txt').write_text('ice-da1fbe60-v1\n')
-    # Both platforms share the same user dictionary and stock Rime learning.
-    # No platform-specific frequency overlay competes with native ranking.
     learning = base_schema.replace('schema_id: pinyin_simp', 'schema_id: openless_pinyin_learning')
     learning = learning.replace('\ntranslator:\n', '\ntranslator:\n  enable_user_dict: true\n  user_dict: pinyin_simp\n  enable_sentence: true\n  enable_completion: true\n')
     (data / 'openless_pinyin_learning.schema.yaml').write_text(learning)
@@ -308,9 +293,6 @@ def main():
     print('Rime prefix: ' + str(prefix), flush=True)
     print('Rime data: ' + str(data), flush=True)
     if opts.platform == 'android':
-        # The bridge source lives in this checkout, unlike shared dependency
-        # sources. A CMake binary directory cannot be reused by another clone;
-        # namespace it without deleting other checkouts' build caches.
         checkout_key = hashlib.sha256(str(APP).encode('utf-8')).hexdigest()[:12]
         bridge = root / ('build-bridge-' + checkout_key)
         run(cmake, '-S', APP / 'mobile-ime', '-B', bridge, *common,

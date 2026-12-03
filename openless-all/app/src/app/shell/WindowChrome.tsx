@@ -16,12 +16,9 @@ interface WindowChromeProps {
 }
 
 export function WindowChrome({ os = 'mac', mobile, children, height = 800 }: WindowChromeProps) {
-  // Windows: with decorations:true the shell draws no radius/border/shadow/titlebar,
-  // avoiding overlap with the native window.
   const shellRadius =
     os === 'mac' ? 0 : os === 'win' || os === 'android' || os === 'harmony' ? 0 : 14;
   const consoleRadius = os === 'mac' ? 20 : os === 'win' ? WIN_CONSOLE_RADIUS : 0;
-  // The compact shell puts live controls in the strip reserved for desktop window drag.
   const hasMacDragStrip = os === 'mac' && !mobile;
   const titlebarHeight = hasMacDragStrip ? MAC_TITLEBAR_HEIGHT : 0;
 
@@ -40,8 +37,6 @@ export function WindowChrome({ os = 'mac', mobile, children, height = 800 }: Win
           position: 'relative',
           isolation: 'isolate',
           borderRadius: 'var(--ol-window-shell-radius)',
-          // The shell fills the whole window, so a CSS shadow lands outside the viewport and
-          // is clipped; macOS/Windows draw the real window shadow natively.
           boxShadow: os === 'win' || os === 'mac' ? 'none' : 'var(--ol-shadow-xl)',
           overflow: 'hidden',
           display: 'flex',
@@ -49,7 +44,6 @@ export function WindowChrome({ os = 'mac', mobile, children, height = 800 }: Win
           border:
             os === 'win' ? 'none' : os === 'mac' ? 'none' : '0.5px solid var(--ol-window-border)',
           background: useSolidSurface ? 'var(--ol-surface)' : 'var(--ol-window-bg)',
-          // The main window is opaque; backdrop blur would only add a compositing layer.
           backdropFilter: 'none',
           WebkitBackdropFilter: 'none',
           animation:
@@ -70,7 +64,6 @@ export function WindowChrome({ os = 'mac', mobile, children, height = 800 }: Win
               right: 0,
               height: titlebarHeight,
               pointerEvents: 'auto',
-              // Dragging uses unscaled native coordinates above the settings workspace.
               zIndex: 100,
             }}
           />

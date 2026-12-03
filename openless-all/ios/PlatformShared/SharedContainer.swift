@@ -41,8 +41,6 @@ enum SharedContainer {
   static func post(_ name: String) { notify_post(name) }
 }
 
-/// The notify dispatch callback and cancellation are serialized on the main
-/// queue; no unmanaged Swift pointer is handed to a cross-thread C callback.
 final class MailboxObserver {
   private var token: Int32 = 0
   init(name: String, action: @escaping @MainActor @Sendable () -> Void) {

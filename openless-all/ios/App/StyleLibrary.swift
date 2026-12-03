@@ -14,9 +14,7 @@ final class StyleLibrary: ObservableObject {
   @Published private(set) var activityBusy = false
   @Published private(set) var canCancelRead = false
   @Published private(set) var notice: String?
-  /// Style whose activation is in flight. Feedback stays on that card only (no global busy UI).
   @Published private(set) var activatingStyleID: String?
-  /// A refresh with no visible operation row (tab re-entry, pull to refresh, config change).
   @Published private(set) var silentReading = false
   @Published var error: String?
   @Published var pendingImport: URL?
@@ -24,13 +22,10 @@ final class StyleLibrary: ObservableObject {
   private var connectionID = UUID()
   private var discardRead = false
   var ready: Bool { request != nil }
-  /// Visible busy state (dims/disables controls). Card activation and silent refreshes deliberately
-  /// do not enter it, so they cannot flash the page; `inFlight` still serialises them in code.
   var blocked: Bool { !ready || activityBusy || operation != nil }
   private var inFlight: Bool { activatingStyleID != nil || silentReading }
 
   init(core: CoreBridge?) { connect(core) }
-  // Narrow transport seam for model tests; production always uses CoreBridge.
   init(request: @escaping Request) { self.request = request }
   func connect(_ core: CoreBridge?) {
     connectionID = UUID()
@@ -78,7 +73,6 @@ final class StyleLibrary: ObservableObject {
     let languages: StyleTranslationConfiguration = try await call(["action": "translationConfiguration"], id: id)
     snapshot = library; capabilities = capability; translation = languages
   }
-  /// `silent` keeps the page visually still: no operation row, no dimmed cards.
   func load(silent: Bool = false) async {
     guard let id = begin("正在载入…", read: true, silent: silent) else { return }
     defer { finish(id) }
@@ -121,7 +115,6 @@ final class StyleLibrary: ObservableObject {
   private func mutate(_ action: [String: Any], localStyleID: String? = nil) async {
     let token: UUID
     if let localStyleID {
-      // Local feedback: no `operation`/`notice`, so no page-level progress row is inserted.
       guard !blocked, !inFlight else { return }
       error = nil; discardRead = false
       activatingStyleID = localStyleID; token = connectionID
@@ -137,7 +130,6 @@ final class StyleLibrary: ObservableObject {
       struct Response: Decodable {}
       let _: Response = try await call(action, id: id)
       if localStyleID == nil { notice = "已保存" }
-      // Reconciliation (including Core's non-raw removal fallback) is authoritative.
       do { try await readLocal(id) }
       catch {
         capture(error, id: id)

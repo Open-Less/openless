@@ -1,6 +1,3 @@
-//! App-private, bounded WAV archives implementing Core's recording lifecycle.
-//! Native PCM arrives on the capture delivery worker, never on the audio tap.
-//! Core retains failed ASR and discards successful/cancelled ordinary recordings.
 use super::*;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -42,8 +39,6 @@ pub(super) fn header(bytes: u32) -> Vec<u8> {
     data
 }
 
-/// Reject aliases in every ancestor, not just the final filename. All callers
-/// supply the main App's private recordings directory, never an App Group root.
 pub(super) fn prepare_directory(directory: &Path) -> Result<(), BackendError> {
     if !directory.is_absolute() {
         return Err(storage_error());
@@ -92,9 +87,6 @@ pub(super) fn regular_metadata(path: &Path) -> Result<std::fs::Metadata, Backend
     Ok(metadata)
 }
 
-/// Check the opened inode too, so replacing a checked leaf with an alias cannot
-/// cause us to read/write the alias target. Directory mutation is serialized by
-/// the Host idle gate; the directory itself is private to this App process.
 pub(super) fn open_regular(path: &Path, write: bool) -> Result<File, BackendError> {
     let before = regular_metadata(path)?;
     let file = OpenOptions::new()
@@ -110,8 +102,6 @@ pub(super) fn open_regular(path: &Path, write: bool) -> Result<File, BackendErro
     Ok(file)
 }
 
-/// Only our exact PCM format is accepted. Recovery may repair stale length
-/// words after a chunk write, but never interprets arbitrary RIFF chunks/codecs.
 pub(super) fn open_wav(path: &Path, repair: bool) -> Result<(File, u32), BackendError> {
     let mut file = open_regular(path, repair)?;
     let len = file.metadata().map_err(|_| storage_error())?.len();
@@ -150,8 +140,6 @@ pub(super) fn open_wav(path: &Path, repair: bool) -> Result<(File, u32), Backend
 impl WavArchive {
     pub(super) fn create(directory: &Path, id: SessionId) -> Result<Arc<Self>, BackendError> {
         prepare_directory(directory)?;
-        // This is not proof that Core persisted its draft. An unlinked capture
-        // is quarantined, never treated as deleted history on the next launch.
         super::recording_maintenance::begin_capture(directory, &id.to_string())?;
         let path = directory.join(format!("{id}.wav"));
         let mut options = OpenOptions::new();
@@ -212,8 +200,6 @@ impl WavArchive {
                 state.bytes = 0;
                 let _ = std::fs::remove_file(&self.path);
             }
-            // An I/O failure can leave previously valid PCM on disk. Stop
-            // appending but preserve it for bounded startup validation/repair.
         }
     }
     pub(super) fn finish(&self) {
@@ -224,7 +210,6 @@ impl WavArchive {
             if state.bytes == 0 {
                 let _ = std::fs::remove_file(&self.path);
             } else {
-                // A failed flush is not permission to destroy recoverable PCM.
                 let _ = file.sync_all();
             }
         }

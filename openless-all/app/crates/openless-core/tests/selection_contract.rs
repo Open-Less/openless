@@ -300,8 +300,6 @@ async fn completed_selection_history_survives_a_concurrent_new_capture() {
         SelectionPhase::Completed
     );
 
-    // Pause A at its public Completed event. B can publish its new state before
-    // A's history write; the history must use A's frozen text and metadata.
     let starting = std::thread::spawn({
         let selection = selection.clone();
         move || {
@@ -722,10 +720,6 @@ async fn transient_platform_failure_keeps_the_preview_retryable() {
         .await
         .expect_err("platform failure must be returned");
 
-    // Transient platform error (focus-restore / target recheck flakiness):
-    // the error is returned, the preview window stays, and the session
-    // returns to Preview for a direct retry — never hide the window and
-    // leave the user with a click that appears to do nothing.
     assert_eq!(error.code, BackendErrorCode::Platform);
     assert_eq!(runtime.cancel_count(), 0);
     assert_eq!(host.actions(), vec![HostAction::ShowSelectionPreview]);
@@ -740,7 +734,6 @@ async fn transient_platform_failure_keeps_the_preview_retryable() {
         SelectionPhase::Preview
     );
 
-    // The retry must complete once the target is available again.
     runtime.release_apply_error();
     backend
         .services()
@@ -765,8 +758,6 @@ async fn transient_platform_failure_keeps_the_preview_retryable() {
 
 #[tokio::test]
 async fn stale_preview_apply_settles_the_session_and_hides_the_preview() {
-    // apply 报「目标已失效」类错误（Cancelled 语义）时 session 必须结算，
-    // 预览隐藏、不允许无限重试一个已经不存在的目标。
     let runtime =
         RecordingSelectionRuntime::new("source text").with_apply_error(BackendError::new(
             BackendErrorCode::Cancelled,

@@ -1,7 +1,5 @@
 import Foundation
 
-/// One explicit recording gesture, independent of the keyboard view's lifetime.
-/// A busy, live host is never evidence that it needs to open in the foreground.
 public struct KeyboardStartHandshake: Sendable {
   public static let probeTimeout: TimeInterval = 1.2
   public enum Action: Equatable, Sendable {
@@ -29,8 +27,6 @@ public struct KeyboardStartHandshake: Sendable {
     guard uptime < deadline else { return finish(.expired) }
     guard snapshot.isFresh(at: date) else {
       if let probeDeadline, uptime < probeDeadline { return .awaitResponse(probeDeadline - uptime) }
-      // Darwin notifications do not wake a suspended process. Re-sending the
-      // same probe three times only delayed the necessary foreground handoff.
       guard probeCount < 1 else { return finish(.openHost) }
       probeCount += 1
       probeDeadline = uptime + Self.probeTimeout
@@ -44,8 +40,6 @@ public struct KeyboardStartHandshake: Sendable {
     if let capabilities = snapshot.capabilities, capabilities.isValid, !capabilities.allows(intent) {
       return finish(.unavailable)
     }
-    // Processing, cancellation cleanup and configuration changes may all keep
-    // canStart false while the independent background session remains usable.
     if snapshot.phase.isBusy || snapshot.backgroundRecovering == true { return .waitForHost }
     guard snapshot.inForeground || snapshot.backgroundReady else { return finish(.openHost) }
     guard snapshot.canStart, let capabilities = snapshot.capabilities, capabilities.isValid else {

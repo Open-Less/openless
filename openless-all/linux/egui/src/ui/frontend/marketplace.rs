@@ -5,19 +5,12 @@ use super::layout;
 use super::theme;
 use super::view_model::{FrontendAction, FrontendViewModel, MarketplaceSort};
 
-/// Every marketplace tile has the same height so rows line up.
 const MARKETPLACE_TILE_HEIGHT: f32 = 176.0;
 
-/// GitHub device-flow dialog. Tauri's modal is `min(440px, 100%)`; the egui
-/// card keeps the reference's left edge and extends 30px further right so the
-/// browser hint and the授权 status row are not cramped.
 const OAUTH_CARD_WIDTH: f32 = 470.0;
 const OAUTH_CARD_SHIFT_X: f32 = 15.0;
-/// Title size matches the Tauri heading (16px) rather than the 15px body step.
 const OAUTH_TITLE_SIZE: f32 = 16.0;
-/// Tauri's dialog close button is a fixed 28×28 tile.
 const OAUTH_CLOSE_SIZE: f32 = 28.0;
-/// `--ol-font-mono` at 22px, matching the Tauri `userCode` span.
 const CODE_TEXT_SIZE: f32 = 22.0;
 const CODE_COPY_GAP: f32 = 10.0;
 
@@ -40,8 +33,6 @@ fn my_packs_button(ui: &mut egui::Ui, rect: egui::Rect, label: &str) -> egui::Re
         egui::vec2(18.0, 18.0),
     );
     painter.rect_filled(badge, egui::CornerRadius::same(9), theme::SURFACE_2);
-    // No verified account identity is exposed by the Linux view model yet;
-    // Tauri shows '?' in this exact badge when not signed in.
     painter.text(
         badge.center(),
         egui::Align2::CENTER_CENTER,
@@ -67,13 +58,7 @@ fn my_packs_button(ui: &mut egui::Ui, rect: egui::Rect, label: &str) -> egui::Re
     response
 }
 
-/// A hand-painted `×` control.
-///
-/// Tauri gives both close buttons an explicit `width`/`height`; a stock
-/// `egui::Button` instead takes its size from the active font's metrics *and*
-/// from egui's per-state padding (`button_padding + expansion -
-/// bg_stroke.width`), so it visibly resized under the pointer. Painting into a
-/// fixed rect removes that entire class of jitter.
+/// Paint a fixed-rect `×` close button.
 fn close_control(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -112,8 +97,6 @@ fn close_control(
     response
 }
 
-/// Render the marketplace page. All data comes from the view model; this
-/// function is pure rendering — it reads from `vm` and pushes actions.
 pub fn marketplace_page(
     ui: &mut egui::Ui,
     vm: &mut FrontendViewModel,
@@ -133,7 +116,6 @@ pub fn marketplace_page(
         Some(tr_l10n(lang, "marketplace.desc")),
     );
     let mine = tr_l10n(lang, "marketplace.my_packs_button_label");
-    // Tauri keeps the '?' avatar *inside* the My Publications button.
     let mine_width = layout::text_width(ui, mine, 12.0) + 12.0 * 2.0 + 18.0 + 8.0;
     let refresh = tr_l10n(lang, "marketplace.refresh_btn");
     let refresh_width = layout::text_width(ui, refresh, 12.5) + 34.0;
@@ -164,7 +146,6 @@ pub fn marketplace_page(
     }
     ui.add_space(14.0);
 
-    // Search + sort
     ui.horizontal(|ui| {
         let search_width = (ui.available_width() - 250.0).max(180.0);
         egui::Frame::new()
@@ -187,9 +168,6 @@ pub fn marketplace_page(
                         ],
                         icon_stroke,
                     );
-                    // Bind the view-model field itself: a local clone loses every
-                    // keystroke on the next frame (the host never echoed it back),
-                    // so the search box looked like it ignored typing.
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut vm.marketplace_query)
                             .id(egui::Id::unique("openless-marketplace-search"))
@@ -240,7 +218,6 @@ pub fn marketplace_page(
     });
     ui.add_space(16.0);
 
-    // Notice
     if let Some(notice) = &vm.marketplace_notice {
         egui::Frame::new()
             .fill(theme::BLUE_SOFT)
@@ -284,7 +261,6 @@ pub fn marketplace_page(
         return;
     }
 
-    // 「我赞过的」 is a client-side filter over the signed-in user's like list.
     let liked_only = vm.marketplace_sort == MarketplaceSort::Liked;
     let visible: Vec<usize> = vm
         .marketplace_packs
@@ -327,8 +303,6 @@ pub fn marketplace_page(
                 });
             });
     } else {
-        // Fixed-size tiles, three per row on a wide window: every card is the
-        // same height so the grid stays aligned regardless of description length.
         let columns = if ui.available_width() >= 900.0 {
             3
         } else if ui.available_width() >= 600.0 {
@@ -362,7 +336,6 @@ pub fn marketplace_page(
         marketplace_mine(ui.ctx(), vm, body_rect, actions);
     }
 
-    // Detail modal
     if let Some(index) = vm.marketplace_selected {
         if let Some(pack) = vm.marketplace_packs.get(index) {
             marketplace_detail(ui.ctx(), vm, pack, index, body_rect, actions);
@@ -418,7 +391,6 @@ fn marketplace_card(
     );
     let painter = ui.painter().with_clip_rect(rect);
 
-    // Title row.
     painter.text(
         inner.left_top(),
         egui::Align2::LEFT_TOP,
@@ -434,7 +406,6 @@ fn marketplace_card(
         theme::INK_4,
     );
 
-    // Description, clamped so every tile keeps the same height.
     let description =
         layout::text_galley(ui, &pack.description, theme::INK_3, 12.0, inner.width(), 3);
     let description_top = inner.top() + 26.0;
@@ -444,7 +415,6 @@ fn marketplace_card(
         theme::INK_3,
     );
 
-    // Tags directly under the clamped description.
     let mut x = inner.left();
     let tags_top = description_top + description.size().y + 8.0;
     for (text, tone) in std::iter::once((pack.mode.as_str(), layout::PillTone::Outline)).chain(
@@ -481,7 +451,6 @@ fn marketplace_card(
         );
     }
 
-    // Footer pinned to the bottom of the fixed tile.
     let footer_center_y = rect.bottom() - padding - 12.0;
     painter.text(
         egui::pos2(inner.left(), footer_center_y),
@@ -527,26 +496,18 @@ fn marketplace_detail(
         .marketplace_installing
         .as_deref()
         .is_some_and(|id| id == pack.id);
-    // The Tauri Modal uses a 560px card. Keep the same centred dimensions
-    // while content changes; only shrink to fit genuinely small windows.
     let modal_width = (body_rect.width() - 40.0).min(560.0);
     let card_height = (body_rect.height() - 40.0).min(470.0);
     let card_rect =
         egui::Rect::from_center_size(body_rect.center(), egui::vec2(modal_width, card_height));
 
     let modal = egui::Area::new(egui::Id::unique("openless-marketplace-detail-modal"))
-        // 与设置弹窗同一套层级策略：遮罩、点击拦截与卡片必须同属**一个** `Area`（同一个
-        // LayerId）。各自独立 Area 时，egui 会在按下后把被点到的 Area 抬到同层最上
-        // （`move_to_top`），遮罩一旦被抬起就会盖住卡片；同一图层里先画遮罩、再画卡片在
-        // 结构上就不可能出现。这里用 `Foreground` 而不是 `Tooltip`：弹窗若占 Tooltip，会
-        // 盖住同层弹出的下拉/菜单（跨 Order 是 Tooltip > Foreground）。
         .order(egui::Order::Foreground)
         .fixed_pos(body_rect.min)
         .constrain(false)
         .show(ctx, |ui| {
             ui.set_min_size(body_rect.size());
             layout::paint_blurred_overlay(ctx, ui, body_rect, layout::body_corner_radius(ctx));
-            // 点击拦截：吃掉 body 上的点击，下方页面既看不到也点不到。
             let _ = ui.allocate_rect(body_rect, egui::Sense::click());
             ui.scope_builder(egui::UiBuilder::new().max_rect(card_rect), |ui| {
                 ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
@@ -556,14 +517,9 @@ fn marketplace_detail(
                     .corner_radius(egui::CornerRadius::same(14))
                     .inner_margin(egui::Margin::same(22))
                     .show(ui, |ui| {
-                        // egui Frame adds its own 3.8px on each side; keep
-                        // the measured outer card centred at the target width.
                         ui.set_width(modal_width - 52.0);
                         ui.set_min_height(card_height - 44.0);
                         ui.set_max_height(card_height - 44.0);
-                        // Tauri `Modal`: name + outline mode pill + ok-toned
-                        // derivative pill + mono version, baseline-aligned in one
-                        // wrapping row.
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::Label::new(
@@ -649,8 +605,6 @@ fn marketplace_detail(
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    // Two literal call sites: the i18n sync only
-                                    // registers keys written next to `tr_l10n(…,`.
                                     let install_label = if installing {
                                         tr_l10n(lang, "marketplace.installingBtn")
                                     } else {
@@ -719,8 +673,6 @@ fn marketplace_oauth(
     nested: bool,
 ) {
     let lang = vm.lang;
-    // Keep the dialog's left edge stable while giving the right side a little
-    // more breathing room for the browser hint and the status row.
     let size = egui::vec2((body.width() - 40.0).clamp(340.0, OAUTH_CARD_WIDTH), 330.0);
     let card =
         egui::Rect::from_center_size(body.center() + egui::vec2(OAUTH_CARD_SHIFT_X, 0.0), size);
@@ -735,9 +687,6 @@ fn marketplace_oauth(
         .show(ctx, |ui| {
             ui.set_min_size(body.size());
             if nested {
-                // Keep the already-open detail/mine card visible, like the
-                // stacked Tauri Modal, instead of replacing it with a second
-                // snapshot of the page.
                 ui.painter().rect_filled(
                     body,
                     layout::body_corner_radius(ctx),
@@ -820,10 +769,6 @@ fn marketplace_oauth(
                                 .color(theme::INK_3),
                             );
                             ui.add_space(10.0);
-                            // Tauri draws this as a full-width flex row with the
-                            // code and its copy button centred (`justify-content:
-                            // center`); an unbounded `egui::Frame` would instead
-                            // hug the content and sit on the left edge.
                             let content_width = (size.x - 44.0).max(1.0);
                             egui::Frame::new()
                                 .fill(theme::SURFACE_2)
@@ -937,12 +882,6 @@ fn marketplace_oauth(
                                 );
                             });
                             ui.add_space(11.0);
-                            // Tauri centres the 「蓝色圆点 + 等待文案」 group inside the
-                            // card (`justify-content: center`, 8px dot, 6px gap).
-                            // `ui.horizontal` allocates the full width and would pin the
-                            // group to the left edge, so the row is measured and
-                            // allocated at its natural width; `vertical_centered` then
-                            // centres that allocation on the card's axis.
                             ui.vertical_centered(|ui| {
                                 let label = tr_l10n(lang, "marketplace.oauth.waiting");
                                 const DOT: f32 = 8.0;
@@ -1270,8 +1209,6 @@ fn marketplace_mine(
                         ui.set_width((size.x - 44.0).max(1.0));
                         ui.set_min_height((size.y - 44.0).max(1.0));
 
-                        // Tauri: search, identity chip and close are one compact
-                        // header row rather than a title on its own line.
                         let row_width = ui.available_width();
                         let close_width = 30.0;
                         let login_label = if signed_in && !vm.marketplace_login.is_empty() {
@@ -1759,8 +1696,6 @@ mod tests {
         assert!(outer.right() > text.x);
     }
 
-    /// The GitHub device-flow dialog must keep Tauri's left edge, extend to the
-    /// right, use the 16px heading and centre the status row on the card axis.
     #[test]
     fn oauth_dialog_widens_right_and_centres_the_status_row() {
         use super::super::view_model::Page;
@@ -1776,7 +1711,6 @@ mod tests {
             ..Default::default()
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1240.0, 800.0));
-        // Two frames: the modal `Area` needs one frame to publish its rect.
         for _ in 0..2 {
             ctx.begin_pass(egui::RawInput {
                 screen_rect: Some(screen),
@@ -1804,8 +1738,6 @@ mod tests {
         assert!(row.left() > card.left() + 22.0, "{row:?} in {card:?}");
         assert_eq!(OAUTH_TITLE_SIZE, 16.0);
 
-        // The code tile spans the whole card (Tauri renders it as a full-width
-        // flex row) instead of hugging the code text on the left edge.
         let code_box: egui::Rect = ctx
             .data(|data| data.get_temp(egui::Id::unique("openless-marketplace-oauth-code-box")))
             .expect("the pending phase must paint the code tile");
@@ -1815,8 +1747,6 @@ mod tests {
             "the code tile must be centred: {code_box:?} in {card:?}"
         );
 
-        // The × is painted into a fixed 28×28 rect: a stock `egui::Button` would
-        // take its size from the font metrics and from egui's per-state padding.
         let close: egui::Rect = ctx
             .data(|data| data.get_temp(egui::Id::unique("openless-marketplace-oauth-close-rect")))
             .expect("the dialog must publish its close control");

@@ -3,8 +3,6 @@ import Foundation
 import OpenLessShared
 import Speech
 
-/// System recognizer path for iOS 16 through 18. Require on-device recognition instead
-/// of silently sending audio to Apple's servers when local assets are absent.
 final class LegacyAppleSpeechService: AppleSpeechBackend {
   private var recognizer: SFSpeechRecognizer?
   private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -40,7 +38,6 @@ final class LegacyAppleSpeechService: AppleSpeechBackend {
     transcript = ""; bytes = 0; finalReceived = false; finishing = false; lastFailure = nil
     sessionID = id
     recognition = recognizer.recognitionTask(with: request) { @Sendable [weak self] result, error in
-      // Only value snapshots cross the legacy callback's unspecified queue.
       let text = result?.bestTranscription.formattedString
       let final = result?.isFinal == true
       let message = error?.localizedDescription

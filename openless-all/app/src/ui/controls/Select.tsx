@@ -29,7 +29,6 @@ interface OpenIntent {
   release?: () => void;
 }
 
-/** Standard Base UI Select; keyboard navigation, typeahead and focus return stay upstream. */
 export function Select({
   value,
   onChange,
@@ -48,13 +47,9 @@ export function Select({
   const { t } = useTranslation();
   const { boundary, container } = usePopupViewport();
   const { modalStack } = useAppViewport();
-  // Base UI defers a mouse-triggered opening until the next animation frame.
-  // Escape during that frame still belongs to this menu, not the parent modal.
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const actions = useRef<SelectRootActions | null>(null);
-  // Root is controlled by exactly one effective value. A fresh request object
-  // also commits a refused controlled request so its transition can be released.
   const [request, setRequest] = useState<OpenRequest>({ open: false });
   const effectiveOpen = open ?? request.open;
   const config = useRef({ open, onOpenChange });
@@ -84,9 +79,6 @@ export function Select({
   useLayoutEffect(() => {
     if (cancelledClose.current !== request) return;
     cancelledClose.current = null;
-    // A revoked opening can commit closed before Popup mounts its transition
-    // ref. Complete that cancelled mount through the public unmount action;
-    // never unmount a controlled Root that its parent still keeps open.
     if (!effectiveOpen) actions.current?.unmount();
   }, [request, effectiveOpen]);
   const host = useRef({ modalStack, container });
@@ -103,9 +95,6 @@ export function Select({
   useEffect(() => {
     const owner = intent.current;
     if (owner?.accepted !== request) return;
-    // The matching controlled Root render and its child dismissal effects have
-    // committed before this parent's passive effect. Ordinary Escape is now
-    // Base UI's responsibility (or the external controller refused to open).
     intent.current = null;
     if (!effectiveOpen) cancelled.current.add(owner.event);
     owner.release?.();
@@ -156,8 +145,6 @@ export function Select({
             });
             if (!release) { retire(owner, false); return; }
             owner.release = release;
-            // Safari does not consistently focus buttons on mouse press. Establish
-            // the trigger before Base UI's deferred opening captures its focus origin.
             event.currentTarget.focus({ preventScroll: true });
           }
         }}

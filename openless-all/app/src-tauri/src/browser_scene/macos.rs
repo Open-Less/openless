@@ -1,9 +1,4 @@
-//! Read-only enrichment of an already-bound native target.
-//!
-//! This module never captures an application, window or focused input. The
-//! existing target owner supplies its retained AX elements and verifier.
-//! Native chrome structure is inspected without descending into webpage text
-//! or tab contents. No AXValue read, activation or input event is used.
+//! Read-only macOS AX enrichment of an already-bound browser target.
 
 use core_foundation::{
     array::CFArray,
@@ -54,8 +49,6 @@ extern "C" {
     fn AXObserverGetRunLoopSource(observer: *mut c_void) -> *mut c_void;
 }
 
-/// Required notifications are deliberately all-or-nothing. Providers which
-/// cannot observe page replacement/navigation remain unavailable for sharing.
 pub(crate) struct PageWatch {
     source: CFRunLoopSource,
     _observer: CFType,
@@ -176,7 +169,6 @@ fn raw_location(page: &CFType) -> Option<String> {
         .or_else(|| value.downcast::<CFString>().map(|value| value.to_string()))
 }
 
-/// No Debug or serialization: native handles and raw URL fingerprints stay local.
 pub(crate) struct Enrichment {
     pub(crate) selected_text: Option<String>,
     selected_owner: Option<CFType>,
@@ -190,8 +182,7 @@ pub(crate) struct Enrichment {
 }
 
 impl Enrichment {
-    /// Check only the original page URL and the native group's one selected-tab
-    /// identity. No other tab's labels/URL, input values or window tree is read.
+    /// Checks whether the original page URL and selected tab still match.
     pub(crate) fn original_page_is_current(&self) -> bool {
         let tab_current = self
             .tab_group
@@ -214,9 +205,6 @@ impl Enrichment {
                         && explicit_selection(owner.as_CFTypeRef().cast_mut()).as_ref() == Some(selected))
             })
     }
-    /// This is additional page validation, not a substitute for target/focus
-    /// validation. Same URL in a different tab is rejected by the host binding
-    /// and AXWebArea identity; same tab navigating to a new URL is rejected here.
     pub(crate) fn page_is_current(&self, other: &Self) -> bool {
         self.input_kind == other.input_kind
             && self.selected_text == other.selected_text
@@ -241,9 +229,7 @@ fn selected_tab(group: &CFType) -> Option<CFType> {
     Some(unsafe { CFType::wrap_under_get_rule(child) })
 }
 
-/// Inspect native chrome structure only. Never descend into a WebArea or a
-/// tab group's children: read only its one AXSelectedChildren identity.
-/// More than one native tab group or page makes the association ambiguous.
+/// Reads the native tab group's `AXSelectedChildren` witness without traversing tabs.
 fn tab_witness(
     window: *mut c_void,
     page: &CFType,
@@ -311,11 +297,7 @@ fn tab_witness(
     (pages == 1).then_some(tabs).flatten()
 }
 
-/// Call on the native target's existing blocking worker. `verify` must include
-/// its focus-generation check, permission epoch and secure-input gate.
-/// SAFETY: input/window must be the callback's borrowed P4 objects. Neither
-/// reference is retained, released or returned. Only CopyAttributeValue-owned
-/// ancestor objects may be retained as page verification evidence.
+/// SAFETY: `input` and `window` must be borrowed P4 AX references valid for this call.
 pub(crate) unsafe fn enrich(
     expected_pid: i32,
     browser: BrowserFamily,
@@ -325,9 +307,6 @@ pub(crate) unsafe fn enrich(
     include_location: bool,
     verify: impl Fn() -> bool,
 ) -> Option<Enrichment> {
-    // A ChatGPT conversation can itself be backed by a web area. That does
-    // not prove its embedded browser is the target. Until a public structure
-    // uniquely identifies that browser, leave its browser context unavailable.
     if browser == BrowserFamily::ChatGptEmbedded
         || expected_pid <= 0
         || !grant.app_metadata
@@ -345,8 +324,6 @@ pub(crate) unsafe fn enrich(
     if role == "AXSecureTextField" || subrole == "AXSecureTextField" {
         return None;
     }
-    // A focusable non-text control is not an input scenario. Reading only the
-    // role/subrole before deciding avoids exposing protected values.
     let editable = matches!(role.as_str(), "AXTextField" | "AXTextArea" | "AXComboBox");
     let mut current = input;
     let mut current_owner: Option<CFType> = None;
@@ -367,7 +344,6 @@ pub(crate) unsafe fn enrich(
             break;
         }
         if current_role == "AXWebArea" {
-            // Do not silently select one of nested or ambiguous web areas.
             if page.is_some() {
                 return None;
             }
@@ -387,8 +363,6 @@ pub(crate) unsafe fn enrich(
     if !reached_window || !verify() {
         return None;
     }
-    // Labels are data read only after the entire original ancestry is verified.
-    // Never read a window title, full webpage text, AXValue or sibling controls.
     let labels: Vec<_> = if editable { ["AXTitle", "AXDescription", "AXPlaceholderValue"]
         .into_iter()
         .filter_map(|name| text(input, name))
@@ -447,8 +421,6 @@ pub(crate) unsafe fn enrich(
     if !verify() {
         return None;
     }
-    // Only the original focused control's explicit public selection. No page
-    // traversal, AXValue, text markers, clipboard, or background tab fallback.
     let selected_text = if include_location && page.is_some() && !in_toolbar {
         openless_core::browser_scene::read_selected_text(grant, &verify, || explicit_selection(input))
     } else { None };

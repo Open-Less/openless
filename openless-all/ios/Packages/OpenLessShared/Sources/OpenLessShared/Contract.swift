@@ -35,7 +35,6 @@ public struct KeyboardPreferences: Codable, Equatable, Sendable {
   public var usesSpaceRecording: Bool { experience == .singleKeyboard || spaceHold == .recording }
   public var opensVoicePage: Bool { experience == .voiceFocused && appearance == .voiceFirst }
 
-  /// A removed or unavailable choice never falls back to a different language.
   public func translationOutput(in capabilities: KeyboardVoiceCapabilities?) -> KeyboardVoiceOption? {
     guard let capabilities, capabilities.isValid, capabilities.canTranslate,
       let translationOutputLanguage else { return nil }
@@ -150,8 +149,6 @@ public struct VoiceSnapshot: Codable, Equatable, Sendable {
   public var updatedAt = Date()
   public var canStart = false
   public var backgroundReady = false
-  /// A bounded output repair is in progress; this never grants capture admission.
-  /// Optional to decode snapshots written by earlier app versions.
   public var backgroundRecovering: Bool?
   public var inForeground = true
   public var insertion: InsertionRequest?
@@ -160,9 +157,6 @@ public struct VoiceSnapshot: Codable, Equatable, Sendable {
   public var generatedPreview: KeyboardGeneratedPreview?
   public init(hostEpoch: UUID) { self.hostEpoch = hostEpoch }
 
-  /// Public choices may offer an explicit foreground handoff after a liveness
-  /// lease expires. The host must revalidate them before beginning a session;
-  /// this never grants permission to start, insert, or resume a stale session.
   public var configuredVoiceCapabilities: KeyboardVoiceCapabilities? {
     guard schemaVersion == 2, let capabilities, capabilities.isValid else { return nil }
     return capabilities
