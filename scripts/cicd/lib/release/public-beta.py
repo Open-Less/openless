@@ -166,8 +166,8 @@ def observe(sha, deadline, start=None):
         root = Path(scratch)
         def fetch_proof():
             with urlopen(f'{download}/{PROOF}', timeout=10) as response:
-                return response.read(16384)
-        (root / PROOF).write_bytes(wait_for(fetch_proof, deadline))
+                return time.monotonic() if response.read(1) else None
+        release_seen = wait_for(fetch_proof, deadline)
         verify_public_tag(tag, sha)
         with urlopen(f'https://api.github.com/repos/{repo}/releases/tags/{tag}', timeout=20) as response:
             release = json.load(response)
@@ -175,17 +175,16 @@ def observe(sha, deadline, start=None):
             raise ValueError('Expected the public GitHub prerelease for this tag')
         stage = root / 'github'
         stage.mkdir()
-        digests = mirror.download_assets(release, repo, stage)
+        published = {}
+        for asset in release['assets']:
+            name = asset['name']
+            digest = asset.get('digest') or ''
+            if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.+-]*', name) or name in published or not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
+                raise ValueError(f'Invalid public asset metadata for {name!r}')
+            published[name] = digest[7:]
         key = root / 'public'
         public_key(sha, key)
-        mirror.verify_beta_proof(stage, key, tag, sha)
-        hashes = inventory(stage, required)
-        if ({k: v for k, v in digests.items() if k not in ('SHA256SUMS', PROOF)} != hashes
-                or {a['name'] for a in release['assets']} != set(digests)):
-            raise ValueError('Public GitHub files differ from the signed inventory')
-
         expected = root / 'manifests'
-        updater_manifests(stage, tag, release['published_at'], expected, key, digests)
 
         def check_asset(item):
             name, wanted = item
@@ -204,15 +203,25 @@ def observe(sha, deadline, start=None):
             def get():
                 with urlopen(f'{cdn}/updates/beta/{path.name}', timeout=10) as response:
                     actual = json.load(response)
-                return True if actual == wanted else None
-            wait_for(get, deadline)
+                return time.monotonic() if actual == wanted else None
+            return wait_for(get, deadline)
         with ThreadPoolExecutor(max_workers=8) as pool:
-            tasks = [pool.submit(check_manifest, p) for p in expected.glob('*.json')]
-            tasks.extend(pool.submit(check_asset, item) for item in digests.items())
-            for task in tasks:
+            github = pool.submit(mirror.download_assets, release, repo, stage)
+            cdn_assets = [pool.submit(check_asset, item) for item in published.items()]
+            digests = github.result()
+            mirror.verify_beta_proof(stage, key, tag, sha)
+            hashes = inventory(stage, required)
+            if digests != published or {k: v for k, v in digests.items() if k not in ('SHA256SUMS', PROOF)} != hashes:
+                raise ValueError('Public GitHub files differ from the signed inventory')
+            updater_manifests(stage, tag, release['published_at'], expected, key, digests)
+            manifests = [pool.submit(check_manifest, p) for p in expected.glob('*.json')]
+            for task in cdn_assets:
                 task.result()
+            manifests_seen = max(task.result() for task in manifests)
         elapsed = time.monotonic() - start if start is not None else None
-        print(json.dumps(dict(source=sha, tag=tag, verified_assets=len(digests), verified_manifests=len(tasks)-len(digests),
+        print(json.dumps(dict(source=sha, tag=tag, verified_assets=len(digests), verified_manifests=len(manifests),
+                              github_observed_seconds=release_seen-start if start is not None else None,
+                              manifests_observed_seconds=manifests_seen-start if start is not None else None,
                               commit_to_verified_seconds=elapsed, within_30s=elapsed <= 30 if elapsed is not None else None)))
         return elapsed
 

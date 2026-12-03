@@ -89,7 +89,6 @@ jobs:
           PUBLISH_BETA: ${{ inputs.publish_beta || (github.event_name == 'push' && contains(github.ref_name, '-Beta.') && vars.OPENLESS_AUTO_PUBLISH_BETA == 'true') }}
           PLATFORMS: ${{ inputs.platforms || 'all' }}
           REUSE_RUN: ${{ inputs.reuse_run_id }}
-          ACCEPTED_LINUX_TAG: ${{ vars.LINUX_ACCEPTED_RELEASE_TAG }}
         run: |
           set -euo pipefail
           tag_sha="$(git rev-parse HEAD)"
@@ -106,7 +105,6 @@ jobs:
           {
             if [ "$PUBLISH_BETA" = 'true' ]; then
               [[ "$TARGET_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-Beta\.[0-9]+-tauri$ && "$PLATFORMS" = all && -z "$REUSE_RUN" ]]
-              [ "$ACCEPTED_LINUX_TAG" = "$TARGET_TAG" ] || { echo 'Missing Linux device acceptance for this Beta tag' >&2; exit 1; }
               AUTO_HARMONY=release
             fi
             echo "full_beta=$PUBLISH_BETA"
@@ -137,18 +135,15 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          IOS_DISTRIBUTION_P12_BASE64: ${{ steps.meta.outputs.full_beta == 'true' && secrets.IOS_DISTRIBUTION_P12_BASE64 || '' }}
-          IOS_APP_PROFILE_BASE64: ${{ steps.meta.outputs.full_beta == 'true' && secrets.IOS_APP_PROFILE_BASE64 || '' }}
-          IOS_KEYBOARD_PROFILE_BASE64: ${{ steps.meta.outputs.full_beta == 'true' && secrets.IOS_KEYBOARD_PROFILE_BASE64 || '' }}
+          IOS_SIGNING_READY: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 != '' && secrets.IOS_APP_PROFILE_BASE64 != '' && secrets.IOS_KEYBOARD_PROFILE_BASE64 != '' }}
           FULL_BETA: ${{ steps.meta.outputs.full_beta }}
           INPUT_PLATFORMS: ${{ inputs.platforms || 'all' }}
         run: |
           set -euo pipefail
           : "${TAURI_SIGNING_PRIVATE_KEY:?Release updater key required}"
-          if [ "$FULL_BETA" = true ]; then
-            : "${IOS_DISTRIBUTION_P12_BASE64:?Missing iOS distribution identity}"
-            : "${IOS_APP_PROFILE_BASE64:?Missing iOS app distribution profile}"
-            : "${IOS_KEYBOARD_PROFILE_BASE64:?Missing iOS keyboard distribution profile}"
+          if [ "$FULL_BETA" = true ] && [ "$IOS_SIGNING_READY" != true ]; then
+            echo 'Missing iOS distribution identity or app/keyboard provisioning profiles' >&2
+            exit 1
           fi
           if [ "$INPUT_PLATFORMS" = all ] || [ "$INPUT_PLATFORMS" = android ]; then
             for k in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
@@ -311,6 +306,7 @@ jobs:
           REQUIRE_SIGNED_CANDIDATE: ${{ needs.preflight.outputs.candidate_run != '' }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
           EXPECTED_PLATFORMS: ${{ inputs.platforms || 'all' }}
+          OPENLESS_FULL_BETA: ${{ needs.preflight.outputs.full_beta }}
           LINUX_ACCEPTED_RELEASE_TAG: ${{ vars.LINUX_ACCEPTED_RELEASE_TAG }}
         run: |
           set -euo pipefail

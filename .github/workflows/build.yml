@@ -662,7 +662,10 @@ jobs:
           revision=$(node --input-type=module -e 'import {readPackageRevision} from "./scripts/cicd/lib/version.mjs"; console.log(readPackageRevision())')
           printf 'MARKETING_VERSION = %s\nCURRENT_PROJECT_VERSION = %s\n' "$version" "$revision" > openless-all/ios/Config/Version.xcconfig
           args=(--output-dir "$RUNNER_TEMP/ios-ipa-out")
-          if [ "$FULL_BETA" = true ]; then args=(--no-ipa --output-dir "$RUNNER_TEMP/ios-device-product"); fi
+          if [ "$FULL_BETA" = true ]; then
+            export OPENLESS_DERIVED_DATA="$RUNNER_TEMP/ios-derived"
+            args=(--no-ipa)
+          fi
           node scripts/cicd/cli.mjs ios --target device --mode release --signing unsigned "${args[@]}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
@@ -677,7 +680,7 @@ jobs:
           IOS_APP_PROFILE_BASE64: ${{ secrets.IOS_APP_PROFILE_BASE64 }}
           IOS_KEYBOARD_PROFILE_BASE64: ${{ secrets.IOS_KEYBOARD_PROFILE_BASE64 }}
         run: |
-          python3 scripts/cicd/lib/release/sign-ios-device.py "$RUNNER_TEMP/ios-device-product/OpenLess.app" \
+          python3 scripts/cicd/lib/release/sign-ios-device.py "$RUNNER_TEMP/ios-derived/Build/Products/Release-iphoneos/OpenLess.app" \
             "$RUNNER_TEMP/ios-ipa-out/OpenLess_${FULL_VERSION}_ios_arm64-${SOURCE:0:8}-signed.ipa" openless-all/ios/scripts/validate-product.py
 
       - name: Verify delivered IPA version and build
