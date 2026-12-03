@@ -2,7 +2,7 @@ import { resolveRepository, runCommand } from '../context.mjs';
 import { ANDROID_ABI_TO_ARCH } from './manifest.mjs';
 
 const MARKER = 'release-candidate-v1';
-const PACKAGES = [
+export const CANDIDATE_PACKAGES = [
   'openless-macos-aarch64', 'openless-macos-x86_64', 'openless-windows-x64',
   ...Object.keys(ANDROID_ABI_TO_ARCH).map(abi => `openless-android-${abi}`),
   'openless-harmony-arm64', 'openless-linux-x86_64',
@@ -36,13 +36,13 @@ export function findReleaseCandidate({ sha, tag, requestedRun = '', repository =
 
     const { artifacts } = api(`${actions}/runs/${source.id}/artifacts?per_page=100`);
     const ids = [];
-    for (const name of PACKAGES) {
+    for (const name of CANDIDATE_PACKAGES) {
       const matches = artifacts.filter(asset => asset.name === name);
       if (matches.length !== 1 || matches[0].expired || !(matches[0].size_in_bytes > 0) ||
           !/^sha256:[\da-f]{64}$/.test(matches[0].digest)) break;
       ids.push(matches[0].id);
     }
-    if (ids.length === PACKAGES.length) return { runId: source.id, artifactIds: ids };
+    if (ids.length === CANDIDATE_PACKAGES.length) return { runId: source.id, artifactIds: ids };
   }
   return null;
 }

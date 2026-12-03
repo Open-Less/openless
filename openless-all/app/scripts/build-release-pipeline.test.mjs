@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { planCachePruning } from '../../../scripts/cicd/lib/cache/prune.mjs';
 import { REPO_ROOT, resolvePythonCommand } from '../../../scripts/cicd/lib/context.mjs';
 import { findReleaseCandidate } from '../../../scripts/cicd/lib/release/candidate.mjs';
+import { publishReleaseAssets } from '../../../scripts/cicd/lib/release/github-release.mjs';
 import {
   renderUpdatedCask,
   resolveCaskVersionFromDmgs,
@@ -59,6 +60,13 @@ try {
   const taggedMarker = { ...marker, workflow_run: { ...marker.workflow_run, head_branch: candidateTag } };
   const taggedRun = { ...run, event: 'push', path: '.github/workflows/release.yml', head_branch: candidateTag };
   assert.deepEqual(lookup({ markers: [taggedMarker], metadata: taggedRun }), lookup());
+  const incompleteDownload = join(sandbox, 'download-without-linux');
+  for (const pkg of packages.slice(0, -1)) mkdirSync(join(incompleteDownload, pkg.name), { recursive: true });
+  assert.throws(() => publishReleaseAssets({
+    tag: candidateTag, repository, artifactsDir: incompleteDownload,
+    stageDir: join(sandbox, 'incomplete-stage'), updaterDir, expectedPlatforms: 'all',
+    env: { REQUIRE_SIGNED_CANDIDATE: 'true' },
+  }), /Missing downloaded candidate artifact: openless-linux-x86_64/);
   for (const bad of [
     { requestedRun: '43' }, { markers: [] }, { markers: [{ ...marker, expired: true }] },
     { markers: [taggedMarker], metadata: { ...taggedRun, event: 'workflow_dispatch' } },

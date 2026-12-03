@@ -19,6 +19,7 @@ import {
 } from '../context.mjs';
 import { signAndroidApks } from '../platforms/android.mjs';
 import { checkVersionConsistency, parseReleaseTag } from '../version.mjs';
+import { CANDIDATE_PACKAGES } from './candidate.mjs';
 import {
   ANDROID_ABI_TO_ARCH,
   SHA256SUMS_NAME,
@@ -232,7 +233,16 @@ export function publishReleaseAssets({
   mkdirSync(resolvedStage, { recursive: true });
   mkdirSync(resolvedUpdater, { recursive: true });
 
-  const allFiles = collectFilesRecursive(resolve(artifactsDir));
+  const candidate = env.REQUIRE_SIGNED_CANDIDATE === 'true';
+  const raw = resolve(artifactsDir);
+  if (candidate) {
+    for (const name of CANDIDATE_PACKAGES) {
+      if (!statSync(join(raw, name), { throwIfNoEntry: false })?.isDirectory()) {
+        throw new Error(`Missing downloaded candidate artifact: ${name}`);
+      }
+    }
+  }
+  const allFiles = collectFilesRecursive(raw);
   const seenBasenames = new Map();
   let stagedCount = 0;
   for (const srcPath of allFiles) {
@@ -263,7 +273,6 @@ export function publishReleaseAssets({
     .filter((n) => n.endsWith('.apk') && !existsSync(join(resolvedStage, `${n}.sig`)))
     .map((n) => join(resolvedStage, n));
 
-  const candidate = env.REQUIRE_SIGNED_CANDIDATE === 'true';
   if (candidate) {
     const sourceVersion = checkVersionConsistency({ releaseTag: tag });
     if (!sourceVersion.ok) throw new Error(`Candidate version mismatch: ${sourceVersion.mismatches.join(', ')}`);
