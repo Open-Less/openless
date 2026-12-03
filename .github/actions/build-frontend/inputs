@@ -12,6 +12,9 @@
 !/openless-all/app/Cargo.*
 !/openless-all/app/src-tauri/
 !/openless-all/app/vendor/
+!/openless-all/app/scripts/
+/openless-all/app/scripts/android-ipc-import-boundary.test.mjs
+/openless-all/app/scripts/harmony-*.test.mjs
 !/openless-all/app/crates/
 /openless-all/app/crates/micyou-dsp/LICENSE*
 /openless-all/app/crates/micyou-dsp/UPSTREAM.md
