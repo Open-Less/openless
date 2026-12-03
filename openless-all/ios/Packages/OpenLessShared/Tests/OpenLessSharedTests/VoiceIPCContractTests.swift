@@ -2,56 +2,90 @@ import Foundation
 import Testing
 @testable import OpenLessShared
 
-@Suite("Dual-Mode Voice IPC & Jump Policy")
+@Suite("Voice IPC and Capture Routing")
 struct VoiceIPCContractTests {
-  @Test("Default preferences pick Mode B WebView on-demand with PiP default hidden")
+  @Test("Missing and legacy capture modes both load the automatic strategy")
   func defaultPreferences() throws {
     let prefs = KeyboardPreferences()
-    #expect(prefs.voiceCaptureMode == .webViewOnDemand)
+    #expect(prefs.voiceCaptureStrategy == .automatic)
     #expect(prefs.pipDefaultHidden == true)
 
     // Backward-compatible decode of legacy JSON lacking the new fields.
     let legacyJSON = Data("{\"version\":1,\"language\":\"chinese\"}".utf8)
     let decoded = try SharedContract.decode(KeyboardPreferences.self, from: legacyJSON)
-    #expect(decoded.voiceCaptureMode == .webViewOnDemand)
+    #expect(decoded.voiceCaptureStrategy == .automatic)
     #expect(decoded.pipDefaultHidden == true)
+    for mode in VoiceCaptureMode.allCases {
+      let data = Data("{\"voiceCaptureMode\":\"\(mode.rawValue)\",\"haptics\":false}".utf8)
+      let saved = try SharedContract.decode(KeyboardPreferences.self, from: data)
+      #expect(saved.voiceCaptureStrategy == .automatic)
+      #expect(saved.voiceCaptureMode == mode)
+      #expect(!saved.haptics)
+      #expect(try SharedContract.decode(KeyboardPreferences.self, from: SharedContract.encode(saved)) == saved)
+    }
   }
 
-  @Test("Mode B never triggers a host-app jump; Mode A jumps only on unacked timeout")
+  @Test("WebView wins, a warm matching ACK uses PiP, and cold start happens at most once")
   func jumpPolicy() {
     let session = UUID()
-    #expect(
-      VoiceJumpPolicy.shouldOpenHostApp(
-        mode: .webViewOnDemand,
+    func decide(_ webView: Bool, _ ack: UUID?, _ timedOut: Bool, attempted: Bool = false) -> VoiceJumpPolicy.Decision {
+      VoiceJumpPolicy.decision(
+        webViewAvailable: webView,
         requestedSessionID: session,
-        acknowledgedSessionID: nil,
-        warmAckTimedOut: true
-      ) == false
+        acknowledgedSessionID: ack,
+        warmAckTimedOut: timedOut,
+        hasAttemptedColdStart: attempted
+      )
+    }
+    #expect(decide(true, nil, true) == .webView)
+    #expect(decide(true, session, false) == .webView)
+    #expect(decide(false, UUID(), false) == .awaitWarmHost)
+    #expect(decide(false, session, true) == .pipHost)
+    #expect(decide(false, nil, true) == .openHostApp)
+    #expect(decide(false, UUID(), true, attempted: true) == .unavailable)
+    #expect(decide(false, session, true, attempted: true) == .pipHost)
+  }
+
+  @Test("Staged audio uses bounded IPC metadata and preserves the frozen intent and target")
+  func stagedAudioRoundTrip() throws {
+    let legacy = VoiceIPCCommand(action: .processTranscript, rawText: "legacy")
+    let decodedLegacy = try SharedContract.decode(VoiceIPCCommand.self, from: SharedContract.encode(legacy))
+    #expect(decodedLegacy == legacy)
+    #expect(decodedLegacy.stagedAudio == nil)
+
+    let staged = VoiceStagedAudio()
+    let command = VoiceIPCCommand(
+      action: .processTranscript,
+      target: InputTarget(keyboardID: UUID(), documentID: UUID(), revision: 8),
+      intent: KeyboardVoiceIntent(kind: .translation, targetLanguage: "English"),
+      capabilityRevision: UUID(),
+      stagedAudio: staged
     )
-    #expect(
-      VoiceJumpPolicy.shouldOpenHostApp(
-        mode: .pipOnDemand,
-        requestedSessionID: session,
-        acknowledgedSessionID: nil,
-        warmAckTimedOut: false
-      ) == false
+    let decoded = try SharedContract.decode(VoiceIPCCommand.self, from: SharedContract.encode(command))
+    #expect(decoded == command)
+    #expect(decoded.rawText == nil)
+    #expect(decoded.stagedAudio?.fileName == "\(staged.id.uuidString.lowercased()).pcm")
+  }
+
+  @Test("Provider metadata round-trips and older capabilities decode with defaults")
+  func providerMetadata() throws {
+    let id = UUID()
+    let legacy = Data("""
+      {"version":1,"revision":"\(id.uuidString)","sourceLanguage":"auto","translationTargets":[],"styles":[],"canHelpWrite":false}
+      """.utf8)
+    let decodedLegacy = try SharedContract.decode(KeyboardVoiceCapabilities.self, from: legacy)
+    #expect(decodedLegacy.isValid)
+    #expect(decodedLegacy.activeProviderType == nil)
+    #expect(decodedLegacy.activeProviderTitle == nil)
+    #expect(!decodedLegacy.supportsCloudDirect && !decodedLegacy.canPolish && !decodedLegacy.canTranslate)
+
+    let updated = KeyboardVoiceCapabilities(
+      revision: id, sourceLanguage: "auto", translationTargets: [KeyboardVoiceOption(id: "English", title: "English")],
+      styles: [KeyboardVoiceOption(id: "builtin.light", title: "Light")], canTranslate: true, canHelpWrite: false,
+      activeProviderType: "openai-compatible", activeProviderTitle: "Cloud dictation", supportsCloudDirect: true, canPolish: true
     )
-    #expect(
-      VoiceJumpPolicy.shouldOpenHostApp(
-        mode: .pipOnDemand,
-        requestedSessionID: session,
-        acknowledgedSessionID: session,
-        warmAckTimedOut: true
-      ) == false
-    )
-    #expect(
-      VoiceJumpPolicy.shouldOpenHostApp(
-        mode: .pipOnDemand,
-        requestedSessionID: session,
-        acknowledgedSessionID: nil,
-        warmAckTimedOut: true
-      ) == true
-    )
+    let decoded = try SharedContract.decode(KeyboardVoiceCapabilities.self, from: SharedContract.encode(updated))
+    #expect(decoded.isValid && decoded == updated)
   }
 
   @Test("VoiceStartDeepLink round-trips session, host bundle ID, mode, and intent")

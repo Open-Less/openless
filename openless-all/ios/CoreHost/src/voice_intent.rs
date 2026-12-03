@@ -95,9 +95,12 @@ impl Host {
             insert_text: insert,
             ..Default::default()
         };
-        let Some(intent) = intent else {
-            return Ok(options);
+        let default_intent = VoiceIntent {
+            kind: IntentKind::Dictation,
+            target_language: None,
+            style_pack_id: None,
         };
+        let intent = intent.unwrap_or(&default_intent);
         let invalid = |message| error(BackendErrorCode::InvalidArgument, message);
         for field in [&intent.target_language, &intent.style_pack_id]
             .into_iter()
@@ -113,16 +116,10 @@ impl Host {
         if intent.kind == IntentKind::HelpWrite && intent.style_pack_id.is_some() {
             return Err(invalid("helpWrite does not support stylePackID"));
         }
-        if !self.developer_mode
-            && (intent.kind != IntentKind::Dictation
-                || intent
-                    .style_pack_id
-                    .as_deref()
-                    .is_some_and(|style| style != "builtin.raw"))
-        {
+        if !self.developer_mode && intent.kind == IntentKind::HelpWrite {
             return Err(error(
                 BackendErrorCode::PermissionDenied,
-                "ordinary mode supports local raw dictation only",
+                "helpWrite requires developer mode",
             ));
         }
         if let Some(style) = &intent.style_pack_id {
@@ -136,21 +133,6 @@ impl Host {
             .style_pack_id
             .as_deref()
             .unwrap_or(&prefs.active_style_pack_id);
-        if self.developer_mode
-            && (intent.kind != IntentKind::Dictation || selected != "builtin.raw")
-        {
-            // Configured is only admission, never proof of model/network access.
-            let capability = self.capability_snapshot().await?;
-            let required = if intent.kind == IntentKind::Translation {
-                "canAttemptTranslation"
-            } else { "canAttemptPolish" };
-            if capability["llm"][required] != true {
-                return Err(error(
-                    BackendErrorCode::InvalidState,
-                    "LLM is not configured and enabled",
-                ));
-            }
-        }
         if intent.kind == IntentKind::Translation {
             let target = intent
                 .target_language
@@ -167,13 +149,24 @@ impl Host {
             options.translation_requested = true;
             options.translation_target_language = Some(target.into());
         }
+        let pipeline = effective_pipeline_mode(prefs.multimodal_pipeline_enabled, prefs.pipeline_mode);
         if intent.kind == IntentKind::HelpWrite {
-            if effective_pipeline_mode(prefs.multimodal_pipeline_enabled, prefs.pipeline_mode)
-                != PipelineMode::Traditional
-            {
+            if pipeline != PipelineMode::Traditional {
                 return Err(invalid("helpWrite requires traditional LLM"));
             }
+            if selected == "builtin.raw" {
+                return Err(error(BackendErrorCode::InvalidState, "helpWrite requires an active polish style"));
+            }
             options.insert_text = false;
+        }
+        if intent.kind != IntentKind::Dictation || selected != "builtin.raw" {
+            let status = self.backend.get_credentials_status().await?;
+            if !self.voice_processing_configured(&status, pipeline).await? {
+                return Err(error(
+                    BackendErrorCode::InvalidState,
+                    "configure a supported LLM or Omni provider for the active pipeline",
+                ));
+            }
         }
         Ok(options)
     }
@@ -215,7 +208,7 @@ impl Host {
                     *execution.compose.lock().unwrap() = Some(compose);
                 }
                 if !owner.owns_execution(client, &execution) { execution.cancel_compose(); return Err(cancelled()); }
-                if help_write || !owner.developer_mode {
+                if help_write {
                     owner.backend.start_local_raw_dictation("ios-sensevoice", options.insert_text).await
                 } else {
                     owner.backend.start_dictation_with_options(options).await

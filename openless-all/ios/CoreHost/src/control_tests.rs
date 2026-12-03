@@ -54,7 +54,9 @@ fn native_capture_enhancement_and_stop_flush_match_shared_processor() {
         if let Some(chunk) = reference.process(&samples, 1, 16_000) { expected.extend(chunk.pcm_i16_le); }
     }
     if let Some(chunk) = reference.finish() { expected.extend(chunk.pcm_i16_le); }
-    let task = owner.executor.spawn(Box::new(Recording { broker: owner.broker.clone(), id, archive: None }).stop());
+    let task = owner.executor.spawn(Box::new(Recording {
+        broker: owner.broker.clone(), id, archive: None, uses_native_capture: true,
+    }).stop());
     loop {
         let request = next(context);
         if request["kind"] == "nativeRequest" {
@@ -126,7 +128,7 @@ fn config_defaults_and_control_unknown_action_are_correlated() {
 }
 
 #[test]
-fn normal_mode_rejects_management_and_does_not_disclose_developer_configuration() {
+fn normal_mode_uses_configured_pipeline_without_disclosing_provider_configuration() {
     let directory = tempfile::tempdir().unwrap();
     let storage = Arc::new(MemoryVault::default());
     let (handle, context) = open_at(directory.path(), true, storage.clone());
@@ -149,17 +151,18 @@ fn normal_mode_rejects_management_and_does_not_disclose_developer_configuration(
     ));
     let saved_style = host(handle).unwrap().backend.get_preferences().active_style_pack_id;
     ol_ios_destroy(handle);
-    // Even contaminated prefs/vault cannot enable LLM/Omni in ordinary mode.
     let (handle, context) = open_at(directory.path(), false, storage);
     let snapshot = result(control(handle, context, json!({"action":"snapshot"})));
     assert_eq!(snapshot["asr"]["providerType"], "ios-sensevoice");
-    assert_eq!(snapshot["polishEnabled"], false);
+    assert_eq!(snapshot["polishEnabled"], true);
+    assert_eq!(snapshot["activeProviderType"], "custom");
+    assert_eq!(snapshot["supportsCloudDirect"], true);
+    assert_eq!(snapshot["canPolish"], true);
+    assert!(!snapshot.to_string().contains("omni-key"));
     assert!(snapshot.get("preferences").is_none());
     assert!(snapshot.get("channels").is_none());
     for action in [
         "saveChannel",
-        "setActive",
-        "updateSettings",
         "listModels",
         "validate",
         "deleteChannel",
@@ -179,7 +182,7 @@ fn normal_mode_rejects_management_and_does_not_disclose_developer_configuration(
             .backend
             .get_preferences()
             .pipeline_mode,
-        openless_core::shared_types::PipelineMode::Traditional
+        openless_core::shared_types::PipelineMode::Multimodal
     );
     assert_eq!(
         host(handle)
@@ -189,6 +192,82 @@ fn normal_mode_rejects_management_and_does_not_disclose_developer_configuration(
             .active_style_pack_id,
         saved_style
     );
+    ol_ios_destroy(handle);
+}
+
+#[test]
+fn ordinary_startup_preserves_the_selected_asr_and_can_switch_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = Arc::new(MemoryVault::default());
+    let (handle, context) = open_at(directory.path(), true, storage.clone());
+    let native = result(control(handle, context, json!({"action":"snapshot"})))["active"]["asr"]
+        .as_str().unwrap().to_owned();
+    let cloud = save(handle, context, "asr", "openai-compatible", "fixture-key");
+    result(control(handle, context, json!({"action":"setActive","kind":"asr","channelID":cloud})));
+    ol_ios_destroy(handle);
+
+    let (handle, context) = open_at(directory.path(), false, storage);
+    let caps = result(control(handle, context, json!({"action":"capabilitySnapshot"})));
+    assert_eq!(caps["asr"]["channelId"], cloud);
+    assert_eq!(caps["activeProviderType"], "openai-compatible");
+    assert_eq!(caps["activeProviderTitle"], "Test channel");
+    assert_eq!(caps["supportsCloudDirect"], true);
+    result(control(handle, context, json!({"action":"setActive","kind":"asr","channelID":native})));
+    let caps = result(control(handle, context, json!({"action":"capabilitySnapshot"})));
+    assert_eq!(caps["asr"]["channelId"], native);
+    assert_eq!(caps["activeProviderType"], "ios-sensevoice");
+    assert_eq!(caps["supportsCloudDirect"], false);
+    ol_ios_destroy(handle);
+}
+
+#[test]
+fn staged_audio_uses_core_dictation_without_capture_or_insertion_and_records_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let (handle, context) = open_at(directory.path(), false, Arc::new(MemoryVault::default()));
+    let staging = directory.path().join("voice-audio");
+    let name = format!("{}.pcm", Uuid::new_v4());
+    let action = json!({"operation":"control","requestID":"staged-audio","action":"processAudio",
+        "stagedFileName": name, "intent":{"kind":"dictation","stylePackID":"builtin.raw"}});
+
+    let unsafe_file = format!("{}.pcm", Uuid::new_v4());
+    let outside = directory.path().join("private.pcm");
+    std::fs::write(&outside, vec![16; 32000]).unwrap();
+    std::os::unix::fs::symlink(&outside, staging.join(&unsafe_file)).unwrap();
+    assert_eq!(control(handle, context, json!({"action":"processAudio","stagedFileName":unsafe_file}))["code"], "InvalidArgument");
+    assert!(outside.is_file());
+
+    let path = staging.join(&name);
+    std::fs::write(&path, vec![16; 9601]).unwrap();
+    assert_eq!(control(handle, context, action.clone())["code"], "InvalidArgument");
+    assert!(path.is_file());
+
+    std::fs::write(&path, vec![16; 32000]).unwrap();
+    assert_eq!(send(handle, action.clone()), 0);
+    let mut operations = Vec::new();
+    let completed = loop {
+        let event = next(context);
+        match event["kind"].as_str() {
+            Some("nativeRequest") => {
+                operations.push(event["operation"].as_str().unwrap().to_owned());
+                match event["operation"].as_str() {
+                    Some("speechStart") => reply(handle, &event, Value::Null),
+                    Some("speechFinish") => reply(handle, &event, json!({"text":"staged words","durationMs":1000})),
+                    _ => panic!("{event}"),
+                }
+            }
+            Some("controlResult") => break event,
+            _ => ()
+        }
+    };
+    assert_eq!(completed["requestID"], "staged-audio");
+    assert_eq!(result(completed)["polishedText"], "staged words");
+    assert_eq!(operations, ["speechStart", "speechFinish"]);
+    assert!(!path.exists());
+    assert_eq!(control(handle, context, action)["code"], "InvalidArgument");
+    let history = host(handle).unwrap().backend.list_history().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].final_text, "staged words");
+    assert_ne!(history[0].has_audio_recording, Some(true));
     ol_ios_destroy(handle);
 }
 
@@ -1068,6 +1147,19 @@ fn llm_asr_and_omni_model_switches_send_exact_new_http_model_and_survive_reload(
     let history = host(h).unwrap().backend.list_history().unwrap();
     assert_eq!(history[0].asr_model.as_deref(), Some("whisper-b"));
     assert_eq!(history[0].llm_model.as_deref(), Some("model-c"));
+
+    // Staged WebView PCM uses the same active ASR and LLM without opening native capture.
+    let name = format!("{}.pcm", Uuid::new_v4());
+    std::fs::write(directory.path().join("voice-audio").join(&name), &pcm).unwrap();
+    let staged = result(control(h, c, json!({"action":"processAudio","stagedFileName":name,
+        "intent":{"kind":"dictation","stylePackID":"builtin.light"}})));
+    assert_eq!(staged["polishedText"], "result-from-ep2");
+    let (asr_line, asr_body) = rx1.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(asr_line.contains("/audio/transcriptions"));
+    assert!(String::from_utf8_lossy(&asr_body).contains("whisper-b"));
+    let (_, llm_body) = rx2.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&llm_body).unwrap()["model"], "model-c");
+    assert_eq!(host(h).unwrap().backend.list_history().unwrap().len(), 2);
 
     // 7. Omni model switch sends new omni model in HTTP body and updates history attribution.
     result(control(h, c, json!({

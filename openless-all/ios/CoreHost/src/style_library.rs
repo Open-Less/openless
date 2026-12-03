@@ -131,13 +131,12 @@ impl Host {
         }
         Ok(json!({"pack":self.backend.set_style_pack_enabled(id, enabled)?}))
     }
-    pub(super) fn activate_style(&self, id: &str) -> Result<Value, BackendError> {
-        // Ordinary mode remains bundled local/raw, including after imports.
+    pub(super) async fn activate_style(&self, id: &str) -> Result<Value, BackendError> {
         if !self.developer_mode && id != "builtin.raw" {
-            return Err(error(
-                BackendErrorCode::PermissionDenied,
-                "developer mode required for LLM styles",
-            ));
+            let status = self.backend.get_credentials_status().await?;
+            if !self.voice_processing_configured(&status, status.pipeline_mode).await? {
+                return Err(error(BackendErrorCode::InvalidState, "configure a voice processing provider before activating a polish style"));
+            }
         }
         Ok(json!({"pack":self.backend.activate_style_pack(id)?}))
     }
@@ -201,17 +200,43 @@ impl Host {
         }
         Ok(self.translation_configuration())
     }
+    pub(super) async fn voice_processing_configured(
+        &self,
+        status: &CredentialsStatus,
+        pipeline: PipelineMode,
+    ) -> Result<bool, BackendError> {
+        match pipeline {
+            PipelineMode::Traditional if status.llm_configured => Ok(self.backend
+                .list_channels(ChannelKind::Llm).await?.iter().any(|channel| {
+                    channel.enabled && channel.id == status.active_llm_provider
+                        && control::supported(ProviderKind::Llm, &channel.provider_type)
+                })),
+            PipelineMode::Multimodal if status.omni_configured => {
+                let provider = self.backend.active_provider(ProviderSlot::Omni).await?;
+                if !control::supported(ProviderKind::Omni, &provider) { return Ok(false); }
+                let model = self.backend.read_credential(CredentialKey::new(
+                    CredentialNamespace::Omni, Some(provider.clone()), OMNI_MODEL_ACCOUNT,
+                )?).await?;
+                Ok(!(provider == "gemini" && model.as_ref().is_some_and(|value| matches!(
+                    value.expose_secret().trim(),
+                    openless_core::asr::gemini::DEFAULT_MODEL | openless_core::asr::gemini_live::MODEL
+                ))))
+            }
+            _ => Ok(false),
+        }
+    }
+
     pub(super) async fn capability_snapshot(&self) -> Result<Value, BackendError> {
         let prefs = self.backend.get_preferences();
         let status = self.backend.get_credentials_status().await?;
-        let effective_style = if self.developer_mode {
-            prefs.active_style_pack_id.as_str()
-        } else {
-            "builtin.raw"
-        };
-        let selected = self.backend.get_style_pack(effective_style)?;
-        let enabled = effective_style != "builtin.raw";
-        let channel_id = self.backend.active_provider(ProviderSlot::Llm).await?;
+        let pipeline_mode = effective_pipeline_mode(prefs.multimodal_pipeline_enabled, prefs.pipeline_mode);
+        let traditional = pipeline_mode == PipelineMode::Traditional;
+        let provider_ready = self.voice_processing_configured(&status, pipeline_mode).await?;
+        let selected = self.backend.list_style_packs(&prefs.active_style_pack_id)?
+            .into_iter().find(|pack| pack.active && pack.enabled)
+            .unwrap_or_else(|| openless_core::style_packs::builtin_style_pack_for_mode(PolishMode::Raw));
+        let enabled = selected.id != "builtin.raw";
+        let channel_id = status.active_llm_provider.clone();
         let channel = self
             .backend
             .list_channels(ChannelKind::Llm)
@@ -244,23 +269,19 @@ impl Host {
                 .await?
                 .is_some_and(|value| !value.expose_secret().trim().is_empty());
         }
-        let asr_id = self.backend.active_provider(ProviderSlot::Asr).await?;
+        let asr_id = status.active_asr_provider.clone();
         let asr_channel = self
             .backend
             .list_channels(ChannelKind::Asr)
             .await?
             .into_iter()
             .find(|channel| channel.id == asr_id && channel.enabled);
-        let asr_provider_type = if self.developer_mode {
-            asr_channel
-                .as_ref()
-                .map(|channel| channel.provider_type.clone())
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| asr_id.clone())
-        } else {
-            "ios-sensevoice".to_string()
-        };
-        let asr_model = if self.developer_mode && !asr_id.is_empty() {
+        let asr_provider_type = asr_channel
+            .as_ref()
+            .map(|channel| channel.provider_type.clone())
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| asr_id.clone());
+        let asr_model = if !asr_id.is_empty() {
             self.backend
                 .read_credential(CredentialKey::new(
                     CredentialNamespace::Asr,
@@ -274,7 +295,7 @@ impl Host {
             String::new()
         };
         let omni_id = self.backend.active_provider(ProviderSlot::Omni).await?;
-        let omni_model = if self.developer_mode && !omni_id.is_empty() {
+        let omni_model = if !omni_id.is_empty() {
             self.backend
                 .read_credential(CredentialKey::new(
                     CredentialNamespace::Omni,
@@ -288,31 +309,48 @@ impl Host {
             String::new()
         };
         let configured = status.llm_configured;
-        let pipeline_mode =
-            effective_pipeline_mode(prefs.multimodal_pipeline_enabled, prefs.pipeline_mode);
-        let traditional = pipeline_mode == PipelineMode::Traditional;
-        let provider_ready = self.developer_mode && traditional && configured && provider_supported;
-        let can_attempt = enabled && provider_ready && selected.enabled;
+        let omni = pipeline_mode == PipelineMode::Multimodal;
+        let active_provider_type = if omni { omni_id.as_str() } else { asr_provider_type.as_str() };
+        let active_provider_title = if omni {
+            self.credentials.omni_display_name(&omni_id).or_else(|| match omni_id.as_str() {
+                "openai" => Some("OpenAI".into()),
+                "gemini" => Some("Gemini".into()),
+                "dashscope-omni" => Some("DashScope Omni".into()),
+                "custom" => Some("Custom".into()),
+                _ => None,
+            })
+        } else {
+            asr_channel.as_ref().map(|channel| channel.name.clone())
+        };
+        let supports_cloud_direct = if omni {
+            status.omni_configured && control::supported(ProviderKind::Omni, &omni_id)
+        } else {
+            status.asr_configured && SHARED_CLOUD_ASR_PROVIDER_TYPES.contains(&asr_provider_type.as_str())
+        };
+        let can_attempt = enabled && provider_ready;
         let can_translate = provider_ready && prefs.translation_target_languages.iter()
             .any(|target| translation_effective(true, target, &prefs.working_languages));
         let availability = if !enabled {
             "disabled"
-        } else if !traditional {
-            "requiresTraditionalPipeline"
-        } else if !configured {
-            "missingConfiguration"
-        } else if !provider_supported {
+        } else if provider_ready {
+            "configuredNotVerified"
+        } else if traditional && configured && !provider_supported {
             "unsupportedProvider"
         } else {
-            "configuredNotVerified"
+            "missingConfiguration"
         };
         Ok(
             json!({"schemaVersion":1,"developerMode":self.developer_mode,
             "localRaw":{"available":true,"asrProviderType":"ios-sensevoice","requiresCloudCredentials":false,
                 "availabilityMeaning":"registeredNativeRoute","verification":"nativeAdapterNotProbed"},
-            "pipelineMode":pipeline_mode,"credentialsStatus":status,
+             "pipelineMode":pipeline_mode,"credentialsStatus":status,
+             "activeProviderType":(!active_provider_type.is_empty()).then_some(active_provider_type),
+             "activeProviderTitle":active_provider_title.filter(|title| {
+                 !title.is_empty() && title.len() <= 160 && !title.chars().any(char::is_control)
+             }),
+             "supportsCloudDirect":supports_cloud_direct,"canPolish":provider_ready,"canTranslate":can_translate,
             "asr":{"providerType":asr_provider_type,"channelId":status.active_asr_provider,"model":asr_model,"configured":status.asr_configured,"verification":"notRecorded"},
-            "omni":{"enabled":self.developer_mode && !traditional,"configured":status.omni_configured,
+             "omni":{"enabled":omni,"configured":status.omni_configured,
                 "providerType":omni_id,"model":omni_model,
                 "verification":"notRecorded","modelAvailability":"unknown","entitlement":"unknown"},
             "selectedStyle":{"id":selected.id,"name":selected.name,"baseMode":selected.base_mode,
@@ -323,7 +361,7 @@ impl Host {
                 "apiKeyPresent":api_key_present,"availability":availability,"canAttemptPolish":can_attempt,
                 "providerConfiguredAndEnabled":provider_ready,
                 "canAttemptTranslation":can_translate,
-                "canAttemptHelpWrite":can_attempt,
+                 "canAttemptHelpWrite":self.developer_mode && traditional && can_attempt,
                 "verification":"notRecorded","modelAvailability":"unknown","entitlement":"unknown"},
             "translation":self.translation_configuration(),
             "verificationLimits":["No request is made by this snapshot", "Configured credentials do not prove model access, entitlement or network availability", "validate is developer-only and its result is not persisted; SenseVoice validation is unsupported", "recommendedModel is advisory, not a model permission grant"]}),

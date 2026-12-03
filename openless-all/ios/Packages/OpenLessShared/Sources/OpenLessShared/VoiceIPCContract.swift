@@ -1,7 +1,6 @@
 import Foundation
 
-/// Cross-process state published by the main app for Mode A (PiP + on-demand recording)
-/// and shared capability discovery.
+/// Cross-process state published by the main app for PiP capture and capability discovery.
 public struct VoiceHostSnapshot: Codable, Equatable, Sendable {
   public static let mailboxKey = "voice.host.snapshot.v2"
   public static let capabilitiesMailboxKey = "voice.capabilities.v2"
@@ -75,6 +74,8 @@ public struct VoiceIPCCommand: Codable, Equatable, Sendable {
   public let capabilityRevision: UUID?
   public let vocabularyDecision: VocabularyDecision?
   public let rawText: String?
+  /// Audio alternative to `rawText` for `processTranscript`, using the existing command tag.
+  public let stagedAudio: VoiceStagedAudio?
   public let createdAt: Date
 
   public init(
@@ -86,6 +87,7 @@ public struct VoiceIPCCommand: Codable, Equatable, Sendable {
     capabilityRevision: UUID? = nil,
     vocabularyDecision: VocabularyDecision? = nil,
     rawText: String? = nil,
+    stagedAudio: VoiceStagedAudio? = nil,
     createdAt: Date = Date()
   ) {
     self.id = id
@@ -96,6 +98,7 @@ public struct VoiceIPCCommand: Codable, Equatable, Sendable {
     self.capabilityRevision = capabilityRevision
     self.vocabularyDecision = vocabularyDecision
     self.rawText = rawText
+    self.stagedAudio = stagedAudio
     self.createdAt = createdAt
   }
 
@@ -105,11 +108,25 @@ public struct VoiceIPCCommand: Codable, Equatable, Sendable {
   }
 }
 
+/// Recording staged atomically under `voice-audio` in the App Group. The main app
+/// transfers it into the same subdirectory of its private Core data directory.
+public struct VoiceStagedAudio: Codable, Equatable, Sendable {
+  public static let directoryName = "voice-audio"
+  public static let minimumBytes = 3_200
+  public static let maximumBytes = SharedContract.maxRecordingSeconds * 32_000
+  public let id: UUID
+
+  public init(id: UUID = UUID()) { self.id = id }
+
+  /// Signed 16-bit little-endian, 16 kHz mono PCM without a file header.
+  public var fileName: String { "\(id.uuidString.lowercased()).pcm" }
+}
+
 /// Deterministic routing policy for when the keyboard must stay in-place vs perform
 /// a single cold-start jump to activate PiP keep-alive.
 public enum VoiceJumpPolicy: Sendable {
   /// Maximum time the keyboard waits for a warm background ACK over Darwin notifications
-  /// in Mode A before falling back to a single cold-start URL launch.
+  /// before falling back to a single cold-start URL launch.
   public static let warmAckTimeoutSeconds: TimeInterval = 0.45
 
   /// Ceiling for the main app to wait for active recording before auto-returning to the host app
@@ -122,19 +139,36 @@ public enum VoiceJumpPolicy: Sendable {
   /// Extended grace threshold right after a cold-start URL handoff while the host transitions back.
   public static let coldStartGraceSeconds: TimeInterval = 15.0
 
-  /// Decides whether Mode B stays strictly zero-jump or Mode A requires a one-time cold-start jump.
+  public enum Decision: Equatable, Sendable {
+    case webView, awaitWarmHost, pipHost, openHostApp, unavailable
+  }
+
+  public static func decision(
+    webViewAvailable: Bool,
+    requestedSessionID: UUID,
+    acknowledgedSessionID: UUID?,
+    warmAckTimedOut: Bool,
+    hasAttemptedColdStart: Bool = false
+  ) -> Decision {
+    if webViewAvailable { return .webView }
+    if acknowledgedSessionID == requestedSessionID { return .pipHost }
+    if !warmAckTimedOut { return .awaitWarmHost }
+    return hasAttemptedColdStart ? .unavailable : .openHostApp
+  }
+
+  /// Compatibility for callers that still select a legacy mode.
   public static func shouldOpenHostApp(
     mode: VoiceCaptureMode,
     requestedSessionID: UUID,
     acknowledgedSessionID: UUID?,
     warmAckTimedOut: Bool
   ) -> Bool {
-    switch mode {
-    case .webViewOnDemand:
-      return false
-    case .pipOnDemand:
-      return warmAckTimedOut && acknowledgedSessionID != requestedSessionID
-    }
+    decision(
+      webViewAvailable: mode == .webViewOnDemand,
+      requestedSessionID: requestedSessionID,
+      acknowledgedSessionID: acknowledgedSessionID,
+      warmAckTimedOut: warmAckTimedOut
+    ) == .openHostApp
   }
 }
 

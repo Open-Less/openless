@@ -1903,3 +1903,752 @@ diff --git a/crates/openless-core/tests/linux_archive_ranges.rs b/crates/openles
 -#[path = "../../../../linux/egui/src/audio/archive.rs"]
 +#[path = "../../../linux-egui/src/audio/archive.rs"]
  mod archive;
+diff --git a/crates/openless-core/src/api.rs b/crates/openless-core/src/api.rs
+--- a/crates/openless-core/src/api.rs
++++ b/crates/openless-core/src/api.rs
+@@ -3473,6 +3473,10 @@
+             .expect("hotkey interpreter lock poisoned")
+             .reset();
+         self.disarm_edit_observation();
++        // A cloud restore swaps channel metadata and credential records directly.
++        // Discard any provider snapshot warmed before that transaction.
++        self.provider_credentials_revision.fetch_add(1, Ordering::AcqRel);
++        self.dictation_provider_warmth.lock().unwrap().take();
+     }
+ 
+     pub fn new(config: BackendConfig, deps: BackendDependencies) -> Result<Self, BackendError> {
+@@ -11279,6 +11283,13 @@
+         if options.skip_auto_style {
+             context = context.with_style_selection(DictationStyleSelection::SkipAuto)?;
+         }
++        if self.config.platform.platform == "ios"
++            && !options.translation_requested
++            && context.polish.style_pack_id == "builtin.raw"
++        {
++            // Keep the Raw product choice a passthrough while using the active ASR route.
++            context = context.with_raw_requested(true);
++        }
+         context.polish.document_context = document_context;
+         context.document_permission = document_permission;
+         if foreground_output {
+diff --git a/crates/openless-core/src/cloud_providers.rs b/crates/openless-core/src/cloud_providers.rs
+--- a/crates/openless-core/src/cloud_providers.rs
++++ b/crates/openless-core/src/cloud_providers.rs
+@@ -2077,6 +2077,19 @@
+                 ));
+             }
+             let provider = build_omni_provider(credentials.as_ref(), &context).await?;
++            if context.polish.translation_active {
++                let mut snapshot = (*context).clone();
++                snapshot.polish.prior_turns.clear();
++                snapshot.polish.output_language_preference = crate::shared_types::OutputLanguagePreference::Auto;
++                let (system, user) = snapshot.effective_polish_prompts(&raw_text);
++                let output = tokio::select! {
++                    _ = cancellation.cancelled() => Err(cancelled_omni_error()),
++                    result = provider.complete(&system, &user, None) => result.map_err(map_omni_error),
++                }?;
++                let (_, translated) = crate::prompt_compose::split_polish_translate_output(&output)
++                    .ok_or_else(|| BackendError::new(BackendErrorCode::Provider, "invalid Omni translation output"))?;
++                return Ok(PolishOutput::text(translated));
++            }
+             let mut system_prompt = context.polish.style_system_prompt.clone();
+             if !context.polish.hotwords.is_empty() {
+                 system_prompt.push_str(&format!(
+diff --git a/crates/openless-core/src/cloud_sync_e2ee/adapter.rs b/crates/openless-core/src/cloud_sync_e2ee/adapter.rs
+--- a/crates/openless-core/src/cloud_sync_e2ee/adapter.rs
++++ b/crates/openless-core/src/cloud_sync_e2ee/adapter.rs
+@@ -38,6 +38,7 @@
+         credentials,
+         tasks,
+         "encrypted-sync",
++        if ios_product_scope { "ios" } else { std::env::consts::OS },
+     )?;
+     let service = super::EncryptedSyncService::new(
+         super::SyncServiceConfig {
+@@ -61,6 +62,7 @@
+     credentials: Arc<dyn crate::CredentialStore>,
+     tasks: Arc<dyn crate::TaskSpawner>,
+     root_name: &str,
++    source_os: &str,
+ ) -> SyncResult<(String, LocalStorage, Arc<CoreSyncStore>)> {
+     let origin = url::Url::parse(&config.service_origin)
+         .map_err(|_| super::error("unsupported_protocol"))?;
+@@ -102,7 +104,7 @@
+     );
+     let device = SourceDevice {
+         id: device_id.clone(),
+-        os: std::env::consts::OS.into(),
++        os: source_os.into(),
+         arch: std::env::consts::ARCH.into(),
+         app_version: config.app_version,
+     };
+diff --git a/crates/openless-core/src/cloud_sync_e2ee/dto.rs b/crates/openless-core/src/cloud_sync_e2ee/dto.rs
+--- a/crates/openless-core/src/cloud_sync_e2ee/dto.rs
++++ b/crates/openless-core/src/cloud_sync_e2ee/dto.rs
+@@ -5,7 +5,10 @@
+ use serde::{Deserialize, Serialize};
+ 
+ pub const CONSENT_VERSION: &str = "encrypted-full-snapshot-v2";
+-pub const IOS_PRODUCT_SYNC_DOCUMENTS: &[&str] = &["history", "dictionary", "stylePacks", "polishModes"];
++pub const IOS_PRODUCT_SYNC_DOCUMENTS: &[&str] = &[
++    "stylePacks", "dictionary", "vocabularyPresets", "corrections",
++    "channels", "providerCredentials", "history", "activity",
++];
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(rename_all = "snake_case")]
+diff --git a/crates/openless-core/src/cloud_sync_e2ee/limited.rs b/crates/openless-core/src/cloud_sync_e2ee/limited.rs
+--- a/crates/openless-core/src/cloud_sync_e2ee/limited.rs
++++ b/crates/openless-core/src/cloud_sync_e2ee/limited.rs
+@@ -79,6 +79,7 @@
+             credentials,
+             tasks,
+             super::LIMITED_LOCAL_ROOT,
++            std::env::consts::OS,
+         )?;
+         Self::new((*store).clone(), allowed, accounts).map_err(super::document_error)
+     }
+diff --git a/crates/openless-core/src/cloud_sync_e2ee/service.rs b/crates/openless-core/src/cloud_sync_e2ee/service.rs
+--- a/crates/openless-core/src/cloud_sync_e2ee/service.rs
++++ b/crates/openless-core/src/cloud_sync_e2ee/service.rs
+@@ -103,6 +103,8 @@
+     revision: Revision,
+     vault_id: UuidV4,
+     documents: DocumentSet,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    ios_whitelist_version: Option<u8>,
+ }
+ 
+ #[derive(Clone, Serialize, Deserialize)]
+@@ -120,6 +122,8 @@
+     old_key_id: Option<String>,
+     #[serde(default)]
+     ios_product_scope: bool,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    ios_whitelist_version: Option<u8>,
+ }
+ 
+ #[derive(Clone, Copy)]
+@@ -926,7 +930,8 @@
+             expires_at,
+         });
+         let storage_owner = self.storage_owner(runtime)?;
+-        runtime.baseline = self.0.local.read(&storage_owner, "baseline").await?;
++        runtime.baseline = self.0.local.read::<Baseline>(&storage_owner, "baseline").await?
++            .filter(|baseline| self.accepts_baseline(baseline));
+         let pending: Option<Pending> = self.0.local.read(&storage_owner, "pending").await?;
+         self.update(|s| {
+             s.account = Some(SyncAccount {
+@@ -1062,10 +1067,11 @@
+     ) -> SyncResult<ValidatedSyncDocuments> {
+         let metadata = self.metadata(runtime)?.value().clone();
+         let owner = GithubId::parse(self.owner(runtime)?).map_err(protocol_error)?;
++        let ios_product_scope = self.0.config.ios_product_scope;
+         tokio::task::spawn_blocking(move || {
+             let set = crypto::decrypt_snapshot(&snapshot, &metadata, &owner, &key)
+                 .map_err(protocol_error)?;
+-            documents::validate_sync_documents(set, metadata.revision).map_err(document_error)
++            validate_received_snapshot(set, metadata.revision, ios_product_scope)
+         })
+         .await
+         .map_err(|_| error("crypto_worker_failed"))?
+@@ -1301,12 +1307,12 @@
+             let encoded = snapshot.clone();
+             let metadata = self.metadata(&runtime)?.value().clone();
+             let owner = GithubId::parse(self.owner(&runtime)?).map_err(protocol_error)?;
++            let ios_product_scope = self.0.config.ios_product_scope;
+             let (key, documents) = tokio::task::spawn_blocking(move || {
+                 let (key, set) =
+                     crypto::decrypt_snapshot_with_password(&encoded, &metadata, &owner, password)
+                         .map_err(protocol_error)?;
+-                let documents = documents::validate_sync_documents(set, metadata.revision)
+-                    .map_err(document_error)?;
++                let documents = validate_received_snapshot(set, metadata.revision, ios_product_scope)?;
+                 Ok::<_, BackendError>((Arc::new(key), documents))
+             })
+             .await
+@@ -1460,6 +1466,7 @@
+             base_revision: snapshot.base_revision,
+             old_key_id,
+             ios_product_scope: self.0.config.ios_product_scope,
++            ios_whitelist_version: self.ios_whitelist_version(),
+         };
+         let owner = self.storage_owner(runtime)?;
+         self.check_cancelled()?;
+@@ -1572,9 +1579,9 @@
+                 if !matches!(policy, ReconcilePolicy::Sync) && !confirmed_delete {
+                     return Err(error("outcome_unknown"));
+                 }
+-                if self.0.config.ios_product_scope && !pending.deleted && !pending.ios_product_scope {
+-                    // Look up receipts, but never replay an old upload that may
+-                    // contain iOS settings or provider credentials.
++                if self.0.config.ios_product_scope && !pending.deleted
++                    && pending.ios_whitelist_version != Some(IOS_WHITELIST_VERSION) {
++                    // Look up receipts without replaying uploads made before the whitelist changed.
+                     return Err(error("outcome_unknown"));
+                 }
+                 self.current_account(runtime).await?;
+@@ -1643,33 +1650,34 @@
+                 .read(&owner, &format!("proposal:{}", pending.operation_id))
+                 .await?
+                 .ok_or_else(|| error("recovery_required"))?;
+-            documents::validate_sync_documents(documents.clone(), receipt.committed_revision)
+-                .map_err(document_error)?;
++            validate_received_snapshot(documents.clone(), receipt.committed_revision, self.0.config.ios_product_scope)?;
+             let baseline = Baseline {
+                 revision: receipt.committed_revision,
+                 vault_id: receipt.vault_id.clone(),
+                 documents,
++                ios_whitelist_version: pending.ios_whitelist_version,
+             };
+             self.0
+                 .local
+                 .write(&owner, "baseline", baseline.clone())
+                 .await?;
+-            self.0
+-                .data
+-                .baseline(
+-                    self.scope(
+-                        runtime,
+-                        &pending.vault_id,
+-                        pending
+-                            .key_id
+-                            .as_deref()
+-                            .ok_or_else(|| error("recovery_required"))?,
+-                    )?,
+-                    self.sync_documents_at(&baseline.documents, baseline.revision)?.documents().clone(),
+-                    baseline.revision,
+-                )
+-                .await?;
+-            runtime.baseline = Some(baseline);
++            runtime.baseline = if self.accepts_baseline(&baseline) {
++                self.0
++                    .data
++                    .baseline(
++                        self.scope(
++                            runtime,
++                            &pending.vault_id,
++                            pending.key_id.as_deref().ok_or_else(|| error("recovery_required"))?,
++                        )?,
++                        self.sync_documents_at(&baseline.documents, baseline.revision)?.documents().clone(),
++                        baseline.revision,
++                    )
++                    .await?;
++                Some(baseline)
++            } else {
++                None
++            };
+             runtime.settings.vault_id = Some(pending.vault_id.clone());
+             runtime.settings.key_id = pending.key_id.clone();
+             if runtime.settings.key_preference_epoch == pending.key_preference_epoch
+@@ -2000,6 +2008,7 @@
+                         revision: remote.observed_revision(),
+                         vault_id: UuidV4::parse(&scope.vault_id).map_err(protocol_error)?,
+                         documents: remote_full.documents().clone(),
++                        ios_whitelist_version: self.ios_whitelist_version(),
+                     };
+                     self.0
+                         .local
+@@ -2045,7 +2054,7 @@
+                 RestoreMode::Replace if !self.0.config.ios_product_scope && is_ios_only_snapshot(&remote) => {
+                     // A vault created on iOS contains no desktop preferences.
+                     // Joining it must keep the computer's local configuration.
+-                    overlay_ios_documents(remote.clone(), &local_raw_docs)?
++                    overlay_ios_documents(remote.clone(), &local_raw_docs, false)?
+                 }
+                 RestoreMode::Replace => remote.clone(),
+                 RestoreMode::Merge => {
+@@ -2091,6 +2100,7 @@
+                 revision: remote.observed_revision(),
+                 vault_id: UuidV4::parse(&scope.vault_id).map_err(protocol_error)?,
+                 documents: remote_full.documents().clone(),
++                ios_whitelist_version: self.ios_whitelist_version(),
+             };
+             self.0
+                 .local
+@@ -2227,6 +2237,7 @@
+                 revision: remote.observed_revision(),
+                 vault_id: snapshot.vault_id.clone(),
+                 documents: remote_full.documents().clone(),
++                ios_whitelist_version: self.ios_whitelist_version(),
+             };
+             self.0
+                 .local
+@@ -2290,8 +2301,7 @@
+             let mut captured = self.export_local(scope).await?;
+             let scoped = self.sync_documents(&captured.documents)?;
+             let baseline = runtime.baseline.as_ref().ok_or_else(|| error("revision_conflict"))?;
+-            let remote = documents::validate_sync_documents(baseline.documents.clone(), baseline.revision)
+-                .map_err(document_error)?;
++            let remote = validate_received_snapshot(baseline.documents.clone(), baseline.revision, self.0.config.ios_product_scope)?;
+             captured.documents = self.preserve_out_of_scope(scoped, &remote)?;
+             let prior = previous.clone();
+             let content = captured.documents.documents().clone();
+@@ -2427,6 +2437,7 @@
+                 base_revision: observed,
+                 old_key_id: None,
+                 ios_product_scope: self.0.config.ios_product_scope,
++                ios_whitelist_version: None,
+             };
+             self.0
+                 .local
+@@ -2921,11 +2932,21 @@
+         }
+     }
+ 
++    fn ios_whitelist_version(&self) -> Option<u8> {
++        self.0.config.ios_product_scope.then_some(IOS_WHITELIST_VERSION)
++    }
++
++    fn accepts_baseline(&self, baseline: &Baseline) -> bool {
++        // An old phone never restored some kinds now in scope. Its local absence
++        // therefore cannot be used as deletion evidence against the old remote head.
++        !self.0.config.ios_product_scope || baseline.ios_whitelist_version == self.ios_whitelist_version()
++    }
++
+     fn sync_documents_at(&self, set: &DocumentSet, revision: Revision) -> SyncResult<ValidatedSyncDocuments> {
+         let mut set = set.clone();
+         if self.0.config.ios_product_scope {
+-            set.documents.retain(|doc| ios_sync_document(doc.kind, &doc.id));
+-            set.tombstones.retain(|mark| ios_sync_document(mark.kind, &mark.id));
++            set.documents.retain(|doc| ios_sync_document(doc.kind));
++            set.tombstones.retain(|mark| ios_sync_document(mark.kind));
+         }
+         documents::validate_sync_documents(set, revision).map_err(document_error)
+     }
+@@ -2936,7 +2957,7 @@
+         local: &DocumentSet,
+     ) -> SyncResult<ValidatedSyncDocuments> {
+         if self.0.config.ios_product_scope {
+-            overlay_ios_documents(desired, local)
++            overlay_ios_documents(desired, local, true)
+         } else {
+             Ok(desired)
+         }
+@@ -2950,7 +2971,7 @@
+         if self.0.config.ios_product_scope {
+             // The deployed protocol replaces the encrypted vault atomically. Carry
+             // forward desktop-only documents exactly as received at this revision.
+-            overlay_ios_documents(intended, remote.documents())
++            overlay_ios_documents(intended, remote.documents(), true)
+         } else {
+             Ok(intended)
+         }
+@@ -2964,22 +2985,35 @@
+         .unwrap_or_else(|| "unknown".into())
+ }
+ 
+-fn ios_sync_document(kind: DocumentKind, id: &str) -> bool {
+-    matches!(kind, DocumentKind::History | DocumentKind::Dictionary | DocumentKind::StylePacks)
+-        || kind == DocumentKind::Preferences
+-            && matches!(id, "defaultMode" | "enabledModes" | "activeStylePackId")
++const IOS_WHITELIST_VERSION: u8 = 1;
++
++pub(super) fn ios_sync_document(kind: DocumentKind) -> bool {
++    matches!(kind, DocumentKind::StylePacks | DocumentKind::Dictionary
++        | DocumentKind::VocabularyPresets | DocumentKind::Corrections
++        | DocumentKind::Channels | DocumentKind::ProviderCredentials
++        | DocumentKind::History | DocumentKind::Activity)
++}
++
++fn validate_received_snapshot(
++    set: DocumentSet,
++    revision: Revision,
++    ios_product_scope: bool,
++) -> SyncResult<ValidatedSyncDocuments> {
++    documents::validate_with_passthrough_preferences(set, revision, ios_product_scope)
++        .map_err(document_error)
+ }
+ 
+ fn is_ios_only_snapshot(snapshot: &ValidatedSyncDocuments) -> bool {
+     let set = snapshot.documents();
+     set.source_device.os == "ios"
+-        && set.documents.iter().all(|doc| ios_sync_document(doc.kind, &doc.id))
+-        && set.tombstones.iter().all(|mark| ios_sync_document(mark.kind, &mark.id))
++        && set.documents.iter().all(|doc| ios_sync_document(doc.kind))
++        && set.tombstones.iter().all(|mark| ios_sync_document(mark.kind))
+ }
+ 
+ fn overlay_ios_documents(
+     product: ValidatedSyncDocuments,
+     original: &DocumentSet,
++    passthrough_preferences: bool,
+ ) -> SyncResult<ValidatedSyncDocuments> {
+     let revision = product.observed_revision();
+     let mut desired = product.documents().clone();
+@@ -2987,17 +3021,34 @@
+         original
+             .documents
+             .iter()
+-            .filter(|doc| !ios_sync_document(doc.kind, &doc.id))
++            .filter(|doc| !ios_sync_document(doc.kind))
+             .cloned(),
+     );
+     desired.tombstones.extend(
+         original
+             .tombstones
+             .iter()
+-            .filter(|mark| !ios_sync_document(mark.kind, &mark.id))
++            .filter(|mark| !ios_sync_document(mark.kind))
+             .cloned(),
+     );
+-    documents::validate_sync_documents(desired, revision).map_err(document_error)
++    if passthrough_preferences {
++        // Excluded style selections must keep resolving. Carry the original style
++        // forward if a scoped deletion would invalidate one of those references.
++        for style_id in original.documents.iter().filter(|doc| {
++            doc.kind == DocumentKind::Preferences
++                && matches!(doc.id.as_str(), "activeStylePackId" | "selectionPolishStylePackId")
++        }).filter_map(|doc| doc.value.as_str()) {
++            if let Some(style) = original.documents.iter().find(|doc| {
++                doc.kind == DocumentKind::StylePacks && doc.id == style_id
++            }) {
++                if !desired.documents.iter().any(|doc| doc.kind == style.kind && doc.id == style.id) {
++                    desired.tombstones.retain(|mark| mark.kind != style.kind || mark.id != style.id);
++                    desired.documents.push(style.clone());
++                }
++            }
++        }
++    }
++    validate_received_snapshot(desired, revision, passthrough_preferences)
+ }
+ 
+ fn build_keep_local_upload(
+diff --git a/crates/openless-core/src/cloud_sync_e2ee/tests.rs b/crates/openless-core/src/cloud_sync_e2ee/tests.rs
+--- a/crates/openless-core/src/cloud_sync_e2ee/tests.rs
++++ b/crates/openless-core/src/cloud_sync_e2ee/tests.rs
+@@ -6,7 +6,7 @@
+ mod __runtime_seam_test_marker {}
+ 
+ use std::{
+-    collections::HashMap,
++    collections::{BTreeMap, HashMap},
+     sync::{
+         atomic::{AtomicBool, AtomicU64, Ordering},
+         Arc, Mutex,
+@@ -679,13 +679,17 @@
+         )
+     }
+     fn reopen(&self, server: &Server) -> EncryptedSyncService {
++        self.reopen_with_product_scope(server, false)
++    }
++
++    fn reopen_with_product_scope(&self, server: &Server, ios_product_scope: bool) -> EncryptedSyncService {
+         let events =
+             crate::events::BackendEventPublisher::new(Arc::new(crate::events::EventBus::new(100)));
+         EncryptedSyncService::new(
+             SyncServiceConfig {
+                 origin: server.origin.clone(),
+                 github_client_id: CLIENT.into(),
+-                ios_product_scope: false,
++                ios_product_scope,
+             },
+             self.marketplace.clone(),
+             self.local(server),
+@@ -745,10 +749,16 @@
+ }
+ 
+ #[tokio::test]
+-async fn ios_sync_restores_history_but_keeps_both_devices_configuration_local() {
++async fn ios_sync_round_trips_all_eight_document_kinds_and_preserves_desktop_settings() {
+     let server = Server::start().await;
+     let desktop = Fixture::new(&server).await;
+     let history_id = "33333333-3333-4333-8333-333333333333";
++    let desktop_device = desktop.data.device();
++    let activity_id = format!("{}:2026-09-25", desktop_device.id);
++    let style = crate::style_packs::builtin_style_pack_for_mode(crate::types::PolishMode::Light);
++    let mut style = serde_json::to_value(style).unwrap();
++    style.as_object_mut().unwrap().remove("iconPath");
++    style.as_object_mut().unwrap().remove("active");
+     desktop.data.documents.lock().unwrap().documents.extend([
+         LogicalDocument {
+             id: history_id.into(),
+@@ -765,21 +775,51 @@
+             id: "defaultMode".into(), kind: DocumentKind::Preferences,
+             schema_version: 1, value: json!("light"),
+         },
++        LogicalDocument { id: "locale".into(), kind: DocumentKind::UiPreferences,
++            schema_version: 1, value: json!("ja") },
++        LogicalDocument { id: desktop_device.id.clone(), kind: DocumentKind::DeviceProfile,
++            schema_version: 1, value: json!({"device":desktop_device,"preferences":{},
++                "channels":[],"providerCredentials":[],"windowPositions":[]}) },
++        LogicalDocument { id: "desktop-phrase".into(), kind: DocumentKind::Dictionary,
++            schema_version: 1, value: json!({"id":"desktop-phrase","phrase":"desktop phrase","sortIndex":0}) },
++        LogicalDocument { id: "custom:fixture".into(), kind: DocumentKind::VocabularyPresets,
++            schema_version: 1, value: json!({"id":"fixture","origin":"custom","name":"Fixture",
++                "phrases":["one"],"enabled":true,"order":0}) },
++        LogicalDocument { id: "fixture-correction".into(), kind: DocumentKind::Corrections,
++            schema_version: 1, value: json!({"id":"fixture-correction","pattern":"mistake",
++                "replacement":"corrected","sortIndex":0}) },
++        LogicalDocument { id: "builtin.light".into(), kind: DocumentKind::StylePacks,
++            schema_version: 1, value: json!({"pack":style}) },
++        LogicalDocument { id: activity_id.clone(), kind: DocumentKind::Activity,
++            schema_version: 1, value: json!({"sourceDeviceId":desktop_device.id,
++                "date":"2026-09-25","count":1,"chars":20,"durationMs":1500}) },
+     ]);
++    desktop.data.documents.lock().unwrap().tombstones.push(Tombstone {
++        id: "futureDesktopTheme".into(), kind: DocumentKind::UiPreferences,
++        deleted_at: "2026-09-25T12:00:00Z".into(), base_revision: Revision::new(0),
++    });
+     desktop.data.edit("desktop layout");
+     desktop.prepare().await;
+     desktop.create(false).await.unwrap();
+ 
+     let phone = Fixture::with_product_scope(&server, true).await;
+     phone.data.edit("iOS layout");
++    phone.data.documents.lock().unwrap().documents.extend([
++        LogicalDocument { id: "defaultMode".into(), kind: DocumentKind::Preferences,
++            schema_version: 1, value: json!("raw") },
++        LogicalDocument { id: "locale".into(), kind: DocumentKind::UiPreferences,
++            schema_version: 1, value: json!("zh-CN") },
++    ]);
+     let prepared = phone.service.prepare_enable(CONSENT_VERSION.into()).await.unwrap();
+     assert_eq!(prepared.next_step, EnableStep::Unlock);
+     let unlocked = phone.service.unlock(PASSWORD.into(), false).await.unwrap();
+     let preview = phone.service.preview_restore(unlocked.remote_revision.unwrap()).await.unwrap();
+-    assert_eq!(preview.counts.get("history"), Some(&1));
+-    assert!(!preview.counts.contains_key("channels"));
+-    assert!(!preview.counts.contains_key("providerCredentials"));
+-    assert_eq!(preview.counts.get("preferences"), Some(&1));
++    assert_eq!(preview.counts, BTreeMap::from([
++        ("style_packs".into(), 1), ("dictionary".into(), 1), ("vocabulary_presets".into(), 1),
++        ("corrections".into(), 1), ("channels".into(), 1), ("provider_credentials".into(), 1),
++        ("history".into(), 1), ("activity".into(), 1),
++    ]));
++    assert!(preview.device_settings_to_review.is_empty());
+     phone.service.apply_restore(preview.preview_id, RestoreMode::Replace, vec![]).await.unwrap();
+     let value = |device: &Fixture, id: &str| {
+         device.data.documents.lock().unwrap().documents.iter()
+@@ -787,16 +827,44 @@
+     };
+     assert_eq!(value(&phone, "futureLayout"), json!("iOS layout"));
+     assert_eq!(value(&phone, history_id)["finalText"], json!("desktop transcript"));
+-    assert_eq!(value(&phone, "defaultMode"), json!("light"));
+-
+-    phone.data.documents.lock().unwrap().documents.iter_mut()
+-        .find(|doc| doc.id == "defaultMode").unwrap().value = json!("formal");
++    assert_eq!(value(&phone, "defaultMode"), json!("raw"));
++    assert_eq!(value(&phone, "locale"), json!("zh-CN"));
++    assert!(!phone.data.documents.lock().unwrap().documents.iter()
++        .any(|doc| doc.kind == DocumentKind::DeviceProfile));
++    assert!(phone.data.documents.lock().unwrap().tombstones.is_empty());
++
++    let changes = [
++        (DocumentKind::StylePacks, "builtin.light", "pack", Some("name"), json!("iOS style")),
++        (DocumentKind::Dictionary, "desktop-phrase", "phrase", None, json!("edited phrase")),
++        (DocumentKind::VocabularyPresets, "custom:fixture", "phrases", None, json!(["one", "two"])),
++        (DocumentKind::Corrections, "fixture-correction", "replacement", None, json!("edited")),
++        (DocumentKind::Channels, "llm:fixture-channel", "name", None, json!("iOS channel title")),
++        (DocumentKind::ProviderCredentials, "llm:fixture-channel", "accounts", Some("ark.api_key"), json!("fixture-replacement")),
++        (DocumentKind::History, history_id, "finalText", None, json!("edited transcript")),
++        (DocumentKind::Activity, activity_id.as_str(), "count", None, json!(2)),
++    ];
++    for (kind, id, field, nested, value) in &changes {
++        let mut set = phone.data.documents.lock().unwrap();
++        let document = set.documents.iter_mut().find(|document| document.kind == *kind && document.id == *id).unwrap();
++        let target = &mut document.value[*field];
++        if let Some(nested) = nested { target[*nested] = value.clone(); } else { *target = value.clone(); }
++    }
++    let desktop_settings_before: Vec<_> = desktop.data.documents.lock().unwrap().documents.iter()
++        .filter(|doc| !super::service::ios_sync_document(doc.kind)).cloned().collect();
+     phone.data.edit("new iOS layout");
+     phone.service.sync_now().await.unwrap();
+     desktop.service.sync_now().await.unwrap();
+-    assert_eq!(value(&desktop, "futureLayout"), json!("desktop layout"));
+-    assert_eq!(value(&desktop, "defaultMode"), json!("formal"));
+-    assert_eq!(value(&desktop, history_id)["finalText"], json!("desktop transcript"));
++    let desktop_after = desktop.data.documents.lock().unwrap();
++    for (kind, id, field, nested, expected) in &changes {
++        let document = desktop_after.documents.iter().find(|document| document.kind == *kind && document.id == *id).unwrap();
++        let actual = &document.value[*field];
++        assert_eq!(nested.map_or(actual, |key| &actual[key]), expected);
++    }
++    for setting in desktop_settings_before {
++        assert!(desktop_after.documents.contains(&setting));
++    }
++    assert!(desktop_after.tombstones.iter().any(|mark| mark.id == "futureDesktopTheme"
++        && mark.kind == DocumentKind::UiPreferences && mark.base_revision == Revision::new(0)));
+ }
+ 
+ #[tokio::test]
+@@ -810,10 +878,30 @@
+     desktop.service.prepare_enable(CONSENT_VERSION.into()).await.unwrap();
+     desktop.service.unlock(PASSWORD.into(), false).await.unwrap();
+     let preview = desktop.service.preview_restore("1".into()).await.unwrap();
+-    assert!(preview.counts.is_empty());
++    assert_eq!(preview.counts, BTreeMap::from([("channels".into(), 1), ("provider_credentials".into(), 1)]));
+     desktop.service.apply_restore(preview.preview_id, RestoreMode::Replace, vec![]).await.unwrap();
+     assert!(desktop.data.documents.lock().unwrap().documents.iter()
+         .any(|doc| doc.id == "futureLayout" && doc.value == json!("desktop layout")));
++}
++
++#[tokio::test]
++async fn ios_reopens_legacy_baseline_for_review_instead_of_merging_new_kinds_as_missing() {
++    let server = Server::start().await;
++    let phone = Fixture::with_product_scope(&server, true).await;
++    phone.prepare().await;
++    phone.create(true).await.unwrap();
++
++    let owner = LocalStorage::account_namespace(&server.origin, OWNER).unwrap();
++    let local = phone.local(&server);
++    let mut baseline: Value = local.read(&owner, "baseline").await.unwrap().unwrap();
++    assert!(baseline.as_object_mut().unwrap().remove("iosWhitelistVersion").is_some());
++    local.write(&owner, "baseline", baseline).await.unwrap();
++    let reopened = phone.reopen_with_product_scope(&server, true);
++    let unlocked = reopened.unlock(PASSWORD.into(), true).await.unwrap();
++    let preview = reopened.preview_restore(unlocked.remote_revision.unwrap()).await.unwrap();
++    assert_eq!(preview.counts.get("channels"), Some(&1));
++    let result = reopened.sync_now().await.unwrap_err();
++    assert_eq!(result.message, "restore_review_required");
+ }
+ 
+ #[tokio::test]
+diff --git a/crates/openless-core/src/cloud_sync_e2ee_documents/mod.rs b/crates/openless-core/src/cloud_sync_e2ee_documents/mod.rs
+--- a/crates/openless-core/src/cloud_sync_e2ee_documents/mod.rs
++++ b/crates/openless-core/src/cloud_sync_e2ee_documents/mod.rs
+@@ -29,7 +29,7 @@
+     JournalProtector, JournalStore, RecoveryOutcome, RestorePlan, RestoreReceipt, SealedJournal,
+ };
+ pub use types::*;
+-pub(crate) use validate::validate_scope;
++pub(crate) use validate::{validate_scope, validate_with_passthrough_preferences};
+ pub use validate::{validate_credential_set, validate_icon, validate_sync_documents};
+ 
+ pub fn parse_redacted_sync_documents(
+diff --git a/crates/openless-core/src/cloud_sync_e2ee_documents/registry.rs b/crates/openless-core/src/cloud_sync_e2ee_documents/registry.rs
+--- a/crates/openless-core/src/cloud_sync_e2ee_documents/registry.rs
++++ b/crates/openless-core/src/cloud_sync_e2ee_documents/registry.rs
+@@ -1271,6 +1271,7 @@
+         && matches!(
+             provider,
+             "apple-speech"
++                | "ios-sensevoice"
+                 | "local-whisper"
+                 | "local-qwen3"
+                 | "local-qwen3-mlx"
+diff --git a/crates/openless-core/src/cloud_sync_e2ee_documents/validate.rs b/crates/openless-core/src/cloud_sync_e2ee_documents/validate.rs
+--- a/crates/openless-core/src/cloud_sync_e2ee_documents/validate.rs
++++ b/crates/openless-core/src/cloud_sync_e2ee_documents/validate.rs
+@@ -20,8 +20,16 @@
+ 
+ /// Input must come from the protocol's duplicate-key/UTF-8/depth checked AEAD decoder.
+ pub fn validate_sync_documents(
++    set: DocumentSet,
++    observed_revision: Revision,
++) -> DocumentResult<ValidatedSyncDocuments> {
++    validate_with_passthrough_preferences(set, observed_revision, false)
++}
++
++pub(crate) fn validate_with_passthrough_preferences(
+     mut set: DocumentSet,
+     observed_revision: Revision,
++    passthrough_preferences: bool,
+ ) -> DocumentResult<ValidatedSyncDocuments> {
+     if set.schema_version != DOCUMENT_SCHEMA_VERSION
+         || set
+@@ -55,7 +63,9 @@
+             return Err(DocumentError::DuplicateId);
+         }
+     }
+-    normalize_capsule_display_mode(&mut set)?;
++    if !passthrough_preferences {
++        normalize_capsule_display_mode(&mut set)?;
++    }
+     if set.documents.len().saturating_add(set.tombstones.len()) > MAX_DOCUMENTS {
+         return Err(DocumentError::PayloadTooLarge);
+     }
+diff --git a/crates/openless-core/src/cloud_sync_e2ee_store/native.rs b/crates/openless-core/src/cloud_sync_e2ee_store/native.rs
+--- a/crates/openless-core/src/cloud_sync_e2ee_store/native.rs
++++ b/crates/openless-core/src/cloud_sync_e2ee_store/native.rs
+@@ -536,10 +536,20 @@
+             .style_packs
+             .sync_replace_all(&prepared.styles, permit)
+             .map_err(|_| DocumentError::CaptureFailed)?;
+-        repositories
+-            .preferences
+-            .sync_replace_raw(prepared.preferences, permit)
+-            .map_err(|_| DocumentError::CaptureFailed)?;
++        if self.inner.device.os != "ios" || *scope == self.local_bundle_scope() {
++            repositories
++                .preferences
++                .sync_replace_raw(prepared.preferences, permit)
++                .map_err(|_| DocumentError::CaptureFailed)?;
++            self.inner
++                .extensions
++                .write_device(DeviceExtensionKey::UiPreferences, prepared.ui)
++                .await?;
++            self.inner
++                .extensions
++                .write_device(DeviceExtensionKey::WindowPositions, prepared.windows)
++                .await?;
++        }
+         self.inner
+             .credentials
+             .replace_sync_credentials(prepared.credentials, permit)
+@@ -547,14 +557,6 @@
+             .map_err(|_| DocumentError::CaptureFailed)?;
+         self.inner
+             .extensions
+-            .write_device(DeviceExtensionKey::UiPreferences, prepared.ui)
+-            .await?;
+-        self.inner
+-            .extensions
+-            .write_device(DeviceExtensionKey::WindowPositions, prepared.windows)
+-            .await?;
+-        self.inner
+-            .extensions
+             .write_scope(scope.clone(), prepared.state.secret_json()?)
+             .await
+     }
+diff --git a/crates/openless-core/src/cloud_sync_e2ee_store/tests.rs b/crates/openless-core/src/cloud_sync_e2ee_store/tests.rs
+--- a/crates/openless-core/src/cloud_sync_e2ee_store/tests.rs
++++ b/crates/openless-core/src/cloud_sync_e2ee_store/tests.rs
+@@ -283,6 +283,10 @@
+ }
+ impl Fixture {
+     fn new() -> Self {
++        Self::on_platform("macos")
++    }
++
++    fn on_platform(os: &str) -> Self {
+         let temp = Temp::new();
+         let gate = gate::open_for_data_dir(&temp.0).unwrap();
+         let repo = BackendRepositories::open(&temp.0).unwrap();
+@@ -308,7 +312,7 @@
+         });
+         let device = SourceDevice {
+             id: "fixture-device".into(),
+-            os: "macos".into(),
++            os: os.into(),
+             arch: "aarch64".into(),
+             app_version: "2.0.0-Beta.3".into(),
+         };
+@@ -420,6 +424,28 @@
+ }
+ fn validate(set: DocumentSet) -> ValidatedSyncDocuments {
+     validate_sync_documents(set, Revision::new(3)).unwrap()
++}
++
++#[tokio::test]
++async fn ios_cloud_restore_updates_data_without_rewriting_receiver_settings() {
++    let fixture = Fixture::on_platform("ios");
++    let mut preferences = fixture.repo.preferences.get();
++    preferences.use_system_proxy = false;
++    preferences.active_asr_provider = "receiver-only".into();
++    fixture.repo.preferences.set(preferences).unwrap();
++    let config_path = fixture._temp.0.join("preferences.json");
++    let before = std::fs::read(&config_path).unwrap();
++    let ui_revision_before = fixture.extensions.ui_revision.lock().unwrap().clone();
++    let captured = fixture.store.export_scope_without_promotion(fixture.scope.clone()).await.unwrap();
++    let mut desired = captured.documents.documents().clone();
++    set_doc(&mut desired, DocumentKind::Dictionary, "synced", json!({
++        "id":"synced", "phrase":"from desktop", "createdAt":"2026-09-25T12:00:00Z",
++        "enabled":true,"hits":0,"note":null,"sortIndex":0,
++    }));
++    fixture.store.restore_scope(validate(desired), fixture.context(&captured)).await.unwrap();
++    assert_eq!(std::fs::read(config_path).unwrap(), before);
++    assert_eq!(*fixture.extensions.ui_revision.lock().unwrap(), ui_revision_before);
++    assert_eq!(fixture.repo.vocabulary.list().unwrap()[0].phrase, "from desktop");
+ }
+ 
+ #[tokio::test]

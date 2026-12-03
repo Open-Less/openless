@@ -20,7 +20,7 @@ mod selection;
 mod style_library;
 mod voice_intent;
 use control::ControlAction;
-use openless_core::dictation_context::{DictationContext, DictationStartOptions};
+use openless_core::dictation_context::{DictationAudioSource, DictationContext, DictationStartOptions};
 use openless_core::errors::{BackendError, BackendErrorCode};
 use openless_core::ports::*;
 use openless_core::shared_types::{CredentialsStatus, PlatformCapabilities, UserPreferences};
@@ -134,6 +134,27 @@ struct Capture {
     bytes: AtomicU64,
     archive: Option<Arc<recordings::WavArchive>>,
 }
+impl Capture {
+    fn feed(&self, bytes: &[u8]) -> Option<(u64, f32)> {
+        let elapsed = self.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed)
+            .saturating_add(bytes.len() as u64) * 1000 / 32_000;
+        let processed = if let Some(processing) = &self.processing {
+            let mut processing = processing.lock().unwrap();
+            let (processor, samples) = &mut *processing;
+            samples.clear();
+            samples.extend(bytes.chunks_exact(2).map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.0));
+            Some(processor.process(samples, 1, 16_000)?)
+        } else {
+            None
+        };
+        let bytes = processed.as_ref().map_or(bytes, |chunk| chunk.pcm_i16_le.as_slice());
+        if let Some(archive) = &self.archive { archive.append(bytes); }
+        self.consumer.consume_pcm_chunk(bytes);
+        let level = openless_core::external_audio::pcm_i16_le_rms(bytes);
+        let _ = self.progress.publish_level(elapsed, level);
+        Some((elapsed, level))
+    }
+}
 struct Broker {
     callbacks: Mutex<Option<Callbacks>>,
     pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, BackendError>>>>,
@@ -219,7 +240,9 @@ struct Recording {
     broker: Arc<Broker>,
     id: SessionId,
     archive: Option<Arc<recordings::WavArchive>>,
+    uses_native_capture: bool,
 }
+
 impl AudioRecorder for NativeRecorder {
     fn start(
         &self,
@@ -231,27 +254,40 @@ impl AudioRecorder for NativeRecorder {
         let broker = self.0.clone();
         let directory = self.1.clone();
         Box::pin(async move {
+            let uses_native_capture = context.audio_source == DictationAudioSource::Microphone;
             // Archiving is optional: storage failures must not disable typing or ASR.
-            let archive = context.recording.archive_enabled
-                .then(|| recordings::WavArchive::create(&directory, id).ok()).flatten();
+            let archive = (uses_native_capture && context.recording.archive_enabled)
+                .then(|| recordings::WavArchive::create(&directory, id).ok())
+                .flatten();
+            let processing = context.recording.audio_processing;
             broker.captures.lock().unwrap().insert(
                 id,
                 Arc::new(Capture {
-                    processing: context.recording.audio_processing.enhancement_enabled.then(|| Mutex::new((openless_core::AudioProcessor::new(context.recording.audio_processing), Vec::new()))),
+                    processing: processing.enhancement_enabled.then(|| {
+                        Mutex::new((openless_core::AudioProcessor::new(processing), Vec::new()))
+                    }),
                     consumer,
                     progress,
                     bytes: AtomicU64::new(0),
                     archive: archive.clone(),
                 }),
             );
-            if let Err(err) = broker.request("captureStart", id, Value::Null).await {
-                broker.captures.lock().unwrap().remove(&id);
-                if let Some(archive) = &archive { let _ = archive.discard().await; }
-                broker.emit(json!({"kind":"abortNative","sessionID":id.to_string()}));
-                return Err(err);
+            if uses_native_capture {
+                if let Err(err) = broker.request("captureStart", id, Value::Null).await {
+                    broker.captures.lock().unwrap().remove(&id);
+                    if let Some(archive) = &archive { let _ = archive.discard().await; }
+                    broker.emit(json!({"kind":"abortNative","sessionID":id.to_string()}));
+                    return Err(err);
+                }
             }
-            Ok(Box::new(Recording { broker, id, archive }) as Box<dyn ActiveRecording>)
+            Ok(Box::new(Recording { broker, id, archive, uses_native_capture }) as Box<dyn ActiveRecording>)
         })
+    }
+
+    fn feed_pcm(&self, id: SessionId, bytes: &[u8]) -> Result<(), BackendError> {
+        let capture = self.0.captures.lock().unwrap().get(&id).cloned().ok_or_else(cancelled)?;
+        let _ = capture.feed(bytes);
+        Ok(())
     }
 }
 impl ActiveRecording for Recording {
@@ -260,11 +296,12 @@ impl ActiveRecording for Recording {
     }
     fn stop(self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
         Box::pin(async move {
-            // Swift stops the hardware, then drains already captured chunks.
-            let result = self
-                .broker
-                .request("captureStop", self.id, Value::Null)
-                .await;
+            let result = if self.uses_native_capture {
+                // Swift stops the hardware, then drains already captured chunks.
+                self.broker.request("captureStop", self.id, Value::Null).await.map(|_| ())
+            } else {
+                Ok(())
+            };
             let capture = self.broker.captures.lock().unwrap().remove(&self.id);
             if result.is_ok() {
                 if let Some(capture) = capture {
@@ -276,7 +313,7 @@ impl ActiveRecording for Recording {
                 }
             }
             if let Some(archive) = &self.archive { archive.finish(); }
-            result.map(|_| ())
+            result
         })
     }
 }
@@ -482,7 +519,7 @@ struct Host {
     account_sync: account_sync::AccountSync,
     credentials: Arc<credentials::IosCredentialStore>,
     backend: Arc<OpenLessBackend>,
-    polisher: Arc<TextPolisherRouter>,
+    polisher: Arc<dyn TextPolisher>,
     broker: Arc<Broker>,
     admission: Mutex<Option<Admission>>,
     executor: Handle,
@@ -620,57 +657,42 @@ fn reconcile_startup_defaults(
     credentials: &Arc<dyn CredentialStore>,
     repos: &BackendRepositories,
     data_dir: &std::path::Path,
-    developer_mode: bool,
 ) -> Result<(), BackendError> {
-    runtime.block_on(async {
-        let channels = credentials.list_channels(ChannelKind::Asr).await?;
-        let existing_native = channels
-            .iter()
-            .find(|channel| channel.provider_type == "ios-sensevoice")
-            .map(|channel| channel.id.clone());
-        let id = if let Some(id) = existing_native {
-            id
-        } else {
-            match credentials
-                .mutate_channel(ChannelMutation::Create {
-                    kind: ChannelKind::Asr,
-                    provider_type: "ios-sensevoice".into(),
-                    name: "SenseVoice (iOS)".into(),
-                })
-                .await?
-            {
-                openless_core::credentials::ChannelMutationResult::Created(id) => id,
-                _ => return Err(error(BackendErrorCode::Internal, "native channel missing")),
-            }
-        };
-        // Ordinary mode is isolated to the built-in local native ASR path.
-        // Developer mode preserves any already-configured active ASR channel.
-        if !developer_mode || channels.is_empty() {
-            credentials
-                .set_active_provider(ProviderSlot::Asr, id)
-                .await?;
+    let initialized_asr = runtime.block_on(async {
+        if !credentials.active_provider(ProviderSlot::Asr).await?.is_empty() {
+            return Ok(None);
         }
-        Ok::<_, BackendError>(())
+        if credentials.list_channels(ChannelKind::Asr).await?
+            .iter().any(|channel| channel.enabled)
+        {
+            // Legacy channel directories can select the first enabled entry without an active ID.
+            return Ok(None);
+        }
+        let id = match credentials
+            .mutate_channel(ChannelMutation::Create {
+                kind: ChannelKind::Asr,
+                provider_type: "ios-sensevoice".into(),
+                name: "SenseVoice (iOS)".into(),
+            })
+            .await?
+        {
+            openless_core::credentials::ChannelMutationResult::Created(id) => id,
+            _ => return Err(error(BackendErrorCode::Internal, "native channel missing")),
+        };
+        credentials.set_active_provider(ProviderSlot::Asr, id.clone()).await?;
+        Ok::<_, BackendError>(Some(id))
     })?;
     let has_saved_preferences = data_dir.join("preferences.json").is_file();
     let original_prefs: UserPreferences = repos.preferences.get();
     let mut prefs = original_prefs.clone();
-    if !developer_mode || !has_saved_preferences {
-        // Ordinary-mode recording uses start_local_raw_dictation. Its local
-        // pipeline must not replace a style or polish mode synced from desktop.
-        prefs.active_asr_provider = "ios-sensevoice".into();
-        prefs.pipeline_mode = openless_core::shared_types::PipelineMode::Traditional;
-        prefs.multimodal_pipeline_enabled = false;
+    if let Some(id) = initialized_asr {
+        prefs.active_asr_provider = id;
     }
     if !has_saved_preferences {
         prefs.default_mode = PolishMode::Raw;
         prefs.active_style_pack_id = "builtin.raw".into();
     }
-    if !developer_mode && !repos.style_packs.get("builtin.raw")?.enabled {
-        repos.style_packs.set_enabled("builtin.raw", true)?;
-    }
     // iOS never streams insertion or performs desktop hardware side effects.
-    // Do not overwrite developer channel/style/pipeline choices on reload.
     prefs.streaming_insert = false;
     prefs.streaming_insert_save_clipboard = false;
     prefs.stable_transcription_enabled = false;
@@ -824,7 +846,7 @@ fn create_with_marketplace(
         Ok((write_gate, repos))
     })();
 
-    let (backend, polisher) = match storage_init {
+    let (backend, polisher): (_, Arc<dyn TextPolisher>) = match storage_init {
         Err(storage_error) => (
             Arc::new(OpenLessBackend::blocked_startup(
                 backend_config,
@@ -857,12 +879,12 @@ fn create_with_marketplace(
                 polisher.register(*provider, cloud_llm.clone())?;
             }
             style_library::prepare_staging(&canonical_data_dir)?;
+            library::prepare_audio_staging(&canonical_data_dir)?;
             let recorder = Arc::new(NativeRecorder(broker.clone(), recordings_directory.clone()));
-            let traditional = Arc::new(PipelineDictationEngine::new(
-                recorder.clone(),
-                transcription.clone(),
-                polisher.clone(),
-            ));
+            let traditional = Arc::new(
+                PipelineDictationEngine::new(recorder.clone(), transcription.clone(), polisher.clone())
+                    .with_polish_failure_policy(openless_core::dictation_engine::PolishFailurePolicy::Fail),
+            );
             let dictation = Arc::new(DictationEngineRouter::new(traditional));
             let omni = Arc::new(SharedOmniDictationEngine::new(
                 credentials.clone(),
@@ -896,7 +918,7 @@ fn create_with_marketplace(
                 ),
             });
             deps.services
-                .configure_auxiliary_runtime(auxiliary_polisher, transcription);
+                .configure_auxiliary_runtime(auxiliary_polisher.clone(), transcription);
             deps.selection_runtime = Some(Arc::new(selection::SuppliedTextRuntime));
             deps.selection_polisher = Some(polisher.clone());
             deps.host_actions = Arc::new(selection::SelectionPreviewActions);
@@ -927,7 +949,6 @@ fn create_with_marketplace(
                     &credentials,
                     &repos_for_startup,
                     &canonical_data_dir,
-                    developer_mode,
                 ) {
                     broker.close();
                     let _ = runtime.block_on(async {
@@ -956,7 +977,7 @@ fn create_with_marketplace(
             }
             openless_core::net::set_use_system_proxy(backend.get_preferences().use_system_proxy);
             control::forward_previews(&backend, broker.clone(), runtime.handle());
-            (backend, polisher)
+            (backend, auxiliary_polisher)
         }
     };
     let owner = Arc::new(Host {
@@ -1072,22 +1093,9 @@ pub unsafe extern "C" fn ol_ios_feed_pcm(
         let capture = owner.broker.captures.lock().unwrap().get(&session).cloned();
         let Some(capture) = capture else { return 1; };
         let bytes = unsafe { std::slice::from_raw_parts(pcm,len) };
-        let chunk = if let Some(processing) = &capture.processing {
-            let mut processing = processing.lock().unwrap();
-            let (processor, samples) = &mut *processing;
-            samples.clear();
-            samples.extend(bytes.chunks_exact(2).map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.0));
-            Some(processor.process(samples, 1, 16_000))
-        } else { None };
-        let elapsed = capture.bytes.fetch_add(len as u64,Ordering::Relaxed).saturating_add(len as u64) * 1000 / 32_000;
-        if matches!(chunk, Some(None)) { return 0; }
-        let processed = chunk.flatten();
-        let bytes = processed.as_ref().map(|chunk| chunk.pcm_i16_le.as_slice()).unwrap_or(bytes);
-        if let Some(archive) = &capture.archive { archive.append(bytes); }
-        capture.consumer.consume_pcm_chunk(bytes);
-        let level = openless_core::external_audio::pcm_i16_le_rms(bytes);
-        let _ = capture.progress.publish_level(elapsed,level);
-        owner.broker.emit(json!({"kind":"level","sessionID":session.to_string(),"level":level,"elapsedMs":elapsed}));
+        if let Some((elapsed, level)) = capture.feed(bytes) {
+            owner.broker.emit(json!({"kind":"level","sessionID":session.to_string(),"level":level,"elapsedMs":elapsed}));
+        }
         0
     }).unwrap_or(-3)
 }

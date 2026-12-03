@@ -57,6 +57,11 @@ pub(crate) enum ControlAction {
         #[serde(default)]
         intent: Option<voice_intent::VoiceIntent>,
     },
+    ProcessAudio {
+        staged_file_name: String,
+        #[serde(default)]
+        intent: Option<voice_intent::VoiceIntent>,
+    },
     Vocabulary {
         #[serde(default)] offset: usize,
         #[serde(default)] query: String,
@@ -282,7 +287,7 @@ impl Host {
             ControlAction::AudioSettings | ControlAction::UpdateAudioSettings { .. } |
             ControlAction::AccountSync { .. } | ControlAction::ResetLocalSyncSecrets | ControlAction::VocabularyBridge { .. } | ControlAction::Library | ControlAction::SearchHistory { .. } | ControlAction::HistoryDetail { .. }
             | ControlAction::DeleteHistory { .. } | ControlAction::ClearLibraryHistory
-            | ControlAction::AudioAsset { .. } | ControlAction::Vocabulary { .. }
+            | ControlAction::AudioAsset { .. } | ControlAction::RepolishHistory { .. } | ControlAction::Vocabulary { .. }
             | ControlAction::AddVocabulary { .. } | ControlAction::RemoveVocabulary { .. } | ControlAction::ClearVocabulary
             | ControlAction::UpdateVocabulary { .. } | ControlAction::SetVocabularyEnabled { .. }
             | ControlAction::StyleLibrary | ControlAction::StyleDetail { .. }
@@ -293,7 +298,9 @@ impl Host {
             | ControlAction::TranslationConfiguration | ControlAction::SetTranslationTarget { .. }
             | ControlAction::SetTranslationTargets { .. } | ControlAction::AddTranslationTarget { .. }
             | ControlAction::DeleteTranslationTarget { .. } | ControlAction::ReorderTranslationTargets { .. }
-            | ControlAction::SelectTranslationTarget { .. });
+            | ControlAction::SelectTranslationTarget { .. }
+            | ControlAction::SetActive { .. } | ControlAction::UpdateSettings { .. }
+            | ControlAction::ProcessTranscript { .. } | ControlAction::ProcessAudio { .. });
         if !self.developer_mode && !product_action && !matches!(action, ControlAction::Snapshot) {
             fail("developer mode required");
             return;
@@ -401,9 +408,17 @@ impl Host {
     }
     async fn control_snapshot(&self) -> Result<Value, BackendError> {
         if !self.developer_mode {
-            return Ok(
-                json!({"developerMode":false,"asr":{"providerType":"ios-sensevoice","nativeProvider":"sensevoice","configured":true},"pipelineMode":"traditional","polishEnabled":false}),
-            );
+            let snapshot = self.capability_snapshot().await?;
+            let mut asr = snapshot["asr"].clone();
+            asr["nativeProvider"] = match asr["providerType"].as_str() {
+                Some("ios-sensevoice") => json!("sensevoice"),
+                Some("apple-speech") => json!("apple-speech"),
+                _ => Value::Null,
+            };
+            return Ok(json!({"developerMode":false,"asr":asr,"pipelineMode":snapshot["pipelineMode"],
+                "polishEnabled":snapshot["llm"]["enabled"],"activeProviderType":snapshot["activeProviderType"],
+                "activeProviderTitle":snapshot["activeProviderTitle"],"supportsCloudDirect":snapshot["supportsCloudDirect"],
+                "canPolish":snapshot["canPolish"],"canTranslate":snapshot["canTranslate"]}));
         }
         let mut channels = serde_json::Map::new();
         for kind in [ProviderKind::Asr, ProviderKind::Llm] {
@@ -485,7 +500,7 @@ impl Host {
             ControlAction::StyleLibrary => self.style_library(),
             ControlAction::StyleDetail { id } => self.style_detail(&id),
             ControlAction::SetStyleEnabled { id, enabled } => self.set_style_enabled(&id, enabled),
-            ControlAction::ActivateStyle { id } => self.activate_style(&id),
+            ControlAction::ActivateStyle { id } => self.activate_style(&id).await,
             ControlAction::RemoveStyle { id } => self.remove_style(&id),
             ControlAction::ImportStyleArchive { staged_file_name } => self.import_style_archive(&staged_file_name),
             ControlAction::MarketplaceList { query, sort, limit } => self.marketplace_list(query, sort, limit).await,
@@ -501,7 +516,8 @@ impl Host {
             ControlAction::SelectTranslationTarget { target } => { self.backend.select_translation_target(target)?; Ok(self.translation_configuration()) }
             ControlAction::Library => {
                 let mut value = self.library_snapshot()?;
-                value["canPolish"] = json!(self.developer_mode && self.backend.get_credentials_status().await?.llm_configured);
+                let status = self.backend.get_credentials_status().await?;
+                value["canPolish"] = json!(self.voice_processing_configured(&status, status.pipeline_mode).await?);
                 Ok(value)
             }
             ControlAction::SearchHistory { query } => self.search_history(&query),
@@ -525,6 +541,9 @@ impl Host {
             ControlAction::RepolishHistory { id, style_pack_id } => self.repolish_history(&id, style_pack_id).await,
             ControlAction::ProcessTranscript { raw_text, intent } => {
                 self.process_transcript(raw_text, intent).await
+            }
+            ControlAction::ProcessAudio { staged_file_name, intent } => {
+                self.process_audio(staged_file_name, intent).await
             }
             ControlAction::Vocabulary { offset, query, source } => {
                 if query.len() > 512 { return Err(invalid("search query too long")); }

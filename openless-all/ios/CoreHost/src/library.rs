@@ -4,6 +4,59 @@
 use super::*;
 use openless_core::auxiliary::RepolishRequest;
 use openless_core::types::DictationSession;
+use std::fs::{self, File};
+use std::io::Read;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::path::Path;
+
+const AUDIO_STAGING_DIRECTORY: &str = "voice-audio";
+const MIN_STAGED_PCM_BYTES: u64 = 3_200;
+const MAX_STAGED_PCM_BYTES: u64 = 30 * 60 * 32_000;
+
+pub(super) fn prepare_audio_staging(data_dir: &Path) -> Result<(), BackendError> {
+    let directory = data_dir.join(AUDIO_STAGING_DIRECTORY);
+    match fs::DirBuilder::new().mode(0o700).create(&directory) {
+        Ok(()) => (),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(_) => return Err(recordings::storage_error()),
+    }
+    if !fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(recordings::storage_error());
+    }
+    Ok(())
+}
+
+fn invalid_audio(message: &str) -> BackendError {
+    error(BackendErrorCode::InvalidArgument, message)
+}
+
+fn take_staged_pcm(directory: &Path, name: &str) -> Result<(File, u64), BackendError> {
+    let valid_name = name.strip_suffix(".pcm").is_some_and(|stem| {
+        Uuid::parse_str(stem).is_ok_and(|id| id.to_string() == stem)
+    });
+    if !valid_name {
+        return Err(invalid_audio("use a canonical UUID PCM staging filename"));
+    }
+    let path = directory.join(name);
+    let before = fs::symlink_metadata(&path).map_err(|_| invalid_audio("staged audio is unavailable"))?;
+    if !before.is_file() || before.nlink() != 1
+        || !(MIN_STAGED_PCM_BYTES..=MAX_STAGED_PCM_BYTES).contains(&before.len())
+        || before.len() % 2 != 0
+    {
+        return Err(invalid_audio("expected bounded 16 kHz mono 16-bit PCM in a regular file"));
+    }
+    let file = File::open(&path).map_err(|_| invalid_audio("staged audio is unavailable"))?;
+    let opened = file.metadata().map_err(|_| invalid_audio("staged audio is unavailable"))?;
+    if opened.dev() != before.dev() || opened.ino() != before.ino()
+        || opened.nlink() != 1 || opened.len() != before.len()
+    {
+        return Err(invalid_audio("staged audio changed while opening"));
+    }
+    // The private file is single-use. Unlinking it before any provider request
+    // prevents repeat control calls from creating duplicate history entries.
+    fs::remove_file(path).map_err(|_| invalid_audio("staged audio could not be consumed"))?;
+    Ok((file, opened.len()))
+}
 
 pub(super) fn history_summary(entry: &DictationSession) -> Value {
     json!({
@@ -18,6 +71,41 @@ pub(super) fn history_summary(entry: &DictationSession) -> Value {
 }
 
 impl Host {
+    pub(super) async fn process_audio(
+        &self,
+        staged_file_name: String,
+        intent: Option<voice_intent::VoiceIntent>,
+    ) -> Result<Value, BackendError> {
+        if intent.as_ref().is_some_and(voice_intent::VoiceIntent::is_help_write) {
+            return Err(invalid_audio("staged audio supports dictation and translation"));
+        }
+        let options = self.intent_options(intent.as_ref(), false).await?;
+        let directory = self.recordings_directory.with_file_name(AUDIO_STAGING_DIRECTORY);
+        let (mut file, length) = tokio::task::spawn_blocking(move || {
+            take_staged_pcm(&directory, &staged_file_name)
+        }).await.map_err(|_| error(BackendErrorCode::Internal, "audio reader failed"))??;
+        let session = self.backend.start_external_dictation_with_options(options).await?;
+        let backend = self.backend.clone();
+        let fed = tokio::task::spawn_blocking(move || {
+            let mut remaining = length;
+            let mut bytes = vec![0; MAX_PCM];
+            while remaining != 0 {
+                let count = remaining.min(MAX_PCM as u64) as usize;
+                file.read_exact(&mut bytes[..count])
+                    .map_err(|_| invalid_audio("staged audio became unreadable"))?;
+                backend.feed_external_pcm(session, &bytes[..count])?;
+                remaining -= count as u64;
+            }
+            Ok::<_, BackendError>(())
+        }).await.unwrap_or_else(|_| Err(error(BackendErrorCode::Internal, "audio reader failed")));
+        if let Err(err) = fed {
+            let _ = self.backend.cancel_dictation(Some(session)).await;
+            return Err(err);
+        }
+        let result = self.backend.stop_dictation_session(session).await?;
+        Ok(json!(result))
+    }
+
     /// Control dispatch owns control_busy; hold admission throughout the durable
     /// journal -> Core mutation -> asset reconciliation transaction. Startup can
     /// finish an interrupted unlink without reintroducing deleted history rows.
@@ -77,8 +165,11 @@ impl Host {
         if !pack.enabled || entry.raw_transcript.trim().is_empty() {
             return Err(error(BackendErrorCode::InvalidArgument, "nonempty transcript and enabled style required"));
         }
-        if style_id != "builtin.raw" && !self.backend.get_credentials_status().await?.llm_configured {
-            return Err(error(BackendErrorCode::InvalidState, "configure an LLM before polishing history"));
+        if style_id != "builtin.raw" {
+            let status = self.backend.get_credentials_status().await?;
+            if !self.voice_processing_configured(&status, status.pipeline_mode).await? {
+                return Err(error(BackendErrorCode::InvalidState, "configure a voice processing provider before polishing history"));
+            }
         }
         let text = self.backend.services().auxiliary.repolish(RepolishRequest {
             raw_text:entry.raw_transcript, style_pack_id:Some(style_id), front_app:None,
@@ -118,13 +209,8 @@ impl Host {
             .capture_host_dictation_context(options.clone())
             .await?;
         if options.translation_requested {
-            if !context.uses_llm_polisher() && !context.polish.translation_active {
-                return Ok(json!({
-                    "text": raw_text,
-                    "stylePackId": context.polish.style_pack_id,
-                    "mode": context.polish.mode,
-                    "translationActive": false
-                }));
+            if !context.polish.translation_active {
+                return Err(error(BackendErrorCode::InvalidState, "translation is unavailable for this session"));
             }
             let output = self
                 .polisher
@@ -143,16 +229,15 @@ impl Host {
                 "translationTargetLanguage": context.polish.translation_target_language
             }));
         }
-        let text = self
-            .backend
-            .services()
-            .auxiliary
-            .repolish(RepolishRequest {
+        let text = if context.uses_llm_polisher() {
+            self.backend.services().auxiliary.repolish(RepolishRequest {
                 raw_text,
                 style_pack_id: Some(context.polish.style_pack_id.clone()),
                 front_app: None,
-            })
-            .await?;
+            }).await?
+        } else {
+            raw_text
+        };
         Ok(json!({
             "text": text,
             "stylePackId": context.polish.style_pack_id,

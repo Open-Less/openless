@@ -544,6 +544,18 @@ impl IosCredentialStore {
             }
         }
 
+        // The Core resolver uses the first enabled channel. Imported portable
+        // channels and retained device-local channels can both have order zero.
+        // Honor the imported active selection while preserving its wire order.
+        for (channels, active) in [(&mut asr_channels, &active_asr), (&mut llm_channels, &active_llm)] {
+            channels.sort_by(|left, right| {
+                (left.id != *active, left.order, &left.id).cmp(&(right.id != *active, right.order, &right.id))
+            });
+            for (index, channel) in channels.iter_mut().enumerate() {
+                channel.order = index as u32;
+            }
+        }
+
         let mut new_provider_values = Vec::new();
         for record in &snapshot.credentials {
             let cred_ns = match record.namespace {
@@ -586,6 +598,12 @@ impl IosCredentialStore {
     }
 }
 impl IosCredentialStore {
+    pub(super) fn omni_display_name(&self, id: &str) -> Option<String> {
+        self.vault.document.lock().unwrap().omni_channels.iter()
+            .find(|channel| channel.id == id && !channel.name.trim().is_empty())
+            .map(|channel| channel.name.clone())
+    }
+
     pub(super) fn clear_sync_secrets(&self) -> Result<(), BackendError> {
         self.vault.update(|doc| {
             doc.values.retain(|(k, _)| {
@@ -693,8 +711,8 @@ impl CredentialStore for IosCredentialStore {
         preferences: UserPreferences,
     ) -> BoxFuture<'static, Result<CredentialsStatus, BackendError>> {
         let doc = self.vault.document.lock().unwrap();
-        let asr = doc.metadata.active_provider(ProviderSlot::Asr);
-        let llm = doc.metadata.active_provider(ProviderSlot::Llm);
+        let asr = doc.metadata.selected_provider(ProviderSlot::Asr);
+        let llm = doc.metadata.selected_provider(ProviderSlot::Llm);
         let omni = doc.metadata.active_provider(ProviderSlot::Omni);
         let provider_type = |kind, id: &str| {
             doc.metadata

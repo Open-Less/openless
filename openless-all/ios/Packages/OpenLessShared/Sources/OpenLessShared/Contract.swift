@@ -30,6 +30,11 @@ public enum VoiceButtonPlacement: String, Codable, CaseIterable, Sendable {
     }
   }
 }
+public enum VoiceCaptureStrategy: String, Codable, CaseIterable, Sendable {
+  case automatic
+}
+
+/// Compatibility for the original settings UI and voice deep links.
 public enum VoiceCaptureMode: String, Codable, CaseIterable, Sendable {
   case webViewOnDemand, pipOnDemand
   public var title: String {
@@ -49,6 +54,8 @@ public struct KeyboardPreferences: Codable, Equatable, Sendable {
   public var keyboardScale = 1.0
   public var experience: KeyboardExperience = .singleKeyboard
   public var voiceButtonPlacement: VoiceButtonPlacement = .toolbar
+  public var voiceCaptureStrategy: VoiceCaptureStrategy = .automatic
+  /// Legacy selection used by callers that have yet to adopt the automatic policy.
   public var voiceCaptureMode: VoiceCaptureMode = .webViewOnDemand
   public var pipDefaultHidden = true
   public var translationOutputLanguage: String?
@@ -73,6 +80,7 @@ public struct KeyboardPreferences: Codable, Equatable, Sendable {
     keyboardScale = KeyboardSizing.validScale(try values.decodeIfPresent(Double.self, forKey: .keyboardScale) ?? 1)
     experience = try values.decodeIfPresent(KeyboardExperience.self, forKey: .experience) ?? .singleKeyboard
     voiceButtonPlacement = try values.decodeIfPresent(VoiceButtonPlacement.self, forKey: .voiceButtonPlacement) ?? .toolbar
+    voiceCaptureStrategy = try values.decodeIfPresent(VoiceCaptureStrategy.self, forKey: .voiceCaptureStrategy) ?? .automatic
     voiceCaptureMode = try values.decodeIfPresent(VoiceCaptureMode.self, forKey: .voiceCaptureMode) ?? .webViewOnDemand
     pipDefaultHidden = try values.decodeIfPresent(Bool.self, forKey: .pipDefaultHidden) ?? true
     translationOutputLanguage = try values.decodeIfPresent(String.self, forKey: .translationOutputLanguage)

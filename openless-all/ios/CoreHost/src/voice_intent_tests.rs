@@ -96,12 +96,21 @@ fn finish_native(h: u64, c: u64, instruction: &str) -> Value {
 /// can be held until after cancellation to exercise a late provider response.
 fn provider_fixture(
     output: &str,
-) -> (
+) -> ProviderFixture {
+    provider_response_fixture(output, true)
+}
+
+type ProviderFixture = (
     String,
     mpsc::Receiver<(String, Value)>,
     mpsc::Sender<()>,
     std::thread::JoinHandle<()>,
-) {
+);
+
+fn provider_response_fixture(
+    output: &str,
+    streaming: bool,
+) -> ProviderFixture {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
     let (request_tx, request_rx) = mpsc::channel();
@@ -138,14 +147,46 @@ fn provider_fixture(
         };
         request_tx.send((headers, body)).unwrap();
         release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        let frame = format!(
-            "data: {}\n\ndata: [DONE]\n\n",
-            json!({"choices":[{"delta":{"content":output}}]})
-        );
-        let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", frame.len(), frame);
+        let (content_type, body) = if streaming {
+            ("text/event-stream", format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"delta":{"content":output}}]})
+            ))
+        } else {
+            ("application/json", json!({"choices":[{"message":{"content":output}}]}).to_string())
+        };
+        let response = format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         let _ = socket.write_all(response.as_bytes());
     });
     (endpoint, request_rx, release_tx, thread)
+}
+
+#[test]
+fn ordinary_transcribed_text_translation_uses_active_omni() {
+    let (endpoint, request, release, server) = provider_response_fixture(
+        "[[OPENLESS_POLISHED_SOURCE]]\nSource fixture\n[[OPENLESS_TRANSLATION]]\n翻訳しました。", false,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(MemoryVault::default());
+    let (h, c) = open_at(dir.path(), true, vault.clone());
+    result(control(h, c, json!({"action":"saveChannel","kind":"omni","providerType":"custom",
+        "name":"Omni","endpoint":endpoint,"model":"explicit-omni","apiKey":"fixture-key"})));
+    result(control(h, c, json!({"action":"setActive","kind":"omni","channelID":"custom"})));
+    ol_ios_destroy(h);
+
+    let (h, c) = open_at(dir.path(), false, vault);
+    result(control(h, c, json!({"action":"updateSettings","pipelineMode":"multimodal","polishEnabled":false})));
+    result(control(h, c, json!({"action":"setTranslationTargets","targets":["日本語"]})));
+    release.send(()).unwrap();
+    let translated = result(control(h, c, json!({"action":"processTranscript","rawText":"Source fixture",
+        "intent":{"kind":"translation","targetLanguage":"日本語"}})));
+    assert_eq!(translated["text"], "翻訳しました。");
+    assert_eq!(translated["translationActive"], true);
+    let (_, body) = request.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(body["model"], "explicit-omni");
+    assert!(body["messages"][0]["content"].as_str().unwrap().contains("日本語"));
+    ol_ios_destroy(h);
+    server.join().unwrap();
 }
 #[test]
 fn voice_intent_configured_off_and_invalid_requests_reject_before_native_capture() {
@@ -170,10 +211,11 @@ fn voice_intent_configured_off_and_invalid_requests_reject_before_native_capture
     }
     ol_ios_destroy(h);
     let (h, c, _dir) = opened(false);
-    for intent in [
-        json!({"kind":"helpWrite"}),
-        json!({"kind":"translation","targetLanguage":"English"}),
-        json!({"kind":"dictation","stylePackID":"builtin.light"}),
+    result(control(h, c, json!({"action":"setTranslationTargets","targets":["日本語"]})));
+    for (intent, code) in [
+        (json!({"kind":"helpWrite"}), "PermissionDenied"),
+        (json!({"kind":"translation","targetLanguage":"日本語"}), "InvalidState"),
+        (json!({"kind":"dictation","stylePackID":"builtin.light"}), "InvalidState"),
     ] {
         assert_eq!(
             send(
@@ -182,7 +224,7 @@ fn voice_intent_configured_off_and_invalid_requests_reject_before_native_capture
             ),
             0
         );
-        assert_eq!(next(c)["code"], "PermissionDenied");
+        assert_eq!(next(c)["code"], code);
     }
     ol_ios_destroy(h);
 }
@@ -190,7 +232,9 @@ fn voice_intent_configured_off_and_invalid_requests_reject_before_native_capture
 fn translation_from_raw_uses_any_effective_target_and_empty_output_never_inserts_source() {
     for output in ["[[OPENLESS_POLISHED_SOURCE]]\nsource fixture\n[[OPENLESS_TRANSLATION]]\ntranslated fixture", "", "malformed translation"] {
         let (endpoint, request, release, server) = provider_fixture(output);
-        let (h,c,_dir) = opened(true);
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(MemoryVault::default());
+        let (h,c) = open_at(dir.path(), true, vault.clone());
         configure(h,c,&endpoint);
         result(control(h,c,json!({"action":"activateStyle","id":"builtin.raw"})));
         result(control(h,c,json!({"action":"setTranslationTargets","targets":["English","日本語"]})));
@@ -198,6 +242,9 @@ fn translation_from_raw_uses_any_effective_target_and_empty_output_never_inserts
         let mut prefs = owner.backend.get_preferences();
         prefs.working_languages = vec!["English".into()];
         owner.backend.update_settings(prefs, openless_core::SettingsUpdateOptions::STRICT, &openless_core::NoopSettingsRuntime).unwrap();
+        ol_ios_destroy(h);
+        let (h,c) = open_at(dir.path(), false, vault);
+        let owner = host(h).unwrap();
         let caps = result(control(h,c,json!({"action":"capabilitySnapshot"})));
         assert_eq!(caps["llm"]["canAttemptPolish"], false);
         assert_eq!(caps["llm"]["canAttemptTranslation"], true);
@@ -216,6 +263,75 @@ fn translation_from_raw_uses_any_effective_target_and_empty_output_never_inserts
         }
         assert_eq!(owner.backend.get_preferences().active_style_pack_id, "builtin.raw");
         ol_ios_destroy(h); server.join().unwrap();
+    }
+}
+
+#[test]
+fn ordinary_native_dictation_honors_an_explicit_polish_style_with_active_llm() {
+    let (endpoint, request, release, server) = provider_fixture("Polished by the selected LLM");
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(MemoryVault::default());
+    let (h, c) = open_at(dir.path(), true, vault.clone());
+    configure(h, c, &endpoint);
+    result(control(h, c, json!({"action":"activateStyle","id":"builtin.raw"})));
+    ol_ios_destroy(h);
+
+    let (h, c) = open_at(dir.path(), false, vault);
+    let caps = result(control(h, c, json!({"action":"capabilitySnapshot"})));
+    assert_eq!(caps["canPolish"], true);
+    assert_eq!(caps["llm"]["canAttemptPolish"], false);
+    let (client, _) = start_with_insert(h, c, Some(json!({"kind":"dictation","stylePackID":"builtin.light"})), false);
+    release.send(()).unwrap();
+    let event = stop(h, c, client, "Native raw transcript");
+    assert_eq!(event["kind"], "completed", "{event}");
+    assert_eq!(event["result"]["polishedText"], "Polished by the selected LLM");
+    assert_eq!(request.recv_timeout(Duration::from_secs(5)).unwrap().1["model"], "original-model");
+    ol_ios_destroy(h);
+    server.join().unwrap();
+}
+
+#[test]
+fn ordinary_staged_audio_uses_omni_for_polish_and_translation() {
+    for (intent, response, expected) in [
+        (json!({"kind":"dictation","stylePackID":"builtin.light"}),
+            "[[OPENLESS_TEXT]]\nPolished fixture\n[[/OPENLESS_TEXT]]", "Polished fixture"),
+        (json!({"kind":"translation","targetLanguage":"日本語"}),
+            "[[OPENLESS_POLISHED_SOURCE]]\nOriginal fixture\n[[OPENLESS_TRANSLATION]]\n翻訳しました。", "翻訳しました。"),
+    ] {
+        let (endpoint, request, release, server) = provider_fixture(response);
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(MemoryVault::default());
+        let (h, c) = open_at(dir.path(), true, vault.clone());
+        result(control(h, c, json!({"action":"saveChannel","kind":"omni","providerType":"custom",
+            "name":"Fixture Omni","endpoint":endpoint,"model":"omni-model","apiKey":"fixture-key"})));
+        result(control(h, c, json!({"action":"setActive","kind":"omni","channelID":"custom"})));
+        ol_ios_destroy(h);
+
+        let (h, c) = open_at(dir.path(), false, vault);
+        result(control(h, c, json!({"action":"updateSettings","pipelineMode":"multimodal","polishEnabled":true})));
+        result(control(h, c, json!({"action":"setTranslationTargets","targets":["日本語"]})));
+        let caps = result(control(h, c, json!({"action":"capabilitySnapshot"})));
+        assert_eq!(caps["llm"]["configured"], false);
+        assert_eq!(caps["canPolish"], true);
+        assert_eq!(caps["canTranslate"], true);
+        assert_eq!(caps["activeProviderType"], "custom");
+
+        let name = format!("{}.pcm", Uuid::new_v4());
+        let pcm: Vec<u8> = (0..16_000).flat_map(|sample| {
+            (((sample as f32 * 0.1).sin() * 8_000.0) as i16).to_le_bytes()
+        }).collect();
+        std::fs::write(dir.path().join("voice-audio").join(&name), pcm).unwrap();
+        release.send(()).unwrap();
+        let completed = result(control(h, c, json!({"action":"processAudio","stagedFileName":name,"intent":intent})));
+        assert_eq!(completed["polishedText"], expected);
+        let (_, request_body) = request.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(request_body["model"], "omni-model");
+        assert_eq!(request_body["messages"][1]["content"][0]["type"], "input_audio");
+        let history = host(h).unwrap().backend.list_history().unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].final_text, expected);
+        ol_ios_destroy(h);
+        server.join().unwrap();
     }
 }
 

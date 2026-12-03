@@ -36,9 +36,15 @@ public struct KeyboardVoiceCapabilities: Codable, Equatable, Sendable {
   public let canTranslate: Bool
   public let canHelpWrite: Bool
   public var activeStyleID: String?
+  public let activeProviderType: String?
+  public let activeProviderTitle: String?
+  public let supportsCloudDirect: Bool
+  public let canPolish: Bool
   public init(revision: UUID, sourceLanguage: String, translationTargets: [KeyboardVoiceOption],
     styles: [KeyboardVoiceOption], canTranslate: Bool, canHelpWrite: Bool,
-    styleCatalog: [KeyboardVoiceOption]? = nil, activeStyleID: String? = nil) {
+    styleCatalog: [KeyboardVoiceOption]? = nil, activeStyleID: String? = nil,
+    activeProviderType: String? = nil, activeProviderTitle: String? = nil,
+    supportsCloudDirect: Bool = false, canPolish: Bool = false) {
     self.revision = revision
     self.sourceLanguage = sourceLanguage
     self.translationTargets = translationTargets
@@ -47,6 +53,30 @@ public struct KeyboardVoiceCapabilities: Codable, Equatable, Sendable {
     self.canTranslate = canTranslate
     self.canHelpWrite = canHelpWrite
     self.activeStyleID = activeStyleID
+    self.activeProviderType = activeProviderType
+    self.activeProviderTitle = activeProviderTitle
+    self.supportsCloudDirect = supportsCloudDirect
+    self.canPolish = canPolish
+  }
+
+  public init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      revision: try values.decode(UUID.self, forKey: .revision),
+      sourceLanguage: try values.decode(String.self, forKey: .sourceLanguage),
+      translationTargets: try values.decode([KeyboardVoiceOption].self, forKey: .translationTargets),
+      styles: try values.decode([KeyboardVoiceOption].self, forKey: .styles),
+      canTranslate: try values.decodeIfPresent(Bool.self, forKey: .canTranslate) ?? false,
+      canHelpWrite: try values.decode(Bool.self, forKey: .canHelpWrite),
+      styleCatalog: try values.decodeIfPresent([KeyboardVoiceOption].self, forKey: .styleCatalog),
+      activeStyleID: try values.decodeIfPresent(String.self, forKey: .activeStyleID),
+      activeProviderType: try values.decodeIfPresent(String.self, forKey: .activeProviderType),
+      activeProviderTitle: try values.decodeIfPresent(String.self, forKey: .activeProviderTitle),
+      supportsCloudDirect: try values.decodeIfPresent(Bool.self, forKey: .supportsCloudDirect) ?? false,
+      canPolish: try values.decodeIfPresent(Bool.self, forKey: .canPolish) ?? false
+    )
+    version = try values.decode(Int.self, forKey: .version)
+    supportsSpaceVoice = try values.decodeIfPresent(Bool.self, forKey: .supportsSpaceVoice)
   }
   /// Transport bounds, not a product limit on configured languages. Oversize snapshots fail closed.
   public var isValid: Bool {
@@ -54,6 +84,12 @@ public struct KeyboardVoiceCapabilities: Codable, Equatable, Sendable {
       && translationTargets.count <= 256 && styles.count <= 256
       && Self.valid(translationTargets) && Self.valid(styles)
       && (styleCatalog.map { $0.count <= 256 && Self.valid($0) } ?? true)
+      && Self.validMetadata(activeProviderType, maxBytes: 128)
+      && Self.validMetadata(activeProviderTitle, maxBytes: 160)
+  }
+  private static func validMetadata(_ text: String?, maxBytes: Int) -> Bool {
+    guard let text else { return true }
+    return !text.isEmpty && text.utf8.count <= maxBytes && !text.contains(where: \.isNewline)
   }
   private static func valid(_ options: [KeyboardVoiceOption]) -> Bool {
     Set(options.map(\.id)).count == options.count && options.allSatisfy {

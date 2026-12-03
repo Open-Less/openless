@@ -597,6 +597,36 @@ fn account_sync_credential_store_adapter_roundtrips_sync_secrets_and_channels() 
 }
 
 #[test]
+fn synced_active_asr_takes_precedence_over_retained_local_asr_with_the_same_order() {
+    runtime().block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = openless_core::cloud_sync_e2ee_store::gate::open_for_data_dir(dir.path()).unwrap();
+        let store = IosCredentialStore::open(Arc::new(MemoryVault::default())).unwrap();
+        store.bind_sync_gate(gate.clone()).unwrap();
+        let channel = |id: &str, provider: &str, active| SyncChannel {
+            id: id.into(), namespace: SyncNamespace::Asr, provider_type: provider.into(),
+            name: id.into(), enabled: true, order: 0, active, configuration: BTreeMap::new(),
+        };
+        let snapshot = SyncCredentials {
+            channels: vec![
+                channel("a-local", "ios-sensevoice", false),
+                channel("z-cloud", "openai-compatible", true),
+            ],
+            credentials: vec![
+                SyncCredentialRecord { channel_id: "a-local".into(), namespace: SyncNamespace::Asr, accounts: BTreeMap::new() },
+                SyncCredentialRecord { channel_id: "z-cloud".into(), namespace: SyncNamespace::Asr, accounts: BTreeMap::new() },
+            ],
+        };
+        let permit = gate.try_exclusive().unwrap();
+        store.replace_sync_credentials(snapshot.clone(), &permit).await.unwrap();
+        let channels = store.list_channels(ChannelKind::Asr).await.unwrap();
+        assert_eq!(channels[0].id, "z-cloud");
+        assert_eq!(store.status(UserPreferences::default()).await.unwrap().active_asr_provider, "z-cloud");
+        assert_eq!(store.export_sync_credentials(&permit).await.unwrap(), snapshot);
+    });
+}
+
+#[test]
 fn account_sync_cancellation_old_session_cannot_poll_or_cancel_new_flow() {
     let runtime = runtime();
     runtime.block_on(async {
@@ -724,6 +754,10 @@ fn account_sync_host_control_is_correlated_and_enables_e2ee_in_normal_mode() {
     assert_eq!(state["schemaVersion"], 2);
     assert_eq!(state["authState"], "signed_out");
     assert_eq!(state["sync"]["available"], true);
+    assert_eq!(state["sync"]["allowedDocuments"], json!([
+        "stylePacks", "dictionary", "vocabularyPresets", "corrections",
+        "channels", "providerCredentials", "history", "activity",
+    ]));
     assert_eq!(
         state["sync"]["e2ee"]["serviceOrigin"],
         DEFAULT_SYNC_SERVICE_ORIGIN
