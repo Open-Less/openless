@@ -108,9 +108,9 @@ test('vocabulary deletion requires native confirmation; cancel, stale selection,
   let finish;
   let fail = false;
   const { Vocabulary } = compile('export class Vocabulary { ' +
-    ['openConfirmation', 'dismissConfirm', 'acceptConfirm', 'confirmRemoveSelected', 'removeSelected']
+    ['openConfirmation', 'dismissConfirm', 'acceptConfirm', 'confirmRemoveSelected', 'removeSelected', 'applyConfirmedRemoval']
       .map((name) => method(source, name)).join('\n') + ' }', {
-    Store: { put() {} },
+    Store: { put() {} }, Motion: { base: 340 }, Curve: { EaseInOut: 0 },
     notify: () => {},
     Api: { removeVocabulary: async (id) => {
       calls.push(id);
@@ -120,6 +120,10 @@ test('vocabulary deletion requires native confirmation; cancel, stale selection,
   });
   const vocab = new Vocabulary();
   vocab.selectedId = 'one';
+  vocab.viewActive = true;
+  vocab.entries = [{ id: 'one' }];
+  vocab.selectedIds = [];
+  vocab.getUIContext = () => ({ animateTo: (_options, action) => action() });
   vocab.busy = false;
   vocab.detailPhrase = () => 'OpenLess';
   vocab.closeSheet = () => calls.push('close');
@@ -149,7 +153,8 @@ test('vocabulary deletion requires native confirmation; cancel, stale selection,
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(vocab.busy, false);
   assert.equal(vocab.selectedId, '');
-  assert.deepEqual(calls, ['one', 'close', 'reload']);
+  assert.deepEqual(calls, ['one', 'close']);
+  assert.equal(vocab.entries.length, 0, 'confirmed deletion updates without a flickering reload');
   fail = true;
   vocab.selectedId = 'two';
   vocab.confirmRemoveSelected();

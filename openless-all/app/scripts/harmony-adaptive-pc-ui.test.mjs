@@ -67,8 +67,9 @@ test('compact Dock sits directly above the navigation inset without extra bottom
   }
   assert.equal(shell.match(/Tabs\(\{/g).length, 1);
   assert.match(ets('components/ProductNavigation.ets'), /top: 0, bottom: 0/);
-  assert.doesNotMatch(ets('entryability/EntryAbility.ets'), /setWindowLayoutFullScreen\(true\)/);
-  assert.doesNotMatch(shell, /expandSafeArea\(/, 'native bottom-safe-area ownership stays with the window');
+  assert.match(ets('entryability/EntryAbility.ets'), /setWindowLayoutFullScreen\(true\)/);
+  assert.match(ets('pages/Index.ets'), /expandSafeArea\(\[SafeAreaType\.SYSTEM\], \[SafeAreaEdge\.TOP, SafeAreaEdge\.BOTTOM\]\)/);
+  assert.doesNotMatch(shell, /expandSafeArea\(/, 'only Index owns the immersive safe-area policy');
   assert.match(shell, /barHeight\(this\.dockHidden\(\) \? 0 : Layout\.dockBarHeight\(this\.navBarBottomVp\)/);
 });
 

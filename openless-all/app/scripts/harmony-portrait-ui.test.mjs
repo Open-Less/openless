@@ -33,11 +33,13 @@ function vocabulary(Api = {}) {
       open() { this.visible = true; }
       close() { this.visible = false; }
     },
-    DialogAlignment: { Center: 0 },
+    DialogAlignment: { Center: 0 }, AppStorage: { get: () => false },
+    Motion: { base: 340, quick: 160 }, Curve: { EaseInOut: 0, EaseIn: 1, Friction: 2 },
     Palette: { danger: () => 'red' }, notify() {},
     Store: { put(key, value) { if (key === 'vocabSelecting') page.selecting = value; } },
   });
   page = new VocabPage(); page.viewActive = true;
+  page.getUIContext = () => ({ animateTo: (_options, action) => action() });
   page.entries = [{ id: 'one', phrase: 'OpenLess', enabled: true }, { id: 'two', phrase: '鸿蒙', enabled: true }];
   return page;
 }
@@ -159,8 +161,9 @@ test('word forms wrap compact content, retain live validation and do not nest ex
   assert.doesNotMatch(sheet, /SheetSize\.MEDIUM|this\.detailBody\(false\)|Scroll\(\)|layoutWeight\(1\)\s*\.scrollBar/);
   assert.match(sheet, /this\.formError\(\)\.length === 0/);
   assert.match(sheet, /Text\(this\.formError\(\)\)/);
-  assert.match(sheet, /备注（可选）/);
-  assert.match(source, /Api\.addVocabulary\(phrase, this\.draftNote\.trim\(\)\)/);
+  assert.doesNotMatch(sheet, /备注|draftNote|detailNote/);
+  assert.equal((sheet.match(/TextInput\(/g) ?? []).length, 1, 'only the phrase input is visible');
+  assert.match(source, /Api\.addVocabulary\(phrase\)/);
 });
 
 test('home icons share one stroke system and no surplus text is rendered below statistics', () => {

@@ -378,7 +378,7 @@ assert.match(
 }
 assert.match(
   read('components/ProductNavigation.ets'),
-  /this\.animateDock\(\(\) => \{\s*Nav\.openPrimary\(Nav\.STYLE\)/,
+  /\.animation\(\{ duration: this\.reduceMotion \? 0 : Motion\.dock, curve: Curve\.Friction \}\)/,
 );
 console.log(
   'Harmony credential actions: modal/back, busy guards, local drafts, explicit activation, origin routing and style restoration passed',
