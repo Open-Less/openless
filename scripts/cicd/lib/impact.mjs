@@ -445,7 +445,7 @@ export function computeImpact({
       android_emulator: selected.has('android'),
       ios: selected.has('ios'),
       harmony: selected.has('harmony'),
-      linux: selected.has('linux'),
+      linux: selected.has('linux') || selected.has('linux-x11'),
       capsule: selected.has('capsule'),
       iced_windows: selected.has('iced-windows') || selected.has('iced_windows'),
     };

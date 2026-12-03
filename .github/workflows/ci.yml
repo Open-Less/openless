@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: Area to check (auto = dependency-graph impact, all = full matrix)
+        description: Area to check (auto = dependency-graph impact, all = full matrix, linux-x11 = clipboard tests)
         type: choice
-        options: [auto, all, frontend, macos, windows, android, ios, harmony, linux, capsule]
+        options: [auto, all, frontend, macos, windows, android, ios, harmony, linux, linux-x11, capsule]
         default: auto
       macos_runner:
         description: macOS runner (fallback to xcode-27 or macos-15-intel when hosted macos-latest ARM64 pool is saturated)
@@ -513,9 +513,11 @@ jobs:
           workspaces: openless-all/app -> target
 
       - name: Test, build & verify Linux Qt/GTK + Fcitx5 packages
+        if: inputs.platform != 'linux-x11'
         run: node scripts/cicd/cli.mjs check linux
 
       - name: Verify shared core and Linux host boundaries
+        if: inputs.platform != 'linux-x11'
         working-directory: openless-all/app
         run: |
           cargo test --locked -p openless-core -p openless-harmony-host
@@ -529,14 +531,16 @@ jobs:
           pwsh -NoProfile -File ../linux/scripts/check-linux-public-surface.ps1
 
       - name: Exercise real X11 clipboard transfers
-        if: contains(github.event.pull_request.labels.*.name, 'ci:validate-linux') || inputs.platform == 'linux'
+        if: contains(github.event.pull_request.labels.*.name, 'ci:validate-linux') || inputs.platform == 'linux' || inputs.platform == 'linux-x11'
         working-directory: openless-all/app
         run: |
           sudo apt-get install -y --no-install-recommends xvfb xauth xclip
-          xvfb-run -a cargo test --locked -p openless-linux-host --lib references_x11_ -- --ignored --test-threads=1
+          # The server must stay ready between tests when the last X11 client disconnects.
+          xvfb-run -a --server-args='-screen 0 1280x1024x24 -noreset' \
+            cargo test --locked -p openless-linux-host --lib references_x11_ -- --ignored --test-threads=1
 
       - uses: actions/upload-artifact@v6
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' && inputs.platform != 'linux-x11'
         with:
           name: openless-linux-host-x86_64
           path: |
@@ -546,7 +550,7 @@ jobs:
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v6
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' && inputs.platform != 'linux-x11'
         with:
           name: openless-linux-host-direct-download
           path: openless-all/app/target/linux-host-packages/direct-download/*

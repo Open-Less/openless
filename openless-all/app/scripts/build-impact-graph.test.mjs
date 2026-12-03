@@ -128,4 +128,8 @@ assert.equal(fullRun.ios, true);
 assert.equal(fullRun.harmony, true);
 assert.equal(fullRun.linux, true);
 
+const linuxClipboardRun = computeImpact({ platformFilter: 'linux-x11' });
+assert.equal(linuxClipboardRun.mode, 'explicit');
+assert.deepEqual(Object.keys(linuxClipboardRun).filter((key) => linuxClipboardRun[key] === true), ['linux']);
+
 console.log('build-impact-graph.test.mjs passed');
