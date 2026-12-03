@@ -13,7 +13,7 @@ export function comparisonTemplate() {
     schemaVersion: evaluation.schemaVersion,
     provenance: evaluation.provenance,
     baselineVersion: '1.3.0',
-    candidateVersion: '1.6.0',
+    candidateVersion: '2.0.0',
     semanticReview: 'pending human review; no real model requests have been made',
     cases: evaluation.cases.map((entry) => ({ ...entry, old: null, new: null })),
   };

@@ -162,7 +162,7 @@ pub fn strip_echoed_scaffolding(text: &str) -> String {
     let selection_traditional =
         apply_chinese_script_preference(&selection, ChineseScriptPreference::Traditional);
 
-    [raw.as_str(), raw_traditional.as_str()]
+    let stripped = [raw.as_str(), raw_traditional.as_str()]
         .into_iter()
         .find_map(|template| strip_complete_template(text, template, "<speech>", "</speech>"))
         .or_else(|| {
@@ -172,7 +172,8 @@ pub fn strip_echoed_scaffolding(text: &str) -> String {
                     strip_complete_template(text, template, "<selected_text>", "</selected_text>")
                 })
         })
-        .unwrap_or_else(|| text.to_string())
+        .unwrap_or_else(|| text.to_string());
+    stripped
 }
 
 pub fn append_typed_prefix(target: &mut String, delta: &str, typed_chars: usize) -> usize {
