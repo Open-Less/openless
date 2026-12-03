@@ -51,15 +51,28 @@ final class WebViewAudioCapture: NSObject {
 
   /// Transfers a bounded, already-drained PCM file without retaining an audio-sized Data.
   func exportStagedAudio(to directory: URL, sessionID: UUID) throws -> URL {
-    guard !isCapturing, !isDraining, stagedBytes > 0, let stagedURL else {
+    guard !isCapturing, !isDraining,
+      stagedBytes >= UInt64(VoiceStagedAudio.minimumBytes),
+      stagedBytes <= UInt64(VoiceStagedAudio.maximumBytes),
+      stagedBytes.isMultiple(of: 2),
+      let stagedURL
+    else {
       throw ContractError.invalidTransition
     }
     try stagedFile?.close(); stagedFile = nil
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
       attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-    let destination = directory.appendingPathComponent(sessionID.uuidString + ".pcm")
+    let staged = VoiceStagedAudio(id: sessionID)
+    let destination = directory.appendingPathComponent(staged.fileName)
+    let temp = directory.appendingPathComponent(".\(staged.fileName).tmp-\(UUID().uuidString)")
     guard !FileManager.default.fileExists(atPath: destination.path) else { throw ContractError.invalidTransition }
-    try FileManager.default.copyItem(at: stagedURL, to: destination)
+    try FileManager.default.copyItem(at: stagedURL, to: temp)
+    do {
+      try FileManager.default.moveItem(at: temp, to: destination)
+    } catch {
+      try? FileManager.default.removeItem(at: temp)
+      throw error
+    }
     discardStagedAudio()
     return destination
   }
@@ -641,17 +654,6 @@ private final class WeakVoiceScriptHandler: NSObject, WKScriptMessageHandler {
   }
 }
 
-/// This temporary envelope is intentionally value-only and separate from the shared
-/// package, so Track A can replace it with its staged-audio contract without changing UI.
-private struct KeyboardStagedAudioEnvelope: Codable {
-  static let mailboxKey = "voice.audio.staged.v1"
-  let sessionID: UUID
-  let fileName: String
-  let byteCount: UInt64
-  let sampleRate: Int
-  let createdAt: Date
-}
-
 @MainActor final class KeyboardVoiceRuntimeAdapter: KeyboardVoiceRuntimePort {
   var onHostSnapshot: ((VoiceHostSnapshot) -> Void)?
   var onCapabilities: ((KeyboardVoiceCapabilities?) -> Void)?
@@ -684,18 +686,9 @@ private struct KeyboardStagedAudioEnvelope: Codable {
     await capture.stopAndDrain()
     try Task.checkCancellation()
     guard let mailbox else { throw ContractError.unavailable }
-    let directory = mailbox.databaseURL.deletingLastPathComponent().appendingPathComponent("staged-audio", isDirectory: true)
-    let url = try capture.exportStagedAudio(to: directory, sessionID: sessionID)
-    do {
-      let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-      let count = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
-      let value = KeyboardStagedAudioEnvelope(sessionID: sessionID, fileName: url.lastPathComponent,
-        byteCount: count, sampleRate: 16_000, createdAt: Date())
-      try mailbox.set(value, for: KeyboardStagedAudioEnvelope.mailboxKey)
-    } catch {
-      try? FileManager.default.removeItem(at: url)
-      throw error
-    }
+    let directory = mailbox.databaseURL.deletingLastPathComponent()
+      .appendingPathComponent(VoiceStagedAudio.directoryName, isDirectory: true)
+    _ = try capture.exportStagedAudio(to: directory, sessionID: sessionID)
   }
   func cancelWeb() { capture.cancel() }
   func send(_ command: VoiceIPCCommand) throws {
@@ -734,13 +727,15 @@ private struct KeyboardStagedAudioEnvelope: Codable {
   func rejectInsertion(_ id: UUID) { try? mailbox?.revokeInsertion(id) }
   func releaseStagedAudio(sessionID: UUID) {
     guard let mailbox else { return }
-    let url = mailbox.databaseURL.deletingLastPathComponent().appendingPathComponent("staged-audio", isDirectory: true)
-      .appendingPathComponent(sessionID.uuidString + ".pcm")
+    let url = mailbox.databaseURL.deletingLastPathComponent()
+      .appendingPathComponent(VoiceStagedAudio.directoryName, isDirectory: true)
+      .appendingPathComponent(VoiceStagedAudio(id: sessionID).fileName)
     try? FileManager.default.removeItem(at: url)
   }
   private func pruneExpiredStaging() {
     guard let mailbox else { return }
-    let directory = mailbox.databaseURL.deletingLastPathComponent().appendingPathComponent("staged-audio", isDirectory: true)
+    let directory = mailbox.databaseURL.deletingLastPathComponent()
+      .appendingPathComponent(VoiceStagedAudio.directoryName, isDirectory: true)
     guard let urls = try? FileManager.default.contentsOfDirectory(at: directory,
       includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
     for url in urls where url.pathExtension == "pcm" && UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil {

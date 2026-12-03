@@ -348,16 +348,18 @@ struct SettingsScreen: View {
   // MARK: - Version Footer (7-tap Developer Toggle)
 
   private var versionFooter: some View {
-    Text("版本 \(appVersion)")
-      .font(.footnote)
-      .foregroundStyle(AppDesign.inkTertiary)
-      .frame(maxWidth: .infinity)
-      .padding(.vertical, 8)
-      .contentShape(Rectangle())
-      .onTapGesture {
-        handleVersionTap()
-      }
-      .accessibilityIdentifier("appVersion")
+    Button {
+      handleVersionTap()
+    } label: {
+      Text("版本 \(appVersion)")
+        .font(.footnote)
+        .foregroundStyle(AppDesign.inkTertiary)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityIdentifier("appVersion")
   }
 
   private func handleVersionTap() {

@@ -1,1 +1,0 @@
-../Keyboard/Application/KeyboardVoiceCoordinator.swift

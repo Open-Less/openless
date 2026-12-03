@@ -145,6 +145,7 @@ targets:
     sources:
       - AppTests
       - Keyboard/TranslationArcView.swift
+      - Keyboard/Application/KeyboardVoiceCoordinator.swift
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

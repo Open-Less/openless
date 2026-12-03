@@ -139,11 +139,9 @@ import UIKit
       do {
         try await runtime.stopWebAndStage(sessionID: id)
         guard sessionID == id, !Task.isCancelled else { return }
-        // The compatibility command carries no raw fallback text. The host bootstrap
-        // reads the separate bounded staged-audio envelope before dispatching it.
-        let action = VoiceIPCCommand.Action(rawValue: "processAudio") ?? .processTranscript
-        let command = VoiceIPCCommand(action: action, sessionID: id, target: target,
-          intent: intent, capabilityRevision: capabilityRevision)
+        let staged = VoiceStagedAudio(id: id)
+        let command = VoiceIPCCommand(action: .processTranscript, sessionID: id, target: target,
+          intent: intent, capabilityRevision: capabilityRevision, stagedAudio: staged)
         sendAndAwaitHost(command, staged: true)
       } catch { if sessionID == id { fail(error.localizedDescription) } }
     }

@@ -31,18 +31,22 @@ import Testing
     {"packs":[{"id":"builtin.raw","name":"原文","enabled":true},{"id":"builtin.formal","name":"正式书面","enabled":true}],"activeStylePackId":"builtin.formal"}
     """.utf8)
     let library = try JSONDecoder().decode(KeyboardCapabilityProjection.Library.self, from: data)
-    let ready = try #require(KeyboardCapabilityProjection(
-      developerMode: true,
-      llm: .init(canAttemptPolish: true, canAttemptHelpWrite: true, canAttemptTranslation: true),
-      translation: .init(targetLanguages: ["English"], effectiveTargetLanguages: ["English"], workingLanguages: [])
-    ).project(styles: library, revision: UUID()))
-    #expect(ready.activeStyleID == "builtin.formal")
-
-    let unready = try #require(KeyboardCapabilityProjection(
+    let readyInOrdinaryMode = try #require(KeyboardCapabilityProjection(
       developerMode: false,
       llm: .init(canAttemptPolish: true, canAttemptHelpWrite: true, canAttemptTranslation: true),
       translation: .init(targetLanguages: ["English"], effectiveTargetLanguages: ["English"], workingLanguages: [])
     ).project(styles: library, revision: UUID()))
+    #expect(readyInOrdinaryMode.activeStyleID == "builtin.formal")
+    #expect(readyInOrdinaryMode.canPolish)
+    #expect(readyInOrdinaryMode.canTranslate)
+    #expect(!readyInOrdinaryMode.canHelpWrite)
+
+    let unready = try #require(KeyboardCapabilityProjection(
+      developerMode: true,
+      llm: .init(canAttemptPolish: false, canAttemptHelpWrite: false, canAttemptTranslation: false),
+      translation: .init(targetLanguages: ["English"], effectiveTargetLanguages: ["English"], workingLanguages: [])
+    ).project(styles: library, revision: UUID()))
     #expect(unready.activeStyleID == "builtin.raw")
+    #expect(!unready.canPolish)
   }
 }

@@ -21,6 +21,36 @@ import UIKit
   private var handledContentCommands: [UUID] = []
   private var isShutDown = false
 
+  var onPiPStateChanged: (() -> Void)?
+  var onVoiceCompleted: (() -> Void)?
+  var isPiPSupported: Bool { pip.isSupported }
+  var pipActive: Bool { pip.isActive }
+  var pipStatusTitle: String { pip.statusTitle }
+  var pipLastError: String? { pip.lastError }
+  var isBackgroundAudioSessionActive: Bool {
+    voice.snapshot.phase.isBusy || pip.isActive || audio.isStandbyKeepAliveRunning
+  }
+  var diagnosticSummary: String {
+    [pip.diagnosticSummary, audio.diagnosticSummary].joined(separator: "\n")
+  }
+
+  func armKeepAlive(defaultHidden: Bool) {
+    pip.arm(defaultHidden: defaultHidden)
+    audio.setStandbyKeepAliveArmed(true)
+    onPiPStateChanged?()
+  }
+
+  func activatePiPKeepAlive(defaultHidden: Bool) {
+    pip.arm(defaultHidden: defaultHidden)
+    audio.setStandbyKeepAliveArmed(true)
+    pip.startIfPossible()
+    onPiPStateChanged?()
+  }
+
+  func prepareSpeech(provider: String, allowDownload: Bool) async throws {
+    try await speech.prepare(provider: provider, allowDownload: allowDownload)
+  }
+
   init(core: CoreBridge, mailbox: Mailbox, audio: OnDemandAudioController = OnDemandAudioController(),
     pip: PiPKeepAliveController = PiPKeepAliveController(), speech: NativeSpeechService = NativeSpeechService()) throws {
     self.mailbox = mailbox; self.audio = audio; self.pip = pip; self.speech = speech
@@ -36,9 +66,18 @@ import UIKit
       processing: processor, mailbox: mailboxAdapter)
     content.onCapabilitiesChanged = { [weak providerUseCase = providers] in try await providerUseCase?.republishCapabilities() }
     voice.onCompletion = { [weak self] in
-      Task { @MainActor [weak self] in try? await self?.content.refreshKeyboardVocabulary() }
+      Task { @MainActor [weak self] in
+        try? await self?.content.refreshKeyboardVocabulary()
+        self?.onVoiceCompleted?()
+      }
     }
-    audio.onMediaServicesReset = { [weak pip] in pip?.handleMediaServicesReset() }
+    pip.onStateChanged = { [weak self] in
+      self?.onPiPStateChanged?()
+    }
+    audio.onMediaServicesReset = { [weak self] in
+      self?.pip.handleMediaServicesReset()
+      self?.onPiPStateChanged?()
+    }
     audio.onActiveCaptureInterrupted = { [weak self] _ in
       guard let self, let id = self.voice.snapshot.sessionID else { return }
       Task { await self.voice.cancel(sessionID: id) }
@@ -114,8 +153,8 @@ import UIKit
           return
         }
         let pcm: Data?
-        if command.action == .processTranscript && command.rawText == nil || command.action.rawValue == "processAudio" {
-          pcm = try readStagedAudio(sessionID: command.sessionID)
+        if let staged = command.stagedAudio {
+          pcm = try readStagedAudio(staged, expectedSessionID: command.sessionID)
         } else { pcm = nil }
         await voice.handle(command, stagedPCM: pcm)
       } catch {
@@ -167,25 +206,20 @@ import UIKit
     backgroundTask = .invalid
   }
 
-  private struct StagedAudio: Decodable {
-    let sessionID: UUID
-    let fileName: String
-    let byteCount: UInt64
-    let sampleRate: Int
-    let createdAt: Date
-  }
-  private func readStagedAudio(sessionID: UUID) throws -> Data {
-    guard let value = try mailbox.value(StagedAudio.self, for: "voice.audio.staged.v1"),
-      value.sessionID == sessionID, value.fileName == sessionID.uuidString + ".pcm",
-      value.sampleRate == 16_000, value.byteCount > 0,
-      value.byteCount <= UInt64(32_000 * (SharedContract.maxRecordingSeconds + 1)),
-      value.byteCount.isMultiple(of: 2), (-2...300).contains(Date().timeIntervalSince(value.createdAt))
-    else { throw ApplicationFailure.invalidAudio }
-    let url = mailbox.databaseURL.deletingLastPathComponent().appendingPathComponent("staged-audio", isDirectory: true)
-      .appendingPathComponent(value.fileName)
+  private func readStagedAudio(_ staged: VoiceStagedAudio, expectedSessionID: UUID) throws -> Data {
+    guard staged.id == expectedSessionID else { throw ApplicationFailure.invalidAudio }
+    let url = mailbox.databaseURL.deletingLastPathComponent()
+      .appendingPathComponent(VoiceStagedAudio.directoryName, isDirectory: true)
+      .appendingPathComponent(staged.fileName)
     let resource = try url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey])
     guard resource.isSymbolicLink != true, resource.isRegularFile == true,
-      resource.fileSize == Int(value.byteCount) else { throw ApplicationFailure.invalidAudio }
-    return try Data(contentsOf: url, options: .mappedIfSafe)
+      let size = resource.fileSize,
+      size >= VoiceStagedAudio.minimumBytes,
+      size <= VoiceStagedAudio.maximumBytes,
+      size.isMultiple(of: 2)
+    else { throw ApplicationFailure.invalidAudio }
+    let data = try Data(contentsOf: url)
+    try? FileManager.default.removeItem(at: url)
+    return data
   }
 }

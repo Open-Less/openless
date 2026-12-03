@@ -84,18 +84,33 @@ import OpenLessShared
       from: await core.control(["action": "capabilitySnapshot"]))
     let styles = try JSONDecoder().decode(KeyboardCapabilityProjection.Library.self,
       from: await core.control(["action": "styleLibrary"]))
-    // Project locally to remove the legacy developer-mode gate while keeping old views compilable.
     let targets = projection.translation.effectiveTargetLanguages.map { KeyboardVoiceOption(id: $0, title: $0) }
     let catalog = styles.packs.filter(\.enabled).map { KeyboardVoiceOption(id: $0.id, title: $0.name) }
     let choices = catalog.filter { $0.id == "builtin.raw" || projection.llm.canAttemptPolish }
+    let activeProviderType: String? = configuration.isOmni ? "omni" : configuration.activeASR?.providerType
+    let activeProviderTitle: String? = {
+      if configuration.isOmni {
+        let model = configuration.activeOmni?.model.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return model.isEmpty ? "全模态" : "全模态 · \(model)"
+      }
+      guard let asr = configuration.activeASR else { return nil }
+      let model = asr.model.trimmingCharacters(in: .whitespacesAndNewlines)
+      return model.isEmpty ? asr.title : "\(asr.title) · \(model)"
+    }()
+    let supportsCloudDirect = configuration.isOmni
+      || (activeProviderType != nil && activeProviderType != "ios-sensevoice" && activeProviderType != "apple-speech")
     var value = KeyboardVoiceCapabilities(revision: UUID(),
       sourceLanguage: SpeechRecognitionDefaults.automaticMixedLanguage,
       translationTargets: targets, styles: choices,
       canTranslate: projection.llm.canAttemptTranslation && !targets.isEmpty,
-      canHelpWrite: projection.llm.canAttemptHelpWrite,
+      canHelpWrite: projection.developerMode && projection.llm.canAttemptHelpWrite,
       styleCatalog: catalog,
       activeStyleID: choices.first(where: { $0.id == styles.activeStylePackId })?.id
-        ?? choices.first(where: { $0.id == "builtin.raw" })?.id)
+        ?? choices.first(where: { $0.id == "builtin.raw" })?.id,
+      activeProviderType: activeProviderType,
+      activeProviderTitle: activeProviderTitle,
+      supportsCloudDirect: supportsCloudDirect,
+      canPolish: projection.llm.canAttemptPolish)
     value.supportsSpaceVoice = true
     guard value.isValid else { throw ApplicationFailure.emptyResult }
     try Task.checkCancellation()

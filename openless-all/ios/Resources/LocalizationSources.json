@@ -11771,6 +11771,1913 @@
         "App/VoiceSettingsView.swift"
       ],
       "translationSource": "Native iOS design followup"
+    },
+    "30 天": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:360"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "7 天": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:359"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "Multimodal 模型配置": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:38"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "M月d日 HH:mm": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:574"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "OpenLess · 按住说话": {
+      "callsites": [
+        "App/UI/Components/DictusKeyboardPreviewCard.swift:107"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "OpenLess 使用来自开源社区的语音识别与音频处理组件，详细许可协议随应用构建附带。": {
+      "callsites": [
+        "App/UI/Screens/Settings/HelpAboutScreen.swift:57"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "OpenLess 账号与云同步": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:127"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "OpenLess 键盘": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:113"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "OpenLess 键盘已就绪": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:252"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "https://sync.example.com（留空恢复默认）": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:688"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "上次同步": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:270"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "下拉刷新以加载风格市场内容。": {
+      "callsites": [
+        "App/UI/Screens/Styles/StyleMarketScreen.swift:40"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "主应用激活音频通道时由后台保活接管；键盘唤起时自动按需切换。": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:89"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "主题": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:209"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "云端恢复预览": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:601"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "从风格市场发现更多表达风格，或导入自定义风格包。": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:41"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "传统 (ASR + LLM)": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:120"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "使用 OpenLess 语音或润色输入后，记录会保留在这里。": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:430"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "使用帮助": {
+      "callsites": [
+        "App/UI/Screens/Settings/HelpAboutScreen.swift:14",
+        "App/UI/Screens/Settings/SettingsScreen.swift:238"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "使用语音输入后，最近记录会显示在这里。": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:442"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "保活状态": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:107"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "关闭云同步？": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:344"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "关闭开发者模式？": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:372"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "关闭浮层": {
+      "callsites": [
+        "App/UI/Shell/RootShellView.swift:524"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "其他": {
+      "callsites": [
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:421"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "准备模型": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:45"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "切换风格重新润色": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:704"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "划词改写": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:726"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "划词改写提示词": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:657"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "删除后可从风格市场或风格包重新导入。": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:429"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "删除后可在撤销提示消失前恢复。": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:524",
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:590"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "删除失败": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:511",
+        "App/UI/Screens/History/HistoryScreen.swift:941",
+        "App/UI/Screens/Styles/StylesScreen.swift:440",
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:577"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "删除所选记录": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:392"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "删除此历史记录？": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:931"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "删除此记录": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:718"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "删除风格": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:375"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "前往 系统设置 > 通用 > 键盘 > 添加新键盘": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:267"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "前往 系统设置 > 通用 > 键盘 > 添加新键盘，选择 OpenLess，然后打开「允许完全访问」。": {
+      "callsites": [
+        "App/UI/Screens/Settings/HelpAboutScreen.swift:31"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "前往系统设置启用 OpenLess 键盘并开启完全访问": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:214"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "加密": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:259"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "即时润色与翻译": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:122"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "历史 · 词典 · 风格 · 密钥": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:249"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "历史记录": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:92",
+        "App/UI/Screens/Home/HomeScreen.swift:245"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "原始转写": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:845"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "原文轻度润色": {
+      "callsites": [
+        "App/UI/Components/DictusKeyboardPreviewCard.swift:12"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "原生布局与流式语音输入协同": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:114"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "可配置自定义模型接口与通道。": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:373"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "合并方式": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:578"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "同步密码用于本地加密您的词典与风格，服务器不会保存明文密码。": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:498"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "同步已解锁并就绪": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:455"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "同步服务器地址": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:377"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "同步状态需要处理": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:459"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "同步范围：历史记录、词典与预设纠错、风格及 API 密钥（不含本地录音与设备偏好）": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:258"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "同步需要关注": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:107"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "名称（可选）": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:314"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "启用 10 段均衡器": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:362"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "启用文本润色 (LLM)": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:132"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "启用步骤": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:265"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "周期": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:358"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "唤起键盘试输入": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:211"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "在此设备记住密钥": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:496",
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:541",
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:647"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "在词典页面手动添加人名与专有名词，可提升识别准确度；也支持批量多选管理或同步至键盘。": {
+      "callsites": [
+        "App/UI/Screens/Settings/HelpAboutScreen.swift:39"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "在键盘工具栏或样式页切换当前风格；进入「设置 > 翻译语言」添加目标语种即可快速输出译文。": {
+      "callsites": [
+        "App/UI/Screens/Settings/HelpAboutScreen.swift:35"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "均衡与音量平衡": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:348"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "增益": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:164"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "备份": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:284"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "复制原文": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:849"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "复制提示词": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:811"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "复制文本": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:700"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "外观主题": {
+      "callsites": [
+        "App/UI/Screens/Settings/InterfacePreferencesScreen.swift:14"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "多模态 (Omni)": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:121"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "多选": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:332"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "多通道协同采集": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:86"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "大小": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:174"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "如何使用语音润色与翻译": {
+      "callsites": [
+        "App/UI/Screens/Settings/HelpAboutScreen.swift:34"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "如何启用 OpenLess 键盘": {
+      "callsites": [
+        "App/UI/Screens/Settings/HelpAboutScreen.swift:30"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "存在同步冲突": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:106"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "安全": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:259"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "安装与测试": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:120"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "安装失败": {
+      "callsites": [
+        "App/UI/Screens/Styles/StyleMarketScreen.swift:153"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "官方默认同步服务": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:380"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "实时键盘预览": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:31"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "密码": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:284"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "导入风格包 (.zip)": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:157"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "将关闭开发者选项并恢复标准用户配置。": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:241"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "将删除当前词库中的全部词条。": {
+      "callsites": [
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:604"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "将恢复默认用户配置。": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:373"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "尝试使用更简短的关键词搜索。": {
+      "callsites": [
+        "App/UI/Screens/Styles/StyleMarketScreen.swift:41"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "尝试换一个关键词或切换筛选来源。": {
+      "callsites": [
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:407"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "尝试换一个关键词，如“键盘”“语音”或“同步”。": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:67"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "尝试更换关键词或清除筛选条件。": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:431"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "尝试更换搜索关键词。": {
+      "callsites": [
+        "App/UI/Screens/Styles/TranslationScreen.swift:161"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已关闭开发者模式": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:379"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已删除风格": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:440"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已刷新历史记录": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:174"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已启用完全访问权限，查看安装与试用": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:214"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已复制到剪贴板": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:320",
+        "App/UI/Screens/History/HistoryScreen.swift:698"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已复制原文": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:851"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已复制当前提示词": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:806"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已完成导入": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:480"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已完成账号验证": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:445"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已导入": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:232"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已开启开发者模式": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:379"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已开启端到端同步": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:108"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已恢复默认参数": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:407"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已添加到风格库": {
+      "callsites": [
+        "App/UI/Screens/Styles/StyleMarketScreen.swift:241"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已添加词条": {
+      "callsites": [
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:498"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已触发词库同步": {
+      "callsites": [
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:543"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已重新尝试同步": {
+      "callsites": [
+        "App/UI/Screens/Settings/InterfacePreferencesScreen.swift:66"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "已锁定（需要同步密码解锁）": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:456"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "帮助": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:239"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "常用语言": {
+      "callsites": [
+        "App/UI/Screens/Styles/TranslationScreen.swift:216"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "应用筛选": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:603"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "开发者": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:226"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "开发者设置": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:76",
+        "App/UI/Screens/Settings/SettingsScreen.swift:225"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "开启": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:509",
+        "App/UI/Screens/Settings/SettingsScreen.swift:374"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "开启后保活画面自动缩至屏幕边缘，减少遮挡": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:133"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "开启端到端加密同步": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:293"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "开源": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:269"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "开源组件声明": {
+      "callsites": [
+        "App/UI/Screens/Settings/HelpAboutScreen.swift:56"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "当前": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:251"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "当前分段暂无提示词内容": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:782"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "当前正在使用": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:398"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "当前版本暂不支持此登录状态": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:448"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "录音与识别历史默认保存在本机应用沙盒中；开启云同步后，词典、风格及配置均使用您的同步密码进行端到端加密。": {
+      "callsites": [
+        "App/UI/Screens/Settings/HelpAboutScreen.swift:51"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "录音已达到容量限制，请分段录音。": {
+      "callsites": [
+        "Keyboard/Voice/WebViewAudioCapture.swift:308"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "录音数据不可用，请重新录音。": {
+      "callsites": [
+        "App/Application/ApplicationServices.swift:163"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "录音数据无效，请重新录音。": {
+      "callsites": [
+        "App/Domain/ApplicationState.swift:19"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "录音暂存失败，请重试。": {
+      "callsites": [
+        "Keyboard/Voice/WebViewAudioCapture.swift:311"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "待启用": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:130"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "待插入": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:197"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "快捷入口": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:293"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "快速选择模型": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:329"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "总输入次数": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:254"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "恢复默认增强参数": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:400"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "打开 GitHub 授权页": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:208"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "批量选择": {
+      "callsites": [
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:372"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "按下方步骤完成配置后即可使用。": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:255"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "按时间筛选": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:161",
+        "App/UI/Screens/History/HistoryScreen.swift:614"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "按钮": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:174"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "按键布局": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:82"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "按键提示音": {
+      "callsites": [
+        "App/UI/Screens/Settings/TypingSettingsScreen.swift:61"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "按键震动反馈": {
+      "callsites": [
+        "App/UI/Screens/Settings/TypingSettingsScreen.swift:55"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "授权码": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:193"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "提示词预览": {
+      "callsites": [
+        "App/UI/Screens/Styles/StyleMarketScreen.swift:284"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "搜索历史记录": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:85"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "搜索结果": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:71"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "搜索翻译语言": {
+      "callsites": [
+        "App/UI/Screens/Styles/TranslationScreen.swift:58"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "搜索风格名称或作者": {
+      "callsites": [
+        "App/UI/Screens/Styles/StyleMarketScreen.swift:80"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "支持与开发者": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:55"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "支持多风格改写与常用语言切换": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:123"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "教程": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:239"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "文本润色提供商 (LLM)": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:55"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "断开": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:401"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "断开自建同步令牌": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:397"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "新密码（12-128位，含大小写与数字）": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:645"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "无法暂存录音，请重试。": {
+      "callsites": [
+        "Keyboard/Voice/WebViewAudioCapture.swift:225"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "无法连接 OpenLess 完成语音处理，请打开主应用后重试。": {
+      "callsites": [
+        "Keyboard/Application/KeyboardVoiceCoordinator.swift:171"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "日志": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:249"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "时间": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:871"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "显示语言": {
+      "callsites": [
+        "App/UI/Screens/Settings/InterfacePreferencesScreen.swift:37",
+        "App/UI/Screens/Settings/InterfacePreferencesScreen.swift:41"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "智能合并（保留双方最新）": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:579"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "暂无可复制的内容": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:802"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "暂无词条": {
+      "callsites": [
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:404"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "暂无配置通道": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:180"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "暂无风格": {
+      "callsites": [
+        "App/UI/Screens/Styles/StyleMarketScreen.swift:38",
+        "App/UI/Screens/Styles/StylesScreen.swift:40"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "更多词典操作": {
+      "callsites": [
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:233"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "更新": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:249"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "更新失败": {
+      "callsites": [
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:363",
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:536"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "更新日志": {
+      "callsites": [
+        "App/UI/Screens/Settings/HelpAboutScreen.swift:15",
+        "App/UI/Screens/Settings/SettingsScreen.swift:248"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "最终文本": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:784"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "服务类型": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:295"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "未开启云同步": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:460"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "未找到匹配词条": {
+      "callsites": [
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:404"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "未找到设置项": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:66"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "未收到处理结果，请重试。": {
+      "callsites": [
+        "App/Domain/ApplicationState.swift:18"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "未登录 GitHub": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:133"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "未能同步外观设置至扩展键盘": {
+      "callsites": [
+        "App/UI/Screens/Settings/InterfacePreferencesScreen.swift:60"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "本地词典与风格保留，云端数据不会被删除。": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:345"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "检查云端恢复与合并": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:312"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "检测到版本冲突": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:458"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "模型名称": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:319"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "正在准备语音模型…": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:175"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "正在加载…": {
+      "callsites": [
+        "App/UI/Screens/Styles/StyleMarketScreen.swift:58",
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:78"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "正在同步加密数据…": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:457"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "正在添加…": {
+      "callsites": [
+        "App/UI/Screens/Styles/StyleMarketScreen.swift:241"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "此操作将清空云端密钥仓库数据，仅保留当前设备本地内容。": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:358"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "此操作将清除本地历史记录，无法恢复。": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:536"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "永久删除云端加密备份？": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:357"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "润色": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:557"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "润色模型": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:882"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "添加人名、专有名词或常用术语，提升识别准确度。": {
+      "callsites": [
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:406"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "添加到风格库": {
+      "callsites": [
+        "App/UI/Screens/Styles/StyleMarketScreen.swift:241"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "添加失败": {
+      "callsites": [
+        "App/UI/Screens/Styles/StyleMarketScreen.swift:326",
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:498"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "添加常用翻译目标语言，在键盘中快速切换。": {
+      "callsites": [
+        "App/UI/Screens/Styles/TranslationScreen.swift:161"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "添加翻译语言": {
+      "callsites": [
+        "App/UI/Screens/Styles/TranslationScreen.swift:300",
+        "App/UI/Screens/Styles/TranslationScreen.swift:73"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "添加语言失败": {
+      "callsites": [
+        "App/UI/Screens/Styles/TranslationScreen.swift:94"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "清空": {
+      "callsites": [
+        "App/UI/Design/LiquidGlassChrome.swift:306",
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:191"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "清空全部历史记录？": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:535"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "清空全部词库词条？": {
+      "callsites": [
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:603"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "清空失败": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:542",
+        "App/UI/Screens/Vocabulary/VocabularyScreen.swift:610"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "清空搜索内容": {
+      "callsites": [
+        "App/UI/Design/LiquidGlassChrome.swift:220"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "清空记录": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:184",
+        "App/UI/Screens/History/HistoryScreen.swift:537"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "清除时间筛选": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:168"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "用云端覆盖本地": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:581"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "画中画": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:154"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "画中画保活": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:103"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "界面与交互重构": {
+      "callsites": [
+        "App/UI/Screens/Settings/HelpAboutScreen.swift:44"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "界面与偏好": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:53"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "界面与语言": {
+      "callsites": [
+        "App/UI/Screens/Settings/InterfacePreferencesScreen.swift:80",
+        "App/UI/Screens/Settings/SettingsScreen.swift:208"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "界面外观": {
+      "callsites": [
+        "App/UI/Screens/Settings/InterfacePreferencesScreen.swift:17",
+        "App/UI/Screens/Settings/InterfacePreferencesScreen.swift:21"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "留空保持现有密钥": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:322"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "登录后可跨设备端到端加密同步词典与风格": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:449"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "登录并开启词典与风格加密同步": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:111"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "目标": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:194"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "确认同步密码": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:495"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "示例": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:684"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "离线缓存已登录": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:446"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "移除失败": {
+      "callsites": [
+        "App/UI/Screens/Styles/TranslationScreen.swift:245"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "空格键长按": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:102",
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:106"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "立即查看": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:174"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "端到端加密与本地存储": {
+      "callsites": [
+        "App/UI/Screens/Settings/HelpAboutScreen.swift:50"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "端到端同步已就绪": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:103"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "端到端同步已锁定": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:104"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "简介": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:525"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "管理翻译输出语言": {
+      "callsites": [
+        "App/UI/Screens/Settings/TypingSettingsScreen.swift:75"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "管理账号与端到端加密同步": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:111"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "管线模式": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:102",
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:107"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "类型": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:305"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "翻译提供商尚未就绪，请检查配置后重试。": {
+      "callsites": [
+        "App/Application/CoreVoiceProcessingAdapter.swift:80"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "翻译联动": {
+      "callsites": [
+        "App/UI/Screens/Settings/TypingSettingsScreen.swift:68"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "翻译设置": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:304",
+        "App/UI/Screens/Styles/TranslationScreen.swift:62"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "翻译语言": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:193"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "翻译语言设置": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:151"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "自动增益控制 (AGC)": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:350"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "覆盖云端（保留本地）": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:580"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "解锁同步密钥": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:301"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "触感与反馈": {
+      "callsites": [
+        "App/UI/Screens/Settings/TypingSettingsScreen.swift:53"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "许可": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:269"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "设为当前风格": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:359",
+        "App/UI/Screens/Styles/StylesScreen.swift:622"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "设备授权": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:189"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "设置同步密码（12-128位，含大小写字母与数字）": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:494"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "访问令牌（可选）": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:692"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "识别": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:154"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "识别文本": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:784"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "词典与个人风格安全跨设备同步": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:132"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "词典中已存在相同词条。": {
+      "callsites": [
+        "App/Domain/ApplicationState.swift:17"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "词典自动记忆与手动词条": {
+      "callsites": [
+        "App/UI/Screens/Settings/HelpAboutScreen.swift:38"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "词条无效，请检查长度和内容。": {
+      "callsites": [
+        "App/Domain/ApplicationState.swift:16"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "试用": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:174"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "试用 OpenLess 键盘": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:148"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "语音处理失败，请重试。": {
+      "callsites": [
+        "App/Application/CoreVoiceProcessingAdapter.swift:107",
+        "Keyboard/Application/KeyboardVoiceCoordinator.swift:222"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "语音处理未返回可插入的结果，请重试。": {
+      "callsites": [
+        "Keyboard/Application/KeyboardVoiceCoordinator.swift:225"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "语音改写": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:727"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "语音改写提示词": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:659"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "语音时长": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:874"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "语音模型": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:879"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "语音结果已被处理或输入位置已变化，请检查输入框。": {
+      "callsites": [
+        "Keyboard/Application/KeyboardVoiceCoordinator.swift:206"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "语音识别提供商 (ASR)": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:46"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "说明": {
+      "callsites": [
+        "App/UI/Screens/Styles/StyleMarketScreen.swift:268"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "请求已过期，请重试。": {
+      "callsites": [
+        "App/Domain/ApplicationState.swift:20"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "调整时间范围": {
+      "callsites": [
+        "App/UI/Screens/History/HistoryScreen.swift:161"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "账号": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:284"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "账号与云同步": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:71",
+        "App/UI/Screens/Settings/SettingsScreen.swift:283"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "账号状态": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:124"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "轻度润色": {
+      "callsites": [
+        "App/UI/Screens/Home/HeroIllustrations.swift:35"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "输入习惯": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:183",
+        "App/UI/Screens/Settings/TypingSettingsScreen.swift:95"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "输入位置已变化，未插入语音结果。": {
+      "callsites": [
+        "Keyboard/Application/KeyboardVoiceCoordinator.swift:199"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "输入概览": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:240"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "输入测试区": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:186"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "输出设置": {
+      "callsites": [
+        "App/UI/Screens/Styles/TranslationScreen.swift:144"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "近期趋势": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:354"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "进入 OpenLess 键盘，打开「允许完全访问」": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:271"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "连接参数": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:313"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "连接失败": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:345"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "退出后本地词典与风格保留，云同步将暂停。": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:166"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "退出登录": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:167",
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:173"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "退出登录？": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:165"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "选择 OpenLess 并添加到键盘列表": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:269"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "采用 8 层空间骨架、原生 Liquid Glass 导航与底栏、轻量级悬浮词条编辑器及端到端加密同步。": {
+      "callsites": [
+        "App/UI/Screens/Settings/HelpAboutScreen.swift:45"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "采集模式": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:80"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "重试检查": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:222"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "锁定": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:333"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "锁定同步密钥？": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:331"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "锁定后本机不再自动同步，需要重新输入密码解锁。": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:332"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "键盘可正常进行语音输入、词库匹配与样式切换。": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:255"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "键盘安装与权限检查": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:126"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "键盘已就绪": {
+      "callsites": [
+        "App/UI/Screens/Home/HomeScreen.swift:94"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "键盘输入": {
+      "callsites": [
+        "App/UI/Screens/Settings/TypingSettingsScreen.swift:16"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "键盘默认语言": {
+      "callsites": [
+        "App/UI/Screens/Settings/TypingSettingsScreen.swift:19",
+        "App/UI/Screens/Settings/TypingSettingsScreen.swift:23"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "长按空格行为": {
+      "callsites": [
+        "App/UI/Screens/Settings/TypingSettingsScreen.swift:36",
+        "App/UI/Screens/Settings/TypingSettingsScreen.swift:40"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "问题": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:239"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "隐私": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:259"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "隐私与安全": {
+      "callsites": [
+        "App/UI/Screens/Settings/HelpAboutScreen.swift:16",
+        "App/UI/Screens/Settings/SettingsScreen.swift:258"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "隐藏画中画浮窗": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:130"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "需要下载模型资源": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:177"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "需要启用键盘并开启完全访问": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:252"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "震动": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:184"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "音效": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:184"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "预加载": {
+      "callsites": [
+        "App/UI/Screens/Settings/VoiceSettingsScreen.swift:51"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "预览变更": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:587"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "预设": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:232"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "预设模型": {
+      "callsites": [
+        "App/UI/Screens/Settings/DeveloperSettingsScreen.swift:328"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "风格菜单": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:178"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "验证待刷新": {
+      "callsites": [
+        "App/UI/Screens/Settings/AccountSettingsScreen.swift:447"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "高度": {
+      "callsites": [
+        "App/UI/Screens/Settings/SettingsScreen.swift:174"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "高度比例": {
+      "callsites": [
+        "App/UI/Screens/Settings/KeyboardSettingsScreen.swift:46"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "麦克风未返回音频，已释放录音通道，请重试。": {
+      "callsites": [
+        "App/Voice/OnDemandAudioController.swift:292"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "默认": {
+      "callsites": [
+        "App/UI/Screens/Styles/TranslationScreen.swift:179"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "默认润色": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:725"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "默认润色提示词": {
+      "callsites": [
+        "App/UI/Screens/Styles/StylesScreen.swift:655"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
+    },
+    "默认目标语言": {
+      "callsites": [
+        "App/UI/Screens/Styles/TranslationScreen.swift:112"
+      ],
+      "translationSource": "Native iOS App & Backend rewrite"
     }
   },
   "infoPlistEntries": {

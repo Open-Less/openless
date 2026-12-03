@@ -246,7 +246,7 @@ struct AccountSettingsScreen: View {
 
   private var encryptedSyncSection: some View {
     VStack(alignment: .leading, spacing: 0) {
-      FlatSectionHeader(title: "端到端加密云同步", trailing: "词典 · 风格 · 常用设置")
+      FlatSectionHeader(title: "端到端加密云同步", trailing: "历史 · 词典 · 风格 · 密钥")
       FlatGroupContainer {
         HStack(spacing: 12) {
           KubaiLineIcon(e2ee?.isUnlocked == true ? .unlock : .lock, size: 18)
@@ -255,7 +255,7 @@ struct AccountSettingsScreen: View {
             Text(syncTitle)
               .font(.body.weight(.medium))
               .foregroundStyle(AppDesign.ink)
-            Text("同步范围：个人词典、已安装风格与输入设置（不包含本地录音文件）")
+            Text("同步范围：历史记录、词典与预设纠错、风格及 API 密钥（不含本地录音与设备偏好）")
               .font(.caption)
               .foregroundStyle(AppDesign.inkSecondary)
               .fixedSize(horizontal: false, vertical: true)
