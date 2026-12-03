@@ -456,7 +456,10 @@ mod tests {
                         profile.capabilities.supports_ime_input,
                         desktop && fcitx5_ready
                     );
-                    assert!(!profile.capabilities.supports_local_asr);
+                    assert_eq!(
+                        profile.capabilities.supports_local_asr,
+                        crate::local_asr::AVAILABLE
+                    );
                     assert!(!profile.capabilities.supports_local_qwen3_mlx);
                     assert!(!profile.capabilities.supports_auto_update);
                     assert!(!profile.capabilities.supports_voice_edit);
