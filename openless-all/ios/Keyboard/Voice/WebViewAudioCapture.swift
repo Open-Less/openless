@@ -1,4 +1,5 @@
 import Foundation
+import OpenLessShared
 import UIKit
 import WebKit
 
@@ -10,8 +11,9 @@ import WebKit
 /// - Zero lingering Dynamic Island / Now Playing artifacts:
 ///   * Disables PiP and AirPlay media playback on `WKWebViewConfiguration`.
 ///   * Never touches `AudioContext` or `getUserMedia` until capture is explicitly started.
-///   * Uses `AudioWorklet` without routing audio to `context.destination` (falls back to
-///     `ScriptProcessorNode` only if `AudioWorklet` is unavailable).
+///   * Keeps Safari's render graph active through a zeroed worklet output and zero-gain
+///     destination connection; microphone audio is never played through the speaker.
+///     Falls back to `ScriptProcessorNode` if `AudioWorklet` is unavailable.
 ///   * Clears `navigator.mediaSession` metadata/playbackState and resets
 ///     `navigator.audioSession.type = 'ambient'` immediately on stop/cancel, then suspends
 ///     all WebKit media playback.
@@ -36,11 +38,36 @@ final class WebViewAudioCapture: NSObject {
   private var activeCaptureID: UUID?
   private var pendingStart = false
   private var receivedFirstFrame = false
-  private var captureStartedUptime: TimeInterval = 0
   private var heartbeatTask: Task<Void, Never>?
   private var loadTimeoutTask: Task<Void, Never>?
   private var firstFrameTimeoutTask: Task<Void, Never>?
   private var drainWaiters: [CheckedContinuation<Void, Never>] = []
+  private var stagedURL: URL?
+  private var stagedFile: FileHandle?
+  private var stagedBytes: UInt64 = 0
+  // Disk staging does not retain recording-sized buffers in the extension. Leave
+  // one packet's timing margin around the shared recording duration ceiling.
+  private static let maxStagedBytes = UInt64(32_000 * (SharedContract.maxRecordingSeconds + 1))
+
+  /// Transfers a bounded, already-drained PCM file without retaining an audio-sized Data.
+  func exportStagedAudio(to directory: URL, sessionID: UUID) throws -> URL {
+    guard !isCapturing, !isDraining, stagedBytes > 0, let stagedURL else {
+      throw ContractError.invalidTransition
+    }
+    try stagedFile?.close(); stagedFile = nil
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+      attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+    let destination = directory.appendingPathComponent(sessionID.uuidString + ".pcm")
+    guard !FileManager.default.fileExists(atPath: destination.path) else { throw ContractError.invalidTransition }
+    try FileManager.default.copyItem(at: stagedURL, to: destination)
+    discardStagedAudio()
+    return destination
+  }
+  private func discardStagedAudio() {
+    try? stagedFile?.close(); stagedFile = nil
+    if let stagedURL { try? FileManager.default.removeItem(at: stagedURL) }
+    stagedURL = nil; stagedBytes = 0
+  }
 
   /// Pre-warms only the empty HTML/JS shell (no `AudioContext`, no `getUserMedia`) while the
   /// keyboard is visible in Mode B so tapping the mic starts capture immediately.
@@ -145,6 +172,7 @@ final class WebViewAudioCapture: NSObject {
       webView?.evaluateJavaScript("window.olStopCapture('\(endedID.uuidString)'); 0", completionHandler: nil)
     }
     suspendWebKitMedia()
+    discardStagedAudio()
   }
 
   /// Releases the entire `WKWebView` (call on `viewWillDisappear` / `didReceiveMemoryWarning`).
@@ -172,8 +200,17 @@ final class WebViewAudioCapture: NSObject {
     receivedFirstFrame = false
 
     let id = UUID()
+    discardStagedAudio()
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("openless-voice-\(id.uuidString).pcm")
+    do {
+      guard FileManager.default.createFile(atPath: url.path, contents: nil,
+        attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]) else {
+        throw ContractError.unavailable
+      }
+      stagedURL = url
+      stagedFile = try FileHandle(forWritingTo: url)
+    } catch { failCapture("无法暂存录音，请重试。"); return }
     activeCaptureID = id
-    captureStartedUptime = ProcessInfo.processInfo.systemUptime
 
     webView.setAllMediaPlaybackSuspended(false, completionHandler: nil)
 
@@ -208,10 +245,10 @@ final class WebViewAudioCapture: NSObject {
     }
   }
 
-  private func scheduleFirstFrameTimeout(for id: UUID) {
+  private func scheduleFirstFrameTimeout(for id: UUID, milliseconds: Int = 10_000) {
     firstFrameTimeoutTask?.cancel()
     firstFrameTimeoutTask = Task { @MainActor [weak self] in
-      do { try await Task.sleep(for: .seconds(5)) } catch { return }
+      do { try await Task.sleep(for: .milliseconds(milliseconds)) } catch { return }
       guard let self, self.isCapturing, self.activeCaptureID == id, !self.receivedFirstFrame else { return }
       self.failCapture("未能获取到麦克风声音，请检查麦克风权限后重试。")
     }
@@ -245,20 +282,28 @@ final class WebViewAudioCapture: NSObject {
       }
     case "started":
       guard let idString = payload["id"] as? String, idString == activeCaptureID?.uuidString else { return }
+      if !receivedFirstFrame, let id = activeCaptureID { scheduleFirstFrameTimeout(for: id, milliseconds: 1200) }
       onStarted?()
     case "audio":
       guard (isCapturing || isDraining),
         let idString = payload["id"] as? String, idString == activeCaptureID?.uuidString,
         let base64 = payload["data"] as? String,
         let pcm = Data(base64Encoded: base64),
-        !pcm.isEmpty
+        !pcm.isEmpty, pcm.count.isMultiple(of: 2), pcm.count <= 64 * 1024
       else { return }
+      guard stagedBytes + UInt64(pcm.count) <= Self.maxStagedBytes, let stagedFile else {
+        failCapture("录音已达到容量限制，请分段录音。"); return
+      }
+      do { try stagedFile.write(contentsOf: pcm) }
+      catch { failCapture("录音暂存失败，请重试。"); return }
+      stagedBytes += UInt64(pcm.count)
       if !receivedFirstFrame {
         receivedFirstFrame = true
         firstFrameTimeoutTask?.cancel(); firstFrameTimeoutTask = nil
       }
-      let rms = (payload["rms"] as? NSNumber)?.floatValue ?? 0
-      let elapsedMs = UInt64(max(0, ProcessInfo.processInfo.systemUptime - captureStartedUptime) * 1000)
+      let rawRMS = (payload["rms"] as? NSNumber)?.floatValue ?? 0
+      let rms = rawRMS.isFinite ? max(0, min(1, rawRMS)) : 0
+      let elapsedMs = stagedBytes * 1000 / 32_000
       onAudioChunk?(pcm, rms, elapsedMs)
     case "stopped":
       guard let idString = payload["id"] as? String, idString == activeCaptureID?.uuidString else { return }
@@ -390,6 +435,8 @@ final class WebViewAudioCapture: NSObject {
 
       const finalizeCleanup = (silent) => {
         if (watchdog) { clearInterval(watchdog); watchdog = null; }
+        try { if (context) context.onstatechange = null; } catch (_) {}
+        try { if (audioSession) audioSession.onstatechange = null; } catch (_) {}
         try {
           if (node) {
             if (node.port) node.port.onmessage = null;
@@ -457,7 +504,7 @@ final class WebViewAudioCapture: NSObject {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
         context = new AudioCtx({ latencyHint: 'interactive' });
         await context.resume();
-        if (stopped) { cleanup(true); return; }
+        if (stopped) { finalizeCleanup(true); return; }
 
         source = context.createMediaStreamSource(stream);
 
@@ -470,7 +517,8 @@ final class WebViewAudioCapture: NSObject {
             if (!stopped) {
               const worklet = new AudioWorkletNode(context, 'ol-pcm-processor', {
                 numberOfInputs: 1,
-                numberOfOutputs: 0,
+                numberOfOutputs: 1,
+                outputChannelCount: [1],
                 channelCount: 1,
                 processorOptions: { targetRate: TARGET_RATE }
               });
@@ -482,7 +530,13 @@ final class WebViewAudioCapture: NSObject {
                   post({ type: 'audio', id, data: encodePCM(int16), rms: data.rms || 0 });
                 }
               };
+              // Safari may never pull a disconnected zero-output worklet. The
+              // processor leaves its output zero-filled; this sink stays silent.
+              sink = context.createGain();
+              sink.gain.value = 0;
               source.connect(worklet);
+              worklet.connect(sink);
+              sink.connect(context.destination);
               node = worklet;
               attachedWorklet = true;
             }
@@ -583,6 +637,115 @@ private final class WeakVoiceScriptHandler: NSObject, WKScriptMessageHandler {
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
     MainActor.assumeIsolated { [weak owner] in
       owner?.handleMessage(message.body)
+    }
+  }
+}
+
+/// This temporary envelope is intentionally value-only and separate from the shared
+/// package, so Track A can replace it with its staged-audio contract without changing UI.
+private struct KeyboardStagedAudioEnvelope: Codable {
+  static let mailboxKey = "voice.audio.staged.v1"
+  let sessionID: UUID
+  let fileName: String
+  let byteCount: UInt64
+  let sampleRate: Int
+  let createdAt: Date
+}
+
+@MainActor final class KeyboardVoiceRuntimeAdapter: KeyboardVoiceRuntimePort {
+  var onHostSnapshot: ((VoiceHostSnapshot) -> Void)?
+  var onCapabilities: ((KeyboardVoiceCapabilities?) -> Void)?
+  private let capture = WebViewAudioCapture()
+  private weak var controller: UIInputViewController?
+  private var mailbox: Mailbox?
+  private var observer: MailboxObserver?
+  var canCaptureWebAudio: Bool { capture.isReady }
+
+  func attach(controller: UIInputViewController, mailbox: Mailbox?) {
+    self.controller = controller
+    updateMailbox(mailbox)
+  }
+  func updateMailbox(_ mailbox: Mailbox?) {
+    self.mailbox = mailbox
+    observer = mailbox == nil ? nil : MailboxObserver(name: SharedContainer.voiceStateNotification) { [weak self] in
+      self?.refresh()
+    }
+    refresh()
+  }
+  func prepare(in view: UIView) { capture.prepareShell(in: view); pruneExpiredStaging() }
+  func teardown() { capture.teardown() }
+  func startWeb(in view: UIView, onPCM: @escaping (Float, UInt64) -> Void,
+    onFailure: @escaping (String) -> Void) {
+    capture.onAudioChunk = { _, level, elapsed in onPCM(level, elapsed) }
+    capture.onFailure = onFailure
+    capture.start(in: view)
+  }
+  func stopWebAndStage(sessionID: UUID) async throws {
+    await capture.stopAndDrain()
+    try Task.checkCancellation()
+    guard let mailbox else { throw ContractError.unavailable }
+    let directory = mailbox.databaseURL.deletingLastPathComponent().appendingPathComponent("staged-audio", isDirectory: true)
+    let url = try capture.exportStagedAudio(to: directory, sessionID: sessionID)
+    do {
+      let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+      let count = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
+      let value = KeyboardStagedAudioEnvelope(sessionID: sessionID, fileName: url.lastPathComponent,
+        byteCount: count, sampleRate: 16_000, createdAt: Date())
+      try mailbox.set(value, for: KeyboardStagedAudioEnvelope.mailboxKey)
+    } catch {
+      try? FileManager.default.removeItem(at: url)
+      throw error
+    }
+  }
+  func cancelWeb() { capture.cancel() }
+  func send(_ command: VoiceIPCCommand) throws {
+    guard let mailbox else { throw ContractError.unavailable }
+    try mailbox.set(command, for: VoiceIPCCommand.mailboxKey)
+  }
+  func notifyHost() { SharedContainer.post(SharedContainer.voiceCommandNotification) }
+  func refresh() {
+    guard let mailbox else { return }
+    if let capabilities = try? mailbox.value(KeyboardVoiceCapabilities.self, for: VoiceHostSnapshot.capabilitiesMailboxKey),
+      capabilities.isValid { onCapabilities?(capabilities) }
+    if let snapshot = try? mailbox.value(VoiceHostSnapshot.self, for: VoiceHostSnapshot.mailboxKey) {
+      onHostSnapshot?(snapshot)
+    }
+  }
+  func openHost(sessionID: UUID, intent: KeyboardVoiceIntent, processingStagedAudio: Bool,
+    completion: @escaping @MainActor (Bool) -> Void) {
+    guard let controller else { completion(false); return }
+    let hostID = HostAppResolver.resolveCurrentHostBundleID(for: controller)
+    guard let baseURL = VoiceStartDeepLink(sessionID: sessionID, hostBundleID: hostID,
+      intent: intent, mode: .pipOnDemand).makeURL(),
+      var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { completion(false); return }
+    if processingStagedAudio { components.queryItems?.append(URLQueryItem(name: "stagedAudio", value: "1")) }
+    guard let url = components.url else { completion(false); return }
+    KeyboardOpenURLBridge.open(url, from: controller, completion: completion)
+  }
+  func claimInsertion(_ id: UUID, sessionID: UUID, target: InputTarget) throws -> InsertionRequest? {
+    guard let mailbox, let value = try mailbox.insertion(id), value.sessionID == sessionID,
+      value.target == target else { return nil }
+    return try mailbox.claimInsertion(id, target: target)
+  }
+  func acknowledgeInsertion(_ id: UUID) throws {
+    guard let mailbox else { throw ContractError.unavailable }
+    try mailbox.acknowledgeInsertion(id)
+  }
+  func rejectInsertion(_ id: UUID) { try? mailbox?.revokeInsertion(id) }
+  func releaseStagedAudio(sessionID: UUID) {
+    guard let mailbox else { return }
+    let url = mailbox.databaseURL.deletingLastPathComponent().appendingPathComponent("staged-audio", isDirectory: true)
+      .appendingPathComponent(sessionID.uuidString + ".pcm")
+    try? FileManager.default.removeItem(at: url)
+  }
+  private func pruneExpiredStaging() {
+    guard let mailbox else { return }
+    let directory = mailbox.databaseURL.deletingLastPathComponent().appendingPathComponent("staged-audio", isDirectory: true)
+    guard let urls = try? FileManager.default.contentsOfDirectory(at: directory,
+      includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+    for url in urls where url.pathExtension == "pcm" && UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil {
+      if let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+        Date().timeIntervalSince(date) > 300 { try? FileManager.default.removeItem(at: url) }
     }
   }
 }

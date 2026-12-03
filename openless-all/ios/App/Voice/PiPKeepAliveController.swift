@@ -15,7 +15,8 @@ import UIKit
 ///   completely released (`.playback` + `.mixWithOthers`).
 /// - Automatically starts PiP when returning to the host app (`canStartPictureInPictureAutomaticallyFromInline = true`).
 /// - Renders ultra-compact minimal frames ONLY on state transitions (zero idle frame timer).
-/// - Supports `defaultHidden` compact capsule presentation and full recovery on media reset / unlock.
+/// - Requests compact presentation and recovers on media reset / unlock. iOS owns the
+///   PiP window; public AVKit has no API to force the user's side-stash gesture.
 @MainActor
 final class PiPKeepAliveController: NSObject {
   var onStateChanged: (() -> Void)?
@@ -49,7 +50,7 @@ final class PiPKeepAliveController: NSObject {
   private nonisolated(unsafe) var notificationTokens: [NSObjectProtocol] = []
   private var currentPhase: VoicePhase = .inactive
   private var startDebounceTask: Task<Void, Never>?
-  private var frameCounter: Int64 = 0
+  private var playbackTimebase: CMTimebase?
 
   override init() {
     super.init()
@@ -59,6 +60,7 @@ final class PiPKeepAliveController: NSObject {
     hostView.isUserInteractionEnabled = false
     hostView.accessibilityElementsHidden = true
     hostView.sampleBufferLayer.videoGravity = .resizeAspectFill
+    configurePlaybackTimebase()
 
     observeSystemLifecycle()
   }
@@ -125,6 +127,7 @@ final class PiPKeepAliveController: NSObject {
     guard isArmed else { return }
     tearDownController()
     hostView.sampleBufferLayer.flushAndRemoveImage()
+    configurePlaybackTimebase()
     attachHostViewIfNeeded()
     buildControllerIfNeeded()
     enqueueStatusFrame(for: currentPhase, forceFlush: true)
@@ -168,7 +171,8 @@ final class PiPKeepAliveController: NSObject {
   private func attachHostViewIfNeeded() {
     guard let window = activeKeyWindow() else { return }
     let frameSize = defaultHidden ? CGSize(width: 120, height: 28) : CGSize(width: 180, height: 48)
-    hostView.frame = CGRect(origin: CGPoint(x: 0, y: 0), size: frameSize)
+    hostView.frame = CGRect(origin: CGPoint(x: max(0, window.bounds.width - frameSize.width),
+      y: window.safeAreaInsets.top), size: frameSize)
     if hostView.superview !== window {
       window.addSubview(hostView)
       window.sendSubviewToBack(hostView)
@@ -196,7 +200,6 @@ final class PiPKeepAliveController: NSObject {
     controller.delegate = self
     controller.canStartPictureInPictureAutomaticallyFromInline = true
     controller.requiresLinearPlayback = true
-    applyMinimalControlsStyleIfSupported(to: controller)
 
     observations = [
       controller.observe(\.isPictureInPictureActive, options: [.new]) { [weak self] _, _ in
@@ -221,14 +224,15 @@ final class PiPKeepAliveController: NSObject {
     pipController = nil
   }
 
-  private func applyMinimalControlsStyleIfSupported(to controller: AVPictureInPictureController) {
-    // Public fallback is `requiresLinearPlayback = true`; hide redundant transport buttons when runtime exposes `controlsStyle`.
-    let setter = NSSelectorFromString("setControlsStyle:")
-    guard controller.responds(to: setter) else { return }
-    var exceptionError: NSError?
-    _ = OLCatchObjCException({
-      controller.setValue(2, forKey: "controlsStyle")
-    }, &exceptionError)
+  private func configurePlaybackTimebase() {
+    var timebase: CMTimebase?
+    let clock = CMClockGetHostTimeClock()
+    guard CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: clock,
+      timebaseOut: &timebase) == noErr, let timebase else { return }
+    CMTimebaseSetTime(timebase, time: CMClockGetTime(clock))
+    CMTimebaseSetRate(timebase, rate: 1)
+    playbackTimebase = timebase
+    hostView.sampleBufferLayer.controlTimebase = timebase
   }
 
   private func scheduleDebouncedStart() {
@@ -319,10 +323,9 @@ final class PiPKeepAliveController: NSObject {
       formatDescriptionOut: &formatDesc
     ) == noErr, let formatDesc else { return nil }
 
-    frameCounter += 1
     var timing = CMSampleTimingInfo(
-      duration: CMTime(value: 1, timescale: 1),
-      presentationTimeStamp: CMTime(value: frameCounter, timescale: 1),
+      duration: .invalid,
+      presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
       decodeTimeStamp: .invalid
     )
     var sampleBuffer: CMSampleBuffer?

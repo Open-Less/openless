@@ -87,7 +87,7 @@ final class KeyboardViewController: UIInputViewController {
   private var vocabularyRetryAfter = Date.distantPast
 
   // MARK: - Voice State
-  private var voiceController: KeyboardVoiceController?
+  private var voiceController: KeyboardVoiceCoordinator?
   private var hasVoiceSession = false
   private var voiceCaptureReady = false
   private var suppressPreferencesSync = false
@@ -1293,10 +1293,10 @@ final class KeyboardViewController: UIInputViewController {
     }
   }
 
-  // MARK: - Voice Entry (Dual-Mode: Mode B WebView On-Demand + Mode A PiP Keep-Alive)
+  // MARK: - Voice Entry (Automatic complementary capture)
 
   private func setupVoiceController() {
-    let controller = KeyboardVoiceController(
+    let controller = KeyboardVoiceCoordinator(
       callbacks: .init(
         onPhaseChanged: { [weak self] phase, hasSession, ready in
           guard let self else { return }
@@ -1360,7 +1360,7 @@ final class KeyboardViewController: UIInputViewController {
         currentTarget: { [weak self] in
           self?.target
         }
-      )
+      ), runtime: KeyboardVoiceRuntimeAdapter()
     )
     voiceController = controller
     controller.attach(controller: self, mailbox: mailbox)
