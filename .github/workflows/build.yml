@@ -427,6 +427,7 @@ jobs:
           profile: ${{ needs.plan.outputs.mode }}
           desktop-package: 'true'
           persistent-beta: ${{ inputs.full_beta && runner.environment == 'self-hosted' && vars.OPENLESS_WINDOWS_BETA_RUNNER != '' }}
+          machine-image: ${{ vars.OPENLESS_BETA_TOOLCHAIN_ID }}
           workspaces: |
             openless-all/windows/src-tauri -> target
             openless-all/windows/native-capsule -> target

@@ -39,6 +39,9 @@ inputs:
   persistent-beta:
     description: Keep Cargo intermediates on a dedicated self-hosted Beta builder
     default: 'false'
+  machine-image:
+    description: Toolchain image identity for a persistent worker
+    default: ''
 
 outputs:
   cache-hit:
@@ -111,7 +114,7 @@ runs:
       if: inputs.persistent-beta == 'true'
       shell: bash
       env:
-        MACHINE_IMAGE: ${{ vars.OPENLESS_BETA_TOOLCHAIN_ID }}
+        MACHINE_IMAGE: ${{ inputs.machine-image }}
         REPOSITORY_ID: ${{ github.repository_id }}
       run: |
         set -euo pipefail
