@@ -337,6 +337,12 @@ jobs:
             openless-all/macos/src-tauri -> target
             openless-all/macos/native-capsule -> target
 
+      - uses: ./.github/actions/build-capsule
+        if: needs.plan.outputs.cache_only != 'true' && hashFiles('.github/actions/build-capsule/action.yml') != ''
+        with:
+          platform: macos
+          target: ${{ matrix.rust_target }}
+
       - name: Build, ad-hoc sign, strip quarantine & verify macOS DMG
         id: package
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true'
@@ -420,6 +426,12 @@ jobs:
           workspaces: |
             openless-all/windows/src-tauri -> target
             openless-all/windows/native-capsule -> target
+
+      - uses: ./.github/actions/build-capsule
+        if: needs.plan.outputs.cache_only != 'true' && hashFiles('.github/actions/build-capsule/action.yml') != ''
+        with:
+          platform: windows
+          target: x86_64-pc-windows-msvc
 
       - name: Build Windows TSF IME, NSIS & MSI installers + provenance
         if: needs.plan.outputs.cache_only != 'true' || steps.rust.outputs.cache-hit != 'true'
