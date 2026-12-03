@@ -1,11 +1,11 @@
 # OpenLess iOS 新 UI 架构与核心链路设计文档
 
-- **适用范围**：OpenLess iOS 主应用（`openless-all/ios/App`）、键盘扩展（`openless-all/ios/Keyboard`，详见 [KEYBOARD.md](file:///Users/lvbaiqing/orca/workspaces/openless/ios-consolidated/openless-all/ios/KEYBOARD.md)）、共享核心宿主（`openless-all/ios/CoreHost`）
+- **适用范围**：OpenLess iOS 主应用（`openless-all/ios/App`）、键盘扩展（`openless-all/ios/Keyboard`，详见 [KEYBOARD.md](../../openless-all/ios/KEYBOARD.md)）、共享核心宿主（`openless-all/ios/CoreHost`）
 - **关联可视化原型**：
-  - 8 层等轴测 3D 分层视图：[ios-ui-exploded-view.html](file:///Users/lvbaiqing/orca/workspaces/openless/ios-consolidated/docs/design/ios-ui-exploded-view.html)
-  - 交互与动效真源：[mobile-ui-wireframe.html](file:///Users/lvbaiqing/orca/workspaces/openless/ios-consolidated/docs/design/mobile-ui-wireframe.html)
-  - 动态模块数据架构图：[ios-architecture-dataflow.html](file:///Users/lvbaiqing/orca/workspaces/openless/ios-consolidated/docs/design/ios-architecture-dataflow.html)
-- **构建与验证**：遵循仓库 [AGENTS.md](file:///Users/lvbaiqing/orca/workspaces/openless/ios-consolidated/AGENTS.md)，在本机使用 Xcode + `iPhone 18 Pro` 模拟器（兼容 iOS 26 API）逐模块构建、实机渲染与交互验收，并保证每次构建后系统盘可用空间 ≥ 50 GB；发布包与跨平台验证走项目 CI。
+  - 8 层等轴测 3D 分层视图：[ios-ui-exploded-view.html](./ios-ui-exploded-view.html)
+  - 交互与动效真源：[mobile-ui-wireframe.html](./mobile-ui-wireframe.html)
+  - 动态模块数据架构图：[ios-architecture-dataflow.html](./ios-architecture-dataflow.html)
+- **构建与验证**：遵循本地 `AGENTS.md` 构建规范；发布包与跨平台验证走项目 CI。
 
 ---
 
@@ -148,5 +148,5 @@ flowchart LR
 | **Phase 1** | **底层骨架与导航壳（L1 / L4 / L5 / L6 / L7）** | 持久不透明画布、官方原生 4 项液态玻璃底栏、右下 `+` 与覆盖状态栏的全视口暗遮、全站原生 `Menu`、统一 `DialogAPI` 对齐弹窗 |
 | **Phase 2** | **卡片刚体容器与核心列表页（L2 / L3）** | `RigidCardContainer`、历史页剥离删除与刚体补位、精简风格页 & 风格市场（编辑右移勾选、居中长按浮起）、词典页与键盘贴合编辑弹层 |
 | **Phase 3** | **概览页、官方 SVG、设置搜索与键盘 1:1 预览** | 统一概览页（2 列统计 + 添加键盘入口 + 官方 SVG 轮播）、设置页原位展开搜索与 `×`、键盘设置页 Swift 1:1 真实键盘预览 |
-| **Phase 4** | **键盘扩展（Dictus + Rime + SymSpell）与语音互补链路** | 按 [KEYBOARD.md](file:///Users/lvbaiqing/orca/workspaces/openless/ios-consolidated/openless-all/ios/KEYBOARD.md) 重建键盘与低内存语音交接、提供商切换全链路生效、双路径润色/翻译上屏零崩溃 |
+| **Phase 4** | **键盘扩展（Dictus + Rime + SymSpell）与语音互补链路** | 按 [KEYBOARD.md](../../openless-all/ios/KEYBOARD.md) 重建键盘与低内存语音交接、提供商切换全链路生效、双路径润色/翻译上屏零崩溃 |
 | **Phase 5** | **8 类白名单 E2EE 云同步与全量验证** | 双向加密同步与本机设置隔离透传验证；本机模拟器全路径回归 + 云端 CI 测试与 IPA 打包验收 |

@@ -15,7 +15,7 @@ This directory contains the cross-platform OpenLess source tree. Start with the 
 | `macos/src-tauri`, `windows/src-tauri` | Standalone macOS and Windows Tauri hosts and native adapters. |
 | `app/src-tauri` | Android Tauri shell and native adapters. |
 | `app/ask-window` | Standalone Ask Anything desktop window assets and bridge. |
-| `linux/egui` | Native Linux host and `egui`/`eframe` UI (no Tauri or WebKitGTK dependency). |
+| `linux/host`, `linux/qt`, `linux/web` | Native Linux Rust host, Qt6 WebEngine frontend (with `linux/gtk` fallback), and `linux/fcitx5-plugin`. |
 | `android` | Android host packaging, manifest merges, and native glue. |
 | `harmony` | HarmonyOS ArkTS + ArkWeb host and `harmony/rust` Node-API bridge. |
 | `app/mobile-ime` | Shared native input-method core for Android and HarmonyOS. |
@@ -37,7 +37,7 @@ From the repository root, `./build` (or `.\build` on Windows) runs the same buil
 ./build android                     # Init scaffolding, merge manifests & build Android aarch64 APK
 ./build ios                         # Bootstrap/reuse Rime & Core, validate & package unsigned IPA
 ./build harmony                     # Verify HarmonyOS SDK, audit IPC & build unsigned HAP
-./build linux                       # Build Linux egui + Fcitx5 addon & verify .deb/.rpm
+./build linux                       # Build Linux Qt6 host + Fcitx5 addon & verify .deb/.rpm
 ./build macos --cloud --ref beta    # Trigger fast cloud build on GitHub Actions
 ./scripts/bump-version.sh 2.0.4     # Sync VERSION + all 5 manifest/lockfile locations
 ```
@@ -87,17 +87,17 @@ cargo test --locked -p openless-core
 
 ## Shared backend and Linux host
 
-The root Rust workspace (`openless-all/app/Cargo.toml`) covers `openless-core`, `micyou-dsp`, `micyou-infer`, `openless-capsule`, `native-capsule`, `linux-egui`, and `harmony/rust`, excluding `src-tauri` so core and Linux checks run independently without Tauri or WebKitGTK.
+The root Rust workspace (`openless-all/app/Cargo.toml`) covers `openless-core`, `micyou-dsp`, `micyou-infer`, `openless-capsule`, `linux/host`, `linux/web`, and `harmony/rust`, excluding `src-tauri` so core and Linux checks run independently without Tauri.
 
-`linux-egui` talks to `openless-core` in-process via the typed Rust `contract` module and communicates with its UI subprocess over Unix sockets (JSONL v2). Text insertion uses Fcitx5 (`linux/fcitx5-plugin`).
+`openless-linux-host` and `openless-linux-web` talk to `openless-core` in-process, serving the Qt6 WebEngine frontend (`linux/qt`) with GTK (`linux/gtk`) and CLI fallbacks. Text insertion uses Fcitx5 (`linux/fcitx5-plugin`) and multi-protocol fallbacks (see [docs/linux-cli-and-fallbacks.md](../docs/linux-cli-and-fallbacks.md)).
 
 Run tests and local packaging on Linux:
 
 ```bash
 cd openless-all/app
-cargo test --locked -p openless-linux-egui
-OPENLESS_LINUX_VERSION="$(node -p "require('./package.json').version.split('+')[0]")-$(cat ../linux/egui/package-revision)" bash ../linux/scripts/package-linux-egui.sh
-bash ../linux/scripts/verify-linux-egui-packages.sh
+cargo test --locked -p openless-linux-host
+OPENLESS_LINUX_VERSION="$(node -p "require('./package.json').version.split('+')[0]")-$(cat ../linux/host/package-revision)" bash ../linux/scripts/package-linux-qt.sh
+bash ../linux/scripts/verify-linux-host-packages.sh
 ```
 
 > Local scripts still produce verified `.deb` / `.rpm` packages and the Fcitx5 addon (AppImage is retired).
@@ -126,8 +126,8 @@ INSTALL=0 ./../macos/scripts/build-mac.sh
 
 Generated macOS outputs:
 
-- `openless-all/app/src-tauri/target/release/bundle/macos/OpenLess.app`
-- `openless-all/app/src-tauri/target/release/bundle/dmg/OpenLess_<version>_aarch64.dmg` (Apple Silicon) or `OpenLess_<version>_x64.dmg` (Intel)
+- `openless-all/macos/src-tauri/target/release/bundle/macos/OpenLess.app`
+- `openless-all/macos/src-tauri/target/release/bundle/dmg/OpenLess_<version>_aarch64.dmg` (Apple Silicon) or `OpenLess_<version>_x64.dmg` (Intel)
 
 To build and install locally during development, run `./../macos/scripts/build-mac.sh` without `INSTALL=0`. Local macOS builds fall back to ad-hoc signing when Apple signing credentials are absent.
 
@@ -198,7 +198,7 @@ Unsigned HAP output is placed under `${OPENLESS_CACHE_ROOT:-/data-win/openless-c
 
 ## iOS Build
 
-iOS (`ios/`) is a native Swift + Rust project targeting iOS 16+ (Recording Widget requires iOS 18+) with independent versioning. See the [iOS build & signing guide](ios/README.md#build-from-source) for bootstrapping dependencies, building `CoreHost` and Rime, personal Xcode signing, simulator runs, and unsigned IPA packaging.
+The legacy iOS host and keyboard implementation under `ios/` has been cleared for a clean-slate rewrite. See [docs/design/ios-ui-architecture-redesign.md](../docs/design/ios-ui-architecture-redesign.md), [ios/KEYBOARD.md](ios/KEYBOARD.md), and [ios/MATERIALS.md](ios/MATERIALS.md) for the rewrite architecture, keyboard specification, and external materials list.
 
 ## Third-Party Components & Fonts
 
@@ -211,6 +211,8 @@ These build outputs are intentionally untracked:
 - `app/node_modules/`
 - `app/dist/`
 - `app/target/`
+- `macos/src-tauri/target/`
+- `windows/src-tauri/target/`
 - `app/src-tauri/target/`
 - `app/src-tauri/gen/`
 - `.DS_Store`

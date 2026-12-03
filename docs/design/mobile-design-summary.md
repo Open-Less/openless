@@ -1,6 +1,6 @@
 # OpenLess 移动端 UI 与动效设计规范
 
-> **唯一设计真源**：[mobile-ui-wireframe.html](file:///Users/lvbaiqing/orca/workspaces/openless/ios-consolidated/docs/design/mobile-ui-wireframe.html)（单一最终交互原型 · 32 项实时元素动效标记 · 10 条全局铁律 · P01–P16 最终界面总览）  
+> **唯一设计真源**：[mobile-ui-wireframe.html](./mobile-ui-wireframe.html)（单一最终交互原型 · 32 项实时元素动效标记 · 10 条全局铁律 · P01–P16 最终界面总览）
 > **覆盖平台**：iOS（SwiftUI / Liquid Glass）、Android（Kotlin Views）、HarmonyOS（ArkUI）
 
 ---

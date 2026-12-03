@@ -2,12 +2,12 @@
 
 - **覆盖范围**：主 App 全部前端 UI 壳层与业务页面（`App/UI/**`）+ 键盘设置页 1:1 真实预览（对齐 `OpenLessKeyboard`）
 - **设计真源与通用规范**：
-  - 通用 8 层空间骨架技能：`UI Redesign`（[SKILL.md](file:///Users/lvbaiqing/.config/magpie/library/skills/ui-redesign/SKILL.md)）
-  - 8 层 3D 正交等轴测分层视图：[ios-ui-exploded-view.html](file:///Users/lvbaiqing/orca/workspaces/openless/ios-consolidated/docs/design/ios-ui-exploded-view.html)
-  - 交互细节与动效基准：[mobile-ui-wireframe.html](file:///Users/lvbaiqing/orca/workspaces/openless/ios-consolidated/docs/design/mobile-ui-wireframe.html)
-  - 后端数据契约：[ios-backend-prd.md](file:///Users/lvbaiqing/orca/workspaces/openless/ios-consolidated/docs/design/ios-backend-prd.md)
-  - 键盘规格书：[KEYBOARD.md](file:///Users/lvbaiqing/orca/workspaces/openless/ios-consolidated/openless-all/ios/KEYBOARD.md)
-- **构建与验证**：遵循 [AGENTS.md](file:///Users/lvbaiqing/orca/workspaces/openless/ios-consolidated/AGENTS.md)，在本机使用 Xcode + `iPhone 18 Pro` 模拟器（兼容 iOS 26 API）逐模块构建并实机截图验收（构建后保证系统盘剩余 ≥ 50 GB）；发布构建与跨平台回归走云端 CI。
+  - 通用 8 层空间骨架规范：`ui-redesign` 技能
+  - 8 层 3D 正交等轴测分层视图：[ios-ui-exploded-view.html](./ios-ui-exploded-view.html)
+  - 交互细节与动效基准：[mobile-ui-wireframe.html](./mobile-ui-wireframe.html)
+  - 后端数据契约：[ios-backend-prd.md](./ios-backend-prd.md)
+  - 键盘规格书：[KEYBOARD.md](../../openless-all/ios/KEYBOARD.md)
+- **构建与验证**：遵循本地 `AGENTS.md` 构建规范；发布构建与跨平台回归走云端 CI。
 
 ---
 

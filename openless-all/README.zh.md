@@ -15,7 +15,7 @@
 | `macos/src-tauri`、`windows/src-tauri` | 独立的 macOS 与 Windows Tauri 宿主及原生适配层。 |
 | `app/src-tauri` | Android 的 Tauri 宿主及原生适配层。 |
 | `app/ask-window` | 桌面端独立「随便问」窗口界面与桥接代码。 |
-| `linux/egui` | Linux 原生宿主与 `egui` / `eframe` 界面（不依赖 Tauri 或 WebKitGTK）。 |
+| `linux/host`、`linux/qt`、`linux/web` | Linux 原生 Rust 宿主、Qt6 WebEngine 前端（含 `linux/gtk` 回退）及 `linux/fcitx5-plugin`。 |
 | `android` | Android 宿主打包、清单合并与原生胶水代码。 |
 | `harmony` | HarmonyOS ArkTS + ArkWeb 宿主及 `harmony/rust` Node-API 桥接。 |
 | `app/mobile-ime` | Android 与 HarmonyOS 共享的移动端原生输入法核心。 |
@@ -37,7 +37,7 @@
 ./build android                     # 自动初始化脚手架、合并清单并构建 Android aarch64 APK
 ./build ios                         # 复用/准备 Rime 与 Core，校验并打包未签名 IPA
 ./build harmony                     # 准备并校验 HarmonyOS SDK、审计 IPC 并产出未签名 HAP
-./build linux                       # 编译 Linux egui 与 Fcitx5 插件并打包校验 .deb/.rpm
+./build linux                       # 编译 Linux Qt6 宿主与 Fcitx5 插件并打包校验 .deb/.rpm
 ./build macos --cloud --ref beta    # 一键触发 GitHub Actions 云端快速构建
 ./scripts/bump-version.sh 2.0.4     # 单点同步 VERSION 及全部 5 处清单/锁文件版本号
 ```
@@ -87,17 +87,17 @@ cargo test --locked -p openless-core
 
 ## 共享后端与 Linux 宿主
 
-根 Rust workspace（`openless-all/app/Cargo.toml`）包含 `openless-core`、`micyou-dsp`、`micyou-infer`、`openless-capsule`、`native-capsule`、`linux-egui` 与 `harmony/rust`，排除 `src-tauri`，因此 Core 与 Linux 检查不依赖 Tauri 或 WebKitGTK。
+根 Rust workspace（`openless-all/app/Cargo.toml`）包含 `openless-core`、`micyou-dsp`、`micyou-infer`、`openless-capsule`、`linux/host`、`linux/web` 与 `harmony/rust`，排除 `src-tauri`，因此 Core 与 Linux 检查不依赖 Tauri。
 
-`linux-egui` 在进程内直接调用 `openless_core::contract` 类型化 Rust 接口，常驻宿主与界面子进程经 Unix Socket（JSONL v2）交换状态快照和事件，并通过 Fcitx5 插件（`linux/fcitx5-plugin`）落字。
+`openless-linux-host` 与 `openless-linux-web` 在进程内直接调用 `openless-core`，默认由 Qt6 WebEngine 前端（`linux/qt`）承载共享界面，并支持 GTK（`linux/gtk`）与 CLI 回退；文字落字通过 Fcitx5 插件（`linux/fcitx5-plugin`）及多协议回退完成（详见 [Linux CLI 与回退链路](../docs/linux-cli-and-fallbacks.md)）。
 
 Linux 本地测试与打包：
 
 ```bash
 cd openless-all/app
-cargo test --locked -p openless-linux-egui
-OPENLESS_LINUX_VERSION="$(node -p "require('./package.json').version.split('+')[0]")-$(cat ../linux/egui/package-revision)" bash ../linux/scripts/package-linux-egui.sh
-bash ../linux/scripts/verify-linux-egui-packages.sh
+cargo test --locked -p openless-linux-host
+OPENLESS_LINUX_VERSION="$(node -p "require('./package.json').version.split('+')[0]")-$(cat ../linux/host/package-revision)" bash ../linux/scripts/package-linux-qt.sh
+bash ../linux/scripts/verify-linux-host-packages.sh
 ```
 
 > 本地脚本仍可产出经校验的 `.deb` / `.rpm` 与 Fcitx5 插件（已停用 AppImage）。
@@ -113,8 +113,8 @@ INSTALL=0 ./../macos/scripts/build-mac.sh
 
 产出文件：
 
-- `openless-all/app/src-tauri/target/release/bundle/macos/OpenLess.app`
-- `openless-all/app/src-tauri/target/release/bundle/dmg/OpenLess_<version>_aarch64.dmg`（Apple Silicon）或 `OpenLess_<version>_x64.dmg`（Intel）
+- `openless-all/macos/src-tauri/target/release/bundle/macos/OpenLess.app`
+- `openless-all/macos/src-tauri/target/release/bundle/dmg/OpenLess_<version>_aarch64.dmg`（Apple Silicon）或 `OpenLess_<version>_x64.dmg`（Intel）
 
 若需构建后直接安装到本机用于开发调试，可直接运行 `./../macos/scripts/build-mac.sh`。未配置 Apple 正式签名证书时，本地脚本会自动使用 ad-hoc 签名。
 
@@ -185,7 +185,7 @@ bash ../harmony/scripts/build-harmony-frontend.sh
 
 ## iOS 构建
 
-iOS 端（`ios/`）为独立的原生 Swift + Rust 工程，应用与键盘面向 iOS 16+（录制小组件需 iOS 18+），采用独立版本号。完整依赖拉取、`CoreHost` 与 Rime 构建、个人证书签名、模拟器调试与未签名 IPA 打包步骤见 [iOS 构建指南](ios/README.zh.md#从源码构建)。
+`ios/` 下的旧版 iOS 宿主与键盘实现已清空，当前正按新架构从零重写。重写架构、键盘规格与外部依赖清单见 [iOS 新架构设计](../docs/design/ios-ui-architecture-redesign.md)、[ios/KEYBOARD.md](ios/KEYBOARD.md) 与 [ios/MATERIALS.md](ios/MATERIALS.md)。
 
 ## 第三方组件与字体署名
 
@@ -198,6 +198,8 @@ OpenLess 改编了 **Rare UI** 的部分组件（GitHub Activity、Password Inpu
 - `app/node_modules/`
 - `app/dist/`
 - `app/target/`
+- `macos/src-tauri/target/`
+- `windows/src-tauri/target/`
 - `app/src-tauri/target/`
 - `app/src-tauri/gen/`
 - `.DS_Store`

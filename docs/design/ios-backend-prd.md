@@ -1,8 +1,8 @@
 # OpenLess iOS 后端产品需求文档（Backend PRD）
 
 - **覆盖范围**：领域层（`OpenLessShared` + `openless-core` 边界）、iOS 应用编排层（`App/Application` + `Keyboard/Application`）、出站硬件/通信适配层（`AudioCapturePort` / PiP / WebView / `CoreBridge` / `Mailbox`）与 Rust 宿主（`CoreHost`）
-- **关联架构图与规格**：[ios-architecture-dataflow.html](file:///Users/lvbaiqing/orca/workspaces/openless/ios-consolidated/docs/design/ios-architecture-dataflow.html) · [ios-ui-architecture-redesign.md](file:///Users/lvbaiqing/orca/workspaces/openless/ios-consolidated/docs/design/ios-ui-architecture-redesign.md) · [KEYBOARD.md](file:///Users/lvbaiqing/orca/workspaces/openless/ios-consolidated/openless-all/ios/KEYBOARD.md)
-- **构建与验证**：遵循 [AGENTS.md](file:///Users/lvbaiqing/orca/workspaces/openless/ios-consolidated/AGENTS.md)，支持在本机进行 iOS 本地构建与 `iPhone 18 Pro` 模拟器调试（构建后系统盘剩余 ≥ 50 GB）；全量 CI 与发布构建走 GitHub Actions。
+- **关联架构图与规格**：[ios-architecture-dataflow.html](./ios-architecture-dataflow.html) · [ios-ui-architecture-redesign.md](./ios-ui-architecture-redesign.md) · [KEYBOARD.md](../../openless-all/ios/KEYBOARD.md)
+- **构建与验证**：遵循本地 `AGENTS.md` 构建规范，发布构建与跨平台回归统一走 GitHub Actions。
 
 ---
 

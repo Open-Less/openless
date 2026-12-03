@@ -50,7 +50,7 @@
 相对上一份 `dc0adee5`：
 
 - **手改学词恢复至 `48aed29d~1` 旧版实现**：恢复 macOS `AXValueChanged`/`AXSelectedTextChanged` 监听（300ms 光标静默 / 5s 兜底、1.5s 基线锚定、20,000 UTF-16 上限）、Windows `spawn_edit_watcher`、Core `permits_live_vocabulary_suggestion` + `learned_rules_with_max_chars`；移除 `accept_pending_correction` 的 `source_is_current` 拦截（保留 `vocabulary_candidates` 与 `RangeObservation` 供历史学习及契约测试使用）。
-- **默认词典与自定义词典统一预设与紧凑弹窗**：两者共用 [VocabularyAddWordDialog.tsx](file:///Users/lvbaiqing/project/openless/openless-all/app/src/features/vocabulary/VocabularyAddWordDialog.tsx) 与同一套官方预设模板；合并「程序员」与「AI 与大模型」为「开发与 AI」，整体精简整理为 8 套预设（`programmer` / `product-design` / `finance-ops` / `academic` / `medical` / `legal` / `civil-servant` / `chef`），并将模板列表改为可滚动 Popover 子菜单，降低添加新词弹窗高度。
+- **默认词典与自定义词典统一预设与紧凑弹窗**：两者共用 [VocabularyAddWordDialog.tsx](../../openless-all/app/src/features/vocabulary/VocabularyAddWordDialog.tsx) 与同一套官方预设模板；合并「程序员」与「AI 与大模型」为「开发与 AI」，整体精简整理为 8 套预设（`programmer` / `product-design` / `finance-ops` / `academic` / `medical` / `legal` / `civil-servant` / `chef`），并将模板列表改为可滚动 Popover 子菜单，降低添加新词弹窗高度。
 - **移除 UI motion 浏览器 CI 检查**：从 `.github/workflows/ci.yml` 删除 `ui-motion-browsers` 与 `ui-motion` 作业，移除 `ci-browser-matrix.test.mjs` 并同步更新 CI 契约测试。
 - **验证范围**：本机 `git diff --check`、`tsc --noEmit`、预设 JSON 与 CI/后端 wire/capsule/selection 契约测试均通过；云端全量 [CI Run 46463054268](https://github.com/Open-Less/openless/actions/runs/46463054268) 中 `Changed areas`、`Windows Rust 1.99 MSRV`、`Android cargo check`、`Native capsule (windows/macos)`、`Harmony`、`iOS device-build` 与 `macOS checks` 前端全部契约测试均通过；仅 1 项 `entry_settings` 单测与 11 项 `openless-core` 历史单测因新默认值/测试夹具需适配，已在后续提交中修正（仅改单测，不影响 `1fcf0a56` 运行时行为）。
 
