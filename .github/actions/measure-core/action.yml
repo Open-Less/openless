@@ -1,0 +1,42 @@
+name: Compile real shared Core with separate machines
+description: Compare object reuse across workers on a new source revision.
+inputs:
+  mode:
+    required: true
+    description: seed, remote or disabled
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3
+    - uses: Mozilla-Actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
+      if: inputs.mode != 'disabled'
+      with:
+        version: v0.20.1
+    - shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+      run: |
+        set -euo pipefail
+        cd openless-all/app
+        test ! -d target/release
+        if [ "$MODE" != disabled ]; then
+          export RUSTC_WRAPPER=sccache
+          if [ "$MODE" = remote ]; then export SCCACHE_GHA_RW_MODE=READ_ONLY; fi
+          sccache --zero-stats
+        fi
+        start=$(date +%s%N)
+        cargo build --locked --release -p openless-core --features ask-attachments --timings
+        stop=$(date +%s%N)
+        echo "Core wall milliseconds: $(( (stop - start) / 1000000 ))"
+        if [ "$MODE" != disabled ]; then
+          sccache --show-stats
+          sccache --show-stats --stats-format=json > "$RUNNER_TEMP/sccache.json"
+        fi
+        if [ "$MODE" != seed ]; then grep -aFq 'core-change-e2e' target/release/libopenless_core.rlib; fi
+    - uses: actions/upload-artifact@v6
+      with:
+        name: object-cache-${{ inputs.mode }}
+        path: |
+          openless-all/app/target/cargo-timings/cargo-timing.html
+          ${{ runner.temp }}/sccache.json
+        retention-days: 7
