@@ -953,7 +953,7 @@ impl openless_core::ModelRuntimeAdapter for TauriLocalAsrRuntimeAdapter {
 }
 
 #[cfg(local_asr_sherpa)]
-const LOCAL_ASR_TEST_WAV: &[u8] = include_bytes!("../assets/local-asr-test.wav");
+const LOCAL_ASR_TEST_WAV: &[u8] = include_bytes!("../../shared/local-asr/local-asr-test.wav");
 
 #[cfg(all(local_asr_sherpa, target_os = "windows"))]
 async fn test_foundry_model(

@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { APP_ROOT, LINUX_ROOT, runCommand } from '../context.mjs';
 import { buildCargoEnv } from '../toolchain.mjs';
 import { readAllVersions, readPackageRevision } from '../version.mjs';
+import { ensureNodeModules } from './frontend.mjs';
 
 export function buildLinux({
   mode = 'release',
@@ -17,12 +18,12 @@ export function buildLinux({
 
   runCommand(
     'cargo',
-    ['build', '--locked', ...(mode === 'debug' ? [] : ['--release']), '-p', 'openless-linux-egui'],
+    ['build', '--locked', ...(mode === 'debug' ? [] : ['--release']), '-p', 'openless-linux-web'],
     {
       cwd: APP_ROOT,
       env: cargoEnv,
       dryRun,
-      title: `Build openless-linux-egui (${mode})`,
+      title: `Build Linux web backend (${mode})`,
     },
   );
 
@@ -55,17 +56,18 @@ export function buildLinux({
       ...cargoEnv,
       OPENLESS_LINUX_VERSION: linuxVersion,
     };
-    runCommand('bash', [join(LINUX_ROOT, 'scripts', 'package-linux-egui.sh')], {
+    ensureNodeModules({ dryRun, env: pkgEnv });
+    runCommand('npx', ['--no-install', 'vite', 'build', '--outDir', '../linux/web/dist', '--emptyOutDir'], {
       cwd: APP_ROOT,
-      env: pkgEnv,
+      env: { ...pkgEnv, VITE_OPENLESS_PLATFORM: 'gtk' },
       dryRun,
-      title: `Package Linux .deb and .rpm (${linuxVersion})`,
+      title: 'Build the shared Linux frontend',
     });
-    runCommand('bash', [join(LINUX_ROOT, 'scripts', 'verify-linux-egui-packages.sh')], {
+    runCommand('bash', [join(LINUX_ROOT, 'scripts', 'build-linux-packages.sh')], {
       cwd: APP_ROOT,
       env: pkgEnv,
       dryRun,
-      title: 'Verify Linux .deb and .rpm packages',
+      title: `Build and verify Ubuntu deb and Fedora RPM (${linuxVersion})`,
     });
   }
 }
@@ -84,13 +86,13 @@ export function checkLinux({ dryRun = false, env = process.env } = {}) {
   );
   runCommand(
     'cargo',
-    ['test', '--locked', '-p', 'openless-linux-egui'],
-    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Run openless-linux-egui unit tests' },
+    ['test', '--locked', '-p', 'openless-linux-host', '-p', 'openless-linux-web', '--all-targets'],
+    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Test Linux host and web backend' },
   );
   runCommand(
     'cargo',
-    ['clippy', '--locked', '-p', 'openless-linux-egui', '--all-targets', '--', '-D', 'warnings'],
-    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Lint openless-linux-egui with clippy' },
+    ['clippy', '--locked', '-p', 'openless-linux-host', '--all-targets', '--', '-D', 'warnings'],
+    { cwd: APP_ROOT, env: cargoEnv, dryRun, title: 'Lint Linux host with clippy' },
   );
 
   buildLinux({ mode: 'release', packageArtifacts: true, dryRun, env: cargoEnv });

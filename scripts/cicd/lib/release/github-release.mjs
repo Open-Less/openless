@@ -198,7 +198,13 @@ export function publishReleaseAssets({
   let stagedCount = 0;
   for (const srcPath of allFiles) {
     const name = basename(srcPath);
-    if (!isPublishableReleaseAsset(name)) continue;
+    // Apply the same device-acceptance gate to fresh and promoted Linux packages.
+    const linuxAsset = /\.(deb|rpm)$/.test(name) || name === 'SHA256SUMS-linux';
+    if (linuxAsset && env.LINUX_ACCEPTED_RELEASE_TAG !== tag) {
+      if (expectedPlatforms === 'linux') throw new Error(`Linux device acceptance is required for ${tag}`);
+      continue;
+    }
+    if (name !== 'SHA256SUMS-linux' && !isPublishableReleaseAsset(name)) continue;
     if (seenBasenames.has(name)) {
       throw new Error(
         `Duplicate release asset basename "${name}" from "${seenBasenames.get(name)}" and "${srcPath}"`,

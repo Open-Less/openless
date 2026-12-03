@@ -487,8 +487,8 @@ jobs:
     name: Linux Checks & Packages
     needs: [plan]
     if: needs.plan.outputs.linux == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v6
         with:
@@ -497,7 +497,7 @@ jobs:
 
       - uses: ./.github/actions/setup-linux-deps
         with:
-          profile: linux-egui
+          profile: linux-host
 
       - uses: actions/setup-node@v6
         with:
@@ -506,12 +506,49 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           components: clippy
-          cache-key: linux-egui
+          cache-key: linux-host
           profile: check
           workspaces: openless-all/app -> target
 
-      - name: Test, build & verify Linux egui + Fcitx5 packages
+      - name: Test, build & verify Linux Qt/GTK + Fcitx5 packages
         run: node scripts/cicd/cli.mjs check linux
+
+      - name: Verify shared core and Linux host boundaries
+        working-directory: openless-all/app
+        run: |
+          cargo test --locked -p openless-core -p openless-harmony-host
+          cargo clippy --locked -p openless-core --all-targets -- -D warnings
+          cargo test --locked --manifest-path src-tauri/backend-tests/Cargo.toml --test remote_tls
+          pwsh -NoProfile -File scripts/check-core-deps.ps1
+          pwsh -NoProfile -File scripts/check-core-deps.ps1 openless-linux-host
+          pwsh -NoProfile -File scripts/check-core-secret-surface.ps1
+          pwsh -NoProfile -File scripts/check-core-test-isolation.ps1
+          pwsh -NoProfile -File scripts/check-core-runtime-seam.ps1
+          pwsh -NoProfile -File ../linux/scripts/check-linux-public-surface.ps1
+
+      - name: Exercise real X11 clipboard transfers
+        if: contains(github.event.pull_request.labels.*.name, 'ci:validate-linux') || inputs.platform == 'linux'
+        working-directory: openless-all/app
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb xauth xclip
+          xvfb-run -a cargo test --locked -p openless-linux-host --lib references_x11_ -- --ignored --test-threads=1
+
+      - uses: actions/upload-artifact@v6
+        if: github.event_name != 'push'
+        with:
+          name: openless-linux-host-x86_64
+          path: |
+            openless-all/app/target/linux-host-packages/*.deb
+            openless-all/app/target/linux-host-packages/*.rpm
+            openless-all/app/target/linux-host-packages/SHA256SUMS*
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v6
+        if: github.event_name != 'push'
+        with:
+          name: openless-linux-host-direct-download
+          path: openless-all/app/target/linux-host-packages/direct-download/*
+          if-no-files-found: error
 
   ci-gate:
     name: CI Gate

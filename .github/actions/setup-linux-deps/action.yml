@@ -1,10 +1,10 @@
 name: Setup Linux Native Build Dependencies
-description: Bounded, non-interactive Ubuntu system package installer for Linux egui/fcitx5 or Android host tools.
+description: Bounded, non-interactive Ubuntu system package installer for Linux Qt/GTK/Fcitx5 or Android host tools.
 inputs:
   profile:
-    description: Package profile ('linux-egui' or 'android-host')
+    description: Package profile ('linux-host' or 'android-host')
     required: false
-    default: 'linux-egui'
+    default: 'linux-host'
 
 runs:
   using: composite
@@ -22,8 +22,15 @@ runs:
           -o Dpkg::Use-Pty=0
         )
         switch_to_canonical_mirror() {
-          sudo sed -i -E 's|https?://[^/]*(ec2\.archive\.ubuntu\.com\|azure\.archive\.ubuntu\.com)/ubuntu|http://archive.ubuntu.com/ubuntu|g' \
-            /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
+          local source
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            [[ -f "$source" ]] || continue
+            # Hosted runners can select the regional mirror indirectly via mirror+file.
+            sudo sed -i -E \
+              -e 's#mirror\+file:/etc/apt/apt-mirrors\.txt([[:space:]]|$)#https://archive.ubuntu.com/ubuntu/\1#g' \
+              -e 's#https?://([a-z0-9-]+\.ec2|azure)\.archive\.ubuntu\.com/ubuntu/?([[:space:]]|$)#https://archive.ubuntu.com/ubuntu/\2#g' \
+              "$source"
+          done
         }
         for attempt in 1 2 3; do
           if sudo timeout --kill-after=10s 90s apt-get "${apt_opts[@]}" update; then
@@ -45,18 +52,29 @@ runs:
             libfcitx5config-dev libfcitx5core-dev libfcitx5utils-dev
             liblzma-dev libpipewire-0.3-dev libpulse-dev libssl-dev
             libwayland-dev libx11-dev libxkbcommon-dev rpm
+            qt6-base-dev qt6-declarative-dev qt6-webengine-dev qt6-wayland-dev
+            libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev
           )
+          if apt-cache show libgtk4-layer-shell-dev >/dev/null 2>&1; then
+            candidate_pkgs+=(libgtk4-layer-shell-dev)
+          fi
           for cmd_pkg in "gcc:build-essential" "cmake:cmake" "cpio:cpio" "file:file" "pkg-config:pkg-config" "rg:ripgrep"; do
             command -v "${cmd_pkg%%:*}" >/dev/null 2>&1 || candidate_pkgs+=("${cmd_pkg##*:}")
           done
         fi
+        install_args=(install -y --no-upgrade --no-install-recommends "${candidate_pkgs[@]}")
         for attempt in 1 2 3; do
-          if sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 180s \
-            apt-get "${apt_opts[@]}" install -y --no-upgrade --no-install-recommends "${candidate_pkgs[@]}"; then
+          download_timeout=180s
+          if [[ "$INSTALL_PROFILE" = linux-host && "$attempt" -gt 1 ]]; then download_timeout=600s; fi
+          if sudo timeout --kill-after=10s "$download_timeout" \
+            apt-get "${apt_opts[@]}" --download-only "${install_args[@]}"; then
             break
           fi
+          echo "::warning::APT dependency download failed (attempt $attempt/3, timeout $download_timeout)."
           [ "$attempt" -lt 3 ] || exit 1
           switch_to_canonical_mirror
           sudo timeout --kill-after=10s 90s apt-get "${apt_opts[@]}" update || true
           sleep 3
         done
+        # Retry downloads, not dpkg transactions: don't interrupt unpack/configure on a timer.
+        sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" --no-download "${install_args[@]}"

@@ -11,6 +11,7 @@ pub mod foundry_runtime;
 mod native_model_receipt;
 pub mod sherpa;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+#[path = "../../../../shared/local-asr/sherpa_engine/mod.rs"]
 pub(crate) mod sherpa_engine;
 pub mod sherpa_provider;
 pub mod sherpa_runtime;

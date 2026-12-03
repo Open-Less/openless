@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-21T04:46:16Z",
-  "updated_at": "2026-11-27T08:38:30Z",
+  "updated_at": "2026-11-29T14:50:58Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -101,9 +101,9 @@
     },
     ".gitignore": {
       "role": "index",
-      "sha256": "21b69dc58a35d2491c9a9a718cbf8ab67ceefff2a3885ae3bf4443c2f8562bbc",
-      "size": 4031,
-      "normalized_sha256": "21b69dc58a35d2491c9a9a718cbf8ab67ceefff2a3885ae3bf4443c2f8562bbc"
+      "sha256": "8e1573f614c0fda748cad2f3b5d314c192855c4d6ac31094a2bac540c12be1f3",
+      "size": 4128,
+      "normalized_sha256": "8e1573f614c0fda748cad2f3b5d314c192855c4d6ac31094a2bac540c12be1f3"
     },
     "Casks/openless.rb": {
       "role": "index",
@@ -2749,9 +2749,9 @@
     },
     "openless-all/app/crates/openless-core/tests/dictation_target_capture.rs": {
       "role": "observe",
-      "sha256": "866235a04f2c3e6d7baf1f2e80ad6f7a134c45ca50a419fff79d51fbd61c503b",
-      "size": 57930,
-      "normalized_sha256": "866235a04f2c3e6d7baf1f2e80ad6f7a134c45ca50a419fff79d51fbd61c503b"
+      "sha256": "7e4750466687e8717ac37dfdd2f486f70d61f09b517119b4d34cbd5b6d214172",
+      "size": 83282,
+      "normalized_sha256": "7e4750466687e8717ac37dfdd2f486f70d61f09b517119b4d34cbd5b6d214172"
     },
     "openless-all/app/crates/openless-core/tests/gemini_live_dictation.rs": {
       "role": "observe",
@@ -2839,9 +2839,9 @@
     },
     "openless-all/app/crates/openless-core/tests/selection_contract.rs": {
       "role": "observe",
-      "sha256": "f198918269cfe9deb2068a44c0a77857ed02df446926931387ddc47b1ae401d4",
-      "size": 54166,
-      "normalized_sha256": "f198918269cfe9deb2068a44c0a77857ed02df446926931387ddc47b1ae401d4"
+      "sha256": "4cc66cb5f3aefa060cd3fa56672dbf31c6fd7af261c56f521a350ec2e368129b",
+      "size": 54148,
+      "normalized_sha256": "4cc66cb5f3aefa060cd3fa56672dbf31c6fd7af261c56f521a350ec2e368129b"
     },
     "openless-all/app/crates/openless-core/tests/selection_voice_contract.rs": {
       "role": "observe",
@@ -2854,6 +2854,12 @@
       "sha256": "fcf2305d3af79b9e0badd9179ff0191e9176d3c67d6378df951d1b4505247876",
       "size": 7466,
       "normalized_sha256": "fcf2305d3af79b9e0badd9179ff0191e9176d3c67d6378df951d1b4505247876"
+    },
+    "openless-all/app/crates/openless-core/tests/skip_auto_style.rs": {
+      "role": "observe",
+      "sha256": "e76288026a6f95ea38b8aac17d3d8f0a75b8705f389f345a14a2ef1aa4d0d495",
+      "size": 6757,
+      "normalized_sha256": "e76288026a6f95ea38b8aac17d3d8f0a75b8705f389f345a14a2ef1aa4d0d495"
     },
     "openless-all/app/crates/openless-core/tests/style_icon_contract.rs": {
       "role": "observe",
@@ -3040,6 +3046,24 @@
       "sha256": "6d8fe670fc10e530199c9f08f63f911a8942aea5c9eca3f4582292b2e71e1272",
       "size": 3700,
       "normalized_sha256": "6d8fe670fc10e530199c9f08f63f911a8942aea5c9eca3f4582292b2e71e1272"
+    },
+    "openless-all/app/e2e/linux-desktop-repairs.spec.ts": {
+      "role": "observe",
+      "sha256": "bc87afae7f78e53ea3c622f3f8381da7ee25ae1190223f054c61b81b0fcd6211",
+      "size": 2364,
+      "normalized_sha256": "bc87afae7f78e53ea3c622f3f8381da7ee25ae1190223f054c61b81b0fcd6211"
+    },
+    "openless-all/app/e2e/linux-surface-transparency.spec.ts": {
+      "role": "observe",
+      "sha256": "067c027f675318777d2e803eebd238b295a138762113b34d2f9012340483eabc",
+      "size": 1391,
+      "normalized_sha256": "067c027f675318777d2e803eebd238b295a138762113b34d2f9012340483eabc"
+    },
+    "openless-all/app/e2e/linux-system-interactions.spec.ts": {
+      "role": "observe",
+      "sha256": "cd50531ed12b5c8fbadf3574509377605e6af8886318798b100a62983dee306a",
+      "size": 4172,
+      "normalized_sha256": "cd50531ed12b5c8fbadf3574509377605e6af8886318798b100a62983dee306a"
     },
     "openless-all/app/e2e/live-input-settings.spec.ts": {
       "role": "observe",
@@ -4479,11 +4503,23 @@
       "size": 66,
       "normalized_sha256": "3ecff2d17db9a4e56bfd37a6e703dc0c49d96657d32b0e2250a15d83755bc0fb"
     },
+    "openless-all/app/src-tauri/backend-tests/tests/skip_auto_style_restore.rs": {
+      "role": "observe",
+      "sha256": "3247a80de6ecc5870ffc7300af2325cad09dba7946a24f34840236ac8c8db6a1",
+      "size": 334,
+      "normalized_sha256": "3247a80de6ecc5870ffc7300af2325cad09dba7946a24f34840236ac8c8db6a1"
+    },
     "openless-all/app/src-tauri/backend-tests/tests/style_zip_transfer.rs": {
       "role": "observe",
       "sha256": "1b04a2272ed8bceb208bd8b1b41ea87b2a1cd8fa179a8c90210fb8480883bfc3",
       "size": 2017,
       "normalized_sha256": "1b04a2272ed8bceb208bd8b1b41ea87b2a1cd8fa179a8c90210fb8480883bfc3"
+    },
+    "openless-all/app/src-tauri/backend-tests/tests/support/translation_ask_host.rs": {
+      "role": "observe",
+      "sha256": "7d206203f4ee140986cff3cabce95056c1e64ec5a9097b2ae01af31c7aa616d3",
+      "size": 2113,
+      "normalized_sha256": "7d206203f4ee140986cff3cabce95056c1e64ec5a9097b2ae01af31c7aa616d3"
     },
     "openless-all/app/src-tauri/backend-tests/tests/textstream_process.rs": {
       "role": "observe",
@@ -4505,9 +4541,9 @@
     },
     "openless-all/app/src-tauri/backend-tests/tests/translation_hotkey.rs": {
       "role": "observe",
-      "sha256": "2faf7dd6abce62d2cdcd068c7e4f08b41ad7c41b848cdfd8c8466f0f4867c0be",
-      "size": 1791,
-      "normalized_sha256": "2faf7dd6abce62d2cdcd068c7e4f08b41ad7c41b848cdfd8c8466f0f4867c0be"
+      "sha256": "e8823d15d1320b7186b94441e11fd0cac3c6c07faaa5895ce60a5e84be61756d",
+      "size": 2815,
+      "normalized_sha256": "e8823d15d1320b7186b94441e11fd0cac3c6c07faaa5895ce60a5e84be61756d"
     },
     "openless-all/app/src-tauri/backend-tests/tests/uia_cursor_text.rs": {
       "role": "observe",
@@ -7327,9 +7363,9 @@
     },
     "openless-all/app/src/features/cloud-sync/CloudSyncSection.test.ts": {
       "role": "observe",
-      "sha256": "e76081c595fcf42b16daa1682abde185ac5467874b822e97372988c49e8ede9e",
-      "size": 25466,
-      "normalized_sha256": "e76081c595fcf42b16daa1682abde185ac5467874b822e97372988c49e8ede9e"
+      "sha256": "a5ca779e12c942435eea458fc308341d6c019913f1d92af5c9806f584ee01180",
+      "size": 25474,
+      "normalized_sha256": "a5ca779e12c942435eea458fc308341d6c019913f1d92af5c9806f584ee01180"
     },
     "openless-all/app/src/features/cloud-sync/CloudSyncSection.tsx": {
       "role": "index",
@@ -7729,9 +7765,9 @@
     },
     "openless-all/app/src/features/providers/ChannelList.test.ts": {
       "role": "observe",
-      "sha256": "71cd87fc4cd2e356cc470a69543ddd29b56ed68abe7739f5ab612119272fb783",
-      "size": 6176,
-      "normalized_sha256": "71cd87fc4cd2e356cc470a69543ddd29b56ed68abe7739f5ab612119272fb783"
+      "sha256": "53b3dc88b78a76b212a11b692d5e5f1f00d09efca4228e9fa0de9cd5ba0e05bc",
+      "size": 6276,
+      "normalized_sha256": "53b3dc88b78a76b212a11b692d5e5f1f00d09efca4228e9fa0de9cd5ba0e05bc"
     },
     "openless-all/app/src/features/providers/ChannelList.tsx": {
       "role": "index",
@@ -8683,9 +8719,9 @@
     },
     "openless-all/app/src/lib/history-retranscribe.test.ts": {
       "role": "observe",
-      "sha256": "06638232e42c1b3b933ed9e2453a6a8e90c0bd86de9f4ceae8879d7cfa6e6683",
-      "size": 1946,
-      "normalized_sha256": "06638232e42c1b3b933ed9e2453a6a8e90c0bd86de9f4ceae8879d7cfa6e6683"
+      "sha256": "d3bc5ab5173207d3242f8bfe91c4c084845552f251f565c976426d726b1f913e",
+      "size": 2286,
+      "normalized_sha256": "d3bc5ab5173207d3242f8bfe91c4c084845552f251f565c976426d726b1f913e"
     },
     "openless-all/app/src/lib/history-retranscribe.ts": {
       "role": "index",
@@ -9961,9 +9997,9 @@
     },
     "openless-all/app/src/ui/overlays/interactionController.test.ts": {
       "role": "observe",
-      "sha256": "83f9dc0b9f7fd16261db1a11a1674c70b78b81bfd232139bce46e31ff7036d1a",
-      "size": 2455,
-      "normalized_sha256": "83f9dc0b9f7fd16261db1a11a1674c70b78b81bfd232139bce46e31ff7036d1a"
+      "sha256": "9a4128bbd1c44dee3a3eeaf9e796c38468c22514a20a2bb904305fc5140cbb17",
+      "size": 3936,
+      "normalized_sha256": "9a4128bbd1c44dee3a3eeaf9e796c38468c22514a20a2bb904305fc5140cbb17"
     },
     "openless-all/app/src/ui/overlays/interactionController.ts": {
       "role": "index",
@@ -12963,54 +12999,6 @@
       "size": 2520,
       "normalized_sha256": "00dbce44f95d3ec2d275c1d24808817b55610816d5642586888f7566ce9ca046"
     },
-    "openless-all/linux/egui/tests/cpal_contract.rs": {
-      "role": "observe",
-      "sha256": "464bd2534c939f18d31bfbd1f05dbacabd2029aedfe81bb99f827a92a71de4c7",
-      "size": 1791,
-      "normalized_sha256": "464bd2534c939f18d31bfbd1f05dbacabd2029aedfe81bb99f827a92a71de4c7"
-    },
-    "openless-all/linux/egui/tests/fcitx5_config_contract.rs": {
-      "role": "observe",
-      "sha256": "1a89dd0aa5d78e7079ad84b955fab81aa261e36562dd00348c6880817d425b87",
-      "size": 4178,
-      "normalized_sha256": "1a89dd0aa5d78e7079ad84b955fab81aa261e36562dd00348c6880817d425b87"
-    },
-    "openless-all/linux/egui/tests/fcitx5_contract.rs": {
-      "role": "observe",
-      "sha256": "e012577063ce0e554426b69dd2b6c25b6bc2d8bacaf30c44c2e7f16d3163b5de",
-      "size": 3020,
-      "normalized_sha256": "e012577063ce0e554426b69dd2b6c25b6bc2d8bacaf30c44c2e7f16d3163b5de"
-    },
-    "openless-all/linux/egui/tests/host_contract.rs": {
-      "role": "observe",
-      "sha256": "0b0c8a8cd0477705e56c73b785aa10f55264adc6cbc5a23c39c8e7fa9a60cfdc",
-      "size": 27907,
-      "normalized_sha256": "0b0c8a8cd0477705e56c73b785aa10f55264adc6cbc5a23c39c8e7fa9a60cfdc"
-    },
-    "openless-all/linux/egui/tests/localization_contract.rs": {
-      "role": "observe",
-      "sha256": "ba34fd75d45e1f6c2c2f0cad3ed37a7b39d277235053760104fe41169a4c1a95",
-      "size": 11311,
-      "normalized_sha256": "ba34fd75d45e1f6c2c2f0cad3ed37a7b39d277235053760104fe41169a4c1a95"
-    },
-    "openless-all/linux/egui/tests/provider_surface_contract.rs": {
-      "role": "observe",
-      "sha256": "d7f188ce2d4f9384f93d856e18ccb7ed6aef37e85940caef90a7969e199d329e",
-      "size": 2629,
-      "normalized_sha256": "d7f188ce2d4f9384f93d856e18ccb7ed6aef37e85940caef90a7969e199d329e"
-    },
-    "openless-all/linux/egui/tests/secret_service_contract.rs": {
-      "role": "observe",
-      "sha256": "edaa58804da6db89d8770f6626ce2eedab46755ff4c5cb1b5a8070ed1d442572",
-      "size": 2064,
-      "normalized_sha256": "edaa58804da6db89d8770f6626ce2eedab46755ff4c5cb1b5a8070ed1d442572"
-    },
-    "openless-all/linux/egui/tests/zh_user_visible_baseline.txt": {
-      "role": "observe",
-      "sha256": "2e201247f99e31910e64e6a67183cd9b59d52d362cc8d4120f53ff686f90c9ed",
-      "size": 5700,
-      "normalized_sha256": "2e201247f99e31910e64e6a67183cd9b59d52d362cc8d4120f53ff686f90c9ed"
-    },
     "openless-all/linux/fcitx5-plugin/CMakeLists.txt": {
       "role": "index",
       "sha256": "441758e5c550eff47bf6c04dbd792aeb58e5b50f2abe1a07e85a3c9c0a18894e",
@@ -13082,6 +13070,54 @@
       "sha256": "293deba5dfdb974fbcf8dcf891a30a51a36a8bba0047dc6bdf6a03194089b7fb",
       "size": 12029,
       "normalized_sha256": "293deba5dfdb974fbcf8dcf891a30a51a36a8bba0047dc6bdf6a03194089b7fb"
+    },
+    "openless-all/linux/host/tests/cpal_contract.rs": {
+      "role": "observe",
+      "sha256": "12b03747b75788de311c631011f1f3677220c80d7246c5ab5284a70a5e350c4a",
+      "size": 1791,
+      "normalized_sha256": "12b03747b75788de311c631011f1f3677220c80d7246c5ab5284a70a5e350c4a"
+    },
+    "openless-all/linux/host/tests/fcitx5_config_contract.rs": {
+      "role": "observe",
+      "sha256": "c3fb799407cf6b87250966264444ef632d0815ae435292d51c2a324fc5eb56a0",
+      "size": 4178,
+      "normalized_sha256": "c3fb799407cf6b87250966264444ef632d0815ae435292d51c2a324fc5eb56a0"
+    },
+    "openless-all/linux/host/tests/fcitx5_contract.rs": {
+      "role": "observe",
+      "sha256": "ac18217fa259ea523667255acde5682d009e390be60f800fc4c762c3c7305aea",
+      "size": 3716,
+      "normalized_sha256": "ac18217fa259ea523667255acde5682d009e390be60f800fc4c762c3c7305aea"
+    },
+    "openless-all/linux/host/tests/input_probe_contract.rs": {
+      "role": "observe",
+      "sha256": "cd6eeab0c238cc75e42b701f453ebb76889a61079ce3ea504f0bafffd3603a8c",
+      "size": 2255,
+      "normalized_sha256": "cd6eeab0c238cc75e42b701f453ebb76889a61079ce3ea504f0bafffd3603a8c"
+    },
+    "openless-all/linux/host/tests/localization_contract.rs": {
+      "role": "observe",
+      "sha256": "e33e2a20eb5294f8c1b014ac99de449c3e2686254aa24dfa0be1d61b4361850e",
+      "size": 10112,
+      "normalized_sha256": "e33e2a20eb5294f8c1b014ac99de449c3e2686254aa24dfa0be1d61b4361850e"
+    },
+    "openless-all/linux/host/tests/native_adapters_contract.rs": {
+      "role": "observe",
+      "sha256": "7e2aaf7230009e3d6a723b5d227b3159f117cbf6fb40a595e070aeabd0385620",
+      "size": 15275,
+      "normalized_sha256": "7e2aaf7230009e3d6a723b5d227b3159f117cbf6fb40a595e070aeabd0385620"
+    },
+    "openless-all/linux/host/tests/secret_service_contract.rs": {
+      "role": "observe",
+      "sha256": "ebaa9435f7a7e5f9204dd136019bd0a98f07879cb8cb7c03d2b5b24e211848f7",
+      "size": 2064,
+      "normalized_sha256": "ebaa9435f7a7e5f9204dd136019bd0a98f07879cb8cb7c03d2b5b24e211848f7"
+    },
+    "openless-all/linux/host/tests/zh_user_visible_baseline.txt": {
+      "role": "observe",
+      "sha256": "701b02012d8e8fd0811f0a1703b1d92f40bc01e9234def990b5a38082143c034",
+      "size": 5702,
+      "normalized_sha256": "701b02012d8e8fd0811f0a1703b1d92f40bc01e9234def990b5a38082143c034"
     },
     "openless-all/linux/scripts/check-linux-public-surface.ps1": {
       "role": "index",

@@ -6,6 +6,8 @@ import { useTranslation } from 'react-i18next';
 import { AndroidPermissionsPanel } from '@android/components/AndroidPermissionsPanel';
 import { Icon } from '../../components/Icon';
 import {
+  getLinuxInputPluginStatus,
+  type LinuxInputPluginStatus,
   checkAccessibilityPermission,
   checkMicrophonePermission,
   openSystemSettings,
@@ -18,6 +20,9 @@ import { getHotkeyStatus, getWindowsImeStatus } from '../../api/hotkeys';
 import type { NetworkCheckResult } from '../../api/input';
 import { emitSaved } from '../../lib/savedEvent';
 import { getPlatformCapabilities } from '../../runtime/platform';
+import { isLinuxHost } from '../../runtime/environment';
+import { LinuxTextAccessSection } from './LinuxTextAccessSection';
+import { LinuxGlobalShortcutsSection } from './LinuxGlobalShortcutsSection';
 import { useLayoutStack, useConservativeLayout } from '../../lib/useMobileLayout';
 import {
   checkAndroidMicrophoneAccess,
@@ -39,7 +44,20 @@ import { SettingRow } from '../../ui/controls/SettingRow';
 const ANDROID_SETUP_WIZARD_COMPLETE_KEY = 'openless.androidSetupWizardComplete';
 
 export function PermissionsSection() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const linux = isLinuxHost();
+  const zh = i18n.language.startsWith('zh');
+  const [plugin, setPlugin] = useState<LinuxInputPluginStatus | null>(null);
+  const [pluginBusy, setPluginBusy] = useState(false);
+  const [pluginError, setPluginError] = useState(false);
+  const refreshPlugin = async () => {
+    setPluginBusy(true);
+    setPluginError(false);
+    try { setPlugin(await getLinuxInputPluginStatus()); }
+    catch { setPluginError(true); }
+    finally { setPluginBusy(false); }
+  };
+  useEffect(() => { if (linux) void refreshPlugin(); }, [linux]);
   const active = useRef(false);
   const pendingPermissions = useRef<Promise<void> | null>(null);
   const recheckOnReturn = useRef(false);
@@ -105,7 +123,7 @@ export function PermissionsSection() {
     if (!platformCaps) return;
     active.current = true;
     void refreshPermissions();
-    if (platformCaps?.supportsDesktopHotkey === true) {
+    if (!linux && platformCaps?.supportsDesktopHotkey === true) {
       refreshHotkey();
     }
     if (platformCaps?.platform !== 'android') {
@@ -260,7 +278,53 @@ export function PermissionsSection() {
           </div>
         </SettingRow>
       )}
-      {platformCaps?.supportsDesktopHotkey === true && (
+      {linux && (
+        <SettingRow
+          label={zh ? 'Fcitx5 输入法插件' : 'Fcitx5 input plugin'}
+          desc={
+            zh
+              ? '只读检测，不会启动或切换输入法；无 Fcitx5 时自动回退其他后端'
+              : 'Read-only check; automatically falls back to other backends when unavailable'
+          }
+        >
+          <div style={permissionActionsStyle}>
+            <Pill tone={plugin?.insertionReady && plugin?.hotkeysReady ? 'ok' : 'outline'}>
+              {plugin?.insertionReady && plugin?.hotkeysReady && <Icon name="check" size={11} />}
+              {pluginBusy
+                ? t('settings.permissions.checking')
+                : pluginError
+                  ? zh
+                    ? '检查失败'
+                    : 'Check failed'
+                  : plugin?.insertionReady && plugin?.hotkeysReady
+                    ? zh
+                      ? '已就绪'
+                      : 'Ready'
+                    : !plugin?.installed
+                      ? zh
+                        ? '未安装'
+                        : 'Not installed'
+                      : !plugin?.daemonRunning
+                        ? zh
+                          ? '未运行'
+                          : 'Not running'
+                        : !plugin?.loaded
+                          ? zh
+                            ? '未加载'
+                            : 'Not loaded'
+                          : zh
+                            ? '需重载插件'
+                            : 'Reload required'}
+            </Pill>
+            <Btn variant="ghost" size="sm" disabled={pluginBusy} onClick={() => void refreshPlugin()}>
+              {zh ? '重新检测' : 'Check again'}
+            </Btn>
+          </div>
+        </SettingRow>
+      )}
+      {linux && <LinuxGlobalShortcutsSection />}
+      {linux && <LinuxTextAccessSection />}
+      {!linux && platformCaps?.supportsDesktopHotkey === true && (
         <SettingRow label={t('settings.permissions.hotkeyLabel')}>
           <div style={permissionActionsStyle}>
             {hotkey?.state === 'failed' && hotkey.message && (

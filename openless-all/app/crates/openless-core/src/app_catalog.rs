@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app_style_routing::InputApp;
 use crate::errors::{BackendError, BackendErrorCode};
+mod linux;
 use crate::persistence::{atomic_write, read_or_default};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,11 +57,17 @@ pub struct ClientIdentifiers {
     pub macos_bundle_prefixes: Vec<String>,
     pub windows_executable_stems: Vec<String>,
     pub installed_web_app_names: Vec<String>,
+    pub linux_program_names: Vec<String>,
+    pub linux_desktop_ids: Vec<String>,
 }
 
 impl CatalogClient {
     fn matches(&self, app: &InputApp) -> bool {
         let ids = &self.identifiers;
+        if let Some(program) = app.id.strip_prefix("linux:") {
+            return ids.linux_program_names.iter().any(|id| id == program)
+                || ids.linux_desktop_ids.iter().any(|id| id == program.strip_suffix(".desktop").unwrap_or(program));
+        }
         if let Some(bundle) = app.macos_bundle_id() {
             return ids
                 .macos_bundle_ids
@@ -146,7 +153,9 @@ impl AppCatalogStore {
     }
 
     pub(crate) fn snapshot(&self) -> AppCatalog {
-        self.current.read().unwrap().clone()
+        let mut catalog = self.current.read().unwrap().clone();
+        if cfg!(target_os = "linux") { linux::enrich(&mut catalog); }
+        catalog
     }
 
     pub(crate) async fn refresh(&self) -> Result<AppCatalog, BackendError> {
@@ -177,7 +186,7 @@ impl AppCatalogStore {
             atomic_write(path, &bytes)?;
         }
         *self.current.write().unwrap() = catalog.clone();
-        Ok(catalog)
+        Ok(self.snapshot())
     }
 }
 
@@ -189,6 +198,23 @@ fn catalog_error(message: &str) -> BackendError {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn linux_classification_is_explicit_offline_and_respects_remote_categories() {
+        let mut catalog = AppCatalog::default();
+        linux::enrich(&mut catalog);
+        for (program, category) in [("code", "coding"), ("firefox", "browser"), ("org.mozilla.Thunderbird", "email"), ("soffice.bin", "office"), ("obsidian", "writing"), ("signal-desktop", "chat")] {
+            let app = InputApp { id: format!("linux:{program}"), name: "User renamed this application".into() };
+            assert_eq!(catalog.client_for(&app).unwrap().category, category);
+        }
+        assert!(catalog.client_for(&InputApp { id: "linux:unknown".into(), name: "Visual Studio Code".into() }).is_none());
+        assert!(catalog.client_for(&InputApp { id: "linux:my-code-helper".into(), name: "code".into() }).is_none());
+        let mut remote: AppCatalog = serde_json::from_str(include_str!("../tests/fixtures/app-catalog.json")).unwrap();
+        remote.clients[0].category = "office".into();
+        linux::enrich(&mut remote);
+        let app = InputApp { id: "linux:code".into(), name: "code".into() };
+        assert_eq!(remote.client_for(&app).unwrap().category, "office");
+    }
 
     #[test]
     fn canonical_identity_uses_one_client_even_when_an_alias_matches_first() {

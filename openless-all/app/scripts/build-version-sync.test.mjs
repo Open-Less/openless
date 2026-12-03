@@ -40,7 +40,7 @@ const sandbox = mkdtempSync(join(tmpdir(), 'openless-version-sync-'));
 try {
   const appDir = join(sandbox, 'openless-all', 'app');
   mkdirSync(join(appDir, 'src-tauri'), { recursive: true });
-  mkdirSync(join(sandbox, 'openless-all', 'linux', 'egui'), { recursive: true });
+  mkdirSync(join(sandbox, 'openless-all', 'linux', 'host'), { recursive: true });
   mkdirSync(join(sandbox, 'openless-all', 'ios', 'Config'), { recursive: true });
 
   writeFileSync(join(sandbox, 'VERSION'), '2.0.3\n');
@@ -95,7 +95,7 @@ try {
       '',
     ].join('\n'),
   );
-  writeFileSync(join(sandbox, 'openless-all', 'linux', 'egui', 'package-revision'), '94\n');
+  writeFileSync(join(sandbox, 'openless-all', 'linux', 'host', 'package-revision'), '94\n');
   writeFileSync(
     join(sandbox, 'openless-all', 'ios', 'Config', 'Version.xcconfig'),
     'MARKETING_VERSION = 0.1.0\nCURRENT_PROJECT_VERSION = 16\n',

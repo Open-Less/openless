@@ -1,6 +1,6 @@
 import { getPreviewProfile, unavailableMobileCapabilities } from '../preview/profiles';
 import type { PlatformCapabilities, PlatformKind } from '../api/contracts';
-import { getRuntimeEnvironment } from './environment';
+import { getRuntimeEnvironment, type OS } from './environment';
 import { invokeOrPreview } from './transport';
 
 export type { PlatformCapabilities, PlatformKind };
@@ -15,6 +15,11 @@ export function inferPlatformCapabilities(): PlatformCapabilities {
   if (environment.os === 'harmony') {
     return { ...unavailableMobileCapabilities, platform: 'harmony', supportsInAppDictation: true };
   }
+  if (environment.os === 'linux') {
+    return { ...unavailableMobileCapabilities, platform: 'desktop', linuxHost: true,
+      supportsDesktopHotkey: true, supportsOverlay: true, supportsTray: true,
+      supportsClipboardPasteInsertion: false, supportsAutoUpdate: true, supportsVoiceEdit: true };
+  }
   if (environment.os === 'android') {
     return { ...unavailableMobileCapabilities, platform: 'android', supportsInAppDictation: true };
   }
@@ -24,6 +29,15 @@ export function inferPlatformCapabilities(): PlatformCapabilities {
 
 export function getPlatformCapabilities(): Promise<PlatformCapabilities> {
   if (cachedCapabilities) return Promise.resolve(cachedCapabilities);
+  if (getRuntimeEnvironment().host === 'linux') {
+    // Keep shell-specific defaults, but query the backend build for local inference support.
+    pendingCapabilities ??= invokeOrPreview<{ supportsLocalAsr: boolean }>(
+      'get_platform_capabilities', undefined, inferPlatformCapabilities,
+    ).then(({ supportsLocalAsr }) => (cachedCapabilities = { ...inferPlatformCapabilities(), supportsLocalAsr }))
+      .catch(inferPlatformCapabilities)
+      .finally(() => (pendingCapabilities = null));
+    return pendingCapabilities;
+  }
   pendingCapabilities ??= invokeOrPreview(
     'get_platform_capabilities',
     undefined,
@@ -32,6 +46,10 @@ export function getPlatformCapabilities(): Promise<PlatformCapabilities> {
     .then((capabilities) => (cachedCapabilities = capabilities))
     .finally(() => (pendingCapabilities = null));
   return pendingCapabilities;
+}
+
+export function supportsSherpaRuntime(os: OS, supportsLocalAsr: boolean): boolean {
+  return os === 'win' || ((os === 'android' || os === 'linux') && supportsLocalAsr);
 }
 
 export function getCachedPlatformCapabilities(): PlatformCapabilities | null {

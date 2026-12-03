@@ -2,7 +2,13 @@ import { motion } from 'framer-motion';
 import { collectCapsuleInputRegions } from '../../lib/capsuleInputRegions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { getRuntimeEnvironment, isTauriHost, type OS } from '../../runtime/environment';
+import {
+  getRuntimeEnvironment,
+  isDesktopOS,
+  isNativeDesktopHost,
+  supportsCapsuleInputRegions,
+  type OS,
+} from '../../runtime/environment';
 import { createCapsuleRegionPublisher } from '../../runtime/windows/capsuleInput';
 import { warmUpSiriShaders } from './SiriGL';
 import { useReducedMotion } from '../../lib/motion';
@@ -312,7 +318,7 @@ const INSERT_DEMO_CHUNKS = [
 const INSERT_DEMO_GAPS_MS = [420, 560, 640, 540, 280];
 
 function getPreviewCapsulePayload() {
-  if (isTauriHost() || typeof window === 'undefined') {
+  if (isNativeDesktopHost() || typeof window === 'undefined') {
     return {
       state: 'idle' as CapsuleState,
       level: 0,
@@ -352,8 +358,9 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
   const { t } = useTranslation();
   const environment = getRuntimeEnvironment();
   const os = forcedOs ?? environment.os;
-  const canShowReferences = !environment.isMobile && (os === 'mac' || os === 'win');
-  const isTauri = isTauriHost();
+  const canShowReferences = !environment.isMobile && isDesktopOS(os);
+  const isTauri = isNativeDesktopHost();
+  const publishNativeInputRegions = isTauri && supportsCapsuleInputRegions(os);
   const [publishInputRegions] = useState(createCapsuleRegionPublisher);
   const [pickerController] = useState(() => new CapsulePickerMenu());
   const preview = useMemo(() => getPreviewCapsulePayload(), []);
@@ -817,7 +824,7 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
   }, [transcriptVisible]);
 
   useEffect(() => {
-    if (!isTauri || os !== 'mac') return;
+    if (!publishNativeInputRegions) return;
     let stopped = false;
     let frame = 0;
     let last = '';
@@ -880,16 +887,23 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
       window.removeEventListener('resize', schedule);
       document.removeEventListener('animationend', onSatelliteAnimationEnd, true);
     };
-  }, [isTauri, os, state, leaving, insertFallback, suggestions.length, publishInputRegions]);
+  }, [
+    publishNativeInputRegions,
+    state,
+    leaving,
+    insertFallback,
+    suggestions.length,
+    publishInputRegions,
+  ]);
 
   useEffect(() => {
-    if (!isTauri || os !== 'mac') return;
+    if (!publishNativeInputRegions) return;
     return () => {
       void publishInputRegions([]).catch((error) =>
         console.warn('[capsule] input region cleanup failed', error),
       );
     };
-  }, [isTauri, os, publishInputRegions]);
+  }, [publishNativeInputRegions, publishInputRegions]);
 
   // Transcript rail visibility is owned by the primary capsule.
   useEffect(() => {

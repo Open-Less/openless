@@ -12,7 +12,7 @@ assert.match(
   /all\(target_os = "android", target_arch = "aarch64"\).*\n.*"=1.13.8".*"shared"/,
 );
 
-const native = 'src-tauri/src/asr/local/sherpa_engine/';
+const native = 'shared/local-asr/sherpa_engine/';
 const manager = read(`${native}mod.rs`);
 const pins = read(`${native}assets.rs`);
 for (const [stem, bytes, hash] of [
