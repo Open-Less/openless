@@ -156,6 +156,7 @@ jobs:
           INPUT_MACOS_ARM_RUNNER: ${{ inputs.macos_arm_runner != 'default' && inputs.macos_arm_runner || vars.OPENLESS_MACOS_ARM_RUNNER || 'macos-latest' }}
           INTEL_RUNNER: ${{ vars.OPENLESS_MACOS_INTEL_RUNNER }}
           INPUT_RELEASE_SIGNING: ${{ inputs.release_signing == true }}
+          FULL_BETA: ${{ inputs.full_beta }}
         run: |
           set -euo pipefail
           case "$INPUT_MODE" in
@@ -230,7 +231,8 @@ jobs:
               ;;
           esac
           ios_sha="$source_sha"
-          if [ "$p" = all ] && [ "$release_signing" = true ] && grep -q -- '-Beta\.' VERSION; then ios=true; fi
+          if [ "$p" = all ] && [ "$release_signing" = true ] && grep -q -- '-Beta\.' VERSION &&
+             { [ "$FULL_BETA" = true ] || [ -f scripts/cicd/ios-source.rev ] || [ -f openless-all/ios/scripts/build.sh ]; }; then ios=true; fi
           if [ -f scripts/cicd/ios-source.rev ]; then
             if [ ! -f openless-all/ios/scripts/build.sh ]; then ios_sha=$(cat scripts/cicd/ios-source.rev); fi
           fi
@@ -613,18 +615,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.full_beta && needs.plan.outputs.source_sha || needs.plan.outputs.ios_sha }}
+          ref: ${{ needs.plan.outputs.source_sha }}
           submodules: false
           persist-credentials: false
 
       - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.plan.outputs.source_sha }}
-          path: release-tools
-          persist-credentials: false
-
-      - uses: actions/checkout@v6
-        if: inputs.full_beta && needs.plan.outputs.source_sha != needs.plan.outputs.ios_sha
+        if: needs.plan.outputs.source_sha != needs.plan.outputs.ios_sha
         with:
           ref: ${{ needs.plan.outputs.ios_sha }}
           path: mobile-source
@@ -632,7 +628,7 @@ jobs:
           persist-credentials: false
 
       - name: Use the pinned iOS host with the release commit's shared Core
-        if: inputs.full_beta && needs.plan.outputs.source_sha != needs.plan.outputs.ios_sha
+        if: needs.plan.outputs.source_sha != needs.plan.outputs.ios_sha
         run: rsync -a mobile-source/openless-all/ios/ openless-all/ios/
 
       - name: Resolve Xcode version
@@ -642,11 +638,11 @@ jobs:
       - name: Prepare isolated mobile Core
         run: python3 openless-all/ios/scripts/prepare-core.py
 
-      - uses: ./release-tools/.github/actions/cache-ios-native
+      - uses: ./.github/actions/cache-ios-native
         with:
           xcode-version: ${{ steps.xcode.outputs.version }}
 
-      - uses: ./release-tools/.github/actions/setup-rust
+      - uses: ./.github/actions/setup-rust
         with:
           targets: aarch64-apple-ios
           cache-key: ios-device-${{ steps.xcode.outputs.version }}
@@ -662,11 +658,11 @@ jobs:
         run: |
           set -euo pipefail
           version=${FULL_VERSION%%[-+]*}
-          revision=$(node --input-type=module -e 'import {readPackageRevision} from "./release-tools/scripts/cicd/lib/version.mjs"; console.log(readPackageRevision())')
+          revision=$(node --input-type=module -e 'import {readPackageRevision} from "./scripts/cicd/lib/version.mjs"; console.log(readPackageRevision())')
           printf 'MARKETING_VERSION = %s\nCURRENT_PROJECT_VERSION = %s\n' "$version" "$revision" > openless-all/ios/Config/Version.xcconfig
           args=(--output-dir "$RUNNER_TEMP/ios-ipa-out")
           if [ "$FULL_BETA" = true ]; then args=(--no-ipa --output-dir "$RUNNER_TEMP/ios-device-product"); fi
-          node release-tools/scripts/cicd/cli.mjs ios --target device --mode release --signing unsigned "${args[@]}"
+          node scripts/cicd/cli.mjs ios --target device --mode release --signing unsigned "${args[@]}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
 
@@ -680,7 +676,7 @@ jobs:
           IOS_APP_PROFILE_BASE64: ${{ secrets.IOS_APP_PROFILE_BASE64 }}
           IOS_KEYBOARD_PROFILE_BASE64: ${{ secrets.IOS_KEYBOARD_PROFILE_BASE64 }}
         run: |
-          python3 release-tools/scripts/cicd/lib/release/sign-ios-device.py "$RUNNER_TEMP/ios-device-product/OpenLess.app" \
+          python3 scripts/cicd/lib/release/sign-ios-device.py "$RUNNER_TEMP/ios-device-product/OpenLess.app" \
             "$RUNNER_TEMP/ios-ipa-out/OpenLess_${FULL_VERSION}_ios_arm64-${SOURCE:0:8}-signed.ipa" openless-all/ios/scripts/validate-product.py
 
       - name: Verify delivered IPA version and build
