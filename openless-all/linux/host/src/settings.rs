@@ -30,14 +30,14 @@ pub fn shortcut_display_label(binding: &ShortcutBinding) -> String {
             "ShiftLeft" => "Left Shift",
             "MetaRight" | "OSRight" => "Right Super",
             "MetaLeft" | "OSLeft" => "Left Super",
-            _ => return binding.display_label(),
+            _ => return binding.display_label(&crate::default_linux_platform_profile()),
         },
     };
     ShortcutBinding {
         primary: primary.to_string(),
         modifiers: binding.modifiers.clone(),
     }
-    .display_label()
+    .display_label(&crate::default_linux_platform_profile())
 }
 
 /// Executes Linux-only settings effects from an explicit Core target.

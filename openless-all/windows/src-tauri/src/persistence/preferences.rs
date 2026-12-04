@@ -72,7 +72,9 @@ mod tests {
             openless_core::BackendConfig {
                 data_dir: data_dir.clone(),
                 platform_profile,
-                ..openless_core::BackendConfig::default()
+                ..openless_core::BackendConfig::for_profile(
+                    crate::build_identity::platform_profile().with_capabilities(Default::default()),
+                )
             },
             openless_core::BackendDependencies::unsupported(),
             repositories,

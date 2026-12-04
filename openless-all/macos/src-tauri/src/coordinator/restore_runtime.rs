@@ -24,8 +24,11 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
             let inner = weak
                 .upgrade()
                 .ok_or_else(|| failure("restore_host_unavailable"))?;
-            openless_core::reject_hotkey_collisions(&target)
-                .map_err(|_| failure("restore_hotkey_conflict"))?;
+            openless_core::reject_hotkey_collisions(
+                &target,
+                &crate::build_identity::platform_profile(),
+            )
+            .map_err(|_| failure("restore_hotkey_conflict"))?;
             if crate::shortcut_binding::binding_requires_mouse_hook(&target.dictation_hotkey) {
                 crate::shortcut_binding::validate_binding(&target.dictation_hotkey)
                     .map_err(|_| failure("restore_mouse_hotkey_unsupported"))?;
@@ -275,7 +278,9 @@ mod tests {
         let runtime = Arc::new(openless_core::testing::RecordingRemoteInputRuntime::default());
         let service = openless_core::RemoteInputService::new(runtime.clone(), 8443, "en").unwrap();
         let publisher_owner = openless_core::OpenLessBackend::blocked_startup(
-            openless_core::BackendConfig::default(),
+            openless_core::BackendConfig::for_profile(
+                crate::build_identity::platform_profile().with_capabilities(Default::default()),
+            ),
             failure("fixture has no external adapters"),
         );
         service.bind_event_publisher(publisher_owner.event_publisher());

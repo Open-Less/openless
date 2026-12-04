@@ -125,11 +125,7 @@ fn archive_image_file(
     let dest = history_material_file_path(data_dir, session_id, &file_name)?;
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).ok()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-        }
+        let _ = crate::fs_ops::set_private_directory_permissions(parent);
     }
     atomic_write(&dest, &bytes).ok()?;
     Some(file_name)

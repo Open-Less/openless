@@ -13,10 +13,13 @@ mod shortcut_binding {
 
     // The monitor needs input validation only; the native parser has its own app tests.
     pub fn parse_primary(primary: &str) -> Result<(), openless_core::ShortcutBindingError> {
-        openless_core::validate_shortcut_binding(&crate::types::ShortcutBinding {
-            primary: primary.into(),
-            modifiers: vec![],
-        })
+        openless_core::validate_shortcut_binding(
+            &crate::types::ShortcutBinding {
+                primary: primary.into(),
+                modifiers: vec![],
+            },
+            &openless_core::PlatformProfile::windows(),
+        )
     }
 }
 

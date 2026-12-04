@@ -9,10 +9,13 @@ mod types {
 mod shortcut_binding {
     pub use openless_core::{is_side_specific_modifier_tag, normalize_side_modifier_tag};
     pub fn parse_primary(primary: &str) -> Result<(), openless_core::ShortcutBindingError> {
-        openless_core::validate_shortcut_binding(&crate::types::ShortcutBinding {
-            primary: primary.into(),
-            modifiers: vec![],
-        })
+        openless_core::validate_shortcut_binding(
+            &crate::types::ShortcutBinding {
+                primary: primary.into(),
+                modifiers: vec![],
+            },
+            &openless_core::PlatformProfile::windows(),
+        )
     }
 }
 mod selection {

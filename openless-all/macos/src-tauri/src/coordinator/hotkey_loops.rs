@@ -2386,7 +2386,8 @@ pub(super) async fn handle_window_hotkey_event(
 
 #[allow(dead_code)]
 pub(super) fn window_hotkey_fallback_enabled() -> bool {
-    crate::types::HotkeyCapability::current().explicit_fallback_available
+    crate::types::HotkeyCapability::for_profile(&crate::build_identity::platform_profile())
+        .explicit_fallback_available
 }
 
 #[cfg(test)]

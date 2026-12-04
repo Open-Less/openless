@@ -183,12 +183,6 @@ pub struct HotkeyRuntimeTarget {
     pub style_packs: Vec<StylePackHotkey>,
 }
 
-impl From<&UserPreferences> for HotkeyRuntimeTarget {
-    fn from(preferences: &UserPreferences) -> Self {
-        Self::from_preferences(preferences, &PlatformProfile::current_host_transitional())
-    }
-}
-
 impl HotkeyRuntimeTarget {
     pub fn from_preferences(preferences: &UserPreferences, profile: &PlatformProfile) -> Self {
         Self {
@@ -254,12 +248,12 @@ pub struct SettingsEffectPlan {
 }
 
 impl SettingsEffectPlan {
-    pub fn between(previous: &UserPreferences, next: &UserPreferences) -> Self {
-        Self::between_with_profile(
-            previous,
-            next,
-            &PlatformProfile::current_host_transitional(),
-        )
+    pub fn between(
+        previous: &UserPreferences,
+        next: &UserPreferences,
+        profile: &PlatformProfile,
+    ) -> Self {
+        Self::between_with_profile(previous, next, profile)
     }
 
     pub fn between_with_profile(
@@ -424,7 +418,9 @@ mod tests {
             ..UserPreferences::default()
         };
         let next = UserPreferences {
-            qa_hotkey: Some(ShortcutBinding::default_qa()),
+            qa_hotkey: Some(ShortcutBinding::default_qa(
+                &crate::PlatformProfile::portable(),
+            )),
             ..previous.clone()
         };
         for (profile, registers) in [

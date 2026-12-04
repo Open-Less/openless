@@ -497,7 +497,7 @@ async fn limited_public_factory_uses_core_local_storage_without_full_service_or_
             app_version: "test".into(),
         },
         &temp.0,
-        BackendRepositories::open(&temp.0).unwrap(),
+        BackendRepositories::open(&temp.0, &crate::PlatformProfile::portable()).unwrap(),
         Arc::new(credentials),
         Arc::new(crate::TokioTaskSpawner),
         AllowedSyncScope::ConfirmedVocabularyModeStyleReferences,

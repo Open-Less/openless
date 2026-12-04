@@ -601,7 +601,8 @@ impl Fixture {
     async fn new(server: &Server) -> Self {
         let root =
             std::env::temp_dir().join(format!("openless-e2ee-service-{}", uuid::Uuid::new_v4()));
-        let repos = crate::BackendRepositories::open(&root).unwrap();
+        let repos =
+            crate::BackendRepositories::open(&root, &crate::PlatformProfile::portable()).unwrap();
         let vault = Arc::new(Vault::default());
         vault
             .write(

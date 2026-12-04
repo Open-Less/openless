@@ -3,6 +3,19 @@ pub(crate) const DIRECTORY: &str = "OpenLess";
 pub(crate) const BUNDLE_ID: &str = "com.openless.app";
 pub(crate) const SIWC_SERVICE: &str = "com.openless.app.siwc";
 
+/// Legacy engines remain in the user's channels file, disabled by macOS host policy.
+pub(crate) const RETIRED_ASR_PROVIDERS: &[&str] = &[
+    "local-qwen3",
+    "local-qwen3-mlx",
+    "local-qwen3-c",
+    "local-whisper",
+    "apple-whisper",
+];
+
+pub(crate) fn is_retired_asr_provider(provider: &str) -> bool {
+    openless_core::credentials::is_retired_asr_provider(provider, RETIRED_ASR_PROVIDERS)
+}
+
 // Temporary product hold. Keep native window, shortcut and request gates aligned.
 pub(crate) fn ask_anything_available() -> bool {
     ask_anything_available_for_version(

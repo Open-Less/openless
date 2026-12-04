@@ -559,7 +559,9 @@ mod tests {
         (
             AuxiliaryService::new(
                 Arc::new(crate::BackendConfig::default()),
-                Arc::new(PreferencesStore::in_memory()),
+                Arc::new(PreferencesStore::in_memory(
+                    &crate::PlatformProfile::portable(),
+                )),
                 Arc::new(StylePackStore::in_memory()),
                 Arc::new(DictionaryStore::at_path(dictionary_path.clone())),
                 credential_store,
@@ -685,7 +687,13 @@ mod tests {
             transcription.clone(),
         );
         let preferences_path = path.with_extension("preferences.json");
-        service.preferences = Arc::new(PreferencesStore::open(preferences_path.clone()).unwrap());
+        service.preferences = Arc::new(
+            PreferencesStore::open(
+                preferences_path.clone(),
+                &crate::PlatformProfile::portable(),
+            )
+            .unwrap(),
+        );
         service
             .preferences
             .update(|prefs| prefs.active_asr_provider = "groq".into())
@@ -831,7 +839,13 @@ mod tests {
             transcription.clone(),
         );
         let preferences_path = path.with_extension("ranged-preferences.json");
-        service.preferences = Arc::new(PreferencesStore::open(preferences_path.clone()).unwrap());
+        service.preferences = Arc::new(
+            PreferencesStore::open(
+                preferences_path.clone(),
+                &crate::PlatformProfile::portable(),
+            )
+            .unwrap(),
+        );
         service
             .preferences
             .update(|prefs| prefs.active_asr_provider = "groq".into())

@@ -4,6 +4,19 @@ pub(crate) const BUNDLE_ID: &str = "com.openless.app";
 pub(crate) const SIWC_SERVICE: &str = "com.openless.app.siwc";
 
 // Temporary product hold. Keep native window, shortcut and request gates aligned.
+/// Legacy local engines that the Windows runtime cannot execute.
+const UNSUPPORTED_LEGACY_ASR_PROVIDERS: &[&str] = &[
+    "local-qwen3",
+    "local-qwen3-mlx",
+    "local-qwen3-c",
+    "local-whisper",
+    "apple-whisper",
+];
+
+pub(crate) fn is_unsupported_legacy_asr_provider(provider: &str) -> bool {
+    openless_core::credentials::is_retired_asr_provider(provider, UNSUPPORTED_LEGACY_ASR_PROVIDERS)
+}
+
 pub(crate) fn ask_anything_available() -> bool {
     ask_anything_available_for_version(
         env!("CARGO_PKG_VERSION_PRE"),

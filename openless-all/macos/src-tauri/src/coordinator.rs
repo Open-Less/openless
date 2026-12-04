@@ -695,7 +695,9 @@ impl Coordinator {
 
             let app = crate::core_adapters::app_handle_slot();
 
-            let hotkey_status = Arc::new(Mutex::new(HotkeyStatus::default()));
+            let hotkey_status = Arc::new(Mutex::new(HotkeyStatus::for_profile(
+                &crate::build_identity::platform_profile(),
+            )));
             let qa_context = Arc::new(TauriQaHostContext::default());
             let backend = shared_backend_from_stores(
                 &history,
@@ -1643,7 +1645,9 @@ mod startup_restore_tests {
         );
         assert_eq!(second, 9);
         let backend = openless_core::OpenLessBackend::blocked_startup(
-            openless_core::BackendConfig::default(),
+            openless_core::BackendConfig::for_profile(
+                crate::build_identity::platform_profile().with_capabilities(Default::default()),
+            ),
             failure.unwrap(),
         );
         assert!(backend.startup_error().is_some());

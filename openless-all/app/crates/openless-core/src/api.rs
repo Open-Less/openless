@@ -1790,11 +1790,11 @@ pub struct BackendRepositories {
 }
 
 impl BackendRepositories {
-    pub fn open(data_dir: &std::path::Path) -> Result<Self, BackendError> {
-        Self::open_with_profile(
-            data_dir,
-            &crate::PlatformProfile::current_host_transitional(),
-        )
+    pub fn open(
+        data_dir: &std::path::Path,
+        profile: &crate::PlatformProfile,
+    ) -> Result<Self, BackendError> {
+        Self::open_with_profile(data_dir, profile)
     }
 
     pub fn open_with_profile(
@@ -1821,7 +1821,7 @@ impl BackendRepositories {
             history: Arc::new(HistoryStore::at_data_dir(data_dir)),
             activity: Arc::new(
                 ActivityStore::at_data_dir_with_apps_file(data_dir, &profile.activity_apps_file)
-                    .unwrap_or_else(|_| ActivityStore::in_memory()),
+                    .unwrap_or_else(|_| ActivityStore::in_memory(profile)),
             ),
             expression_profile: crate::expression_observation::open_shared_expression_profile(
                 data_dir.join("expression-profile.json"),
@@ -3452,7 +3452,7 @@ impl OpenLessBackend {
                 &config.platform_profile,
             )),
             history: Arc::new(HistoryStore::at_path(std::path::PathBuf::new())),
-            activity: Arc::new(ActivityStore::in_memory()),
+            activity: Arc::new(ActivityStore::in_memory(&config.platform_profile)),
             expression_profile: Arc::new(Mutex::new(None)),
             vocabulary: Arc::new(DictionaryStore::at_path(std::path::PathBuf::new())),
             correction_rules: Arc::new(CorrectionRuleStore::at_path(std::path::PathBuf::new())),
@@ -15725,8 +15725,12 @@ mod tests {
     fn settings_persistence_failure_restores_prepared_effects() {
         let host = Arc::new(FakeHost::default());
         let data_dir = TestDataDir::new("settings-persistence-failure");
-        let mut repositories = BackendRepositories::open(data_dir.path()).unwrap();
-        repositories.preferences = Arc::new(crate::PreferencesStore::in_memory());
+        let mut repositories =
+            BackendRepositories::open(data_dir.path(), &crate::PlatformProfile::portable())
+                .unwrap();
+        repositories.preferences = Arc::new(crate::PreferencesStore::in_memory(
+            &crate::PlatformProfile::portable(),
+        ));
         let backend = OpenLessBackend::new_with_repositories(
             BackendConfig {
                 data_dir: data_dir.path().to_path_buf(),
@@ -15806,7 +15810,7 @@ mod tests {
             outcome.preferences.active_style_pack_id,
             previous.active_style_pack_id
         );
-        crate::reject_hotkey_collisions(&outcome.preferences).unwrap();
+        crate::reject_hotkey_collisions(&outcome.preferences, backend.platform_profile()).unwrap();
         assert_eq!(backend.snapshot().preferences_revision, 1);
         assert!(matches!(
             events.try_recv().unwrap().kind,

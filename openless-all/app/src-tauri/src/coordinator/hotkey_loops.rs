@@ -2259,7 +2259,8 @@ fn is_window_modifier_key(key: &str, code: &str) -> bool {
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(super) fn window_hotkey_fallback_enabled() -> bool {
-    crate::types::HotkeyCapability::current().explicit_fallback_available
+    crate::types::HotkeyCapability::for_profile(&crate::build_identity::platform_profile())
+        .explicit_fallback_available
 }
 
 #[cfg(any(target_os = "windows", test))]

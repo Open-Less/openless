@@ -581,7 +581,7 @@ fn local_asr_configured(
     if provider == "apple-speech" {
         return Some(false);
     }
-    if openless_core::credentials::is_retired_macos_asr_provider(provider) {
+    if crate::build_identity::is_unsupported_legacy_asr_provider(provider) {
         return Some(false);
     }
     if openless_core::experimental_asr::ExperimentalAsrModel::from_provider(provider).is_some() {
@@ -739,7 +739,7 @@ pub async fn set_credential(
 
 #[tauri::command]
 pub async fn set_active_asr_provider(core: CoreState<'_>, provider: String) -> Result<(), String> {
-    if openless_core::credentials::is_retired_macos_asr_provider(&provider) {
+    if crate::build_identity::is_unsupported_legacy_asr_provider(&provider) {
         return Err("该功能已下架，请去实验性与扩展里面".into());
     }
     if provider == FOUNDRY_LOCAL_PROVIDER_ID && !active_foundry_asr_is_supported(&provider) {

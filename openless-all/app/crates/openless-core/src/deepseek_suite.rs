@@ -129,7 +129,8 @@ mod tests {
             PipelineMode::Multimodal,
             PipelineMode::Deepseek,
         ] {
-            let store = crate::PreferencesStore::open(&path).unwrap();
+            let store =
+                crate::PreferencesStore::open(&path, &crate::PlatformProfile::portable()).unwrap();
             store
                 .set(UserPreferences {
                     pipeline_mode: mode,
@@ -139,7 +140,7 @@ mod tests {
                 .unwrap();
             drop(store);
             assert_eq!(
-                crate::PreferencesStore::open(&path)
+                crate::PreferencesStore::open(&path, &crate::PlatformProfile::portable())
                     .unwrap()
                     .get()
                     .pipeline_mode,
