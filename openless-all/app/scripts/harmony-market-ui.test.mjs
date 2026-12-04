@@ -50,6 +50,8 @@ test('market native layout matches compact rows, bottom search and isolated sort
   assert.ok(root.indexOf('this.marketListBody()') < root.indexOf('PinnedSearchBar('));
   assert.match(root, /placeholder: '搜索风格市场…'/);
   assert.match(root, /加载更多/);
+  assert.match(root, /onClick\(\(\) => Nav\.back\(\)\)/);
+  assert.match(read('components/AppShell.ets'), /Nav\.isSecondary\(this\.route\) && this\.route !== Nav\.MARKET/, 'market owns its single inline back toolbar');
   assert.match(root, /marketCategories\(\)/);
   const card = read('components/library/MarketStyleCard.ets');
   assert.match(card, /minHeight: 92/);

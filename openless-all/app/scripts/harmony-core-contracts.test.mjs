@@ -101,6 +101,12 @@ function compile(source, globals = {}) {
   assert.deepEqual(calls.at(-1), { command: 'add_vocab', args: { phrase: 'OpenLess', note: '产品名' } });
   await Api.addVocabulary('词条');
   assert.deepEqual(calls.at(-1), { command: 'add_vocab', args: { phrase: '词条', note: '' } });
+  await Api.marketplace('学术', 'new', 100);
+  assert.deepEqual(calls.at(-1), { command: 'marketplace_list', args: { query: '学术', sort: 'new', limit: 100 } });
+  await Api.marketplace('', 'popular', Infinity);
+  assert.equal(calls.at(-1).args.limit, 50);
+  await Api.marketplaceDetail('remote-pack');
+  assert.deepEqual(calls.at(-1), { command: 'marketplace_detail', args: { packId: 'remote-pack' } });
 }
 
 // 2. AudioPlayback strips data URL prefix defensively before Base64 decoding.

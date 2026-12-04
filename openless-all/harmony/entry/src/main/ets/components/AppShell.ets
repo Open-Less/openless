@@ -59,7 +59,7 @@ export struct AppShell {
       Tabs({ barPosition: BarPosition.End }) {
         TabContent() {
           Column() {
-            if (Nav.isSecondary(this.route)) {
+            if (Nav.isSecondary(this.route) && this.route !== Nav.MARKET) {
               Row() {
                 PageBackBar({ label: Nav.label(Nav.backTarget(this.route)), onTap: () => Nav.back() })
               }

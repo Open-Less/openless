@@ -1,6 +1,5 @@
 import {
   CorrectionRuleRow,
-  StyleSummaryCard,
   VocabularyRow
 } from '../components/library/LibraryPresentation';
 import { Fmt } from '../common/Format';
@@ -2275,16 +2274,17 @@ export struct StylePage {
   marketRoot() {
     Column({ space: Space.sm }) {
       Row({ space: 10 }) {
-        Text('风格市场').fontSize(Type.navTitle).fontWeight(FontWeight.Medium).fontColor(Palette.text1()).layoutWeight(1)
         Button({ type: ButtonType.Circle }) {
-          SymbolGlyph(symbolOf('refresh')).fontSize(Size.icon).fontColor([Palette.text1()])
-        }.width(44).height(44).backgroundColor(Palette.card()).accessibilityText('刷新风格市场')
-          .enabled(!this.marketLoading).onClick(() => this.reloadMarket())
+          SymbolGlyph(symbolOf('chevron_left')).fontSize(Size.icon).fontColor([Palette.text1()])
+        }.width(44).height(44).backgroundColor(Palette.card()).accessibilityText('返回')
+          .onClick(() => Nav.back())
+        Text('风格市场').fontSize(Type.navTitle).fontWeight(FontWeight.Medium).fontColor(Palette.text1())
+          .layoutWeight(1).textAlign(TextAlign.Center)
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph(symbolOf('more')).fontSize(Size.icon).fontColor([Palette.text1()])
         }.width(44).height(44).backgroundColor(Palette.card()).accessibilityText('排序、分类与账户')
           .bindMenu(this.marketOptions)
-      }.width('100%')
+      }.width('100%').height(52)
       if (this.loginCode.length > 0) {
         Banner({ title: '在 GitHub 输入授权码', text: this.loginCode, action: '复制',
           onAction: () => { Api.copyText(this.loginCode); } })
@@ -2312,6 +2312,7 @@ export struct StylePage {
   @Builder
   marketOptions() {
     Menu() {
+      MenuItem({ content: '刷新' }).enabled(!this.marketLoading).onClick(() => this.reloadMarket())
       MenuItem({ content: this.marketSort === 'popular' ? '✓ 按热度' : '按热度' }).onClick(() => { this.marketSort = 'popular'; this.reloadMarket(); })
       MenuItem({ content: this.marketSort === 'new' ? '✓ 最新' : '最新' }).onClick(() => { this.marketSort = 'new'; this.reloadMarket(); })
       MenuItemGroup({ header: '分类' }) {

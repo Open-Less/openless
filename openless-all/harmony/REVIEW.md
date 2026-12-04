@@ -1,5 +1,14 @@
 # HarmonyOS mobile alignment — independent review handoff
 
+## Current follow-up: Styles cleanup and native market rewrite
+
+- Removed the redundant normal Styles footer links (create, market, text-model setup). The prototype's empty-state browse/import actions remain. Installed-card sparkles and toolbar pencil/plus now use exact HTML `ic()` outline SVG geometry, generated alongside home icons with native light/dark resources and canonical accent/ink colours. `extract-home-icons.mjs --check` verifies all seven assets against the actual prototype registry.
+- Market now renders compact 92vp rows: title, one-line description, author/download metadata and a 74×32 获取/已安装/使用中 pill, without a placeholder leading icon or permanent login/sort footnote. A native 48vp bottom search bar retains 300ms debounce, with generation checks for older replies. Pull refresh/retry and a native sort/category/account menu preserve real functionality; categories derive from returned tags, not invented server options.
+- The actual Core list contract supports query/sort/limit, **not cursor or offset**. Load-more increases the bounded prefix limit 50→100→150 (maximum 500), deduplicates IDs, and stops when the server returns fewer items or cannot grow the prefix. Refresh resets the limit. No unsupported pagination fields or fake records are sent.
+- Detail now calls the real `marketplace_detail` adapter and displays the returned prompt, with loading/error/retry and bounded native scrolling. Late detail responses and replies after leaving market are discarded. Installation remains through Core; installed/active badges derive from the refreshed local pack snapshot, while market list identity, selected ID and search text remain unchanged. Duplicate installation guards and existing GitHub device flow/like actions remain wired.
+- Validation: **116/116 Harmony tests passed**, full-source official lint **0 errors / 102 warnings**, icon generation check, IPC audit and whitespace checks passed. Added market UI/controller tests for real limit parameters, caps/dedup, debounce/out-of-order reads, tag filtering, install-origin matching, local-only post-install refresh and stale detail reads. No protected IME geometry/gesture/security files changed, and no AttributeModifier animation calls introduced.
+
+
 ## Current follow-up: clean Dock and final mobile Styles layout
 
 Read the final `.nav2-capsule`, `.nav2-indicator`, `.nav2-tab`, `.style-card` and `renderNav2StylesBody` definitions. The intended Dock selection is a neutral 14% fill, not an elevated/shadowed selection surface. The outer glass platter retains its existing material, but the selection thumb now has zero shadow, tab/FAB system pressed overlays are disabled, and native pressed-state scale leaves opacity unchanged. Scale proportions match the prototype: tabs 0.93×0.90, FAB 0.92×0.90. No `instance.animation()` is called.
