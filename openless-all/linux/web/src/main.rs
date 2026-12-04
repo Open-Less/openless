@@ -832,6 +832,7 @@ fn finish_retranscription(
                 .apply_history_retranscription(
                     &entry.id,
                     result.text.clone(),
+                    result.channel,
                     &result.asr,
                     elapsed_ms,
                 )
