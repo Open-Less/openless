@@ -120,8 +120,10 @@ pub(super) fn watch_login(host: Arc<crate::Host>) {
     use openless_linux_host::session_lifecycle as login;
     // Do not publish recording readiness before the initial login1 snapshot.
     // An absent bus releases this startup fence without failing the host.
-    let headless=host.headless;
-    if !headless { login::fence_capture(true); }
+    let headless = host.headless;
+    if !headless {
+        login::fence_capture(true);
+    }
     let (ready, initial) = std::sync::mpsc::sync_channel(1);
     let started = std::thread::Builder::new()
         .name("openless-login1".into())

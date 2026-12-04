@@ -1,8 +1,8 @@
 //! Explicit RemoteDesktop Portal v2 keyboard sessions. Cached status never
 //! authorizes, restores or polls the portal. Data-plane calls pin a unique
 //! owner and require a live, non-sensitive AT-SPI text/caret proof.
+use crate::commit_epoch::{CommitEpoch, Ticket};
 use dbus::blocking::SyncConnection;
-use crate::commit_epoch::{CommitEpoch,Ticket};
 use futures_util::{future::BoxFuture, StreamExt};
 use oo7::ashpd::desktop::{
     remote_desktop::{DeviceType, RemoteDesktop},
@@ -33,30 +33,91 @@ struct Live {
     stop: tokio::sync::Notify,
     stored: AtomicBool,
 }
-struct GrantState<T> { live:Option<T>,error:bool,forgetting:usize }
-struct GrantProtocol<T> { state:Mutex<GrantState<T>>,gate:Arc<CommitEpoch> }
+struct GrantState<T> {
+    live: Option<T>,
+    error: bool,
+    forgetting: usize,
+}
+struct GrantProtocol<T> {
+    state: Mutex<GrantState<T>>,
+    gate: Arc<CommitEpoch>,
+}
 impl<T> GrantProtocol<T> {
-    fn new()->Self{Self{state:Mutex::new(GrantState{live:None,error:false,forgetting:0}),gate:CommitEpoch::new()}}
-    fn begin(&self)->Result<Ticket,BackendError>{let state=self.state.lock().unwrap();if state.forgetting!=0{return Err(failure(BackendErrorCode::Busy));}Ok(self.gate.ticket())}
-    fn revoke(&self,forget:bool)->Option<T>{let mut state=self.state.lock().unwrap();if forget{state.forgetting+=1;}self.gate.invalidate();state.live.take()}
-    fn publish(&self,ticket:&Ticket,live:T,write:impl FnOnce(),remove:impl FnOnce())->Result<(),BackendError>{
-        self.gate.serialized(||{
-            if !ticket.current(){return Err(failure(BackendErrorCode::Cancelled));}
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(GrantState {
+                live: None,
+                error: false,
+                forgetting: 0,
+            }),
+            gate: CommitEpoch::new(),
+        }
+    }
+    fn begin(&self) -> Result<Ticket, BackendError> {
+        let state = self.state.lock().unwrap();
+        if state.forgetting != 0 {
+            return Err(failure(BackendErrorCode::Busy));
+        }
+        Ok(self.gate.ticket())
+    }
+    fn revoke(&self, forget: bool) -> Option<T> {
+        let mut state = self.state.lock().unwrap();
+        if forget {
+            state.forgetting += 1;
+        }
+        self.gate.invalidate();
+        state.live.take()
+    }
+    fn publish(
+        &self,
+        ticket: &Ticket,
+        live: T,
+        write: impl FnOnce(),
+        remove: impl FnOnce(),
+    ) -> Result<(), BackendError> {
+        self.gate.serialized(|| {
+            if !ticket.current() {
+                return Err(failure(BackendErrorCode::Cancelled));
+            }
             write();
-            let mut state=self.state.lock().unwrap();
-            if !ticket.current()||state.forgetting!=0{drop(state);remove();return Err(failure(BackendErrorCode::Cancelled));}
-            state.live=Some(live);state.error=false;Ok(())
+            let mut state = self.state.lock().unwrap();
+            if !ticket.current() || state.forgetting != 0 {
+                drop(state);
+                remove();
+                return Err(failure(BackendErrorCode::Cancelled));
+            }
+            state.live = Some(live);
+            state.error = false;
+            Ok(())
         })
     }
-    fn finish_forget<R>(&self,remove:impl FnOnce()->R)->R{
-        let result=self.gate.serialized(remove);
-        self.state.lock().unwrap().forgetting-=1;result
+    fn finish_forget<R>(&self, remove: impl FnOnce() -> R) -> R {
+        let result = self.gate.serialized(remove);
+        self.state.lock().unwrap().forgetting -= 1;
+        result
     }
 }
-fn protocol()->&'static GrantProtocol<Arc<Live>>{static STATE:OnceLock<GrantProtocol<Arc<Live>>>=OnceLock::new();STATE.get_or_init(GrantProtocol::new)}
-fn state()->&'static Mutex<GrantState<Arc<Live>>>{&protocol().state}
-impl Drop for Live {fn drop(&mut self){self.alive.store(false,Ordering::Release);self.stop.notify_one();let session=self.session.clone();crate::sandbox_secret::runtime().spawn(async move{let _=session.close().await;});}}
-struct Prepared { live:Arc<Live>,token:Option<SecretValue> }
+fn protocol() -> &'static GrantProtocol<Arc<Live>> {
+    static STATE: OnceLock<GrantProtocol<Arc<Live>>> = OnceLock::new();
+    STATE.get_or_init(GrantProtocol::new)
+}
+fn state() -> &'static Mutex<GrantState<Arc<Live>>> {
+    &protocol().state
+}
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Release);
+        self.stop.notify_one();
+        let session = self.session.clone();
+        crate::sandbox_secret::runtime().spawn(async move {
+            let _ = session.close().await;
+        });
+    }
+}
+struct Prepared {
+    live: Arc<Live>,
+    token: Option<SecretValue>,
+}
 static AUTHORIZING: AtomicBool = AtomicBool::new(false);
 
 fn failure(code: BackendErrorCode) -> BackendError {
@@ -109,7 +170,7 @@ pub fn enable() -> Result<Value, BackendError> {
         return Err(failure(BackendErrorCode::Busy));
     }
     let _auth = Auth;
-    let ticket=protocol().begin()?;
+    let ticket = protocol().begin()?;
     let result=crate::sandbox_secret::runtime().block_on(async{
         tokio::select! {
             biased;
@@ -119,13 +180,24 @@ pub fn enable() -> Result<Value, BackendError> {
     });
     match result {
         Ok(prepared) => {
-            let live=prepared.live;let published=live.clone();
-            protocol().publish(&ticket,published,||{
-                let stored=prepared.token.is_some_and(|secret|crate::credentials::write_remote_grant(secret).is_ok());
-                live.stored.store(stored,Ordering::Release);
-            },||{let _=crate::credentials::remove_remote_grant();})?;
+            let live = prepared.live;
+            let published = live.clone();
+            protocol().publish(
+                &ticket,
+                published,
+                || {
+                    let stored = prepared.token.is_some_and(|secret| {
+                        crate::credentials::write_remote_grant(secret).is_ok()
+                    });
+                    live.stored.store(stored, Ordering::Release);
+                },
+                || {
+                    let _ = crate::credentials::remove_remote_grant();
+                },
+            )?;
             monitor(live);
-            drop(_auth);Ok(status())
+            drop(_auth);
+            Ok(status())
         }
         Err(error) => {
             state().lock().unwrap().error = true;
@@ -192,20 +264,26 @@ async fn authorize() -> Result<Prepared, BackendError> {
     }
     // Preparation never writes the vault. Token IO and session publication
     // share the synchronous serial commit barrier with forget/revocation.
-    let token=response.restore_token().filter(|token|valid_token(token)).map(SecretValue::new);
+    let token = response
+        .restore_token()
+        .filter(|token| valid_token(token))
+        .map(SecretValue::new);
     let path = serde_json::to_value(session)
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
         .ok_or_else(|| failure(BackendErrorCode::Internal))?;
-    Ok(Prepared { token,live:Arc::new(Live {
-        session: Arc::new(pending.0.take().unwrap()),
-        path,
-        owner: pinned,
-        connection,
-        alive: AtomicBool::new(true),
-        stop: Default::default(),
-        stored: AtomicBool::new(false),
-    })})
+    Ok(Prepared {
+        token,
+        live: Arc::new(Live {
+            session: Arc::new(pending.0.take().unwrap()),
+            path,
+            owner: pinned,
+            connection,
+            alive: AtomicBool::new(true),
+            stop: Default::default(),
+            stored: AtomicBool::new(false),
+        }),
+    })
 }
 fn monitor(live: Arc<Live>) {
     let weak = Arc::downgrade(&live);
@@ -267,9 +345,12 @@ fn monitor(live: Arc<Live>) {
         let _ = live.session.close().await;
     });
 }
-fn retire(live:Option<Arc<Live>>){if let Some(live)=live{
-    live.alive.store(false,Ordering::Release);live.stop.notify_one();
-}}
+fn retire(live: Option<Arc<Live>>) {
+    if let Some(live) = live {
+        live.alive.store(false, Ordering::Release);
+        live.stop.notify_one();
+    }
+}
 pub fn suspend() {
     if let Some(live) = protocol().revoke(false) {
         live.alive.store(false, Ordering::Release);
@@ -430,33 +511,94 @@ impl TextInsertionSession for KeyboardSession {
 mod tests {
     use super::*;
     #[test]
-    fn late_authorization_cannot_publish_after_suspend(){
-        let protocol=GrantProtocol::<u8>::new();let ticket=protocol.begin().unwrap();protocol.revoke(false);
-        assert!(protocol.publish(&ticket,7,||panic!("revoked preparation must not write a token"),||{}).is_err());
+    fn late_authorization_cannot_publish_after_suspend() {
+        let protocol = GrantProtocol::<u8>::new();
+        let ticket = protocol.begin().unwrap();
+        protocol.revoke(false);
+        assert!(protocol
+            .publish(
+                &ticket,
+                7,
+                || panic!("revoked preparation must not write a token"),
+                || {}
+            )
+            .is_err());
         assert!(protocol.state.lock().unwrap().live.is_none());
     }
     #[test]
-    fn forget_drains_paused_token_write_and_prevents_resurrection(){
+    fn forget_drains_paused_token_write_and_prevents_resurrection() {
         use std::sync::mpsc;
-        let protocol=Arc::new(GrantProtocol::<u8>::new());let ticket=protocol.begin().unwrap();let cancelled=ticket.clone();
-        let vault=Arc::new(Mutex::new(None));let (entered,ready)=mpsc::channel();let (release,paused)=mpsc::channel();
-        let writer_protocol=protocol.clone();let writer_vault=vault.clone();let rollback=vault.clone();
-        let writer=std::thread::spawn(move||writer_protocol.publish(&ticket,1,||{entered.send(()).unwrap();paused.recv().unwrap();*writer_vault.lock().unwrap()=Some("late-token");},||{*rollback.lock().unwrap()=None;}));
-        ready.recv_timeout(Duration::from_secs(1)).unwrap();protocol.revoke(true);
-        assert!(!cancelled.current());assert!(protocol.begin().is_err());
-        let (done,finished)=mpsc::channel();let delete_protocol=protocol.clone();let deleted=vault.clone();
-        let delete=std::thread::spawn(move||delete_protocol.finish_forget(||{*deleted.lock().unwrap()=None;done.send(()).unwrap();}));
+        let protocol = Arc::new(GrantProtocol::<u8>::new());
+        let ticket = protocol.begin().unwrap();
+        let cancelled = ticket.clone();
+        let vault = Arc::new(Mutex::new(None));
+        let (entered, ready) = mpsc::channel();
+        let (release, paused) = mpsc::channel();
+        let writer_protocol = protocol.clone();
+        let writer_vault = vault.clone();
+        let rollback = vault.clone();
+        let writer = std::thread::spawn(move || {
+            writer_protocol.publish(
+                &ticket,
+                1,
+                || {
+                    entered.send(()).unwrap();
+                    paused.recv().unwrap();
+                    *writer_vault.lock().unwrap() = Some("late-token");
+                },
+                || {
+                    *rollback.lock().unwrap() = None;
+                },
+            )
+        });
+        ready.recv_timeout(Duration::from_secs(1)).unwrap();
+        protocol.revoke(true);
+        assert!(!cancelled.current());
+        assert!(protocol.begin().is_err());
+        let (done, finished) = mpsc::channel();
+        let delete_protocol = protocol.clone();
+        let deleted = vault.clone();
+        let delete = std::thread::spawn(move || {
+            delete_protocol.finish_forget(|| {
+                *deleted.lock().unwrap() = None;
+                done.send(()).unwrap();
+            })
+        });
         assert!(finished.recv_timeout(Duration::from_millis(30)).is_err());
-        release.send(()).unwrap();assert!(writer.join().unwrap().is_err());finished.recv_timeout(Duration::from_secs(1)).unwrap();delete.join().unwrap();
-        assert!(vault.lock().unwrap().is_none());assert!(protocol.state.lock().unwrap().live.is_none());
-        let fresh=protocol.begin().unwrap();protocol.publish(&fresh,2,||{},||{}).unwrap();assert_eq!(protocol.state.lock().unwrap().live,Some(2));
+        release.send(()).unwrap();
+        assert!(writer.join().unwrap().is_err());
+        finished.recv_timeout(Duration::from_secs(1)).unwrap();
+        delete.join().unwrap();
+        assert!(vault.lock().unwrap().is_none());
+        assert!(protocol.state.lock().unwrap().live.is_none());
+        let fresh = protocol.begin().unwrap();
+        protocol.publish(&fresh, 2, || {}, || {}).unwrap();
+        assert_eq!(protocol.state.lock().unwrap().live, Some(2));
     }
     #[test]
-    fn revocation_between_final_validation_and_publication_is_ordered(){
+    fn revocation_between_final_validation_and_publication_is_ordered() {
         use std::sync::mpsc;
-        let protocol=Arc::new(GrantProtocol::<u8>::new());let ticket=protocol.begin().unwrap();let (entered,ready)=mpsc::channel();let (release,paused)=mpsc::channel();
-        let worker=protocol.clone();let thread=std::thread::spawn(move||worker.publish(&ticket,9,||{entered.send(()).unwrap();paused.recv().unwrap();},||{}));
-        ready.recv_timeout(Duration::from_secs(1)).unwrap();assert!(protocol.revoke(false).is_none());release.send(()).unwrap();assert!(thread.join().unwrap().is_err());assert!(protocol.state.lock().unwrap().live.is_none());
+        let protocol = Arc::new(GrantProtocol::<u8>::new());
+        let ticket = protocol.begin().unwrap();
+        let (entered, ready) = mpsc::channel();
+        let (release, paused) = mpsc::channel();
+        let worker = protocol.clone();
+        let thread = std::thread::spawn(move || {
+            worker.publish(
+                &ticket,
+                9,
+                || {
+                    entered.send(()).unwrap();
+                    paused.recv().unwrap();
+                },
+                || {},
+            )
+        });
+        ready.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(protocol.revoke(false).is_none());
+        release.send(()).unwrap();
+        assert!(thread.join().unwrap().is_err());
+        assert!(protocol.state.lock().unwrap().live.is_none());
     }
     #[test]
     fn unicode_keyboard_is_not_evdev_or_control_sequence_injection() {

@@ -29,7 +29,10 @@ impl CaptureFence {
             }
         });
     }
-    fn admit(&mut self, stop: &Arc<AtomicBool>) -> Result<CaptureGuard, openless_core::BackendError> {
+    fn admit(
+        &mut self,
+        stop: &Arc<AtomicBool>,
+    ) -> Result<CaptureGuard, openless_core::BackendError> {
         if self.blocked {
             return Err(openless_core::BackendError::new(
                 openless_core::BackendErrorCode::InvalidState,
@@ -37,27 +40,56 @@ impl CaptureFence {
             ));
         }
         self.streams.retain(|stream| stream.strong_count() > 0);
-        let state=Arc::new(CaptureState{stop:stop.clone(),closed:Mutex::new(false),wake:std::sync::Condvar::new()});
+        let state = Arc::new(CaptureState {
+            stop: stop.clone(),
+            closed: Mutex::new(false),
+            wake: std::sync::Condvar::new(),
+        });
         self.streams.push(Arc::downgrade(&state));
         Ok(CaptureGuard(state))
     }
 }
-struct CaptureState { stop:Arc<AtomicBool>,closed:Mutex<bool>,wake:std::sync::Condvar }
+struct CaptureState {
+    stop: Arc<AtomicBool>,
+    closed: Mutex<bool>,
+    wake: std::sync::Condvar,
+}
 /// Must live on the native stream-owning thread, not merely the controller.
 #[must_use = "hold this guard on the native stream-owning thread until streams are closed"]
 pub(crate) struct CaptureGuard(Arc<CaptureState>);
-impl Drop for CaptureGuard {fn drop(&mut self){*self.0.closed.lock().unwrap()=true;self.0.wake.notify_all();}}
-fn wait_closed(streams:Vec<Arc<CaptureState>>,budget:Duration)->bool{
-    let deadline=std::time::Instant::now()+budget;
-    for stream in streams{
-        let closed=stream.closed.lock().unwrap();
-        let (closed,_)=stream.wake.wait_timeout_while(closed,deadline.saturating_duration_since(std::time::Instant::now()),|closed|!*closed).unwrap();
-        if !*closed{return false;}
-    }true
+impl Drop for CaptureGuard {
+    fn drop(&mut self) {
+        *self.0.closed.lock().unwrap() = true;
+        self.0.wake.notify_all();
+    }
 }
-pub fn wait_for_capture_close(budget:Duration)->bool{
-    let streams=CAPTURE.lock().unwrap().streams.iter().filter_map(Weak::upgrade).collect();
-    wait_closed(streams,budget)
+fn wait_closed(streams: Vec<Arc<CaptureState>>, budget: Duration) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    for stream in streams {
+        let closed = stream.closed.lock().unwrap();
+        let (closed, _) = stream
+            .wake
+            .wait_timeout_while(
+                closed,
+                deadline.saturating_duration_since(std::time::Instant::now()),
+                |closed| !*closed,
+            )
+            .unwrap();
+        if !*closed {
+            return false;
+        }
+    }
+    true
+}
+pub fn wait_for_capture_close(budget: Duration) -> bool {
+    let streams = CAPTURE
+        .lock()
+        .unwrap()
+        .streams
+        .iter()
+        .filter_map(Weak::upgrade)
+        .collect();
+    wait_closed(streams, budget)
 }
 static CAPTURE: Mutex<CaptureFence> = Mutex::new(CaptureFence {
     blocked: false,
@@ -71,7 +103,9 @@ pub fn fence_capture(blocked: bool) {
     CAPTURE.lock().unwrap().set_blocked(blocked);
 }
 /// Atomically admit a stream or reject it while the login session is unsafe.
-pub(crate) fn admit_capture(stop: &Arc<AtomicBool>) -> Result<CaptureGuard, openless_core::BackendError> {
+pub(crate) fn admit_capture(
+    stop: &Arc<AtomicBool>,
+) -> Result<CaptureGuard, openless_core::BackendError> {
     CAPTURE.lock().unwrap().admit(stop)
 }
 
@@ -139,8 +173,14 @@ impl SessionState {
 
 /// Runs on a dedicated thread. Initial session lookup uses the process PID, not
 /// the currently active user (which could be someone else after a switch).
-pub fn watch(notify:impl FnMut(SessionEvent),stop:Arc<AtomicBool>)->Result<(),dbus::Error>{watch_with_sleep_delay(notify,stop,false)}
-pub fn watch_with_sleep_delay(mut notify:impl FnMut(SessionEvent),stop:Arc<AtomicBool>,desktop:bool)->Result<(),dbus::Error>{
+pub fn watch(notify: impl FnMut(SessionEvent), stop: Arc<AtomicBool>) -> Result<(), dbus::Error> {
+    watch_with_sleep_delay(notify, stop, false)
+}
+pub fn watch_with_sleep_delay(
+    mut notify: impl FnMut(SessionEvent),
+    stop: Arc<AtomicBool>,
+    desktop: bool,
+) -> Result<(), dbus::Error> {
     let mut bound = false;
     let mut unavailable_sent = false;
     let mut lost = false;
@@ -151,7 +191,8 @@ pub fn watch_with_sleep_delay(mut notify:impl FnMut(SessionEvent),stop:Arc<Atomi
                 lost = false;
                 notify(event);
             },
-            stop.clone(),desktop,
+            stop.clone(),
+            desktop,
         );
         if stop.load(Ordering::Acquire) {
             break;
@@ -183,7 +224,11 @@ pub fn watch_with_sleep_delay(mut notify:impl FnMut(SessionEvent),stop:Arc<Atomi
 fn owner_changed(name: &str, old: &str, new: &str, owner: &str) -> bool {
     name == "org.freedesktop.login1" && old == owner && new != owner
 }
-fn watch_once(mut notify:impl FnMut(SessionEvent),stop:Arc<AtomicBool>,desktop:bool)->Result<(),dbus::Error>{
+fn watch_once(
+    mut notify: impl FnMut(SessionEvent),
+    stop: Arc<AtomicBool>,
+    desktop: bool,
+) -> Result<(), dbus::Error> {
     let connection = SyncConnection::new_system()?;
     let timeout = Duration::from_secs(2);
     let bus = connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", timeout);
@@ -235,8 +280,14 @@ fn watch_once(mut notify:impl FnMut(SessionEvent),stop:Arc<AtomicBool>,desktop:b
             "login1 session belongs to a different user",
         ));
     }
-    let mut delay=desktop.then(||sleep_delay::SleepDelay::new(&connection,&owner));
-    let mut publish=|event|{if let Some(delay)=delay.as_mut(){delay.event(event,&connection,&owner,&mut notify);}else{notify(event);}};
+    let mut delay = desktop.then(|| sleep_delay::SleepDelay::new(&connection, &owner));
+    let mut publish = |event| {
+        if let Some(delay) = delay.as_mut() {
+            delay.event(event, &connection, &owner, &mut notify);
+        } else {
+            notify(event);
+        }
+    };
     let sink = Arc::new(Mutex::new(Vec::<SessionEvent>::new()));
     let sleep_sink = sink.clone();
     connection.add_match(
@@ -378,7 +429,7 @@ mod tests {
         ));
         let stop = Arc::new(AtomicBool::new(false));
         let mut gate = CaptureFence::default();
-        let _capture=gate.admit(&stop).unwrap();
+        let _capture = gate.admit(&stop).unwrap();
         gate.set_blocked(true);
         gate.set_blocked(false);
         assert!(stop.load(Ordering::Acquire));
@@ -389,13 +440,13 @@ mod tests {
         // policy underneath other recorder tests.
         let stop = Arc::new(AtomicBool::new(false));
         let mut gate = CaptureFence::default();
-        let _capture=gate.admit(&stop).unwrap();
+        let _capture = gate.admit(&stop).unwrap();
         gate.set_blocked(true);
         assert!(stop.load(Ordering::Acquire));
         let next = Arc::new(AtomicBool::new(false));
         assert!(gate.admit(&next).is_err());
         gate.set_blocked(false);
-        let _next=gate.admit(&next).unwrap();
+        let _next = gate.admit(&next).unwrap();
         assert!(!next.load(Ordering::Acquire));
         assert!(
             stop.load(Ordering::Acquire),

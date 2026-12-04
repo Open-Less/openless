@@ -81,8 +81,9 @@
   the normal user-controlled desktop lifecycle. Tests never restart the user's
   IME or install the compiled addon.
 - login1 owner/session rebind is implemented and tested on an isolated D-Bus.
-  A sleep delay inhibitor is still follow-up work. No automatic microphone
-  restart occurs. See `compat-recovery.md` for the P0/P1 compatibility work.
+  Desktop sleep delay inhibition and native close acknowledgements are now
+  implemented; no automatic microphone restart occurs. See
+  `p1-concurrency-safety.md` for deadlines, revocation and commit barriers.
 - AT-SPI replacement/undo still depends on the target toolkit exposing a live,
   editable accessible field. There is no Ctrl+A/Ctrl+Z fallback.
 

@@ -1444,21 +1444,15 @@ pub fn run_cli(args: &[String]) -> i32 {
                 eprintln!("Backend did not return a sessionId");
                 return 1;
             };
-            eprint!("\r[OpenLess] Recording... Press Enter/Space to finish, Esc/Ctrl+C to cancel ");
-            let _ = std::io::stderr().flush();
+            // Recording presentation belongs to `ctl events --json` consumers.
+            // This command owns input/control only, not a terminal indicator.
             let should_finish = wait_for_terminal_finish();
-            eprint!("\r\x1b[2K");
-            let _ = std::io::stderr().flush();
             if !should_finish {
                 let _ = send_ctl(json!({ "cmd": "cancel", "sessionId": session_id }));
                 return 130;
             }
-            eprint!("[OpenLess] Transcribing...");
-            let _ = std::io::stderr().flush();
             let reply =
                 send_ctl(json!({ "cmd": "dictate_finish", "sessionId": session_id, "copy": copy }));
-            eprint!("\r\x1b[2K");
-            let _ = std::io::stderr().flush();
             match reply {
                 Ok(value) if value["ok"] == true => {
                     if as_json {

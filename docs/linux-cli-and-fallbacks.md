@@ -111,7 +111,7 @@ recording does not start unless `--no-cues` was explicitly selected. The existin
 native CPAL audio path is reused. `--manual` selects the old interactive path;
 TTY detection defaults to quiet mode when stdin is a terminal and neither DISPLAY
 nor WAYLAND_DISPLAY is set. Generated shell/editor bindings explicitly use
-`--tty`. The management dashboard below is a separate, explicitly opened view.
+`--tty`. Recording presentation is supplied only by an external event consumer.
 
 Client disconnect cancels its owned session. Five seconds without capture
 progress cancels as an audio fault, not silence; a thirty-minute session deadline
@@ -125,8 +125,8 @@ paste. Fully verified automatic tmux delivery remains follow-up work.
 
 **OpenLess does not ship built-in terminal recording-indicator UI.** Quiet terminal
 capture remains quiet; users may build an indicator in their own shell, tmux status
-line, bar or notification service using this opt-in stream. The separately opened
-management TUI is not an automatic terminal recording indicator.
+line, bar or notification service using this opt-in stream. There is no built-in
+recording dashboard or transient recording/transcribing redraw.
 
 ```sh
 openless ctl events --json
