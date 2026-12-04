@@ -25,6 +25,13 @@ use openless_macos_lib::hotkey;
 
 use openless_macos_lib::combo_hotkey;
 
+// The monitor only needs the host profile; the production module is crate-private.
+mod build_identity {
+    pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
+        openless_core::PlatformProfile::macos(false)
+    }
+}
+
 #[allow(dead_code)]
 #[path = "../src/side_aware_combo.rs"]
 mod side_aware_combo;

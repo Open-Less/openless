@@ -29,6 +29,12 @@ mod ask_window {
         pub fn keyboard_edge(_: u16, _: bool, _: bool, _: bool) -> Disposition { Disposition::Stock }
     }
 }
+// The harness links production hotkey code; mirror its host profile here.
+mod build_identity {
+    pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
+        openless_core::PlatformProfile::windows()
+    }
+}
 #[path = "../src/combo_events.rs"]
 mod combo_hotkey;
 #[path = "../src/hotkey.rs"]

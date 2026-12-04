@@ -31,6 +31,13 @@ mod hotkey;
 #[path = "../src/combo_events.rs"]
 mod combo_hotkey;
 
+// The monitor only needs the host profile; the production module is crate-private.
+mod build_identity {
+    pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
+        openless_core::PlatformProfile::windows()
+    }
+}
+
 #[allow(dead_code)]
 #[path = "../src/side_aware_combo.rs"]
 mod side_aware_combo;
