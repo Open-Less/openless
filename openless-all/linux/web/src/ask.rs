@@ -169,6 +169,7 @@ pub(super) struct AskHost {
     backend: Arc<OpenLessBackend>,
     pub(super) desktop: Arc<desktop::Desktop>,
     text_access: Arc<openless_linux_host::TextAccess>,
+    revoking: std::sync::atomic::AtomicUsize,
 }
 impl AskHost {
     pub fn new(
@@ -203,6 +204,7 @@ impl AskHost {
                 directory.join(entry_settings::AskEntrySettingsStore::FILE_NAME),
             )),
             permission_path,
+            revoking: std::sync::atomic::AtomicUsize::new(0),
             desktop: desktop::Desktop::new(backend.clone(), runtime),
             text_access,
             backend,
@@ -211,6 +213,13 @@ impl AskHost {
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Arc<ask::AskEvent>> {
         self.service.subscribe()
     }
+    pub fn revoke_fast(&self) {
+        self.revoking.fetch_add(1,std::sync::atomic::Ordering::AcqRel);
+        self.fence.revoke();
+        self.desktop.session(None);
+        self.service.cancel_active_turns();
+    }
+    pub fn finish_revoke(&self){self.revoke();self.revoking.fetch_sub(1,std::sync::atomic::Ordering::AcqRel);}
     pub fn revoke(&self) {
         let _gate = self.gate.lock().unwrap();
         self.clear();
@@ -264,6 +273,7 @@ impl AskHost {
         }
     }
     pub fn show(self: &Arc<Self>, auto: bool, capture: bool) -> Result<(), BackendError> {
+        if self.revoking.load(std::sync::atomic::Ordering::Acquire)!=0{return Err(error(BackendErrorCode::Busy,"Ask lifecycle cleanup is pending"));}
         let id = self.open(false)?;
         let _gate = self.gate.lock().unwrap();
         self.require(id)?;
@@ -299,6 +309,7 @@ impl AskHost {
         if openless_linux_host::session_lifecycle::capture_blocked() {
             return Err(error(BackendErrorCode::InvalidState, "askSessionChanged"));
         }
+        if self.revoking.load(std::sync::atomic::Ordering::Acquire)!=0{return Err(error(BackendErrorCode::Busy,"Ask lifecycle cleanup is pending"));}
         let runtime = host
             .runtime
             .as_ref()

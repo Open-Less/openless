@@ -6,7 +6,7 @@ use openless_core::{BackendError,BackendErrorCode,SecretValue};
 use std::sync::{Arc,Mutex,OnceLock,atomic::{AtomicU64,Ordering}};
 use std::time::Duration;
 #[derive(Default)]
-struct State { vault:Option<(Ticket,Arc<oo7::file::Keyring>)>,opening:Option<u64> }
+struct State { vault:Option<(Ticket,Arc<oo7::file::Keyring>)>,opening:Option<u64>,locking:usize }
 struct Sandbox { state:Mutex<State>,gate:Arc<CommitEpoch> }
 impl Sandbox {
     fn new()->Self{Self{state:Mutex::new(State::default()),gate:CommitEpoch::new()}}
@@ -14,10 +14,9 @@ impl Sandbox {
     fn snapshot(&self)->Result<(Ticket,Arc<oo7::file::Keyring>),BackendError>{
         self.state.lock().unwrap().vault.clone().filter(|(ticket,_)|ticket.current()).ok_or_else(denied)
     }
-    fn lock(&self){
-        self.gate.invalidate();
-        self.gate.serialized(||{self.state.lock().unwrap().vault=None;});
-    }
+    fn begin_lock(&self){let mut state=self.state.lock().unwrap();state.locking+=1;self.gate.invalidate();}
+    fn finish_lock(&self){self.gate.serialized(||{let mut state=self.state.lock().unwrap();state.vault=None;state.locking-=1;});}
+    fn lock(&self){self.begin_lock();self.finish_lock();}
     fn finish_read<T>(&self,ticket:&Ticket,value:Result<T,BackendError>)->Result<T,BackendError>{self.gate.commit(ticket,||value).map_err(|_|denied())?}
     fn mutate<T>(&self,ticket:&Ticket,write:impl FnOnce()->Result<T,BackendError>)->Result<T,BackendError>{self.gate.commit(ticket,write).map_err(|_|denied())?}
 }
@@ -26,6 +25,12 @@ pub(crate) fn runtime()->&'static tokio::runtime::Runtime{static RUNTIME:OnceLoc
 pub fn sandboxed()->bool{std::path::Path::new("/.flatpak-info").is_file()}
 pub fn ready()->bool{sandbox().ready()}
 pub fn lock(){sandbox().lock();crate::linux_access::invalidate_status();}
+/// Immediate revocation followed by a movable drain; lifecycle observers queue
+/// the drain off-thread instead of waiting for secure-storage IO.
+pub struct LockDrain { pending:bool }
+impl LockDrain {pub fn finish(mut self){self.finish_inner();}fn finish_inner(&mut self){if self.pending{self.pending=false;sandbox().finish_lock();crate::linux_access::invalidate_status();}}}
+impl Drop for LockDrain {fn drop(&mut self){self.finish_inner();}}
+pub fn begin_lock()->LockDrain{sandbox().begin_lock();LockDrain{pending:true}}
 fn denied()->BackendError{BackendError::new(BackendErrorCode::Persistence,"Sandbox credential operation was locked or revoked; no secret result was returned. Unlock explicitly and retry").retryable(true)}
 fn storage_error()->BackendError{BackendError::new(BackendErrorCode::Persistence,"Encrypted sandbox credential storage failed; existing credentials were not replaced with an empty vault").retryable(true)}
 struct Opening<'a>{store:&'a Sandbox,id:u64}
@@ -35,6 +40,7 @@ pub fn unlock(timeout:Duration)->Result<(),BackendError>{
     let store=sandbox();let ticket=store.gate.ticket();let id=NEXT.fetch_add(1,Ordering::AcqRel);
     {
         let mut state=store.state.lock().unwrap();
+        if state.locking!=0{return Err(BackendError::new(BackendErrorCode::Busy,"Sandbox credential lock barrier is draining"));}
         if state.vault.as_ref().is_some_and(|(ticket,_)|ticket.current()){return Ok(());}
         if state.opening.is_some(){return Err(BackendError::new(BackendErrorCode::Busy,"Secret Portal authorization is already pending"));}
         state.opening=Some(id);

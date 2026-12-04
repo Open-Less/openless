@@ -132,7 +132,7 @@ fn isolated_owner_rebind_child() {
     ));
     assert!(!state.apply(initial));
     let old_capture = Arc::new(AtomicBool::new(false));
-    admit_capture(&old_capture).unwrap();
+    let _old_native=admit_capture(&old_capture).unwrap();
     // The former owner stays connected and serves methods. NameOwnerChanged,
     // rather than a disconnected proxy, must invalidate this generation.
     first
@@ -181,7 +181,7 @@ fn isolated_owner_rebind_child() {
     assert!(!capture_blocked());
     assert!(old_capture.load(Ordering::Acquire));
     let new_capture = Arc::new(AtomicBool::new(false));
-    admit_capture(&new_capture).unwrap();
+    let _new_native=admit_capture(&new_capture).unwrap();
     assert!(!new_capture.load(Ordering::Acquire));
     stop.store(true, Ordering::Release);
     watcher.join().unwrap();

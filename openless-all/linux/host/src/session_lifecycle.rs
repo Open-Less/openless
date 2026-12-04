@@ -3,6 +3,7 @@
 use dbus::blocking::{stdintf::org_freedesktop_dbus::Properties, SyncConnection};
 #[cfg(test)]
 mod bus_tests;
+mod sleep_delay;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex, Weak,
@@ -137,10 +138,8 @@ impl SessionState {
 
 /// Runs on a dedicated thread. Initial session lookup uses the process PID, not
 /// the currently active user (which could be someone else after a switch).
-pub fn watch(
-    mut notify: impl FnMut(SessionEvent),
-    stop: Arc<AtomicBool>,
-) -> Result<(), dbus::Error> {
+pub fn watch(notify:impl FnMut(SessionEvent),stop:Arc<AtomicBool>)->Result<(),dbus::Error>{watch_with_sleep_delay(notify,stop,false)}
+pub fn watch_with_sleep_delay(mut notify:impl FnMut(SessionEvent),stop:Arc<AtomicBool>,desktop:bool)->Result<(),dbus::Error>{
     let mut bound = false;
     let mut unavailable_sent = false;
     let mut lost = false;
@@ -151,7 +150,7 @@ pub fn watch(
                 lost = false;
                 notify(event);
             },
-            stop.clone(),
+            stop.clone(),desktop,
         );
         if stop.load(Ordering::Acquire) {
             break;
@@ -183,10 +182,7 @@ pub fn watch(
 fn owner_changed(name: &str, old: &str, new: &str, owner: &str) -> bool {
     name == "org.freedesktop.login1" && old == owner && new != owner
 }
-fn watch_once(
-    mut notify: impl FnMut(SessionEvent),
-    stop: Arc<AtomicBool>,
-) -> Result<(), dbus::Error> {
+fn watch_once(mut notify:impl FnMut(SessionEvent),stop:Arc<AtomicBool>,desktop:bool)->Result<(),dbus::Error>{
     let connection = SyncConnection::new_system()?;
     let timeout = Duration::from_secs(2);
     let bus = connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", timeout);
@@ -238,6 +234,8 @@ fn watch_once(
             "login1 session belongs to a different user",
         ));
     }
+    let mut delay=desktop.then(||sleep_delay::SleepDelay::new(&connection,&owner));
+    let mut publish=|event|{if let Some(delay)=delay.as_mut(){delay.event(event,&connection,&owner,&mut notify);}else{notify(event);}};
     let sink = Arc::new(Mutex::new(Vec::<SessionEvent>::new()));
     let sleep_sink = sink.clone();
     connection.add_match(
@@ -305,14 +303,14 @@ fn watch_once(
                     return Err(dbus::Error::new_failed("login1 owner changed"));
                 }
                 if initial {
-                    notify(SessionEvent::Rebound {
+                    publish(SessionEvent::Rebound {
                         sleeping,
                         locked,
                         active,
                     });
                     initial = false;
                 } else {
-                    notify(SessionEvent::Snapshot {
+                    publish(SessionEvent::Snapshot {
                         sleeping,
                         locked,
                         active,
@@ -328,7 +326,7 @@ fn watch_once(
             return Err(dbus::Error::new_failed("login1 owner changed"));
         }
         for event in sink.lock().unwrap().drain(..) {
-            notify(event);
+            publish(event);
         }
     }
     Ok(())
@@ -379,7 +377,7 @@ mod tests {
         ));
         let stop = Arc::new(AtomicBool::new(false));
         let mut gate = CaptureFence::default();
-        gate.admit(&stop).unwrap();
+        let _capture=gate.admit(&stop).unwrap();
         gate.set_blocked(true);
         gate.set_blocked(false);
         assert!(stop.load(Ordering::Acquire));
@@ -390,13 +388,13 @@ mod tests {
         // policy underneath other recorder tests.
         let stop = Arc::new(AtomicBool::new(false));
         let mut gate = CaptureFence::default();
-        gate.admit(&stop).unwrap();
+        let _capture=gate.admit(&stop).unwrap();
         gate.set_blocked(true);
         assert!(stop.load(Ordering::Acquire));
         let next = Arc::new(AtomicBool::new(false));
         assert!(gate.admit(&next).is_err());
         gate.set_blocked(false);
-        gate.admit(&next).unwrap();
+        let _next=gate.admit(&next).unwrap();
         assert!(!next.load(Ordering::Acquire));
         assert!(
             stop.load(Ordering::Acquire),
