@@ -58,7 +58,7 @@ class FloatingMainDock(context: Context, labels: DockLabels, onDestination: (Mai
         entries.forEach { entry ->
             val icon = DockIcon(entry, isFab, theme.text)
             val button = NativeDockItem(context, icon, isFab).apply {
-                background = ripple(Color.TRANSPARENT, context.dp(24f), null, theme.accent)
+                background = null // HTML .nav2-tab is transparent: no Android ripple/dark press overlay.
                 stateListAnimator = null; elevation = 0f; translationZ = 0f
                 setOnClickListener {
                     if (!isEnabled || !dockEnabled || !isShown) return@setOnClickListener
@@ -176,11 +176,14 @@ class FloatingMainDock(context: Context, labels: DockLabels, onDestination: (Mai
             item.button.setTextColor(tint); item.icon.tint(tint)
         }
     }
-    private fun updateLensColor() { lensPaint.color = if (Color.red(theme.canvas) < 64) 0x44787880 else 0x24787880 }
+    private fun updateLensColor() {
+        // The single HTML --dock-sel layer, not a second press shadow.
+        lensPaint.color = if (Color.red(theme.canvas) < 64) 0x24ffffff else 0x24787880
+    }
     fun updateTheme(theme: MainUiTheme) {
         if (this.theme == theme) return
         this.theme = theme; shell = dockGlass(context, theme, heightPx / 2f)
-        items.forEach { it.button.background = ripple(Color.TRANSPARENT, context.dp(24f), null, theme.accent) }
+        items.forEach { it.button.background = null }
         updateLensColor(); updateButtons(); invalidate()
     }
     fun bindLabels(labels: DockLabels) { copy = labels; updateButtons() }

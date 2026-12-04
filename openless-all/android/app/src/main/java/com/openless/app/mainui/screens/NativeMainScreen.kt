@@ -39,6 +39,9 @@ class NativeMainScreen(
     private val accountFlow: NativeAccountFlow? = null,
     private val settingsHomeState: NativeSettingsHomeState = NativeSettingsHomeState(),
     private val vocabularyState: NativeVocabularyState = NativeVocabularyState(),
+    private val styleLibraryState: NativeStyleLibraryState = NativeStyleLibraryState(),
+    private val onImportStyle: () -> Unit = {},
+    private val openStyleMarket: () -> Unit = {},
     private val onChromeChanged: () -> Unit = {},
     private val marketState: NativeMarketState = NativeMarketState(),
     private val openStyleDetail: (NativeMarketPack) -> Unit = {},
@@ -57,6 +60,16 @@ class NativeMainScreen(
     val navigationBar = android.widget.FrameLayout(activity)
     val bottomBar = android.widget.FrameLayout(activity)
     private var vocabularyView: NativeVocabularyView? = null
+    private var styleLibraryView: NativeStyleLibraryView? = null
+    private var installedDetailWasOpen = styleLibraryState.detailId != null
+    val hasInstalledStyleDetail get() = styleLibraryView?.showingDetail == true
+    fun closeInstalledStyleDetail() = styleLibraryView?.closeDetail() == true
+    fun invalidateStyles() { if (!disposed) styleLibraryView?.refresh() }
+    fun importStyle(uri: android.net.Uri): Boolean {
+        val view = styleLibraryView ?: return false
+        if (view.busy) return false
+        view.importArchive(uri); return true
+    }
     val isSelectingVocabulary get() = destination == MainDestination.VOCABULARY && vocabularyState.selecting
     fun exitVocabularySelection() = vocabularyView?.exitSelection() == true
     fun invalidateVocabulary() { if (!disposed) vocabularyView?.invalidateData() }
@@ -70,17 +83,19 @@ class NativeMainScreen(
     private fun bindNavigation(focusSearch: Boolean = false) {
         navigationBar.removeAllViews()
         val route = settingsRoute
-        val secondary = route != null || !MainDockModel.isRoot(destination, section)
-        compactTitle.text = if (isSelectingVocabulary) t("选择词条", "Select phrases") else route?.let { settingsTitle(it.page) } ?: title()
+        val installedDetail = hasInstalledStyleDetail
+        val secondary = route != null || !MainDockModel.isRoot(destination, section) || installedDetail
+        largeTitle?.visibility = if (installedDetail) View.GONE else View.VISIBLE
+        compactTitle.text = if (installedDetail) styleLibraryView?.title else if (isSelectingVocabulary) t("选择词条", "Select phrases") else route?.let { settingsTitle(it.page) } ?: title()
         if (destination == MainDestination.VOCABULARY) largeTitle?.text = compactTitle.text
         compactTitle.gravity = if (destination == MainDestination.OVERVIEW) android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL else android.view.Gravity.CENTER
         navigationBar.addView(compactTitle, android.widget.FrameLayout.LayoutParams(-1, -1).apply {
             marginStart = activity.dp(if (destination == MainDestination.OVERVIEW) 16 else 64)
-            marginEnd = activity.dp(if (destination == MainDestination.VOCABULARY) 132 else 64)
+            marginEnd = activity.dp(if (destination == MainDestination.VOCABULARY || (destination == MainDestination.STYLE && section == StyleSection.MY_STYLES && !installedDetail)) 132 else 64)
         })
         if (secondary) navigationBar.addView(MainUiViews.action(activity, "‹", theme, false) {
             if (!isBusy && !hasModal) {
-                if (route != null) openSettingsPage(route.parent) else onBack()
+                if (installedDetail) closeInstalledStyleDetail() else if (route != null) openSettingsPage(route.parent) else onBack()
             }
         }.apply {
             textSize = 28f
@@ -107,6 +122,19 @@ class NativeMainScreen(
                 button("+", t("添加词条", "Add phrase"), 74) { vocabularyEditor(null) }
                 button("···", t("更多", "More vocabulary actions"), 16) { vocabularyView?.showMore(navigationBar) }
             }
+        }
+        if (destination == MainDestination.STYLE && section == StyleSection.MY_STYLES) {
+            fun styleButton(label: String, description: String, end: Int, supported: Boolean = true, action: () -> Unit) {
+                navigationBar.addView(MainUiViews.action(activity, label, theme, false) { if (!isBusy && !hasModal) action() }.apply {
+                    contentDescription = description; background = dockGlass(activity, theme); setPadding(0, 0, 0, 0)
+                    isEnabled = supported && !isBusy
+                }, android.widget.FrameLayout.LayoutParams(activity.dp(48), activity.dp(48), android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL).apply { marginEnd = activity.dp(end) })
+            }
+            if (!installedDetail) {
+                val editing = styleLibraryView?.editing == true
+                styleButton(if (editing) "×" else "✎", if (editing) t("完成编辑", "Finish editing styles") else t("编辑风格", "Edit styles"), if (editing) 16 else 74) { styleLibraryView?.toggleEditing() }
+                if (!editing) styleButton("+", t("导入风格包", "Import style pack"), 16, "import_native_style_pack" in capabilities.commands) { styleLibraryView?.requestImport() }
+            } else if (styleLibraryView?.contentOpen == true) styleButton("⧉", t("复制内容", "Copy content"), 16) { styleLibraryView?.copyContent() }
         }
         if (destination == MainDestination.SETTINGS && route == null) {
             if (settingsHomeState.searchOpen) {
@@ -140,7 +168,7 @@ class NativeMainScreen(
         }
         fun progress() {
             val p = (scroll.scrollY / activity.dp(36f)).coerceIn(0f, 1f)
-            compactTitle.alpha = if (destination == MainDestination.OVERVIEW) 1f else if (destination == MainDestination.SETTINGS && settingsRoute == null && settingsHomeState.searchOpen) 0f else p
+            compactTitle.alpha = if (destination == MainDestination.OVERVIEW || hasInstalledStyleDetail) 1f else if (destination == MainDestination.SETTINGS && settingsRoute == null && settingsHomeState.searchOpen) 0f else p
             largeTitle?.alpha = 1f - p
             val topColor = if (destination == MainDestination.VOCABULARY) (theme.canvas and 0x00ffffff) or ((p * 255).toInt() shl 24) else theme.canvas
             navigationBar.background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
@@ -170,8 +198,8 @@ class NativeMainScreen(
     private var marketView: NativeStyleMarketView? = null
     var historyItemsShown: Int = 0
         private set
-    val hasModal: Boolean get() = dialog != null || vocabularyView?.hasModal == true || accountView?.hasModal == true || channelForm?.hasModal == true || localModelsView?.hasModal == true || shizukuView?.hasModal == true
-    val isBusy: Boolean get() = mutationBusy || vocabularyView?.busy == true || accountView?.busy == true || channelForm?.busy == true || localModelsView?.busy == true || shizukuView?.busy == true || speechView?.busy == true
+    val hasModal: Boolean get() = dialog != null || styleLibraryView?.hasModal == true || vocabularyView?.hasModal == true || accountView?.hasModal == true || channelForm?.hasModal == true || localModelsView?.hasModal == true || shizukuView?.hasModal == true
+    val isBusy: Boolean get() = mutationBusy || styleLibraryView?.busy == true || vocabularyView?.busy == true || accountView?.busy == true || channelForm?.busy == true || localModelsView?.busy == true || shizukuView?.busy == true || speechView?.busy == true
     val hasLiveRecording: Boolean get() = recordingCard?.hasLiveRecording == true
     fun bindRecordingPermission(granted: Boolean, pending: Boolean = false, message: String = "") {
         recordingCard?.bindPermission(granted, pending, message)
@@ -221,6 +249,7 @@ class NativeMainScreen(
     fun dispose() {
         disposed = true
         vocabularyView?.close(); vocabularyView = null
+        styleLibraryView?.close(); styleLibraryView = null
         inputView?.close(); inputView = null
         shizukuView?.close(); shizukuView = null
         scope.close()
@@ -277,6 +306,7 @@ class NativeMainScreen(
         // Reject results from previous retries, not only results from previous routes.
         viewEpoch++
         vocabularyView?.close(); vocabularyView = null
+        styleLibraryView?.close(); styleLibraryView = null
         bottomBar.removeAllViews()
         mutationUncertain = false
         pendingReads = 0
@@ -596,35 +626,21 @@ class NativeMainScreen(
             unavailable("此分区尚未在当前宿主开放，现有数据不会被清除。", "This section is still being migrated on this host. Existing data is not cleared.")
             return
         }
-        load("list_style_packs", decode = NativeScreenData::styles) { page ->
-            pageSummary(page.total, page.items.size)
-            val rows = page.items
-            marketState.installed = rows
-            if (rows.isEmpty()) line(t("暂无风格包", "No style packs"))
-            rows.forEach { item ->
-                val state = when {
-                    item.active -> t("使用中", "In use")
-                    item.enabled -> t("已启用", "Enabled")
-                    else -> t("已停用", "Disabled")
-                }
-                val choose = if (!item.active && "activate_native_style" in capabilities.commands) ({
-                    confirmStyle(t("使用此风格？", "Use this style?"), item.description, "activate_native_style", item.id)
-                }) else null
-                card(item.name, "${item.description} · $state", choose)
-            }
+        styleLibraryView = NativeStyleLibraryView(activity, gateway, capabilities, theme, styleLibraryState,
+            market = openStyleMarket, importFile = onImportStyle, onChanged = ::styleChromeChanged).also {
+            content.addView(it, LinearLayout.LayoutParams(-1, -2))
         }
+        styleChromeChanged()
     }
-    private fun confirmStyle(title: String, description: String, command: String, id: String) {
-        val status = MainUiViews.text(activity, "", 14f, theme.secondaryText)
-        val supported = command in capabilities.commands
-        val dialog = NativeSheetDialog.Builder(activity, theme).setTitle(title).setMessage(description).setView(status)
-            .setNegativeButton(t("关闭", "Close"), null).apply {
-                if (supported) setPositiveButton(if (command == "activate_native_style") t("使用", "Use") else t("安装", "Install"), null)
-            }.create()
-        showDialog(dialog)
-        if (supported) dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
-            mutate(dialog, status, command, JSONObject().put("id", id), { check(it is JSONObject && it.optString("id").isNotBlank()); true })
+    private fun styleChromeChanged() {
+        if (disposed) return
+        val open = hasInstalledStyleDetail
+        if (open != installedDetailWasOpen) {
+            if (open) { styleLibraryState.rootScroll = scroll.scrollY; scroll.scrollTo(0, 0) }
+            else restoreScroll(styleLibraryState.rootScroll)
+            installedDetailWasOpen = open
         }
+        bindNavigation(); onChromeChanged()
     }
     private fun editTheme(snapshot: NativeSettingsSnapshot) {
         if (disposed || hasModal || mutationBusy) return

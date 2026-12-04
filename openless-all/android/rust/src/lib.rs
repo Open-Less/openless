@@ -284,6 +284,12 @@ const SUPPORTED: &[&str] = &[
     "get_native_marketplace_detail",
     "install_native_marketplace_pack",
     "activate_native_style",
+    "get_native_styles_snapshot",
+    "get_native_style_detail",
+    "set_native_style_enabled",
+    "reset_native_style_pack",
+    "remove_native_style_pack",
+    "import_native_style_pack",
 ];
 fn port_status() -> Value {
     let mut status = host_metadata();
@@ -804,6 +810,37 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             let _preferences = host.preferences_command_gate.lock().map_err(|_| "Preference gate unavailable")?;
             json!(b.activate_style_pack(required(&args,"id")?).map_err(|e|e.to_string())?)
         }
+        "get_native_styles_snapshot" => {
+            let _preferences = host.preferences_command_gate.lock().map_err(|_| "Preference gate unavailable")?;
+            json!(b.list_style_packs(&b.get_preferences().active_style_pack_id).map_err(|e| e.to_string())?)
+        }
+        "get_native_style_detail" => {
+            let _preferences = host.preferences_command_gate.lock().map_err(|_| "Preference gate unavailable")?;
+            let mut pack = b.get_style_pack(required(&args, "id")?).map_err(|e| e.to_string())?;
+            pack.active = b.get_preferences().active_style_pack_id == pack.id;
+            json!(pack)
+        }
+        "set_native_style_enabled" | "reset_native_style_pack" | "remove_native_style_pack" => {
+            let _preferences = host.preferences_command_gate.lock().map_err(|_| "Preference gate unavailable")?;
+            let id = required(&args, "id")?;
+            match command {
+                "set_native_style_enabled" => { b.set_style_pack_enabled(id, args["enabled"].as_bool().ok_or("Expected enabled boolean")?).map_err(|e| e.to_string())?; }
+                "reset_native_style_pack" => { b.reset_builtin_style_pack(id).map_err(|e| e.to_string())?; }
+                _ => { b.remove_style_pack(id).map_err(|e| e.to_string())?; }
+            }
+            json!(b.list_style_packs(&b.get_preferences().active_style_pack_id).map_err(|e| e.to_string())?)
+        }
+        "import_native_style_pack" => {
+            use base64::Engine;
+            const MAX_ZIP: usize = 4 * 1024 * 1024;
+            let encoded = required(&args, "archiveBase64")?;
+            if encoded.len() > 4 * ((MAX_ZIP + 2) / 3) { return Err("Style archive exceeds 4 MiB".into()); }
+            let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| "Invalid archive encoding")?;
+            if bytes.is_empty() || bytes.len() > MAX_ZIP { return Err("Invalid style archive size".into()); }
+            let _preferences = host.preferences_command_gate.lock().map_err(|_| "Preference gate unavailable")?;
+            let pack = b.import_style_pack_bytes(&bytes).map_err(|e| e.to_string())?;
+            json!({"pack":pack,"styles":b.list_style_packs(&b.get_preferences().active_style_pack_id).map_err(|e| e.to_string())?})
+        }
         "record_channel_test" => {
             let latency = if args["latencyMs"].is_null() {
                 None
@@ -1195,6 +1232,40 @@ mod tests {
             .unwrap()
             .contains("implemented"));
         assert_eq!(port_status()["voiceEdit"], "unsupported");
+    }
+    #[test]
+    fn native_styles_use_core_snapshots_and_preserve_disable_restore_and_archive_validation() {
+        use base64::Engine;
+        let host = preferences_fixture("style-library");
+        let snapshot = || dispatch(&host, "get_native_styles_snapshot", json!({})).unwrap();
+        let initial = snapshot();
+        let id = initial.as_array().unwrap().iter().find(|p| p["id"] != "builtin.raw").unwrap()["id"].as_str().unwrap().to_owned();
+        assert!(dispatch(&host, "get_native_style_detail", json!({"id":id})).unwrap()["examples"].is_array());
+        dispatch(&host, "activate_native_style", json!({"id":id})).unwrap();
+        let disabled = dispatch(&host, "set_native_style_enabled", json!({"id":id,"enabled":false})).unwrap();
+        let pack = disabled.as_array().unwrap().iter().find(|p| p["id"] == id).unwrap();
+        assert_eq!(pack["enabled"], false); assert_eq!(pack["active"], false);
+        assert!(disabled.as_array().unwrap().iter().any(|p| p["active"] == true && p["enabled"] == true));
+        dispatch(&host, "set_native_style_enabled", json!({"id":id,"enabled":true})).unwrap();
+        dispatch(&host, "activate_native_style", json!({"id":id})).unwrap();
+        assert_eq!(dispatch(&host, "get_native_style_detail", json!({"id":id})).unwrap()["active"], true);
+        assert!(dispatch(&host, "set_native_style_enabled", json!({"id":id,"enabled":"false"})).is_err());
+        assert!(dispatch(&host, "remove_native_style_pack", json!({"id":"builtin.raw"})).is_err());
+        dispatch(&host, "reset_native_style_pack", json!({"id":id})).unwrap();
+        let before = snapshot();
+        for bytes in [b"not a zip".as_slice(), b"PK\x03\x04".as_slice()] {
+            assert!(dispatch(&host, "import_native_style_pack", json!({"archiveBase64":base64::engine::general_purpose::STANDARD.encode(bytes)})).is_err());
+        }
+        assert_eq!(snapshot(), before);
+        let archive = host.backend.export_style_pack_bytes(&id).unwrap();
+        let imported = dispatch(&host, "import_native_style_pack", json!({"archiveBase64":base64::engine::general_purpose::STANDARD.encode(archive)})).unwrap();
+        let imported_id = imported["pack"]["id"].as_str().unwrap();
+        assert_eq!(imported["pack"]["kind"], "imported");
+        assert!(dispatch(&host, "reset_native_style_pack", json!({"id":imported_id})).is_err());
+        dispatch(&host, "remove_native_style_pack", json!({"id":imported_id})).unwrap();
+        assert_eq!(snapshot().as_array().unwrap().len(), before.as_array().unwrap().len());
+        assert_eq!(host_metadata()["readyForDistribution"], false);
+        close_preferences_fixture(host);
     }
     #[test]
     fn unknown_commands_are_not_success() {

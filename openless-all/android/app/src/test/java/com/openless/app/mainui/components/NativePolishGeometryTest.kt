@@ -121,6 +121,23 @@ class NativePolishGeometryTest {
             assertNull(ReflectionHelpers.getField<android.animation.ValueAnimator?>(dock, "lens"))
         }
     }
+    @Test fun dockTabsHaveNoRippleOrPressShadowAndUseOnlyTheHtmlSelectionTint() {
+        Robolectric.buildActivity(Activity::class.java).setup().visible().use { owner ->
+            val a = owner.get()
+            val dock = FloatingMainDock(a, DockLabels("Home", "History", "Words", "Settings", "Style", "My styles", "Market", "Translate"), {}, {})
+            a.setContentView(FrameLayout(a).apply { addView(dock, FrameLayout.LayoutParams(360, 56)) })
+            layout(dock, 360)
+            fun buttons() = (0 until dock.childCount).flatMap { side ->
+                val row = dock.getChildAt(side) as LinearLayout
+                (0 until row.childCount).map { row.getChildAt(it) }
+            }
+            buttons().forEach { assertNull(it.background); assertNull(it.stateListAnimator); assertEquals(0f, it.elevation) }
+            assertEquals(0x24787880, ReflectionHelpers.getField<android.graphics.Paint>(dock, "lensPaint").color)
+            dock.updateTheme(MainUiTheme.dark()); dock.bind(MainDestination.SETTINGS)
+            buttons().forEach { it.isPressed = true; assertNull(it.background); assertEquals(0f, it.translationZ) }
+            assertEquals(0x24ffffff, ReflectionHelpers.getField<android.graphics.Paint>(dock, "lensPaint").color)
+        }
+    }
     @Test fun wordEditorAndDestructiveSheetHaveDistinctPrototypeLayouts() {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val a = owner.get(); val theme = MainUiTheme.light()

@@ -74,6 +74,14 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private var screenRouteKey: String? = null
     private var settingsRoute: NativeSettingsRoute? = null
     private val vocabularyState by lazy { androidx.lifecycle.ViewModelProvider(this)[NativeVocabularyState::class.java] }
+    private val styleLibraryState by lazy { androidx.lifecycle.ViewModelProvider(this)[NativeStyleLibraryState::class.java] }
+    private var pendingStyleImport: android.net.Uri? = null
+    private val styleImport = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            pendingStyleImport = uri
+            if (screen?.importStyle(uri) == true) pendingStyleImport = null
+        }
+    }
     private val settingsHomeState by lazy { androidx.lifecycle.ViewModelProvider(this)[NativeSettingsHomeState::class.java] }
     private var themeMode = "system"
     private val currentTheme get() = MainUiTheme.appearance(this, themeMode)
@@ -100,7 +108,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private val scrollPositions = mutableMapOf<String, Int>()
     private val backStack = ArrayDeque<String>()
     private val refresh = Runnable {
-        if (active && destination != MainDestination.VOCABULARY && detailId == null && styleDetailId == null && settingsRoute == null && noticeDialog == null && screen?.hasModal != true && screen?.isBusy != true && screen?.hasLiveRecording != true && screen?.isSelectingVocabulary != true && capabilities != null && !(destination == MainDestination.SETTINGS && settingsHomeState.searchOpen)) showRoute(false)
+        if (active && destination != MainDestination.VOCABULARY && !(destination == MainDestination.STYLE && section == StyleSection.MY_STYLES) && detailId == null && styleDetailId == null && settingsRoute == null && noticeDialog == null && screen?.hasModal != true && screen?.isBusy != true && screen?.hasLiveRecording != true && screen?.isSelectingVocabulary != true && capabilities != null && !(destination == MainDestination.SETTINGS && settingsHomeState.searchOpen)) showRoute(false)
     }
     private fun t(zh: String, en: String) = copy.text(zh, en)
     private fun routeKey() = destination.name + ":" + section.name + (settingsRoute?.let { ":${it.page}:${it.channelId.orEmpty()}:${it.ancestors.joinToString(",") { page -> page.name }}" } ?: "")
@@ -136,6 +144,14 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         detailScroll = savedInstanceState?.getInt("main.historyDetailScroll", 0)?.coerceAtLeast(0) ?: 0
         styleDetailId = savedInstanceState?.getString("main.styleDetailId")
         sourceClearance = savedInstanceState?.getInt("main.sourceClearance", 0)?.coerceAtLeast(0) ?: 0
+        if (savedInstanceState != null) {
+            styleLibraryState.detailId = savedInstanceState.getString("main.installedStyleId")
+            styleLibraryState.contentOpen = savedInstanceState.getBoolean("main.styleContent", false)
+            styleLibraryState.segment = savedInstanceState.getInt("main.styleSegment", 0).coerceIn(0, 1)
+            styleLibraryState.editing = savedInstanceState.getBoolean("main.stylesEditing", false)
+            styleLibraryState.rootScroll = savedInstanceState.getInt("main.styleRootScroll", 0).coerceAtLeast(0)
+            pendingStyleImport = savedInstanceState.getString("main.styleImport")?.let(android.net.Uri::parse)
+        }
         if (savedInstanceState == null) readEntryIntent(intent)
         val theme = currentTheme
         root = FrameLayout(this).apply { setBackgroundColor(theme.canvas) }
@@ -143,7 +159,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         edgeBack = com.openless.app.mainui.navigation.NativeEdgeBackGesture(body, allowed = {
             active && capabilities != null && !keyboardVisible && !modalVisible && noticeDialog == null &&
                 !historyDeleting && historyDeleteDialog == null && screen?.isBusy != true && screen?.hasModal != true &&
-                styleDetailView?.busy != true && (detailId != null || styleDetailId != null || settingsRoute != null || !MainDockModel.isRoot(destination, section))
+                styleDetailView?.busy != true && (detailId != null || styleDetailId != null || screen?.hasInstalledStyleDetail == true || settingsRoute != null || !MainDockModel.isRoot(destination, section))
         }, pop = { onBackPressedDispatcher.onBackPressed() })
         root.addView(body, FrameLayout.LayoutParams(-1, -1))
         dockScrim = NativeBottomChrome(this, theme)
@@ -183,6 +199,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                 // Dialog windows handle their own Back first. Busy dialogs are explicitly non-cancellable.
                 if (screen?.isBusy == true || screen?.hasModal == true) return
                 if (historyDeleting || historyDeleteDialog?.isShowing == true || styleDetailView?.busy == true) return
+                if (screen?.closeInstalledStyleDetail() == true) return
                 if (screen?.exitVocabularySelection() == true) return
                 if (screen?.closeSettingsSearch() == true) return
                 if (styleDetailId != null) { closeStyleDetail(); return }
@@ -290,6 +307,12 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         outState.putInt("main.sourceClearance", sourceClearance)
         // Persist identity, not potentially megabytes of transcript text in the Binder Bundle.
         outState.putString("main.styleDetailId", styleDetailId)
+        outState.putString("main.installedStyleId", styleLibraryState.detailId)
+        outState.putBoolean("main.styleContent", styleLibraryState.contentOpen)
+        outState.putInt("main.styleSegment", styleLibraryState.segment)
+        outState.putBoolean("main.stylesEditing", styleLibraryState.editing)
+        outState.putInt("main.styleRootScroll", styleLibraryState.rootScroll)
+        outState.putString("main.styleImport", pendingStyleImport?.toString())
         outState.putString("main.historyDetailId", detailId)
         outState.putInt("main.historyDetailScroll", detailScroll)
         outState.putStringArrayList("main.stack", ArrayList(backStack))
@@ -413,7 +436,10 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             navigate = { navigate(it) }, openHistoryDetail = ::openHistoryDetail,
             restoredHistoryItems = historyItemsToRestore,
             settingsRoute = settingsRoute, openSettingsPage = ::openSettingsPage, accountFlow = accountFlow,
-            settingsHomeState = settingsHomeState, vocabularyState = vocabularyState,
+            settingsHomeState = settingsHomeState, vocabularyState = vocabularyState, styleLibraryState = styleLibraryState,
+            onImportStyle = { runCatching { styleImport.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }
+                .onFailure { NativeToast.show(this, t("无法打开文件选择器", "Could not open file picker"), currentTheme) } },
+            openStyleMarket = { navigate(MainDestination.STYLE, StyleSection.MARKETPLACE) },
             onChromeChanged = { updateDock() },
             marketState = marketState, openStyleDetail = ::openStyleDetail,
             theme = currentTheme, onThemeChanged = { mode -> setThemeMode(mode); showRoute(false) },
@@ -448,6 +474,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         val position = if (resetScroll) 0 else scrollPositions[routeKey()] ?: 0
         next.restoreScroll(position)
         next.bindRecordingPermission(microphoneGranted(), microphoneRequestPending)
+        pendingStyleImport?.let { uri -> if (next.importStyle(uri)) pendingStyleImport = null }
         updateRecordingVisibility()
     }
     private fun openHistoryDetail(record: NativeHistoryRecord) {
@@ -633,7 +660,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private fun updateDock() {
         if (!::dock.isInitialized) return
         dock.bind(destination, section, enabled = capabilities != null && !modalVisible && detailId == null && styleDetailId == null)
-        val visible = capabilities != null && !keyboardVisible && !modalVisible && detailId == null && styleDetailId == null && settingsRoute == null && MainDockModel.isRoot(destination, section) && screen?.isSelectingVocabulary != true && screen?.hasModal != true
+        val visible = capabilities != null && !keyboardVisible && !modalVisible && detailId == null && styleDetailId == null && settingsRoute == null && MainDockModel.isRoot(destination, section) && screen?.isSelectingVocabulary != true && screen?.hasInstalledStyleDetail != true && screen?.hasModal != true
         dock.setDockVisible(visible)
         dockScrim.visibility = if (visible) View.VISIBLE else View.GONE
         updateClearance()
@@ -663,6 +690,10 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         if (destination == MainDestination.STYLE && section == StyleSection.MARKETPLACE) return
         if (destination == MainDestination.VOCABULARY) {
             screen?.invalidateVocabulary()
+            return
+        }
+        if (destination == MainDestination.STYLE && section == StyleSection.MY_STYLES) {
+            screen?.invalidateStyles()
             return
         }
         // Events are invalidation hints only; do not parse large JSON or assume recording ownership on main.

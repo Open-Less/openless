@@ -80,6 +80,8 @@ class UiFixtureGateway : NativeUiGateway {
     var translationWritable = true
     var marketInstalled = false
     var failStyleList = false
+    var nativeStylePorts = false
+    var styleDeleted = false
     var failActivationAck = false
     var legacyModels = JSONArray()
     var duringVocabularyRead: (() -> Unit)? = null
@@ -143,6 +145,13 @@ class UiFixtureGateway : NativeUiGateway {
                 if (marketInstalled) put(JSONObject().put("id", "installed-fixture").put("originPackId", "fixture-market").put("name", "Actual market pack")
                     .put("description", "Market description").put("enabled", true).put("active", marketActive))
             }
+            "get_native_styles_snapshot" -> nativeStyleSnapshot()
+            "get_native_style_detail" -> nativeStyleSnapshot().let { packs ->
+                (0 until packs.length()).map { packs.getJSONObject(it) }.single { it.getString("id") == args.getString("id") }
+            }
+            "set_native_style_enabled" -> { styleEnabled = args.getBoolean("enabled"); if (!styleEnabled) styleActive = false; nativeStyleSnapshot() }
+            "remove_native_style_pack" -> { check(args.getString("id") == "style1"); styleDeleted = true; styleActive = false; nativeStyleSnapshot() }
+            "reset_native_style_pack" -> nativeStyleSnapshot()
             "get_settings_snapshot" -> JSONObject().put("revision", revision).put("preferences", preferences)
             "update_setting_fields" -> {
                 mutationArguments.add(args)
@@ -226,6 +235,13 @@ class UiFixtureGateway : NativeUiGateway {
             .put("createdAt", "2026-11-28T00:00:00Z").put("rawTranscript", "Original $index")
             .put("finalText", "Record $index").put("hasAudioRecording", false)) }
     }
+    private fun nativeStyleSnapshot() = JSONArray().put(JSONObject().put("id", "builtin.raw").put("name", "Raw")
+        .put("description", "No polishing").put("enabled", true).put("active", !styleActive).put("kind", "builtin")
+        .put("version", "1.0").put("baseMode", "raw").put("prompt", "Raw prompt").put("examples", JSONArray())).apply {
+        if (!styleDeleted) put(JSONObject().put("id", "style1").put("name", "Actual style").put("description", "Stored description")
+            .put("enabled", styleEnabled).put("active", styleActive).put("kind", "imported").put("version", "1.2").put("baseMode", "formal")
+            .put("prompt", "Real installed prompt").put("examples", JSONArray().put(JSONObject().put("input", "Real input").put("output", "Real output"))))
+    }
     private fun capabilities() = JSONObject().put("contractVersion", "2.0.0")
         .put("platform", JSONObject().put("supportsInAppDictation", voiceSupported).put("supportsOverlay", false))
         .put("supportedCommands", JSONArray(listOf("get_history_count", "get_activity_stats", "get_history", "list_vocab",
@@ -236,6 +252,7 @@ class UiFixtureGateway : NativeUiGateway {
             (if (batchAPorts) listOf("get_native_channel_fields", "validate_native_channel", "create_channel", "set_credential", "rename_channel",
                 "set_channel_enabled", "reorder_channels", "delete_channel", "get_native_account_status", "cloud_sync_e2ee_status", "list_native_marketplace",
                 "get_native_marketplace_detail", "install_native_marketplace_pack", "activate_native_style", "delete_native_history_entry", "update_native_vocabulary_entry") else emptyList()) +
+            (if (nativeStylePorts) listOf("get_native_styles_snapshot", "get_native_style_detail", "set_native_style_enabled", "reset_native_style_pack", "remove_native_style_pack", "import_native_style_pack", "activate_native_style") else emptyList()) +
             (if (batchBPorts) listOf("get_native_translation_config", "get_native_vocabulary_page") else emptyList()) +
             (if (omniModelPorts) listOf("get_native_omni_status", "set_native_omni_provider", "list_provider_models", "get_native_local_models",
                 "start_native_model_download", "cancel_native_model_download", "cleanup_native_model", "activate_native_model",
@@ -1086,8 +1103,7 @@ class NativeMainActivityTest {
     @Test fun installedMarketStyleCanActivateOfflineAndDisabledLocalStyleCanBeReenabled() {
         host.settingsSupported=true;host.batchAPorts=true;host.marketInstalled=true;host.failMarketDetail=true;host.styleEnabled=false
         val activity=start("style")
-        all(root(activity)).filterIsInstance<MainProductRow>().single{ texts(it).contains("Actual style") }.performClick()
-        latestDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick();settle()
+        all(root(activity)).filterIsInstance<NativeStyleCard>().single { it.contentDescription.toString().startsWith("Actual style,") }.useButton.performClick(); settle()
         assertTrue(host.styleEnabled);assertTrue(host.styleActive)
         assertEquals("style1",host.requests.last{it.first=="activate_native_style"}.second.getString("id"))
         val state=NativeMarketState()
@@ -1455,6 +1471,43 @@ class NativeMainActivityTest {
         assertTrue(host.commands.none { it == "remove_vocab" })
         confirm.getButton(DialogInterface.BUTTON_NEGATIVE).performClick(); settle()
         assertTrue(host.commands.none { it == "remove_vocab" })
+    }
+    @Test fun installedStyleDetailsHideDockCopyRealExamplesAndReturnToTheSameRootCards() {
+        host.nativeStylePorts = true
+        val activity = start("style")
+        val library = all(root(activity)).filterIsInstance<NativeStyleLibraryView>().single()
+        val card = all(library).filterIsInstance<NativeStyleCard>().single { it.contentDescription.toString().startsWith("Actual style,") }
+        assertTrue(all(root(activity)).any { it.contentDescription == "Edit styles" })
+        card.performClick(); settle()
+        assertEquals(View.GONE, dock(activity).visibility)
+        assertTrue(ReflectionHelpers.getField<NativeMainScreen>(activity, "screen").hasInstalledStyleDetail)
+        tapSettingsRow(activity, "Examples")
+        all(root(activity)).single { it.contentDescription == "Copy content" }.performClick(); settle()
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        assertTrue(clipboard.primaryClip!!.getItemAt(0).text.toString().contains("Real output"))
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        assertEquals(View.GONE, dock(activity).visibility)
+        tapSettingsRow(activity, "Use this style")
+        assertTrue(host.styleActive)
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        assertEquals(View.VISIBLE, dock(activity).visibility)
+        assertSame(library, all(root(activity)).filterIsInstance<NativeStyleLibraryView>().single())
+        assertSame(card, all(library).filterIsInstance<NativeStyleCard>().single { it.contentDescription.toString().startsWith("Actual style,") })
+        assertEquals("In use", card.useButton.text.toString())
+        card.performClick(); settle(); controller!!.recreate(); settle()
+        val recreated = controller!!.get()
+        assertEquals(View.GONE, dock(recreated).visibility)
+        recreated.onBackPressedDispatcher.onBackPressed(); settle()
+        assertEquals(View.VISIBLE, dock(recreated).visibility)
+    }
+    @Test fun styleImportHeaderOpensSystemZipPickerWithoutSendingAnImportBeforeSelection() {
+        host.nativeStylePorts = true
+        val activity = start("style")
+        all(root(activity)).single { it.contentDescription == "Import style pack" }.performClick(); settle()
+        val intent = shadowOf(activity).nextStartedActivityForResult.intent
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, intent.action)
+        assertTrue(intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)!!.contains("application/zip"))
+        assertTrue(host.commands.none { it == "import_native_style_pack" })
     }
     @Test fun nativeBackRestoresPreviousDestinationRatherThanFinishingImmediately() {
         val activity = start()

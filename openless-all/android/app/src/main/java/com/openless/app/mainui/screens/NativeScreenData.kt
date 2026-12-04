@@ -19,7 +19,14 @@ data class NativeVocabulary(val id: String, val phrase: String, val note: String
 data class NativeLanguage(val code: String, val name: String)
 data class NativeTranslationConfig(val target: String, val effective: Boolean, val revision: Long,
                                    val writable: Boolean, val catalog: List<NativeLanguage>)
-data class NativeStyle(val id: String, val name: String, val description: String, val enabled: Boolean, val active: Boolean = false, val originPackId: String? = null)
+data class NativeStyle(val id: String, val name: String, val description: String, val enabled: Boolean, val active: Boolean = false, val originPackId: String? = null,
+                       val kind: String = "unknown", val version: String = "", val baseMode: String = "", val author: String = "") {
+    val removable get() = kind == "imported"
+    val builtin get() = kind == "builtin"
+    val raw get() = id == "builtin.raw"
+}
+data class NativeStyleExample(val title: String, val input: String, val output: String)
+data class NativeInstalledStyleDetail(val style: NativeStyle, val prompt: String, val examples: List<NativeStyleExample>)
 data class NativeMarketPack(val id: String, val name: String, val description: String, val author: String,
                             val version: String, val baseMode: String, val tags: List<String>, val downloads: Long?, val likes: Long?)
 data class NativeMarketDetail(val pack: NativeMarketPack, val prompt: String)
@@ -141,9 +148,18 @@ object NativeScreenData {
         return true
     }
     private fun style(o: JSONObject) = NativeStyle(o.getString("id"), o.getString("name"),
-        o.getString("description"), o.getBoolean("enabled"), o.optBoolean("active"), optional(o, "originPackId").takeIf { it.isNotBlank() })
+        o.getString("description"), o.getBoolean("enabled"), o.optBoolean("active"), optional(o, "originPackId").takeIf { it.isNotBlank() },
+        optional(o, "kind").ifBlank { "unknown" }, optional(o, "version"), optional(o, "baseMode"), optional(o, "author"))
     fun styles(value: Any): NativeListPage<NativeStyle> = bounded(value, ::style)
     fun installedStyles(value: Any): List<NativeStyle> = rows(value, ::style)
+    fun installedStyleDetail(value: Any): NativeInstalledStyleDetail {
+        val o = value as JSONObject
+        val examples = o.optJSONArray("examples") ?: JSONArray()
+        return NativeInstalledStyleDetail(style(o), o.optString("prompt"), (0 until examples.length()).map { index ->
+            val e = examples.getJSONObject(index)
+            NativeStyleExample(optional(e, "title"), e.getString("input"), e.getString("output"))
+        })
+    }
     private fun marketPack(o: JSONObject) = NativeMarketPack(o.getString("id"), o.getString("name"),
         optional(o, "description"), optional(o, "authorLogin"), optional(o, "version"), optional(o, "baseMode"),
         o.optJSONArray("tags")?.let { tags -> (0 until minOf(tags.length(), 16)).mapNotNull { tags.optString(it).takeIf(String::isNotBlank) } }.orEmpty(),

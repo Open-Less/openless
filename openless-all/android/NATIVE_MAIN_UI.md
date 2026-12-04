@@ -131,6 +131,12 @@ The [motion follow-up](MOTION_ALIGNMENT.md) replaces deletion-success page reloa
 with acknowledged-ID row exits and component-level read reconciliation, and adds
 340ms damped Dock travel with cancel-safe content press/release feedback.
 
+The [style library follow-up](STYLES_ALIGNMENT.md) replaces summary rows with
+native prototype-aligned cards, edit/detail/content routes and system ZIP import.
+Core remains authoritative for activation, enable/disable, removal and builtin
+restore. Dock tabs are transparent with no Android ripple overlay; only the HTML
+selection tint is drawn above the static shell.
+
 ## Build entry points: legacy unified CI vs standalone native
 
 These are separate projects with the same application ID, not interchangeable

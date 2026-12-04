@@ -50,6 +50,9 @@ All values below are the `value` member of the common envelope. Names not in `ge
 | `set_vocab_enabled` | `{id:string,enabled:boolean}` | `null` only after real Core update |
 | `list_correction_rules` | `{}` | Core `CorrectionRule[]` |
 | `list_style_packs` | `{}` | Core `StylePack[]`, selected with existing prefs active ID |
+| `get_native_styles_snapshot` / `get_native_style_detail` | `{}` / `{id}` | Host-gated Core snapshot / actual prompt, examples and metadata; no placeholder content |
+| `set_native_style_enabled` / `reset_native_style_pack` / `remove_native_style_pack` | `{id, enabled}` / `{id}` | Core-owned enable/disable, builtin restore and imported-pack removal; returns current `StylePack[]` |
+| `import_native_style_pack` | `{archiveBase64}` | Nonempty ZIP <=4 MiB, bounded decode plus full Core archive validation; returns imported pack and current styles; local user-selected file only |
 | `list_channels` | `{kind:"asr"\|"llm"}` | Core `ChannelSummary[]` projected from the existing v2 vault |
 | `list_provider_descriptors` | `{kind:"asr"\|"llm"\|"omni"}` | Core descriptor catalogue; never treat this as the added-channel list |
 | `get_credentials` | `{}` | Core `CredentialsStatus`, configuration facts only, not loaded audio/inference readiness |
