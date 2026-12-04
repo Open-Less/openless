@@ -1,4 +1,12 @@
-//! Platform-neutral IME transactions. Hosts must serialize calls and honor write/ack semantics.
+//! IME transactions for Android InputConnection and HarmonyOS inputSession adapters.
+//! Hosts must serialize calls and honor write/ack semantics. This backend is not for iOS.
+//!
+//! Phase one supports LOCAL composition only: it must not be mirrored into an OS composing
+//! region. A write replaces the entire revalidated document selection with candidate text;
+//! consume_range removes only a prefix of the local buffer after Applied, retaining its suffix.
+//! Android commitText may prefer a composing region over the selection: adapters must ensure
+//! no OS composing region is active, or refuse the write. HarmonyOS must likewise ensure its
+//! inputSession operation replaces exactly the anchor, not an independent composing region.
 //! No text is logged; text-bearing types deliberately do not implement `Debug` or serialization.
 
 use std::collections::HashSet;
@@ -98,6 +106,24 @@ impl Candidate {
     }
 }
 
+/// Opaque reservation captured BEFORE starting local or async candidate computation.
+/// All producers share the same sequence with raw snapshots. A newer reservation supersedes
+/// older requests immediately, even before its result arrives. Never retag late results.
+/// No Clone: a request can be published only once (including rejected results).
+pub struct CandidateRequest {
+    scope: Scope,
+    revision: u64,
+    source: CandidateSource,
+}
+impl CandidateRequest {
+    pub fn scope(&self) -> Scope {
+        self.scope
+    }
+    pub fn candidate_revision(&self) -> u64 {
+        self.revision
+    }
+}
+
 /// A complete immutable rendering/commit mapping. Render this object, not a separate label list.
 #[derive(Clone)]
 pub struct CandidateSnapshot {
@@ -176,6 +202,16 @@ pub struct WriteToken {
     pub session_id: SessionId,
     pub transaction_id: u64,
     pub attempt: u64,
+}
+
+/// Host attestation after ALL operations for the unknown write have stopped and drained.
+/// ReadBack means actual document/selection was reread and local composition rebased;
+/// UserConfirmed means the user explicitly resolved the ambiguous result and local buffer.
+/// A timeout or a late callback alone is neither evidence nor proof of quiescence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryEvidence {
+    DrainedAndReadBack,
+    DrainedAndUserConfirmed,
 }
 
 /// No Clone: one returned action authorizes one host attempt, never automatic replay.
@@ -340,7 +376,10 @@ impl ImeTransaction {
 
     /// Refresh on every input, backspace, cursor/selection move and surrounding-text change.
     /// `before` and `after` must be read only after checking `policy().permits(Context)`.
-    /// Empty context is allowed for raw/local input. Old anchors and suggestions die immediately.
+    /// `composition` is a local buffer, never an OS composing region. `selection` is the
+    /// entire document replacement range, unrelated to the prefix consumed from that buffer.
+    /// Empty context is allowed for raw/local input. Even rejected refreshes revoke old locks,
+    /// requests and pending commits; in-flight/unknown writes keep only their barrier.
     pub fn refresh(
         &mut self,
         selection: Range<usize>,
@@ -348,19 +387,25 @@ impl ImeTransaction {
         before: &str,
         after: &str,
     ) -> Result<Scope, Error> {
+        // The editor event already happened. Revoke authorization BEFORE any fallible check.
+        self.invalidate();
+        let revision = self
+            .scope
+            .context_revision
+            .checked_add(1)
+            .ok_or(Error::CounterExhausted)?;
+        self.scope.context_revision = revision;
+        self.anchor = ReplaceAnchor {
+            scope: self.scope,
+            start: 0,
+            end: 0,
+        };
         if selection.start > selection.end {
             return Err(Error::InvalidRange);
         }
         if !self.policy.permits(DataUse::Context) && (!before.is_empty() || !after.is_empty()) {
             return Err(Error::PrivacyDenied);
         }
-        let revision = self
-            .scope
-            .context_revision
-            .checked_add(1)
-            .ok_or(Error::CounterExhausted)?;
-        self.invalidate();
-        self.scope.context_revision = revision;
         self.anchor = ReplaceAnchor {
             scope: self.scope,
             start: selection.start,
@@ -395,15 +440,44 @@ impl ImeTransaction {
         Ok(())
     }
 
-    /// Request tokens are the scope captured BEFORE starting async work. Never retag old results.
-    /// Revisions must be globally increasing within this session (including raw snapshots).
+    /// Reserve before EVERY producer starts, including synchronous local candidates.
+    /// Reservation does not change the displayed snapshot or already acquired press locks.
+    pub fn reserve_candidates(
+        &mut self,
+        source: CandidateSource,
+    ) -> Result<CandidateRequest, Error> {
+        let usage = match source {
+            CandidateSource::Local => DataUse::LocalCandidates,
+            CandidateSource::Cloud => DataUse::CloudCandidates,
+        };
+        if !self.policy.permits(usage) {
+            return Err(Error::PrivacyDenied);
+        }
+        if self.snapshot.is_none() {
+            return Err(Error::StaleScope);
+        }
+        self.next_revision = self
+            .next_revision
+            .checked_add(1)
+            .ok_or(Error::CounterExhausted)?;
+        Ok(CandidateRequest {
+            scope: self.scope,
+            revision: self.next_revision,
+            source,
+        })
+    }
+
+    /// Publish a complete snapshot using its original reservation, never a response-time version.
     pub fn publish(
         &mut self,
-        scope: Scope,
-        candidate_revision: u64,
-        source: CandidateSource,
+        request: CandidateRequest,
         candidates: Vec<Candidate>,
     ) -> Result<(), Error> {
+        let CandidateRequest {
+            scope,
+            revision: candidate_revision,
+            source,
+        } = request;
         if scope != self.scope {
             return Err(Error::StaleScope);
         }
@@ -414,12 +488,15 @@ impl ImeTransaction {
         if !self.policy.permits(usage) {
             return Err(Error::PrivacyDenied);
         }
-        if candidate_revision <= self.next_revision {
+        let snapshot = self.snapshot.as_ref().ok_or(Error::StaleScope)?;
+        if candidate_revision != self.next_revision
+            || candidate_revision <= snapshot.candidate_revision
+        {
             return Err(Error::StaleRevision);
         }
         let mut ids = HashSet::new();
         for c in &candidates {
-            if c.id == CandidateId(0) || !ids.insert(c.id) {
+            if c.text.is_empty() || c.id == CandidateId(0) || !ids.insert(c.id) {
                 return Err(Error::InvalidCandidate);
             }
             if c.consume_range.start != 0
@@ -554,7 +631,9 @@ impl ImeTransaction {
         {
             return Err(Error::StaleRevision);
         }
-        let current = tx.scope == self.scope;
+        // A failed refresh at counter exhaustion cannot advance scope, but still revoked
+        // the local buffer authorization. Such an ack must not consume or learn from it.
+        let current = tx.scope == self.scope && self.snapshot.is_some();
         let same_editor = tx.scope.editor_generation == self.scope.editor_generation;
         match result {
             WriteResult::Applied => {
@@ -613,15 +692,29 @@ impl ImeTransaction {
         Ok(())
     }
 
-    /// Only after host read-back/user reconciliation AND all outstanding operations have quiesced.
-    /// This never retries. Start a fresh editor generation and reread actual document state.
+    /// Recovery protocol: stop/drain the old host operation queue, then read back/rebase or
+    /// obtain explicit user confirmation. Attest that evidence for the EXACT unknown attempt.
+    /// Core cannot verify the attestation. Never automatically replay, consume or learn from
+    /// the old transaction; this starts a fresh editor generation requiring a new refresh.
     pub fn reconcile_unknown(
         &mut self,
+        token: WriteToken,
+        _evidence: RecoveryEvidence,
         policy: PrivacyPolicy,
         target: Target,
     ) -> Result<Scope, Error> {
         if self.phase != Phase::OutcomeUnknown {
             return Err(Error::InvalidState);
+        }
+        let tx = self.transaction.as_ref().ok_or(Error::InvalidState)?;
+        if token
+            != (WriteToken {
+                session_id: tx.scope.session_id,
+                transaction_id: tx.id,
+                attempt: tx.attempt,
+            })
+        {
+            return Err(Error::StaleRevision);
         }
         self.scope
             .editor_generation

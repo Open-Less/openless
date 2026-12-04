@@ -4,7 +4,7 @@
 回归：`openless-all/app/crates/openless-core/src/ime_transaction/tests.rs`。
 公开入口：`openless_core::ime_transaction`；无平台、网络、时钟、运行时或新增依赖。
 
-本批提供可直接嵌入宿主的 Rust 契约与确定性测试，**不改变现有 Android / 鸿蒙 / 桌面写入链路**，不宣称三端已接线。宿主适配器必须履行下列约束；Core 不能证明操作系统目标身份、跨进程写入原子性或持久化合规性。迁移现有链路时应让同一输入会话只有这一个提交仲裁器，不能同时运行旧的自动粘贴兜底。
+本后端**仅用于 Android 和鸿蒙，不用于 iOS 或桌面**。本批提供可直接嵌入这两个宿主的 Rust 契约与确定性测试，**不改变现有 Android / 鸿蒙写入链路**，不宣称两端已接线。宿主适配器必须履行下列约束；Core 不能证明操作系统目标身份、跨进程写入原子性或持久化合规性。迁移现有链路时应让同一输入会话只有这一个提交仲裁器，不能同时运行旧的自动粘贴兜底。
 
 ## 1. 身份与偏移
 
@@ -13,19 +13,29 @@
 | `session_id` | 宿主分配 `SessionId(u64)`，存活期内唯一；延迟回调未清理前不可复用 |
 | `editor_generation` | `enter_editor` 自增；切框、失焦、清空、编辑器重建、隐私策略变化均调用，即使字段 ID 不变 |
 | `context_revision` | `refresh` / `cancel` / 同编辑器成功 ack 推进；隔离快打、回删、选区与光标变化 |
-| `candidate_revision` | 会话内严格递增的完整候选快照版本，拒绝乱序或重复发布；raw 快照也占版本 |
+| `candidate_revision` | Core 统一分配的候选请求 / 快照序号；本地、云请求与 raw 快照共用严格递增计数器；预留即作废更旧请求的发布权，但不修改当前显示或已按下锁 |
 | `candidate_id` | 快照内唯一，`0` 固定保留给原始拼音 / 原始转写；不能以数组下标充当身份 |
 | `consume_range` | 当前 composition 的半开前缀范围 `[0, n)`；只有成功 ack 才可消费，不是宿主文档删除范围 |
 | `replace_anchor` | `Scope + start/end`，表示宿主文档选区 / 插入点；必须在实际写入前再次验证 |
 
-所有偏移均为 **Unicode scalar（Rust `char`）数量**，不是 UTF-8 字节、UTF-16 code unit 或 grapheme 数。Android / ArkTS / Windows 等宿主必须在边界转换，不能直接使用字符串 `length`。文档锚点与 composition 消费范围属于两个不同坐标系；周边文本窗口相对坐标也不能直接当作文档坐标。
+所有偏移均为 **Unicode scalar（Rust `char`）数量**，不是 UTF-8 字节、UTF-16 code unit 或 grapheme 数。Android / 鸿蒙 ArkTS 宿主必须在边界转换，不能直接使用字符串 `length`。文档锚点与 composition 消费范围属于两个不同坐标系；周边文本窗口相对坐标也不能直接当作文档坐标。
+
+### 第一批 Composing Region 边界：仅本地维护 composition
+
+`refresh` 的 composition 是**尚未写入宿主文档的本地 buffer**，不是 OS composing region / 预编辑区。本批不支持将它通过 Android `setComposingText` / `setComposingRegion` 或鸿蒙系统预编辑接口同步进文档；不能把本地 buffer 与系统 composing region 同时当作同一份待提交文本。
+
+- `HostWrite.replace_anchor` 是宿主文档的完整选区（或折叠插入点）。唯一一次宿主写入必须将**整个选区替换为候选文本**；`consume_range` 不是删除范围，也不参与计算文档替换长度。
+- `consume_range = 0..n` 仅表示 Applied 后从**本地 buffer**移除前 n 个 scalar，保留后缀。例：本地 `nihao`、文档选区 `10..16`、候选 `你` 消费 `0..2`：将文档 `10..16` 整段替换为 `你`；确认成功后本地剩 `hao`，重新读回选区 / 上下文再 refresh。不能只替换文档 `10..12`，也不能把 `hao` 隐式写入文档。
+- Android `InputConnection.commitText` 在存在 composing region 时可能优先替换该区域，而非 selection。适配器必须在授权写入前确认当前连接**没有活动的系统 composing region**，并重新验证实际 selection；无法确认时拒绝派发 / 使用 Preview。不能靠一次未经确认的 `finishComposingText` 再 `commitText` 冒充本事务的原子操作。
+- 鸿蒙 `inputSession` 同样必须确认没有独立系统预编辑区，所用插入 / 替换 API 的实际作用范围恰为已验证选区；不满足时不得写入。若需先删除再插入，两步必须作为同一次尝试评估；部分成功只能报告 OutcomeUnknown，不能重试整组操作。
+- 后续若支持 OS composing region，需另建包含 composing range、文档版本、选择优先级和部分提交语义的契约，不可沿用本批“仅本地 buffer”的授权。
 
 ## 2. 生命周期与候选所见即所得
 
 1. 创建 `ImeTransaction::new(session_id)`，初始策略为 Unknown、目标 Uncertain。
 2. 焦点事件调用 `enter_editor(policy, target)`；立即取消旧异步任务并清掉 UI 保留的快照、press handle、上下文和锚点。Core 的 scope 校验是第二道保险，不代替宿主任务取消。
-3. 输入、回删、光标 / 选区移动、周边文档变化时调用 `refresh(selection, composition, before, after)`。每次作废旧建议，创建本地原文快照。清空输入应先 `enter_editor` 或 `cancel`；空 composition 不允许以原文提交删除选区。
-4. 启动异步候选任务**之前**记录 scope 和请求版本。宿主维护单调请求计数器：`next = max(last_reserved, snapshot.candidate_revision()) + 1`，在发起请求时预留，不能在响应到达时重新赋版本。调用 `publish(captured_scope, reserved_revision, source, candidates)`；旧 scope / 版本直接丢弃，不重标记为当前版本。发布是完整快照替换，不是增量 merge。
+3. 输入、回删、光标 / 选区移动、周边文档变化时调用 `refresh(selection, composition, before, after)`。**在任何参数、隐私或计数器校验之前**即作废旧 snapshot、lock、PendingCommit / Retryable 与学习授权；非溢出时即使返回错误也推进 scope，防止后续成功 refresh 复活旧请求。失败不能继续提交旧授权，须修正后重新 refresh；已发出 / 未知写入仍保留 barrier。成功时创建本地原文快照。清空输入应先 `enter_editor` 或 `cancel`；空 composition 不允许以原文提交删除选区；转换候选的文本一律不得为空，防止非空选区被隐式删除。
+4. **所有候选生产者（同步本地、异步本地与云）**在开始计算之前调用 `reserve_candidates(source)`，获取不可 Clone 的 `CandidateRequest`。Core 统一预留 scope / revision / source，宿主不再维护独立计数器，不能在结果到达时重新取票。调用 `publish(original_request, candidates)`；只接受当前 scope 的最新预留且未发布票据，新预留立即废弃更旧请求（即使新结果还未完成）。raw refresh 同样占版本；迟到的云结果无法覆盖更新的本地候选。发布是完整快照替换，不是增量 merge；失败消耗票据，需新计算时重新预留，绝不能为旧结果补票。
 5. UI 渲染同一份不可变 `CandidateSnapshot`，首选显示必须来自 `preferred()`；Space / Enter 均使用 `preferred_press(displayed_revision)`。若展示已过期，重绘而非悄悄提交最新候选。
 6. 点击按下时调用 `press(displayed_revision, candidate_id)`，抬起时将得到的、不支持 Clone 的 `PressLock` 交给 `pending_commit`。取消手势直接丢弃 handle。锁保存完整文本、消费范围与版本；异步重排甚至同 ID 新文本都不能修改已经按下的映射。同 scope 新快照不会打破锁，但任何输入 / 光标 / 焦点变化都会使它失效。
 7. 始终保留 `snapshot.raw()` 的显式“原文上屏”入口（ID 0），包括原始拼音和 ASR 原始转写。没有转换候选时原文也是首选，不得在提交时偷偷润色。
@@ -53,7 +63,14 @@ Idle / Acked / Cancelled
 - 切框后的旧 ack 可关闭旧写入，但永远不消费新框 composition、不产生学习样本，也不清除新框候选。
 - `NotApplied` 只用于能够证明**完全没有修改文档**的失败；可在 scope / anchor 仍匹配时显式重试。下一次有新 attempt；重试前输入或切框会取消旧事务。
 - 超时、响应丢失、部分替换、接口返回值不能证明文档未改：一律 `OutcomeUnknown`。不能自动 fallback 到剪贴板、再 commitText、补发粘贴或将其当 NotApplied。
-- HostWrite / OutcomeUnknown 中 `cancel` 返回 Busy。切框和 refresh 仍立即清掉旧建议 / 可用锚点，但不能清掉未决写入 barrier。必须在宿主读回或用户确认、且所有旧写操作已停止后显式 `reconcile_unknown`；它开启新编辑器代际，绝不重放旧事务。单纯超时或收到一个迟到回调不足以直接解除 barrier。
+- HostWrite / OutcomeUnknown 中 `cancel` 返回 Busy。切框和 refresh（包括报错）仍立即清掉旧建议 / 授权，但不能清掉未决写入 barrier。未知结果只能通过下列显式恢复协议解除，单纯超时或一个迟到回调都不足以解除 barrier。
+
+### OutcomeUnknown 恢复协议
+
+1. 宿主停止旧尝试对应的队列，取消尚未派发操作并等待已派发操作全部完成 / 排空；确保不会再有旧文档写入。切框不等于排空。
+2. 在排空后读回实际文档、selection 并重新协调本地 buffer；若无法可靠读回，则必须让用户检查文档并**显式确认**如何保留 / 放弃本地输入。不能根据“接口超时”推断未写入，也不能自动重放。
+3. 调用 `reconcile_unknown(original_write_token, evidence, policy, target)`，其中 evidence 为 `RecoveryEvidence::DrainedAndReadBack` 或 `DrainedAndUserConfirmed`。这是宿主对“已排空且已完成协调”的声明，Core 无法验证系统排空或读回真实性；未满足条件不得调用。token 必须匹配当前未知事务的 session / transaction / attempt，错误 token 保留 barrier。
+4. 仅允许 `OutcomeUnknown → Cancelled`，开启新编辑器代际，清除旧事务、快照、上下文与学习授权；不返回消费范围、不生成学习、不派发任何写入。宿主必须根据实际状态重新 `refresh` 后才能发起全新提交。旧 ack 与重复恢复均不再有效。恢复计数器溢出时 barrier 保留，停用该会话。
 - 目标身份不确定时使用 `Dispatch::Preview`，由用户显式选择复制；不自动写入、不自动复制密码、不向不确定焦点粘贴。
 - 计数器溢出返回 `CounterExhausted`，不得截断 / 回绕重用身份；宿主停用该会话，待旧操作全部结束后建立新 session。
 
@@ -74,23 +91,24 @@ Idle / Acked / Cancelled
 - 任何字段 `ContentLog` 均为 false；Core 不执行日志、历史、学习存储或网络副作用。文本类型无 Debug / Serde，减少误打日志风险；这不阻止宿主主动打印 `text()`，宿主仍须禁止正文日志、trace、崩溃附件和敏感剪贴板缓存。
 - UI 持有的 snapshot 克隆同样包含文本，焦点 / 策略变化必须及时释放；Rust String 释放不保证内存擦除，本批不声称提供安全内存容器。
 
-## 5. 三端宿主接入清单
+## 5. Android / 鸿蒙宿主接入清单
 
 | 宿主 | 事件 / 身份桥接 | 写入 / ack 要点 |
 | --- | --- | --- |
-| Android IME | `onStartInput` / `onFinishInput` 建代际；EditorInfo 无法可靠识别则 Unknown；password / number-password / web-password 等按 Password；`onUpdateSelection`、回删、输入变化刷新 scope，UTF-16 转 scalar | 在当前 InputConnection 上复核连接身份、selection、composing region；`commitText` 等适配为唯一一次写入，batch edit 不等于事务回滚。仅接口返回成功但无法证实完整写入时不能武断 Applied；断连 / 部分操作按 Unknown；不以剪贴板补发 |
-| 鸿蒙 IME | input client / 编辑器 attach-detach、属性与 selection 变化映射到代际；ArkTS 字符串边界按 UTF-16 转换；禁止将未知安全属性当普通框 | 在同一输入客户端上验证锚点并使用系统输入接口；Promise / 跨桥回调携带完整 token；失联 / 超时不能再次 insertText 或退回粘贴；敏感字段禁止 context 查询 |
-| 桌面 | TSF / IBus / Fcitx / macOS text client 或可验证的 accessibility target 身份映射到代际；窗口标题 / 进程名不构成可靠编辑器身份；焦点、caret、selection 变化均刷新 | 优先绑定 text client 的原生替换操作；键盘注入 / 剪贴板目标无法证明时返回 Preview。跨进程调用不确定结果保持 Unknown；不沿用录音开始时的旧光标 / selection |
+| Android IME | `onStartInput` / `onFinishInput` 建代际；EditorInfo 无法可靠识别则 Unknown；password / number-password / web-password 等按 Password；`onUpdateSelection`、回删、输入变化刷新 scope，UTF-16 转 scalar | 在当前 InputConnection 上复核连接身份、selection，确认无系统 composing region（本地 composition 不镜像进文档）；`commitText` 等适配为精确替换选区的唯一一次写入，batch edit 不等于事务回滚。仅接口返回成功但无法证实完整写入时不能武断 Applied；断连 / 部分操作按 Unknown；不以剪贴板补发 |
+| 鸿蒙 IME | input client / 编辑器 attach-detach、属性与 selection 变化映射到代际；ArkTS 字符串边界按 UTF-16 转换；禁止将未知安全属性当普通框 | 在同一 `inputSession` 上验证锚点、无独立预编辑区，并确认系统输入接口精确替换该 selection；Promise / 跨桥回调携带完整 token；失联 / 超时不能再次 insertText 或退回粘贴；敏感字段禁止 context 查询 |
 
 统一桥接顺序：
 
 ```text
 focus → enter_editor → privacy gate → bounded read → refresh
-async request(scope, reserved revision) → publish → render(snapshot)
+reserve_candidates(source) → local/async computation → publish(original ticket) → render(snapshot)
 pointer-down → press | Space/Enter → preferred_press
 pointer-up → pending_commit → host revalidate → host_write
 Write → one OS attempt → ack(token, result) → optional take_learning
 Applied → consume/rebase composition → bounded read → refresh
+OutcomeUnknown → host stop/drain → read-back/rebase OR explicit user confirmation
+               → reconcile_unknown(original token, evidence, policy, target) → fresh refresh
 Preview → explicit preview/copy UI only
 ```
 
@@ -103,10 +121,11 @@ Preview → explicit preview/copy UI only
 ```bash
 cargo test -p openless-core ime_transaction --locked
 cargo test -p openless-core --locked
+rustfmt --edition 2021 --check crates/openless-core/src/ime_transaction.rs crates/openless-core/src/ime_transaction/tests.rs
 # worktree 根目录
 git diff --check
 ```
 
 新增测试不使用网络、时钟、随机数或 sleep。覆盖快打 / 在途输入、切框 / 清空、异步重排与点击 ID 锁定、键盘首选一致性 / 原文、光标 / 回删与 Unicode 窗口、部分前缀消费、旧 scope / 版本 / token、失败重试、OutcomeUnknown barrier / 显式协调、目标预览、隐私 / 一次性学习授权、空输入与溢出。
 
-固定 1,000 轮事件序列基线：每轮先 publish → press → reorder，每 5 轮输入变化一次；精确期望 **800 次锁定原候选成功确认、200 次过期提交拒绝，0 次错误映射**。这是正确性基线，不是延迟 / 词频质量 benchmark；三端需另外验证真实编辑器事件排序、UTF-16 / grapheme 转换、selection 更新和系统写入回执能力。
+固定 1,000 轮事件序列基线：每轮先 publish → press → reorder，每 5 轮输入变化一次；精确期望 **800 次锁定原候选成功确认、200 次过期提交拒绝，0 次错误映射**。这是正确性基线，不是延迟 / 词频质量 benchmark；Android / 鸿蒙两端需另外验证真实编辑器事件排序、UTF-16 / grapheme 转换、selection 更新和系统写入回执能力。
