@@ -1,5 +1,14 @@
 # HarmonyOS mobile alignment — independent review handoff
 
+## Current follow-up: market expanded search and mobile detail stack
+
+- Re-read the final `nav2-bottom-search-wrap`: the missing action is the separate 48vp close-search circle with an 18vp xmark, distinct from the conditional in-field clear icon. New native `MarketSearchBar` keeps those actions separate; close clears the query through the existing debounce and clears keyboard focus without leaving the market. Search/xmark SVGs are generated directly from the HTML icon registry in light/dark resources, with generator `--check` coverage.
+- Market cards now open a full mobile detail page, not the old desktop-style sheet. One retained list/detail/content host preserves search and list state. Shared system/header back pops content→detail→list before leaving the market route. Summary survives asynchronous list replacement via the selected real item snapshot/detail response.
+- Detail follows the mobile hierarchy: inline back/title, sparkles/name/description summary card, author/download/like metadata, grouped prompt/examples entries and one full-width primary action. Labels transition only from confirmed Core snapshots: 下载并安装→使用此风格→当前使用. Disabled local packs are re-enabled through Core before activation; refusal never fabricates current state. Duplicate current-use/install actions are inert.
+- Prompt content is from real `marketplace_detail`. The current remote Core DTO does not contain examples; uninstalled examples therefore show an honest installation hint with copying disabled, while installed examples come from the real local StylePack and copy their displayed input/output text. No prototype sample sentences or fake remote examples were added.
+- Validation: **121/121 Harmony tests**, official lint **0 errors / 105 warnings**, staging native build successful; icon-generation check, IPC audit and diff checks pass. Tests cover separate clear/close, mobile hierarchy, real install/activate/failure labels, prompt/example copying and one-level back. No protected IME files or AttributeModifier animation calls changed. SDK matching remains staging-only.
+
+
 ## Current follow-up: Styles cleanup and native market rewrite
 
 - Removed the redundant normal Styles footer links (create, market, text-model setup). The prototype's empty-state browse/import actions remain. Installed-card sparkles and toolbar pencil/plus now use exact HTML `ic()` outline SVG geometry, generated alongside home icons with native light/dark resources and canonical accent/ink colours. `extract-home-icons.mjs --check` verifies all seven assets against the actual prototype registry.
