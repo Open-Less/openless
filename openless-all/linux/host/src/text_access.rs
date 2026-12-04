@@ -1116,6 +1116,16 @@ mod tests {
     }
 
     #[test]
+    fn revoked_commit_claim_is_checked_after_validation_before_native_dispatch(){
+        let target=Fixture::new();let field=EditableField::capture(target.clone()).unwrap();
+        assert!(field.replace_guarded("aね🙂z","changed",Arc::new(||false)).is_err());
+        assert!(target.0.lock().unwrap().writes.is_empty());
+        field.replace("aね🙂z","changed").unwrap();
+        assert!(field.revert_guarded("changed",Arc::new(||false)).is_err());
+        assert_eq!(target.0.lock().unwrap().writes.len(),1);
+        field.revert("changed").unwrap();assert_eq!(target.0.lock().unwrap().writes.len(),2);
+    }
+    #[test]
     fn full_field_undo_is_unicode_safe_single_use_and_compares_postimage() {
         let target = Fixture::new();
         let field = EditableField::capture(target.clone()).unwrap();

@@ -1517,6 +1517,11 @@ fn history_entry_text(entry: &Value) -> &str {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn recording_indicators_are_external_event_consumers_not_a_builtin_tui(){
+        assert_eq!(super::run_cli(&["tui".into()]),2);
+        assert_eq!(super::run_cli(&["events".into()]),2);
+    }
+    #[test]
     fn event_cli_preserves_ndjson_and_flushes_every_line() {
         #[derive(Default)]
         struct Output { bytes: Vec<u8>, flushes: usize }
