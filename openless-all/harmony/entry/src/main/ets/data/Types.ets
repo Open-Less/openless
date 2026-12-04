@@ -236,6 +236,12 @@ export interface MarketplacePack {
   originAuthorLogin?: string | null;
 }
 
+/** Core MarketplaceDetail flattens the list summary and adds the real prompt. */
+export interface MarketplaceDetail extends MarketplacePack {
+  prompt: string;
+  state: string;
+}
+
 export interface MarketplaceLikeResult {
   likeCount: number;
   alreadyLiked: boolean;

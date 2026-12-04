@@ -21,7 +21,7 @@ export struct InstalledStyleCard {
   build() {
     Row({ space: 12 }) {
       Column() {
-        SymbolGlyph(symbolOf('sparkles')).fontSize(18).fontColor([Palette.accent()])
+        Image($r('app.media.style_sparkles')).width(18).height(18).objectFit(ImageFit.Contain)
       }.width(36).height(36).justifyContent(FlexAlign.Center)
         .backgroundColor(Palette.accentSoft()).borderRadius(12).accessibilityLevel('no-hide-descendants')
       Column({ space: 3 }) {

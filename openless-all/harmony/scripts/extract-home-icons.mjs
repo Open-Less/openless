@@ -12,7 +12,8 @@ const registry = JSON.parse(line.slice('const KUBAI_LINE = '.length).replace(/;$
 const start = source.indexOf('const ICON_PATHS = ');
 const literal = source.slice(start + 'const ICON_PATHS = '.length, source.indexOf('\n};', start) + 2);
 const fallback = vm.runInNewContext('(' + literal + ')', {}, { timeout: 1000 });
-const icons = { voice: 'micOutline', keyboard: 'keyboard', typing: 'pencil', install: 'keyboardPlus' };
+const icons = { voice: 'micOutline', keyboard: 'keyboard', typing: 'pencil', install: 'keyboardPlus',
+  style_sparkles: 'sparkles', style_edit: 'pencil', style_import: 'plus' };
 let stale = false;
 for (const [name, key] of Object.entries(icons)) {
   const markup = registry.outline[key]?.m ?? fallback[key];
@@ -23,7 +24,8 @@ for (const [name, key] of Object.entries(icons)) {
     const resolved = markup.replaceAll('currentColor', ink).replaceAll('__K__', 'home-' + name);
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="' + ink +
       '" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">' + resolved + '</svg>\n';
-    const target = path.join(harmony, 'entry/src/main/resources', mode, 'media/home_shortcut_' + name + '.svg');
+    const resource = name.startsWith('style_') ? name : 'home_shortcut_' + name;
+    const target = path.join(harmony, 'entry/src/main/resources', mode, 'media/' + resource + '.svg');
     if (process.argv.includes('--check')) {
       if (!fs.existsSync(target) || fs.readFileSync(target, 'utf8') !== svg) {
         console.error('Stale generated icon: ' + target); stale = true;
@@ -35,4 +37,4 @@ for (const [name, key] of Object.entries(icons)) {
   }
 }
 if (stale) process.exitCode = 1;
-else console.log('Home icons: four exact prototype paths, light/dark resources verified');
+else console.log('Home icons: four exact prototype paths, light/dark resources verified; Styles: three exact prototype paths verified');

@@ -12,6 +12,7 @@ import {
   DictionaryEntry,
   HistoryEntry,
   MarketplacePack,
+  MarketplaceDetail,
   MarketplaceLikeResult,
   NativeReply,
   PlatformCapabilities,
@@ -514,10 +515,13 @@ export class Api {
     await Api.value('cloud_sync_delete', '{"baseRevision":' + baseRevision.toString() + '}');
   }
 
-  static async marketplace(query: string, sort: string): Promise<MarketplacePack[]> {
-    return JSON.parse(await Api.value('marketplace_list',
-      '{"query":' + JSON.stringify(query) + ',"sort":' + JSON.stringify(sort) +
-        ',"limit":50}')) as MarketplacePack[];
+  static async marketplace(query: string, sort: string, limit: number = 50): Promise<MarketplacePack[]> {
+    const bounded: number = Number.isFinite(limit) ? Math.max(1, Math.min(500, Math.floor(limit))) : 50;
+    return JSON.parse(await Api.value('marketplace_list', JSON.stringify({ query: query, sort: sort, limit: bounded }))) as MarketplacePack[];
+  }
+
+  static async marketplaceDetail(packId: string): Promise<MarketplaceDetail> {
+    return JSON.parse(await Api.value('marketplace_detail', JSON.stringify({ packId: packId }))) as MarketplaceDetail;
   }
 
   static async installMarketplacePack(packId: string): Promise<void> {
