@@ -113,6 +113,7 @@ int main() {
 
         RecordingInputContext second(instance.inputContextManager());
         fcitx::OpenLessInputTargetContract::type(plugin, first);
+        first.focusIn();
         assert(plugin.captureDictationTarget("dictation"));
         fcitx::OpenLessInputTargetContract::type(plugin, second);
         assert(plugin.commitDictationTarget("dictation", "original target"));
@@ -121,6 +122,14 @@ int main() {
         assert(plugin.cancelDictationTarget("dictation"));
         assert(!plugin.commitDictationTarget("dictation", "late write"));
         assert(!plugin.captureDictationTarget("dictation")); // A late capture cannot revive a cancelled ticket.
+        assert(plugin.captureFocusedDictationTarget("stale-focus"));
+        first.focusOut(); first.focusIn();
+        assert(!plugin.commitDictationTarget("stale-focus", "must not revive"));
+        assert(plugin.captureFocusedDictationTarget("sensitive-later"));
+        first.setCapabilityFlags(fcitx::CapabilityFlag::Sensitive);
+        assert(!plugin.commitDictationTarget("sensitive-later", "must not leak"));
+        first.setCapabilityFlags({});
+        plugin.cancelDictationTarget("stale-focus"); plugin.cancelDictationTarget("sensitive-later");
         // Material segments share an actual captured surrounding-text range,
         // not merely the same InputContext/window. Reselection must stop before
         // an image/path could replace unrelated text in this very same editor.
