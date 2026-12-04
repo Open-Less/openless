@@ -230,6 +230,22 @@
   },
   {
     "kind": "llm",
+    "providerType": "aimlapi",
+    "labelKey": "aimlapi",
+    "defaultEndpoint": "https://api.aimlapi.com/v1",
+    "defaultModel": "openai/gpt-4.1-mini",
+    "authRequirement": "api_key_unless_custom_endpoint",
+    "validationProbe": "llm_text",
+    "staticModels": [],
+    "defaultRequestFormat": "chat_completions",
+    "supportedRequestFormats": [
+      "chat_completions",
+      "responses",
+      "messages"
+    ]
+  },
+  {
+    "kind": "llm",
     "providerType": "alibabaCoding",
     "labelKey": "alibabaCoding",
     "defaultEndpoint": "https://coding-intl.dashscope.aliyuncs.com/v1",

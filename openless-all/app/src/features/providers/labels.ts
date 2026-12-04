@@ -13,6 +13,7 @@ export const LLM_LABELS = [
   ['requesty', 'requesty'],
   ['api-route', 'apiRoute'],
   ['orcarouter', 'orcarouter'],
+  ['aimlapi', 'aimlapi'],
   ['alibabaCoding', 'alibabaCoding'],
   ['codingPlanX', 'codingPlanX'],
   ['minimax', 'minimax'],

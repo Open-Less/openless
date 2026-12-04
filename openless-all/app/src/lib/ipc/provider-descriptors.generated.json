@@ -627,6 +627,22 @@
     },
     {
       "authRequirement": "api_key_unless_custom_endpoint",
+      "defaultEndpoint": "https://api.aimlapi.com/v1",
+      "defaultModel": "openai/gpt-4.1-mini",
+      "defaultRequestFormat": "chat_completions",
+      "kind": "llm",
+      "labelKey": "aimlapi",
+      "providerType": "aimlapi",
+      "staticModels": [],
+      "supportedRequestFormats": [
+        "chat_completions",
+        "responses",
+        "messages"
+      ],
+      "validationProbe": "llm_text"
+    },
+    {
+      "authRequirement": "api_key_unless_custom_endpoint",
       "defaultEndpoint": "https://coding-intl.dashscope.aliyuncs.com/v1",
       "defaultModel": "qwen3-coder-plus",
       "defaultRequestFormat": "chat_completions",

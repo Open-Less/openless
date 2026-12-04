@@ -171,6 +171,7 @@ fn is_builtin_llm_provider(provider_id: &str) -> bool {
             | "requesty"
             | "api-route"
             | "orcarouter"
+            | "aimlapi"
             | "alibabaCoding"
             | "codingPlanX"
             | "minimax"

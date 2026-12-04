@@ -1901,6 +1901,7 @@ export const de: typeof zhCN = {
         requesty: 'Requesty',
         apiRoute: 'API Route',
         orcarouter: 'OrcaRouter',
+        aimlapi: 'AI/ML API',
         alibabaCoding: 'Alibaba Cloud Coding Plan',
         codingPlanX: 'CodingPlanX',
         minimax: 'MiniMax (M3)',

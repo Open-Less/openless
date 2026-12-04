@@ -1758,6 +1758,7 @@ export const zhCN = {
         requesty: 'Requesty',
         apiRoute: 'API Route',
         orcarouter: 'OrcaRouter',
+        aimlapi: 'AI/ML API',
         alibabaCoding: '阿里云 Coding Plan',
         codingPlanX: 'CodingPlanX',
         minimax: 'MiniMax（M3）',

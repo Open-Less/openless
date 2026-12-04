@@ -39,6 +39,7 @@ pub(crate) fn service_id(base_url: &str) -> &'static str {
         ("api.cometapi.com", "/v1") => "cometapi",
         ("router.requesty.ai", "/v1") => "requesty",
         ("global.api-route.com", "/v1") => "api-route",
+        ("api.aimlapi.com", "/v1") => "aimlapi",
         ("api.minimaxi.com" | "api.minimax.chat" | "api.minimax.io", "/v1") => "minimax",
         ("api.stepfun.com", "/v1") => "stepfun",
         ("tokenhub.tencentmaas.com", "/v1") => "tencentTokenHub",
@@ -790,6 +791,7 @@ mod tests {
             ("https://api.siliconflow.cn/v1", "siliconflow"),
             ("https://api.stepfun.com/v1", "stepfun"),
             ("https://api.minimaxi.com/v1", "minimax"),
+            ("https://api.aimlapi.com/v1", "aimlapi"),
         ] {
             assert_eq!(service_id(url), service);
             let c = config(url, "gpt-6", LlmRequestFormat::ChatCompletions);

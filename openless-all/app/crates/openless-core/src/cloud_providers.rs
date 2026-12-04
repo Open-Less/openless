@@ -81,6 +81,7 @@ pub const SHARED_CLOUD_LLM_PROVIDER_TYPES: &[&str] = &[
     "requesty",
     "api-route",
     "orcarouter",
+    "aimlapi",
     "alibabaCoding",
     "codingPlanX",
     "minimax",

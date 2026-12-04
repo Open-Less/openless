@@ -68,6 +68,7 @@ const LLM_PROVIDER_TYPES: &[(&str, &str)] = &[
     ("requesty", "requesty"),
     ("api-route", "apiRoute"),
     ("orcarouter", "orcarouter"),
+    ("aimlapi", "aimlapi"),
     ("alibabaCoding", "alibabaCoding"),
     ("codingPlanX", "codingPlanX"),
     ("minimax", "minimax"),
@@ -625,6 +626,7 @@ pub fn default_llm_endpoint(provider_type: &str) -> Option<&'static str> {
         "requesty" => Some("https://router.requesty.ai/v1"),
         "api-route" => Some("https://global.api-route.com/v1"),
         "orcarouter" => Some(crate::asr::mimo::ORCAROUTER_DEFAULT_ENDPOINT),
+        "aimlapi" => Some("https://api.aimlapi.com/v1"),
         "alibabaCoding" => Some("https://coding-intl.dashscope.aliyuncs.com/v1"),
         "codingPlanX" => Some("https://api.codingplanx.ai/v1"),
         "minimax" => Some("https://api.minimaxi.com/v1"),
@@ -650,6 +652,7 @@ pub fn default_llm_model(provider_type: &str) -> Option<&'static str> {
         "requesty" => Some("openai/gpt-4o-mini"),
         "api-route" => Some("deepseek-v4-flash"),
         "orcarouter" => Some("orcarouter/fusion-flash"),
+        "aimlapi" => Some("openai/gpt-4.1-mini"),
         "alibabaCoding" => Some("qwen3-coder-plus"),
         "codingPlanX" => Some("gpt-5-mini"),
         "minimax" => Some("MiniMax-M3"),
@@ -1461,6 +1464,60 @@ mod tests {
         assert!(!llm_configured("requesty", &configuration));
         configuration.llm_api_key = true;
         assert!(llm_configured("requesty", &configuration));
+    }
+
+    #[test]
+    fn aimlapi_descriptor_supplies_defaults_formats_and_credentials() {
+        use crate::llm_protocol::LlmRequestFormat;
+        assert!(crate::cloud_providers::SHARED_CLOUD_LLM_PROVIDER_TYPES.contains(&"aimlapi"));
+        let descriptor = provider_descriptor(ProviderKind::Llm, "aimlapi").unwrap();
+        assert_eq!(descriptor.label_key, "aimlapi");
+        assert_eq!(
+            descriptor.default_endpoint.as_deref(),
+            Some("https://api.aimlapi.com/v1")
+        );
+        assert_eq!(
+            descriptor.default_model.as_deref(),
+            Some("openai/gpt-4.1-mini")
+        );
+        assert_eq!(
+            descriptor.default_request_format,
+            Some(LlmRequestFormat::ChatCompletions)
+        );
+        assert_eq!(descriptor.supported_request_formats, LlmRequestFormat::ALL);
+        assert_eq!(descriptor.validation_probe, ValidationProbe::LlmText);
+        assert!(api_key_required(
+            ProviderKind::Llm,
+            "aimlapi",
+            Some("https://api.aimlapi.com/v1/chat/completions")
+        ));
+        let mut configuration = CredentialConfiguration {
+            llm_endpoint: true,
+            llm_api_key_required: true,
+            llm_model: true,
+            ..CredentialConfiguration::default()
+        };
+        assert!(!llm_configured("aimlapi", &configuration));
+        configuration.llm_api_key = true;
+        assert!(llm_configured("aimlapi", &configuration));
+    }
+
+    #[test]
+    fn aimlapi_service_id_matches_only_the_exact_api_host() {
+        assert_eq!(
+            crate::prompt_cache::service_id("https://api.aimlapi.com/v1/chat/completions"),
+            "aimlapi"
+        );
+        for url in [
+            "http://api.aimlapi.com/v1",
+            "https://api.aimlapi.com.example.net/v1",
+            "https://evil-api.aimlapi.com/v1",
+            "https://aimlapi.com/v1",
+            "https://api.aimlapi.com:8443/v1",
+            "https://user@api.aimlapi.com/v1",
+        ] {
+            assert_eq!(crate::prompt_cache::service_id(url), "custom", "{url}");
+        }
     }
 
     #[test]
