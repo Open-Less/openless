@@ -1118,8 +1118,13 @@ mod tests {
             let mut p: crate::shared_types::UserPreferences = serde_json::from_value(old.clone()).unwrap();
             assert!(p.dictation_references_enabled);
             p.dictation_references_enabled = false;
-            assert!(crate::reject_hotkey_collisions(&p).is_ok());
-            assert!(serde_json::to_value(p).unwrap().get("dictationReferenceKey").is_none());
+            assert!(
+                crate::reject_hotkey_collisions(&p, &crate::PlatformProfile::portable()).is_ok()
+            );
+            assert!(serde_json::to_value(p)
+                .unwrap()
+                .get("dictationReferenceKey")
+                .is_none());
         }
     }
     #[test]

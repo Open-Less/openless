@@ -62,7 +62,7 @@ impl openless_core::credentials::CredentialMetadataStore for SystemCredentialMet
 
 pub(crate) fn sync_active_asr_provider_to_vault(provider: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    if openless_core::credentials::is_retired_macos_asr_provider(provider) {
+    if crate::build_identity::is_retired_asr_provider(provider) {
         return Err(
             "Legacy macOS local ASR is retired; use Experimental local speech models".into(),
         );
@@ -263,7 +263,7 @@ impl openless_core::CredentialStore for SystemCredentialStore {
                 };
                 if provider
                     .as_deref()
-                    .is_some_and(openless_core::credentials::is_retired_macos_asr_provider)
+                    .is_some_and(crate::build_identity::is_retired_asr_provider)
                 {
                     return Err(openless_core::BackendError::new(
                         openless_core::BackendErrorCode::Unsupported,
@@ -299,7 +299,7 @@ impl openless_core::CredentialStore for SystemCredentialStore {
                     .find(|c| c.id == provider_id)
                     .map(|c| c.provider_type)
                     .unwrap_or_else(|| provider_id.clone());
-                if openless_core::credentials::is_retired_macos_asr_provider(&provider) {
+                if crate::build_identity::is_retired_asr_provider(&provider) {
                     return Err(openless_core::BackendError::new(
                         openless_core::BackendErrorCode::Unsupported,
                         "Legacy macOS local ASR is retired; use Experimental local speech models",
@@ -642,7 +642,7 @@ fn local_asr_configured(
     if provider == "apple-speech" {
         return Some(cfg!(target_os = "macos"));
     }
-    if openless_core::credentials::is_retired_macos_asr_provider(provider) {
+    if crate::build_identity::is_retired_asr_provider(provider) {
         return Some(false);
     }
     if let Some(model) =
@@ -834,7 +834,7 @@ pub async fn set_active_asr_provider(core: CoreState<'_>, provider: String) -> R
 #[cfg(not(mobile))]
 #[tauri::command]
 pub async fn set_active_asr_provider(core: CoreState<'_>, provider: String) -> Result<(), String> {
-    if openless_core::credentials::is_retired_macos_asr_provider(&provider) {
+    if crate::build_identity::is_retired_asr_provider(&provider) {
         return Err("该功能已下架，请去实验性与扩展里面".into());
     }
     if provider == FOUNDRY_LOCAL_PROVIDER_ID && !active_foundry_asr_is_supported(&provider) {

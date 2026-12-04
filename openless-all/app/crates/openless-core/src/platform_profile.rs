@@ -323,26 +323,14 @@ impl PlatformProfile {
         .then_some(spec)
     }
 
-    /// Compatibility bridge for callers without an injected host. Remove in Step 7.
-    #[doc(hidden)]
-    pub fn current_host_transitional() -> Self {
-        if cfg!(target_os = "macos") {
-            Self::macos(false)
-        } else if cfg!(target_os = "windows") {
-            Self::windows()
-        } else if cfg!(target_os = "android") {
-            Self::android(cfg!(target_arch = "aarch64"))
-        } else if cfg!(target_os = "ios") {
-            // Legacy PlatformCapabilities::current() exposed a data-only mobile host.
-            Self::ios().with_capabilities(PlatformCapabilities {
-                platform: "mobile".into(),
-                ..Default::default()
-            })
-        } else if cfg!(target_env = "ohos") {
-            Self::harmony()
-        } else {
-            Self::linux()
-        }
+    /// Platform-independent defaults for context-free wire DTOs and data-only tools.
+    /// Hosts must inject their own profile when opening repositories or decoding configuration.
+    pub fn portable() -> Self {
+        Self::new(
+            PlatformCapabilities::default(),
+            HotkeyAdapterKind::Unavailable,
+            BuiltinShortcutPlatformRules::Generic,
+        )
     }
 }
 

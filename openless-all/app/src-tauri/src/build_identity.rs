@@ -3,6 +3,19 @@ pub(crate) const DIRECTORY: &str = "OpenLess";
 pub(crate) const BUNDLE_ID: &str = "com.openless.app";
 pub(crate) const SIWC_SERVICE: &str = "com.openless.app.siwc";
 
+/// Only the legacy macOS adapter applies this retirement policy.
+pub(crate) const RETIRED_ASR_PROVIDERS: &[&str] = &[
+    "local-qwen3",
+    "local-qwen3-mlx",
+    "local-qwen3-c",
+    "local-whisper",
+    "apple-whisper",
+];
+
+pub(crate) fn is_retired_asr_provider(provider: &str) -> bool {
+    openless_core::credentials::is_retired_asr_provider(provider, RETIRED_ASR_PROVIDERS)
+}
+
 pub(crate) fn ask_anything_available() -> bool {
     ask_anything_available_for_version(
         env!("CARGO_PKG_VERSION_PRE"),
@@ -17,7 +30,7 @@ pub(crate) fn ask_anything_available_for_version(_prerelease: &str, _build: &str
 }
 
 pub(crate) fn platform_capabilities() -> openless_core::PlatformCapabilities {
-    openless_core::PlatformCapabilities::current()
+    platform_profile().capabilities
 }
 
 pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
@@ -31,7 +44,7 @@ pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
     let profile = openless_core::PlatformProfile::ios();
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android", target_os = "ios")))]
     let profile = openless_core::PlatformProfile::linux();
-    profile.with_capabilities(platform_capabilities())
+    profile
 }
 
 #[cfg(test)]

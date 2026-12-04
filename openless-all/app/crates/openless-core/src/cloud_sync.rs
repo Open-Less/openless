@@ -789,7 +789,8 @@ mod encrypted_gate_tests {
         for hold_exclusive in [false, true] {
             let temp = Temp::new();
             let gate = crate::cloud_sync_e2ee_store::gate::open_for_data_dir(&temp.0).unwrap();
-            let repositories = BackendRepositories::open(&temp.0).unwrap();
+            let repositories =
+                BackendRepositories::open(&temp.0, &crate::PlatformProfile::portable()).unwrap();
             let sync = service(repositories.clone(), false);
             let mut payload = sync.capture(CloudSyncUiPreferences::default()).unwrap();
             payload.dictionary.push(SyncDictionaryEntry {
@@ -823,7 +824,8 @@ mod encrypted_gate_tests {
     #[test]
     fn legacy_builtin_catalogue_preserves_canonical_content_and_rejects_forgery() {
         let temp = Temp::new();
-        let repositories = BackendRepositories::open(&temp.0).unwrap();
+        let repositories =
+            BackendRepositories::open(&temp.0, &crate::PlatformProfile::portable()).unwrap();
         let sync = service(repositories.clone(), true);
         let mut payload = sync.capture(CloudSyncUiPreferences::default()).unwrap();
         let intent = crate::style_packs::builtin_intent_pack();
@@ -891,7 +893,8 @@ mod encrypted_gate_tests {
     fn legacy_restore_commits_the_shared_gate_generation() {
         let temp = Temp::new();
         let gate = crate::cloud_sync_e2ee_store::gate::open_for_data_dir(&temp.0).unwrap();
-        let repositories = BackendRepositories::open(&temp.0).unwrap();
+        let repositories =
+            BackendRepositories::open(&temp.0, &crate::PlatformProfile::portable()).unwrap();
         let sync = service(repositories, true);
         let mut payload = sync.capture(CloudSyncUiPreferences::default()).unwrap();
         payload.dictionary.push(SyncDictionaryEntry {
@@ -913,7 +916,8 @@ mod encrypted_gate_tests {
     #[test]
     fn standalone_legacy_repositories_without_an_encrypted_gate_keep_their_existing_restore() {
         let temp = Temp::new();
-        let repositories = BackendRepositories::open(&temp.0).unwrap();
+        let repositories =
+            BackendRepositories::open(&temp.0, &crate::PlatformProfile::portable()).unwrap();
         let sync = service(repositories.clone(), true);
         let mut payload = sync.capture(CloudSyncUiPreferences::default()).unwrap();
         payload.dictionary.push(SyncDictionaryEntry {
