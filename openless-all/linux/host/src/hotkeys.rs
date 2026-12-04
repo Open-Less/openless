@@ -430,19 +430,23 @@ mod tests {
             listener.drain(|_| panic!("untrusted signal was delivered")),
             0
         );
+        // Retain extra events from one drain; an owner-change emits several
+        // edges back-to-back and dropping them would hide a real regression.
+        let pending = std::cell::RefCell::new(std::collections::VecDeque::new());
         let next = || {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
             loop {
-                let mut events = Vec::new();
-                listener.drain(|event| events.push(event));
-                if let Some(event) = events.into_iter().next() {
+                if let Some(event) = pending.borrow_mut().pop_front() {
                     return event;
                 }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "missing private-bus event"
-                );
-                std::thread::park_timeout(std::time::Duration::from_millis(20));
+                listener.drain(|event| pending.borrow_mut().push_back(event));
+                if pending.borrow().is_empty() {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "missing private-bus event"
+                    );
+                    std::thread::park_timeout(std::time::Duration::from_millis(20));
+                }
             }
         };
         emit(&owner, crate::fcitx5::OBJECT_PATH, true);

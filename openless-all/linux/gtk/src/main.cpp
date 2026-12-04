@@ -74,16 +74,6 @@ double number(JSCValue *value, const char *key) {
     double result = jsc_value_is_number(child) ? jsc_value_to_double(child) : NAN;
     g_object_unref(child); return result;
 }
-bool unixSocketReachable(const std::string &path) {
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) return false;
-    sockaddr_un address{}; address.sun_family = AF_UNIX;
-    if (path.size() >= sizeof(address.sun_path)) { close(fd); return false; }
-    memcpy(address.sun_path, path.c_str(), path.size() + 1);
-    const bool ok = connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0;
-    close(fd);
-    return ok;
-}
 void show(Surface &surface, bool visible, bool focus = false) {
     if (!surface.window) return;
     if (visible && focus) gtk_window_present(surface.window);
@@ -349,7 +339,11 @@ gboolean reportPortalParent(gpointer data) {
         if (!surface.portalParent.empty()) parent=surface.portalParent;
         GdkSurface *native=gtk_native_get_surface(GTK_NATIVE(surface.window));
 #ifdef GDK_WINDOWING_X11
-        if (native && GDK_IS_X11_SURFACE(native)) { char buffer[64];g_snprintf(buffer,sizeof buffer,"x11:%lx",gdk_x11_surface_get_xid(native));parent=buffer; }
+        if (native && GDK_IS_X11_SURFACE(native)) {
+            G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+            char buffer[64];g_snprintf(buffer,sizeof buffer,"x11:%lx",gdk_x11_surface_get_xid(native));parent=buffer;
+            G_GNUC_END_IGNORE_DEPRECATIONS
+        }
 #endif
 #ifdef GDK_WINDOWING_WAYLAND
         if (native && GDK_IS_WAYLAND_TOPLEVEL(native) && surface.portalParent.empty() && !surface.portalExportPending) {
