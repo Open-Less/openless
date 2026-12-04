@@ -137,6 +137,12 @@ Core remains authoritative for activation, enable/disable, removal and builtin
 restore. Dock tabs are transparent with no Android ripple overlay; only the HTML
 selection tint is drawn above the static shell.
 
+The [marketplace follow-up](MARKET_ALIGNMENT.md) moves search into a floating
+bottom pill with native clear/close icons, adds cancel-safe pull refresh and
+prototype-aligned market cards, and provides a mobile detail/content view. Real
+query epochs, pagination/deduplication, cached return state and offline local
+activation remain intact; unavailable remote examples are never fabricated.
+
 ## Build entry points: legacy unified CI vs standalone native
 
 These are separate projects with the same application ID, not interchangeable

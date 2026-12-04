@@ -52,7 +52,7 @@ class NativeMainScreen(
 ) {
     private val copy = MainUiCopy()
     private val scope = gateway.openScope()
-    val scroll = ScrollView(activity).apply { isFillViewport = true; clipToPadding = false }
+    val scroll = NativeMarketScrollView(activity).apply { isFillViewport = true; clipToPadding = false }
     private val content = MainUiViews.column(activity, MainUiSpace.PAGE).apply {
         if (destination == MainDestination.VOCABULARY) setPadding(activity.dp(16), activity.dp(8), activity.dp(16), activity.dp(16))
     }
@@ -71,6 +71,7 @@ class NativeMainScreen(
         view.importArchive(uri); return true
     }
     val isSelectingVocabulary get() = destination == MainDestination.VOCABULARY && vocabularyState.selecting
+    val hasBottomSearch get() = marketView != null && destination == MainDestination.STYLE && section == StyleSection.MARKETPLACE
     fun exitVocabularySelection() = vocabularyView?.exitSelection() == true
     fun invalidateVocabulary() { if (!disposed) vocabularyView?.invalidateData() }
     private var largeTitle: android.widget.TextView? = null
@@ -199,7 +200,7 @@ class NativeMainScreen(
     var historyItemsShown: Int = 0
         private set
     val hasModal: Boolean get() = dialog != null || styleLibraryView?.hasModal == true || vocabularyView?.hasModal == true || accountView?.hasModal == true || channelForm?.hasModal == true || localModelsView?.hasModal == true || shizukuView?.hasModal == true
-    val isBusy: Boolean get() = mutationBusy || styleLibraryView?.busy == true || vocabularyView?.busy == true || accountView?.busy == true || channelForm?.busy == true || localModelsView?.busy == true || shizukuView?.busy == true || speechView?.busy == true
+    val isBusy: Boolean get() = mutationBusy || marketView?.busy == true || styleLibraryView?.busy == true || vocabularyView?.busy == true || accountView?.busy == true || channelForm?.busy == true || localModelsView?.busy == true || shizukuView?.busy == true || speechView?.busy == true
     val hasLiveRecording: Boolean get() = recordingCard?.hasLiveRecording == true
     fun bindRecordingPermission(granted: Boolean, pending: Boolean = false, message: String = "") {
         recordingCard?.bindPermission(granted, pending, message)
@@ -208,6 +209,9 @@ class NativeMainScreen(
 
     init {
         scroll.setPadding(0, scrollTopInset, 0, 0)
+        scroll.refreshAllowed = { marketView?.canRefresh == true && !hasModal && !isBusy }
+        scroll.pullChanged = { marketView?.setPullProgress(it) }
+        scroll.refresh = { marketView?.refresh() }
         scroll.addView(content)
         scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyScrollRestore() }
         content.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyScrollRestore() }
@@ -618,8 +622,11 @@ class NativeMainScreen(
     private fun styles() {
         if (section == StyleSection.TRANSLATION) { translation(); return }
         if (section == StyleSection.MARKETPLACE && "list_native_marketplace" in capabilities.commands) {
-            marketView = NativeStyleMarketView(activity, gateway, marketState, theme, openStyleDetail)
-                .also { content.addView(it) }
+            marketView = NativeStyleMarketView(activity, gateway, marketState, theme, openStyleDetail, capabilities.commands)
+                .also {
+                    content.addView(it, LinearLayout.LayoutParams(-1, -2))
+                    bottomBar.addView(it.searchBar, android.widget.FrameLayout.LayoutParams(-1, -2))
+                }
             return
         }
         if (section != StyleSection.MY_STYLES) {

@@ -202,7 +202,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                 if (screen?.closeInstalledStyleDetail() == true) return
                 if (screen?.exitVocabularySelection() == true) return
                 if (screen?.closeSettingsSearch() == true) return
-                if (styleDetailId != null) { closeStyleDetail(); return }
+                if (styleDetailId != null) { if (styleDetailView?.closeContent() != true) closeStyleDetail(); return }
                 if (detailId != null) { closeHistoryDetail(); return }
                 if (settingsRoute != null) { openSettingsPage(settingsRoute?.parent); return }
                 if (backStack.isNotEmpty()) {
@@ -516,6 +516,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private fun showStyleDetailPage() {
         val id = styleDetailId ?: return
         screen?.navigationBar?.visibility = View.INVISIBLE
+        screen?.bottomBar?.visibility = View.INVISIBLE
         screen?.scroll?.apply { visibility = View.INVISIBLE; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
         styleDetailView = NativeStyleDetailView(this, gateway, marketState, id, marketState.rows.firstOrNull { it.id == id },
             capabilities?.commands.orEmpty(), currentTheme, ::closeStyleDetail).also { body.addView(it, FrameLayout.LayoutParams(-1, -1)) }
@@ -527,6 +528,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         styleDetailView = null; styleDetailId = null
         screen?.scroll?.apply { visibility = View.VISIBLE; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO }
         screen?.navigationBar?.visibility = View.VISIBLE
+        screen?.bottomBar?.visibility = View.VISIBLE
         screen?.refreshInstalledPresentation()
         updateDock(); updateRecordingVisibility()
     }
@@ -673,7 +675,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                 if (params.bottomMargin != bottom) { params.bottomMargin = bottom; bar.layoutParams = params }
             }
         }
-        val clearance = if (screen?.isSelectingVocabulary == true) (if (keyboardVisible) 0 else bottomInset) + maxOf(screen?.bottomBar?.height ?: 0, dp(52)) + dp(16 + MainUiSpace.DOCK_BOTTOM_GAP)
+        val clearance = if (screen?.hasBottomSearch == true) (if (keyboardVisible) 0 else bottomInset + dp(MainUiSpace.DOCK_BOTTOM_GAP)) + maxOf(screen?.bottomBar?.height ?: 0, dp(48)) + dp(16)
+            else if (screen?.isSelectingVocabulary == true) (if (keyboardVisible) 0 else bottomInset) + maxOf(screen?.bottomBar?.height ?: 0, dp(52)) + dp(16 + MainUiSpace.DOCK_BOTTOM_GAP)
             else if (dock.visibility == View.VISIBLE) bottomInset + dock.height + dp(MainUiSpace.DOCK_BOTTOM_GAP + 16)
             else if (keyboardVisible) 0 else bottomInset
         // Keep the source card/list geometry stable while a fullscreen detail covers it.

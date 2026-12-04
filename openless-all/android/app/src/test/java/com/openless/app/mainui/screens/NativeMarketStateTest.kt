@@ -58,7 +58,7 @@ class NativeMarketStateTest {
                 val view=NativeStyleMarketView(owner.get(),gateway,state,MainUiTheme.light(),{})
                 owner.get().setContentView(view)
                 gateway.reads[0].succeed(entries("Initial"))
-                val search=all(view).filterIsInstance<EditText>().single()
+                val search=all(view.searchBar).filterIsInstance<EditText>().single()
                 search.setText("new")
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(281))
                 gateway.reads[1].succeed(entries("Current"))
@@ -66,14 +66,14 @@ class NativeMarketStateTest {
                 assertFalse(state.failure)
                 assertEquals("Current",state.rows.single().name)
                 val card=all(view).filterIsInstance<TextView>().single { it.text.toString()=="Current" }.parent
-                all(view).filterIsInstance<Button>().single { it.text=="Refresh market" }.performClick()
+                view.refresh()
                 gateway.reads[2].fail()
                 assertTrue(state.failure)
                 assertSame(card,all(view).filterIsInstance<TextView>().single { it.text.toString()=="Current" }.parent)
                 view.close()
                 val restored=NativeStyleMarketView(owner.get(),gateway,state,MainUiTheme.light(),{})
                 assertEquals(3,gateway.reads.size)
-                assertEquals("new",all(restored).filterIsInstance<EditText>().single().text.toString())
+                assertEquals("new",all(restored.searchBar).filterIsInstance<EditText>().single().text.toString())
                 restored.close()
             }
         } finally { Locale.setDefault(previous) }

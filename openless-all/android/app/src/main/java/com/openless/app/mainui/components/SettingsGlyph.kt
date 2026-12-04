@@ -8,7 +8,7 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 
 /** Small monochrome foreground glyphs over the separately tinted settings tiles. */
-enum class SettingsGlyph { PERSON, APPEARANCE, WAVE, KEYBOARD, SHIELD, SLIDERS, LEAF, SPARKLE, UNKNOWN, CHEVRON, TRANSLATE, INFO, SEARCH, COPY, TRASH }
+enum class SettingsGlyph { PERSON, APPEARANCE, WAVE, KEYBOARD, SHIELD, SLIDERS, LEAF, SPARKLE, UNKNOWN, CHEVRON, TRANSLATE, INFO, SEARCH, COPY, TRASH, CLOSE }
 
 internal class SettingsGlyphDrawable(private val glyph: SettingsGlyph, color: Int) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; strokeWidth = 2f; strokeCap = Paint.Cap.ROUND }
@@ -68,6 +68,10 @@ internal class SettingsGlyphDrawable(private val glyph: SettingsGlyph, color: In
                 paint.style = Paint.Style.STROKE; canvas.drawCircle(12f, 12f, 9f, paint); paint.style = Paint.Style.FILL
                 canvas.drawCircle(12f, 7f, 1f, paint)
                 canvas.drawLine(12f, 11f, 12f, 17f, paint)
+            }
+            SettingsGlyph.CLOSE -> {
+                canvas.drawLine(5f, 5f, 19f, 19f, paint)
+                canvas.drawLine(19f, 5f, 5f, 19f, paint)
             }
             SettingsGlyph.COPY -> {
                 paint.style = Paint.Style.STROKE

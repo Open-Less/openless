@@ -1509,6 +1509,39 @@ class NativeMainActivityTest {
         assertTrue(intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)!!.contains("application/zip"))
         assertTrue(host.commands.none { it == "import_native_style_pack" })
     }
+    @Test fun marketSearchFloatsOutsideTheListTracksImeAndReturnsAsTheSameFieldAfterDetail() {
+        host.batchAPorts = true
+        val activity = start()
+        tapDock(activity, "Market")
+        val screen = ReflectionHelpers.getField<NativeMainScreen>(activity, "screen")
+        val field = all(root(activity)).filterIsInstance<EditText>().single()
+        assertTrue(all(screen.scroll).none { it is EditText })
+        assertTrue(all(screen.bottomBar).contains(field))
+        val viewRoot = ReflectionHelpers.callInstanceMethod<Any>(root(activity), "getViewRootImpl")
+        fun insets(ime: Boolean) {
+            val frame = android.view.WindowInsets.Builder()
+                .setSystemWindowInsets(android.graphics.Insets.of(0, 24, 0, if (ime) 300 else 24))
+                .setStableInsets(android.graphics.Insets.of(0, 24, 0, 24)).build()
+            ReflectionHelpers.setField(viewRoot, "mLastWindowInsets", frame)
+            ViewCompat.dispatchApplyWindowInsets(root(activity), WindowInsetsCompat.toWindowInsetsCompat(frame, root(activity)))
+            layout(activity)
+        }
+        insets(false)
+        assertEquals(34, (screen.bottomBar.layoutParams as android.widget.FrameLayout.LayoutParams).bottomMargin)
+        assertEquals(24 + 10 + maxOf(screen.bottomBar.height, 48) + 16, screen.scroll.paddingBottom)
+        insets(true)
+        assertEquals(0, (screen.bottomBar.layoutParams as android.widget.FrameLayout.LayoutParams).bottomMargin)
+        assertEquals(300, ReflectionHelpers.getField<View>(activity, "body").paddingBottom)
+        assertEquals(maxOf(screen.bottomBar.height, 48) + 16, screen.scroll.paddingBottom)
+        insets(false)
+        field.setText("kept query"); mainLooper().idleFor(java.time.Duration.ofMillis(280)); settle()
+        all(screen.scroll).filterIsInstance<NativeMarketCard>().single().performClick(); settle()
+        assertEquals(View.INVISIBLE, screen.bottomBar.visibility)
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        assertEquals(View.VISIBLE, screen.bottomBar.visibility)
+        assertSame(field, all(root(activity)).filterIsInstance<EditText>().single())
+        assertEquals("kept query", field.text.toString())
+    }
     @Test fun nativeBackRestoresPreviousDestinationRatherThanFinishingImmediately() {
         val activity = start()
         tapDock(activity, "History")
