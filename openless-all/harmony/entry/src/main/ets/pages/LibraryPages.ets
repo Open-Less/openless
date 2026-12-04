@@ -35,7 +35,7 @@ import { Nav } from '../components/Nav';
 import { Store } from '../common/Store';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Api, PendingCorrection, VocabPreset } from '../data/Api';
-import { CorrectionRule, DictionaryEntry, MarketplacePack, SettingsSnapshot, StylePack } from '../data/Types';
+import { CorrectionRule, DictionaryEntry, MarketplacePack, SettingsSnapshot, StylePack, StylePackExample } from '../data/Types';
 import { StyleEditing } from '../data/StyleEditing';
 import { InstalledStyleCard } from '../components/library/InstalledStyleCard';
 
@@ -63,6 +63,7 @@ const SHEET_EDIT: string = 'edit';
 const SHEET_CONFIRM: string = 'confirm';
 const SHEET_SUGGEST: string = 'suggest';
 const SHEET_MARKET: string = 'market';
+const SHEET_STYLE_CONTENT: string = 'style-content';
 
 /**
  * iOS `VocabularySource.filters` — `.all`, `.learned`, `.manual`.
@@ -1542,6 +1543,7 @@ export struct StylePage {
   @State private filter: number = 0;
   @State private packs: StylePack[] = [];
   @State private stylesEditing: boolean = false;
+  @State private contentTab: number = 0;
   @State private styleScrolled: boolean = false;
   private styleScroller: Scroller = new Scroller();
   @State private active: string = '';
@@ -1753,6 +1755,27 @@ export struct StylePage {
     this.selectedId = id;
     this.draftPrompt = '';
     if (!this.isWide()) this.openSheet(SHEET_DETAIL);
+  }
+
+  private openContent(tab: number): void {
+    if (this.busy || this.detailIndex() < 0) return;
+    this.contentTab = tab;
+    this.openSheet(SHEET_STYLE_CONTENT);
+  }
+
+  private examplesText(): string {
+    const index: number = this.detailIndex();
+    if (index < 0) return '';
+    const examples: StylePackExample[] = this.packs[index].examples ?? [];
+    return examples.map((example: StylePackExample) => (example.title ? example.title + '\n' : '') +
+      '原文\n' + example.input + '\n\n结果\n' + example.output).join('\n\n');
+  }
+
+  private async copyStyleContent(): Promise<void> {
+    const text: string = this.contentTab === 0 ? this.detailPrompt() : this.examplesText();
+    if (text.length === 0) return;
+    try { await Api.copyText(text); notify('已复制内容'); }
+    catch (error) { notify('复制失败：' + (error as Error).message); }
   }
 
   private startEdit(): void {
@@ -2132,6 +2155,10 @@ export struct StylePage {
             ErrorNote({ message: this.error, onRetry: () => this.reload() })
           }
           this.localListBody()
+          if (!this.loading && this.packs.length === 0) {
+            PrimaryButton({ label: '浏览风格市场', onTap: () => Nav.go(Nav.MARKET) })
+            TextButton({ label: '导入风格', tone: 'quiet', onTap: () => this.importZip() })
+          }
           Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(8) } }) {
             TextButton({ label: '新建风格', tone: 'quiet', usable: !this.busy, onTap: () => this.startCreate() })
               .id('style-create-open')
@@ -2442,7 +2469,7 @@ export struct StylePage {
   localListBody() {
     if (this.loading && this.packs.length === 0) {
       Skeleton({ rows: 4 })
-    } else if (this.filtered().length === 0) {
+    } else if (this.packs.length === 0) {
       EmptyHint({
         symbol: this.packs.length === 0 ? 'style' : 'search',
         title: this.packs.length === 0 ? '还没有添加风格' : '没有匹配的风格',
@@ -2543,26 +2570,10 @@ export struct StylePage {
           .width('100%')
       }
 
-      Column({ space: Space.xxs }) {
-        Text('系统提示词')
-          .fontSize(Type.caption)
-          .lineHeight(Leading.caption)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Palette.text3())
-          .width('100%')
-        Text(this.detailPrompt().length > 0 ? this.detailPrompt() : '（还没有提示词）')
-          .fontSize(Type.label)
-          .lineHeight(Leading.label)
-          .fontColor(Palette.text2())
-          .maxLines(8)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
+      Group() {
+        RowItem({ title: '语音提示词', showChevron: true, onTap: () => this.openContent(0) })
+        RowItem({ title: '使用示例', showChevron: true, showDivider: false, onTap: () => this.openContent(1) })
       }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-      .padding(Space.sm)
-      .backgroundColor(Palette.cardAlt())
-      .borderRadius(Radius.control)
 
       SettingSwitch({
         label: '启用这个风格',
@@ -2838,6 +2849,23 @@ export struct StylePage {
   }
 
   @Builder
+  styleContentBody() {
+    Column({ space: Space.md }) {
+      SheetTitle({ title: this.detailName(), actionLabel: '返回详情', onAction: () => this.openSheet(SHEET_DETAIL) })
+      Segmented({ items: ['语音提示词', '使用示例'], selected: this.contentTab,
+        onSelect: (index: number) => { this.contentTab = index; } })
+      Scroll() {
+        Text(this.contentTab === 0 ? this.detailPrompt() : (this.examplesText() || '暂无使用示例'))
+          .fontSize(Type.body).lineHeight(Leading.body).fontColor(Palette.text1())
+          .width('100%').copyOption(CopyOptions.LocalDevice)
+      }.width('100%').constraintSize({ maxHeight: 420 }).scrollBar(BarState.Auto)
+      TextButton({ label: '复制内容', tone: 'quiet',
+        usable: (this.contentTab === 0 ? this.detailPrompt() : this.examplesText()).length > 0,
+        onTap: () => this.copyStyleContent() })
+    }.width('100%')
+  }
+
+  @Builder
   sheetBody() {
     Column({ space: Space.md }) {
       if (this.sheetMode === SHEET_CREATE) {
@@ -2858,6 +2886,8 @@ export struct StylePage {
         this.confirmBody()
       } else if (this.sheetMode === SHEET_MARKET) {
         this.marketDetailBody()
+      } else if (this.sheetMode === SHEET_STYLE_CONTENT) {
+        this.styleContentBody()
       }
     }
     .width('100%')
