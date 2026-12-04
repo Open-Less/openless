@@ -52,6 +52,7 @@ tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"]
 url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 unicode-normalization = "0.1"
+unicode-segmentation = "=1.13.3"
 zeroize = { version = "1", features = ["derive"] }
 zip = "9.0.0"
 

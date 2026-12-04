@@ -5,6 +5,8 @@ pub mod app_catalog;
 pub mod app_style_routing;
 pub mod input_scene;
 pub mod ime_transaction;
+pub mod ime_mixed;
+pub mod ime_asr;
 pub mod browser_scene;
 pub mod android_types;
 pub mod api;
