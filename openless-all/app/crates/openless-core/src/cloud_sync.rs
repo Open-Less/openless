@@ -693,7 +693,7 @@ fn owned_icon_target(assets: &Path, id: &str) -> Result<PathBuf, BackendError> {
             "create style pack asset root",
         )
     })?;
-    let root = crate::fs_ops::canonicalize(&assets).map_err(|_| {
+    let root = crate::fs_ops::canonicalize(assets).map_err(|_| {
         BackendError::new(
             BackendErrorCode::Persistence,
             "resolve style pack asset root",

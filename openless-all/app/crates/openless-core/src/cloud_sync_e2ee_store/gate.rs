@@ -18,7 +18,7 @@ static GATES: OnceLock<Mutex<BTreeMap<PathBuf, Weak<SyncWriteGate>>>> = OnceLock
 pub fn open_for_data_dir(data_dir: &Path) -> DocumentResult<Arc<SyncWriteGate>> {
     crate::fs_ops::create_dir_all(data_dir.join("encrypted-sync"))
         .map_err(|_| DocumentError::JournalUnavailable)?;
-    let root = crate::fs_ops::canonicalize(&data_dir)
+    let root = crate::fs_ops::canonicalize(data_dir)
         .map_err(|_| DocumentError::JournalUnavailable)?;
     let mut registry = GATES
         .get_or_init(|| Mutex::new(BTreeMap::new()))
@@ -106,7 +106,7 @@ pub(crate) fn gate_for_path(path: &Path) -> DocumentResult<Option<Arc<SyncWriteG
     let resolved = resolved_path(&absolute)?;
     let ancestors: Vec<_> = absolute
         .ancestors()
-        .filter_map(|ancestor| crate::fs_ops::canonicalize(&ancestor).ok())
+        .filter_map(|ancestor| crate::fs_ops::canonicalize(ancestor).ok())
         .collect();
     let registry = GATES
         .get_or_init(|| Mutex::new(BTreeMap::new()))

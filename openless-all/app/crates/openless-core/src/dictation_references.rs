@@ -334,7 +334,7 @@ impl ReferenceStore {
         if bytes.len() as u64 > MAX_BYTES || !extension.bytes().all(|c| c.is_ascii_alphanumeric()) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "reference too large or invalid extension"));
         }
-        if crate::fs_ops::exists(&dir.join(COPY_MANIFEST)).unwrap_or(false) {
+        if crate::fs_ops::exists(dir.join(COPY_MANIFEST)).unwrap_or(false) {
             let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
                 .open(dir.join(".startup.lock"))?;
             lock.lock()?;
@@ -375,7 +375,7 @@ impl ReferenceStore {
         Self::write_bytes(dir, sequence, ext, &bytes)
     }
     pub fn save_references(dir: &Path, references: &[Reference]) -> io::Result<()> {
-        if crate::fs_ops::exists(&dir.join(COPY_MANIFEST)).unwrap_or(false) {
+        if crate::fs_ops::exists(dir.join(COPY_MANIFEST)).unwrap_or(false) {
             if read_copy_manifest(dir).is_none() {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not an OpenLess copy directory"));
             }

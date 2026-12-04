@@ -21,7 +21,7 @@ fn filesystem() -> io::Result<&'static dyn FileSystemPort> {
     }
     #[cfg(any(test, feature = "test-filesystem"))]
     {
-        return Ok(&test_adapter::LocalFileSystem);
+        Ok(&test_adapter::LocalFileSystem)
     }
     #[cfg(not(any(test, feature = "test-filesystem")))]
     Err(io::Error::new(

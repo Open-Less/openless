@@ -430,7 +430,7 @@ impl StylePackStore {
                         .ok_or_else(|| invalid_icon("style pack asset root unavailable"))?;
                     fs::create_dir_all(root)
                         .map_err(|_| persistence_error("create style pack asset root"))?;
-                    let root = crate::fs_ops::canonicalize(&root)
+                    let root = crate::fs_ops::canonicalize(root)
                         .map_err(|_| persistence_error("resolve style pack asset root"))?;
                     let directory = root.join(id);
                     fs::create_dir_all(&directory)
@@ -466,9 +466,9 @@ impl StylePackStore {
                 *packs = next;
                 if let (Some(root), Some(old)) = (&self.asset_root, old_path) {
                     let old = Path::new(&old);
-                    if let (Ok(owned), Some(parent)) = (crate::fs_ops::canonicalize(&root.join(id)), old.parent())
+                    if let (Ok(owned), Some(parent)) = (crate::fs_ops::canonicalize(root.join(id)), old.parent())
                     {
-                        if crate::fs_ops::canonicalize(&parent).ok().as_ref() == Some(&owned) {
+                        if crate::fs_ops::canonicalize(parent).ok().as_ref() == Some(&owned) {
                             let _ = fs::remove_file(old);
                         }
                     }
@@ -495,9 +495,9 @@ impl StylePackStore {
             .asset_root
             .as_ref()
             .ok_or_else(|| invalid_icon("style pack asset root unavailable"))?;
-        let root = crate::fs_ops::canonicalize(&root)
+        let root = crate::fs_ops::canonicalize(root)
             .map_err(|_| persistence_error("resolve style pack asset root"))?;
-        let source = match crate::fs_ops::canonicalize(&Path::new(&path)) {
+        let source = match crate::fs_ops::canonicalize(Path::new(&path)) {
             Ok(path) => path,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(persistence_error("resolve style pack icon")),
@@ -803,7 +803,7 @@ impl StylePackStore {
 
         if let (Some(source_path), Some(entry_name)) = (&pack.icon_path, &icon_file) {
             let source_path = Path::new(source_path);
-            if crate::fs_ops::is_file(&source_path) {
+            if crate::fs_ops::is_file(source_path) {
                 zip.start_file(entry_name, options).map_err(archive_error)?;
                 let icon =
                     fs::read(source_path).map_err(|_| persistence_error("read style pack icon"))?;
@@ -828,7 +828,7 @@ impl StylePackStore {
     fn lock_for_mutation(&self) -> Result<std::sync::MutexGuard<'_, Vec<StylePack>>, BackendError> {
         let mut state = self.lock()?;
         if let Some(path) = &self.path {
-            if crate::fs_ops::exists(&path).unwrap_or(false) {
+            if crate::fs_ops::exists(path).unwrap_or(false) {
                 *state = crate::persistence::read_lossless_rows(path, &[])?;
             }
         }

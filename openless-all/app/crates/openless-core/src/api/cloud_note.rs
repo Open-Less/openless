@@ -21,7 +21,7 @@ impl OpenLessBackend {
             .join(id.to_string())
     }
     pub(super) fn is_cloud_note(&self, id: SessionId) -> bool {
-        crate::fs_ops::is_file(&self.cloud_note_marker(id))
+        crate::fs_ops::is_file(self.cloud_note_marker(id))
     }
 
     /// Select the destination before finalization; stale UI gestures cannot retarget a new session.
