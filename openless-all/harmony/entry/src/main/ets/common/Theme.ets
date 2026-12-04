@@ -218,6 +218,7 @@ export class Size {
   static readonly rowDouble: number = 72;
   static readonly icon: number = 20;
   static readonly iconSmall: number = 16;
+  static readonly toolbarIcon: number = 18;
   static readonly iconLarge: number = 28;
   static readonly tile: number = 40;
 }

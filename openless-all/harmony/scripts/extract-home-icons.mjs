@@ -21,8 +21,10 @@ for (const [name, key] of Object.entries(icons)) {
   for (const [mode, ink] of [['base', '#1C1C1E'], ['dark', '#FFFFFF']]) {
     // Retain masks/geometry exactly; only resolve CSS currentColor and unique IDs
     // for ArkUI Image's native SVG decoder. Hidden animation guide layers stay hidden.
-    const resolved = markup.replaceAll('currentColor', ink).replaceAll('__K__', 'home-' + name);
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="' + ink +
+    const strokeInk = name === 'style_import' || name === 'style_sparkles'
+      ? (mode === 'dark' ? '#0A84FF' : '#2B5EED') : ink;
+    const resolved = markup.replaceAll('currentColor', strokeInk).replaceAll('__K__', 'home-' + name);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="' + strokeInk +
       '" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">' + resolved + '</svg>\n';
     const resource = name.startsWith('style_') ? name : 'home_shortcut_' + name;
     const target = path.join(harmony, 'entry/src/main/resources', mode, 'media/' + resource + '.svg');

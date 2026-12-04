@@ -196,7 +196,7 @@ test('market install refreshes confirmed local badges without reloading the mark
   const success = source.slice(start, source.indexOf('} catch (error)', start));
   assert.match(success, /await this\.reload\(\)/);
   assert.doesNotMatch(success, /reloadMarket|marketQuery\s*=|marketPacks\s*=/);
-  assert.match(source, /this\.segment === 1 && !this\.isWide\(\)/, 'compact market pins search below the list');
+  assert.match(source, /PinnedSearchBar\(\{ placeholder: '搜索风格市场…'/, 'market pins a native search bar below its scrolling list');
   assert.match(read('pages/HistoryPage.ets'), /this\.listPane\(\)\s*Column\(\) \{\s*this\.historySearch\(\)/);
 });
 

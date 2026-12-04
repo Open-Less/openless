@@ -1615,6 +1615,9 @@ export struct StylePage {
   private onStyleSection(): void {
     if (this.segment !== 1) {
       this.marketGeneration++;
+      this.marketDetailGeneration++;
+      this.marketDetailLoading = false;
+      if (this.sheetMode === SHEET_MARKET) this.sheetOpen = false;
       this.marketLoading = false;
       if (this.marketSearchTimer >= 0) clearTimeout(this.marketSearchTimer);
       this.marketSearchTimer = -1;
@@ -1967,7 +1970,7 @@ export struct StylePage {
   }
 
   private loadMoreMarket(): void {
-    if (this.marketLoading || !this.marketHasMore) return;
+    if (this.marketLoading || this.busy || !this.marketHasMore) return;
     this.marketLimit = Math.min(500, this.marketLimit + 50);
     this.reloadMarket(false);
   }
@@ -2248,7 +2251,7 @@ export struct StylePage {
         Blank().layoutWeight(1)
         Button({ type: ButtonType.Circle }) {
           if (this.stylesEditing) {
-            SymbolGlyph(symbolOf('close')).fontSize(18).fontColor([Palette.text1()])
+            SymbolGlyph(symbolOf('close')).fontSize(Size.toolbarIcon).fontColor([Palette.text1()])
           } else {
             Image($r('app.media.style_edit')).width(18).height(18).objectFit(ImageFit.Contain)
           }
@@ -2309,12 +2312,12 @@ export struct StylePage {
   @Builder
   marketOptions() {
     Menu() {
-      MenuItem({ content: '按热度' }).onClick(() => { this.marketSort = 'popular'; this.reloadMarket(); })
-      MenuItem({ content: '最新' }).onClick(() => { this.marketSort = 'new'; this.reloadMarket(); })
+      MenuItem({ content: this.marketSort === 'popular' ? '✓ 按热度' : '按热度' }).onClick(() => { this.marketSort = 'popular'; this.reloadMarket(); })
+      MenuItem({ content: this.marketSort === 'new' ? '✓ 最新' : '最新' }).onClick(() => { this.marketSort = 'new'; this.reloadMarket(); })
       MenuItemGroup({ header: '分类' }) {
-        MenuItem({ content: '全部' }).onClick(() => { this.marketCategory = ''; })
+        MenuItem({ content: this.marketCategory.length === 0 ? '✓ 全部' : '全部' }).onClick(() => { this.marketCategory = ''; })
         ForEach(this.marketCategories(), (tag: string) => {
-          MenuItem({ content: tag }).onClick(() => { this.marketCategory = tag; })
+          MenuItem({ content: this.marketCategory === tag ? '✓ ' + tag : tag }).onClick(() => { this.marketCategory = tag; })
         }, (tag: string) => tag)
       }
       MenuItem({ content: this.loginBusy ? '取消登录' : this.loginLabel() }).onClick(() => {
@@ -2710,22 +2713,20 @@ export struct StylePage {
         Surface({ inset: Space.md }) {
           Column({ space: Space.xs }) {
             Text('语音提示词').fontSize(Type.caption).fontColor(Palette.text2())
-            Text(this.marketDetailData.prompt).fontSize(Type.body).lineHeight(Leading.body)
-              .fontColor(Palette.text1()).width('100%').copyOption(CopyOptions.LocalDevice)
+            Scroll() {
+              Text(this.marketDetailData.prompt).fontSize(Type.body).lineHeight(Leading.body)
+                .fontColor(Palette.text1()).width('100%').copyOption(CopyOptions.LocalDevice)
+            }.width('100%').constraintSize({ maxHeight: 240 }).scrollBar(BarState.Auto)
           }.width('100%')
         }
       }
 
       Row({ space: Space.sm }) {
-        if (!this.marketDetailInstalled()) {
-          PrimaryButton({
-            label: this.busy ? '安装中…' : '下载并安装',
-            usable: !this.busy,
-            onTap: () => {
-              this.install(this.marketSelectedId);
-            }
-          })
-        }
+        PrimaryButton({
+          label: this.marketDetailInstalled() ? '已安装' : (this.busy ? '安装中…' : '下载并安装'),
+          usable: !this.busy && !this.marketDetailInstalled(),
+          onTap: () => this.install(this.marketSelectedId)
+        })
         TonalButton({
           label: this.marketLiked(this.marketSelectedId) ? '取消点赞' : '点赞',
           symbol: 'sparkles',

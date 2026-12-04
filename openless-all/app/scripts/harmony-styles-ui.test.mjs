@@ -53,8 +53,7 @@ test('installed style root follows final mobile row structure, toolbar and conte
   assert.match(root, /Text\('风格'\)\.fontSize\(Type\.pageTitle\)/);
   assert.match(root, /style-edit-mode/);
   assert.match(root, /style-import-open/);
-  assert.match(root, /style-create-open/);
-  assert.match(root, /style-market-open/);
+  assert.doesNotMatch(root, /style-create-open|style-market-open|新建风格包|设置文字模型/, 'remove redundant footer options');
   assert.doesNotMatch(root, /this\.filterRow\(\)|this\.wideBody\(\)/, 'root is not the archived searchable two-pane list');
   const list = source.slice(source.indexOf('  localListBody()'), source.indexOf('  marketListBody()'));
   assert.match(list, /InstalledStyleCard\(/);

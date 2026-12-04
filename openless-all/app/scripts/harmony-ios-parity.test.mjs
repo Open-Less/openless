@@ -40,7 +40,6 @@ assert.match(overview, /Scroll\(\)/, 'home body scrolls');
 for (const [label, source, title] of [
   ['history', history, "title: this.detailOpen() ? '记录详情' : '历史'"],
   ['settings', settings, 'title: this.pageTitle()'],
-  ['style market', library, "title: '风格市场'"],
 ]) {
   assert.ok(source.includes(title), `${label} uses its inline title`);
   assert.match(source, /PageScaffold\(/, `${label} keeps the shared scaffold`);
@@ -95,7 +94,7 @@ assert.doesNotMatch(library, /bottomActions\(\)/);
 // 6. Style sections come from the dock; no page-level section segmented.
 assert.doesNotMatch(library, /STYLE_SEGMENTS/, 'style sections are not a page segmented');
 assert.match(library, /@StorageLink\('styleSection'\)/, 'style section is shared with the dock');
-assert.match(library, /设置文字模型/, 'the model entry row is present');
+assert.doesNotMatch(library.slice(library.indexOf('  stylesRoot()'), library.indexOf('  marketRoot()')), /设置文字模型/, 'remove the redundant style footer model entry');
 assert.match(
   nav,
   /我的风格[\s\S]{0,200}风格市场[\s\S]{0,200}翻译目标/,
