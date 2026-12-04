@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Run the native recorder tests without building Tauri/MLX or fetching ASR submodules.
 
-The bridge trait below matches the only core interface used by recorder.rs.
-This checks the production recorder module; it does not replace a desktop cargo check.
+The stubs below match the only core interfaces used by recorder.rs and audio.rs:
+`BackendError`/`BackendErrorCode`, `AudioConsumer`, and the `fs_ops` port dispatch
+that Core routes every filesystem effect through. This checks the production
+recorder module; it does not replace a desktop cargo check.
 Pass --check to compile the same tests for a cross target without linking or running them.
 """
 import json
@@ -40,6 +42,15 @@ uuid = { version = "1", features = ["v4"] }
         "impl BackendError { pub fn new(code: BackendErrorCode, message: impl Into<String>) -> Self { Self { code, message: message.into() } } }\n"
         + "#[path = " + json.dumps(str(app / "crates/openless-core/src/audio_dsp.rs"), ensure_ascii=False) + "]\npub mod audio_dsp;\n"
         "pub use audio_dsp::{AecMode, AudioDspConfig, AudioDspStage, NoiseReduction};\n"
+        # Core only talks to the filesystem through this port; mirror the std-backed
+        # adapter that Core installs for its own standalone tests.
+        "pub mod fs_ops {\n"
+        "    pub use std::fs::File;\n"
+        "    pub use std::fs::OpenOptions;\n"
+        "    pub fn remove_file(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {\n"
+        "        std::fs::remove_file(path)\n"
+        "    }\n"
+        "}\n"
         + "#[path = " + json.dumps(str(app / "crates/openless-core/src/audio.rs"), ensure_ascii=False) + "]\npub mod audio;\n"
         "pub use audio::{pcm_f32_to_i16_le, AudioProcessingConfig, AudioProcessor, FarEndQueue, ReferenceAudioBuffer};\n"
         "pub trait AudioConsumer: Send + Sync { fn consume_pcm_chunk(&self, pcm: &[u8]); }\n"
