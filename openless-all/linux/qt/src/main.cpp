@@ -765,6 +765,22 @@ int main(int argc, char **argv) {
     auto lastAskFocus = std::make_shared<bool>(false);
     auto reportAskFocus = [manager, baseUrl, sessionToken, nativeToken, focusSequence, lastAskFocus, &ask]() {
         if (nativeToken.isEmpty()) return; // external diagnostic hosts stay read-only
+        const quint64 sequence=++*focusSequence;
+        QString parent;
+        QWidget *active=QApplication::activeWindow();
+        if (active && QGuiApplication::platformName() == QStringLiteral("xcb"))
+            parent=QStringLiteral("x11:%1").arg(static_cast<qulonglong>(active->winId()),0,16);
+        // Never use winId() as a Wayland surface ID. Exported xdg-foreign
+        // handles may be supplied by an embedding native shell explicitly.
+        if (active && QGuiApplication::platformName().startsWith("wayland"))
+            parent=qEnvironmentVariable("OPENLESS_EXPORTED_WAYLAND_PARENT");
+        QNetworkRequest parentRequest(QUrl(baseUrl + "/api/invoke"));
+        parentRequest.setHeader(QNetworkRequest::ContentTypeHeader,"application/json");
+        parentRequest.setRawHeader("X-OpenLess-Token",sessionToken);
+        const auto contextBody=QJsonDocument(QJsonObject{{"command","set_linux_portal_context"},{"args",QJsonObject{
+            {"sequence",static_cast<qint64>(sequence)},{"parent",parent},{"nativeToken",nativeToken}}}}).toJson(QJsonDocument::Compact);
+        auto *contextReply=manager->post(parentRequest,contextBody);
+        QObject::connect(contextReply,&QNetworkReply::finished,contextReply,&QObject::deleteLater);
         const bool focused = ask.isActive();
         if (!focused && !*lastAskFocus) return; // no idle HTTP traffic while hidden
         *lastAskFocus = focused;
@@ -773,7 +789,7 @@ int main(int argc, char **argv) {
         request.setRawHeader("X-OpenLess-Token", sessionToken);
         const auto body = QJsonDocument(QJsonObject{
             {"command", "ask_native_focus"}, {"args", QJsonObject{
-                {"sequence", static_cast<qint64>(++*focusSequence)},
+                {"sequence", static_cast<qint64>(sequence)},
                 {"focused", focused}, {"nativeToken", nativeToken}}}}).toJson(QJsonDocument::Compact);
         auto *reply = manager->post(request, body);
         QObject::connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
