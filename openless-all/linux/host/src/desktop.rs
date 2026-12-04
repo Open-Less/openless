@@ -338,10 +338,13 @@ fn validate_external_url(url: &str) -> Result<(), DesktopError> {
 }
 
 fn open_external_with(url: &str, launchers: &[(&str, &[&str])]) -> Result<(), DesktopError> {
+    let activation=crate::activation::launch_token();
     let mut unavailable = Vec::new();
     for (program, prefix) in launchers {
         // Desktop launchers may echo a failed OAuth URL, including id_token_hint.
-        match Command::new(program)
+        let mut command=Command::new(program);
+        if let Some(token)=&activation{command.env("XDG_ACTIVATION_TOKEN",token);}
+        match command
             .args(*prefix)
             .arg(url)
             .stdout(std::process::Stdio::null())

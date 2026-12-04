@@ -2877,6 +2877,12 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             hotkeys::stop_monitor(&host.mic_monitor);
             Ok(Value::Null)
         },
+        "set_linux_portal_context" => {
+            let token=_args.get("nativeToken").and_then(Value::as_str).unwrap_or_default();
+            if !std::env::var("OPENLESS_QT_NATIVE_TOKEN").ok().filter(|token|!token.is_empty()).is_some_and(|expected|expected==token){return Err("Native window identity required".into());}
+            Ok(json!(openless_linux_host::portal_context::update(_args.get("sequence").and_then(Value::as_u64).unwrap_or(0),_args.get("parent").and_then(Value::as_str).unwrap_or_default(),_args.get("activationToken").and_then(Value::as_str))))
+        }
+        "get_linux_capability_matrix" => Ok(openless_linux_host::capability_matrix(&host.text_access,&host.global_shortcuts)),
         "get_linux_global_shortcuts_status" => {
             if let Some(backend) = backend { host.global_shortcuts.check_preferences(&backend.get_preferences()); }
             Ok(host.global_shortcuts.status())
