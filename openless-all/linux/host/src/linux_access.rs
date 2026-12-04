@@ -191,26 +191,6 @@ fn inspect_session() -> (KeyringState, CheckState) {
 }
 
 /// Secret Service 里「默认集合」的 D-Bus 路径，`None` = 还没配置默认集合。
-#[cfg(target_os = "linux")]
-fn default_collection_path(
-    connection: &dbus::blocking::Connection,
-) -> Result<dbus::Path<'static>, dbus::Error> {
-    let bus = connection.with_proxy(
-        "org.freedesktop.DBus",
-        "/org/freedesktop/DBus",
-        Duration::from_secs(2),
-    );
-    let (owner,): (String,) = bus.method_call(
-        "org.freedesktop.DBus",
-        "GetNameOwner",
-        ("org.freedesktop.secrets",),
-    )?;
-    let service = connection.with_proxy(owner, "/org/freedesktop/secrets", Duration::from_secs(2));
-    let (path,): (dbus::Path<'static>,) =
-        service.method_call("org.freedesktop.Secret.Service", "ReadAlias", ("default",))?;
-    Ok(path)
-}
-
 /// 在**看门狗线程**里问一次 `keyring` 的存储是否初始化完了。
 ///
 /// `keyring` v4 的 v1 兼容层会在第一次 `Entry::new` 时惰性初始化 zbus 存储

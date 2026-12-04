@@ -1393,6 +1393,20 @@ fn unsupported_keyring<T>() -> Result<T, BackendError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn timed_out_mutations_cannot_overtake_newer_values_and_queued_expiry_skips_io(){
+        use std::{sync::{Arc,Mutex,mpsc,atomic::{AtomicBool,Ordering}},time::Duration};
+        let barrier=Arc::new(super::MutationBarrier::default());let value=Arc::new(Mutex::new(0));
+        let (entered,ready)=mpsc::channel();let (resume,paused)=mpsc::channel();let (finished,done)=mpsc::channel();
+        let b=barrier.clone();let v=value.clone();let old=std::thread::spawn(move||b.execute(&AtomicBool::new(false),||{entered.send(()).unwrap();paused.recv().unwrap();*v.lock().unwrap()=1;Ok(())}));
+        ready.recv_timeout(Duration::from_secs(1)).unwrap();
+        let b=barrier.clone();let v=value.clone();let new=std::thread::spawn(move||b.execute(&AtomicBool::new(false),||{*v.lock().unwrap()=2;finished.send(()).unwrap();Ok(())}));
+        assert!(done.recv_timeout(Duration::from_millis(30)).is_err());resume.send(()).unwrap();old.join().unwrap().unwrap();new.join().unwrap().unwrap();assert_eq!(*value.lock().unwrap(),2);
+        let expired=AtomicBool::new(true);assert!(barrier.execute::<()>(&expired,||panic!("expired queue must not mutate")).is_err());
+        expired.store(false,Ordering::Release);
+        let result=super::run_with_vault_timeout_for::<(),_>("test-write",Duration::from_millis(20),||{std::thread::sleep(Duration::from_millis(60));Ok(())});
+        assert_eq!(result.unwrap_err().code,openless_core::BackendErrorCode::OutcomeUnknown);
+    }
     use super::*;
 
     #[test]

@@ -776,6 +776,16 @@ fn remote_platform_error(message: String) -> BackendError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preauth_connections_are_bounded_and_handshake_shutdown_is_prompt(){
+        let limits=super::ConnectionLimits::default();let ip="127.0.0.1".parse().unwrap();let peer=limits.peer(ip);
+        let permits:Vec<_>=(0..4).map(|_|peer.clone().try_acquire_owned().unwrap()).collect();assert!(limits.peer(ip).try_acquire_owned().is_err());drop(permits);assert!(peer.try_acquire_owned().is_ok());
+        tokio::runtime::Runtime::new().unwrap().block_on(async{
+            let (send,mut receive)=tokio::sync::watch::channel(false);
+            assert!(super::bounded_handshake(std::future::pending::<()>(),&mut receive,std::time::Duration::from_millis(20)).await.is_none());
+            send.send(true).unwrap();assert!(super::bounded_handshake(std::future::pending::<()>(),&mut receive,std::time::Duration::from_secs(5)).await.is_none());
+        });
+    }
     use super::*;
 
     #[test]
