@@ -266,17 +266,6 @@ pub fn unlock_default_vault(timeout: Duration) -> Result<(), openless_core::Back
             error.message().unwrap_or_default()
         ))
     })?;
-    let path = default_collection_path(&connection).map_err(|error| {
-        vault_probe_error(&format!(
-            "cannot read the default keyring: {}",
-            error.message().unwrap_or_default()
-        ))
-    })?;
-    if path == "/" {
-        return Err(vault_probe_error(
-            "No default Secret Service collection is configured.",
-        ));
-    }
     let owner = {
         let bus = connection.with_proxy(
             "org.freedesktop.DBus",
@@ -297,7 +286,10 @@ pub fn unlock_default_vault(timeout: Duration) -> Result<(), openless_core::Back
             })?;
         owner
     };
-    let collection = connection.with_proxy(owner.as_str(), path.clone(), Duration::from_secs(5));
+    let service = connection.with_proxy(owner.as_str(), "/org/freedesktop/secrets", Duration::from_secs(2));
+    let (path,): (dbus::Path<'static>,) = service.method_call("org.freedesktop.Secret.Service","ReadAlias",("default",)).map_err(|_|vault_probe_error("Cannot resolve the pinned default vault"))?;
+    if path == "/" || temporary_collection(&path.to_string()) { return Err(vault_probe_error("A persistent default vault is required")); }
+    let collection = connection.with_proxy(owner.as_str(), path.clone(), Duration::from_secs(2));
     let locked: bool = collection
         .get("org.freedesktop.Secret.Collection", "Locked")
         .map_err(|error| {
@@ -313,8 +305,8 @@ pub fn unlock_default_vault(timeout: Duration) -> Result<(), openless_core::Back
     // 先订阅 Completed，再触发 Prompt：顺序反了会漏掉信号。
     let outcome: std::sync::Arc<std::sync::Mutex<Option<bool>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
-    let (_unlocked, prompt): (Vec<dbus::Path<'static>>, dbus::Path<'static>) = collection
-        .method_call("org.freedesktop.Secret.Collection", "Unlock", ())
+    let (_unlocked, prompt): (Vec<dbus::Path<'static>>, dbus::Path<'static>) = service
+        .method_call("org.freedesktop.Secret.Service", "Unlock", (vec![path.clone()],))
         .map_err(|error| {
             vault_probe_error(&format!(
                 "the unlock request failed: {}",
@@ -335,7 +327,8 @@ pub fn unlock_default_vault(timeout: Duration) -> Result<(), openless_core::Back
     {
         let flag = std::sync::Arc::clone(&outcome);
         let rule =
-            dbus::message::MatchRule::new_signal("org.freedesktop.Secret.Prompt", "Completed");
+            dbus::message::MatchRule::new_signal("org.freedesktop.Secret.Prompt", "Completed")
+                .with_sender(owner.clone()).with_path(prompt.clone());
         connection
             .add_match::<std::collections::VecDeque<Box<dyn dbus::arg::RefArg>>, _>(
                 rule,
@@ -363,7 +356,7 @@ pub fn unlock_default_vault(timeout: Duration) -> Result<(), openless_core::Back
     }
     let prompt_proxy = connection.with_proxy(owner.as_str(), prompt, Duration::from_secs(5));
     let _: () = prompt_proxy
-        .method_call("org.freedesktop.Secret.Prompt", "Prompt", ())
+        .method_call("org.freedesktop.Secret.Prompt", "Prompt", ("",))
         .map_err(|error| {
             vault_probe_error(&format!(
                 "cannot show the unlock dialog: {}",

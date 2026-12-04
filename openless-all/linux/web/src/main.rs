@@ -769,9 +769,8 @@ fn persist_preferences(
         .settings_runtime
         .as_deref()
         .ok_or_else(|| "设置运行时未就绪".to_string())?;
-    let mut draft = backend.get_preferences();
+    let (mut draft, revision) = backend.settings_snapshot();
     mutate(&mut draft);
-    let revision = backend.snapshot().preferences_revision;
     backend
         .update_settings(
             draft,
@@ -1169,9 +1168,10 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
         }
         "get_settings_snapshot" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
+            let (preferences, revision) = backend.settings_snapshot();
             Ok(json!({
-                "preferences": serde_json::to_value(backend.get_preferences()).unwrap_or(Value::Null),
-                "revision": backend.snapshot().preferences_revision,
+                "preferences": serde_json::to_value(preferences).unwrap_or(Value::Null),
+                "revision": revision,
             }))
         }
         "get_credentials" => {
@@ -1196,8 +1196,7 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 .get("edits")
                 .and_then(|value| serde_json::from_value(value.clone()).ok())
                 .unwrap_or_default();
-            let revision = backend.snapshot().preferences_revision;
-            let previous = backend.get_preferences();
+            let (previous, revision) = backend.settings_snapshot();
             let draft = openless_core::preference_patch::patch_preferences_with_profile(
                 &previous,
                 &edits,
@@ -1794,9 +1793,8 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             let hotkeys: Vec<openless_core::shared_types::StylePackHotkey> =
                 serde_json::from_value(_args.get("hotkeys").cloned().unwrap_or(Value::Null))
                     .map_err(|error| error.to_string())?;
-            let mut draft = backend.get_preferences();
+            let (mut draft, revision) = backend.settings_snapshot();
             draft.style_pack_hotkeys = hotkeys;
-            let revision = backend.snapshot().preferences_revision;
             backend
                 .update_settings(
                     draft,

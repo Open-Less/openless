@@ -1153,11 +1153,16 @@ where
     F: FnOnce() -> Result<T, BackendError> + Send + 'static,
     T: Send + 'static,
 {
+    let mutation = label.contains("write") || label.contains("remove");
     let (tx, rx) = std::sync::mpsc::channel();
+    let cancelled=Arc::new(std::sync::atomic::AtomicBool::new(false));let worker_cancelled=cancelled.clone();
     let spawned = std::thread::Builder::new()
         .name(format!("openless-vault-{label}"))
         .spawn(move || {
-            let _ = tx.send(work());
+            // Hold the physical worker, not the timed-out caller, inside the
+            // mutation barrier. Newer writes/deletes cannot overtake it.
+            let result=if mutation { mutation_barrier().execute(&worker_cancelled,work) } else { work() };
+            if !worker_cancelled.load(std::sync::atomic::Ordering::Acquire){let _=tx.send(result);}
         });
     if spawned.is_err() {
         return Err(BackendError::new(
@@ -1168,13 +1173,23 @@ where
     match rx.recv_timeout(timeout) {
         Ok(result) => result,
         Err(_) => {
-            log::warn!(
-                "Secret Service did not answer within {timeout:?} (likely locked); surfacing a locked-vault error"
-            );
-            Err(crate::linux_access::vault_locked_error())
+            cancelled.store(true,std::sync::atomic::Ordering::Release);
+            if mutation { Err(BackendError::new(BackendErrorCode::OutcomeUnknown,"Credential mutation timed out; its physical worker is fenced ahead of newer writes. Do not automatically retry")) }
+            else { Err(crate::linux_access::vault_locked_error()) }
         }
     }
 }
+
+#[derive(Default)]
+struct MutationBarrier(std::sync::Mutex<()>);
+impl MutationBarrier {
+    fn execute<T>(&self,cancelled:&std::sync::atomic::AtomicBool,work:impl FnOnce()->Result<T,BackendError>)->Result<T,BackendError>{
+        let _guard=self.0.lock().unwrap();
+        if cancelled.load(std::sync::atomic::Ordering::Acquire){return Err(BackendError::new(BackendErrorCode::Cancelled,"Queued vault mutation expired before dispatch"));}
+        work()
+    }
+}
+fn mutation_barrier()->&'static MutationBarrier{static BARRIER:std::sync::OnceLock<MutationBarrier>=std::sync::OnceLock::new();BARRIER.get_or_init(Default::default)}
 
 #[cfg(target_os = "linux")]
 fn keyring_entry(key: &CredentialKey) -> Result<keyring::Entry, BackendError> {

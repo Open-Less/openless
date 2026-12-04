@@ -203,7 +203,9 @@ fn run_listener(
                     .dictation
                     .swap(0, std::sync::atomic::Ordering::AcqRel);
                 if press_id != 0 {
-                    // Match the held generation, never invent a new toggle press.
+                    // Cancel before release: Auto short releases must not latch
+                    // a recording after the addon loses its owner.
+                    let _=owner_events.send(LinuxHotkeyEvent::DictationCombined{symbol:0,states:0,press_id,at:std::time::Instant::now()});
                     let _ = owner_events.send(LinuxHotkeyEvent::DictationReleased {
                         symbol: 0,
                         states: 0,
@@ -211,6 +213,7 @@ fn run_listener(
                         at: std::time::Instant::now(),
                     });
                 }
+                let _=owner_events.send(LinuxHotkeyEvent::TranslationPressed{symbol:0,states:0,pressed:false});
                 if let Some(thread) = owner_waker
                     .lock()
                     .expect("hotkey waker lock poisoned")

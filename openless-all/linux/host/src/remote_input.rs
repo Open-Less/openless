@@ -389,11 +389,26 @@ async fn index(State(state): State<Arc<WebState>>) -> Html<String> {
 async fn websocket_upgrade(
     State(state): State<Arc<WebState>>,
     axum::Extension(PeerIp(peer)): axum::Extension<PeerIp>,
+    axum::Extension(lease):axum::Extension<Arc<ConnectionLease>>,
     websocket: WebSocketUpgrade,
 ) -> impl IntoResponse {
-    websocket.on_upgrade(move |socket| websocket_session(socket, state, peer))
+    websocket.max_message_size(1024*1024).on_upgrade(move |socket| async move {let _lease=lease;websocket_session(socket,state,peer).await})
 }
 
+#[cfg(target_os = "linux")]
+struct ConnectionLease { _total:tokio::sync::OwnedSemaphorePermit,_peer:tokio::sync::OwnedSemaphorePermit }
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct ConnectionLimits { peers:std::sync::Mutex<std::collections::HashMap<IpAddr,std::sync::Weak<tokio::sync::Semaphore>>> }
+#[cfg(target_os = "linux")]
+impl ConnectionLimits {
+    fn peer(&self,ip:IpAddr)->Arc<tokio::sync::Semaphore>{let mut peers=self.peers.lock().unwrap();peers.retain(|_,peer|peer.strong_count()!=0);if let Some(peer)=peers.get(&ip).and_then(std::sync::Weak::upgrade){return peer;}let peer=Arc::new(tokio::sync::Semaphore::new(4));peers.insert(ip,Arc::downgrade(&peer));peer}
+}
+#[cfg(target_os = "linux")]
+async fn bounded_handshake<T>(work:impl std::future::Future<Output=T>,shutdown:&mut tokio::sync::watch::Receiver<bool>,deadline:Duration)->Option<T>{
+    if *shutdown.borrow(){return None;}
+    tokio::select!{biased;_=shutdown.changed()=>None,result=tokio::time::timeout(deadline,work)=>result.ok()}
+}
 #[cfg(target_os = "linux")]
 async fn start_server(
     port: u16,
@@ -418,29 +433,37 @@ async fn start_server(
     let state = Arc::new(WebState {
         backend,
         cert_der,
-        connections_shutdown: receiver,
+        connections_shutdown: receiver.clone(),
     });
     let app = router(state);
     let (shutdown, mut shutdown_rx) = tokio::sync::oneshot::channel();
     let join = tokio::spawn(async move {
+        let total=Arc::new(tokio::sync::Semaphore::new(64));let limits=ConnectionLimits::default();
+        let mut connections=tokio::task::JoinSet::new();
         loop {
             tokio::select! {
                 _ = &mut shutdown_rx => break,
+                _ = connections.join_next(), if !connections.is_empty() => {},
                 accepted = listener.accept() => {
                     let Ok((tcp, peer)) = accepted else { continue };
-                    let acceptor = acceptor.clone();
-                    let service = app.clone().layer(axum::Extension(PeerIp(peer.ip())));
-                    tokio::spawn(async move {
-                        let Ok(tls) = acceptor.accept(tcp).await else { return };
+                    let Ok(total_permit)=total.clone().try_acquire_owned() else {continue;};
+                    let Ok(peer_permit)=limits.peer(peer.ip()).try_acquire_owned() else {continue;};
+                    let acceptor = acceptor.clone();let mut closing=receiver.clone();
+                    let lease=Arc::new(ConnectionLease{_total:total_permit,_peer:peer_permit});
+                    let service = app.clone().layer(axum::Extension(PeerIp(peer.ip()))).layer(axum::Extension(lease.clone()));
+                    connections.spawn(async move {
+                        let _lease=lease;
+                        let Some(Ok(tls)) = bounded_handshake(acceptor.accept(tcp),&mut closing,Duration::from_secs(5)).await else { return }; 
                         let io = TokioIo::new(tls);
                         let service = hyper_util::service::TowerToHyperService::new(service);
-                        let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
-                            .serve_connection_with_upgrades(io, service)
-                            .await;
+                        let builder=hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+                        tokio::select!{biased;_=closing.changed()=>{},_=builder.serve_connection_with_upgrades(io,service)=>{}}
+                    
                     });
                 }
             }
         }
+        connections.abort_all();while connections.join_next().await.is_some(){}
     });
     Ok(LinuxRemoteServerHandle {
         shutdown: Some(shutdown),
@@ -466,8 +489,9 @@ async fn start_server(
 #[cfg(target_os = "linux")]
 async fn websocket_session(mut socket: WebSocket, state: Arc<WebState>, peer: IpAddr) {
     let connection_id = SessionId::new();
-    let auth = match tokio::time::timeout(Duration::from_secs(15), socket.recv()).await {
-        Ok(Some(Ok(Message::Text(text)))) => {
+    let mut initial_shutdown=state.connections_shutdown.clone();
+    let auth = match bounded_handshake(socket.recv(),&mut initial_shutdown,Duration::from_secs(15)).await {
+        Some(Some(Ok(Message::Text(text)))) => {
             state
                 .backend
                 .services()
