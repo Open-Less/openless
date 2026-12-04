@@ -17,6 +17,7 @@ mod audio;
 mod mpris;
 pub mod notifications;
 pub mod sandbox_secret;
+mod commit_epoch;
 pub mod foreign_toplevel;
 pub mod ibus;
 pub mod remote_desktop;

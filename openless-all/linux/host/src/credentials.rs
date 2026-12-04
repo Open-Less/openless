@@ -1218,12 +1218,14 @@ pub(crate) fn read_remote_grant()->Result<Option<SecretValue>,BackendError>{
 pub(crate) fn remove_remote_grant()->Result<(),BackendError>{
     if crate::sandbox_secret::sandboxed(){return crate::sandbox_secret::remove(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT);}
     crate::linux_access::ensure_persistent_vault()?;
-    run_with_vault_timeout("portal-grant-remove",move||match keyring::Entry::new(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT).map_err(keyring_error)?.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(error)=>Err(keyring_error(error))})
+    // The RemoteDesktop serial commit gate must cover the physical operation,
+    // not a detached timeout wrapper which can complete after a later forget.
+    match keyring::Entry::new(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT).map_err(keyring_error)?.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(error)=>Err(keyring_error(error))}
 }
 pub(crate) fn write_remote_grant(value:SecretValue)->Result<(),BackendError>{
     if crate::sandbox_secret::sandboxed(){return crate::sandbox_secret::write(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT,&value);}
     crate::linux_access::ensure_persistent_vault()?;
-    run_with_vault_timeout("portal-grant-write",move|| keyring::Entry::new(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT).map_err(keyring_error)?.set_password(value.expose_secret()).map_err(keyring_error))
+    keyring::Entry::new(KEYRING_SERVICE,REMOTE_GRANT_ACCOUNT).map_err(keyring_error)?.set_password(value.expose_secret()).map_err(keyring_error)
 }
 
 #[cfg(target_os = "linux")]
