@@ -1574,13 +1574,15 @@ export struct StylePage {
   @State private marketLoading: boolean = false;
   @State private marketLoaded: boolean = false;
   @State private marketError: string = '';
+  @State private marketRetrying: boolean = false;
+  private marketAutoRetried: boolean = false;
+  private marketRetryTimer: number = -1;
   @State private marketRefreshing: boolean = false;
   @State private marketSearchExpanded: boolean = false;
   @StorageLink('marketView') marketView: string = 'list';
   @State private marketContentTab: number = 0;
   @State private marketLimit: number = 50;
   @State private marketHasMore: boolean = false;
-  @State private marketCategory: string = '';
   @State private marketDetailData: MarketplaceDetail | undefined = undefined;
   @State private marketDetailLoading: boolean = false;
   @State private marketDetailError: string = '';
@@ -1609,6 +1611,8 @@ export struct StylePage {
     this.marketLoading = false;
     if (this.marketSearchTimer >= 0) clearTimeout(this.marketSearchTimer);
     this.marketSearchTimer = -1;
+    if (this.marketRetryTimer >= 0) clearTimeout(this.marketRetryTimer);
+    this.marketRetryTimer = -1;
     this.cancelLogin();
   }
 
@@ -1918,24 +1922,29 @@ export struct StylePage {
 
   // ── 风格市场 ──────────────────────────────────────────────────────────────
 
-  private async reloadMarket(resetLimit: boolean = true): Promise<void> {
+  private async reloadMarket(resetLimit: boolean = true, allowAutoRetry: boolean = true): Promise<void> {
     if (this.marketSearchTimer >= 0) clearTimeout(this.marketSearchTimer);
     this.marketSearchTimer = -1;
+    if (this.marketRetryTimer >= 0) clearTimeout(this.marketRetryTimer);
+    this.marketRetryTimer = -1;
     const generation: number = ++this.marketGeneration;
     const query: string = this.marketQuery;
     const sort: string = this.marketSort;
     if (resetLimit) this.marketLimit = 50;
+    // A retry must not reset its own budget and loop forever.
+    if (allowAutoRetry) this.marketAutoRetried = false;
     const limit: number = this.marketLimit;
     const before: number = this.marketPacks.length;
     this.marketLoading = true;
+    this.marketError = '';
     try {
-      this.marketError = '';
-      // Auth status is supplementary: a device-flow/status failure must not
-      // turn a successfully loadable public market into a network error.
+      // Fetch the list first: supplementary account status must not delay or
+      // fail the public catalogue.
+      const packs: MarketplacePack[] = await Api.marketplace(query, sort, limit);
+      if (!this.viewActive || generation !== this.marketGeneration) return;
       try {
         const auth = await Api.marketplaceAuthStatus();
-        if (!this.viewActive || generation !== this.marketGeneration) return;
-        if (!this.loginBusy) {
+        if (this.viewActive && generation === this.marketGeneration && !this.loginBusy) {
           this.signedIn = auth.signedIn === true;
           this.loginState = this.signedIn
             ? (this.loginState.startsWith('已登录') ? this.loginState : '已登录 GitHub') : '';
@@ -1946,7 +1955,6 @@ export struct StylePage {
           this.loginState = '';
         }
       }
-      const packs: MarketplacePack[] = await Api.marketplace(query, sort, limit);
       if (!this.viewActive || generation !== this.marketGeneration) return;
       const seen: Set<string> = new Set<string>();
       const unique: MarketplacePack[] = packs.filter((pack: MarketplacePack) => {
@@ -1956,12 +1964,27 @@ export struct StylePage {
       });
       this.marketPacks = unique;
       this.marketError = '';
+      this.marketRetrying = false;
       this.marketHasMore = packs.length >= limit && limit < 500 && (resetLimit || unique.length > before);
       this.marketLoaded = true;
     } catch (error) {
-      if (this.viewActive && generation === this.marketGeneration) this.marketError = (error as Error).message;
+      if (!this.viewActive || generation !== this.marketGeneration) return;
+      // One silent retry smooths transient first-launch network jitter; a real
+      // failure is only surfaced after that retry also fails.
+      if (allowAutoRetry && !this.marketAutoRetried) {
+        this.marketAutoRetried = true;
+        this.marketRetrying = true;
+        this.marketError = '';
+        this.marketRetryTimer = setTimeout(() => {
+          this.marketRetryTimer = -1;
+          if (this.viewActive) this.reloadMarket(resetLimit, false);
+        }, 700);
+        return;
+      }
+      this.marketRetrying = false;
+      this.marketError = '网络连接中断，请检查网络后重试';
     } finally {
-      if (generation === this.marketGeneration) {
+      if (generation === this.marketGeneration && !this.marketRetrying) {
         this.marketLoading = false;
         this.marketRefreshing = false;
       }
@@ -1975,18 +1998,7 @@ export struct StylePage {
   }
 
   private visibleMarket(): MarketplacePack[] {
-    const category: string = this.marketCategory;
-    return category.length === 0 ? this.marketPacks : this.marketPacks.filter((pack: MarketplacePack) => (pack.tags ?? []).indexOf(category) >= 0);
-  }
-
-  private marketCategories(): string[] {
-    const tags: Set<string> = new Set<string>();
-    const packs: MarketplacePack[] = this.marketPacks;
-    for (let index: number = 0; index < packs.length; index++) {
-      const values: string[] = packs[index].tags ?? [];
-      for (let tag: number = 0; tag < values.length; tag++) if (values[tag].length > 0) tags.add(values[tag]);
-    }
-    return Array.from(tags);
+    return this.marketPacks;
   }
 
   private marketActive(pack: MarketplacePack): boolean {
@@ -2356,10 +2368,7 @@ export struct StylePage {
           .onClick(() => Nav.back())
         Text('风格市场').fontSize(Type.navTitle).fontWeight(FontWeight.Medium).fontColor(Palette.text1())
           .layoutWeight(1).textAlign(TextAlign.Center)
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph(symbolOf('more')).fontSize(Size.icon).fontColor([Palette.text1()])
-        }.width(44).height(44).backgroundColor(Palette.card()).accessibilityText('排序、分类与账户')
-          .bindMenu(this.marketOptions)
+        Row().width(44).height(44).hitTestBehavior(HitTestMode.None)
       }.width('100%').height(52)
       if (this.loginCode.length > 0) {
         Banner({ title: '在 GitHub 输入授权码', text: this.loginCode, action: '复制',
@@ -2383,23 +2392,6 @@ export struct StylePage {
         onExpand: () => { this.marketSearchExpanded = true; },
         onInput: (value: string) => this.onSearchInput(value), onClose: () => this.closeMarketSearch() })
     }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
-  }
-
-  @Builder
-  marketOptions() {
-    Menu() {
-      MenuItem({ content: this.marketSort === 'popular' ? '✓ 按热度' : '按热度' }).onClick(() => { this.marketSort = 'popular'; this.reloadMarket(); })
-      MenuItem({ content: this.marketSort === 'new' ? '✓ 最新' : '最新' }).onClick(() => { this.marketSort = 'new'; this.reloadMarket(); })
-      MenuItemGroup({ header: '分类' }) {
-        MenuItem({ content: this.marketCategory.length === 0 ? '✓ 全部' : '全部' }).onClick(() => { this.marketCategory = ''; })
-        ForEach(this.marketCategories(), (tag: string) => {
-          MenuItem({ content: this.marketCategory === tag ? '✓ ' + tag : tag }).onClick(() => { this.marketCategory = tag; })
-        }, (tag: string) => tag)
-      }
-      MenuItem({ content: this.loginBusy ? '取消登录' : this.loginLabel() }).onClick(() => {
-        if (this.loginBusy) this.cancelLogin(); else this.toggleLogin();
-      })
-    }
   }
 
   /**
@@ -2612,11 +2604,15 @@ export struct StylePage {
 
   @Builder
   marketListBody() {
-    if (this.marketLoading && this.marketPacks.length === 0) {
-      Skeleton({ rows: 4 })
+    if ((this.marketLoading || this.marketRetrying) && this.marketPacks.length === 0) {
+      Column({ space: Space.sm }) {
+        LoadingProgress().width(36).height(36).color(Palette.accent())
+        Text(this.marketRetrying ? '正在重新连接…' : '正在加载风格市场…')
+          .fontSize(Type.label).fontColor(Palette.text2())
+      }.width('100%').padding({ top: 56, bottom: 56 }).justifyContent(FlexAlign.Center)
     } else if (this.visibleMarket().length === 0 && this.marketError.length === 0) {
       EmptyHint({ symbol: 'search', title: '未找到相关风格', hint: '换个场景关键词，或清空搜索浏览全部模板。' })
-      TextButton({ label: '清空搜索', tone: 'quiet', onTap: () => { this.marketCategory = ''; this.onSearchInput(''); } })
+      TextButton({ label: '清空搜索', tone: 'quiet', onTap: () => { this.onSearchInput(''); } })
     } else {
       Column({ space: 12 }) {
         ForEach(this.visibleMarket(), (pack: MarketplacePack) => {

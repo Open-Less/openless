@@ -56,7 +56,8 @@ test('market native layout matches compact rows, bottom search and isolated sort
   assert.match(root, /加载更多/);
   assert.match(root, /onClick\(\(\) => Nav\.back\(\)\)/);
   assert.match(read('components/AppShell.ets'), /Nav\.isSecondary\(this\.route\) && this\.route !== Nav\.MARKET/, 'market owns its single inline back toolbar');
-  assert.match(root, /marketCategories\(\)/);
+  assert.doesNotMatch(root, /bindMenu|marketOptions|排序、分类与账户/, 'no extra top-right menu');
+  assert.match(root, /Row\(\)\.width\(44\)\.height\(44\)/, 'trailing slot is empty like the prototype');
   const card = read('components/library/MarketStyleCard.ets');
   assert.match(card, /minHeight: 92/);
   assert.match(card, /width\(74\)\.height\(32\)/);
@@ -172,9 +173,7 @@ test('search is debounced and old responses cannot replace a later query; tags u
   pending.get('new')([{ ...remote('new'), tags: ['真实分类'] }]); await tick();
   pending.get('old')([remote('old')]); await tick();
   assert.equal(h.page.marketQuery, 'new'); assert.equal(h.page.marketPacks[0].id, 'new');
-  assert.deepEqual(Array.from(h.page.marketCategories()), ['真实分类']);
-  h.page.marketCategory = '不存在'; assert.equal(h.page.visibleMarket().length, 0);
-  h.page.marketCategory = ''; assert.equal(h.page.visibleMarket().length, 1);
+  assert.equal(h.page.visibleMarket().length, 1);
 });
 
 test('installation only refreshes the confirmed local snapshot and keeps market search/list/selection intact', async () => {

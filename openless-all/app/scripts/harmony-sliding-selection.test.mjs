@@ -19,8 +19,9 @@ test('Dock and source track each mount exactly one sliding thumb below transpare
   const thumb = kit.slice(kit.indexOf('export struct SlidingSelection'), kit.indexOf('export struct CapsuleTrack'));
   assert.equal((thumb.match(/\.id\('single-selection-thumb'\)/g) ?? []).length, 1);
   assert.equal((thumb.match(/\.shadow\(/g) ?? []).length, 1);
-  assert.match(thumb, /\.translate\(\{ x: this\.thumbOffset\(\) \}\)/);
-  assert.match(thumb, /reduceMotion \? 0 : Motion\.indicator/);
+  assert.match(thumb, /\.translate\(\{ x: this\.thumbX \}\)/);
+  assert.match(thumb, /animateTo\(\{ duration: Motion\.indicator/);
+  assert.doesNotMatch(thumb, /\.animation\(/, 'no implicit animation can replay from x=0');
   assert.match(thumb, /hitTestBehavior\(HitTestMode\.None\)/);
   const track = kit.slice(kit.indexOf('export struct CapsuleTrack'), kit.indexOf('/** iOS `.foregroundStyle'));
   assert.equal((track.match(/SlidingSelection\(/g) ?? []).length, 1);
@@ -46,7 +47,7 @@ test('thumb geometry stays bounded for arbitrary window widths, rapid selection 
       assert.equal(thumb.slotWidth(), width / count);
       for (const index of [0, count - 1, 1, 0, 2, -1, 99]) {
         thumb.selected = index;
-        const offset = thumb.thumbOffset();
+        const offset = thumb.targetX();
         assert.ok(offset >= 0 && offset + thumb.slotWidth() <= width + 1e-9);
       }
     }

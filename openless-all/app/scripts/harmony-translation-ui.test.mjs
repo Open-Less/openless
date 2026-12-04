@@ -34,7 +34,7 @@ test('Dock indicator maps every secondary route to its owning root and uses 340m
   assert.match(read('common/Theme.ets'), /static readonly indicator: number = 340;/);
   const thumb = read('components/Kit.ets');
   assert.match(thumb, /Motion\.indicator/);
-  assert.match(thumb, /this\.reduceMotion \? 0 : Motion\.indicator/);
+  assert.match(thumb, /animateTo\(\{ duration: Motion\.indicator/);
   assert.doesNotMatch(dock, /indexOf\(this\.route\)/, 'secondary routes must not become -1');
 });
 
@@ -58,8 +58,8 @@ test('market keeps list errors separate from local style errors and tolerates au
   assert.equal(page.marketError, '', 'auth status failure must not fake a market network error');
   assert.equal(page.error, 'local style failure', 'local error remains independent');
   assert.equal(page.marketPacks.length, 1);
-  assert.doesNotMatch(source.slice(source.indexOf('  marketListRoot()'), source.indexOf('  marketOptions()')), /this\.error\.length/);
-  assert.doesNotMatch(source.slice(source.indexOf('  marketOptions()'), source.indexOf('  filterRow()')), /content: '刷新'/, 'extra refresh option removed');
+  assert.doesNotMatch(source.slice(source.indexOf('  marketListRoot()'), source.indexOf('  marketDetailBody()')), /this\.error\.length/);
+  assert.doesNotMatch(source.slice(source.indexOf('  marketListRoot()'), source.indexOf('  marketDetailBody()')), /bindMenu|marketOptions/, 'extra top-right menu removed');
 });
 
 test('translation page follows mobile target-language list, output config and bottom search', () => {
@@ -77,4 +77,49 @@ test('translation page follows mobile target-language list, output config and bo
   assert.match(page, /this\.writePolishMode\(MODES\[index\]\)/);
   assert.doesNotMatch(page, /tryCard\(|resultCard\(|usageCard\(/, 'remove desktop trial/result cards');
   assert.doesNotMatch(page, /\/translationEnabled/, 'do not invent a backend field');
+});
+
+test('market first load shows native progress, auto-retries once, and only then reports an error', async () => {
+  const source = read('pages/LibraryPages.ets');
+  const start = source.indexOf('  private async reloadMarket(');
+  const end = source.indexOf('  private loadMoreMarket()', start);
+  const method = source.slice(start, end);
+  const timers = new Map(); let nextTimer = 0; let attempts = 0;
+  const Api = {
+    marketplace: async () => {
+      attempts++;
+      if (attempts === 1) throw new Error('transient');
+      return [{ id: 'a', name: 'A', description: '', authorLogin: 'x', tags: [], downloadCount: 0, likeCount: 0 }];
+    },
+    marketplaceAuthStatus: async () => ({ signedIn: false }),
+  };
+  const { Page } = compile('export class Page { marketSearchTimer = -1; ' + method + '\n}', {
+    Api, setTimeout: (callback, delay) => { const id = ++nextTimer; timers.set(id, { callback, delay }); return id; },
+    clearTimeout: (id) => timers.delete(id),
+  });
+  const page = new Page(); page.viewActive = true; page.marketPacks = []; page.marketQuery = ''; page.marketSort = 'popular';
+  page.marketLimit = 50; page.marketGeneration = 0; page.loginBusy = false; page.marketError = ''; page.marketAutoRetried = false; page.marketRetryTimer = -1;
+  page.marketLoading = false; page.marketRetrying = false;
+  await page.reloadMarket();
+  assert.equal(page.marketRetrying, true); assert.equal(page.marketError, ''); assert.equal(timers.size, 1);
+  const retry = [...timers.values()][0]; assert.equal(retry.delay, 700); timers.clear(); retry.callback();
+  await tick(); await tick();
+  assert.equal(attempts, 2); assert.equal(page.marketPacks.length, 1);
+  assert.equal(page.marketRetrying, false); assert.equal(page.marketError, ''); assert.equal(page.marketLoading, false);
+
+  const badApi = { marketplace: async () => { throw new Error('offline'); }, marketplaceAuthStatus: async () => ({ signedIn: false }) };
+  const { Page: Bad } = compile('export class Page { marketSearchTimer = -1; ' + method + '\n}', {
+    Api: badApi, setTimeout: (callback, delay) => { const id = ++nextTimer; timers.set(id, { callback, delay }); return id; },
+    clearTimeout: (id) => timers.delete(id),
+  });
+  const bad = new Bad(); bad.viewActive = true; bad.marketPacks = []; bad.marketQuery = ''; bad.marketSort = 'popular';
+  bad.marketLimit = 50; bad.marketGeneration = 0; bad.loginBusy = false; bad.marketError = ''; bad.marketAutoRetried = false; bad.marketRetryTimer = -1;
+  await bad.reloadMarket();
+  const retry2 = [...timers.values()].at(-1); timers.clear(); retry2.callback(); await tick(); await tick();
+  assert.match(bad.marketError, /网络连接中断/); assert.equal(bad.marketRetrying, false);
+  const list = source.slice(source.indexOf('  marketListBody()'), source.indexOf('  marketDetailBody()'));
+  assert.match(list, /LoadingProgress\(\)/); assert.match(list, /正在加载风格市场/); assert.match(list, /正在重新连接/);
+  assert.doesNotMatch(list, /Skeleton\(/, 'first load no longer looks like an error placeholder');
+  const header = source.slice(source.indexOf('  marketListRoot()'), source.indexOf('  marketListBody()'));
+  assert.doesNotMatch(header, /bindMenu|marketOptions|symbolOf\('more'\)/, 'no extra top-right entry');
 });

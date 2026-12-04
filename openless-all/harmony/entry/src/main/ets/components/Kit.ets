@@ -970,18 +970,38 @@ export interface CapsuleChip {
 @Component
 export struct SlidingSelection {
   @Prop count: number = 1;
-  @Prop selected: number = 0;
+  @Prop @Watch('onSelectedChange') selected: number = 0;
   @Prop heightVp: number = 44;
   @Prop accent: boolean = false;
   @StorageLink('reduceMotion') reduceMotion: boolean = false;
   @State private trackWidth: number = 0;
+  @State private thumbX: number = 0;
+  private measured: boolean = false;
 
   private slotWidth(): number {
     return this.trackWidth / Math.max(1, this.count);
   }
 
-  private thumbOffset(): number {
+  private targetX(): number {
     return this.slotWidth() * Math.max(0, Math.min(this.count - 1, this.selected));
+  }
+
+  /** Only an actual selection change animates. Initial layout and width
+   * remeasurement jump directly, otherwise x would replay from 0 on every
+   * parent re-render (the device bug this replaces).
+   */
+  private onSelectedChange(): void {
+    if (!this.measured || this.trackWidth <= 0) {
+      this.thumbX = this.targetX();
+      return;
+    }
+    if (this.reduceMotion) {
+      this.thumbX = this.targetX();
+      return;
+    }
+    this.getUIContext().animateTo({ duration: Motion.indicator, curve: Curve.Friction }, () => {
+      this.thumbX = this.targetX();
+    });
   }
 
   build() {
@@ -992,15 +1012,17 @@ export struct SlidingSelection {
         .backgroundColor(this.accent ? $r('app.color.c_dock_selection') : Palette.card())
         .borderRadius(Radius.pill)
         .shadow(this.accent ? { radius: 0, color: Color.Transparent, offsetY: 0 } : cardShadow())
-        .translate({ x: this.thumbOffset() })
-        .animation({ duration: this.reduceMotion ? 0 : Motion.indicator, curve: Curve.Friction })
+        .translate({ x: this.thumbX })
         .visibility(this.selected >= 0 && this.selected < this.count ? Visibility.Visible : Visibility.Hidden)
         .hitTestBehavior(HitTestMode.None)
     }
     .width('100%').height(this.heightVp)
     .onAreaChange((_old: Area, area: Area) => {
       const width: number = Number(area.width);
-      if (Number.isFinite(width) && width >= 0) this.trackWidth = width;
+      if (!Number.isFinite(width) || width < 0) return;
+      this.trackWidth = width;
+      this.thumbX = this.targetX();
+      this.measured = true;
     })
     .hitTestBehavior(HitTestMode.None)
     .accessibilityLevel('no-hide-descendants')
