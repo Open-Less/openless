@@ -1,5 +1,26 @@
 # HarmonyOS mobile alignment — independent review handoff
 
+## P0 follow-up: device startup crash after 97e27dbe
+
+**Evidence, not inference:** the faultlogger directory is permission denied on this production tablet. Retrieved the actual reports through `hidumper -s 1201 -a "-p Faultlogger -f jscrash-openless.hm.com-20020429-20261204090312"` and the matching `...090310` report. Device: HUAWEI MatePad Pro, XYAO-W00 7.0.0.111(SP16C00E111R1P2), app 2.0.4 / 152. Both report:
+
+```text
+Error message: Method not implemented.
+at animation (arkComponent.js:4913:1)
+at applyNormalAttribute (entry/src/main/ets/components/Kit.ets:44:8)
+at applyUIAttributes (arkComponent.js:91:1)
+...
+at anonymous (entry/src/main/ets/components/ProductNavigation.ets:159:5)
+at item (entry/src/main/ets/components/ProductNavigation.ets:158:46)
+```
+
+Root cause: `CommonAttribute.animation` is declared in the SDK but is an unimplemented runtime method on the ArkComponent object passed to AttributeModifier on this device. The new `CardPressModifier` called it during normal-state application of the first Dock Button, crashing initial render. This trace does **not** implicate fullscreen, SVG decoding or row transitions.
+
+Fix: remove animation calls from **both** normal and pressed modifier paths; call scale and opacity separately (no reliance on chain return values), with no catch-and-continue masking. All card consumers reuse the corrected class. Declaration-chain Dock/dialog/list animations remain separate. New `harmony-runtime-modifier.test.mjs` recreates a bridge whose animation method throws exactly the observed error, checks initial/pressed/cancel states, and checks muted opacity and non-chain-returning bridges.
+
+Validation: 100/100 Harmony tests passed, official lint 0 errors / 97 warnings, whitespace check passed, staging build and debug signature/package verification passed. Fixed HAP was installed successfully on 192.168.1.3:38563. **Post-fix launch validation is blocked by the device's credential lock**: `aa start` returns 10106102 (screen locked, automatic unlock refused), and no app PID is created. The device must be manually unlocked before claiming rendered UI / process survival. Do not repeat the earlier mistake of treating a successful install as launch acceptance.
+
+
 ## Current follow-up: phrase-only forms, canonical icons, immersive bars and motion
 
 - Both vocabulary forms now contain only the phrase input, counter, live validation and relevant actions. Removed the note input/display entirely; existing Core note/source data is not destroyed or rewritten.

@@ -1,6 +1,6 @@
 import { KeyCode } from '@kit.InputKit';
 import { promptAction } from '@kit.ArkUI';
-import { cardShadow, Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
+import { cardShadow, Layout, Leading, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import { symbolOf } from './Icons';
 
 /**
@@ -31,8 +31,11 @@ export function stopButtonKeyBubbling(event: KeyEvent): void {
     event.keyCode === KeyCode.KEYCODE_SPACE) event.stopPropagation();
 }
 
-/** API 12 native pressed-state modifier: touch cancel/focus is system-owned.
- * No timers or gestures that can steal scrolling or leave a card scaled down.
+/** Native pressed state uses only implemented modifier attributes.
+ * Do NOT call instance.animation(): the device ArkComponent bridge declares it
+ * but throws "Method not implemented" (MatePad Pro 7.0.0.111, Kit.ets:44).
+ * Animation belongs to declarative component chains, not AttributeModifier.
+ * Touch cancellation/focus remains system-owned, with no timers or gestures.
  */
 export class CardPressModifier implements AttributeModifier<CommonAttribute> {
   private opacity: number;
@@ -40,13 +43,13 @@ export class CardPressModifier implements AttributeModifier<CommonAttribute> {
   constructor(opacity: number = 1) { this.opacity = opacity; }
 
   applyNormalAttribute(instance: CommonAttribute): void {
-    instance.scale({ x: 1, y: 1 }).opacity(this.opacity)
-      .animation({ duration: AppStorage.get<boolean>('reduceMotion') === true ? 0 : Motion.press, curve: Curve.EaseOut });
+    instance.scale({ x: 1, y: 1 });
+    instance.opacity(this.opacity);
   }
 
   applyPressedAttribute(instance: CommonAttribute): void {
-    instance.scale({ x: 0.975, y: 0.975 }).opacity(this.opacity * 0.92)
-      .animation({ duration: AppStorage.get<boolean>('reduceMotion') === true ? 0 : Motion.press, curve: Curve.EaseOut });
+    instance.scale({ x: 0.975, y: 0.975 });
+    instance.opacity(this.opacity * 0.92);
   }
 }
 

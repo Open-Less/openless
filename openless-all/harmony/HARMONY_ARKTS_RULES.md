@@ -18,6 +18,8 @@
 - 快捷图标从最终 HTML 的 `ic()` / `KUBAI_LINE.outline` 原样提取，运行 `node openless-all/harmony/scripts/extract-home-icons.mjs --check` 验证浅深资源，不手绘近似图标。
 - 列表删除必须先等待 Core 确认，再用 `UIContext.animateTo` 和 `TransitionEffect` 更新保留稳定 ID 的行。失败项保留，不以动画预先伪造成功；减少动效使用零时长。
 - 自定义确认框通过同一原生控制器管理开关与动画，Dock 仅动画选中指示，不将整页路由替换包进全局动画。卡片按压交给原生 `AttributeModifier`，避免手势抢权、取消后卡片停留在缩小态。
+- **真机运行时红线**：不得在 `AttributeModifier.applyNormalAttribute` / `applyPressedAttribute` 中调用 `instance.animation()`。SDK 类型虽允许，MatePad Pro 7.0.0.111 的 ArkComponent 实现会直接抛 `Method not implemented`，启动首次绘制即崩溃。modifier 仅调用已验证的 scale/opacity 等属性；动画留在声明式组件链或 UIContext。不得用 try/catch 掩盖。
+- **安装不等于启动验收**：每次测试 HAP 安装后执行 `hdc shell aa start -a EntryAbility -b openless.hm.com`，检查启动结果、PID 与进程级 hilog。若设备锁屏返回 `10106102`，必须先请用户解锁，不能记录为存活验证通过。faultlogger 目录无权限时，用 `hidumper -s 1201 -a "-p Faultlogger -l"` 列举，再用 `-f <文件名>` 读取实际堆栈。
 
 ## 先查本地声明与文档，再写代码
 
