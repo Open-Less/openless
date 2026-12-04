@@ -1148,6 +1148,9 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
     let backend = host.backend.as_deref();
     if let Some(result) = system::dispatch(host, command, _args) { return result; }
     match command {
+        "desktop_ready" => Ok(json!({
+            "requested": !host.headless && openless_linux_host::linux_access::request_desktop_unlock()
+        })),
         "get_startup_snapshot" => Ok(json!({
             "contractVersion": "2.0.0",
             "backend": { "running": backend.is_some() }
@@ -3072,7 +3075,8 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             // 只由用户动作触发解锁（会自动弹 kwallet 对话框）；
             // 自动启动路径永远不解锁，避免启动时弹窗。
             let timeout = openless_linux_host::linux_access::VAULT_UNLOCK_TIMEOUT;
-            match openless_linux_host::linux_access::unlock_default_vault(timeout) {
+            let runtime = host.runtime.as_ref().ok_or("Backend runtime is not ready")?;
+            match runtime.block_on(openless_linux_host::linux_access::unlock_default_vault_async(timeout)) {
                 Ok(()) => Ok(json!({ "unlocked": true })),
                 Err(error) => Err(error.to_string()),
             }

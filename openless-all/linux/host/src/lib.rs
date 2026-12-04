@@ -36,6 +36,10 @@ pub mod local_asr;
 mod capabilities;
 mod credentials;
 #[cfg(target_os = "linux")]
+mod systemd_credentials;
+#[cfg(target_os = "linux")]
+mod secret_backend;
+#[cfg(target_os = "linux")]
 mod passive_secret;
 mod desktop;
 mod clipboard;

@@ -311,7 +311,9 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
                 return json!({"ok": false, "error": "configuration command is missing"});
             };
             // Same-user administrative escape hatch, not a second implementation
-            // of providers/styles/sync settings. Core still validates every edit.
+            // of local provider/style settings. Credentials use the same local
+            // store as GUI; cloud backup is never a CLI credential fallback.
+            // Core still validates every edit.
             let arguments = request
                 .get("arguments")
                 .cloned()
@@ -941,7 +943,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                     } else if reply["result"]["keyring"] == "Ready" {
                         eprintln!("Wallet is available for credential operations.");
                     } else {
-                        eprintln!("Wallet is unavailable or locked. Use 'openless ctl wallet unlock' to request unlock explicitly. Cloud-password fallback is not implemented yet; no keys were exported or changed.");
+                        eprintln!("Wallet is unavailable or locked. Use 'openless ctl wallet unlock' to request unlock explicitly. Without a Secret Service, local credentials require systemd-creds host-key encryption or systemd LoadCredentialEncrypted=; there is no password, environment-key or plaintext fallback.");
                     }
                     0
                 }
