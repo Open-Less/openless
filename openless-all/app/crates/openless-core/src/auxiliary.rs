@@ -45,7 +45,41 @@ impl AsrCallLabel {
 pub struct RetranscriptionResult {
     pub text: String,
     pub duration_ms: u64,
+    pub channel: RetranscriptionChannel,
     pub asr: AsrCallLabel,
+}
+
+/// Which provider slot re-ran the archived audio.
+///
+/// Multimodal entries never populated the ASR slot — the omni model recognised and
+/// polished in one call — so replaying them through ASR returns nothing. The channel is
+/// carried back to the history layer because it decides which attribution columns to
+/// rewrite (asr_* vs llm_*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetranscriptionChannel {
+    Asr,
+    Omni,
+}
+
+impl RetranscriptionChannel {
+    pub fn is_omni(self) -> bool {
+        matches!(self, Self::Omni)
+    }
+}
+
+/// An archived recording plus the pipeline facts the history row recorded, so the retry
+/// replays the same channel instead of assuming the current active provider.
+#[derive(Clone)]
+pub struct RetranscriptionRequest {
+    pub archive: Arc<dyn crate::ports::RecordingArchive>,
+    /// `DictationSession.pipeline_mode`; `None` for legacy rows (treated as traditional).
+    pub pipeline_mode: Option<String>,
+    /// `DictationSession.style_pack_id`; replays the style the original run used.
+    pub style_pack_id: Option<String>,
+    /// `DictationSession.llm_provider`; for multimodal rows this is the omni channel id.
+    pub omni_provider_id: Option<String>,
+    /// `DictationSession.app_name`, part of the polish prompt.
+    pub front_app: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +98,13 @@ impl RetranscriptionFailure {
     }
 }
 
+pub(crate) fn retranscription_channel(pipeline_mode: Option<&str>) -> RetranscriptionChannel {
+    match pipeline_mode.map(str::trim) {
+        Some("multimodal") => RetranscriptionChannel::Omni,
+        _ => RetranscriptionChannel::Asr,
+    }
+}
+
 pub trait AuxiliaryApi: Send + Sync {
     fn repolish(
         &self,
@@ -77,7 +118,7 @@ pub trait AuxiliaryApi: Send + Sync {
 
     fn retranscribe_archive(
         &self,
-        _archive: Arc<dyn crate::ports::RecordingArchive>,
+        _request: RetranscriptionRequest,
     ) -> BoxFuture<'static, Result<RetranscriptionResult, RetranscriptionFailure>> {
         Box::pin(async {
             Err(RetranscriptionFailure {
@@ -156,7 +197,17 @@ impl AuxiliaryService {
         )
     }
 
-    async fn capture_retranscription_context(&self) -> Result<Arc<DictationContext>, BackendError> {
+    async fn capture_retranscription_context(
+        &self,
+    ) -> Result<Arc<DictationContext>, BackendError> {
+        self.capture_retranscription_context_with(None, None).await
+    }
+
+    async fn capture_retranscription_context_with(
+        &self,
+        style_pack_id: Option<&str>,
+        front_app: Option<String>,
+    ) -> Result<Arc<DictationContext>, BackendError> {
         let preferences = self.preferences.get();
         let asr = crate::provider_resolution::resolve_session_provider(
             &self.credential_store,
@@ -166,12 +217,76 @@ impl AuxiliaryService {
         .await?;
         self.capture_context(
             preferences,
-            None,
-            None,
+            style_pack_id,
+            front_app,
             DictationProviderInvocations::new(
                 asr,
                 ProviderInvocation::for_provider("auxiliary-unused-llm"),
                 ProviderInvocation::for_provider("auxiliary-unused-omni"),
+            ),
+        )
+    }
+
+    /// Build the context that replays a multimodal entry through the omni channel.
+    ///
+    /// The omni slot is resolved from the entry's recorded channel when it still exists, so
+    /// the retry reproduces the original run instead of switching to whatever is active now.
+    /// Style and front app are replayed from the entry too: the front app is part of the
+    /// polish prompt, so dropping it would polish for a different context than the original.
+    async fn capture_omni_retranscription_context(
+        &self,
+        style_pack_id: Option<&str>,
+        recorded_omni_provider: Option<&str>,
+        front_app: Option<String>,
+    ) -> Result<Arc<DictationContext>, BackendError> {
+        let preferences = self.preferences.get();
+        let recorded = recorded_omni_provider
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let omni = match recorded {
+            Some(provider_id) => {
+                match crate::provider_resolution::resolve_session_provider(
+                    &self.credential_store,
+                    ProviderSlot::Omni,
+                    provider_id,
+                )
+                .await
+                {
+                    Ok(resolved) => resolved,
+                    Err(error) => {
+                        // The channel may have been renamed or removed since the original
+                        // run. The user asked to recover the audio, so falling back to the
+                        // current omni channel beats refusing the retry outright.
+                        log::warn!(
+                            "retranscription: recorded omni channel {provider_id:?} is \
+                             unavailable ({error}); falling back to the active channel"
+                        );
+                        crate::provider_resolution::resolve_session_provider(
+                            &self.credential_store,
+                            ProviderSlot::Omni,
+                            &preferences.active_omni_provider,
+                        )
+                        .await?
+                    }
+                }
+            }
+            None => {
+                crate::provider_resolution::resolve_session_provider(
+                    &self.credential_store,
+                    ProviderSlot::Omni,
+                    &preferences.active_omni_provider,
+                )
+                .await?
+            }
+        };
+        self.capture_context(
+            preferences,
+            style_pack_id,
+            front_app,
+            DictationProviderInvocations::new(
+                ProviderInvocation::for_provider("auxiliary-unused-asr"),
+                ProviderInvocation::for_provider("auxiliary-unused-llm"),
+                omni,
             ),
         )
     }
@@ -299,6 +414,7 @@ impl AuxiliaryApi for AuxiliaryService {
             let mut combined = RetranscriptionResult {
                 text: String::new(),
                 duration_ms: 0,
+                channel: RetranscriptionChannel::Asr,
                 asr: fallback_label.clone(),
             };
             for chunk in pcm.chunks(chunk_bytes) {
@@ -320,10 +436,17 @@ impl AuxiliaryApi for AuxiliaryService {
 
     fn retranscribe_archive(
         &self,
-        archive: Arc<dyn crate::ports::RecordingArchive>,
+        request: RetranscriptionRequest,
     ) -> BoxFuture<'static, Result<RetranscriptionResult, RetranscriptionFailure>> {
         let service = self.clone_for_future();
         Box::pin(async move {
+            let RetranscriptionRequest {
+                archive,
+                pipeline_mode,
+                style_pack_id,
+                omni_provider_id,
+                front_app,
+            } = request;
             if let Some(error) = archive.write_error() {
                 return Err(RetranscriptionFailure {
                     error: BackendError::new(BackendErrorCode::Persistence, error),
@@ -347,15 +470,6 @@ impl AuxiliaryApi for AuxiliaryService {
                     attempted_asr: None,
                 });
             }
-            let context = service
-                .capture_retranscription_context()
-                .await
-                .map_err(|error| RetranscriptionFailure {
-                    error,
-                    attempted_asr: None,
-                })?;
-            let fallback_label =
-                AsrCallLabel::new(context.asr.provider_type.clone(), context.asr.model.clone());
             let long_recording = crate::long_recording::duration_ms(total_bytes)
                 > crate::long_recording::THRESHOLD_MS;
             let chunk_bytes = if long_recording {
@@ -363,44 +477,163 @@ impl AuxiliaryApi for AuxiliaryService {
             } else {
                 total_bytes
             };
-            let mut combined = RetranscriptionResult {
-                text: String::new(),
-                duration_ms: 0,
-                asr: fallback_label.clone(),
-            };
-            let mut offset = 0u64;
-            while offset < total_bytes {
-                let seg_len = chunk_bytes.min(total_bytes - offset) as usize;
-                let pcm = archive
-                    .read_pcm_range(offset, seg_len)
-                    .await
-                    .map_err(|error| RetranscriptionFailure {
-                        error,
-                        attempted_asr: Some(fallback_label.clone()),
-                    })?;
-                if pcm.len() != seg_len {
-                    return Err(RetranscriptionFailure {
-                        error: BackendError::new(
-                            BackendErrorCode::Persistence,
-                            "recording archive returned an incomplete segment",
-                        ),
-                        attempted_asr: Some(fallback_label.clone()),
-                    });
+            match retranscription_channel(pipeline_mode.as_deref()) {
+                RetranscriptionChannel::Asr => {
+                    service
+                        .retranscribe_with_asr_from_archive(
+                            archive,
+                            style_pack_id.as_deref(),
+                            front_app,
+                            chunk_bytes,
+                            long_recording,
+                        )
+                        .await
                 }
-                let output =
-                    retranscribe_segment(&service, &context, &fallback_label, &pcm).await?;
-                if !combined.text.is_empty() && !output.text.is_empty() {
-                    combined.text.push('\n');
+                RetranscriptionChannel::Omni => {
+                    service
+                        .retranscribe_with_omni_from_archive(
+                            archive,
+                            total_bytes,
+                            style_pack_id.as_deref(),
+                            omni_provider_id.as_deref(),
+                            front_app,
+                        )
+                        .await
                 }
-                combined.text.push_str(&output.text);
-                combined.duration_ms += output.duration_ms;
-                combined.asr = output.asr;
-                offset += seg_len as u64;
             }
-            if long_recording {
-                combined.duration_ms = crate::long_recording::duration_ms(total_bytes);
+        })
+    }
+
+}
+
+impl AuxiliaryService {
+    async fn retranscribe_with_asr_from_archive(
+        &self,
+        archive: Arc<dyn crate::ports::RecordingArchive>,
+        style_pack_id: Option<&str>,
+        front_app: Option<String>,
+        chunk_bytes: u64,
+        long_recording: bool,
+    ) -> Result<RetranscriptionResult, RetranscriptionFailure> {
+        let context = self
+            .capture_retranscription_context_with(style_pack_id, front_app)
+            .await
+            .map_err(|error| RetranscriptionFailure {
+                error,
+                attempted_asr: None,
+            })?;
+        let fallback_label =
+            AsrCallLabel::new(context.asr.provider_type.clone(), context.asr.model.clone());
+        let mut combined = RetranscriptionResult {
+            text: String::new(),
+            duration_ms: 0,
+            channel: RetranscriptionChannel::Asr,
+            asr: fallback_label.clone(),
+        };
+        let total_bytes = archive.pcm_byte_len().await.map_err(|error| RetranscriptionFailure {
+            error,
+            attempted_asr: None,
+        })?;
+        let mut offset = 0u64;
+        while offset < total_bytes {
+            let seg_len = chunk_bytes.min(total_bytes - offset) as usize;
+            let pcm = archive
+                .read_pcm_range(offset, seg_len)
+                .await
+                .map_err(|error| RetranscriptionFailure {
+                    error,
+                    attempted_asr: Some(fallback_label.clone()),
+                })?;
+            if pcm.len() != seg_len {
+                return Err(RetranscriptionFailure {
+                    error: BackendError::new(
+                        BackendErrorCode::Persistence,
+                        "recording archive returned an incomplete segment",
+                    ),
+                    attempted_asr: Some(fallback_label.clone()),
+                });
             }
-            Ok(combined)
+            let output = retranscribe_segment(self, &context, &fallback_label, &pcm).await?;
+            if !combined.text.is_empty() && !output.text.is_empty() {
+                combined.text.push('\n');
+            }
+            combined.text.push_str(&output.text);
+            combined.duration_ms += output.duration_ms;
+            combined.asr = output.asr;
+            offset += seg_len as u64;
+        }
+        if long_recording {
+            combined.duration_ms = crate::long_recording::duration_ms(total_bytes);
+        }
+        Ok(combined)
+    }
+
+    async fn retranscribe_with_omni_from_archive(
+        &self,
+        archive: Arc<dyn crate::ports::RecordingArchive>,
+        total_bytes: u64,
+        style_pack_id: Option<&str>,
+        recorded_omni_provider: Option<&str>,
+        front_app: Option<String>,
+    ) -> Result<RetranscriptionResult, RetranscriptionFailure> {
+        let context = self
+            .capture_omni_retranscription_context(style_pack_id, recorded_omni_provider, front_app)
+            .await
+            .map_err(|error| RetranscriptionFailure {
+                error,
+                attempted_asr: None,
+            })?;
+        let mut pcm = Vec::with_capacity(total_bytes as usize);
+        let mut offset = 0u64;
+        while offset < total_bytes {
+            let seg_len = crate::long_recording::RECOVERY_CHUNK_BYTES
+                .min((total_bytes - offset) as usize);
+            let chunk = archive
+                .read_pcm_range(offset, seg_len)
+                .await
+                .map_err(|error| RetranscriptionFailure {
+                    error,
+                    attempted_asr: None,
+                })?;
+            if chunk.len() != seg_len {
+                return Err(RetranscriptionFailure {
+                    error: BackendError::new(
+                        BackendErrorCode::Persistence,
+                        "recording archive returned an incomplete segment",
+                    ),
+                    attempted_asr: None,
+                });
+            }
+            pcm.extend_from_slice(&chunk);
+            offset += seg_len as u64;
+        }
+        let wav = crate::audio::encode_dictation_wav(&pcm).map_err(|error| {
+            RetranscriptionFailure {
+                error,
+                attempted_asr: None,
+            }
+        })?;
+        let system_prompt = crate::cloud_providers::omni_prompt_for_context(&context);
+        let provider_label =
+            AsrCallLabel::new(context.omni.provider_id.clone(), context.omni.model.clone());
+        let started = std::time::Instant::now();
+        let text = crate::cloud_providers::complete_omni_instruction_from_wav(
+            self.credential_store.as_ref(),
+            context.as_ref(),
+            &wav,
+            &system_prompt,
+            Arc::clone(&self.task_spawner),
+        )
+        .await
+        .map_err(|error| RetranscriptionFailure {
+            error,
+            attempted_asr: Some(provider_label.clone()),
+        })?;
+        Ok(RetranscriptionResult {
+            text,
+            duration_ms: started.elapsed().as_millis() as u64,
+            channel: RetranscriptionChannel::Omni,
+            asr: provider_label,
         })
     }
 }
@@ -449,6 +682,7 @@ async fn retranscribe_segment(
         Ok(output) => Ok(RetranscriptionResult {
             text: output.text,
             duration_ms: output.duration_ms,
+            channel: RetranscriptionChannel::Asr,
             asr: attempted_asr,
         }),
         Err(mut error) => {
@@ -542,7 +776,9 @@ impl AuxiliaryApi for UnsupportedAuxiliaryApi {
 mod tests {
     use super::*;
     use crate::credentials::{CredentialKey, InMemoryCredentialStore, SecretValue};
-    use crate::style_packs::{BUILTIN_STYLE_PACK_FORMAL_ID, BUILTIN_STYLE_PACK_RAW_ID};
+    use crate::style_packs::{
+        BUILTIN_STYLE_PACK_FORMAL_ID, BUILTIN_STYLE_PACK_LIGHT_ID, BUILTIN_STYLE_PACK_RAW_ID,
+    };
     use crate::testing::{FixtureTextPolisher, FixtureTranscriptionEngine};
     use crate::CredentialsStatus;
     use crate::TokioTaskSpawner;
@@ -734,6 +970,66 @@ mod tests {
         let _ = crate::fs_ops::remove_file(path);
     }
 
+    #[test]
+    fn retranscription_channel_follows_the_entry_pipeline() {
+        // Multimodal rows: the model recognised and polished in one call, so the ASR slot
+        // was never populated. Replaying them through ASR returns empty — the omni channel
+        // is the only path back to text.
+        assert_eq!(
+            retranscription_channel(Some("multimodal")),
+            RetranscriptionChannel::Omni
+        );
+        assert_eq!(
+            retranscription_channel(Some("traditional")),
+            RetranscriptionChannel::Asr
+        );
+        // Legacy rows predate the column; ASR is the historical default.
+        assert_eq!(retranscription_channel(None), RetranscriptionChannel::Asr);
+        // Defensive: stray whitespace must not silently route away from omni.
+        assert_eq!(
+            retranscription_channel(Some(" multimodal ")),
+            RetranscriptionChannel::Omni
+        );
+        assert_eq!(
+            retranscription_channel(Some("Multimodal")),
+            RetranscriptionChannel::Asr
+        );
+    }
+
+    /// The front app is part of the polish prompt, so a multimodal replay must carry it.
+    /// Dropping it would polish the retried text for a different context than the original
+    /// dictation, silently changing what the user gets back.
+    #[tokio::test]
+    async fn omni_retranscription_replays_the_recorded_front_app_in_the_prompt() {
+        let (service, path) = service(
+            Arc::new(FixtureTextPolisher::successful("unused")),
+            Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
+        );
+
+        let without = service
+            .capture_omni_retranscription_context(Some(BUILTIN_STYLE_PACK_LIGHT_ID), None, None)
+            .await
+            .unwrap();
+        let with = service
+            .capture_omni_retranscription_context(
+                Some(BUILTIN_STYLE_PACK_LIGHT_ID),
+                None,
+                Some("Safari".to_string()),
+            )
+            .await
+            .unwrap();
+
+        assert!(
+            !crate::cloud_providers::omni_prompt_for_context(&without).contains("Safari"),
+            "sanity: the front app only appears when it is supplied"
+        );
+        assert!(
+            crate::cloud_providers::omni_prompt_for_context(&with).contains("Safari"),
+            "the replay must polish for the app the original dictation targeted"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
     #[tokio::test]
     async fn retranscription_feeds_pcm_and_returns_the_frozen_provider_label() {
         let transcription = Arc::new(FixtureTranscriptionEngine::successful("重转文本", 125));
@@ -859,7 +1155,16 @@ mod tests {
             read_pcm_calls: AtomicUsize::new(0),
             range_calls: std::sync::Mutex::new(Vec::new()),
         });
-        let result = service.retranscribe_archive(archive.clone()).await.unwrap();
+        let result = service
+            .retranscribe_archive(RetranscriptionRequest {
+                archive: archive.clone(),
+                pipeline_mode: None,
+                style_pack_id: None,
+                omni_provider_id: None,
+                front_app: None,
+            })
+            .await
+            .unwrap();
 
         assert_eq!(archive.read_pcm_calls.load(Ordering::Acquire), 0);
         let calls = archive.range_calls.lock().unwrap().clone();

@@ -3485,6 +3485,12 @@ const OMNI_REPLY_MARKERS: [&str; 4] = [
     crate::prompt_compose::POLISH_TRANSLATE_TGT_MARKER,
 ];
 
+/// Public seam for replaying a multimodal history row through the omni channel: the
+/// retranscription path must use exactly the same system prompt as a live run.
+pub fn omni_prompt_for_context(context: &DictationContext) -> String {
+    build_omni_prompts(context).0
+}
+
 /// Build the system prompt and user text part for multimodal dictation.
 #[cfg(test)]
 fn build_omni_prompts(context: &DictationContext) -> (String, String) {
