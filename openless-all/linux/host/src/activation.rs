@@ -8,7 +8,7 @@ use wayland_protocols::xdg::activation::v1::client::{xdg_activation_v1 as activa
 fn valid(value:&str)->bool{!value.is_empty()&&value.len()<=4096&&!value.chars().any(char::is_control)}
 pub fn launch_token()->Option<String>{
     if let Some(token)=crate::portal_context::activation(){return Some(token);}
-    if std::env::var_os("WAYLAND_DISPLAY").is_none(){return None;}
+    std::env::var_os("WAYLAND_DISPLAY")?;
     let connection=Connection::connect_to_env().ok()?;let mut queue=connection.new_event_queue::<State>();let qh=queue.handle();
     let registry=connection.display().get_registry(&qh,());let mut state=State::default();let deadline=Instant::now()+Duration::from_millis(150);
     while state.global.is_none(){pump(&connection,&mut queue,&mut state,deadline)?;}

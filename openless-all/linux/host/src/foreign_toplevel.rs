@@ -47,9 +47,7 @@ fn collect(entries: impl Iterator<Item = Entry>) -> Vec<WindowIdentity> {
         .collect()
 }
 pub fn inventory() -> Option<Vec<WindowIdentity>> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-        return None;
-    }
+    std::env::var_os("WAYLAND_DISPLAY")?;
     let deadline = Instant::now() + Duration::from_millis(250);
     let connection = Connection::connect_to_env().ok()?;
     let mut queue = connection.new_event_queue::<State>();

@@ -71,10 +71,10 @@ mod tests {
         let backend=Arc::new(openless_core::OpenLessBackend::new(openless_core::BackendConfig{data_dir:directory.path().to_owned(),..Default::default()},openless_core::BackendDependencies::unsupported()).unwrap());
         let (mut stale,revision)=backend.settings_snapshot();
         let worker=backend.clone();std::thread::spawn(move||{
-            let (mut draft,revision)=worker.settings_snapshot();draft.show_capsule=!draft.show_capsule;
+            let (mut draft,revision)=worker.settings_snapshot();draft.show_capsule = !draft.show_capsule;
             worker.update_settings(draft,openless_core::SettingsUpdateOptions{expected_preferences_revision:Some(revision),..openless_core::SettingsUpdateOptions::STRICT},&crate::LinuxSettingsRuntime::hotkeys_only()).unwrap();
         }).join().unwrap();
-        stale.launch_at_login=!stale.launch_at_login;
+        stale.launch_at_login = !stale.launch_at_login;
         let result=backend.update_settings(stale,openless_core::SettingsUpdateOptions{expected_preferences_revision:Some(revision),..openless_core::SettingsUpdateOptions::STRICT},&crate::LinuxSettingsRuntime::hotkeys_only());
         assert!(result.is_err());let (_,next)=backend.settings_snapshot();assert!(next>revision);
     }
