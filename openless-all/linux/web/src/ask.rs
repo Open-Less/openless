@@ -235,6 +235,7 @@ impl AskHost {
     fn open(&self, fresh: bool) -> Result<Uuid, BackendError> {
         self.backend.ensure_runtime_ready()?;
         let _gate = self.gate.lock().unwrap();
+        if self.revoking.load(std::sync::atomic::Ordering::Acquire)!=0{return Err(error(BackendErrorCode::Busy,"Ask lifecycle cleanup is pending"));}
         if fresh
             && self.backend.get_preferences().qa_save_history
             && !self.service.current_is_transient()
@@ -263,6 +264,7 @@ impl AskHost {
     }
     fn require(&self, id: Uuid) -> Result<(), BackendError> {
         self.backend.ensure_runtime_ready()?;
+        if self.revoking.load(std::sync::atomic::Ordering::Acquire)!=0{return Err(error(BackendErrorCode::Busy,"Ask lifecycle cleanup is pending"));}
         if self.service.current() == Some(id) {
             Ok(())
         } else {

@@ -120,7 +120,8 @@ pub(super) fn watch_login(host: Arc<crate::Host>) {
     use openless_linux_host::session_lifecycle as login;
     // Do not publish recording readiness before the initial login1 snapshot.
     // An absent bus releases this startup fence without failing the host.
-    login::fence_capture(true);
+    let headless=host.headless;
+    if !headless { login::fence_capture(true); }
     let (ready, initial) = std::sync::mpsc::sync_channel(1);
     let started = std::thread::Builder::new()
         .name("openless-login1".into())
@@ -132,8 +133,10 @@ pub(super) fn watch_login(host: Arc<crate::Host>) {
             let observed = AtomicBool::new(false);
             let mut restore_access = !host.headless;
             let stop = Arc::new(AtomicBool::new(false));
+            let sequence=Arc::new(std::sync::atomic::AtomicU64::new(0));
             let mut apply = |event| {
                 observed.store(true, Ordering::Release);
+                let generation=sequence.fetch_add(1,Ordering::AcqRel)+1;
                 let was_blocked = state.blocked();
                 let blocked = state.apply(event);
                 login::fence_capture(blocked);
@@ -141,35 +144,41 @@ pub(super) fn watch_login(host: Arc<crate::Host>) {
                     restore_access |= host.text_access.status()["enabled"] == true;
                     host.text_access.disable();
                     openless_linux_host::remote_desktop::suspend();
-                    openless_linux_host::sandbox_secret::lock();
-                    if let Some(ask) = &host.ask {
-                        ask.revoke();
-                    }
-                    crate::hotkeys::stop_monitor(&host.mic_monitor);
-                    host.selection_preview_pending
-                        .store(false, Ordering::Release);
-                    if let (Some(backend), Some(runtime)) = (&host.backend, &host.runtime) {
-                        runtime.block_on(async {
-                            let _ = backend.cancel_active_voice_session(None).await;
-                            let _ = backend.services().selection.cancel(None).await;
-                            host.voice_edit.revoke(backend).await;
-                        });
+                    let wallet=openless_linux_host::sandbox_secret::begin_lock();
+                    let ask=host.ask.clone();if let Some(ask)=&ask{ask.revoke_fast();}
+                    // Never join a possibly stuck driver or wait on a wallet
+                    // commit from the login1 callback. Native close is tracked
+                    // independently by CaptureGuard and the inhibitor deadline.
+                    let meter=host.mic_monitor.try_lock().ok().and_then(|mut slot|slot.take());
+                    host.selection_preview_pending.store(false,Ordering::Release);
+                    if let Some(runtime)=&host.runtime{
+                        if let Some(backend)=host.backend.clone(){
+                            runtime.block_on(host.voice_edit.revoke(&backend));
+                            let recording=backend.snapshot().dictation.session_id;let current=sequence.clone();
+                            runtime.spawn(async move{
+                                if let Some(id)=recording{let _=backend.cancel_dictation(Some(id)).await;}
+                                if current.load(Ordering::Acquire)==generation{
+                                    if let Ok(snapshot)=backend.services().selection.snapshot().await{
+                                        if current.load(Ordering::Acquire)==generation{if let Some(id)=snapshot.session_id{let _=backend.services().selection.cancel(Some(id)).await;}}
+                                    }
+                                }
+                            });
+                        }
+                        runtime.spawn_blocking(move||{drop(meter);wallet.finish();if let Some(ask)=ask{ask.finish_revoke();}});
                     }
                 } else if was_blocked && !host.shutdown.is_requested() {
-                    if restore_access && !host.headless {
-                        if let Err(error) = host.text_access.enable() {
-                            log::info!("[login1] text target reprobe: {error}");
-                        }
-                    }
-                    restore_access = false;
-                    if let (Some(backend), Some(runtime)) = (&host.backend, &host.runtime) {
-                        let devices =
-                            runtime.block_on(backend.services().platform.microphone_devices());
-                        let count = devices.map(|devices| devices.len()).unwrap_or_default();
-                        let _ = host.host_events.send((
-                            "microphone:devices-changed".into(),
-                            serde_json::json!({"count":count}).to_string(),
-                        ));
+                    let access=host.text_access.clone();let probe_access=restore_access&&!host.headless;restore_access=false;
+                    if let Some(runtime)=&host.runtime{
+                        let current=sequence.clone();
+                        runtime.spawn_blocking(move||{
+                            if probe_access&&current.load(Ordering::Acquire)==generation{
+                                let _=access.enable();if login::capture_blocked(){access.disable();}
+                            }
+                        });
+                        if let Some(backend)=host.backend.clone(){let events=host.host_events.clone();let current=sequence.clone();runtime.spawn(async move{
+                            let count=backend.services().platform.microphone_devices().await.map(|devices|devices.len()).unwrap_or_default();
+                            if current.load(Ordering::Acquire)==generation&&!login::capture_blocked(){let _=events.send(("microphone:devices-changed".into(),serde_json::json!({"count":count}).to_string()));}
+                        });}
                     }
                 }
                 if !blocked {
@@ -181,7 +190,7 @@ pub(super) fn watch_login(host: Arc<crate::Host>) {
                     serde_json::json!({"blocked":blocked,"available":!matches!(event,SessionEvent::Unavailable|SessionEvent::Lost),"recovering":matches!(event,SessionEvent::Lost)}).to_string(),
                 ));
             };
-            if let Err(error) = login::watch(&mut apply, stop) {
+            if let Err(error) = login::watch_with_sleep_delay(&mut apply, stop,!host.headless) {
                 if observed.load(Ordering::Acquire) {
                     apply(SessionEvent::Lost);
                 } else {
@@ -194,7 +203,7 @@ pub(super) fn watch_login(host: Arc<crate::Host>) {
     if let Err(error) = started {
         login::fence_capture(false);
         log::warn!("[login1] could not start optional observer: {error}");
-    } else if initial.recv_timeout(Duration::from_secs(8)).is_err() {
+    } else if !headless && initial.recv_timeout(Duration::from_secs(8)).is_err() {
         log::warn!("[login1] initial probe delayed; capture remains fenced until it completes");
     }
 }
