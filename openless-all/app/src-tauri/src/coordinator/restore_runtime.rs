@@ -48,7 +48,13 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
                     )
                     .map_err(|_| failure("restore_windows_keyboard_failed"))?;
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
-                    reconcile_hotkeys(&coord, (&work_target).into())?;
+                    reconcile_hotkeys(
+                        &coord,
+                        openless_core::HotkeyRuntimeTarget::from_preferences(
+                            &work_target,
+                            &crate::build_identity::platform_profile(),
+                        ),
+                    )?;
                     #[cfg(not(any(
                         target_os = "macos",
                         target_os = "windows",

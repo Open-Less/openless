@@ -46,7 +46,13 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
                     let coord = Coordinator { inner: work_inner };
                     let _host_guard = coord.lock_settings_host();
 
-                    reconcile_hotkeys(&coord, (&work_target).into())?;
+                    reconcile_hotkeys(
+                        &coord,
+                        openless_core::HotkeyRuntimeTarget::from_preferences(
+                            &work_target,
+                            &crate::build_identity::platform_profile(),
+                        ),
+                    )?;
 
                     crate::net::set_use_system_proxy(work_target.use_system_proxy);
                     coord

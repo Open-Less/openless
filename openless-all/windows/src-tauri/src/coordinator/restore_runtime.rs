@@ -50,7 +50,13 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
                             .openless_language_profile_enabled,
                     )
                     .map_err(|_| failure("restore_windows_keyboard_failed"))?;
-                    reconcile_hotkeys(&coord, (&work_target).into())?;
+                    reconcile_hotkeys(
+                        &coord,
+                        openless_core::HotkeyRuntimeTarget::from_preferences(
+                            &work_target,
+                            &crate::build_identity::platform_profile(),
+                        ),
+                    )?;
                     crate::net::set_use_system_proxy(work_target.use_system_proxy);
                     coord
                         .inner
