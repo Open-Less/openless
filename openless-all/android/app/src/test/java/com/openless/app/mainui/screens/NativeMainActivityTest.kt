@@ -1509,6 +1509,20 @@ class NativeMainActivityTest {
         assertTrue(intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)!!.contains("application/zip"))
         assertTrue(host.commands.none { it == "import_native_style_pack" })
     }
+    @Test fun marketFirstOpenHasNoNetworkFailureOrFakeEmptyStateAndNoTopRightFloatingMenu() {
+        host.batchAPorts = true
+        val activity = start()
+        tapDock(activity, "Market")
+        val screen = ReflectionHelpers.getField<NativeMainScreen>(activity, "screen")
+        val market = all(root(activity)).filterIsInstance<NativeStyleMarketView>().single()
+        assertTrue(texts(market).none { it == "Could not load market" })
+        assertTrue(texts(market).none { it == "No matching styles" })
+        val marketView = all(root(activity)).filterIsInstance<NativeStyleMarketView>().single()
+        assertEquals(View.VISIBLE, marketView.filterPanel.visibility)
+        assertEquals(View.GONE, marketView.tagStripForTest().visibility)
+        assertEquals(View.GONE, dock(activity).visibility)
+        assertTrue(all(root(activity)).none { (it.contentDescription == "Market filters" || it.contentDescription == "More actions") && it.isShown })
+    }
     @Test fun marketSearchFloatsOutsideTheListTracksImeAndReturnsAsTheSameFieldAfterDetail() {
         host.batchAPorts = true
         val activity = start()
@@ -1541,6 +1555,8 @@ class NativeMainActivityTest {
         assertEquals(View.VISIBLE, screen.bottomBar.visibility)
         assertSame(field, all(root(activity)).filterIsInstance<EditText>().single())
         assertEquals("kept query", field.text.toString())
+        assertEquals(View.VISIBLE, screen.bottomBar.visibility)
+        assertEquals(View.GONE, all(root(activity)).filterIsInstance<NativeStyleMarketView>().single().tagStripForTest().visibility)
     }
     @Test fun nativeBackRestoresPreviousDestinationRatherThanFinishingImmediately() {
         val activity = start()

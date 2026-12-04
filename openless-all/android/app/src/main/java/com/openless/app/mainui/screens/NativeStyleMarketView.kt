@@ -49,6 +49,8 @@ internal class NativeStyleMarketView(context: Context, private val gateway: Nati
     private var failedLimit: Int? = null
     private var uncertain = false
     private var pendingInstallId: String? = null
+    private var installedRetrying = false
+    private var initialInstallReadFailed = false
     private var pullProgress = 0f
     private var heightAnimation: android.animation.ValueAnimator? = null
     var busy = false
@@ -90,11 +92,20 @@ internal class NativeStyleMarketView(context: Context, private val gateway: Nati
                 LayoutParams(context.dp(if (line == 0) 130 else if (line == 1) 230 else 90), context.dp(10)).apply { bottomMargin = context.dp(8) }) }
         }, LayoutParams(-1, -2).apply { bottomMargin = context.dp(12) }) }
     }
-    init {
+    /** Revealed by the top-right more button; the market keeps a clean summary/detail toolbar by default. */
+    val filterPanel = LinearLayout(context).apply {
         orientation = VERTICAL
         addView(NativeSegmentedControl(context, listOf(t("热门", "Popular"), t("最新", "Newest")), theme) {
             if (!closed && !busy) { state.sort = if (it == 0) "popular" else "new"; state.category = null; search(state.key(), 20) }
-        }.apply { select(if (state.sort == "new") 1 else 0, animate = false); sortControl = this }, LayoutParams(-1, -2).apply { bottomMargin = context.dp(10) })
+        }.apply { select(if (state.sort == "new") 1 else 0, animate = false); sortControl = this }, LayoutParams(-1, -2).apply { bottomMargin = context.dp(8) })
+    }
+    internal fun tagStripForTest(): View = tags
+    fun showFilters() {
+        if (closed || busy) return
+    }
+    init {
+        orientation = VERTICAL
+        addView(filterPanel, LayoutParams(-1, -2).apply { bottomMargin = context.dp(10) })
         addView(tags, LayoutParams(-1, -2).apply { bottomMargin = context.dp(12) })
         addView(pull, LayoutParams(-1, 0))
         addView(feedback); addView(skeletons); addView(list); addView(footer)
@@ -148,7 +159,7 @@ internal class NativeStyleMarketView(context: Context, private val gateway: Nati
         tags.visibility = if (actual.isEmpty()) GONE else VISIBLE
         if (actual == drawnTags && state.category == drawnCategory) return
         drawnTags = actual; drawnCategory = state.category; tagRow.removeAllViews()
-        (listOf<String?>(null) + actual).forEach { tag ->
+        (if (actual.isEmpty()) emptyList() else listOf<String?>(null) + actual).forEach { tag ->
             tagRow.addView(MainUiViews.action(context, tag ?: t("全部", "All"), theme, false) {
                 if (!busy && !closed) { state.category = tag; renderCategories(); drawRows(); updateFeedback() }
             }.apply {
@@ -177,7 +188,7 @@ internal class NativeStyleMarketView(context: Context, private val gateway: Nati
             feedback.addView(vocabularyEmpty(context, t("没有匹配的风格", "No matching styles"), t("换个关键词，或清空后浏览全部模板", "Try another keyword, or clear the search to browse all styles"), theme))
             feedback.addView(MainUiViews.action(context, t("清空搜索", "Clear search"), theme, false) { searchBar.clearQuery() })
         }
-        if (!state.installedKnown) footer.addView(MainUiViews.action(context, t("重新读取安装状态", "Reload installation status"), theme, false) { if (!busy) readInstalled() })
+        if (initialInstallReadFailed && !state.installedKnown && !installedRetrying) footer.addView(MainUiViews.action(context, t("重新读取安装状态", "Reload installation status"), theme, false) { if (!busy) readInstalled() })
         if (state.resultKey == key && state.limit >= 200 && state.rows.size >= 200) footer.addView(MainUiViews.text(context,
             t("已展示前 200 项，可缩小搜索范围查看更多。", "Showing the first 200 items. Narrow the search to find more."), 12f, theme.secondaryText))
         if (state.category != null) footer.addView(MainUiViews.text(context, t("标签仅筛选当前结果", "Tags filter the current results"), 12f, theme.secondaryText))
@@ -210,11 +221,13 @@ internal class NativeStyleMarketView(context: Context, private val gateway: Nati
     fun refreshInstalledPresentation() { if (!closed) { drawRows(); updateFeedback() } }
     private fun readInstalled() {
         val ticket = ++state.installationEpoch
-        if ("list_style_packs" !in commands) { busy = false; state.installedKnown = false; drawRows(); updateFeedback(); return }
+        installedRetrying = true
+        if ("list_style_packs" !in commands) { busy = false; installedRetrying = false; state.installedKnown = false; drawRows(); updateFeedback(); return }
         gateway.invoke(scope, "list_style_packs", decode = NativeScreenData::installedStyles) { reply ->
             if (closed || ticket != state.installationEpoch) return@invoke
-            busy = false; pendingInstallId = null
+            busy = false; pendingInstallId = null; installedRetrying = false
             state.installedKnown = reply.isSuccess; uncertain = reply.isFailure
+            initialInstallReadFailed = reply.isFailure
             reply.getOrNull()?.let { state.installed = it }
             drawRows(); updateFeedback()
         }

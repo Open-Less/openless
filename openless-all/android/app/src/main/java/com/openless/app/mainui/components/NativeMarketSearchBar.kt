@@ -50,7 +50,7 @@ internal class NativeMarketSearchBar(context: Context, initial: String, private 
     }
     private fun chrome() {
         clear.visibility = if (field.text.isNullOrEmpty()) GONE else VISIBLE
-        close.visibility = if (field.hasFocus() || !field.text.isNullOrEmpty()) VISIBLE else GONE
+        close.visibility = VISIBLE
     }
     fun clearQuery() { field.text.clear() }
     fun setControlsEnabled(enabled: Boolean) { field.isEnabled = enabled; clear.isEnabled = enabled; close.isEnabled = enabled }
