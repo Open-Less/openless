@@ -146,7 +146,7 @@ export struct ProductDock {
       .accessibilityText('更多：风格市场、翻译、历史')
       .stateEffect(false)
       .hoverEffect(HoverEffect.None)
-      .attributeModifier(new CardPressModifier(1, false))
+      .attributeModifier(new CardPressModifier(1, false, 0.92, 0.90))
       .bindMenu(this.moreMenu, { placement: Placement.TopRight })
       .linearGradient(this.pillGradient())
       .backgroundColor(this.pillFill())
@@ -187,7 +187,7 @@ export struct ProductDock {
     .backgroundColor(Color.Transparent)
     // HTML .nav2-tab: scale feedback only; never a native pressed dark layer.
     .stateEffect(false)
-    .attributeModifier(new CardPressModifier(1, false))
+    .attributeModifier(new CardPressModifier(1, false, 0.93, 0.90))
     .hoverEffect(HoverEffect.None)
     .accessibilityText(label)
     .accessibilitySelected(this.primaryActive(id))

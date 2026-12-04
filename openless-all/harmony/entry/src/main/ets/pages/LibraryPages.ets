@@ -2311,50 +2311,12 @@ export struct StylePage {
     .alignItems(VerticalAlign.Center)
   }
 
-  /** iOS footnote rows under the installed list (StyleLibraryView.swift:231-235). */
-  @Builder
-  libraryFooter() {
-    Column({ space: Space.xs }) {
-      Row() {
-        SymbolGlyph(symbolOf('sparkles'))
-          .fontSize(Size.iconSmall)
-          .fontColor([Palette.text2()])
-        TextButton({
-          label: '设置文字模型',
-          tone: 'quiet',
-          onTap: () => Nav.go(Nav.CREDENTIALS)
-        })
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
-
-      Row() {
-        TextButton({
-          label: '新建风格',
-          tone: 'quiet',
-          onTap: () => {
-            this.startCreate();
-          }
-        })
-        .id('style-create-open')
-      }
-      .width('100%')
-    }
-    .width('100%')
-    .padding({ top: Space.sm })
-    .alignItems(HorizontalAlign.Start)
-  }
-
   @Builder
   narrowBody() {
     Scroll() {
       Column({ space: Space.sm }) {
         this.listBody()
-        if (this.segment === 0) {
-          this.libraryFooter()
-        } else {
-          this.marketFooter()
-        }
+        this.marketFooter()
       }
       .width('100%')
       .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
@@ -2373,11 +2335,7 @@ export struct StylePage {
         Scroll() {
           Column({ space: Space.sm }) {
             this.listBody()
-            if (this.segment === 0) {
-              this.libraryFooter()
-            } else {
-              this.marketFooter()
-            }
+            this.marketFooter()
           }
           .width('100%')
           .padding({ bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })

@@ -40,10 +40,14 @@ export function stopButtonKeyBubbling(event: KeyEvent): void {
 export class CardPressModifier implements AttributeModifier<CommonAttribute> {
   private opacity: number;
   private dim: boolean;
+  private pressScaleX: number;
+  private pressScaleY: number;
 
-  constructor(opacity: number = 1, dim: boolean = true) {
+  constructor(opacity: number = 1, dim: boolean = true, pressScaleX: number = 0.975, pressScaleY: number = 0.975) {
     this.opacity = opacity;
     this.dim = dim;
+    this.pressScaleX = pressScaleX;
+    this.pressScaleY = pressScaleY;
   }
 
   applyNormalAttribute(instance: CommonAttribute): void {
@@ -52,7 +56,7 @@ export class CardPressModifier implements AttributeModifier<CommonAttribute> {
   }
 
   applyPressedAttribute(instance: CommonAttribute): void {
-    instance.scale({ x: 0.975, y: 0.975 });
+    instance.scale({ x: this.pressScaleX, y: this.pressScaleY });
     instance.opacity(this.dim ? this.opacity * 0.92 : this.opacity);
   }
 }
