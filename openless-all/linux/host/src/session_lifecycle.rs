@@ -12,15 +12,15 @@ use std::time::Duration;
 #[derive(Default)]
 struct CaptureFence {
     blocked: bool,
-    streams: Vec<Weak<AtomicBool>>,
+    streams: Vec<Weak<CaptureState>>,
 }
 impl CaptureFence {
     fn set_blocked(&mut self, blocked: bool) {
         self.blocked = blocked;
         self.streams.retain(|stream| {
-            if let Some(stop) = stream.upgrade() {
+            if let Some(stream) = stream.upgrade() {
                 if blocked {
-                    stop.store(true, Ordering::Release);
+                    stream.stop.store(true, Ordering::Release);
                 }
                 true
             } else {
@@ -28,7 +28,7 @@ impl CaptureFence {
             }
         });
     }
-    fn admit(&mut self, stop: &Arc<AtomicBool>) -> Result<(), openless_core::BackendError> {
+    fn admit(&mut self, stop: &Arc<AtomicBool>) -> Result<CaptureGuard, openless_core::BackendError> {
         if self.blocked {
             return Err(openless_core::BackendError::new(
                 openless_core::BackendErrorCode::InvalidState,
@@ -36,9 +36,26 @@ impl CaptureFence {
             ));
         }
         self.streams.retain(|stream| stream.strong_count() > 0);
-        self.streams.push(Arc::downgrade(stop));
-        Ok(())
+        let state=Arc::new(CaptureState{stop:stop.clone(),closed:Mutex::new(false),wake:std::sync::Condvar::new()});
+        self.streams.push(Arc::downgrade(&state));
+        Ok(CaptureGuard(state))
     }
+}
+struct CaptureState { stop:Arc<AtomicBool>,closed:Mutex<bool>,wake:std::sync::Condvar }
+/// Must live on the native stream-owning thread, not merely the controller.
+pub(crate) struct CaptureGuard(Arc<CaptureState>);
+impl Drop for CaptureGuard {fn drop(&mut self){*self.0.closed.lock().unwrap()=true;self.0.wake.notify_all();}}
+fn wait_closed(streams:Vec<Arc<CaptureState>>,budget:Duration)->bool{
+    let deadline=std::time::Instant::now()+budget;
+    for stream in streams{
+        let closed=stream.closed.lock().unwrap();
+        let (closed,_)=stream.wake.wait_timeout_while(closed,deadline.saturating_duration_since(std::time::Instant::now()),|closed|!*closed).unwrap();
+        if !*closed{return false;}
+    }true
+}
+pub fn wait_for_capture_close(budget:Duration)->bool{
+    let streams=CAPTURE.lock().unwrap().streams.iter().filter_map(Weak::upgrade).collect();
+    wait_closed(streams,budget)
 }
 static CAPTURE: Mutex<CaptureFence> = Mutex::new(CaptureFence {
     blocked: false,
@@ -52,7 +69,7 @@ pub fn fence_capture(blocked: bool) {
     CAPTURE.lock().unwrap().set_blocked(blocked);
 }
 /// Atomically admit a stream or reject it while the login session is unsafe.
-pub(crate) fn admit_capture(stop: &Arc<AtomicBool>) -> Result<(), openless_core::BackendError> {
+pub(crate) fn admit_capture(stop: &Arc<AtomicBool>) -> Result<CaptureGuard, openless_core::BackendError> {
     CAPTURE.lock().unwrap().admit(stop)
 }
 

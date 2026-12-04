@@ -94,7 +94,7 @@ pub(crate) fn remove(service:&str,account:&str)->Result<(),BackendError>{
         assert!(locked.recv_timeout(Duration::from_millis(30)).is_err());release.send(()).unwrap();assert!(writer.join().unwrap().is_err());
         locked.recv_timeout(Duration::from_secs(1)).unwrap();thread.join().unwrap();
         assert!(directory.path().join("committed-before-lock-return").is_file());
-        assert!(store.mutate(&queued,||panic!("queued old write must not run")).is_err());
+        assert!(store.mutate::<()>(&queued,||panic!("queued old write must not run")).is_err());
     }
     #[test]fn oo7_file_backend_round_trips_without_plaintext_storage(){
         let directory=tempfile::tempdir().unwrap();let path=directory.path().join("vault.keyring");

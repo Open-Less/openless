@@ -1107,6 +1107,7 @@ fn dispatch_control(host: &Host, command: &str, args: &Value) -> Result<Value, o
             let runtime = runtime()?;
             let Some(id) = args.get("sessionId").and_then(Value::as_str) else {
                 if command == "cancel_voice_edit_session" && runtime.block_on(host.voice_edit.snapshot()).is_none() {
+                    runtime.block_on(host.voice_edit.revoke(backend()?));
                     return Ok(Value::Null);
                 }
                 return Err(BackendError::new(BackendErrorCode::InvalidArgument, "Missing voice edit session ID"));
@@ -1115,7 +1116,7 @@ fn dispatch_control(host: &Host, command: &str, args: &Value) -> Result<Value, o
             if openless_linux_host::session_lifecycle::capture_blocked() && command != "cancel_voice_edit_session" {
                 return Err(invalid("Login session is suspended"));
             }
-            let result = runtime.block_on(host.voice_edit.action(backend()?, command, id));
+            let result = runtime.block_on(host.voice_edit.action(host.backend.as_ref().ok_or_else(||invalid("Backend unavailable"))?, command, id));
             let snapshot = runtime.block_on(host.voice_edit.snapshot());
             let _ = host.host_events.send(("voice-edit:state".into(), json_value(snapshot).to_string()));
             result.map(json_value)
@@ -2792,11 +2793,12 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             if snapshot.as_ref().is_some_and(|s| !voice_edit::terminal(s.phase)) {
                 return Err("Finish or cancel voice editing before closing".into());
             }
+            if snapshot.is_none() { runtime.block_on(host.voice_edit.revoke(backend.ok_or("Backend unavailable")?)); }
             let _ = host.host_events.send(("voice-edit:hide".into(), "{}".into()));
             Ok(Value::Null)
         }
         "start_voice_edit_session" | "capture_voice_edit_field" => {
-            let backend = backend.ok_or("Backend unavailable")?;
+            let backend = host.backend.as_ref().ok_or("Backend unavailable")?;
             let runtime = host.runtime.as_ref().ok_or("Runtime unavailable")?;
             hotkeys::stop_monitor(&host.mic_monitor);
             if openless_linux_host::session_lifecycle::capture_blocked() { return Err("Login session is suspended".into()); }

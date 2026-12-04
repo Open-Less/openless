@@ -743,6 +743,9 @@ impl EditableField {
         &self.original.text
     }
     pub fn replace(&self, expected: &str, replacement: &str) -> Result<(), BackendError> {
+        self.replace_guarded(expected,replacement,Arc::new(||true))
+    }
+    pub fn replace_guarded(&self, expected:&str,replacement:&str,claim:Arc<dyn Fn()->bool+Send+Sync>)->Result<(),BackendError>{
         let mut completion = self.completion.lock().unwrap();
         if let Some(result) = completion.as_ref() {
             return result
@@ -758,6 +761,7 @@ impl EditableField {
             return Err(unavailable());
         }
         self.target.check_focus()?;
+        if !claim(){return Err(changed());}
         let result = match self.target.set_text(replacement) {
             Ok(true) => verify_write(self.target.as_ref(), replacement).map(|after| {
                 *self.postimage.lock().unwrap() = Some(after);
@@ -777,6 +781,9 @@ impl EditableField {
     /// Undo is compare-and-swap against the entire verified postimage, including
     /// caret/selection. A lifecycle epoch or intervening user edit rejects it.
     pub fn revert(&self, expected_replacement: &str) -> Result<(), BackendError> {
+        self.revert_guarded(expected_replacement,Arc::new(||true))
+    }
+    pub fn revert_guarded(&self,expected_replacement:&str,claim:Arc<dyn Fn()->bool+Send+Sync>)->Result<(),BackendError>{
         let mut completion = self.completion.lock().unwrap();
         match completion.as_ref() {
             Some(Ok(())) => {}
@@ -789,6 +796,7 @@ impl EditableField {
             return Err(changed());
         }
         self.target.check_focus()?;
+        if !claim(){return Err(changed());}
         let result = match self.target.set_text(&self.original.text) {
             Ok(true) => verify_write(self.target.as_ref(), &self.original.text).map(|_| ()),
             Ok(false) => Err(unavailable()),
