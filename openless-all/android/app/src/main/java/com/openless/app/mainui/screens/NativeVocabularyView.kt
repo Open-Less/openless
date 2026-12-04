@@ -23,7 +23,8 @@ class NativeVocabularyState : androidx.lifecycle.ViewModel() {
 /** P02/P04. Reads are fenced per query. Batch writes stop at the first unconfirmed result. */
 internal class NativeVocabularyView(private val activity: Activity, private val gateway: NativeUiGateway,
     private val caps: NativeMainCapabilities, private val theme: MainUiTheme, private val state: NativeVocabularyState,
-    private val edit: (NativeVocabulary?) -> Unit, private val changed: () -> Unit
+    private val edit: (NativeVocabulary?) -> Unit, private val changed: () -> Unit,
+    private val externallyBlocked: () -> Boolean = { false }
 ) : LinearLayout(activity) {
     private val copy = MainUiCopy()
     private fun t(zh: String, en: String) = copy.text(zh, en)
@@ -48,9 +49,13 @@ internal class NativeVocabularyView(private val activity: Activity, private val 
     val canSelectAll get() = selecting && complete && !loading && !busy && !failed && entries.isNotEmpty()
     private val entries = linkedMapOf<String, NativeVocabulary>()
     private val rows = linkedMapOf<String, NativeVocabularyRow>()
+    private val slots = linkedMapOf<String, LinearLayout>()
+    private var reconcileScope: NativeCommandQueue.Scope? = null
     private var search: View? = null
     private var filters: NativeSegmentedControl? = null
-    private val list = MainUiViews.card(activity, theme, 0)
+    private val list = MainUiViews.card(activity, theme, 0).apply { clipToOutline = true }
+    private val removal = NativeRowRemovalAnimator(list)
+    private val reconcile = Runnable { reconcileSnapshot() }
     private val status = MainUiViews.text(activity, "", 13f, theme.secondaryText)
     private val empty = vocabularyEmpty(activity, t("还没有词条", "No phrases yet"),
         t("添加常用人名与术语，便于识别。", "Add names and terms you want recognized."), theme)
@@ -77,7 +82,7 @@ internal class NativeVocabularyView(private val activity: Activity, private val 
                 clearRequested = false
                 state.query = query; state.selected.clear()
                 cancelRead(); loading = true; complete = false; failed = false
-                entries.clear(); rows.clear(); list.removeAllViews(); update()
+                entries.clear(); rows.clear(); slots.clear(); list.removeAllViews(); update()
                 debounce = Runnable { debounce = null; reload() }.also { handler.postDelayed(it, 250) }
             }
         }.also { search = it }, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
@@ -93,13 +98,15 @@ internal class NativeVocabularyView(private val activity: Activity, private val 
     private fun cancelRead() {
         debounce?.let(handler::removeCallbacks); debounce = null
         scope?.close(); scope = null
+        reconcileScope?.close(); reconcileScope = null
+        handler.removeCallbacks(reconcile)
     }
     private fun reload() {
         if (closed || busy) return
         cancelRead()
         scope = gateway.openScope()
         loading = false; complete = false; failed = false; offset = 0; total = 0
-        entries.clear(); rows.clear(); list.removeAllViews()
+        entries.clear(); rows.clear(); slots.clear(); list.removeAllViews()
         request()
     }
     private fun request() {
@@ -127,22 +134,8 @@ internal class NativeVocabularyView(private val activity: Activity, private val 
             loading = false
             reply.fold({ page ->
                 total = page.total; offset += page.items.size
-                page.items.forEach { entry ->
-                    entries[entry.id] = entry
-                    if (entry.id !in rows) {
-                        val row = NativeVocabularyRow(activity, entry, theme, copy) {
-                            if (!closed && !busy && !hasModal) {
-                                if (state.selecting) {
-                                    if (!state.selected.add(entry.id)) state.selected.remove(entry.id)
-                                    update()
-                                } else edit(entry)
-                            }
-                        }
-                        rows[entry.id] = row
-                        if (list.childCount > 0) list.addView(View(activity).apply { setBackgroundColor(theme.outline) }, LayoutParams(-1, activity.dp(1)))
-                        list.addView(row, LayoutParams(-1, -2))
-                    }
-                }
+                page.items.forEach(::bindRow)
+                updateDividers()
                 complete = !paged || offset >= total || page.items.isEmpty()
                 if (complete) state.selected.retainAll(entries.keys)
                 update()
@@ -157,6 +150,99 @@ internal class NativeVocabularyView(private val activity: Activity, private val 
                 }
             }, { failed = true; update() })
         }
+    }
+    private fun bindRow(entry: NativeVocabulary) {
+        entries[entry.id] = entry
+        val existing = rows[entry.id]
+        if (existing != null) { existing.bindEntry(entry); return }
+        val row = NativeVocabularyRow(activity, entry, theme, copy) {
+            if (!closed && !busy && !hasModal) {
+                val current = entries[entry.id] ?: return@NativeVocabularyRow
+                if (state.selecting) {
+                    if (!state.selected.add(entry.id)) state.selected.remove(entry.id)
+                    update()
+                } else edit(current)
+            }
+        }
+        val slot = MainUiViews.column(activity).apply { clipChildren = true; addView(row, LayoutParams(-1, -2)) }
+        rows[entry.id] = row; slots[entry.id] = slot
+        list.addView(slot, LayoutParams(-1, -2))
+    }
+    private fun updateDividers() {
+        val last = rows.keys.lastOrNull()
+        rows.forEach { (id, row) -> row.dividerVisible = id != last }
+    }
+    /** Only positively acknowledged IDs take this path. No query, title, search field or survivor row is rebuilt. */
+    fun removeConfirmed(ids: Collection<String>, done: () -> Unit = {}) {
+        if (closed) return
+        busy = true; update()
+        removal.remove(ids.mapNotNull(slots::get)) {
+            if (closed) return@remove
+            ids.forEach { id -> entries.remove(id); rows.remove(id); slots.remove(id); state.selected.remove(id) }
+            total = (total - ids.size).coerceAtLeast(0); offset = entries.size
+            busy = false; updateDividers(); update(); done()
+            invalidateData()
+        }
+    }
+    /** Events are read-only invalidations. A source-bound diff replaces the Activity's old full-page refresh. */
+    fun invalidateData() {
+        if (closed) return
+        handler.removeCallbacks(reconcile); handler.postDelayed(reconcile, 120L)
+    }
+    private fun reconcileSnapshot() {
+        if (closed || busy || hasModal || externallyBlocked() || loading || debounce != null || reconcileScope != null) return
+        val paged = "get_native_vocabulary_page" in caps.commands
+        val command = if (paged) "get_native_vocabulary_page" else "list_vocab"
+        if (command !in caps.commands) return
+        val query = state.query.trim().take(160)
+        val sourceIndex = state.source
+        val owner = gateway.openScope().also { reconcileScope = it }
+        val collected = linkedMapOf<String, NativeVocabulary>()
+        fun read(start: Int) {
+            if (closed || owner.isClosed) return
+            val args = if (paged) JSONObject().put("offset", start).put("limit", 100).put("query", query)
+                .put("source", listOf("all", "learned", "manual")[sourceIndex]) else JSONObject()
+            gateway.invoke(owner, command, args, decode = { value ->
+                if (paged) NativeScreenData.vocabularyPage(value) else {
+                    val array = value as org.json.JSONArray
+                    val all = (0 until array.length()).chunked(100).flatMap { indices ->
+                        NativeScreenData.vocabulary(org.json.JSONArray().apply { indices.forEach { put(array.getJSONObject(it)) } }).items
+                    }.filter { (sourceIndex == 0 || it.source == if (sourceIndex == 1) NativeVocabularySource.LEARNED else NativeVocabularySource.MANUAL) &&
+                        (query.isEmpty() || it.phrase.contains(query, true) || it.note.contains(query, true)) }
+                    NativeListPage(all.size, all)
+                }
+            }) { reply ->
+                if (closed || owner !== reconcileScope) return@invoke
+                if (busy || hasModal || externallyBlocked() || loading || state.query.trim() != query || state.source != sourceIndex) {
+                    owner.close(); reconcileScope = null; return@invoke
+                }
+                reply.fold({ page ->
+                    page.items.forEach { collected[it.id] = it }
+                    val next = start + page.items.size
+                    if (paged && page.items.isNotEmpty() && next < page.total) read(next)
+                    else {
+                        owner.close(); reconcileScope = null
+                        val removed = entries.keys.filter { it !in collected }
+                        fun applySnapshot() {
+                            collected.values.forEach(::bindRow)
+                            collected.keys.forEachIndexed { index, id ->
+                                val slot = slots.getValue(id)
+                                if (list.indexOfChild(slot) != index) { list.removeView(slot); list.addView(slot, index) }
+                            }
+                            // Keep maps in the confirmed source order without replacing surviving Views.
+                            val orderedRows = collected.keys.associateWith { rows.getValue(it) }
+                            val orderedSlots = collected.keys.associateWith { slots.getValue(it) }
+                            rows.clear(); rows.putAll(orderedRows); slots.clear(); slots.putAll(orderedSlots)
+                            entries.clear(); entries.putAll(collected)
+                            total = page.total; offset = collected.size; complete = true; failed = false
+                            state.selected.retainAll(entries.keys); updateDividers(); update()
+                        }
+                        if (removed.isEmpty()) applySnapshot() else removeConfirmed(removed, ::applySnapshot)
+                    }
+                }, { owner.close(); reconcileScope = null /* Keep confirmed visible data on a failed background read. */ })
+            }
+        }
+        read(0)
     }
     private fun update() {
         fun inputEnabled(view: View) {
@@ -266,10 +352,15 @@ internal class NativeVocabularyView(private val activity: Activity, private val 
             fun next(index: Int) {
                 if (closed || writes.isClosed) return
                 if (index == ids.size) {
-                    busy = false; mutationScope?.close(); mutationScope = null
-                    state.selected.clear(); owner.dismiss(); sheet = null
-                    NativeToast.show(activity, t("已删除 ${ids.size} 条词条", "Deleted ${ids.size} phrases"), theme)
-                    reload(); return
+                    mutationScope?.close(); mutationScope = null
+                    owner.dismiss(); sheet = null
+                    removeConfirmed(ids) {
+                        state.selected.clear()
+                        if (clearAll) state.selecting = false
+                        update()
+                        NativeToast.show(activity, t("已删除 ${ids.size} 条词条", "Deleted ${ids.size} phrases"), theme)
+                    }
+                    return
                 }
                 message.text = t("正在删除 ${index + 1} / ${ids.size}", "Deleting ${index + 1} / ${ids.size}")
                 gateway.invoke(writes, "remove_vocab", JSONObject().put("id", ids[index]), NativeScreenData::completedMutation) { reply ->
@@ -285,7 +376,10 @@ internal class NativeVocabularyView(private val activity: Activity, private val 
                         }
                         owner.setOnDismissListener {
                             if (sheet === owner) sheet = null
-                            if (!closed) { state.selected.clear(); if (clearAll) state.selecting = false; reload() }
+                            if (!closed) {
+                                state.selected.clear(); if (clearAll) state.selecting = false
+                                removeConfirmed(ids.take(index)) { update() }
+                            }
                         }
                         changed()
                     }
@@ -295,7 +389,7 @@ internal class NativeVocabularyView(private val activity: Activity, private val 
         }
     }
     fun close() {
-        closed = true; cancelRead(); mutationScope?.close(); mutationScope = null
+        closed = true; cancelRead(); removal.close(); mutationScope?.close(); mutationScope = null
         sheet?.setOnDismissListener(null); sheet?.dismiss(); sheet = null
     }
 }

@@ -13,6 +13,43 @@ import android.widget.TextView
 
 /** No Button style, compound drawables, baseline alignment, inset or implicit minimum dimensions. */
 class NativeDockItem(context: Context, icon: Drawable, private val iconOnly: Boolean) : LinearLayout(context) {
+    internal var pressScale = 1f
+        private set
+    private var pressMotion: android.animation.ValueAnimator? = null
+    private fun stopPress() { val old = pressMotion; pressMotion = null; old?.cancel(); pressScale = 1f; invalidate() }
+    private fun press(target: Float, rebound: Boolean) {
+        val old = pressMotion; pressMotion = null; old?.cancel()
+        if (!isShown || !isLaidOut || !nativeMotionEnabled()) { pressScale = 1f; invalidate(); return }
+        val values = if (rebound) floatArrayOf(pressScale, 1.015f, 1f) else floatArrayOf(pressScale, target)
+        val animator = android.animation.ValueAnimator.ofFloat(*values).apply {
+            duration = if (rebound) 240L else if (target < 1f) 80L else 160L
+            interpolator = android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f)
+            addUpdateListener { pressScale = it.animatedValue as Float; invalidate() }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (pressMotion === animation) { pressMotion = null; pressScale = target; invalidate() }
+                }
+            })
+        }
+        pressMotion = animator; animator.start()
+    }
+    override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+        val handled = super.onTouchEvent(event)
+        if (isEnabled) when (event.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> press(0.92f, false)
+            android.view.MotionEvent.ACTION_UP -> press(1f, true)
+            android.view.MotionEvent.ACTION_CANCEL -> press(1f, false)
+        }
+        return handled
+    }
+    override fun dispatchDraw(canvas: android.graphics.Canvas) {
+        val save = canvas.save()
+        canvas.scale(pressScale, pressScale, width / 2f, height / 2f)
+        super.dispatchDraw(canvas)
+        canvas.restoreToCount(save)
+    }
+    override fun setEnabled(enabled: Boolean) { super.setEnabled(enabled); if (!enabled) stopPress() }
+    override fun onDetachedFromWindow() { stopPress(); super.onDetachedFromWindow() }
     val image = ImageView(context).apply {
         setImageDrawable(icon)
         scaleType = ImageView.ScaleType.FIT_CENTER

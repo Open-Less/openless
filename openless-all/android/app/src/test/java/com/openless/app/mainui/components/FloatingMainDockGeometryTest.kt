@@ -41,7 +41,7 @@ class FloatingMainDockGeometryTest {
                 for (destination in listOf(MainDestination.OVERVIEW, MainDestination.VOCABULARY, MainDestination.STYLE, MainDestination.SETTINGS)) {
                     dock.bind(destination)
                     layout(dock, width)
-                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(360))
                     assertSame(original.first(), items(dock).first())
                     assertEquals(capsuleWidth, dock.getChildAt(0).width)
                     assertEquals(context.dp(56), dock.getChildAt(1).width)

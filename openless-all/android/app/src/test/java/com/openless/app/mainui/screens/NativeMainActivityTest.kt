@@ -89,6 +89,7 @@ class UiFixtureGateway : NativeUiGateway {
     var failSettingMutation = false
     var marketActive = false
     var deletedHistory = mutableSetOf<String>()
+    var deletedVocabulary = mutableSetOf<String>()
     private var preferences = JSONObject().put("themeMode", "system").put("historyRetentionDays", 30)
         .put("recordAudioForDebug", false).put("androidOverlayTrigger", "background").put("translationTargetLanguage", "English")
     private var revision = 7L
@@ -122,7 +123,7 @@ class UiFixtureGateway : NativeUiGateway {
                 if (failNextHistory) { failNextHistory = false; error("fixture read failure") }
                 historyItems()
             }
-            "list_vocab" -> JSONArray().put(JSONObject().put("id", "v1").put("phrase", "Existing phrase").put("note", "Actual note").put("enabled", true))
+            "list_vocab" -> JSONArray().apply { if ("v1" !in deletedVocabulary) put(JSONObject().put("id", "v1").put("phrase", "Existing phrase").put("note", "Actual note").put("enabled", true)) }
             "get_native_translation_config" -> JSONObject().put("targetLanguage", preferences.getString("translationTargetLanguage"))
                 .put("effective", preferences.getString("translationTargetLanguage").isNotEmpty())
                 .put("revision", revision).put("writable", translationWritable)
@@ -212,6 +213,7 @@ class UiFixtureGateway : NativeUiGateway {
                 mutationArguments.add(args)
                 duringMutation?.invoke()
                 if (failMutation) error("fixture mutation acknowledgement lost")
+                if (command == "remove_vocab") deletedVocabulary += args.getString("id")
                 if (command == "add_vocab") JSONObject().put("id", "created").put("phrase", args.getString("phrase")).put("enabled", true)
                 else JSONObject.NULL
             }
@@ -1421,6 +1423,26 @@ class NativeMainActivityTest {
         })
         editor.getButton(DialogInterface.BUTTON_NEGATIVE).performClick(); settle()
         assertTrue(host.mutationArguments.isEmpty())
+    }
+    @Test fun confirmedSingleDeleteAndItsCoreEchoKeepTheSameVocabularyPageAndSearchField() {
+        val activity = start("vocabulary")
+        val screen = ReflectionHelpers.getField<NativeMainScreen>(activity, "screen")
+        val vocabulary = all(root(activity)).filterIsInstance<NativeVocabularyView>().single()
+        val query = all(vocabulary).filterIsInstance<EditText>().single()
+        val row = all(vocabulary).filterIsInstance<NativeVocabularyRow>().single()
+        row.performClick(); settle()
+        button(latestDialog().window!!.decorView, "Delete phrase").performClick(); settle()
+        latestDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick(); settle()
+        assertSame(screen, ReflectionHelpers.getField<NativeMainScreen>(activity, "screen"))
+        assertSame(vocabulary, all(root(activity)).filterIsInstance<NativeVocabularyView>().single())
+        assertSame(query, all(vocabulary).filterIsInstance<EditText>().single())
+        // NativeRemovalMotionTest inspects individual frames. This integration gate checks event echoes and route identity.
+        activity.onCoreEvent("backend:event", "{}")
+        mainLooper().idleFor(java.time.Duration.ofMillis(700)); settle()
+        assertSame(screen, ReflectionHelpers.getField<NativeMainScreen>(activity, "screen"))
+        assertSame(query, all(vocabulary).filterIsInstance<EditText>().single())
+        assertTrue(all(vocabulary).none { it is NativeVocabularyRow })
+        assertEquals(1, host.commands.count { it == "remove_vocab" })
     }
     @Test fun singleVocabularyDeleteStillRequiresASecondConfirmationFromTheDirectEditor() {
         val activity = start("vocabulary")

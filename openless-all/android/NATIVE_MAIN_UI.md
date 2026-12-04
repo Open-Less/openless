@@ -127,6 +127,9 @@ confirmed, cancel-safe batch-selection flow. The Dock uses navigationBars insets
 plus a 10dp breathing gap. The [interaction polish](INTERACTION_POLISH.md)
 adds capsule-clipped press feedback, looping Hero pages with centered geometric
 indicators, compact word editors and explicit whole-vocabulary clear confirmation.
+The [motion follow-up](MOTION_ALIGNMENT.md) replaces deletion-success page reloads
+with acknowledged-ID row exits and component-level read reconciliation, and adds
+340ms damped Dock travel with cancel-safe content press/release feedback.
 
 ## Build entry points: legacy unified CI vs standalone native
 

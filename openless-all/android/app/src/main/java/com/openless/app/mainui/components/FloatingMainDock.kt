@@ -14,7 +14,6 @@ import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.view.Gravity
 import android.view.View
-import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 
@@ -137,8 +136,14 @@ class FloatingMainDock(context: Context, labels: DockLabels, onDestination: (Mai
         val frame = RectF(from.left, target.top, from.left + target.width(), target.bottom)
         lensRect = frame
         val animator = ValueAnimator.ofFloat(from.left, target.left).apply {
-            duration = 180L
-            interpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+            duration = 340L
+            // Normalized critically damped spring: zero initial velocity, smooth landing, no edge overshoot.
+            interpolator = android.animation.TimeInterpolator { input ->
+                val t = input.coerceIn(0f, 1f).toDouble()
+                val k = 8.0
+                ((1.0 - (1.0 + k * t) * kotlin.math.exp(-k * t)) /
+                    (1.0 - (1.0 + k) * kotlin.math.exp(-k))).toFloat()
+            }
             addUpdateListener {
                 val x = (it.animatedValue as Float).coerceIn(feedbackBounds(0).left, feedbackBounds(0).right - target.width())
                 frame.set(x, target.top, x + target.width(), target.bottom)

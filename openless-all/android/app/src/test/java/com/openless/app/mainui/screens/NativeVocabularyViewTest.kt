@@ -134,6 +134,7 @@ class NativeVocabularyViewTest {
             assertFalse(view.selecting); assertEquals(61, host.records.size)
             clearMenu(); confirm = ShadowDialog.getLatestDialog() as NativeSheetDialog
             confirm.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); host.pump()
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(400)); host.pump()
             assertEquals(61, host.calls.count { it.first == "remove_vocab" }); assertTrue(host.records.isEmpty())
             assertFalse(view.selecting); view.close()
         } } finally { Locale.setDefault(locale) }

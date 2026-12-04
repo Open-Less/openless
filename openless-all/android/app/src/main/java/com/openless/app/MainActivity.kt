@@ -100,7 +100,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private val scrollPositions = mutableMapOf<String, Int>()
     private val backStack = ArrayDeque<String>()
     private val refresh = Runnable {
-        if (active && detailId == null && styleDetailId == null && settingsRoute == null && noticeDialog == null && screen?.hasModal != true && screen?.isBusy != true && screen?.hasLiveRecording != true && screen?.isSelectingVocabulary != true && capabilities != null && !(destination == MainDestination.SETTINGS && settingsHomeState.searchOpen)) showRoute(false)
+        if (active && destination != MainDestination.VOCABULARY && detailId == null && styleDetailId == null && settingsRoute == null && noticeDialog == null && screen?.hasModal != true && screen?.isBusy != true && screen?.hasLiveRecording != true && screen?.isSelectingVocabulary != true && capabilities != null && !(destination == MainDestination.SETTINGS && settingsHomeState.searchOpen)) showRoute(false)
     }
     private fun t(zh: String, en: String) = copy.text(zh, en)
     private fun routeKey() = destination.name + ":" + section.name + (settingsRoute?.let { ":${it.page}:${it.channelId.orEmpty()}:${it.ancestors.joinToString(",") { page -> page.name }}" } ?: "")
@@ -661,6 +661,10 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         if (detailId != null) { refreshAfterDetail = true; return }
         if (styleDetailId != null) return
         if (destination == MainDestination.STYLE && section == StyleSection.MARKETPLACE) return
+        if (destination == MainDestination.VOCABULARY) {
+            screen?.invalidateVocabulary()
+            return
+        }
         // Events are invalidation hints only; do not parse large JSON or assume recording ownership on main.
         main.removeCallbacks(refresh)
         main.postDelayed(refresh, 250)

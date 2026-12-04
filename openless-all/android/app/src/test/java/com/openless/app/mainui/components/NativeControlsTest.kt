@@ -75,7 +75,7 @@ class NativeControlsTest {
             dock.requestLayout(); layout(dock, 288, 62)
             dock.bind(MainDestination.VOCABULARY)
             assertSame(started, lens())
-            idle(200)
+            idle(360)
             assertNull(lens())
         }
     }

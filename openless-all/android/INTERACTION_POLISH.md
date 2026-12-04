@@ -2,6 +2,8 @@
 
 本轮以 `docs/design/mobile-ui-wireframe.html` 的 P01–P04 及 `nav2-sheet-*`、`nav2-corner-*`、`nav2-photos-*` 布局为参照，修正上一轮实机指出的五项问题。当前说明优先于旧整改记录中“仅 navigationBars、零额外底部偏移”的历史描述。
 
+删除成功后的原位退出/重排与 Dock 触摸时序后续修复，以 [MOTION_ALIGNMENT.md](MOTION_ALIGNMENT.md) 为准。该专项已替换通用删除成功后的整页重建、批量重载与 180ms 无按压阶段的直滑；以下保留上轮精修记录及其测试时点。
+
 ## 调整
 
 1. **Dock 呼吸间距与反馈裁剪**

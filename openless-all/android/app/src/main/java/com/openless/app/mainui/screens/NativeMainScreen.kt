@@ -59,6 +59,7 @@ class NativeMainScreen(
     private var vocabularyView: NativeVocabularyView? = null
     val isSelectingVocabulary get() = destination == MainDestination.VOCABULARY && vocabularyState.selecting
     fun exitVocabularySelection() = vocabularyView?.exitSelection() == true
+    fun invalidateVocabulary() { if (!disposed) vocabularyView?.invalidateData() }
     private var largeTitle: android.widget.TextView? = null
     private val compactTitle = MainUiViews.text(activity, "", 17f, theme.text, true).apply {
         gravity = android.view.Gravity.CENTER
@@ -384,9 +385,9 @@ class NativeMainScreen(
         if (!disposed && !hasModal && !mutationBusy) openHistoryDetail(row)
     }
     private fun vocabulary() {
-        val view = NativeVocabularyView(activity, gateway, capabilities, theme, vocabularyState, ::vocabularyEditor) {
-            if (!disposed) { bindNavigation(); applyScrollRestore(); onChromeChanged() }
-        }
+        val view = NativeVocabularyView(activity, gateway, capabilities, theme, vocabularyState, ::vocabularyEditor,
+            changed = { if (!disposed) { bindNavigation(); applyScrollRestore(); onChromeChanged() } },
+            externallyBlocked = { dialog != null || mutationBusy })
         vocabularyView = view
         content.addView(view, LinearLayout.LayoutParams(-1, -2))
         bottomBar.removeAllViews()
@@ -481,7 +482,12 @@ class NativeMainScreen(
         gateway.invoke(scope, command, args, decode) { result ->
             if (disposed) return@invoke
             mutationBusy = false
-            result.fold(onSuccess = { dismissOwnedDialog(owner); afterSuccess(); render() }, onFailure = {
+            result.fold(onSuccess = {
+                dismissOwnedDialog(owner)
+                if (destination == MainDestination.VOCABULARY && command == "remove_vocab" && vocabularyView != null) {
+                    vocabularyView?.removeConfirmed(listOf(args.getString("id")), afterSuccess)
+                } else { afterSuccess(); render() }
+            }, onFailure = {
                 mutationUncertain = true
                 owner.setCancelable(true); owner.setCanceledOnTouchOutside(true)
                 // Never replay an uncertain dispatched mutation from this dialog.
@@ -513,6 +519,7 @@ class NativeMainScreen(
                 // Back/outside dismissal must reconcile just like the explicit
                 // "Close and refresh" button; never leave later saves silently gated.
                 if (mutationUncertain && !disposed) render()
+                else if (!disposed) vocabularyView?.invalidateData()
             }
         }
         next.show()
