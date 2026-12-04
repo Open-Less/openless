@@ -2494,7 +2494,10 @@ pub(crate) mod less_computer_test_support {
                 crate::core_adapters::app_handle_slot(),
                 qa_context,
             ),
-            hotkey_runtime_target: Mutex::new((&backend.get_preferences()).into()),
+            hotkey_runtime_target: Mutex::new(openless_core::HotkeyRuntimeTarget::from_preferences(
+                &backend.get_preferences(),
+                &crate::build_identity::platform_profile(),
+            )),
             backend,
             less_computer_voice: Mutex::new(None),
             settings_host_gate: Mutex::new(()),

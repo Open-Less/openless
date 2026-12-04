@@ -720,7 +720,10 @@ impl Coordinator {
             qa_context.bind_voice_surface_owner(Arc::new(move |active| {
                 voice_surface_host.set_qa_voice_active(active)
             }));
-            let hotkey_runtime_target = (&backend.get_preferences()).into();
+            let hotkey_runtime_target = openless_core::HotkeyRuntimeTarget::from_preferences(
+                &backend.get_preferences(),
+                &crate::build_identity::platform_profile(),
+            );
             let inner = Arc::new(Inner {
                 host,
                 backend,
