@@ -309,7 +309,7 @@ impl LinuxPendingCapture {
             .or_else(|| recorder.preferred_device_name.clone());
         let system_echo = request.audio_processing.echo_cancellation_enabled;
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        crate::session_lifecycle::admit_capture(&stop)?;
+        let capture_guard=crate::session_lifecycle::admit_capture(&stop)?;
         let runtime_error = Arc::new(std::sync::Mutex::new(None));
         let reference_slot = EchoSlot::default();
         let (frame_tx, frames) = sync_channel(AUDIO_PROCESSING_QUEUE_CAPACITY);
@@ -323,6 +323,7 @@ impl LinuxPendingCapture {
         let thread = std::thread::Builder::new()
             .name("openless-linux-armed-mic".into())
             .spawn(move || {
+                let _capture=capture_guard;
                 if thread_stop.load(std::sync::atomic::Ordering::Acquire) {
                     return;
                 }
@@ -725,7 +726,9 @@ fn start_linux_recording(
     };
     let reference_queue = far_end.clone();
     let stop = Arc::new(AtomicBool::new(false));
-    crate::session_lifecycle::admit_capture(&stop)?;
+    let capture_guard=if pending.is_none(){Some(crate::session_lifecycle::admit_capture(&stop)?)}else{
+        if crate::session_lifecycle::capture_blocked(){return Err(BackendError::new(BackendErrorCode::Cancelled,"Capture promotion was suspended"));}None
+    };
     let runtime_error = Arc::new(std::sync::Mutex::new(None));
     let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel(1);
     let stop_for_thread = Arc::clone(&stop);
@@ -802,6 +805,8 @@ fn start_linux_recording(
         let thread = std::thread::Builder::new()
             .name("openless-linux-recorder".to_string())
             .spawn(move || {
+                let _capture=capture_guard;
+                if stop_for_thread.load(std::sync::atomic::Ordering::Acquire){return;}
                 run_audio_thread(LinuxAudioThreadArgs {
                     preferred_device_name,
                     consumer,
@@ -1088,11 +1093,14 @@ pub fn start_reference_capture(
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let capture_guard=crate::session_lifecycle::admit_capture(&stop)?;
     let stop_for_thread = Arc::clone(&stop);
     let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel(1);
     let thread = std::thread::Builder::new()
         .name("openless-linux-aec-reference".to_string())
         .spawn(move || {
+            let _capture=capture_guard;
+            if stop_for_thread.load(std::sync::atomic::Ordering::Acquire){return;}
             let hosts = cpal::available_hosts();
             let mut stream_slot: Option<cpal::Stream> = None;
             let mut last_error = None;
