@@ -687,26 +687,26 @@ fn apply_preferences(preferences: &mut UserPreferences, incoming: &SyncPreferenc
 }
 
 fn owned_icon_target(assets: &Path, id: &str) -> Result<PathBuf, BackendError> {
-    std::fs::create_dir_all(assets).map_err(|_| {
+    crate::fs_ops::create_dir_all(assets).map_err(|_| {
         BackendError::new(
             BackendErrorCode::Persistence,
             "create style pack asset root",
         )
     })?;
-    let root = assets.canonicalize().map_err(|_| {
+    let root = crate::fs_ops::canonicalize(&assets).map_err(|_| {
         BackendError::new(
             BackendErrorCode::Persistence,
             "resolve style pack asset root",
         )
     })?;
     let directory = root.join(id);
-    std::fs::create_dir_all(&directory).map_err(|_| {
+    crate::fs_ops::create_dir_all(&directory).map_err(|_| {
         BackendError::new(
             BackendErrorCode::Persistence,
             "create style pack icon directory",
         )
     })?;
-    let directory = directory.canonicalize().map_err(|_| {
+    let directory = crate::fs_ops::canonicalize(&directory).map_err(|_| {
         BackendError::new(
             BackendErrorCode::Persistence,
             "resolve style pack icon directory",
@@ -754,13 +754,13 @@ mod encrypted_gate_tests {
         fn new() -> Self {
             let path =
                 std::env::temp_dir().join(format!("legacy-sync-gate-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&path).unwrap();
+            crate::fs_ops::create_dir_all(&path).unwrap();
             Self(path)
         }
     }
     impl Drop for Temp {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = crate::fs_ops::remove_dir_all(&self.0);
         }
     }
     fn service(
@@ -802,8 +802,8 @@ mod encrypted_gate_tests {
                 created_at: "2026-09-26T00:00:00Z".into(),
             });
             let generation = gate.generation().unwrap();
-            let preferences = std::fs::read(temp.0.join("preferences.json")).ok();
-            let styles = std::fs::read(temp.0.join("style-packs.json")).unwrap();
+            let preferences = crate::fs_ops::read(temp.0.join("preferences.json")).ok();
+            let styles = crate::fs_ops::read(temp.0.join("style-packs.json")).unwrap();
             let _permit = hold_exclusive.then(|| gate.try_exclusive().unwrap());
             assert_eq!(
                 sync.restore_local(&payload).unwrap_err().code,
@@ -811,11 +811,11 @@ mod encrypted_gate_tests {
             );
             assert!(repositories.vocabulary.list().unwrap().is_empty());
             assert_eq!(
-                std::fs::read(temp.0.join("preferences.json")).ok(),
+                crate::fs_ops::read(temp.0.join("preferences.json")).ok(),
                 preferences
             );
             assert_eq!(
-                std::fs::read(temp.0.join("style-packs.json")).unwrap(),
+                crate::fs_ops::read(temp.0.join("style-packs.json")).unwrap(),
                 styles
             );
             assert_eq!(gate.generation().unwrap(), generation);
@@ -852,7 +852,7 @@ mod encrypted_gate_tests {
             .iter()
             .any(|pack| pack.id == intent.id && pack.prompt == "user-edited canonical prompt"));
 
-        let before = std::fs::read(temp.0.join("style-packs.json")).unwrap();
+        let before = crate::fs_ops::read(temp.0.join("style-packs.json")).unwrap();
         for (kind, id, mode) in [
             (
                 StylePackKind::Builtin,
@@ -883,7 +883,7 @@ mod encrypted_gate_tests {
             assert!(validated_native_packs(&forged).is_err());
             assert!(sync.restore_local(&forged).is_err());
             assert_eq!(
-                std::fs::read(temp.0.join("style-packs.json")).unwrap(),
+                crate::fs_ops::read(temp.0.join("style-packs.json")).unwrap(),
                 before
             );
         }

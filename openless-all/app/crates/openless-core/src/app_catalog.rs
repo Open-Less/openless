@@ -244,9 +244,9 @@ mod tests {
     async fn api_catalog_updates_recognition_and_keeps_the_last_good_cache_offline() {
         let directory =
             std::env::temp_dir().join(format!("openless-catalog-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&directory).unwrap();
+        crate::fs_ops::create_dir_all(&directory).unwrap();
         let original = include_str!("../tests/fixtures/app-catalog.json");
-        std::fs::write(directory.join("input-app-catalog-cache.json"), original).unwrap();
+        crate::fs_ops::write(directory.join("input-app-catalog-cache.json"), original).unwrap();
         let mut changed: serde_json::Value = serde_json::from_str(original).unwrap();
         changed["clients"][0]["category"] = serde_json::json!("office");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -288,6 +288,6 @@ mod tests {
                 &InputApp::macos("org.example.unknown", Some("Visual Studio Code")).unwrap()
             )
             .is_none());
-        std::fs::remove_dir_all(directory).unwrap();
+        crate::fs_ops::remove_dir_all(directory).unwrap();
     }
 }

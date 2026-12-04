@@ -541,8 +541,8 @@ mod tests {
     fn membership_moves_replace_the_category_and_preserve_specific_styles() {
         let dir =
             std::env::temp_dir().join(format!("openless-membership-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
+        crate::fs_ops::create_dir_all(&dir).unwrap();
+        crate::fs_ops::write(
             dir.join("input-app-catalog-cache.json"),
             include_str!("../tests/fixtures/app-catalog.json"),
         )
@@ -593,7 +593,7 @@ mod tests {
         let reopened = AppStyleStore::open(&dir, None);
         assert_eq!(reopened.snapshot().unwrap().apps[0].category, None);
         assert_eq!(reopened.candidates(&editor), ["specific-style"]);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -613,8 +613,8 @@ mod tests {
     fn shared_packs_keep_one_assignment_per_target() {
         let dir =
             std::env::temp_dir().join(format!("openless-app-styles-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
+        crate::fs_ops::create_dir_all(&dir).unwrap();
+        crate::fs_ops::write(
             dir.join("input-app-catalog-cache.json"),
             include_str!("../tests/fixtures/app-catalog.json"),
         )
@@ -682,7 +682,7 @@ mod tests {
         );
         reopened.set(override_with(&chat, None)).unwrap();
         assert!(reopened.snapshot().unwrap().apps.is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -691,8 +691,8 @@ mod tests {
             "openless-app-style-defaults-{}",
             uuid::Uuid::new_v4()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
+        crate::fs_ops::create_dir_all(&dir).unwrap();
+        crate::fs_ops::write(
             dir.join("input-app-catalog-cache.json"),
             include_str!("../tests/fixtures/app-catalog.json"),
         )
@@ -725,6 +725,6 @@ mod tests {
         assert_eq!(restored.categories["coding"], "builtin.structured");
         assert!(!restored.categories.contains_key("browser"));
         assert_eq!(restored.categories["chat"], crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 }

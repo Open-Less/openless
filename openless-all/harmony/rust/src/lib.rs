@@ -35,6 +35,9 @@ fn capabilities() -> openless_core::shared_types::PlatformCapabilities {
     }
 }
 /// Harmony selects its policies; Core never infers OHOS from the build target.
+#[path = "../../../app/hosts/filesystem.rs"]
+mod filesystem;
+
 fn platform_profile() -> openless_core::PlatformProfile {
     openless_core::PlatformProfile::harmony().with_capabilities(capabilities())
 }
@@ -56,6 +59,7 @@ unsafe fn text(ptr: *const c_char) -> Result<String, String> {
 }
 #[no_mangle]
 pub unsafe extern "C" fn openless_init(data: *const c_char, cache: *const c_char) -> *mut c_char {
+    filesystem::install();
     response(
         std::panic::catch_unwind(|| {
             if HOST.get().is_some() {

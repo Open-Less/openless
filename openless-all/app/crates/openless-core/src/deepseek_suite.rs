@@ -122,7 +122,7 @@ mod tests {
     fn selected_pipeline_survives_a_store_reopen() {
         let directory =
             std::env::temp_dir().join(format!("openless-pipeline-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&directory).unwrap();
+        crate::fs_ops::create_dir_all(&directory).unwrap();
         let path = directory.join("preferences.json");
         for mode in [
             PipelineMode::Traditional,
@@ -147,7 +147,7 @@ mod tests {
                 mode
             );
         }
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = crate::fs_ops::remove_dir_all(directory);
     }
     #[test]
     fn all_three_pipeline_choices_survive_preferences_roundtrip() {

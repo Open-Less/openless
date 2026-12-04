@@ -1,6 +1,6 @@
 //! Framework-independent user preferences persistence.
 
-use std::fs::{self, OpenOptions};
+use crate::fs_ops::{self as fs, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -870,6 +870,6 @@ mod sync_origin_tests {
             store.get().sync_custom_server_origin.as_deref(),
             Some("https://sync.example")
         );
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 }

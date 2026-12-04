@@ -7,6 +7,9 @@ license = "AGPL-3.0-only"
 description = "Desktop host support for OpenLess"
 publish = false
 
+[dev-dependencies]
+openless-core = { path = "../openless-core", features = ["test-filesystem"] }
+
 [dependencies]
 openless-core = { path = "../openless-core" }
 openless-capsule = { path = "../openless-capsule", features = ["host"] }

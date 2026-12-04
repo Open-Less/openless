@@ -1,5 +1,8 @@
 //! Framework-independent OpenLess application core.
 
+#[cfg(any(test, feature = "test-filesystem"))]
+extern crate self as openless_core;
+
 pub mod activity;
 pub mod app_catalog;
 pub mod app_style_routing;

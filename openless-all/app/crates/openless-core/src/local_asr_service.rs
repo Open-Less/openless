@@ -1356,7 +1356,7 @@ mod tests {
             ));
             let default_root = directory.join("models");
             let requested = directory.join("external");
-            std::fs::create_dir_all(&requested).unwrap();
+            crate::fs_ops::create_dir_all(&requested).unwrap();
             let model_store = Arc::new(
                 crate::ModelStore::new(crate::ModelStoreConfig::new(default_root.clone()).unwrap())
                     .unwrap(),
@@ -1396,7 +1396,7 @@ mod tests {
             assert!(reset.is_default);
             assert_eq!(reset.models_root_dir, default_root);
             drop(service);
-            std::fs::remove_dir_all(directory).unwrap();
+            crate::fs_ops::remove_dir_all(directory).unwrap();
         }
     }
 
@@ -1406,7 +1406,7 @@ mod tests {
             "openless-invalid-storage-namespace-{}",
             uuid::Uuid::new_v4()
         ));
-        std::fs::create_dir_all(&directory).unwrap();
+        crate::fs_ops::create_dir_all(&directory).unwrap();
         let default_root = directory.join("models");
         for invalid in [
             "",
@@ -1436,6 +1436,6 @@ mod tests {
             .unwrap_or_else(|| panic!("expected invalid namespace {invalid:?} to fail"));
             assert_eq!(error.code, BackendErrorCode::InvalidArgument);
         }
-        std::fs::remove_dir_all(directory).unwrap();
+        crate::fs_ops::remove_dir_all(directory).unwrap();
     }
 }

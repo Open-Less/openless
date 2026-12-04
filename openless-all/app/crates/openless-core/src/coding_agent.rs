@@ -2020,7 +2020,7 @@ mod tests {
             replacement.await.unwrap_err().code,
             BackendErrorCode::Cancelled
         );
-        std::fs::remove_file(path).unwrap();
+        crate::fs_ops::remove_file(path).unwrap();
     }
 
     struct ScriptedProcess(Vec<ProcessOutputLine>, Result<ProcessExit, BackendError>);
@@ -2985,7 +2985,7 @@ broken: npx broken - ✗ Failed to connect\n";
             "openless-codex-sandbox-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
+        crate::fs_ops::create_dir_all(&dir).unwrap();
         let codex = std::env::var("OPENLESS_CODEX_TEST_EXE")
             .ok()
             .filter(|value| !value.trim().is_empty())
@@ -3044,9 +3044,9 @@ broken: npx broken - ✗ Failed to connect\n";
             1,
             "Codex sandbox hardening no longer limits writable roots: {after}"
         );
-        let cwd = std::fs::canonicalize(&dir).unwrap();
+        let cwd = crate::fs_ops::canonicalize(&dir).unwrap();
         assert!(after.contains(&cwd.to_string_lossy().into_owned()));
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = crate::fs_ops::remove_dir_all(dir);
     }
 
     fn test_request() -> CodingAgentTestRequest {

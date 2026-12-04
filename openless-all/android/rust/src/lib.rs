@@ -126,7 +126,11 @@ fn build_with_credentials_and_models(
         preferences_command_gate: Mutex::new(()),
     }))
 }
+#[path = "../../../app/hosts/filesystem.rs"]
+mod filesystem;
+
 fn initialize(files: PathBuf) -> Result<Value, String> {
+    filesystem::install();
     let _lock = INITIALIZING
         .lock()
         .map_err(|_| "Core initialization lock poisoned")?;

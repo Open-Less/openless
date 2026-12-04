@@ -1,4 +1,4 @@
-use std::fs;
+use crate::fs_ops as fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -76,7 +76,7 @@ fn manifest(prompt_file: &str, examples_file: &str, icon_file: Option<&str>) -> 
 }
 
 fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
-    let file = fs::File::create(path).expect("create zip");
+    let file = fs::create_file(path).expect("create zip");
     let mut writer = zip::ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     for (name, contents) in entries {

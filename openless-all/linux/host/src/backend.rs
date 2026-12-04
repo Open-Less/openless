@@ -19,6 +19,9 @@ use crate::{
     LinuxHostActions, LinuxPlatformApi, LinuxSelectionRuntime, LinuxSettingsRuntime,
 };
 
+#[path = "../../../app/hosts/filesystem.rs"]
+mod filesystem;
+
 /// Keep Linux preference, shortcut, ASR and activity rules independent of the
 /// build target and of temporary desktop/Fcitx5 availability. Only capabilities
 /// describe the current session; disabling QA's profile rule would discard its
@@ -104,6 +107,7 @@ impl LinuxBackendBuilder {
     ) -> Result<Self, BackendError> {
         let task_spawner: Arc<dyn openless_core::TaskSpawner> =
             Arc::new(LinuxTaskSpawner::capture_current()?);
+        filesystem::install();
         config.platform_profile.capabilities.supports_local_asr = crate::local_asr::AVAILABLE;
         config.platform_profile.capabilities.supports_local_qwen3_mlx = false;
         let usage_recorder = match openless_core::usage_ledger::UsageLedger::open(
@@ -288,6 +292,7 @@ impl LinuxBackendBuilder {
     }
 
     pub fn build(self) -> Result<LinuxBackendRuntime, BackendError> {
+        filesystem::install();
         let task_spawner = match self.task_spawner {
             Some(spawner) => spawner,
             None => Arc::new(LinuxTaskSpawner::capture_current()?),

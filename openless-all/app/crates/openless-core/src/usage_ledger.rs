@@ -366,7 +366,7 @@ impl UsageLedger {
 
     pub fn open(path: PathBuf) -> Result<Self, BackendError> {
         let mut records = Vec::new();
-        match std::fs::File::open(&path) {
+        match crate::fs_ops::open_file(&path) {
             Ok(file) => {
                 let mut bytes = Vec::new();
                 file.take(MAX_BYTES as u64 + 1)
@@ -500,7 +500,7 @@ mod tests {
         let event = record();
         assert!(ledger.append(ledger.generation(), event.clone()).unwrap());
         assert!(!ledger.append(ledger.generation(), event.clone()).unwrap());
-        let content = std::fs::read_to_string(&path).unwrap();
+        let content = crate::fs_ops::read_to_string(&path).unwrap();
         assert!(!content.contains("transcript"));
         assert!(!content.contains("apiKey"));
         drop(ledger);
@@ -508,7 +508,7 @@ mod tests {
             UsageLedger::open(path).unwrap().list().unwrap(),
             vec![event]
         );
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -540,12 +540,12 @@ mod tests {
         assert!(merge(&a, &b));
         assert!(merge(&b, &a));
         assert_eq!((total(&a), total(&b)), (17, 17));
-        let persisted = std::fs::read(&a_path).unwrap();
+        let persisted = crate::fs_ops::read(&a_path).unwrap();
         drop(a);
         let a = UsageLedger::open(a_path.clone()).unwrap();
         assert!(!merge(&a, &b));
         assert!(!merge(&b, &a));
-        assert_eq!(std::fs::read(&a_path).unwrap(), persisted);
+        assert_eq!(crate::fs_ops::read(&a_path).unwrap(), persisted);
         assert_eq!((total(&a), total(&b)), (17, 17));
 
         assert!(a.append(a.generation(), usage(4)).unwrap());
@@ -556,10 +556,10 @@ mod tests {
         assert!(!merge(&a, &b));
         assert_eq!((total(&a), total(&b)), (23, 23));
         assert_eq!(
-            std::fs::read(a_path).unwrap(),
-            std::fs::read(b_path).unwrap()
+            crate::fs_ops::read(a_path).unwrap(),
+            crate::fs_ops::read(b_path).unwrap()
         );
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -571,7 +571,7 @@ mod tests {
         assert!(ledger
             .append(ledger.generation(), original.clone())
             .unwrap());
-        let before = std::fs::read(&path).unwrap();
+        let before = crate::fs_ops::read(&path).unwrap();
         let conflict = UsageRecord {
             input_tokens: Some(1),
             ..original.clone()
@@ -580,8 +580,8 @@ mod tests {
             .merge_records(ledger.generation(), [record(), conflict])
             .is_err());
         assert_eq!(ledger.list().unwrap(), vec![original]);
-        assert_eq!(std::fs::read(path).unwrap(), before);
-        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(crate::fs_ops::read(path).unwrap(), before);
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -610,9 +610,9 @@ mod tests {
         assert!(b
             .merge_records(b.generation(), records.into_iter().rev())
             .unwrap());
-        let bytes = std::fs::read(&a_path).unwrap();
+        let bytes = crate::fs_ops::read(&a_path).unwrap();
         assert!(bytes.len() <= MAX_BYTES);
-        assert_eq!(std::fs::read(b_path).unwrap(), bytes);
+        assert_eq!(crate::fs_ops::read(b_path).unwrap(), bytes);
         drop(a);
         let a = UsageLedger::open(a_path).unwrap();
         let saved = a.list().unwrap();
@@ -627,7 +627,7 @@ mod tests {
         };
         assert!(!a.append(a.generation(), evicted).unwrap());
         assert_eq!(a.list().unwrap(), saved);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -642,17 +642,17 @@ mod tests {
         assert!(ledger.list().unwrap().is_empty());
         drop(ledger);
         let unknown = br#"{"version":2,"records":[],"newField":true}"#;
-        std::fs::write(&path, unknown).unwrap();
+        crate::fs_ops::write(&path, unknown).unwrap();
         assert!(UsageLedger::open(path.clone()).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), unknown);
+        assert_eq!(crate::fs_ops::read(&path).unwrap(), unknown);
         assert!(UsageLedger::reset(path).unwrap().list().unwrap().is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn older_records_without_optional_fields_remain_readable() {
         let dir = std::env::temp_dir().join(format!("openless-usage-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        crate::fs_ops::create_dir_all(&dir).unwrap();
         let path = dir.join("usage.json");
         let mut value = serde_json::to_value(record()).unwrap();
         value.as_object_mut().unwrap().remove("channel");
@@ -664,7 +664,7 @@ mod tests {
             .unwrap()
             .remove("cacheWriteInputTokens");
         value.as_object_mut().unwrap().remove("reasoningTokens");
-        std::fs::write(
+        crate::fs_ops::write(
             &path,
             serde_json::to_vec(&serde_json::json!({"version":1,"records":[value]})).unwrap(),
         )
@@ -676,7 +676,7 @@ mod tests {
         assert_eq!(saved[0].input_accounting, None);
         assert_eq!(saved[0].cache_write_input_tokens, None);
         assert_eq!(saved[0].reasoning_tokens, None);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -708,7 +708,7 @@ mod tests {
         assert_eq!(recorder.snapshot().unwrap().1, 1);
         assert_eq!(changes.try_recv().unwrap(), 0);
         drop(recorder);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
