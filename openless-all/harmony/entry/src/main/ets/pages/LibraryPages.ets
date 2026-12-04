@@ -37,6 +37,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Api, PendingCorrection, VocabPreset } from '../data/Api';
 import { CorrectionRule, DictionaryEntry, MarketplacePack, SettingsSnapshot, StylePack } from '../data/Types';
 import { StyleEditing } from '../data/StyleEditing';
+import { InstalledStyleCard } from '../components/library/InstalledStyleCard';
 
 /**
  * Library surfaces: 词典 / 纠正规则 / 风格（风格包 + 风格市场同页）.
@@ -1540,6 +1541,9 @@ export struct StylePage {
   @State private query: string = '';
   @State private filter: number = 0;
   @State private packs: StylePack[] = [];
+  @State private stylesEditing: boolean = false;
+  @State private styleScrolled: boolean = false;
+  private styleScroller: Scroller = new Scroller();
   @State private active: string = '';
   @State private loading: boolean = false;
   @State private busy: boolean = false;
@@ -2110,8 +2114,73 @@ export struct StylePage {
   }
 
   build() {
+    if (this.segment === 0) {
+      this.stylesRoot()
+    } else {
+      this.marketRoot()
+    }
+  }
+
+  @Builder
+  stylesRoot() {
+    Column({ space: Space.sm }) {
+      this.stylesToolbar()
+      Scroll(this.styleScroller) {
+        Column({ space: 12 }) {
+          Text('风格').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold).fontColor(Palette.text1()).width('100%')
+          if (this.error.length > 0) {
+            ErrorNote({ message: this.error, onRetry: () => this.reload() })
+          }
+          this.localListBody()
+          Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(8) } }) {
+            TextButton({ label: '新建风格', tone: 'quiet', usable: !this.busy, onTap: () => this.startCreate() })
+              .id('style-create-open')
+            TextButton({ label: '风格市场', tone: 'quiet', usable: !this.busy, onTap: () => Nav.go(Nav.MARKET) })
+              .id('style-market-open')
+            TextButton({ label: '设置文字模型', tone: 'quiet', onTap: () => Nav.go(Nav.CREDENTIALS) })
+          }.width('100%')
+          if (this.isWide() && this.detailIndex() >= 0) {
+            Surface({ inset: Space.md }) { this.localDetailBody() }
+          }
+        }
+        .width('100%').padding({ top: Space.xs, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
+      }
+      .id('installed-style-list').width('100%').layoutWeight(1).align(Alignment.Top)
+      .scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
+      .onDidScroll(() => { this.styleScrolled = this.styleScroller.currentOffset().yOffset > 20; })
+      this.sheetHost()
+    }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
+  }
+
+  @Builder
+  stylesToolbar() {
+    Stack({ alignContent: Alignment.Center }) {
+      Text('风格').fontSize(Type.navTitle).fontWeight(FontWeight.Medium).fontColor(Palette.text1())
+        .opacity(this.styleScrolled ? 1 : 0).hitTestBehavior(HitTestMode.None)
+      Row({ space: 10 }) {
+        Blank().layoutWeight(1)
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph(symbolOf(this.stylesEditing ? 'close' : 'edit')).fontSize(Size.icon).fontColor([Palette.text1()])
+        }.width(44).height(44).backgroundColor(Palette.card()).stateEffect(false)
+          .attributeModifier(new CardPressModifier(1, false))
+          .id('style-edit-mode').accessibilityText(this.stylesEditing ? '完成编辑' : '编辑风格')
+          .enabled(!this.busy).onClick(() => { this.stylesEditing = !this.stylesEditing; })
+        if (!this.stylesEditing) {
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph(symbolOf('add')).fontSize(Size.icon).fontColor([Palette.accent()])
+          }.width(44).height(44).backgroundColor(Palette.card()).stateEffect(false)
+            .attributeModifier(new CardPressModifier(1, false))
+            .id('style-import-open').accessibilityText('导入官方风格包').enabled(!this.busy)
+            .onClick(() => this.importZip())
+        }
+      }.width('100%')
+    }.width('100%').height(52)
+  }
+
+  @Builder
+  marketRoot() {
     PageScaffold({
-      title: this.segment === 0 ? '我的风格' : '风格市场',
+      title: '风格市场',
       actionLabel: this.actionLabel(),
       actionSymbol: this.actionSymbol(),
       scrollable: false,
@@ -2378,31 +2447,20 @@ export struct StylePage {
         symbol: this.packs.length === 0 ? 'style' : 'search',
         title: this.packs.length === 0 ? '还没有添加风格' : '没有匹配的风格',
         hint: this.packs.length === 0
-          ? '切到「风格市场」安装一个，或用右上角加号导入 ZIP。'
+          ? '去风格市场挑选模板，或用右上角加号导入风格文件。'
           : '试试其他关键词。'
       })
     } else {
-      Column({ space: Space.sm }) {
-        ForEach(this.filtered(), (pack: StylePack) => {
-          StyleSummaryCard({
-            name: pack.name,
-            summary: pack.description ?? '',
-            metadata: (pack.kind === 'builtin' ? '内置风格' : '自定义风格') +
-              (pack.enabled === false ? ' · 已停用' : ''),
-            badge: pack.kind === 'builtin' && pack.id !== this.active ? '内置' : '',
-            badgeTone: 'neutral',
-            selected: pack.id === this.active,
-            primaryLabel: pack.id === this.active ? '使用中' : '使用',
-            primaryEnabled: pack.enabled !== false && pack.id !== this.active && !this.busy,
-            secondaryLabel: '',
-            muted: pack.enabled === false,
+      Column({ space: 12 }) {
+        ForEach(this.packs, (pack: StylePack) => {
+          InstalledStyleCard({
+            name: pack.name, description: pack.description ?? '',
+            active: pack.id === this.active && pack.enabled !== false,
+            editing: this.stylesEditing, removable: pack.kind !== 'builtin',
+            usable: !this.busy, disabled: pack.enabled === false,
             onOpen: () => this.selectPack(pack.id),
-            onPrimary: () => {
-              this.activate(pack.id);
-            },
-            onSecondary: () => {
-              this.exportZip(pack.id, pack.name);
-            }
+            onUse: () => this.activate(pack.id),
+            onRemove: () => { this.selectedId = pack.id; this.openSheet(SHEET_CONFIRM); }
           })
         }, (pack: StylePack) => pack.id)
       }
