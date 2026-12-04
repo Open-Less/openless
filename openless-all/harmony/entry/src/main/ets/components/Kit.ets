@@ -39,8 +39,12 @@ export function stopButtonKeyBubbling(event: KeyEvent): void {
  */
 export class CardPressModifier implements AttributeModifier<CommonAttribute> {
   private opacity: number;
+  private dim: boolean;
 
-  constructor(opacity: number = 1) { this.opacity = opacity; }
+  constructor(opacity: number = 1, dim: boolean = true) {
+    this.opacity = opacity;
+    this.dim = dim;
+  }
 
   applyNormalAttribute(instance: CommonAttribute): void {
     instance.scale({ x: 1, y: 1 });
@@ -49,7 +53,7 @@ export class CardPressModifier implements AttributeModifier<CommonAttribute> {
 
   applyPressedAttribute(instance: CommonAttribute): void {
     instance.scale({ x: 0.975, y: 0.975 });
-    instance.opacity(this.opacity * 0.92);
+    instance.opacity(this.dim ? this.opacity * 0.92 : this.opacity);
   }
 }
 
@@ -981,8 +985,9 @@ export struct SlidingSelection {
       Row()
         .id('single-selection-thumb')
         .width(this.slotWidth()).height(this.heightVp)
-        .backgroundColor(this.accent ? Palette.accentSoft() : Palette.card())
-        .borderRadius(Radius.pill).shadow(cardShadow())
+        .backgroundColor(this.accent ? $r('app.color.c_dock_selection') : Palette.card())
+        .borderRadius(Radius.pill)
+        .shadow(this.accent ? { radius: 0, color: Color.Transparent, offsetY: 0 } : cardShadow())
         .translate({ x: this.thumbOffset() })
         .animation({ duration: this.reduceMotion ? 0 : Motion.dock, curve: Curve.Friction })
         .visibility(this.selected >= 0 && this.selected < this.count ? Visibility.Visible : Visibility.Hidden)
