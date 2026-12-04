@@ -6,6 +6,8 @@
 
 第二批共享能力见 [混输消费边界与完整音频 ASR 回退](ime-core-phase-two.md)：`ime_mixed` / `ime_asr` 只产生候选或本地 composition，不改变这里的唯一宿主写入与禁止自动重放契约。
 
+第三批见 [有限触点容错与可撤销学习](ime-core-phase-three.md)：旁路快照可使用 `publish_raw_preferred` 保持原文为键盘首选；`LearningSample` 身份字段只读，`ime_learning` 同步消费 confirmed ack 授权并管理语义事件 / 删除墓碑。
+
 本后端**仅用于 Android 和鸿蒙，不用于 iOS 或桌面**。本批提供可直接嵌入这两个宿主的 Rust 契约与确定性测试，**不改变现有 Android / 鸿蒙写入链路**，不宣称两端已接线。宿主适配器必须履行下列约束；Core 不能证明操作系统目标身份、跨进程写入原子性或持久化合规性。迁移现有链路时应让同一输入会话只有这一个提交仲裁器，不能同时运行旧的自动粘贴兜底。
 
 ## 1. 身份与偏移
@@ -89,6 +91,7 @@ Idle / Acked / Cancelled
 
 - 在**采集上下文 / 启动候选请求之前**调用 `policy().permits(DataUse::...)`，而不是采集后才拦截。Core 也拒绝受限字段非空上下文和转换候选发布；迟到任务通过 scope 双重隔离。Normal 的云调用仍须额外满足宿主的网络许可 / 用户云开关，Core 的 permits 不等于用户联网同意。
 - 密码 / 未知字段不调用云 ASR、云润色或学习，也不读取 surrounding text；如需语音，只能使用符合本地隐私策略的来源。Core 无法追回调用 `refresh` 前已经上传的内容。
+- `publish_raw_preferred` 的容错旁路快照始终以 raw（ID 0）为 `preferred()`，候选列表非空也不自动推广纠错；普通 `publish` 仍以首个候选为首选。UI 不能绕过快照自行用 candidates[0] 决定 Space / Enter。
 - 学习只能消费 `take_learning()`：它只在当前 scope、允许学习、非 raw 候选 `Applied` 后生成一次性 `LearningSample`；NotApplied、OutcomeUnknown、Preview、过期 ack 均无样本。新输入 / 切框 / 取消清除未取样本。样本应同步消费，写库前重查当前字段策略和编辑器代际，禁止跨切框排队持久化。
 - 任何字段 `ContentLog` 均为 false；Core 不执行日志、历史、学习存储或网络副作用。文本类型无 Debug / Serde，减少误打日志风险；这不阻止宿主主动打印 `text()`，宿主仍须禁止正文日志、trace、崩溃附件和敏感剪贴板缓存。
 - UI 持有的 snapshot 克隆同样包含文本，焦点 / 策略变化必须及时释放；Rust String 释放不保证内存擦除，本批不声称提供安全内存容器。

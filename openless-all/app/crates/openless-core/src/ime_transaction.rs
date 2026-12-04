@@ -131,6 +131,7 @@ pub struct CandidateSnapshot {
     candidate_revision: u64,
     candidates: Vec<Candidate>,
     raw: Candidate,
+    raw_preferred: bool,
 }
 
 impl CandidateSnapshot {
@@ -148,7 +149,11 @@ impl CandidateSnapshot {
     }
     /// Space and Enter must both use this exact candidate.
     pub fn preferred(&self) -> &Candidate {
-        self.candidates.first().unwrap_or(&self.raw)
+        if self.raw_preferred {
+            &self.raw
+        } else {
+            self.candidates.first().unwrap_or(&self.raw)
+        }
     }
 }
 
@@ -248,11 +253,17 @@ pub enum Dispatch {
 /// Ephemeral, one-shot learning authorization, minted only for a confirmed current-scope write.
 /// A host must recheck its current privacy policy before persisting; never queue across focus changes.
 pub struct LearningSample {
-    pub scope: Scope,
-    pub candidate_id: CandidateId,
+    scope: Scope,
+    candidate_id: CandidateId,
     text: String,
 }
 impl LearningSample {
+    pub fn scope(&self) -> Scope {
+        self.scope
+    }
+    pub fn candidate_id(&self) -> CandidateId {
+        self.candidate_id
+    }
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -436,6 +447,7 @@ impl ImeTransaction {
             candidate_revision: revision,
             candidates: Vec::new(),
             raw: Candidate::new(CandidateId(0), raw.to_owned(), 0..self.composition_len),
+            raw_preferred: true,
         });
         Ok(())
     }
@@ -472,6 +484,25 @@ impl ImeTransaction {
         &mut self,
         request: CandidateRequest,
         candidates: Vec<Candidate>,
+    ) -> Result<(), Error> {
+        self.publish_with_preference(request, candidates, false)
+    }
+
+    /// Side-channel alternatives: Space/Enter still select the UNMODIFIED raw path.
+    /// Corrections require an explicit candidate press, never implicit promotion.
+    pub fn publish_raw_preferred(
+        &mut self,
+        request: CandidateRequest,
+        candidates: Vec<Candidate>,
+    ) -> Result<(), Error> {
+        self.publish_with_preference(request, candidates, true)
+    }
+
+    fn publish_with_preference(
+        &mut self,
+        request: CandidateRequest,
+        candidates: Vec<Candidate>,
+        raw_preferred: bool,
     ) -> Result<(), Error> {
         let CandidateRequest {
             scope,
@@ -513,6 +544,7 @@ impl ImeTransaction {
             candidate_revision,
             candidates,
             raw,
+            raw_preferred,
         });
         Ok(())
     }

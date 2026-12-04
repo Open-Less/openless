@@ -7,6 +7,8 @@ pub mod input_scene;
 pub mod ime_transaction;
 pub mod ime_mixed;
 pub mod ime_asr;
+pub mod ime_touch_tolerance;
+pub mod ime_learning;
 pub mod browser_scene;
 pub mod android_types;
 pub mod api;
