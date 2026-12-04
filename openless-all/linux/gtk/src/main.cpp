@@ -65,29 +65,6 @@ double number(JSCValue *value, const char *key) {
     double result = jsc_value_is_number(child) ? jsc_value_to_double(child) : NAN;
     g_object_unref(child); return result;
 }
-std::vector<pid_t> orphanBackendPids(const std::string &expectedBinary) {
-    std::vector<pid_t> pids;
-    const auto slash = expectedBinary.find_last_of('/');
-    const std::string suffix = "/" + (slash == std::string::npos ? expectedBinary : expectedBinary.substr(slash + 1));
-    DIR *proc = opendir("/proc");
-    if (!proc) return pids;
-    const pid_t self = getpid();
-    while (auto *entry = readdir(proc)) {
-        char *end = nullptr;
-        const long pid = strtol(entry->d_name, &end, 10);
-        if (!end || *end != '\0' || pid <= 0 || pid == self) continue;
-        std::string link = "/proc/" + std::string(entry->d_name) + "/exe";
-        char buf[4096];
-        const ssize_t len = readlink(link.c_str(), buf, sizeof(buf) - 1);
-        if (len <= 0) continue;
-        std::string exe(buf, static_cast<size_t>(len));
-        if (exe.size() >= suffix.size() && exe.compare(exe.size() - suffix.size(), suffix.size(), suffix) == 0) {
-            pids.push_back(static_cast<pid_t>(pid));
-        }
-    }
-    closedir(proc);
-    return pids;
-}
 bool unixSocketReachable(const std::string &path) {
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return false;
@@ -373,19 +350,11 @@ void readBackend(Host *host) {
             if (!line || h->stopping) {
                 g_free(line);
                 if (h->stopping) return;
-                if (!h->windowsReady && !h->retriedAfterStaleSocket) {
-                    h->retriedAfterStaleSocket = true;
-                    const std::string sock = env("XDG_RUNTIME_DIR", "/tmp") + "/openless-web.sock";
-                    if (unixSocketReachable(sock)) {
-                        for (pid_t pid : orphanBackendPids(h->backendBin)) {
-                            g_warning("Reaping orphan backend process %ld", static_cast<long>(pid));
-                            kill(pid, SIGTERM);
-                        }
-                        usleep(500 * 1000);
-                    }
-                    unlink(sock.c_str());
-                    if (spawnBackend(h)) return;
-                }
+                const auto runtime = env("XDG_RUNTIME_DIR", "");
+                const auto sock = runtime.empty()
+                    ? "/tmp/openless-" + std::to_string(getuid()) + "/openless-web.sock"
+                    : runtime + "/openless-web.sock";
+                g_warning("Backend stopped before readiness at %s; no other process or socket was modified. Use openless ctl daemon stop for the owning session.", sock.c_str());
                 g_application_quit(G_APPLICATION(h->app));
                 return;
             }
