@@ -173,6 +173,7 @@ function compile(source, globals = {}) {
   const { StyleEditing } = compile(read('data/StyleEditing.ets'));
   const { StylePage } = compile(source, {
     Api,
+    Scroller: class { currentOffset() { return { yOffset: 0 }; } },
     StyleEditing,
     notify() {},
     SHEET_CREATE: 'create',

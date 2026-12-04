@@ -40,7 +40,7 @@ assert.match(overview, /Scroll\(\)/, 'home body scrolls');
 for (const [label, source, title] of [
   ['history', history, "title: this.detailOpen() ? '记录详情' : '历史'"],
   ['settings', settings, 'title: this.pageTitle()'],
-  ['style', library, "this.segment === 0 ? '我的风格' : '风格市场'"],
+  ['style market', library, "title: '风格市场'"],
 ]) {
   assert.ok(source.includes(title), `${label} uses its inline title`);
   assert.match(source, /PageScaffold\(/, `${label} keeps the shared scaffold`);

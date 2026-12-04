@@ -185,6 +185,7 @@ function harness() {
   };
   const { StylePage } = load(controllerSource, {
     Api: mock,
+    Scroller: class { currentOffset() { return { yOffset: 0 }; } },
     StyleEditing,
     SHEET_CREATE: 'create',
     SHEET_EDIT: 'edit',

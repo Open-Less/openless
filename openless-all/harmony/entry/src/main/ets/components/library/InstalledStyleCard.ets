@@ -29,7 +29,7 @@ export struct InstalledStyleCard {
           .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(this.description).fontSize(Type.caption).fontColor(Palette.text2()).lineHeight(18)
           .width('100%').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start).onClick(() => this.onOpen())
       Row() {
         if (this.editing) {
           if (this.removable) {
@@ -38,7 +38,7 @@ export struct InstalledStyleCard {
             }.width(32).height(32).backgroundColor(Palette.danger())
               .enabled(this.usable).accessibilityText('移除' + this.name)
               .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
-              .onClick((event: ClickEvent) => { event.stopPropagation(); this.onRemove(); })
+              .onClick(() => this.onRemove())
           } else {
             Text('内置').fontSize(Type.caption).fontColor(Palette.text3())
           }
@@ -55,7 +55,7 @@ export struct InstalledStyleCard {
             .attributeModifier(new CardPressModifier(1, false))
             .accessibilityText(this.active ? this.name + '使用中' : '使用' + this.name)
             .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
-            .onClick((event: ClickEvent) => { event.stopPropagation(); this.onUse(); })
+            .onClick(() => this.onUse())
         }
       }.width(74).height(44).justifyContent(FlexAlign.Center)
     }
@@ -67,6 +67,5 @@ export struct InstalledStyleCard {
     .attributeModifier(new CardPressModifier(this.disabled ? 0.6 : 1, false))
     .focusable(true).accessibilityText(this.name + '，' + this.description + '，查看详情')
     .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onOpen()))
-    .onClick(() => this.onOpen())
   }
 }
