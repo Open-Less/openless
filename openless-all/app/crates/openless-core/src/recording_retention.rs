@@ -106,94 +106,104 @@ pub fn session_cap(max_entries: Option<u32>) -> usize {
         .unwrap_or(HISTORY_CAP)
 }
 
-use std::time::Duration;
+#[cfg(test)]
+mod tests {
+    use super::{expired_recordings, session_cap};
+    use crate::history::HISTORY_CAP;
+    use std::path::PathBuf;
+    use std::time::{Duration, SystemTime};
 
-const A: &str = "11111111-1111-4111-8111-111111111111";
-const B: &str = "22222222-2222-4222-8222-222222222222";
+    const A: &str = "11111111-1111-4111-8111-111111111111";
+    const B: &str = "22222222-2222-4222-8222-222222222222";
 
-fn at(name: &str, seconds_ago: u64) -> (PathBuf, SystemTime) {
-    (
-        PathBuf::from(name),
-        SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 - seconds_ago),
-    )
-}
+    fn at(name: &str, seconds_ago: u64) -> (PathBuf, SystemTime) {
+        (
+            PathBuf::from(name),
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 - seconds_ago),
+        )
+    }
 
-fn now_at() -> SystemTime {
-    SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000)
-}
+    fn now_at() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000)
+    }
 
-/// The regression this guards: with a cap of 1 the old file-counting prune kept
-/// `<new>.wav` and `<new>.raw.wav` (two files) and deleted *both* files of the older
-/// session, so the user's "keep 2 recordings" setting silently kept one.
-#[test]
-fn count_cap_keeps_whole_sessions_not_individual_files() {
-    let old = format!("{A}.wav");
-    let old_raw = format!("{A}.raw.wav");
-    let new = format!("{B}.wav");
-    let new_raw = format!("{B}.raw.wav");
-    let doomed = expired_recordings(
-        [
-            at(&old, 3600),
-            at(&old_raw, 3600),
-            at(&new, 60),
-            at(&new_raw, 60),
-        ],
-        0,
-        1,
-        now_at(),
-    );
-    assert!(doomed.contains(&PathBuf::from(&old)));
-    assert!(doomed.contains(&PathBuf::from(&old_raw)));
-    assert!(!doomed.contains(&PathBuf::from(&new)));
-    assert!(
-        !doomed.contains(&PathBuf::from(&new_raw)),
-        "a surviving session keeps both of its files"
-    );
-}
+    /// The regression this guards: with a cap of 1 the old file-counting prune kept
+    /// `<new>.wav` and `<new>.raw.wav` (two files) and deleted *both* files of the older
+    /// session, so the user's "keep 2 recordings" setting silently kept one.
+    #[test]
+    fn count_cap_keeps_whole_sessions_not_individual_files() {
+        let old = format!("{A}.wav");
+        let old_raw = format!("{A}.raw.wav");
+        let new = format!("{B}.wav");
+        let new_raw = format!("{B}.raw.wav");
+        let doomed = expired_recordings(
+            [
+                at(&old, 3600),
+                at(&old_raw, 3600),
+                at(&new, 60),
+                at(&new_raw, 60),
+            ],
+            0,
+            1,
+            now_at(),
+        );
+        assert!(doomed.contains(&PathBuf::from(&old)));
+        assert!(doomed.contains(&PathBuf::from(&old_raw)));
+        assert!(!doomed.contains(&PathBuf::from(&new)));
+        assert!(
+            !doomed.contains(&PathBuf::from(&new_raw)),
+            "a surviving session keeps both of its files"
+        );
+    }
 
-#[test]
-fn age_prune_drops_expired_sessions_whole() {
-    let old = format!("{A}.wav");
-    let old_raw = format!("{A}.raw.wav");
-    let new = format!("{B}.wav");
-    let doomed = expired_recordings(
-        [at(&old, 3 * 86_400), at(&old_raw, 3 * 86_400), at(&new, 60)],
-        1,
-        200,
-        now_at(),
-    );
-    assert_eq!(doomed.len(), 2);
-    assert!(doomed.contains(&PathBuf::from(&old)));
-    assert!(doomed.contains(&PathBuf::from(&old_raw)));
-}
+    #[test]
+    fn age_prune_drops_expired_sessions_whole() {
+        let old = format!("{A}.wav");
+        let old_raw = format!("{A}.raw.wav");
+        let new = format!("{B}.wav");
+        let doomed = expired_recordings(
+            [
+                at(&old, 3 * 86_400),
+                at(&old_raw, 3 * 86_400),
+                at(&new, 60),
+            ],
+            1,
+            200,
+            now_at(),
+        );
+        assert_eq!(doomed.len(), 2);
+        assert!(doomed.contains(&PathBuf::from(&old)));
+        assert!(doomed.contains(&PathBuf::from(&old_raw)));
+    }
 
-#[test]
-fn nothing_is_dropped_below_the_cap() {
-    let a = format!("{A}.wav");
-    let b = format!("{B}.wav");
-    assert!(expired_recordings([at(&a, 10), at(&b, 20)], 0, 5, now_at()).is_empty());
-    assert!(expired_recordings([at(&a, 10)], 0, 200, now_at()).is_empty());
-}
+    #[test]
+    fn nothing_is_dropped_below_the_cap() {
+        let a = format!("{A}.wav");
+        let b = format!("{B}.wav");
+        assert!(expired_recordings([at(&a, 10), at(&b, 20)], 0, 5, now_at()).is_empty());
+        assert!(expired_recordings([at(&a, 10)], 0, 200, now_at()).is_empty());
+    }
 
-/// A stray `user.wav` in the recordings directory is not ours. Treating it as a session
-/// would make retention delete the user's own file.
-#[test]
-fn non_session_files_are_never_selected() {
-    let a = format!("{A}.wav");
-    let doomed = expired_recordings(
-        [at(&a, 10), at("user.wav", 20), at("notes.txt", 99_999)],
-        0,
-        1,
-        now_at(),
-    );
-    assert!(!doomed.iter().any(|path| path.ends_with("user.wav")));
-    assert!(!doomed.iter().any(|path| path.ends_with("notes.txt")));
-}
+    /// A stray `user.wav` in the recordings directory is not ours. Treating it as a session
+    /// would make retention delete the user's own file.
+    #[test]
+    fn non_session_files_are_never_selected() {
+        let a = format!("{A}.wav");
+        let doomed = expired_recordings(
+            [at(&a, 10), at("user.wav", 20), at("notes.txt", 99_999)],
+            0,
+            1,
+            now_at(),
+        );
+        assert!(!doomed.iter().any(|path| path.ends_with("user.wav")));
+        assert!(!doomed.iter().any(|path| path.ends_with("notes.txt")));
+    }
 
-#[test]
-fn session_cap_clamps_preferences_to_the_hard_limit() {
-    assert_eq!(session_cap(Some(10)), 10);
-    assert_eq!(session_cap(Some(0)), 1);
-    assert_eq!(session_cap(Some(99_999)), HISTORY_CAP);
-    assert_eq!(session_cap(None), HISTORY_CAP);
+    #[test]
+    fn session_cap_clamps_preferences_to_the_hard_limit() {
+        assert_eq!(session_cap(Some(10)), 10);
+        assert_eq!(session_cap(Some(0)), 1);
+        assert_eq!(session_cap(Some(99_999)), HISTORY_CAP);
+        assert_eq!(session_cap(None), HISTORY_CAP);
+    }
 }
