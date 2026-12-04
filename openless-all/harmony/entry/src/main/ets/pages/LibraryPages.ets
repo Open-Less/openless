@@ -1958,7 +1958,6 @@ export struct StylePage {
       this.marketError = '';
       this.marketHasMore = packs.length >= limit && limit < 500 && (resetLimit || unique.length > before);
       this.marketLoaded = true;
-      this.error = '';
     } catch (error) {
       if (this.viewActive && generation === this.marketGeneration) this.marketError = (error as Error).message;
     } finally {

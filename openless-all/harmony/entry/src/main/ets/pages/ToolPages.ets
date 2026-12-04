@@ -3,6 +3,7 @@ import { Labels } from '../common/Labels';
 import { Layout, Leading, Palette, Size, Space, Type } from '../common/Theme';
 import {
   Banner,
+  CardPressModifier,
   EmptyHint,
   ErrorNote,
   Group,
@@ -170,78 +171,80 @@ export struct TranslationPage {
 
   build() {
     Column({ space: Space.sm }) {
-      PageScaffold({
-        title: '翻译目标',
-        actionLabel: this.editing ? '完成编辑' : '编辑目标语言',
-        actionSymbol: this.editing ? 'check' : 'edit',
-        scrollable: false,
-        gap: Space.sm,
-        onAction: () => { this.editing = !this.editing; }
-      }) {
-        if (this.error.length > 0) {
-          ErrorNote({ message: this.error, onRetry: () => this.reload() })
-        }
-        Scroll() {
-          Column({ space: Space.md }) {
-            Group({ radius: 24 }) {
-              Column() {
-                Row() {
-                  Text('默认输出语言').fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
-                  Text(this.targetName()).fontSize(Type.label).fontWeight(FontWeight.Medium)
-                    .fontColor(this.translationOn() ? Palette.accent() : Palette.text3())
-                  SymbolGlyph(symbolOf('chevron_down')).fontSize(Size.iconSmall).fontColor([Palette.text3()])
-                }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
-                SettingSwitch({ label: '启用翻译目标', hint: '关闭后只按润色模式输出', checked: this.translationOn(),
-                  showDivider: false, onToggle: (value: boolean) => { this.setTranslationEnabled(value); } })
-              }.width('100%')
-            }
-            if (!this.query.trim() && LANGUAGES.length === 0) {
-              EmptyHint({ symbol: 'translation', title: '暂未添加目标语言', hint: '在下方添加语言后即可用于翻译听写' })
-            } else {
-              Group({ radius: 24 }) {
-                Column() {
-                  ForEach(this.visibleLanguages(), (language: string, index: number) => {
-                    Row({ space: Space.sm }) {
-                      if (this.editing) {
-                        Button({ type: ButtonType.Circle }) {
-                          SymbolGlyph(symbolOf('remove')).fontSize(Type.caption).fontColor([Palette.danger()])
-                        }.width(28).height(28).backgroundColor(Palette.dangerSoft())
-                          .accessibilityText('移除' + language).enabled(!this.busy)
-                          .onClick(() => { if (this.targetIndex() === LANGUAGES.indexOf(language)) this.setTranslationEnabled(false); })
-                      }
-                      Text(language).fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
-                      if (this.targetIndex() === LANGUAGES.indexOf(language)) {
-                        SymbolGlyph(symbolOf('check')).fontSize(Size.iconSmall).fontColor([Palette.accent()])
-                      }
-                    }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
-                      .backgroundColor(this.targetIndex() === LANGUAGES.indexOf(language) ? Palette.accentSoft() : Color.Transparent)
-                      .enabled(!this.busy)
-                      .onClick(() => { this.writeString('/translationTargetLanguage', language); })
-                  }, (language: string) => language)
-                  if (!this.editing && this.visibleLanguages().length > 0) {
-                    Row() {
-                      Text('+ 添加语言').fontSize(Type.body).fontColor(Palette.accent())
-                    }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
-                      .onClick(() => { this.query = ''; this.searchExpanded = true; })
+      Row({ space: Space.sm }) {
+        Text('翻译目标').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold)
+          .fontColor(Palette.text1()).layoutWeight(1)
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph(symbolOf(this.editing ? 'check' : 'edit')).fontSize(Size.icon)
+            .fontColor([Palette.text1()])
+        }.width(44).height(44).backgroundColor(Palette.card()).stateEffect(false)
+          .attributeModifier(new CardPressModifier(1, false))
+          .id('translation-edit').accessibilityText(this.editing ? '完成编辑目标语言' : '编辑目标语言')
+          .enabled(!this.busy).onClick(() => { this.editing = !this.editing; })
+      }.width('100%').height(52)
+      if (this.error.length > 0) {
+        ErrorNote({ message: this.error, onRetry: () => this.reload() })
+      }
+      Scroll() {
+        Column({ space: Space.md }) {
+          Group({ radius: 24 }) {
+            Column() {
+              Row() {
+                Text('默认输出语言').fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
+                Text(this.targetName()).fontSize(Type.label).fontWeight(FontWeight.Medium)
+                  .fontColor(this.translationOn() ? Palette.accent() : Palette.text3())
+                SymbolGlyph(symbolOf('chevron_down')).fontSize(Size.iconSmall).fontColor([Palette.text3()])
+              }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
+              SettingSwitch({ label: '启用翻译目标', hint: '关闭后只按润色模式输出', checked: this.translationOn(),
+                showDivider: false, onToggle: (value: boolean) => { this.setTranslationEnabled(value); } })
+            }.width('100%')
+          }
+          Group({ radius: 24 }) {
+            Column() {
+              ForEach(this.visibleLanguages(), (language: string, index: number) => {
+                Row({ space: Space.sm }) {
+                  if (this.editing) {
+                    Button({ type: ButtonType.Circle }) {
+                      SymbolGlyph(symbolOf('remove')).fontSize(Type.caption).fontColor([Palette.danger()])
+                    }.width(28).height(28).backgroundColor(Palette.dangerSoft())
+                      .accessibilityText('移除' + language).enabled(!this.busy)
+                      .onClick(() => { if (this.targetIndex() === LANGUAGES.indexOf(language)) this.setTranslationEnabled(false); })
                   }
-                }.width('100%')
+                  Text(language).fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
+                  if (this.targetIndex() === LANGUAGES.indexOf(language)) {
+                    SymbolGlyph(symbolOf('check')).fontSize(Size.iconSmall).fontColor([Palette.accent()])
+                  }
+                }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
+                  .backgroundColor(this.targetIndex() === LANGUAGES.indexOf(language) ? Palette.accentSoft() : Color.Transparent)
+                  .enabled(!this.busy)
+                  .onClick(() => { this.writeString('/translationTargetLanguage', language); })
+              }, (language: string) => language)
+              if (!this.editing && this.visibleLanguages().length > 0) {
+                Row() {
+                  Text('+ 添加语言').fontSize(Type.body).fontColor(Palette.accent())
+                }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
+                  .onClick(() => { this.query = ''; this.searchExpanded = true; })
               }
-            }
-            Group({ radius: 24 }) {
-              RowItem({ title: '翻译模型', value: this.prefs.activeLlmProvider ?? '未配置', showChevron: true,
-                showDivider: false, onTap: () => Nav.go(Nav.CREDENTIALS) })
-            }
-            Surface({ inset: Space.md }) {
-              Column({ space: Space.sm }) {
-                SectionTitle({ title: '当前翻译配置', hint: '修改即保存，用于听写与划词翻译' })
-                Text('目标语言 · ' + this.targetName()).fontSize(Type.label).fontColor(Palette.text2()).width('100%')
-                Segmented({ items: this.modeLabels(), selected: this.modeIndex(),
-                  onSelect: (index: number) => { this.writePolishMode(MODES[index]); } })
-              }.width('100%')
-            }
-          }.width('100%').padding({ top: Space.xs, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
-        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
-      }.width('100%').layoutWeight(1)
+              if (this.visibleLanguages().length === 0) {
+                EmptyHint({ symbol: 'translation', title: this.query.trim() ? '未找到相关目标语言' : '暂未添加目标语言',
+                  hint: this.query.trim() ? '换个关键词试试' : '添加语言后即可用于翻译听写' })
+              }
+            }.width('100%')
+          }
+          Group({ radius: 24 }) {
+            RowItem({ title: '翻译模型', value: this.prefs.activeLlmProvider ?? '未配置', showChevron: true,
+              showDivider: false, onTap: () => Nav.go(Nav.CREDENTIALS) })
+          }
+          Surface({ inset: Space.md }) {
+            Column({ space: Space.sm }) {
+              SectionTitle({ title: '当前翻译配置', hint: '修改即保存，用于听写与划词翻译' })
+              Text('目标语言 · ' + this.targetName()).fontSize(Type.label).fontColor(Palette.text2()).width('100%')
+              Segmented({ items: this.modeLabels(), selected: this.modeIndex(),
+                onSelect: (index: number) => { this.writePolishMode(MODES[index]); } })
+            }.width('100%')
+          }
+        }.width('100%').padding({ top: Space.xs, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
       MarketSearchBar({ placeholder: '搜索目标语言…', value: this.query, expanded: this.searchExpanded,
         onExpand: () => { this.searchExpanded = true; },
         onInput: (value: string) => { this.query = value; },

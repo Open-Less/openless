@@ -118,7 +118,7 @@ export struct ProductDock {
    * attributes instead of capturing a computed Boolean when the item is created.
    */
   private primaryActive(id: string): boolean {
-    return this.route === id;
+    return Nav.rootOf(this.route) === id;
   }
 
   build() {
