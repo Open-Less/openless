@@ -105,7 +105,7 @@ pub use desktop::{
 #[cfg(target_os = "linux")]
 pub use fcitx5::{prepare_fcitx5, plugin_diagnostics, shortcut_capture_lease};
 pub use fcitx5::{
-    available as fcitx5_available, commit_text as fcitx5_commit_text,
+    available as fcitx5_available, owner as fcitx5_owner, commit_text as fcitx5_commit_text,
     copy_to_clipboard as fcitx5_copy_to_clipboard,
     ensure_plugin_installed as ensure_fcitx5_plugin_installed, reload_fcitx5_if_plugin_updated,
     reload_running_fcitx5, selection_text as fcitx5_selection_text,

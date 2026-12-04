@@ -110,6 +110,8 @@ pub fn spawn_headless(
                 println!("[linux-web] 热键监听已启动（听写 / QA）");
                 let mut translation_at: Option<std::time::Instant> = None;
                 let quick_note_gate = Arc::new(tokio::sync::Mutex::new(()));
+                let mut registered_owner=None;
+                let mut registration_at=std::time::Instant::now();
                 let mut lease = crate::shortcut_capture::Lease::default();
                 let mut fcitx_lease = None;
                 let mut resume_x11 = false;
@@ -161,6 +163,19 @@ pub fn spawn_headless(
                         if let Some(reply) = release { let _ = reply.send(Ok(())); }
                     }
                     global.check_preferences(&prefs);
+                    if listener.is_some() && registration_at.elapsed()>=std::time::Duration::from_secs(2) {
+                        registration_at=std::time::Instant::now();
+                        let owner=openless_linux_host::fcitx5_owner();
+                        if owner!=registered_owner {
+                            registered_owner=None;
+                            if owner.is_some() {
+                                match openless_linux_host::LinuxSettingsRuntime::reapply_hotkeys(&prefs) {
+                                    Ok(())=>registered_owner=owner,
+                                    Err(error)=>log::warn!("[fcitx] deferred hotkey registration failed: {:?}",error.code),
+                                }
+                            }
+                        }
+                    }
                     if allow_fcitx_retry
                         && listener.is_none()
                         && std::time::Instant::now() >= next_fcitx_retry

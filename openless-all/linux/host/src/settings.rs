@@ -76,6 +76,10 @@ impl LinuxSettingsRuntime {
     /// This is used only when a host injects a custom `CredentialStore` without
     /// also injecting a matching `SettingsRuntime`. Active-provider changes then
     /// fail explicitly with `Unsupported` instead of silently diverging.
+    pub fn reapply_hotkeys(preferences:&UserPreferences)->Result<(),BackendError>{
+        let effects=Fcitx5SettingsEffects{credentials:None,autostart:Err("not needed for hotkeys".into())};
+        effects.apply_hotkeys(&HotkeyRuntimeTarget::from_preferences(preferences,&crate::default_linux_platform_profile()))
+    }
     pub fn hotkeys_only() -> Self {
         Self::with_effects(Arc::new(Fcitx5SettingsEffects {
             credentials: None,

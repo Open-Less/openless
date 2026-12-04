@@ -988,6 +988,12 @@ fn send_message(
     Ok(())
 }
 
+pub fn owner()->Option<String>{
+    use dbus::blocking::Connection;
+    let connection=Connection::new_session().ok()?;
+    let result:Result<(String,),_>=connection.with_proxy("org.freedesktop.DBus","/org/freedesktop/DBus",Duration::from_millis(150)).method_call("org.freedesktop.DBus","GetNameOwner",(DESTINATION,));
+    result.ok().map(|(owner,)|owner)
+}
 #[cfg(target_os = "linux")]
 pub(crate) fn send_bool_message(
     method: &str,

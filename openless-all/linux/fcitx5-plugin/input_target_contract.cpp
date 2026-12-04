@@ -77,6 +77,10 @@ int main() {
         fcitx::Instance instance(2, arguments);
         instance.initialize();
         fcitx::OpenLess plugin(&instance);
+        { fcitx::RawConfig malformed; malformed.setValueByPath("TriggerRawSym","not-a-number");
+          malformed.setValueByPath("StylePackHotkeyCount","999999999999999999999999");
+          fcitx::safeSaveAsIni(malformed,"conf/openless.conf"); plugin.reloadConfig(); }
+        assert(plugin.copySelectionFromClient("gedit").empty());
         // 选区读取只走 fcitx5 clipboard addon 的 PRIMARY（见 captureSelectionTarget
         // 的注释）。契约用例不接触真实剪贴板，用注入值代替 addon 的返回。
         fcitx::OpenLessInputTargetContract::setSelectionCacheReader(plugin, "foo");
