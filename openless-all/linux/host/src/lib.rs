@@ -16,6 +16,7 @@ pub mod ask_target;
 mod audio;
 mod mpris;
 pub mod notifications;
+pub mod portal_context;
 pub mod sandbox_secret;
 mod commit_epoch;
 pub mod foreign_toplevel;
