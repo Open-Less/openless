@@ -115,7 +115,13 @@ pub async fn retranscribe_recording_with_path(
     let retranscription = core
         .services()
         .auxiliary
-        .retranscribe_archive(std::sync::Arc::new(archive))
+        .retranscribe_archive(crate::auxiliary::RetranscriptionRequest {
+            archive: std::sync::Arc::new(archive),
+            pipeline_mode: entry.pipeline_mode.clone(),
+            style_pack_id: entry.style_pack_id.clone(),
+            omni_provider_id: entry.llm_provider.clone(),
+            front_app: entry.app_name.clone(),
+        })
         .await
         .map_err(|failure| {
             // Only bounded categories leave this command; provider bodies may contain secrets.
@@ -131,6 +137,7 @@ pub async fn retranscribe_recording_with_path(
         })?;
     let text = retranscription.text;
     let asr_call_label = retranscription.asr;
+    let channel = retranscription.channel;
     if text.trim().is_empty() {
         if signal_stats.is_upstream_gated() {
             log::info!(
@@ -160,6 +167,7 @@ pub async fn retranscribe_recording_with_path(
             core.apply_history_retranscription(
                 &session_id,
                 text.clone(),
+                channel,
                 &asr_call_label,
                 retranscribe_ms,
             )
