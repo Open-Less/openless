@@ -3640,6 +3640,31 @@ mod http_resource_tests {
     }
 
     #[test]
+    fn cli_and_gui_share_local_preferences_without_cloud_or_wallet() {
+        let dir = std::env::temp_dir().join(format!("openless-local-config-{}", uuid::Uuid::new_v4()));
+        let mut host = test_host(&dir);
+        host.runtime = Some(Arc::new(tokio::runtime::Runtime::new().unwrap()));
+        host.settings_runtime = Some(Arc::new(openless_core::NoopSettingsRuntime));
+        let before = ctl::handle_request(&host, &json!({"cmd":"config_get"}));
+        assert_eq!(before["ok"], true);
+        assert_eq!(before["result"], dispatch(&host, "get_settings_snapshot", &json!({})).unwrap());
+        let enabled = !before["result"]["preferences"]["autoUpdateCheck"].as_bool().unwrap();
+        let written = ctl::handle_request(&host, &json!({"cmd":"config_set", "edits":{"/autoUpdateCheck":enabled}}));
+        assert_eq!(written["ok"], true, "{written}");
+        let after = dispatch(&host, "get_settings_snapshot", &json!({})).unwrap();
+        assert_eq!(after["preferences"]["autoUpdateCheck"], enabled);
+        assert_ne!(after["revision"], before["result"]["revision"]);
+        assert_eq!(dispatch(&host, "desktop_ready", &json!({})).unwrap(), json!({"requested":false}),
+            "headless/CLI requests cannot trigger a desktop unlock");
+        drop(host);
+        let reopened = test_host(&dir);
+        assert_eq!(dispatch(&reopened, "get_settings_snapshot", &json!({})).unwrap()["preferences"], after["preferences"],
+            "CLI edits must persist in the same standard local preferences GUI reads (revisions are process-local)");
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn channel_creation_preserves_provider_and_name_at_dispatch() {
         let dir = std::env::temp_dir().join(format!("openless-channel-{}", uuid::Uuid::new_v4()));
         let mut host = test_host(&dir);
