@@ -232,7 +232,7 @@ impl GlobalShortcuts {
                 if let Some(trigger) = &binding.trigger { properties.insert("preferred_trigger".into(), Variant(Box::new(trigger.clone()))); }
                 (binding.id.clone(),properties)
             }).collect();
-            let reply = request(&connection, &owner, cancelled, |handle| portal.method_call(API,"BindShortcuts",(path.clone(),shortcuts,"",options(&[("handle_token",handle)]))))?;
+            let reply = request(&connection, &owner, cancelled, |handle| portal.method_call(API,"BindShortcuts",(path.clone(),shortcuts,crate::portal_context::parent(),options(&[("handle_token",handle)]))))?;
             parse_bound(reply.get("shortcuts").ok_or_else(||error("No authorized shortcuts were returned"))?.0.as_ref())
         })();
         let bound = match registered { Ok(bound) => bound, Err(failure) => { close_session(&connection,&owner,&path); return Err(failure); } };
