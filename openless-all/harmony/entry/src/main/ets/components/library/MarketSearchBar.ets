@@ -6,6 +6,7 @@ import { cardShadow, Palette, Size, Space, Type } from '../../common/Theme';
 @Component
 export struct MarketSearchBar {
   @Prop value: string = '';
+  @Prop placeholder: string = '搜索风格市场…';
   @Prop expanded: boolean = false;
   onInput: (value: string) => void = () => {};
   onExpand: () => void = () => {};
@@ -15,7 +16,7 @@ export struct MarketSearchBar {
     Row({ space: Space.xs }) {
       Row({ space: Space.xs }) {
         Image($r('app.media.market_search')).width(18).height(18).objectFit(ImageFit.Contain).accessibilityLevel('no')
-        TextInput({ text: this.value, placeholder: '搜索风格市场…' })
+        TextInput({ text: this.value, placeholder: this.placeholder })
           .id('market-search-input').layoutWeight(1).height(48).fontSize(Type.label)
           .fontColor(Palette.text1()).backgroundColor(Color.Transparent).padding(0)
           .onFocus(() => this.onExpand()).onChange((text: string) => this.onInput(text))

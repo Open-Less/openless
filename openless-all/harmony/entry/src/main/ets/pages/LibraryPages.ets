@@ -1573,6 +1573,7 @@ export struct StylePage {
   @State private marketSelectedPack: MarketplacePack | undefined = undefined;
   @State private marketLoading: boolean = false;
   @State private marketLoaded: boolean = false;
+  @State private marketError: string = '';
   @State private marketRefreshing: boolean = false;
   @State private marketSearchExpanded: boolean = false;
   @StorageLink('marketView') marketView: string = 'list';
@@ -1645,23 +1646,6 @@ export struct StylePage {
       return this.marketPacks.length.toString() + ' 个社区风格包 · 需要网络与 GitHub 账号';
     }
     return this.packs.length.toString() + ' 个风格包 · 决定润色的语气';
-  }
-
-  /** iOS toolbar: `.library` 段右侧是「导入风格」的加号；市场段刷新。 */
-  private actionLabel(): string {
-    return this.segment === 1 ? '刷新' : '导入风格';
-  }
-
-  private actionSymbol(): string {
-    return this.segment === 1 ? 'refresh' : 'add';
-  }
-
-  private triggerAction(): void {
-    if (this.segment === 1) {
-      this.reloadMarket();
-      return;
-    }
-    this.importZip();
   }
 
   /** iOS `PinnedSearchBar` 的占位文案只有一句「搜索风格」。 */
@@ -1945,12 +1929,22 @@ export struct StylePage {
     const before: number = this.marketPacks.length;
     this.marketLoading = true;
     try {
-      const auth = await Api.marketplaceAuthStatus();
-      if (!this.viewActive || generation !== this.marketGeneration) return;
-      if (!this.loginBusy) {
-        this.signedIn = auth.signedIn === true;
-        this.loginState = this.signedIn
-          ? (this.loginState.startsWith('已登录') ? this.loginState : '已登录 GitHub') : '';
+      this.marketError = '';
+      // Auth status is supplementary: a device-flow/status failure must not
+      // turn a successfully loadable public market into a network error.
+      try {
+        const auth = await Api.marketplaceAuthStatus();
+        if (!this.viewActive || generation !== this.marketGeneration) return;
+        if (!this.loginBusy) {
+          this.signedIn = auth.signedIn === true;
+          this.loginState = this.signedIn
+            ? (this.loginState.startsWith('已登录') ? this.loginState : '已登录 GitHub') : '';
+        }
+      } catch (error) {
+        if (this.viewActive && generation === this.marketGeneration) {
+          this.signedIn = false;
+          this.loginState = '';
+        }
       }
       const packs: MarketplacePack[] = await Api.marketplace(query, sort, limit);
       if (!this.viewActive || generation !== this.marketGeneration) return;
@@ -1961,11 +1955,12 @@ export struct StylePage {
         return true;
       });
       this.marketPacks = unique;
+      this.marketError = '';
       this.marketHasMore = packs.length >= limit && limit < 500 && (resetLimit || unique.length > before);
       this.marketLoaded = true;
       this.error = '';
     } catch (error) {
-      if (this.viewActive && generation === this.marketGeneration) this.error = (error as Error).message;
+      if (this.viewActive && generation === this.marketGeneration) this.marketError = (error as Error).message;
     } finally {
       if (generation === this.marketGeneration) {
         this.marketLoading = false;
@@ -2374,8 +2369,8 @@ export struct StylePage {
       Refresh({ refreshing: $$this.marketRefreshing }) {
         Scroll() {
           Column({ space: 12 }) {
-            if (this.error.length > 0) {
-              ErrorNote({ message: '无法加载风格市场：' + this.error, onRetry: () => this.reloadMarket() })
+            if (this.marketError.length > 0) {
+              ErrorNote({ message: '无法加载风格市场：' + this.marketError, onRetry: () => this.reloadMarket() })
             }
             this.marketListBody()
             if (this.marketHasMore) {
@@ -2394,7 +2389,6 @@ export struct StylePage {
   @Builder
   marketOptions() {
     Menu() {
-      MenuItem({ content: '刷新' }).enabled(!this.marketLoading).onClick(() => this.reloadMarket())
       MenuItem({ content: this.marketSort === 'popular' ? '✓ 按热度' : '按热度' }).onClick(() => { this.marketSort = 'popular'; this.reloadMarket(); })
       MenuItem({ content: this.marketSort === 'new' ? '✓ 最新' : '最新' }).onClick(() => { this.marketSort = 'new'; this.reloadMarket(); })
       MenuItemGroup({ header: '分类' }) {
@@ -2621,7 +2615,7 @@ export struct StylePage {
   marketListBody() {
     if (this.marketLoading && this.marketPacks.length === 0) {
       Skeleton({ rows: 4 })
-    } else if (this.visibleMarket().length === 0 && this.error.length === 0) {
+    } else if (this.visibleMarket().length === 0 && this.marketError.length === 0) {
       EmptyHint({ symbol: 'search', title: '未找到相关风格', hint: '换个场景关键词，或清空搜索浏览全部模板。' })
       TextButton({ label: '清空搜索', tone: 'quiet', onTap: () => { this.marketCategory = ''; this.onSearchInput(''); } })
     } else {

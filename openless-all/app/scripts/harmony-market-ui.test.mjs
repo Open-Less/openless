@@ -52,7 +52,7 @@ test('market native layout matches compact rows, bottom search and isolated sort
   assert.match(root, /Refresh\(\{ refreshing: \$\$this\.marketRefreshing/);
   assert.match(root, /onRefreshing\(\(\) => this\.reloadMarket\(\)\)/);
   assert.ok(root.indexOf('this.marketListBody()') < root.indexOf('MarketSearchBar('));
-  assert.match(read('components/library/MarketSearchBar.ets'), /placeholder: '搜索风格市场…'/);
+  assert.match(read('components/library/MarketSearchBar.ets'), /@Prop placeholder: string = '搜索风格市场…'/);
   assert.match(root, /加载更多/);
   assert.match(root, /onClick\(\(\) => Nav\.back\(\)\)/);
   assert.match(read('components/AppShell.ets'), /Nav\.isSecondary\(this\.route\) && this\.route !== Nav\.MARKET/, 'market owns its single inline back toolbar');

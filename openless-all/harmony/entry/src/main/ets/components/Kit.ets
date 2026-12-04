@@ -993,7 +993,7 @@ export struct SlidingSelection {
         .borderRadius(Radius.pill)
         .shadow(this.accent ? { radius: 0, color: Color.Transparent, offsetY: 0 } : cardShadow())
         .translate({ x: this.thumbOffset() })
-        .animation({ duration: this.reduceMotion ? 0 : Motion.dock, curve: Curve.Friction })
+        .animation({ duration: this.reduceMotion ? 0 : Motion.indicator, curve: Curve.Friction })
         .visibility(this.selected >= 0 && this.selected < this.count ? Visibility.Visible : Visibility.Hidden)
         .hitTestBehavior(HitTestMode.None)
     }

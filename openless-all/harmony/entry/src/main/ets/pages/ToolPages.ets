@@ -1,6 +1,6 @@
 import { Fmt } from '../common/Format';
 import { Labels } from '../common/Labels';
-import { Layout, Leading, Palette, Space, Type } from '../common/Theme';
+import { Layout, Leading, Palette, Size, Space, Type } from '../common/Theme';
 import {
   Banner,
   EmptyHint,
@@ -22,6 +22,8 @@ import {
   notify
 } from '../components/Kit';
 import { Nav } from '../components/Nav';
+import { symbolOf } from '../components/Icons';
+import { MarketSearchBar } from '../components/library/MarketSearchBar';
 import { Api } from '../data/Api';
 import { PlatformCapabilities, SettingsSnapshot, UserPreferences } from '../data/Types';
 
@@ -51,21 +53,21 @@ interface QaTurn {
 export struct TranslationPage {
   @StorageLink('bp') bp: string = 'md';
   @StorageLink('phoneLayout') phoneLayout: boolean = true;
+  @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
 
   @State private prefs: UserPreferences = {};
   @State private lastTarget: string = 'English';
   @State private error: string = '';
   @State private busy: boolean = false;
-  @State private draft: string = '';
-  @State private output: string = '';
-  @State private working: boolean = false;
+  @State private query: string = '';
+  @State private searchExpanded: boolean = false;
+  @State private editing: boolean = false;
 
   aboutToAppear(): void {
     this.reload();
   }
 
   private isWide(): boolean {
-    // Portrait tablets present the phone UI, so they stay single-column too.
     return !this.phoneLayout && (this.bp === Layout.LG || this.bp === Layout.XL);
   }
 
@@ -125,19 +127,21 @@ export struct TranslationPage {
   private targetIndex(): number {
     const raw: string = (this.prefs.translationTargetLanguage ?? '').trim();
     const target: string = raw.length > 0 ? raw : this.lastTarget;
-    for (let index = 0; index < LANGUAGES.length; index++) {
+    for (let index: number = 0; index < LANGUAGES.length; index++) {
       if (LANGUAGES[index] === target) return index;
     }
-    return 1;
+    return -1;
   }
 
   private targetName(): string {
-    return this.translationOn() ? LANGUAGE_NAMES[this.targetIndex()] : '已关闭';
+    const index: number = this.targetIndex();
+    if (!this.translationOn() || index < 0) return '请先添加目标语言';
+    return LANGUAGE_NAMES[index];
   }
 
   private modeIndex(): number {
     const mode: string = this.prefs.defaultMode ?? 'light';
-    for (let index = 0; index < MODES.length; index++) {
+    for (let index: number = 0; index < MODES.length; index++) {
       if (MODES[index] === mode) return index;
     }
     return 1;
@@ -145,238 +149,104 @@ export struct TranslationPage {
 
   private modeLabels(): string[] {
     const labels: string[] = [];
-    for (let index = 0; index < MODES.length; index++) {
-      labels.push(Labels.polishMode(MODES[index]));
-    }
+    for (let index: number = 0; index < MODES.length; index++) labels.push(Labels.polishMode(MODES[index]));
     return labels;
   }
 
-  private modeHint(): string {
-    if (this.translationOn()) {
-      return '目标语言已设为 ' + this.targetName() + '，开启翻译听写时将输出译文并保留原文。';
+  private visibleLanguages(): string[] {
+    const needle: string = this.query.trim().toLowerCase();
+    const result: string[] = [];
+    for (let index: number = 0; index < LANGUAGES.length; index++) {
+      if (needle.length === 0 || LANGUAGES[index].toLowerCase().indexOf(needle) >= 0) result.push(LANGUAGES[index]);
     }
-    return '当前未开启翻译目标；开启下方开关或选择目标语言后即可用于翻译听写。';
+    return result;
   }
 
-  /** One-shot rewrite through the active model, same path as dictation. */
-  private async runTransform(): Promise<void> {
-    const input: string = this.draft.trim();
-    if (input.length === 0 || this.working) return;
-    this.working = true;
-    this.error = '';
-    try {
-      this.output = await Api.repolish(input, this.prefs.activeStylePackId ?? '');
-      notify('已按「' + Labels.polishMode(this.prefs.defaultMode) + '」生成');
-    } catch (error) {
-      this.error = (error as Error).message;
-    } finally {
-      this.working = false;
-    }
-  }
-
-  private copyOutput(): void {
-    if (this.output.length === 0) return;
-    Api.copyText(this.output);
-    notify('已复制结果');
+  private closeSearch(): void {
+    this.query = '';
+    this.searchExpanded = false;
+    this.getUIContext().getFocusController().clearFocus();
   }
 
   build() {
-    PageScaffold({
-      title: '翻译目标',
-      actionLabel: '刷新',
-      actionSymbol: 'refresh',
-      onAction: () => {
-        this.reload();
-      }
-    }) {
-      if (this.error.length > 0) {
-        ErrorNote({
-          message: this.error,
-          onRetry: () => {
-            this.reload();
-          }
-        })
-      }
-      if (this.isWide()) {
-        Row({ space: Space.md }) {
+    Column({ space: Space.sm }) {
+      PageScaffold({
+        title: '翻译目标',
+        actionLabel: this.editing ? '完成编辑' : '编辑目标语言',
+        actionSymbol: this.editing ? 'check' : 'edit',
+        scrollable: false,
+        gap: Space.sm,
+        onAction: () => { this.editing = !this.editing; }
+      }) {
+        if (this.error.length > 0) {
+          ErrorNote({ message: this.error, onRetry: () => this.reload() })
+        }
+        Scroll() {
           Column({ space: Space.md }) {
-            this.languageCard()
-            this.modeCard()
-            this.usageCard()
-          }
-          .layoutWeight(5)
-          .alignItems(HorizontalAlign.Start)
-
-          Column({ space: Space.md }) {
-            this.tryCard()
-            this.resultCard()
-          }
-          .layoutWeight(4)
-          .alignItems(HorizontalAlign.Start)
-        }
-        .width('100%')
-        .alignItems(VerticalAlign.Top)
-      } else {
-        Column({ space: Space.md }) {
-          this.languageCard()
-          this.modeCard()
-          this.tryCard()
-          this.resultCard()
-          this.usageCard()
-        }
-        .width('100%')
-      }
-    }
-  }
-
-  @Builder
-  languageCard() {
-    Surface({ inset: Space.md }) {
-      Column({ space: Space.sm }) {
-        SectionTitle({ title: '目标语言', hint: '翻译模式会把转写结果翻译成这里的语言' })
-        Segmented({
-          items: LANGUAGE_NAMES,
-          selected: this.targetIndex(),
-          onSelect: (index: number) => {
-            this.writeString('/translationTargetLanguage', LANGUAGES[index]);
-          }
-        })
-        Row({ space: Space.xs }) {
-          Tag({ text: '源语言 · 自动识别', tone: 'neutral' })
-          Tag({ text: this.targetName(), tone: 'accent' })
-        }
-        .width('100%')
-      }
-      .width('100%')
-    }
-  }
-
-  @Builder
-  modeCard() {
-    Surface({ inset: Space.md }) {
-      Column({ space: Space.sm }) {
-        SectionTitle({ title: '默认润色模式', hint: '点一下切换，与输入法语音和全局默认风格同步' })
-        Segmented({
-          items: this.modeLabels(),
-          selected: this.modeIndex(),
-          onSelect: (index: number) => {
-            this.writePolishMode(MODES[index]);
-          }
-        })
-        Text(this.modeHint())
-          .fontSize(Type.label)
-          .lineHeight(Leading.label)
-          .fontColor(Palette.text3())
-          .width('100%')
-        SettingSwitch({
-          label: '启用翻译目标语言',
-          hint: '关掉后会清空目标语言，仅按所选润色模式输出',
-          checked: this.translationOn(),
-          showDivider: false,
-          onToggle: (value: boolean) => {
-            this.setTranslationEnabled(value);
-          }
-        })
-      }
-      .width('100%')
-    }
-  }
-
-  @Builder
-  tryCard() {
-    Surface({ inset: Space.md }) {
-      Column({ space: Space.sm }) {
-        SectionTitle({ title: '试一下', hint: '走当前模型的一次性改写，不录音' })
-        InputField({
-          label: '原文',
-          placeholder: '粘贴一段文字',
-          value: this.draft,
-          multiline: true,
-          onInput: (value: string) => {
-            this.draft = value;
-          }
-        })
-        Row({ space: Space.sm }) {
-          TonalButton({
-            label: this.working ? '处理中…' : '按当前模式改写',
-            symbol: 'sparkles',
-            usable: !this.working && this.draft.trim().length > 0,
-            onTap: () => {
-              this.runTransform();
+            Group({ radius: 24 }) {
+              Column() {
+                Row() {
+                  Text('默认输出语言').fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
+                  Text(this.targetName()).fontSize(Type.label).fontWeight(FontWeight.Medium)
+                    .fontColor(this.translationOn() ? Palette.accent() : Palette.text3())
+                  SymbolGlyph(symbolOf('chevron_down')).fontSize(Size.iconSmall).fontColor([Palette.text3()])
+                }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
+                SettingSwitch({ label: '启用翻译目标', hint: '关闭后只按润色模式输出', checked: this.translationOn(),
+                  showDivider: false, onToggle: (value: boolean) => { this.setTranslationEnabled(value); } })
+              }.width('100%')
             }
-          })
-          TextButton({
-            label: '清空',
-            tone: 'quiet',
-            usable: this.draft.length > 0 && !this.working,
-            onTap: () => {
-              this.draft = '';
-            }
-          })
-        }
-        .width('100%')
-
-        if (this.working) {
-          Skeleton({ rows: 1 })
-        }
-      }
-      .width('100%')
-    }
-  }
-
-  @Builder
-  resultCard() {
-    if (this.output.length > 0) {
-      Surface({ inset: Space.md }) {
-        Column({ space: Space.xs }) {
-          Row({ space: Space.sm }) {
-            Text('结果')
-              .fontSize(Type.label)
-              .lineHeight(Leading.label)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Palette.text2())
-              .layoutWeight(1)
-            TextButton({
-              label: '复制',
-              symbol: 'copy',
-              onTap: () => {
-                this.copyOutput();
+            if (!this.query.trim() && LANGUAGES.length === 0) {
+              EmptyHint({ symbol: 'translation', title: '暂未添加目标语言', hint: '在下方添加语言后即可用于翻译听写' })
+            } else {
+              Group({ radius: 24 }) {
+                Column() {
+                  ForEach(this.visibleLanguages(), (language: string, index: number) => {
+                    Row({ space: Space.sm }) {
+                      if (this.editing) {
+                        Button({ type: ButtonType.Circle }) {
+                          SymbolGlyph(symbolOf('remove')).fontSize(Type.caption).fontColor([Palette.danger()])
+                        }.width(28).height(28).backgroundColor(Palette.dangerSoft())
+                          .accessibilityText('移除' + language).enabled(!this.busy)
+                          .onClick(() => { if (this.targetIndex() === LANGUAGES.indexOf(language)) this.setTranslationEnabled(false); })
+                      }
+                      Text(language).fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
+                      if (this.targetIndex() === LANGUAGES.indexOf(language)) {
+                        SymbolGlyph(symbolOf('check')).fontSize(Size.iconSmall).fontColor([Palette.accent()])
+                      }
+                    }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
+                      .backgroundColor(this.targetIndex() === LANGUAGES.indexOf(language) ? Palette.accentSoft() : Color.Transparent)
+                      .enabled(!this.busy)
+                      .onClick(() => { this.writeString('/translationTargetLanguage', language); })
+                  }, (language: string) => language)
+                  if (!this.editing && this.visibleLanguages().length > 0) {
+                    Row() {
+                      Text('+ 添加语言').fontSize(Type.body).fontColor(Palette.accent())
+                    }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
+                      .onClick(() => { this.query = ''; this.searchExpanded = true; })
+                  }
+                }.width('100%')
               }
-            })
-          }
-          .width('100%')
-
-          Scroll() {
-            Text(this.output)
-              .fontSize(Type.body)
-              .lineHeight(Leading.body)
-              .fontColor(Palette.text1())
-              .width('100%')
-              .copyOption(CopyOptions.LocalDevice)
-          }
-          .width('100%')
-          .constraintSize({ maxHeight: 280 })
-          .align(Alignment.Top)
-          .scrollBar(BarState.Auto)
-        }
-        .width('100%')
-      }
-    }
-  }
-
-  @Builder
-  usageCard() {
-    Surface({ tone: 'alt', inset: Space.md }) {
-      Column({ space: Space.xs }) {
-        SectionTitle({ title: '怎么用', hint: '翻译模式在听写链路上生效' })
-        Text('1. 选好目标语言与「翻译」模式；\n2. 回概览页点一下麦克风说话；\n3. 上屏的就是译文，历史里保留原文与译文两种文本。')
-          .fontSize(Type.label)
-          .lineHeight(Leading.body)
-          .fontColor(Palette.text2())
-          .width('100%')
-      }
-      .width('100%')
-    }
+            }
+            Group({ radius: 24 }) {
+              RowItem({ title: '翻译模型', value: this.prefs.activeLlmProvider ?? '未配置', showChevron: true,
+                showDivider: false, onTap: () => Nav.go(Nav.CREDENTIALS) })
+            }
+            Surface({ inset: Space.md }) {
+              Column({ space: Space.sm }) {
+                SectionTitle({ title: '当前翻译配置', hint: '修改即保存，用于听写与划词翻译' })
+                Text('目标语言 · ' + this.targetName()).fontSize(Type.label).fontColor(Palette.text2()).width('100%')
+                Segmented({ items: this.modeLabels(), selected: this.modeIndex(),
+                  onSelect: (index: number) => { this.writePolishMode(MODES[index]); } })
+              }.width('100%')
+            }
+          }.width('100%').padding({ top: Space.xs, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
+        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
+      }.width('100%').layoutWeight(1)
+      MarketSearchBar({ placeholder: '搜索目标语言…', value: this.query, expanded: this.searchExpanded,
+        onExpand: () => { this.searchExpanded = true; },
+        onInput: (value: string) => { this.query = value; },
+        onClose: () => this.closeSearch() })
+    }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
   }
 }
 

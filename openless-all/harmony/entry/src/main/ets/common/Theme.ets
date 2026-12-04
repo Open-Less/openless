@@ -246,6 +246,8 @@ export class Motion {
   static readonly dock: number = 280;
   /** iOS Dock handoff: 0.12 easeOut. */
   static readonly dockHandoff: number = 120;
+  /** HTML --m2-dur-indicator (spring pop) clamped to >=260ms. */
+  static readonly indicator: number = 340;
 }
 
 /** Breakpoint-dependent layout metrics. */

@@ -106,6 +106,14 @@ export struct ProductDock {
     });
   }
 
+  /** Secondary routes must map to their owning root instead of index -1,
+   * otherwise the single indicator hides/jumps when opening a settings child.
+   */
+  private activeIndex(): number {
+    const root: string = Nav.rootOf(this.route);
+    return Nav.DOCK_MAIN.indexOf(root);
+  }
+
   /** ForEach retains each item; read the live route inside its reactive
    * attributes instead of capturing a computed Boolean when the item is created.
    */
@@ -117,7 +125,7 @@ export struct ProductDock {
     // Native popup is window-managed, never clipped by a card-local container.
     Row({ space: DOCK_GAP }) {
       Stack({ alignContent: Alignment.Start }) {
-        SlidingSelection({ count: Nav.DOCK_MAIN.length, selected: Nav.DOCK_MAIN.indexOf(this.route),
+        SlidingSelection({ count: Nav.DOCK_MAIN.length, selected: this.activeIndex(),
           heightVp: 48, accent: true })
         Row() {
           ForEach(Nav.DOCK_MAIN, (id: string) => {

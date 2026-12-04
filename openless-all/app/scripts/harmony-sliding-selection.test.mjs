@@ -20,7 +20,7 @@ test('Dock and source track each mount exactly one sliding thumb below transpare
   assert.equal((thumb.match(/\.id\('single-selection-thumb'\)/g) ?? []).length, 1);
   assert.equal((thumb.match(/\.shadow\(/g) ?? []).length, 1);
   assert.match(thumb, /\.translate\(\{ x: this\.thumbOffset\(\) \}\)/);
-  assert.match(thumb, /reduceMotion \? 0 : Motion\.dock/);
+  assert.match(thumb, /reduceMotion \? 0 : Motion\.indicator/);
   assert.match(thumb, /hitTestBehavior\(HitTestMode\.None\)/);
   const track = kit.slice(kit.indexOf('export struct CapsuleTrack'), kit.indexOf('/** iOS `.foregroundStyle'));
   assert.equal((track.match(/SlidingSelection\(/g) ?? []).length, 1);
