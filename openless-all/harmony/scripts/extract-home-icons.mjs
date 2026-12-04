@@ -39,4 +39,4 @@ for (const [name, key] of Object.entries(icons)) {
   }
 }
 if (stale) process.exitCode = 1;
-else console.log('Home icons: four exact prototype paths, light/dark resources verified; Styles: three exact prototype paths verified');
+else console.log('Home icons: four exact prototype paths, light/dark resources verified; Styles: three exact prototype paths verified; Market: two exact search paths verified');

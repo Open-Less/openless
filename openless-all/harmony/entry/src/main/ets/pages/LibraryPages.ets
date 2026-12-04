@@ -1570,6 +1570,7 @@ export struct StylePage {
   @State private marketSort: string = 'popular';
   @State private marketPacks: MarketplacePack[] = [];
   @State private marketSelectedId: string = '';
+  @State private marketSelectedPack: MarketplacePack | undefined = undefined;
   @State private marketLoading: boolean = false;
   @State private marketLoaded: boolean = false;
   @State private marketRefreshing: boolean = false;
@@ -2136,33 +2137,36 @@ export struct StylePage {
     return -1;
   }
 
+  private selectedMarketSummary(): MarketplacePack | undefined {
+    if (this.marketDetailData?.id === this.marketSelectedId) return this.marketDetailData;
+    if (this.marketSelectedPack?.id === this.marketSelectedId) return this.marketSelectedPack;
+    return this.marketPacks.find((pack: MarketplacePack) => pack.id === this.marketSelectedId);
+  }
+
   private marketDetailName(): string {
-    const index: number = this.marketDetailIndex();
-    return index < 0 ? '' : this.marketPacks[index].name;
+    return this.selectedMarketSummary()?.name ?? '';
   }
 
   private marketDetailDescription(): string {
-    const index: number = this.marketDetailIndex();
-    if (index < 0) return '';
-    return this.marketPacks[index].description ?? '';
+    return this.selectedMarketSummary()?.description ?? '';
   }
 
   private marketDetailInstalled(): boolean {
-    const index: number = this.marketDetailIndex();
-    return index >= 0 && this.marketInstalled(this.marketPacks[index]);
+    return this.installedMarketPack() !== undefined;
   }
 
   private marketDetailMeta(): string {
-    const index: number = this.marketDetailIndex();
-    if (index < 0) return '';
-    const pack: MarketplacePack = this.marketPacks[index];
-    return (pack.authorLogin || '社区') + ' · ' + (pack.downloadCount ?? 0).toString() + ' 次下载 · ' +
-      (pack.likeCount ?? 0).toString() + ' 赞';
+    const pack: MarketplacePack | undefined = this.selectedMarketSummary();
+    if (pack === undefined) return '';
+    return (pack.authorLogin || '社区') + ' · 下载 ' + (pack.downloadCount ?? 0).toString() + ' · 喜欢 ' +
+      (pack.likeCount ?? 0).toString();
   }
 
   private selectMarketPack(id: string): void {
     if (this.busy) return;
     this.marketSelectedId = id;
+    this.marketSelectedPack = this.marketPacks.find((pack: MarketplacePack) => pack.id === id);
+    if (this.marketSearchExpanded) this.getUIContext().getFocusController().clearFocus();
     this.marketView = 'detail';
     this.loadMarketDetail(id);
   }
@@ -2174,7 +2178,7 @@ export struct StylePage {
   }
 
   private installedMarketPack(): StylePack | undefined {
-    const remote: MarketplacePack | undefined = this.marketPacks.find((pack: MarketplacePack) => pack.id === this.marketSelectedId);
+    const remote: MarketplacePack | undefined = this.selectedMarketSummary();
     if (remote === undefined) return undefined;
     return this.packs.find((local: StylePack) => StyleEditing.installed(remote, [local]));
   }
@@ -2237,7 +2241,8 @@ export struct StylePage {
 
   private async install(id: string): Promise<void> {
     if (id.length === 0 || this.busy) return;
-    const pack: MarketplacePack | undefined = this.marketPacks.find((item: MarketplacePack) => item.id === id);
+    const pack: MarketplacePack | undefined = this.marketSelectedId === id ? this.selectedMarketSummary()
+      : this.marketPacks.find((item: MarketplacePack) => item.id === id);
     if (pack === undefined || this.marketInstalled(pack)) return;
     this.busy = true;
     try {

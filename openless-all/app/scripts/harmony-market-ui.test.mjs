@@ -25,7 +25,10 @@ function harness(overrides = {}) {
     marketplaceAuthStatus: async () => ({ signedIn: false }),
     marketplace: async (query, sort, limit) => { calls.push(['list', query, sort, limit]); return backend.remote.slice(0, limit); },
     marketplaceDetail: async (id) => { calls.push(['detail', id]); return { ...remote(id), prompt: '真实完整提示词', state: 'published' }; },
-    stylePacks: async () => backend.local,
+    stylePacks: async () => structuredClone(backend.local),
+    activateStylePack: async (id) => { calls.push(['activate', id]); backend.active = id; },
+    setStylePackEnabled: async (id, enabled) => { calls.push(['enable', id, enabled]); backend.local.find((pack) => pack.id === id).enabled = enabled; },
+    copyText: async (text) => calls.push(['copy', text]),
     settings: async () => ({ preferences: { activeStylePackId: backend.active } }),
     installMarketplacePack: async (id) => { calls.push(['install', id]); backend.local = [{ id: 'installed-' + id, enabled: true, originPackId: id, originAuthorLogin: 'author' }]; },
     ...overrides,
@@ -40,6 +43,7 @@ function harness(overrides = {}) {
     clearTimeout: (id) => timers.delete(id),
   });
   const page = new StylePage(); page.viewActive = true; page.segment = 1;
+  page.getUIContext = () => ({ getFocusController: () => ({ clearFocus: () => calls.push(['clearFocus']) }) });
   return { page, backend, calls, timers };
 }
 
@@ -47,8 +51,8 @@ test('market native layout matches compact rows, bottom search and isolated sort
   const root = source.slice(source.indexOf('  marketRoot()'), source.indexOf('  filterRow()' , source.indexOf('  marketRoot()')));
   assert.match(root, /Refresh\(\{ refreshing: \$\$this\.marketRefreshing/);
   assert.match(root, /onRefreshing\(\(\) => this\.reloadMarket\(\)\)/);
-  assert.ok(root.indexOf('this.marketListBody()') < root.indexOf('PinnedSearchBar('));
-  assert.match(root, /placeholder: '搜索风格市场…'/);
+  assert.ok(root.indexOf('this.marketListBody()') < root.indexOf('MarketSearchBar('));
+  assert.match(read('components/library/MarketSearchBar.ets'), /placeholder: '搜索风格市场…'/);
   assert.match(root, /加载更多/);
   assert.match(root, /onClick\(\(\) => Nav\.back\(\)\)/);
   assert.match(read('components/AppShell.ets'), /Nav\.isSecondary\(this\.route\) && this\.route !== Nav\.MARKET/, 'market owns its single inline back toolbar');
@@ -63,6 +67,76 @@ test('market native layout matches compact rows, bottom search and isolated sort
   assert.match(stylesRoot, /app\.media\.style_edit/);
   assert.match(stylesRoot, /app\.media\.style_import/);
   assert.match(read('components/library/InstalledStyleCard.ets'), /app\.media\.style_sparkles/);
+});
+
+test('expanded search keeps distinct clear/close actions; close clears the query and dismisses focus', () => {
+  const h = harness(); h.page.marketQuery = '学术'; h.page.marketSearchExpanded = true;
+  h.page.closeMarketSearch();
+  assert.equal(h.page.marketQuery, ''); assert.equal(h.page.marketSearchExpanded, false);
+  assert.equal(h.calls.at(-1)[0], 'clearFocus');
+  assert.equal(h.timers.size, 1, 'close schedules the normal debounced unfiltered request');
+  const component = read('components/library/MarketSearchBar.ets');
+  assert.match(component, /if \(this\.expanded\)/);
+  assert.match(component, /id\('market-search-close'\)\.width\(48\)\.height\(48\)/);
+  assert.match(component, /app\.media\.market_close/);
+  assert.match(component, /onClick\(\(\) => this\.onClose\(\)\)/);
+  assert.match(component, /if \(this\.value\.length > 0\)/);
+  assert.match(component, /onClick\(\(\) => this\.onInput\(''\)\)/);
+});
+
+test('market detail is a retained mobile page with summary/content cards and one full-width action', async () => {
+  const h = harness(); await h.page.reloadMarket();
+  const list = h.page.marketPacks; h.page.marketQuery = '工作';
+  h.page.selectMarketPack('0'); await tick();
+  assert.equal(h.page.marketView, 'detail'); assert.equal(h.page.sheetOpen, false);
+  assert.equal(h.page.marketQuery, '工作'); assert.equal(h.page.marketPacks, list);
+  h.page.openMarketContent(1); assert.equal(h.page.marketView, 'content');
+  const detail = source.slice(source.indexOf('  marketDetailBody()'), source.indexOf('  marketDetailHeader('));
+  assert.match(detail, /Surface\(/); assert.match(detail, /Group\(\)/);
+  assert.match(detail, /title: '语音提示词'/); assert.match(detail, /title: '使用示例'/);
+  assert.match(detail, /market-detail-primary/); assert.match(detail, /height\(48\)/);
+  assert.doesNotMatch(detail, /TonalButton|marketLiked|marketDetailData\.prompt/, 'no desktop prompt dump or side-action toolbar');
+});
+
+test('primary action transitions only after Core: install → use → current; repeated current use is inert', async () => {
+  const h = harness(); await h.page.reloadMarket(); h.page.selectMarketPack('0'); await tick();
+  assert.equal(h.page.marketPrimaryLabel(), '下载并安装');
+  await h.page.marketPrimaryAction(); assert.equal(h.page.marketPrimaryLabel(), '使用此风格');
+  await h.page.marketPrimaryAction(); assert.equal(h.page.marketPrimaryLabel(), '当前使用');
+  await h.page.marketPrimaryAction();
+  assert.equal(h.calls.filter(([kind]) => kind === 'install').length, 1);
+  assert.equal(h.calls.filter(([kind]) => kind === 'activate').length, 1);
+  const failed = harness({ activateStylePack: async () => { throw new Error('not allowed'); } });
+  failed.backend.local = [{ id: 'local', enabled: false, originPackId: '0', originAuthorLogin: 'author' }];
+  await failed.page.reloadMarket(); await failed.page.reload(); failed.page.selectMarketPack('0'); await tick();
+  await failed.page.marketPrimaryAction();
+  assert.equal(failed.page.marketPrimaryLabel(), '使用此风格');
+  assert.equal(failed.page.active, ''); assert.match(failed.page.error, /not allowed/);
+});
+
+test('content copies real remote prompt/local examples only, and summary survives a late list replacement', async () => {
+  const h = harness(); await h.page.reloadMarket(); h.page.selectMarketPack('0'); await tick();
+  h.page.marketPacks = [remote('other')];
+  assert.equal(h.page.marketDetailName(), '风格0');
+  h.page.marketContentTab = 0; await h.page.copyMarketContent();
+  assert.deepEqual(h.calls.at(-1), ['copy', '真实完整提示词']);
+  h.page.marketContentTab = 1;
+  assert.equal(h.page.marketContentText(), '', 'unavailable remote examples are not fabricated');
+  const before = h.calls.length; await h.page.copyMarketContent(); assert.equal(h.calls.length, before);
+  h.backend.local = [{ id: 'local', enabled: true, originPackId: '0', originAuthorLogin: 'author',
+    examples: [{ title: '真实示例', input: '口述原文', output: '真实结果' }] }];
+  await h.page.reload(); await h.page.copyMarketContent();
+  assert.match(h.calls.at(-1)[1], /口述原文[\s\S]*真实结果/);
+});
+
+test('hardware back pops market content/detail/list one level without losing the originating route', () => {
+  const storage = new Map([['route', 'market'], ['marketView', 'content'], ['mobileReturn-market', 'vocab']]);
+  const { Nav } = compile(read('components/Nav.ets'), {
+    AppStorage: { get: (key) => storage.get(key) }, Store: { put: (key, value) => storage.set(key, value) },
+  });
+  Nav.back(); assert.equal(storage.get('marketView'), 'detail'); assert.equal(storage.get('route'), 'market');
+  Nav.back(); assert.equal(storage.get('marketView'), 'list'); assert.equal(storage.get('route'), 'market');
+  Nav.back(); assert.equal(storage.get('route'), 'vocab');
 });
 
 test('load more uses the real limit contract, resets on refresh and never invents offset/cursor', async () => {
