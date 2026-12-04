@@ -1,5 +1,14 @@
 # HarmonyOS mobile alignment — independent review handoff
 
+## Current follow-up: single sliding selection and staged vocabulary removal
+
+- Dock and vocabulary source filters now use the same native `SlidingSelection`: exactly one persistent bottom-layer capsule with a single shadow. Transparent equal-width buttons sit above it; only the capsule's translation animates. Old/new selected button backgrounds or shadows cannot overlap. Selection/offset is clamped to actual measured track width, including resize and invalid routes; reduced motion uses zero duration. This follows the final HTML `nav2-seg-thumb` model without any Web runtime.
+- Source segments are equal-width slots rather than independently sized selected chip surfaces. Text/icon/accessibility state still follows the actual selected source, while the one background moves under the controls.
+- Single delete, selected delete and clear await Core confirmation, then retain the exact same row IDs through **160ms opacity fade → 340ms height collapse → zero-height prune**. Rows below move up as the real layout height contracts. Removed the previous horizontal/scale exit effect, avoided whole-list refetch, and keep mutation busy gates until animation completion. Empty confirmed sets and destroyed pages complete safely; failure/unconfirmed IDs remain for retry. Reduced motion applies confirmed state directly.
+- New `harmony-sliding-selection.test.mjs` verifies one thumb/shadow per control, transparent nonanimated button layers, geometry at multiple widths/rapid selections, stable IDs through both phases, zero-height pruning and lifecycle cancellation. Existing partial-failure, confirmation, security, runtime-modifier and IME contracts remain.
+- Validation: **104/104 Harmony tests passed**, official full-source lint **0 errors / 98 warnings**, IPC audit and whitespace checks passed. Staging native build completed successfully with the existing staging-only SDK alignment. No AttributeModifier animation calls or protected IME geometry/gesture changes were introduced.
+
+
 ## P0 follow-up: device startup crash after 97e27dbe
 
 **Evidence, not inference:** the faultlogger directory is permission denied on this production tablet. Retrieved the actual reports through `hidumper -s 1201 -a "-p Faultlogger -f jscrash-openless.hm.com-20020429-20261204090312"` and the matching `...090310` report. Device: HUAWEI MatePad Pro, XYAO-W00 7.0.0.111(SP16C00E111R1P2), app 2.0.4 / 152. Both report:
