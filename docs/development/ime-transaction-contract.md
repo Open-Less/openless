@@ -12,6 +12,8 @@
 
 第五批 M1 见 [长句诊断、拒绝记忆与可解释重排](ime-core-phase-five-m1.md)：`ime_eval_harness` 只读取候选列表做归因评测；`ime_reranker` 只重排候选文本，不产生写入授权，也不能绕过这里的确认与恢复协议。
 
+第六批见 [M1 重排与拒绝记忆接入单写者桥接](ime-core-phase-six-m1-bridge.md)：`reserve_rerank` / `rerank_scores` 只返回排序建议；拒绝记忆仅在 raw Applied ack 后自动提交，Unknown / NotApplied / 私密字段不写入。
+
 本后端**仅用于 Android 和鸿蒙，不用于 iOS 或桌面**。本批提供可直接嵌入这两个宿主的 Rust 契约与确定性测试，**不改变现有 Android / 鸿蒙写入链路**，不宣称两端已接线。宿主适配器必须履行下列约束；Core 不能证明操作系统目标身份、跨进程写入原子性或持久化合规性。迁移现有链路时应让同一输入会话只有这一个提交仲裁器，不能同时运行旧的自动粘贴兜底。
 
 ## 1. 身份与偏移

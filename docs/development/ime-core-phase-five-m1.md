@@ -207,11 +207,11 @@ git diff --check
 - 拒绝 capture 的显式条件、Busy / Stale / NotExplicit / PrivacyDenied、Applied 后单次提交、重复 ack 拒绝、指纹清除与 512 上限；
 - 被拒候选永不高于非拒绝 raw，干净输入与专名零回归。
 
-**诚实边界**：合成夹具上的 75% Top-1 不是产品准确率；它只证明重排器能在给定候选上改善排序并正确归因。真实效果必须用脱敏真实语料、真实候选生成器、真机按键 / ASR 事件重新评测；本批不能作为“接入语法模型后必然提升”的证明。
+**诚实边界**：合成夹具上的 85.7% Top-1 不是产品准确率；它只证明重排器能在给定候选上改善排序并正确归因。真实效果必须用脱敏真实语料、真实候选生成器、真机按键 / ASR 事件重新评测；本批不能作为“接入语法模型后必然提升”的证明。
 
 ## 6. 下一步
 
-1. 在单写者 Bridge 中接线 rerank 命令、opaque rejection capture 与 raw Applied 自动提交；增加 JSON 往返与旧夹具兼容测试。
+1. 已在 [第六批](ime-core-phase-six-m1-bridge.md) 接入单写者 Bridge 的 rerank 票据、external scores 回送、rejection capture 与 raw Applied 自动提交；JSON 往返与旧夹具兼容测试已加入。
 2. 接入真实候选生成器后重跑同一 tier 划分，单独报告 Recall Miss（生成器问题）与 Rank Miss（排序问题）。
 3. 以离线固定权重接入 octagram / 轻量 LM scorer，比较 `Weighted v1`、`+LM` 的 Top-1/3/6、MRR、干净 / 专名错误率与延迟 / 内存预算；模型运行在外部执行域。
 4. 两端真机只保留一条宿主写入链路；拒绝记忆、学习、rerank 均不绕过第四批的准入与 Unknown 恢复协议。iOS 不接入。

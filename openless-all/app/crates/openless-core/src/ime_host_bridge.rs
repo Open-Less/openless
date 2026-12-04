@@ -1,8 +1,8 @@
 //! Single-writer Android JNI / HarmonyOS N-API controller. No native binding or runtime here.
 //! Only HostExecutor can execute writes; wire events never contain executable write actions.
 use crate::{
-    ime_asr as asr, ime_learning as learning, ime_mixed::MixedInput, ime_touch_tolerance as touch,
-    ime_transaction as tx,
+    ime_asr as asr, ime_learning as learning, ime_mixed::MixedInput, ime_reranker as rerank,
+    ime_touch_tolerance as touch, ime_transaction as tx,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
@@ -143,6 +143,29 @@ pub struct Edit {
     pub segment: u32,
     pub text: String,
 }
+/// Explicit generator facts for reranking. New command only; old PublishCandidates is unchanged.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RerankCandidateWire {
+    pub id: Id,
+    pub text: String,
+    pub origin: rerank::Origin,
+    #[serde(default)]
+    pub raw_fidelity: bool,
+    #[serde(default)]
+    pub context_match: bool,
+    #[serde(default)]
+    pub lexicon_hit: bool,
+}
+#[derive(Serialize, Deserialize)]
+pub struct RankedWire {
+    pub id: Id,
+    pub text: String,
+    pub origin: rerank::Origin,
+    pub score: i64,
+    pub rejected: bool,
+    pub features: Vec<rerank::FeatureContribution>,
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Envelope {
@@ -192,6 +215,30 @@ pub enum Command {
         max_branches: u16,
         max_candidates: u8,
     },
+    /// One-shot rerank ticket. External model work MUST run outside the actor; scores return
+    /// later through `rerank_scores`. Omitting scores runs only the deterministic baseline.
+    ReserveRerank {
+        input: String,
+        candidates: Vec<RerankCandidateWire>,
+        #[serde(default)]
+        context: Option<String>,
+    },
+    RerankScores {
+        ticket: Id,
+        #[serde(default)]
+        scores: Option<Vec<i32>>,
+    },
+    /// Capture only when the displayed preferred candidate is a non-raw correction and the
+    /// user explicitly chose raw (ID 0). It is committed automatically after the raw Applied ack.
+    CaptureRejection {
+        revision: Id,
+        chosen: Id,
+    },
+    ForgetRejection {
+        input: String,
+        correction: String,
+    },
+    ClearRejections,
     Press {
         revision: Id,
         candidate: Option<Id>,
@@ -289,6 +336,18 @@ impl From<tx::Error> for Error {
         }
     }
 }
+impl From<rerank::Error> for Error {
+    fn from(e: rerank::Error) -> Self {
+        match e {
+            rerank::Error::PrivacyDenied => Self::PrivacyDenied,
+            rerank::Error::Busy => Self::Busy,
+            rerank::Error::StaleScope => Self::StaleScope,
+            rerank::Error::Limit => Self::Limit,
+            rerank::Error::CounterExhausted => Self::CounterExhausted,
+            _ => Self::InvalidInput,
+        }
+    }
+}
 #[derive(Serialize, Deserialize)]
 pub struct Snapshot {
     pub revision: Id,
@@ -353,6 +412,28 @@ pub enum Event {
     LearningExport {
         json: String,
     },
+    RerankQueued {
+        ticket: Id,
+        scope: Scope,
+        external_allowed: bool,
+    },
+    RerankReady {
+        ticket: Id,
+        ranked: Vec<RankedWire>,
+        external: rerank::ExternalStatus,
+        raw_preserved: bool,
+    },
+    RejectionCaptured,
+    RejectionRecorded {
+        count: u32,
+    },
+    RejectionRejected {
+        code: Error,
+    },
+    RejectionForgotten {
+        removed: bool,
+    },
+    RejectionsCleared,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Response {
@@ -406,6 +487,12 @@ struct Speech {
     queued: Option<asr::AsrAttempt>,
     dispatched: Option<asr::AttemptToken>,
 }
+struct RerankTicket {
+    scope: tx::Scope,
+    input: String,
+    context: Option<String>,
+    candidates: Vec<rerank::RerankCandidate>,
+}
 /// A synchronous actor reducer: sole mutable owner, no public transaction/learning/ASR escape
 /// hatches, no runtime, locks or host tasks. JNI/N-API must queue all calls on ONE actor/thread.
 /// request IDs must increase across all producers; the actor-facing transport assigns them.
@@ -419,7 +506,11 @@ struct Controller {
     presses: BTreeMap<Id, tx::PressLock>,
     speech: Option<Speech>,
     pending_learning: Option<learning::Semantics>,
-    active_write_scope: Option<tx::Scope>,
+    active_write: Option<(tx::Scope, tx::CandidateId)>,
+    rejection: rerank::RejectionMemory,
+    pending_rejection: Option<rerank::RejectionCapture>,
+    rerank_tickets: BTreeMap<Id, RerankTicket>,
+    rerank_weights: rerank::Weights,
     next_handle: u64,
     last_request: u64,
 }
@@ -479,7 +570,11 @@ impl Controller {
             presses: BTreeMap::new(),
             speech: None,
             pending_learning: None,
-            active_write_scope: None,
+            active_write: None,
+            rejection: rerank::RejectionMemory::new(dataset).map_err(|_| Error::InvalidInput)?,
+            pending_rejection: None,
+            rerank_tickets: BTreeMap::new(),
+            rerank_weights: rerank::Weights::default(),
             next_handle: 0,
             last_request: 0,
         })
@@ -559,6 +654,8 @@ impl Controller {
     fn expire(&mut self, host: &mut impl HostExecutor) {
         self.tickets.clear();
         self.presses.clear();
+        self.rerank_tickets.clear();
+        self.pending_rejection = None;
         self.cancel_speech(host);
         self.pending_learning = None;
     }
@@ -659,6 +756,8 @@ impl Controller {
                 }
             }
             Command::ReserveCandidates { source } => {
+                self.pending_rejection = None;
+                self.rerank_tickets.clear();
                 if self.tickets.len() == Self::MAX_HANDLES {
                     return Err(Error::Limit);
                 }
@@ -676,6 +775,8 @@ impl Controller {
                 candidates,
                 raw_preferred,
             } => {
+                self.pending_rejection = None;
+                self.rerank_tickets.clear();
                 let request = self.tickets.remove(&ticket).ok_or(Error::StaleHandle)?;
                 if candidates.len() > 32 {
                     return Err(Error::Limit);
@@ -712,6 +813,8 @@ impl Controller {
                 consume_end,
                 edits,
             } => {
+                self.pending_rejection = None;
+                self.rerank_tickets.clear();
                 let request = self.tickets.remove(&ticket).ok_or(Error::StaleHandle)?;
                 if edits.len() > 4096 {
                     return Err(Error::Limit);
@@ -740,6 +843,8 @@ impl Controller {
                 max_branches,
                 max_candidates,
             } => {
+                self.pending_rejection = None;
+                self.rerank_tickets.clear();
                 if lexicon.len() > 2048 {
                     return Err(Error::Limit);
                 }
@@ -769,6 +874,197 @@ impl Controller {
                 result
                     .publish(&mut self.transaction, request, tx::CandidateId(1))
                     .map_err(|_| Error::InvalidState)?;
+            }
+            Command::ReserveRerank {
+                input,
+                candidates,
+                context,
+            } => {
+                self.pending_rejection = None;
+                if matches!(
+                    self.transaction.phase(),
+                    tx::Phase::PendingCommit
+                        | tx::Phase::HostWrite
+                        | tx::Phase::Retryable
+                        | tx::Phase::OutcomeUnknown
+                ) {
+                    return Err(Error::Busy);
+                }
+                if input.is_empty()
+                    || input.chars().take(4097).count() > 4096
+                    || candidates.is_empty()
+                    || candidates.len() > 32
+                {
+                    return Err(Error::InvalidInput);
+                }
+                if let Some(context) = &context {
+                    if !short_text(context, 128) {
+                        return Err(Error::Limit);
+                    }
+                    if !self.transaction.policy().permits(tx::DataUse::Context) {
+                        return Err(Error::PrivacyDenied);
+                    }
+                }
+                let raw = self
+                    .transaction
+                    .snapshot()
+                    .ok_or(Error::StaleScope)?
+                    .raw()
+                    .text();
+                if raw != input {
+                    return Err(Error::StaleScope);
+                }
+                let mut list = Vec::with_capacity(candidates.len());
+                let mut raw_count = 0usize;
+                for candidate in candidates {
+                    if !short_text(&candidate.text, 4096) || candidate.text.is_empty() {
+                        return Err(Error::InvalidInput);
+                    }
+                    if candidate.origin == rerank::Origin::Raw {
+                        raw_count += 1;
+                        if candidate.id.0 != 0 || candidate.text != input {
+                            return Err(Error::InvalidInput);
+                        }
+                    }
+                    list.push(
+                        rerank::RerankCandidate::new(
+                            candidate.id.0,
+                            candidate.text,
+                            candidate.origin,
+                        )
+                        .with_flags(
+                            candidate.raw_fidelity,
+                            candidate.context_match,
+                            candidate.lexicon_hit,
+                        ),
+                    );
+                }
+                if raw_count != 1 {
+                    return Err(Error::InvalidInput);
+                }
+                if self.rerank_tickets.len() == Self::MAX_HANDLES {
+                    return Err(Error::Limit);
+                }
+                // Structural validation only; use restricted signals so no personal or
+                // context lookup is read at reservation time.
+                let request = rerank::RerankRequest {
+                    input: &input,
+                    candidates: &list,
+                    signals: &rerank::Signals::restricted(self.transaction.policy()),
+                };
+                rerank::WeightedReranker::new(self.rerank_weights)?
+                    .rerank_with_scores(&request, None)?;
+                let ticket = self.handle_id()?;
+                let external_allowed = self.transaction.policy().field == tx::FieldKind::Normal;
+                self.rerank_tickets.insert(
+                    ticket,
+                    RerankTicket {
+                        scope: self.transaction.scope(),
+                        input,
+                        context,
+                        candidates: list,
+                    },
+                );
+                events.push(Event::RerankQueued {
+                    ticket,
+                    scope: self.transaction.scope().into(),
+                    external_allowed,
+                });
+            }
+            Command::RerankScores { ticket, scores } => {
+                self.pending_rejection = None;
+                if matches!(
+                    self.transaction.phase(),
+                    tx::Phase::PendingCommit
+                        | tx::Phase::HostWrite
+                        | tx::Phase::Retryable
+                        | tx::Phase::OutcomeUnknown
+                ) {
+                    return Err(Error::Busy);
+                }
+                let ticket_data = self
+                    .rerank_tickets
+                    .remove(&ticket)
+                    .ok_or(Error::StaleHandle)?;
+                if let Some(scores) = &scores {
+                    if scores.is_empty() || scores.len() > 32 {
+                        return Err(Error::Limit);
+                    }
+                }
+                if ticket_data.scope != self.transaction.scope()
+                    || self.transaction.snapshot().is_none()
+                    || self
+                        .transaction
+                        .snapshot()
+                        .is_none_or(|snapshot| snapshot.raw().text() != ticket_data.input)
+                {
+                    return Err(Error::StaleScope);
+                }
+                let policy = self.transaction.policy();
+                let context = if policy.permits(tx::DataUse::Context) {
+                    ticket_data.context.as_deref()
+                } else {
+                    None
+                };
+                let signals = rerank::Signals::new(
+                    policy,
+                    context,
+                    Some(&self.learning as &dyn rerank::FrequencyLookup),
+                    Some(&self.rejection as &dyn rerank::RejectionLookup),
+                );
+                let request = rerank::RerankRequest {
+                    input: &ticket_data.input,
+                    candidates: &ticket_data.candidates,
+                    signals: &signals,
+                };
+                let output = rerank::WeightedReranker::new(self.rerank_weights)?
+                    .rerank_with_scores(&request, scores.as_deref())?;
+                let ranked = output
+                    .ranked
+                    .into_iter()
+                    .map(|candidate| RankedWire {
+                        id: Id(candidate.id),
+                        text: candidate.text,
+                        origin: candidate.origin,
+                        score: candidate.score,
+                        rejected: candidate.explanation.rejected,
+                        features: candidate.explanation.features,
+                    })
+                    .collect();
+                events.push(Event::RerankReady {
+                    ticket,
+                    ranked,
+                    external: output.external,
+                    raw_preserved: output.raw_preserved,
+                });
+            }
+            Command::CaptureRejection { revision, chosen } => {
+                if !self.transaction.policy().permits(tx::DataUse::Learning) {
+                    return Err(Error::PrivacyDenied);
+                }
+                let capture = self.rejection.capture(
+                    &self.transaction,
+                    revision.0,
+                    tx::CandidateId(chosen.0),
+                )?;
+                self.pending_rejection = Some(capture);
+                events.push(Event::RejectionCaptured);
+            }
+            Command::ForgetRejection { input, correction } => {
+                if !self.transaction.policy().permits(tx::DataUse::Learning) {
+                    return Err(Error::PrivacyDenied);
+                }
+                if !short_text(&input, 4096) || !short_text(&correction, 4096) {
+                    return Err(Error::Limit);
+                }
+                let removed = self.rejection.forget(&input, &correction);
+                self.pending_rejection = None;
+                events.push(Event::RejectionForgotten { removed });
+            }
+            Command::ClearRejections => {
+                self.rejection.clear_all();
+                self.pending_rejection = None;
+                events.push(Event::RejectionsCleared);
             }
             Command::Press {
                 revision,
@@ -813,7 +1109,7 @@ impl Controller {
                 self.expire(host);
                 self.composition.clear();
                 self.editor = None;
-                self.active_write_scope = None;
+                self.active_write = None;
                 events.push(Event::ReadBackRequired);
             }
             Command::BeginAsr {
@@ -1067,8 +1363,8 @@ impl Controller {
             }),
             tx::Dispatch::Write(write) => {
                 self.pending_learning = intent;
-                self.active_write_scope = Some(write.scope);
                 let token = write.token;
+                self.active_write = Some((write.scope, write.candidate_id));
                 events.push(Event::WriteDispatched {
                     token: token.into(),
                 });
@@ -1086,13 +1382,22 @@ impl Controller {
         host: &mut impl HostExecutor,
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
-        let same_editor = self.active_write_scope.is_some_and(|s| {
-            s.session_id == self.transaction.scope().session_id
-                && s.editor_generation == self.transaction.scope().editor_generation
+        let active = self.active_write;
+        let same_editor = active.is_some_and(|(scope, _)| {
+            scope.session_id == self.transaction.scope().session_id
+                && scope.editor_generation == self.transaction.scope().editor_generation
         });
-        let consumed = self.transaction.ack(token, outcome)?;
+        let was_raw = active.is_some_and(|(_, candidate)| candidate == tx::CandidateId(0));
+        let consumed = match self.transaction.ack(token, outcome) {
+            Ok(consumed) => consumed,
+            Err(error) => {
+                // A stale/duplicate ack must not leave a capture that a later raw ack claims.
+                self.pending_rejection = None;
+                return Err(error.into());
+            }
+        };
         if outcome != tx::WriteResult::OutcomeUnknown {
-            self.active_write_scope = None;
+            self.active_write = None;
         }
         if let Some(sample) = self.transaction.take_learning() {
             if let Some(intent) = self.pending_learning.take() {
@@ -1104,6 +1409,18 @@ impl Controller {
         }
         if outcome != tx::WriteResult::NotApplied {
             self.pending_learning = None;
+        }
+        // Rejections are personal signals, so they are committed only for a confirmed raw write
+        // in the same editor. Timeout / NotApplied / focus switch always discards the capture.
+        if outcome == tx::WriteResult::Applied && same_editor && was_raw {
+            if let Some(capture) = self.pending_rejection.take() {
+                match self.rejection.commit(capture, &self.transaction) {
+                    Ok(count) => events.push(Event::RejectionRecorded { count }),
+                    Err(e) => events.push(Event::RejectionRejected { code: e.into() }),
+                }
+            }
+        } else {
+            self.pending_rejection = None;
         }
         if let Some(range) = &consumed {
             self.composition = self.composition.chars().skip(range.end).collect();

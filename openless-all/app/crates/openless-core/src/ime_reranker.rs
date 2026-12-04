@@ -61,6 +61,18 @@ impl RerankCandidate {
         self.context_match = true;
         self
     }
+    /// Wire bridge constructor; validation still rejects raw_fidelity on non-Raw candidates.
+    pub fn with_flags(
+        mut self,
+        raw_fidelity: bool,
+        context_match: bool,
+        lexicon_hit: bool,
+    ) -> Self {
+        self.raw_fidelity = raw_fidelity;
+        self.context_match = context_match;
+        self.lexicon_hit = lexicon_hit;
+        self
+    }
 }
 
 pub trait FrequencyLookup {
@@ -124,7 +136,7 @@ pub enum Feature {
     Rejection,
     ExternalModel,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeatureContribution {
     pub feature: Feature,
     /// Input magnitude before weighting (bounded and deterministic).
@@ -145,7 +157,8 @@ pub struct RankedCandidate {
     pub score: i64,
     pub explanation: Explanation,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ExternalStatus {
     NotConfigured,
     Applied,
@@ -300,17 +313,8 @@ impl CandidateReranker for WeightedReranker {
         "weighted-v1"
     }
     fn rerank(&self, request: &RerankRequest<'_>) -> Result<RerankOutput, Error> {
-        validate(request)?;
-        let w = self.weights;
-        let input_len = request.input.chars().take(4097).count();
-        if input_len > 4096 {
-            return Err(Error::InputTooLong);
-        }
-        if input_len == 0 {
-            return Err(Error::InvalidCandidates);
-        }
-        let mut external_scores = None;
         let mut status = ExternalStatus::NotConfigured;
+        let mut external_scores = None;
         if let Some(scorer) = &self.external {
             if !request.signals.allows_external_model() {
                 status = ExternalStatus::SkippedPrivacy;
@@ -337,6 +341,46 @@ impl CandidateReranker for WeightedReranker {
                     _ => status = ExternalStatus::ContractRejected,
                 }
             }
+        }
+        let mut output = self.rerank_inner(request, external_scores.as_deref())?;
+        output.external = status;
+        Ok(output)
+    }
+}
+impl WeightedReranker {
+    /// Ticket-return path for an async external scorer. The caller supplies a score for every
+    /// candidate, or `None` for the deterministic baseline. Scores are never used for restricted
+    /// fields; invalid length/range fails closed without a partial ranking.
+    pub fn rerank_with_scores(
+        &self,
+        request: &RerankRequest<'_>,
+        external_scores: Option<&[i32]>,
+    ) -> Result<RerankOutput, Error> {
+        if external_scores.is_some() && !request.signals.allows_external_model() {
+            return Err(Error::PrivacyDenied);
+        }
+        if let Some(scores) = external_scores {
+            if scores.len() != request.candidates.len()
+                || !scores.iter().all(|s| (-100..=100).contains(s))
+            {
+                return Err(Error::ExternalContract);
+            }
+        }
+        self.rerank_inner(request, external_scores)
+    }
+    fn rerank_inner(
+        &self,
+        request: &RerankRequest<'_>,
+        external_scores: Option<&[i32]>,
+    ) -> Result<RerankOutput, Error> {
+        validate(request)?;
+        let w = self.weights;
+        let input_len = request.input.chars().take(4097).count();
+        if input_len > 4096 {
+            return Err(Error::InputTooLong);
+        }
+        if input_len == 0 {
+            return Err(Error::InvalidCandidates);
         }
         let mut ranked: Vec<RankedCandidate> = request
             .candidates
@@ -402,7 +446,7 @@ impl CandidateReranker for WeightedReranker {
                 if rejections > 0 {
                     push(Feature::Rejection, -1, w.rejection_penalty);
                 }
-                if let Some(scores) = &external_scores {
+                if let Some(scores) = external_scores {
                     push(Feature::ExternalModel, scores[original_index], w.external);
                 }
                 let total = features
@@ -434,7 +478,11 @@ impl CandidateReranker for WeightedReranker {
         });
         Ok(RerankOutput {
             ranked,
-            external: status,
+            external: if external_scores.is_some() {
+                ExternalStatus::Applied
+            } else {
+                ExternalStatus::NotConfigured
+            },
             raw_preserved: true,
         })
     }

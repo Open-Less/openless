@@ -1182,3 +1182,413 @@ fn deterministic_1000_cross_platform_fault_sequences_have_zero_hard_violations()
     assert_eq!(writes, 600);
     assert_eq!(unknown_learning, 0);
 }
+
+// ---------------------------------------------------------------------------------------------
+// M1 integration: rerank tickets and rejection memory through the same wire actor.
+
+use crate::ime_reranker as rerank;
+
+fn wire_candidate(id: u64, text: &str, origin: rerank::Origin) -> RerankCandidateWire {
+    RerankCandidateWire {
+        id: Id(id),
+        text: text.into(),
+        origin,
+        raw_fidelity: false,
+        context_match: false,
+        lexicon_hit: false,
+    }
+}
+fn reserve_rerank_with_response(
+    d: &mut Driver,
+    candidates: Vec<RerankCandidateWire>,
+) -> (Id, Response) {
+    let input = d
+        .bridge
+        .controller
+        .transaction
+        .snapshot()
+        .unwrap()
+        .raw()
+        .text()
+        .to_owned();
+    let response = d.send(Command::ReserveRerank {
+        input,
+        candidates,
+        context: None,
+    });
+    ok(&response);
+    let ticket = response
+        .events
+        .iter()
+        .find_map(|e| match e {
+            Event::RerankQueued { ticket, .. } => Some(*ticket),
+            _ => None,
+        })
+        .unwrap();
+    (ticket, response)
+}
+fn reserve_rerank(d: &mut Driver, candidates: Vec<RerankCandidateWire>) -> Id {
+    reserve_rerank_with_response(d, candidates).0
+}
+fn rerank_ready(response: &Response) -> (&[RankedWire], rerank::ExternalStatus, bool) {
+    response
+        .events
+        .iter()
+        .find_map(|e| match e {
+            Event::RerankReady {
+                ranked,
+                external,
+                raw_preserved,
+                ..
+            } => Some((ranked.as_slice(), *external, *raw_preserved)),
+            _ => None,
+        })
+        .unwrap()
+}
+fn publish_correction_wire(d: &mut Driver, text: &str) {
+    let ticket = d.reserve(tx::CandidateSource::Local);
+    let response = d.send(Command::PublishCandidates {
+        ticket,
+        candidates: vec![Candidate {
+            id: Id(1),
+            text: text.into(),
+            consume_end: 5,
+        }],
+        raw_preferred: false,
+    });
+    ok(&response);
+}
+
+#[test]
+fn rerank_ticket_roundtrips_json_external_scores_and_is_one_shot() {
+    for platform in [Platform::Android, Platform::Harmony] {
+        let mut d = Driver::new(platform);
+        d.refresh("nihso");
+        let (ticket, queued) = reserve_rerank_with_response(
+            &mut d,
+            vec![
+                wire_candidate(0, "nihso", rerank::Origin::Raw),
+                wire_candidate(1, "你好", rerank::Origin::Local),
+                wire_candidate(2, "拟好", rerank::Origin::Touch),
+            ],
+        );
+        assert!(queued.events.iter().any(|e| matches!(
+            e,
+            Event::RerankQueued {
+                external_allowed: true,
+                ..
+            }
+        )));
+        let response = d.send(Command::RerankScores {
+            ticket,
+            scores: None,
+        });
+        ok(&response);
+        let (ranked, external, raw_preserved) = rerank_ready(&response);
+        assert!(raw_preserved);
+        assert_eq!(external, rerank::ExternalStatus::NotConfigured);
+        assert_eq!(ranked[0].text, "你好");
+        assert!(ranked.iter().any(|c| c.text == "nihso"));
+        assert!(!ranked.iter().any(|c| c
+            .features
+            .iter()
+            .any(|f| f.feature == rerank::Feature::ExternalModel)));
+        // The ticket is one-shot even for a second, identical command.
+        rejected(
+            &d.send(Command::RerankScores {
+                ticket,
+                scores: None,
+            }),
+            Error::StaleHandle,
+        );
+        let ticket = reserve_rerank(
+            &mut d,
+            vec![
+                wire_candidate(0, "nihso", rerank::Origin::Raw),
+                wire_candidate(1, "你好", rerank::Origin::Local),
+                wire_candidate(2, "拟好", rerank::Origin::Touch),
+            ],
+        );
+        let response = d.send(Command::RerankScores {
+            ticket,
+            scores: Some(vec![0, 100, 0]),
+        });
+        ok(&response);
+        let (ranked, external, _) = rerank_ready(&response);
+        assert_eq!(external, rerank::ExternalStatus::Applied);
+        assert_eq!(ranked[0].text, "你好");
+        assert!(ranked[0]
+            .features
+            .iter()
+            .any(|f| f.feature == rerank::Feature::ExternalModel && f.contribution == 100));
+        let ticket = reserve_rerank(
+            &mut d,
+            vec![
+                wire_candidate(0, "nihso", rerank::Origin::Raw),
+                wire_candidate(1, "你好", rerank::Origin::Local),
+            ],
+        );
+        rejected(
+            &d.send(Command::RerankScores {
+                ticket,
+                scores: Some(vec![0]),
+            }),
+            Error::InvalidInput,
+        );
+        assert_eq!(d.bridge.executor.writes, 0);
+        d.bridge.executor.assert_zero_violations();
+    }
+}
+
+#[test]
+fn raw_applied_ack_records_rejection_then_suppresses_correction_and_forget_restores_it() {
+    for platform in [Platform::Android, Platform::Harmony] {
+        let mut d = Driver::new(platform);
+        d.refresh("nihao");
+        publish_correction_wire(&mut d, "你号");
+        let revision = d.revision();
+        ok(&d.send(Command::CaptureRejection {
+            revision,
+            chosen: Id(0),
+        }));
+        let response = d.send(Command::LockAndCommit {
+            revision,
+            candidate: Some(Id(0)),
+            learning: None,
+        });
+        ok(&response);
+        assert!(response
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::RejectionRecorded { count: 1 })));
+        assert_eq!(d.bridge.controller.rejection.count("nihao", "你号"), 1);
+        assert_eq!(d.bridge.controller.rejection.pair_count(), 1);
+
+        d.refresh("nihao");
+        let ticket = reserve_rerank(
+            &mut d,
+            vec![
+                wire_candidate(0, "nihao", rerank::Origin::Raw),
+                wire_candidate(1, "你号", rerank::Origin::Learned),
+            ],
+        );
+        let response = d.send(Command::RerankScores {
+            ticket,
+            scores: None,
+        });
+        ok(&response);
+        let (ranked, _, _) = rerank_ready(&response);
+        assert_eq!(ranked[0].text, "nihao");
+        assert!(ranked.iter().find(|c| c.text == "你号").unwrap().rejected);
+
+        ok(&d.send(Command::ForgetRejection {
+            input: "nihao".into(),
+            correction: "你号".into(),
+        }));
+        d.refresh("nihao");
+        let ticket = reserve_rerank(
+            &mut d,
+            vec![
+                wire_candidate(0, "nihao", rerank::Origin::Raw),
+                wire_candidate(1, "你号", rerank::Origin::Learned),
+            ],
+        );
+        let response = d.send(Command::RerankScores {
+            ticket,
+            scores: None,
+        });
+        ok(&response);
+        let (ranked, _, _) = rerank_ready(&response);
+        assert_eq!(ranked[0].text, "你号");
+        assert_eq!(d.bridge.controller.rejection.pair_count(), 0);
+        assert_eq!(d.bridge.executor.writes, 1);
+        d.bridge.executor.assert_zero_violations();
+    }
+}
+
+#[test]
+fn unknown_raw_write_never_records_rejection_memory() {
+    for platform in [Platform::Android, Platform::Harmony] {
+        let mut d = Driver::new(platform);
+        d.refresh("nihao");
+        publish_correction_wire(&mut d, "你号");
+        let revision = d.revision();
+        ok(&d.send(Command::CaptureRejection {
+            revision,
+            chosen: Id(0),
+        }));
+        d.bridge.executor.fault = Fault::Unknown;
+        let response = d.send(Command::LockAndCommit {
+            revision,
+            candidate: Some(Id(0)),
+            learning: None,
+        });
+        ok(&response);
+        assert!(response.events.iter().any(|e| matches!(
+            e,
+            Event::Acked {
+                outcome: tx::WriteResult::OutcomeUnknown,
+                ..
+            }
+        )));
+        assert!(!response
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::RejectionRecorded { .. })));
+        assert_eq!(d.bridge.controller.rejection.pair_count(), 0);
+        assert_eq!(
+            d.bridge.controller.transaction.phase(),
+            tx::Phase::OutcomeUnknown
+        );
+        d.bridge.executor.assert_zero_violations();
+    }
+}
+
+#[test]
+fn private_fields_deny_rejection_capture_forget_and_external_rerank_scores() {
+    for platform in [Platform::Android, Platform::Harmony] {
+        let mut d = Driver::new(platform);
+        d.bridge.executor.switch(20, tx::FieldKind::Password);
+        d.enter();
+        d.refresh("secret");
+        let revision = d.revision();
+        rejected(
+            &d.send(Command::CaptureRejection {
+                revision,
+                chosen: Id(0),
+            }),
+            Error::PrivacyDenied,
+        );
+        rejected(
+            &d.send(Command::ForgetRejection {
+                input: "secret".into(),
+                correction: "泄密".into(),
+            }),
+            Error::PrivacyDenied,
+        );
+        ok(&d.send(Command::ClearRejections));
+        let (ticket, queued) = reserve_rerank_with_response(
+            &mut d,
+            vec![
+                wire_candidate(0, "secret", rerank::Origin::Raw),
+                wire_candidate(1, "秘密", rerank::Origin::Local),
+            ],
+        );
+        assert!(queued.events.iter().any(|e| matches!(
+            e,
+            Event::RerankQueued {
+                external_allowed: false,
+                ..
+            }
+        )));
+        let response = d.send(Command::RerankScores {
+            ticket,
+            scores: None,
+        });
+        ok(&response);
+        let ticket = reserve_rerank(
+            &mut d,
+            vec![
+                wire_candidate(0, "secret", rerank::Origin::Raw),
+                wire_candidate(1, "秘密", rerank::Origin::Local),
+            ],
+        );
+        rejected(
+            &d.send(Command::RerankScores {
+                ticket,
+                scores: Some(vec![0, 100]),
+            }),
+            Error::PrivacyDenied,
+        );
+        assert_eq!(d.bridge.controller.rejection.pair_count(), 0);
+        assert_eq!(d.bridge.executor.writes, 0);
+        d.bridge.executor.assert_zero_violations();
+    }
+}
+
+#[test]
+fn rerank_ticket_is_revoked_by_context_change_and_old_wire_frames_still_parse() {
+    let mut d = Driver::new(Platform::Android);
+    d.refresh("nihso");
+    let ticket = reserve_rerank(
+        &mut d,
+        vec![
+            wire_candidate(0, "nihso", rerank::Origin::Raw),
+            wire_candidate(1, "你好", rerank::Origin::Local),
+        ],
+    );
+    d.refresh("manual");
+    rejected(
+        &d.send(Command::RerankScores {
+            ticket,
+            scores: None,
+        }),
+        Error::StaleHandle,
+    );
+    // Fourth-batch frames have no M1 fields and still use the same envelope/commands.
+    let old = r#"{"version":1,"request":"100","command":{"command":"enter_editor","editor":"10","field":"normal","allow_learning":true,"target":"verified"}}"#;
+    let response: Response = serde_json::from_str(&d.bridge.handle_json(old)).unwrap();
+    assert!(!response
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::Rejected { .. })));
+    let old_candidate = r#"{"id":"1","text":"你好","consume_end":5}"#;
+    let parsed: Candidate = serde_json::from_str(old_candidate).unwrap();
+    assert_eq!(parsed.id, Id(1));
+    d.bridge.executor.assert_zero_violations();
+}
+
+#[test]
+fn private_rerank_does_not_read_existing_rejection_memory_or_accept_context() {
+    for platform in [Platform::Android, Platform::Harmony] {
+        let mut d = Driver::new(platform);
+        d.refresh("nihao");
+        publish_correction_wire(&mut d, "你号");
+        let revision = d.revision();
+        ok(&d.send(Command::CaptureRejection {
+            revision,
+            chosen: Id(0),
+        }));
+        ok(&d.send(Command::LockAndCommit {
+            revision,
+            candidate: Some(Id(0)),
+            learning: None,
+        }));
+        assert_eq!(d.bridge.controller.rejection.count("nihao", "你号"), 1);
+
+        d.bridge.executor.switch(20, tx::FieldKind::Password);
+        d.enter();
+        d.refresh("nihao");
+        let input = "nihao".to_owned();
+        rejected(
+            &d.send(Command::ReserveRerank {
+                input: input.clone(),
+                candidates: vec![
+                    wire_candidate(0, "nihao", rerank::Origin::Raw),
+                    wire_candidate(1, "你号", rerank::Origin::Learned),
+                ],
+                context: Some("前文".into()),
+            }),
+            Error::PrivacyDenied,
+        );
+        let ticket = reserve_rerank(
+            &mut d,
+            vec![
+                wire_candidate(0, "nihao", rerank::Origin::Raw),
+                wire_candidate(1, "你号", rerank::Origin::Learned),
+            ],
+        );
+        let response = d.send(Command::RerankScores {
+            ticket,
+            scores: None,
+        });
+        ok(&response);
+        let (ranked, _, _) = rerank_ready(&response);
+        assert_eq!(ranked[0].text, "你号");
+        assert!(!ranked[0].rejected);
+        assert!(!ranked.iter().any(|c| c.rejected));
+        assert_eq!(d.bridge.controller.rejection.count("nihao", "你号"), 1);
+        assert_eq!(d.bridge.executor.writes, 1);
+        d.bridge.executor.assert_zero_violations();
+    }
+}

@@ -195,4 +195,4 @@ rustfmt --edition 2021 --check crates/openless-core/src/ime_host_bridge.rs crate
 git diff --check
 ```
 
-后续 M1 已提供 [长句诊断、拒绝记忆与可解释重排](ime-core-phase-five-m1.md)；JNI / N-API actor-owned opaque bridge registry、原生 executor 的最终复核 / document revision / recovery latch、候选 worker 的当前许可门禁与 rerank / rejection wire 接线仍待实现。先跑 bridge 协议 roundtrip 与平台 fake-client，再接真机。必须关闭旧自动写入 / 粘贴兜底，避免两条写路径并存。iOS 不接入。
+后续 M1 已提供 [长句诊断、拒绝记忆与可解释重排](ime-core-phase-five-m1.md)，并已在 [第六批](ime-core-phase-six-m1-bridge.md) 接入本桥接；JNI / N-API actor-owned opaque bridge registry、原生 executor 的最终复核 / document revision / recovery latch、候选 worker 的当前许可门禁与真实持久化仍待实现。先跑 bridge 协议 roundtrip 与平台 fake-client，再接真机。必须关闭旧自动写入 / 粘贴兜底，避免两条写路径并存。iOS 不接入。
