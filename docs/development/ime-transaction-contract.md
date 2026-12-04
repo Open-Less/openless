@@ -8,6 +8,8 @@
 
 第三批见 [有限触点容错与可撤销学习](ime-core-phase-three.md)：旁路快照可使用 `publish_raw_preferred` 保持原文为键盘首选；`LearningSample` 身份字段只读，`ime_learning` 同步消费 confirmed ack 授权并管理语义事件 / 删除墓碑。
 
+第四批见 [单写者桥接 Actor 与 Fake-Host](ime-core-phase-four.md)：`ime_host_bridge` 独占上述状态与一个原生执行器，提供 versioned JSON / struct 命令与事件；运行态锁仍留在 Core，实际系统写入不通过 JSON 事件重放。
+
 本后端**仅用于 Android 和鸿蒙，不用于 iOS 或桌面**。本批提供可直接嵌入这两个宿主的 Rust 契约与确定性测试，**不改变现有 Android / 鸿蒙写入链路**，不宣称两端已接线。宿主适配器必须履行下列约束；Core 不能证明操作系统目标身份、跨进程写入原子性或持久化合规性。迁移现有链路时应让同一输入会话只有这一个提交仲裁器，不能同时运行旧的自动粘贴兜底。
 
 ## 1. 身份与偏移

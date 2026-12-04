@@ -129,4 +129,4 @@ git diff --check
 
 ## 4. 接线边界
 
-本批仍不改变 Android InputConnection 或鸿蒙 inputSession 的现有输入链路，也不自动替换其旧个人词库。下一步优先使用 fake-host 串行 actor 验证唯一提交路径、UI 原文首选、confirmed sample 同步落库、撤销 / 删除传播、ASR 取消与桥接 ID 精度，然后分别进行两端真机接线；不得并行保留第二条自动粘贴 / 输入兜底。iOS 不在范围内。
+本批仍不改变 Android InputConnection 或鸿蒙 inputSession 的现有输入链路，也不自动替换其旧个人词库。[第四批](ime-core-phase-four.md) 已提供单写者桥接 Actor 与 Fake-Host 套件，验证唯一提交路径、UI 原文首选、confirmed sample 消费、撤销 / 删除传播、ASR 取消与桥接 ID 精度；真实持久化和两端原生适配 / 真机接线仍待后续实现，不得并行保留第二条自动粘贴 / 输入兜底。iOS 不在范围内。

@@ -9,6 +9,7 @@
 //! inputSession operation replaces exactly the anchor, not an independent composing region.
 //! No text is logged; text-bearing types deliberately do not implement `Debug` or serialization.
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -26,7 +27,8 @@ pub struct Scope {
     pub context_revision: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FieldKind {
     Normal,
     Password,
@@ -67,14 +69,16 @@ pub struct ReplaceAnchor {
     pub end: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Target {
     /// Host can revalidate the editor identity and selection immediately before writing.
     Verified,
     Uncertain,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CandidateSource {
     Local,
     Cloud,
@@ -170,7 +174,8 @@ struct CursorContext {
     after: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Phase {
     Idle,
     PendingCommit,
@@ -193,7 +198,8 @@ pub enum Error {
     CounterExhausted,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WriteResult {
     Applied,
     /// Only use when the host guarantees that no mutation occurred.
@@ -213,7 +219,8 @@ pub struct WriteToken {
 /// ReadBack means actual document/selection was reread and local composition rebased;
 /// UserConfirmed means the user explicitly resolved the ambiguous result and local buffer.
 /// A timeout or a late callback alone is neither evidence nor proof of quiescence.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RecoveryEvidence {
     DrainedAndReadBack,
     DrainedAndUserConfirmed,

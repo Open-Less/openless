@@ -2,12 +2,14 @@
 //! This state machine never writes to an editor, retries a HostWrite, starts a task or uploads.
 //! Hosts serialize it with ImeTransaction, enforce cancellation and execute each attempt once.
 
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use crate::ime_transaction::{FieldKind, ImeTransaction, Phase as TxPhase, Scope};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Backend {
     Cloud,
     Local,
@@ -37,7 +39,8 @@ pub enum Error {
 
 /// Must be supplied from CURRENT user/network permission on each dispatch/completion.
 /// Restricted/unknown editors default to no speech; local-only speech requires explicit opt-in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Access {
     pub cloud_consent: bool,
     pub local_enabled: bool,
