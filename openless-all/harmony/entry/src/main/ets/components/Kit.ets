@@ -1,6 +1,6 @@
 import { KeyCode } from '@kit.InputKit';
 import { promptAction } from '@kit.ArkUI';
-import { cardShadow, Layout, Leading, Palette, Radius, Size, Space, Type } from '../common/Theme';
+import { cardShadow, Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import { symbolOf } from './Icons';
 
 /**
@@ -956,6 +956,48 @@ export interface CapsuleChip {
   tint: string;
 }
 
+/** One persistent bottom-layer thumb shared by Dock and source segmentation.
+ * Only this node moves/casts a shadow; buttons must remain transparent.
+ */
+@Component
+export struct SlidingSelection {
+  @Prop count: number = 1;
+  @Prop selected: number = 0;
+  @Prop heightVp: number = 44;
+  @Prop accent: boolean = false;
+  @StorageLink('reduceMotion') reduceMotion: boolean = false;
+  @State private trackWidth: number = 0;
+
+  private slotWidth(): number {
+    return this.trackWidth / Math.max(1, this.count);
+  }
+
+  private thumbOffset(): number {
+    return this.slotWidth() * Math.max(0, Math.min(this.count - 1, this.selected));
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Start }) {
+      Row()
+        .id('single-selection-thumb')
+        .width(this.slotWidth()).height(this.heightVp)
+        .backgroundColor(this.accent ? Palette.accentSoft() : Palette.card())
+        .borderRadius(Radius.pill).shadow(cardShadow())
+        .translate({ x: this.thumbOffset() })
+        .animation({ duration: this.reduceMotion ? 0 : Motion.dock, curve: Curve.Friction })
+        .visibility(this.selected >= 0 && this.selected < this.count ? Visibility.Visible : Visibility.Hidden)
+        .hitTestBehavior(HitTestMode.None)
+    }
+    .width('100%').height(this.heightVp)
+    .onAreaChange((_old: Area, area: Area) => {
+      const width: number = Number(area.width);
+      if (Number.isFinite(width) && width >= 0) this.trackWidth = width;
+    })
+    .hitTestBehavior(HitTestMode.None)
+    .accessibilityLevel('no-hide-descendants')
+  }
+}
+
 @Component
 export struct CapsuleTrack {
   @Prop chips: CapsuleChip[] = [];
@@ -970,46 +1012,31 @@ export struct CapsuleTrack {
   }
 
   build() {
-    Scroll() {
-      Row({ space: Space.xxs }) {
+    Stack({ alignContent: Alignment.Start }) {
+      SlidingSelection({ count: this.chips.length, selected: this.selected, heightVp: 40 })
+      Row() {
         ForEach(this.chips, (chip: CapsuleChip, index: number) => {
           Button({ type: ButtonType.Normal }) {
-            Row({ space: 6 }) {
+            Row({ space: Space.xxs }) {
               if (chip.symbol.length > 0) {
-                SymbolGlyph(symbolOf(chip.symbol))
-                  .fontSize(Size.iconSmall)
+                SymbolGlyph(symbolOf(chip.symbol)).fontSize(Type.caption)
                   .fontColor([this.ink(chip.tint)])
               }
-              Text(chip.label)
-                .fontSize(Type.body)
-                .lineHeight(Leading.body)
+              Text(chip.label).fontSize(14).fontColor(Palette.text1())
                 .fontWeight(index === this.selected ? FontWeight.Medium : FontWeight.Regular)
-                .fontColor(Palette.text1())
-                .maxLines(1)
-            }
-            .padding({ left: Space.md, right: Space.md, top: Space.sm, bottom: Space.sm })
-            .backgroundColor(index === this.selected ? Palette.card() : Color.Transparent)
-            .borderRadius(Radius.pill)
-            .shadow(index === this.selected
-              ? { radius: 4, color: Palette.line(), offsetY: 1 }
-              : undefined)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            }.width('100%').justifyContent(FlexAlign.Center)
           }
-          .padding(0)
-          .backgroundColor(Color.Transparent)
-          .hoverEffect(HoverEffect.Highlight)
-          .accessibilityText(chip.label)
-          .accessibilitySelected(index === this.selected)
+          .id('source-segment-' + index.toString())
+          .layoutWeight(1).height(40).padding(0)
+          .backgroundColor(Color.Transparent).borderRadius(Radius.pill)
+          .accessibilityText(chip.label).accessibilitySelected(index === this.selected)
           .onClick(() => this.onSelect(index))
         }, (chip: CapsuleChip) => 'chip-' + chip.label)
-      }
-      .padding(5)
+      }.width('100%')
     }
-    .scrollable(ScrollDirection.Horizontal)
-    .scrollBar(BarState.Off)
-    .align(Alignment.Start)
-    .width('100%')
-    .backgroundColor(Palette.control())
-    .borderRadius(Radius.pill)
+    .width('100%').padding(Space.xxs)
+    .backgroundColor(Palette.control()).borderRadius(Radius.pill)
   }
 }
 

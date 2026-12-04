@@ -79,7 +79,8 @@ assert.doesNotMatch(
   'ForEach items must not retain an initial computed selection Boolean',
 );
 assert.match(navigation, /accessibilitySelected\(this\.primaryActive\(id\)\)/);
-assert.match(navigation, /backgroundColor\(this\.primaryActive\(id\)/);
+assert.doesNotMatch(navigation, /backgroundColor\(this\.primaryActive\(id\)/, 'buttons cannot animate competing selected backgrounds');
+assert.match(navigation, /SlidingSelection\(\{ count: Nav\.DOCK_MAIN\.length/);
 assert.match(navigation, /uiMaterial\.isImmersiveMaterialSupported\(\)/);
 const shell = source('components/AppShell.ets');
 assert.match(shell, /Tabs\(\{ barPosition: BarPosition\.End \}\)/);

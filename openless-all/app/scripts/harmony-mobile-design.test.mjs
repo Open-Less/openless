@@ -108,9 +108,9 @@ test('vocabulary deletion requires native confirmation; cancel, stale selection,
   let finish;
   let fail = false;
   const { Vocabulary } = compile('export class Vocabulary { ' +
-    ['openConfirmation', 'dismissConfirm', 'acceptConfirm', 'confirmRemoveSelected', 'removeSelected', 'applyConfirmedRemoval']
+    ['openConfirmation', 'dismissConfirm', 'acceptConfirm', 'confirmRemoveSelected', 'removeSelected', 'finishRemoval', 'applyConfirmedRemoval']
       .map((name) => method(source, name)).join('\n') + ' }', {
-    Store: { put() {} }, Motion: { base: 340 }, Curve: { EaseInOut: 0 },
+    Store: { put() {} }, Motion: { base: 340, quick: 160 }, Curve: { EaseInOut: 0, EaseOut: 1 },
     notify: () => {},
     Api: { removeVocabulary: async (id) => {
       calls.push(id);
@@ -123,7 +123,7 @@ test('vocabulary deletion requires native confirmation; cancel, stale selection,
   vocab.viewActive = true;
   vocab.entries = [{ id: 'one' }];
   vocab.selectedIds = [];
-  vocab.getUIContext = () => ({ animateTo: (_options, action) => action() });
+  vocab.getUIContext = () => ({ animateTo: (options, action) => { action(); options.onFinish?.(); } });
   vocab.busy = false;
   vocab.detailPhrase = () => 'OpenLess';
   vocab.closeSheet = () => calls.push('close');

@@ -63,30 +63,31 @@ test('all four static SVGs exactly match the mobile prototype, not approximate h
 
 test('delete mutations animate only confirmed rows and reduced motion uses zero duration', async () => {
   const source = read('pages/LibraryPages.ets');
-  const method = source.slice(source.indexOf('  private applyConfirmedRemoval('), source.indexOf('  private rowTransition('));
+  const method = source.slice(source.indexOf('  private finishRemoval('), source.indexOf('  private rowTransition('));
   const frames = [];
   const storage = new Map();
   const { Page } = compile('export class Page { ' + method + ' }', {
-    Motion: { base: 340 }, Curve: { EaseInOut: 1 }, Store: { put: (key, value) => storage.set(key, value) },
+    Motion: { base: 340, quick: 160 }, Curve: { EaseInOut: 1, EaseOut: 2 }, Store: { put: (key, value) => storage.set(key, value) },
   });
   const page = new Page();
-  page.entries = [{ id: 'a' }, { id: 'b' }]; page.selectedIds = ['a', 'b'];
-  page.getUIContext = () => ({ animateTo(options, action) { frames.push(options); action(); } });
-  page.applyConfirmedRemoval(['a']);
+  page.entries = [{ id: 'a' }, { id: 'b' }]; page.selectedIds = ['a', 'b']; page.viewActive = true;
+  page.getUIContext = () => ({ animateTo(options, action) { frames.push(options); action(); options.onFinish?.(); } });
+  await page.applyConfirmedRemoval(['a']);
   assert.deepEqual(Array.from(page.entries, (entry) => entry.id), ['b']);
   assert.deepEqual(Array.from(page.selectedIds), ['b']);
-  assert.equal(frames[0].duration, 340);
+  assert.equal(frames[0].duration, 160);
+  assert.equal(frames[1].duration, 340);
   page.reduceMotion = true;
-  page.applyConfirmedRemoval(['b']);
-  assert.equal(frames[1].duration, 0);
+  await page.applyConfirmedRemoval(['b']);
+  assert.equal(frames.length, 2, 'reduced motion skips the two animation phases');
   assert.equal(storage.get('vocabSelecting'), false);
   assert.match(source, /await Api\.removeVocabulary\(id\)[\s\S]*this\.applyConfirmedRemoval\(\[id\]\)/);
   assert.match(source, /\.transition\(this\.rowTransition\(\)\)/);
-  assert.match(source, /TransitionEffect\.asymmetric/);
+  assert.doesNotMatch(source.slice(source.indexOf('  private rowTransition('), source.indexOf('  build()')), /translate|scale/, 'no sideways removal ghost');
   assert.match(source, /openAnimation:.*reduceMotion.*\? 0/);
   assert.match(source, /closeAnimation:.*reduceMotion.*\? 0/);
   const dock = read('components/ProductNavigation.ets');
-  assert.match(dock, /animation\(\{ duration: this\.reduceMotion \? 0 : Motion\.dock/);
+  assert.match(dock, /SlidingSelection\(\{ count: Nav\.DOCK_MAIN\.length/);
   assert.match(read('components/ConfirmDialog.ets'), /TransitionEffect\.OPACITY/);
   assert.match(read('components/Kit.ets'), /applyPressedAttribute/);
   assert.match(read('components/Kit.ets'), /applyNormalAttribute/);

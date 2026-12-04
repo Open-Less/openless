@@ -3,7 +3,7 @@ import { uiMaterial } from '@kit.ArkUI';
 import { Layout, Leading, Motion, Palette, Radius, Size, Space, Type, floatShadow } from '../common/Theme';
 import { dockImageOf, hasDockImage, symbolOf } from './Icons';
 import { Nav, NavItem } from './Nav';
-import { CardPressModifier } from './Kit';
+import { CardPressModifier, SlidingSelection } from './Kit';
 
 // Final mobile design: a stable four-item dock and an independent 56vp action button.
 const DOCK_HEIGHT: number = Layout.DOCK_HEIGHT;
@@ -116,10 +116,14 @@ export struct ProductDock {
   build() {
     // Native popup is window-managed, never clipped by a card-local container.
     Row({ space: DOCK_GAP }) {
-      Row() {
-        ForEach(Nav.DOCK_MAIN, (id: string) => {
-          this.item(id, Nav.label(id), id)
-        }, (id: string) => 'dock-' + id)
+      Stack({ alignContent: Alignment.Start }) {
+        SlidingSelection({ count: Nav.DOCK_MAIN.length, selected: Nav.DOCK_MAIN.indexOf(this.route),
+          heightVp: 48, accent: true })
+        Row() {
+          ForEach(Nav.DOCK_MAIN, (id: string) => {
+            this.item(id, Nav.label(id), id)
+          }, (id: string) => 'dock-' + id)
+        }.width('100%')
       }
       .id('dock-primary-platter')
       .layoutWeight(1)
@@ -178,15 +182,14 @@ export struct ProductDock {
     .layoutWeight(1)
     .constraintSize({ minHeight: 48 })
     .borderRadius(Radius.pill)
-    .backgroundColor(this.primaryActive(id) ? Palette.accentSoft() : Color.Transparent)
-    .animation({ duration: this.reduceMotion ? 0 : Motion.dock, curve: Curve.Friction })
+    .backgroundColor(Color.Transparent)
     .attributeModifier(new CardPressModifier())
     .hoverEffect(HoverEffect.Highlight)
     .accessibilityText(label)
     .accessibilitySelected(this.primaryActive(id))
     .onClick(() => {
-      // Animate the indicator only; route/page replacement is not inside a
-      // whole-tree animateTo transaction (avoids stacked page transitions).
+      // Only the persistent SlidingSelection thumb animates; buttons never
+      // carry selected fills/shadows, so old and new highlights cannot overlap.
       Nav.openPrimary(id);
     })
   }

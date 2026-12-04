@@ -39,7 +39,7 @@ function vocabulary(Api = {}) {
     Store: { put(key, value) { if (key === 'vocabSelecting') page.selecting = value; } },
   });
   page = new VocabPage(); page.viewActive = true;
-  page.getUIContext = () => ({ animateTo: (_options, action) => action() });
+  page.getUIContext = () => ({ animateTo: (options, action) => { action(); options.onFinish?.(); } });
   page.entries = [{ id: 'one', phrase: 'OpenLess', enabled: true }, { id: 'two', phrase: '鸿蒙', enabled: true }];
   return page;
 }

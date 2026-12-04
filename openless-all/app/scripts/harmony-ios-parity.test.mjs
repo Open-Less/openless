@@ -83,8 +83,8 @@ assert.match(history, /PinnedSearchBar\(/, 'history pins its search bar');
 assert.match(kit, /export struct CapsuleTrack/, 'the capsule track is shared, not page-local');
 assert.match(
   kit,
-  /scrollable\(ScrollDirection\.Horizontal\)/,
-  'the chip track scrolls horizontally',
+  /SlidingSelection\(\{ count: this\.chips\.length/,
+  'the source segments share one sliding thumb',
 );
 assert.match(library, /CapsuleTrack\(\{/, 'dictionary uses the capsule track');
 assert.match(library, /this\.orb\('add', '添加词条'/, 'dictionary adds words from the top toolbar');

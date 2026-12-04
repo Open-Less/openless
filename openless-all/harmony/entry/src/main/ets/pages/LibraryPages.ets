@@ -128,6 +128,8 @@ export struct VocabPage {
   });
   @StorageLink('vocabSelecting') selecting: boolean = false;
   @State private selectedIds: string[] = [];
+  @State private fadingIds: string[] = [];
+  @State private collapsingIds: string[] = [];
   private viewActive: boolean = false;
   private readGeneration: number = 0;
 
@@ -384,7 +386,7 @@ export struct VocabPage {
         this.selectedId = '';
         this.closeSheet();
       }
-      this.applyConfirmedRemoval([id]);
+      await this.applyConfirmedRemoval([id]);
       notify('已删除词条');
     } catch (error) {
       this.error = (error as Error).message;
@@ -459,30 +461,46 @@ export struct VocabPage {
     } finally {
       if (this.viewActive) {
         // Only animate/remove IDs confirmed by Core; failed selections survive.
-        this.applyConfirmedRemoval(removed);
+        await this.applyConfirmedRemoval(removed);
         this.busy = false;
       }
       Store.put<boolean>('vocabBatchBusy', false);
     }
   }
 
-  private applyConfirmedRemoval(ids: string[]): void {
-    const remaining: DictionaryEntry[] = this.entries.filter((entry: DictionaryEntry) => ids.indexOf(entry.id) < 0);
-    const selected: string[] = this.selectedIds.filter((id: string) => ids.indexOf(id) < 0);
-    this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : Motion.base, curve: Curve.EaseInOut }, () => {
-      this.entries = remaining;
-      this.selectedIds = selected;
-      if (selected.length === 0) Store.put<boolean>('vocabSelecting', false);
+  private finishRemoval(ids: string[]): void {
+    this.entries = this.entries.filter((entry: DictionaryEntry) => ids.indexOf(entry.id) < 0);
+    this.selectedIds = this.selectedIds.filter((id: string) => ids.indexOf(id) < 0);
+    this.fadingIds = [];
+    this.collapsingIds = [];
+    if (this.selectedIds.length === 0) Store.put<boolean>('vocabSelecting', false);
+  }
+
+  /** Keep every stable-ID row mounted until it is transparent and zero-height.
+   * No refetch, no new keys, no lateral fly-out or scale which can overlap text.
+   * Await completion so repeat deletion/filter/navigation cannot race the reflow.
+   */
+  private async applyConfirmedRemoval(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    if (this.reduceMotion) {
+      if (this.viewActive) this.finishRemoval(ids);
+      return;
+    }
+    await new Promise<void>((resolve: () => void) => {
+      this.getUIContext().animateTo({ duration: Motion.quick, curve: Curve.EaseOut, onFinish: () => {
+        if (!this.viewActive) { resolve(); return; }
+        this.getUIContext().animateTo({ duration: Motion.base, curve: Curve.EaseInOut, onFinish: () => {
+          if (this.viewActive) this.finishRemoval(ids);
+          resolve();
+        } }, () => { this.collapsingIds = ids.slice(); });
+      } }, () => { this.fadingIds = ids.slice(); });
     });
   }
 
   private rowTransition(): TransitionEffect {
-    if (this.reduceMotion) return TransitionEffect.OPACITY.animation({ duration: 0 });
-    return TransitionEffect.asymmetric(
-      TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 8 })),
-      TransitionEffect.OPACITY.combine(TransitionEffect.translate({ x: 24, y: -8 }))
-        .combine(TransitionEffect.scale({ x: 0.96, y: 0.96 }))
-    ).animation({ duration: Motion.base, curve: Curve.EaseInOut });
+    // Removal itself is already invisible/zero-height; this guards insertions
+    // and filter changes without adding a second spatial exit animation.
+    return TransitionEffect.OPACITY.animation({ duration: this.reduceMotion ? 0 : Motion.quick });
   }
 
   build() {
@@ -580,7 +598,7 @@ export struct VocabPage {
 
   @Builder
   narrowBody() {
-    Column({ space: Space.xxs }) {
+    Column() {
       if (this.entries.length === 0) {
         EmptyHint({
           symbol: 'vocab',
@@ -598,7 +616,10 @@ export struct VocabPage {
                 if (index < this.filtered().length - 1) {
                   Divider().color(Palette.line()).strokeWidth(0.5).margin({ left: 18, right: 18 })
                 }
-              }.width('100%').transition(this.rowTransition())
+              }
+              .width('100%').height(this.collapsingIds.indexOf(entry.id) >= 0 ? 0 : 54.5)
+              .opacity(this.fadingIds.indexOf(entry.id) >= 0 ? 0 : 1)
+              .clip(true).transition(this.rowTransition())
             }, (entry: DictionaryEntry) => entry.id)
           }.width('100%')
         }

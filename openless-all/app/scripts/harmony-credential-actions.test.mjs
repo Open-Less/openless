@@ -378,7 +378,7 @@ assert.match(
 }
 assert.match(
   read('components/ProductNavigation.ets'),
-  /\.animation\(\{ duration: this\.reduceMotion \? 0 : Motion\.dock, curve: Curve\.Friction \}\)/,
+  /SlidingSelection\(\{ count: Nav\.DOCK_MAIN\.length/,
 );
 console.log(
   'Harmony credential actions: modal/back, busy guards, local drafts, explicit activation, origin routing and style restoration passed',
