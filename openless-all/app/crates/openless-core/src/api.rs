@@ -8598,8 +8598,9 @@ impl OpenLessBackend {
         &self,
         session_id: &str,
         text: String,
-        asr_call_label: &crate::auxiliary::AsrCallLabel,
-        asr_ms: u64,
+        channel: crate::auxiliary::RetranscriptionChannel,
+        provider_label: &crate::auxiliary::AsrCallLabel,
+        elapsed_ms: u64,
     ) -> Result<DictationSession, BackendError> {
         // The host supplies only bytes and the measured provider result. All
         // record attribution/mutation stays here so Tauri and future hosts
@@ -8626,12 +8627,24 @@ impl OpenLessBackend {
         entry.raw_transcript = text.clone();
         entry.final_text = text;
         entry.error_code = None;
-        entry.asr_provider = Some(asr_call_label.provider.clone());
-        entry.asr_model = asr_call_label.model.clone();
-        entry.asr_ms = Some(asr_ms);
-        entry.llm_provider = None;
-        entry.llm_model = None;
-        entry.polish_ms = None;
+        match channel {
+            crate::auxiliary::RetranscriptionChannel::Omni => {
+                entry.asr_provider = None;
+                entry.asr_model = None;
+                entry.asr_ms = None;
+                entry.llm_provider = Some(provider_label.provider.clone());
+                entry.llm_model = provider_label.model.clone();
+                entry.polish_ms = Some(elapsed_ms);
+            }
+            crate::auxiliary::RetranscriptionChannel::Asr => {
+                entry.asr_provider = Some(provider_label.provider.clone());
+                entry.asr_model = provider_label.model.clone();
+                entry.asr_ms = Some(elapsed_ms);
+                entry.llm_provider = None;
+                entry.llm_model = None;
+                entry.polish_ms = None;
+            }
+        }
         if !self.update_history_entry(entry.clone())? {
             return Err(BackendError::new(
                 BackendErrorCode::InvalidArgument,
@@ -15069,6 +15082,7 @@ mod tests {
             .apply_history_retranscription(
                 &entry.id,
                 "must not replace history".into(),
+                crate::auxiliary::RetranscriptionChannel::Asr,
                 &asr_call,
                 1,
             )
@@ -15079,7 +15093,7 @@ mod tests {
         entry.error_code = Some("polishFailed".to_string());
         assert!(backend.update_history_entry(entry.clone()).unwrap());
         let polish_error = backend
-            .apply_history_retranscription(&entry.id, "must remain a preview".into(), &asr_call, 1)
+            .apply_history_retranscription(&entry.id, "must remain a preview".into(), crate::auxiliary::RetranscriptionChannel::Asr, &asr_call, 1)
             .unwrap_err();
         assert_eq!(polish_error.code, BackendErrorCode::InvalidState);
 
@@ -15089,7 +15103,7 @@ mod tests {
             .update_history_entry(history_session("missing"))
             .unwrap());
         let retranscribed = backend
-            .apply_history_retranscription(&entry.id, "retranscribed".into(), &asr_call, 480)
+            .apply_history_retranscription(&entry.id, "retranscribed".into(), crate::auxiliary::RetranscriptionChannel::Asr, &asr_call, 480)
             .unwrap();
         assert_eq!(retranscribed.raw_transcript, "retranscribed");
         assert_eq!(retranscribed.final_text, "retranscribed");
@@ -15100,14 +15114,45 @@ mod tests {
         assert!(retranscribed.llm_provider.is_none());
         assert!(retranscribed.llm_model.is_none());
         assert!(retranscribed.polish_ms.is_none());
+        entry.error_code = Some("transcribeFailed".to_string());
+        entry.asr_provider = Some("old-asr".into());
+        entry.asr_model = Some("old-asr-model".into());
+        entry.asr_ms = Some(1);
+        entry.llm_provider = None;
+        entry.llm_model = None;
+        entry.polish_ms = None;
+        assert!(backend.update_history_entry(entry.clone()).unwrap());
+        let omni_call = crate::auxiliary::AsrCallLabel {
+            provider: "recorded-omni-channel".into(),
+            model: Some("omni-model".into()),
+        };
+        let omni_retranscribed = backend
+            .apply_history_retranscription(
+                &entry.id,
+                "omni retranscribed".into(),
+                crate::auxiliary::RetranscriptionChannel::Omni,
+                &omni_call,
+                960,
+            )
+            .unwrap();
+        assert_eq!(omni_retranscribed.asr_provider, None);
+        assert_eq!(omni_retranscribed.asr_model, None);
+        assert_eq!(omni_retranscribed.asr_ms, None);
+        assert_eq!(
+            omni_retranscribed.llm_provider.as_deref(),
+            Some("recorded-omni-channel")
+        );
+        assert_eq!(omni_retranscribed.llm_model.as_deref(), Some("omni-model"));
+        assert_eq!(omni_retranscribed.polish_ms, Some(960));
+
         backend.delete_history(&entry.id).unwrap();
         backend.clear_history().unwrap();
         backend.record_activity("2026-08-27", 42, 1000).unwrap();
 
         assert!(backend.list_history().unwrap().is_empty());
         assert_eq!(backend.list_activity().unwrap()[0].chars, 42);
-        assert_eq!(backend.snapshot().history_revision, 7);
-        for expected_revision in 1..=7 {
+        assert_eq!(backend.snapshot().history_revision, 9);
+        for expected_revision in 1..=9 {
             assert_eq!(
                 events.try_recv().unwrap().kind,
                 BackendEventKind::HistoryChanged(HistoryChange {

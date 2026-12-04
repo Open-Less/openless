@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,76 +20,53 @@ impl ExternalRecordingArchive {
         directory: &Path,
         session_id: SessionId,
         plan: &RecordingPlan,
+        reserved_sessions: usize,
     ) -> std::io::Result<Self> {
-        Self::create_named(directory, format!("{session_id}.wav"), plan)
+        Self::create_named(
+            directory,
+            format!("{session_id}.wav"),
+            plan,
+            reserved_sessions,
+        )
     }
 
     pub(super) fn create_raw(
         directory: &Path,
         session_id: SessionId,
         plan: &RecordingPlan,
+        reserved_sessions: usize,
     ) -> std::io::Result<Self> {
-        Self::create_named(directory, format!("{session_id}.raw.wav"), plan)
+        Self::create_named(
+            directory,
+            format!("{session_id}.raw.wav"),
+            plan,
+            reserved_sessions,
+        )
     }
 
     fn create_named(
         directory: &Path,
         file_name: String,
         plan: &RecordingPlan,
+        reserved_sessions: usize,
     ) -> std::io::Result<Self> {
         std::fs::create_dir_all(directory)?;
-        let mut groups: HashMap<uuid::Uuid, (SystemTime, Vec<PathBuf>)> = HashMap::new();
-        for entry in std::fs::read_dir(directory)?.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("wav") {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                continue;
-            };
-            let session_stem = stem.strip_suffix(".raw").unwrap_or(stem);
-            let Ok(session_id) = uuid::Uuid::parse_str(session_stem) else {
-                continue;
-            };
-            let Ok(metadata) = entry.metadata() else {
-                continue;
-            };
-            if !metadata.is_file() {
-                continue;
-            }
-            let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            groups
-                .entry(session_id)
-                .and_modify(|group| {
-                    group.0 = group.0.max(modified);
-                    group.1.push(path.clone());
-                })
-                .or_insert_with(|| (modified, vec![path]));
-        }
-        let now = SystemTime::now();
-        let retention = plan.retention_days;
-        groups.retain(|_, (modified, paths)| {
-            let expired = retention > 0
-                && now
-                    .duration_since(*modified)
-                    .is_ok_and(|age| age.as_secs() > u64::from(retention) * 86_400);
-            if expired {
-                for path in paths {
-                    let _ = std::fs::remove_file(path);
-                }
-            }
-            !expired
-        });
-        let cap = plan
-            .max_entries
-            .map(|count| (count as usize).clamp(1, crate::history::HISTORY_CAP))
-            .unwrap_or(crate::history::HISTORY_CAP);
-        let mut ordered: Vec<_> = groups.into_iter().collect();
-        ordered.sort_by_key(|(_, (modified, _))| std::cmp::Reverse(*modified));
-        for (_, (_, paths)) in ordered.into_iter().skip(cap.saturating_sub(1)) {
-            for path in paths {
-                let _ = std::fs::remove_file(path);
-            }
+        let entries = std::fs::read_dir(directory)?
+            .flatten()
+            .filter_map(|entry| {
+                let modified = entry.metadata().ok()?.modified().ok()?;
+                Some((entry.path(), modified))
+            })
+            .collect::<Vec<_>>();
+        let keep = crate::recording_retention::session_cap(plan.max_entries)
+            .saturating_sub(reserved_sessions);
+        for path in crate::recording_retention::expired_recordings(
+            entries,
+            plan.retention_days,
+            keep,
+            SystemTime::now(),
+        ) {
+            let _ = std::fs::remove_file(path);
         }
 
         let path = directory.join(file_name);
@@ -247,6 +223,7 @@ mod range_tests {
             &directory,
             SessionId::new(),
             &crate::DictationContext::default().recording,
+            1,
         )
         .unwrap();
         archive.append(&[1, 2, 3, 4, 5, 6]);
