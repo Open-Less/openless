@@ -11,8 +11,6 @@ use std::sync::atomic::AtomicUsize;
 mod terminal_capture;
 #[path = "ctl_transport.rs"]
 pub(super) mod transport;
-#[path = "tty_ui.rs"]
-mod tty_ui;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -919,7 +917,10 @@ pub fn run_cli(args: &[String]) -> i32 {
                 Err(error) => { eprintln!("Event stream failed: {error}"); 1 }
             }
         }
-        "tui" => tty_ui::run(&args[1..]),
+        "tui" => {
+            eprintln!("Built-in terminal recording UI is not provided; use openless ctl events --json with an external hook.");
+            2
+        },
         "wallet" => {
             let command = match args.get(1).map(String::as_str) {
                 Some("status") if args.len() == 2 => "keyring_state",
@@ -1025,7 +1026,6 @@ pub fn run_cli(args: &[String]) -> i32 {
                  \x20 openless ctl daemon <start|stop|status>  Manage background headless daemon\n\
                  \x20 openless ctl status [--json]             Show backend, keyring and adapter status\n\
                  \x20 openless ctl events --json               Stream privacy-safe recording hooks (NDJSON)\n\
-                 \x20 openless ctl tui                         Low-memory interactive terminal dashboard\n\
                  \x20 openless ctl config get|set|call         Preferences/config APIs; set/call read JSON stdin\n\
                  \x20 openless ctl wallet status|unlock        Passive status or explicit system unlock request\n\
                  \x20 openless ctl dictate [options]           Record & print text to stdout\n\
