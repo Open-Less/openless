@@ -55,7 +55,10 @@ impl Recording {
             let backend = self.backend.clone();
             let id = self.id;
             self.runtime.spawn(async move {
-                let _ = backend.cancel_dictation(Some(id)).await;
+                let snapshot=backend.snapshot();
+                if snapshot.dictation.session_id==Some(id)||snapshot.processing_dictations.iter().any(|job|job.session_id==Some(id)){
+                    let _ = backend.cancel_dictation(Some(id)).await;
+                }
             });
         }
     }
