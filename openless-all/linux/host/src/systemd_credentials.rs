@@ -172,6 +172,54 @@ mod tests {
         assert_ne!(MachineCredentials::name("ab", "c"), MachineCredentials::name("a", "bc"));
     }
     #[test]
+    fn pipe_roundtrip_atomic_replace_delete_and_identity_binding() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let helper = temp.path().join("systemd-creds-fixture");
+        // Protocol fixture, NOT encryption. Production delegates authenticated
+        // machine encryption to systemd-creds, never to this test codec.
+        std::fs::write(&helper, r#"#!/bin/sh
+set -eu
+case "$1" in
+  --version) exit 0 ;;
+  encrypt)
+    test "$2" = --user
+    test "$3" = --with-key=host
+    test "$4" = --no-ask-password
+    test "$6" = - && test "$7" = -
+    printf '%s\n' "$5"
+    base64 ;;
+  decrypt)
+    test "$2" = --user
+    test "$3" = --no-ask-password
+    test "$5" = - && test "$6" = -
+    IFS= read -r name
+    test "$name" = "$4"
+    base64 -d ;;
+  *) exit 1 ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let store = store(temp.path(), helper.to_str().unwrap());
+        assert!(store.read("test", "key").unwrap().is_none());
+        for value in ["PRIVATE-one\nwith newline", "PRIVATE-two", ""] {
+            store.write("test", "key", Some(&SecretValue::new(value))).unwrap();
+            assert_eq!(store.read("test", "key").unwrap().unwrap().expose_secret(), value);
+            let files: Vec<_> = std::fs::read_dir(&store.directory).unwrap().map(|file| file.unwrap().path()).collect();
+            assert_eq!(files.len(), 1, "no plaintext or leftover temporary files");
+            assert!(!std::fs::read_to_string(&files[0]).unwrap().contains("PRIVATE"));
+        }
+        let original = store.directory.join(MachineCredentials::name("test", "key"));
+        let other = store.directory.join(MachineCredentials::name("test", "other"));
+        std::fs::copy(&original, &other).unwrap();
+        assert!(store.read("test", "other").is_err(), "renamed ciphertext must not cross account identities");
+        std::fs::write(&other, "corrupt-ciphertext").unwrap();
+        assert!(store.read("test", "other").is_err());
+        store.write("test", "key", None).unwrap();
+        assert!(store.read("test", "key").unwrap().is_none());
+        store.write("test", "key", None).unwrap();
+    }
+    #[test]
     fn missing_tool_never_creates_plaintext_or_claims_empty_store() {
         let temp = tempfile::tempdir().unwrap();
         let store = store(temp.path(), "/nonexistent/openless-systemd-creds");

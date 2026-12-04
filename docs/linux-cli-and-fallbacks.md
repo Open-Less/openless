@@ -308,17 +308,51 @@ read-only status interface, and their output must not be logged casually.
 Credential reads now use bounded Secret Service `SearchItems`/`OpenSession`/
 `GetSecrets` calls without `Unlock`, `Prompt`, collection creation or implicit
 keyring-library unlock. Locked collections/items, including an item locking
-between search and read, return an error. `plain` is the standard authenticated
-local-bus session algorithm, not a plaintext-disk fallback. Explicit unlock
-remains a separate user action; writes/removals retain their existing keyring
-adapter and passive persistent-vault guard.
+between search and read, return retryable `VaultLocked` immediately after the
+passive lock check. `plain` is the standard authenticated local-bus session
+algorithm, not a plaintext-disk fallback. Startup and initial credential reads
+never initialize the keyring adapter or show a dialog. After the native desktop
+document loads, one fire-and-forget worker may request the standard
+`Secret.Service.Unlock(ao)` for the persistent default collection. Explicit
+`wallet unlock` uses the same asynchronous worker. Both have bounded D-Bus calls,
+a 120-second dialog deadline and prompt dismissal on cancellation/error/timeout;
+no UI thread or HTTP startup waits for a user. Writes/removals retain their
+keyring adapter, mutation barrier and passive persistent-vault guard.
 
-Cloud-password fallback is **not implemented yet**. The current sync service also
-needs authentication and a Wallet-protected local key; a sync password alone does
-not bypass those dependencies. No plaintext fallback, silent cloud restore,
-automatic migration, or false successful cloud save has been added. An opt-in
-memory-only credential mode, encrypted cloud write/receipt handling and explicit
-Wallet-return migration remain required before enabling that feature.
+CLI and GUI share the **standard local configuration and credential store**.
+Cloud backup settings are not a CLI configuration source or credential fallback.
+The only local credential routes are:
+
+- **Secret Service / system Keyring** when present, including a locked wallet.
+  A locked, temporary, missing-default or malfunctioning wallet does not switch
+  to a different store. Unlock/repair the existing wallet instead.
+- **systemd machine-key credentials** when the session bus/Secret Service is
+  absent. `systemd-creds encrypt --user --with-key=host` and `decrypt --user`
+  exchange secrets only through stdin/stdout pipes. Ciphertext is atomically
+  stored under the profile's `credentials.encrypted/` directory. The installed
+  systemd version must support user-scoped host-key credentials; the machine key
+  must be provisioned by the administrator (see `systemd-creds setup` and the
+  local systemd manual). Missing tools, unsupported versions, inaccessible
+  machine keys, corrupt ciphertext and five-second helper timeouts are explicit
+  storage errors, never a plaintext downgrade. This route requires no memorized
+  password and ciphertext is bound to its account name and local machine/user.
+
+For systemd services, `LoadCredentialEncrypted=NAME:/path/to/ciphertext` can
+provision credentials instead. `NAME` is the `openless-<sha256>` filename created
+by the local machine-key store (service and account identities are length-prefixed
+before hashing). Use the same name when encrypting/provisioning it, and a
+matching `User=`/user-scoped encryption policy. OpenLess reads the resulting
+systemd-managed `$CREDENTIALS_DIRECTORY/NAME` runtime mount without copying it
+to an application file. Loaded credentials are read-only for that invocation:
+change the encrypted service credential and restart to replace/remove one.
+The environment variable identifies only systemd's protected directory; it never
+contains a key or password. The encrypted profile files are machine-bound, not a
+portable backup; retain access to the original machine key when recovering them.
+
+No master-password vault, environment-variable secrets, application-owned
+plaintext credential files (including mode 0600), or cloud-password fallback are
+supported. No automatic migration between Keyring and machine credentials is
+performed; provider credentials and sync/SIWC secrets use the same routing policy.
 
 Fcitx hotkey configuration does not auto-activate an absent IME. When the addon is
 unavailable, desired settings can still be persisted; this does not mean those
