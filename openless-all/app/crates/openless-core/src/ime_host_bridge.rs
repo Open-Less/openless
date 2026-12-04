@@ -239,6 +239,7 @@ pub enum Command {
         correction: String,
     },
     ClearRejections,
+    RejectionStats,
     Press {
         revision: Id,
         candidate: Option<Id>,
@@ -434,6 +435,9 @@ pub enum Event {
         removed: bool,
     },
     RejectionsCleared,
+    RejectionStats {
+        pairs: u32,
+    },
 }
 #[derive(Serialize, Deserialize)]
 pub struct Response {
@@ -536,6 +540,13 @@ impl<E: HostExecutor> HostBridge<E> {
         let response = self.controller.handle(envelope, &mut self.executor);
         self.bind_executor_scope();
         response
+    }
+    /// Registry destruction barrier: drop opaque handles, signal external cancellation and
+    /// revoke queued grants. Already-issued native writes must be drained by the adapter.
+    pub fn shutdown(&mut self) {
+        self.controller.expire(&mut self.executor);
+        self.controller.composition.clear();
+        self.executor.bind_scope(None);
     }
     pub fn handle_json(&mut self, frame: &str) -> String {
         let response = self.controller.handle_json(frame, &mut self.executor);
@@ -1065,6 +1076,14 @@ impl Controller {
                 self.rejection.clear_all();
                 self.pending_rejection = None;
                 events.push(Event::RejectionsCleared);
+            }
+            Command::RejectionStats => {
+                if !self.transaction.policy().permits(tx::DataUse::Learning) {
+                    return Err(Error::PrivacyDenied);
+                }
+                events.push(Event::RejectionStats {
+                    pairs: self.rejection.pair_count() as u32,
+                });
             }
             Command::Press {
                 revision,

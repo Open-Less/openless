@@ -3,6 +3,7 @@ mod history;
 mod self_test;
 mod siwc;
 mod voice_configuration;
+pub mod ime_actor;
 use openless_core::{BackendConfig, BackendDependencies, OpenLessBackend};
 use serde_json::{json, Value};
 use std::{

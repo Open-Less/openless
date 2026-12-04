@@ -6,6 +6,7 @@ mod context;
 mod credentials;
 mod host_graph;
 pub mod insertion;
+pub mod ime_actor;
 use futures_util::future::BoxFuture;
 use jni::{
     objects::{JClass, JObject, JString},

@@ -14,6 +14,8 @@
 
 第六批见 [M1 重排与拒绝记忆接入单写者桥接](ime-core-phase-six-m1-bridge.md)：`reserve_rerank` / `rerank_scores` 只返回排序建议；拒绝记忆仅在 raw Applied ack 后自动提交，Unknown / NotApplied / 私密字段不写入。
 
+第七批见 [Actor Registry 与原生 Rust 导出](ime-core-phase-seven-native-bridge.md)：有界多实例、销毁屏障、Android JNI / 鸿蒙 C ABI 灰度入口；默认执行器不写宿主、不上传音频，真实 OS 客户端与 N-API JS 注册仍未接线。
+
 本后端**仅用于 Android 和鸿蒙，不用于 iOS 或桌面**。本批提供可直接嵌入这两个宿主的 Rust 契约与确定性测试，**不改变现有 Android / 鸿蒙写入链路**，不宣称两端已接线。宿主适配器必须履行下列约束；Core 不能证明操作系统目标身份、跨进程写入原子性或持久化合规性。迁移现有链路时应让同一输入会话只有这一个提交仲裁器，不能同时运行旧的自动粘贴兜底。
 
 ## 1. 身份与偏移

@@ -10,6 +10,7 @@ pub mod ime_asr;
 pub mod ime_touch_tolerance;
 pub mod ime_learning;
 pub mod ime_host_bridge;
+pub mod ime_actor_registry;
 pub mod ime_reranker;
 pub mod ime_eval_harness;
 pub mod browser_scene;
