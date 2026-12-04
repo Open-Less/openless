@@ -44,6 +44,7 @@ impl CaptureFence {
 }
 struct CaptureState { stop:Arc<AtomicBool>,closed:Mutex<bool>,wake:std::sync::Condvar }
 /// Must live on the native stream-owning thread, not merely the controller.
+#[must_use = "hold this guard on the native stream-owning thread until streams are closed"]
 pub(crate) struct CaptureGuard(Arc<CaptureState>);
 impl Drop for CaptureGuard {fn drop(&mut self){*self.0.closed.lock().unwrap()=true;self.0.wake.notify_all();}}
 fn wait_closed(streams:Vec<Arc<CaptureState>>,budget:Duration)->bool{

@@ -18,7 +18,10 @@ impl Sandbox {
     fn finish_lock(&self){self.gate.serialized(||{let mut state=self.state.lock().unwrap();state.vault=None;state.locking-=1;});}
     fn lock(&self){self.begin_lock();self.finish_lock();}
     fn finish_read<T>(&self,ticket:&Ticket,value:Result<T,BackendError>)->Result<T,BackendError>{self.gate.commit(ticket,||value).map_err(|_|denied())?}
-    fn mutate<T>(&self,ticket:&Ticket,write:impl FnOnce()->Result<T,BackendError>)->Result<T,BackendError>{self.gate.commit(ticket,write).map_err(|_|denied())?}
+    fn mutate<T>(&self,ticket:&Ticket,write:impl FnOnce()->Result<T,BackendError>)->Result<T,BackendError>{
+        let started=std::cell::Cell::new(false);
+        self.gate.commit(ticket,||{started.set(true);write()}).map_err(|_|if started.get(){BackendError::new(BackendErrorCode::OutcomeUnknown,"Credential mutation drained before lock returned; inspect the vault after unlock instead of replaying it")}else{denied()})?
+    }
 }
 fn sandbox()->&'static Sandbox{static STORE:OnceLock<Sandbox>=OnceLock::new();STORE.get_or_init(Sandbox::new)}
 pub(crate) fn runtime()->&'static tokio::runtime::Runtime{static RUNTIME:OnceLock<tokio::runtime::Runtime>=OnceLock::new();RUNTIME.get_or_init(||tokio::runtime::Runtime::new().expect("sandbox credential runtime"))}
@@ -97,7 +100,7 @@ pub(crate) fn remove(service:&str,account:&str)->Result<(),BackendError>{
         let writer_store=store.clone();let writer=std::thread::spawn(move||writer_store.mutate(&ticket,||{entered.send(()).unwrap();paused.recv().unwrap();std::fs::write(path,b"encrypted-fixture").unwrap();Ok(())}));
         ready.recv_timeout(Duration::from_secs(1)).unwrap();let locker=store.clone();let thread=std::thread::spawn(move||{locker.lock();done.send(()).unwrap();});
         tokio::runtime::Runtime::new().unwrap().block_on(async{tokio::time::timeout(Duration::from_secs(1),cancelled.cancelled()).await.unwrap();});
-        assert!(locked.recv_timeout(Duration::from_millis(30)).is_err());release.send(()).unwrap();assert!(writer.join().unwrap().is_err());
+        assert!(locked.recv_timeout(Duration::from_millis(30)).is_err());release.send(()).unwrap();assert_eq!(writer.join().unwrap().unwrap_err().code,BackendErrorCode::OutcomeUnknown);
         locked.recv_timeout(Duration::from_secs(1)).unwrap();thread.join().unwrap();
         assert!(directory.path().join("committed-before-lock-return").is_file());
         assert!(store.mutate::<()>(&queued,||panic!("queued old write must not run")).is_err());

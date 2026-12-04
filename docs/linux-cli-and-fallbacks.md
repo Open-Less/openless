@@ -220,27 +220,19 @@ already completed. A signal cannot retract a write or remote request completed
 before shutdown. SIGKILL cannot perform graceful cleanup; the next start still
 uses the existing safe stale-socket checks. These paths do not require systemd.
 
-### Low-memory interactive TTY dashboard
+### Recording state events and external hooks (no built-in indicator UI)
 
 ```sh
-openless ctl tui
+openless ctl events --json
 ```
 
-Connects to an already-running backend (`openless --headless` is sufficient),
-without starting another recorder, GUI, model runtime, or background polling loop.
-Type a letter and press Enter: `r` records, `h` shows the ten most recent history
-entries, `s` refreshes status, `p` selects a style, `m` selects a microphone, and
-`q` exits **only the client**, leaving the backend running. Lists display at most
-32 entries and recording-result previews at most 4096 characters; full results
-remain in backend history. This bounds the client view, not the backend history
-store's total memory. Ask/chat is not part of this first dashboard.
-
-Recording uses a session owned by this client, with direct application insertion
-disabled. Enter/Space finishes, Esc/Ctrl+C/q cancels; cancellation and terminal EOF
-never commit a recording. Terminal control characters in displayed backend text
-are filtered. There is no automatic permission request or daemon startup just
-from opening this dashboard. Scripted callers should use the existing CLI/JSON
-commands instead of `tui`.
+The CLI exposes flushed NDJSON state events to external consumers. It does not
+render a recording indicator, meter or terminal dashboard. The previous `ctl tui`
+entry has been retired; it returns a usage error pointing to the event stream.
+Existing explicit/scripted recording and configuration commands remain available.
+A status consumer does not start capture or launch a daemon, and disconnecting a
+hook does not finalize or replay audio. Presentation belongs to the user's
+external hook, not the backend process.
 
 ### Local control transport safeguards
 
