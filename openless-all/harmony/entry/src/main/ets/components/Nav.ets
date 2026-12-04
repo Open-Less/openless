@@ -169,7 +169,10 @@ export class Nav {
     if (id === Nav.HISTORY || id === Nav.MARKET || id === Nav.TRANSLATION) {
       Store.put<string>('mobileReturn-' + id, Nav.DOCK_MAIN.indexOf(current) >= 0 ? current : Nav.rootOf(current));
     }
-    if (id === Nav.MARKET) Store.put<number>('styleSection', 1);
+    if (id === Nav.MARKET) {
+      Store.put<string>('marketView', 'list');
+      Store.put<number>('styleSection', 1);
+    }
     if (id === Nav.STYLE) Store.put<number>('styleSection', 0);
     Store.put<string>('navDetail-' + current, AppStorage.get<string>('detailId') ?? '');
     // Credentials is a transient setup flow, not a sticky Settings tab path.
@@ -197,6 +200,13 @@ export class Nav {
     if (AppStorage.get<string>('route') === Nav.VOCAB && AppStorage.get<boolean>('vocabSelecting') === true) {
       Store.put<boolean>('vocabSelecting', false);
       return true;
+    }
+    if (AppStorage.get<string>('route') === Nav.MARKET) {
+      const view: string = AppStorage.get<string>('marketView') ?? 'list';
+      if (view === 'content' || view === 'detail') {
+        Store.put<string>('marketView', view === 'content' ? 'detail' : 'list');
+        return true;
+      }
     }
     const detail: string = AppStorage.get<string>('detailId') ?? '';
     if (detail.length > 0) {

@@ -39,6 +39,7 @@ import { CorrectionRule, DictionaryEntry, MarketplacePack, SettingsSnapshot, Sty
 import { StyleEditing } from '../data/StyleEditing';
 import { InstalledStyleCard } from '../components/library/InstalledStyleCard';
 import { MarketStyleCard } from '../components/library/MarketStyleCard';
+import { MarketSearchBar } from '../components/library/MarketSearchBar';
 
 /**
  * Library surfaces: 词典 / 纠正规则 / 风格（风格包 + 风格市场同页）.
@@ -1572,6 +1573,9 @@ export struct StylePage {
   @State private marketLoading: boolean = false;
   @State private marketLoaded: boolean = false;
   @State private marketRefreshing: boolean = false;
+  @State private marketSearchExpanded: boolean = false;
+  @StorageLink('marketView') marketView: string = 'list';
+  @State private marketContentTab: number = 0;
   @State private marketLimit: number = 50;
   @State private marketHasMore: boolean = false;
   @State private marketCategory: string = '';
@@ -1616,6 +1620,7 @@ export struct StylePage {
       this.marketGeneration++;
       this.marketDetailGeneration++;
       this.marketDetailLoading = false;
+      this.marketView = 'list';
       if (this.sheetMode === SHEET_MARKET) this.sheetOpen = false;
       this.marketLoading = false;
       if (this.marketSearchTimer >= 0) clearTimeout(this.marketSearchTimer);
@@ -2158,8 +2163,68 @@ export struct StylePage {
   private selectMarketPack(id: string): void {
     if (this.busy) return;
     this.marketSelectedId = id;
-    this.openSheet(SHEET_MARKET);
+    this.marketView = 'detail';
     this.loadMarketDetail(id);
+  }
+
+  private closeMarketSearch(): void {
+    this.onSearchInput('');
+    this.marketSearchExpanded = false;
+    this.getUIContext().getFocusController().clearFocus();
+  }
+
+  private installedMarketPack(): StylePack | undefined {
+    const remote: MarketplacePack | undefined = this.marketPacks.find((pack: MarketplacePack) => pack.id === this.marketSelectedId);
+    if (remote === undefined) return undefined;
+    return this.packs.find((local: StylePack) => StyleEditing.installed(remote, [local]));
+  }
+
+  private marketPrimaryLabel(): string {
+    if (this.busy) return '处理中…';
+    const local: StylePack | undefined = this.installedMarketPack();
+    if (local === undefined) return '下载并安装';
+    return local.id === this.active && local.enabled !== false ? '当前使用' : '使用此风格';
+  }
+
+  private async marketPrimaryAction(): Promise<void> {
+    if (this.busy) return;
+    const local: StylePack | undefined = this.installedMarketPack();
+    if (local === undefined) { await this.install(this.marketSelectedId); return; }
+    if (local.id === this.active && local.enabled !== false) return;
+    this.busy = true;
+    let failure: string = '';
+    try {
+      if (local.enabled === false) await Api.setStylePackEnabled(local.id, true);
+      await Api.activateStylePack(local.id);
+    } catch (error) { failure = (error as Error).message; }
+    finally {
+      if (this.viewActive) {
+        await this.reload();
+        if (failure.length > 0) { this.error = failure; notify('切换失败：' + failure); }
+        else notify('已使用此风格');
+      }
+      this.busy = false;
+    }
+  }
+
+  private openMarketContent(tab: number): void {
+    this.marketContentTab = tab;
+    this.marketView = 'content';
+  }
+
+  private marketContentText(): string {
+    const local: StylePack | undefined = this.installedMarketPack();
+    if (this.marketContentTab === 0) return this.marketDetailData?.prompt ?? local?.prompt ?? '';
+    const examples: StylePackExample[] = local?.examples ?? [];
+    return examples.map((example: StylePackExample) => (example.title ? example.title + '\n' : '') +
+      '原文\n' + example.input + '\n\n结果\n' + example.output).join('\n\n');
+  }
+
+  private async copyMarketContent(): Promise<void> {
+    const text: string = this.marketContentText();
+    if (text.length === 0) return;
+    try { await Api.copyText(text); notify('已复制内容'); }
+    catch (error) { notify('复制失败：' + (error as Error).message); }
   }
 
   private marketInstalled(pack: MarketplacePack): boolean {
@@ -2272,6 +2337,18 @@ export struct StylePage {
 
   @Builder
   marketRoot() {
+    Column() {
+      Column() { this.marketListRoot() }.width('100%').layoutWeight(1)
+        .visibility(this.marketView === 'list' ? Visibility.Visible : Visibility.None)
+      Column() { this.marketDetailBody() }.width('100%').layoutWeight(1)
+        .visibility(this.marketView === 'detail' ? Visibility.Visible : Visibility.None)
+      Column() { this.marketContentBody() }.width('100%').layoutWeight(1)
+        .visibility(this.marketView === 'content' ? Visibility.Visible : Visibility.None)
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  marketListRoot() {
     Column({ space: Space.sm }) {
       Row({ space: 10 }) {
         Button({ type: ButtonType.Circle }) {
@@ -2303,9 +2380,9 @@ export struct StylePage {
           }.width('100%').padding({ top: Space.xs, bottom: Space.md })
         }.width('100%').height('100%').scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
       }.width('100%').layoutWeight(1).onRefreshing(() => this.reloadMarket())
-      PinnedSearchBar({ placeholder: '搜索风格市场…', value: this.marketQuery, inset: false, showHairline: false,
-        onInput: (value: string) => this.onSearchInput(value) })
-      this.sheetHost()
+      MarketSearchBar({ value: this.marketQuery, expanded: this.marketSearchExpanded,
+        onExpand: () => { this.marketSearchExpanded = true; },
+        onInput: (value: string) => this.onSearchInput(value), onClose: () => this.closeMarketSearch() })
     }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
   }
 
@@ -2676,81 +2753,79 @@ export struct StylePage {
   /** 市场风格包详情，宽屏右栏与窄屏 sheet 共用。 */
   @Builder
   marketDetailBody() {
-    Column({ space: Space.sm }) {
-      Text(this.marketDetailName())
-        .fontSize(Type.cardTitle)
-        .lineHeight(Leading.cardTitle)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(Palette.text1())
-        .width('100%')
-
-      Row({ space: Space.xs }) {
-        Tag({
-          text: this.marketDetailInstalled() ? '已安装' : '未安装',
-          tone: this.marketDetailInstalled() ? 'success' : 'neutral'
-        })
-      }
-      .width('100%')
-      .justifyContent(FlexAlign.Start)
-
-      if (this.marketDetailDescription().length > 0) {
-        Text(this.marketDetailDescription())
-          .fontSize(Type.label)
-          .lineHeight(Leading.label)
-          .fontColor(Palette.text2())
-          .width('100%')
-      }
-
-      Text(this.marketDetailMeta())
-        .fontSize(Type.caption)
-        .lineHeight(Leading.caption)
-        .fontColor(Palette.text3())
-        .width('100%')
-      if (this.marketDetailLoading) {
-        Skeleton({ rows: 2 })
-      } else if (this.marketDetailError.length > 0) {
-        ErrorNote({ message: this.marketDetailError, onRetry: () => this.loadMarketDetail(this.marketSelectedId) })
-      } else if (this.marketDetailData !== undefined) {
-        Surface({ inset: Space.md }) {
-          Column({ space: Space.xs }) {
-            Text('语音提示词').fontSize(Type.caption).fontColor(Palette.text2())
-            Scroll() {
-              Text(this.marketDetailData.prompt).fontSize(Type.body).lineHeight(Leading.body)
-                .fontColor(Palette.text1()).width('100%').copyOption(CopyOptions.LocalDevice)
-            }.width('100%').constraintSize({ maxHeight: 240 }).scrollBar(BarState.Auto)
-          }.width('100%')
-        }
-      }
-
-      Row({ space: Space.sm }) {
-        PrimaryButton({
-          label: this.marketDetailInstalled() ? '已安装' : (this.busy ? '安装中…' : '下载并安装'),
-          usable: !this.busy && !this.marketDetailInstalled(),
-          onTap: () => this.install(this.marketSelectedId)
-        })
-        TonalButton({
-          label: this.marketLiked(this.marketSelectedId) ? '取消点赞' : '点赞',
-          symbol: 'sparkles',
-          usable: !this.busy,
-          onTap: () => {
-            this.like(this.marketSelectedId);
+    Column({ space: Space.md }) {
+      this.marketDetailHeader(this.marketDetailName())
+      Scroll() {
+        Column({ space: Space.md }) {
+          Surface({ inset: Space.md }) {
+            Column({ space: 10 }) {
+              Row({ space: 12 }) {
+                Column() {
+                  Image($r('app.media.style_sparkles')).width(20).height(20).objectFit(ImageFit.Contain)
+                }.width(36).height(36).justifyContent(FlexAlign.Center)
+                  .backgroundColor(Palette.accentSoft()).borderRadius(12)
+                Column({ space: Space.xxs }) {
+                  Text(this.marketDetailName()).fontSize(Size.toolbarIcon).fontWeight(FontWeight.Bold).fontColor(Palette.text1()).width('100%')
+                  Text(this.marketDetailDescription()).fontSize(Type.label).lineHeight(Leading.label).fontColor(Palette.text2()).width('100%')
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              }.width('100%')
+              Text(this.marketDetailMeta()).fontSize(Type.caption).fontColor(Palette.text2()).width('100%')
+            }.width('100%')
           }
-        })
-        if (!this.isWide()) {
-          TextButton({
-            label: '关闭',
-            tone: 'quiet',
-            onTap: () => {
-              this.closeSheet();
+          Group() {
+            RowItem({ title: '语音提示词', showChevron: true, onTap: () => this.openMarketContent(0) })
+            RowItem({ title: '使用示例', showChevron: true, showDivider: false, onTap: () => this.openMarketContent(1) })
+          }
+          if (this.error.length > 0) {
+            ErrorNote({ message: this.error, onRetry: () => this.reload() })
+          }
+          PrimaryButton({ label: this.marketPrimaryLabel(),
+            usable: !this.busy && this.marketSelectedId.length > 0 && this.marketPrimaryLabel() !== '当前使用',
+            onTap: () => this.marketPrimaryAction() })
+            .width('100%').height(48).id('market-detail-primary')
+        }.width('100%').padding({ bottom: Space.md })
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+    }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
+  }
+
+  @Builder
+  marketDetailHeader(title: string) {
+    Row({ space: Space.sm }) {
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph(symbolOf('chevron_left')).fontSize(Size.icon).fontColor([Palette.text1()])
+      }.width(44).height(44).backgroundColor(Palette.card()).accessibilityText('返回')
+        .enabled(!this.busy).onClick(() => Nav.back())
+      Text(title).fontSize(Type.navTitle).fontWeight(FontWeight.Medium).fontColor(Palette.text1())
+        .layoutWeight(1).textAlign(TextAlign.Center).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Row().width(44).height(44).hitTestBehavior(HitTestMode.None)
+    }.width('100%').height(52)
+  }
+
+  @Builder
+  marketContentBody() {
+    Column({ space: Space.md }) {
+      this.marketDetailHeader(this.marketContentTab === 0 ? '语音提示词' : '使用示例')
+      CapsuleTrack({ chips: [{ label: '语音提示词', symbol: '', tint: 'neutral' }, { label: '使用示例', symbol: '', tint: 'neutral' }],
+        selected: this.marketContentTab, onSelect: (index: number) => { this.marketContentTab = index; } })
+      Scroll() {
+        Column({ space: Space.md }) {
+          if (this.marketDetailLoading && this.marketContentTab === 0) {
+            Skeleton({ rows: 3 })
+          } else if (this.marketDetailError.length > 0 && this.marketContentTab === 0) {
+            ErrorNote({ message: this.marketDetailError, onRetry: () => this.loadMarketDetail(this.marketSelectedId) })
+          } else {
+            Surface({ inset: Space.md }) {
+              Text(this.marketContentText() || (this.marketContentTab === 0 ? '暂无语音提示词' :
+                (this.installedMarketPack() === undefined ? '安装后可查看使用示例' : '暂无使用示例')))
+                .fontSize(Type.body).lineHeight(Leading.body).fontColor(Palette.text1())
+                .width('100%').copyOption(CopyOptions.LocalDevice)
             }
-          })
-        }
-      }
-      .width('100%')
-      .justifyContent(FlexAlign.Start)
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
+          }
+        }.width('100%')
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+      TextButton({ label: '复制内容', tone: 'quiet', usable: this.marketContentText().length > 0,
+        onTap: () => this.copyMarketContent() })
+    }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
   }
 
   @Builder

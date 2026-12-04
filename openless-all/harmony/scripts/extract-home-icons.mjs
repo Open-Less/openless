@@ -13,7 +13,7 @@ const start = source.indexOf('const ICON_PATHS = ');
 const literal = source.slice(start + 'const ICON_PATHS = '.length, source.indexOf('\n};', start) + 2);
 const fallback = vm.runInNewContext('(' + literal + ')', {}, { timeout: 1000 });
 const icons = { voice: 'micOutline', keyboard: 'keyboard', typing: 'pencil', install: 'keyboardPlus',
-  style_sparkles: 'sparkles', style_edit: 'pencil', style_import: 'plus' };
+  style_sparkles: 'sparkles', style_edit: 'pencil', style_import: 'plus', market_search: 'search', market_close: 'xmark' };
 let stale = false;
 for (const [name, key] of Object.entries(icons)) {
   const markup = registry.outline[key]?.m ?? fallback[key];
@@ -25,8 +25,8 @@ for (const [name, key] of Object.entries(icons)) {
       ? (mode === 'dark' ? '#0A84FF' : '#2B5EED') : ink;
     const resolved = markup.replaceAll('currentColor', strokeInk).replaceAll('__K__', 'home-' + name);
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="' + strokeInk +
-      '" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">' + resolved + '</svg>\n';
-    const resource = name.startsWith('style_') ? name : 'home_shortcut_' + name;
+      '" stroke-width="' + (name === 'market_close' ? '2.2' : '1.85') + '" stroke-linecap="round" stroke-linejoin="round">' + resolved + '</svg>\n';
+    const resource = name.startsWith('style_') || name.startsWith('market_') ? name : 'home_shortcut_' + name;
     const target = path.join(harmony, 'entry/src/main/resources', mode, 'media/' + resource + '.svg');
     if (process.argv.includes('--check')) {
       if (!fs.existsSync(target) || fs.readFileSync(target, 'utf8') !== svg) {
