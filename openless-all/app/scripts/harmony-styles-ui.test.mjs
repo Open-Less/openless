@@ -37,7 +37,7 @@ test('Dock uses neutral HTML indicator with no thumb shadow, native pressed tint
   const item = dock.slice(dock.indexOf('  item('), dock.indexOf('  moreMenu()'));
   assert.match(item, /stateEffect\(false\)/);
   assert.match(item, /HoverEffect\.None/);
-  assert.match(item, /new CardPressModifier\(1, false\)/);
+  assert.match(item, /new CardPressModifier\(1, false, 0\.93, 0\.90\)/);
   assert.doesNotMatch(item, /\.shadow\(|backgroundColor\(this\.primaryActive/);
   const kit = read('components/Kit.ets');
   const thumb = kit.slice(kit.indexOf('export struct SlidingSelection'), kit.indexOf('export struct CapsuleTrack'));

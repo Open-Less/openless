@@ -36,6 +36,18 @@ test('P0 MatePad runtime bridge: normal/pressed modifier must never call unimple
     'remove the unsupported operation, do not catch/silence its runtime exception');
 });
 
+test('Dock HTML scale feedback never dims opacity or calls runtime animation', () => {
+  const state = {};
+  const native = { scale: (value) => { state.scale = value; }, opacity: (value) => { state.opacity = value; },
+    animation() { throw new Error('Method not implemented.'); } };
+  const modifier = new exports.CardPressModifier(1, false, 0.93, 0.90);
+  modifier.applyPressedAttribute(native);
+  assert.equal(state.scale.x, 0.93); assert.equal(state.scale.y, 0.90);
+  assert.equal(state.opacity, 1, 'no pressed dark overlay from dimming');
+  modifier.applyNormalAttribute(native);
+  assert.equal(state.scale.x, 1); assert.equal(state.opacity, 1);
+});
+
 test('all card consumers share the corrected modifier; muted-card opacity survives press/cancel', () => {
   const state = {};
   // Individual attributes also work if the bridge does not return a chain object.

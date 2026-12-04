@@ -1,5 +1,16 @@
 # HarmonyOS mobile alignment — independent review handoff
 
+## Current follow-up: clean Dock and final mobile Styles layout
+
+Read the final `.nav2-capsule`, `.nav2-indicator`, `.nav2-tab`, `.style-card` and `renderNav2StylesBody` definitions. The intended Dock selection is a neutral 14% fill, not an elevated/shadowed selection surface. The outer glass platter retains its existing material, but the selection thumb now has zero shadow, tab/FAB system pressed overlays are disabled, and native pressed-state scale leaves opacity unchanged. Scale proportions match the prototype: tabs 0.93×0.90, FAB 0.92×0.90. No `instance.animation()` is called.
+
+Installed styles now have a dedicated root (separate from the searchable market): scroll-linked inline title plus 34fp large title, 44vp edit/import actions, 12vp list spacing and stable-ID horizontal `InstalledStyleCard` rows. Rows use a 36vp sparkles tile, 17fp name / 13fp single-line description, constant 74vp action slot and 32vp visual pill. The confirmed active pack alone displays the filled 使用中 pill; disabled packs remain visible and enter details for re-enabling. Edit mode replaces the action slot with a remove circle or 内置 label without resizing cards; deletion still goes through confirmation/Core.
+
+The root retains actual create, file import and market entry points. Detail has real prompt/examples entries, a segmented content view that copies the displayed backend text (not placeholders), and return-to-detail within the single sheet host. Existing prompt editing, ZIP import/export, enable/disable and builtin restore backend functions remain wired. No browser implementation or fake data was introduced.
+
+Validation: **110/110 Harmony tests passed**, official lint **0 errors / 100 warnings**, IPC and whitespace checks passed. New `harmony-styles-ui.test.mjs` covers root/card structure, clean Dock feedback, confirmed switching/refusal, disable/re-enable, builtin restore protection, and real prompt/example copy. Existing runtime modifier crash regression remains. No protected IME gesture/layout/security files changed. Build uses the existing staging-only SDK alignment; no repository SDK pins changed.
+
+
 ## Current follow-up: single sliding selection and staged vocabulary removal
 
 - Dock and vocabulary source filters now use the same native `SlidingSelection`: exactly one persistent bottom-layer capsule with a single shadow. Transparent equal-width buttons sit above it; only the capsule's translation animates. Old/new selected button backgrounds or shadows cannot overlap. Selection/offset is clamped to actual measured track width, including resize and invalid routes; reduced motion uses zero duration. This follows the final HTML `nav2-seg-thumb` model without any Web runtime.
