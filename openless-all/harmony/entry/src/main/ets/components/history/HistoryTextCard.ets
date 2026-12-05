@@ -1,58 +1,29 @@
 import { Leading, Palette, Space, Type } from '../../common/Theme';
 import { Surface, TextButton } from '../Kit';
 
-/**
- * iOS `HistoryDetailView.textCard` (HistoryView.swift lines 225-236):
- * a product card with a semibold subheadline title, a trailing 复制 button and the
- * selectable 17pt body with `lineSpacing(6)`.
- *
- * Presentational only: the page supplies the text and the clipboard action.
- */
-const CARD_GAP: number = 14;
-/** iOS `lineSpacing(6)` on top of the 17pt body line height. */
-const CARD_TEXT_LEADING: number = Leading.body + 6;
-
+/** A readable full-width document. Header actions may wrap rather than squeeze text. */
 @Component
 export struct HistoryTextCard {
   @Prop title: string = '';
+  @Prop hint: string = '';
   @Prop text: string = '';
-  onCopy: () => void = () => {
-  };
+  @Prop primary: boolean = false;
+  onCopy: () => void = () => {};
 
   build() {
     Surface({ inset: Space.md }) {
-      Column({ space: CARD_GAP }) {
-        Row({ space: Space.xs }) {
-          Text(this.title)
-            .fontSize(Type.label)
-            .lineHeight(Leading.label)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Palette.text1())
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-            .textAlign(TextAlign.Start)
-          TextButton({
-            label: '复制',
-            symbol: 'copy',
-            onTap: () => {
-              this.onCopy();
-            }
-          })
+      Column({ space: Space.md }) {
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween }) {
+          Text(this.title).fontSize(this.primary ? Type.section : Type.label).fontWeight(FontWeight.Medium)
+            .lineHeight(this.primary ? Leading.section : Leading.label).fontColor(Palette.text1())
+          TextButton({ label: '复制', symbol: 'copy', onTap: () => this.onCopy() })
+        }.width('100%')
+        if (this.hint.length > 0) {
+          Text(this.hint).fontSize(Type.caption).lineHeight(Leading.caption).fontColor(Palette.text3()).width('100%')
         }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
-
-        Text(this.text)
-          .fontSize(Type.body)
-          .lineHeight(CARD_TEXT_LEADING)
-          .fontColor(Palette.text1())
-          .copyOption(CopyOptions.LocalDevice)
-          .width('100%')
-          .textAlign(TextAlign.Start)
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
+        Text(this.text).fontSize(Type.body).lineHeight(30).fontColor(Palette.text1())
+          .copyOption(CopyOptions.LocalDevice).width('100%').textAlign(TextAlign.Start)
+      }.width('100%').alignItems(HorizontalAlign.Start)
     }
   }
 }

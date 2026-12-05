@@ -11,8 +11,9 @@ function load(source, globals) {
     .replace(/^import[\s\S]*?from '[^']+';\n/gm, '')
     .replace(/^@Component\n/gm, '')
     .replace(/@(StorageLink|Watch)\('[^']*'\)\s*/g, '')
-    .replace(/@State\s+/g, '')
-    .replace('export struct HistoryPage', 'export class HistoryPage');
+    .replace(/@(State|Prop)\s+/g, '')
+    .replace('export struct HistoryPage', 'export class HistoryPage')
+    .replace('export struct HistoryDetail', 'export class HistoryDetail');
   const result = ts.transpileModule(clean, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   });
@@ -32,6 +33,7 @@ const methods = source.slice(0, source.indexOf('  // ── Build')) + '\n}\n';
 const A = { id: 'A', finalText: 'A final', rawTranscript: 'A raw' };
 const B = { id: 'B', finalText: 'B final', rawTranscript: 'B raw' };
 function history() {
+  const deleted = [], clears = [], stored = new Map();
   const polish = [],
     reads = [],
     played = [],
@@ -47,6 +49,16 @@ function history() {
     },
   };
   const Api = {
+    deleteHistoryEntry: (id) => {
+      const d = deferred();
+      deleted.push({ ...d, id });
+      return d.promise;
+    },
+    clearHistory: () => {
+      const d = deferred();
+      clears.push(d);
+      return d.promise;
+    },
     repolish: (text, style) => {
       const d = deferred();
       polish.push({ ...d, text, style });
@@ -65,6 +77,16 @@ function history() {
       }
     },
     Api,
+    ConfirmDialog: (props) => props,
+    CustomDialogController: class {
+      open() { this.opened = true; }
+      close() { this.opened = false; }
+    },
+    DialogAlignment: { Center: 0 },
+    AppStorage: { get: () => false },
+    Store: { put: (key, value) => stored.set(key, value) },
+    Motion: { base: 340, quick: 160 },
+    Curve: { Friction: 0, EaseIn: 0, EaseOut: 0, EaseInOut: 0 },
     notify: (text) => notices.push(text),
     clearTimeout,
     setTimeout,
@@ -73,11 +95,19 @@ function history() {
   page.pageActive = true;
   page.entries = [A, B];
   page.detailId = 'A';
-  page.getUIContext = () => ({ getHostContext: () => ({ cacheDir: '/cache' }) });
+  const animations = [];
+  page.getUIContext = () => ({
+    getHostContext: () => ({ cacheDir: '/cache' }),
+    animateTo: (options, change) => {
+      animations.push({ options, change });
+      change();
+    },
+  });
   page.flushDraft = () => {};
   page.cancelSearch = () => {};
   return {
     page,
+    Api, deleted, clears, stored, animations,
     polish,
     reads,
     played,
@@ -138,6 +168,151 @@ for (const action of ['select', 'leave']) {
   assert.equal(h.page.playing, false, 'old player callback cannot follow the selection');
 }
 
+// Destructive operations execute the actual page methods, not a parallel model.
+{
+  const h = history();
+  h.page.requestDelete('A');
+  h.page.dismissConfirm();
+  await h.page.confirmDelete();
+  assert.equal(h.deleted.length, 0, 'cancel must never reach Core');
+  assert.equal(h.stored.get('overlayOpen'), false);
+  h.page.requestDelete('A');
+  h.page.onOverlayBack();
+  await h.page.confirmDelete();
+  assert.equal(h.deleted.length, 0, 'system back is cancellation too');
+}
+{
+  const h = history();
+  h.page.requestDelete('A');
+  h.page.entries = [B];
+  await h.page.confirmDelete();
+  assert.equal(h.deleted.length, 0, 'stale confirmed target is rejected');
+}
+{
+  const h = history();
+  h.page.requestDelete('A');
+  const pending = h.page.confirmDelete();
+  await tick();
+  await h.page.confirmDelete();
+  assert.equal(h.deleted.length, 1, 'double confirmation cannot submit twice');
+  assert.equal(h.deleted[0].id, 'A');
+  assert.equal(h.page.entries.length, 2, 'no optimistic deletion');
+  assert.equal(h.animations.length, 0, 'no animation before Core success');
+  h.deleted[0].resolve();
+  await tick();
+  assert.equal(h.animations.length, 1);
+  assert.deepEqual(Array.from(h.page.fadingIds), ['A']);
+  h.animations[0].options.onFinish();
+  assert.deepEqual(Array.from(h.page.collapsingIds), ['A']);
+  h.animations[1].options.onFinish();
+  await pending;
+  assert.deepEqual(Array.from(h.page.entries, (e) => e.id), ['B']);
+  assert.equal(h.page.mutationBusy, false);
+}
+{
+  const h = history();
+  h.page.requestDelete('A');
+  const pending = h.page.confirmDelete();
+  await tick();
+  h.select('B');
+  h.deleted[0].reject(new Error('Core unavailable'));
+  await pending;
+  assert.deepEqual(Array.from(h.page.entries, (e) => e.id), ['A', 'B']);
+  assert.equal(h.animations.length, 0, 'failed deletion keeps the record visible');
+  assert.equal(h.page.error, 'Core unavailable');
+}
+{
+  const h = history();
+  h.page.reduceMotion = true;
+  h.page.requestDelete('A');
+  const pending = h.page.confirmDelete();
+  await tick();
+  h.select('B');
+  // A route/selection change must not retarget the already confirmed Core call.
+  h.deleted[0].resolve();
+  await pending;
+  assert.deepEqual(Array.from(h.page.entries, (e) => e.id), ['B']);
+  assert.equal(h.stored.get('detailId'), undefined, 'B remains selected');
+  assert.equal(h.animations.length, 0, 'reduced motion removes immediately after success');
+}
+{
+  const h = history();
+  h.page.reduceMotion = true;
+  h.page.requestDelete('', true);
+  const pending = h.page.confirmDelete();
+  await tick();
+  assert.equal(h.clears.length, 1);
+  assert.equal(h.page.entries.length, 2);
+  h.clears[0].resolve();
+  await pending;
+  assert.equal(h.page.entries.length, 0);
+}
+{
+  const h = history();
+  h.page.entries = [
+    { ...A, createdAt: '2026-06-01T08:30:00', appName: 'Mail', hasAudioRecording: true },
+    { ...B, createdAt: 'invalid', errorCode: 'transcribeFailed' },
+  ];
+  h.page.appliedQuery = 'mail';
+  assert.deepEqual(Array.from(h.page.filteredEntries(), (e) => e.id), ['A']);
+  h.page.appliedQuery = '';
+  h.page.statusFilter = 1;
+  assert.deepEqual(Array.from(h.page.filteredEntries(), (e) => e.id), ['A']);
+  h.page.statusFilter = 2;
+  assert.deepEqual(Array.from(h.page.filteredEntries(), (e) => e.id), ['B']);
+  assert.equal(h.page.hasError({ errorCode: '' }), false);
+  assert.equal(h.page.dateGroup(h.page.entries[1]), '时间未知');
+  assert.equal(h.page.entryClock(h.page.entries[0]), '08:30');
+  h.page.dateFilter = true;
+  h.page.startDate = new Date(2026, 5, 1);
+  h.page.endDate = new Date(2026, 5, 1);
+  assert.equal(h.page.filteredEntries().length, 0, 'invalid date cannot enter a date window');
+}
+
+{
+  const h = history(), reads = [];
+  h.Api.history = () => {
+    const d = deferred();
+    reads.push(d);
+    return d.promise;
+  };
+  h.Api.settings = async () => ({ preferences: {} });
+  h.Api.stylePacks = async () => [];
+  const first = h.page.reload(), second = h.page.reload();
+  reads[1].resolve([{ ...B, createdAt: '2026-06-03' }, { ...A, createdAt: '2026-06-04' }]);
+  await second;
+  reads[0].resolve([]);
+  await first;
+  assert.deepEqual(Array.from(h.page.entries, (e) => e.id), ['A', 'B'], 'late reads cannot replace newer history');
+  const old = h.page.reload();
+  h.page.reduceMotion = true;
+  h.page.requestDelete('A');
+  const deletion = h.page.confirmDelete();
+  await tick();
+  h.deleted[0].resolve();
+  await deletion;
+  reads[2].resolve([{ ...A, createdAt: '2026-06-04' }]);
+  await old;
+  assert.deepEqual(Array.from(h.page.entries, (e) => e.id), ['B'], 'pre-delete read cannot resurrect a removed row');
+}
+{
+  const detail = ets('components/history/HistoryDetail.ets');
+  const { HistoryDetail } = load(detail.slice(0, detail.indexOf('  build()')) + '\n}\n', { Layout: { MD: 'md' } });
+  const view = new HistoryDetail();
+  view.originalText = 'original';
+  assert.equal(view.resultText(), 'original', 'failed processing still exposes retained text');
+  assert.equal(view.hasComparison(), false, 'identical result does not duplicate full text');
+  view.finalText = 'final';
+  assert.equal(view.hasComparison(), true);
+  view.originalText = 'final';
+  view.correctedText = 'corrected';
+  assert.equal(view.hasComparison(), true, 'intermediate correction remains accessible');
+  assert.match(detail, /PageBackBar\(/);
+  assert.match(detail, /this\.expandedId === this\.recordId/, 'expanded comparison is scoped to the selected ID');
+  assert.match(detail, /onCopyCorrected/);
+  assert.doesNotMatch(source, /bindSheet\(\$\$this\.deleteOpen/, 'deletion uses native custom confirmation, not a second sheet');
+}
+
 const playback = ets('common/AudioPlayback.ets');
 function playerHarness() {
   const create = [],
@@ -170,9 +345,9 @@ function playerHarness() {
   });
   return { controller: new AudioPlayback(), create, closed, writes, events };
 }
-const tick = async () => {
+async function tick() {
   for (let i = 0; i < 8; i++) await Promise.resolve();
-};
+}
 function player({ prepare, stopThrows = false } = {}) {
   return {
     releases: 0,
@@ -222,5 +397,5 @@ function player({ prepare, stopThrows = false } = {}) {
   assert.equal(h.closed.length, 2, 'both write and player source descriptors close');
 }
 console.log(
-  'Harmony history actions: selection-bound async results, playback cancellation, obsolete callbacks and descriptor cleanup passed',
+  'Harmony history: confirmation/cancellation, fixed-target deletion, Core-first fade/collapse, failure retention, read races, filters, detail comparison and playback lifecycle passed',
 );

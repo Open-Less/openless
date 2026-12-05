@@ -7,14 +7,13 @@ import { common } from '@kit.AbilityKit';
 import { AudioPlayback } from '../common/AudioPlayback';
 import { Draft } from '../common/Draft';
 import { Store } from '../common/Store';
-import { Layout, Leading, Palette, Radius, Space, Type } from '../common/Theme';
+import { Layout, Motion, Palette, Radius, Space, Type } from '../common/Theme';
 import {
   EmptyHint,
+  Segmented,
   ErrorNote,
   Group,
-  PageBackBar,
   PageScaffold,
-  PrimaryButton,
   RowItem,
   PinnedSearchBar,
   SheetTitle,
@@ -22,13 +21,12 @@ import {
   TextButton,
   notify
 } from '../components/Kit';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Api } from '../data/Api';
 import { HistoryEntry, SettingsSnapshot, StylePack, UserPreferences } from '../data/Types';
 
 /** Fixed width of the list column on lg/xl; the detail takes the rest. */
 const LIST_WIDTH: number = 360;
-
-/** The two modes this destination now carries: transcripts and the scratchpad. */
 
 /** Same 250 ms the iOS `.task(id: query)` search drawer waits before filtering. */
 const SEARCH_DEBOUNCE_MS: number = 250;
@@ -39,7 +37,6 @@ const DRAFT_DEBOUNCE_MS: number = 400;
 const SHEET_WIDTH_WIDE: number = 420;
 const STYLE_SHEET_WIDTH_WIDE: number = 540;
 const MENU_MORE: string = 'more';
-const MENU_CLEAR: string = 'clear';
 
 function pad2(value: number): string {
   return value < 10 ? '0' + value.toString() : value.toString();
@@ -71,22 +68,10 @@ function dayLabel(date: Date): string {
   return date.getFullYear().toString() + '-' + pad2(date.getMonth() + 1) + '-' + pad2(date.getDate());
 }
 
-/**
- * 历史 — a 1:1 port of `ios/App/HistoryView.swift` onto the native Harmony UI.
- *
- * The iOS screen is: an inline 历史 navigation title, an ellipsis toolbar menu
- * (刷新 / 清空历史 with a destructive confirmation), a search drawer, a date-filter
- * line, a `LazyVStack` of `productCard()` previews and a detail sheet. The port
- * keeps that exact structure; only the search drawer becomes an inline
- * `SearchField` (debounced local filtering, no new backend) and the detail sheet
- * becomes the narrow-window page replacement / wide-window right column, both
- * rendering the same `HistoryDetail` component.
- *
- * 速记 stays as the Harmony-only second segment of the same screen, painted with
- * the same card vocabulary.
- *
- * `detailId` in AppStorage remains the single source of truth for the open entry,
- * so system back clears it first (see Index.onBackPress / Nav.back).
+/** Native history workspace: date-grouped cards, pinned search and a readable
+ * mobile document detail (right column in wide windows). Core owns persistence;
+ * confirmed deletion fades/collapses stable-ID rows before removing them.
+ * `detailId` remains shared with system back; 速记 drafts stay local.
  */
 @Component
 export struct HistoryPage {
@@ -109,7 +94,25 @@ export struct HistoryPage {
   @State private menuOpen: boolean = false;
   @State private menuMode: string = MENU_MORE;
   @State private styleOpen: boolean = false;
+  @StorageLink('reduceMotion') reduceMotion: boolean = false;
+  @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
   @State private deleteOpen: boolean = false;
+  @State private confirmTitle: string = '';
+  @State private confirmMessage: string = '';
+  @State private statusFilter: number = 0;
+  @State private fadingIds: string[] = [];
+  @State private collapsingIds: string[] = [];
+  private clearTarget: boolean = false;
+  @State private mutationBusy: boolean = false;
+  private readGeneration: number = 0;
+  private confirmController: CustomDialogController = new CustomDialogController({
+    builder: ConfirmDialog({ title: this.confirmTitle, message: this.confirmMessage,
+      onCancel: () => this.dismissConfirm(), onConfirm: () => this.confirmDelete() }),
+    customStyle: true, alignment: DialogAlignment.Center, autoCancel: true,
+    openAnimation: { duration: AppStorage.get<boolean>('reduceMotion') === true ? 0 : Motion.base, curve: Curve.Friction },
+    closeAnimation: { duration: AppStorage.get<boolean>('reduceMotion') === true ? 0 : Motion.quick, curve: Curve.EaseIn },
+    cancel: () => this.dismissConfirm()
+  });
   @State private deleteId: string = '';
   @State private busy: boolean = false;
   @State private error: string = '';
@@ -140,6 +143,8 @@ export struct HistoryPage {
 
   aboutToDisappear(): void {
     this.pageActive = false;
+    this.readGeneration++;
+    this.dismissConfirm();
     this.invalidateDetailActions();
     this.flushDraft();
     this.cancelSearch();
@@ -154,7 +159,7 @@ export struct HistoryPage {
   private onDetailChange(): void {
     this.invalidateDetailActions();
     this.styleOpen = false;
-    this.deleteOpen = false;
+    this.dismissConfirm();
     this.repolished = '';
     this.repolishedStyle = '';
     this.detailError = '';
@@ -174,22 +179,49 @@ export struct HistoryPage {
   }
 
   private async reload(): Promise<void> {
+    if (!this.pageActive || this.mutationBusy) return;
+    const generation: number = ++this.readGeneration;
     this.loading = true;
     try {
-      this.entries = await Api.history();
-      const settings: SettingsSnapshot = await Api.settings();
-      this.prefs = settings.preferences;
+      const entries: HistoryEntry[] = await Api.history();
+      if (!this.pageActive || generation !== this.readGeneration) return;
+      this.entries = entries.sort((a: HistoryEntry, b: HistoryEntry) => this.entryTime(b) - this.entryTime(a));
       this.error = '';
+      if (this.detailId.length > 0 && this.activeEntry() === undefined) Store.put<string>('detailId', '');
+      const settings: SettingsSnapshot = await Api.settings();
+      if (!this.pageActive || generation !== this.readGeneration) return;
+      this.prefs = settings.preferences;
     } catch (error) {
-      this.error = (error as Error).message;
+      if (this.pageActive && generation === this.readGeneration) this.error = (error as Error).message;
     } finally {
-      this.loading = false;
+      if (this.pageActive && generation === this.readGeneration) this.loading = false;
     }
     try {
-      this.styles = await Api.stylePacks();
+      const styles: StylePack[] = await Api.stylePacks();
+      if (this.pageActive && generation === this.readGeneration) this.styles = styles;
     } catch (error) {
-      this.styles = [];
+      if (this.pageActive && generation === this.readGeneration) this.styles = [];
     }
+  }
+
+  private entryTime(entry: HistoryEntry): number {
+    const value: number = new Date(entry.createdAt).getTime();
+    return Number.isNaN(value) ? 0 : value;
+  }
+
+  private dateGroup(entry: HistoryEntry): string {
+    const date: Date = new Date(entry.createdAt);
+    if (Number.isNaN(date.getTime())) return '时间未知';
+    const today: Date = new Date();
+    const yesterday: Date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+    if (dayLabel(date) === dayLabel(today)) return '今天';
+    if (dayLabel(date) === dayLabel(yesterday)) return '昨天';
+    return date.getFullYear().toString() + '年' + (date.getMonth() + 1).toString() + '月' + date.getDate().toString() + '日';
+  }
+
+  private entryClock(entry: HistoryEntry): string {
+    const date: Date = new Date(entry.createdAt);
+    return Number.isNaN(date.getTime()) ? '--:--' : pad2(date.getHours()) + ':' + pad2(date.getMinutes());
   }
 
   /** True while a record replaces the list (compact windows only). */
@@ -260,9 +292,14 @@ export struct HistoryPage {
     const from: number = this.rangeStart();
     const to: number = this.rangeEnd();
     const result: HistoryEntry[] = [];
-    for (let index = 0; index < this.entries.length; index++) {
-      const entry: HistoryEntry = this.entries[index];
-      if (this.dateFilter) {
+    const entries: HistoryEntry[] = this.entries;
+    const status: number = this.statusFilter;
+    const dateFilter: boolean = this.dateFilter;
+    for (let index = 0; index < entries.length; index++) {
+      const entry: HistoryEntry = entries[index];
+      if (status === 1 && !this.hasAudio(entry)) continue;
+      if (status === 2 && !this.hasError(entry)) continue;
+      if (dateFilter) {
         const created: number = new Date(entry.createdAt).getTime();
         if (isNaN(created) || created < from || created >= to) continue;
       }
@@ -288,7 +325,7 @@ export struct HistoryPage {
 
   private hasError(entry: HistoryEntry): boolean {
     const code: string | null | undefined = entry.errorCode;
-    return code !== undefined && code !== null;
+    return code !== undefined && code !== null && code.length > 0;
   }
 
   /** iOS `entry.displayText`. */
@@ -379,7 +416,7 @@ export struct HistoryPage {
   private copyFinal(): void {
     const entry = this.activeEntry();
     if (entry === undefined) return;
-    this.copy(entry.finalText, '已复制处理结果');
+    this.copy(entry.finalText.length > 0 ? entry.finalText : this.originalText(entry), '已复制文本');
   }
 
   private copyOriginal(): void {
@@ -397,47 +434,87 @@ export struct HistoryPage {
     await this.reload();
   }
 
-  /** iOS ellipsis menu「清空历史」→ destructive alert → clearLibraryHistory. */
-  private async clearAll(): Promise<void> {
-    if (this.busy || !this.pageActive) return;
-    this.busy = true;
-    this.error = '';
-    try {
-      await this.audio.stop();
-      this.playing = false;
-      await Api.clearHistory();
-      if (this.detailId.length > 0) Store.put<string>('detailId', '');
-      this.menuOpen = false;
-      await this.reload();
-      notify('已清空历史');
-    } catch (error) {
-      this.error = (error as Error).message;
-      this.menuOpen = false;
-    } finally {
-      this.busy = false;
-    }
+  private onOverlayBack(): void {
+    if (this.deleteOpen) this.dismissConfirm();
   }
 
-  private async remove(id: string): Promise<void> {
-    if (this.busy || !this.pageActive || id.length === 0) return;
-    this.busy = true;
-    try {
-      await this.audio.stop();
-      this.playing = false;
-      await Api.deleteHistoryEntry(id);
-      if (this.detailId === id) Store.put<string>('detailId', '');
-      await this.reload();
-      notify('已删除');
-    } catch (error) {
-      this.detailError = (error as Error).message;
-    } finally {
-      this.busy = false;
-    }
+  private dismissConfirm(): void {
+    this.confirmController.close();
+    this.deleteOpen = false;
+    this.deleteId = '';
+    this.clearTarget = false;
+    Store.put<boolean>('overlayOpen', false);
+  }
+
+  private requestDelete(id: string, clear: boolean = false): void {
+    if (this.busy || this.mutationBusy || !this.pageActive) return;
+    if (!clear && !this.entries.some((entry: HistoryEntry) => entry.id === id)) return;
+    if (clear && this.entries.length === 0) return;
+    this.deleteId = id;
+    this.clearTarget = clear;
+    this.confirmTitle = clear ? '清空全部历史？' : '删除这条记录？';
+    this.confirmMessage = clear ? '本机所有识别记录及其录音将被删除，词典和活动统计不受影响。此操作不可撤销。' :
+      '这条记录及其录音将从本机删除。此操作不可撤销。';
+    this.deleteOpen = true;
+    Store.put<boolean>('overlayOpen', true);
+    this.confirmController.open();
   }
 
   private async confirmDelete(): Promise<void> {
-    await this.remove(this.deleteId);
-    this.deleteOpen = false;
+    if (!this.deleteOpen || this.busy || this.mutationBusy || !this.pageActive) return;
+    // Snapshot the confirmed target before closing the modal or awaiting Core.
+    const id: string = this.deleteId;
+    const clear: boolean = this.clearTarget;
+    if (!clear && !this.entries.some((entry: HistoryEntry) => entry.id === id)) {
+      this.dismissConfirm();
+      return;
+    }
+    const ids: string[] = clear ? this.entries.map((entry: HistoryEntry) => entry.id) : [id];
+    this.mutationBusy = true;
+    this.busy = true;
+    this.readGeneration++;
+    this.loading = false;
+    this.dismissConfirm();
+    try {
+      await this.audio.stop();
+      this.playing = false;
+      if (clear) await Api.clearHistory();
+      else await Api.deleteHistoryEntry(id);
+      if (!this.pageActive) return;
+      if (clear || this.detailId === id) Store.put<string>('detailId', '');
+      await this.applyConfirmedRemoval(ids);
+      notify(clear ? '已清空历史' : '已删除');
+    } catch (error) {
+      if (this.pageActive) {
+        this.error = (error as Error).message;
+        this.detailError = this.error;
+      }
+    } finally {
+      this.mutationBusy = false;
+      if (this.pageActive) this.busy = false;
+    }
+  }
+
+  private finishRemoval(ids: string[]): void {
+    this.entries = this.entries.filter((entry: HistoryEntry) => ids.indexOf(entry.id) < 0);
+    this.fadingIds = [];
+    this.collapsingIds = [];
+  }
+
+  private async applyConfirmedRemoval(ids: string[]): Promise<void> {
+    if (this.reduceMotion) {
+      this.finishRemoval(ids);
+      return;
+    }
+    await new Promise<void>((resolve: () => void) => {
+      this.getUIContext().animateTo({ duration: Motion.quick, curve: Curve.EaseOut, onFinish: () => {
+        if (!this.pageActive) { resolve(); return; }
+        this.getUIContext().animateTo({ duration: Motion.base, curve: Curve.EaseInOut, onFinish: () => {
+          if (this.pageActive) this.finishRemoval(ids);
+          resolve();
+        } }, () => { this.collapsingIds = ids.slice(); });
+      } }, () => { this.fadingIds = ids.slice(); });
+    });
   }
 
   private async togglePlayback(entry: HistoryEntry): Promise<void> {
@@ -468,7 +545,7 @@ export struct HistoryPage {
   }
 
   private async repolish(entry: HistoryEntry, style: StylePack): Promise<void> {
-    if (this.busy || !this.pageActive || this.detailId !== entry.id) return;
+    if (this.busy || this.mutationBusy || !this.pageActive || this.detailId !== entry.id) return;
     const generation: number = this.detailGeneration;
     this.styleOpen = false;
     this.busy = true;
@@ -490,7 +567,7 @@ export struct HistoryPage {
   }
 
   private async retranscribe(entry: HistoryEntry): Promise<void> {
-    if (this.busy || !this.pageActive || this.detailId !== entry.id) return;
+    if (this.busy || this.mutationBusy || !this.pageActive || this.detailId !== entry.id) return;
     const generation: number = this.detailGeneration;
     this.busy = true;
     this.detailError = '';
@@ -507,7 +584,7 @@ export struct HistoryPage {
   }
 
   private openStyleMenu(): void {
-    if (this.busy || !this.canPolish()) return;
+    if (this.busy || this.mutationBusy || !this.canPolish()) return;
     this.styleOpen = true;
   }
 
@@ -518,11 +595,9 @@ export struct HistoryPage {
   }
 
   private openDelete(): void {
-    if (this.busy) return;
+    if (this.busy || this.mutationBusy) return;
     const entry = this.activeEntry();
-    if (entry === undefined) return;
-    this.deleteId = entry.id;
-    this.deleteOpen = true;
+    if (entry !== undefined) this.requestDelete(entry.id);
   }
 
   // ── 速记 (quick note) ──────────────────────────────────────────────────────
@@ -643,11 +718,18 @@ export struct HistoryPage {
   // ── Build ──────────────────────────────────────────────────────────────────
 
   build() {
+    if (this.detailOpen()) {
+      Column() {
+        this.detailComponent()
+        this.sheetHost()
+      }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
+    } else {
     PageScaffold({
       title: this.detailOpen() ? '记录详情' : '历史',
       actionLabel: this.detailOpen() ? '完成' : (this.tab === 0 ? '历史管理' : ''),
       actionSymbol: this.detailOpen() ? '' : (this.tab === 0 ? 'more' : ''),
       scrollable: false,
+      gap: Space.sm,
       onAction: () => {
         if (this.detailOpen()) {
           Store.put<string>('detailId', '');
@@ -663,6 +745,7 @@ export struct HistoryPage {
         this.quickNotePane()
       }
       this.sheetHost()
+    }
     }
   }
 
@@ -720,6 +803,8 @@ export struct HistoryPage {
       if (this.isWide()) {
         this.historySearch()
       }
+      Segmented({ items: ['全部', '有录音', '待处理'], selected: this.statusFilter,
+        onSelect: (index: number) => { this.statusFilter = index; } })
       HistoryDateFilter({
         filterOn: this.dateFilter,
         startLabel: dayLabel(this.startDate),
@@ -765,22 +850,35 @@ export struct HistoryPage {
         hint: '主动录音后，文字会保存在这里。\n历史保留在本机，不随词典同步上传。'
       })
     } else if (this.filteredEntries().length === 0) {
-      Row() {
-        Text('没有匹配的记录')
-          .fontSize(Type.body)
-          .lineHeight(Leading.body)
-          .fontColor(Palette.text2())
-          .textAlign(TextAlign.Center)
-          .layoutWeight(1)
-      }
-      .width('100%')
-      .padding({ top: Space.xl, bottom: Space.xl })
+      Column() {
+        EmptyHint({ symbol: 'search', title: '没有匹配的记录', hint: '试试其他关键词，或重置日期和状态筛选。' })
+        TextButton({ label: '重置搜索与筛选', onTap: () => {
+          this.cancelSearch();
+          this.query = '';
+          this.appliedQuery = '';
+          this.dateFilter = false;
+          this.statusFilter = 0;
+        } })
+      }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
     } else {
+      this.recordList(this.filteredEntries())
+    }
+  }
+
+  @Builder
+  recordList(entries: HistoryEntry[]) {
       List({ space: Space.sm }) {
-        ForEach(this.filteredEntries(), (entry: HistoryEntry) => {
+        ForEach(entries, (entry: HistoryEntry, index: number) => {
           ListItem() {
+            Column({ space: Space.xs }) {
+              if (index === 0 || this.dateGroup(entry) !== this.dateGroup(entries[index - 1])) {
+                Text(this.dateGroup(entry)).fontSize(Type.label).fontWeight(FontWeight.Medium)
+                  .fontColor(Palette.text2()).width('100%').padding({ top: Space.sm, left: Space.xxs, bottom: Space.xxs })
+              }
             HistoryPreviewCard({
-              timestamp: formattedDate(entry.createdAt),
+              timestamp: this.entryClock(entry),
+              appName: entry.appName ?? '',
+              hasAudio: this.hasAudio(entry),
               duration: durationText(entry.durationMs),
               text: this.displayText(entry),
               status: this.statusTitle(entry),
@@ -792,7 +890,12 @@ export struct HistoryPage {
                 Store.put<string>('detailId', entry.id);
               }
             })
+            }.width('100%')
           }
+          .opacity(this.fadingIds.indexOf(entry.id) >= 0 ? 0 : 1)
+          .height(this.collapsingIds.indexOf(entry.id) >= 0 ? 0 : undefined)
+          .clip(true)
+          .transition(TransitionEffect.OPACITY.animation({ duration: this.reduceMotion ? 0 : Motion.quick }))
         }, (entry: HistoryEntry) => entry.id)
       }
       .width('100%')
@@ -801,7 +904,6 @@ export struct HistoryPage {
       .edgeEffect(EdgeEffect.Spring)
       .cachedCount(6)
       .contentEndOffset(Layout.dockClearance(this.navBarBottomVp, this.bp))
-    }
   }
 
   /** Wide right column: the open record, or a hint until one is picked. */
@@ -827,6 +929,12 @@ export struct HistoryPage {
   @Builder
   detailComponent() {
     HistoryDetail({
+      recordId: this.detailId,
+      appName: this.activeEntry()?.appName ?? '',
+      failed: this.activeEntry() !== undefined && this.hasError(this.activeEntry()!),
+      correctedText: this.activeEntry()?.rawTranscript ?? '',
+      onBack: () => Store.put<string>('detailId', ''),
+      onCopyCorrected: () => this.copy(this.activeEntry()?.rawTranscript ?? '', '已复制纠错文本'),
       status: this.detailStatus(),
       date: this.detailDate(),
       duration: this.detailDuration(),
@@ -834,7 +942,7 @@ export struct HistoryPage {
       originalText: this.detailOriginal(),
       hasAudio: this.detailHasAudio(),
       playing: this.playing,
-      busy: this.busy,
+      busy: this.busy || this.mutationBusy,
       canPolish: this.canPolish(),
       showRepolish: this.detailShowRepolish(),
       styleLabel: this.repolishedStyle,
@@ -950,20 +1058,6 @@ export struct HistoryPage {
         }
       })
 
-    Row()
-      .width(0)
-      .height(0)
-      .bindSheet($$this.deleteOpen, this.deleteSheet, {
-        preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM,
-        width: this.isWide() ? SHEET_WIDTH_WIDE : '100%',
-        height: this.isWide() ? SheetSize.FIT_CONTENT : SheetSize.MEDIUM,
-        dragBar: true,
-        radius: LengthMetrics.vp(Radius.sheet),
-        showClose: true,
-        onDisappear: () => {
-          this.deleteOpen = false;
-        }
-      })
   }
 
   @Builder
@@ -982,26 +1076,7 @@ export struct HistoryPage {
           }
         })
       }
-      if (this.menuMode === MENU_CLEAR) {
-        SheetTitle({
-          title: '清空本机识别历史及其录音？',
-          hint: '词典和独立活动统计不会被清空。此操作不可撤销。'
-        })
-        PrimaryButton({
-          label: this.busy ? '正在清空…' : '清空历史',
-          destructive: true,
-          usable: !this.busy,
-          onTap: () => {
-            this.clearAll();
-          }
-        })
-        TextButton({
-          label: '取消',
-          onTap: () => {
-            this.menuOpen = false;
-          }
-        })
-      } else {
+      Column({ space: Space.md }) {
         SheetTitle({ title: '历史管理' })
         Group() {
           Column() {
@@ -1023,7 +1098,8 @@ export struct HistoryPage {
               muted: this.entries.length === 0 || this.busy,
               onTap: () => {
                 if (this.entries.length === 0 || this.busy) return;
-                this.menuMode = MENU_CLEAR;
+                this.menuOpen = false;
+                this.requestDelete('', true);
               }
             })
           }
@@ -1087,27 +1163,4 @@ export struct HistoryPage {
     .scrollBar(BarState.Off)
   }
 
-  @Builder
-  deleteSheet() {
-    Column({ space: Space.md }) {
-      SheetTitle({ title: '删除这条记录及其录音？', hint: '只删除所选本机记录，此操作不可撤销。' })
-      PrimaryButton({
-        label: this.busy ? '正在删除…' : '删除',
-        destructive: true,
-        usable: !this.busy,
-        onTap: () => {
-          this.confirmDelete();
-        }
-      })
-      TextButton({
-        label: '取消',
-        onTap: () => {
-          this.deleteOpen = false;
-        }
-      })
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-    .padding(Space.md)
-  }
 }
