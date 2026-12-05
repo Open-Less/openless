@@ -8,7 +8,9 @@ export interface LiveSnapshot { state: LiveState; before: string; after: string;
 export interface LiveGrant { token: LiveToken; scope: LiveScope; kind: string; expected: LiveState; replace: LiveSpan; text: string; consume_end: number; expected_inserted?: string; selection_after?: LiveSpan; }
 export interface LiveReceipt { outcome: string; snapshot?: LiveSnapshot; replaced: string; }
 export interface LiveSnippet { trigger: string; template: string; }
-export interface LiveProConfig { t9?:boolean; traditional?:boolean; clipboard?:boolean; scheme?: string; fuzzy?: number; penalty?: number; emoji?: boolean; templates?: boolean; snippets?: LiveSnippet[]; }
+export interface LiveProConfig { translation?:boolean; translation_cloud?:boolean; handwriting?:boolean; t9?:boolean; traditional?:boolean; clipboard?:boolean; scheme?: string; fuzzy?: number; penalty?: number; emoji?: boolean; templates?: boolean; snippets?: LiveSnippet[]; }
+export interface LiveStudio { raw:string; source:string; target:string; preview:string; status:string; ink:LivePoint[][]; }
+interface TranslationReply { ok:boolean; text?:string; value?:string; }
 export interface LiveRow { id: string; text: string; revision: string; }
 export interface LivePort {
   capture(): Promise<LiveSnapshot | undefined>;
@@ -18,7 +20,7 @@ export interface LivePort {
 interface Candidate { id: string; text: string; consume_end?: number; }
 interface RenderSnapshot { revision: string; raw: Candidate; candidates: Candidate[]; preferred: string; }
 interface WireEvent { event: string; scope?: LiveScope; phase?: string; snapshot?: RenderSnapshot;
-  syllables?:string[]; rows?:LiveClip[]; queries?: string[]; preferred?: string; pages?: number; offer?: string; suggestions?: SuggestionLabel[]; ticket?: string; ranked?: Candidate[]; candidates?: Candidate[]; result?: GlideResult; }
+  delay_ms?:number; syllables?:string[]; rows?:LiveClip[]; queries?: string[]; preferred?: string; pages?: number; offer?: string; suggestions?: SuggestionLabel[]; ticket?: string; ranked?: Candidate[]; candidates?: Candidate[]; result?: GlideResult; }
 interface SuggestionLabel { label: string; }
 interface GlideResult { candidates: GlideWord[]; }
 interface GlideWord { word: string; }
@@ -47,7 +49,7 @@ export class ImeLiveController {
   constructor(private native: (operation: string, handle: string, payload: string) => Promise<string>,
     private port: LivePort, private decoder: (raw: string) => Promise<string[]>,
     private render: (raw: string, rows: LiveRow[], hint: string) => void,
-    private exited: () => void, private learning: boolean = false, private calibration: boolean = false, private english: boolean = false, private proConfig:LiveProConfig = {}) {}
+    private exited: () => void, private learning: boolean = false, private calibration: boolean = false, private english: boolean = false, private proConfig:LiveProConfig = {}, private studio:(state:LiveStudio)=>void = ()=>{}, private cloudTranslate?: (handle:string,frame:string)=>Promise<string>) {}
   start(config: string): void { this.enqueue(async () => {
     const created=await this.call('create',config); this.handle=created.handle || '';
     const snapshot=await this.capture(); await this.call('state',JSON.stringify(snapshot.state));
@@ -58,12 +60,12 @@ export class ImeLiveController {
     const sequence=++this.sequence;
     this.enqueue(async()=>{const snapshot=await this.capture();if(this.knownDocumentRevision&&this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}
       const dual=!this.english&&!this.literalDraft&&/^[a-z;]+$/.test(this.raw)&&(this.proConfig.scheme==='microsoft'||this.proConfig.scheme==='sogou')&&this.raw.length%2===1&&(value===';'||value==='；');const text=dual?';':value;
-      if(!dual&&Array.from(text).length===1&&',.。，:;?!？！：；()[]{}（）【】\"\''.includes(text)){await this.punctuationNow(text);return;}
-      if(!this.raw)this.literalDraft=false;const last=this.raw||snapshot.before;const literal=!this.english&&text==='。'&&/[0-9]$/.test(last)?'.':text;this.raw+=literal;if(Array.from(this.raw).length>4096)throw Error('input_limit');await this.refresh(snapshot);await this.query(sequence);});
+      if(!this.proConfig.translation&&!dual&&Array.from(text).length===1&&',.。，:;?!？！：；()[]{}（）【】\"\''.includes(text)){await this.punctuationNow(text);return;}
+      if(!this.raw)this.literalDraft=false;const last=this.raw||snapshot.before;const literal=!this.english&&text==='。'&&/[0-9]$/.test(last)?'.':text;this.ink=[];this.raw+=literal;if(Array.from(this.raw).length>4096)throw Error('input_limit');await this.refresh(snapshot);await this.query(sequence);});
   }
   backspace(): void { if(this.blocked)return;const sequence=++this.sequence;
     this.enqueue(async()=>{
-      if(this.raw){this.samples=[];const snapshot=await this.capture();this.raw=this.knownDocumentRevision!==snapshot.state.document_revision?'':Array.from(this.raw).slice(0,-1).join('');await this.refresh(snapshot);await this.query(sequence);}
+      if(this.raw){this.ink=[];this.samples=[];const snapshot=await this.capture();this.raw=this.knownDocumentRevision!==snapshot.state.document_revision?'':Array.from(this.raw).slice(0,-1).join('');await this.refresh(snapshot);await this.query(sequence);}
       else if(this.undoArmed){const snapshot=await this.capture();await this.call('state',JSON.stringify(snapshot.state));const response=await this.command({command:'smart_backspace'},true);if(response.events.some(e=>e.event==='rejected')){this.undoArmed=false;await this.deleteNow(snapshot);return;}await this.drain(this.focus);this.undoArmed=false;if(!this.blocked)await this.query(sequence);}
       else{await this.deleteNow(await this.capture());}
     });
@@ -71,12 +73,12 @@ export class ImeLiveController {
   choose(row: LiveRow): void {if(this.blocked)return;const focus=this.focus;this.enqueue(async()=>{
     if(row.revision!==this.revision){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}
     await this.call('state',JSON.stringify((await this.capture()).state));
-    if(row.id==='0'&&this.learning&&this.calibration){for(const s of this.samples){await this.command({command:'calibrate_touch',scope:this.scope,intended_key:s.key,point:s.point},true);}this.samples=[];}
+    if(row.id==='0'&&this.learning&&this.calibration&&!this.ink.length){for(const s of this.samples){await this.command({command:'calibrate_touch',scope:this.scope,intended_key:s.key,point:s.point},true);}this.samples=[];}
     if(this.closed||focus!==this.focus)return;
-    if(row.id==='0'&&this.learning)await this.command({command:'capture_rejection',revision:row.revision,chosen:'0'},true);
+    if(row.id==='0'&&this.learning&&!this.ink.length)await this.command({command:'capture_rejection',revision:row.revision,chosen:'0'},true);
     const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:this.learning?{kind:'frequent_word'}:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(focus);
   });}
-  space(): void {if(this.blocked)return;const displayed=this.rows[0];this.enqueue(async()=>{let row=displayed;if(this.english){const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}this.raw+=' ';await this.refresh(snapshot);row=this.rows.find(r=>r.id==='0')||this.rows[0];}else if(!this.raw){this.raw=' ';await this.refresh(await this.capture());row=this.rows[0];}if(!row)return;
+  space(): void {if(this.proConfig.translation){this.input(' ');return;}if(this.blocked)return;const displayed=this.rows[0];this.enqueue(async()=>{let row=displayed;if(this.english){const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}this.raw+=' ';await this.refresh(snapshot);row=this.rows.find(r=>r.id==='0')||this.rows[0];}else if(!this.raw){this.raw=' ';await this.refresh(await this.capture());row=this.rows[0];}if(!row)return;
     await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(this.focus);
   });}
   adopt(row: LiveRow, prediction: boolean = false): void {if(this.blocked)return;const focus=this.focus;this.enqueue(async()=>{
@@ -97,7 +99,7 @@ export class ImeLiveController {
   }
   observe(): void {if(this.blocked)return;this.sequence++;this.focus++;
     if(this.handle)this.native('revoke',this.handle,'').catch(()=>{});
-    this.enqueue(async()=>{this.raw='';this.literalDraft=false;this.samples=[];await this.refresh(await this.capture());});
+    this.enqueue(async()=>{this.raw='';this.ink=[];this.literalDraft=false;this.samples=[];await this.refresh(await this.capture());this.paintStudio();});
   }
   touch(key: string,point: LivePoint): void {if(this.blocked||!/^[a-z]$/.test(key))return;this.enqueue(async()=>{
     if(!this.raw)return;if(this.samples.length<256)this.samples.push({key,point});
@@ -115,13 +117,13 @@ export class ImeLiveController {
   hasDraft(): boolean {return this.raw.length>0;}
   canHandoff(): boolean {return !this.closed&&!this.blocked&&!this.raw&&this.pending===0;}
   async handoff(): Promise<boolean> {if(!this.canHandoff())return false;this.closed=true;try{await this.destroyNative();return true;}catch(_){this.blocked=true;this.render(this.raw,[],'原生清理未确认，请重启输入法');return false;}}
-  close(): void {if(this.closed)return;this.closed=true;this.focus++;this.sequence++;this.raw='';this.rows=[];this.samples=[];
+  close(): void {if(this.closed)return;this.closed=true;this.focus++;this.sequence++;this.raw='';this.ink=[];this.committedInk=[];this.translationPreview='';this.rows=[];this.samples=[];
     if(this.handle)this.native('revoke',this.handle,'').catch(()=>{});
     this.tail=this.tail.then(()=>this.destroyNative()).then(()=>{this.raw='';this.rows=[];this.samples=[];},()=>{this.raw='';this.rows=[];this.samples=[];this.render('',[],'原生清理未确认，请重新启动输入法');});
   }
   closeAndWait(): Promise<void> { this.close(); return this.tail; }
   private async capture(): Promise<LiveSnapshot> {const snapshot=await this.port.capture();if(!snapshot)throw Error('editor_unverifiable');return snapshot;}
-  private async refresh(snapshot:LiveSnapshot):Promise<void>{this.undoArmed=false;this.knownDocumentRevision=snapshot.state.document_revision;await this.call('state',JSON.stringify(snapshot.state));await this.command({command:'refresh_context',document_revision:snapshot.state.document_revision,selection:snapshot.state.selection,composition:this.raw,before:snapshot.before,after:snapshot.after});}
+  private async refresh(snapshot:LiveSnapshot):Promise<void>{this.translationGeneration++;clearTimeout(this.translationTimer);this.translationPreview='';this.translationTicket='';this.undoArmed=false;this.knownDocumentRevision=snapshot.state.document_revision;await this.call('state',JSON.stringify(snapshot.state));await this.command({command:'refresh_context',document_revision:snapshot.state.document_revision,selection:snapshot.state.selection,composition:this.raw,before:snapshot.before,after:snapshot.after});}
   toggleScript():void{if(this.blocked)return;const sequence=++this.sequence;this.enqueue(async()=>{await this.call('state',JSON.stringify((await this.capture()).state));this.proConfig.traditional=!this.proConfig.traditional;await this.command({command:'set_script',traditional:this.proConfig.traditional},false,false);await this.refresh(await this.capture());await this.query(sequence);});}
   selectT9(row:LiveRow):void{if(this.blocked)return;const sequence=++this.sequence;this.enqueue(async()=>{if(row.revision!==this.revision||this.raw!==this.t9Source)return;await this.call('state',JSON.stringify((await this.capture()).state));await this.command({command:'select_t9',scope:this.scope,input:this.raw,prefix:row.id.slice(3)},false,false);await this.query(sequence);});}
   showClipboard(text?:string,sensitive:boolean=true):void{if(this.blocked||!this.proConfig.clipboard)return;this.enqueue(async()=>{if(this.raw)return;await this.refresh(await this.capture());const response=await this.command(text===undefined?{command:'clipboard_list'}:{command:'clipboard_add',text,sensitive},false,false);this.paintClipboard(response);});}
@@ -133,9 +135,44 @@ export class ImeLiveController {
     else response=await this.command({command:'clipboard_clear'},true,false);
     if(parts[0]==='clip')await this.drain(this.focus);else this.paintClipboard(response);
   });}
+  private translationTimer:number=-1;
+  private translationGeneration:number=0;
+  private translating:boolean=false;
+  private translationPaused:boolean=false;
+  private translationTicket:string='';
+  private translationPreview:string='';
+  private translationStatus:string='';
+  private sourceLanguage:string='zh';private targetLanguage:string='en';
+  private ink:LivePoint[][]=[];private committedInk:LivePoint[][]=[];
+  private paintStudio():void{this.studio({raw:this.raw,source:this.sourceLanguage,target:this.targetLanguage,preview:this.translationPreview,status:this.translationStatus,ink:this.ink});}
+  cycleTranslationLanguage(source:boolean):void{if(this.blocked)return;this.enqueue(async()=>{const languages:string[]=['zh','en','ja','ko'];if(source)this.sourceLanguage=languages[(languages.indexOf(this.sourceLanguage)+1)%4];else this.targetLanguage=languages[(languages.indexOf(this.targetLanguage)+1)%4];await this.queueTranslation();});}
+  adoptTranslationSource():void{if(this.blocked)return;const sequence=++this.sequence;this.enqueue(async()=>{const row=this.rows.find(r=>!r.id.includes(':')&&r.id!=='prediction'&&r.id!=='glide');if(!row||row.revision!==this.revision)return;this.raw=row.text;this.literalDraft=true;await this.refresh(await this.capture());await this.query(sequence);});}
+  cancelTranslation():void{this.translationPaused=true;this.translationGeneration++;clearTimeout(this.translationTimer);this.translationPreview='';this.translationTicket='';this.translationStatus='已取消，原文保留';this.paintStudio();this.enqueue(async()=>{await this.command({command:'cancel_translation'},false,false);});}
+  commitTranslation():void{if(this.blocked)return;this.enqueue(async()=>{if(!this.translationPreview)return;await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'commit_translation',ticket:this.translationTicket},true);if(!result.events.some(e=>e.event==='rejected'))await this.drain(this.focus);});}
+  recognizeInk(value:LivePoint[][]):void{if(this.blocked||!this.proConfig.handwriting||value.length>32||value.some(s=>s.length>256)||value.reduce((n,s)=>n+s.length,0)>4096)return;const copied:LivePoint[][]=value.map(s=>s.map((p:LivePoint):LivePoint=>({x:p.x,y:p.y})));this.sequence++;this.enqueue(async()=>{
+    const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.ink=[];}await this.refresh(snapshot);
+    const result=await this.command(copied.length?{command:'recognize_handwriting',scope:this.scope,ink:{strokes:copied},external:false}:{command:'clear_handwriting'},true);
+    if(!result.events.some(e=>e.event==='rejected'))this.ink=copied;this.paintStudio();
+  });}
+  private async queueTranslation():Promise<void>{
+    this.translationPaused=false;if(this.proConfig.translation)await this.command({command:'cancel_translation'},true,false);
+    clearTimeout(this.translationTimer);const generation=++this.translationGeneration;this.translationPreview='';this.translationTicket='';
+    if(!this.proConfig.translation||!this.raw||Array.from(this.raw).length>1024||this.sourceLanguage===this.targetLanguage){this.translationStatus=this.sourceLanguage===this.targetLanguage?'请选择不同语言':'';this.paintStudio();return;}
+    const result=await this.command({command:'plan_translation',scope:this.scope,source:this.sourceLanguage,target:this.targetLanguage},true,false);const queued=result.events.find(e=>e.event==='translation_queued');if(!queued?.ticket)return;
+    const ticket=queued.ticket;const source=this.raw;const focus=this.focus;this.translationStatus='等待翻译（350ms防抖）';this.paintStudio();
+    this.translationTimer=setTimeout(()=>{this.enqueue(async()=>{
+      if(generation!==this.translationGeneration||source!==this.raw||focus!==this.focus||this.translating)return;
+      await this.call('state',JSON.stringify((await this.capture()).state));const frame=JSON.stringify({version:1,request:String(++this.request),command:{command:'claim_translation',ticket}});this.translating=true;this.translationStatus='翻译中';this.paintStudio();
+      const work=this.proConfig.translation_cloud?(this.cloudTranslate?this.cloudTranslate(this.handle,frame):Promise.reject(Error('provider_unavailable'))):this.native('translate_local',this.handle,frame);
+      work.then((wire:string)=>{const r:TranslationReply=JSON.parse(wire) as TranslationReply;return r.ok?(this.proConfig.translation_cloud?r.value:r.text):undefined;}).catch(()=>undefined).then((value:string|undefined)=>{this.translating=false;this.enqueue(async()=>{if(generation!==this.translationGeneration||source!==this.raw||focus!==this.focus){if(this.raw&&!this.translationPaused)await this.queueTranslation();return;}
+        await this.call('state',JSON.stringify((await this.capture()).state));const published=await this.command({command:'publish_translation',ticket,text:value||null},true,false);
+        if(published.events.some(e=>e.event==='translation_preview')){this.translationTicket=ticket;this.translationPreview=value||'';this.translationStatus=value?'译文仅预览，点击上屏':'翻译不可用，原文保留';}else this.translationStatus='译文已过期，原文保留';this.paintStudio();
+      });});
+    });},(queued.delay_ms||350)+30);
+  }
   private t9Source:string='';
   private async query(sequence:number):Promise<void>{
-    if(!this.raw){await this.predict();return;}const source=this.raw;
+    await this.queueTranslation();if(!this.raw){await this.predict();return;}const source=this.raw;
     const response=await this.command({command:'plan_pro',scope:this.scope,input:source,english:this.english||this.literalDraft},false,false);const plan=response.events.find(e=>e.event==='pro_planned');if(!plan?.ticket)return;const ticket=plan.ticket;this.t9Source=source;const syllables=plan.syllables||[];
     const decode=async():Promise<void>=>{
       const results:string[][]=[];
@@ -161,6 +198,7 @@ export class ImeLiveController {
     if(receipt.outcome==='outcome_unknown'){this.blocked=true;this.render(this.raw,[],'无法确认是否已写入，请检查文本后重新聚焦；不会重试');return;}
     if(receipt.outcome!=='applied'||focus!==this.focus||!receipt.snapshot)return;
     const snapshot=receipt.snapshot;
+    if(grant.kind==='commit'){this.committedInk=this.ink;this.ink=[];}else if(grant.kind==='undo')this.ink=this.committedInk;this.translationPreview='';this.translationTicket='';
     if(grant.kind==='punctuation'||grant.kind==='cursor'||grant.kind==='suggestion'){this.raw='';this.rows=[];await this.refresh(snapshot);await this.predict();}
     else if(grant.kind==='delete'){this.raw='';await this.refresh(snapshot);await this.predict();}
     else if(grant.kind==='undo'){this.literalDraft=this.committedLiteral;await this.command({command:'restore_undo_editing',document_revision:snapshot.state.document_revision,selection:snapshot.state.selection,before:snapshot.before,after:snapshot.after});}
@@ -168,9 +206,11 @@ export class ImeLiveController {
       const armed=await this.command({command:'arm_undo_commit',token:grant.token,document_revision:snapshot.state.document_revision,selection:snapshot.state.selection,replaced_text:receipt.replaced},true);
       this.undoArmed=armed.events.some(e=>e.event==='undo_armed');this.rows=[];this.render(this.raw,[],'已上屏；紧接退格可恢复编辑');if(!this.raw&&this.undoArmed)await this.predict();
     }
+    this.paintStudio();
   }
   private async deleteNow(snapshot:LiveSnapshot):Promise<void>{this.raw='';this.samples=[];await this.refresh(snapshot);await this.command({command:'delete_backward'});await this.drain(this.focus);}
   private async predict():Promise<void>{
+    this.paintStudio();
     const dictionary:LiveNext[]=[['你好','世界'],['用','Docker'],['用 Docker','部署'],['谢谢','你'],['hello ','world']].map(pair=>({left:pair[0],next:pair[1],weight:20}));
     const response=await this.command({command:'predict_next',scope:this.scope,dictionary,limit:6},true);
     this.rows=(response.events.find(e=>e.event==='predicted')?.candidates||[]).map(c=>({id:'prediction',text:c.text,revision:this.revision}));this.render(this.raw,this.rows,this.rows.length?'下一词建议':'事务输入就绪');
@@ -191,6 +231,7 @@ export class ImeLiveController {
   }
   private async call(op:string,payload:string):Promise<Outer>{const reply:Outer=JSON.parse(await this.native(op,this.handle,payload)) as Outer;if(!reply.ok)throw Error('native_rejected');return reply;}
   private async destroyNative():Promise<void>{
+    clearTimeout(this.translationTimer);this.translationGeneration++;
     if(!this.handle)return;
     for(let attempt=0;attempt<3;attempt++){
       try{const response:Outer=JSON.parse(await this.native('destroy',this.handle,'')) as Outer;if(response.ok||response.error==='destroyed'){this.handle='';return;}}catch(_){}

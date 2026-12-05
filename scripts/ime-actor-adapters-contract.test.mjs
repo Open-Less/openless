@@ -4,6 +4,18 @@ import { readFileSync } from 'node:fs';
 const root = new URL('../', import.meta.url);
 const read = p => readFileSync(new URL(p, root), 'utf8');
 
+test('phase fifteen providers stay native-only and handwriting uses staged native Canvas', () => {
+  const web=read('openless-all/harmony/entry/src/main/ets/HarmonyApi.ets');
+  const sync=web.slice(web.indexOf('  invoke(command:'),web.indexOf('  private microphoneStatus'));
+  const asyncRoute=web.slice(web.indexOf('  async invokeAsync('));
+  assert.match(sync,/command === 'ime_translate'/);assert.match(sync,/Native-only IME operation/);
+  assert.match(asyncRoute,/command === 'ime_translate'/);assert.match(asyncRoute,/Native-only IME operation/);
+  assert.ok(read('openless-all/android/scripts/copy-android-scaffolding.mjs').includes("'ImeHandwritingView.kt'"));
+  assert.match(read('openless-all/android/kotlin/ImeHandwritingView.kt'),/override fun onDraw\(canvas:Canvas\)/);
+  assert.match(read('openless-all/harmony/entry/src/main/ets/pages/InputMethodPanel.ets'),/Canvas\(this.inkContext\)/);
+  const core=read('openless-all/app/crates/openless-core/src/ime_live_host.rs');assert.ok(core.includes('bridge::Command::ClaimTranslation'));
+});
+
 test('Android Kotlin declarations exactly match isolated Rust JNI symbols', () => {
   const declarations = read('openless-all/android/kotlin/OpenLessNative.kt');
   const rust = read('openless-all/android/rust/src/ime_actor.rs');

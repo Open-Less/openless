@@ -1,9 +1,9 @@
 mod credentials;
 mod history;
+pub mod ime_actor;
 mod self_test;
 mod siwc;
 mod voice_configuration;
-pub mod ime_actor;
 use openless_core::{BackendConfig, BackendDependencies, OpenLessBackend};
 use serde_json::{json, Value};
 use std::{
@@ -58,20 +58,23 @@ pub unsafe extern "C" fn openless_init(data: *const c_char, cache: *const c_char
             if HOST.get().is_some() {
                 return Ok(json!(true));
             }
-            let data = PathBuf::from(text(data)?);
-            let cache = PathBuf::from(text(cache)?);
-            std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
-            std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
-            let runtime = Arc::new(tokio::runtime::Runtime::new().map_err(|e| e.to_string())?);
-            let host = build_host(data, cache, runtime)?;
-            let snapshot =
-                serde_json::to_value(host.backend.snapshot()).map_err(|e| e.to_string())?;
-            HOST.set(Mutex::new(host))
-                .map_err(|_| "backend already initialized".to_string())?;
-            Ok(snapshot)
+            initialize_backend(PathBuf::from(text(data)?), PathBuf::from(text(cache)?))
         })
         .unwrap_or_else(|_| Err("native initialization failed".into())),
     )
+}
+fn initialize_backend(data: PathBuf, cache: PathBuf) -> Result<Value, String> {
+    if HOST.get().is_some() {
+        return Ok(json!(true));
+    }
+    std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    let runtime = Arc::new(tokio::runtime::Runtime::new().map_err(|e| e.to_string())?);
+    let host = build_host(data, cache, runtime)?;
+    let snapshot = serde_json::to_value(host.backend.snapshot()).map_err(|e| e.to_string())?;
+    HOST.set(Mutex::new(host))
+        .map_err(|_| "backend already initialized".to_string())?;
+    Ok(snapshot)
 }
 fn build_host(
     data: PathBuf,
@@ -139,7 +142,8 @@ fn build_host(
             BackendConfig {
                 data_dir: data,
                 cache_dir: cache,
-                platform_profile: openless_core::PlatformProfile::harmony().with_capabilities(capabilities()),
+                platform_profile: openless_core::PlatformProfile::harmony()
+                    .with_capabilities(capabilities()),
                 locale: "zh-CN".into(),
                 ..BackendConfig::default()
             },
@@ -476,7 +480,10 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         "list_vocab" => json!(b.list_vocabulary().map_err(|e| e.to_string())?),
         "get_activity_stats" => json!(b.list_activity().map_err(|e| e.to_string())?),
         "get_activity_apps" => {
-            let year = args["year"].as_u64().and_then(|value| u32::try_from(value).ok()).ok_or("invalid activity year")?;
+            let year = args["year"]
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or("invalid activity year")?;
             json!(b.list_activity_apps(year).map_err(|e| e.to_string())?)
         }
         "list_correction_rules" => json!(b.list_correction_rules().map_err(|e| e.to_string())?),
@@ -894,7 +901,37 @@ pub unsafe extern "C" fn openless_invoke(
     response(
         std::panic::catch_unwind(|| {
             let command = text(command)?;
-            let args = serde_json::from_str(&text(args)?).map_err(|e| e.to_string())?;
+            let args: Value = serde_json::from_str(&text(args)?).map_err(|e| e.to_string())?;
+            if command == "ime_translate" {
+                let request = openless_core::ime_live_host::native_translation_work(
+                    required(&args, "handle")?,
+                    required(&args, "frame")?,
+                )?;
+                if !request.cloud {
+                    return Err("IME cloud translation not enabled".into());
+                }
+                let _gate = VOICE_CONTROL
+                    .lock()
+                    .map_err(|_| "IME initialization lock")?;
+                if HOST.get().is_none() {
+                    initialize_backend(
+                        PathBuf::from(required(&args, "dataDir")?),
+                        PathBuf::from(required(&args, "cacheDir")?),
+                    )?;
+                }
+                let host = HOST
+                    .get()
+                    .ok_or("backend unavailable")?
+                    .lock()
+                    .map_err(|_| "backend lock")?
+                    .clone();
+                drop(_gate);
+                return host
+                    .runtime
+                    .block_on(host.backend.services().auxiliary.ime_translate(request))
+                    .map(|s| json!(s))
+                    .map_err(|_| "IME translation failed".into());
+            }
             let _voice_control = if matches!(
                 command.as_str(),
                 "__reload_voice_backend" | "__import_voice_configuration" | "start_dictation"
@@ -982,7 +1019,10 @@ mod web_search_config_tests {
             "account": openless_core::web_search::CONFIG_ACCOUNT
         }))
         .unwrap();
-        assert_eq!(key.namespace, openless_core::CredentialNamespace::Application);
+        assert_eq!(
+            key.namespace,
+            openless_core::CredentialNamespace::Application
+        );
         assert!(key.provider_id.is_none());
     }
 }

@@ -7,7 +7,7 @@ import { KeySound } from './KeySound';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
 import nativeHost from 'libopenless_harmony.so';
-import { ImeLiveController, LiveRow, LivePoint, LiveProConfig, LiveSnippet } from '../imeactor/ImeLiveController';
+import { ImeLiveController, LiveRow, LivePoint, LiveProConfig, LiveSnippet, LiveStudio } from '../imeactor/ImeLiveController';
 import { HarmonyImeLivePort } from '../imeactor/HarmonyImeLivePort';
 import { HarmonyImeLiveDecoder } from '../imeactor/HarmonyImeLiveDecoder';
 interface LiveCapability { ok: boolean; protocol?: number; }
@@ -21,6 +21,7 @@ class InputPanelState {
   actorCalibration: boolean = false;
   actorGlide: boolean = false;
   actorRows: LiveRow[] = [];
+  actorStudio:LiveStudio={raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]};
   connected: boolean = false;
   status: string = '等待输入框';
   enterLabel: string = '换行';
@@ -69,7 +70,7 @@ class InputSession {
     const wasLive=this.live!==undefined;
     this.liveQuarantined = this.liveQuarantined || (this.live?.blocked === true);
     this.live?.close(); this.live=undefined;this.livePort=undefined;this.liveDecoder?.close();this.liveDecoder=undefined;
-    imeStorage.setOrCreate('actorActive',false);imeStorage.setOrCreate('actorRows',[] as LiveRow[]);if(wasLive){imeStorage.setOrCreate('preedit','');imeStorage.setOrCreate('candidates',[] as string[]);}
+    imeStorage.setOrCreate('actorActive',false);imeStorage.setOrCreate('actorRows',[] as LiveRow[]);imeStorage.setOrCreate('actorStudio',{raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]} as LiveStudio);if(wasLive){imeStorage.setOrCreate('preedit','');imeStorage.setOrCreate('candidates',[] as string[]);}
     imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);
   }
   suspendActor():void{if(this.live)this.stopLive();}
@@ -91,12 +92,17 @@ class InputSession {
           if(this.live!==controller||generation!==this.generation)return;
           this.liveQuarantined=this.liveQuarantined||controller.blocked;
           imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);imeStorage.setOrCreate('actorRows',rows);imeStorage.setOrCreate('preedit',raw);imeStorage.setOrCreate('candidates',[] as string[]);imeStorage.setOrCreate('status',hint);
-        },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true,this.actorProConfig());
+        },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true,this.actorProConfig(),(state:LiveStudio)=>{if(this.live===controller)imeStorage.setOrCreate('actorStudio',state);},(handle:string,frame:string):Promise<string>=>{const context=this.context;if(!context)return Promise.reject(new Error('IME context unavailable'));return nativeHost.invokeAsync('ime_translate',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'}));});
       this.live=controller;this.livePort=port;this.liveDecoder=decoder;imeStorage.setOrCreate('actorActive',true);
       controller.start(JSON.stringify({dataset:'11',replica:'auto'}));
     }).catch(()=>{});
   }
   selectActorCandidate(row:LiveRow):void{if(this.liveQuarantined||!this.live)return;if(row.id.startsWith('t9:')){this.live.selectT9(row);return;}if(row.id.startsWith('clip')){this.live.clipboardAction(row);return;}if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
+  actorTranslationLanguage(source:boolean):void{this.live?.cycleTranslationLanguage(source);}
+  actorTranslationSource():void{this.live?.adoptTranslationSource();}
+  actorTranslationCancel():void{this.live?.cancelTranslation();}
+  actorTranslationCommit():void{this.live?.commitTranslation();}
+  actorHandwriting(ink:LivePoint[][]):void{if(!this.liveQuarantined)this.live?.recognizeInk(ink);}
   toggleActorScript():void{if(!this.liveQuarantined)this.live?.toggleScript();}
   actorClipboardList():void{this.live?.showClipboard();}
   importActorClipboard():void{
@@ -137,7 +143,7 @@ class InputSession {
   cycleActorScheme():void{const config=this.actorProConfig();const values:string[]=['full','flypy','natural','microsoft','sogou'];config.scheme=values[(values.indexOf(config.scheme||'full')+1)%values.length];this.saveActorPro(config);}
   toggleActorFuzzy(bit:number):void{if(bit<0||bit>9)return;const config=this.actorProConfig();config.fuzzy=(config.fuzzy||0)^(1<<bit);this.saveActorPro(config);}
   cycleActorPenalty():void{const config=this.actorProConfig();const values:number[]=[100,800,2000,5000];config.penalty=values[(values.indexOf(config.penalty||800)+1)%values.length];this.saveActorPro(config);}
-  toggleActorProFlag(flag:string):void{const config=this.actorProConfig();if(flag==='emoji')config.emoji=!config.emoji;else if(flag==='templates')config.templates=!config.templates;else if(flag==='t9')config.t9=!config.t9;else if(flag==='clipboard')config.clipboard=!config.clipboard;else if(flag==='traditional')config.traditional=!config.traditional;else return;this.saveActorPro(config);}
+  toggleActorProFlag(flag:string):void{const config=this.actorProConfig();if(flag==='emoji')config.emoji=!config.emoji;else if(flag==='templates')config.templates=!config.templates;else if(flag==='t9')config.t9=!config.t9;else if(flag==='clipboard')config.clipboard=!config.clipboard;else if(flag==='traditional')config.traditional=!config.traditional;else if(flag==='translation')config.translation=!config.translation;else if(flag==='translation_cloud')config.translation_cloud=!config.translation_cloud;else if(flag==='handwriting')config.handwriting=!config.handwriting;else return;this.saveActorPro(config);}
   clearActorSnippets():void{const config=this.actorProConfig();config.snippets=[];this.saveActorPro(config);}
   importActorSnippets():void{
     const generation=this.generation;

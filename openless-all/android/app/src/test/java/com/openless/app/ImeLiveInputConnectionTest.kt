@@ -162,6 +162,20 @@ class ImeLiveInputConnectionTest {
             panel.clearExperiment();prefs.edit().clear().commit()
         }finally{activity.pause().stop().destroy()}
     }
+    @Test fun fifteenNativeCanvasMultistrokeBackstrokeClearAndOptInDefaults(){
+        val activity=Robolectric.buildActivity(Activity::class.java).setup()
+        try{
+            val context=activity.get();val emitted=mutableListOf<List<List<Pair<Float,Float>>>>();val canvas=ImeHandwritingView(context){emitted.add(it)};context.setContentView(canvas);canvas.layout(0,0,300,200)
+            fun event(type:Int,x:Float,y:Float){val e=android.view.MotionEvent.obtain(0,0,type,x,y,0);canvas.onTouchEvent(e);e.recycle()}
+            fun line(y:Float){event(android.view.MotionEvent.ACTION_DOWN,30f,y);event(android.view.MotionEvent.ACTION_MOVE,150f,y);event(android.view.MotionEvent.ACTION_UP,270f,y)}
+            line(60f);line(140f);assertEquals(2,emitted.last().size);assertEquals(0.1f,emitted.last()[0][0].first,0.001f);assertTrue(canvas.backstroke());assertEquals(1,emitted.last().size)
+            val bitmap=android.graphics.Bitmap.createBitmap(300,200,android.graphics.Bitmap.Config.ARGB_8888);canvas.draw(android.graphics.Canvas(bitmap));bitmap.recycle()
+            canvas.clear();assertTrue(emitted.last().isEmpty());assertFalse(canvas.backstroke());canvas.isEnabled=false;val count=emitted.size;line(60f);assertEquals(count,emitted.size)
+            val prefs=context.getSharedPreferences("ime15-settings",0);prefs.edit().clear().commit();val content=android.widget.LinearLayout(context);ImeProSettings.add(context,content,prefs)
+            val flags=(0 until content.childCount).map{content.getChildAt(it)}.filterIsInstance<android.widget.Switch>().filter{it.text.startsWith("实验翻译输入")||it.text.startsWith("实验翻译使用")||it.text.startsWith("实验原生手写")};assertEquals(3,flags.size);assertTrue(flags.none{it.isChecked});flags.forEach{it.isChecked=true}
+            val config=JSONObject(prefs.getString("ime_actor_pro","{}")!!);assertTrue(config.getBoolean("translation"));assertTrue(config.getBoolean("translation_cloud"));assertTrue(config.getBoolean("handwriting"));assertFalse(prefs.getBoolean("ime_actor_enabled",false));prefs.edit().clear().commit()
+        }finally{activity.pause().stop().destroy()}
+    }
     @Test fun systemComposingRegionIsNotAdmitted(){
         val activity=Robolectric.buildActivity(Activity::class.java).setup()
         try {

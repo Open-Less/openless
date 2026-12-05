@@ -312,6 +312,12 @@ impl LiveActors {
             return error("destroyed");
         };
         match operation {
+            "translate_local" => {
+                match self.translation_work(h,payload) {
+                    Ok(request) if !request.cloud => serde_json::json!({"ok":true,"text":crate::ime_fifteen::local_translate(&request)}).to_string(),
+                    _ => error("translation_denied"),
+                }
+            }
             "destroy" => {
                 let result = self.registry.destroy(id);
                 if let Ok(mut p) = port.lock() {
@@ -470,16 +476,53 @@ impl LiveActors {
         }
     }
 }
+impl LiveActors {
+    /// Native provider admission: claim only this command, never a UI-supplied free-text request.
+    pub fn translation_work(
+        &self,
+        h: &str,
+        frame: &str,
+    ) -> Result<crate::ime_fifteen::TranslationRequest, String> {
+        if frame.len() > 4096 {
+            return Err("translation_frame".into());
+        }
+        let parsed: bridge::Envelope =
+            serde_json::from_str(frame).map_err(|_| "translation_frame")?;
+        if !matches!(parsed.command, bridge::Command::ClaimTranslation { .. }) {
+            return Err("translation_command".into());
+        }
+        let outer: serde_json::Value = serde_json::from_str(&self.call("dispatch", h, frame))
+            .map_err(|_| "translation_reply")?;
+        let response: bridge::Response =
+            serde_json::from_str(outer["response"].as_str().ok_or("translation_denied")?)
+                .map_err(|_| "translation_reply")?;
+        response
+            .events
+            .into_iter()
+            .find_map(|e| match e {
+                bridge::Event::TranslationWork { request, .. } => Some(request),
+                _ => None,
+            })
+            .ok_or("translation_denied".into())
+    }
+}
 impl Default for LiveActors {
     fn default() -> Self {
         Self::new()
     }
 }
-pub fn native_live_call(operation: &str, handle: &str, payload: &str) -> String {
+fn native_actors() -> &'static LiveActors {
     static ACTORS: OnceLock<LiveActors> = OnceLock::new();
-    ACTORS
-        .get_or_init(LiveActors::new)
-        .call(operation, handle, payload)
+    ACTORS.get_or_init(LiveActors::new)
+}
+pub fn native_live_call(operation: &str, handle: &str, payload: &str) -> String {
+    native_actors().call(operation, handle, payload)
+}
+pub fn native_translation_work(
+    handle: &str,
+    frame: &str,
+) -> Result<crate::ime_fifteen::TranslationRequest, String> {
+    native_actors().translation_work(handle, frame)
 }
 
 #[cfg(test)]

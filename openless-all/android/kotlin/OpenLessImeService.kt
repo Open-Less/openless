@@ -154,6 +154,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         model = ImeLiveSession(OpenLessNative::nativeImeActorLiveCall, port, decoder,
             render = { draft, rows, hint -> android.os.Handler(Looper.getMainLooper()).post {
                 if (liveIme !== model) return@post
+                typingPanel?.setStudioOwner(model)
                 liveQuarantined = liveQuarantined || model.blocked
                 liveSuggestion=rows.firstOrNull { it.id.startsWith("suggestion:") }
                 typingPanel?.setExperimentalHistory(rows.filter{it.id.startsWith("clip")}.map{row->ImeTypingPanel.Candidate(row.text,{model.clipboardAction(row)})})
@@ -169,7 +170,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             exited = { android.os.Handler(Looper.getMainLooper()).post { if (liveIme === model) { liveIme = null; liveImePort = null; typingPanel?.clearExperiment(); decoder.close(); liveImeDecoder = null; renderEnglishCandidates(emptyList()) } } },
             learning = prefs.getBoolean("ime_actor_learning", false) && personalizedLearningAllowed(),
             calibration = prefs.getBoolean("ime_actor_calibration", false), english = latinInputMode == LatinInputMode.ENGLISH,
-            proConfig = prefs.getString("ime_actor_pro", "{}")?:"{}")
+            proConfig = prefs.getString("ime_actor_pro", "{}")?:"{}",
+            studio = {state->android.os.Handler(Looper.getMainLooper()).post{if(liveIme===model){typingPanel?.setStudioOwner(model);typingPanel?.renderStudio(state)}}},
+            cloudTranslate = {handle,frame->OpenLessNative.nativeInvoke("ime_translate",org.json.JSONObject().put("handle",handle).put("frame",frame).toString())})
         liveIme = model; liveImePort = port; liveImeDecoder = decoder
         model.start("{\"dataset\":\"11\",\"replica\":\"auto\"}")
         if (prefs.getBoolean("ime_actor_clear_requested", false)) model.clearPersonal {

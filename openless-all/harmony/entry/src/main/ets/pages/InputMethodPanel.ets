@@ -1,7 +1,7 @@
 import { inputMethod } from '@kit.IMEKit';
 import { imeStorage, inputSession } from '../inputmethod/InputSession';
 import { panelLayout } from '../inputmethod/PanelLayout';
-import { LiveRow, LivePoint, LiveProConfig } from '../imeactor/ImeLiveController';
+import { LiveRow, LivePoint, LiveProConfig, LiveStudio } from '../imeactor/ImeLiveController';
 import { SymbolGesture, letterSymbol, digitSymbol, symbolRows, localizedSymbol, liveSymbolHint } from '../inputmethod/SymbolGesture';
 import { ClipboardEntry } from '../inputmethod/ClipboardHistory';
 
@@ -26,6 +26,19 @@ struct InputMethodPanel {
   private proConfig():LiveProConfig{try{return JSON.parse(this.actorPro) as LiveProConfig;}catch(_){return {};}}
   private proScheme():string{const values:string[]=['full','flypy','natural','microsoft','sogou'];const names:string[]=['全拼','小鹤双拼','自然码','微软双拼（ing=;）','搜狗双拼（ing=;）'];return names[Math.max(0,values.indexOf(this.proConfig().scheme||'full'))];}
   @LocalStorageLink('actorRows') actorRows: LiveRow[] = [];
+  @LocalStorageLink('actorStudio') @Watch('studioChanged') actorStudio:LiveStudio={raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]};
+  private inkContext:CanvasRenderingContext2D=new CanvasRenderingContext2D(new RenderingContextSettings(true));
+  private inkWidth:number=1;private inkHeight:number=1;private inkDrawing:boolean=false;private inkStrokes:LivePoint[][]=[];
+  private studioChanged():void{if(!this.inkDrawing){this.inkStrokes=this.actorStudio.ink.map((s:LivePoint[])=>s.map((p:LivePoint):LivePoint=>({x:p.x,y:p.y})));this.drawInk();}}
+  private drawInk():void{const c=this.inkContext;c.clearRect(0,0,this.inkWidth,this.inkHeight);c.strokeStyle='#bbbbbb';c.lineWidth=1;c.beginPath();c.moveTo(this.inkWidth/2,0);c.lineTo(this.inkWidth/2,this.inkHeight);c.moveTo(0,this.inkHeight/2);c.lineTo(this.inkWidth,this.inkHeight/2);c.stroke();c.strokeStyle='#2865ba';c.lineWidth=3;c.lineCap='round';c.lineJoin='round';for(const s of this.inkStrokes){if(!s.length)continue;c.beginPath();c.moveTo(s[0].x*this.inkWidth,s[0].y*this.inkHeight);for(const p of s)c.lineTo(p.x*this.inkWidth,p.y*this.inkHeight);c.stroke();}}
+  private inkTouch(event:TouchEvent):void{
+    if(this.actorBlocked||!this.actorActive||this.password||!this.editorVerified)return;
+    const point=event.touches[0]||event.changedTouches[0];
+    if(event.type===TouchType.Down){if(this.inkStrokes.length>=32||this.inkStrokes.reduce((n:number,s:LivePoint[])=>n+s.length,0)>=4096)return;this.inkDrawing=true;this.inkStrokes.push([]);}
+    if(this.inkDrawing&&point&&(event.type===TouchType.Down||event.type===TouchType.Move||event.type===TouchType.Up)){const s=this.inkStrokes[this.inkStrokes.length-1];if(s.length<256&&this.inkStrokes.reduce((n:number,s:LivePoint[])=>n+s.length,0)<4096)s.push({x:Math.max(0,Math.min(1,point.x/this.inkWidth)),y:Math.max(0,Math.min(1,point.y/this.inkHeight))});this.drawInk();}
+    if(event.type===TouchType.Up&&this.inkDrawing){this.inkDrawing=false;inputSession.actorHandwriting(this.inkStrokes);}
+    if(event.type===TouchType.Cancel&&this.inkDrawing){this.inkDrawing=false;this.inkStrokes.pop();this.drawInk();}
+  }
   private actorCursorSteps: number = 0;
   private actorCandidateActions(row:LiveRow):void{
     if(!/^[1-9][0-9]*$/.test(row.id)||this.actorBlocked)return;
@@ -92,7 +105,7 @@ struct InputMethodPanel {
   private candidateScroller: Scroller = new Scroller();
   private expandedScroller: Scroller = new Scroller();
 
-  private resetActorTouch():void{this.actorTouch=undefined;this.actorTouchId='';this.glidePoints=[];this.glideOverflow=false;}
+  private resetActorTouch():void{this.actorTouch=undefined;this.actorTouchId='';this.glidePoints=[];this.glideOverflow=false;if(!this.actorActive){this.inkDrawing=false;this.inkStrokes=[];this.drawInk();if(this.utility===11||this.utility===12)this.utility=0;}}
   private resetCandidateScroll(): void {
     this.candidateScroller.scrollTo({ xOffset: 0, yOffset: 0 });
     this.expandedScroller.scrollTo({ xOffset: 0, yOffset: 0 });
@@ -424,6 +437,12 @@ struct InputMethodPanel {
         Button(this.actorGlide?'滑行建议：开':'滑行建议：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
           .onClick(()=>{inputSession.toggleActorOption('actorGlide');})
         Text('中文专业功能：仅实验路径；改动要求草稿为空，所有新增开关默认关闭。').fontSize(12).fontColor(MUTED)
+        Button(this.proConfig().translation?'翻译输入：开':'翻译输入：关').width('100%').height(40).onClick(()=>{inputSession.toggleActorProFlag('translation');})
+        Button(this.proConfig().translation_cloud?'翻译使用已配置LLM：开':'翻译使用已配置LLM：关').width('100%').height(40).onClick(()=>{inputSession.toggleActorProFlag('translation_cloud');})
+        Text('离线仅有限短语；开启LLM会发送源文，不发送宿主上下文。失败保留原文。').fontSize(12).fontColor(MUTED)
+        Button('打开翻译输入栏').width('100%').height(40).enabled(this.actorActive&&!this.actorBlocked&&this.proConfig().translation===true).onClick(()=>{this.utility=11;})
+        Button(this.proConfig().handwriting?'原生手写：开':'原生手写：关').width('100%').height(40).onClick(()=>{inputSession.toggleActorProFlag('handwriting');})
+        Button('打开手写画板（有限字形兜底）').width('100%').height(40).enabled(this.actorActive&&!this.actorBlocked&&this.proConfig().handwriting===true).onClick(()=>{this.utility=12;})
         Button(this.proConfig().t9?'九宫格 T9：开':'九宫格 T9：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{inputSession.toggleActorProFlag('t9');})
         Button(this.proConfig().traditional?'默认繁体输出':'默认简体输出').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{inputSession.toggleActorProFlag('traditional');})
         Button(this.proConfig().clipboard?'实验剪贴板历史：开':'实验剪贴板历史：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{inputSession.toggleActorProFlag('clipboard');})
@@ -461,6 +480,40 @@ struct InputMethodPanel {
     }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
   }
 
+  @Builder
+  translationInput(){
+    Column({space:3}){
+      Row({space:3}){
+        Button('源 '+this.actorStudio.source).layoutWeight(1).onClick(()=>{inputSession.actorTranslationLanguage(true);})
+        Button('目标 '+this.actorStudio.target).layoutWeight(1).onClick(()=>{inputSession.actorTranslationLanguage(false);})
+        Button('采用首选词').layoutWeight(1).onClick(()=>{inputSession.actorTranslationSource();})
+        Button('取消').layoutWeight(1).onClick(()=>{inputSession.actorTranslationCancel();})
+        Button('译文上屏').layoutWeight(1).enabled(this.actorStudio.preview.length>0).onClick(()=>{inputSession.actorTranslationCommit();})
+      }.height(34).width('100%').enabled(!this.actorBlocked)
+      Text('源文：'+this.actorStudio.raw.substring(0,100)).fontSize(12).fontColor(INK).maxLines(2).width('100%')
+      Text('译文：'+(this.actorStudio.preview.substring(0,100)||'—')+'  '+this.actorStudio.status).fontSize(12).fontColor(ACCENT).maxLines(2).width('100%')
+      Text('下方按键编辑源文；拼音先“采用首选词”。不会自动上屏译文。').fontSize(10).fontColor(MUTED)
+      this.keyRow(0)
+      this.keyRow(1)
+      this.keyRow(2)
+      this.bottomRow()
+    }.width('100%').layoutWeight(1).justifyContent(FlexAlign.End)
+  }
+  @Builder
+  handwritingInput(){
+    Column({space:4}){
+      Row({space:4}){
+        Button('清空').onClick(()=>{this.inkDrawing=false;this.inkStrokes=[];this.drawInk();inputSession.actorHandwriting([]);})
+        Button('退笔 / 退格').onClick(()=>{if(this.inkStrokes.length){this.inkStrokes.pop();this.drawInk();inputSession.actorHandwriting(this.inkStrokes);}else inputSession.backspace();})
+        Button('返回键盘').onClick(()=>{this.utility=0;})
+      }.height(36).enabled(!this.actorBlocked&&this.editorVerified&&!this.password)
+      Scroll(){Row({space:5}){ForEach(this.actorRows.filter((row:LiveRow)=>/^[0-9]+$/.test(row.id)),(row:LiveRow)=>{Button(row.text).height(36).enabled(!this.actorBlocked).onClick(()=>{inputSession.selectActorCandidate(row);})},(row:LiveRow)=>row.id)}}.scrollable(ScrollDirection.Horizontal).height(40).width('100%')
+      Canvas(this.inkContext).backgroundColor('#fafafa').width('100%').layoutWeight(1).accessibilityText('多笔画手写画板')
+        .onReady(()=>{this.drawInk();}).onAreaChange((_old:Area,area:Area)=>{this.inkWidth=Math.max(1,parseFloat(area.width.toString()));this.inkHeight=Math.max(1,parseFloat(area.height.toString()));this.drawInk();})
+        .onTouch((event:TouchEvent)=>{this.inkTouch(event);})
+      Text('按常用笔顺书写；轻量兜底仅识别有限字形，不联网。').fontSize(11).fontColor(MUTED)
+    }.width('100%').layoutWeight(1)
+  }
   @Builder
   actorHistory() {
     Column({space:4}) {
@@ -1136,6 +1189,8 @@ struct InputMethodPanel {
       else if (this.utility === 8) { this.phrasePanel() }
       else if (this.utility === 9) { this.glideInput() }
       else if (this.utility === 10) { this.actorHistory() }
+      else if (this.utility === 11) { this.translationInput() }
+      else if (this.utility === 12) { this.handwritingInput() }
       else if (this.utility === 1) { this.tools() }
       else if (this.utility === 2) { this.emoji() }
       else if (this.expanded && (this.candidates.length > 0 || this.actorRows.length > 0)) { this.expandedCandidates() }

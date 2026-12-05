@@ -8,6 +8,7 @@ pub mod ime_transaction;
 pub mod ime_ux;
 pub mod ime_pro;
 pub mod ime_fourteen;
+pub mod ime_fifteen;
 pub mod ime_mixed;
 pub mod ime_asr;
 pub mod ime_touch_tolerance;

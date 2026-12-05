@@ -78,6 +78,160 @@ fn rejected(r: &Value) -> bool {
         .iter()
         .any(|e| e["event"] == "rejected")
 }
+fn translation_plan(f: &mut Fixture, raw: &str) -> Value {
+    let state = f.refresh(raw, 0, 1);
+    let scope = event(&state, "state")["scope"].clone();
+    let result =
+        f.send(json!({"command":"plan_translation","scope":scope,"source":"zh","target":"en"}));
+    event(&result, "translation_queued")["ticket"].clone()
+}
+#[test]
+fn fifteen_translation_debounce_versions_failure_cancel_privacy_and_real_write_undo() {
+    let mut f = Fixture::new(json!({"translation":true}));
+    let old = translation_plan(&mut f, "你好");
+    assert!(rejected(
+        &f.send(json!({"command":"claim_translation","ticket":old}))
+    ));
+    let current = translation_plan(&mut f, "谢谢");
+    std::thread::sleep(std::time::Duration::from_millis(365));
+    assert!(rejected(
+        &f.send(json!({"command":"claim_translation","ticket":old}))
+    ));
+    let claimed = f.send(json!({"command":"claim_translation","ticket":current}));
+    assert_eq!(
+        event(&claimed, "translation_work")["request"]["text"],
+        "谢谢"
+    );
+    assert!(rejected(
+        &f.send(json!({"command":"claim_translation","ticket":current}))
+    ));
+    f.send(json!({"command":"publish_translation","ticket":current,"text":null}));
+    assert!(f.grant().is_null());
+    assert_eq!(
+        event(&f.send(json!({"command":"cancel_translation"})), "state")["snapshot"]["raw"]["text"],
+        "谢谢"
+    );
+    let ticket = translation_plan(&mut f, "你好");
+    std::thread::sleep(std::time::Duration::from_millis(365));
+    f.send(json!({"command":"claim_translation","ticket":ticket}));
+    let preview = f.send(json!({"command":"publish_translation","ticket":ticket,"text":"hello"}));
+    assert_eq!(event(&preview, "translation_preview")["text"], "hello");
+    assert!(f.grant().is_null());
+    f.send(json!({"command":"commit_translation","ticket":ticket}));
+    let g = f.grant();
+    assert_eq!(g["text"], "hello");
+    assert_eq!(g["consume_end"], 2);
+    assert!(rejected(
+        &f.send(json!({"command":"commit_translation","ticket":ticket}))
+    ));
+    assert_eq!(
+        f.live.call(
+            "claim",
+            &f.h,
+            &json!({"token":g["token"],"state":g["expected"],"grant":g}).to_string()
+        ),
+        ok()
+    );
+    f.state("hello", 5, 2);
+    f.send(json!({"command":"ack_host_write","token":g["token"],"outcome":"applied"}));
+    f.send(json!({"command":"arm_undo_commit","token":g["token"],"document_revision":"2","selection":{"start":5,"end":5},"replaced_text":""}));
+    f.send(json!({"command":"smart_backspace"}));
+    let u = f.grant();
+    assert_eq!(u["kind"], "undo");
+    f.state("", 0, 3);
+    f.send(json!({"command":"ack_host_write","token":u["token"],"outcome":"applied"}));
+    let restored=f.send(json!({"command":"restore_undo_editing","document_revision":"3","selection":{"start":0,"end":0},"before":"","after":""}));
+    assert_eq!(event(&restored, "state")["snapshot"]["raw"]["text"], "你好");
+    let mut f = Fixture::new(json!({"translation":true}));
+    let ticket = translation_plan(&mut f, "你好");
+    f.refresh("新", 0, 1);
+    assert!(rejected(&f.send(
+        json!({"command":"publish_translation","ticket":ticket,"text":"late"})
+    )));
+    let private = json!({"editor":"1","document_revision":"2","selection":{"start":0,"end":0},"field":"password","verified":true,"composing_region":false,"document":"secret"});
+    f.live.call("state", &f.h, &private.to_string());
+    assert!(rejected(
+        &f.send(json!({"command":"claim_translation","ticket":ticket}))
+    ));
+    assert!(f.grant().is_null());
+}
+#[test]
+fn fifteen_local_provider_route_claim_is_one_shot_and_cannot_run_arbitrary_commands() {
+    let mut f = Fixture::new(json!({"translation":true}));
+    let ticket = translation_plan(&mut f, "你好");
+    std::thread::sleep(std::time::Duration::from_millis(365));
+    f.r += 1;
+    let frame=json!({"version":1,"request":f.r.to_string(),"command":{"command":"claim_translation","ticket":ticket}}).to_string();
+    let r: Value = serde_json::from_str(&f.live.call("translate_local", &f.h, &frame)).unwrap();
+    assert_eq!(r["text"], "hello");
+    assert!(f.live.translation_work(&f.h, &frame).is_err());
+    f.r += 1;
+    let malicious =
+        json!({"version":1,"request":f.r.to_string(),"command":{"command":"cancel"}}).to_string();
+    assert!(f.live.translation_work(&f.h, &malicious).is_err());
+    assert_eq!(
+        event(&f.send(json!({"command":"cancel_translation"})), "state")["snapshot"]["raw"]["text"],
+        "你好"
+    );
+}
+#[test]
+fn fifteen_handwriting_geometry_external_ticket_budget_stale_and_transaction_undo() {
+    let mut f = Fixture::new(json!({"handwriting":true}));
+    let state = f.refresh("", 0, 1);
+    let scope = event(&state, "state")["scope"].clone();
+    let ink = json!({"strokes":[[{"x":0.1,"y":0.5},{"x":0.9,"y":0.5}]]});
+    let r =
+        f.send(json!({"command":"recognize_handwriting","scope":scope,"ink":ink,"external":false}));
+    assert!(!rejected(&r));
+    let s = &event(&r, "state")["snapshot"];
+    assert_eq!(s["candidates"][0]["text"], "一");
+    f.send(json!({"command":"lock_and_commit","revision":s["revision"],"candidate":"1","learning":null}));
+    let g = f.grant();
+    assert_eq!(g["text"], "一");
+    assert_eq!(
+        f.live.call(
+            "claim",
+            &f.h,
+            &json!({"token":g["token"],"state":g["expected"],"grant":g}).to_string()
+        ),
+        ok()
+    );
+    f.state("一", 1, 2);
+    f.send(json!({"command":"ack_host_write","token":g["token"],"outcome":"applied"}));
+    f.send(json!({"command":"arm_undo_commit","token":g["token"],"document_revision":"2","selection":{"start":1,"end":1},"replaced_text":""}));
+    f.send(json!({"command":"smart_backspace"}));
+    assert_eq!(f.grant()["kind"], "undo");
+    let mut f = Fixture::new(json!({"handwriting":true}));
+    let state = f.refresh("", 0, 1);
+    let scope = event(&state, "state")["scope"].clone();
+    let r =
+        f.send(json!({"command":"recognize_handwriting","scope":scope,"ink":ink,"external":true}));
+    let p = event(&r, "handwriting_planned");
+    assert_eq!(p["request"]["protocol"], 1);
+    assert_eq!(
+        p["request"]["ink"]["strokes"][0].as_array().unwrap().len(),
+        16
+    );
+    let ticket = p["ticket"].clone();
+    assert!(rejected(&f.send(json!({"command":"publish_handwriting","ticket":ticket,"candidates":[{"text":"坏","confidence":2.0}]}))));
+    let r=f.send(json!({"command":"publish_handwriting","ticket":ticket,"candidates":[{"text":"好","confidence":0.9}]}));
+    assert_eq!(
+        event(&r, "state")["snapshot"]["candidates"][0]["text"],
+        "好"
+    );
+    f.send(json!({"command":"clear_handwriting"}));
+    assert!(rejected(&f.send(json!({"command":"publish_handwriting","ticket":ticket,"candidates":[{"text":"迟","confidence":0.9}]}))));
+    assert!(f.grant().is_null());
+    let state = f.refresh("pinyin", 0, 1);
+    let scope = event(&state, "state")["scope"].clone();
+    assert!(rejected(&f.send(
+        json!({"command":"recognize_handwriting","scope":scope,"ink":ink,"external":false})
+    )));
+    assert_eq!(
+        event(&f.send(json!({"command":"cancel_translation"})), "state")["snapshot"]["raw"]["text"],
+        "pinyin"
+    );
+}
 #[test]
 fn fourteen_t9_lock_script_and_original_learning() {
     let mut f = Fixture::new(json!({"t9":true,"traditional":true}));

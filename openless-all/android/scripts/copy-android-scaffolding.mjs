@@ -77,6 +77,7 @@ const KOTLIN_FILES = [
   'ImeGestureSession.kt',
   'ImeKeyboardModels.kt',
   'ImeTypingPanel.kt',
+  'ImeHandwritingView.kt',
   'ImeVoicePanel.kt',
   'ImeModeBar.kt',
   'ImeKeyboardHeader.kt',

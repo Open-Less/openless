@@ -37,7 +37,7 @@ internal object ImeProSettings {
                 override fun onProgressChanged(bar:SeekBar?,value:Int,fromUser:Boolean){weight.text="模糊惩罚：${(value+1)*100}（越高越保守）";if(fromUser){config.put("penalty",(value+1)*100);save()}}
             })
         })
-        for((key,title) in listOf("t9" to "实验九宫格 T9（2–9 数字键）","traditional" to "实验繁体输出（输入面板可即时切换）","clipboard" to "实验会话剪贴板历史（最多20条，显式导入，非置顶1小时过期）","emoji" to "Emoji 联想（不抢首位）","templates" to "启用 rq 今日日期 / sj 当前时间"))content.addView(Switch(context).apply{text=title;isChecked=config.optBoolean(key,false);setOnCheckedChangeListener{_,value->config.put(key,value);save()}})
+        for((key,title) in listOf("translation" to "实验翻译输入（源文键盘草稿，默认离线短语）","translation_cloud" to "实验翻译使用已配置 LLM（发送源文，明确选择后开启）","handwriting" to "实验原生手写键盘（轻量有限字形）","t9" to "实验九宫格 T9（2–9 数字键）","traditional" to "实验繁体输出（输入面板可即时切换）","clipboard" to "实验会话剪贴板历史（最多20条，显式导入，非置顶1小时过期）","emoji" to "Emoji 联想（不抢首位）","templates" to "启用 rq 今日日期 / sj 当前时间"))content.addView(Switch(context).apply{text=title;isChecked=config.optBoolean(key,false);setOnCheckedChangeListener{_,value->config.put(key,value);save()}})
         label("自定义短语：每行 缩写=展开文本；支持 {date}、{time}、\\n。最多64条，保存空内容可清除。仅本机存储。")
         val snippets=config.optJSONArray("snippets")?:JSONArray()
         val editor=EditText(context).apply{minLines=3;maxLines=8;inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE

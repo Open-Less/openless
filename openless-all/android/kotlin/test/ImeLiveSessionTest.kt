@@ -101,6 +101,48 @@ class ImeLiveSessionTest {
             h.model.clipboardAction(ImeLiveRow("clip_clear","",rows2.first().revision));h.await{it.second.size==1&&it.second.first().id=="clip_clear"}
         }finally{h.model.close()}
     }
+    @Test fun fifteenTranslationDebouncesPreviewsCommitsAndUndoRestoresSource(){
+        val h=Harness(pro="{\"translation\":true}");try{
+            h.model.input("你");h.model.input("好");val preview=h.awaitStudio{it.preview=="hello"};assertEquals("你好",preview.raw);assertEquals(0,h.editor.writes)
+            h.model.commitTranslation();h.await{h.editor.writes==1};assertEquals("hello",h.editor.text)
+            h.model.backspace();h.await{it.first=="你好"};assertEquals("",h.editor.text)
+        }finally{h.model.close()}
+    }
+    @Test fun fifteenTranslationFailureAndCancelNeverLoseSource(){
+        val h=Harness(pro="{\"translation\":true}");try{
+            h.model.input("unknown");h.model.space();h.model.input("source");h.model.input("!");val failed=h.awaitStudio{it.status.contains("翻译不可用")};assertEquals("unknown source!",failed.raw);assertEquals(0,h.editor.writes)
+            h.model.clearDraft();h.await{it.first.isEmpty()};h.model.input("你好");h.awaitStudio{it.preview=="hello"}
+            h.model.cancelTranslation();h.awaitStudio{it.status.startsWith("已取消")};h.model.commitTranslation();h.model.input("x");h.await{it.first=="你好x"};assertEquals(0,h.editor.writes)
+        }finally{h.model.close()}
+    }
+    @Test fun fifteenCloudLateReplyAfterFocusChangeCannotWrite(){
+        val gate=CompletableFuture<String>();val entered=LinkedBlockingQueue<Boolean>()
+        val h=Harness(pro="{\"translation\":true,\"translation_cloud\":true}",cloud={handle,frame->
+            val reply=JSONObject(OpenLessNative.nativeImeActorLiveCall("dispatch",handle,frame));assertTrue(reply.optBoolean("ok"));assertTrue(reply.getString("response").contains("translation_work"));entered.offer(true);gate.get(3,TimeUnit.SECONDS)
+        });try{
+            h.model.input("你好");assertNotNull(entered.poll(3,TimeUnit.SECONDS));h.editor.editor="20";h.editor.version++;h.model.observeExternalChange();h.await{it.first.isEmpty()};gate.complete("{\"ok\":true,\"value\":\"late\"}")
+            h.model.input("x");h.await{it.first=="x"};assertEquals(0,h.editor.writes);assertEquals("",h.editor.text)
+        }finally{gate.complete("{\"ok\":false}");h.model.close()}
+    }
+    @Test fun fifteenCancelInFlightDoesNotRestartOrCommit(){
+        val gate=CompletableFuture<String>();val entered=LinkedBlockingQueue<Boolean>();val calls=java.util.concurrent.atomic.AtomicInteger()
+        val h=Harness(pro="{\"translation\":true,\"translation_cloud\":true}",cloud={handle,frame->
+            val reply=JSONObject(OpenLessNative.nativeImeActorLiveCall("dispatch",handle,frame));assertTrue(reply.getString("response").contains("translation_work"));calls.incrementAndGet();entered.offer(true);gate.get(3,TimeUnit.SECONDS)
+        });try{
+            h.model.input("你好");assertNotNull(entered.poll(3,TimeUnit.SECONDS));h.model.cancelTranslation();h.awaitStudio{it.status.startsWith("已取消")};gate.complete("{\"ok\":true,\"value\":\"hello\"}")
+            Thread.sleep(650);h.model.commitTranslation();h.model.moveCursor(1);h.await{it.first=="你好"};assertEquals(1,calls.get());assertEquals(0,h.editor.writes)
+        }finally{gate.complete("{\"ok\":false}");h.model.close()}
+    }
+    @Test fun fifteenHandwritingMultistrokeClearCommitAndUndo(){
+        val h=Harness(pro="{\"handwriting\":true}");try{
+            val first=listOf(0.2f to 0.3f,0.8f to 0.3f);val second=listOf(0.1f to 0.7f,0.9f to 0.7f)
+            h.model.recognizeInk(listOf(first));h.await{it.second.any{r->r.text=="一"}}
+            h.model.recognizeInk(listOf(first,second));val row=h.await{it.second.any{r->r.text=="二"}}.second.first{it.text=="二"}
+            h.model.choose(row);h.await{h.editor.writes==1};assertEquals("二",h.editor.text)
+            h.model.backspace();h.await{it.first=="二"};assertEquals("",h.editor.text);h.awaitStudio{it.ink.size==2}
+            h.model.recognizeInk(emptyList());h.await{it.first.isEmpty()};assertEquals(2,h.editor.writes)
+        }finally{h.model.close()}
+    }
     @Before fun load() {
         val library = System.getenv("IME_LIVE_JNI_LIBRARY")
         assumeTrue(!library.isNullOrEmpty())
@@ -132,12 +174,14 @@ class ImeLiveSessionTest {
         }
         override fun legacyBackspace():CompletableFuture<Unit>{deletes++;return CompletableFuture.completedFuture(Unit)}
     }
-    private class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}") {
+    private class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}",cloud:((String,String)->String)?=null) {
+        val studioViews=LinkedBlockingQueue<ImeStudioState>()
+        fun awaitStudio(predicate:(ImeStudioState)->Boolean):ImeStudioState{val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<until){val state=studioViews.poll(100,TimeUnit.MILLISECONDS)?:continue;if(predicate(state))return state};error("studio timeout")}
         val views=LinkedBlockingQueue<Pair<String,List<ImeLiveRow>>>()
         val decoded=java.util.Collections.synchronizedList(mutableListOf<String>())
         val model=ImeLiveSession(OpenLessNative::nativeImeActorLiveCall,editor,object:ImeLiveDecoder{
             override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);return CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="hanyu")listOf("汉语")else if(raw=="ning")listOf("宁")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
-        },{raw,rows,_->views.offer(Pair(raw,rows))},{},learning=true,english=english,proConfig=pro)
+        },{raw,rows,_->views.offer(Pair(raw,rows))},{},learning=true,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud)
         init {model.start("{\"dataset\":\"100\",\"replica\":\"auto\"}");await {it.first==""}}
         fun await(predicate:(Pair<String,List<ImeLiveRow>>)->Boolean):Pair<String,List<ImeLiveRow>>{
             val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5)

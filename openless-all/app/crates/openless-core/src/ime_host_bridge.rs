@@ -178,6 +178,32 @@ pub struct Envelope {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    PlanTranslation {
+        scope: Scope,
+        source: crate::ime_fifteen::Language,
+        target: crate::ime_fifteen::Language,
+    },
+    ClaimTranslation {
+        ticket: Id,
+    },
+    PublishTranslation {
+        ticket: Id,
+        text: Option<String>,
+    },
+    CancelTranslation,
+    CommitTranslation {
+        ticket: Id,
+    },
+    RecognizeHandwriting {
+        scope: Scope,
+        ink: crate::ime_fifteen::Ink,
+        external: bool,
+    },
+    PublishHandwriting {
+        ticket: Id,
+        candidates: Vec<crate::ime_fifteen::InkCandidate>,
+    },
+    ClearHandwriting,
     SelectT9 {
         scope: Scope,
         input: String,
@@ -480,6 +506,22 @@ pub enum Event {
         #[serde(default)]
         syllables: Vec<String>,
     },
+    TranslationQueued {
+        ticket: Id,
+        delay_ms: u32,
+    },
+    TranslationWork {
+        ticket: Id,
+        request: crate::ime_fifteen::TranslationRequest,
+    },
+    TranslationPreview {
+        ticket: Id,
+        text: Option<String>,
+    },
+    HandwritingPlanned {
+        ticket: Id,
+        request: crate::ime_fifteen::RecognitionRequest,
+    },
     ClipboardHistory {
         rows: Vec<crate::ime_fourteen::ClipRow>,
     },
@@ -704,6 +746,7 @@ struct Controller {
     pending_rejection: Option<rerank::RejectionCapture>,
     daily: daily::DailyState,
     pro: pro::ProState,
+    fifteen: fifteen::FifteenState,
     rerank_tickets: BTreeMap<Id, RerankTicket>,
     rerank_weights: rerank::Weights,
     next_handle: u64,
@@ -784,6 +827,7 @@ impl Controller {
             pending_rejection: None,
             daily: daily::DailyState::default(),
             pro: pro::ProState::default(),
+            fifteen: fifteen::FifteenState::default(),
             rerank_tickets: BTreeMap::new(),
             rerank_weights: rerank::Weights::default(),
             next_handle: 0,
@@ -865,6 +909,8 @@ impl Controller {
     fn expire(&mut self, host: &mut impl HostExecutor) {
         self.daily.offer = None;
         self.pro.pending = None;
+        self.fifteen.translation = None;
+        self.fifteen.ink_pending = None;
         self.tickets.clear();
         self.presses.clear();
         self.rerank_tickets.clear();
@@ -1518,6 +1564,30 @@ impl Controller {
                     self.ack(token, outcome, host, events)?;
                 }
             }
+            Command::PlanTranslation {
+                scope,
+                source,
+                target,
+            } => self.plan_translation(scope, source, target, host, events)?,
+            Command::ClaimTranslation { ticket } => self.claim_translation(ticket, host, events)?,
+            Command::PublishTranslation { ticket, text } => {
+                self.publish_translation(ticket, text, host, events)?
+            }
+            Command::CancelTranslation => {
+                self.fifteen.translation = None;
+            }
+            Command::CommitTranslation { ticket } => {
+                self.commit_translation(ticket, host, events)?
+            }
+            Command::RecognizeHandwriting {
+                scope,
+                ink,
+                external,
+            } => self.recognize_handwriting(scope, ink, external, host, events)?,
+            Command::PublishHandwriting { ticket, candidates } => {
+                self.publish_handwriting(ticket, candidates, host)?
+            }
+            Command::ClearHandwriting => self.clear_handwriting(host)?,
             Command::SelectT9 {
                 scope,
                 input,
@@ -2104,6 +2174,7 @@ fn short_text(s: &str, limit: usize) -> bool {
 }
 
 mod daily;
+mod fifteen;
 mod pro;
 #[cfg(test)]
 mod tests;
