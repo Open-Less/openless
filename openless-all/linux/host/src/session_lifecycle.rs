@@ -299,19 +299,25 @@ fn watch_once(
             true
         },
     )?;
-    for (member, locked) in [("Lock", true), ("Unlock", false)] {
+    let changed = Arc::new(AtomicBool::new(true));
+    for member in ["Lock", "Unlock"] {
         let sink = sink.clone();
+        let dirty = changed.clone();
         connection.add_match(
             dbus::message::MatchRule::new_signal("org.freedesktop.login1.Session", member)
                 .with_sender(owner.clone())
                 .with_path(session.clone()),
             move |_: (), _, _| {
-                sink.lock().unwrap().push(SessionEvent::Lock(locked));
+                // These are requests, not completion notifications. Only Lock
+                // can change admission immediately; Unlock requires fresh proof.
+                if let Some(event) = lock_request(member) {
+                    sink.lock().unwrap().push(event);
+                }
+                dirty.store(true, Ordering::Release);
                 true
             },
         )?;
     }
-    let changed = Arc::new(AtomicBool::new(true));
     // Both Session.Active and Seat.ActiveSession are reconciled through our
     // own session's Active property. Never compare display names or UIDs.
     let dirty = changed.clone();
@@ -327,9 +333,6 @@ fn watch_once(
         },
     )?;
     let mut initial = true;
-    let mut last_active = None;
-    let mut last_locked = None;
-    let mut last_sleep = None;
     let mut reconcile = std::time::Instant::now();
     while !stop.load(Ordering::Acquire) {
         if changed.swap(false, Ordering::AcqRel) || reconcile.elapsed() >= Duration::from_secs(5) {
@@ -346,9 +349,8 @@ fn watch_once(
             let locked: bool = proxy.get("org.freedesktop.login1.Session", "LockedHint")?;
             let sleeping: bool =
                 manager.get("org.freedesktop.login1.Manager", "PreparingForSleep")?;
-            if last_active != Some(active)
-                || last_locked != Some(locked)
-                || last_sleep != Some(sleeping)
+            // Always reconcile published state, including conservative signals,
+            // rather than comparing only against the previous property read.
             {
                 connection.process(Duration::ZERO)?;
                 if lost.load(Ordering::Acquire) {
@@ -368,9 +370,6 @@ fn watch_once(
                         active,
                     });
                 }
-                last_active = Some(active);
-                last_locked = Some(locked);
-                last_sleep = Some(sleeping);
             }
         }
         connection.process(Duration::from_millis(500))?;
@@ -384,9 +383,31 @@ fn watch_once(
     Ok(())
 }
 
+// Unlock never supplies proof of completion; its caller only dirties properties.
+fn lock_request(member: &str) -> Option<SessionEvent> {
+    (member == "Lock").then_some(SessionEvent::Lock(true))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unlock_request_cannot_release_a_still_locked_session() {
+        let mut state = SessionState::default();
+        state.apply(SessionEvent::Rebound { sleeping: false, locked: true, active: true });
+        for _ in 0..3 {
+            if let Some(event) = lock_request("Unlock") { state.apply(event); }
+            assert!(state.blocked());
+            state.apply(SessionEvent::Snapshot { sleeping: false, locked: true, active: true });
+            assert!(state.blocked());
+        }
+        // A conservative Lock must also be correctable when the previous
+        // property read was already false.
+        state.apply(SessionEvent::Snapshot { sleeping: false, locked: false, active: true });
+        state.apply(lock_request("Lock").unwrap());
+        assert!(state.blocked());
+        state.apply(SessionEvent::Snapshot { sleeping: false, locked: false, active: true });
+        assert!(!state.blocked());
+    }
     #[test]
     fn resume_cannot_clear_another_safety_reason() {
         let mut state = SessionState::default();

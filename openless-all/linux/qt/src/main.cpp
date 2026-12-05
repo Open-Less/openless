@@ -175,9 +175,15 @@ enum class Surface { Main, Capsule, Qa, VoiceEdit, Ask };
 class TopLevelWindow : public QWidget {
 public:
     explicit TopLevelWindow(bool closeHides) : closeHides_(closeHides) {}
+    std::function<void()> closeRequested;
 
 protected:
     void closeEvent(QCloseEvent *event) override {
+        if (closeRequested) {
+            event->ignore();
+            closeRequested(); // backend cleanup must precede native hide
+            return;
+        }
         if (closeHides_) {
             hide();
             event->ignore();
@@ -221,6 +227,9 @@ public:
     void raise();
     void setExpanded(bool expanded);
     void setInputRegions(const QJsonArray &rects);
+    void onClose(std::function<void()> callback) {
+        static_cast<TopLevelWindow *>(container_)->closeRequested = std::move(callback);
+    }
     bool isVisible() const { return visible_; }
     bool isActive() const { return topLevel()->isVisible() && topLevel()->isActiveWindow(); }
     Surface kind() const { return kind_; }
@@ -759,6 +768,17 @@ int main(int argc, char **argv) {
 
     // ── 4. 事件：dictation:state 控制胶囊，qa:state 控制问答面板 ────────────
     auto *manager = new QNetworkAccessManager(&app);
+    ask.onClose([manager, baseUrl, sessionToken]() {
+        QNetworkRequest request(QUrl(baseUrl + "/api/invoke"));
+        request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        request.setRawHeader("X-OpenLess-Token", sessionToken);
+        auto *reply = manager->post(request, QJsonDocument(QJsonObject{
+            {"command", "ask_window_hide"}, {"args", QJsonObject{}}
+        }).toJson(QJsonDocument::Compact));
+        QObject::connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+        // ask:hide is emitted only after revoke/clear; HTTP failure leaves the
+        // surface visible instead of pretending sensitive state was discarded.
+    });
     // Native-only focus proof. This secret is never injected into a renderer;
     // DOM focus reports cannot authorize recording or background native writes.
     auto focusSequence = std::make_shared<quint64>(0);

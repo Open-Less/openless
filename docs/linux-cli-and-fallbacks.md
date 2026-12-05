@@ -321,13 +321,22 @@ keyring adapter, mutation barrier and passive persistent-vault guard.
 
 CLI and GUI share the **standard local configuration and credential store**.
 Cloud backup settings are not a CLI configuration source or credential fallback.
+The configuration directory's `credential-backend` file durably binds all
+provider, E2EE and SIWC secret operations to one backend. This identity survives
+restart and deletion of the last secret. A temporarily unreachable bound backend
+returns an error; a different startup environment never silently selects another
+store. Backend changes require an explicit offline credential migration, not
+removal of the binding as a troubleshooting step. See
+[PR #1540 review fixes](linux/pr1540-review-fixes.md) for legacy-store handling.
 The only local credential routes are:
 
 - **Secret Service / system Keyring** when present, including a locked wallet.
   A locked, temporary, missing-default or malfunctioning wallet does not switch
   to a different store. Unlock/repair the existing wallet instead.
-- **systemd machine-key credentials** when the session bus/Secret Service is
-  absent. `systemd-creds encrypt --user --with-key=host` and `decrypt --user`
+- **systemd machine-key credentials** for an already bound machine store, or
+  an unbound new store when a successful Session Bus query proves that Secret
+  Service has no owner. A failed Session Bus connection or failed query is an
+  error, not proof of service absence. `systemd-creds encrypt --user --with-key=host` and `decrypt --user`
   exchange secrets only through stdin/stdout pipes. Ciphertext is atomically
   stored under the profile's `credentials.encrypted/` directory. The installed
   systemd version must support user-scoped host-key credentials; the machine key
@@ -338,7 +347,10 @@ The only local credential routes are:
   password and ciphertext is bound to its account name and local machine/user.
 
 For systemd services, `LoadCredentialEncrypted=NAME:/path/to/ciphertext` can
-provision credentials instead. `NAME` is the `openless-<sha256>` filename created
+provision credentials instead. Provision a new service profile's
+`credential-backend` with the single line `systemd-creds` (and a final newline)
+before its first launch if there is no Session Bus. Do not overwrite an existing
+Keyring binding: migrate its secrets explicitly while hosts are stopped. `NAME` is the `openless-<sha256>` filename created
 by the local machine-key store (service and account identities are length-prefixed
 before hashing). Use the same name when encrypting/provisioning it, and a
 matching `User=`/user-scoped encryption policy. OpenLess reads the resulting

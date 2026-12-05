@@ -289,7 +289,18 @@ pub fn spawn_headless(
                             stop_monitor(&mic_monitor);
                             // Open/capture before Qt takes focus. Inside Ask,
                             // the same key toggles the no-insert voice owner.
-                            if let Some(ask) = &ask { ask.hotkey(); }
+                            if std::env::var("OPENLESS_QT_NATIVE_TOKEN").ok().is_some_and(|token| !token.is_empty()) {
+                                if let Some(ask) = &ask { ask.hotkey(); }
+                            } else {
+                                // GTK has no Ask surface: retain its working QA
+                                // path instead of routing to an invisible window.
+                                let backend = backend.clone();
+                                runtime.spawn(async move {
+                                    if let Err(error) = backend.services().qa.toggle_recording().await {
+                                        log::warn!("[hotkey] QA failed: {error}");
+                                    }
+                                });
+                            }
                         }
                         LinuxHotkeyEvent::OpenAppPressed => {
                             let _ =

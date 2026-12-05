@@ -26,6 +26,10 @@ pub(crate) struct MachineCredentials {
     executable: OsString,
 }
 impl MachineCredentials {
+    #[cfg(test)]
+    pub(crate) fn with_executable(data: &Path, executable: &Path) -> Self {
+        Self { executable: executable.as_os_str().to_owned(), ..Self::new(data) }
+    }
     pub(crate) fn new(data: &Path) -> Self {
         Self {
             directory: data.join("credentials.encrypted"),

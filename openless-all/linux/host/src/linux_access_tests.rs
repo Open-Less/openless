@@ -30,11 +30,47 @@ fn unlock_protocol_is_bounded_and_cancellable() {
 }
 
 #[test]
+fn bus_connection_failure_is_not_service_absence() {
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "linux_access::unlock_tests::broken_bus_child", "--nocapture"])
+        .env("OPENLESS_BROKEN_BUS_TEST", "1")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/openless-test-bus")
+        .status().unwrap();
+    assert!(result.success());
+}
+#[test]
+fn broken_bus_child() {
+    if std::env::var("OPENLESS_BROKEN_BUS_TEST").as_deref() != Ok("1") { return; }
+    assert!(secret_service_absent().is_err());
+    let directory = tempfile::tempdir().unwrap();
+    let backend = crate::secret_backend::SecretBackend::open(directory.path());
+    assert!(backend.read("test", "key").is_err());
+    assert!(!directory.path().join("credential-backend").exists());
+    std::fs::write(directory.path().join("credential-backend"), "keyring\n").unwrap();
+    let restarted = crate::secret_backend::SecretBackend::open(directory.path());
+    assert!(restarted.read("test", "key").is_err());
+    assert!(restarted.write("test", "key", None).is_err());
+    assert_eq!(std::fs::read_to_string(directory.path().join("credential-backend")).unwrap(), "keyring\n");
+}
+#[test]
 fn private_bus_child() {
     if std::env::var("OPENLESS_UNLOCK_PROTOCOL_TEST").as_deref() != Ok("1") {
         return;
     }
-    assert!(secret_service_absent());
+    assert!(secret_service_absent().unwrap());
+    // A persisted Keyring identity is not permission to use the machine store
+    // when the service temporarily has no owner, including E2EE recovery and
+    // deletion (which must not falsely report success against an empty store).
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("credential-backend"), "keyring\n").unwrap();
+    let backend = crate::secret_backend::SecretBackend::open(directory.path());
+    let wrapping = openless_core::credentials::SyncSecretAccount::new(format!("cloud-sync.e2ee.local.{}", "b".repeat(64))).unwrap();
+    for account in ["provider", wrapping.as_str()] {
+        assert!(backend.read(crate::credentials::KEYRING_SERVICE, account).is_err());
+        assert!(backend.write(crate::credentials::KEYRING_SERVICE, account, None).is_err());
+    }
+    assert!(!directory.path().join("credentials.encrypted").exists());
+    assert_eq!(std::fs::read_to_string(directory.path().join("credential-backend")).unwrap(), "keyring\n");
     let mock = Connection::new_session().unwrap();
     mock.request_name("org.freedesktop.secrets", false, true, false)
         .unwrap();
@@ -125,7 +161,7 @@ fn private_bus_child() {
             mock.process(Duration::from_millis(5)).unwrap();
         }
     });
-    assert!(!secret_service_absent(), "locked is not absent");
+    assert!(!secret_service_absent().unwrap(), "locked is not absent");
     let start = Instant::now();
     assert_eq!(
         crate::passive_secret::read("test", "account")

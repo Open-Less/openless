@@ -182,21 +182,35 @@ fn inspect_session() -> (KeyringState, CheckState) {
 /// Only proven absence selects machine encryption. A timeout/broken service,
 /// missing collection or locked wallet must never silently switch backends.
 #[cfg(target_os = "linux")]
-pub(crate) fn secret_service_absent() -> bool {
-    let Ok(connection) = dbus::blocking::Connection::new_session() else { return true; };
+pub(crate) fn secret_service_absent() -> Result<bool, openless_core::BackendError> {
+    let connection = dbus::blocking::Connection::new_session()
+        .map_err(|_| vault_probe_error("Cannot reach the session bus; credential backend was not changed"))?;
     let bus = connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", Duration::from_secs(1));
     let result: Result<(String,), _> = bus.method_call("org.freedesktop.DBus", "GetNameOwner", ("org.freedesktop.secrets",));
-    matches!(result, Err(error) if error.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner"))
+    match result {
+        Ok(_) => Ok(false),
+        Err(error) if error.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => Ok(true),
+        Err(_) => Err(vault_probe_error("Cannot determine Secret Service availability; credential backend was not changed")),
+    }
 }
 
+// Serialize cancellation with the sandbox's final publication check. No Portal
+// IO is performed under this mutex, so dropping a future never waits for a prompt.
+#[cfg(target_os = "linux")]
+pub(crate) static UNLOCK_PUBLICATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[cfg(target_os = "linux")]
+pub(crate) struct UnlockCancel(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
+#[cfg(target_os = "linux")]
+impl Drop for UnlockCancel {
+    fn drop(&mut self) {
+        let _publication = UNLOCK_PUBLICATION.lock().unwrap();
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
 /// Dropping the async request cancels the physical prompt, not just its waiter.
 #[cfg(target_os = "linux")]
 pub async fn unlock_default_vault_async(timeout: Duration) -> Result<(), openless_core::BackendError> {
-    struct Cancel(std::sync::Arc<std::sync::atomic::AtomicBool>);
-    impl Drop for Cancel {
-        fn drop(&mut self) { self.0.store(true, std::sync::atomic::Ordering::Release); }
-    }
-    let cancelled = Cancel(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let cancelled = UnlockCancel(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
     let flag = cancelled.0.clone();
     tokio::task::spawn_blocking(move || unlock_cancellable(timeout, &flag)).await
         .map_err(|_| vault_probe_error("Keyring unlock worker failed"))?
@@ -237,7 +251,7 @@ fn unlock_cancellable(timeout: Duration, cancelled: &std::sync::atomic::AtomicBo
     let _active = Active;
     let _reset=ResetStatus;
     if cancelled.load(std::sync::atomic::Ordering::Acquire) || timeout.is_zero() { return Err(vault_unlock_cancelled_error()); }
-    if crate::sandbox_secret::sandboxed() { return crate::sandbox_secret::unlock(timeout); }
+    if crate::sandbox_secret::sandboxed() { return crate::sandbox_secret::unlock(timeout, cancelled); }
     use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
     use dbus::blocking::Connection;
 

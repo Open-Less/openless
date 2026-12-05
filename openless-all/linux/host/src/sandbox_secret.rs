@@ -4,7 +4,7 @@
 use crate::commit_epoch::{CommitEpoch, Ticket};
 use openless_core::{BackendError, BackendErrorCode, SecretValue};
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex, OnceLock,
 };
 use std::time::Duration;
@@ -42,6 +42,14 @@ impl Sandbox {
             .filter(|(ticket, _)| ticket.current())
             .ok_or_else(denied)
     }
+    fn publish(&self, ticket: &Ticket, vault: oo7::file::Keyring, cancelled: &AtomicBool) -> Result<(), BackendError> {
+        self.gate.commit(ticket, || {
+            let _publication = crate::linux_access::UNLOCK_PUBLICATION.lock().unwrap();
+            if cancelled.load(Ordering::Acquire) { return Err(denied()); }
+            self.state.lock().unwrap().vault = Some((ticket.clone(), Arc::new(vault)));
+            Ok(())
+        }).map_err(|_| denied())?
+    }
     fn begin_lock(&self) {
         let mut state = self.state.lock().unwrap();
         state.locking += 1;
@@ -71,7 +79,21 @@ impl Sandbox {
         write: impl FnOnce() -> Result<T, BackendError>,
     ) -> Result<T, BackendError> {
         let started = std::cell::Cell::new(false);
-        self.gate.commit(ticket,||{started.set(true);write()}).map_err(|_|if started.get(){BackendError::new(BackendErrorCode::OutcomeUnknown,"Credential mutation drained before lock returned; inspect the vault after unlock instead of replaying it")}else{denied()})?
+        self.gate.commit(ticket, || {
+            started.set(true);
+            let result = write();
+            if result.is_err() {
+                // oo7 mutates memory before persisting. Never let a later write
+                // flush that failed mutation. Invalidate queued snapshots too;
+                // do not call lock() here (it would reacquire the commit lock).
+                self.gate.invalidate();
+                self.state.lock().unwrap().vault = None;
+            }
+            result
+        }).map_err(|_| if started.get() {
+            BackendError::new(BackendErrorCode::OutcomeUnknown,
+                "Credential mutation drained or failed; unlock to reload disk state instead of replaying it")
+        } else { denied() })?
     }
 }
 fn sandbox() -> &'static Sandbox {
@@ -136,7 +158,7 @@ impl Drop for Opening<'_> {
         }
     }
 }
-pub fn unlock(timeout: Duration) -> Result<(), BackendError> {
+pub fn unlock(timeout: Duration, cancelled: &AtomicBool) -> Result<(), BackendError> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let store = sandbox();
     let ticket = store.gate.ticket();
@@ -169,15 +191,16 @@ pub fn unlock(timeout: Duration) -> Result<(), BackendError> {
         tokio::select!{
             biased;
             _=ticket.cancelled()=>Err(denied()),
+            _=request_cancelled(cancelled)=>Err(denied()),
             value=tokio::time::timeout(timeout,oo7::file::Keyring::load_default())=>match value{Ok(Ok(vault))=>Ok(vault),_=>Err(denied())},
         }
     })?;
-    store
-        .gate
-        .commit(&ticket, || {
-            store.state.lock().unwrap().vault = Some((ticket.clone(), Arc::new(result)));
-        })
-        .map_err(|_| denied())
+    store.publish(&ticket, result, cancelled)
+}
+async fn request_cancelled(cancelled: &AtomicBool) {
+    while !cancelled.load(Ordering::Acquire) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 pub(crate) fn read(service: &str, account: &str) -> Result<Option<SecretValue>, BackendError> {
     let store = sandbox();
@@ -323,6 +346,75 @@ mod tests {
             assert!(!store.ready());
             assert!(store.snapshot().is_err());
         }
+    }
+    #[test]
+    fn failed_delete_and_replace_are_not_committed_by_later_writes() {
+        for delete in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let live = directory.path().join("live");
+            let saved = directory.path().join("saved");
+            std::fs::create_dir(&live).unwrap();
+            let path = live.join("vault.keyring");
+            let key = oo7::Secret::blob([42u8; 64]);
+            let attrs = vec![("service", "test"), ("username", "A")];
+            let store = Sandbox::new();
+            let vault = runtime().block_on(oo7::file::Keyring::load(&path, key.clone())).unwrap();
+            runtime().block_on(vault.create_item("A", &attrs, oo7::Secret::text("original"), true)).unwrap();
+            store.publish(&store.gate.ticket(), vault, &AtomicBool::new(false)).unwrap();
+            let (ticket, vault) = store.snapshot().unwrap();
+            let queued = ticket.clone();
+            // A file in place of the parent directory makes oo7's persistence
+            // fail even as root, after its in-memory item has already changed.
+            std::fs::rename(&live, &saved).unwrap();
+            std::fs::write(&live, b"fault injection").unwrap();
+            assert!(store.mutate(&ticket, || runtime().block_on(async {
+                if delete { vault.delete(&attrs).await.map_err(|_| storage_error()) }
+                else { vault.create_item("A", &attrs, oo7::Secret::text("failed replacement"), true).await.map(|_| ()).map_err(|_| storage_error()) }
+            })).is_err());
+            assert!(!store.ready());
+            assert!(store.snapshot().is_err());
+            assert!(store.mutate::<()>(&queued, || panic!("stale cache must not write")).is_err());
+            std::fs::remove_file(&live).unwrap();
+            std::fs::rename(&saved, &live).unwrap();
+            let reloaded = runtime().block_on(oo7::file::Keyring::load(&path, key.clone())).unwrap();
+            store.publish(&store.gate.ticket(), reloaded, &AtomicBool::new(false)).unwrap();
+            let (ticket, vault) = store.snapshot().unwrap();
+            store.mutate(&ticket, || runtime().block_on(vault.create_item("B", &vec![("service", "test"), ("username", "B")], oo7::Secret::text("unrelated"), true)).map(|_| ()).map_err(|_| storage_error())).unwrap();
+            let reopened = runtime().block_on(oo7::file::Keyring::load(&path, key)).unwrap();
+            let items = runtime().block_on(reopened.search_items(&attrs)).unwrap();
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].secret().as_bytes(), b"original");
+        }
+    }
+    #[test]
+    fn dropping_async_unlock_rejects_late_portal_success() {
+        let store = Arc::new(Sandbox::new());
+        let directory = tempfile::tempdir().unwrap();
+        let vault = runtime().block_on(oo7::file::Keyring::load(&directory.path().join("vault"), oo7::Secret::blob([42u8; 64]))).unwrap();
+        let (entered, pending) = mpsc::channel();
+        let (release, late) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        let worker_store = store.clone();
+        runtime().block_on(async {
+            let mut request = Box::pin(async move {
+                let cancel = crate::linux_access::UnlockCancel(Arc::new(AtomicBool::new(false)));
+                let flag = cancel.0.clone();
+                tokio::task::spawn_blocking(move || {
+                    let ticket = worker_store.gate.ticket();
+                    entered.send(()).unwrap();
+                    late.recv().unwrap();
+                    let result = worker_store.publish(&ticket, vault, &flag);
+                    finished.send(result.is_err()).unwrap();
+                }).await.unwrap();
+            });
+            assert!(futures_util::poll!(&mut request).is_pending());
+            pending.recv_timeout(Duration::from_secs(2)).unwrap();
+            drop(request);
+            release.send(()).unwrap();
+            assert!(done.recv_timeout(Duration::from_secs(2)).unwrap());
+        });
+        assert!(!store.ready());
+        assert!(store.snapshot().is_err());
     }
     #[test]
     fn oo7_file_backend_round_trips_without_plaintext_storage() {

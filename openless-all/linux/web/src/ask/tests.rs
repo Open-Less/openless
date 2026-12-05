@@ -94,6 +94,43 @@ fn manual_reference_is_transient_and_revocation_erases_it() {
     assert!(ask.registry.scope(&next.to_string()).is_err());
 }
 #[test]
+fn native_close_command_revokes_unsaved_and_reference_sessions_before_hide() {
+    for reference in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let host = host(directory.path());
+        let ask = host.ask.as_ref().unwrap();
+        assert!(!host.backend.as_ref().unwrap().get_preferences().qa_save_history);
+        let mut id = ask.open(false).unwrap();
+        if reference {
+            let result = ask.command(&host, "ask_set_turn_reference", &json!({"conversationId":id,"text":"sensitive native-close quotation"})).unwrap();
+            id = serde_json::from_value(result["conversationId"].clone()).unwrap();
+            assert!(ask.context.reference(id).is_some());
+        }
+        // Qt Alt-F4/WM close posts this same command, and waits for ask:hide.
+        ask.command(&host, "ask_window_hide", &json!({})).unwrap();
+        assert!(ask.context.reference(id).is_none());
+        assert!(ask.registry.scope(&id.to_string()).is_err());
+        assert!(ask.command(&host, "ask_snapshot", &json!({"conversationId":id})).is_err());
+        let reopened = ask.open(false).unwrap();
+        assert_ne!(id, reopened);
+        assert_eq!(ask.command(&host, "ask_snapshot", &json!({"conversationId":reopened})).unwrap()["turns"], json!([]));
+    }
+}
+#[test]
+fn native_close_and_gtk_fallback_contracts() {
+    let qt = include_str!("../../../qt/src/main.cpp");
+    assert!(qt.contains("ask.onClose("));
+    assert!(qt.contains("{\"command\", \"ask_window_hide\"}"));
+    let close = qt.split("void closeEvent(QCloseEvent *event) override {").nth(1).unwrap().split("private:").next().unwrap();
+    assert!(close.find("closeRequested()").unwrap() < close.find("hide();").unwrap());
+    assert!(close.contains("event->ignore();"));
+    let hotkeys = include_str!("../hotkeys.rs");
+    let qa = hotkeys.split("LinuxHotkeyEvent::QaPressed =>").nth(1).unwrap().split("LinuxHotkeyEvent::OpenAppPressed").next().unwrap();
+    assert!(qa.contains("OPENLESS_QT_NATIVE_TOKEN"));
+    assert!(qa.contains("ask.hotkey()"));
+    assert!(qa.contains("qa.toggle_recording().await"));
+}
+#[test]
 fn permission_storage_and_unsupported_readers_never_report_false_grants() {
     let directory = tempfile::tempdir().unwrap();
     let host = host(directory.path());

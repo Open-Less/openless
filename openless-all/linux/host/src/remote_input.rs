@@ -453,12 +453,12 @@ async fn start_server(
                     let service = app.clone().layer(axum::Extension(PeerIp(peer.ip()))).layer(axum::Extension(lease.clone()));
                     connections.spawn(async move {
                         let _lease=lease;
-                        let Some(Ok(tls)) = bounded_handshake(acceptor.accept(tcp),&mut closing,Duration::from_secs(5)).await else { return }; 
+                        let Some(Ok(tls)) = bounded_handshake(acceptor.accept(tcp),&mut closing,Duration::from_secs(5)).await else { return };
                         let io = TokioIo::new(tls);
                         let service = hyper_util::service::TowerToHyperService::new(service);
                         let builder=hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
                         tokio::select!{biased;_=closing.changed()=>{},_=builder.serve_connection_with_upgrades(io,service)=>{}}
-                    
+
                     });
                 }
             }
