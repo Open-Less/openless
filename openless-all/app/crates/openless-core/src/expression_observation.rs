@@ -2,7 +2,6 @@
 
 use regex::{Regex, RegexSet};
 use serde::{Deserialize, Serialize};
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -91,7 +90,7 @@ struct ProfileDocument {
 
 /// The store never retains recognized or edited text and rejects unknown files.
 pub struct ExpressionProfileStore {
-    path: PathBuf,
+    doc: crate::store::DocHandle,
     profile: Mutex<Option<ExpressionProfile>>,
     generation: AtomicU64,
 }
@@ -109,52 +108,105 @@ pub fn open_shared_expression_profile(path: PathBuf) -> SharedExpressionProfile 
     Arc::new(Mutex::new(profile))
 }
 
+/// Opens the profile owned by a data directory (production entry point).
+pub fn open_shared_expression_profile_at_data_dir(
+    data_dir: &std::path::Path,
+) -> SharedExpressionProfile {
+    let profile = match ExpressionProfileStore::at_data_dir(data_dir) {
+        Ok(store) => Some(Arc::new(store)),
+        Err(error) => {
+            log::warn!("expression profile unavailable: {error}");
+            None
+        }
+    };
+    Arc::new(Mutex::new(profile))
+}
+
+pub(crate) fn decode_profile(
+    data: &[u8],
+) -> Result<ExpressionProfile, crate::errors::BackendError> {
+    use crate::persistence::persistence_error;
+    if data.len() as u64 > MAX_PROFILE_BYTES {
+        return Err(persistence_error("expression profile too large"));
+    }
+    let document: ProfileDocument =
+        serde_json::from_slice(data).map_err(|_| persistence_error("decode expression profile"))?;
+    if document.version != 1 || document.evidence.len() > MAX_EVIDENCE {
+        return Err(persistence_error("invalid expression profile"));
+    }
+    let mut profile = ExpressionProfile::default();
+    for evidence in document.evidence {
+        if !profile.observe(evidence.session_id, evidence.day, evidence.signal) {
+            return Err(persistence_error("invalid expression evidence"));
+        }
+    }
+    Ok(profile)
+}
+
 impl ExpressionProfileStore {
+    /// Forces the profile back to an empty document, discarding a payload this
+    /// build cannot read.
     pub fn reset(path: PathBuf) -> Result<Self, crate::errors::BackendError> {
-        crate::persistence::atomic_write(&path, br#"{"version":1,"evidence":[]}"#)?;
-        Self::open(path)
+        let scope = crate::store::Scope::file(path);
+        let doc = crate::store::DocHandle::open(&scope, "expression-profile.json");
+        if doc.is_readonly_json() {
+            return Err(crate::persistence::persistence_error(
+                "JSON escape backend is read-only",
+            ));
+        }
+        let empty = r#"{"version":1,"evidence":[]}"#;
+        if doc.is_legacy_fallback() {
+            std::fs::write(doc.path(), empty)
+                .map_err(|_| crate::persistence::persistence_error("reset expression profile"))?;
+        } else {
+            doc.write_document_text(empty)?;
+        }
+        Self::at_scope(scope)
     }
 
     pub fn open(path: PathBuf) -> Result<Self, crate::errors::BackendError> {
+        Self::at_scope(crate::store::Scope::file(path))
+    }
+
+    /// Forces the data-directory profile back to an empty document.
+    pub fn reset_at_data_dir(
+        data_dir: &std::path::Path,
+    ) -> Result<Self, crate::errors::BackendError> {
+        let scope = crate::store::Scope::data_dir(data_dir.to_path_buf());
+        let doc = crate::store::DocHandle::open(&scope, "expression-profile.json");
+        if doc.is_readonly_json() {
+            return Err(crate::persistence::persistence_error(
+                "JSON escape backend is read-only",
+            ));
+        }
+        let empty = r#"{"version":1,"evidence":[]}"#;
+        if doc.is_legacy_fallback() {
+            std::fs::write(doc.path(), empty)
+                .map_err(|_| crate::persistence::persistence_error("reset expression profile"))?;
+        } else {
+            doc.write_document_text(empty)?;
+        }
+        Self::at_scope(scope)
+    }
+
+    /// Opens the profile stored in a data directory.
+    pub fn at_data_dir(data_dir: &std::path::Path) -> Result<Self, crate::errors::BackendError> {
+        Self::at_scope(crate::store::Scope::data_dir(data_dir.to_path_buf()))
+    }
+
+    fn at_scope(scope: crate::store::Scope) -> Result<Self, crate::errors::BackendError> {
+        use crate::store::DocHandle;
+        let doc = DocHandle::open(&scope, "expression-profile.json");
         let mut profile = ExpressionProfile::default();
-        match std::fs::File::open(&path) {
-            Ok(file) => {
-                let mut data = Vec::new();
-                file.take(MAX_PROFILE_BYTES + 1)
-                    .read_to_end(&mut data)
-                    .map_err(|_| {
-                        crate::persistence::persistence_error("read expression profile")
-                    })?;
-                if data.len() as u64 > MAX_PROFILE_BYTES {
-                    return Err(crate::persistence::persistence_error(
-                        "expression profile too large",
-                    ));
-                }
-                let document: ProfileDocument = serde_json::from_slice(&data).map_err(|_| {
-                    crate::persistence::persistence_error("decode expression profile")
-                })?;
-                if document.version != 1 || document.evidence.len() > MAX_EVIDENCE {
-                    return Err(crate::persistence::persistence_error(
-                        "invalid expression profile",
-                    ));
-                }
-                for evidence in document.evidence {
-                    if !profile.observe(evidence.session_id, evidence.day, evidence.signal) {
-                        return Err(crate::persistence::persistence_error(
-                            "invalid expression evidence",
-                        ));
-                    }
-                }
+        match doc.document_bytes() {
+            Ok(Some(data)) => {
+                profile = decode_profile(&data)?;
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => {
-                return Err(crate::persistence::persistence_error(
-                    "read expression profile",
-                ))
-            }
+            Ok(None) => {}
+            Err(error) => return Err(error),
         }
         Ok(Self {
-            path,
+            doc,
             profile: Mutex::new(Some(profile)),
             generation: AtomicU64::new(0),
         })
@@ -196,21 +248,34 @@ impl ExpressionProfileStore {
         if self.generation.load(Ordering::Acquire) != expected_generation {
             return Ok(false);
         }
-        let mut next = profile
-            .as_ref()
-            .ok_or_else(|| {
-                crate::persistence::persistence_error("expression profile needs reload")
-            })?
-            .clone();
-        if !next.observe(session_id, day, signal) {
-            return Ok(false);
+        if profile.is_none() {
+            return Err(crate::persistence::persistence_error(
+                "expression profile needs reload",
+            ));
         }
-        if let Err(error) = self.persist(&next) {
-            *profile = None;
-            return Err(error);
+        let result = self.doc.update_document(|text| {
+            let mut next = match text {
+                Some(text) => decode_profile(text.as_bytes())?,
+                None => ExpressionProfile::default(),
+            };
+            let changed = next.observe(session_id, day, signal);
+            let data = serde_json::to_string(&ProfileDocument {
+                version: 1,
+                evidence: next.evidence.clone(),
+            })
+            .map_err(|_| crate::persistence::persistence_error("encode expression profile"))?;
+            Ok((data, (next, changed)))
+        });
+        match result {
+            Ok((next, changed)) => {
+                *profile = Some(next);
+                Ok(changed)
+            }
+            Err(error) => {
+                *profile = None;
+                Err(error)
+            }
         }
-        *profile = Some(next);
-        Ok(true)
     }
 
     pub fn stable_directions(
@@ -249,12 +314,12 @@ impl ExpressionProfileStore {
     }
 
     fn persist(&self, profile: &ExpressionProfile) -> Result<(), crate::errors::BackendError> {
-        let data = serde_json::to_vec(&ProfileDocument {
+        let data = serde_json::to_string(&ProfileDocument {
             version: 1,
             evidence: profile.evidence.clone(),
         })
         .map_err(|_| crate::persistence::persistence_error("encode expression profile"))?;
-        crate::persistence::atomic_write(&self.path, &data)
+        self.doc.write_document_text(&data)
     }
 }
 
@@ -419,8 +484,7 @@ fn normalized(text: &str) -> String {
 }
 
 pub(crate) fn contains_sensitive_text(text: &str) -> bool {
-    text.chars().take(MAX_CHARS + 1).count() > MAX_CHARS
-        || contains_sensitive_content(text)
+    text.chars().take(MAX_CHARS + 1).count() > MAX_CHARS || contains_sensitive_content(text)
 }
 
 /// Check whether `text` matches known sensitive patterns.
@@ -726,7 +790,9 @@ mod tests {
                 .record(uuid::Uuid::new_v4(), 100 + (index % 4), signal)
                 .unwrap());
         }
-        let saved = std::fs::read_to_string(&path).unwrap();
+        let saved = crate::store::debug_file_document_bytes(&path, "expression-profile.json")
+            .expect("profile payload");
+        let saved = String::from_utf8(saved).unwrap();
         assert!(!saved.contains("今天"));
         drop(store);
         let reloaded = ExpressionProfileStore::open(path.clone()).unwrap();
@@ -759,7 +825,10 @@ mod tests {
         let content = br#"{"version":1,"evidence":[],"newField":"keep"}"#;
         std::fs::write(&path, content).unwrap();
         assert!(ExpressionProfileStore::open(path.clone()).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), content);
+        assert_eq!(
+            crate::store::debug_file_document_bytes(&path, "expression-profile.json").as_deref(),
+            Some(&content[..])
+        );
         let reset = ExpressionProfileStore::reset(path).unwrap();
         assert!(reset.stable_directions().unwrap().is_empty());
         std::fs::remove_dir_all(directory).unwrap();
@@ -788,7 +857,10 @@ mod tests {
                 "先检查接口参数\n再检查所有输出",
                 "2. 先检查接口参数\n1. 再检查所有输出",
             ),
-            ("今天需要完成接口联调以及项目验收", "改成下周讨论项目文档就好了"),
+            (
+                "今天需要完成接口联调以及项目验收",
+                "改成下周讨论项目文档就好了",
+            ),
             (
                 "这是一个足够长的正常项目说明",
                 "这是一个足够长的正常项目说明？",

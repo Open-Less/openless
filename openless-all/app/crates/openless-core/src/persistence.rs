@@ -1,7 +1,7 @@
 //! Small framework-independent JSON persistence primitives.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 
 use serde::de::DeserializeOwned;
@@ -22,9 +22,21 @@ pub(crate) fn read_or_default<T: DeserializeOwned + Default>(
 }
 
 pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), BackendError> {
+    guarded_write(path, || atomic_replace(path, contents))
+}
+
+/// Runs a non-file write (the SQLite store) under the same sync-gate protocol
+/// `atomic_write` uses for files: an unobserved write records a mutation so the
+/// encrypted-sync generation only advances for real changes.
+///
+/// `write` returns whether the logical document actually changed.
+pub(crate) fn guarded_write(
+    path: &Path,
+    write: impl FnOnce() -> Result<bool, BackendError>,
+) -> Result<(), BackendError> {
     use crate::cloud_sync_e2ee_store::gate::{begin_unobserved_atomic, ChangeOrigin};
     let permit = begin_unobserved_atomic(path)?;
-    let outcome = atomic_replace(path, contents);
+    let outcome = write();
     match outcome {
         Ok(changed) => {
             if changed {
@@ -60,6 +72,16 @@ pub(crate) fn atomic_write_for_sync(
 ) -> Result<(), BackendError> {
     crate::cloud_sync_e2ee_store::gate::require_exclusive(path, permit)?;
     atomic_replace(path, contents).map(|_| ())
+}
+
+/// Synchronous counterpart of [`guarded_write`] for a coordinated restore.
+pub(crate) fn guarded_write_for_sync(
+    path: &Path,
+    permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+    write: impl FnOnce() -> Result<(), BackendError>,
+) -> Result<(), BackendError> {
+    crate::cloud_sync_e2ee_store::gate::require_exclusive(path, permit)?;
+    write()
 }
 
 fn atomic_replace(path: &Path, contents: &[u8]) -> Result<bool, BackendError> {
@@ -151,22 +173,20 @@ pub(crate) fn read_lossless_rows<T: DeserializeOwned + serde::Serialize>(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(_) => return Err(persistence_error("read sync rows")),
     };
-    let limit = crate::cloud_sync_e2ee_documents::MAX_JSON_BYTES;
-    let mut bytes = Vec::new();
-    file.take((limit + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| persistence_error("read sync rows"))?;
-    if bytes.len() > limit {
-        return Err(BackendError::new(
-            BackendErrorCode::InvalidArgument,
-            "payload_too_large",
-        ));
-    }
-    if bytes.is_empty() {
+    // This is a local, read-only compatibility reader, not a cloud decoder.
+    // In particular, exceeding the bounded SQLite import budget must not make
+    // an otherwise valid legacy history unreadable. Stream the input so large
+    // files need not also be held as a second, full-sized byte buffer.
+    let mut reader = BufReader::new(file);
+    if reader
+        .fill_buf()
+        .map_err(|_| persistence_error("read local rows"))?
+        .is_empty()
+    {
         return Ok(Vec::new());
     }
     let raw: Vec<serde_json::Value> =
-        serde_json::from_slice(&bytes).map_err(|_| persistence_error("decode sync rows"))?;
+        serde_json::from_reader(reader).map_err(|_| persistence_error("decode local rows"))?;
     raw.into_iter()
         .map(|value| {
             let row: T = serde_json::from_value(value.clone())
@@ -213,32 +233,13 @@ pub(crate) fn ensure_lossless_value(
     Ok(())
 }
 
-pub(crate) fn read_lossless_object<T: DeserializeOwned + serde::Serialize + Default>(
-    path: &Path,
-) -> Result<T, BackendError> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
-        Err(_) => return Err(persistence_error("read JSON store")),
-    };
-    if bytes.is_empty() {
-        return Ok(T::default());
-    }
-    let raw: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|_| persistence_error("decode JSON store"))?;
-    let value: T =
-        serde_json::from_value(raw.clone()).map_err(|_| persistence_error("decode JSON store"))?;
-    let canonical =
-        serde_json::to_value(&value).map_err(|_| persistence_error("encode JSON store"))?;
-    ensure_lossless_value(&raw, &canonical, &[])?;
-    Ok(value)
-}
-
 #[cfg(test)]
 static TEST_FAULTS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, bool>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+/// Kept for the file-backed stores that remain (icons, models, journals).
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn fail_next_atomic_write(path: &Path, after_rename: bool) {
     TEST_FAULTS
         .lock()

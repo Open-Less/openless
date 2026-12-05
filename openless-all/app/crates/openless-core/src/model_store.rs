@@ -1939,11 +1939,6 @@ impl ModelStore {
         Ok(())
     }
 
-    // Step 5: remove this wrapper after the macOS host migrates.
-    pub fn retire_macos_local_models(&self, root: &Path) -> Result<(), BackendError> {
-        self.retire_generic_local_models(root)
-    }
-
     pub fn delete_model(&self, target: &LocalAsrTarget) -> Result<(), BackendError> {
         validate_model_id(target.model_id())?;
         if self.is_native(target)? {

@@ -73,6 +73,11 @@ fn capabilities() -> openless_core::PlatformCapabilities {
     caps.supports_in_app_dictation = true;
     caps
 }
+/// Android owns architecture detection and configuration defaults before Core opens files.
+fn platform_profile() -> openless_core::PlatformProfile {
+    openless_core::PlatformProfile::android(cfg!(target_arch = "aarch64"))
+        .with_capabilities(capabilities())
+}
 fn build(data: PathBuf) -> Result<Arc<Host>, String> {
     let credentials = Arc::new(credentials::AndroidCredentials::new(&data));
     build_with_credentials_and_models(data, credentials.clone(), Some(credentials))
@@ -97,10 +102,8 @@ fn build_with_credentials_and_models(
             BackendConfig {
                 data_dir: data.clone(),
                 cache_dir: data.join("cache"),
-                platform_profile: openless_core::PlatformProfile::android(cfg!(target_arch = "aarch64"))
-                    .with_capabilities(capabilities()),
                 locale: "zh-CN".into(),
-                ..BackendConfig::default()
+                ..BackendConfig::for_profile(platform_profile())
             },
             credentials,
             Arc::new(Spawner(runtime.clone())),

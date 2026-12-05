@@ -41,6 +41,10 @@ mod host_document {
 }
 use openless_macos_lib::combo_hotkey;
 mod build_identity {
+    pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
+        openless_core::PlatformProfile::macos(false)
+    }
+
     // Exercise the Ask keyboard route in this harness while Ask Anything is
     // temporarily held back in production builds; tests without an active
     // Desktop runtime still revert to the stock route via `RUNTIME.get()`.

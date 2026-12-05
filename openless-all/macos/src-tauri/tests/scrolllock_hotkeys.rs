@@ -1,4 +1,10 @@
 //! Exercise the macOS side-aware key monitor with the host event types.
+mod build_identity {
+    pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
+        openless_core::PlatformProfile::macos(false)
+    }
+}
+
 mod types {
     pub use openless_core::shared_types::{
         HotkeyAdapterKind, HotkeyBinding, HotkeyCapability, HotkeyInstallError, HotkeyTrigger,
@@ -11,10 +17,13 @@ mod shortcut_binding {
 
     // The monitor needs input validation only; the native parser has its own app tests.
     pub fn parse_primary(primary: &str) -> Result<(), openless_core::ShortcutBindingError> {
-        openless_core::validate_shortcut_binding(&crate::types::ShortcutBinding {
-            primary: primary.into(),
-            modifiers: vec![],
-        })
+        openless_core::validate_shortcut_binding(
+            &crate::types::ShortcutBinding {
+                primary: primary.into(),
+                modifiers: vec![],
+            },
+            &openless_core::PlatformProfile::macos(false),
+        )
     }
 }
 

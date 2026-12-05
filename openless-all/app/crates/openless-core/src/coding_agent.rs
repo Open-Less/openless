@@ -1934,7 +1934,10 @@ mod tests {
             "openless-testing-console-{}.json",
             uuid::Uuid::new_v4()
         ));
-        let preferences = Arc::new(crate::PreferencesStore::fallback(path.clone()));
+        let preferences = Arc::new(crate::PreferencesStore::fallback(
+            path.clone(),
+            &crate::PlatformProfile::portable(),
+        ));
         let events = BackendEventPublisher::new(Arc::new(crate::events::EventBus::new(32)));
         let service = CodingAgentService::new(
             Arc::new(CodingAgentRunner::new(process.clone())),
@@ -2017,7 +2020,7 @@ mod tests {
             replacement.await.unwrap_err().code,
             BackendErrorCode::Cancelled
         );
-        std::fs::remove_file(path).unwrap();
+        let _ = std::fs::remove_file(path);
     }
 
     struct ScriptedProcess(Vec<ProcessOutputLine>, Result<ProcessExit, BackendError>);

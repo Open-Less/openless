@@ -32,6 +32,7 @@ import {
 import { buildCargoEnv, resolveAndroidNdkEnv } from '../toolchain.mjs';
 import { readAllVersions } from '../version.mjs';
 import { ensureFrontendDist, ensureNodeModules } from './frontend.mjs';
+import { runAndroidGradle } from './android-gradle.mjs';
 
 const KNOWN_GRADLE_ABIS = new Set(['arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86']);
 
@@ -429,7 +430,7 @@ export async function checkAndroid({
     'android',
     process.platform === 'win32' ? 'gradlew.bat' : 'gradlew',
   );
-  runCommand(
+  await runAndroidGradle(
     gradlew,
     [
       '--project-dir',
@@ -449,7 +450,7 @@ export async function checkAndroid({
   );
 
   if (runEmulator) {
-    runCommand(
+    await runAndroidGradle(
       gradlew,
       [
         '--project-dir',
