@@ -9,6 +9,10 @@ This follow-up addresses the three P1 and three P2 findings against
   to re-read properties; it is not evidence that the screen is unlocked.
   Reconciliation publishes authoritative snapshots even when properties equal
   their previous read, correcting state changed by a conservative signal.
+  Desktop startup is also pending/blocked until a verified Rebound. Initial
+  timeout, session lookup, property and UID failures emit Lost, never Unavailable.
+  Only headless startup with confirmed absence of both owner and activation may
+  degrade; observer startup failure and owner loss never grant admission.
 - `credential-backend` durably binds a configuration directory to `keyring` or
   `systemd-creds` before any secret operation. An advisory directory-local lock,
   atomic replacement, file sync and directory sync serialize initial selection
@@ -17,7 +21,12 @@ This follow-up addresses the three P1 and three P2 findings against
 - A bound store never probes or falls back to another backend. An unavailable
   backend returns an error, including on deletion and wrapping-key reads; it
   must not masquerade as an empty alternative store. A Session Bus connection
-  failure is distinct from a successful bus query reporting `NameHasNoOwner`.
+  failure is distinct from service absence. `NameHasNoOwner` alone is not
+  absence: `ListActivatableNames` and a repeated owner query must also exclude
+  Secret Service. Before a new machine binding, a pipe-only host-key encryption/
+  decryption preflight must succeed, followed by another availability check to
+  catch a wallet starting during the preflight. An installed but unusable tool
+  does not leave a permanent binding.
 - On upgrade from an unbound configuration, existing machine ciphertext retains
   the machine backend. Legacy provider metadata, SIWC transaction state or local
   encrypted E2EE documents without machine ciphertext retain Keyring. This is
@@ -48,8 +57,11 @@ This follow-up addresses the three P1 and three P2 findings against
 Regression tests cover persistent and concurrent backend selection, service
 appearance after a machine-store restart, unavailable bound backends, deletion
 without losing the identity, E2EE wrapping-key retention, legacy E2EE binding,
-private-bus service absence versus connection failure, a still-locked login1
-Unlock request, failed oo7 delete/replace followed by an unrelated successful
+private-bus service absence versus connection failure, idle activatable wallets,
+a wallet starting during successful machine preflight, failed preflight followed
+by a delayed wallet startup, desktop initial timeout/session/property/UID failures
+remaining fenced until valid Rebound, headless-only proven-absence degradation,
+a still-locked login1 Unlock request, failed oo7 delete/replace followed by an unrelated successful
 write and disk reopen, dropped async unlock with late success, and native-close
 cleanup of unsaved/reference sessions. The systemd helper used in unit tests is
 only a protocol fixture, not a replacement encryption implementation.

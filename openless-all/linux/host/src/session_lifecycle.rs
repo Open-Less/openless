@@ -126,7 +126,7 @@ pub enum SessionEvent {
         locked: bool,
         active: bool,
     },
-    /// No usable login1 at startup; headless capture remains available.
+    /// Proven absent (including activation), emitted only for headless startup.
     Unavailable,
 }
 #[derive(Debug, Default, Clone, Copy)]
@@ -135,8 +135,14 @@ pub struct SessionState {
     locked: bool,
     inactive: bool,
     lost: bool,
+    desktop: bool,
+    bound: bool,
 }
 impl SessionState {
+    /// Every startup is pending until verified Rebound, or proven headless absence.
+    pub fn pending(desktop: bool) -> Self {
+        Self { lost: true, desktop, ..Self::default() }
+    }
     pub fn blocked(self) -> bool {
         self.sleeping || self.locked || self.inactive || self.lost
     }
@@ -151,8 +157,11 @@ impl SessionState {
                 self.locked = locked;
                 self.inactive = !active;
                 self.lost = false;
+                self.bound = true;
             }
-            SessionEvent::Unavailable => {}
+            SessionEvent::Unavailable => {
+                if !self.desktop && !self.bound { self.lost = false; }
+            }
             SessionEvent::Snapshot {
                 sleeping,
                 locked,
@@ -187,8 +196,10 @@ pub fn watch_with_sleep_delay(
     while !stop.load(Ordering::Acquire) {
         let result = watch_once(
             |event| {
-                bound = true;
-                lost = false;
+                if matches!(event, SessionEvent::Rebound { .. }) {
+                    bound = true;
+                    lost = false;
+                }
                 notify(event);
             },
             stop.clone(),
@@ -198,13 +209,16 @@ pub fn watch_with_sleep_delay(
             break;
         }
         if let Err(error) = result {
-            if bound && !lost {
+            if !desktop && !bound && error.name() == Some(LOGIN_ABSENT) {
+                if !unavailable_sent {
+                    notify(SessionEvent::Unavailable);
+                    unavailable_sent = true;
+                    lost = false;
+                }
+            } else if !lost {
                 notify(SessionEvent::Lost);
                 lost = true;
-            }
-            if !bound && !unavailable_sent {
-                notify(SessionEvent::Unavailable);
-                unavailable_sent = true;
+                unavailable_sent = false;
             }
             log::debug!(
                 "[login1] rebinding optional observer: {}",
@@ -221,6 +235,7 @@ pub fn watch_with_sleep_delay(
     }
     Ok(())
 }
+const LOGIN_ABSENT: &str = "top.openless.Login1Absent";
 fn owner_changed(name: &str, old: &str, new: &str, owner: &str) -> bool {
     name == "org.freedesktop.login1" && old == owner && new != owner
 }
@@ -232,11 +247,25 @@ fn watch_once(
     let connection = SyncConnection::new_system()?;
     let timeout = Duration::from_secs(2);
     let bus = connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", timeout);
-    let (owner,): (String,) = bus.method_call(
-        "org.freedesktop.DBus",
-        "GetNameOwner",
-        ("org.freedesktop.login1",),
-    )?;
+    let owner_result: Result<(String,), dbus::Error> = bus.method_call(
+        "org.freedesktop.DBus", "GetNameOwner", ("org.freedesktop.login1",),
+    );
+    let (owner,) = match owner_result {
+        Ok(owner) => owner,
+        Err(error) if error.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => {
+            let (names,): (Vec<String>,) = bus.method_call("org.freedesktop.DBus", "ListActivatableNames", ())?;
+            if names.iter().any(|name| name == "org.freedesktop.login1") { return Err(error); }
+            // Do not label a daemon that appeared during the activation query
+            // as absent, even in the headless-only degradation path.
+            let current: Result<(String,), dbus::Error> = bus.method_call("org.freedesktop.DBus", "GetNameOwner", ("org.freedesktop.login1",));
+            match current {
+                Ok(owner) => owner,
+                Err(error) if error.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => return Err(dbus::Error::new_custom(LOGIN_ABSENT, "login1 is neither running nor activatable")),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(error) => return Err(error),
+    };
     let lost = Arc::new(AtomicBool::new(false));
     let owner_lost = lost.clone();
     let observed_owner = owner.clone();
@@ -407,6 +436,20 @@ mod tests {
         assert!(state.blocked());
         state.apply(SessionEvent::Snapshot { sleeping: false, locked: false, active: true });
         assert!(!state.blocked());
+    }
+    #[test]
+    fn desktop_startup_requires_rebound_not_unavailable_or_safe_snapshots() {
+        let mut state = SessionState::pending(true);
+        assert!(state.blocked());
+        for event in [SessionEvent::Unavailable, SessionEvent::Lock(false), SessionEvent::Active(true), SessionEvent::Sleep(false), SessionEvent::Snapshot { sleeping: false, locked: false, active: true }] {
+            assert!(state.apply(event));
+        }
+        assert!(!state.apply(SessionEvent::Rebound { sleeping: false, locked: false, active: true }));
+        let mut headless = SessionState::pending(false);
+        assert!(!headless.apply(SessionEvent::Unavailable));
+        headless.apply(SessionEvent::Rebound { sleeping: false, locked: false, active: true });
+        assert!(headless.apply(SessionEvent::Lost));
+        assert!(headless.apply(SessionEvent::Unavailable), "headless degradation is startup-only, not owner-loss recovery");
     }
     #[test]
     fn resume_cannot_clear_another_safety_reason() {

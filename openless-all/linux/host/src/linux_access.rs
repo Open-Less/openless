@@ -189,7 +189,19 @@ pub(crate) fn secret_service_absent() -> Result<bool, openless_core::BackendErro
     let result: Result<(String,), _> = bus.method_call("org.freedesktop.DBus", "GetNameOwner", ("org.freedesktop.secrets",));
     match result {
         Ok(_) => Ok(false),
-        Err(error) if error.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => Ok(true),
+        Err(error) if error.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => {
+            let (names,): (Vec<String>,) = bus.method_call("org.freedesktop.DBus", "ListActivatableNames", ())
+                .map_err(|_| vault_probe_error("Cannot determine Secret Service activation; credential backend was not changed"))?;
+            if names.iter().any(|name| name == "org.freedesktop.secrets") { return Ok(false); }
+            // Cover a daemon taking ownership during the activation query. This
+            // probe never calls StartServiceByName or prompts/unlocks a wallet.
+            let again: Result<(String,), _> = bus.method_call("org.freedesktop.DBus", "GetNameOwner", ("org.freedesktop.secrets",));
+            match again {
+                Ok(_) => Ok(false),
+                Err(error) if error.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => Ok(true),
+                Err(_) => Err(vault_probe_error("Secret Service availability changed; credential backend was not changed")),
+            }
+        },
         Err(_) => Err(vault_probe_error("Cannot determine Secret Service availability; credential backend was not changed")),
     }
 }

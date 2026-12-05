@@ -334,9 +334,13 @@ The only local credential routes are:
   A locked, temporary, missing-default or malfunctioning wallet does not switch
   to a different store. Unlock/repair the existing wallet instead.
 - **systemd machine-key credentials** for an already bound machine store, or
-  an unbound new store when a successful Session Bus query proves that Secret
-  Service has no owner. A failed Session Bus connection or failed query is an
-  error, not proof of service absence. `systemd-creds encrypt --user --with-key=host` and `decrypt --user`
+  an unbound new store only when successful Session Bus queries confirm neither
+  an owner nor an activatable Secret Service, and user-scoped host-key encryption
+  and decryption pass a pipe-only preflight. Availability is rechecked after the
+  preflight before binding. An idle activatable or delayed-starting wallet stays
+  on Keyring. Failed Session Bus connections/queries or failed machine encryption
+  are errors, not permission to pin an unusable fallback.
+  `systemd-creds encrypt --user --with-key=host` and `decrypt --user`
   exchange secrets only through stdin/stdout pipes. Ciphertext is atomically
   stored under the profile's `credentials.encrypted/` directory. The installed
   systemd version must support user-scoped host-key credentials; the machine key

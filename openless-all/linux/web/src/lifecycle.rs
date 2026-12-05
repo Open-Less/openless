@@ -119,11 +119,10 @@ pub(super) async fn wait_and_shutdown(host: Arc<crate::Host>, signals: Option<Si
 pub(super) fn watch_login(host: Arc<crate::Host>) {
     use openless_linux_host::session_lifecycle as login;
     // Do not publish recording readiness before the initial login1 snapshot.
-    // An absent bus releases this startup fence without failing the host.
+    // Transport/validation failures never release this fence. Only a verified
+    // Rebound, or proven service absence in headless mode, can grant admission.
     let headless = host.headless;
-    if !headless {
-        login::fence_capture(true);
-    }
+    login::fence_capture(true);
     let (ready, initial) = std::sync::mpsc::sync_channel(1);
     let started = std::thread::Builder::new()
         .name("openless-login1".into())
@@ -131,13 +130,11 @@ pub(super) fn watch_login(host: Arc<crate::Host>) {
             use openless_linux_host::session_lifecycle::{
                 self as login, SessionEvent, SessionState,
             };
-            let mut state = SessionState::default();
-            let observed = AtomicBool::new(false);
+            let mut state = SessionState::pending(!host.headless);
             let mut restore_access = !host.headless;
             let stop = Arc::new(AtomicBool::new(false));
             let sequence=Arc::new(std::sync::atomic::AtomicU64::new(0));
             let mut apply = |event| {
-                observed.store(true, Ordering::Release);
                 let generation=sequence.fetch_add(1,Ordering::AcqRel)+1;
                 let was_blocked = state.blocked();
                 let blocked = state.apply(event);
@@ -193,18 +190,14 @@ pub(super) fn watch_login(host: Arc<crate::Host>) {
                 ));
             };
             if let Err(error) = login::watch_with_sleep_delay(&mut apply, stop,!host.headless) {
-                if observed.load(Ordering::Acquire) {
-                    apply(SessionEvent::Lost);
-                } else {
-                    login::fence_capture(false);
-                    let _ = ready.try_send(());
-                }
+                apply(SessionEvent::Lost);
                 log::warn!("[login1] lifecycle observer unavailable: {error}");
             }
         });
     if let Err(error) = started {
-        login::fence_capture(false);
-        log::warn!("[login1] could not start optional observer: {error}");
+        // No observer means no proof that recording is safe, even at startup.
+        login::fence_capture(true);
+        log::warn!("[login1] could not start observer; capture remains fenced: {error}");
     } else if !headless && initial.recv_timeout(Duration::from_secs(8)).is_err() {
         log::warn!("[login1] initial probe delayed; capture remains fenced until it completes");
     }

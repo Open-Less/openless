@@ -22,13 +22,29 @@ impl SecretBackend {
             legacy_keyring: directory.join("credential-metadata.json").exists(),
         }))
     }
-    fn machine(&self) -> Result<bool, BackendError> {
-        self.bind(|| {
-            if crate::sandbox_secret::sandboxed() { Ok(false) }
-            else { crate::linux_access::secret_service_absent() }
-        })
+    #[cfg(test)]
+    pub(crate) fn open_with_tool(directory: &Path, executable: &Path) -> Self {
+        Self(Arc::new(Backend {
+            machine: crate::systemd_credentials::MachineCredentials::with_executable(directory, executable),
+            directory: directory.to_owned(),
+            legacy_keyring: directory.join("credential-metadata.json").exists(),
+        }))
     }
+    fn machine(&self) -> Result<bool, BackendError> {
+        self.bind_checked(|| {
+            if crate::sandbox_secret::sandboxed() { return Ok(false); }
+            if !crate::linux_access::secret_service_absent()? { return Ok(false); }
+            self.0.machine.ensure_available()?;
+            // Encryption preflight can take time. Recheck both ownership and
+            // activation before making a new machine-store binding durable.
+            crate::linux_access::secret_service_absent()
+        }, || self.0.machine.ensure_available())
+    }
+    #[cfg(test)]
     fn bind(&self, probe: impl FnOnce() -> Result<bool, BackendError>) -> Result<bool, BackendError> {
+        self.bind_checked(probe, || Ok(()))
+    }
+    fn bind_checked(&self, probe: impl FnOnce() -> Result<bool, BackendError>, verify_machine: impl FnOnce() -> Result<(), BackendError>) -> Result<bool, BackendError> {
         use fs2::FileExt;
         use std::io::Write;
         let failed = || BackendError::new(openless_core::BackendErrorCode::Persistence,
@@ -66,7 +82,10 @@ impl SecretBackend {
                 Err(_) => return Err(failed()),
             }
         }
-        let machine = if machine_exists { true } else if legacy_keyring { false } else { probe()? };
+        let machine = if machine_exists {
+            verify_machine()?;
+            true
+        } else if legacy_keyring { false } else { probe()? };
         let mut file = tempfile::NamedTempFile::new_in(&self.0.directory).map_err(|_| failed())?;
         file.write_all(if machine { b"systemd-creds\n" } else { b"keyring\n" }).map_err(|_| failed())?;
         file.as_file().sync_all().map_err(|_| failed())?;

@@ -7,9 +7,13 @@
   `XDG_SESSION_ID` for desktop user-service scopes). It listens for `PrepareForSleep`,
   session `Lock`/`Unlock`, and property changes (including Seat.ActiveSession),
   and reconciles Session.Active, LockedHint and PreparingForSleep. Independent
-  safety reasons cannot clear one another. An initially missing bus/service is
-  non-fatal; owner loss fails closed until a newly bound owner/session/UID and
-  complete snapshot are verified. Rebinding never revives an old capture.
+  safety reasons cannot clear one another. Desktop startup stays fenced on
+  transport errors, timeouts, missing sessions and failed property/UID validation
+  until a newly bound owner/session/UID and complete snapshot are verified.
+  Only headless startup with proven absence of both a running and activatable
+  login1 can degrade without that snapshot; missing/broken transport is not
+  proof of absence. Owner loss always fails closed. Rebinding never revives an
+  old capture.
 - The process-wide capture fence stops admitted microphone/pre-roll/meter
   streams and rejects new ones while unsafe. Web lifecycle handling revokes
   AT-SPI epochs, cancels Core voice/selection work, discards Voice Edit drafts

@@ -37,6 +37,16 @@ impl MachineCredentials {
             executable: OsString::from("systemd-creds"),
         }
     }
+    /// Verify user-scoped host-key encryption, not merely tool installation.
+    /// Probe bytes cross pipes only; no credential or probe file is persisted.
+    pub(crate) fn ensure_available(&self) -> Result<(), BackendError> {
+        let name = "--name=openless-backend-probe";
+        let probe = b"OpenLess backend availability probe";
+        let encrypted = self.run(&["encrypt", "--user", "--with-key=host", "--no-ask-password", name, "-", "-"], probe.to_vec())?;
+        let plain = self.run(&["decrypt", "--user", "--refuse-null", "--no-ask-password", name, "-", "-"], encrypted)?;
+        if plain != probe { return Err(failed()); }
+        Ok(())
+    }
     fn name(service: &str, account: &str) -> String {
         // Length-prefix both fields: different service/account splits cannot alias.
         let mut hash = Sha256::new();
@@ -287,6 +297,7 @@ esac
         .unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
         let store = store(temp.path(), helper.to_str().unwrap());
+        store.ensure_available().unwrap();
         assert!(store.read("test", "key").unwrap().is_none());
         for value in ["PRIVATE-one\nwith newline", "PRIVATE-two", ""] {
             store
@@ -321,6 +332,15 @@ esac
         store.write("test", "key", None).unwrap();
         assert!(store.read("test", "key").unwrap().is_none());
         store.write("test", "key", None).unwrap();
+    }
+    #[test]
+    fn installed_tool_without_working_host_key_is_not_available() {
+        let temp = tempfile::tempdir().unwrap();
+        // --version (and even encrypt) may exit successfully without providing
+        // usable encryption/decryption. A successful round trip is required.
+        let store = store(temp.path(), "/bin/true");
+        assert!(store.ensure_available().is_err());
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
     }
     #[test]
     fn missing_tool_never_creates_plaintext_or_claims_empty_store() {
