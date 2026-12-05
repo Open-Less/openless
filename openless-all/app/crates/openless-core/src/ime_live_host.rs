@@ -52,6 +52,7 @@ struct NativeWrite {
     replace: bridge::Span,
     text: String,
     consume_end: u32,
+    selection_after: Option<bridge::Span>,
     expected_inserted: Option<String>,
 }
 struct Queued {
@@ -112,6 +113,7 @@ impl HostExecutor for LiveExecutor {
                 replace: bridge::Span { start, end },
                 text: write.text().to_owned(),
                 consume_end: write.consume_range.end as u32,
+                selection_after: write.selection_after.as_ref().map(|r| bridge::Span { start: r.start as u32, end: r.end as u32 }),
                 expected_inserted: write.undo_expected_text().map(str::to_owned),
             },
             taken: false,
@@ -165,6 +167,12 @@ impl HostExecutor for LiveExecutor {
             scalars = end;
         }
         Err(bridge::Error::InvalidInput)
+    }
+    fn daily_document(&mut self, current: HostState) -> Result<String, bridge::Error> {
+        let p = self.port.lock().map_err(|_| bridge::Error::Executor)?;
+        let s = p.state.as_ref().ok_or(bridge::Error::Executor)?;
+        if !s.valid() || !s.verified || s.composing_region || s.base() != current { return Err(bridge::Error::StaleScope); }
+        Ok(s.document.clone())
     }
     fn prediction_context(&mut self) -> Option<(HostState, String)> {
         let p = self.port.lock().ok()?;

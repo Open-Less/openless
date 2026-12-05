@@ -5,7 +5,7 @@ export interface LiveToken { session: string; transaction: string; attempt: stri
 export interface LiveSpan { start: number; end: number; }
 export interface LiveState { editor: string; document_revision: string; selection: LiveSpan; field: string; verified: boolean; composing_region: boolean; document: string; }
 export interface LiveSnapshot { state: LiveState; before: string; after: string; }
-export interface LiveGrant { token: LiveToken; scope: LiveScope; kind: string; expected: LiveState; replace: LiveSpan; text: string; consume_end: number; expected_inserted?: string; }
+export interface LiveGrant { token: LiveToken; scope: LiveScope; kind: string; expected: LiveState; replace: LiveSpan; text: string; consume_end: number; expected_inserted?: string; selection_after?: LiveSpan; }
 export interface LiveReceipt { outcome: string; snapshot?: LiveSnapshot; replaced: string; }
 export interface LiveRow { id: string; text: string; revision: string; }
 export interface LivePort {
@@ -16,7 +16,8 @@ export interface LivePort {
 interface Candidate { id: string; text: string; consume_end?: number; }
 interface RenderSnapshot { revision: string; raw: Candidate; candidates: Candidate[]; preferred: string; }
 interface WireEvent { event: string; scope?: LiveScope; phase?: string; snapshot?: RenderSnapshot;
-  ticket?: string; ranked?: Candidate[]; candidates?: Candidate[]; result?: GlideResult; }
+  offer?: string; suggestions?: SuggestionLabel[]; ticket?: string; ranked?: Candidate[]; candidates?: Candidate[]; result?: GlideResult; }
+interface SuggestionLabel { label: string; }
 interface GlideResult { candidates: GlideWord[]; }
 interface GlideWord { word: string; }
 interface WireResponse { events: WireEvent[]; }
@@ -50,7 +51,9 @@ export class ImeLiveController {
     await this.command({command:'enter_editor',editor:snapshot.state.editor,field:'normal',allow_learning:this.learning,target:'verified'});
     await this.refresh(snapshot);await this.predict();
   }); }
-  input(text: string): void { if(this.blocked||!text)return; const sequence=++this.sequence;
+  input(text: string): void { if(this.blocked||!text)return;
+    if(Array.from(text).length===1&&',.。，:;?!？！：；()[]{}（）【】\"\''.includes(text)){this.punctuation(text);return;}
+    const sequence=++this.sequence;
     this.enqueue(async()=>{const snapshot=await this.capture();if(this.knownDocumentRevision&&this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}if(!this.raw)this.literalDraft=false;const last=this.raw||snapshot.before;const literal=!this.english&&text==='。'&&/[0-9]$/.test(last)?'.':text;this.raw+=literal;if(Array.from(this.raw).length>4096)throw Error('input_limit');await this.refresh(snapshot);await this.query(sequence);});
   }
   backspace(): void { if(this.blocked)return;const sequence=++this.sequence;
@@ -73,6 +76,17 @@ export class ImeLiveController {
   });}
   adopt(row: LiveRow, prediction: boolean = false): void {if(this.blocked)return;const focus=this.focus;this.enqueue(async()=>{
     if(row.revision!==this.revision||(prediction&&this.raw))return;const snapshot=await this.capture();if(this.knownDocumentRevision&&this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];await this.refresh(snapshot);await this.predict();return;}this.samples=[];this.literalDraft=true;this.raw=row.text;await this.refresh(snapshot);await this.command({command:'lock_and_commit',revision:this.revision,candidate:'0',learning:null});await this.drain(focus);
+  });}
+  candidateAction(row:LiveRow,action:string):void{if(this.blocked||row.id==='0'||row.id.includes(':'))return;this.enqueue(async()=>{if(row.revision!==this.revision)return;await this.command({command:'candidate_action',revision:row.revision,candidate:row.id,action},true);});}
+  offerSuggestions(text:string):void{if(this.blocked||text.length>4096)return;this.enqueue(async()=>{
+    if(this.raw)return;await this.refresh(await this.capture());const response=await this.command({command:'offer_suggestions',text});const event=response.events.find(e=>e.event==='suggestions');if(!event)return;
+    this.rows=(event.suggestions||[]).map((s:SuggestionLabel,index:number)=>({id:`suggestion:${event.offer}:${index}`,text:s.label,revision:this.revision}));this.render(this.raw,this.rows,'一次性建议（仅本次输入）');
+  });}
+  chooseSuggestion(row:LiveRow):void{if(this.blocked)return;this.enqueue(async()=>{if(row.revision!==this.revision)return;const parts=row.id.split(':');if(parts.length!==3)return;this.rows=[];this.render(this.raw,[],'建议已消费');await this.call('state',JSON.stringify((await this.capture()).state));await this.command({command:'consume_suggestion',offer:parts[1],index:Number(parts[2])},true);await this.drain(this.focus);});}
+  moveCursor(delta:number):void{if(this.blocked||!delta)return;this.sequence++;this.enqueue(async()=>{if(this.raw){this.render(this.raw,this.rows,'请先确认草稿再移动光标');return;}await this.refresh(await this.capture());await this.command({command:'move_cursor',delta:Math.max(-16,Math.min(16,Math.trunc(delta)))});await this.drain(this.focus);});}
+  private punctuation(symbol:string):void{if(this.blocked)return;this.sequence++;this.enqueue(async()=>{
+    if(this.raw){const row=this.rows[0];if(!row)return;await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:null},true);if(result.events.some(e=>e.event==='rejected'))return;await this.drain(this.focus);if(this.blocked||this.raw)return;}
+    await this.refresh(await this.capture());await this.command({command:'punctuation',symbol,language:this.english?'english':'chinese'});await this.drain(this.focus);
   });}
   observe(): void {if(this.blocked)return;this.sequence++;this.focus++;
     if(this.handle)this.native('revoke',this.handle,'').catch(()=>{});
@@ -130,7 +144,8 @@ export class ImeLiveController {
     if(receipt.outcome==='outcome_unknown'){this.blocked=true;this.render(this.raw,[],'无法确认是否已写入，请检查文本后重新聚焦；不会重试');return;}
     if(receipt.outcome!=='applied'||focus!==this.focus||!receipt.snapshot)return;
     const snapshot=receipt.snapshot;
-    if(grant.kind==='delete'){this.raw='';await this.refresh(snapshot);await this.predict();}
+    if(grant.kind==='punctuation'||grant.kind==='cursor'||grant.kind==='suggestion'){this.raw='';this.rows=[];await this.refresh(snapshot);await this.predict();}
+    else if(grant.kind==='delete'){this.raw='';await this.refresh(snapshot);await this.predict();}
     else if(grant.kind==='undo'){this.literalDraft=this.committedLiteral;await this.command({command:'restore_undo_editing',document_revision:snapshot.state.document_revision,selection:snapshot.state.selection,before:snapshot.before,after:snapshot.after});}
     else{this.committedLiteral=this.literalDraft||this.english;this.raw=Array.from(this.raw).slice(grant.consume_end).join('');if(!this.raw)this.samples=[];
       const armed=await this.command({command:'arm_undo_commit',token:grant.token,document_revision:snapshot.state.document_revision,selection:snapshot.state.selection,replaced_text:receipt.replaced},true);

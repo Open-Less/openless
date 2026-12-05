@@ -139,6 +139,7 @@ impl ImeTransaction {
             prior_snapshot: None,
             undo_snapshot: Some(u),
             auxiliary_expected: None,
+            selection_after: None,
         });
         self.undo_authorized = true;
         self.phase = Phase::PendingCommit;
@@ -190,9 +191,27 @@ impl ImeTransaction {
             prior_snapshot: None,
             undo_snapshot: None,
             auxiliary_expected: Some(expected),
+            selection_after: None,
         });
         self.undo_authorized = true;
         self.phase = Phase::PendingCommit;
+        Ok(())
+    }
+    /// A native-proven daily edit uses the same sole arbiter and never authorizes learning.
+    pub fn prepare_daily(&mut self, kind: WriteKind, text: String, expected: String, caret: usize) -> Result<(), Error> {
+        if !self.policy.permits(DataUse::LocalCandidates) { return Err(Error::PrivacyDenied); }
+        if matches!(self.phase, Phase::PendingCommit | Phase::HostWrite | Phase::Retryable | Phase::OutcomeUnknown) { return Err(Error::Busy); }
+        let snapshot = self.snapshot.as_ref().ok_or(Error::InvalidState)?;
+        if !snapshot.raw.text.is_empty() || !matches!(kind, WriteKind::Punctuation | WriteKind::Cursor | WriteKind::Suggestion)
+            || expected.chars().count() != self.anchor.end - self.anchor.start
+            || text.chars().take(4097).count() > 4096 || caret > 4096 { return Err(Error::InvalidRange); }
+        let id = self.next_transaction.checked_add(1).ok_or(Error::CounterExhausted)?;
+        self.next_transaction = id;
+        self.undo = None; self.undo_restore = None; self.learning = None;
+        self.transaction = Some(Transaction { id, scope: self.scope, candidate_revision: snapshot.candidate_revision,
+            candidate: Candidate::new(CandidateId(0), text, 0..0), anchor: self.anchor, attempt: 0, kind,
+            prior_snapshot: None, undo_snapshot: None, auxiliary_expected: Some(expected), selection_after: Some(caret..caret) });
+        self.undo_authorized = true; self.phase = Phase::PendingCommit;
         Ok(())
     }
     /// After Undo Applied, perform a fresh native readback. Restore local composition/list only

@@ -1,7 +1,7 @@
 import { inputMethodEngine } from '@kit.IMEKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { LivePort, LiveGrant, LiveSnapshot, LiveReceipt, LiveState } from './ImeLiveController';
-import { ImeBackendExecutor, InputSessionPort, BackendState, BackendToken, BackendResult, BackendScope } from './ImeBackendExecutor';
+import { ImeBackendExecutor, InputSessionPort, BackendState, BackendToken, BackendResult, BackendScope, BackendWrite } from './ImeBackendExecutor';
 
 export interface LiveObservation { begin: number; end: number; text?: string; }
 // API-23-compatible sync client primitives execute only the bounded editor operation. Network,
@@ -72,7 +72,7 @@ export class HarmonyImeLivePort implements LivePort, InputSessionPort {
     const token:BackendToken={session:grant.token.session,transaction:grant.token.transaction,attempt:grant.token.attempt};const undo=grant.kind!=='commit';
     const deadline=systemDateTime.getUptime(systemDateTime.TimeType.STARTUP)+800;
     try {
-      const result=await this.executor.execute({scope,token,expected:this.backendState(grant.expected),text:grant.text,consumeEnd:grant.consume_end,kind:grant.kind,replaceStart:undo?grant.replace.start:undefined,replaceEnd:undo?grant.replace.end:undefined,expectedInserted:undo?grant.expected_inserted:undefined},()=>systemDateTime.getUptime(systemDateTime.TimeType.STARTUP)>deadline);
+      const result=await this.executor.execute({scope,token,expected:this.backendState(grant.expected),text:grant.text,consumeEnd:grant.consume_end,kind:grant.kind,replaceStart:undo?grant.replace.start:undefined,replaceEnd:undo?grant.replace.end:undefined,expectedInserted:undo?grant.expected_inserted:undefined,selectionAfter:grant.selection_after?.start},()=>systemDateTime.getUptime(systemDateTime.TimeType.STARTUP)>deadline);
       return {outcome:result==='applied'?'applied':result==='not_applied'?'not_applied':'outcome_unknown',snapshot:this.readNow(),replaced:this.replaced};
     } finally {this.claim=undefined;this.expectedCaret=-1;this.writing=false;}
   }
@@ -85,7 +85,8 @@ export class HarmonyImeLivePort implements LivePort, InputSessionPort {
   async recoveryReady(_token: BackendToken): Promise<boolean> {return false;}
   async commitText(expected: BackendState,text: string,guard:()=>boolean):Promise<BackendResult>{return this.mutate(expected,expected.start,expected.end,text,undefined,guard);}
   async undoCommit(expected:BackendState,start:number,end:number,text:string,inserted:string,guard:()=>boolean):Promise<BackendResult>{return this.mutate(expected,start,end,text,inserted,guard);}
-  private async mutate(expected:BackendState,start:number,end:number,text:string,inserted:string|undefined,guard:()=>boolean):Promise<BackendResult>{
+  async dailyEdit(write:BackendWrite,guard:()=>boolean):Promise<BackendResult>{return this.mutate(write.expected,write.expected.start,write.expected.end,write.text,write.expectedInserted,guard,write.selectionAfter,write.kind==='cursor');}
+  private async mutate(expected:BackendState,start:number,end:number,text:string,inserted:string|undefined,guard:()=>boolean,selectionAfter?:number,cursorOnly:boolean=false):Promise<BackendResult>{
     const before=this.readNow();if(!before||!guard()||!this.same(this.backendState(before.state),expected))return 'not_applied';
     const chars=Array.from(before.state.document);const selected=chars.slice(start,end).join('');
     this.replaced=selected;if(inserted!==undefined&&selected!==inserted)return 'not_applied';
@@ -93,12 +94,26 @@ export class HarmonyImeLivePort implements LivePort, InputSessionPort {
     if(!this.claim||!await this.claim(before))return 'not_applied';
     const latest=this.readNow();if(!latest||!this.alive()||!guard()||JSON.stringify(latest.state)!==JSON.stringify(before.state))return 'not_applied';
     const a=chars.slice(0,start).join('').length;const b=chars.slice(0,end).join('').length;
+    if(cursorOnly){
+      if(selectionAfter===undefined||selectionAfter<0||selectionAfter>chars.length)return 'not_applied';
+      const offset=chars.slice(0,selectionAfter).join('').length;this.expectedCaret=offset;
+      this.client.selectByRangeSync({start:offset,end:offset});const after=this.readNow();
+      const applied=after!==undefined&&after.state.document===before.state.document&&after.state.selection.start===selectionAfter&&after.state.selection.end===selectionAfter;
+      if(applied)this.settled=after;return applied?'applied':'outcome_unknown';
+    }
     if(inserted!==undefined)this.client.selectByRangeSync({start:a,end:b});
     if(!this.alive()||!guard())return 'outcome_unknown';
     this.expectedCaret=a+text.length;
     this.client.insertTextSync(text);
-    const after=this.readNow();const expectedText=chars.slice(0,start).join('')+text+chars.slice(end).join('');
-    const applied=after!==undefined&&after.state.document===expectedText&&after.state.selection.start===start+Array.from(text).length&&after.state.selection.end===after.state.selection.start;
+    const expectedText=chars.slice(0,start).join('')+text+chars.slice(end).join('');
+    const caret=selectionAfter===undefined?start+Array.from(text).length:selectionAfter;
+    if(selectionAfter!==undefined){
+      if(caret<0||caret>Array.from(expectedText).length||!this.alive()||!guard())return 'outcome_unknown';
+      const offset=Array.from(expectedText).slice(0,caret).join('').length;this.expectedCaret=offset;
+      this.client.selectByRangeSync({start:offset,end:offset});
+    }
+    const after=this.readNow();
+    const applied=after!==undefined&&after.state.document===expectedText&&after.state.selection.start===caret&&after.state.selection.end===after.state.selection.start;
     if(applied)this.settled=after;
     return applied?'applied':'outcome_unknown';
   }

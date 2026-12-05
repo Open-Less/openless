@@ -178,6 +178,12 @@ pub struct Envelope {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    CandidatePage { revision: Id, page: u8 },
+    CandidateAction { revision: Id, candidate: Id, action: crate::ime_ux::CandidateAction },
+    Punctuation { symbol: String, language: crate::ime_ux::InputLanguage },
+    MoveCursor { delta: i8 },
+    OfferSuggestions { text: String },
+    ConsumeSuggestion { offer: Id, index: u8 },
     EnterEditor {
         editor: Id,
         field: tx::FieldKind,
@@ -414,6 +420,8 @@ pub struct Snapshot {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
+    CandidatePage { revision: Id, page: u8, pages: u8, candidates: Vec<Candidate> },
+    Suggestions { offer: Id, suggestions: Vec<crate::ime_ux::ParsedSuggestion> },
     State {
         scope: Scope,
         phase: tx::Phase,
@@ -576,6 +584,7 @@ pub trait HostExecutor {
     fn deletion_target(&mut self, _current: HostState) -> Result<Option<(Span, String)>, Error> {
         Err(Error::Executor)
     }
+    fn daily_document(&mut self, _current: HostState) -> Result<String, Error> { Err(Error::Executor) }
     fn prediction_context(&mut self) -> Option<(HostState, String)> {
         None
     }
@@ -619,6 +628,7 @@ struct Controller {
     calibration: spatial::TouchCalibration,
     rejection: rerank::RejectionMemory,
     pending_rejection: Option<rerank::RejectionCapture>,
+    daily: daily::DailyState,
     rerank_tickets: BTreeMap<Id, RerankTicket>,
     rerank_weights: rerank::Weights,
     next_handle: u64,
@@ -697,6 +707,7 @@ impl Controller {
             calibration: spatial::TouchCalibration::default(),
             rejection: rerank::RejectionMemory::new(dataset).map_err(|_| Error::InvalidInput)?,
             pending_rejection: None,
+            daily: daily::DailyState::default(),
             rerank_tickets: BTreeMap::new(),
             rerank_weights: rerank::Weights::default(),
             next_handle: 0,
@@ -930,6 +941,7 @@ impl Controller {
                 } else {
                     self.transaction.publish(request, output)?;
                 }
+                if !self.daily.preferences.is_empty() { self.daily_reorder()?; }
             }
             Command::PublishMixed {
                 ticket,
@@ -1187,6 +1199,7 @@ impl Controller {
             }
             Command::ClearRejections => {
                 self.rejection.clear_all();
+                self.daily.preferences.clear();
                 self.pending_rejection = None;
                 events.push(Event::RejectionsCleared);
             }
@@ -1412,6 +1425,12 @@ impl Controller {
                     self.ack(token, outcome, host, events)?;
                 }
             }
+            Command::CandidatePage { revision, page } => self.daily_page(revision, page, events)?,
+            Command::CandidateAction { revision, candidate, action } => self.daily_candidate(revision, candidate, action)?,
+            Command::Punctuation { symbol, language } => self.daily_punctuation(&symbol, language, host, events)?,
+            Command::MoveCursor { delta } => self.daily_cursor(delta, host, events)?,
+            Command::OfferSuggestions { text } => self.daily_offer(&text, events)?,
+            Command::ConsumeSuggestion { offer, index } => self.daily_consume(offer, index, host, events)?,
             Command::DeleteBackward => {
                 self.advanced(self.transaction.scope().into())?;
                 let current = self.inspect(host)?;
@@ -1706,7 +1725,7 @@ impl Controller {
                     .delete_key(&key)
                     .map_err(|_| Error::Learning)?;
             }
-            Command::DeleteAllLearning => self.learning.delete_all(),
+            Command::DeleteAllLearning => { self.learning.delete_all(); self.daily = daily::DailyState::default(); }
             Command::ExportLearning => events.push(Event::LearningExport {
                 json: self
                     .learning
@@ -1902,5 +1921,6 @@ fn short_text(s: &str, limit: usize) -> bool {
     s.chars().take(limit + 1).count() <= limit
 }
 
+mod daily;
 #[cfg(test)]
 mod tests;

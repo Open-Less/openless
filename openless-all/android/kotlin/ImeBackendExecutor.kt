@@ -12,7 +12,7 @@ data class ImeBackendState(val editor: String, val documentRevision: String, val
 data class ImeBackendWrite(val scope: ImeBackendScope, val token: ImeBackendToken,
     val expected: ImeBackendState, val text: String, val consumeEnd: Int,
     val kind: String = "commit", val replaceStart: Long? = null, val replaceEnd: Long? = null,
-    val expectedInserted: String? = null)
+    val expectedInserted: String? = null, val selectionAfter: Long? = null)
 enum class ImeBackendResult { APPLIED, NOT_APPLIED, OUTCOME_UNKNOWN, BUSY, DUPLICATE, DISABLED, LIMIT, INVALID_GRANT }
 
 /** InputConnection abstraction. All edit methods run on the actual editor execution thread.
@@ -29,6 +29,7 @@ interface ImeInputConnectionPort {
     /** Only a trusted Core Undo/Delete HostWrite may call this exact-region replacement. */
     fun undoCommit(expected: ImeBackendState, start: Long, end: Long, text: String,
         expectedInserted: String, stillAuthorized: () -> Boolean): ImeBackendResult = ImeBackendResult.NOT_APPLIED
+    fun dailyEdit(write: ImeBackendWrite, stillAuthorized: () -> Boolean): ImeBackendResult = ImeBackendResult.NOT_APPLIED
     // Declared for capability parity, deliberately NOT authorized by local-composition grants.
     fun setComposingText(text: String): Boolean
     fun deleteSurroundingText(beforeUtf16: Int, afterUtf16: Int): Boolean
@@ -66,7 +67,8 @@ class ImeBackendExecutor(private val port: ImeInputConnectionPort, private val e
                 if (!port.beginBatchEdit()) return outcome
                 if (expired() || !current(write)) return outcome
                 mutationIssued = true
-                val receipt = if (write.kind == "undo" || write.kind == "delete") {
+                val receipt = if (write.kind in listOf("punctuation", "cursor", "suggestion")) port.dailyEdit(write) { bound == write.scope && !expired() }
+                else if (write.kind == "undo" || write.kind == "delete") {
                     port.undoCommit(write.expected, requireNotNull(write.replaceStart), requireNotNull(write.replaceEnd),
                         write.text, requireNotNull(write.expectedInserted)) { bound == write.scope && !expired() }
                 } else port.commitText(write.expected, write.text) { bound == write.scope && !expired() }
@@ -107,7 +109,11 @@ class ImeBackendExecutor(private val port: ImeInputConnectionPort, private val e
         w.scope.session == w.token.session && w.expected.start >= 0 && w.expected.end >= w.expected.start &&
         w.expected.end <= 0xffffffffL && w.text.length <= 8192 &&
         w.text.codePointCount(0, w.text.length) <= 4096 && when (w.kind) {
-            "commit" -> w.consumeEnd in 1..4096 && w.text.isNotEmpty() && w.replaceStart == null && w.replaceEnd == null && w.expectedInserted == null
+            "punctuation", "cursor", "suggestion" -> w.consumeEnd == 0 && w.selectionAfter != null && w.selectionAfter in 0..4096 &&
+                w.replaceStart == w.expected.start && w.replaceEnd == w.expected.end && w.expectedInserted != null &&
+                w.expectedInserted.codePointCount(0,w.expectedInserted.length).toLong() == w.expected.end-w.expected.start &&
+                (if(w.kind=="cursor") w.text.isEmpty() else w.text.isNotEmpty())
+            "commit" -> w.selectionAfter == null && w.consumeEnd in 1..4096 && w.text.isNotEmpty() && w.replaceStart == null && w.replaceEnd == null && w.expectedInserted == null
             "undo", "delete" -> (w.kind != "delete" || w.text.isEmpty()) && w.consumeEnd == 0 && w.replaceStart != null && w.replaceEnd != null && w.expectedInserted != null &&
                 w.replaceStart >= 0 && w.replaceEnd > w.replaceStart && w.replaceEnd <= 0xffffffffL &&
                 ((w.expected.start == w.expected.end && w.expected.end == w.replaceEnd) || (w.kind == "delete" && w.expected.start == w.replaceStart && w.expected.end == w.replaceEnd)) &&

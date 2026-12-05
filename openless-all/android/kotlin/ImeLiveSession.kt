@@ -57,6 +57,7 @@ class ImeLiveSession(
     }
     fun input(text: String) {
         if (blocked || text.isEmpty()) return
+        if (text.codePointCount(0,text.length)==1 && text in listOf(",",".","。","，",":",";","?","!","？","！","：","；","(",")","[","]","{","}","（","）","【","】","\"","'")) { punctuation(text); return }
         val event = invalidate()
         enqueue {
             val snapshot = capture()
@@ -123,6 +124,41 @@ class ImeLiveSession(
             drain(focus.get())
         }
     }
+    fun candidateAction(row:ImeLiveRow, action:String) { if(blocked||row.id=="0"||row.id.contains(":"))return; enqueue {
+        if(row.revision!=revision)return@enqueue
+        command(JSONObject().put("command","candidate_action").put("revision",row.revision).put("candidate",row.id).put("action",action),tolerate=true)
+    } }
+    fun offerSuggestions(text:String) { if(blocked||text.length>4096)return;enqueue {
+        if(raw.isNotEmpty())return@enqueue
+        refresh(capture())
+        val result=command(JSONObject().put("command","offer_suggestions").put("text",text))
+        val event=events(result).firstOrNull{it.optString("event")=="suggestions"}?:return@enqueue
+        val values=event.getJSONArray("suggestions");val offer=event.getString("offer")
+        lastRows=(0 until values.length()).map{ImeLiveRow("suggestion:$offer:$it",values.getJSONObject(it).getString("label"),revision)}
+        render(raw,lastRows,"一次性建议（仅本次输入）")
+    } }
+    fun chooseSuggestion(row:ImeLiveRow) {if(blocked)return;enqueue {
+        if(row.revision!=revision)return@enqueue
+        val parts=row.id.split(":");if(parts.size!=3)return@enqueue
+        lastRows=emptyList();render(raw,lastRows,"建议已消费")
+        call("state",capture().state.toString())
+        command(JSONObject().put("command","consume_suggestion").put("offer",parts[1]).put("index",parts[2].toInt()),tolerate=true)
+        drain(focus.get())
+    } }
+    fun moveCursor(delta:Int) {if(blocked||delta==0)return;invalidate();enqueue {
+        if(raw.isNotEmpty()){render(raw,lastRows,"请先确认草稿再移动光标");return@enqueue}
+        refresh(capture());command(JSONObject().put("command","move_cursor").put("delta",delta.coerceIn(-16,16)));drain(focus.get())
+    } }
+    private fun punctuation(symbol:String) {if(blocked)return;invalidate();enqueue {
+        if(raw.isNotEmpty()){
+            val row=lastRows.firstOrNull()?:return@enqueue
+            call("state",capture().state.toString())
+            val result=command(JSONObject().put("command","lock_and_commit").put("revision",row.revision).put("candidate",row.id).put("learning",JSONObject.NULL),tolerate=true)
+            if(events(result).any{it.optString("event")=="rejected"})return@enqueue
+            drain(focus.get());if(blocked||raw.isNotEmpty())return@enqueue
+        }
+        refresh(capture());command(JSONObject().put("command","punctuation").put("symbol",symbol).put("language",if(english)"english" else "chinese"));drain(focus.get())
+    } }
     fun observeExternalChange() {
         if (blocked) return
         invalidate(true)
@@ -245,7 +281,8 @@ class ImeLiveSession(
         if (outcome == "outcome_unknown") { blocked = true; render(raw, emptyList(), "无法确认是否已写入，请检查文本并重新聚焦；不会自动重试"); return }
         if (outcome != "applied" || event != focus.get()) { render(raw, emptyList(), "输入目标已变化，请重新聚焦"); return }
         val snapshot = receipt?.snapshot ?: return
-        if (grant.getString("kind") == "delete") { raw="";refresh(snapshot);predict() }
+        if (grant.getString("kind") in listOf("punctuation","cursor","suggestion")) { raw="";lastRows=emptyList();refresh(snapshot);predict() }
+        else if (grant.getString("kind") == "delete") { raw="";refresh(snapshot);predict() }
         else if (grant.getString("kind") == "undo") {
             literalDraft=committedLiteral
             command(JSONObject().put("command", "restore_undo_editing").put("document_revision", snapshot.state.getString("document_revision"))

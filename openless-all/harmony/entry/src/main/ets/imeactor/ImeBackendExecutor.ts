@@ -4,7 +4,7 @@ export interface BackendToken { session: string; transaction: string; attempt: s
 export interface BackendState { editor: string; documentRevision: string; start: number;
   end: number; field: string; composing: boolean; verified: boolean; }
 export interface BackendWrite { scope: BackendScope; token: BackendToken; expected: BackendState;
-  text: string; consumeEnd: number; kind?: string; replaceStart?: number; replaceEnd?: number; expectedInserted?: string; }
+  text: string; consumeEnd: number; kind?: string; replaceStart?: number; replaceEnd?: number; expectedInserted?: string; selectionAfter?: number; }
 export type BackendResult = 'applied' | 'not_applied' | 'outcome_unknown' | 'busy' | 'duplicate' | 'disabled' | 'limit' | 'invalid_grant';
 
 // Native editor domain MUST recompare expected AND call stillAuthorized immediately before
@@ -16,6 +16,7 @@ export interface InputSessionPort {
   commitText(expected: BackendState, text: string, stillAuthorized: () => boolean): Promise<BackendResult>;
   endBatchEdit(): Promise<boolean>;
   undoCommit?(expected: BackendState, start: number, end: number, text: string, expectedInserted: string, stillAuthorized: () => boolean): Promise<BackendResult>;
+  dailyEdit?(write: BackendWrite, stillAuthorized: () => boolean): Promise<BackendResult>;
   // Capability parity only: local-composition grants NEVER authorize these operations.
   setComposingText(text: string): Promise<boolean>;
   deleteSurroundingText(beforeUtf16: number, afterUtf16: number): Promise<boolean>;
@@ -49,7 +50,7 @@ export class ImeBackendExecutor {
     if (this.running) return 'busy';
     this.running = true;
     // Snapshot trusted grant before any await; no caller can mutate its token/anchor afterward.
-    const w: BackendWrite = { scope: { ...grant.scope }, token: { ...grant.token }, expected: { ...grant.expected }, text: grant.text, consumeEnd: grant.consumeEnd, kind: grant.kind, replaceStart: grant.replaceStart, replaceEnd: grant.replaceEnd, expectedInserted: grant.expectedInserted };
+    const w: BackendWrite = { scope: { ...grant.scope }, token: { ...grant.token }, expected: { ...grant.expected }, text: grant.text, consumeEnd: grant.consumeEnd, kind: grant.kind, replaceStart: grant.replaceStart, replaceEnd: grant.replaceEnd, expectedInserted: grant.expectedInserted, selectionAfter: grant.selectionAfter };
     try {
       if (this.unknown) return 'busy';
       if (!this.valid(w)) return 'invalid_grant';
@@ -66,7 +67,7 @@ export class ImeBackendExecutor {
         if (expired() || !await this.current(w)) return outcome;
         mutationIssued = true;
         const guard = () => scopeEqual(this.bound, w.scope) && !expired();
-        const receipt = (w.kind === 'undo' || w.kind === 'delete') ? (this.port.undoCommit ? await this.port.undoCommit(w.expected, w.replaceStart as number, w.replaceEnd as number, w.text, w.expectedInserted as string, guard) : 'not_applied') : await this.port.commitText(w.expected, w.text, guard);
+        const receipt = (w.kind === 'cursor' || w.kind === 'punctuation' || w.kind === 'suggestion') ? (this.port.dailyEdit ? await this.port.dailyEdit(w,guard) : 'not_applied') : (w.kind === 'undo' || w.kind === 'delete') ? (this.port.undoCommit ? await this.port.undoCommit(w.expected, w.replaceStart as number, w.replaceEnd as number, w.text, w.expectedInserted as string, guard) : 'not_applied') : await this.port.commitText(w.expected, w.text, guard);
         outcome = (receipt === 'applied' || receipt === 'not_applied' || receipt === 'outcome_unknown') ? receipt : 'outcome_unknown';
         if (expired()) outcome = 'outcome_unknown';
       } catch (_) { outcome = mutationIssued ? 'outcome_unknown' : 'not_applied'; }
@@ -104,7 +105,8 @@ export class ImeBackendExecutor {
       w.scope.session === w.token.session && Number.isInteger(w.expected.start) && Number.isInteger(w.expected.end) &&
       w.expected.start >= 0 && w.expected.end >= w.expected.start && w.expected.end <= 0xffffffff &&
       Number.isInteger(w.consumeEnd) && w.text.length <= 8192 && scalars(w.text) <= 4096 &&
-      ((w.kind === undefined || w.kind === 'commit') ? (w.consumeEnd >= 1 && w.consumeEnd <= 4096 && w.text.length > 0 && w.replaceStart === undefined && w.replaceEnd === undefined && w.expectedInserted === undefined) :
+      ((w.kind === 'cursor' || w.kind === 'punctuation' || w.kind === 'suggestion') ?
+      (w.consumeEnd === 0 && Number.isInteger(w.selectionAfter) && w.selectionAfter !== undefined && w.selectionAfter >= 0 && w.selectionAfter <= 4096 && w.replaceStart === w.expected.start && w.replaceEnd === w.expected.end && w.expectedInserted !== undefined && Array.from(w.expectedInserted).length === w.expected.end-w.expected.start && (w.kind === 'cursor' ? w.text.length === 0 : w.text.length > 0)) : (w.kind === undefined || w.kind === 'commit') ? (w.consumeEnd >= 1 && w.consumeEnd <= 4096 && w.text.length > 0 && w.replaceStart === undefined && w.replaceEnd === undefined && w.expectedInserted === undefined) :
       ((w.kind === 'undo' || (w.kind === 'delete' && w.text.length === 0)) && w.consumeEnd === 0 && Number.isInteger(w.replaceStart) && Number.isInteger(w.replaceEnd) && w.replaceStart !== undefined && w.replaceEnd !== undefined && w.expectedInserted !== undefined &&
         w.replaceStart >= 0 && w.replaceEnd > w.replaceStart && w.replaceEnd <= 0xffffffff && ((w.expected.start === w.expected.end && w.expected.end === w.replaceEnd) || (w.kind === 'delete' && w.expected.start === w.replaceStart && w.expected.end === w.replaceEnd)) &&
         w.expectedInserted.length <= 8192 && scalars(w.expectedInserted) === w.replaceEnd - w.replaceStart));
