@@ -7,7 +7,7 @@ import { KeySound } from './KeySound';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
 import nativeHost from 'libopenless_harmony.so';
-import { ImeLiveController, LiveRow, LivePoint } from '../imeactor/ImeLiveController';
+import { ImeLiveController, LiveRow, LivePoint, LiveProConfig, LiveSnippet } from '../imeactor/ImeLiveController';
 import { HarmonyImeLivePort } from '../imeactor/HarmonyImeLivePort';
 import { HarmonyImeLiveDecoder } from '../imeactor/HarmonyImeLiveDecoder';
 interface LiveCapability { ok: boolean; protocol?: number; }
@@ -17,6 +17,7 @@ class InputPanelState {
   actorActive: boolean = false;
   actorBlocked: boolean = false;
   actorLearning: boolean = false;
+  actorPro: string = '{}';
   actorCalibration: boolean = false;
   actorGlide: boolean = false;
   actorRows: LiveRow[] = [];
@@ -90,7 +91,7 @@ class InputSession {
           if(this.live!==controller||generation!==this.generation)return;
           this.liveQuarantined=this.liveQuarantined||controller.blocked;
           imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);imeStorage.setOrCreate('actorRows',rows);imeStorage.setOrCreate('preedit',raw);imeStorage.setOrCreate('candidates',[] as string[]);imeStorage.setOrCreate('status',hint);
-        },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true);
+        },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true,this.actorProConfig());
       this.live=controller;this.livePort=port;this.liveDecoder=decoder;imeStorage.setOrCreate('actorActive',true);
       controller.start(JSON.stringify({dataset:'11',replica:'auto'}));
     }).catch(()=>{});
@@ -115,6 +116,33 @@ class InputSession {
     this.stopLive();const value=imeStorage.get<boolean>(key)!==true;imeStorage.setOrCreate(key,value);
     const settings=this.cloudSettings;if(settings)settings.put(key,value).then(()=>settings.flush()).catch(()=>{});
     this.maybeStartLive();
+  }
+  actorProConfig():LiveProConfig{try{return JSON.parse(imeStorage.get<string>('actorPro')||'{}') as LiveProConfig;}catch(_){return {};}}
+  private saveActorPro(config:LiveProConfig):boolean{
+    if(this.liveQuarantined||(this.live&&!this.live.canHandoff())){imeStorage.setOrCreate('status','请先确认草稿；结果未知时请检查文本并重新聚焦');return false;}
+    this.stopLive();const value=JSON.stringify(config);imeStorage.setOrCreate('actorPro',value);
+    const settings=this.cloudSettings;if(settings)settings.put('actorPro',value).then(()=>settings.flush()).catch(()=>{imeStorage.setOrCreate('status','设置保存失败，请重试');});
+    this.maybeStartLive();return true;
+  }
+  cycleActorScheme():void{const config=this.actorProConfig();const values:string[]=['full','flypy','natural','microsoft','sogou'];config.scheme=values[(values.indexOf(config.scheme||'full')+1)%values.length];this.saveActorPro(config);}
+  toggleActorFuzzy(bit:number):void{if(bit<0||bit>9)return;const config=this.actorProConfig();config.fuzzy=(config.fuzzy||0)^(1<<bit);this.saveActorPro(config);}
+  cycleActorPenalty():void{const config=this.actorProConfig();const values:number[]=[100,800,2000,5000];config.penalty=values[(values.indexOf(config.penalty||800)+1)%values.length];this.saveActorPro(config);}
+  toggleActorProFlag(flag:string):void{const config=this.actorProConfig();if(flag==='emoji')config.emoji=!config.emoji;else if(flag==='templates')config.templates=!config.templates;else return;this.saveActorPro(config);}
+  clearActorSnippets():void{const config=this.actorProConfig();config.snippets=[];this.saveActorPro(config);}
+  importActorSnippets():void{
+    const generation=this.generation;
+    if(!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password')||this.liveQuarantined||(this.live&&!this.live.canHandoff()))return;
+    pasteboard.getSystemPasteboard().getData().then((data:pasteboard.PasteData)=>{
+      if(generation!==this.generation||!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password'))return;
+      const source=data.getPrimaryText();if(!source||source.length>65536){imeStorage.setOrCreate('status','短语为空或超限');return;}
+      const snippets:LiveSnippet[]=[];const seen:string[]=[];
+      for(const line of source.split(/\r?\n/)){if(!line.trim())continue;const at=line.indexOf('=');const trigger=line.slice(0,at);const template=line.slice(at+1).replace(/\\n/g,'\n');
+        const control=template.split('').some((char:string)=>{const n=char.charCodeAt(0);return (n<32&&char!=='\n'&&char!=='\t')||(n>=127&&n<=159);});
+        if(control||at<1||!/^[a-z0-9_]{1,24}$/.test(trigger)||seen.includes(trigger)||!template||Array.from(template).length>512||/[{}]/.test(template.replace(/\{date\}/g,'').replace(/\{time\}/g,''))||snippets.length>=64){imeStorage.setOrCreate('status','短语格式无效、重复或超限');return;}
+        seen.push(trigger);snippets.push({trigger,template});
+      }
+      const config=this.actorProConfig();config.snippets=snippets;if(this.saveActorPro(config))imeStorage.setOrCreate('status','已保存实验短语；不写入当前编辑器');
+    }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
   }
   clearActorPersonal():void{this.live?.clearPersonal();imeStorage.setOrCreate('status','清除仅作用于本地实验会话，不影响旧词库');}
   private keyboard?: inputMethodEngine.KeyboardController;
@@ -182,6 +210,7 @@ class InputSession {
       const sound = await settings.get('key_sound', false);
       const actorEnabled = await settings.get('actorEnabled', false);
       const actorLearning = await settings.get('actorLearning', false);
+      const actorPro = await settings.get('actorPro', '{}');
       const actorCalibration = await settings.get('actorCalibration', false);
       const actorGlide = await settings.get('actorGlide', false);
       await this.clipboardSaving;
@@ -204,6 +233,7 @@ class InputSession {
         }
         imeStorage.setOrCreate('actorEnabled',actorEnabled===true);
         imeStorage.setOrCreate('actorLearning',actorLearning===true);
+        imeStorage.setOrCreate('actorPro',typeof actorPro==='string'?actorPro:'{}');
         imeStorage.setOrCreate('actorCalibration',actorCalibration===true);
         imeStorage.setOrCreate('actorGlide',actorGlide===true);
         imeStorage.setOrCreate('cloudEnabled', enabled === true);

@@ -125,6 +125,25 @@ class ImeLiveInputConnectionTest {
             panel.setLiveSuggestionChips(emptyList());assertNull(panel.findViewWithTag<android.view.View>("ime-live-suggestion-0"))
         }finally{activity.pause().stop().destroy()}
     }
+    @Test fun proSettingsPersistOnlyExperimentalConfigAndRejectDuplicateTriggers(){
+        val activity=Robolectric.buildActivity(Activity::class.java).setup()
+        try{
+            val prefs=activity.get().getSharedPreferences("ime13-settings",0);prefs.edit().clear().commit()
+            val content=android.widget.LinearLayout(activity.get());activity.get().setContentView(content)
+            ImeProSettings.add(activity.get(),content,prefs)
+            val children=(0 until content.childCount).map{content.getChildAt(it)}
+            val spinner=children.filterIsInstance<android.widget.Spinner>().single();spinner.setSelection(1)
+            spinner.onItemSelectedListener!!.onItemSelected(spinner,null,1,0)
+            val fuzzy=children.filterIsInstance<android.widget.Switch>().first{it.text=="实验模糊音 z/zh"};fuzzy.isChecked=true
+            val editor=children.filterIsInstance<EditText>().single();val save=children.filterIsInstance<android.widget.Button>().single{it.text=="保存实验短语"}
+            assertTrue(editor.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0)
+            editor.setText("addr=地址 {date}");save.performClick()
+            val config=JSONObject(prefs.getString("ime_actor_pro","{}")!!);assertEquals("flypy",config.getString("scheme"));assertEquals(1,config.getInt("fuzzy"));assertFalse(config.optBoolean("emoji",false));assertEquals("addr",config.getJSONArray("snippets").getJSONObject(0).getString("trigger"))
+            editor.setText("addr=x\naddr=y");save.performClick();assertEquals(1,JSONObject(prefs.getString("ime_actor_pro","{}")!!).getJSONArray("snippets").length())
+            editor.setText("");save.performClick();assertEquals(0,JSONObject(prefs.getString("ime_actor_pro","{}")!!).getJSONArray("snippets").length())
+            assertFalse(prefs.contains("rime_fuzzy_groups"));prefs.edit().clear().commit()
+        }finally{activity.pause().stop().destroy()}
+    }
     @Test fun systemComposingRegionIsNotAdmitted(){
         val activity=Robolectric.buildActivity(Activity::class.java).setup()
         try {

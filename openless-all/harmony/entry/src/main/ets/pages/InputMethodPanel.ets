@@ -1,7 +1,7 @@
 import { inputMethod } from '@kit.IMEKit';
 import { imeStorage, inputSession } from '../inputmethod/InputSession';
 import { panelLayout } from '../inputmethod/PanelLayout';
-import { LiveRow, LivePoint } from '../imeactor/ImeLiveController';
+import { LiveRow, LivePoint, LiveProConfig } from '../imeactor/ImeLiveController';
 import { SymbolGesture, letterSymbol, digitSymbol, symbolRows, localizedSymbol, liveSymbolHint } from '../inputmethod/SymbolGesture';
 import { ClipboardEntry } from '../inputmethod/ClipboardHistory';
 
@@ -22,6 +22,9 @@ struct InputMethodPanel {
   @LocalStorageLink('actorLearning') actorLearning: boolean = false;
   @LocalStorageLink('actorCalibration') actorCalibration: boolean = false;
   @LocalStorageLink('actorGlide') actorGlide: boolean = false;
+  @LocalStorageLink('actorPro') actorPro: string = '{}';
+  private proConfig():LiveProConfig{try{return JSON.parse(this.actorPro) as LiveProConfig;}catch(_){return {};}}
+  private proScheme():string{const values:string[]=['full','flypy','natural','microsoft','sogou'];const names:string[]=['全拼','小鹤双拼','自然码','微软双拼（ing=;）','搜狗双拼（ing=;）'];return names[Math.max(0,values.indexOf(this.proConfig().scheme||'full'))];}
   @LocalStorageLink('actorRows') actorRows: LiveRow[] = [];
   private actorCursorSteps: number = 0;
   private actorCandidateActions(row:LiveRow):void{
@@ -420,6 +423,25 @@ struct InputMethodPanel {
           .onClick(()=>{inputSession.toggleActorOption('actorCalibration');})
         Button(this.actorGlide?'滑行建议：开':'滑行建议：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
           .onClick(()=>{inputSession.toggleActorOption('actorGlide');})
+        Text('中文专业功能：仅实验路径；改动要求草稿为空，所有新增开关默认关闭。').fontSize(12).fontColor(MUTED)
+        Button('拼音方案：'+this.proScheme()).width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+          .onClick(()=>{inputSession.cycleActorScheme();})
+        ForEach(['z/zh','c/ch','s/sh','l/n','f/h','an/ang','en/eng','in/ing','ian/iang','uan/uang'],(name:string,bit:number)=>{
+          Button('模糊 '+name+(((this.proConfig().fuzzy||0)&(1<<bit))!==0?'：开':'：关')).width('100%').height(36).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+            .onClick(()=>{inputSession.toggleActorFuzzy(bit);})
+        },(name:string)=>name)
+        Button('模糊惩罚：'+String(this.proConfig().penalty||800)+'（点按切换；越高越保守）').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+          .onClick(()=>{inputSession.cycleActorPenalty();})
+        Button(this.proConfig().emoji?'Emoji 联想：开':'Emoji 联想：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+          .onClick(()=>{inputSession.toggleActorProFlag('emoji');})
+        Button(this.proConfig().templates?'rq 日期 / sj 时间：开':'rq 日期 / sj 时间：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+          .onClick(()=>{inputSession.toggleActorProFlag('templates');})
+        Text('自定义短语：在普通编辑器编写每行 缩写=展开文本，支持 {date}、{time}、\\n；点击导入整份替换，最多64条。本机保存，不写入当前字段。').fontSize(12).fontColor(MUTED)
+        PasteButton({icon:PasteIconStyle.LINES,text:PasteDescription.PASTE}).width(180).height(40)
+          .enabled(this.connected&&this.editorVerified&&!this.password&&!this.actorBlocked)
+          .onClick((_event:ClickEvent,result:PasteButtonOnClickResult)=>{if(result===PasteButtonOnClickResult.SUCCESS)inputSession.importActorSnippets();})
+        Button('清空自定义实验短语').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+          .onClick(()=>{inputSession.clearActorSnippets();})
         Button('清除实验学习/拒绝/触控校准').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
           .onClick(()=>{inputSession.clearActorPersonal();})
         Button('打开滑行轨迹板（小词表实验）').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)

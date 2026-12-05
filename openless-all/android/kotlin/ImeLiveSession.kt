@@ -27,7 +27,8 @@ class ImeLiveSession(
     private val exited: () -> Unit,
     private val learning: Boolean = false,
     private val calibration: Boolean = false,
-    private val english: Boolean = false
+    private val english: Boolean = false,
+    private val proConfig: String = "{}"
 ) {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "OpenLessImeLive").apply { isDaemon = true } }
     private val budget = Semaphore(32)
@@ -41,6 +42,7 @@ class ImeLiveSession(
     private var request = 0L
     private var scope = JSONObject()
     private var revision = "0"
+    private var semicolonMode = false
     private var literalDraft = false
     private var committedLiteral = false
     private var undoArmed = false
@@ -53,15 +55,20 @@ class ImeLiveSession(
         call("state", snapshot.state.toString())
         command(JSONObject().put("command", "enter_editor").put("editor", snapshot.state.getString("editor"))
             .put("field", "normal").put("allow_learning", learning).put("target", "verified"))
-        refresh(snapshot); predict()
+        refresh(snapshot)
+        val pro=JSONObject(proConfig);semicolonMode=!english&&pro.optString("scheme") in listOf("microsoft","sogou")
+        command(JSONObject().put("command","configure_pro").put("config",pro))
+        predict()
     }
-    fun input(text: String) {
-        if (blocked || text.isEmpty()) return
-        if (text.codePointCount(0,text.length)==1 && text in listOf(",",".","。","，",":",";","?","!","？","！","：","；","(",")","[","]","{","}","（","）","【","】","\"","'")) { punctuation(text); return }
+    fun input(value: String) {
+        if (blocked || value.isEmpty()) return
         val event = invalidate()
         enqueue {
             val snapshot = capture()
             if (knownDocumentRevision.isNotEmpty() && knownDocumentRevision != snapshot.state.getString("document_revision")) { raw = ""; samples.clear() }
+            val dualSemicolon=semicolonMode&&!literalDraft&&raw.all{it in 'a'..'z'||it==';'}&&raw.length%2==1&&(value==";"||value=="；")
+            val text=if(dualSemicolon)";"else value
+            if(!dualSemicolon&&text.codePointCount(0,text.length)==1&&text in listOf(",",".","。","，",":",";","?","!","？","！","：","；","(",")","[","]","{","}","（","）","【","】","\"","'")){punctuationNow(text);return@enqueue}
             if(raw.isEmpty())literalDraft=false
             val last = raw.lastOrNull() ?: snapshot.before.lastOrNull()
             // The layout already supplies localized glyphs. Do not rewrite URL/English
@@ -160,16 +167,16 @@ class ImeLiveSession(
         if(raw.isNotEmpty()){render(raw,lastRows,"请先确认草稿再移动光标");return@enqueue}
         refresh(capture());command(JSONObject().put("command","move_cursor").put("delta",delta.coerceIn(-16,16)));drain(focus.get())
     } }
-    private fun punctuation(symbol:String) {if(blocked)return;invalidate();enqueue {
+    private fun punctuationNow(symbol:String) {
         if(raw.isNotEmpty()){
-            val row=lastRows.firstOrNull()?:return@enqueue
+            val row=lastRows.firstOrNull()?:return
             call("state",capture().state.toString())
             val result=command(JSONObject().put("command","lock_and_commit").put("revision",row.revision).put("candidate",row.id).put("learning",JSONObject.NULL),tolerate=true)
-            if(events(result).any{it.optString("event")=="rejected"})return@enqueue
-            drain(focus.get());if(blocked||raw.isNotEmpty())return@enqueue
+            if(events(result).any{it.optString("event")=="rejected"})return
+            drain(focus.get());if(blocked||raw.isNotEmpty())return
         }
         refresh(capture());command(JSONObject().put("command","punctuation").put("symbol",symbol).put("language",if(english)"english" else "chinese"));drain(focus.get())
-    } }
+    }
     fun observeExternalChange() {
         if (blocked) return
         invalidate(true)
@@ -250,31 +257,27 @@ class ImeLiveSession(
             .put("selection", snapshot.state.getJSONObject("selection")).put("composition", raw).put("before", snapshot.before).put("after", snapshot.after))
     }
     private fun query(event: Long) {
-        if (raw.isEmpty()) { predict(); return }
-        val source = raw
-        val reserved = command(JSONObject().put("command", "reserve_candidates").put("source", "local"), paint = false)
-        val ticket = events(reserved).first { it.optString("event") == "ticket" }.getString("ticket")
-        (if(literalDraft) CompletableFuture.completedFuture(emptyList<String>()) else decoder.decode(source)).whenComplete { rows, error ->
-            if (closed.get() || event != epoch.get()) return@whenComplete
+        if(raw.isEmpty()){predict();return}
+        val source=raw
+        val plan=command(JSONObject().put("command","plan_pro").put("scope",scope).put("input",source).put("english",english||literalDraft),paint=false)
+        val planned=events(plan).first{it.optString("event")=="pro_planned"};val ticket=planned.getString("ticket");val queries=planned.getJSONArray("queries")
+        var work=CompletableFuture.completedFuture(emptyList<List<String>>())
+        // Sequential bounded queries: the private decoder deliberately coalesces parallel jobs.
+        for(i in 0 until queries.length()) {
+            val query=queries.getString(i)
+            work=work.thenCompose { accumulated ->
+                if(closed.get()||event!=epoch.get())CompletableFuture.completedFuture(accumulated+listOf(emptyList<String>()))
+                else decoder.decode(query).handle { rows,error -> accumulated+listOf(if(error==null)rows.take(16)else emptyList()) }
+            }
+        }
+        work.whenComplete { rows,error ->
+            if(closed.get()||event!=epoch.get()||error!=null)return@whenComplete
             enqueue {
-                if (event != epoch.get() || source != raw) return@enqueue
-                val list = JSONArray()
-                (if (error == null) rows else emptyList()).distinct().take(16).forEachIndexed { index, text ->
-                    if (text.isNotEmpty()) list.put(JSONObject().put("id", (index+1).toString()).put("text", text).put("consume_end", source.codePointCount(0, source.length)))
-                }
-                command(JSONObject().put("command", "publish_candidates").put("ticket", ticket).put("candidates", list).put("raw_preferred", false), tolerate = true, paint = false)
-                val rankInput = JSONArray().put(JSONObject().put("id", "0").put("text", source).put("origin", "raw"))
-                for (i in 0 until list.length()) { val c = list.getJSONObject(i); rankInput.put(JSONObject().put("id", c.getString("id")).put("text", c.getString("text")).put("origin", "local").put("lexicon_hit", true)) }
-                val reservedRank = command(JSONObject().put("command", "reserve_rerank").put("input", source).put("candidates", rankInput), paint = false)
-                val rankTicket = events(reservedRank).first { it.optString("event") == "rerank_queued" }.getString("ticket")
-                val rankedResponse = command(JSONObject().put("command", "rerank_scores").put("ticket", rankTicket).put("scores", JSONObject.NULL), paint = false)
-                val ranked = events(rankedResponse).first { it.optString("event") == "rerank_ready" }.getJSONArray("ranked")
-                if (event != epoch.get() || source != raw) return@enqueue
-                val publish = command(JSONObject().put("command", "reserve_candidates").put("source", "local"), paint = false)
-                val publishTicket = events(publish).first { it.optString("event") == "ticket" }.getString("ticket")
-                val output = JSONArray()
-                for (i in 0 until ranked.length()) { val c=ranked.getJSONObject(i); if (c.getString("id") != "0") output.put(JSONObject().put("id", c.getString("id")).put("text", c.getString("text")).put("consume_end", source.codePointCount(0,source.length))) }
-                command(JSONObject().put("command", "publish_candidates").put("ticket", publishTicket).put("candidates", output).put("raw_preferred", ranked.getJSONObject(0).getString("id") == "0"))
+                if(event!=epoch.get()||source!=raw)return@enqueue
+                call("state",capture().state.toString())
+                val clock=java.util.GregorianCalendar();val date=JSONObject().put("year",clock.get(java.util.Calendar.YEAR)).put("month",clock.get(java.util.Calendar.MONTH)+1).put("day",clock.get(java.util.Calendar.DAY_OF_MONTH)).put("hour",clock.get(java.util.Calendar.HOUR_OF_DAY)).put("minute",clock.get(java.util.Calendar.MINUTE))
+                val result=JSONArray();rows.forEach{result.put(JSONArray(it))}
+                command(JSONObject().put("command","publish_pro").put("ticket",ticket).put("results",result).put("clock",date),tolerate=true)
             }
         }
     }

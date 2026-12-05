@@ -164,7 +164,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             } },
             exited = { android.os.Handler(Looper.getMainLooper()).post { if (liveIme === model) { liveIme = null; liveImePort = null; decoder.close(); liveImeDecoder = null; renderEnglishCandidates(emptyList()) } } },
             learning = prefs.getBoolean("ime_actor_learning", false) && personalizedLearningAllowed(),
-            calibration = prefs.getBoolean("ime_actor_calibration", false), english = latinInputMode == LatinInputMode.ENGLISH)
+            calibration = prefs.getBoolean("ime_actor_calibration", false), english = latinInputMode == LatinInputMode.ENGLISH,
+            proConfig = prefs.getString("ime_actor_pro", "{}")?:"{}")
         liveIme = model; liveImePort = port; liveImeDecoder = decoder
         model.start("{\"dataset\":\"11\",\"replica\":\"auto\"}")
         if (prefs.getBoolean("ime_actor_clear_requested", false)) model.clearPersonal {

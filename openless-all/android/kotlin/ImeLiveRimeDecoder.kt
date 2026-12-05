@@ -16,7 +16,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true) :
     private var session = ""
     override fun decode(raw: String): CompletableFuture<List<String>> {
         val result = CompletableFuture<List<String>>()
-        if (!pinyin || closed.get() || !Regex("[a-z]{1,128}[，。！？；：、,.!?;:]?").matches(raw)) { result.complete(emptyList()); return result }
+        if (!pinyin || closed.get() || !Regex("[a-z'][a-z']{0,127}[，。！？；：、,.!?;:]?").matches(raw)) { result.complete(emptyList()); return result }
         pending.getAndSet(Job(raw, result))?.future?.complete(emptyList())
         schedule(); return result
     }
@@ -28,8 +28,8 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true) :
                     val job = pending.getAndSet(null) ?: break
                     try {
                         OpenLessRime.initialize(app)
-                        if (session.isEmpty()) session = OpenLessRime.request("create", "", "private").getString("session")
-                        val input = job.raw.takeWhile { it in 'a'..'z' }; val suffix = job.raw.substring(input.length)
+                        if (session.isEmpty()) session = OpenLessRime.request("create_exact", "", "").getString("session")
+                        val input = job.raw.takeWhile { it in 'a'..'z' || it=='\'' }; val suffix = job.raw.substring(input.length)
                         fun replay(): org.json.JSONObject? {
                             OpenLessRime.request("clear", session)
                             for (c in input) { if (closed.get() || pending.get() != null) return null
@@ -42,7 +42,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true) :
                             val fresh = replay() ?: break
                             val label = rows.getString(index)
                             if (fresh.optJSONArray("candidates")?.optString(index) != label) continue
-                            val chosen = OpenLessRime.request("select", session, "$index@${fresh.getLong("revision")}")
+                            val chosen = OpenLessRime.request("select_absolute", session, "$index@${fresh.getLong("revision")}")
                             // Preview in PRIVATE Rime session only, never editor writes/learning.
                             // Partial candidates lack a scalar consume contract, so omit them.
                             if (chosen.optString("commit") == label && chosen.optString("input").isEmpty()) valid.add(label + suffix)

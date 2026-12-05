@@ -178,6 +178,19 @@ pub struct Envelope {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    ConfigurePro {
+        config: crate::ime_pro::Config,
+    },
+    PlanPro {
+        scope: Scope,
+        input: String,
+        english: bool,
+    },
+    PublishPro {
+        ticket: Id,
+        results: Vec<Vec<String>>,
+        clock: crate::ime_pro::Clock,
+    },
     CandidatePage {
         revision: Id,
         page: u8,
@@ -437,6 +450,10 @@ pub struct Snapshot {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
+    ProPlanned {
+        ticket: Id,
+        queries: Vec<String>,
+    },
     CandidatePage {
         revision: Id,
         page: u8,
@@ -657,6 +674,7 @@ struct Controller {
     rejection: rerank::RejectionMemory,
     pending_rejection: Option<rerank::RejectionCapture>,
     daily: daily::DailyState,
+    pro: pro::ProState,
     rerank_tickets: BTreeMap<Id, RerankTicket>,
     rerank_weights: rerank::Weights,
     next_handle: u64,
@@ -736,6 +754,7 @@ impl Controller {
             rejection: rerank::RejectionMemory::new(dataset).map_err(|_| Error::InvalidInput)?,
             pending_rejection: None,
             daily: daily::DailyState::default(),
+            pro: pro::ProState::default(),
             rerank_tickets: BTreeMap::new(),
             rerank_weights: rerank::Weights::default(),
             next_handle: 0,
@@ -816,6 +835,7 @@ impl Controller {
     }
     fn expire(&mut self, host: &mut impl HostExecutor) {
         self.daily.offer = None;
+        self.pro.pending = None;
         self.tickets.clear();
         self.presses.clear();
         self.rerank_tickets.clear();
@@ -1456,6 +1476,17 @@ impl Controller {
                     self.ack(token, outcome, host, events)?;
                 }
             }
+            Command::ConfigurePro { config } => self.configure_pro(config, host)?,
+            Command::PlanPro {
+                scope,
+                input,
+                english,
+            } => self.plan_pro(scope, input, english, host, events)?,
+            Command::PublishPro {
+                ticket,
+                results,
+                clock,
+            } => self.publish_pro(ticket, results, clock, host)?,
             Command::CandidatePage { revision, page } => self.daily_page(revision, page, events)?,
             Command::CandidateAction {
                 revision,
@@ -1965,5 +1996,6 @@ fn short_text(s: &str, limit: usize) -> bool {
 }
 
 mod daily;
+mod pro;
 #[cfg(test)]
 mod tests;

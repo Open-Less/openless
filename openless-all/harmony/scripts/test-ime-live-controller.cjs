@@ -19,10 +19,10 @@ class Editor{
   return {outcome:this.unknown?'outcome_unknown':'applied',snapshot:await this.capture(),replaced};}
  async backspace(){this.deletes++;}
 }
-function harness(english=false,editor=new Editor()){ const decoded=[]; const frames=[];const awaiting=[];
- const model=new ImeLiveController(native,editor,async raw=>{decoded.push(raw);return !english&&raw==='nihao'?['你好']:!english&&raw==='hello'?['喝咯']:raw==='page'?Array.from({length:12},(_,i)=>`候选${i+1}`):[];},(raw,rows,hint)=>{
+function harness(english=false,editor=new Editor(),pro={}){ const decoded=[]; const frames=[];const awaiting=[];
+ const model=new ImeLiveController(native,editor,async raw=>{decoded.push(raw);return !english&&['nihao',"ni'hao"].includes(raw)?['你好']:raw==='zong'?['总']:raw==='zhong'?['中']:raw==='ning'?['宁']:!english&&raw==='hello'?['喝咯']:raw==='page'?Array.from({length:12},(_,i)=>`候选${i+1}`):[];},(raw,rows,hint)=>{
   const frame={raw,rows,hint};if(process.env.IME_LIVE_TRACE)console.error('FIXTURE_RENDER',frame);frames.push(frame);for(let i=awaiting.length-1;i>=0;i--)if(awaiting[i].predicate(frame)){const [entry]=awaiting.splice(i,1);clearTimeout(entry.timer);entry.resolve(frame);}
- },()=>{},true,false,english);
+ },()=>{},true,false,english,pro);
  const wait=predicate=>{const old=frames.find(predicate);if(old)return Promise.resolve(old);return new Promise((resolve,reject)=>{const entry={predicate,resolve,timer:setTimeout(()=>reject(Error('render timeout')),10000)};awaiting.push(entry);});};
  model.start('{"dataset":"101","replica":"auto"}');return {editor,model,wait,frames,decoded};
 }
@@ -71,6 +71,15 @@ function harness(english=false,editor=new Editor()){ const decoded=[]; const fra
  h=harness();await h.wait(f=>f.raw==='');h.model.offerSuggestions('验证码 123456');rows=await h.wait(f=>f.rows.some(r=>r.id.startsWith('suggestion:')));const chip=rows.rows[0];h.frames.length=0;h.model.chooseSuggestion(chip);await h.wait(()=>h.editor.writes===1);assert.equal(h.editor.text,'123456');h.frames.length=0;h.model.chooseSuggestion(chip);h.model.input('x');await h.wait(f=>f.raw==='x');assert.equal(h.editor.writes,1);await h.model.closeAndWait();
  h=harness();await h.wait(f=>f.raw==='');h.model.input('nihao');rows=await h.wait(f=>f.rows.some(r=>r.text==='你好'));const rejected=rows.rows.find(r=>r.text==='你好');h.frames.length=0;h.model.candidateAction(rejected,'block');await h.wait(f=>f.raw==='nihao'&&!f.rows.some(r=>r.text==='你好'));h.model.choose(rejected);h.model.input('x');await h.wait(f=>f.raw==='nihaox');assert.equal(h.editor.writes,0);await h.model.closeAndWait();
  h=harness();await h.wait(f=>f.raw==='');h.model.input('page');await h.wait(f=>f.rows.some(r=>r.id==='page:1'));h.frames.length=0;h.model.showPage(1);rows=await h.wait(f=>f.rows.some(r=>r.text==='候选7'));h.frames.length=0;h.model.choose(rows.rows.find(r=>r.text==='候选7'));await h.wait(()=>h.editor.writes===1);assert.equal(h.editor.text,'候选7');await h.model.closeAndWait();
- console.log('IME live TS + Rust C ABI: PASS (13 scenarios including daily UX); original coverage: PASS (rapid typing, candidates/rerank, prediction, real grant claim, commit/Undo, Unicode, focus cancel, Unknown no fallback)');
+ for(const [scheme,code]of [['flypy','nihc'],['natural','nihk'],['microsoft','nihk'],['sogou','nihk']]){
+  h=harness(false,new Editor(),{scheme});await h.wait(f=>f.raw==='');h.model.input(code);rows=await h.wait(f=>f.raw===code&&f.rows.some(r=>r.text==='你好'));h.frames.length=0;h.model.choose(rows.rows.find(r=>r.text==='你好'));await h.wait(()=>h.editor.writes===1);assert.equal(h.editor.text,'你好');h.frames.length=0;h.model.backspace();await h.wait(f=>f.raw===code&&f.rows.some(r=>r.text==='你好'));assert.equal(h.editor.text,'');await h.model.closeAndWait();
+ }
+ for(const [penalty,present]of [[800,true],[5000,false]]){
+  h=harness(false,new Editor(),{fuzzy:1,penalty});await h.wait(f=>f.raw==='');h.model.input('zong');rows=await h.wait(f=>f.rows.some(r=>r.text==='总'));assert.equal(rows.rows[0].text,'总');assert.equal(rows.rows.some(r=>r.text==='中'),present);await h.model.closeAndWait();
+ }
+ h=harness(false,new Editor(),{emoji:true});await h.wait(f=>f.raw==='');h.model.input('nihao');rows=await h.wait(f=>f.rows.some(r=>r.text==='👋'));assert.equal(rows.rows[0].text,'你好');h.frames.length=0;h.model.choose(rows.rows.find(r=>r.text==='👋'));await h.wait(()=>h.editor.writes===1);assert.equal(h.editor.text,'👋');await h.model.closeAndWait();
+ h=harness(true,new Editor(),{templates:true,snippets:[{trigger:'addr',template:'地址 {date} {time}'}]});await h.wait(f=>f.raw==='');h.model.input('addr');rows=await h.wait(f=>f.rows.some(r=>r.text.startsWith('地址 ')));assert.match(rows.rows[0].text,/^地址 \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);h.frames.length=0;h.model.choose(rows.rows[0]);await h.wait(()=>h.editor.writes===1);assert.equal(h.editor.text,rows.rows[0].text);h.frames.length=0;h.model.backspace();await h.wait(f=>f.raw==='addr');assert.equal(h.editor.text,'');await h.model.closeAndWait();
+ h=harness(false,new Editor(),{scheme:'microsoft'});await h.wait(f=>f.raw==='');h.model.input('n');h.model.input(';');rows=await h.wait(f=>f.raw==='n;'&&f.rows.some(r=>r.text==='宁'));assert.equal(h.editor.writes,0);h.frames.length=0;h.model.choose(rows.rows.find(r=>r.text==='宁'));await h.wait(()=>h.editor.writes===1);assert.equal(h.editor.text,'宁');await h.model.closeAndWait();
+ console.log('IME live TS + Rust C ABI: PASS (13 original + 9 pro scenarios); original coverage: PASS (rapid typing, candidates/rerank, prediction, real grant claim, commit/Undo, Unicode, focus cancel, Unknown no fallback)');
  runner.stdin.end();
 })().catch(error=>{console.error(error);runner.kill();process.exitCode=1;});

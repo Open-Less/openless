@@ -14,7 +14,7 @@ export class HarmonyImeLiveDecoder {
   private pinyin: boolean;
   constructor(context: InputMethodExtensionContext, pinyin: boolean = true) {this.context=context;this.pinyin=pinyin;}
   decode(raw: string): Promise<string[]> {
-    if(!this.pinyin||this.closed||!/^[a-z]{1,128}$/.test(raw))return Promise.resolve([]);
+    if(!this.pinyin||this.closed||!/^[a-z'][a-z']{0,127}$/.test(raw))return Promise.resolve([]);
     return new Promise<string[]>((resolve:(rows:string[])=>void)=>{
       this.pending?.resolve([]);this.pending=new DecodeJob(raw,resolve);this.run();
     });
@@ -24,13 +24,13 @@ export class HarmonyImeLiveDecoder {
     try{while(this.pending&&!this.closed){const job=this.pending;this.pending=undefined;
       try{
         await initializeRime(this.context.filesDir,this.context.resourceManager,'rime-user',this.context.cacheDir);
-        if(!this.session)this.session=(await rimeRequest('create','','private')).session;
+        if(!this.session)this.session=(await rimeRequest('create_exact','','')).session;
         const initial=await this.replay(job.raw);
         const valid:string[]=[];
         if(initial)for(let i=0;i<Math.min(initial.candidates.length,16);i++){
           const fresh=await this.replay(job.raw);if(!fresh)break;
           const label=initial.candidates[i];if(fresh.candidates[i]!==label)continue;
-          const chosen=await rimeRequest('select',this.session,String(i)+'@'+String(fresh.revision));
+          const chosen=await rimeRequest('select_absolute',this.session,String(i)+'@'+String(fresh.revision));
           if(chosen.commit===label&&!chosen.input)valid.push(label);
         }
         job.resolve(valid);

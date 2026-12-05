@@ -1,0 +1,212 @@
+use super::*;
+use serde_json::{json, Value};
+struct Fixture {
+    live: LiveActors,
+    h: String,
+    r: u64,
+}
+impl Fixture {
+    fn new(config: Value) -> Self {
+        let live = LiveActors::new();
+        let created: Value =
+            serde_json::from_str(&live.call("create", "", r#"{"dataset":"1","replica":"auto"}"#))
+                .unwrap();
+        let mut f = Self {
+            live,
+            h: created["handle"].as_str().unwrap().into(),
+            r: 0,
+        };
+        f.state("", 0, 1);
+        f.send(json!({"command":"enter_editor","editor":"1","field":"normal","allow_learning":true,"target":"verified"}));
+        f.refresh("", 0, 1);
+        assert!(!rejected(
+            &f.send(json!({"command":"configure_pro","config":config}))
+        ));
+        f
+    }
+    fn state(&self, doc: &str, caret: u32, revision: u32) {
+        let state = json!({"editor":"1","document_revision":revision.to_string(),"selection":{"start":caret,"end":caret},"field":"normal","verified":true,"composing_region":false,"document":doc});
+        assert!(self
+            .live
+            .call("state", &self.h, &state.to_string())
+            .contains("true"));
+    }
+    fn send(&mut self, command: Value) -> Value {
+        self.r += 1;
+        let out: Value = serde_json::from_str(&self.live.call(
+            "dispatch",
+            &self.h,
+            &json!({"version":1,"request":self.r.to_string(),"command":command}).to_string(),
+        ))
+        .unwrap();
+        serde_json::from_str(out["response"].as_str().unwrap()).unwrap()
+    }
+    fn refresh(&mut self, raw: &str, caret: u32, rev: u32) -> Value {
+        self.send(json!({"command":"refresh_context","document_revision":rev.to_string(),"selection":{"start":caret,"end":caret},"composition":raw,"before":"","after":""}))
+    }
+    fn plan(&mut self, raw: &str) -> Value {
+        let state = self.refresh(raw, 0, 1);
+        let scope = event(&state, "state")["scope"].clone();
+        let r = self.send(json!({"command":"plan_pro","scope":scope,"input":raw,"english":false}));
+        assert!(!rejected(&r));
+        {
+            let mut plan = event(&r, "pro_planned").clone();
+            plan["scope"] = event(&r, "state")["scope"].clone();
+            plan
+        }
+    }
+    fn publish(&mut self, plan: &Value, results: Value) -> Value {
+        self.send(json!({"command":"publish_pro","ticket":plan["ticket"],"results":results,"clock":{"year":2026,"month":12,"day":5,"hour":9,"minute":7}}))
+    }
+    fn grant(&self) -> Value {
+        serde_json::from_str::<Value>(&self.live.call("take", &self.h, "")).unwrap()["write"]
+            .clone()
+    }
+}
+fn event<'a>(r: &'a Value, name: &str) -> &'a Value {
+    r["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event"] == name)
+        .unwrap()
+}
+fn rejected(r: &Value) -> bool {
+    r["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["event"] == "rejected")
+}
+#[test]
+fn dual_code_consumes_original_keys_learns_and_undo_restores_original_draft() {
+    for (scheme, raw) in [
+        ("flypy", "nihc"),
+        ("natural", "nihk"),
+        ("microsoft", "nihk"),
+        ("sogou", "nihk"),
+    ] {
+        let mut f = Fixture::new(json!({"scheme":scheme,"emoji":true}));
+        let plan = f.plan(raw);
+        let results: Vec<Value> = plan["queries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|q| {
+                if q == "ni'hao" {
+                    json!(["你好"])
+                } else {
+                    json!([])
+                }
+            })
+            .collect();
+        let out = f.publish(&plan, json!(results));
+        assert!(!rejected(&out));
+        let snapshot = &event(&out, "state")["snapshot"];
+        assert_eq!(snapshot["candidates"][0]["text"], "你好");
+        assert_eq!(snapshot["candidates"][1]["text"], "👋");
+        assert_eq!(snapshot["candidates"][0]["consume_end"], 4);
+        let revision = snapshot["revision"].clone();
+        f.send(json!({"command":"lock_and_commit","revision":revision,"candidate":"1","learning":{"kind":"frequent_word"}}));
+        let grant = f.grant();
+        assert_eq!(grant["text"], "你好");
+        assert_eq!(grant["consume_end"], 4);
+        assert_eq!(
+            f.live.call(
+                "claim",
+                &f.h,
+                &json!({"token":grant["token"],"state":grant["expected"],"grant":grant})
+                    .to_string()
+            ),
+            ok()
+        );
+        f.state("你好", 2, 2);
+        let ack =
+            f.send(json!({"command":"ack_host_write","token":grant["token"],"outcome":"applied"}));
+        assert_eq!(event(&ack, "acked")["consumed"], json!({"start":0,"end":4}));
+        assert!(ack["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["event"] == "learned"));
+        let arm=f.send(json!({"command":"arm_undo_commit","token":grant["token"],"document_revision":"2","selection":{"start":2,"end":2},"replaced_text":""}));
+        assert!(!rejected(&arm));
+        let undo = f.send(json!({"command":"smart_backspace"}));
+        assert!(!rejected(&undo));
+        let u = f.grant();
+        assert_eq!(u["kind"], "undo");
+        assert_eq!(u["expected_inserted"], "你好");
+        f.state("", 0, 3);
+        f.send(json!({"command":"ack_host_write","token":u["token"],"outcome":"applied"}));
+        let restored=f.send(json!({"command":"restore_undo_editing","document_revision":"3","selection":{"start":0,"end":0},"before":"","after":""}));
+        assert_eq!(event(&restored, "state")["snapshot"]["raw"]["text"], raw);
+    }
+}
+#[test]
+fn fuzzy_penalty_exact_priority_and_config_gate() {
+    for (penalty, fuzzy_present) in [(800, true), (5000, false)] {
+        let mut f = Fixture::new(json!({"fuzzy":1,"penalty":penalty,"emoji":true}));
+        let plan = f.plan("zong");
+        assert_eq!(plan["queries"], json!(["zong", "zhong"]));
+        let out = f.publish(&plan, json!([["总"], ["中"]]));
+        let s = &event(&out, "state")["snapshot"];
+        assert_eq!(s["candidates"][0]["text"], "总");
+        assert_eq!(
+            s["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["text"] == "中"),
+            fuzzy_present
+        );
+        assert!(rejected(&f.send(
+            json!({"command":"configure_pro","config":{"scheme":"flypy"}})
+        )));
+    }
+}
+#[test]
+fn snippets_and_dates_are_real_candidates_and_emoji_does_not_displace_raw() {
+    let mut f = Fixture::new(
+        json!({"templates":true,"emoji":true,"snippets":[{"trigger":"addr","template":"地址 {date} {time}"}]}),
+    );
+    for (raw, label) in [
+        ("rq", "2026-12-05"),
+        ("sj", "09:07"),
+        ("addr", "地址 2026-12-05 09:07"),
+    ] {
+        let p = f.plan(raw);
+        let rows: Vec<Value> = p["queries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|_| json!([]))
+            .collect();
+        let r = f.publish(&p, json!(rows));
+        let s = &event(&r, "state")["snapshot"];
+        assert_eq!(s["candidates"][0]["text"], label);
+        assert_eq!(s["preferred"], "1");
+    }
+    let p = f.plan("hello");
+    let r = f.publish(&p, json!([[]]));
+    let s = &event(&r, "state")["snapshot"];
+    assert_eq!(s["preferred"], "0");
+    assert_eq!(s["candidates"][0]["text"], "👋");
+}
+#[test]
+fn stale_plan_does_not_consume_new_plan_and_private_native_state_blocks_every_pro_operation() {
+    let mut f = Fixture::new(json!({}));
+    let old = f.plan("nihao");
+    let scope = old["scope"].clone();
+    let p = f.send(json!({"command":"plan_pro","scope":scope,"input":"nihao","english":false}));
+    let new = event(&p, "pro_planned").clone();
+    assert!(rejected(&f.publish(&old, json!([["旧"]]))));
+    assert!(!rejected(&f.publish(&new, json!([["你好"]]))));
+    let p = f.plan("nihao");
+    let private = json!({"editor":"1","document_revision":"2","selection":{"start":0,"end":0},"field":"password","verified":true,"composing_region":false,"document":"secret"});
+    assert!(f
+        .live
+        .call("state", &f.h, &private.to_string())
+        .contains("unsupported_editor"));
+    assert!(rejected(&f.publish(&p, json!([["不应出现"]]))));
+    assert!(f.grant().is_null());
+}

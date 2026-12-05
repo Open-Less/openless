@@ -485,6 +485,8 @@ pub fn native_live_call(operation: &str, handle: &str, payload: &str) -> String 
 #[cfg(test)]
 mod daily_tests;
 #[cfg(test)]
+mod pro_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]

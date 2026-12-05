@@ -41,6 +41,39 @@ class ImeLiveSessionTest {
             h.model.choose(row);h.await{h.editor.writes==1};assertEquals("候选7",h.editor.text)
         }finally{h.model.close()}
     }
+    @Test fun proDualSchemesConsumeOriginalCodeAndUndoRestoresCode(){
+        for((scheme,raw)in listOf("flypy" to "nihc","natural" to "nihk","microsoft" to "nihk","sogou" to "nihk")){
+            val h=Harness(pro="{\"scheme\":\"$scheme\"}");try{
+                h.model.input(raw);val row=h.await{it.first==raw&&it.second.any{r->r.text=="你好"}}.second.first{it.text=="你好"}
+                h.model.choose(row);h.await{h.editor.writes==1};assertEquals("你好",h.editor.text)
+                h.model.backspace();h.await{it.first==raw&&it.second.any{r->r.text=="你好"}};assertEquals("",h.editor.text)
+            }finally{h.model.close()}
+        }
+    }
+    @Test fun proFuzzyNeverBeatsExactAndPenaltyCanSuppressRecall(){
+        for((penalty,expected)in listOf(800 to true,5000 to false)){
+            val h=Harness(pro="{\"fuzzy\":1,\"penalty\":$penalty}");try{
+                h.model.input("zong");val rows=h.await{it.second.any{r->r.text=="总"}}.second;assertEquals("总",rows.first().text);assertEquals(expected,rows.any{it.text=="中"})
+            }finally{h.model.close()}
+        }
+    }
+    @Test fun proEmojiAndDynamicSnippetsUseOrdinaryCoreCommit(){
+        val h=Harness(pro="{\"emoji\":true}");try{
+            h.model.input("nihao");val rows=h.await{it.second.any{r->r.text=="👋"}}.second;assertEquals("你好",rows.first().text)
+            h.model.choose(rows.first{it.text=="👋"});h.await{h.editor.writes==1};assertEquals("👋",h.editor.text)
+        }finally{h.model.close()}
+        val s=Harness(english=true,pro="{\"templates\":true,\"snippets\":[{\"trigger\":\"addr\",\"template\":\"地址 {date} {time}\"}]}");try{
+            s.model.input("addr");val row=s.await{it.second.any{r->r.text.startsWith("地址 ")}}.second.first();assertTrue(Regex("地址 \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}").matches(row.text))
+            s.model.choose(row);s.await{s.editor.writes==1};assertEquals(row.text,s.editor.text)
+            s.model.backspace();s.await{it.first=="addr"};assertEquals("",s.editor.text)
+        }finally{s.model.close()}
+    }
+    @Test fun proMicrosoftSemicolonIsSecondCodeKeyNotPunctuation(){
+        val h=Harness(pro="{\"scheme\":\"microsoft\"}");try{
+            h.model.input("n");h.model.input(";");val row=h.await{it.first=="n;"&&it.second.any{r->r.text=="宁"}}.second.first{it.text=="宁"}
+            assertEquals(0,h.editor.writes);h.model.choose(row);h.await{h.editor.writes==1};assertEquals("宁",h.editor.text)
+        }finally{h.model.close()}
+    }
     @Before fun load() {
         val library = System.getenv("IME_LIVE_JNI_LIBRARY")
         assumeTrue(!library.isNullOrEmpty())
@@ -72,12 +105,12 @@ class ImeLiveSessionTest {
         }
         override fun legacyBackspace():CompletableFuture<Unit>{deletes++;return CompletableFuture.completedFuture(Unit)}
     }
-    private class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false) {
+    private class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}") {
         val views=LinkedBlockingQueue<Pair<String,List<ImeLiveRow>>>()
         val decoded=java.util.Collections.synchronizedList(mutableListOf<String>())
         val model=ImeLiveSession(OpenLessNative::nativeImeActorLiveCall,editor,object:ImeLiveDecoder{
-            override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);return CompletableFuture.completedFuture(if(!english&&raw=="nihao")listOf("你好")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
-        },{raw,rows,_->views.offer(Pair(raw,rows))},{},learning=true,english=english)
+            override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);return CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="ning")listOf("宁")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
+        },{raw,rows,_->views.offer(Pair(raw,rows))},{},learning=true,english=english,proConfig=pro)
         init {model.start("{\"dataset\":\"100\",\"replica\":\"auto\"}");await {it.first==""}}
         fun await(predicate:(Pair<String,List<ImeLiveRow>>)->Boolean):Pair<String,List<ImeLiveRow>>{
             val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5)

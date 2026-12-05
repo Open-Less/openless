@@ -7,6 +7,8 @@ export interface LiveState { editor: string; document_revision: string; selectio
 export interface LiveSnapshot { state: LiveState; before: string; after: string; }
 export interface LiveGrant { token: LiveToken; scope: LiveScope; kind: string; expected: LiveState; replace: LiveSpan; text: string; consume_end: number; expected_inserted?: string; selection_after?: LiveSpan; }
 export interface LiveReceipt { outcome: string; snapshot?: LiveSnapshot; replaced: string; }
+export interface LiveSnippet { trigger: string; template: string; }
+export interface LiveProConfig { scheme?: string; fuzzy?: number; penalty?: number; emoji?: boolean; templates?: boolean; snippets?: LiveSnippet[]; }
 export interface LiveRow { id: string; text: string; revision: string; }
 export interface LivePort {
   capture(): Promise<LiveSnapshot | undefined>;
@@ -16,7 +18,7 @@ export interface LivePort {
 interface Candidate { id: string; text: string; consume_end?: number; }
 interface RenderSnapshot { revision: string; raw: Candidate; candidates: Candidate[]; preferred: string; }
 interface WireEvent { event: string; scope?: LiveScope; phase?: string; snapshot?: RenderSnapshot;
-  preferred?: string; pages?: number; offer?: string; suggestions?: SuggestionLabel[]; ticket?: string; ranked?: Candidate[]; candidates?: Candidate[]; result?: GlideResult; }
+  queries?: string[]; preferred?: string; pages?: number; offer?: string; suggestions?: SuggestionLabel[]; ticket?: string; ranked?: Candidate[]; candidates?: Candidate[]; result?: GlideResult; }
 interface SuggestionLabel { label: string; }
 interface GlideResult { candidates: GlideWord[]; }
 interface GlideWord { word: string; }
@@ -44,17 +46,19 @@ export class ImeLiveController {
   constructor(private native: (operation: string, handle: string, payload: string) => Promise<string>,
     private port: LivePort, private decoder: (raw: string) => Promise<string[]>,
     private render: (raw: string, rows: LiveRow[], hint: string) => void,
-    private exited: () => void, private learning: boolean = false, private calibration: boolean = false, private english: boolean = false) {}
+    private exited: () => void, private learning: boolean = false, private calibration: boolean = false, private english: boolean = false, private proConfig:LiveProConfig = {}) {}
   start(config: string): void { this.enqueue(async () => {
     const created=await this.call('create',config); this.handle=created.handle || '';
     const snapshot=await this.capture(); await this.call('state',JSON.stringify(snapshot.state));
     await this.command({command:'enter_editor',editor:snapshot.state.editor,field:'normal',allow_learning:this.learning,target:'verified'});
-    await this.refresh(snapshot);await this.predict();
+    await this.refresh(snapshot);await this.command({command:'configure_pro',config:this.proConfig});await this.predict();
   }); }
-  input(text: string): void { if(this.blocked||!text)return;
-    if(Array.from(text).length===1&&',.。，:;?!？！：；()[]{}（）【】\"\''.includes(text)){this.punctuation(text);return;}
+  input(value: string): void { if(this.blocked||!value)return;
     const sequence=++this.sequence;
-    this.enqueue(async()=>{const snapshot=await this.capture();if(this.knownDocumentRevision&&this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}if(!this.raw)this.literalDraft=false;const last=this.raw||snapshot.before;const literal=!this.english&&text==='。'&&/[0-9]$/.test(last)?'.':text;this.raw+=literal;if(Array.from(this.raw).length>4096)throw Error('input_limit');await this.refresh(snapshot);await this.query(sequence);});
+    this.enqueue(async()=>{const snapshot=await this.capture();if(this.knownDocumentRevision&&this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}
+      const dual=!this.english&&!this.literalDraft&&/^[a-z;]+$/.test(this.raw)&&(this.proConfig.scheme==='microsoft'||this.proConfig.scheme==='sogou')&&this.raw.length%2===1&&(value===';'||value==='；');const text=dual?';':value;
+      if(!dual&&Array.from(text).length===1&&',.。，:;?!？！：；()[]{}（）【】\"\''.includes(text)){await this.punctuationNow(text);return;}
+      if(!this.raw)this.literalDraft=false;const last=this.raw||snapshot.before;const literal=!this.english&&text==='。'&&/[0-9]$/.test(last)?'.':text;this.raw+=literal;if(Array.from(this.raw).length>4096)throw Error('input_limit');await this.refresh(snapshot);await this.query(sequence);});
   }
   backspace(): void { if(this.blocked)return;const sequence=++this.sequence;
     this.enqueue(async()=>{
@@ -86,10 +90,10 @@ export class ImeLiveController {
   });}
   chooseSuggestion(row:LiveRow):void{if(this.blocked)return;this.enqueue(async()=>{if(row.revision!==this.revision)return;const parts=row.id.split(':');if(parts.length!==3)return;this.rows=[];this.render(this.raw,[],'建议已消费');await this.call('state',JSON.stringify((await this.capture()).state));await this.command({command:'consume_suggestion',offer:parts[1],index:Number(parts[2])},true);await this.drain(this.focus);});}
   moveCursor(delta:number):void{if(this.blocked||!delta)return;this.sequence++;this.enqueue(async()=>{if(this.raw){this.render(this.raw,this.rows,'请先确认草稿再移动光标');return;}await this.refresh(await this.capture());await this.command({command:'move_cursor',delta:Math.max(-16,Math.min(16,Math.trunc(delta)))});await this.drain(this.focus);});}
-  private punctuation(symbol:string):void{if(this.blocked)return;this.sequence++;this.enqueue(async()=>{
+  private async punctuationNow(symbol:string):Promise<void>{
     if(this.raw){const row=this.rows[0];if(!row)return;await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:null},true);if(result.events.some(e=>e.event==='rejected'))return;await this.drain(this.focus);if(this.blocked||this.raw)return;}
     await this.refresh(await this.capture());await this.command({command:'punctuation',symbol,language:this.english?'english':'chinese'});await this.drain(this.focus);
-  });}
+  }
   observe(): void {if(this.blocked)return;this.sequence++;this.focus++;
     if(this.handle)this.native('revoke',this.handle,'').catch(()=>{});
     this.enqueue(async()=>{this.raw='';this.literalDraft=false;this.samples=[];await this.refresh(await this.capture());});
@@ -119,19 +123,16 @@ export class ImeLiveController {
   private async refresh(snapshot:LiveSnapshot):Promise<void>{this.undoArmed=false;this.knownDocumentRevision=snapshot.state.document_revision;await this.call('state',JSON.stringify(snapshot.state));await this.command({command:'refresh_context',document_revision:snapshot.state.document_revision,selection:snapshot.state.selection,composition:this.raw,before:snapshot.before,after:snapshot.after});}
   private async query(sequence:number):Promise<void>{
     if(!this.raw){await this.predict();return;}const source=this.raw;
-    const reserved=await this.command({command:'reserve_candidates',source:'local'},false,false);const ticket=reserved.events.find(e=>e.event==='ticket')?.ticket;if(!ticket)return;
-    (this.literalDraft?Promise.resolve([] as string[]):this.decoder(source)).then(rows=>{
+    const response=await this.command({command:'plan_pro',scope:this.scope,input:source,english:this.english||this.literalDraft},false,false);const plan=response.events.find(e=>e.event==='pro_planned');if(!plan?.ticket)return;const ticket=plan.ticket;
+    const decode=async():Promise<void>=>{
+      const results:string[][]=[];
+      for(const query of plan.queries||[]){if(this.closed||sequence!==this.sequence)return;try{results.push((await this.decoder(query)).slice(0,16));}catch(_){results.push([]);}}
       if(this.closed||sequence!==this.sequence)return;
       this.enqueue(async()=>{if(sequence!==this.sequence||source!==this.raw)return;
-        const candidates:Candidate[]=Array.from(new Set(rows)).filter(s=>s.length>0).slice(0,16).map((text,i)=>({id:String(i+1),text,consume_end:Array.from(source).length}));
-        await this.command({command:'publish_candidates',ticket,candidates,raw_preferred:false},false,false);
-        const metadata:LiveRankCandidate[]=[{id:'0',text:source,origin:'raw',lexicon_hit:false}];candidates.forEach(c=>metadata.push({id:c.id,text:c.text,origin:'local',lexicon_hit:true}));
-        const r=await this.command({command:'reserve_rerank',input:source,candidates:metadata},false,false);const rt=r.events.find(e=>e.event==='rerank_queued')?.ticket;if(!rt)return;
-        const result=await this.command({command:'rerank_scores',ticket:rt,scores:null},false,false);const ranked=result.events.find(e=>e.event==='rerank_ready')?.ranked;if(!ranked||!ranked.length||sequence!==this.sequence)return;
-        const p=await this.command({command:'reserve_candidates',source:'local'},false,false);const pt=p.events.find(e=>e.event==='ticket')?.ticket;if(!pt)return;
-        await this.command({command:'publish_candidates',ticket:pt,candidates:ranked.filter(c=>c.id!=='0').map(c=>({id:c.id,text:c.text,consume_end:Array.from(source).length})),raw_preferred:ranked[0].id==='0'});
+        await this.call('state',JSON.stringify((await this.capture()).state));const now=new Date();
+        await this.command({command:'publish_pro',ticket,results,clock:{year:now.getFullYear(),month:now.getMonth()+1,day:now.getDate(),hour:now.getHours(),minute:now.getMinutes()}},true);
       });
-    }).catch(()=>{});
+    };decode().catch(()=>{});
   }
   private async drain(focus:number):Promise<void>{
     const grant=(await this.call('take','')).write;if(!grant)return;

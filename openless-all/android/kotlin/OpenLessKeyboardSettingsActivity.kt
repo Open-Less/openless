@@ -254,6 +254,7 @@ class OpenLessKeyboardSettingsActivity : Activity() {
             setOnClickListener { prefs.edit().putBoolean("ime_actor_clear_requested", true).apply()
                 android.widget.Toast.makeText(this@OpenLessKeyboardSettingsActivity, ui("返回键盘后清除；不影响旧词库", "Clears on return; legacy dictionary unchanged"), android.widget.Toast.LENGTH_SHORT).show() }
         })
+        ImeProSettings.add(this,content,prefs)
         content.addView(sectionLabel(ui("英文键盘", "English keyboard")))
         val englishSuggestionsRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         englishSuggestionsRow.addView(
