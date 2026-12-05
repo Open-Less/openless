@@ -18,6 +18,8 @@
 
 第八批见 [Kotlin / N-API / ArkTS 灰度适配器](ime-core-phase-eight-host-adapters.md)：新增默认关闭的端侧 FIFO 与 Promise 原生方法注册，旧 IME 路径不变；真实 OS 客户端写入执行器仍未接线。
 
+第九批见 [双端后端执行器能力对齐](ime-core-phase-nine-backend-parity.md)：输入客户端抽象、完整写入证据、scope/deadline guard、ASR relay 与隐私开关使用对称契约；默认关闭、无新增前端入口，部分失败只报告 OutcomeUnknown，不以反向写入冒充回滚。
+
 本后端**仅用于 Android 和鸿蒙，不用于 iOS 或桌面**。本批提供可直接嵌入这两个宿主的 Rust 契约与确定性测试，**不改变现有 Android / 鸿蒙写入链路**，不宣称两端已接线。宿主适配器必须履行下列约束；Core 不能证明操作系统目标身份、跨进程写入原子性或持久化合规性。迁移现有链路时应让同一输入会话只有这一个提交仲裁器，不能同时运行旧的自动粘贴兜底。
 
 ## 1. 身份与偏移

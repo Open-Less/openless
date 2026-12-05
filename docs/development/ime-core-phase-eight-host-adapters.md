@@ -119,4 +119,4 @@ git diff --check
 - Kotlin 测试是 portable JVM JUnit，注入 Fake transport；binding contracts 校验生产 JNI 声明，但没有在真实 Android JVM / 设备执行 JNI，也不是完整 APK Gradle 构建。
 - N-API C++ 测试用 mock SDK ABI；ArkTS facade 用 TS strict 验证，没有 Harmony SDK HAP 编译或真机 N-API 测试。
 - 两端不会自动接收键盘事件，没有 UI 控件、没有触摸手势改造，不改变旧 IME 输入行为。
-- 下一步先实现两端真正的 native-thread HostExecutor 最终复核、文档版本、取消/排空门闩和用户可见灰度开关，再真机逐项跑错框/重复/敏感上传/Unknown 学习零违规验收。启用真实写入前必须撤掉旧自动写入兜底，不能双写。iOS 不接入。
+- [第九批](ime-core-phase-nine-backend-parity.md) 已补齐双端后端执行器与输入客户端抽象的对称契约，保持默认关闭、不新增 UI。真实 native-thread HostExecutor 接线、文档版本和取消/排空门闩仍需平台实现与真机验收；在此之前不暴露前端入口。启用真实写入前必须撤掉旧自动写入兜底，不能双写。iOS 不接入。

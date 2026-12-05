@@ -1,0 +1,130 @@
+// Trusted backend-only inputSession contract. Not registered as a N-API/JS/UI entry point.
+export interface BackendScope { session: string; generation: string; revision: string; }
+export interface BackendToken { session: string; transaction: string; attempt: string; }
+export interface BackendState { editor: string; documentRevision: string; start: number;
+  end: number; field: string; composing: boolean; verified: boolean; }
+export interface BackendWrite { scope: BackendScope; token: BackendToken; expected: BackendState;
+  text: string; consumeEnd: number; }
+export type BackendResult = 'applied' | 'not_applied' | 'outcome_unknown' | 'busy' | 'duplicate' | 'disabled' | 'limit' | 'invalid_grant';
+
+// Native editor domain MUST recompare expected AND call stillAuthorized immediately before
+// mutation. Promise resolution alone is NOT proof of Applied. No rollback via reverse writes.
+export interface InputSessionPort {
+  onEditorThread(): boolean;
+  inspect(): Promise<BackendState>;
+  beginBatchEdit(): Promise<boolean>;
+  commitText(expected: BackendState, text: string, stillAuthorized: () => boolean): Promise<BackendResult>;
+  endBatchEdit(): Promise<boolean>;
+  // Capability parity only: local-composition grants NEVER authorize these operations.
+  setComposingText(text: string): Promise<boolean>;
+  deleteSurroundingText(beforeUtf16: number, afterUtf16: number): Promise<boolean>;
+  recoveryReady(token: BackendToken): Promise<boolean>;
+}
+function scopeEqual(a: BackendScope | undefined, b: BackendScope): boolean {
+  return a !== undefined && a.session === b.session && a.generation === b.generation && a.revision === b.revision;
+}
+function tokenKey(t: BackendToken): string { return `${t.session}/${t.transaction}/${t.attempt}`; }
+function id(s: string): boolean {
+  return /^(0|[1-9][0-9]{0,19})$/.test(s) && (s.length < 20 || s <= '18446744073709551615');
+}
+function stateEqual(a: BackendState, b: BackendState): boolean {
+  return a.editor === b.editor && a.documentRevision === b.documentRevision && a.start === b.start &&
+    a.end === b.end && a.field === b.field && a.composing === b.composing && a.verified === b.verified;
+}
+function scalars(text: string): number { return Array.from(text).length; }
+
+export class ImeBackendExecutor {
+  private running: boolean = false;
+  private bound: BackendScope | undefined = undefined;
+  private seen: Set<string> = new Set<string>();
+  private unknown: string = '';
+  constructor(private port: InputSessionPort, private enabled: boolean = false) {}
+  bindScope(scope: BackendScope | undefined): void {
+    // copy values: caller mutation must not rewrite the current authorization
+    this.bound = scope ? { session: scope.session, generation: scope.generation, revision: scope.revision } : undefined;
+  }
+  async execute(grant: BackendWrite, expired: () => boolean = () => false): Promise<BackendResult> {
+    if (!this.enabled) return 'disabled';
+    if (this.running) return 'busy';
+    this.running = true;
+    // Snapshot trusted grant before any await; no caller can mutate its token/anchor afterward.
+    const w: BackendWrite = { scope: { ...grant.scope }, token: { ...grant.token }, expected: { ...grant.expected }, text: grant.text, consumeEnd: grant.consumeEnd };
+    try {
+      if (this.unknown) return 'busy';
+      if (!this.valid(w)) return 'invalid_grant';
+      const key = tokenKey(w.token);
+      if (this.seen.has(key)) return 'duplicate';
+      if (this.seen.size >= 4096) return 'limit';
+      this.seen.add(key);
+      let batch = false; let mutationIssued = false;
+      let outcome: BackendResult = 'not_applied';
+      try {
+        if (!this.port.onEditorThread() || expired() || !await this.current(w)) return outcome;
+        batch = true;
+        if (!await this.port.beginBatchEdit()) return outcome;
+        if (expired() || !await this.current(w)) return outcome;
+        mutationIssued = true;
+        const receipt = await this.port.commitText(w.expected, w.text, () => scopeEqual(this.bound, w.scope) && !expired());
+        outcome = (receipt === 'applied' || receipt === 'not_applied' || receipt === 'outcome_unknown') ? receipt : 'outcome_unknown';
+        if (expired()) outcome = 'outcome_unknown';
+      } catch (_) { outcome = mutationIssued ? 'outcome_unknown' : 'not_applied'; }
+      finally {
+        if (batch) {
+          try { if (!await this.port.endBatchEdit() && mutationIssued) outcome = 'outcome_unknown'; }
+          catch (_) { if (mutationIssued) outcome = 'outcome_unknown'; }
+        }
+      }
+      try { if (mutationIssued && expired()) outcome = 'outcome_unknown'; }
+      catch (_) { if (mutationIssued) outcome = 'outcome_unknown'; }
+      if (outcome === 'outcome_unknown') this.unknown = key;
+      return outcome;
+    } finally { this.running = false; }
+  }
+  async reconcile(token: BackendToken): Promise<boolean> {
+    if (!this.enabled || this.running) return false;
+    this.running = true;
+    try {
+      const captured: BackendToken = { ...token };
+      if (this.unknown !== tokenKey(captured) || !await this.port.recoveryReady(captured)) return false;
+      this.unknown = ''; this.bound = undefined;
+      return true;
+    } catch (_) { return false; }
+    finally { this.running = false; }
+  }
+  private async current(w: BackendWrite): Promise<boolean> {
+    if (!scopeEqual(this.bound, w.scope) || !w.expected.verified || w.expected.composing) return false;
+    const actual = await this.port.inspect();
+    return scopeEqual(this.bound, w.scope) && stateEqual(actual, w.expected);
+  }
+  private valid(w: BackendWrite): boolean {
+    return [w.scope.session, w.scope.generation, w.scope.revision, w.token.session, w.token.transaction,
+      w.token.attempt, w.expected.editor, w.expected.documentRevision].every(id) &&
+      w.scope.session === w.token.session && Number.isInteger(w.expected.start) && Number.isInteger(w.expected.end) &&
+      w.expected.start >= 0 && w.expected.end >= w.expected.start && w.expected.end <= 0xffffffff &&
+      Number.isInteger(w.consumeEnd) && w.consumeEnd >= 1 && w.consumeEnd <= 4096 && w.text.length > 0 && w.text.length <= 8192 && scalars(w.text) <= 4096;
+  }
+}
+
+export interface BackendOptions { learning: boolean; rerank: boolean; rejection: boolean;
+  cloudConsent: boolean; localSpeech: boolean; sensitiveLocal: boolean; }
+export class ImeBackendSignals {
+  private scope: BackendScope | undefined = undefined;
+  private field: string = 'unknown';
+  private options: BackendOptions = { learning: false, rerank: false, rejection: false, cloudConsent: false, localSpeech: false, sensitiveLocal: false };
+  private hostBusy: boolean = false;
+  constructor(private enabled: boolean = false) {}
+  bind(scope: BackendScope | undefined, field: string, options: BackendOptions, hostBusy: boolean = false): void {
+    this.scope = scope ? { ...scope } : undefined; this.field = field; this.options = { ...options }; this.hostBusy = hostBusy;
+  }
+  authorize(captured: BackendScope, operation: string): boolean {
+    if (!this.enabled || !scopeEqual(this.scope, captured) || this.hostBusy) return false;
+    switch (operation) {
+      case 'learning': case 'stats': return this.field === 'normal' && this.options.learning;
+      case 'rejection': return this.field === 'normal' && this.options.learning && this.options.rejection;
+      case 'rerank': return this.field === 'normal' && this.options.rerank;
+      case 'cloud_asr': return this.field === 'normal' && this.options.cloudConsent;
+      case 'local_asr': return this.options.localSpeech && (this.field === 'normal' || this.options.sensitiveLocal);
+      default: return false;
+    }
+  }
+}

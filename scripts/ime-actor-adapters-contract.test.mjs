@@ -44,6 +44,21 @@ test('Harmony N-API exports, typings, ArkTS adapter and Rust ABI agree', () => {
   assert.ok(napi.includes('pending_destroy'));
 });
 
+test('backend parity adapters remain unexported to UI and are staged for Android', () => {
+  const staging = read('openless-all/android/scripts/copy-android-scaffolding.mjs');
+  for (const file of ['ImeBackendExecutor.kt', 'ImeBackendAsrRelay.kt', 'ImeInputConnectionAdapter.kt']) {
+    assert.ok(staging.includes(`'${file}'`));
+  }
+  const napi = read('openless-all/harmony/entry/src/main/cpp/ime_actor_napi.cpp');
+  assert.doesNotMatch(napi, /"(?:executeWrite|commitText|setComposingText|deleteSurroundingText)"/);
+  const kotlin = read('openless-all/android/kotlin/ImeBackendExecutor.kt');
+  const arkts = read('openless-all/harmony/entry/src/main/ets/imeactor/ImeBackendExecutor.ts');
+  assert.ok(kotlin.includes('enabled: Boolean = false'));
+  assert.ok(arkts.includes('enabled: boolean = false'));
+  assert.doesNotMatch(read('openless-all/android/kotlin/ImeActorNativeBridge.kt'), /ImeBackendExecutor/);
+  assert.doesNotMatch(read('openless-all/harmony/entry/src/main/ets/imeactor/ImeActorBridge.ets'), /ImeBackendExecutor/);
+});
+
 test('grey-rollout factory is not imported into legacy IME/gesture paths', () => {
   for (const path of [
     'openless-all/harmony/entry/src/main/ets/inputmethod/OpenLessInputMethod.ets',
