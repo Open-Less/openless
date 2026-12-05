@@ -74,7 +74,7 @@ class NativeMainScreen(
         view.importArchive(uri); return true
     }
     val isSelectingVocabulary get() = destination == MainDestination.VOCABULARY && vocabularyState.selecting
-    val hasBottomSearch get() = marketView != null && destination == MainDestination.STYLE && section == StyleSection.MARKETPLACE
+    val hasBottomSearch get() = translationView != null || marketView != null && destination == MainDestination.STYLE && section == StyleSection.MARKETPLACE
     fun exitVocabularySelection() = vocabularyView?.exitSelection() == true
     fun invalidateVocabulary() { if (!disposed) vocabularyView?.invalidateData() }
     private var largeTitle: android.widget.TextView? = null
@@ -97,9 +97,13 @@ class NativeMainScreen(
             marginStart = activity.dp(if (destination == MainDestination.OVERVIEW) 16 else 64)
             marginEnd = activity.dp(if (destination == MainDestination.VOCABULARY || (destination == MainDestination.STYLE && section == StyleSection.MY_STYLES && !installedDetail)) 132 else 64)
         })
+        if (translationView?.adding == true) {
+            compactTitle.text = t("添加目标语言", "Add target language")
+            largeTitle?.visibility = View.GONE
+        }
         if (secondary) navigationBar.addView(MainUiViews.action(activity, "‹", theme, false) {
             if (!isBusy && !hasModal) {
-                if (installedDetail) closeInstalledStyleDetail() else if (route != null) openSettingsPage(route.parent) else onBack()
+                if (closeTranslationMode()) Unit else if (installedDetail) closeInstalledStyleDetail() else if (route != null) openSettingsPage(route.parent) else onBack()
             }
         }.apply {
             textSize = 28f
@@ -140,6 +144,17 @@ class NativeMainScreen(
                 if (!editing) styleButton("+", t("导入风格包", "Import style pack"), 16, "import_native_style_pack" in capabilities.commands) { styleLibraryView?.requestImport() }
             } else if (styleLibraryView?.contentOpen == true) styleButton("⧉", t("复制内容", "Copy content"), 16) { styleLibraryView?.copyContent() }
         }
+        if (isTranslation && translationView?.adding != true) {
+            val editing = translationView?.editing == true
+            navigationBar.addView(android.widget.ImageButton(activity).apply {
+                contentDescription = if (editing) t("完成编辑", "Finish editing languages") else t("编辑目标语言", "Edit target languages")
+                setImageDrawable(SettingsGlyphDrawable(if (editing) SettingsGlyph.CLOSE else SettingsGlyph.PENCIL, theme.text))
+                background = dockGlass(activity, theme)
+                setPadding(activity.dp(13), activity.dp(13), activity.dp(13), activity.dp(13))
+                isEnabled = translationView?.writable == true && translationView?.busy != true
+                setOnClickListener { translationView?.toggleEditing() }
+            }, android.widget.FrameLayout.LayoutParams(activity.dp(44), activity.dp(44), android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL).apply { marginEnd = activity.dp(16) })
+        }
         if (destination == MainDestination.SETTINGS && route == null) {
             if (settingsHomeState.searchOpen) {
                 val search = NativeSearchBar(activity, t("搜索设置项…", "Search settings…"), settingsHomeState.query, theme) { query ->
@@ -172,7 +187,7 @@ class NativeMainScreen(
         }
         fun progress() {
             val p = (scroll.scrollY / activity.dp(36f)).coerceIn(0f, 1f)
-            compactTitle.alpha = if (destination == MainDestination.OVERVIEW || hasInstalledStyleDetail) 1f else if (destination == MainDestination.SETTINGS && settingsRoute == null && settingsHomeState.searchOpen) 0f else p
+            compactTitle.alpha = if (destination == MainDestination.OVERVIEW || hasInstalledStyleDetail || translationView?.adding == true) 1f else if (destination == MainDestination.SETTINGS && settingsRoute == null && settingsHomeState.searchOpen) 0f else p
             largeTitle?.alpha = 1f - p
             val topColor = if (destination == MainDestination.VOCABULARY) (theme.canvas and 0x00ffffff) or ((p * 255).toInt() shl 24) else theme.canvas
             navigationBar.background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
@@ -201,6 +216,10 @@ class NativeMainScreen(
     private var localModelsView: NativeLocalModelsView? = null
     private var advancedView: NativeAdvancedSettingsView? = null
     private var speechView: NativeSpeechSettingsView? = null
+    private var translationView: NativeTranslationView? = null
+    private val isTranslation get() = destination == MainDestination.STYLE && section == StyleSection.TRANSLATION || settingsRoute?.page == Page.TRANSLATION
+    fun closeTranslationMode() = translationView?.back() == true
+    fun addVocabularyFromDock() { if (!isBusy && !hasModal) vocabularyEditor(null) }
     private val settingsWords = NativeSettingsCopy()
     private var marketView: NativeStyleMarketView? = null
     private fun checkMarketViewport() {
@@ -210,8 +229,8 @@ class NativeMainScreen(
     }
     var historyItemsShown: Int = 0
         private set
-    val hasModal: Boolean get() = dialog != null || styleLibraryView?.hasModal == true || vocabularyView?.hasModal == true || accountView?.hasModal == true || channelForm?.hasModal == true || localModelsView?.hasModal == true || shizukuView?.hasModal == true
-    val isBusy: Boolean get() = mutationBusy || marketView?.busy == true || styleLibraryView?.busy == true || vocabularyView?.busy == true || accountView?.busy == true || channelForm?.busy == true || localModelsView?.busy == true || shizukuView?.busy == true || speechView?.busy == true
+    val hasModal: Boolean get() = translationView?.hasModal == true || dialog != null || styleLibraryView?.hasModal == true || vocabularyView?.hasModal == true || accountView?.hasModal == true || channelForm?.hasModal == true || localModelsView?.hasModal == true || shizukuView?.hasModal == true
+    val isBusy: Boolean get() = translationView?.busy == true || mutationBusy || marketView?.busy == true || styleLibraryView?.busy == true || vocabularyView?.busy == true || accountView?.busy == true || channelForm?.busy == true || localModelsView?.busy == true || shizukuView?.busy == true || speechView?.busy == true
     val hasLiveRecording: Boolean get() = recordingCard?.hasLiveRecording == true
     fun bindRecordingPermission(granted: Boolean, pending: Boolean = false, message: String = "") {
         recordingCard?.bindPermission(granted, pending, message)
@@ -275,6 +294,7 @@ class NativeMainScreen(
         localModelsView?.close(); localModelsView = null
         advancedView?.close(); advancedView = null
         speechView?.close(); speechView = null
+        translationView?.close(); translationView = null
         marketView?.close(); marketView = null
         recordingCard?.close(); recordingCard = null
         dialog?.setOnDismissListener(null)
@@ -342,11 +362,12 @@ class NativeMainScreen(
         localModelsView?.close(); localModelsView = null
         advancedView?.close(); advancedView = null
         speechView?.close(); speechView = null
+        translationView?.close(); translationView = null
         marketView?.close(); marketView = null
         val route = settingsRoute
         largeTitle = if (destination == MainDestination.OVERVIEW) null else MainUiViews.heading(activity, route?.let { settingsTitle(it.page) } ?: title(), theme).also {
             if (destination == MainDestination.VOCABULARY) it.setPadding(0, 0, activity.dp(132), 0)
-            content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(if (destination == MainDestination.VOCABULARY) 12 else 20) })
+            content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(if (destination == MainDestination.VOCABULARY) 12 else if (isTranslation) 14 else 20) })
         }
         bindNavigation()
         if (uncertainMutation) line(t("离开前的保存可能已经执行。本页已重新读取数据，请核对后再操作，不会自动重试。", "A save from the previous screen may already have completed. Data has been reloaded; check before acting. It will not be retried automatically."))
@@ -573,65 +594,17 @@ class NativeMainScreen(
         next.show()
     }
     private fun translation() {
-        fun section(title: String) = MainSettingsGroup(activity, title, theme).also {
-            content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(MainUiSpace.SECTION) })
+        translationView = NativeTranslationView(activity, gateway, capabilities, theme, chromeChanged = {
+            if (!disposed) { bindNavigation(); onChromeChanged() }
+        }, openModel = {
+            val target = settingsRoute?.child(Page.CHANNELS) ?: NativeSettingsRoute(Page.CHANNELS, ancestors = listOf(Page.TRANSLATION))
+            navigate(MainDestination.SETTINGS)
+            openSettingsPage(target)
+        }).also {
+            content.addView(it, LinearLayout.LayoutParams(-1, -2))
+            bottomBar.addView(it.searchBar, android.widget.FrameLayout.LayoutParams(-1, activity.dp(48)))
         }
-        val targets = section(t("目标语言", "Target language"))
-        val models = section(t("翻译模型", "Translation model"))
-        fun bindTarget(target: String, config: NativeTranslationConfig? = null) {
-            val writable = config?.writable == true && "update_setting_fields" in capabilities.commands
-            val label = target.ifBlank { t("尚未设置目标语言", "No target language selected") }
-            targets.addRow(MainSettingsRow(activity, label, theme = theme, glyph = SettingsGlyph.TRANSLATE,
-                onClick = if (writable && target.isNotEmpty()) ({ translationPicker(checkNotNull(config)) }) else null))
-            if (target.isEmpty() && writable) targets.addRow(MainSettingsRow(activity, t("选择目标语言", "Choose target language"),
-                theme = theme, glyph = SettingsGlyph.TRANSLATE, onClick = { translationPicker(checkNotNull(config)) }))
-            if (config != null && target.isNotEmpty() && !config.effective) {
-                targets.addRow(MainSettingsRow(activity, t("目标与唯一工作语言相同，不会触发翻译", "The target matches the only working language; translation will not run"), theme = theme))
-            }
-            targets.footer(if (writable)
-                t("当前支持一个翻译目标，可选择语言或关闭翻译。", "Choose one output language, or turn translation off.")
-                else t("当前版本仅可查看目标语言。", "This version provides read-only target language settings."))
-        }
-        if ("get_native_translation_config" in capabilities.commands) {
-            load("get_native_translation_config", decode = NativeScreenData::translationConfig, target = targets.rows) { config ->
-                bindTarget(config.target, config)
-            }
-        } else load("get_settings_snapshot", decode = { (it as JSONObject).getJSONObject("preferences").getString("translationTargetLanguage") },
-            target = targets.rows) { bindTarget(it) }
-        if ("get_credentials" in capabilities.commands) {
-            load("get_credentials", decode = NativeScreenData::credentials, target = models.rows) { status ->
-                models.addRow(MainSettingsRow(activity, t("文字处理渠道", "Text processing channel"),
-                    if (status.llmConfigured) t("已配置", "Configured") else t("尚未配置", "Not configured"),
-                    subtitle = if (status.llmConfigured) t("未验证模型的目标语言支持", "Target-language support is not verified") else "", theme = theme, glyph = SettingsGlyph.WAVE))
-            }
-        }
-        if ("get_credentials" !in capabilities.commands) models.addRow(MainSettingsRow(activity,
-            t("此宿主不提供模型配置状态", "Model configuration status is not available from this host"), theme = theme))
-        if ("list_channels" in capabilities.commands) models.addRow(MainSettingsRow(activity,
-            t("配置文字模型", "Configure text model"), theme = theme, onClick = {
-                val target = settingsRoute?.child(Page.CHANNELS) ?: NativeSettingsRoute(Page.CHANNELS)
-                navigate(MainDestination.SETTINGS)
-                openSettingsPage(target)
-            }))
-    }
-    private fun translationPicker(config: NativeTranslationConfig) {
-        if (disposed || isBusy || hasModal || !config.writable || "update_setting_fields" !in capabilities.commands) return
-        val items = listOf(NativeLanguage("", "")) + config.catalog.distinctBy { it.name }
-        val labels = items.map { it.name.ifEmpty { t("关闭翻译目标", "Clear translation target") } }.toTypedArray()
-        var selected = items.indexOfFirst { it.name == config.target }
-        val status = MainUiViews.text(activity, "", 14f, theme.danger).apply {
-            setPadding(activity.dp(16), activity.dp(8), activity.dp(16), 0)
-        }
-        val picker = NativeSheetDialog.Builder(activity, theme).setTitle(t("选择目标语言", "Choose target language"))
-            .setSingleChoiceItems(labels, selected) { _, index -> selected = index }
-            .setView(status).setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("保存", "Save"), null).create()
-        showDialog(picker)
-        picker.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
-            val target = items.getOrNull(selected)?.name ?: return@setOnClickListener
-            if (target == config.target) { picker.dismiss(); return@setOnClickListener }
-            mutate(picker, status, "update_setting_fields", NativeScreenData.translationPatch(config, target),
-                { reply -> NativeScreenData.translationSaved(reply, config, target) })
-        }
+        bindNavigation()
     }
     private fun styles() {
         if (section == StyleSection.TRANSLATION) { translation(); return }

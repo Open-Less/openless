@@ -60,10 +60,10 @@ class FloatingMainDockGeometryTest {
     fun fractionalDensity() = verifyGeometry()
     @Test fun accessibleFontScaleDoesNotRearrangeTabs() = verifyGeometry(2.5f)
 
-    @Test fun fabCapsulesHaveAlignedIconsSpacingAndNoPlatformButtonInsetsAtLargeFont() {
+    @Test fun fabUsesOne202dpPanelWithTransparent48dpRowsAsInHtml() {
         Robolectric.buildActivity(Activity::class.java).setup().visible().use { owner ->
             val activity = owner.get()
-            val context = activity.createConfigurationContext(Configuration(activity.resources.configuration).apply { fontScale = 2f })
+            val context = activity.createConfigurationContext(Configuration(activity.resources.configuration).apply { fontScale = 1f })
             val sections = mutableListOf<StyleSection>()
             val destinations = mutableListOf<MainDestination>()
             val dock = FloatingMainDock(context, labels, { destinations += it }, { sections += it })
@@ -72,29 +72,78 @@ class FloatingMainDockGeometryTest {
             val fab = (dock.getChildAt(1) as LinearLayout).getChildAt(0)
             repeat(3) { index ->
                 fab.performClick()
-                val popup = org.robolectric.util.ReflectionHelpers.getField<android.widget.PopupWindow>(dock, "menu")
-                val content = popup.contentView as LinearLayout
-                content.measure(View.MeasureSpec.makeMeasureSpec(popup.width, View.MeasureSpec.EXACTLY),
+                val overlay = org.robolectric.util.ReflectionHelpers.getField<FrameLayout>(dock, "menu")
+                val content = overlay.findViewWithTag<LinearLayout>("fab-menu")
+                content.measure(View.MeasureSpec.makeMeasureSpec(context.dp(202), View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
                 content.layout(0, 0, content.measuredWidth, content.measuredHeight)
-                assertNull(content.background)
+                assertNotNull(content.background)
+                assertEquals(context.dp(8), content.paddingLeft)
+                assertEquals(context.dp(202), content.measuredWidth)
+                assertTrue(overlay.indexOfChild(overlay.findViewWithTag("fab-backdrop")) < overlay.indexOfChild(content))
                 assertEquals(3, content.childCount)
                 repeat(3) { row ->
-                    val button = content.getChildAt(row) as android.widget.Button
-                    assertEquals(context.dp(24), button.compoundDrawablesRelative[0]!!.bounds.width())
-                    assertEquals(context.dp(14), button.compoundDrawablePadding)
+                    val button = content.getChildAt(row) as android.widget.TextView
+                    assertEquals(context.dp(20), button.compoundDrawablesRelative[0]!!.bounds.width())
+                    assertEquals(context.dp(12), button.compoundDrawablePadding)
                     assertEquals(android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL, button.gravity)
                     assertNull(button.stateListAnimator)
-                    assertTrue(button.height >= context.dp(56))
-                    assertTrue(button.height >= button.layout.height + button.paddingTop + button.paddingBottom)
-                    assertEquals(if (row == 0) 0 else context.dp(8), (button.layoutParams as LinearLayout.LayoutParams).topMargin)
+                    assertEquals(context.dp(48), button.height)
+                    assertEquals(16f, button.textSize / context.resources.displayMetrics.scaledDensity, 0.1f)
+                    assertEquals(0f, button.elevation)
+                    assertEquals(if (row == 0) 0 else context.dp(2), (button.layoutParams as LinearLayout.LayoutParams).topMargin)
                 }
                 content.getChildAt(index).performClick()
-                assertFalse(popup.isShowing)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(260))
+                assertNull(overlay.parent)
             }
             assertEquals(listOf(StyleSection.MARKETPLACE, StyleSection.TRANSLATION), sections)
             assertEquals(listOf(MainDestination.HISTORY), destinations)
         }
+    }
+
+    @Test fun fabContextActionsPrecedeGlobalRowsAndBackdropClosesWithoutNavigation() {
+        Robolectric.buildActivity(Activity::class.java).setup().visible().use { owner ->
+            val activity = owner.get()
+            val actions = mutableListOf<MainDestination>()
+            val dock = FloatingMainDock(activity, labels, { fail("Backdrop cannot navigate") }, {})
+            val host = FrameLayout(activity).apply { addView(dock) }
+            activity.setContentView(host); layout(dock, 360)
+            dock.onContextAction = { actions += it }
+            for (destination in listOf(MainDestination.VOCABULARY, MainDestination.STYLE)) {
+                dock.bind(destination)
+                (dock.getChildAt(1) as LinearLayout).getChildAt(0).performClick()
+                val overlay = org.robolectric.util.ReflectionHelpers.getField<FrameLayout>(dock, "menu")
+                val panel = overlay.findViewWithTag<LinearLayout>("fab-menu")
+                assertEquals(5, panel.childCount) // Context action, separator, market, translation, history.
+                assertTrue(panel.getChildAt(0) is android.widget.TextView)
+                assertFalse(panel.getChildAt(1) is android.widget.TextView)
+                assertEquals("市场", (panel.getChildAt(2) as android.widget.TextView).text.toString())
+                assertTrue(host.indexOfChild(overlay) < host.indexOfChild(dock))
+                panel.getChildAt(0).performClick()
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(260))
+            }
+            assertEquals(listOf(MainDestination.VOCABULARY, MainDestination.STYLE), actions)
+            (dock.getChildAt(1) as LinearLayout).getChildAt(0).performClick()
+            val overlay = org.robolectric.util.ReflectionHelpers.getField<FrameLayout>(dock, "menu")
+            overlay.findViewWithTag<View>("fab-backdrop").performClick()
+            assertFalse(dock.closeMenu())
+        }
+    }
+
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun liquidFieldHasOpaqueBodiesAndTransparentGapWhenSettled() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val field = LiquidFabField(activity, false)
+        field.measure(View.MeasureSpec.makeMeasureSpec(268, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(420, View.MeasureSpec.EXACTLY))
+        field.layout(0, 0, 268, 420)
+        field.frame(202, 164, 68f, true)
+        val bitmap = android.graphics.Bitmap.createBitmap(268, 420, android.graphics.Bitmap.Config.ARGB_8888)
+        field.draw(android.graphics.Canvas(bitmap))
+        assertTrue(android.graphics.Color.alpha(bitmap.getPixel(150, 230)) > 200)
+        assertTrue(android.graphics.Color.alpha(bitmap.getPixel(226, 378)) > 200)
+        assertEquals(0, android.graphics.Color.alpha(bitmap.getPixel(100, 378)))
+        bitmap.recycle(); activity.finish()
     }
 
     @Test fun fabOpensWithoutNavigationAndBackDismissesWithoutMovingTabs() {

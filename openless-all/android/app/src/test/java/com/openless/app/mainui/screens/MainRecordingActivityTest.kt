@@ -88,8 +88,8 @@ class MainRecordingActivityTest {
         if (label == "History") {
             ((dock(activity).getChildAt(1) as ViewGroup).getChildAt(0)).performClick()
             settle()
-            val popup = org.robolectric.util.ReflectionHelpers.getField<android.widget.PopupWindow>(dock(activity), "menu")
-            all(popup.contentView).filterIsInstance<Button>().single { it.text == "History" }.performClick()
+            val overlay = org.robolectric.util.ReflectionHelpers.getField<android.widget.FrameLayout>(dock(activity), "menu")
+            all(overlay).filterIsInstance<android.widget.TextView>().single { it.text == "History" }.performClick()
         } else all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.text.toString() == label }.performClick()
         settle()
     }

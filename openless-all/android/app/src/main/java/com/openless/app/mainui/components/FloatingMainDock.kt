@@ -36,7 +36,11 @@ class FloatingMainDock(context: Context, labels: DockLabels, onDestination: (Mai
     private var lensTarget: RectF? = null
     private var lens: ValueAnimator? = null
     private var lastWidth = 0
-    private var menu: android.widget.PopupWindow? = null
+    private var menu: FrameLayout? = null
+    private var menuAnimation: ValueAnimator? = null
+    private var closingMenu: FrameLayout? = null
+    var onMenuChanged: (Boolean) -> Unit = {}
+    var onContextAction: (MainDestination) -> Unit = {}
     private data class Item(val entry: MainDockEntry, val button: NativeDockItem, val icon: DockIcon)
     private val plan = MainDockModel.plan(MainDestination.OVERVIEW)
     private val items = mutableListOf<Item>()
@@ -64,6 +68,7 @@ class FloatingMainDock(context: Context, labels: DockLabels, onDestination: (Mai
                     if (!isEnabled || !dockEnabled || !isShown) return@setOnClickListener
                     if (isFab) showMenu(this)
                     else {
+                        closeMenu()
                         entry.section?.let { if (destination != MainDestination.STYLE || section != it) sectionAction(it) }
                         entry.destination?.let { if (destination != it) destinationAction(it) }
                     }
@@ -197,53 +202,184 @@ class FloatingMainDock(context: Context, labels: DockLabels, onDestination: (Mai
         updateButtons(); syncLens(false, force = true)
     }
     override fun setEnabled(enabled: Boolean) { super.setEnabled(enabled); dockEnabled = enabled; if (childCount > 0) updateButtons() }
-    fun closeMenu(): Boolean { val popup = menu ?: return false; popup.dismiss(); return true }
+    fun closeMenu(): Boolean {
+        val overlay = menu ?: return false
+        menu = null; menuAnimation?.cancel(); menuAnimation = null
+        val content = overlay.findViewWithTag<LinearLayout>("fab-menu")
+        val field = (0 until overlay.childCount).map { overlay.getChildAt(it) }.filterIsInstance<LiquidFabField>().single()
+        if (isAttachedToWindow && nativeMotionEnabled()) {
+            closingMenu = overlay
+            val params = content.layoutParams as LayoutParams
+            val fromWidth = params.width; val fromHeight = content.height
+            val fromTop = params.topMargin; val right = params.leftMargin + fromWidth
+            val anchor = IntArray(2); val origin = IntArray(2)
+            fab.getLocationInWindow(anchor); overlay.getLocationInWindow(origin)
+            val endBottom = anchor[1] - origin[1] + fab.height
+            ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 200
+                interpolator = android.view.animation.PathInterpolator(0.4f, 0f, 1f, 1f)
+                addUpdateListener {
+                    val p = it.animatedValue as Float
+                    params.width = (fromWidth + (context.dp(56) - fromWidth) * p).toInt()
+                    params.height = (fromHeight + (context.dp(56) - fromHeight) * p).toInt()
+                    params.leftMargin = right - params.width
+                    params.topMargin = (fromTop + fromHeight + (endBottom - fromTop - fromHeight) * p).toInt() - params.height
+                    content.layoutParams = params
+                    field.frame(params.width, params.height, (endBottom - params.topMargin - params.height).toFloat(), false)
+                    for (index in 0 until content.childCount) content.getChildAt(index).alpha = (1f - p * 2f).coerceAtLeast(0f)
+                    overlay.alpha = 1f - p
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        (overlay.parent as? android.view.ViewGroup)?.removeView(overlay)
+                        if (closingMenu === overlay) closingMenu = null
+                    }
+                })
+                start()
+            }
+        } else (overlay.parent as? android.view.ViewGroup)?.removeView(overlay)
+        fab.getChildAt(0).animate().cancel()
+        if (nativeMotionEnabled()) fab.getChildAt(0).animate().rotation(0f).setDuration(340).start()
+        else fab.getChildAt(0).rotation = 0f
+        onMenuChanged(false)
+        return true
+    }
     private fun showMenu(anchor: View) {
         if (closeMenu() || !dockEnabled) return
-        // Separate floating capsules, not platform Buttons stacked on a second glass slab.
-        // Padding reserves room for each capsule's shadow; wrap-content height respects font scale.
-        val content = MainUiViews.column(context, 12).apply { clipChildren = false; clipToPadding = false }
-        val popupWidth = context.dp(264).coerceAtMost(resources.displayMetrics.widthPixels - context.dp(24))
-        val popup = android.widget.PopupWindow(content, popupWidth, -2, true).apply {
-            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)); isOutsideTouchable = true
-            elevation = 0f
+        closingMenu?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }; closingMenu = null
+        // HTML P07: ONE 202dp liquid flyer, 8dp inset, transparent 48dp rows, 2dp gaps.
+        // Mount below the real dock: the four tabs never shift, blur or get covered by the scrim.
+        val host = parent as? FrameLayout ?: return
+        val zh = java.util.Locale.getDefault().language == "zh"
+        val overlay = FrameLayout(context).apply { clipChildren = false; clipToPadding = false; tag = "fab-overlay" }
+        val backdrop = View(context).apply {
+            tag = "fab-backdrop"
+            setBackgroundColor(if (Color.red(theme.canvas) < 64) 0x5c000000 else 0x240f172a)
+            setOnClickListener { closeMenu() }
+            contentDescription = if (zh) "关闭菜单" else "Close menu"
         }
-        fun item(label: String, icon: Drawable, action: () -> Unit) {
-            icon.setBounds(0, 0, context.dp(24), context.dp(24))
-            content.addView(MainUiViews.action(context, label, theme, false) { popup.dismiss(); action() }.apply {
+        if (android.os.Build.VERSION.SDK_INT < 31 && host.width > 0 && host.height > 0) {
+            // RenderEffect is unavailable on the acceptance phone (Android 10). Blur a
+            // downsampled native snapshot, never silently degrade to a dim-only backdrop.
+            val bitmap = android.graphics.Bitmap.createBitmap((host.width / 4).coerceAtLeast(1), (host.height / 4).coerceAtLeast(1), android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap); canvas.scale(0.25f, 0.25f); host.draw(canvas)
+            blurDockBitmap(bitmap, (context.dp(14f) / 4f).toInt().coerceAtLeast(1))
+            overlay.addView(android.widget.ImageView(context).apply {
+                setImageBitmap(bitmap); scaleType = android.widget.ImageView.ScaleType.FIT_XY
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LayoutParams(-1, -1))
+        }
+        overlay.addView(backdrop, LayoutParams(-1, -1))
+        val content = MainUiViews.column(context, 8).apply {
+            tag = "fab-menu"; clipToOutline = true
+            background = rounded(Color.TRANSPARENT, context.dp(28f))
+            elevation = 0f // LiquidFabField owns the ONE shared surface and rim.
+        }
+        fun item(label: String, glyph: SettingsGlyph, contextual: Boolean = false, action: () -> Unit) {
+            val tint = if (contextual) theme.accent else theme.text
+            val icon = SettingsGlyphDrawable(glyph, tint, if (contextual) 2f else 1.85f).apply { setBounds(0, 0, context.dp(20), context.dp(20)) }
+            val row = MainUiViews.text(context, label, 16f, tint, true).apply {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                minWidth = 0; minimumWidth = 0
-                minimumHeight = context.dp(56)
-                setPadding(context.dp(18), context.dp(14), context.dp(18), context.dp(14))
-                setTextColor(theme.text)
-                background = ripple(theme.surface, context.dp(24f), theme.outline, theme.accent)
-                stateListAnimator = null
-                elevation = context.dp(4f)
-                compoundDrawablePadding = context.dp(14)
+                setPadding(context.dp(14), 0, context.dp(14), 0)
+                background = ripple(Color.TRANSPARENT, context.dp(20f), null, theme.text)
+                compoundDrawablePadding = context.dp(12)
                 setCompoundDrawablesRelative(icon, null, null, null)
-            }, LinearLayout.LayoutParams(-1, -2).apply {
-                if (content.childCount > 0) topMargin = context.dp(8)
+                isFocusable = true
+                setOnClickListener { closeMenu(); action() }
+            }
+            content.addView(row, LinearLayout.LayoutParams(-1, context.dp(48)).apply { if (content.childCount > 0) topMargin = context.dp(2) })
+        }
+        if (destination == MainDestination.VOCABULARY || destination == MainDestination.STYLE) {
+            val vocab = destination == MainDestination.VOCABULARY
+            item(if (vocab) (if (zh) "添加新词" else "Add word") else (if (zh) "导入风格包" else "Import style pack"), if (vocab) SettingsGlyph.PLUS else SettingsGlyph.BADGE_PLUS, true) { onContextAction(destination) }
+            content.addView(View(context).apply { setBackgroundColor(theme.outline); alpha = 0.65f }, LinearLayout.LayoutParams(-1, context.dp(1)).apply {
+                setMargins(context.dp(12), context.dp(4), context.dp(12), context.dp(4))
             })
         }
-        item(copy.marketplace, SettingsGlyphDrawable(SettingsGlyph.SPARKLE, theme.accent)) { sectionAction(StyleSection.MARKETPLACE) }
-        item(copy.translation, SettingsGlyphDrawable(SettingsGlyph.TRANSLATE, theme.accent)) { sectionAction(StyleSection.TRANSLATION) }
-        item(copy.history, context.getDrawable(android.R.drawable.ic_menu_recent_history)!!.mutate().apply { setTint(theme.accent) }) { destinationAction(MainDestination.HISTORY) }
-        menu = popup
+        item(copy.marketplace, SettingsGlyph.GRID) { sectionAction(StyleSection.MARKETPLACE) }
+        item(copy.translation, SettingsGlyph.TRANSLATE) { sectionAction(StyleSection.TRANSLATION) }
+        item(copy.history, SettingsGlyph.CLOCK) { destinationAction(MainDestination.HISTORY) }
+        val panelWidth = context.dp(202).coerceAtMost((host.width - context.dp(28)).coerceAtLeast(context.dp(56)))
+        content.measure(MeasureSpec.makeMeasureSpec(panelWidth, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        val dockPos = IntArray(2); val hostPos = IntArray(2)
+        anchor.getLocationInWindow(dockPos); host.getLocationInWindow(hostPos)
+        val right = dockPos[0] - hostPos[0] + anchor.width
+        val top = (dockPos[1] - hostPos[1] - context.dp(12) - content.measuredHeight).coerceAtLeast(host.paddingTop)
+        val targetHeight = content.measuredHeight
+        val startBottom = dockPos[1] - hostPos[1] + anchor.height
+        val fieldWidth = panelWidth + context.dp(42)
+        val fieldHeight = targetHeight + context.dp(124)
+        val field = LiquidFabField(context, Color.red(theme.canvas) < 64)
+        overlay.addView(field, LayoutParams(fieldWidth, fieldHeight).apply {
+            leftMargin = right + context.dp(14) - fieldWidth
+            topMargin = startBottom + context.dp(14) - fieldHeight
+        })
+        field.measure(MeasureSpec.makeMeasureSpec(fieldWidth, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(fieldHeight, MeasureSpec.EXACTLY))
+        field.layout(0, 0, fieldWidth, fieldHeight)
+        field.frame(panelWidth, targetHeight, (startBottom - top - targetHeight).toFloat(), true)
+        overlay.addView(content, LayoutParams(panelWidth, -2).apply { leftMargin = right - panelWidth; topMargin = top })
+        menu = overlay
+        host.addView(overlay, host.indexOfChild(this), LayoutParams(-1, -1))
         anchor.animate().cancel()
-        if (nativeMotionEnabled()) anchor.animate().rotation(45f).setDuration(180).start() else anchor.rotation = 45f
-        popup.setOnDismissListener {
-            if (menu === popup) menu = null
-            anchor.animate().cancel()
-            if (nativeMotionEnabled() && anchor.isAttachedToWindow) anchor.animate().rotation(0f).setDuration(180).start() else anchor.rotation = 0f
-        }
-        content.measure(MeasureSpec.makeMeasureSpec(popupWidth, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-        popup.showAsDropDown(anchor, anchor.width - popupWidth + context.dp(12), -anchor.height - content.measuredHeight)
+        onMenuChanged(true)
         if (nativeMotionEnabled()) {
-            content.alpha = 0f; content.translationY = context.dp(8f)
-            content.animate().alpha(1f).translationY(0f).setDuration(180L).start()
+            anchor.animate().rotation(45f).setDuration(340).start()
+            // The surface starts INSIDE the 56dp FAB, expands to one 202dp rounded
+            // flyer and rises to 12dp above it. Text fades separately, never blurs.
+            val surface = content.layoutParams as LayoutParams
+            val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 440
+                interpolator = android.view.animation.PathInterpolator(0.2f, 0.9f, 0.2f, 1f)
+                addUpdateListener { animation ->
+                    val p = animation.animatedValue as Float
+                    surface.width = (context.dp(56) + (panelWidth - context.dp(56)) * p).toInt()
+                    surface.height = (context.dp(56) + (targetHeight - context.dp(56)) * p).toInt()
+                    surface.leftMargin = right - surface.width
+                    surface.topMargin = (startBottom + (top + targetHeight - startBottom) * p).toInt() - surface.height
+                    content.layoutParams = surface
+                    field.frame(surface.width, surface.height, (startBottom - surface.topMargin - surface.height).toFloat(), p >= 0.999f)
+                    for (i in 0 until content.childCount) content.getChildAt(i).alpha = ((p - 0.22f - i * 0.025f) / 0.55f).coerceIn(0f, 1f)
+                }
+            }
+            menuAnimation = animator
+            backdrop.alpha = 0f
+            backdrop.animate().alpha(1f).setDuration(240).start()
+            animator.start()
+        } else anchor.rotation = 45f
+    }
+    override fun onDetachedFromWindow() {
+        closeMenu(); closingMenu?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }; closingMenu = null
+        cancelLens(); super.onDetachedFromWindow()
+    }
+}
+
+/** Three separable box passes approximate the HTML Gaussian blur without GPU/API-31 dependencies. */
+private fun blurDockBitmap(bitmap: android.graphics.Bitmap, radius: Int) {
+    val w = bitmap.width; val h = bitmap.height
+    var source = IntArray(w * h); var target = IntArray(w * h)
+    bitmap.getPixels(source, 0, w, 0, 0, w, h)
+    repeat(3) {
+        for (horizontal in listOf(true, false)) {
+            val lines = if (horizontal) h else w; val length = if (horizontal) w else h
+            val window = radius * 2 + 1
+            for (line in 0 until lines) {
+                fun index(position: Int): Int = if (horizontal) line * w + position.coerceIn(0, w - 1) else position.coerceIn(0, h - 1) * w + line
+                var red = 0; var green = 0; var blue = 0; var alpha = 0
+                fun accumulate(pixel: Int, sign: Int) {
+                    red += Color.red(pixel) * sign; green += Color.green(pixel) * sign
+                    blue += Color.blue(pixel) * sign; alpha += Color.alpha(pixel) * sign
+                }
+                for (position in -radius..radius) accumulate(source[index(position)], 1)
+                for (position in 0 until length) {
+                    target[index(position)] = Color.argb(alpha / window, red / window, green / window, blue / window)
+                    accumulate(source[index(position - radius)], -1)
+                    accumulate(source[index(position + radius + 1)], 1)
+                }
+            }
+            val old = source; source = target; target = old
         }
     }
-    override fun onDetachedFromWindow() { closeMenu(); cancelLens(); super.onDetachedFromWindow() }
+    bitmap.setPixels(source, 0, w, 0, 0, w, h)
 }
 
 private class DockIcon(private val entry: MainDockEntry, private val fab: Boolean, color: Int) : Drawable() {

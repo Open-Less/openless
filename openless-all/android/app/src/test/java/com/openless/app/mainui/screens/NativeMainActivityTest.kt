@@ -93,7 +93,7 @@ class UiFixtureGateway : NativeUiGateway {
     var marketActive = false
     var deletedHistory = mutableSetOf<String>()
     var deletedVocabulary = mutableSetOf<String>()
-    private var preferences = JSONObject().put("themeMode", "system").put("historyRetentionDays", 30)
+    var preferences = JSONObject().put("themeMode", "system").put("historyRetentionDays", 30)
         .put("recordAudioForDebug", false).put("androidOverlayTrigger", "background").put("translationTargetLanguage", "English")
     private var revision = 7L
     var pagedHistorySupported = false
@@ -131,7 +131,10 @@ class UiFixtureGateway : NativeUiGateway {
                 .put("effective", preferences.getString("translationTargetLanguage").isNotEmpty())
                 .put("revision", revision).put("writable", translationWritable)
                 .put("catalog", JSONArray().put(JSONObject().put("code", "en").put("nativeName", "English"))
-                    .put(JSONObject().put("code", "ja").put("nativeName", "日本語")))
+                    .put(JSONObject().put("code", "ja").put("nativeName", "日本語"))
+                    .put(JSONObject().put("code", "ko").put("nativeName", "한국어"))
+                    .put(JSONObject().put("code", "fr").put("nativeName", "Français"))
+                    .put(JSONObject().put("code", "es").put("nativeName", "Español")))
             "get_native_vocabulary_page" -> {
                 val rows = (0..58).map { index ->
                     val source = if (index < 57) "learned" else "manual"
@@ -324,8 +327,8 @@ class NativeMainActivityTest {
         if (label in listOf("History", "Market", "Translate")) {
             val fab = (dock(activity).getChildAt(1) as android.widget.LinearLayout).getChildAt(0)
             assertTrue(fab.performClick()); settle()
-            val popup = ReflectionHelpers.getField<android.widget.PopupWindow>(dock(activity), "menu")
-            assertTrue(button(popup.contentView, label).performClick()); settle()
+            val overlay = ReflectionHelpers.getField<android.widget.FrameLayout>(dock(activity), "menu")
+            assertTrue(all(overlay).filterIsInstance<TextView>().single { it.text.toString() == label }.performClick()); settle()
         } else {
             val target = if (label == "Style") "My styles" else label
             val button = all(dock(activity)).filterIsInstance<com.openless.app.mainui.components.NativeDockItem>().single { it.text.toString() == target }
@@ -335,7 +338,7 @@ class NativeMainActivityTest {
         mainLooper().idleFor(java.time.Duration.ofMillis(240)); settle()
     }
     private fun tapSettingsRow(activity: MainActivity, label: String) {
-        val row = all(root(activity)).filterIsInstance<MainSettingsRow>().first { it.contentDescription.toString().substringBefore(',') == label }
+        val row = all(root(activity)).first { (it is MainSettingsRow && it.contentDescription.toString().substringBefore(',') == label) || (it is android.widget.LinearLayout && it.tag == label) }
         assertTrue(row.performClick()); settle()
     }
     private fun button(view: View, label: String): Button = all(view).filterIsInstance<Button>().single { it.text.toString() == label }
@@ -808,22 +811,122 @@ class NativeMainActivityTest {
         tapDock(activity, "Style"); tapDock(activity, "Translate")
         assertTrue(texts(root(activity)).contains("English"))
         assertTrue(texts(root(activity)).contains("Translation model"))
-        assertTrue(texts(root(activity)).contains("Not configured"))
+        assertTrue(texts(root(activity)).contains("Added channel"))
         assertTrue(host.mutationArguments.isEmpty())
-        tapSettingsRow(activity, "English")
-        val picker = latestDialog()
-        picker.listView.performItemClick(picker.listView.getChildAt(2), 2, 2)
-        picker.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); settle()
+        tapSettingsRow(activity, "Default output language")
+        val view = all(root(activity)).filterIsInstance<NativeTranslationView>().single()
+        val picker = ReflectionHelpers.getField<android.widget.PopupWindow>(view, "popup")
+        all(picker.contentView).single { it.contentDescription == "Choose 日本語" }.performClick(); settle()
         val args = host.mutationArguments.single()
         assertEquals(7L, args.getLong("expectedRevision"))
         assertEquals("日本語", args.getJSONObject("edits").getString("/translationTargetLanguage"))
         assertTrue(texts(root(activity)).contains("日本語"))
     }
+    @Test fun translationPencilEntersEditDirectlyAndShortlistOrderAndDefaultSurviveRecreation() {
+        host.settingsSupported = true; host.batchBPorts = true
+        val activity = start()
+        tapDock(activity, "Translate")
+        fun view() = all(root(controller!!.get())).filterIsInstance<NativeTranslationView>().single()
+        val page = view()
+        assertTrue(texts(page).containsAll(listOf("Output language", "Default output language", "Target languages", "Model", "+ Add language")))
+        assertFalse(texts(page).any { it.contains("Enable translation") || it.contains("Current translation") })
+        val edit = all(root(activity)).single { it.contentDescription == "Edit target languages" }
+        assertTrue(edit is android.widget.ImageButton)
+        edit.performClick(); settle()
+        assertTrue(view().editing)
+        assertFalse(view().hasModal)
+        assertTrue(all(view()).any { it.contentDescription == "Remove English" })
+        view().move("Français", "English"); settle()
+        val before = all(view()).filterIsInstance<android.widget.LinearLayout>().mapNotNull { it.tag as? String }
+        assertTrue(before.indexOf("Français") < before.indexOf("English"))
+        all(view()).single { it.contentDescription == "Remove English" }.performClick(); settle()
+        assertEquals("Français", host.preferences.getString("translationTargetLanguage"))
+        assertEquals(7L, host.mutationArguments.single().getLong("expectedRevision"))
+        controller!!.recreate(); settle()
+        assertTrue(texts(view()).contains("Français"))
+        assertFalse(all(view()).any { it.tag == "English" })
+        tapSettingsRow(controller!!.get(), "Default output language")
+        val menu = ReflectionHelpers.getField<android.widget.PopupWindow>(view(), "popup")
+        all(menu.contentView).single { it.contentDescription == "Choose 日本語" }.performClick(); settle()
+        assertEquals("日本語", host.preferences.getString("translationTargetLanguage"))
+        assertEquals(8L, host.mutationArguments.last().getLong("expectedRevision"))
+    }
+    @Test fun translationAddPageSearchAndEmptyStateHaveNoExtraConfigurationRows() {
+        host.settingsSupported = true; host.batchBPorts = true
+        val activity = start()
+        tapDock(activity, "Translate")
+        tapSettingsRow(activity, "+ Add language")
+        var page = all(root(activity)).filterIsInstance<NativeTranslationView>().single()
+        assertTrue(page.adding)
+        assertFalse(page.hasModal)
+        assertTrue(texts(page).contains("Español"))
+        assertFalse(texts(page).contains("English"))
+        tapSettingsRow(activity, "Español")
+        assertFalse(page.adding)
+        assertTrue(texts(page).contains("Español"))
+        assertTrue(host.mutationArguments.isEmpty())
+        val input = all(root(activity)).filterIsInstance<EditText>().single()
+        input.setText("ja"); settle()
+        assertTrue(texts(page).contains("日本語")); assertFalse(texts(page).contains("Español"))
+        input.setText(""); settle()
+        all(root(activity)).single { it.contentDescription == "Edit target languages" }.performClick(); settle()
+        listOf("Español", "Français", "한국어", "日本語", "English").forEach { name ->
+            all(page).single { it.contentDescription == "Remove $name" }.performClick(); settle()
+        }
+        assertEquals("", host.preferences.getString("translationTargetLanguage"))
+        assertTrue(texts(page).contains("No target languages yet"))
+        assertTrue(texts(page).contains("+ Add language"))
+        controller!!.recreate(); settle()
+        page = all(root(controller!!.get())).filterIsInstance<NativeTranslationView>().single()
+        assertTrue(texts(page).contains("No target languages yet"))
+    }
+    @Test fun translationLostSaveAcknowledgementReconcilesWithoutReplayingAndUsesFreshRevision() {
+        host.settingsSupported = true; host.batchBPorts = true
+        val activity = start()
+        tapDock(activity, "Translate")
+        fun choose(name: String) {
+            tapSettingsRow(activity, "Default output language")
+            val page = all(root(activity)).filterIsInstance<NativeTranslationView>().single()
+            val popup = ReflectionHelpers.getField<android.widget.PopupWindow>(page, "popup")
+            all(popup.contentView).single { it.contentDescription == "Choose $name" }.performClick(); settle()
+        }
+        host.failSettingMutation = true
+        choose("日本語")
+        assertEquals(1, host.mutationArguments.size)
+        assertEquals("日本語", host.preferences.getString("translationTargetLanguage"))
+        assertTrue(texts(root(activity)).any { it.contains("Save not confirmed") })
+        host.failSettingMutation = false
+        choose("English")
+        assertEquals(2, host.mutationArguments.size)
+        assertEquals(8L, host.mutationArguments.last().getLong("expectedRevision"))
+        assertEquals("English", host.preferences.getString("translationTargetLanguage"))
+    }
+    @Test fun translationSwipeCancelAndLongPressNeverDeleteUntilTheTrashIconIsTapped() {
+        host.settingsSupported = true; host.batchBPorts = true
+        val activity = start()
+        tapDock(activity, "Translate")
+        val page = all(root(activity)).filterIsInstance<NativeTranslationView>().single()
+        val row = all(page).single { it is android.widget.LinearLayout && it.tag == "日本語" }
+        val delete = all(page).single { it.contentDescription == "Delete 日本語" }
+        fun event(action: Int, x: Float) { row.dispatchTouchEvent(android.view.MotionEvent.obtain(0, 0, action, x, 20f, 0)) }
+        event(android.view.MotionEvent.ACTION_DOWN, 160f)
+        event(android.view.MotionEvent.ACTION_MOVE, 80f)
+        event(android.view.MotionEvent.ACTION_CANCEL, 80f)
+        assertEquals(View.INVISIBLE, delete.visibility)
+        assertTrue(host.mutationArguments.isEmpty())
+        row.performLongClick()
+        assertEquals(View.VISIBLE, delete.visibility)
+        assertFalse(page.hasModal)
+        assertTrue(all(page).any { it.tag == "日本語" })
+        delete.performClick(); settle()
+        assertFalse(all(page).any { it.tag == "日本語" })
+        assertTrue(host.mutationArguments.isEmpty()) // Removing a non-default is shortlist-only.
+    }
     @Test fun readOnlyTranslationTargetHasNoWriteAction() {
         host.settingsSupported = true; host.batchBPorts = true; host.translationWritable = false
         val activity = start()
         tapDock(activity, "Style"); tapDock(activity, "Translate")
-        val row = all(root(activity)).filterIsInstance<MainSettingsRow>().single { it.contentDescription == "English" }
+        val row = all(root(activity)).single { it is android.widget.LinearLayout && it.tag == "Default output language" }
         assertFalse(row.isClickable)
         assertTrue(texts(root(activity)).any { it.contains("read-only target") })
         assertTrue(host.mutationArguments.isEmpty())
@@ -1316,7 +1419,7 @@ class NativeMainActivityTest {
         tapSettingsRow(activity, "Translation")
         assertTrue(texts(root(activity)).contains("English"))
         assertEquals(View.GONE, dock(activity).visibility)
-        tapSettingsRow(activity, "Configure text model")
+        tapSettingsRow(activity, "Translation model")
         assertTrue(all(root(activity)).any { it is NativeSpeechSettingsView })
         activity.onBackPressedDispatcher.onBackPressed(); settle()
         assertTrue(texts(root(activity)).contains("Translation model"))

@@ -166,12 +166,22 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         dockScrim = NativeBottomChrome(this, theme)
         root.addView(dockScrim, FrameLayout.LayoutParams(-1, dp(108), Gravity.BOTTOM))
         dock = FloatingMainDock(this, DockLabels(t("概览", "Home"), t("历史", "History"), t("词典", "Words"),
-            t("设置", "Settings"), t("风格", "Style"), t("我的风格", "My styles"), t("风格市场", "Market"), t("翻译目标", "Translate")),
+            t("设置", "Settings"), t("风格", "Style"), t("我的风格", "My styles"), t("风格市场", "Market"), t("翻译", "Translate")),
             onDestination = { next -> navigate(next) },
             onStyleSection = { next -> navigate(MainDestination.STYLE, next) }, theme = theme)
         root.addView(dock, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
             marginStart = dp(16); marginEnd = dp(16); bottomMargin = dp(MainUiSpace.DOCK_BOTTOM_GAP)
         })
+        dock.onMenuChanged = { open ->
+            body.importantForAccessibility = if (open) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            body.animate().scaleX(if (open) 0.98f else 1f).scaleY(if (open) 0.98f else 1f).setDuration(240).start()
+            if (android.os.Build.VERSION.SDK_INT >= 31) body.setRenderEffect(if (open)
+                android.graphics.RenderEffect.createBlurEffect(dp(14f), dp(14f), android.graphics.Shader.TileMode.CLAMP) else null)
+        }
+        dock.onContextAction = { tab ->
+            if (tab == MainDestination.VOCABULARY) screen?.addVocabularyFromDock()
+            else styleImport.launch(arrayOf("application/zip", "application/octet-stream"))
+        }
         dock.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateClearance() }
         setContentView(root)
         syncStatusBarAppearance()
@@ -202,6 +212,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                 if (historyDeleting || historyDeleteDialog?.isShowing == true || styleDetailView?.busy == true) return
                 if (screen?.closeInstalledStyleDetail() == true) return
                 if (screen?.exitVocabularySelection() == true) return
+                if (screen?.closeTranslationMode() == true) return
                 if (screen?.closeSettingsSearch() == true) return
                 if (styleDetailId != null) { if (styleDetailView?.closeContent() != true) closeStyleDetail(); return }
                 if (detailId != null) { closeHistoryDetail(); return }
