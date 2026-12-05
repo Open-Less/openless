@@ -106,9 +106,7 @@ impl LinuxBackendBuilder {
             Arc::new(LinuxTaskSpawner::capture_current()?);
         config.platform_profile.capabilities.supports_local_asr = crate::local_asr::AVAILABLE;
         config.platform_profile.capabilities.supports_local_qwen3_mlx = false;
-        let usage_recorder = match openless_core::usage_ledger::UsageLedger::open(
-            config.data_dir.join("service-usage.json"),
-        ).and_then(|ledger| openless_core::usage_ledger::UsageRecorder::start_with_change_listener(
+        let usage_recorder = match openless_core::usage_ledger::UsageLedger::at_data_dir(&config.data_dir).and_then(|ledger| openless_core::usage_ledger::UsageRecorder::start_with_change_listener(
             Arc::new(ledger), on_usage_changed,
         )) {
             Ok(recorder) => Some(Arc::new(recorder)),
@@ -695,7 +693,7 @@ mod tests {
         assert!(recorder.snapshot().unwrap().0.is_empty());
         recorder.clear().unwrap();
         receive.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-        assert!(data_dir.join("service-usage.json").is_file());
+        assert!(openless_core::store::database_path(&data_dir).is_file());
         drop(builder);
         drop(recorder);
         std::fs::remove_dir_all(data_dir).unwrap();

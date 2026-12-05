@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::errors::{BackendError, BackendErrorCode};
-use crate::persistence::{atomic_write, persistence_error};
+use crate::persistence::{atomic_write, guarded_write, guarded_write_for_sync, persistence_error};
+use crate::store::{DocHandle, Scope};
 use crate::shared_types::UserPreferences;
 use crate::style_pack_archive::{
     cleanup_style_pack_asset_dir, persist_style_pack_icon, read_style_pack_archive,
@@ -21,7 +22,7 @@ use crate::style_packs::{
 use crate::types::PolishMode;
 
 pub struct StylePackStore {
-    path: Option<PathBuf>,
+    doc: Option<DocHandle>,
     asset_root: Option<PathBuf>,
     state: Mutex<Vec<StylePack>>,
 }
@@ -40,6 +41,7 @@ impl StylePackStore {
     pub fn at_data_dir(data_dir: impl AsRef<Path>) -> Result<Self, BackendError> {
         let data_dir = data_dir.as_ref();
         Self::at_paths_internal(
+            Scope::data_dir(data_dir.to_path_buf()),
             data_dir.join("style-packs.json"),
             data_dir.join("style-pack-assets"),
             None,
@@ -52,6 +54,7 @@ impl StylePackStore {
     ) -> Result<Self, BackendError> {
         let data_dir = data_dir.as_ref();
         Self::at_paths_internal(
+            Scope::data_dir(data_dir.to_path_buf()),
             data_dir.join("style-packs.json"),
             data_dir.join("style-pack-assets"),
             Some(preferences),
@@ -67,19 +70,22 @@ impl StylePackStore {
     }
 
     pub fn at_paths(path: PathBuf, asset_root: PathBuf) -> Result<Self, BackendError> {
-        Self::at_paths_internal(path, asset_root, None)
+        let scope = Scope::file(path.clone());
+        Self::at_paths_internal(scope, path, asset_root, None)
     }
 
     fn at_paths_internal(
+        scope: Scope,
         path: PathBuf,
         asset_root: PathBuf,
         preferences: Option<&UserPreferences>,
     ) -> Result<Self, BackendError> {
+        let doc = DocHandle::open(&scope, "style-packs.json");
         let operation_path = path.clone();
         if crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(&path) {
-            let packs = crate::persistence::read_lossless_rows(&path, &[])?;
+            let packs = doc.load_rows(&[], crate::store::style_pack_rows::load_all)?;
             return Ok(Self {
-                path: Some(path),
+                doc: Some(doc),
                 asset_root: Some(asset_root),
                 state: Mutex::new(packs),
             });
@@ -88,10 +94,11 @@ impl StylePackStore {
             &operation_path,
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
-                let mut packs: Vec<StylePack> = crate::persistence::read_lossless_rows(&path, &[])?;
+                let mut packs: Vec<StylePack> =
+                    doc.load_rows(&[], crate::store::style_pack_rows::load_all)?;
                 if crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(&path) {
                     return Ok(Self {
-                        path: Some(path),
+                        doc: Some(doc),
                         asset_root: Some(asset_root),
                         state: Mutex::new(packs),
                     });
@@ -105,10 +112,10 @@ impl StylePackStore {
                     reconcile_builtin_packs(&mut packs) | ensure_at_least_one_enabled(&mut packs);
                 sort_packs(&mut packs);
                 if changed {
-                    write_packs(&path, &packs)?;
+                    crate::store::automatic_mutation(|| write_packs(&doc, &packs))?;
                 }
                 Ok(Self {
-                    path: Some(path),
+                    doc: Some(doc),
                     asset_root: Some(asset_root),
                     state: Mutex::new(packs),
                 })
@@ -120,7 +127,7 @@ impl StylePackStore {
         let mut packs = builtin_style_packs();
         ensure_at_least_one_enabled(&mut packs);
         Self {
-            path: None,
+            doc: None,
             asset_root: None,
             state: Mutex::new(packs),
         }
@@ -134,26 +141,26 @@ impl StylePackStore {
         &self,
         permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
     ) -> Result<Vec<crate::cloud_sync_e2ee_documents::StylePackRecord>, BackendError> {
-        let path = self
-            .path
-            .as_deref()
+        let doc = self
+            .doc
+            .as_ref()
             .ok_or_else(|| persistence_error("style pack persistence unavailable"))?;
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(path, permit)?;
+        crate::cloud_sync_e2ee_store::gate::require_exclusive(doc.path(), permit)?;
         self.sync_snapshot_readonly()
     }
 
     pub(crate) fn sync_snapshot_readonly(
         &self,
     ) -> Result<Vec<crate::cloud_sync_e2ee_documents::StylePackRecord>, BackendError> {
-        let path = self
-            .path
-            .as_deref()
+        let doc = self
+            .doc
+            .as_ref()
             .ok_or_else(|| persistence_error("style pack persistence unavailable"))?;
         let mut state = self
             .state
             .lock()
             .map_err(|_| persistence_error("style pack state poisoned"))?;
-        let packs: Vec<StylePack> = crate::persistence::read_lossless_rows(path, &[])?;
+        let packs: Vec<StylePack> = doc.load_rows(&[], crate::store::style_pack_rows::load_all)?;
         *state = packs.clone();
         packs
             .iter()
@@ -188,10 +195,11 @@ impl StylePackStore {
         records: &[crate::cloud_sync_e2ee_documents::StylePackRecord],
         permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
     ) -> Result<(), BackendError> {
-        let path = self
-            .path
-            .as_deref()
+        let doc = self
+            .doc
+            .as_ref()
             .ok_or_else(|| persistence_error("style pack persistence unavailable"))?;
+        let path = doc.path();
         let asset_root = self
             .asset_root
             .as_deref()
@@ -246,9 +254,9 @@ impl StylePackStore {
             }
             restored.push(pack);
         }
-        let bytes = serde_json::to_vec_pretty(&restored)
-            .map_err(|_| persistence_error("encode restored styles"))?;
-        if let Err(error) = crate::persistence::atomic_write_for_sync(path, &bytes, permit) {
+        if let Err(error) = guarded_write_for_sync(path, permit, || {
+            doc.store(|tx| crate::store::style_pack_rows::replace_all(tx, &restored))
+        }) {
             if error.code == BackendErrorCode::OutcomeUnknown {
                 created.0.clear();
             }
@@ -259,12 +267,30 @@ impl StylePackStore {
         Ok(())
     }
 
+    /// Whole-document replacement used by the legacy coordinated restore, which
+    /// already holds every participating store lock.
+    pub(crate) fn replace_all_coordinated(
+        &self,
+        packs: &[StylePack],
+    ) -> Result<(), BackendError> {
+        let Some(doc) = &self.doc else {
+            return Ok(());
+        };
+        // The caller already holds the state lock and owns the generation bump.
+        let result = doc.store(|tx| crate::store::style_pack_rows::replace_all(tx, packs));
+        if result.is_ok() {
+            crate::cloud_sync_e2ee_store::gate::note_successful_write(doc.path());
+        }
+        result
+    }
+
     pub(crate) fn cloud_sync_access(
         &self,
     ) -> Result<(std::sync::MutexGuard<'_, Vec<StylePack>>, &Path, &Path), BackendError> {
         let path = self
-            .path
-            .as_deref()
+            .doc
+            .as_ref()
+            .map(DocHandle::path)
             .ok_or_else(|| persistence_error("style pack store has no persistent path"))?;
         let assets = self
             .asset_root
@@ -337,7 +363,7 @@ impl StylePackStore {
 
     pub fn create(&self, mut pack: StylePack) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let mut live = self.lock_for_mutation()?;
@@ -368,7 +394,7 @@ impl StylePackStore {
 
     pub fn update(&self, incoming: StylePack) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let mut live = self.lock_for_mutation()?;
@@ -400,7 +426,7 @@ impl StylePackStore {
     /// Saves or clears a style pack's PNG icon (max 64 KiB).
     pub fn update_icon(&self, id: &str, png: Option<&[u8]>) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 if id.is_empty()
@@ -542,7 +568,7 @@ impl StylePackStore {
         origin_author_login: Option<String>,
     ) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let mut live = self.lock_for_mutation()?;
@@ -564,7 +590,7 @@ impl StylePackStore {
 
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let mut live = self.lock_for_mutation()?;
@@ -586,7 +612,7 @@ impl StylePackStore {
 
     pub fn reset_builtin(&self, id: &str) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let mut live = self.lock_for_mutation()?;
@@ -624,7 +650,7 @@ impl StylePackStore {
 
     pub fn remove_imported(&self, id: &str) -> Result<(), BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let mut live = self.lock_for_mutation()?;
@@ -653,7 +679,7 @@ impl StylePackStore {
 
     pub fn import_from_zip(&self, path: &Path) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let parsed = read_style_pack_archive(path).map_err(archive_error)?;
@@ -664,7 +690,7 @@ impl StylePackStore {
 
     pub fn import_from_zip_bytes(&self, bytes: &[u8]) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let parsed = read_style_pack_archive_bytes(bytes).map_err(archive_error)?;
@@ -681,7 +707,7 @@ impl StylePackStore {
         origin_author_login: Option<String>,
     ) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let mut parsed = read_style_pack_archive_bytes(bytes).map_err(archive_error)?;
@@ -830,17 +856,18 @@ impl StylePackStore {
 
     fn lock_for_mutation(&self) -> Result<std::sync::MutexGuard<'_, Vec<StylePack>>, BackendError> {
         let mut state = self.lock()?;
-        if let Some(path) = &self.path {
-            if path.exists() {
-                *state = crate::persistence::read_lossless_rows(path, &[])?;
+        if let Some(doc) = &self.doc {
+            let rows = doc.load_rows(&[], crate::store::style_pack_rows::load_all)?;
+            if !rows.is_empty() {
+                *state = rows;
             }
         }
         Ok(state)
     }
 
     fn persist_locked(&self, packs: &[StylePack]) -> Result<(), BackendError> {
-        match &self.path {
-            Some(path) => write_packs(path, packs),
+        match &self.doc {
+            Some(doc) => write_packs(doc, packs),
             None => Ok(()),
         }
     }
@@ -930,10 +957,11 @@ pub fn migrate_style_packs_from_preferences(
     changed
 }
 
-fn write_packs(path: &Path, packs: &[StylePack]) -> Result<(), BackendError> {
-    let bytes =
-        serde_json::to_vec_pretty(packs).map_err(|_| persistence_error("encode style packs"))?;
-    atomic_write(path, &bytes)
+fn write_packs(doc: &DocHandle, packs: &[StylePack]) -> Result<(), BackendError> {
+    guarded_write(doc.path(), || {
+        doc.store(|tx| crate::store::style_pack_rows::replace_all(tx, packs))?;
+        Ok(true)
+    })
 }
 
 fn reconcile_builtin_packs(packs: &mut Vec<StylePack>) -> bool {

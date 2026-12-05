@@ -71,7 +71,7 @@ fn explicit_profile_controls_configuration_and_runtime_defaults_on_any_build_mac
         saved.windows_sendinput_newline_mode =
             openless_core::shared_types::WindowsSendInputNewlineMode::ShiftEnter;
         store.set(saved.clone()).unwrap();
-        let wire = std::fs::read(&path).unwrap();
+        let wire = openless_core::store::file_document_bytes(&path, "preferences.json").unwrap();
         let reopened = PreferencesStore::open(&path, &profile).unwrap();
         let restored = reopened.get();
         assert_eq!(restored.active_asr_provider, saved.active_asr_provider);
@@ -106,7 +106,11 @@ fn activity_file_policy_is_injected_including_windows_legacy_bucket_isolation() 
         activity
             .bump_app("2026-01-01", Some("fixture app"))
             .unwrap();
-        assert!(directory.0.join(&profile.activity_apps_file).is_file());
+        assert!(openless_core::store::document_json(
+            &directory.0,
+            &profile.activity_apps_file
+        )
+        .is_some());
         assert_eq!(
             activity.app_counts("2026").unwrap(),
             vec![("fixture app".into(), 1)]

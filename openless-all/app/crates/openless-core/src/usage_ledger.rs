@@ -1,10 +1,10 @@
 //! Local service-use metadata. Content, credentials and inferred prices are never stored.
 
 use crate::errors::BackendError;
-use crate::persistence::{atomic_write, persistence_error};
+use crate::persistence::persistence_error;
+use crate::store::{DocHandle, Scope};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -13,7 +13,7 @@ use std::sync::{
 use uuid::Uuid;
 
 mod retention;
-use retention::{merge_retained_records, retention_key, EMPTY_DOCUMENT, MAX_BYTES, MAX_RECORDS};
+use retention::{merge_retained_records, retention_key, EMPTY_DOCUMENT, MAX_RECORDS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -221,7 +221,7 @@ pub fn sanitized_identifier(value: &str) -> Option<String> {
 }
 
 impl UsageRecord {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         !self.id.is_nil()
             && self.occurred_at_ms > 0
             && self.provider.as_deref().is_none_or(identifier_valid)
@@ -232,15 +232,8 @@ impl UsageRecord {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct UsageDocument {
-    version: u32,
-    records: Vec<UsageRecord>,
-}
-
 pub struct UsageLedger {
-    path: PathBuf,
+    doc: DocHandle,
     records: Mutex<Option<Vec<UsageRecord>>>,
     generation: AtomicU64,
 }
@@ -359,43 +352,41 @@ impl UsageRecorder {
 }
 
 impl UsageLedger {
+    /// Forces the ledger back to an empty document, which is the only way to
+    /// discard a payload written by a newer schema.
     pub fn reset(path: PathBuf) -> Result<Self, BackendError> {
-        atomic_write(&path, EMPTY_DOCUMENT)?;
-        Self::open(path)
+        let scope = Scope::file(path);
+        let doc = DocHandle::open(&scope, "service-usage.json");
+        if doc.is_legacy_fallback() {
+            std::fs::write(doc.path(), EMPTY_DOCUMENT)
+                .map_err(|_| persistence_error("reset service usage"))?;
+        } else {
+            doc.store(|tx| crate::store::usage_rows::clear(tx))?;
+        }
+        Self::at_scope(scope)
+    }
+
+    /// Ledger owned by a data directory (production entry point).
+    pub fn at_data_dir(data_dir: impl AsRef<std::path::Path>) -> Result<Self, BackendError> {
+        Self::at_scope(Scope::data_dir(data_dir.as_ref().to_path_buf()))
     }
 
     pub fn open(path: PathBuf) -> Result<Self, BackendError> {
-        let mut records = Vec::new();
-        match std::fs::File::open(&path) {
-            Ok(file) => {
-                let mut bytes = Vec::new();
-                file.take(MAX_BYTES as u64 + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| persistence_error("read service usage"))?;
-                if bytes.len() > MAX_BYTES {
-                    return Err(persistence_error("service usage too large"));
-                }
-                let document: UsageDocument = serde_json::from_slice(&bytes)
-                    .map_err(|_| persistence_error("decode service usage"))?;
-                if document.version != 1 || document.records.len() > MAX_RECORDS {
-                    return Err(persistence_error("invalid service usage"));
-                }
-                let mut ids = HashSet::new();
-                if document
-                    .records
-                    .iter()
-                    .any(|record| !record.valid() || !ids.insert(record.id))
-                {
-                    return Err(persistence_error("invalid service usage record"));
-                }
-                records = document.records;
-                records.sort_unstable_by_key(retention_key);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(persistence_error("read service usage")),
+        Self::at_scope(Scope::file(path))
+    }
+
+    fn at_scope(scope: Scope) -> Result<Self, BackendError> {
+        let doc = DocHandle::open(&scope, "service-usage.json");
+        let mut records = doc.load_rows(&[], crate::store::usage_rows::load_all)?;
+        if records.len() > MAX_RECORDS {
+            return Err(persistence_error("invalid service usage"));
         }
+        if records.iter().any(|record| !record.valid()) {
+            return Err(persistence_error("invalid service usage record"));
+        }
+        records.sort_unstable_by_key(retention_key);
         Ok(Self {
-            path,
+            doc,
             records: Mutex::new(Some(records)),
             generation: AtomicU64::new(0),
         })
@@ -428,10 +419,22 @@ impl UsageLedger {
         let current = state
             .as_ref()
             .ok_or_else(|| persistence_error("service usage needs reload"))?;
+        let current_ids: HashSet<Uuid> = current.iter().map(|record| record.id).collect();
         let Some(update) = merge_retained_records(current, records)? else {
             return Ok(false);
         };
-        if let Err(error) = atomic_write(&self.path, &update.encoded) {
+        let next_ids: HashSet<Uuid> = update.records.iter().map(|record| record.id).collect();
+        let added: Vec<UsageRecord> = update
+            .records
+            .iter()
+            .filter(|record| !current_ids.contains(&record.id))
+            .cloned()
+            .collect();
+        let removed: Vec<Uuid> = current_ids.difference(&next_ids).copied().collect();
+        if let Err(error) = self
+            .doc
+            .store(|tx| crate::store::usage_rows::apply_delta(tx, &added, &removed))
+        {
             *state = None;
             return Err(error);
         }
@@ -456,7 +459,7 @@ impl UsageLedger {
         if state.is_none() {
             return Err(persistence_error("service usage needs reload"));
         }
-        if let Err(error) = atomic_write(&self.path, EMPTY_DOCUMENT) {
+        if let Err(error) = self.doc.store(|tx| crate::store::usage_rows::clear(tx)) {
             *state = None;
             return Err(error);
         }
@@ -467,6 +470,7 @@ impl UsageLedger {
 
 #[cfg(test)]
 mod tests {
+    use super::retention::MAX_BYTES;
     use super::*;
 
     fn record() -> UsageRecord {
@@ -492,6 +496,11 @@ mod tests {
         }
     }
 
+    /// Canonical payload snapshot, used instead of the former JSON file bytes.
+    fn snapshot(ledger: &UsageLedger) -> Vec<u8> {
+        serde_json::to_vec(&ledger.list().unwrap()).unwrap()
+    }
+
     #[test]
     fn persists_reported_quantities_and_deduplicates_without_text() {
         let dir = std::env::temp_dir().join(format!("openless-usage-{}", Uuid::new_v4()));
@@ -500,7 +509,7 @@ mod tests {
         let event = record();
         assert!(ledger.append(ledger.generation(), event.clone()).unwrap());
         assert!(!ledger.append(ledger.generation(), event.clone()).unwrap());
-        let content = std::fs::read_to_string(&path).unwrap();
+        let content = String::from_utf8(snapshot(&ledger)).unwrap();
         assert!(!content.contains("transcript"));
         assert!(!content.contains("apiKey"));
         drop(ledger);
@@ -540,12 +549,12 @@ mod tests {
         assert!(merge(&a, &b));
         assert!(merge(&b, &a));
         assert_eq!((total(&a), total(&b)), (17, 17));
-        let persisted = std::fs::read(&a_path).unwrap();
+        let persisted = snapshot(&a);
         drop(a);
         let a = UsageLedger::open(a_path.clone()).unwrap();
         assert!(!merge(&a, &b));
         assert!(!merge(&b, &a));
-        assert_eq!(std::fs::read(&a_path).unwrap(), persisted);
+        assert_eq!(snapshot(&a), persisted);
         assert_eq!((total(&a), total(&b)), (17, 17));
 
         assert!(a.append(a.generation(), usage(4)).unwrap());
@@ -555,10 +564,7 @@ mod tests {
         assert!(merge(&a, &b));
         assert!(!merge(&a, &b));
         assert_eq!((total(&a), total(&b)), (23, 23));
-        assert_eq!(
-            std::fs::read(a_path).unwrap(),
-            std::fs::read(b_path).unwrap()
-        );
+        assert_eq!(snapshot(&a), snapshot(&b));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -571,7 +577,7 @@ mod tests {
         assert!(ledger
             .append(ledger.generation(), original.clone())
             .unwrap());
-        let before = std::fs::read(&path).unwrap();
+        let before = snapshot(&ledger);
         let conflict = UsageRecord {
             input_tokens: Some(1),
             ..original.clone()
@@ -580,7 +586,7 @@ mod tests {
             .merge_records(ledger.generation(), [record(), conflict])
             .is_err());
         assert_eq!(ledger.list().unwrap(), vec![original]);
-        assert_eq!(std::fs::read(path).unwrap(), before);
+        assert_eq!(snapshot(&ledger), before);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -610,9 +616,9 @@ mod tests {
         assert!(b
             .merge_records(b.generation(), records.into_iter().rev())
             .unwrap());
-        let bytes = std::fs::read(&a_path).unwrap();
+        let bytes = snapshot(&a);
         assert!(bytes.len() <= MAX_BYTES);
-        assert_eq!(std::fs::read(b_path).unwrap(), bytes);
+        assert_eq!(snapshot(&b), bytes);
         drop(a);
         let a = UsageLedger::open(a_path).unwrap();
         let saved = a.list().unwrap();
@@ -633,6 +639,7 @@ mod tests {
     #[test]
     fn clear_invalidates_old_writers_and_unknown_files_are_preserved() {
         let dir = std::env::temp_dir().join(format!("openless-usage-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("usage.json");
         let ledger = UsageLedger::open(path.clone()).unwrap();
         let generation = ledger.generation();
@@ -641,6 +648,12 @@ mod tests {
         assert!(!ledger.append(generation, record()).unwrap());
         assert!(ledger.list().unwrap().is_empty());
         drop(ledger);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // A document written by a newer schema is never migrated silently.
+        let dir = std::env::temp_dir().join(format!("openless-usage-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("usage.json");
         let unknown = br#"{"version":2,"records":[],"newField":true}"#;
         std::fs::write(&path, unknown).unwrap();
         assert!(UsageLedger::open(path.clone()).is_err());

@@ -1801,10 +1801,7 @@ impl BackendRepositories {
         data_dir: &std::path::Path,
         profile: &crate::PlatformProfile,
     ) -> Result<Self, BackendError> {
-        let preferences = Arc::new(PreferencesStore::open_with_profile(
-            data_dir.join("preferences.json"),
-            profile,
-        )?);
+        let preferences = Arc::new(PreferencesStore::at_data_dir_with_profile(data_dir, profile)?);
         let style_packs = Arc::new(
             StylePackStore::at_data_dir_with_preferences(data_dir, &preferences.get())
                 .unwrap_or_else(|_| StylePackStore::in_memory()),
@@ -1823,9 +1820,8 @@ impl BackendRepositories {
                 ActivityStore::at_data_dir_with_apps_file(data_dir, &profile.activity_apps_file)
                     .unwrap_or_else(|_| ActivityStore::in_memory(profile)),
             ),
-            expression_profile: crate::expression_observation::open_shared_expression_profile(
-                data_dir.join("expression-profile.json"),
-            ),
+            expression_profile:
+                crate::expression_observation::open_shared_expression_profile_at_data_dir(data_dir),
             vocabulary: Arc::new(DictionaryStore::at_data_dir(data_dir)),
             correction_rules: Arc::new(CorrectionRuleStore::at_data_dir(data_dir)),
             style_packs,
@@ -8732,9 +8728,10 @@ impl OpenLessBackend {
                 return Ok(());
             }
         }
-        let store = crate::expression_observation::ExpressionProfileStore::reset(
-            self.config.data_dir.join("expression-profile.json"),
-        )?;
+        let store =
+            crate::expression_observation::ExpressionProfileStore::reset_at_data_dir(
+                &self.config.data_dir,
+            )?;
         *profile = Some(Arc::new(store));
         Ok(())
     }
@@ -12033,11 +12030,17 @@ mod tests {
             assert!(!path.exists());
         }
         assert!(sink.publish(edit.clone()));
-        let saved = std::fs::read_to_string(&path).unwrap();
+        let saved =
+            crate::store::debug_file_document_bytes(&path, "expression-profile.json")
+                .expect("expression payload");
+        let saved = String::from_utf8(saved).unwrap();
         assert!(!saved.contains("今天"));
         generation.fetch_add(1, Ordering::AcqRel);
         assert!(!sink.publish(edit));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        assert_eq!(
+            crate::store::debug_file_document_text(&path, "expression-profile.json").unwrap(),
+            saved
+        );
     }
 
     #[tokio::test]
@@ -12195,7 +12198,11 @@ mod tests {
         )
         .unwrap();
         assert!(backend.expression_profile_directions().is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), b"unknown profile");
+        assert_eq!(
+            crate::store::debug_document_bytes(directory.path(), "expression-profile.json")
+                .as_deref(),
+            Some(&b"unknown profile"[..])
+        );
         backend.clear_expression_profile().unwrap();
         assert!(backend.expression_profile_directions().unwrap().is_empty());
     }
@@ -15357,7 +15364,10 @@ mod tests {
             events.try_recv().unwrap().kind,
             BackendEventKind::PreferencesChanged(PreferencesChange { revision: 1 })
         );
-        assert!(data_dir.join("preferences.json").is_file());
+        assert!(
+            crate::store::debug_document_bytes(&data_dir, "preferences.json").is_some(),
+            "preferences are persisted in the store"
+        );
 
         let _ = std::fs::remove_dir_all(data_dir);
     }
@@ -16875,8 +16885,9 @@ mod tests {
             after: "然后再讨论".into(),
         };
         observation.publish(0, edit.clone());
-        let path = data_dir.path().join("expression-profile.json");
-        let saved = std::fs::read_to_string(&path).unwrap();
+        let saved = crate::store::debug_document_bytes(data_dir.path(), "expression-profile.json")
+            .expect("expression payload");
+        let saved = String::from_utf8(saved).unwrap();
         assert!(!saved.contains(text));
         assert!(backend.pending_corrections().is_empty());
         let mut prefs = backend.get_preferences();
@@ -16889,7 +16900,11 @@ mod tests {
             )
             .unwrap();
         observation.publish(0, edit);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        assert_eq!(
+            crate::store::debug_document_bytes(data_dir.path(), "expression-profile.json")
+                .expect("expression payload"),
+            saved.into_bytes()
+        );
         backend.shutdown().await.unwrap();
     }
 
@@ -17314,8 +17329,7 @@ mod tests {
             .await
             .unwrap();
         let file = backend.preferences.persistence_path().to_path_buf();
-        std::fs::remove_file(&file).unwrap();
-        std::fs::create_dir(&file).unwrap();
+        crate::store::fail_next_write(&file, false);
         assert!(backend
             .select_dictation_translation_target(session, "日本語".into())
             .is_err());
@@ -17330,7 +17344,6 @@ mod tests {
             backend.get_preferences().translation_target_language,
             "English"
         );
-        std::fs::remove_dir(&file).unwrap();
         backend.cancel_dictation(Some(session)).await.unwrap();
         backend.shutdown().await.unwrap();
     }
@@ -23668,7 +23681,11 @@ mod tests {
         assert!(retry.expression_recorded);
         let another = backend.begin_history_learning(&entry.id).unwrap();
         assert!(!backend.submit_history_learning(&another.token, corrected.into(), false, true).unwrap().expression_recorded);
-        let stored = std::fs::read_to_string(backend.config.data_dir.join("expression-profile.json")).unwrap();
+        let stored = String::from_utf8(
+            crate::store::debug_document_bytes(&backend.config.data_dir, "expression-profile.json")
+                .unwrap(),
+        )
+        .unwrap();
         assert!(!stored.contains(original));
         assert!(!stored.contains("今天"));
         let document: serde_json::Value = serde_json::from_str(&stored).unwrap();

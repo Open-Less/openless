@@ -8,6 +8,7 @@ use zip::write::SimpleFileOptions;
 
 use super::{migrate_style_packs_from_preferences, sync_style_pack_preferences, StylePackStore};
 use crate::shared_types::UserPreferences;
+use crate::store::{DocHandle, Scope};
 use crate::style_pack_archive::{
     MAX_ENTRY_UNCOMPRESSED_BYTES, MAX_EXAMPLES_BYTES, MAX_ICON_BYTES, MAX_MANIFEST_BYTES,
     MAX_PROMPT_BYTES, MAX_TOTAL_UNCOMPRESSED_BYTES, STYLE_PACK_ARCHIVE_MAX_COMPRESSED_BYTES,
@@ -52,7 +53,10 @@ fn test_store(root: &Path, packs: Vec<StylePack>) -> StylePackStore {
     let asset_root = root.join("assets");
     fs::create_dir_all(&asset_root).expect("create asset root");
     StylePackStore {
-        path: Some(root.join("style-packs.json")),
+        doc: Some(DocHandle::open(
+            &Scope::file(root.join("style-packs.json")),
+            "style-packs.json",
+        )),
         asset_root: Some(asset_root),
         state: Mutex::new(packs),
     }
@@ -443,9 +447,14 @@ fn import_rolls_back_icon_and_state_when_store_persistence_fails() {
     let zip_path = root.path().join("valid.zip");
     valid_archive(&zip_path, Some(VALID_PNG_1X1));
     let mut store = test_store(root.path(), Vec::new());
-    let invalid_store_path = root.path().join("store-target-is-a-directory");
-    fs::create_dir_all(&invalid_store_path).expect("create invalid store target");
-    store.path = Some(invalid_store_path);
+    // A directory where the database file must be makes every write fail.
+    let invalid_store_path = root.path().join("blocked-store");
+    fs::create_dir_all(invalid_store_path.join("style-packs.json.sqlite3"))
+        .expect("create invalid store target");
+    store.doc = Some(DocHandle::open(
+        &Scope::file(invalid_store_path.join("style-packs.json")),
+        "style-packs.json",
+    ));
 
     let error = store
         .import_from_zip(&zip_path)
@@ -752,9 +761,12 @@ fn offline_install_and_legacy_preferences_upgrade_once_without_changing_choice()
     assert_eq!(packs.len(), 5);
     assert_eq!(packs.iter().find(|pack| pack.id == "builtin.structured").unwrap().version, "4.0.0");
     assert!(!super::reconcile_builtin_packs(&mut packs));
-    let bytes = fs::read(root.path().join("style-packs.json")).unwrap();
+    let before = crate::store::document_fingerprint(root.path(), "style-packs.json");
     StylePackStore::at_data_dir_with_preferences(root.path(), &prefs).unwrap();
-    assert_eq!(fs::read(root.path().join("style-packs.json")).unwrap(), bytes);
+    assert_eq!(
+        crate::store::document_fingerprint(root.path(), "style-packs.json"),
+        before
+    );
     sync_style_pack_preferences(&mut prefs, &packs);
     assert_eq!(prefs.active_style_pack_id, "builtin.structured");
     let mut original = crate::style_packs::original_intent_pack();
@@ -903,11 +915,11 @@ fn intent_repair_upgrades_known_releases_and_keeps_local_identity() {
                 sync_style_pack_preferences(&mut prefs, &selectable);
                 assert_eq!(prefs.active_style_pack_id, pack.id);
                 assert_eq!(prefs.selection_polish_style_pack_id, pack.id);
-                let bytes = fs::read(root.path().join("style-packs.json")).unwrap();
+                let before = crate::store::document_fingerprint(root.path(), "style-packs.json");
                 StylePackStore::at_data_dir_with_preferences(root.path(), &prefs).unwrap();
                 assert_eq!(
-                    fs::read(root.path().join("style-packs.json")).unwrap(),
-                    bytes
+                    crate::store::document_fingerprint(root.path(), "style-packs.json"),
+                    before
                 );
                 let mut snapshot = vec![release.clone()];
                 snapshot[0].id = pack.id.clone();
@@ -996,9 +1008,12 @@ fn shared_intent_installs_for_independent_stores_and_keeps_one_final_revision_ta
         let root = TestDir::new("shared-intent-new-user");
         let store = StylePackStore::at_data_dir(root.path()).unwrap();
         assert_eq!(store.get(&expected.id).unwrap(), expected);
-        let before = fs::read(root.path().join("style-packs.json")).unwrap();
+        let before = crate::store::document_fingerprint(root.path(), "style-packs.json");
         StylePackStore::at_data_dir(root.path()).unwrap();
-        assert_eq!(fs::read(root.path().join("style-packs.json")).unwrap(), before);
+        assert_eq!(
+            crate::store::document_fingerprint(root.path(), "style-packs.json"),
+            before
+        );
     }
 }
 
@@ -1018,7 +1033,12 @@ fn shared_intent_upgrades_all_proven_duplicates_without_remapping_bindings_or_ed
     fs::write(root.path().join("style-packs.json"), serde_json::to_vec(&source).unwrap()).unwrap();
     let routing = serde_json::json!({"categories":{"coding": alias.id}, "apps":{}});
     let routing_bytes = serde_json::to_vec(&routing).unwrap();
-    fs::write(root.path().join("app-style-routing.json"), &routing_bytes).unwrap();
+    crate::store::debug_write_document(
+        root.path(),
+        "app-style-routing.json",
+        &routing_bytes,
+    )
+    .unwrap();
     let mut prefs = UserPreferences {
         active_style_pack_id: alias.id.clone(),
         selection_polish_style_pack_id: canonical.id.clone(),
@@ -1038,8 +1058,14 @@ fn shared_intent_upgrades_all_proven_duplicates_without_remapping_bindings_or_ed
     sync_style_pack_preferences(&mut prefs, &packs);
     assert_eq!(prefs.active_style_pack_id, alias.id);
     assert_eq!(prefs.selection_polish_style_pack_id, canonical.id);
-    assert_eq!(fs::read(root.path().join("app-style-routing.json")).unwrap(), routing_bytes);
-    let before = fs::read(root.path().join("style-packs.json")).unwrap();
+    assert_eq!(
+        crate::store::debug_document_bytes(root.path(), "app-style-routing.json"),
+        Some(routing_bytes.clone())
+    );
+    let before = crate::store::document_fingerprint(root.path(), "style-packs.json");
     StylePackStore::at_data_dir_with_preferences(root.path(), &prefs).unwrap();
-    assert_eq!(fs::read(root.path().join("style-packs.json")).unwrap(), before);
+    assert_eq!(
+        crate::store::document_fingerprint(root.path(), "style-packs.json"),
+        before
+    );
 }

@@ -1,7 +1,7 @@
 //! Device-local style assignments and the applications seen in successful dictation.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crate::app_catalog::{AppCatalog, AppCatalogStore};
@@ -9,7 +9,7 @@ use crate::app_catalog::{AppCatalog, AppCatalogStore};
 use serde::{Deserialize, Serialize};
 
 use crate::errors::{BackendError, BackendErrorCode};
-use crate::persistence::{atomic_write, persistence_error, read_or_default};
+use crate::store::{DocHandle, Scope};
 
 pub type AppCategory = String;
 
@@ -161,7 +161,7 @@ pub(crate) fn input_scene_prefix(
 
 pub(crate) struct AppStyleStore {
     pub(crate) catalog: Arc<AppCatalogStore>,
-    path: PathBuf,
+    doc: DocHandle,
     state: Mutex<Result<RoutingState, BackendError>>,
 }
 
@@ -184,15 +184,19 @@ impl AppStyleStore {
         base_url: Option<reqwest::Url>,
         enrich_linux: bool,
     ) -> Self {
-        let path = data_dir.join("app-style-routing.json");
+        let doc = DocHandle::open(
+            &Scope::data_dir(data_dir.to_path_buf()),
+            "app-style-routing.json",
+        );
+        let state = doc.load_object::<RoutingState>();
         Self {
             catalog: Arc::new(AppCatalogStore::open_with_linux_enrichment(
                 data_dir,
                 base_url,
                 enrich_linux,
             )),
-            state: Mutex::new(read_or_default(&path)),
-            path,
+            state: Mutex::new(state),
+            doc,
         }
     }
 
@@ -208,7 +212,7 @@ impl AppStyleStore {
     fn in_memory_with_linux_enrichment(enrich_linux: bool) -> Self {
         Self {
             catalog: Arc::new(AppCatalogStore::in_memory_with_linux_enrichment(enrich_linux)),
-            path: PathBuf::new(),
+            doc: DocHandle::memory("app-style-routing.json"),
             state: Mutex::new(Ok(RoutingState::default())),
         }
     }
@@ -377,12 +381,10 @@ impl AppStyleStore {
         let mut state = self.state.lock().unwrap();
         let mut next = state.as_ref().map_err(Clone::clone)?.clone();
         if change(&mut next)? {
-            if !self.path.as_os_str().is_empty() {
-                let bytes = serde_json::to_vec(&next)
-                    .map_err(|_| persistence_error("encode app style routing"))?;
-                if let Err(error) = atomic_write(&self.path, &bytes) {
+            if self.doc.is_persistent() {
+                if let Err(error) = self.doc.write_object(&next) {
                     if error.code == BackendErrorCode::OutcomeUnknown {
-                        *state = read_or_default(&self.path);
+                        *state = self.doc.load_object::<RoutingState>();
                     }
                     return Err(error);
                 }

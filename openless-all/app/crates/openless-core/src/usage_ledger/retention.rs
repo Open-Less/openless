@@ -15,7 +15,6 @@ pub(super) const EMPTY_DOCUMENT: &[u8] = br#"{"version":1,"records":[]}"#;
 
 pub(super) struct RetainedUpdate {
     pub(super) records: Vec<UsageRecord>,
-    pub(super) encoded: Vec<u8>,
 }
 
 pub(super) fn merge_retained_records(
@@ -47,14 +46,11 @@ pub(super) fn merge_retained_records(
         return Ok(None);
     }
     let mut next: Vec<_> = joined.into_values().collect();
-    let bytes = encode_retained_records(&mut next)?;
+    encode_retained_records(&mut next)?;
     if next.as_slice() == current {
         return Ok(None);
     }
-    Ok(Some(RetainedUpdate {
-        records: next,
-        encoded: bytes,
-    }))
+    Ok(Some(RetainedUpdate { records: next }))
 }
 
 pub(super) fn retention_key(record: &UsageRecord) -> (i64, Uuid) {

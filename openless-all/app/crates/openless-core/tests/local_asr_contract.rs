@@ -520,8 +520,8 @@ fn local_asr_backend_with_config(
     ));
     std::fs::create_dir_all(&data_dir).unwrap();
     if let Some(active_provider) = active_provider {
-        let preferences = PreferencesStore::open(
-            data_dir.join("preferences.json"),
+        let preferences = PreferencesStore::at_data_dir_with_profile(
+            &data_dir,
             &openless_core::PlatformProfile::portable(),
         )
         .unwrap();
@@ -588,8 +588,8 @@ async fn opening_a_backend_uses_one_profile_for_capabilities_activity_and_asr_st
             .activity
             .bump_app("2025-06-01", Some("Editor"))
             .unwrap();
-        let saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(dir.join(filename)).unwrap()).unwrap();
+        let saved =
+            openless_core::store::document_json(&dir, filename).expect("activity apps document");
         assert_eq!(saved["2025-06-01"]["Editor"], 1);
         let reopened =
             BackendRepositories::open_with_profile(&dir, backend.platform_profile()).unwrap();
@@ -1971,8 +1971,8 @@ fn backend_startup_migrates_default_and_current_model_roots() {
         std::fs::write(legacy.join("config.json"), b"{}").unwrap();
         std::fs::write(legacy.join(".ready"), b"ready").unwrap();
     }
-    let preferences = PreferencesStore::open(
-        data_dir.join("preferences.json"),
+    let preferences = PreferencesStore::at_data_dir_with_profile(
+        &data_dir,
         &openless_core::PlatformProfile::portable(),
     )
     .unwrap();

@@ -179,7 +179,7 @@ impl Device {
         }
     }
 
-    fn documents(&self) -> Vec<Option<Vec<u8>>> {
+    fn documents(&self) -> Vec<Option<String>> {
         [
             "preferences.json",
             "dictionary.json",
@@ -187,7 +187,7 @@ impl Device {
             "style-packs.json",
         ]
         .iter()
-        .map(|name| std::fs::read(self.root.join(name)).ok())
+        .map(|name| openless_core::store::document_fingerprint(&self.root, name))
         .collect()
     }
 }
@@ -505,10 +505,7 @@ async fn invalid_remote_data_and_write_preparation_failure_preserve_local_state(
     assert_eq!(device.documents(), before);
     server.state.lock().unwrap().payload = good;
     let path = device.root.join("preferences.json");
-    if path.exists() {
-        std::fs::remove_file(&path).unwrap();
-    }
-    std::fs::create_dir(&path).unwrap();
+    openless_core::store::fail_next_store_write(&path, false);
     let memory_before = serde_json::to_value(device.backend.get_preferences()).unwrap();
     let failing_before = device.documents();
     assert_eq!(

@@ -1,7 +1,7 @@
 //! Application recognition data fetched from the public catalog API.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::app_style_routing::InputApp;
 use crate::errors::{BackendError, BackendErrorCode};
 mod linux;
-use crate::persistence::{atomic_write, read_or_default};
+use crate::store::{DocHandle, Scope};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -122,7 +122,7 @@ impl AppCatalog {
 }
 
 pub(crate) struct AppCatalogStore {
-    path: Option<PathBuf>,
+    doc: Option<DocHandle>,
     base_url: Option<reqwest::Url>,
     enrich_linux: bool,
     current: RwLock<AppCatalog>,
@@ -140,13 +140,17 @@ impl AppCatalogStore {
         base_url: Option<reqwest::Url>,
         enrich_linux: bool,
     ) -> Self {
-        let path = data_dir.join("input-app-catalog-cache.json");
-        let catalog = read_or_default::<AppCatalog>(&path)
+        let doc = DocHandle::open(
+            &Scope::data_dir(data_dir.to_path_buf()),
+            "input-app-catalog-cache.json",
+        );
+        let catalog = doc
+            .load_object::<AppCatalog>()
             .ok()
             .filter(|catalog| catalog.validate().is_ok())
             .unwrap_or_default();
         Self {
-            path: Some(path),
+            doc: Some(doc),
             base_url,
             enrich_linux,
             current: RwLock::new(catalog),
@@ -156,7 +160,7 @@ impl AppCatalogStore {
 
     pub(crate) fn in_memory_with_linux_enrichment(enrich_linux: bool) -> Self {
         Self {
-            path: None,
+            doc: None,
             base_url: None,
             enrich_linux,
             current: RwLock::new(AppCatalog::default()),
@@ -192,10 +196,8 @@ impl AppCatalogStore {
             .await
             .map_err(|_| catalog_error("invalid application catalog response"))?;
         catalog.validate()?;
-        if let Some(path) = &self.path {
-            let bytes = serde_json::to_vec(&catalog)
-                .map_err(|_| catalog_error("encode application catalog"))?;
-            atomic_write(path, &bytes)?;
+        if let Some(doc) = &self.doc {
+            doc.write_object(&catalog)?;
         }
         *self.current.write().unwrap() = catalog.clone();
         Ok(self.snapshot())

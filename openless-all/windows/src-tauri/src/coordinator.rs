@@ -464,9 +464,7 @@ fn shared_backend_from_stores(
         let notify_usage_changed = move || {
             crate::tauri_coordinator_host::notify_service_usage_changed(&usage_app);
         };
-        match openless_core::usage_ledger::UsageLedger::open(
-            config.data_dir.join("service-usage.json"),
-        )
+        match openless_core::usage_ledger::UsageLedger::at_data_dir(&config.data_dir)
         .and_then(|ledger| {
             openless_core::usage_ledger::UsageRecorder::start_with_change_listener(
                 Arc::new(ledger),
