@@ -2,7 +2,26 @@
 
 用户提到“新包”时，按实际交付顺序比较，说明新增行为、修复和验证结果。编译测试及打包仅使用云端；安装与真实编辑器消费需要单独确认。
 
-## 最新开发包：fe54a20f（2026-12-03，临时分支 `feat/consolidated-beta-workspace`）
+## 最新开发包：c5962c95（2026-12-03，临时分支 `exp/prompt-redesign`，方案 B 两平面提示词重构）
+
+- 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.4-Beta.1-c5962c95-macOS-arm64.dmg`，38,046,849 字节（约 36.3 MiB）；SHA256 `4d7d1cc89fc10a159ee06893bb4ca5b1f21a8c83bf33fe423d506b97bdd2333b`，下载源（`OpenLess_2.0.4-Beta.1_aarch64.dmg`）与交付文件哈希一致；`hdiutil verify` 通过（`VALID`）；包内为 `OpenLess.app`（`81M`，`Contents/MacOS/openless` `73M`，`Mach-O 64-bit executable arm64`，`com.openless.app`，`2.0.4-Beta.1`）。
+- 构建提交 `c5962c95609fb7aff50cf83ff3d485d40c72c022`；[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/47134925118)成功（`Build Shared Frontend Bundle` 38 秒，`Build macOS (aarch64)` 21 分 59 秒，`mode=fast`）。本机未安装或启动；临时下载与挂载目录已清理。
+- 基于 `bcdd58e0`（`perf/linux-ci-build-critical-path`）及 Stage A 存档点 `53f96477`（`checkpoint/stage-a-prompts`）开发，尚未合并回 `beta`。后续提交 `f89f6e54`、`ebe8369f` 仅修改 `openless-core` 7 处单测断言（未改动任何运行时代码，未进入本制品）。
+
+相对上一份桌面开发包 `fe54a20f` 与 Stage A 存档点 `53f96477`（含 `53f96477`、`8ed8b266`、`61adda66`、`c5962c95`）：
+
+- **两平面（2-Plane）提示词编译与按需条件注入体系（方案 B）**：
+  - `openless-core/src/prompt_compose.rs` 新增 `PromptInputKind`（`SpeechTranscript` / `SelectedText` / `AudioStream` / `EditPlan` / `DirectSystem`）与 `compile_dictation_prompt`：Plane 1（`system`）仅保留静态模态内核、风格规范、语言偏好与按需激活协议（素材/双段翻译/Omni 标记），不再混入应用名、光标文本与动态词典；Plane 2（`user`）按条件注入 `<scene>`、`<glossary>`、`<document>`（`<before>`/`<selection>`/`<insert_here/>`/`<after>`）或无实时文档时的 `<recent>`，以及目标载荷（`<speech>`/`<selected_text>`/音频触发句）。
+  - 听写与多模态请求统一为单轮 `[system, user]`，移除模拟 `assistant` 角色的历史回放；存在实时 `<document>` 时抑制陈旧 `<recent>`；`<recent>` 改为从新到旧优先分配 240 字预算（保尾）再正序输出。
+  - 重写内置风格规范与版本号：`专为构建而生` `2.0.0`、`清晰结构` `5.0.0`、`轻度润色` `3.0.0`、`正式表达` `4.0.0`，强化按逐字拼音/读音的泛化 ASR 纠错，并补齐 Stage A（`1.7.0`/`4.1.0`/`2.3.0`/`3.1.0`）升级识别快照。
+- **应用感知（`<scene>`）与 5 项专项问题修复**：
+  - `input_scene.rs` 为 6 类已识别应用补齐 `ApplicationCategory::guidance()`，`app_style_routing.rs` 输出 `应用｜分类｜用途｜位置｜参考｜策略/注意`，`prompt_compose.rs` 提高 `<scene>` 上限至 640 字防止尾部策略截断，`speech_kernel()`/`omni_audio_kernel()` 明确按 `<scene>` 适配且以当前风格包为内容/形式优先级；非前台目标与无稳定标识应用不再回退注入 `front_app`。
+  - 修复 `prompt_cache.rs` 光标切分锚点（补全 `# 光标上下文（`、`# 光标上下文\n`、`Current local date: `）；修复 Omni 路径不注入历史指令、不引用 `<raw_transcript>` 及 Gemini 纯音频不再发送空 `{"text": ""}` part；去重重复 `front_app` 注入。
+- **GPT-6.2 Sol 独立审计检出的 P0 阻断修复**：
+  - 新增 `DirectSystem` 隔离选区语音 `polish_instruction` / `auto_classification` / `generate_compose`，避免被 `speech_kernel()` 劫持；恢复短中段听写的紧凑单行 `<glossary>` 兜底以保留中文音译词典召回（如 `麦派 → Magpie`）；回退 `output_cleaning.rs` 裸 `"speech"` 键/标签防止误拆正常 JSON/XML；加固 `streaming_insert.rs` 仅剥离多行完整信封边界；修正 `polish.rs` 流式超时按 `raw_text` 长度计算；消除 Omni 用户触发词与系统格式对口述代码/JSON 的规则冲突。
+- **验证范围**：本机仅执行非编译检查（`git diff --check`、Python 语法/Stage A 逐字节一致性校验、`intent-style-comparison.test.mjs`）；云端已完成 macOS ARM64 构建（[Run 47134925118](https://github.com/Open-Less/openless/actions/runs/47134925118)，`openless-core` 零警告编译）与全量 macOS CI 检查（[Run 47146464922](https://github.com/Open-Less/openless/actions/runs/47146464922) 全部通过：`Plan & Version Gate`、`Frontend Bundle`、`Frontend & Contracts`、`macOS Checks`（含 macOS Tauri 单测、`issue1266_debug`、`prompt_contract`、`dictation_target_capture`、`settings_field_updates`、`selection_contract` 与 `openless-tauri-shared` 投递回归）及 `CI Gate`）。真实 DeepSeek / Omni 模型效果、KV-cache 真实命中率与桌面端安装插入体感需安装本包实机验证。
+
+## 上一份开发包：fe54a20f（2026-12-03，临时分支 `feat/consolidated-beta-workspace`）
 
 - 文件 `/Users/lvbaiqing/Downloads/OpenLess-2.0.4-Beta.1-fe54a20f-macOS-arm64.dmg`，38,068,145 字节（约 36.3 MiB）；SHA256 `9d68da3edab41453ec8ba633a02e7020b169d68d798391f6fdef4b92be69c41b`，下载源（`OpenLess_2.0.4-Beta.1_aarch64.dmg`）与交付文件哈希一致；`hdiutil verify` 通过（`VALID`）；包内为 `OpenLess.app`（`81M`，`Contents/MacOS/openless` `73M`，`Mach-O 64-bit executable arm64`，`com.openless.app`，`2.0.4-Beta.1`）。
 - 构建提交 `fe54a20fcea6919d1265a956ed543eda6a5ad993`；[macOS arm64 开发包构建](https://github.com/Open-Less/openless/actions/runs/47067961428)成功（`Build Shared Frontend Bundle` 51 秒，`Build macOS (aarch64)` 28 分 28 秒，冷缓存编译）。首次触发（[Run 47067545639](https://github.com/Open-Less/openless/actions/runs/47067545639)）因两处前端测试文件 TypeScript 报错失败，已在 `fe54a20f` 修复后重跑通过。本机未安装或启动；临时下载与挂载目录已清理。
