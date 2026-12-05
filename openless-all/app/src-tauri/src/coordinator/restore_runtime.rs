@@ -22,8 +22,11 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
             let inner = weak
                 .upgrade()
                 .ok_or_else(|| failure("restore_host_unavailable"))?;
-            openless_core::reject_hotkey_collisions(&target)
-                .map_err(|_| failure("restore_hotkey_conflict"))?;
+            openless_core::reject_hotkey_collisions_with_rules(
+                &target,
+                inner.backend.platform_profile().shortcut_rules.as_ref(),
+            )
+            .map_err(|_| failure("restore_hotkey_conflict"))?;
             if crate::shortcut_binding::binding_requires_mouse_hook(&target.dictation_hotkey) {
                 crate::shortcut_binding::validate_binding(&target.dictation_hotkey)
                     .map_err(|_| failure("restore_mouse_hotkey_unsupported"))?;
