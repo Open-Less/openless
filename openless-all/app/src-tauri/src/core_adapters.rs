@@ -138,7 +138,7 @@ pub(crate) fn backend_dependencies(
             roots.sort();
             roots.dedup();
             for root in roots {
-                if let Err(error) = store.retire_macos_local_models(&root) {
+                if let Err(error) = store.retire_generic_local_models(&root) {
                     log::error!("[local-asr-retirement] cleanup will retry next startup: {error}");
                 }
             }
@@ -4545,7 +4545,9 @@ mod frozen_native_insertion_tests {
                 let captured = crate::types::UserPreferences {
                     windows_insertion_mode: mode,
                     windows_composition_input: composition,
-                    ..Default::default()
+                    ..openless_core::UserPreferences::default_for_profile(
+                        &crate::build_identity::platform_profile(),
+                    )
                 };
                 let mut inserter = TauriTextInserter::new(app_handle_slot(), backend_slot());
                 inserter.frozen_params = Some(FrozenNativeInsertionParams::from_preferences(
@@ -4596,7 +4598,9 @@ mod frozen_native_insertion_tests {
             android_insert_strategy: AndroidInsertStrategy::Ime,
             restore_clipboard_after_paste: false,
             paste_shortcut: PasteShortcut::ShiftInsert,
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
         let frozen = FrozenNativeInsertionParams::from_preferences(
             &captured, Some("Terminal (com.apple.Terminal)"),

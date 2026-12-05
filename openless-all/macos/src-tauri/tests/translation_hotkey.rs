@@ -1,5 +1,7 @@
 //! Production native keyboard dispatch and pure gesture tests, without Tauri/model runtimes.
 #![allow(dead_code)]
+#[path = "../../../app/hosts/profiles/mod.rs"]
+mod host_profiles;
 mod types {
     pub use openless_core::shared_types::{
         HotkeyAdapterKind, HotkeyBinding, HotkeyCapability, HotkeyInstallError, HotkeyMode,
@@ -46,6 +48,11 @@ mod build_identity {
     // Desktop runtime still revert to the stock route via `RUNTIME.get()`.
     pub(crate) fn ask_anything_available() -> bool {
         true
+    }
+
+    // Mirror the host profile without linking the crate-private module.
+    pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
+        crate::host_profiles::HostProfiles::macos(false)
     }
 }
 #[path = "../src/hotkey.rs"]

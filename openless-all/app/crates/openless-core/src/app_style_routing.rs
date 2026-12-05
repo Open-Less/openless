@@ -168,7 +168,7 @@ pub(crate) struct AppStyleStore {
 impl AppStyleStore {
     #[cfg(test)]
     pub(crate) fn open(data_dir: &Path, base_url: Option<reqwest::Url>) -> Self {
-        Self::open_with_linux_enrichment(data_dir, base_url, false)
+        Self::open_with_enricher(data_dir, base_url, None)
     }
 
     pub(crate) fn open_with_profile(
@@ -176,20 +176,20 @@ impl AppStyleStore {
         base_url: Option<reqwest::Url>,
         profile: &crate::PlatformProfile,
     ) -> Self {
-        Self::open_with_linux_enrichment(data_dir, base_url, profile.enrich_linux_app_catalog)
+        Self::open_with_enricher(data_dir, base_url, profile.app_catalog_enricher.clone())
     }
 
-    fn open_with_linux_enrichment(
+    fn open_with_enricher(
         data_dir: &Path,
         base_url: Option<reqwest::Url>,
-        enrich_linux: bool,
+        enricher: Option<Arc<dyn crate::app_catalog::AppCatalogEnricher>>,
     ) -> Self {
         let path = data_dir.join("app-style-routing.json");
         Self {
-            catalog: Arc::new(AppCatalogStore::open_with_linux_enrichment(
+            catalog: Arc::new(AppCatalogStore::open_with_enricher(
                 data_dir,
                 base_url,
-                enrich_linux,
+                enricher,
             )),
             state: Mutex::new(read_or_default(&path)),
             path,
@@ -197,17 +197,17 @@ impl AppStyleStore {
     }
 
     pub(crate) fn in_memory() -> Self {
-        Self::in_memory_with_linux_enrichment(false)
+        Self::in_memory_with_enricher(None)
     }
 
     #[cfg(test)]
     pub(crate) fn in_memory_with_profile(profile: &crate::PlatformProfile) -> Self {
-        Self::in_memory_with_linux_enrichment(profile.enrich_linux_app_catalog)
+        Self::in_memory_with_enricher(profile.app_catalog_enricher.clone())
     }
 
-    fn in_memory_with_linux_enrichment(enrich_linux: bool) -> Self {
+    fn in_memory_with_enricher(enricher: Option<Arc<dyn crate::app_catalog::AppCatalogEnricher>>) -> Self {
         Self {
-            catalog: Arc::new(AppCatalogStore::in_memory_with_linux_enrichment(enrich_linux)),
+            catalog: Arc::new(AppCatalogStore::in_memory_with_enricher(enricher)),
             path: PathBuf::new(),
             state: Mutex::new(Ok(RoutingState::default())),
         }
@@ -463,6 +463,7 @@ impl RoutingState {
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
 
     #[test]
@@ -541,8 +542,8 @@ mod tests {
     fn membership_moves_replace_the_category_and_preserve_specific_styles() {
         let dir =
             std::env::temp_dir().join(format!("openless-membership-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
+        crate::fs_ops::create_dir_all(&dir).unwrap();
+        crate::fs_ops::write(
             dir.join("input-app-catalog-cache.json"),
             include_str!("../tests/fixtures/app-catalog.json"),
         )
@@ -593,7 +594,7 @@ mod tests {
         let reopened = AppStyleStore::open(&dir, None);
         assert_eq!(reopened.snapshot().unwrap().apps[0].category, None);
         assert_eq!(reopened.candidates(&editor), ["specific-style"]);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -613,8 +614,8 @@ mod tests {
     fn shared_packs_keep_one_assignment_per_target() {
         let dir =
             std::env::temp_dir().join(format!("openless-app-styles-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
+        crate::fs_ops::create_dir_all(&dir).unwrap();
+        crate::fs_ops::write(
             dir.join("input-app-catalog-cache.json"),
             include_str!("../tests/fixtures/app-catalog.json"),
         )
@@ -682,7 +683,7 @@ mod tests {
         );
         reopened.set(override_with(&chat, None)).unwrap();
         assert!(reopened.snapshot().unwrap().apps.is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -691,8 +692,8 @@ mod tests {
             "openless-app-style-defaults-{}",
             uuid::Uuid::new_v4()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
+        crate::fs_ops::create_dir_all(&dir).unwrap();
+        crate::fs_ops::write(
             dir.join("input-app-catalog-cache.json"),
             include_str!("../tests/fixtures/app-catalog.json"),
         )
@@ -725,6 +726,6 @@ mod tests {
         assert_eq!(restored.categories["coding"], "builtin.structured");
         assert!(!restored.categories.contains_key("browser"));
         assert_eq!(restored.categories["chat"], crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 }

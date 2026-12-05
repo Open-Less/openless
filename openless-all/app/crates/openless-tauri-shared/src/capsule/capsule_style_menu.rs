@@ -624,7 +624,10 @@ mod tests {
     fn all_plain_native_shortcut_owners_take_precedence_and_wire_ids_are_opaque_strings() {
         let binding = openless_core::shared_types::ShortcutBinding { primary: "Enter".into(), modifiers: vec![] };
         for field in 0..11 {
-            let mut target = openless_core::HotkeyRuntimeTarget::from(&openless_core::UserPreferences::default());
+            let mut target = openless_core::HotkeyRuntimeTarget::from_preferences(
+                &openless_core::UserPreferences::default(),
+                &openless_core::PlatformProfile::portable(),
+            );
             match field {
                 0 => target.dictation = binding.clone(), 1 => target.translation = binding.clone(),
                 2 => target.skip_auto_style = binding.clone(), 3 => target.qa = Some(binding.clone()),

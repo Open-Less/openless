@@ -425,7 +425,9 @@ mod tests {
     fn foundry_active_model_pref_falls_back_to_default_for_unknown_alias() {
         let prefs = UserPreferences {
             foundry_local_asr_model: "whisper-large".to_string(),
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
 
         assert_eq!(
@@ -439,7 +441,9 @@ mod tests {
         for alias in ["whisper-medium", "whisper-large-v3-turbo"] {
             let prefs = UserPreferences {
                 foundry_local_asr_model: alias.to_string(),
-                ..Default::default()
+                ..openless_core::UserPreferences::default_for_profile(
+                    &crate::build_identity::platform_profile(),
+                )
             };
 
             assert_eq!(active_foundry_model_from_prefs(&prefs), alias);
@@ -480,7 +484,9 @@ mod tests {
     fn sherpa_active_model_pref_falls_back_to_default_for_unknown_alias() {
         let prefs = UserPreferences {
             sherpa_onnx_model: "zipformer-zh-streaming".to_string(),
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
 
         assert_eq!(
@@ -573,7 +579,9 @@ mod tests {
                 primary: "RightControl".into(),
                 modifiers: vec![],
             },
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
 
         super::sync_dictation_hotkey_legacy_fields(&mut prefs);
@@ -594,7 +602,9 @@ mod tests {
                 primary: "D".into(),
                 modifiers: vec!["cmd".into(), "shift".into()],
             },
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
 
         super::sync_dictation_hotkey_legacy_fields(&mut prefs);
@@ -624,7 +634,9 @@ mod tests {
                 primary: " ".into(),
                 modifiers: vec!["cmd".into()],
             },
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
 
         super::sync_dictation_hotkey_legacy_fields(&mut prefs);
@@ -664,7 +676,11 @@ mod tests {
         };
 
         assert_eq!(
-            super::reject_dictation_qa_hotkey_overlap(&binding, &binding),
+            super::reject_dictation_qa_hotkey_overlap(
+                &binding,
+                &binding,
+                &crate::build_identity::platform_profile()
+            ),
             Err("QA 快捷键不能和听写快捷键相同".into())
         );
     }
@@ -681,7 +697,11 @@ mod tests {
         };
 
         assert_eq!(
-            super::reject_dictation_qa_hotkey_overlap(&dictation, &qa),
+            super::reject_dictation_qa_hotkey_overlap(
+                &dictation,
+                &qa,
+                &crate::build_identity::platform_profile()
+            ),
             Err("QA 快捷键不能和听写快捷键相同".into())
         );
     }
@@ -697,7 +717,12 @@ mod tests {
             modifiers: vec!["ctrl".into(), "shift".into()],
         };
 
-        assert!(super::reject_dictation_qa_hotkey_overlap(&dictation, &qa).is_ok());
+        assert!(super::reject_dictation_qa_hotkey_overlap(
+            &dictation,
+            &qa,
+            &crate::build_identity::platform_profile()
+        )
+        .is_ok());
     }
 
     #[test]
@@ -708,7 +733,11 @@ mod tests {
         };
 
         assert_eq!(
-            super::reject_dictation_translation_hotkey_overlap(&binding, &binding),
+            super::reject_dictation_translation_hotkey_overlap(
+                &binding,
+                &binding,
+                &crate::build_identity::platform_profile()
+            ),
             Err("翻译快捷键不能和听写快捷键相同".into())
         );
     }
@@ -725,7 +754,11 @@ mod tests {
         };
 
         assert_eq!(
-            super::reject_dictation_translation_hotkey_overlap(&dictation, &translation),
+            super::reject_dictation_translation_hotkey_overlap(
+                &dictation,
+                &translation,
+                &crate::build_identity::platform_profile()
+            ),
             Err("翻译快捷键不能和听写快捷键相同".into())
         );
     }
@@ -741,9 +774,12 @@ mod tests {
             modifiers: vec![],
         };
 
-        assert!(
-            super::reject_dictation_translation_hotkey_overlap(&dictation, &translation).is_ok()
-        );
+        assert!(super::reject_dictation_translation_hotkey_overlap(
+            &dictation,
+            &translation,
+            &crate::build_identity::platform_profile()
+        )
+        .is_ok());
     }
 
     #[test]
