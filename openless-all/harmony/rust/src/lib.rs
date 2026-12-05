@@ -24,6 +24,8 @@ static HOST: OnceLock<Mutex<Host>> = OnceLock::new();
 // Reload and start must use the same host. Cancellation and PCM delivery stay
 // independent so a slow provider cannot block either operation.
 static VOICE_CONTROL: Mutex<()> = Mutex::new(());
+// Bind translation reads and preference patches to the same revision boundary.
+static PREFERENCES_CONTROL: Mutex<()> = Mutex::new(());
 fn capabilities() -> openless_core::shared_types::PlatformCapabilities {
     openless_core::shared_types::PlatformCapabilities {
         platform: "harmony".into(),
@@ -650,7 +652,38 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 .preferences
             )
         }
+        "get_native_translation_config" => {
+            let _guard = PREFERENCES_CONTROL
+                .lock()
+                .map_err(|_| "preference gate poisoned")?;
+            let catalog: Value =
+                serde_json::from_str(include_str!("../../../app/contract/language-catalog.json"))
+                    .map_err(|e| e.to_string())?;
+            let prefs = b.get_preferences();
+            json!({"catalog": catalog, "targetLanguage": prefs.translation_target_language,
+                "effective": openless_core::style_packs::translation_effective(true,
+                    &prefs.translation_target_language, &prefs.working_languages),
+                "revision": b.snapshot().preferences_revision, "writable": true})
+        }
         "update_setting_fields" => {
+            let _guard = PREFERENCES_CONTROL
+                .lock()
+                .map_err(|_| "preference gate poisoned")?;
+            let revision = b.snapshot().preferences_revision;
+            if let Some(expected) = args.get("expectedRevision") {
+                if expected.as_u64() != Some(revision) {
+                    return Err("翻译配置已在其他页面更新，请重新选择目标语言".into());
+                }
+            }
+            if let Some(target) = args["edits"].get("/translationTargetLanguage") {
+                let target = target.as_str().ok_or("invalid translation target")?;
+                if !target.is_empty()
+                    && openless_core::language_catalog::native_language_name(target).as_deref()
+                        != Some(target)
+                {
+                    return Err("请选择语言目录中的目标语言".into());
+                }
+            }
             let edits = serde_json::from_value(args["edits"].clone()).map_err(|e| e.to_string())?;
             let preferences =
                 openless_core::preference_patch::patch_preferences(&b.get_preferences(), &edits)
@@ -659,8 +692,7 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             let outcome = b
                 .update_settings(
                     preferences,
-                    openless_core::SettingsUpdateOptions::STRICT
-                        .at_revision(b.snapshot().preferences_revision),
+                    openless_core::SettingsUpdateOptions::STRICT.at_revision(revision),
                     &openless_core::settings::NoopSettingsRuntime,
                 )
                 .map_err(|e| e.to_string())?;
@@ -1008,6 +1040,66 @@ pub unsafe extern "C" fn openless_feed_pcm(
 pub unsafe extern "C" fn openless_free(ptr: *mut c_char) {
     if !ptr.is_null() {
         drop(CString::from_raw(ptr));
+    }
+}
+
+#[cfg(test)]
+mod translation_tests {
+    use super::*;
+
+    #[test]
+    fn target_is_revision_bound_canonical_and_persisted() {
+        let directory = std::env::temp_dir().join(format!(
+            "openless-harmony-translation-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let host = build_host(
+            directory.join("data"),
+            directory.join("cache"),
+            runtime.clone(),
+        )
+        .unwrap();
+        let config = dispatch(&host, "get_native_translation_config", json!({})).unwrap();
+        assert!(config["catalog"].as_array().unwrap().len() > 4);
+        assert_eq!(config["writable"], true);
+        let revision = config["revision"].as_u64().unwrap();
+        let write = |revision, target| {
+            dispatch(
+                &host,
+                "update_setting_fields",
+                json!({"expectedRevision": revision, "edits": {"/translationTargetLanguage": target}}),
+            )
+        };
+        assert!(write(revision, "ja").is_err());
+        let saved = write(revision, "日本語").unwrap();
+        assert_eq!(saved["preferences"]["translationTargetLanguage"], "日本語");
+        assert!(saved["revision"].as_u64().unwrap() > revision);
+        assert!(write(revision, "English").is_err());
+        let current = dispatch(&host, "get_native_translation_config", json!({})).unwrap();
+        assert_eq!(current["targetLanguage"], "日本語");
+        assert_eq!(current["revision"], saved["revision"]);
+        let reopened = build_host(
+            directory.join("data"),
+            directory.join("cache"),
+            runtime.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            dispatch(&reopened, "get_native_translation_config", json!({})).unwrap()
+                ["targetLanguage"],
+            "日本語"
+        );
+        let cleared = write(saved["revision"].as_u64().unwrap(), "").unwrap();
+        assert_eq!(cleared["preferences"]["translationTargetLanguage"], "");
+        drop(reopened);
+        drop(host);
+        drop(runtime);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }
 

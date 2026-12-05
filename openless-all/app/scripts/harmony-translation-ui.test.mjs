@@ -13,7 +13,6 @@ function compile(text, globals = {}) {
   vm.runInNewContext(result.outputText, { exports, console, ...globals });
   return exports;
 }
-const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 test('Dock indicator maps every secondary route to its owning root and uses 340ms spring timing', () => {
   const dock = read('components/ProductNavigation.ets');
@@ -72,14 +71,22 @@ test('translation page follows mobile target-language list, output config and bo
   assert.match(page, /ForEach\(this\.visibleLanguages\(\)/);
   assert.match(page, /symbolOf\('check'\)/);
   assert.match(page, /title: '翻译模型'/);
-  assert.match(page, /SectionTitle\(\{ title: '当前翻译配置'/);
-  assert.match(page, /writeString\('\/translationTargetLanguage', language\)/);
-  assert.match(page, /this\.writePolishMode\(MODES\[index\]\)/);
+  assert.doesNotMatch(page, /当前翻译配置|启用翻译目标/);
+  assert.match(page, /symbolOf\(this.editing \? 'check' : 'edit'\)/);
+  assert.match(page, /id\('translation-edit'\)/);
+  assert.match(page, /onClick\(\(\) => this.toggleEditing\(\)\)/);
+  assert.doesNotMatch(page, /bindMenu|translation-more/);
+  assert.match(page, /id\('translation-default-language'\)/);
+  assert.match(page, /bindSheet\(\$\$this.pickerOpen/);
+  assert.match(page, /id\('translation-add-language'\)/);
+  assert.match(page, /onClick\(\(\) => this.openPicker\(\)\)/);
+  assert.match(page, /Api.saveTranslationTarget\(target, revision\)/);
+  assert.doesNotMatch(page, /setDefaultPolishMode|writePolishMode/);
   assert.doesNotMatch(page, /tryCard\(|resultCard\(|usageCard\(/, 'remove desktop trial/result cards');
   assert.doesNotMatch(page, /\/translationEnabled/, 'do not invent a backend field');
 });
 
-test('market first load shows native progress, auto-retries once, and only then reports an error', async () => {
+test('market first load shows native progress and reports the original failure without a UI retry', async () => {
   const source = read('pages/LibraryPages.ets');
   const start = source.indexOf('  private async reloadMarket(');
   const end = source.indexOf('  private loadMoreMarket()', start);
@@ -98,14 +105,14 @@ test('market first load shows native progress, auto-retries once, and only then 
     clearTimeout: (id) => timers.delete(id),
   });
   const page = new Page(); page.viewActive = true; page.marketPacks = []; page.marketQuery = ''; page.marketSort = 'popular';
-  page.marketLimit = 50; page.marketGeneration = 0; page.loginBusy = false; page.marketError = ''; page.marketAutoRetried = false; page.marketRetryTimer = -1;
-  page.marketLoading = false; page.marketRetrying = false;
+  page.marketLimit = 50; page.marketGeneration = 0; page.loginBusy = false; page.marketError = '';
+  page.marketLoading = false;
   await page.reloadMarket();
-  assert.equal(page.marketRetrying, true); assert.equal(page.marketError, ''); assert.equal(timers.size, 1);
-  const retry = [...timers.values()][0]; assert.equal(retry.delay, 700); timers.clear(); retry.callback();
-  await tick(); await tick();
+  assert.match(page.marketError, /transient/); assert.equal(timers.size, 0);
+  assert.equal(page.marketLoading, false);
+  await page.reloadMarket();
   assert.equal(attempts, 2); assert.equal(page.marketPacks.length, 1);
-  assert.equal(page.marketRetrying, false); assert.equal(page.marketError, ''); assert.equal(page.marketLoading, false);
+  assert.equal(page.marketError, ''); assert.equal(page.marketLoading, false);
 
   const badApi = { marketplace: async () => { throw new Error('offline'); }, marketplaceAuthStatus: async () => ({ signedIn: false }) };
   const { Page: Bad } = compile('export class Page { marketSearchTimer = -1; ' + method + '\n}', {
@@ -113,12 +120,12 @@ test('market first load shows native progress, auto-retries once, and only then 
     clearTimeout: (id) => timers.delete(id),
   });
   const bad = new Bad(); bad.viewActive = true; bad.marketPacks = []; bad.marketQuery = ''; bad.marketSort = 'popular';
-  bad.marketLimit = 50; bad.marketGeneration = 0; bad.loginBusy = false; bad.marketError = ''; bad.marketAutoRetried = false; bad.marketRetryTimer = -1;
+  bad.marketLimit = 50; bad.marketGeneration = 0; bad.loginBusy = false; bad.marketError = '';
   await bad.reloadMarket();
-  const retry2 = [...timers.values()].at(-1); timers.clear(); retry2.callback(); await tick(); await tick();
-  assert.match(bad.marketError, /网络连接中断/); assert.equal(bad.marketRetrying, false);
+  assert.equal(timers.size, 0);
+  assert.match(bad.marketError, /offline/); assert.equal(bad.marketLoading, false);
   const list = source.slice(source.indexOf('  marketListBody()'), source.indexOf('  marketDetailBody()'));
-  assert.match(list, /LoadingProgress\(\)/); assert.match(list, /正在加载风格市场/); assert.match(list, /正在重新连接/);
+  assert.match(list, /LoadingProgress\(\)/); assert.match(list, /正在加载风格市场/); assert.doesNotMatch(list, /正在重新连接/);
   assert.doesNotMatch(list, /Skeleton\(/, 'first load no longer looks like an error placeholder');
   const header = source.slice(source.indexOf('  marketListRoot()'), source.indexOf('  marketListBody()'));
   assert.doesNotMatch(header, /bindMenu|marketOptions|symbolOf\('more'\)/, 'no extra top-right entry');

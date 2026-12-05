@@ -332,7 +332,7 @@ function compile(source, globals = {}) {
   assert.match(settingsSource, /OpenLess 鸿蒙输入法/);
 }
 
-// 5. TranslationPage writes canonical native languages and PolishMode values, never /translationEnabled.
+// 5. TranslationPage writes canonical native languages, never unrelated polish settings.
 {
   const tools = read('pages/ToolPages.ets');
   assert.doesNotMatch(
@@ -351,20 +351,17 @@ function compile(source, globals = {}) {
       .slice(start, tools.indexOf('  build()', start))
       .replace('export struct TranslationPage', 'export class TranslationPage') + '\n}\n';
   const writes = [];
-  const modeCalls = [];
+  let revision = 7;
   let prefs = { defaultMode: 'light', translationTargetLanguage: 'English' };
+  const catalog = [{ code: 'en', nativeName: 'English' }, { code: 'ja', nativeName: '日本語' }];
   const Api = {
-    settings: async () => ({ preferences: { ...prefs }, revision: 1 }),
-    writeString: async (pointer, value) => {
-      writes.push([pointer, value]);
-      if (pointer === '/translationTargetLanguage')
-        prefs = { ...prefs, translationTargetLanguage: value };
-      return { preferences: { ...prefs }, revision: 2 };
-    },
-    setDefaultPolishMode: async (mode) => {
-      modeCalls.push(mode);
-      prefs = { ...prefs, defaultMode: mode };
-      return { preferences: { ...prefs }, revision: 3 };
+    settings: async () => ({ preferences: { ...prefs }, revision }),
+    translationConfig: async () => ({ catalog, targetLanguage: prefs.translationTargetLanguage, effective: true, revision, writable: true }),
+    saveTranslationTarget: async (target, expectedRevision) => {
+      assert.equal(expectedRevision, revision);
+      writes.push([target, expectedRevision]);
+      prefs = { ...prefs, translationTargetLanguage: target };
+      return { preferences: { ...prefs }, revision: ++revision };
     },
   };
   const { Labels } = compile(read('common/Labels.ets'));
@@ -372,22 +369,21 @@ function compile(source, globals = {}) {
     Api,
     Labels,
     notify() {},
-    LANGUAGES: ['简体中文', 'English', '日本語', '한국어'],
-    LANGUAGE_NAMES: ['简体中文', 'English', '日本語', '한국어'],
-    MODES: ['raw', 'light', 'structured', 'formal'],
     Layout: { LG: 'lg', XL: 'xl' },
   });
   const page = new TranslationPage();
+  page.viewActive = true;
   await page.reload();
   assert.equal(page.translationOn(), true);
   assert.equal(page.targetName(), 'English');
-  await page.setTranslationEnabled(false);
-  assert.deepEqual(writes.at(-1), ['/translationTargetLanguage', '']);
+  page.openPicker(); page.draftTarget = '日本語';
+  await page.saveTarget();
+  assert.deepEqual(writes.at(-1), ['日本語', 7]);
+  assert.equal(page.targetName(), '日本語');
+  assert.equal(prefs.defaultMode, 'light', 'target changes never modify polish mode');
+  page.openPicker(true); await page.saveTarget();
+  assert.deepEqual(writes.at(-1), ['', 8]);
   assert.equal(page.translationOn(), false);
-  await page.setTranslationEnabled(true);
-  assert.deepEqual(writes.at(-1), ['/translationTargetLanguage', 'English']);
-  await page.writePolishMode('formal');
-  assert.deepEqual(modeCalls, ['formal']);
   assert.equal(Labels.polishMode('light'), '轻度润色');
   assert.equal(Labels.polishMode('formal'), '正式表达');
   assert.equal(Labels.provider('iflytek'), '讯飞 RTASR');

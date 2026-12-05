@@ -126,6 +126,15 @@ export interface ProviderDescriptor {
   defaultRequestFormat?: string | null;
 }
 
+export interface TranslationLanguage { code: string; nativeName: string; }
+export interface TranslationConfig {
+  catalog: TranslationLanguage[];
+  targetLanguage: string;
+  effective: boolean;
+  revision: number;
+  writable: boolean;
+}
+
 export interface SettingsSnapshot {
   preferences: UserPreferences;
   revision: number;

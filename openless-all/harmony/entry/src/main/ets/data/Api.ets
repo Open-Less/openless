@@ -18,6 +18,7 @@ import {
   PlatformCapabilities,
   ProviderDescriptor,
   SettingsSnapshot,
+  TranslationConfig,
   StartupSnapshot,
   StylePack,
   VoiceResult
@@ -110,6 +111,16 @@ export class Api {
    */
   static async writeSetting(pointer: string, jsonValue: string): Promise<SettingsSnapshot> {
     const args = '{"edits":{"' + pointer + '":' + jsonValue + '}}';
+    return JSON.parse(await Api.value('update_setting_fields', args)) as SettingsSnapshot;
+  }
+
+  static async translationConfig(): Promise<TranslationConfig> {
+    return JSON.parse(await Api.value('get_native_translation_config', '{}')) as TranslationConfig;
+  }
+
+  static async saveTranslationTarget(target: string, revision: number): Promise<SettingsSnapshot> {
+    const args = '{"expectedRevision":' + revision.toString() +
+      ',"edits":{"/translationTargetLanguage":' + JSON.stringify(target) + '}}';
     return JSON.parse(await Api.value('update_setting_fields', args)) as SettingsSnapshot;
   }
 

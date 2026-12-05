@@ -793,7 +793,7 @@
       "calledFrom": [
         "src/lib/ipc/github-oauth.ts"
       ],
-      "implementation": "rust"
+      "implementation": "arkts"
     },
     {
       "name": "marketplace_delete",
@@ -807,7 +807,7 @@
       "calledFrom": [
         "src/lib/ipc/marketplace.ts"
       ],
-      "implementation": "rust"
+      "implementation": "arkts"
     },
     {
       "name": "marketplace_download",
@@ -835,7 +835,7 @@
       "calledFrom": [
         "src/lib/ipc/marketplace.ts"
       ],
-      "implementation": "rust"
+      "implementation": "arkts"
     },
     {
       "name": "marketplace_logout",

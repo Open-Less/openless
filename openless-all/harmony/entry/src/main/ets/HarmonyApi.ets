@@ -425,6 +425,13 @@ export class HarmonyApi {
           if (state.ok && state.value.state !== 'authorizing' && args.channelId === this.siwcChannel) this.endSiwcDelay();
           return wire;
         }
+        // Public catalogue reads have no credential/settings side effects. Do not
+        // queue them behind mutations or turn AssetStore publication failures
+        // into catalogue failures after a successful HTTP response.
+        case 'marketplace_list':
+        case 'marketplace_detail':
+        case 'marketplace_auth_status':
+        case 'get_native_translation_config': return await nativeHost.invokeAsync(command, argsJson);
         case 'start_dictation': await this.startDictation(); break;
         case 'stop_dictation': value = await this.stopDictation(); break;
         case 'cancel_dictation': await this.cancelDictation(); break;

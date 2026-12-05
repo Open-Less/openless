@@ -54,6 +54,9 @@ test('market native layout matches compact rows, bottom search and isolated sort
   assert.ok(root.indexOf('this.marketListBody()') < root.indexOf('MarketSearchBar('));
   assert.match(read('components/library/MarketSearchBar.ets'), /@Prop placeholder: string = '搜索风格市场…'/);
   assert.match(root, /加载更多/);
+  assert.doesNotMatch(source.slice(source.indexOf('export struct StylePage')), /按最新|按热度|热门排序|分类筛选/);
+  assert.match(source, /private marketSort: string = ''/);
+  assert.match(root, /onScrollEdge\(\(edge: Edge\) => \{ if \(edge === Edge.Bottom\) this.loadMoreMarket\(\); \}\)/);
   assert.match(root, /onClick\(\(\) => Nav\.back\(\)\)/);
   assert.match(read('components/AppShell.ets'), /Nav\.isSecondary\(this\.route\) && this\.route !== Nav\.MARKET/, 'market owns its single inline back toolbar');
   assert.doesNotMatch(root, /bindMenu|marketOptions|排序、分类与账户/, 'no extra top-right menu');
@@ -138,6 +141,19 @@ test('hardware back pops market content/detail/list one level without losing the
   Nav.back(); assert.equal(storage.get('marketView'), 'detail'); assert.equal(storage.get('route'), 'market');
   Nav.back(); assert.equal(storage.get('marketView'), 'list'); assert.equal(storage.get('route'), 'market');
   Nav.back(); assert.equal(storage.get('route'), 'vocab');
+});
+
+test('a pending account request cannot delay the public first screen or overwrite a newer generation', async () => {
+  let finishAuth;
+  const h = harness({ marketplaceAuthStatus: () => new Promise((resolve) => { finishAuth = resolve; }) });
+  await h.page.reloadMarket();
+  assert.equal(h.page.marketLoading, false);
+  assert.equal(h.page.marketLoaded, true);
+  assert.equal(h.page.marketPacks.length, 50);
+  h.page.marketGeneration++;
+  finishAuth({ signedIn: true });
+  await tick();
+  assert.equal(h.page.signedIn, false);
 });
 
 test('load more uses the real limit contract, resets on refresh and never invents offset/cursor', async () => {
