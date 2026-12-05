@@ -121,17 +121,60 @@ fn local_history_above_cloud_limit_migrates_exactly() {
     );
 }
 
+fn assert_large_history_readonly(directory: &std::path::Path) {
+    let store = crate::HistoryStore::at_data_dir(directory);
+    let sessions = store
+        .list()
+        .expect("valid local history remains readable above the import/cloud limits");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, "oversized");
+    assert_eq!(sessions[0].raw_transcript, "local compatibility record");
+    assert_eq!(sessions[0].final_text, "preserve this history");
+    assert!(store.delete("oversized").is_err());
+    assert!(store.clear().is_err());
+}
+
+#[test]
+fn subprocess_large_history_json_escape() {
+    let Some(directory) = std::env::var_os("OPENLESS_TEST_LARGE_LEGACY_DIR") else {
+        return;
+    };
+    assert_large_history_readonly(std::path::Path::new(&directory));
+}
+
 #[test]
 fn above_local_budget_stays_legacy_readonly_without_ledger_or_retirement() {
+    use std::io::Write;
     let dir = Directory::new();
     let path = dir.0.join("history.json");
-    let file = std::fs::File::create(&path).unwrap();
-    file.set_len(legacy::LOCAL_MIGRATION_MAX_BYTES + 1).unwrap();
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.write_all(br#"[{"id":"oversized","createdAt":"2026-01-01T00:00:00Z","rawTranscript":"local compatibility record","finalText":"preserve this history","mode":"light","insertStatus":"inserted"}]"#).unwrap();
+    // Legal JSON padding, not a sparse/invalid file: list() must actually parse
+    // a record from a file larger than the real 256 MiB migration budget.
+    let padding = vec![b' '; 1024 * 1024];
+    for _ in 0..256 {
+        file.write_all(&padding).unwrap();
+    }
+    drop(file);
+    let before = path.metadata().unwrap().len();
+    assert!(before > legacy::LOCAL_MIGRATION_MAX_BYTES);
     let doc = DocHandle::open(&Scope::data_dir(&dir.0), "history.json");
     assert!(doc.is_legacy_fallback());
+    assert_large_history_readonly(&dir.0);
+    assert!(std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "store::review_tests::subprocess_large_history_json_escape",
+            "--nocapture"
+        ])
+        .env("OPENLESS_STORE_BACKEND", "json")
+        .env("OPENLESS_TEST_LARGE_LEGACY_DIR", &dir.0)
+        .status()
+        .unwrap()
+        .success());
     assert!(doc.store(|_| Ok(())).is_err());
     assert!(legacy::ledger_rows(&doc.db, "history.json").is_none());
-    assert!(path.exists());
+    assert_eq!(path.metadata().unwrap().len(), before);
     assert!(!dir.0.join("history.json.migrated.bak").exists());
 }
 

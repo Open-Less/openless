@@ -379,7 +379,7 @@ impl UsageLedger {
 
     fn at_scope(scope: Scope) -> Result<Self, BackendError> {
         let doc = DocHandle::open(&scope, "service-usage.json");
-        let mut records = doc.load_rows(&[], crate::store::usage_rows::load_all)?;
+        let mut records = doc.load_usage_records()?;
         if records.len() > MAX_RECORDS {
             return Err(persistence_error("invalid service usage"));
         }
@@ -441,9 +441,7 @@ impl UsageLedger {
         if state.is_none() {
             return Err(persistence_error("service usage needs reload"));
         }
-        let mut records = self
-            .doc
-            .load_rows(&[], crate::store::usage_rows::load_all)?;
+        let mut records = self.doc.load_usage_records()?;
         records.sort_unstable_by_key(retention_key);
         *state = Some(records.clone());
         Ok(records)
@@ -492,6 +490,100 @@ mod tests {
             cache_write_input_tokens: None,
             reasoning_tokens: None,
             synthesized_characters: None,
+        }
+    }
+
+    #[test]
+    fn subprocess_readonly_usage_object() {
+        let Some(directory) = std::env::var_os("OPENLESS_TEST_USAGE_READONLY_DIR") else {
+            return;
+        };
+        let directory = PathBuf::from(directory);
+        let file_scoped = std::env::var_os("OPENLESS_TEST_USAGE_FILE_SCOPED").is_some();
+        let name = if file_scoped {
+            "usage-alias.json"
+        } else {
+            "service-usage.json"
+        };
+        let path = directory.join(name);
+        let source = if path.exists() {
+            path.clone()
+        } else {
+            directory.join(format!("{name}.migrated.bak"))
+        };
+        let bytes = std::fs::read(&source).unwrap();
+        let expected: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let expected: Vec<UsageRecord> =
+            serde_json::from_value(expected["records"].clone()).unwrap();
+        let open = || {
+            if file_scoped {
+                UsageLedger::open(path.clone())
+            } else {
+                UsageLedger::at_data_dir(&directory)
+            }
+        };
+        let ledger = open().expect("versioned usage object must open in JSON escape mode");
+        assert_eq!(ledger.list().unwrap(), expected);
+        assert!(ledger.append(ledger.generation(), record()).is_err());
+        assert_eq!(ledger.list().unwrap(), expected);
+        assert!(UsageLedger::reset(path.clone()).is_err());
+        assert!(ledger.clear().is_err());
+        assert_eq!(open().unwrap().list().unwrap(), expected);
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+    }
+
+    #[test]
+    fn readonly_usage_objects_support_live_and_backup_in_both_scopes() {
+        for file_scoped in [false, true] {
+            for backup in [false, true] {
+                for empty in [false, true] {
+                    let directory = std::env::temp_dir()
+                        .join(format!("usage-readonly-object-{}", Uuid::new_v4()));
+                    std::fs::create_dir_all(&directory).unwrap();
+                    let name = if file_scoped {
+                        "usage-alias.json"
+                    } else {
+                        "service-usage.json"
+                    };
+                    let source = directory.join(if backup {
+                        format!("{name}.migrated.bak")
+                    } else {
+                        name.to_string()
+                    });
+                    let records = if empty { Vec::new() } else { vec![record()] };
+                    let bytes =
+                        serde_json::to_vec(&serde_json::json!({"version":1,"records":records}))
+                            .unwrap();
+                    std::fs::write(&source, &bytes).unwrap();
+                    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+                    child
+                        .args([
+                            "--exact",
+                            "usage_ledger::tests::subprocess_readonly_usage_object",
+                            "--nocapture",
+                        ])
+                        .env("OPENLESS_STORE_BACKEND", "json")
+                        .env("OPENLESS_TEST_USAGE_READONLY_DIR", &directory);
+                    if file_scoped {
+                        child.env("OPENLESS_TEST_USAGE_FILE_SCOPED", "1");
+                    }
+                    assert!(
+                        child.status().unwrap().success(),
+                        "file_scoped={file_scoped} backup={backup} empty={empty}"
+                    );
+                    assert_eq!(std::fs::read(&source).unwrap(), bytes);
+                    let files: Vec<_> = std::fs::read_dir(&directory)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path())
+                        .collect();
+                    assert_eq!(
+                        files,
+                        vec![source],
+                        "read-only usage must not create SQLite, live JSON, or lock files"
+                    );
+                    std::fs::remove_dir_all(directory).unwrap();
+                }
+            }
         }
     }
 

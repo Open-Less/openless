@@ -1,7 +1,7 @@
 //! Small framework-independent JSON persistence primitives.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 
 use serde::de::DeserializeOwned;
@@ -173,22 +173,20 @@ pub(crate) fn read_lossless_rows<T: DeserializeOwned + serde::Serialize>(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(_) => return Err(persistence_error("read sync rows")),
     };
-    let limit = crate::cloud_sync_e2ee_documents::MAX_JSON_BYTES;
-    let mut bytes = Vec::new();
-    file.take((limit + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| persistence_error("read sync rows"))?;
-    if bytes.len() > limit {
-        return Err(BackendError::new(
-            BackendErrorCode::InvalidArgument,
-            "payload_too_large",
-        ));
-    }
-    if bytes.is_empty() {
+    // This is a local, read-only compatibility reader, not a cloud decoder.
+    // In particular, exceeding the bounded SQLite import budget must not make
+    // an otherwise valid legacy history unreadable. Stream the input so large
+    // files need not also be held as a second, full-sized byte buffer.
+    let mut reader = BufReader::new(file);
+    if reader
+        .fill_buf()
+        .map_err(|_| persistence_error("read local rows"))?
+        .is_empty()
+    {
         return Ok(Vec::new());
     }
     let raw: Vec<serde_json::Value> =
-        serde_json::from_slice(&bytes).map_err(|_| persistence_error("decode sync rows"))?;
+        serde_json::from_reader(reader).map_err(|_| persistence_error("decode local rows"))?;
     raw.into_iter()
         .map(|value| {
             let row: T = serde_json::from_value(value.clone())
@@ -234,7 +232,6 @@ pub(crate) fn ensure_lossless_value(
     }
     Ok(())
 }
-
 
 #[cfg(test)]
 static TEST_FAULTS: std::sync::LazyLock<

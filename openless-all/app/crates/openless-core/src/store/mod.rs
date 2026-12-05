@@ -655,6 +655,20 @@ impl DocHandle {
         }
     }
 
+    /// Usage is a versioned object containing records, unlike array-backed
+    /// history/dictionary files. Use its owner parser in legacy/escape mode too.
+    pub(crate) fn load_usage_records(
+        &self,
+    ) -> Result<Vec<crate::usage_ledger::UsageRecord>, BackendError> {
+        if self.is_legacy_fallback() {
+            return match self.document_bytes()? {
+                Some(bytes) if !bytes.is_empty() => rows::usage::parse_legacy(&bytes),
+                _ => Ok(Vec::new()),
+            };
+        }
+        self.read(rows::usage::load_all)
+    }
+
     /// Runs a read against the database only.
     pub(crate) fn read<T>(
         &self,

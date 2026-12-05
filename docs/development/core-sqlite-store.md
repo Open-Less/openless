@@ -62,6 +62,10 @@ perform real legacy cloud restore, edit through the adapter and restart.
   exact-source migration tests. Files above the local budget stay authoritative
   in the legacy read-only compatibility path, without a ledger or file rename;
   users must archive/trim them or use an offline migration before enabling writes.
+  The local read-only row reader streams JSON independently of both the import
+  budget and the 15 MiB cloud transport limit. A legal file larger than 256 MiB
+  is exercised through actual `HistoryStore::list()` calls in both migration
+  fallback and `OPENLESS_STORE_BACKEND=json` mode; deletion/clear remain refused.
 
 ## Cross-process read/modify/write
 
@@ -132,7 +136,12 @@ atomic resource manager; encrypted-sync journals retain their existing role.
 - `OPENLESS_STORE_BACKEND=json` bypasses disk SQLite entirely and reads original
   JSON or `.migrated.bak` evidence strictly read-only. Writes, explicit profile
   resets (including `UsageLedger::reset`) and SQLite rollback are refused.
-  Tests cover both live usage JSON and backup-only usage evidence. Preference salvage is memory-only.
+  Tests cover both live usage JSON and backup-only usage evidence. Usage reads
+  use their dedicated `{"version":1,"records":[...]}` object parser, preserving
+  usage-specific version/count/size/record validation rather than using the generic
+  row-array reader. Eight combinations cover empty/nonempty objects, live/backup
+  sources and DataDir/file scopes, with append/clear/reset refusal and unchanged
+  on-disk evidence. Preference salvage is memory-only.
   Set this before starting the process; it is not a live backend-switch API.
 - Fault tests cover damaged headers, truncation, backup-based recovery, safe
   rebuild, interrupted sidecar quarantine, hash tampering, invalid profiles,
@@ -158,8 +167,8 @@ cargo clippy -p openless-core --all-targets -- -D warnings
 git diff --check
 ```
 
-Local results after independent-review fixes: **2190 passed, 12 ignored**,
-including integration/doc tests (excluding four additional successful subprocess
+Local results after final read-only compatibility fixes: **2193 passed, 12 ignored**,
+including integration/doc tests (excluding thirteen additional successful subprocess
 fixture runs); Clippy exit 0
 with warnings denied; `git diff --check` exit 0. Validation used an isolated
 `CARGO_TARGET_DIR` under `/tmp`, two build jobs, and debug information/incremental
