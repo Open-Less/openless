@@ -59,9 +59,10 @@ impl LinuxCapabilitySnapshot {
                 // so the host can never replace its own package. Always false —
                 // the UI gates every update control on it.
                 supports_auto_update: false,
-                // Linux uses the separate Linux host; the Tauri Voice
-                // Edit coordinator and panel are not available in that host.
-                supports_voice_edit: false,
+                // The web/Qt host owns the coordinator. Runtime AT-SPI target
+                // availability is reported separately, not confused with
+                // whether this build contains the Voice Edit product surface.
+                supports_voice_edit: desktop,
             },
             permissions: PermissionSnapshot {
                 microphone: if desktop {
@@ -296,24 +297,16 @@ impl PulseSources {
 /// 工具全部缺失或失败时返回空值：宁可多列（退回旧行为），也不误删用户的麦克风。
 #[cfg(target_os = "linux")]
 fn pulse_sources() -> PulseSources {
-    let list = std::process::Command::new("pactl")
-        .args(["list", "sources"])
-        .output();
-    if let Some(list) = list.ok().filter(|output| output.status.success()) {
-        let default = std::process::Command::new("pactl")
-            .arg("get-default-source")
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
+    let list = audio_probe(std::process::Command::new("pactl").args(["list", "sources"]),1024*1024);
+    if let Some(list) = list {
+        let default = audio_probe(std::process::Command::new("pactl").arg("get-default-source"),4096)
             .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
             .filter(|name| !name.is_empty());
         return parse_pulse_sources(&String::from_utf8_lossy(&list.stdout), default.as_deref());
     }
     // Pure PipeWire fallback via WirePlumber (`wpctl inspect @DEFAULT_AUDIO_SOURCE@`).
-    let wpctl = std::process::Command::new("wpctl")
-        .args(["inspect", "@DEFAULT_AUDIO_SOURCE@"])
-        .output();
-    if let Some(output) = wpctl.ok().filter(|output| output.status.success()) {
+    let wpctl = audio_probe(std::process::Command::new("wpctl").args(["inspect", "@DEFAULT_AUDIO_SOURCE@"]),64*1024);
+    if let Some(output) = wpctl {
         if let Some(default_node) = parse_wpctl_default_source(&String::from_utf8_lossy(&output.stdout)) {
             return PulseSources {
                 sources: vec![PulseSource {
@@ -328,6 +321,23 @@ fn pulse_sources() -> PulseSources {
     PulseSources::default()
 }
 
+#[cfg(target_os = "linux")]
+fn audio_probe(command:&mut std::process::Command,limit:usize)->Option<std::process::Output>{
+    crate::active_window::bounded_probe_output(command,std::time::Duration::from_millis(250),limit).filter(|output|output.status.success())
+}
+#[cfg(test)]
+mod discovery_bound_tests {
+    use super::*;
+    #[test] fn hung_noisy_and_descendant_held_pipes_are_bounded(){
+        for script in ["sleep 3","(sleep 3) & exit 0","yes x","yes error >&2"] {
+            let start=std::time::Instant::now();
+            assert!(audio_probe(std::process::Command::new("sh").args(["-c",script]),1024).is_none());
+            assert!(start.elapsed()<std::time::Duration::from_secs(2));
+        }
+        assert!(audio_probe(std::process::Command::new("sh").args(["-c","exit 7"]),1024).is_none());
+        assert_eq!(audio_probe(std::process::Command::new("sh").args(["-c","printf source"]),1024).unwrap().stdout,b"source");
+    }
+}
 #[cfg(target_os = "linux")]
 fn parse_wpctl_default_source(text: &str) -> Option<String> {
     for line in text.lines() {
@@ -627,6 +637,7 @@ mod tests {
         let x11 = LinuxCapabilitySnapshot::from_environment(None, Some(":0"), true, true);
         assert_eq!(x11.session, LinuxDesktopSession::X11);
         assert!(x11.capabilities.supports_overlay);
+        assert!(x11.capabilities.supports_voice_edit);
         assert_eq!(x11.capabilities.supports_local_asr, crate::local_asr::AVAILABLE);
         // deb/rpm 是本平台唯一的发布格式：宿主永远不能替换自己。
         assert!(!x11.capabilities.supports_auto_update);
@@ -635,6 +646,7 @@ mod tests {
             LinuxCapabilitySnapshot::from_environment(Some("wayland-0"), Some(":0"), false, false);
         assert_eq!(wayland.session, LinuxDesktopSession::Wayland);
         assert!(!wayland.capabilities.supports_overlay);
+        assert!(wayland.capabilities.supports_voice_edit);
         assert!(!wayland.capabilities.supports_desktop_hotkey);
         assert!(!wayland.capabilities.supports_auto_update);
     }
@@ -643,6 +655,7 @@ mod tests {
     fn headless_session_does_not_claim_desktop_or_microphone_support() {
         let snapshot = LinuxCapabilitySnapshot::from_environment(None, None, false, false);
         assert_eq!(snapshot.session, LinuxDesktopSession::Headless);
+        assert!(!snapshot.capabilities.supports_voice_edit);
         assert_eq!(snapshot.capabilities.supports_local_asr, crate::local_asr::AVAILABLE);
         assert_eq!(
             snapshot.permissions.microphone,

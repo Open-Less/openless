@@ -890,6 +890,14 @@ fn clipboard_delivery_gate() -> &'static std::sync::Mutex<()> {
     &GATE
 }
 #[cfg(target_os = "linux")]
+pub(crate) fn ask_target_status(ticket: &str) -> Result<i32, BackendError> {
+    use dbus::blocking::BlockingSender;
+    let connection = dbus::blocking::Connection::new_session().map_err(dbus_error)?;
+    let message = dbus::Message::new_method_call(DESTINATION, OBJECT_PATH, INTERFACE, "AskTargetStatus").map_err(dbus_error)?.append1(ticket.to_owned());
+    connection.send_with_reply_and_block(without_activation(message), Duration::from_millis(150)).map_err(dbus_error)?.read1::<i32>().map_err(dbus_error)
+}
+
+#[cfg(target_os = "linux")]
 fn material_target_status(ticket: &str) -> Result<i32, BackendError> {
     use dbus::blocking::BlockingSender;
     let connection = dbus::blocking::Connection::new_session().map_err(dbus_error)?;
@@ -980,8 +988,14 @@ fn send_message(
     Ok(())
 }
 
+pub fn owner()->Option<String>{
+    use dbus::blocking::Connection;
+    let connection=Connection::new_session().ok()?;
+    let result:Result<(String,),_>=connection.with_proxy("org.freedesktop.DBus","/org/freedesktop/DBus",Duration::from_millis(150)).method_call("org.freedesktop.DBus","GetNameOwner",(DESTINATION,));
+    result.ok().map(|(owner,)|owner)
+}
 #[cfg(target_os = "linux")]
-fn send_bool_message(
+pub(crate) fn send_bool_message(
     method: &str,
     append: impl FnOnce(dbus::Message) -> dbus::Message,
 ) -> Result<bool, BackendError> {
@@ -1008,7 +1022,7 @@ fn send_bool_message_with_timeout(
 }
 
 #[cfg(target_os = "linux")]
-fn send_string_message(
+pub(crate) fn send_string_message(
     method: &str,
     append: impl FnOnce(dbus::Message) -> dbus::Message,
 ) -> Result<String, BackendError> {

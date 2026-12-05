@@ -121,6 +121,7 @@ impl AudioProcessingWorker {
                         }
                     };
                 while let Ok(frame) = receiver.recv() {
+                    if crate::session_lifecycle::capture_blocked() { break; }
                     // 「处理前」的额外档案永远拿原始帧。
                     if raw_writer.is_some() {
                         write_raw(&frame, &raw_writer);
@@ -214,7 +215,7 @@ impl AudioRecorder for LinuxCpalRecorder {
                 "early Linux capture is disabled",
             ));
         }
-        Ok(Box::new(LinuxPendingCapture::arm(self.clone(), request)?))
+        Ok(Box::new(LinuxPendingCapture::arm(self.clone(), request, false)?))
     }
 
     fn start(
@@ -302,12 +303,14 @@ impl LinuxPendingCapture {
     fn arm(
         recorder: LinuxCpalRecorder,
         request: openless_core::CaptureStartRequest,
+        passive: bool,
     ) -> Result<Self, BackendError> {
         let device = request
             .microphone_device_name
             .or_else(|| recorder.preferred_device_name.clone());
         let system_echo = request.audio_processing.echo_cancellation_enabled;
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let capture_guard=crate::session_lifecycle::admit_capture(&stop)?;
         let runtime_error = Arc::new(std::sync::Mutex::new(None));
         let reference_slot = EchoSlot::default();
         let (frame_tx, frames) = sync_channel(AUDIO_PROCESSING_QUEUE_CAPACITY);
@@ -321,6 +324,7 @@ impl LinuxPendingCapture {
         let thread = std::thread::Builder::new()
             .name("openless-linux-armed-mic".into())
             .spawn(move || {
+                let _capture=capture_guard;
                 if thread_stop.load(std::sync::atomic::Ordering::Acquire) {
                     return;
                 }
@@ -331,6 +335,7 @@ impl LinuxPendingCapture {
                     &thread_error,
                     &thread_reference,
                     system_echo,
+                    passive,
                 ) {
                     Ok(streams) => {
                         if startup_tx.send(Ok(())).is_ok() {
@@ -369,15 +374,34 @@ impl LinuxPendingCapture {
     }
 }
 
+#[cfg(test)]
+mod meter_lease_tests {
+    #[test]
+    fn idle_or_expired_meters_cannot_hold_or_reopen_capture() {
+        let now=std::time::Instant::now();let deadline=now+super::METER_LEASE;
+        assert!(super::meter_live(deadline,now,false));
+        assert!(!super::meter_live(deadline,deadline,false));
+        assert!(!super::meter_live(deadline,now,true));
+    }
+}
 /// A local-only level meter; dropping the handle stops native capture.
 #[cfg(target_os = "linux")]
 pub struct MicrophoneMonitor {
     capture: LinuxPendingCapture,
     meter: Option<JoinHandle<()>>,
+    lease: Arc<std::sync::Mutex<std::time::Instant>>,
 }
+const METER_LEASE: std::time::Duration = std::time::Duration::from_secs(5);
+fn meter_live(deadline: std::time::Instant, now: std::time::Instant, stopped: bool) -> bool { !stopped && now < deadline }
 
 #[cfg(target_os = "linux")]
 impl MicrophoneMonitor {
+    /// A dead lease cannot reopen a stream or hold a Bluetooth capture profile.
+    pub fn renew(&self) -> bool {
+        let mut deadline=self.lease.lock().unwrap();let now=std::time::Instant::now();
+        if !meter_live(*deadline,now,self.capture.stop.load(std::sync::atomic::Ordering::Acquire)) { return false; }
+        *deadline=now+METER_LEASE;true
+    }
     pub fn start(
         device: Option<String>,
         publish: impl Fn(f32) + Send + 'static,
@@ -392,6 +416,7 @@ impl MicrophoneMonitor {
                 pre_roll_ms: 0,
                 audio_processing: Default::default(),
             },
+            true,
         )?;
         capture
             .startup
@@ -412,19 +437,21 @@ impl MicrophoneMonitor {
             .expect("monitor capture thread")
             .thread()
             .clone();
+        let lease=Arc::new(std::sync::Mutex::new(std::time::Instant::now()+METER_LEASE));
+        let worker_lease=lease.clone();
         let meter = std::thread::Builder::new()
             .name("openless-mic-meter".into())
             .spawn(move || {
                 let mut last = None::<std::time::Instant>;
-                // Bound capture even if the renderer crashes without sending stop.
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-                while let Ok(frame) = frames
-                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                {
-                    let now = std::time::Instant::now();
-                    if now >= deadline {
-                        break;
-                    }
+                // Only an open, visible microphone menu renews this lease.
+                // UI crash/blur or an absent device closes capture promptly,
+                // rather than leaving Bluetooth headsets stuck in HFP.
+                loop {
+                    let now=std::time::Instant::now();let deadline=*worker_lease.lock().unwrap();
+                    if !meter_live(deadline,now,stop.load(std::sync::atomic::Ordering::Acquire)) { break; }
+                    let frame=match frames.recv_timeout(deadline.saturating_duration_since(now).min(std::time::Duration::from_millis(100))) {
+                        Ok(frame)=>frame,Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>continue,Err(_)=>break,
+                    };
                     if frame.samples.is_empty()
                         || last.is_some_and(|at| {
                             now.duration_since(at) < std::time::Duration::from_millis(33)
@@ -457,6 +484,7 @@ impl MicrophoneMonitor {
             })?;
         Ok(Self {
             capture,
+            lease,
             meter: Some(meter),
         })
     }
@@ -592,6 +620,7 @@ struct LinuxActiveRecording {
     /// Holds the output-mute guard while capture is live. Its `Drop` restores
     /// the sink on every terminal path (stop/cancel/error/drop/shutdown).
     mute: Option<crate::audio_mute::AudioMuteGuard>,
+    _media: Option<crate::mpris::MediaLease>,
     /// AEC 的扬声器参考采集；随录音一起停（字段顺序即 Drop 顺序，先停参考流再
     /// 拆主线程，避免参考线程还在往已释放的队列里写）。
     reference: Option<ReferenceCapture>,
@@ -700,6 +729,9 @@ fn start_linux_recording(
     };
     let reference_queue = far_end.clone();
     let stop = Arc::new(AtomicBool::new(false));
+    let capture_guard=if pending.is_none(){Some(crate::session_lifecycle::admit_capture(&stop)?)}else{
+        if crate::session_lifecycle::capture_blocked(){return Err(BackendError::new(BackendErrorCode::Cancelled,"Capture promotion was suspended"));}None
+    };
     let runtime_error = Arc::new(std::sync::Mutex::new(None));
     let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel(1);
     let stop_for_thread = Arc::clone(&stop);
@@ -776,6 +808,8 @@ fn start_linux_recording(
         let thread = std::thread::Builder::new()
             .name("openless-linux-recorder".to_string())
             .spawn(move || {
+                let _capture=capture_guard;
+                if stop_for_thread.load(std::sync::atomic::Ordering::Acquire){return;}
                 run_audio_thread(LinuxAudioThreadArgs {
                     preferred_device_name,
                     consumer,
@@ -830,7 +864,9 @@ fn start_linux_recording(
                     }
                 }
             });
+            let media = crate::mpris::MediaLease::start(&stop);
             Ok(Box::new(LinuxActiveRecording {
+                _media: media,
                 stop,
                 thread: Some(thread),
                 runtime_error,
@@ -842,6 +878,7 @@ fn start_linux_recording(
         }
         Ok(Err(error)) => {
             let _ = thread.join();
+            crate::notifications::publish(if error.code == BackendErrorCode::PermissionDenied { crate::notifications::Notice::AuthorizationFailed } else { crate::notifications::Notice::DeviceLost });
             Err(error)
         }
         Err(error) => {
@@ -895,6 +932,7 @@ fn run_audio_thread(args: LinuxAudioThreadArgs) {
         &runtime_error,
         &reference_slot,
         audio_processing.echo_cancellation_enabled,
+        false,
     );
     match result {
         Ok(streams) => {
@@ -920,6 +958,7 @@ fn open_audio_stream(
     runtime_error: &Arc<std::sync::Mutex<Option<BackendError>>>,
     reference_slot: &EchoSlot,
     system_echo: bool,
+    passive: bool,
 ) -> Result<LinuxAudioStreams, BackendError> {
     let mut result = Err(BackendError::new(
         BackendErrorCode::Platform,
@@ -952,6 +991,7 @@ fn open_audio_stream(
             runtime_error,
             reference_slot,
             system_echo,
+            passive,
         ) {
             Ok(stream) => return Ok(stream),
             Err(error) if error.code == BackendErrorCode::PermissionDenied => return Err(error),
@@ -1059,11 +1099,14 @@ pub fn start_reference_capture(
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let capture_guard=crate::session_lifecycle::admit_capture(&stop)?;
     let stop_for_thread = Arc::clone(&stop);
     let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel(1);
     let thread = std::thread::Builder::new()
         .name("openless-linux-aec-reference".to_string())
         .spawn(move || {
+            let _capture=capture_guard;
+            if stop_for_thread.load(std::sync::atomic::Ordering::Acquire){return;}
             let hosts = cpal::available_hosts();
             let mut stream_slot: Option<cpal::Stream> = None;
             let mut last_error = None;
@@ -1089,13 +1132,14 @@ pub fn start_reference_capture(
                         None => is_loopback_device_name(&name),
                     }
                 });
-                let Some(device) = device else {
+                let Some(mut device) = device else {
                     last_error = Some(BackendError::new(
                         BackendErrorCode::Platform,
                         format!("{backend}: no speaker loopback source"),
                     ));
                     continue;
                 };
+                set_monitor_passive(&mut device, true);
                 let Ok(config) = device.default_input_config() else {
                     last_error = Some(BackendError::new(
                         BackendErrorCode::Platform,
@@ -1251,10 +1295,12 @@ fn try_start_audio_stream(
     runtime_error: &Arc<std::sync::Mutex<Option<BackendError>>>,
     reference_slot: &Arc<std::sync::Mutex<Option<Arc<openless_core::ReferenceAudioBuffer>>>>,
     echo_cancellation_enabled: bool,
+    passive: bool,
 ) -> Result<LinuxAudioStreams, BackendError> {
-    let device = select_input_device(host, preferred_device_name).map_err(|error| {
+    let mut device = select_input_device(host, preferred_device_name).map_err(|error| {
         BackendError::new(error.code, format!("{backend} backend: {}", error.message))
     })?;
+    set_monitor_passive(&mut device, passive);
     let stream = try_start_microphone_stream(&device, backend, frame_tx, stop, runtime_error)?;
     let reference_stream = if echo_cancellation_enabled && backend != "alsa" {
         match start_reference_stream(host, backend, reference_slot, stop) {
@@ -1357,7 +1403,8 @@ fn start_reference_stream(
 ) -> Result<cpal::Stream, BackendError> {
     use cpal::traits::{DeviceTrait, StreamTrait};
 
-    let device = select_playback_monitor_device(host, backend)?;
+    let mut device = select_playback_monitor_device(host, backend)?;
+    set_monitor_passive(&mut device, true);
     let supported = device.default_input_config().map_err(|error| {
         classify_audio_error("default playback monitor config", error.to_string())
     })?;
@@ -1380,6 +1427,13 @@ fn start_reference_stream(
         .lock()
         .expect("Linux echo reference lock poisoned") = Some(reference);
     Ok(stream)
+}
+
+#[cfg(target_os = "linux")]
+fn set_monitor_passive(device: &mut cpal::Device, passive: bool) {
+    if let cpal::platform::DeviceInner::PipeWire(device) = device.as_inner_mut() {
+        device.set_passive(passive);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1643,10 +1697,11 @@ fn build_input_stream(
                         }
                     },
                     move |error| {
-                        if !accepting_error.load(std::sync::atomic::Ordering::Acquire) {
+                        if !accepting_error.load(std::sync::atomic::Ordering::Acquire) || stop_for_error.load(std::sync::atomic::Ordering::Acquire) {
                             return;
                         }
                         let error = classify_audio_error("input stream", error.to_string());
+                        crate::notifications::publish(if error.code == BackendErrorCode::PermissionDenied { crate::notifications::Notice::AuthorizationFailed } else { crate::notifications::Notice::DeviceLost });
                         let mut slot = runtime_error_for_error
                             .lock()
                             .expect("Linux recorder error lock poisoned");

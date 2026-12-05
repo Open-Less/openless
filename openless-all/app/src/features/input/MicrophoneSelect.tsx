@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { isPreviewHost } from '../../runtime/environment';
+import { isPreviewHost, isLinuxHost } from '../../runtime/environment';
 import {
   listenMicrophoneLevelChanges,
   startMicrophoneLevelMonitor,
   stopMicrophoneLevelMonitor,
+  renewLinuxMicrophoneLevelMonitor,
 } from '../../api/input';
 import type { MicrophoneDevice } from '../../api/contracts';
 import { SelectLite, type SelectOption } from '../../components/ui/SelectLite';
@@ -44,6 +45,13 @@ export function MicrophoneSelect({
     let unlisten: (() => void) | undefined;
     let cancelled = false;
     let timer: number | undefined;
+    let renew: number | undefined;
+    const dismiss = () => setOpen(false);
+    const visibility = () => {
+      if (document.visibilityState === 'hidden') dismiss();
+    };
+    window.addEventListener('blur', dismiss);
+    document.addEventListener('visibilitychange', visibility);
 
     async function start() {
       await enqueueMonitorTask(async () => {
@@ -59,6 +67,14 @@ export function MicrophoneSelect({
             }
             unlisten = stopListening;
             await startMicrophoneLevelMonitor(selectedName);
+            if (!cancelled && isLinuxHost())
+              renew = window.setInterval(() => {
+                void renewLinuxMicrophoneLevelMonitor()
+                  .then((alive) => {
+                    if (!alive) dismiss();
+                  })
+                  .catch(dismiss);
+              }, 1000);
             if (cancelled) {
               unlisten?.();
               unlisten = undefined;
@@ -85,6 +101,9 @@ export function MicrophoneSelect({
     }, 140);
     return () => {
       cancelled = true;
+      if (renew !== undefined) window.clearInterval(renew);
+      window.removeEventListener('blur', dismiss);
+      document.removeEventListener('visibilitychange', visibility);
       if (timer !== undefined) window.clearTimeout(timer);
       void enqueueMonitorTask(async () => {
         unlisten?.();

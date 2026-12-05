@@ -395,6 +395,7 @@ mod tests {
             headless: true,
             shutdown: Default::default(),
             backend: Some(backend),
+            ask: None,
             runtime: Some(Arc::new(tokio::runtime::Runtime::new().unwrap())),
             settings_runtime: None,
             qa_expanded: Mutex::new(false),

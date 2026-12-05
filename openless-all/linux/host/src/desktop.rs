@@ -215,9 +215,29 @@ pub struct Notification<'a> {
     pub timeout_ms: i32,
 }
 
-/// Sends a notification and returns the notification server's identifier.
-#[cfg(target_os = "linux")]
+/// A replacement ID belongs to one notification-server owner, not its successor.
+#[derive(Debug,Clone)]
+pub struct NotificationHandle { pub id: u32, owner: String }
+fn replacement_id(previous: Option<&NotificationHandle>, owner: &str) -> u32 {
+    previous.filter(|previous| previous.owner == owner).map_or(0,|previous| previous.id)
+}
 pub fn notify(request: Notification<'_>) -> Result<u32, DesktopError> {
+    notify_replacing(request,None).map(|handle| handle.id)
+}
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+    #[test]
+    fn replacement_ids_never_cross_notification_server_generations() {
+        let old = NotificationHandle { id:42,owner:":1.3".into() };
+        assert_eq!(replacement_id(None,":1.3"),0);
+        assert_eq!(replacement_id(Some(&old),":1.3"),42);
+        assert_eq!(replacement_id(Some(&old),":1.4"),0);
+    }
+}
+/// Replaces only our previous notification on the same pinned server owner.
+#[cfg(target_os = "linux")]
+pub fn notify_replacing(request: Notification<'_>, previous: Option<&NotificationHandle>) -> Result<NotificationHandle, DesktopError> {
     use dbus::arg::PropMap;
     use dbus::blocking::Connection;
 
@@ -228,8 +248,11 @@ pub fn notify(request: Notification<'_>) -> Result<u32, DesktopError> {
     }
     let connection =
         Connection::new_session().map_err(|error| DesktopError::Dbus(error.to_string()))?;
+    let (owner,): (String,) = connection.with_proxy("org.freedesktop.DBus","/org/freedesktop/DBus",NOTIFICATION_TIMEOUT)
+        .method_call("org.freedesktop.DBus","GetNameOwner",("org.freedesktop.Notifications",))
+        .map_err(|error| DesktopError::Dbus(error.to_string()))?;
     let proxy = connection.with_proxy(
-        "org.freedesktop.Notifications",
+        owner.clone(),
         "/org/freedesktop/Notifications",
         NOTIFICATION_TIMEOUT,
     );
@@ -240,7 +263,7 @@ pub fn notify(request: Notification<'_>) -> Result<u32, DesktopError> {
             "Notify",
             (
                 "OpenLess",
-                0u32,
+                replacement_id(previous,&owner),
                 request.icon,
                 request.summary,
                 request.body,
@@ -250,11 +273,11 @@ pub fn notify(request: Notification<'_>) -> Result<u32, DesktopError> {
             ),
         )
         .map_err(|error| DesktopError::Dbus(error.to_string()))?;
-    Ok(id)
+    Ok(NotificationHandle { id,owner })
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn notify(_request: Notification<'_>) -> Result<u32, DesktopError> {
+pub fn notify_replacing(_request: Notification<'_>, _previous: Option<&NotificationHandle>) -> Result<NotificationHandle, DesktopError> {
     Err(DesktopError::InvalidInput(
         "desktop notifications are supported only on Linux".into(),
     ))
@@ -315,10 +338,13 @@ fn validate_external_url(url: &str) -> Result<(), DesktopError> {
 }
 
 fn open_external_with(url: &str, launchers: &[(&str, &[&str])]) -> Result<(), DesktopError> {
+    let activation=crate::activation::launch_token();
     let mut unavailable = Vec::new();
     for (program, prefix) in launchers {
         // Desktop launchers may echo a failed OAuth URL, including id_token_hint.
-        match Command::new(program)
+        let mut command=Command::new(program);
+        if let Some(token)=&activation{command.env("XDG_ACTIVATION_TOKEN",token);}
+        match command
             .args(*prefix)
             .arg(url)
             .stdout(std::process::Stdio::null())

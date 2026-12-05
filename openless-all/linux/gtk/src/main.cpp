@@ -3,6 +3,12 @@
 // back cleanly to undecorated tool windows on GNOME Wayland and X11.
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/wayland/gdkwayland.h>
+#endif
+#ifdef GDK_WINDOWING_X11
+#include <gdk/x11/gdkx.h>
+#endif
 #ifdef OPENLESS_GTK_LAYER_SHELL
 #include <gtk4-layer-shell.h>
 #endif
@@ -35,6 +41,8 @@ struct Surface {
     WebKitWebView *view = nullptr;
     std::string url;
     std::string regions = "[]";
+    std::string portalParent;
+    bool portalExportPending=false;
     int crashRecoveries = 0;
 };
 struct Host {
@@ -46,7 +54,8 @@ struct Host {
     SoupSession *http = soup_session_new();
     GInputStream *events = nullptr;
     GSocketService *instance = nullptr;
-    std::string base, pending, executable, backendBin, sessionToken;
+    std::string base, pending, executable, backendBin, sessionToken,nativeToken;
+    guint64 portalSequence=0;
     bool minimized = false, stopping = false, windowsReady = false, showRequested = false;
     bool overlaysAvailable = false, retriedAfterStaleSocket = false;
     guint startupTimer = 0, hideTimer = 0;
@@ -64,39 +73,6 @@ double number(JSCValue *value, const char *key) {
     auto *child = jsc_value_object_get_property(value, key);
     double result = jsc_value_is_number(child) ? jsc_value_to_double(child) : NAN;
     g_object_unref(child); return result;
-}
-std::vector<pid_t> orphanBackendPids(const std::string &expectedBinary) {
-    std::vector<pid_t> pids;
-    const auto slash = expectedBinary.find_last_of('/');
-    const std::string suffix = "/" + (slash == std::string::npos ? expectedBinary : expectedBinary.substr(slash + 1));
-    DIR *proc = opendir("/proc");
-    if (!proc) return pids;
-    const pid_t self = getpid();
-    while (auto *entry = readdir(proc)) {
-        char *end = nullptr;
-        const long pid = strtol(entry->d_name, &end, 10);
-        if (!end || *end != '\0' || pid <= 0 || pid == self) continue;
-        std::string link = "/proc/" + std::string(entry->d_name) + "/exe";
-        char buf[4096];
-        const ssize_t len = readlink(link.c_str(), buf, sizeof(buf) - 1);
-        if (len <= 0) continue;
-        std::string exe(buf, static_cast<size_t>(len));
-        if (exe.size() >= suffix.size() && exe.compare(exe.size() - suffix.size(), suffix.size(), suffix) == 0) {
-            pids.push_back(static_cast<pid_t>(pid));
-        }
-    }
-    closedir(proc);
-    return pids;
-}
-bool unixSocketReachable(const std::string &path) {
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) return false;
-    sockaddr_un address{}; address.sun_family = AF_UNIX;
-    if (path.size() >= sizeof(address.sun_path)) { close(fd); return false; }
-    memcpy(address.sun_path, path.c_str(), path.size() + 1);
-    const bool ok = connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0;
-    close(fd);
-    return ok;
 }
 void show(Surface &surface, bool visible, bool focus = false) {
     if (!surface.window) return;
@@ -353,6 +329,38 @@ void connectEvents(Host *host) {
         }, host);
     g_object_unref(message);
 }
+gboolean reportPortalParent(gpointer data) {
+    auto *host=static_cast<Host *>(data);
+    if (host->stopping) return G_SOURCE_REMOVE;
+    if (host->base.empty() || host->nativeToken.empty()) return G_SOURCE_CONTINUE;
+    std::string parent;
+    for (auto &surface:host->surfaces) {
+        if (!surface.window || !gtk_window_is_active(surface.window)) continue;
+        if (!surface.portalParent.empty()) parent=surface.portalParent;
+        GdkSurface *native=gtk_native_get_surface(GTK_NATIVE(surface.window));
+#ifdef GDK_WINDOWING_X11
+        if (native && GDK_IS_X11_SURFACE(native)) {
+            G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+            char buffer[64];g_snprintf(buffer,sizeof buffer,"x11:%lx",gdk_x11_surface_get_xid(native));parent=buffer;
+            G_GNUC_END_IGNORE_DEPRECATIONS
+        }
+#endif
+#ifdef GDK_WINDOWING_WAYLAND
+        if (native && GDK_IS_WAYLAND_TOPLEVEL(native) && surface.portalParent.empty() && !surface.portalExportPending) {
+            surface.portalExportPending=true;
+            gdk_wayland_toplevel_export_handle(GDK_TOPLEVEL(native),+[](GdkToplevel *,const char *handle,gpointer data){static_cast<Surface *>(data)->portalParent=std::string("wayland:")+handle;},&surface,nullptr);
+        }
+#endif
+        break;
+    }
+    char *escaped=g_strescape(parent.c_str(),nullptr);
+    const std::string body="{\"command\":\"set_linux_portal_context\",\"args\":{\"sequence\":"+std::to_string(++host->portalSequence)+",\"parent\":\""+escaped+"\",\"nativeToken\":\""+host->nativeToken+"\"}}";
+    g_free(escaped);auto *message=soup_message_new("POST",(host->base+"/api/invoke").c_str());
+    soup_message_headers_append(soup_message_get_request_headers(message),"X-OpenLess-Token",host->sessionToken.c_str());
+    auto *bytes=g_bytes_new(body.data(),body.size());soup_message_set_request_body_from_bytes(message,"application/json",bytes);g_bytes_unref(bytes);
+    soup_session_send_and_read_async(host->http,message,G_PRIORITY_DEFAULT,host->cancel,+[](GObject *source,GAsyncResult *result,gpointer){GError *error=nullptr;auto *bytes=soup_session_send_and_read_finish(SOUP_SESSION(source),result,&error);if(bytes)g_bytes_unref(bytes);g_clear_error(&error);},nullptr);
+    g_object_unref(message);return G_SOURCE_CONTINUE;
+}
 void ready(Host *host) {
     if (host->windowsReady) return;
     host->windowsReady = true;
@@ -362,6 +370,7 @@ void ready(Host *host) {
                           ((!host->minimized || host->showRequested) && g_getenv("OPENLESS_GTK_HIDE_MAIN") == nullptr);
     if (showMain) show(host->surfaces[Main], true, true);
     connectEvents(host);
+    g_timeout_add(1000,reportPortalParent,host);
 }
 bool spawnBackend(Host *host);
 void readBackend(Host *host) {
@@ -373,19 +382,11 @@ void readBackend(Host *host) {
             if (!line || h->stopping) {
                 g_free(line);
                 if (h->stopping) return;
-                if (!h->windowsReady && !h->retriedAfterStaleSocket) {
-                    h->retriedAfterStaleSocket = true;
-                    const std::string sock = env("XDG_RUNTIME_DIR", "/tmp") + "/openless-web.sock";
-                    if (unixSocketReachable(sock)) {
-                        for (pid_t pid : orphanBackendPids(h->backendBin)) {
-                            g_warning("Reaping orphan backend process %ld", static_cast<long>(pid));
-                            kill(pid, SIGTERM);
-                        }
-                        usleep(500 * 1000);
-                    }
-                    unlink(sock.c_str());
-                    if (spawnBackend(h)) return;
-                }
+                const auto runtime = env("XDG_RUNTIME_DIR", "");
+                const auto sock = runtime.empty()
+                    ? "/tmp/openless-" + std::to_string(getuid()) + "/openless-web.sock"
+                    : runtime + "/openless-web.sock";
+                g_warning("Backend stopped before readiness at %s; no other process or socket was modified. Use openless ctl daemon stop for the owning session.", sock.c_str());
                 g_application_quit(G_APPLICATION(h->app));
                 return;
             }
@@ -405,6 +406,8 @@ bool spawnBackend(Host *host) {
     if (host->backend) { g_object_unref(host->backend); host->backend = nullptr; }
     auto *launcher = g_subprocess_launcher_new(GSubprocessFlags(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_MERGE));
     g_subprocess_launcher_setenv(launcher, "OPENLESS_HEADLESS", "1", TRUE);
+    if (host->nativeToken.empty()) {char *token=g_uuid_string_random();host->nativeToken=token;g_free(token);}
+    g_subprocess_launcher_setenv(launcher,"OPENLESS_QT_NATIVE_TOKEN",host->nativeToken.c_str(),TRUE);
     g_subprocess_launcher_setenv(launcher, "OPENLESS_GUI_EXECUTABLE", env("OPENLESS_LAUNCHER", host->executable.c_str()).c_str(), TRUE);
     g_subprocess_launcher_set_child_setup(launcher, +[](gpointer) {
         const pid_t parent = getppid(); prctl(PR_SET_PDEATHSIG, SIGTERM); if (getppid() != parent) _exit(1);
