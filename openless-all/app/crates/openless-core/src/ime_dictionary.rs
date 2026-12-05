@@ -90,7 +90,7 @@ fn snapshot(base: &Path, sha: &str) -> Option<PathBuf> {
         ])
     {
         let meta = fs::symlink_metadata(path.join(name)).ok()?;
-        if !meta.is_file() || meta.len() == 0 {
+        if !meta.is_file() || meta.is_empty() {
             return None;
         }
     }

@@ -57,6 +57,7 @@ pub mod expression_observation;
 pub mod experimental_asr;
 pub mod external_audio;
 pub mod fs_ops;
+pub mod filesystem;
 pub mod history;
 pub mod history_retranscription;
 pub mod host_document;
@@ -73,6 +74,7 @@ pub mod omni;
 pub mod output_cleaning;
 mod persistence;
 pub mod platform_profile;
+pub mod platform_policy;
 pub use platform_profile::{
     HotkeyPlatformProfile, PlatformProfile, PreferenceExtensionSpec,
     ShortcutPlatformRules,

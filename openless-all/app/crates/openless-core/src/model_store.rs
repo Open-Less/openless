@@ -3009,7 +3009,9 @@ fn expand_tar_bz2_archive(
         if let Some(parent) = output.parent() {
             crate::fs_ops::create_dir_all(parent).map_err(platform_error)?;
         }
-        entry.unpack(&output).map_err(platform_error)?;
+        let mode = entry.header().mode().map_err(platform_error)?;
+        let modified = entry.header().mtime().ok();
+        crate::fs_ops::write_archive_file(&output, &mut entry, mode, modified).map_err(platform_error)?;
     }
     for required in &spec.required_paths {
         validate_model_path(required)?;

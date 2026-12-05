@@ -22,6 +22,9 @@ mod macos;
 #[path = "../../../windows/src-tauri/src/platform_profile.rs"]
 mod windows;
 
+#[path = "../platform_policy.rs"]
+pub(crate) mod platform_policy;
+
 pub struct HostProfiles;
 
 /// Source-compatibility facade for callers migrating the old Core factories.
@@ -105,6 +108,7 @@ impl HostProfiles {
         hotkeys: HotkeyPlatformProfile,
         rules: HostShortcutRules,
     ) -> PlatformProfile {
+        platform_policy::install();
         PlatformProfile {
             capabilities,
             hotkeys,

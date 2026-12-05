@@ -541,13 +541,7 @@ pub(crate) fn durable_create(path: &Path, bytes: &[u8]) -> SyncResult<bool> {
 }
 
 fn hard_link_unsupported(err: &std::io::Error) -> bool {
-    matches!(
-        err.kind(),
-        std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
-    ) || matches!(
-        err.raw_os_error(),
-        Some(1 ) | Some(95 )
-    )
+    fs::hard_link_unsupported(err)
 }
 
 fn exclusive_create(path: &Path, bytes: &[u8]) -> SyncResult<bool> {

@@ -65,12 +65,17 @@ assert.equal(Object.values(iosOnly).includes(true), false, 'iOS-only changes ski
 for (const file of [
   'openless-all/app/hosts/profiles/mod.rs',
   'openless-all/app/hosts/profiles/ios.rs',
+  'openless-all/app/hosts/platform_policy.rs',
+  'openless-all/app/hosts/filesystem.rs',
+  'openless-all/macos/src-tauri/src/newline_policy.rs',
+  'openless-all/windows/src-tauri/src/keyboard_policy.rs',
   ...['macos/src-tauri', 'windows/src-tauri', 'linux/host', 'android/rust', 'harmony/rust']
     .map(host => `openless-all/${host}/src/platform_profile.rs`),
   'openless-all/linux/host/src/app_catalog.rs',
   'openless-all/linux/host/src/app_catalog_tests.rs',
 ]) {
   const impact = computeImpact({ changedFiles: [file] });
+  assert.equal(impact.android_emulator, true, `${file} must check Android runtime contracts`);
   for (const platform of ['macos', 'windows', 'linux', 'android', 'harmony']) {
     assert.equal(impact[platform], true, `${file} must check ${platform}`);
   }

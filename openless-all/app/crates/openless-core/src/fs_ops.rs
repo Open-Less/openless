@@ -1,6 +1,6 @@
 //! Filesystem dispatch only. Native implementations belong to the host.
+pub use crate::filesystem::{File, Metadata, ReadDir};
 use crate::ports::FileSystemPort;
-pub use std::fs::File;
 use std::{
     io,
     path::Path,
@@ -65,7 +65,7 @@ pub fn sync_directory(path: &Path) -> io::Result<()> {
 pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
     filesystem()?.remove_file(path.as_ref())
 }
-pub fn metadata(path: impl AsRef<Path>) -> io::Result<std::fs::Metadata> {
+pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
     filesystem()?.metadata(path.as_ref())
 }
 pub fn exists(path: impl AsRef<Path>) -> io::Result<bool> {
@@ -78,7 +78,9 @@ pub fn is_dir(path: impl AsRef<Path>) -> bool {
     metadata(path).is_ok_and(|metadata| metadata.is_dir())
 }
 
-pub use std::fs::{Metadata, ReadDir};
+pub fn hard_link_unsupported(error: &io::Error) -> bool {
+    filesystem().is_ok_and(|fs| fs.hard_link_unsupported(error))
+}
 
 pub fn open_file(path: impl AsRef<Path>) -> io::Result<File> {
     OpenOptions::new().read(true).open(path)
@@ -124,13 +126,21 @@ pub fn hard_link(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()>
 pub fn copy(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<u64> {
     filesystem()?.copy(from.as_ref(), to.as_ref())
 }
+pub fn write_archive_file(
+    path: &Path,
+    source: &mut dyn io::Read,
+    mode: u32,
+    modified_seconds: Option<u64>,
+) -> io::Result<()> {
+    filesystem()?.write_archive_file(path, source, mode, modified_seconds)
+}
 pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<std::path::PathBuf> {
     filesystem()?.canonicalize(path.as_ref())
 }
 
 /// Platform-neutral option builder; only the injected host opens the handle.
 #[derive(Debug, Clone)]
-pub struct OpenOptions(std::fs::OpenOptions);
+pub struct OpenOptions(crate::filesystem::OpenOptions);
 impl Default for OpenOptions {
     fn default() -> Self {
         Self::new()
@@ -138,30 +148,30 @@ impl Default for OpenOptions {
 }
 impl OpenOptions {
     pub fn new() -> Self {
-        Self(std::fs::OpenOptions::new())
+        Self(crate::filesystem::OpenOptions::default())
     }
     pub fn read(&mut self, value: bool) -> &mut Self {
-        self.0.read(value);
+        self.0.read = value;
         self
     }
     pub fn write(&mut self, value: bool) -> &mut Self {
-        self.0.write(value);
+        self.0.write = value;
         self
     }
     pub fn append(&mut self, value: bool) -> &mut Self {
-        self.0.append(value);
+        self.0.append = value;
         self
     }
     pub fn create(&mut self, value: bool) -> &mut Self {
-        self.0.create(value);
+        self.0.create = value;
         self
     }
     pub fn create_new(&mut self, value: bool) -> &mut Self {
-        self.0.create_new(value);
+        self.0.create_new = value;
         self
     }
     pub fn truncate(&mut self, value: bool) -> &mut Self {
-        self.0.truncate(value);
+        self.0.truncate = value;
         self
     }
     pub fn open(&self, path: impl AsRef<Path>) -> io::Result<File> {

@@ -99,6 +99,60 @@ fn existence_probes_preserve_native_missing_and_non_directory_behavior() {
 }
 
 #[test]
+fn abstract_native_handles_preserve_locks_seek_options_and_metadata_snapshots() {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let directory = Directory::new();
+    let path = directory.0.join("handles");
+    let mut first = openless_core::fs_ops::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    first.write_all(b"abc").unwrap();
+    first.sync_data().unwrap();
+    first.lock().unwrap();
+    let second = openless_core::fs_ops::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    assert_eq!(
+        second.try_lock().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let snapshot = first.metadata().unwrap();
+    first.set_len(2).unwrap();
+    assert_eq!(snapshot.len(), 3);
+    assert_eq!(first.metadata().unwrap().len(), 2);
+    first.seek(SeekFrom::Start(0)).unwrap();
+    let mut bytes = Vec::new();
+    first.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"ab");
+    drop(first);
+    second.try_lock().unwrap();
+    drop(second);
+    let mut append = openless_core::fs_ops::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    append.write_all(b"d").unwrap();
+    append.sync_all().unwrap();
+    drop(append);
+    assert_eq!(native::LocalFileSystem.read(&path).unwrap(), b"abd");
+    let entry = native::LocalFileSystem
+        .read_dir(&directory.0)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(entry.path(), path);
+    assert_eq!(entry.file_name(), "handles");
+    assert!(entry.file_type().unwrap().is_file());
+    assert_eq!(entry.metadata().unwrap().len(), 3);
+}
+
+#[test]
 fn host_dispatch_is_stable_and_forwards_reads_metadata_and_deletes() {
     native::install();
     let directory = Directory::new();

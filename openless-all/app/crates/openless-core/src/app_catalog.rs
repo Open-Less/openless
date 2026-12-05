@@ -66,30 +66,7 @@ pub struct ClientIdentifiers {
 
 impl CatalogClient {
     fn matches(&self, app: &InputApp) -> bool {
-        let ids = &self.identifiers;
-        if let Some(program) = app.id.strip_prefix("linux:") {
-            return ids.linux_program_names.iter().any(|id| id == program)
-                || ids.linux_desktop_ids.iter().any(|id| id == program.strip_suffix(".desktop").unwrap_or(program));
-        }
-        if let Some(bundle) = app.macos_bundle_id() {
-            return ids
-                .macos_bundle_ids
-                .iter()
-                .any(|id| id.eq_ignore_ascii_case(bundle))
-                || (ids.macos_bundle_prefixes.iter().any(|prefix| {
-                    bundle
-                        .to_ascii_lowercase()
-                        .starts_with(&prefix.to_ascii_lowercase())
-                }) && ids
-                    .installed_web_app_names
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(&app.name)));
-        }
-        app.id.starts_with("windows:")
-            && ids
-                .windows_executable_stems
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(&app.name))
+        crate::platform_policy::policy().catalog_matches(self, app)
     }
 }
 
