@@ -120,6 +120,10 @@ mod tests {
         }));
         assert!(start.elapsed() < Duration::from_secs(1));
         assert!(delay.fd.is_none());
+        // Concurrent helper processes can briefly inherit the CLOEXEC socket
+        // between fork and exec. Keep the short pre-release probe above, but
+        // allow scheduler latency when observing the final EOF.
+        reader.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         assert_eq!(reader.read(&mut [0]).unwrap(), 0);
         assert!(stop.load(Ordering::Acquire));
         drop(guard);

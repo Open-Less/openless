@@ -48,6 +48,9 @@ fn dispatch_edge(
 /// 起热键监听：快捷键 → 听写 / 语音提问。
 ///
 /// 多 API 回退顺序：XDG GlobalShortcuts Portal（显式授权）→ 纯 X11 XGrabKey（无 Fcitx5 时自动启用）→ Fcitx5 插件。
+// This composition boundary transfers the host's independent services into
+// the dedicated listener thread; keep their ownership explicit.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_headless(
     backend: Arc<OpenLessBackend>,
     runtime: Arc<tokio::runtime::Runtime>,

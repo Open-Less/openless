@@ -569,7 +569,9 @@ mod tests {
         assert_eq!(
             bounded_probe(
                 Command::new("/bin/sh").args(["-c", "printf ok"]),
-                timeout,
+                // Allow shell scheduling on a loaded CI host. The negative
+                // cases below still exercise the strict 100 ms deadline.
+                Duration::from_secs(2),
                 64
             )
             .unwrap(),
