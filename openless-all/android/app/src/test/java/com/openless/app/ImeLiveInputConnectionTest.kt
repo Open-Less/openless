@@ -93,6 +93,38 @@ class ImeLiveInputConnectionTest {
             assertEquals("not_applied",receipt.outcome);assertEquals(0,claims);assertEquals(0,reads);assertEquals("甲旧文乙",edit.text.toString())
         }finally{activity.pause().stop().destroy()}
     }
+    @Test fun dailyPairAndCursorPerformExactReadbackAndNeverCommitOnCursor(){
+        val activity=Robolectric.buildActivity(Activity::class.java).setup()
+        try{
+            val edit=EditText(activity.get()).apply{inputType=InputType.TYPE_CLASS_TEXT;setText("甲👩🏽‍💻乙");setSelection(8)}
+            activity.get().setContentView(edit);edit.requestFocus()
+            val actual=requireNotNull(edit.onCreateInputConnection(EditorInfo()));var commits=0
+            val spy=object:InputConnectionWrapper(actual,false){override fun commitText(text:CharSequence?,newCursorPosition:Int):Boolean{commits++;return super.commitText(text,newCursorPosition)}}
+            val port=AndroidImeLivePort(spy,"10",{true},{true});val before=requireNotNull(port.readNow())
+            fun daily(s:ImeLiveSnapshot,kind:String,text:String,caret:Int,id:String)=grant(s,text,id).put("kind",kind).put("consume_end",0).put("expected_inserted","")
+                .put("replace",s.state.getJSONObject("selection")).put("selection_after",JSONObject().put("start",caret).put("end",caret))
+            val moved=done(port.execute(daily(before,"cursor","",1,"1")){true})
+            assertEquals("applied",moved.outcome);assertEquals(1,edit.selectionStart);assertEquals(0,commits);assertEquals("甲👩🏽‍💻乙",edit.text.toString())
+            val paired=done(port.execute(daily(requireNotNull(moved.snapshot),"punctuation","（）",2,"2")){true})
+            assertEquals("applied",paired.outcome);assertEquals("甲（）👩🏽‍💻乙",edit.text.toString());assertEquals(2,edit.selectionStart);assertEquals(1,commits)
+            val chip=done(port.execute(daily(requireNotNull(paired.snapshot),"suggestion","123456",8,"3")){true})
+            assertEquals("applied",chip.outcome);assertEquals("甲（123456）👩🏽‍💻乙",edit.text.toString())
+        }finally{activity.pause().stop().destroy()}
+    }
+    @Test fun suggestionTopStripKeepsAllChipsAndDetachedClickCannotRetarget(){
+        val activity=Robolectric.buildActivity(Activity::class.java).setup()
+        try{
+            val panel=ImeTypingPanel(activity.get(),ImePalette.resolve(false),android.view.View(activity.get()),{},{},{false},{})
+            activity.get().setContentView(panel);var old=0;var replacement=0
+            panel.submitCandidates(listOf(ImeTypingPanel.Candidate("候选",{})),null,null)
+            panel.setLiveSuggestionChips(listOf(ImeTypingPanel.Candidate("验证码 · 123456",{old++}),ImeTypingPanel.Candidate("邮箱 · x@example.com",{})))
+            val chip=panel.findViewWithTag<android.view.View>("ime-live-suggestion-0");assertNotNull(chip);assertNotNull(panel.findViewWithTag<android.view.View>("ime-live-suggestion-1"))
+            panel.setLiveSuggestionChips(listOf(ImeTypingPanel.Candidate("验证码 · 654321",{replacement++})))
+            chip.performClick();assertEquals(0,old);assertEquals(0,replacement)
+            panel.findViewWithTag<android.view.View>("ime-live-suggestion-0").performClick();assertEquals(1,replacement)
+            panel.setLiveSuggestionChips(emptyList());assertNull(panel.findViewWithTag<android.view.View>("ime-live-suggestion-0"))
+        }finally{activity.pause().stop().destroy()}
+    }
     @Test fun systemComposingRegionIsNotAdmitted(){
         val activity=Robolectric.buildActivity(Activity::class.java).setup()
         try {

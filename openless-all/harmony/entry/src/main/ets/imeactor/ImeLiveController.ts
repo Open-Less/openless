@@ -16,7 +16,7 @@ export interface LivePort {
 interface Candidate { id: string; text: string; consume_end?: number; }
 interface RenderSnapshot { revision: string; raw: Candidate; candidates: Candidate[]; preferred: string; }
 interface WireEvent { event: string; scope?: LiveScope; phase?: string; snapshot?: RenderSnapshot;
-  offer?: string; suggestions?: SuggestionLabel[]; ticket?: string; ranked?: Candidate[]; candidates?: Candidate[]; result?: GlideResult; }
+  preferred?: string; pages?: number; offer?: string; suggestions?: SuggestionLabel[]; ticket?: string; ranked?: Candidate[]; candidates?: Candidate[]; result?: GlideResult; }
 interface SuggestionLabel { label: string; }
 interface GlideResult { candidates: GlideWord[]; }
 interface GlideWord { word: string; }
@@ -77,7 +77,9 @@ export class ImeLiveController {
   adopt(row: LiveRow, prediction: boolean = false): void {if(this.blocked)return;const focus=this.focus;this.enqueue(async()=>{
     if(row.revision!==this.revision||(prediction&&this.raw))return;const snapshot=await this.capture();if(this.knownDocumentRevision&&this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];await this.refresh(snapshot);await this.predict();return;}this.samples=[];this.literalDraft=true;this.raw=row.text;await this.refresh(snapshot);await this.command({command:'lock_and_commit',revision:this.revision,candidate:'0',learning:null});await this.drain(focus);
   });}
-  candidateAction(row:LiveRow,action:string):void{if(this.blocked||row.id==='0'||row.id.includes(':'))return;this.enqueue(async()=>{if(row.revision!==this.revision)return;await this.command({command:'candidate_action',revision:row.revision,candidate:row.id,action},true);});}
+  showPage(page:number):void{if(this.blocked)return;this.enqueue(async()=>{const response=await this.command({command:'candidate_page',revision:this.revision,page},false,false);const event=response.events.find(e=>e.event==='candidate_page');if(!event)return;const rows:LiveRow[]=(event.candidates||[]).map(c=>({id:c.id,text:c.text,revision:this.revision}));if(event.preferred==='0')rows.unshift({id:'0',text:this.raw,revision:this.revision});else rows.push({id:'0',text:this.raw,revision:this.revision});this.rows=this.pageRows(rows,page,event.pages||1);this.render(this.raw,this.rows,`候选第 ${page+1} 页`);});}
+  private pageRows(rows:LiveRow[],page:number,pages:number):LiveRow[]{if(page>0)rows.push({id:`page:${page-1}`,text:'‹ 上一页',revision:this.revision});if(page+1<pages)rows.push({id:`page:${page+1}`,text:'下一页 ›',revision:this.revision});return rows;}
+  candidateAction(row:LiveRow,action:string):void{if(this.blocked||row.id==='0'||row.id.includes(':'))return;this.sequence++;this.enqueue(async()=>{if(row.revision!==this.revision)return;await this.call('state',JSON.stringify((await this.capture()).state));await this.command({command:'candidate_action',revision:row.revision,candidate:row.id,action},true);});}
   offerSuggestions(text:string):void{if(this.blocked||text.length>4096)return;this.enqueue(async()=>{
     if(this.raw)return;await this.refresh(await this.capture());const response=await this.command({command:'offer_suggestions',text});const event=response.events.find(e=>e.event==='suggestions');if(!event)return;
     this.rows=(event.suggestions||[]).map((s:SuggestionLabel,index:number)=>({id:`suggestion:${event.offer}:${index}`,text:s.label,revision:this.revision}));this.render(this.raw,this.rows,'一次性建议（仅本次输入）');
@@ -167,7 +169,7 @@ export class ImeLiveController {
       if(event.scope)this.scope=event.scope;if(event.phase==='outcome_unknown')this.blocked=true;
       if(event.snapshot){const s=event.snapshot;this.revision=s.revision;this.raw=s.raw.text;
         const original:LiveRow={id:'0',text:this.raw,revision:this.revision};const rows=s.candidates.map(c=>({id:c.id,text:c.text,revision:this.revision}));
-        if(s.preferred==='0')rows.unshift(original);else rows.push(original);if(paint){this.rows=(!this.raw&&s.candidates.length===0)?[]:rows;if(!this.blocked)this.render(this.raw,this.rows,'事务候选');}
+        if(s.preferred==='0')rows.unshift(original);else rows.push(original);if(paint){this.rows=(!this.raw&&s.candidates.length===0)?[]:s.candidates.length>6?this.pageRows(s.preferred==='0'?[original].concat(rows.filter(r=>r.id!=='0').slice(0,6)):rows.filter(r=>r.id!=='0').slice(0,6).concat([original]),0,Math.ceil(s.candidates.length/6)):rows;if(!this.blocked)this.render(this.raw,this.rows,'事务候选');}
       }
     }}
     if(!tolerate&&response.events.some(e=>e.event==='rejected'))throw Error('core_rejected');return response;

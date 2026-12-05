@@ -38,7 +38,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true) :
                         }
                         val state = replay(); val rows = state?.optJSONArray("candidates")
                         val valid = mutableListOf<String>()
-                        if (rows != null) for (index in 0 until minOf(rows.length(), 6)) {
+                        if (rows != null) for (index in 0 until minOf(rows.length(), 16)) {
                             val fresh = replay() ?: break
                             val label = rows.getString(index)
                             if (fresh.optJSONArray("candidates")?.optString(index) != label) continue

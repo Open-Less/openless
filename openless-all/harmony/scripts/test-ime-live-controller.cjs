@@ -15,12 +15,12 @@ class Editor{
  constructor(){this.text='';this.caret=0;this.selectionEnd=undefined;this.version=1;this.editor='10';this.writes=0;this.deletes=0;this.unknown=false;this.gate=undefined;this.entered=deferred();}
  async capture(){const chars=Array.from(this.text);return {state:{editor:this.editor,document_revision:String(this.version),selection:{start:this.caret,end:this.selectionEnd===undefined?this.caret:this.selectionEnd},field:'normal',verified:true,composing_region:false,document:this.text},before:chars.slice(0,this.caret).join(''),after:chars.slice(this.selectionEnd===undefined?this.caret:this.selectionEnd).join('')};}
  async execute(grant,claim){this.entered.resolve();if(this.gate)await this.gate.promise;const before=await this.capture();if(!await claim(before))return {outcome:'not_applied',snapshot:before,replaced:''};
-  const chars=Array.from(this.text),a=grant.replace.start,b=grant.replace.end;const replaced=chars.slice(a,b).join('');this.text=chars.slice(0,a).join('')+grant.text+chars.slice(b).join('');this.caret=a+Array.from(grant.text).length;this.selectionEnd=undefined;this.version++;this.writes++;
+  const chars=Array.from(this.text),a=grant.replace.start,b=grant.replace.end;const replaced=chars.slice(a,b).join('');if(grant.kind!=='cursor')this.text=chars.slice(0,a).join('')+grant.text+chars.slice(b).join('');this.caret=grant.selection_after?.start??a+Array.from(grant.text).length;this.selectionEnd=undefined;this.version++;this.writes++;
   return {outcome:this.unknown?'outcome_unknown':'applied',snapshot:await this.capture(),replaced};}
  async backspace(){this.deletes++;}
 }
 function harness(english=false,editor=new Editor()){ const decoded=[]; const frames=[];const awaiting=[];
- const model=new ImeLiveController(native,editor,async raw=>{decoded.push(raw);return !english&&raw==='nihao'?['你好']:!english&&raw==='hello'?['喝咯']:[];},(raw,rows,hint)=>{
+ const model=new ImeLiveController(native,editor,async raw=>{decoded.push(raw);return !english&&raw==='nihao'?['你好']:!english&&raw==='hello'?['喝咯']:raw==='page'?Array.from({length:12},(_,i)=>`候选${i+1}`):[];},(raw,rows,hint)=>{
   const frame={raw,rows,hint};if(process.env.IME_LIVE_TRACE)console.error('FIXTURE_RENDER',frame);frames.push(frame);for(let i=awaiting.length-1;i>=0;i--)if(awaiting[i].predicate(frame)){const [entry]=awaiting.splice(i,1);clearTimeout(entry.timer);entry.resolve(frame);}
  },()=>{},true,false,english);
  const wait=predicate=>{const old=frames.find(predicate);if(old)return Promise.resolve(old);return new Promise((resolve,reject)=>{const entry={predicate,resolve,timer:setTimeout(()=>reject(Error('render timeout')),10000)};awaiting.push(entry);});};
@@ -65,6 +65,12 @@ function harness(english=false,editor=new Editor()){ const decoded=[]; const fra
  h=harness();await h.wait(f=>f.raw==='');h.model.glide([{x:0.60,y:0.50},{x:0.25,y:0.17},{x:0.90,y:0.50},{x:0.85,y:0.17}]);
  rows=await h.wait(f=>f.rows.some(r=>r.id==='glide'&&r.text==='hello'));h.frames.length=0;h.model.adopt(rows.rows.find(r=>r.text==='hello'));await h.wait(f=>h.editor.writes===1&&f.raw==='');assert.equal(h.editor.text,'hello');
  h.frames.length=0;h.model.backspace();await h.wait(f=>f.raw==='hello');assert.equal(h.editor.text,'');assert.equal(h.decoded.includes('hello'),false);await h.model.closeAndWait();
- console.log('IME live TS + Rust C ABI: PASS (rapid typing, candidates/rerank, prediction, real grant claim, commit/Undo, Unicode, focus cancel, Unknown no fallback)');
+ h=harness();await h.wait(f=>f.raw==='');h.frames.length=0;h.model.input('(');await h.wait(()=>h.editor.writes===1);assert.equal(h.editor.text,'（）');assert.equal(h.editor.caret,1);
+ h.frames.length=0;h.model.input(')');await h.wait(()=>h.editor.writes===2);assert.equal(h.editor.text,'（）');assert.equal(h.editor.caret,2);
+ h.frames.length=0;h.model.moveCursor(-1);await h.wait(()=>h.editor.writes===3);assert.equal(h.editor.caret,1);assert.equal(h.editor.text,'（）');await h.model.closeAndWait();
+ h=harness();await h.wait(f=>f.raw==='');h.model.offerSuggestions('验证码 123456');rows=await h.wait(f=>f.rows.some(r=>r.id.startsWith('suggestion:')));const chip=rows.rows[0];h.frames.length=0;h.model.chooseSuggestion(chip);await h.wait(()=>h.editor.writes===1);assert.equal(h.editor.text,'123456');h.frames.length=0;h.model.chooseSuggestion(chip);h.model.input('x');await h.wait(f=>f.raw==='x');assert.equal(h.editor.writes,1);await h.model.closeAndWait();
+ h=harness();await h.wait(f=>f.raw==='');h.model.input('nihao');rows=await h.wait(f=>f.rows.some(r=>r.text==='你好'));const rejected=rows.rows.find(r=>r.text==='你好');h.frames.length=0;h.model.candidateAction(rejected,'block');await h.wait(f=>f.raw==='nihao'&&!f.rows.some(r=>r.text==='你好'));h.model.choose(rejected);h.model.input('x');await h.wait(f=>f.raw==='nihaox');assert.equal(h.editor.writes,0);await h.model.closeAndWait();
+ h=harness();await h.wait(f=>f.raw==='');h.model.input('page');await h.wait(f=>f.rows.some(r=>r.id==='page:1'));h.frames.length=0;h.model.showPage(1);rows=await h.wait(f=>f.rows.some(r=>r.text==='候选7'));h.frames.length=0;h.model.choose(rows.rows.find(r=>r.text==='候选7'));await h.wait(()=>h.editor.writes===1);assert.equal(h.editor.text,'候选7');await h.model.closeAndWait();
+ console.log('IME live TS + Rust C ABI: PASS (13 scenarios including daily UX); original coverage: PASS (rapid typing, candidates/rerank, prediction, real grant claim, commit/Undo, Unicode, focus cancel, Unknown no fallback)');
  runner.stdin.end();
 })().catch(error=>{console.error(error);runner.kill();process.exitCode=1;});

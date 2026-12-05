@@ -632,16 +632,42 @@ impl RejectionMemory {
         Ok(self.count(&capture.input, &capture.correction))
     }
     /// Explicit long-press rejection; no write/learning receipt is implied by this action.
-    pub fn explicit_reject(&mut self, ime: &ImeTransaction, revision: u64, candidate: u64) -> Result<(), Error> {
-        if !ime.policy().permits(DataUse::Learning) { return Err(Error::PrivacyDenied); }
-        if matches!(ime.phase(), Phase::PendingCommit | Phase::HostWrite | Phase::Retryable | Phase::OutcomeUnknown) { return Err(Error::Busy); }
+    pub fn explicit_reject(
+        &mut self,
+        ime: &ImeTransaction,
+        revision: u64,
+        candidate: u64,
+    ) -> Result<(), Error> {
+        if !ime.policy().permits(DataUse::Learning) {
+            return Err(Error::PrivacyDenied);
+        }
+        if matches!(
+            ime.phase(),
+            Phase::PendingCommit | Phase::HostWrite | Phase::Retryable | Phase::OutcomeUnknown
+        ) {
+            return Err(Error::Busy);
+        }
         let s = ime.snapshot().ok_or(Error::StaleScope)?;
-        if s.candidate_revision() != revision || candidate == 0 { return Err(Error::StaleScope); }
-        let c = s.candidates().iter().find(|c|c.id().0 == candidate).ok_or(Error::StaleScope)?;
-        let hash = self.hash(s.raw().text(), c.text()).ok_or(Error::InvalidCandidates)?;
-        if !self.entries.contains_key(&hash) && self.entries.len() >= Self::MAX_PAIRS { return Err(Error::Limit); }
-        let entry = self.entries.entry(hash).or_insert(RejectionEntry { count: 0 });
-        entry.count = entry.count.saturating_add(1); Ok(())
+        if s.candidate_revision() != revision || candidate == 0 {
+            return Err(Error::StaleScope);
+        }
+        let c = s
+            .candidates()
+            .iter()
+            .find(|c| c.id().0 == candidate)
+            .ok_or(Error::StaleScope)?;
+        let hash = self
+            .hash(s.raw().text(), c.text())
+            .ok_or(Error::InvalidCandidates)?;
+        if !self.entries.contains_key(&hash) && self.entries.len() >= Self::MAX_PAIRS {
+            return Err(Error::Limit);
+        }
+        let entry = self
+            .entries
+            .entry(hash)
+            .or_insert(RejectionEntry { count: 0 });
+        entry.count = entry.count.saturating_add(1);
+        Ok(())
     }
     /// Undo one remembered pair (e.g. a user "forget this correction" action).
     pub fn forget(&mut self, input: &str, correction: &str) -> bool {

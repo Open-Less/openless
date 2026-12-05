@@ -23,6 +23,16 @@ struct InputMethodPanel {
   @LocalStorageLink('actorCalibration') actorCalibration: boolean = false;
   @LocalStorageLink('actorGlide') actorGlide: boolean = false;
   @LocalStorageLink('actorRows') actorRows: LiveRow[] = [];
+  private actorCursorSteps: number = 0;
+  private actorCandidateActions(row:LiveRow):void{
+    if(!/^[1-9][0-9]*$/.test(row.id)||this.actorBlocked)return;
+    ActionSheet.show({title:row.text,message:'仅当前实验会话；个性化关闭时不可用',sheets:[
+      {title:'屏蔽此候选',action:()=>{inputSession.actorCandidateAction(row,'block');}},
+      {title:'临时降权',action:()=>{inputSession.actorCandidateAction(row,'lower');}},
+      {title:'本会话置顶',action:()=>{inputSession.actorCandidateAction(row,'pin');}},
+      {title:'取消置顶',action:()=>{inputSession.actorCandidateAction(row,'unpin');}}
+    ]});
+  }
   private actorTouch?: LivePoint;
   private actorTouchId: string = '';
   private glidePoints: LivePoint[] = [];
@@ -540,6 +550,10 @@ struct InputMethodPanel {
       }.width(38).height(34).padding(0).borderRadius(999)
         .backgroundColor(Color.Transparent).pressMotion().focusable(false)
         .accessibilityText('输入法工具').onClick(() => { this.openTools(0); })
+      if(this.actorActive){
+        Button('剪贴板建议',{type:ButtonType.Normal}).height(30).fontSize(12).backgroundColor(KEY).fontColor(ACCENT).focusable(false)
+          .enabled(!this.actorBlocked&&!this.password).onClick(()=>{inputSession.requestActorSuggestions();})
+      }
       Scroll(this.candidateScroller) {
         Row({ space: 2 }) {
           if(this.actorActive){
@@ -547,6 +561,7 @@ struct InputMethodPanel {
               Button(row.text,{type:ButtonType.Normal}).height(32).fontSize(21).fontColor(index===0?ACCENT:INK).backgroundColor(Color.Transparent)
                 .padding({left:12,right:12}).pressMotion().focusable(false).enabled(this.connected&&!this.actorBlocked)
                 .onClick(()=>{inputSession.selectActorCandidate(row);this.expanded=false;this.utility=0;})
+                .gesture(LongPressGesture().onAction(()=>{this.actorCandidateActions(row);}))
             },(row:LiveRow)=>row.revision+':'+row.id+':'+row.text)
           } else {
           ForEach(this.candidates, (candidate: string, index: number) => {
@@ -638,7 +653,13 @@ struct InputMethodPanel {
     }.height(this.keyHeight).layoutWeight(weight).backgroundColor(KEY).keySurface().padding(0).pressMotion().focusable(false)
       .accessibilityText('空格，长按语音输入')
       .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady))
+      .onGestureJudgeBegin((info:GestureInfo,_event:BaseGestureEvent)=>{
+        return info.type===GestureControl.GestureType.PAN_GESTURE&&(!this.actorActive||this.actorBlocked||this.password||this.voicePhase!=='idle')?GestureJudgeResult.REJECT:GestureJudgeResult.CONTINUE;
+      })
       .gesture(GestureGroup(GestureMode.Exclusive,
+        PanGesture({direction:PanDirection.Horizontal,distance:14})
+          .onActionStart((event:GestureEvent)=>{this.actorCursorSteps=0;const steps=Math.trunc(event.offsetX/12);if(steps!==0){inputSession.actorMoveCursor(steps);this.actorCursorSteps=steps;}})
+          .onActionUpdate((event:GestureEvent)=>{const steps=Math.trunc(event.offsetX/12);const delta=steps-this.actorCursorSteps;if(delta!==0){inputSession.actorMoveCursor(delta);this.actorCursorSteps=steps;}}),
         LongPressGesture({ duration: 450, repeat: false })
           .onAction(() => { if (!this.password && this.voicePhase === 'idle') inputSession.startVoice(true); })
           .onActionEnd(() => { inputSession.releaseVoiceHold(); })
@@ -847,7 +868,8 @@ struct InputMethodPanel {
         if(this.actorActive){
           ForEach(this.actorRows,(row:LiveRow,index:number)=>{
             GridItem(){Button(row.text,{type:ButtonType.Normal}).height(54).width('100%').fontSize(20).fontColor(index===0?ACCENT:INK).backgroundColor(KEY).keySurface().pressMotion().focusable(false)
-              .enabled(this.connected&&!this.actorBlocked).onClick(()=>{inputSession.selectActorCandidate(row);this.expanded=false;this.utility=0;})}
+              .enabled(this.connected&&!this.actorBlocked).onClick(()=>{inputSession.selectActorCandidate(row);this.expanded=false;this.utility=0;})
+              .gesture(LongPressGesture().onAction(()=>{this.actorCandidateActions(row);}))}
           },(row:LiveRow)=>row.revision+':'+row.id+':'+row.text)
         }else{
         ForEach(this.candidates, (candidate: string, index: number) => {
@@ -1041,7 +1063,7 @@ struct InputMethodPanel {
         if (this.utility >= 3) { this.shortcutEditorHeader() }
         else if (this.utility === 1) { this.toolTabs() }
         else if (this.commitNeedsConfirmation) { this.pendingBar() }
-        else if ((this.candidates.length > 0 || this.actorRows.length > 0) && this.voicePhase === 'idle') { this.candidateBar() }
+        else if ((this.actorActive || this.candidates.length > 0 || this.actorRows.length > 0) && this.voicePhase === 'idle') { this.candidateBar() }
         else { this.keyboardToolbar() }
       }.height(48).width(this.keyboardWidth)
         .justifyContent(FlexAlign.End)

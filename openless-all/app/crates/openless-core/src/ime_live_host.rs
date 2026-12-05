@@ -113,7 +113,10 @@ impl HostExecutor for LiveExecutor {
                 replace: bridge::Span { start, end },
                 text: write.text().to_owned(),
                 consume_end: write.consume_range.end as u32,
-                selection_after: write.selection_after.as_ref().map(|r| bridge::Span { start: r.start as u32, end: r.end as u32 }),
+                selection_after: write.selection_after.as_ref().map(|r| bridge::Span {
+                    start: r.start as u32,
+                    end: r.end as u32,
+                }),
                 expected_inserted: write.undo_expected_text().map(str::to_owned),
             },
             taken: false,
@@ -171,7 +174,9 @@ impl HostExecutor for LiveExecutor {
     fn daily_document(&mut self, current: HostState) -> Result<String, bridge::Error> {
         let p = self.port.lock().map_err(|_| bridge::Error::Executor)?;
         let s = p.state.as_ref().ok_or(bridge::Error::Executor)?;
-        if !s.valid() || !s.verified || s.composing_region || s.base() != current { return Err(bridge::Error::StaleScope); }
+        if !s.valid() || !s.verified || s.composing_region || s.base() != current {
+            return Err(bridge::Error::StaleScope);
+        }
         Ok(s.document.clone())
     }
     fn prediction_context(&mut self) -> Option<(HostState, String)> {
@@ -334,7 +339,12 @@ impl LiveActors {
                 let Ok(state) = serde_json::from_str::<NativeState>(payload) else {
                     return error("state");
                 };
-                if !state.valid() {
+                if !state.valid() || !state.verified || state.composing_region {
+                    if let Ok(mut p) = port.lock() {
+                        p.scope = None;
+                        p.state = None;
+                        p.receipt = None;
+                    }
                     return error("unsupported_editor");
                 };
                 let Ok(mut p) = port.lock() else {
@@ -472,6 +482,8 @@ pub fn native_live_call(operation: &str, handle: &str, payload: &str) -> String 
         .call(operation, handle, payload)
 }
 
+#[cfg(test)]
+mod daily_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

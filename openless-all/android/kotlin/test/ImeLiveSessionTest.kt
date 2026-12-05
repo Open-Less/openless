@@ -13,6 +13,34 @@ import java.util.concurrent.TimeUnit
  * Uses the REAL Rust registry/controller/mailbox, not a fake JSON server. Editor is deterministic.
  */
 class ImeLiveSessionTest {
+    @Test fun dailyPairsAndCursorUseRealCoreGrants(){
+        val h=Harness();try{
+            h.model.input("(");h.await{h.editor.writes==1};assertEquals("（）",h.editor.text);assertEquals(1,h.editor.caret)
+            h.model.input(")");h.await{h.editor.writes==2};assertEquals("（）",h.editor.text);assertEquals(2,h.editor.caret)
+            h.model.moveCursor(-1);h.await{h.editor.writes==3};assertEquals(1,h.editor.caret);assertEquals("（）",h.editor.text)
+        }finally{h.model.close()}
+    }
+    @Test fun oneTimeSuggestionCannotBeReplayed(){
+        val h=Harness();try{
+            h.model.offerSuggestions("验证码 123456");val row=h.await{it.second.any{r->r.id.startsWith("suggestion:")}}.second.first()
+            h.model.chooseSuggestion(row);h.await{h.editor.writes==1};assertEquals("123456",h.editor.text)
+            h.model.chooseSuggestion(row);h.model.input("x");h.await{it.first=="x"};assertEquals(1,h.editor.writes)
+        }finally{h.model.close()}
+    }
+    @Test fun explicitBlockRefreshesAndInvalidatesOldCandidate(){
+        val h=Harness();try{
+            h.model.input("nihao");val row=h.await{it.second.any{r->r.text=="你好"}}.second.first{it.text=="你好"}
+            h.model.candidateAction(row,"block");h.await{it.first=="nihao"&&it.second.none{r->r.text=="你好"}}
+            h.model.choose(row);h.model.input("x");h.await{it.first=="nihaox"};assertEquals(0,h.editor.writes)
+        }finally{h.model.close()}
+    }
+    @Test fun corePaginationPreservesCandidateIds(){
+        val h=Harness();try{
+            h.model.input("page");h.await{it.second.any{r->r.id=="page:1"}}
+            h.model.showPage(1);val row=h.await{it.second.any{r->r.text=="候选7"}}.second.first{it.text=="候选7"}
+            h.model.choose(row);h.await{h.editor.writes==1};assertEquals("候选7",h.editor.text)
+        }finally{h.model.close()}
+    }
     @Before fun load() {
         val library = System.getenv("IME_LIVE_JNI_LIBRARY")
         assumeTrue(!library.isNullOrEmpty())
@@ -36,7 +64,8 @@ class ImeLiveSessionTest {
                 else {
                     val a=text.offsetByCodePoints(0,start);val b=text.offsetByCodePoints(0,end)
                     val replaced=text.substring(a,b);val value=grant.getString("text")
-                    text=text.substring(0,a)+value+text.substring(b);caret=start+value.codePointCount(0,value.length);selectionEnd=null;version++;writes++
+                    if(grant.getString("kind")!="cursor")text=text.substring(0,a)+value+text.substring(b)
+                    caret=grant.optJSONObject("selection_after")?.getInt("start")?:start+value.codePointCount(0,value.length);selectionEnd=null;version++;writes++
                     ImeLiveReceipt(if(unknown)"outcome_unknown" else "applied",snapshot(),replaced)
                 }
             }
@@ -47,7 +76,7 @@ class ImeLiveSessionTest {
         val views=LinkedBlockingQueue<Pair<String,List<ImeLiveRow>>>()
         val decoded=java.util.Collections.synchronizedList(mutableListOf<String>())
         val model=ImeLiveSession(OpenLessNative::nativeImeActorLiveCall,editor,object:ImeLiveDecoder{
-            override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);return CompletableFuture.completedFuture(if(!english&&raw=="nihao")listOf("你好")else if(!english&&raw=="hello")listOf("喝咯")else emptyList())}
+            override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);return CompletableFuture.completedFuture(if(!english&&raw=="nihao")listOf("你好")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
         },{raw,rows,_->views.offer(Pair(raw,rows))},{},learning=true,english=english)
         init {model.start("{\"dataset\":\"100\",\"replica\":\"auto\"}");await {it.first==""}}
         fun await(predicate:(Pair<String,List<ImeLiveRow>>)->Boolean):Pair<String,List<ImeLiveRow>>{

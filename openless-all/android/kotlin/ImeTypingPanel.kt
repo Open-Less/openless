@@ -45,8 +45,25 @@ internal class ImeTypingPanel(
         val forget: (() -> Unit)? = null,
     )
 
+    fun setLiveSuggestionChips(chips:List<Candidate>) {
+        liveSuggestionStrip.removeAllViews()
+        liveSuggestionStrip.visibility=if(chips.isEmpty())GONE else VISIBLE
+        if(chips.isEmpty())return
+        val row=LinearLayout(context).apply{orientation=HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+        chips.forEachIndexed { index,item ->
+            val chip=label(item.label,13f).apply{
+                tag="ime-live-suggestion-$index";setTextColor(palette.accent);setPadding(dp(12),0,dp(12),0)
+                maxLines=1;maxWidth=dp(240);ellipsize=android.text.TextUtils.TruncateAt.END
+                isClickable=true;isFocusable=true
+                setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}
+            }
+            row.addView(chip,LayoutParams(LayoutParams.WRAP_CONTENT,LayoutParams.MATCH_PARENT))
+        }
+        liveSuggestionStrip.addView(row,ViewGroup.LayoutParams(LayoutParams.WRAP_CONTENT,LayoutParams.MATCH_PARENT))
+    }
     private var policy = interactionPolicy
     private val topSlot = FrameLayout(context)
+    private val liveSuggestionStrip = HorizontalScrollView(context).apply { visibility=GONE; isHorizontalScrollBarEnabled=false; setBackgroundColor(palette.surface) }
     private val preeditBar = LinearLayout(context)
     private val preeditScroll = HorizontalScrollView(context)
     private val preeditLabel = label("", 15f)
@@ -125,6 +142,7 @@ internal class ImeTypingPanel(
             addView(preeditClear, LayoutParams(dp(42), LayoutParams.MATCH_PARENT))
         }
         topSlot.addView(preeditBar, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        topSlot.addView(liveSuggestionStrip, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(topSlot, LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
 
         addView(candidateStrip, LayoutParams(LayoutParams.MATCH_PARENT, dp(42)))

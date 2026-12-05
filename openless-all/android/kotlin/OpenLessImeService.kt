@@ -109,6 +109,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         fun toggled(): LatinInputMode = if (this == ENGLISH) PINYIN else ENGLISH
     }
 
+    private var liveSuggestion: ImeLiveRow? = null
     private var liveIme: ImeLiveSession? = null
     private var liveImePort: AndroidImeLivePort? = null
     private var liveImeDecoder: ImeLiveRimeDecoder? = null
@@ -117,14 +118,17 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private fun stopLiveIme() {
         liveQuarantined = liveQuarantined || liveIme?.blocked == true
-        liveIme?.close(); liveIme = null; liveImePort = null
+        liveIme?.close(); liveIme = null; liveImePort = null; liveSuggestion=null
+        typingPanel?.setClipboardSuggestion(null,{},{})
+        typingPanel?.setLiveSuggestionChips(emptyList())
         typingPanel?.submitCandidates(emptyList(),null,null)
         liveImeDecoder?.close(); liveImeDecoder = null
     }
     private fun liveHandoff(): Boolean {
         val active = liveIme ?: return !liveQuarantined
         if (!active.handoffIdle()) { updateStatus("请先确认事务草稿或检查目标文本"); return false }
-        liveIme = null; liveImePort = null; liveImeDecoder?.close(); liveImeDecoder = null
+        liveIme = null; liveImePort = null; liveImeDecoder?.close(); liveImeDecoder = null;liveSuggestion=null
+        typingPanel?.setLiveSuggestionChips(emptyList());typingPanel?.setClipboardSuggestion(null,{},{})
         return true
     }
     private fun startLiveImeIfAllowed() {
@@ -150,9 +154,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             render = { draft, rows, hint -> android.os.Handler(Looper.getMainLooper()).post {
                 if (liveIme !== model) return@post
                 liveQuarantined = liveQuarantined || model.blocked
-                typingPanel?.submitCandidates(rows.map { row -> ImeTypingPanel.Candidate(row.text, {
-                    when (row.id) { "glide" -> model.chooseGlide(row); "prediction" -> model.choosePrediction(row); else -> model.choose(row) }
-                }) }, draft.takeIf { it.isNotEmpty() }, hint)
+                liveSuggestion=rows.firstOrNull { it.id.startsWith("suggestion:") }
+                typingPanel?.submitCandidates(rows.filterNot { it.id.startsWith("suggestion:") }.map { row -> ImeTypingPanel.Candidate(row.text, {
+                    when { row.id.startsWith("suggestion:") -> model.chooseSuggestion(row); row.id.startsWith("page:") -> model.showPage(row.id.substringAfter(":").toInt()); row.id=="glide" -> model.chooseGlide(row); row.id=="prediction" -> model.choosePrediction(row); else -> model.choose(row) }
+                }, if(row.id.toLongOrNull()?.let{it>0}==true) ({ showLiveCandidateActions(model,row) }) else null) } + if(draft.isEmpty()&&rows.any{!it.id.startsWith("suggestion:")})listOf(ImeTypingPanel.Candidate("剪贴板建议",{requestLiveSuggestions(model)}))else emptyList(), draft.takeIf { it.isNotEmpty() }, hint)
+                typingPanel?.setLiveSuggestionChips(rows.filter{it.id.startsWith("suggestion:")}.map{row->ImeTypingPanel.Candidate(row.text,{if(liveIme===model)model.chooseSuggestion(row)})})
+                renderClipboardQuickChip()
                 if (model.blocked) updateStatus(hint)
             } },
             exited = { android.os.Handler(Looper.getMainLooper()).post { if (liveIme === model) { liveIme = null; liveImePort = null; decoder.close(); liveImeDecoder = null; renderEnglishCandidates(emptyList()) } } },
@@ -1506,7 +1513,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private fun handleTypingCursorMove(delta: Int) {
         if (delta == 0 || liveQuarantined) return
-        liveIme?.observeExternalChange()
+        liveIme?.let { it.moveCursor(delta); return }
         if (latinInputMode == LatinInputMode.PINYIN && !rimePinyinController.isEmpty()) return
         finalizeEnglishComposingWord()
         val key = if (delta > 0) android.view.KeyEvent.KEYCODE_DPAD_RIGHT else android.view.KeyEvent.KEYCODE_DPAD_LEFT
@@ -1601,8 +1608,26 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         typingPanel?.setClipboardSuggestion(null, {}, {})
     }
 
+    private fun showLiveCandidateActions(model:ImeLiveSession,row:ImeLiveRow) {
+        if(liveIme!==model||model.blocked)return
+        val dialog=android.app.AlertDialog.Builder(this).setTitle(row.text).setItems(arrayOf("屏蔽此候选","临时降权","本会话置顶","取消置顶")){_,which->model.candidateAction(row,listOf("block","lower","pin","unpin")[which])}.create()
+        dialog.window?.setType(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG)
+        dialog.window?.attributes=dialog.window?.attributes?.apply{token=window?.window?.decorView?.windowToken}
+        dialog.show()
+    }
+    private fun requestLiveSuggestions(model:ImeLiveSession) {
+        if(liveIme!==model||model.blocked||liveImePort?.readNow()==null)return
+        val text=clipboardManager.primaryClip?.takeIf{it.itemCount>0}?.getItemAt(0)?.text?:return
+        if(text.length<=4096)model.offerSuggestions(text.toString())
+    }
     private fun renderClipboardQuickChip() {
         val panel = typingPanel ?: return
+        if(liveQuarantined){panel.setClipboardSuggestion(null,{},{});return}
+        liveIme?.let { model ->
+            if(liveSuggestion!=null){panel.setClipboardSuggestion(null,{},{});return}
+            panel.setClipboardSuggestion("读取剪贴板建议",{requestLiveSuggestions(model)}, {panel.setClipboardSuggestion(null,{},{})})
+            return
+        }
         val now = android.os.SystemClock.elapsedRealtime()
         val payload = quickChipPayload
         val label = quickChipLabel

@@ -27,7 +27,7 @@ export class HarmonyImeLiveDecoder {
         if(!this.session)this.session=(await rimeRequest('create','','private')).session;
         const initial=await this.replay(job.raw);
         const valid:string[]=[];
-        if(initial)for(let i=0;i<Math.min(initial.candidates.length,6);i++){
+        if(initial)for(let i=0;i<Math.min(initial.candidates.length,16);i++){
           const fresh=await this.replay(job.raw);if(!fresh)break;
           const label=initial.candidates[i];if(fresh.candidates[i]!==label)continue;
           const chosen=await rimeRequest('select',this.session,String(i)+'@'+String(fresh.revision));

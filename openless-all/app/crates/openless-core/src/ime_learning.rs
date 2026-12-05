@@ -213,6 +213,9 @@ impl LearningStore {
             paused: [false; 3],
         })
     }
+    pub fn is_erased(&self) -> bool {
+        self.erased
+    }
     pub fn pause(&mut self, class: Class, paused: bool) {
         self.paused[class.index()] = paused;
     }

@@ -95,7 +95,17 @@ class InputSession {
       controller.start(JSON.stringify({dataset:'11',replica:'auto'}));
     }).catch(()=>{});
   }
-  selectActorCandidate(row:LiveRow):void{if(this.liveQuarantined||!this.live)return;if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
+  selectActorCandidate(row:LiveRow):void{if(this.liveQuarantined||!this.live)return;if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
+  actorCandidateAction(row:LiveRow,action:string):void{this.live?.candidateAction(row,action);}
+  actorMoveCursor(delta:number):void{if(!this.liveQuarantined)this.live?.moveCursor(delta);}
+  requestActorSuggestions():void{
+    const actor=this.live;const generation=this.generation;
+    if(!actor||actor.blocked||actor.hasDraft()||!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password')||!this.livePort?.readNow())return;
+    pasteboard.getSystemPasteboard().getData().then((data:pasteboard.PasteData)=>{
+      if(this.live!==actor||generation!==this.generation||actor.blocked||!this.livePort?.readNow())return;
+      const text=data.getPrimaryText();if(text)actor.offerSuggestions(text);
+    }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
+  }
   reportActorTouch(key:string,point:LivePoint):void{this.live?.touch(key.toLowerCase(),point);}
   submitActorGlide(points:LivePoint[]):void{if(!this.liveQuarantined&&imeStorage.get<boolean>('actorGlide'))this.live?.glide(points);}
   toggleActorOption(key:string):void{

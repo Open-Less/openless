@@ -124,8 +124,19 @@ class ImeLiveSession(
             drain(focus.get())
         }
     }
-    fun candidateAction(row:ImeLiveRow, action:String) { if(blocked||row.id=="0"||row.id.contains(":"))return; enqueue {
+    fun showPage(page:Int) { if(blocked)return;enqueue {
+        val result=command(JSONObject().put("command","candidate_page").put("revision",revision).put("page",page),paint=false)
+        val e=events(result).firstOrNull{it.optString("event")=="candidate_page"}?:return@enqueue
+        val list=e.getJSONArray("candidates");val r=e.getString("revision")
+        val rows=(0 until list.length()).map { ImeLiveRow(list.getJSONObject(it).getString("id"),list.getJSONObject(it).getString("text"),r) }+ImeLiveRow("0",raw,r)
+        lastRows=pageRows(if(e.getString("preferred")=="0")listOf(rows.last())+rows.dropLast(1)else rows,page,e.getInt("pages"));render(raw,lastRows,"候选第 ${page+1} 页")
+    } }
+    private fun pageRows(rows:List<ImeLiveRow>,page:Int,pages:Int):List<ImeLiveRow> = rows +
+        (if(page>0)listOf(ImeLiveRow("page:${page-1}","‹ 上一页",revision))else emptyList()) +
+        (if(page+1<pages)listOf(ImeLiveRow("page:${page+1}","下一页 ›",revision))else emptyList())
+    fun candidateAction(row:ImeLiveRow, action:String) { if(blocked||row.id=="0"||row.id.contains(":"))return; invalidate(); enqueue {
         if(row.revision!=revision)return@enqueue
+        call("state",capture().state.toString())
         command(JSONObject().put("command","candidate_action").put("revision",row.revision).put("candidate",row.id).put("action",action),tolerate=true)
     } }
     fun offerSuggestions(text:String) { if(blocked||text.length>4096)return;enqueue {
@@ -332,7 +343,7 @@ class ImeLiveSession(
                     for (i in 0 until candidates.length()) rows.add(ImeLiveRow(candidates.getJSONObject(i).getString("id"), candidates.getJSONObject(i).getString("text"), revision))
                     val original = ImeLiveRow("0", raw, revision)
                     if (snapshot.getString("preferred") == "0") rows.add(0, original) else rows.add(original)
-                    if (paint) { lastRows = if (raw.isEmpty() && candidates.length() == 0) emptyList() else rows; if (!blocked) render(raw, lastRows, "事务候选") }
+                    if (paint) { lastRows = if (raw.isEmpty() && candidates.length() == 0) emptyList() else if(candidates.length()>6)pageRows(if(snapshot.getString("preferred")=="0")listOf(original)+rows.filter{it.id!="0"}.take(6)else rows.filter{it.id!="0"}.take(6)+original,0,(candidates.length()+5)/6)else rows; if (!blocked) render(raw, lastRows, "事务候选") }
                 }
             }
         }
