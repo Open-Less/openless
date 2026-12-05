@@ -10,7 +10,9 @@ data class ImeBackendToken(val session: String, val transaction: String, val att
 data class ImeBackendState(val editor: String, val documentRevision: String, val start: Long,
     val end: Long, val field: String, val composing: Boolean, val verified: Boolean)
 data class ImeBackendWrite(val scope: ImeBackendScope, val token: ImeBackendToken,
-    val expected: ImeBackendState, val text: String, val consumeEnd: Int)
+    val expected: ImeBackendState, val text: String, val consumeEnd: Int,
+    val kind: String = "commit", val replaceStart: Long? = null, val replaceEnd: Long? = null,
+    val expectedInserted: String? = null)
 enum class ImeBackendResult { APPLIED, NOT_APPLIED, OUTCOME_UNKNOWN, BUSY, DUPLICATE, DISABLED, LIMIT, INVALID_GRANT }
 
 /** InputConnection abstraction. All edit methods run on the actual editor execution thread.
@@ -24,6 +26,9 @@ interface ImeInputConnectionPort {
     fun beginBatchEdit(): Boolean
     fun commitText(expected: ImeBackendState, text: String, stillAuthorized: () -> Boolean): ImeBackendResult
     fun endBatchEdit(): Boolean
+    /** Only a trusted Core Undo HostWrite may call this exact-region replacement. */
+    fun undoCommit(expected: ImeBackendState, start: Long, end: Long, text: String,
+        expectedInserted: String, stillAuthorized: () -> Boolean): ImeBackendResult = ImeBackendResult.NOT_APPLIED
     // Declared for capability parity, deliberately NOT authorized by local-composition grants.
     fun setComposingText(text: String): Boolean
     fun deleteSurroundingText(beforeUtf16: Int, afterUtf16: Int): Boolean
@@ -61,7 +66,10 @@ class ImeBackendExecutor(private val port: ImeInputConnectionPort, private val e
                 if (!port.beginBatchEdit()) return outcome
                 if (expired() || !current(write)) return outcome
                 mutationIssued = true
-                val receipt = port.commitText(write.expected, write.text) { bound == write.scope && !expired() }
+                val receipt = if (write.kind == "undo") {
+                    port.undoCommit(write.expected, requireNotNull(write.replaceStart), requireNotNull(write.replaceEnd),
+                        write.text, requireNotNull(write.expectedInserted)) { bound == write.scope && !expired() }
+                } else port.commitText(write.expected, write.text) { bound == write.scope && !expired() }
                 outcome = when (receipt) {
                     ImeBackendResult.APPLIED, ImeBackendResult.NOT_APPLIED, ImeBackendResult.OUTCOME_UNKNOWN -> receipt
                     else -> ImeBackendResult.OUTCOME_UNKNOWN
@@ -97,8 +105,15 @@ class ImeBackendExecutor(private val port: ImeInputConnectionPort, private val e
         listOf(w.scope.session, w.scope.generation, w.scope.revision, w.token.session,
             w.token.transaction, w.token.attempt, w.expected.editor, w.expected.documentRevision).all { id(it) } &&
         w.scope.session == w.token.session && w.expected.start >= 0 && w.expected.end >= w.expected.start &&
-        w.expected.end <= 0xffffffffL && w.consumeEnd in 1..4096 && w.text.isNotEmpty() && w.text.length <= 8192 &&
-        w.text.codePointCount(0, w.text.length) <= 4096
+        w.expected.end <= 0xffffffffL && w.text.length <= 8192 &&
+        w.text.codePointCount(0, w.text.length) <= 4096 && when (w.kind) {
+            "commit" -> w.consumeEnd in 1..4096 && w.text.isNotEmpty() && w.replaceStart == null && w.replaceEnd == null && w.expectedInserted == null
+            "undo" -> w.consumeEnd == 0 && w.replaceStart != null && w.replaceEnd != null && w.expectedInserted != null &&
+                w.replaceStart >= 0 && w.replaceEnd > w.replaceStart && w.replaceEnd <= 0xffffffffL &&
+                w.expected.start == w.expected.end && w.expected.end == w.replaceEnd &&
+                w.expectedInserted.length <= 8192 && w.expectedInserted.codePointCount(0, w.expectedInserted.length).toLong() == w.replaceEnd - w.replaceStart
+            else -> false
+        }
     private fun id(s: String): Boolean = Regex("0|[1-9][0-9]{0,19}").matches(s) &&
         (s.length < 20 || s <= "18446744073709551615")
 }
@@ -108,7 +123,7 @@ class ImeBackendExecutor(private val port: ImeInputConnectionPort, private val e
  */
 data class ImeBackendOptions(val learning: Boolean = false, val rerank: Boolean = false,
     val rejection: Boolean = false, val cloudConsent: Boolean = false, val localSpeech: Boolean = false,
-    val sensitiveLocal: Boolean = false)
+    val sensitiveLocal: Boolean = false, val advanced: Boolean = false)
 class ImeBackendSignals(private val enabled: Boolean = false) {
     @Volatile private var scope: ImeBackendScope? = null
     @Volatile private var field: String = "unknown"
@@ -123,6 +138,8 @@ class ImeBackendSignals(private val enabled: Boolean = false) {
             "learning", "stats" -> field == "normal" && options.learning
             "rejection" -> field == "normal" && options.learning && options.rejection
             "rerank" -> field == "normal" && options.rerank
+            "spatial", "glide", "prediction", "undo_commit" -> field == "normal" && options.advanced
+            "calibration", "calibration_stats" -> field == "normal" && options.learning && options.advanced
             "cloud_asr" -> field == "normal" && options.cloudConsent
             "local_asr" -> options.localSpeech && (field == "normal" || options.sensitiveLocal)
             else -> false

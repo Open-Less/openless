@@ -8,6 +8,8 @@ pub mod ime_transaction;
 pub mod ime_mixed;
 pub mod ime_asr;
 pub mod ime_touch_tolerance;
+pub mod ime_spatial;
+pub mod ime_context_prediction;
 pub mod ime_learning;
 pub mod ime_host_bridge;
 pub mod ime_actor_registry;

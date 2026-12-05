@@ -10,6 +10,7 @@ export interface InputSessionApi {
   commitGuarded(expected: BackendState, text: string, stillAuthorized: () => boolean): Promise<'blocked' | 'returned_true' | 'returned_false'>;
   deleteSurroundingText(beforeUtf16: number, afterUtf16: number): Promise<boolean>;
   endBatchEdit(): Promise<boolean>;
+  replaceGuarded?(expected: BackendState, start: number, end: number, text: string, expectedInserted: string, stillAuthorized: () => boolean): Promise<BackendResult>;
   confirmedApplied(expected: BackendState, text: string): Promise<boolean>;
   recoveryReady(token: BackendToken): Promise<boolean>;
 }
@@ -22,6 +23,10 @@ export class ImeInputSessionAdapter implements InputSessionPort {
   setComposingText(text: string): Promise<boolean> { return this.api.setComposingText(text); }
   deleteSurroundingText(beforeUtf16: number, afterUtf16: number): Promise<boolean> { return this.api.deleteSurroundingText(beforeUtf16, afterUtf16); }
   recoveryReady(token: BackendToken): Promise<boolean> { return this.api.recoveryReady(token); }
+  async undoCommit(expected: BackendState, start: number, end: number, text: string, expectedInserted: string, stillAuthorized: () => boolean): Promise<BackendResult> {
+    if (!this.api.replaceGuarded) return 'not_applied';
+    return this.api.replaceGuarded(expected, start, end, text, expectedInserted, stillAuthorized);
+  }
   async commitText(expected: BackendState, text: string, stillAuthorized: () => boolean): Promise<BackendResult> {
     const receipt = await this.api.commitGuarded(expected, text, stillAuthorized);
     if (receipt === 'blocked') return 'not_applied';

@@ -20,6 +20,8 @@
 
 第九批见 [双端后端执行器能力对齐](ime-core-phase-nine-backend-parity.md)：输入客户端抽象、完整写入证据、scope/deadline guard、ASR relay 与隐私开关使用对称契约；默认关闭、无新增前端入口，部分失败只报告 OutcomeUnknown，不以反向写入冒充回滚。
 
+第十批见 [高级后端与智能退格](ime-core-phase-ten-advanced-backend.md)：有界贝叶斯空间触控/校准、Glide、上下文预测/分词与显式空格建议；Smart Backspace 是唯一执行器中由原始写入证据授权的全新 Undo 事务，绝非 Unknown 后的补偿回滚。
+
 本后端**仅用于 Android 和鸿蒙，不用于 iOS 或桌面**。本批提供可直接嵌入这两个宿主的 Rust 契约与确定性测试，**不改变现有 Android / 鸿蒙写入链路**，不宣称两端已接线。宿主适配器必须履行下列约束；Core 不能证明操作系统目标身份、跨进程写入原子性或持久化合规性。迁移现有链路时应让同一输入会话只有这一个提交仲裁器，不能同时运行旧的自动粘贴兜底。
 
 ## 1. 身份与偏移
@@ -78,6 +80,7 @@ Idle / Acked / Cancelled
 - 快打 / 移动光标期间已发出的写入不能撤销。Core 保留 HostWrite barrier，禁止第二次提交；成功 ack 若同编辑器 scope 已变化，返回 `None` 并清除候选，要求宿主先 read-back / rebase 后再 `refresh`，不能凭旧消费范围删除新 buffer。最简单的适配是提交在途时暂存输入事件，ack 后依次重放到本地 composition，**不是重放宿主写操作**。
 - 切框后的旧 ack 可关闭旧写入，但永远不消费新框 composition、不产生学习样本，也不清除新框候选。
 - `NotApplied` 只用于能够证明**完全没有修改文档**的失败；可在 scope / anchor 仍匹配时显式重试。下一次有新 attempt；重试前输入或切框会取消旧事务。
+- 第十批 `WriteKind::Undo` 只对已确认 Applied 的最近提交、精确版本/区间/读回证据授权；它可空文本替换撤销区间，普通 Candidate 仍不得空文本。Undo 不生成学习/拒绝样本，成功后再次读回才恢复本地 composition，任何编辑器事件失效 journal。
 - 超时、响应丢失、部分替换、接口返回值不能证明文档未改：一律 `OutcomeUnknown`。不能自动 fallback 到剪贴板、再 commitText、补发粘贴或将其当 NotApplied。
 - HostWrite / OutcomeUnknown 中 `cancel` 返回 Busy。切框和 refresh（包括报错）仍立即清掉旧建议 / 授权，但不能清掉未决写入 barrier。未知结果只能通过下列显式恢复协议解除，单纯超时或一个迟到回调都不足以解除 barrier。
 

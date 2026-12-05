@@ -12,6 +12,16 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::ops::Range;
+mod undo;
+pub use undo::UndoEvidence;
+use undo::UndoSnapshot;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteKind {
+    Commit,
+    Undo,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SessionId(pub u64);
@@ -166,6 +176,7 @@ pub struct PressLock {
     scope: Scope,
     candidate_revision: u64,
     candidate: Candidate,
+    undo_snapshot: Option<CandidateSnapshot>,
 }
 
 /// Bounded context never exposes text for restricted fields.
@@ -234,9 +245,14 @@ pub struct HostWrite {
     pub candidate_id: CandidateId,
     pub consume_range: Range<usize>,
     pub replace_anchor: ReplaceAnchor,
+    pub kind: WriteKind,
+    undo_expected_text: Option<String>,
     text: String,
 }
 impl HostWrite {
+    pub fn undo_expected_text(&self) -> Option<&str> {
+        self.undo_expected_text.as_deref()
+    }
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -283,6 +299,9 @@ struct Transaction {
     candidate: Candidate,
     anchor: ReplaceAnchor,
     attempt: u64,
+    kind: WriteKind,
+    prior_snapshot: Option<CandidateSnapshot>,
+    undo_snapshot: Option<UndoSnapshot>,
 }
 
 /// One instance per IME session; session IDs must not be reused during delayed host callbacks.
@@ -300,6 +319,9 @@ pub struct ImeTransaction {
     phase: Phase,
     transaction: Option<Transaction>,
     learning: Option<LearningSample>,
+    undo: Option<UndoSnapshot>,
+    undo_restore: Option<UndoSnapshot>,
+    undo_authorized: bool,
 }
 
 impl ImeTransaction {
@@ -331,6 +353,9 @@ impl ImeTransaction {
             phase: Phase::Idle,
             transaction: None,
             learning: None,
+            undo: None,
+            undo_restore: None,
+            undo_authorized: false,
         }
     }
 
@@ -339,6 +364,11 @@ impl ImeTransaction {
         self.learning.take()
     }
 
+    /// Native queued-grant latch. Undo has no renderable snapshot until fresh readback, but
+    /// retains one exact in-flight authorization; invalidation revokes both forms.
+    pub fn authorization_scope(&self) -> Option<Scope> {
+        (self.snapshot.is_some() || self.undo_authorized).then_some(self.scope)
+    }
     pub fn scope(&self) -> Scope {
         self.scope
     }
@@ -361,6 +391,9 @@ impl ImeTransaction {
     }
 
     fn invalidate(&mut self) {
+        self.undo = None;
+        self.undo_restore = None;
+        self.undo_authorized = false;
         self.learning = None;
         self.snapshot = None;
         self.context = None;
@@ -571,6 +604,7 @@ impl ImeTransaction {
             scope: self.scope,
             candidate_revision: revision,
             candidate: c.ok_or(Error::InvalidCandidate)?.clone(),
+            undo_snapshot: self.bounded_undo_snapshot(),
         })
     }
 
@@ -600,6 +634,11 @@ impl ImeTransaction {
             .ok_or(Error::CounterExhausted)?;
         self.next_transaction = id;
         self.learning = None;
+        self.undo = None;
+        self.undo_restore = None;
+        self.undo_authorized = false;
+        // Preserve the list actually displayed at pointer-down, not a later async reorder.
+        let prior_snapshot = lock.undo_snapshot;
         self.transaction = Some(Transaction {
             id,
             scope: lock.scope,
@@ -607,6 +646,9 @@ impl ImeTransaction {
             candidate: lock.candidate,
             anchor: self.anchor,
             attempt: 0,
+            kind: WriteKind::Commit,
+            prior_snapshot,
+            undo_snapshot: None,
         });
         self.phase = Phase::PendingCommit;
         Ok(())
@@ -646,6 +688,8 @@ impl ImeTransaction {
             candidate_id: tx.candidate.id,
             consume_range: tx.candidate.consume_range.clone(),
             replace_anchor: tx.anchor,
+            kind: tx.kind,
+            undo_expected_text: tx.undo_snapshot.as_ref().map(|u| u.written.clone()),
             text: tx.candidate.text.clone(),
         }))
     }
@@ -660,7 +704,7 @@ impl ImeTransaction {
         if self.phase != Phase::HostWrite {
             return Err(Error::InvalidState);
         }
-        let tx = self.transaction.as_ref().ok_or(Error::InvalidState)?;
+        let tx = self.transaction.as_mut().ok_or(Error::InvalidState)?;
         if token
             != (WriteToken {
                 session_id: tx.scope.session_id,
@@ -672,12 +716,32 @@ impl ImeTransaction {
         }
         // A failed refresh at counter exhaustion cannot advance scope, but still revoked
         // the local buffer authorization. Such an ack must not consume or learn from it.
-        let current = tx.scope == self.scope && self.snapshot.is_some();
+        let current = tx.scope == self.scope
+            && (self.snapshot.is_some() || (tx.kind == WriteKind::Undo && self.undo_authorized));
         let same_editor = tx.scope.editor_generation == self.scope.editor_generation;
         match result {
             WriteResult::Applied => {
-                let consumed = current.then(|| tx.candidate.consume_range.clone());
+                let is_undo = tx.kind == WriteKind::Undo;
+                let consumed = (current && !is_undo).then(|| tx.candidate.consume_range.clone());
+                let undo = if current && self.scope.context_revision.checked_add(1).is_some() {
+                    if is_undo {
+                        tx.undo_snapshot.take()
+                    } else {
+                        tx.prior_snapshot.take().map(|snapshot| {
+                            UndoSnapshot::new(
+                                token,
+                                tx.scope,
+                                tx.anchor,
+                                tx.candidate.text.clone(),
+                                snapshot,
+                            )
+                        })
+                    }
+                } else {
+                    None
+                };
                 if current
+                    && !is_undo
                     && self.policy.permits(DataUse::Learning)
                     && tx.candidate.id != CandidateId(0)
                 {
@@ -688,6 +752,7 @@ impl ImeTransaction {
                     });
                 }
                 self.transaction = None;
+                self.undo_authorized = false;
                 self.phase = Phase::Acked;
                 // Even when typing/cursor moved during write, require host read-back/rebase in
                 // that editor before another commit; otherwise an old prefix could be duplicated.
@@ -697,6 +762,14 @@ impl ImeTransaction {
                     self.context = None;
                     // Exhaustion fails closed: no snapshot can be used to commit again.
                     self.scope.context_revision = self.scope.context_revision.saturating_add(1);
+                }
+                if let Some(mut undo) = undo {
+                    undo.scope = self.scope;
+                    if is_undo {
+                        self.undo_restore = Some(undo);
+                    } else {
+                        self.undo = Some(undo);
+                    }
                 }
                 Ok(consumed)
             }

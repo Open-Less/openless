@@ -35,6 +35,17 @@ function fake() {
       if(this.fault==='timeout_after') this.expired=true;
       return this.fault==='partial'?'outcome_unknown':'applied';
     },
+    async undoCommit(expected,start,end,text,expectedInserted,stillAuthorized) {
+      if(this.beforeCommit) await this.beforeCommit();
+      if(!stillAuthorized() || JSON.stringify(expected)!==JSON.stringify(this.actual)) return 'not_applied';
+      const old=Array.from(this.text);
+      if(old.slice(start,end).join('')!==expectedInserted) return 'not_applied';
+      this.commits++; const replacement=this.fault==='partial'?Array.from(text).slice(0,1).join(''):text;
+      this.text=old.slice(0,start).join('')+replacement+old.slice(end).join('');
+      const caret=start+Array.from(replacement).length;
+      this.actual={...this.actual,documentRevision:'3',start:caret,end:caret};
+      return this.fault==='partial'?'outcome_unknown':'applied';
+    },
     async endBatchEdit() { this.ends++; if(this.fault==='end_exception') throw Error('end'); return this.fault!=='end_fail'; },
     async setComposingText() { this.forbidden++; return false; },
     async deleteSurroundingText() { this.forbidden++; return false; },
@@ -81,6 +92,17 @@ function deferred() { let resolve; const promise=new Promise(r=>resolve=r); retu
   assert.equal(await executor.execute(w),'busy');
   release.resolve(); assert.equal(await first,'applied'); assert.equal(port.commits,1);
 
+  for(const replaced of ['旧内容','']) {
+    const port=fake(), normal=write();
+    if(!replaced) { normal.expected.end=1; port.actual.end=1; port.text='甲乙'; }
+    const exec=new ImeBackendExecutor(port,true); exec.bindScope(scope);
+    assert.equal(await exec.execute(normal),'applied');
+    const next={...scope,revision:'2'}; exec.bindScope(next);
+    const undo={scope:next,token:{session:'1',transaction:'2',attempt:'1'},expected:{...port.actual},text:replaced,consumeEnd:0,kind:'undo',replaceStart:1,replaceEnd:3,expectedInserted:'你好'};
+    assert.equal(await exec.execute(undo),'applied');
+    assert.equal(port.text,replaced?'甲旧内容乙':'甲乙'); assert.equal(port.commits,2); assert.equal(port.forbidden,0);
+  }
+
   for(const receipt of [false,true]) for(const confirmed of [false,true]) {
     let calls=0;
     const api={
@@ -111,6 +133,15 @@ function deferred() { let resolve; const promise=new Promise(r=>resolve=r); retu
   signals.bind(scope,'normal',opts,true); assert.equal(signals.authorize(scope,'cloud_asr'),false);
   signals.bind(scope,'password',{...opts,sensitiveLocal:true});
   assert.equal(signals.authorize(scope,'local_asr'),true); assert.equal(signals.authorize(scope,'cloud_asr'),false);
+
+  const advanced=['spatial','glide','prediction','undo_commit','calibration','calibration_stats'];
+  signals.bind(scope,'normal',{...opts,advanced:true});
+  for(const op of advanced) assert.equal(signals.authorize(scope,op),true);
+  signals.bind(scope,'normal',{...opts,advanced:true,learning:false});
+  assert.equal(signals.authorize(scope,'calibration'),false); assert.equal(signals.authorize(scope,'prediction'),true);
+  for(const field of ['password','unknown']) {
+    signals.bind(scope,field,{...opts,advanced:true}); for(const op of advanced) assert.equal(signals.authorize(scope,op),false);
+  }
 
   let callback,guard,results=0,cancels=0;
   const audioPort={

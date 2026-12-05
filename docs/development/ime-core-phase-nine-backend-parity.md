@@ -164,6 +164,8 @@ git diff --check
 
 本轮完整验证结果：Core **2236 通过、0 失败、12 忽略**；鸿蒙 Rust **8 通过**；Android Rust **140 通过**；Kotlin JUnit **12 项通过**；绑定契约 **4 项通过**；TS strict、ArkTS controller、双端20场景一致性、mock N-API C++（`-Werror`）均通过。`rustfmt --check` 与 `git diff --check` 通过。Core/鸿蒙零警告；Android Rust 有既有 Linux host 音频/捕获模块警告，Kotlin 工具链有 JDK Unsafe 弃用提示，本批后端源文件没有编译警告。
 
+第十批 [高级后端](ime-core-phase-ten-advanced-backend.md) 已在该私有契约上扩展明确的 `kind=undo` 区间授权和高级功能隐私门禁；旧 commit 字段与默认关闭行为不变。Undo 不是本批禁止的失败后自动补偿，而是仅对原始 Applied 完整证据授权的全新用户编辑事务。
+
 ## 7. 不能省略的后续真机门禁
 
 本批对齐的是**后端抽象能力、证据映射和失败语义**，不是宣布真实InputConnection/inputSession已连接或生产可用。

@@ -1,5 +1,7 @@
 //! Bounded QWERTY substitution-only side channel for explicitly designated pinyin tokens.
 //! Android/HarmonyOS only. No automatic correction, case folding, insertion or deletion.
+/// Advanced normalized touch/calibration/glide APIs share this bounded touch namespace.
+pub use crate::ime_spatial::{decode_glide, decode_touch, next_letter_priors, TouchCalibration};
 use std::collections::{HashSet, VecDeque};
 
 use crate::ime_mixed::{Kind, MixedInput};

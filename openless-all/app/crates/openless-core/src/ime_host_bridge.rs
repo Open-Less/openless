@@ -1,7 +1,8 @@
 //! Single-writer Android JNI / HarmonyOS N-API controller. No native binding or runtime here.
 //! Only HostExecutor can execute writes; wire events never contain executable write actions.
 use crate::{
-    ime_asr as asr, ime_learning as learning, ime_mixed::MixedInput, ime_reranker as rerank,
+    ime_asr as asr, ime_context_prediction as prediction, ime_learning as learning,
+    ime_mixed::MixedInput, ime_reranker as rerank, ime_spatial as spatial,
     ime_touch_tolerance as touch, ime_transaction as tx,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -240,6 +241,59 @@ pub enum Command {
     },
     ClearRejections,
     RejectionStats,
+    SpatialDecode {
+        scope: Scope,
+        point: spatial::Point,
+        priors: Vec<spatial::LetterPrior>,
+        limit: u8,
+    },
+    PinyinNextLetters {
+        scope: Scope,
+        prefix: String,
+        dictionary: Vec<spatial::WordPrior>,
+    },
+    CalibrateTouch {
+        scope: Scope,
+        intended_key: String,
+        point: spatial::Point,
+    },
+    TouchCalibrationStats,
+    ClearTouchCalibration,
+    GlideDecode {
+        scope: Scope,
+        points: Vec<spatial::Point>,
+        dictionary: Vec<spatial::WordPrior>,
+        limit: u8,
+    },
+    PredictNext {
+        scope: Scope,
+        dictionary: Vec<prediction::NextWord>,
+        limit: u8,
+    },
+    SuggestSpacing {
+        scope: Scope,
+        text: String,
+        mode: prediction::SpacingMode,
+    },
+    SegmentPinyin {
+        scope: Scope,
+        dictionary: Vec<prediction::PinyinTerm>,
+        max_edits: u8,
+        budget: u32,
+    },
+    ArmUndoCommit {
+        token: WriteToken,
+        document_revision: Id,
+        selection: Span,
+        replaced_text: String,
+    },
+    SmartBackspace,
+    RestoreUndoEditing {
+        document_revision: Id,
+        selection: Span,
+        before: String,
+        after: String,
+    },
     Press {
         revision: Id,
         candidate: Option<Id>,
@@ -438,6 +492,36 @@ pub enum Event {
     RejectionStats {
         pairs: u32,
     },
+    SpatialDecoded {
+        scope: Scope,
+        candidates: Vec<spatial::SpatialCandidate>,
+    },
+    NextLetters {
+        scope: Scope,
+        priors: Vec<spatial::LetterPrior>,
+    },
+    TouchCalibrated {
+        stats: spatial::CalibrationStats,
+    },
+    TouchCalibrationCleared,
+    GlideDecoded {
+        scope: Scope,
+        result: spatial::GlideResult,
+    },
+    Predicted {
+        scope: Scope,
+        candidates: Vec<prediction::Prediction>,
+    },
+    SpacingSuggested {
+        scope: Scope,
+        result: prediction::Spacing,
+    },
+    PinyinSegmented {
+        scope: Scope,
+        result: prediction::SentenceSegmentation,
+    },
+    UndoArmed,
+    UndoRestored,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Response {
@@ -484,6 +568,18 @@ pub trait HostExecutor {
     fn recovery_ready(&mut self, token: WriteToken, evidence: tx::RecoveryEvidence) -> bool;
     /// Nonblocking cancellation signal. Do not join/wait for external workers under actor state.
     fn cancel_asr(&mut self, recording: Id);
+    /// Native-only retained BEFORE-write selection + current inserted-text readback proof.
+    /// Default false keeps old/preview executors safely unable to arm undo.
+    fn verify_undo_receipt(
+        &mut self,
+        _token: WriteToken,
+        _current: HostState,
+        _range: Span,
+        _written: &str,
+        _replaced: &str,
+    ) -> bool {
+        false
+    }
 }
 struct Speech {
     id: Id,
@@ -510,7 +606,8 @@ struct Controller {
     presses: BTreeMap<Id, tx::PressLock>,
     speech: Option<Speech>,
     pending_learning: Option<learning::Semantics>,
-    active_write: Option<(tx::Scope, tx::CandidateId)>,
+    active_write: Option<(tx::Scope, tx::CandidateId, tx::WriteKind)>,
+    calibration: spatial::TouchCalibration,
     rejection: rerank::RejectionMemory,
     pending_rejection: Option<rerank::RejectionCapture>,
     rerank_tickets: BTreeMap<Id, RerankTicket>,
@@ -557,8 +654,8 @@ impl<E: HostExecutor> HostBridge<E> {
         let scope = self
             .controller
             .transaction
-            .snapshot()
-            .map(|_| self.controller.transaction.scope().into());
+            .authorization_scope()
+            .map(Into::into);
         self.executor.bind_scope(scope);
     }
 }
@@ -582,6 +679,7 @@ impl Controller {
             speech: None,
             pending_learning: None,
             active_write: None,
+            calibration: spatial::TouchCalibration::default(),
             rejection: rerank::RejectionMemory::new(dataset).map_err(|_| Error::InvalidInput)?,
             pending_rejection: None,
             rerank_tickets: BTreeMap::new(),
@@ -1085,6 +1183,238 @@ impl Controller {
                     pairs: self.rejection.pair_count() as u32,
                 });
             }
+            Command::SpatialDecode {
+                scope,
+                point,
+                priors,
+                limit,
+            } => {
+                let policy = self.advanced(scope)?;
+                let candidates = spatial::decode_touch(
+                    policy,
+                    &self.calibration,
+                    point,
+                    &priors,
+                    limit as usize,
+                )
+                .map_err(|_| Error::InvalidInput)?;
+                events.push(Event::SpatialDecoded { scope, candidates });
+            }
+            Command::PinyinNextLetters {
+                scope,
+                prefix,
+                dictionary,
+            } => {
+                let policy = self.advanced(scope)?;
+                let priors = spatial::next_letter_priors(policy, &prefix, &dictionary)
+                    .map_err(|_| Error::InvalidInput)?;
+                events.push(Event::NextLetters { scope, priors });
+            }
+            Command::CalibrateTouch {
+                scope,
+                intended_key,
+                point,
+            } => {
+                let policy = self.advanced(scope)?;
+                if !policy.permits(tx::DataUse::Learning) {
+                    return Err(Error::PrivacyDenied);
+                }
+                self.calibration
+                    .observe(policy, &intended_key, point)
+                    .map_err(|_| Error::InvalidInput)?;
+                events.push(Event::TouchCalibrated {
+                    stats: self
+                        .calibration
+                        .stats(policy)
+                        .map_err(|_| Error::PrivacyDenied)?,
+                });
+            }
+            Command::TouchCalibrationStats => {
+                events.push(Event::TouchCalibrated {
+                    stats: self
+                        .calibration
+                        .stats(self.transaction.policy())
+                        .map_err(|_| Error::PrivacyDenied)?,
+                });
+            }
+            Command::ClearTouchCalibration => {
+                self.calibration.clear();
+                events.push(Event::TouchCalibrationCleared);
+            }
+            Command::GlideDecode {
+                scope,
+                points,
+                dictionary,
+                limit,
+            } => {
+                let policy = self.advanced(scope)?;
+                let result = spatial::decode_glide(
+                    policy,
+                    &self.calibration,
+                    &points,
+                    &dictionary,
+                    limit as usize,
+                )
+                .map_err(|_| Error::InvalidInput)?;
+                events.push(Event::GlideDecoded { scope, result });
+            }
+            Command::PredictNext {
+                scope,
+                dictionary,
+                limit,
+            } => {
+                let policy = self.advanced(scope)?;
+                let before = self.transaction.context().map(|(b, _)| b).unwrap_or("");
+                let candidates = prediction::predict(
+                    policy,
+                    before,
+                    &dictionary,
+                    &self.learning,
+                    limit as usize,
+                )
+                .map_err(|_| Error::InvalidInput)?;
+                events.push(Event::Predicted { scope, candidates });
+            }
+            Command::SuggestSpacing { scope, text, mode } => {
+                let policy = self.advanced(scope)?;
+                let (before, after) = self.transaction.context().unwrap_or(("", ""));
+                let result = prediction::spacing(policy, before, &text, after, mode)
+                    .map_err(|_| Error::InvalidInput)?;
+                events.push(Event::SpacingSuggested { scope, result });
+            }
+            Command::SegmentPinyin {
+                scope,
+                dictionary,
+                max_edits,
+                budget,
+            } => {
+                let policy = self.advanced(scope)?;
+                let raw = self
+                    .transaction
+                    .snapshot()
+                    .ok_or(Error::StaleScope)?
+                    .raw()
+                    .text();
+                let result = prediction::segment(policy, raw, &dictionary, max_edits, budget)
+                    .map_err(|_| Error::InvalidInput)?;
+                events.push(Event::PinyinSegmented { scope, result });
+            }
+            Command::ArmUndoCommit {
+                token,
+                document_revision,
+                selection,
+                replaced_text,
+            } => {
+                if !self
+                    .transaction
+                    .policy()
+                    .permits(tx::DataUse::LocalCandidates)
+                {
+                    return Err(Error::PrivacyDenied);
+                }
+                if !short_text(&replaced_text, 4096) {
+                    return Err(Error::Limit);
+                }
+                let current = host.inspect()?;
+                self.undo_host_state(current)?;
+                if current.document_revision != document_revision || current.selection != selection
+                {
+                    self.transaction.discard_undo();
+                    return Err(Error::StaleScope);
+                }
+                let (range, written) = self.transaction.undo_expectation(token.into())?;
+                let span = Span {
+                    start: range.start.try_into().map_err(|_| Error::Limit)?,
+                    end: range.end.try_into().map_err(|_| Error::Limit)?,
+                };
+                if !host.verify_undo_receipt(token, current, span, written, &replaced_text) {
+                    self.transaction.discard_undo();
+                    return Err(Error::StaleScope);
+                }
+                self.transaction
+                    .arm_undo(token.into(), undo_evidence(current), &replaced_text)?;
+                self.document_revision = document_revision;
+                events.push(Event::UndoArmed);
+            }
+            Command::SmartBackspace => {
+                if !self
+                    .transaction
+                    .policy()
+                    .permits(tx::DataUse::LocalCandidates)
+                {
+                    return Err(Error::PrivacyDenied);
+                }
+                let current = host.inspect()?;
+                if let Err(e) = self.undo_host_state(current) {
+                    self.transaction.discard_undo();
+                    return Err(e);
+                }
+                if current.document_revision != self.document_revision {
+                    self.transaction.discard_undo();
+                    return Err(Error::StaleScope);
+                }
+                self.transaction.prepare_undo(undo_evidence(current))?;
+                self.expire(host);
+                let action = self.transaction.host_write(
+                    self.transaction.scope(),
+                    self.transaction.replace_anchor(),
+                    tx::Target::Verified,
+                )?;
+                let tx::Dispatch::Write(write) = action else {
+                    return Err(Error::InvalidState);
+                };
+                // Undo has no renderable snapshot: publish its freshly minted authorization
+                // to the native final guard BEFORE dispatching the sole write action.
+                host.bind_scope(Some(write.scope.into()));
+                let token = write.token;
+                self.active_write = Some((write.scope, write.candidate_id, write.kind));
+                events.push(Event::WriteDispatched {
+                    token: token.into(),
+                });
+                if let HostOutcome::Immediate(outcome) = host.write_once(current, write) {
+                    self.ack(token, outcome, host, events)?;
+                }
+            }
+            Command::RestoreUndoEditing {
+                document_revision,
+                selection,
+                before,
+                after,
+            } => {
+                if !self
+                    .transaction
+                    .policy()
+                    .permits(tx::DataUse::LocalCandidates)
+                {
+                    return Err(Error::PrivacyDenied);
+                }
+                if !short_text(&before, 128) || !short_text(&after, 128) {
+                    self.transaction.discard_undo();
+                    return Err(Error::Limit);
+                }
+                let current = host.inspect()?;
+                if let Err(e) = self.undo_host_state(current) {
+                    self.transaction.discard_undo();
+                    return Err(e);
+                }
+                if current.document_revision != document_revision || current.selection != selection
+                {
+                    self.transaction.discard_undo();
+                    return Err(Error::StaleScope);
+                }
+                self.transaction
+                    .restore_undo(undo_evidence(current), &before, &after)?;
+                self.expire(host);
+                self.document_revision = document_revision;
+                self.composition = self
+                    .transaction
+                    .snapshot()
+                    .ok_or(Error::InvalidState)?
+                    .raw()
+                    .text()
+                    .to_owned();
+                events.push(Event::UndoRestored);
+            }
             Command::Press {
                 revision,
                 candidate,
@@ -1325,6 +1655,35 @@ impl Controller {
         }
         Ok(())
     }
+    fn advanced(&self, scope: Scope) -> Result<tx::PrivacyPolicy, Error> {
+        let policy = self.transaction.policy();
+        if !policy.permits(tx::DataUse::LocalCandidates) {
+            return Err(Error::PrivacyDenied);
+        }
+        if scope != self.transaction.scope().into() || self.transaction.snapshot().is_none() {
+            return Err(Error::StaleScope);
+        }
+        if matches!(
+            self.transaction.phase(),
+            tx::Phase::PendingCommit
+                | tx::Phase::HostWrite
+                | tx::Phase::Retryable
+                | tx::Phase::OutcomeUnknown
+        ) {
+            return Err(Error::Busy);
+        }
+        Ok(policy)
+    }
+    fn undo_host_state(&self, state: HostState) -> Result<(), Error> {
+        if self.editor != Some(state.editor)
+            || state.field != self.transaction.policy().field
+            || !state.verified
+            || state.composing_region
+        {
+            return Err(Error::StaleScope);
+        }
+        Ok(())
+    }
     fn press(&self, revision: Id, candidate: Option<Id>) -> Result<tx::PressLock, Error> {
         match candidate {
             Some(id) => self.transaction.press(revision.0, tx::CandidateId(id.0)),
@@ -1383,7 +1742,7 @@ impl Controller {
             tx::Dispatch::Write(write) => {
                 self.pending_learning = intent;
                 let token = write.token;
-                self.active_write = Some((write.scope, write.candidate_id));
+                self.active_write = Some((write.scope, write.candidate_id, write.kind));
                 events.push(Event::WriteDispatched {
                     token: token.into(),
                 });
@@ -1402,11 +1761,13 @@ impl Controller {
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
         let active = self.active_write;
-        let same_editor = active.is_some_and(|(scope, _)| {
+        let same_editor = active.is_some_and(|(scope, _, _)| {
             scope.session_id == self.transaction.scope().session_id
                 && scope.editor_generation == self.transaction.scope().editor_generation
         });
-        let was_raw = active.is_some_and(|(_, candidate)| candidate == tx::CandidateId(0));
+        let was_raw = active.is_some_and(|(_, candidate, kind)| {
+            candidate == tx::CandidateId(0) && kind == tx::WriteKind::Commit
+        });
         let consumed = match self.transaction.ack(token, outcome) {
             Ok(consumed) => consumed,
             Err(error) => {
@@ -1462,6 +1823,13 @@ impl Controller {
             events.push(Event::ReadBackRequired);
         }
         Ok(())
+    }
+}
+fn undo_evidence(s: HostState) -> tx::UndoEvidence {
+    tx::UndoEvidence {
+        document_revision: s.document_revision.0,
+        selection_start: s.selection.start as usize,
+        selection_end: s.selection.end as usize,
     }
 }
 fn short_text(s: &str, limit: usize) -> bool {

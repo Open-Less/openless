@@ -21,6 +21,7 @@ struct FakeHost {
     scope: Option<Scope>,
     documents: BTreeMap<Id, String>,
     seen: BTreeSet<(u64, u64, u64)>,
+    undo_receipts: BTreeMap<(u64, u64, u64), String>,
     pending: VecDeque<(HostState, tx::HostWrite)>,
     speech: BTreeMap<Id, asr::AsrAttempt>,
     queued_speech: BTreeMap<Id, (HostState, asr::AsrAttempt)>,
@@ -50,6 +51,7 @@ impl FakeHost {
             scope: None,
             documents: BTreeMap::from([(Id(10), "旧文".into())]),
             seen: BTreeSet::new(),
+            undo_receipts: BTreeMap::new(),
             pending: VecDeque::new(),
             speech: BTreeMap::new(),
             queued_speech: BTreeMap::new(),
@@ -111,14 +113,31 @@ impl FakeHost {
             write.text().to_owned()
         };
         let old = self.documents.get(&self.state.editor).unwrap();
-        let left: String = old
-            .chars()
-            .take(expected.selection.start as usize)
-            .collect();
-        let right: String = old.chars().skip(expected.selection.end as usize).collect();
+        let range = write.replace_anchor.start..write.replace_anchor.end;
+        if write.kind == tx::WriteKind::Undo
+            && old
+                .chars()
+                .skip(range.start)
+                .take(range.end - range.start)
+                .collect::<String>()
+                != write.undo_expected_text().unwrap_or("")
+        {
+            return tx::WriteResult::NotApplied;
+        }
+        if write.kind == tx::WriteKind::Commit && !partial {
+            self.undo_receipts.insert(
+                key,
+                old.chars()
+                    .skip(range.start)
+                    .take(range.end - range.start)
+                    .collect(),
+            );
+        }
+        let left: String = old.chars().take(range.start).collect();
+        let right: String = old.chars().skip(range.end).collect();
         self.documents
             .insert(self.state.editor, format!("{left}{text}{right}"));
-        let caret = expected.selection.start + text.chars().count() as u32;
+        let caret = write.replace_anchor.start as u32 + text.chars().count() as u32;
         self.state.selection = Span {
             start: caret,
             end: caret,
@@ -168,6 +187,26 @@ impl FakeHost {
     }
 }
 impl HostExecutor for FakeHost {
+    fn verify_undo_receipt(
+        &mut self,
+        token: WriteToken,
+        current: HostState,
+        range: Span,
+        written: &str,
+        replaced: &str,
+    ) -> bool {
+        current == self.state
+            && self
+                .undo_receipts
+                .get(&(token.session.0, token.transaction.0, token.attempt.0))
+                .is_some_and(|s| s == replaced)
+            && self.documents[&current.editor]
+                .chars()
+                .skip(range.start as usize)
+                .take((range.end - range.start) as usize)
+                .collect::<String>()
+                == written
+    }
     fn bind_scope(&mut self, scope: Option<Scope>) {
         self.scope = scope;
     }
@@ -1590,5 +1629,256 @@ fn private_rerank_does_not_read_existing_rejection_memory_or_accept_context() {
         assert_eq!(d.bridge.controller.rejection.count("nihao", "你号"), 1);
         assert_eq!(d.bridge.executor.writes, 1);
         d.bridge.executor.assert_zero_violations();
+    }
+}
+
+#[test]
+fn advanced_touch_glide_context_and_segmentation_roundtrip_without_writes() {
+    for platform in [Platform::Android, Platform::Harmony] {
+        let mut d = Driver::new(platform);
+        let scope: Scope = d.bridge.controller.transaction.scope().into();
+        let a = spatial::center(b'a').unwrap();
+        ok(&d.send(Command::CalibrateTouch {
+            scope,
+            intended_key: "a".into(),
+            point: spatial::Point {
+                x: a.x + 0.02,
+                y: a.y,
+            },
+        }));
+        let response = d.send(Command::SpatialDecode {
+            scope,
+            point: a,
+            priors: vec![
+                spatial::LetterPrior {
+                    key: "a".into(),
+                    probability: 0.8,
+                },
+                spatial::LetterPrior {
+                    key: "s".into(),
+                    probability: 0.2,
+                },
+            ],
+            limit: 6,
+        });
+        ok(&response);
+        assert!(response
+            .events
+            .iter()
+            .any(|e| matches!(e,Event::SpatialDecoded{candidates,..} if candidates[0].key=="a")));
+        let response = d.send(Command::GlideDecode {
+            scope,
+            points: b"helo"
+                .iter()
+                .map(|c| spatial::center(*c).unwrap())
+                .collect(),
+            dictionary: vec![spatial::WordPrior {
+                word: "hello".into(),
+                probability: 1.0,
+            }],
+            limit: 6,
+        });
+        ok(&response);
+        assert!(response.events.iter().any(
+            |e| matches!(e,Event::GlideDecoded{result,..} if result.candidates[0].word=="hello")
+        ));
+        let response = d.send(Command::SegmentPinyin {
+            scope,
+            dictionary: vec![
+                prediction::PinyinTerm {
+                    pinyin: "ni".into(),
+                    text: "你".into(),
+                    weight: 100,
+                },
+                prediction::PinyinTerm {
+                    pinyin: "hao".into(),
+                    text: "好".into(),
+                    weight: 100,
+                },
+            ],
+            max_edits: 1,
+            budget: 1000,
+        });
+        ok(&response);
+        assert!(response.events.iter().any(|e|matches!(e,Event::PinyinSegmented{result,..} if result.text.as_deref()==Some("你好"))));
+        let state = d.bridge.executor.state;
+        ok(&d.send(Command::RefreshContext {
+            document_revision: state.document_revision,
+            selection: state.selection,
+            composition: "next".into(),
+            before: "用 Docker".into(),
+            after: "".into(),
+        }));
+        let now = d.bridge.controller.transaction.scope().into();
+        let response = d.send(Command::PredictNext {
+            scope: now,
+            dictionary: vec![prediction::NextWord {
+                left: "用 Docker".into(),
+                next: "部署".into(),
+                weight: 10,
+            }],
+            limit: 6,
+        });
+        ok(&response);
+        assert!(response
+            .events
+            .iter()
+            .any(|e| matches!(e,Event::Predicted{candidates,..} if candidates[0].text=="部署")));
+        rejected(
+            &d.send(Command::SpatialDecode {
+                scope,
+                point: a,
+                priors: vec![spatial::LetterPrior {
+                    key: "a".into(),
+                    probability: 1.0,
+                }],
+                limit: 1,
+            }),
+            Error::StaleScope,
+        );
+        for field in [tx::FieldKind::Password, tx::FieldKind::Unknown] {
+            d.bridge.executor.switch(20, field);
+            d.enter();
+            d.refresh("private");
+            let private = d.bridge.controller.transaction.scope().into();
+            rejected(
+                &d.send(Command::CalibrateTouch {
+                    scope: private,
+                    intended_key: "a".into(),
+                    point: a,
+                }),
+                Error::PrivacyDenied,
+            );
+            rejected(
+                &d.send(Command::GlideDecode {
+                    scope: private,
+                    points: vec![],
+                    dictionary: vec![],
+                    limit: 1,
+                }),
+                Error::PrivacyDenied,
+            );
+            rejected(
+                &d.send(Command::PredictNext {
+                    scope: private,
+                    dictionary: vec![],
+                    limit: 1,
+                }),
+                Error::PrivacyDenied,
+            );
+            rejected(
+                &d.send(Command::TouchCalibrationStats),
+                Error::PrivacyDenied,
+            );
+            ok(&d.send(Command::ClearTouchCalibration));
+        }
+        assert_eq!(d.bridge.executor.writes, 0);
+        d.bridge.executor.assert_zero_violations();
+    }
+}
+
+fn arm_last_undo(d: &mut Driver, token: WriteToken, replaced: &str) {
+    let s = d.bridge.executor.state;
+    ok(&d.send(Command::ArmUndoCommit {
+        token,
+        document_revision: s.document_revision,
+        selection: s.selection,
+        replaced_text: replaced.into(),
+    }));
+}
+#[test]
+fn smart_backspace_uses_same_executor_new_token_then_restores_local_snapshot() {
+    for platform in [Platform::Android, Platform::Harmony] {
+        let mut d = Driver::new(platform);
+        d.publish("你好");
+        let response = d.commit(true);
+        ok(&response);
+        let token = write_token(&response);
+        assert_eq!(d.bridge.executor.documents[&Id(10)], "你好");
+        arm_last_undo(&mut d, token, "旧文");
+        let response = d.send(Command::SmartBackspace);
+        ok(&response);
+        let undo = write_token(&response);
+        assert_ne!(undo.transaction, token.transaction);
+        assert_eq!(d.bridge.executor.documents[&Id(10)], "旧文");
+        assert!(d.bridge.controller.transaction.snapshot().is_none());
+        let s = d.bridge.executor.state;
+        ok(&d.send(Command::RestoreUndoEditing {
+            document_revision: s.document_revision,
+            selection: s.selection,
+            before: "".into(),
+            after: "".into(),
+        }));
+        let snapshot = d.bridge.controller.transaction.snapshot().unwrap();
+        assert_eq!(snapshot.raw().text(), "nihao");
+        assert_eq!(snapshot.preferred().text(), "你好");
+        assert_eq!(d.bridge.executor.writes, 2);
+        assert_eq!(d.frequency(), 1); // undo never learns again
+        rejected(&d.send(Command::SmartBackspace), Error::InvalidState);
+        d.bridge.executor.assert_zero_violations();
+    }
+}
+#[test]
+fn undo_version_focus_unknown_and_native_receipt_checks_fail_closed() {
+    for platform in [Platform::Android, Platform::Harmony] {
+        for event in 0..4 {
+            let mut d = Driver::new(platform);
+            d.publish("你好");
+            let response = d.commit(false);
+            let token = write_token(&response);
+            if event == 0 {
+                let s = d.bridge.executor.state;
+                rejected(
+                    &d.send(Command::ArmUndoCommit {
+                        token,
+                        document_revision: s.document_revision,
+                        selection: s.selection,
+                        replaced_text: "伪造".into(),
+                    }),
+                    Error::StaleScope,
+                );
+                assert_eq!(d.bridge.executor.writes, 1);
+                continue;
+            }
+            arm_last_undo(&mut d, token, "旧文");
+            match event {
+                1 => {
+                    d.bridge.executor.state.document_revision.0 += 1;
+                }
+                2 => {
+                    d.bridge.executor.switch(20, tx::FieldKind::Normal);
+                    d.enter();
+                    d.refresh("new");
+                }
+                _ => {
+                    d.bridge.executor.fault = Fault::Unknown;
+                }
+            }
+            let response = d.send(Command::SmartBackspace);
+            if event == 3 {
+                ok(&response);
+                assert_eq!(
+                    d.bridge.controller.transaction.phase(),
+                    tx::Phase::OutcomeUnknown
+                );
+                let s = d.bridge.executor.state;
+                rejected(
+                    &d.send(Command::RestoreUndoEditing {
+                        document_revision: s.document_revision,
+                        selection: s.selection,
+                        before: "".into(),
+                        after: "".into(),
+                    }),
+                    Error::InvalidState,
+                )
+            } else {
+                assert!(response
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, Event::Rejected { .. })));
+                assert_eq!(d.bridge.executor.writes, 1)
+            }
+            d.bridge.executor.assert_zero_violations();
+        }
     }
 }

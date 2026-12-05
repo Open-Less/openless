@@ -39,6 +39,20 @@ class ImeBackendExecutorTest {
             if (fault == "timeout_after") expired = true
             return if (fault == "partial") ImeBackendResult.OUTCOME_UNKNOWN else ImeBackendResult.APPLIED
         }
+        override fun undoCommit(expected: ImeBackendState, start: Long, end: Long, text: String,
+            expectedInserted: String, stillAuthorized: () -> Boolean): ImeBackendResult {
+            beforeCommit?.invoke()
+            if (!stillAuthorized() || actual != expected) return ImeBackendResult.NOT_APPLIED
+            val begin = this.text.offsetByCodePoints(0, start.toInt())
+            val finish = this.text.offsetByCodePoints(0, end.toInt())
+            if (this.text.substring(begin, finish) != expectedInserted) return ImeBackendResult.NOT_APPLIED
+            commits++
+            val replacement = if (fault == "partial") text.take(1) else text
+            this.text = this.text.substring(0, begin) + replacement + this.text.substring(finish)
+            val caret = start + replacement.codePointCount(0, replacement.length)
+            actual = actual.copy(documentRevision = "3", start = caret, end = caret)
+            return if (fault == "partial") ImeBackendResult.OUTCOME_UNKNOWN else ImeBackendResult.APPLIED
+        }
         override fun endBatchEdit(): Boolean { ends++; if (fault == "end_exception") error("end"); return fault != "end_fail" }
         override fun setComposingText(text: String): Boolean { forbidden++; return false }
         override fun deleteSurroundingText(beforeUtf16: Int, afterUtf16: Int): Boolean { forbidden++; return false }
@@ -92,6 +106,31 @@ class ImeBackendExecutorTest {
         assertEquals(ImeBackendResult.BUSY, executor.execute(grant))
         release.countDown(); task.join(5000)
         assertEquals(ImeBackendResult.APPLIED, result); assertEquals(1, fake.commits)
+    }
+    @Test fun trustedUndoRestoresExactSpanAndAllowsOnlyUndoToDeleteEmptyText() {
+        for (replaced in listOf("旧内容", "")) {
+            val fake = Fake(state())
+            val normal = if (replaced.isEmpty()) write().copy(expected = state().copy(end = 1)) else write()
+            fake.actual = normal.expected
+            if (replaced.isEmpty()) fake.text = "甲乙"
+            val executor = ImeBackendExecutor(fake, true); executor.bindScope(scope)
+            assertEquals(ImeBackendResult.APPLIED, executor.execute(normal))
+            val after = scope.copy(revision = "2"); executor.bindScope(after)
+            val undo = ImeBackendWrite(after, ImeBackendToken("1", "2", "1"), fake.actual, replaced, 0,
+                "undo", 1, 3, "你好")
+            assertEquals(ImeBackendResult.APPLIED, executor.execute(undo))
+            assertEquals(if (replaced.isEmpty()) "甲乙" else "甲旧内容乙", fake.text)
+            assertEquals(2, fake.commits); assertEquals(0, fake.forbidden)
+        }
+        val gate = ImeBackendSignals(true)
+        val options = ImeBackendOptions(learning = true, advanced = true)
+        gate.bind(scope, "normal", options)
+        for (operation in listOf("spatial", "glide", "prediction", "undo_commit", "calibration", "calibration_stats")) assertTrue(gate.authorize(scope, operation))
+        gate.bind(scope, "normal", options.copy(learning = false)); assertFalse(gate.authorize(scope, "calibration")); assertTrue(gate.authorize(scope, "prediction"))
+        for (field in listOf("password", "unknown")) {
+            gate.bind(scope, field, options)
+            for (operation in listOf("spatial", "glide", "prediction", "undo_commit", "calibration", "calibration_stats")) assertFalse(gate.authorize(scope, operation))
+        }
     }
     @Test fun nativeBooleanRequiresIndependentCompleteWriteEvidence() {
         for (receipt in listOf(false, true)) {

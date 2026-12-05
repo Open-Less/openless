@@ -350,6 +350,35 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 4);
     }
     #[test]
+    fn advanced_json_contract_survives_registry_and_stops_at_privacy_boundary() {
+        let n = NativeImeActors::new(1).unwrap();
+        let created: serde_json::Value =
+            serde_json::from_str(&n.create(r#"{"dataset":"10","replica":"11"}"#)).unwrap();
+        let h = created["handle"].as_str().unwrap();
+        let commands = vec![
+            serde_json::json!({"command":"enter_editor","editor":"1","field":"normal","allow_learning":true,"target":"uncertain"}),
+            serde_json::json!({"command":"refresh_context","document_revision":"1","selection":{"start":0,"end":0},"composition":"nihao","before":"用 Docker","after":""}),
+            serde_json::json!({"command":"spatial_decode","scope":{"session":h,"generation":"1","revision":"1"},"point":{"x":0.1,"y":0.5},"priors":[{"key":"a","probability":1.0}],"limit":6}),
+            serde_json::json!({"command":"predict_next","scope":{"session":h,"generation":"1","revision":"1"},"dictionary":[{"left":"用 Docker","next":"部署","weight":10}],"limit":6}),
+            serde_json::json!({"command":"segment_pinyin","scope":{"session":h,"generation":"1","revision":"1"},"dictionary":[{"pinyin":"nihao","text":"你好","weight":100}],"max_edits":1,"budget":100}),
+            serde_json::json!({"command":"clear_touch_calibration"}),
+        ];
+        for (i, command) in commands.into_iter().enumerate() {
+            let result = n.dispatch(h, &frame(i as u64 + 1, command));
+            assert!(!result.contains("rejected"), "{result}");
+        }
+        let private = serde_json::json!({"command":"enter_editor","editor":"2","field":"password","allow_learning":true,"target":"uncertain"});
+        n.dispatch(h, &frame(7, private));
+        assert!(n
+            .dispatch(
+                h,
+                &frame(8, serde_json::json!({"command":"touch_calibration_stats"}))
+            )
+            .contains("privacy_denied"));
+        n.destroy(h);
+        assert!(n.dispatch(h, "{}").contains("destroyed"));
+    }
+    #[test]
     fn native_wire_roundtrip_privacy_and_clear_stats() {
         let n = NativeImeActors::new(2).unwrap();
         let created: serde_json::Value =

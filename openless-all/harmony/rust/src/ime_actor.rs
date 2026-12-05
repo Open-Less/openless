@@ -100,6 +100,28 @@ mod tests {
         assert_eq!(ids.len(), 4);
     }
     #[test]
+    fn advanced_backend_protocol_is_forwarded_without_new_napi_entrypoints() {
+        let created: serde_json::Value =
+            serde_json::from_str(&ime_actor_create(r#"{"dataset":"91","replica":"92"}"#)).unwrap();
+        let h = created["handle"].as_str().unwrap();
+        let cmds = vec![
+            serde_json::json!({"command":"enter_editor","editor":"1","field":"normal","allow_learning":true,"target":"uncertain"}),
+            serde_json::json!({"command":"refresh_context","document_revision":"1","selection":{"start":0,"end":0},"composition":"nihao","before":"","after":""}),
+            serde_json::json!({"command":"spatial_decode","scope":{"session":h,"generation":"1","revision":"1"},"point":{"x":0.1,"y":0.5},"priors":[{"key":"a","probability":1.0}],"limit":1}),
+        ];
+        for (i, command) in cmds.into_iter().enumerate() {
+            let frame =
+                serde_json::json!({"version":1,"request":(i+1).to_string(),"command":command})
+                    .to_string();
+            let response = ime_actor_dispatch_json(h, &frame);
+            assert!(!response.contains("rejected"), "{response}");
+            if i == 2 {
+                assert!(response.contains("spatial_decoded"));
+            }
+        }
+        assert_eq!(ime_actor_destroy(h), "{\"ok\":true}");
+    }
+    #[test]
     fn c_abi_roundtrip_privacy_destroy_and_null() {
         unsafe {
             let config = CString::new(r#"{"dataset":"71","replica":"72"}"#).unwrap();

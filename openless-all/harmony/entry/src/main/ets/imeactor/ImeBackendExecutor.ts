@@ -4,7 +4,7 @@ export interface BackendToken { session: string; transaction: string; attempt: s
 export interface BackendState { editor: string; documentRevision: string; start: number;
   end: number; field: string; composing: boolean; verified: boolean; }
 export interface BackendWrite { scope: BackendScope; token: BackendToken; expected: BackendState;
-  text: string; consumeEnd: number; }
+  text: string; consumeEnd: number; kind?: string; replaceStart?: number; replaceEnd?: number; expectedInserted?: string; }
 export type BackendResult = 'applied' | 'not_applied' | 'outcome_unknown' | 'busy' | 'duplicate' | 'disabled' | 'limit' | 'invalid_grant';
 
 // Native editor domain MUST recompare expected AND call stillAuthorized immediately before
@@ -15,6 +15,7 @@ export interface InputSessionPort {
   beginBatchEdit(): Promise<boolean>;
   commitText(expected: BackendState, text: string, stillAuthorized: () => boolean): Promise<BackendResult>;
   endBatchEdit(): Promise<boolean>;
+  undoCommit?(expected: BackendState, start: number, end: number, text: string, expectedInserted: string, stillAuthorized: () => boolean): Promise<BackendResult>;
   // Capability parity only: local-composition grants NEVER authorize these operations.
   setComposingText(text: string): Promise<boolean>;
   deleteSurroundingText(beforeUtf16: number, afterUtf16: number): Promise<boolean>;
@@ -48,7 +49,7 @@ export class ImeBackendExecutor {
     if (this.running) return 'busy';
     this.running = true;
     // Snapshot trusted grant before any await; no caller can mutate its token/anchor afterward.
-    const w: BackendWrite = { scope: { ...grant.scope }, token: { ...grant.token }, expected: { ...grant.expected }, text: grant.text, consumeEnd: grant.consumeEnd };
+    const w: BackendWrite = { scope: { ...grant.scope }, token: { ...grant.token }, expected: { ...grant.expected }, text: grant.text, consumeEnd: grant.consumeEnd, kind: grant.kind, replaceStart: grant.replaceStart, replaceEnd: grant.replaceEnd, expectedInserted: grant.expectedInserted };
     try {
       if (this.unknown) return 'busy';
       if (!this.valid(w)) return 'invalid_grant';
@@ -64,7 +65,8 @@ export class ImeBackendExecutor {
         if (!await this.port.beginBatchEdit()) return outcome;
         if (expired() || !await this.current(w)) return outcome;
         mutationIssued = true;
-        const receipt = await this.port.commitText(w.expected, w.text, () => scopeEqual(this.bound, w.scope) && !expired());
+        const guard = () => scopeEqual(this.bound, w.scope) && !expired();
+        const receipt = w.kind === 'undo' ? (this.port.undoCommit ? await this.port.undoCommit(w.expected, w.replaceStart as number, w.replaceEnd as number, w.text, w.expectedInserted as string, guard) : 'not_applied') : await this.port.commitText(w.expected, w.text, guard);
         outcome = (receipt === 'applied' || receipt === 'not_applied' || receipt === 'outcome_unknown') ? receipt : 'outcome_unknown';
         if (expired()) outcome = 'outcome_unknown';
       } catch (_) { outcome = mutationIssued ? 'outcome_unknown' : 'not_applied'; }
@@ -101,12 +103,16 @@ export class ImeBackendExecutor {
       w.token.attempt, w.expected.editor, w.expected.documentRevision].every(id) &&
       w.scope.session === w.token.session && Number.isInteger(w.expected.start) && Number.isInteger(w.expected.end) &&
       w.expected.start >= 0 && w.expected.end >= w.expected.start && w.expected.end <= 0xffffffff &&
-      Number.isInteger(w.consumeEnd) && w.consumeEnd >= 1 && w.consumeEnd <= 4096 && w.text.length > 0 && w.text.length <= 8192 && scalars(w.text) <= 4096;
+      Number.isInteger(w.consumeEnd) && w.text.length <= 8192 && scalars(w.text) <= 4096 &&
+      ((w.kind === undefined || w.kind === 'commit') ? (w.consumeEnd >= 1 && w.consumeEnd <= 4096 && w.text.length > 0 && w.replaceStart === undefined && w.replaceEnd === undefined && w.expectedInserted === undefined) :
+      (w.kind === 'undo' && w.consumeEnd === 0 && Number.isInteger(w.replaceStart) && Number.isInteger(w.replaceEnd) && w.replaceStart !== undefined && w.replaceEnd !== undefined && w.expectedInserted !== undefined &&
+        w.replaceStart >= 0 && w.replaceEnd > w.replaceStart && w.replaceEnd <= 0xffffffff && w.expected.start === w.expected.end && w.expected.end === w.replaceEnd &&
+        w.expectedInserted.length <= 8192 && scalars(w.expectedInserted) === w.replaceEnd - w.replaceStart));
   }
 }
 
 export interface BackendOptions { learning: boolean; rerank: boolean; rejection: boolean;
-  cloudConsent: boolean; localSpeech: boolean; sensitiveLocal: boolean; }
+  cloudConsent: boolean; localSpeech: boolean; sensitiveLocal: boolean; advanced?: boolean; }
 export class ImeBackendSignals {
   private scope: BackendScope | undefined = undefined;
   private field: string = 'unknown';
@@ -122,6 +128,8 @@ export class ImeBackendSignals {
       case 'learning': case 'stats': return this.field === 'normal' && this.options.learning;
       case 'rejection': return this.field === 'normal' && this.options.learning && this.options.rejection;
       case 'rerank': return this.field === 'normal' && this.options.rerank;
+      case 'spatial': case 'glide': case 'prediction': case 'undo_commit': return this.field === 'normal' && this.options.advanced === true;
+      case 'calibration': case 'calibration_stats': return this.field === 'normal' && this.options.learning && this.options.advanced === true;
       case 'cloud_asr': return this.field === 'normal' && this.options.cloudConsent;
       case 'local_asr': return this.options.localSpeech && (this.field === 'normal' || this.options.sensitiveLocal);
       default: return false;
