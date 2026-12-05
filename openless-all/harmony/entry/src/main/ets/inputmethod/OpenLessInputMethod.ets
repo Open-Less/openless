@@ -31,6 +31,7 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
   };
   private onShow = (): void => {
     this.visible = true;
+    inputSession.resumeActor();
     this.ensurePanel().then(() => {
       if (this.active && this.visible) {
         return panelLayout.refresh().then(() => {
@@ -42,6 +43,7 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     }).catch(() => { imeStorage.setOrCreate('status', '键盘加载失败'); });
   };
   private onHide = (): void => {
+    inputSession.suspendActor();
     inputSession.cancelVoice();
     this.visible = false;
     this.panel?.hide().catch(() => {});

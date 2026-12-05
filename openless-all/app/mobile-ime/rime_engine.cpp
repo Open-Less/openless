@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <limits>
 #include <mutex>
@@ -27,6 +28,7 @@ const char* const kPinyinSchemas[] = {
 const char* const kUserDict = "pinyin_simp";
 std::mutex mutex;
 RimeApi* api = nullptr;
+bool exact_ready = false;
 std::string shared_dir, user_dir;
 struct Session { std::string pending; unsigned long revision = 0; bool learning = false; };
 std::map<RimeSessionId, Session> sessions;
@@ -154,6 +156,7 @@ std::string request(const std::string& op, const std::string& handle, const std:
             std::filesystem::remove(user_dir + "/build/" + name + ".schema.yaml", ignored);
         }
         deploy_pinyin_schemas(api);
+        exact_ready = false;
         return "{\"ok\":true}";
     }
     if (op == "user_dict_export") {
@@ -176,10 +179,41 @@ std::string request(const std::string& op, const std::string& handle, const std:
         if (!levers()->restore_user_dict(arg.c_str())) throw std::runtime_error("Rime user dictionary import failed");
         return "{\"ok\":true}";
     }
-    if (op == "create") {
+    if (op == "create" || op == "create_exact") {
+        if (op == "create_exact" && !exact_ready) {
+            // Live-only schema: legacy private/learning schemas may carry user fuzzy patches.
+            // Deploy lazily so default/legacy startup and public dictionary selection are unchanged.
+            const auto path = user_dir + "/openless_pinyin_exact.schema.yaml";
+            const std::string schema = R"YAML(schema:
+  schema_id: openless_pinyin_exact
+  name: OpenLess live exact
+  version: '1'
+engine:
+  processors: [speller, selector, express_editor]
+  segmentors: [abc_segmentor, fallback_segmentor]
+  translators: [script_translator]
+  filters: [uniquifier]
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxyz
+  delimiter: " '"
+translator:
+  dictionary: rime_ice
+  prism: openless_pinyin_exact
+  enable_user_dict: false
+  contextual_suggestions: false
+  enable_sentence: true
+  enable_completion: false
+  enable_word_completion: false
+  enable_correction: false
+)YAML";
+            std::ofstream out(path, std::ios::trunc); out << schema; out.close();
+            if (!out || !api->deploy_schema(path.c_str())) throw std::runtime_error("Live exact schema unavailable");
+            exact_ready = true;
+        }
         auto id = api->create_session();
         if (!id) throw std::runtime_error("Rime session creation failed");
-        const std::string schema = arg == "learning" ? "openless_pinyin_learning"
+        const std::string schema = op == "create_exact" ? "openless_pinyin_exact"
+                                 : arg == "learning" ? "openless_pinyin_learning"
                                  : arg == "stroke"   ? "stroke"
                                  : arg == "english"  ? "melt_eng"
                                                      : "openless_pinyin_private";

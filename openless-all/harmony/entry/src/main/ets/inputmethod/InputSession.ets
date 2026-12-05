@@ -6,8 +6,22 @@ import { VoiceClient } from './VoiceClient';
 import { KeySound } from './KeySound';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
+import nativeHost from 'libopenless_harmony.so';
+import { ImeLiveController, LiveRow, LivePoint, LiveProConfig, LiveSnippet, LiveStudio } from '../imeactor/ImeLiveController';
+import { HarmonyImeLivePort } from '../imeactor/HarmonyImeLivePort';
+import { HarmonyImeLiveDecoder } from '../imeactor/HarmonyImeLiveDecoder';
+interface LiveCapability { ok: boolean; protocol?: number; }
 
 class InputPanelState {
+  actorEnabled: boolean = false;
+  actorActive: boolean = false;
+  actorBlocked: boolean = false;
+  actorLearning: boolean = false;
+  actorPro: string = '{}';
+  actorCalibration: boolean = false;
+  actorGlide: boolean = false;
+  actorRows: LiveRow[] = [];
+  actorStudio:LiveStudio={raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]};
   connected: boolean = false;
   status: string = '等待输入框';
   enterLabel: string = '换行';
@@ -46,6 +60,107 @@ export const imeStorage: LocalStorage = new LocalStorage(new InputPanelState());
 
 class InputSession {
   private client?: inputMethodEngine.InputClient;
+  private live?: ImeLiveController;
+  private livePort?: HarmonyImeLivePort;
+  private liveDecoder?: HarmonyImeLiveDecoder;
+  private liveQuarantined: boolean = false;
+  private liveCapable: boolean = false;
+  private liveChecking: boolean = false;
+  private stopLive(): void {
+    const wasLive=this.live!==undefined;
+    this.liveQuarantined = this.liveQuarantined || (this.live?.blocked === true);
+    this.live?.close(); this.live=undefined;this.livePort=undefined;this.liveDecoder?.close();this.liveDecoder=undefined;
+    imeStorage.setOrCreate('actorActive',false);imeStorage.setOrCreate('actorRows',[] as LiveRow[]);imeStorage.setOrCreate('actorStudio',{raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]} as LiveStudio);if(wasLive){imeStorage.setOrCreate('preedit','');imeStorage.setOrCreate('candidates',[] as string[]);}
+    imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);
+  }
+  suspendActor():void{if(this.live)this.stopLive();}
+  resumeActor():void{this.maybeStartLive();}
+  private maybeStartLive(): void {
+    if(this.live||this.liveQuarantined||!this.client||!this.context||this.encoding||!imeStorage.get<boolean>('actorEnabled')||!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password')||this.compatibilityEditor||imeStorage.get<string>('voicePhase')!=='idle'||(imeStorage.get<boolean>('pendingCommit')||imeStorage.get<boolean>('writeInFlight')))return;
+    if(!this.liveCapable){if(this.liveChecking)return;this.liveChecking=true;const generation=this.generation;
+      try{nativeHost.imeActorLiveCall('capabilities','','').then((text:string)=>{const reply=JSON.parse(text) as LiveCapability;if(generation===this.generation){this.liveCapable=reply.ok&&reply.protocol===1;this.liveChecking=!this.liveCapable;if(this.liveCapable)this.maybeStartLive();}}).catch(()=>{if(generation===this.generation){this.liveChecking=true;imeStorage.setOrCreate('status','当前原生后端不可用，保持旧键盘路径');}});}catch(_){this.liveChecking=true;imeStorage.setOrCreate('status','当前原生后端未升级，保持旧键盘路径');}return;
+    }
+    const predecessor=this.queue;const generation=this.generation;const client=this.client;const context=this.context;
+    predecessor.then(()=>{
+      if(this.queue!==predecessor||generation!==this.generation||client!==this.client||this.live||this.encoding||!imeStorage.get<boolean>('actorEnabled')||imeStorage.get<string>('voicePhase')!=='idle')return;
+      const port=new HarmonyImeLivePort(client,String(generation),()=>this.client===client&&this.generation===generation,()=>imeStorage.get<boolean>('editorVerified')===true&&!imeStorage.get<boolean>('password'),()=>({begin:this.selectionBegin,end:this.selectionEnd,text:this.observedText}));
+      try{if(!port.readNow())return;}catch(_){return;}
+      this.cloudEpoch++;clearTimeout(this.cloudTimer);this.cloudChoices=[];this.queueEpoch++;
+      const decoder=new HarmonyImeLiveDecoder(context,imeStorage.get<boolean>('chinese')===true);
+      const controller=new ImeLiveController((op:string,h:string,p:string)=>nativeHost.imeActorLiveCall(op,h,p),port,(raw:string)=>decoder.decode(raw),
+        (raw:string,rows:LiveRow[],hint:string)=>{
+          if(this.live!==controller||generation!==this.generation)return;
+          this.liveQuarantined=this.liveQuarantined||controller.blocked;
+          imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);imeStorage.setOrCreate('actorRows',rows);imeStorage.setOrCreate('preedit',raw);imeStorage.setOrCreate('candidates',[] as string[]);imeStorage.setOrCreate('status',hint);
+        },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true,this.actorProConfig(),(state:LiveStudio)=>{if(this.live===controller)imeStorage.setOrCreate('actorStudio',state);},(handle:string,frame:string):Promise<string>=>{const context=this.context;if(!context)return Promise.reject(new Error('IME context unavailable'));return nativeHost.invokeAsync('ime_translate',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'}));});
+      this.live=controller;this.livePort=port;this.liveDecoder=decoder;imeStorage.setOrCreate('actorActive',true);
+      controller.start(JSON.stringify({dataset:'11',replica:'auto'}));
+    }).catch(()=>{});
+  }
+  selectActorCandidate(row:LiveRow):void{if(this.liveQuarantined||!this.live)return;if(row.id.startsWith('t9:')){this.live.selectT9(row);return;}if(row.id.startsWith('clip')){this.live.clipboardAction(row);return;}if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
+  actorTranslationLanguage(source:boolean):void{this.live?.cycleTranslationLanguage(source);}
+  actorTranslationSource():void{this.live?.adoptTranslationSource();}
+  actorTranslationCancel():void{this.live?.cancelTranslation();}
+  actorTranslationCommit():void{this.live?.commitTranslation();}
+  actorHandwriting(ink:LivePoint[][]):void{if(!this.liveQuarantined)this.live?.recognizeInk(ink);}
+  toggleActorScript():void{if(!this.liveQuarantined)this.live?.toggleScript();}
+  actorClipboardList():void{this.live?.showClipboard();}
+  importActorClipboard():void{
+    const actor=this.live;const generation=this.generation;
+    if(!actor||actor.blocked||actor.hasDraft()||!this.actorProConfig().clipboard||!this.livePort?.readNow()||imeStorage.get<boolean>('password')||!imeStorage.get<boolean>('editorVerified'))return;
+    pasteboard.getSystemPasteboard().getData().then((data:pasteboard.PasteData)=>{
+      if(this.live!==actor||generation!==this.generation||actor.blocked||!this.livePort?.readNow())return;
+      const text=data.getPrimaryText();if(text)actor.showClipboard(text,/sensitive|private|secret|password|credential/i.test(data.getTag()));
+    }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
+  }
+  actorCandidateAction(row:LiveRow,action:string):void{this.live?.candidateAction(row,action);}
+  actorMoveCursor(delta:number):void{if(!this.liveQuarantined)this.live?.moveCursor(delta);}
+  requestActorSuggestions():void{
+    const actor=this.live;const generation=this.generation;
+    if(!actor||actor.blocked||actor.hasDraft()||!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password')||!this.livePort?.readNow())return;
+    pasteboard.getSystemPasteboard().getData().then((data:pasteboard.PasteData)=>{
+      if(this.live!==actor||generation!==this.generation||actor.blocked||!this.livePort?.readNow())return;
+      const text=data.getPrimaryText();if(text)actor.offerSuggestions(text);
+    }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
+  }
+  reportActorTouch(key:string,point:LivePoint):void{this.live?.touch(key.toLowerCase(),point);}
+  submitActorGlide(points:LivePoint[]):void{if(!this.liveQuarantined&&imeStorage.get<boolean>('actorGlide'))this.live?.glide(points);}
+  toggleActorOption(key:string):void{
+    if(!['actorEnabled','actorLearning','actorCalibration','actorGlide'].includes(key))return;
+    if(key==='actorEnabled'&&imeStorage.get<boolean>(key)===true&&this.liveQuarantined){imeStorage.setOrCreate(key,false);const settings=this.cloudSettings;if(settings)settings.put(key,false).then(()=>settings.flush()).catch(()=>{});imeStorage.setOrCreate('status','已为后续会话关闭实验输入；当前结果仍需检查并重新聚焦');return;}
+    if(this.live&&!this.live.canHandoff()){imeStorage.setOrCreate('status','请先确认草稿；结果未知时请检查文本并重新聚焦');return;}
+    this.stopLive();const value=imeStorage.get<boolean>(key)!==true;imeStorage.setOrCreate(key,value);
+    const settings=this.cloudSettings;if(settings)settings.put(key,value).then(()=>settings.flush()).catch(()=>{});
+    this.maybeStartLive();
+  }
+  actorProConfig():LiveProConfig{try{return JSON.parse(imeStorage.get<string>('actorPro')||'{}') as LiveProConfig;}catch(_){return {};}}
+  private saveActorPro(config:LiveProConfig):boolean{
+    if(this.liveQuarantined||(this.live&&!this.live.canHandoff())){imeStorage.setOrCreate('status','请先确认草稿；结果未知时请检查文本并重新聚焦');return false;}
+    this.stopLive();const value=JSON.stringify(config);imeStorage.setOrCreate('actorPro',value);
+    const settings=this.cloudSettings;if(settings)settings.put('actorPro',value).then(()=>settings.flush()).catch(()=>{imeStorage.setOrCreate('status','设置保存失败，请重试');});
+    this.maybeStartLive();return true;
+  }
+  cycleActorScheme():void{const config=this.actorProConfig();const values:string[]=['full','flypy','natural','microsoft','sogou'];config.scheme=values[(values.indexOf(config.scheme||'full')+1)%values.length];this.saveActorPro(config);}
+  toggleActorFuzzy(bit:number):void{if(bit<0||bit>9)return;const config=this.actorProConfig();config.fuzzy=(config.fuzzy||0)^(1<<bit);this.saveActorPro(config);}
+  cycleActorPenalty():void{const config=this.actorProConfig();const values:number[]=[100,800,2000,5000];config.penalty=values[(values.indexOf(config.penalty||800)+1)%values.length];this.saveActorPro(config);}
+  toggleActorProFlag(flag:string):void{const config=this.actorProConfig();if(flag==='emoji')config.emoji=!config.emoji;else if(flag==='templates')config.templates=!config.templates;else if(flag==='t9')config.t9=!config.t9;else if(flag==='clipboard')config.clipboard=!config.clipboard;else if(flag==='traditional')config.traditional=!config.traditional;else if(flag==='translation')config.translation=!config.translation;else if(flag==='translation_cloud')config.translation_cloud=!config.translation_cloud;else if(flag==='handwriting')config.handwriting=!config.handwriting;else return;this.saveActorPro(config);}
+  clearActorSnippets():void{const config=this.actorProConfig();config.snippets=[];this.saveActorPro(config);}
+  importActorSnippets():void{
+    const generation=this.generation;
+    if(!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password')||this.liveQuarantined||(this.live&&!this.live.canHandoff()))return;
+    pasteboard.getSystemPasteboard().getData().then((data:pasteboard.PasteData)=>{
+      if(generation!==this.generation||!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password'))return;
+      const source=data.getPrimaryText();if(!source||source.length>65536){imeStorage.setOrCreate('status','短语为空或超限');return;}
+      const snippets:LiveSnippet[]=[];const seen:string[]=[];
+      for(const line of source.split(/\r?\n/)){if(!line.trim())continue;const at=line.indexOf('=');const trigger=line.slice(0,at);const template=line.slice(at+1).replace(/\\n/g,'\n');
+        const control=template.split('').some((char:string)=>{const n=char.charCodeAt(0);return (n<32&&char!=='\n'&&char!=='\t')||(n>=127&&n<=159);});
+        if(control||at<1||!/^[a-z0-9_]{1,24}$/.test(trigger)||seen.includes(trigger)||!template||Array.from(template).length>512||/[{}]/.test(template.replace(/\{date\}/g,'').replace(/\{time\}/g,''))||snippets.length>=64){imeStorage.setOrCreate('status','短语格式无效、重复或超限');return;}
+        seen.push(trigger);snippets.push({trigger,template});
+      }
+      const config=this.actorProConfig();config.snippets=snippets;if(this.saveActorPro(config))imeStorage.setOrCreate('status','已保存实验短语；不写入当前编辑器');
+    }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
+  }
+  clearActorPersonal():void{this.live?.clearPersonal();imeStorage.setOrCreate('status','清除仅作用于本地实验会话，不影响旧词库');}
   private keyboard?: inputMethodEngine.KeyboardController;
   private context?: InputMethodExtensionContext;
   private action: number = inputMethodEngine.ENTER_KEY_TYPE_UNSPECIFIED;
@@ -87,6 +202,8 @@ class InputSession {
     client: inputMethodEngine.InputClient): void {
     if (this.client) this.detach();
     this.generation++;
+    this.liveQuarantined=false;this.liveCapable=false;this.liveChecking=false;
+    imeStorage.setOrCreate('actorBlocked',false);
     const generation = this.generation;
     this.context = context;
     this.keyboard = keyboard;
@@ -107,6 +224,11 @@ class InputSession {
       const font = Number(await settings.get('key_font_size', 22));
       const swipe = await settings.get('swipe_symbols', true);
       const sound = await settings.get('key_sound', false);
+      const actorEnabled = await settings.get('actorEnabled', false);
+      const actorLearning = await settings.get('actorLearning', false);
+      const actorPro = await settings.get('actorPro', '{}');
+      const actorCalibration = await settings.get('actorCalibration', false);
+      const actorGlide = await settings.get('actorGlide', false);
       await this.clipboardSaving;
       const clipboard = await settings.get('clipboard_history', '[]');
       if (generation === this.generation) {
@@ -125,7 +247,13 @@ class InputSession {
             imeStorage.setOrCreate('toolbarActions', actions);
           }
         }
+        imeStorage.setOrCreate('actorEnabled',actorEnabled===true);
+        imeStorage.setOrCreate('actorLearning',actorLearning===true);
+        imeStorage.setOrCreate('actorPro',typeof actorPro==='string'?actorPro:'{}');
+        imeStorage.setOrCreate('actorCalibration',actorCalibration===true);
+        imeStorage.setOrCreate('actorGlide',actorGlide===true);
         imeStorage.setOrCreate('cloudEnabled', enabled === true);
+        this.maybeStartLive();
         imeStorage.setOrCreate('dictionaryAuto', publicUpdates === true);
         if (imeStorage.get<boolean>('rimeReady')) this.checkPublicDictionary(false);
       }
@@ -152,6 +280,7 @@ class InputSession {
       console.info('[OpenLess IME] editor transport=async-observed' +
         ' bundle=' + (attribute.bundleName || 'unknown'));
       if (!password) this.prepareRime(context, generation, true);
+      this.maybeStartLive();
       this.action = attribute.enterKeyType;
       let label = '换行';
       if (this.action === inputMethodEngine.ENTER_KEY_TYPE_SEND) label = '发送';
@@ -196,6 +325,7 @@ class InputSession {
   }
 
   detach(): void {
+    this.stopLive();
     this.clipboardRead++;
     try { this.clipboardBoard?.off('update', this.clipboardChanged); } catch (_) {}
     this.clipboardBoard = undefined;
@@ -221,6 +351,7 @@ class InputSession {
   }
 
   private perform(kind: string, operation: (client: inputMethodEngine.InputClient) => Promise<boolean>): void {
+    if(this.live||this.liveQuarantined){imeStorage.setOrCreate('status','请先完成事务输入');return;}
     const client = this.client;
     const generation = this.generation;
     const epoch = this.queueEpoch;
@@ -254,18 +385,27 @@ class InputSession {
   }
 
   observeSelection(begin: number, end: number): void {
-    if (!this.client || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
+    if (!this.client) return;
+    // Position metadata may arrive before attributes; retain it but never read text or admit
+    // a live actor until the Normal-field verification below has completed.
     this.selectionBegin = Math.min(begin, end);
     this.selectionEnd = Math.max(begin, end);
+    if (!imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
+    if(this.livePort?.observeMetadata(this.selectionBegin,this.selectionEnd))this.live?.observe();
+    this.observeLive();this.maybeStartLive();
   }
 
   observeText(text: string): void {
     if (!this.client || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
     if (this.expectedText !== undefined && text === this.expectedText) this.confirmWrite?.();
     this.observedText = text.length <= 4096 ? text : undefined;
+    if(this.livePort?.observeMetadata(this.selectionBegin,this.selectionEnd,this.observedText))this.live?.observe();
+    this.observeLive();this.maybeStartLive();
   }
+  private observeLive():void{const port=this.livePort;if(!port||port.writing)return;try{const old=JSON.stringify(port.last?.state);const next=JSON.stringify(port.readNow()?.state);if(old!==next)this.live?.observe();}catch(_){this.live?.observe();}}
 
   private async writeText(client: inputMethodEngine.InputClient, text: string): Promise<boolean> {
+    if(this.live||this.liveQuarantined)throw new Error('事务输入尚未移交，未重复写入');
     if (this.compatibilityEditor &&
       imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password')) {
       this.observeDispatched(client, client.insertText(text), 'write');
@@ -347,6 +487,9 @@ class InputSession {
 
   insert(text: string): void {
     this.playKeySound();
+    if(this.liveQuarantined)return;
+    if(this.live){this.live.input(text);return;}
+    this.maybeStartLive();
     if (imeStorage.get<boolean>('chinese') && /^[a-z]$/i.test(text)) {
       this.rimeOperation('key', text.toLowerCase().charCodeAt(0).toString());
       return;
@@ -365,6 +508,8 @@ class InputSession {
 
   insertSymbol(text: string): void {
     this.playKeySound();
+    if(this.liveQuarantined)return;
+    if(this.live){this.live.input(text);return;}
     if (!this.client) { this.symbolMessage('请先选择输入框'); return; }
     this.symbolMessage('正在输入「' + text + '」');
     if (imeStorage.get<boolean>('chinese')) { this.rimeOperation('literal', text, true); return; }
@@ -381,6 +526,8 @@ class InputSession {
 
   backspace(): void {
     this.playKeySound();
+    if(this.liveQuarantined)return;
+    if(this.live){this.live.backspace();return;}
     this.rimeOperation('backspace', '');
   }
 
@@ -402,6 +549,7 @@ class InputSession {
   }
 
   private publish(state: RimeState): void {
+    if(this.live||this.liveQuarantined)return;
     clearTimeout(this.candidateTimer);
     this.cloudEpoch++;
     clearTimeout(this.cloudTimer);
@@ -619,6 +767,7 @@ class InputSession {
   }
 
   private rimeOperation(operation: string, argument: string, feedback: boolean = false): void {
+    if(this.live||this.liveQuarantined)return;
     const generation = this.generation;
     const epoch = this.queueEpoch;
     const client = this.client;
@@ -662,6 +811,7 @@ class InputSession {
   }
 
   selectCandidate(index: number, expectedText: string = ''): void {
+    if(this.live||this.liveQuarantined)return;
     if (imeStorage.get<boolean>('candidatesLoading')) return;
     const displayed = imeStorage.get<string[]>('candidates') || [];
     const text = expectedText || displayed[index];
@@ -674,6 +824,7 @@ class InputSession {
   }
 
   loadMoreCandidates(): void {
+    if(this.live||this.liveQuarantined)return;
     if (!this.client || !this.rimeSession || !this.encoding || !imeStorage.get<boolean>('hasNext') ||
       imeStorage.get<boolean>('pendingCommit') || imeStorage.get<boolean>('candidatesLoading')) return;
     const generation = this.generation;
@@ -703,18 +854,24 @@ class InputSession {
       if (generation === this.generation && epoch === this.queueEpoch) imeStorage.setOrCreate('candidatesLoading', false);
     });
   }
-  space(): void { this.playKeySound(); this.rimeOperation('space', ''); }
+  space(): void { this.playKeySound(); if(this.liveQuarantined)return;if(this.live){this.live.space();return;}this.rimeOperation('space', ''); }
   page(next: boolean): void { this.rimeOperation('key', next ? '65366' : '65365'); }
   toggleLanguage(): void {
+    if(this.liveQuarantined)return;
+    if(this.live&&!this.live.canHandoff()){imeStorage.setOrCreate('status','请先确认事务草稿');return;}
+    this.stopLive();
     this.cloudEpoch++;
     clearTimeout(this.cloudTimer);
     const chinese = !imeStorage.get<boolean>('chinese');
     imeStorage.setOrCreate('chinese', chinese);
     if (this.rimeSession) this.rimeOperation('clear', '');
+    this.maybeStartLive();
   }
 
   enter(): void {
     this.playKeySound();
+    if(this.liveQuarantined)return;
+    if(this.live){const controller=this.live;if(!controller.canHandoff()){if(controller.hasDraft())controller.confirm();else imeStorage.setOrCreate('status','事务输入准备中，请稍后');return;}controller.handoff().then((ok:boolean)=>{if(ok&&this.live===controller){this.stopLive();this.enter();}}).catch(()=>{});return;}
     const action = this.action;
     const generation = this.generation;
     const epoch = this.queueEpoch;
@@ -773,6 +930,8 @@ class InputSession {
     imeStorage.setOrCreate('voiceText', '');
     imeStorage.setOrCreate('status', '正在准备麦克风');
     try {
+      if(this.live){const controller=this.live;if(!controller.canHandoff())throw new Error('请先确认事务草稿/检查未知结果');if(!await controller.handoff())throw new Error('事务输入未移交');if(this.live===controller)this.stopLive();}
+      if(this.liveQuarantined)throw new Error('请检查文本后重新聚焦');
       await this.queue;
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
       if (this.rimeSession) this.publish(await rimeRequest('clear', this.rimeSession));

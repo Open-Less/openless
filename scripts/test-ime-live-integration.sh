@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Host end-to-end: real Rust JNI/C ABI + frontend coordinators + injected deterministic editor.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+: "${KOTLIN_LIB_DIR:?Kotlin compiler lib directory}"
+: "${JUNIT_JAR:?JUnit 4 jar}"
+: "${HAMCREST_JAR:?Hamcrest jar}"
+: "${JSON_JAR:?real org.json jar (not Android mock)}"
+: "${IME_LIVE_JNI_LIBRARY:?host-built Android Rust cdylib}"
+: "${IME_HARMONY_LIVE_LIBRARY:?host-built Harmony Rust cdylib}"
+export IME_LIVE_JNI_LIBRARY IME_HARMONY_LIVE_LIBRARY
+TSC=${TSC:-tsc}
+OUT=$(mktemp -d "${TMPDIR:-/tmp}/ime-live-integration.XXXXXX")
+trap 'rm -rf "$OUT"' EXIT
+cd "$ROOT"
+STDLIB=$(find "$KOTLIN_LIB_DIR" -maxdepth 1 -name 'kotlin-stdlib-[0-9]*.jar' -print -quit)
+ANNOTATIONS=$(find "$KOTLIN_LIB_DIR" -maxdepth 1 -name 'annotations-[0-9]*.jar' -print -quit)
+java --enable-native-access=ALL-UNNAMED -cp "$KOTLIN_LIB_DIR/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
+  -no-stdlib -no-reflect -classpath "$STDLIB:$ANNOTATIONS:$JUNIT_JAR:$JSON_JAR" -d "$OUT/kotlin" \
+  openless-all/android/kotlin/ImeLiveSession.kt scripts/tests/ime-live-jni/OpenLessNative.kt openless-all/android/kotlin/test/ImeLiveSessionTest.kt
+java --enable-native-access=ALL-UNNAMED -cp "$OUT/kotlin:$STDLIB:$JUNIT_JAR:$HAMCREST_JAR:$JSON_JAR" \
+  org.junit.runner.JUnitCore com.openless.app.ImeLiveSessionTest
+"$TSC" --strict --target ES2020 --module commonjs --outDir "$OUT/ts" openless-all/harmony/entry/src/main/ets/imeactor/ImeLiveController.ts
+node openless-all/harmony/scripts/test-ime-live-controller.cjs "$OUT/ts/ImeLiveController.js"

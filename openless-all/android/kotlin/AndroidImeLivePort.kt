@@ -1,0 +1,123 @@
+package com.openless.app
+
+import android.os.Handler
+import android.os.Looper
+import android.text.SpannableString
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.ExtractedTextRequest
+import android.view.inputmethod.InputConnection
+import org.json.JSONObject
+import java.util.concurrent.CompletableFuture
+
+/** Captured real client, admitted only for complete <=4096 UTF-16 extracted docs in text fields.
+ * Reuses batch-nine executor for ledger/batch/Unknown handling; only this private port edits OS.
+ */
+class AndroidImeLivePort(private val connection: InputConnection, private val editor: String,
+    private val alive: () -> Boolean, private val normalField: () -> Boolean) : ImeLivePort {
+    private val main = Handler(Looper.getMainLooper())
+    private var version = 1L
+    private val monitorToken = (editor.toLongOrNull() ?: 0L).and(Int.MAX_VALUE.toLong()).toInt()
+    private var fingerprint = ""
+    @Volatile var writing = false; private set
+    var last: ImeLiveSnapshot? = null; private set
+    private var claim: ((ImeLiveSnapshot) -> Boolean)? = null
+    private var receipt = ImeLiveReceipt("not_applied", null, "")
+    private val backend = ImeBackendExecutor(object : ImeInputConnectionPort {
+        override fun onEditorThread() = Looper.myLooper() == Looper.getMainLooper()
+        override fun inspect() = readNow()?.state?.let(::backendState) ?: ImeBackendState("0","0",0,0,"unknown",false,false)
+        override fun beginBatchEdit() = connection.beginBatchEdit()
+        override fun endBatchEdit() = connection.endBatchEdit()
+        override fun setComposingText(text: String): Boolean = false
+        override fun deleteSurroundingText(beforeUtf16: Int, afterUtf16: Int): Boolean = false
+        override fun recoveryReady(token: ImeBackendToken) = false
+        override fun commitText(expected: ImeBackendState, text: String, stillAuthorized: () -> Boolean) = mutate(expected,expected.start,expected.end,text,null,stillAuthorized)
+        override fun dailyEdit(write: ImeBackendWrite, stillAuthorized: () -> Boolean) = mutate(write.expected,write.expected.start,write.expected.end,write.text,write.expectedInserted,stillAuthorized,write.selectionAfter?.toInt(),write.kind=="cursor")
+        override fun undoCommit(expected: ImeBackendState,start:Long,end:Long,text:String,expectedInserted:String,stillAuthorized:()->Boolean) = mutate(expected,start,end,text,expectedInserted,stillAuthorized)
+    }, enabled = true)
+    fun readNow(): ImeLiveSnapshot? {
+        if (Looper.myLooper() != Looper.getMainLooper() || !alive() || !normalField()) return null
+        val request = ExtractedTextRequest().apply { token = monitorToken; hintMaxChars = 4096; hintMaxLines = 128; flags = 1 }
+        val extracted = connection.getExtractedText(request, InputConnection.GET_EXTRACTED_TEXT_MONITOR) ?: return null
+        val chars = extracted.text ?: return null
+        if (extracted.startOffset != 0 || extracted.partialStartOffset >= 0 || extracted.partialEndOffset >= 0 || chars.length > 4096) return null
+        val text = chars.toString(); val a = minOf(extracted.selectionStart,extracted.selectionEnd); val b = maxOf(extracted.selectionStart,extracted.selectionEnd)
+        if (a < 0 || b < a || b > text.length || (a > 0 && a < text.length && Character.isLowSurrogate(text[a])) || (b > 0 && b < text.length && Character.isLowSurrogate(text[b]))) return null
+        if (chars is android.text.Spanned && chars.getSpans(0,chars.length,Any::class.java).any { chars.getSpanFlags(it) and android.text.Spanned.SPAN_COMPOSING != 0 }) return null
+        if (BaseInputConnection.getComposingSpanStart(SpannableString(chars)) >= 0) return null
+        val stamp = "$a:$b:$text"
+        if (fingerprint.isNotEmpty() && fingerprint != stamp) version++
+        fingerprint = stamp
+        val state = JSONObject().put("editor", editor).put("document_revision", version.toString())
+            .put("selection", JSONObject().put("start", text.codePointCount(0, a)).put("end", text.codePointCount(0, b)))
+            .put("field", "normal").put("verified", true).put("composing_region", false).put("document", text)
+        val before = text.substring(0, a).codePoints().toArray().takeLast(128).joinToString("") { String(Character.toChars(it)) }
+        val after = text.substring(b).codePoints().toArray().take(128).joinToString("") { String(Character.toChars(it)) }
+        return ImeLiveSnapshot(state, before, after).also { last = it }
+    }
+    /** Text monitor notices external edits even when the caret did not move / text later ABA
+     * restores. Unknown partial updates conservatively revoke Undo rather than guessing them. */
+    fun observeExtracted(token:Int, value:android.view.inputmethod.ExtractedText?):Boolean {
+        if(token!=monitorToken||!alive()||!normalField()||writing)return false
+        val known=last?.state?:return false
+        val changed=value==null||value.partialStartOffset>=0||value.partialEndOffset>=0||value.startOffset!=0||
+            value.text==null||value.text.length>4096||value.text.toString()!=known.getString("document")||
+            minOf(value.selectionStart,value.selectionEnd).let { it<0||it>value.text.length||value.text.toString().codePointCount(0,it)!=known.getJSONObject("selection").getInt("start") }||
+            maxOf(value.selectionStart,value.selectionEnd).let { it<0||it>value.text.length||value.text.toString().codePointCount(0,it)!=known.getJSONObject("selection").getInt("end") }
+        if(changed)version++
+        return changed
+    }
+    override fun capture(): CompletableFuture<ImeLiveSnapshot?> = onMain { readNow() }
+    override fun execute(grant: JSONObject, claim: (ImeLiveSnapshot) -> Boolean): CompletableFuture<ImeLiveReceipt> = onMain {
+        val scope=grant.getJSONObject("scope"); val token=grant.getJSONObject("token"); val range=grant.getJSONObject("replace")
+        val kind=grant.getString("kind")
+        val expected=backendState(grant.getJSONObject("expected"))
+        val coreScope=ImeBackendScope(scope.getString("session"),scope.getString("generation"),scope.getString("revision"))
+        backend.bindScope(coreScope); this.claim=claim; receipt=ImeLiveReceipt("not_applied",null,""); writing=true
+        val deadline=android.os.SystemClock.elapsedRealtime()+800
+        try {
+            val action=ImeBackendWrite(coreScope,ImeBackendToken(token.getString("session"),token.getString("transaction"),token.getString("attempt")),expected,grant.getString("text"),grant.getInt("consume_end"),kind,
+                if(kind!="commit")range.getLong("start")else null,if(kind!="commit")range.getLong("end")else null,if(kind!="commit")grant.getString("expected_inserted")else null,grant.optJSONObject("selection_after")?.getLong("start"))
+            val result=backend.execute(action){android.os.SystemClock.elapsedRealtime()>deadline}
+            val outcome=when(result){ImeBackendResult.APPLIED->"applied";ImeBackendResult.NOT_APPLIED->"not_applied";else->"outcome_unknown"}
+            ImeLiveReceipt(outcome,readNow(),receipt.replaced)
+        } finally { this.claim=null;writing=false }
+    }
+    private fun mutate(expected:ImeBackendState,start:Long,end:Long,text:String,inserted:String?,stillAuthorized:()->Boolean,selectionAfter:Int?=null,cursorOnly:Boolean=false):ImeBackendResult {
+        val before=readNow()?:return ImeBackendResult.NOT_APPLIED
+        if(backendState(before.state)!=expected||!stillAuthorized())return ImeBackendResult.NOT_APPLIED
+        val doc=before.state.getString("document");val a=doc.offsetByCodePoints(0,start.toInt());val b=doc.offsetByCodePoints(0,end.toInt())
+        val selected=doc.substring(a,b);receipt=ImeLiveReceipt("not_applied",before,selected)
+        if (doc.length - (b-a) + text.length > 4096) return ImeBackendResult.NOT_APPLIED
+        if(inserted!=null&&inserted!=selected)return ImeBackendResult.NOT_APPLIED
+        if(claim?.invoke(before)!=true)return ImeBackendResult.NOT_APPLIED
+        if(cursorOnly){
+            val target=selectionAfter?:return ImeBackendResult.NOT_APPLIED
+            if(target !in 0..doc.codePointCount(0,doc.length))return ImeBackendResult.NOT_APPLIED
+            val offset=doc.offsetByCodePoints(0,target)
+            if(!alive()||!normalField()||!stillAuthorized())return ImeBackendResult.NOT_APPLIED
+            val moved=connection.setSelection(offset,offset);val after=readNow()
+            return if(moved&&after!=null&&after.state.getString("document")==doc&&after.state.getJSONObject("selection").getInt("start")==target&&after.state.getJSONObject("selection").getInt("end")==target)ImeBackendResult.APPLIED else ImeBackendResult.OUTCOME_UNKNOWN
+        }
+        if(inserted!=null&&!connection.setSelection(a,b))return ImeBackendResult.OUTCOME_UNKNOWN
+        if(!alive()||!normalField()||!stillAuthorized())return ImeBackendResult.OUTCOME_UNKNOWN
+        val sent=connection.commitText(text,1)
+        val expectedText=doc.substring(0,a)+text+doc.substring(b)
+        val caret=selectionAfter?:expectedText.codePointCount(0,a+text.length)
+        if(selectionAfter!=null){
+            if(caret !in 0..expectedText.codePointCount(0,expectedText.length)||!alive()||!normalField()||!stillAuthorized())return ImeBackendResult.OUTCOME_UNKNOWN
+            val offset=expectedText.offsetByCodePoints(0,caret)
+            if(!connection.setSelection(offset,offset))return ImeBackendResult.OUTCOME_UNKNOWN
+        }
+        val after=readNow()
+        return if(sent&&after!=null&&after.state.getString("document")==expectedText&&after.state.getJSONObject("selection").getInt("start")==caret&&after.state.getJSONObject("selection").getInt("end")==caret)ImeBackendResult.APPLIED else ImeBackendResult.OUTCOME_UNKNOWN
+    }
+    override fun legacyBackspace(): CompletableFuture<Unit> = onMain {
+        if(readNow()!=null){if(!connection.getSelectedText(0).isNullOrEmpty())connection.commitText("",1)else connection.deleteSurroundingTextInCodePoints(1,0)}
+    }
+    private fun backendState(state:JSONObject):ImeBackendState {val selection=state.getJSONObject("selection");return ImeBackendState(state.getString("editor"),state.getString("document_revision"),selection.getLong("start"),selection.getLong("end"),state.getString("field"),state.getBoolean("composing_region"),state.getBoolean("verified"))}
+    private fun <T> onMain(action: () -> T): CompletableFuture<T> {
+        val future = CompletableFuture<T>()
+        if (!main.post { try { future.complete(action()) } catch (error: Exception) { future.completeExceptionally(error) } }) future.completeExceptionally(IllegalStateException("editor_closed"))
+        return future
+    }
+}

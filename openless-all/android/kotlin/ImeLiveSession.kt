@@ -1,0 +1,482 @@
+package com.openless.app
+
+import org.json.JSONObject
+import org.json.JSONArray
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/** UI-independent integration model. NativeWrite never leaves this model/real editor port. */
+data class ImeLiveSnapshot(val state: JSONObject, val before: String, val after: String)
+data class ImeLiveReceipt(val outcome: String, val snapshot: ImeLiveSnapshot?, val replaced: String)
+data class ImeLiveRow(val id: String, val text: String, val revision: String)
+data class ImeStudioState(val raw:String,val source:String,val target:String,val preview:String?,val status:String,val ink:List<List<Pair<Float,Float>>>)
+interface ImeLivePort {
+    fun capture(): CompletableFuture<ImeLiveSnapshot?>
+    fun execute(grant: JSONObject, claim: (ImeLiveSnapshot) -> Boolean): CompletableFuture<ImeLiveReceipt>
+    fun legacyBackspace(): CompletableFuture<Unit>
+}
+interface ImeLiveDecoder { fun decode(raw: String): CompletableFuture<List<String>> }
+class ImeLiveSession(
+    private val native: (String, String, String) -> String,
+    private val port: ImeLivePort,
+    private val decoder: ImeLiveDecoder,
+    private val render: (String, List<ImeLiveRow>, String) -> Unit,
+    private val exited: () -> Unit,
+    private val learning: Boolean = false,
+    private val calibration: Boolean = false,
+    private val english: Boolean = false,
+    private val proConfig: String = "{}",
+    private val studio: (ImeStudioState)->Unit = {},
+    private val cloudTranslate: ((String,String)->String)? = null
+) {
+    private val worker = Executors.newSingleThreadExecutor { Thread(it, "OpenLessImeLive").apply { isDaemon = true } }
+    private val budget = Semaphore(32)
+    private val closed = AtomicBoolean(false)
+    private val epoch = AtomicLong(0) // candidate-request sequence, not a write revocation
+    private val focus = AtomicLong(0) // native editor/cursor revocation only
+    private val pending = AtomicLong(0)
+    @Volatile var blocked: Boolean = false; private set
+    @Volatile private var handle = ""
+    @Volatile private var raw = ""
+    private var request = 0L
+    private var scope = JSONObject()
+    private var revision = "0"
+    private var t9Rows: List<ImeLiveRow> = emptyList()
+    private var t9Source = ""
+    private val initialPro = runCatching { JSONObject(proConfig) }.getOrElse { JSONObject() }
+    private var traditional = initialPro.optBoolean("traditional",false)
+    val t9Enabled: Boolean get() = !english && initialPro.optBoolean("t9",false)
+    val clipboardEnabled: Boolean get() = initialPro.optBoolean("clipboard",false)
+    val translationEnabled:Boolean get()=initialPro.optBoolean("translation",false)
+    val handwritingEnabled:Boolean get()=initialPro.optBoolean("handwriting",false)
+    private val translationTimer=Executors.newSingleThreadScheduledExecutor { r->Thread(r,"ImeTranslationTimer").apply{isDaemon=true} }
+    private var translationJob:java.util.concurrent.ScheduledFuture<*>?=null
+    private val translationGeneration=AtomicLong(0)
+    @Volatile private var translating=false
+    @Volatile private var translationPaused=false
+    @Volatile private var translationTicket=""
+    @Volatile private var translationPreview:String?=null
+    private var translationStatus=""
+    private var sourceLanguage="zh"
+    private var targetLanguage="en"
+    private var ink:List<List<Pair<Float,Float>> > = emptyList()
+    private var committedInk:List<List<Pair<Float,Float>> > = emptyList()
+    private fun paintStudio(){studio(ImeStudioState(raw,sourceLanguage,targetLanguage,translationPreview,translationStatus,ink))}
+    fun adoptTranslationSource(){if(blocked)return;val event=invalidate();enqueue{val row=lastRows.firstOrNull{!it.id.contains(":")&&it.id!="prediction"&&it.id!="glide"}?:return@enqueue;if(row.revision!=revision)return@enqueue;raw=row.text;literalDraft=true;refresh(capture());query(event)}}
+    fun cycleTranslationLanguage(source:Boolean){if(blocked)return;enqueue{val values=listOf("zh","en","ja","ko");if(source)sourceLanguage=values[(values.indexOf(sourceLanguage)+1)%4]else targetLanguage=values[(values.indexOf(targetLanguage)+1)%4];queueTranslation()}}
+    fun cancelTranslation(){translationPaused=true;translationGeneration.incrementAndGet();translationJob?.cancel(false);translationPreview=null;translationTicket="";translationStatus="已取消，原文保留";paintStudio();enqueue{command(JSONObject().put("command","cancel_translation"),paint=false)}}
+    fun commitTranslation(){if(blocked)return;enqueue{if(translationPreview==null)return@enqueue;call("state",capture().state.toString());val result=command(JSONObject().put("command","commit_translation").put("ticket",translationTicket),tolerate=true);if(events(result).none{it.optString("event")=="rejected"})drain(focus.get())}}
+    fun recognizeInk(value:List<List<Pair<Float,Float>>>){if(blocked||!handwritingEnabled||value.size>32||value.any{it.size>256}||value.sumOf{it.size}>4096)return;val copied=value.map{it.toList()};invalidate();enqueue{
+        val snapshot=capture();if(knownDocumentRevision!=snapshot.state.getString("document_revision")){raw="";ink=emptyList()}
+        refresh(snapshot)
+        if(copied.isEmpty()){command(JSONObject().put("command","clear_handwriting"));ink=emptyList();paintStudio();return@enqueue}
+        val strokes=JSONArray();copied.forEach{s->val points=JSONArray();s.take(256).forEach{points.put(JSONObject().put("x",it.first).put("y",it.second))};strokes.put(points)}
+        val result=command(JSONObject().put("command","recognize_handwriting").put("scope",scope).put("ink",JSONObject().put("strokes",strokes)).put("external",false),tolerate=true)
+        if(events(result).none{it.optString("event")=="rejected"})ink=copied;paintStudio()
+    }}
+    private fun queueTranslation(){
+        translationPaused=false
+        if(translationEnabled)command(JSONObject().put("command","cancel_translation"),paint=false,tolerate=true)
+        translationJob?.cancel(false);val generation=translationGeneration.incrementAndGet();translationPreview=null;translationTicket=""
+        if(!translationEnabled||raw.isEmpty()||raw.codePointCount(0,raw.length)>1024||sourceLanguage==targetLanguage){translationStatus=if(sourceLanguage==targetLanguage)"请选择不同语言" else "";paintStudio();return}
+        val plan=command(JSONObject().put("command","plan_translation").put("scope",scope).put("source",sourceLanguage).put("target",targetLanguage),paint=false,tolerate=true)
+        val event=events(plan).firstOrNull{it.optString("event")=="translation_queued"}?:return
+        val ticket=event.getString("ticket");val source=raw;val focused=focus.get();translationStatus="等待翻译（350ms防抖）";paintStudio()
+        translationJob=translationTimer.schedule({enqueue{
+            if(generation!=translationGeneration.get()||source!=raw||focused!=focus.get()||translating)return@enqueue
+            call("state",capture().state.toString());val frame=JSONObject().put("version",1).put("request",(++request).toString()).put("command",JSONObject().put("command","claim_translation").put("ticket",ticket)).toString()
+            translating=true;translationStatus="翻译中";paintStudio()
+            CompletableFuture.supplyAsync{
+                if(initialPro.optBoolean("translation_cloud",false)){
+                    val result=JSONObject(cloudTranslate?.invoke(handle,frame)?:error("provider_unavailable"));if(result.optBoolean("ok"))result.optString("value").takeIf{it.isNotEmpty()}else null
+                }else{val result=JSONObject(native("translate_local",handle,frame));if(result.optBoolean("ok")&&!result.isNull("text"))result.getString("text")else null}
+            }.whenComplete{value,error->translating=false;enqueue{
+                if(generation!=translationGeneration.get()||source!=raw||focused!=focus.get()){if(raw.isNotEmpty()&&!translationPaused)queueTranslation();return@enqueue}
+                call("state",capture().state.toString())
+                val result=command(JSONObject().put("command","publish_translation").put("ticket",ticket).put("text",if(error==null&&value!=null)value else JSONObject.NULL),tolerate=true,paint=false)
+                if(events(result).any{it.optString("event")=="translation_preview"}){translationTicket=ticket;translationPreview=value;translationStatus=if(value==null)"翻译不可用，原文保留" else "译文仅预览，点击上屏"}else{translationStatus="译文已过期，原文保留"};paintStudio()
+            }}
+        }},event.getLong("delay_ms")+30,TimeUnit.MILLISECONDS)
+    }
+    private var semicolonMode = false
+    private var literalDraft = false
+    private var committedLiteral = false
+    private var undoArmed = false
+    private var knownDocumentRevision = ""
+    @Volatile private var lastRows: List<ImeLiveRow> = emptyList()
+    private val samples = mutableListOf<Triple<String, Float, Float>>()
+    fun start(config: String) = enqueue {
+        handle = call("create", config).getString("handle")
+        val snapshot = capture()
+        call("state", snapshot.state.toString())
+        command(JSONObject().put("command", "enter_editor").put("editor", snapshot.state.getString("editor"))
+            .put("field", "normal").put("allow_learning", learning).put("target", "verified"))
+        refresh(snapshot)
+        val pro=JSONObject(proConfig);semicolonMode=!english&&pro.optString("scheme") in listOf("microsoft","sogou")
+        command(JSONObject().put("command","configure_pro").put("config",pro))
+        predict()
+    }
+    fun input(value: String) {
+        if (blocked || value.isEmpty()) return
+        val event = invalidate()
+        enqueue {
+            val snapshot = capture()
+            if (knownDocumentRevision.isNotEmpty() && knownDocumentRevision != snapshot.state.getString("document_revision")) { raw = ""; samples.clear() }
+            val dualSemicolon=semicolonMode&&!literalDraft&&raw.all{it in 'a'..'z'||it==';'}&&raw.length%2==1&&(value==";"||value=="；")
+            val text=if(dualSemicolon)";"else value
+            if(!translationEnabled&&!dualSemicolon&&text.codePointCount(0,text.length)==1&&text in listOf(",",".","。","，",":",";","?","!","？","！","：","；","(",")","[","]","{","}","（","）","【","】","\"","'")){punctuationNow(text);return@enqueue}
+            if(raw.isEmpty())literalDraft=false
+            val last = raw.lastOrNull() ?: snapshot.before.lastOrNull()
+            // The layout already supplies localized glyphs. Do not rewrite URL/English
+            // bytes here; retain the existing decimal exception for the Pinyin period key.
+            val literal = if (!english && text == "。" && last != null && last in '0'..'9') "." else text
+            ink=emptyList()
+            raw += literal
+            if (raw.codePointCount(0, raw.length) > 4096) error("input_limit")
+            refresh(snapshot); query(event)
+        }
+    }
+    fun backspace() {
+        if (blocked) return
+        val event = invalidate()
+        enqueue {
+            if (raw.isNotEmpty()) {
+                ink=emptyList()
+                samples.clear(); val snapshot=capture()
+                if(knownDocumentRevision!=snapshot.state.getString("document_revision"))raw=""
+                else raw = raw.dropLast(Character.charCount(raw.codePointBefore(raw.length)))
+                refresh(snapshot); query(event)
+            } else if (undoArmed) {
+                val snapshot=capture();call("state", snapshot.state.toString())
+                val response=command(JSONObject().put("command", "smart_backspace"),tolerate=true)
+                if(events(response).any{it.optString("event")=="rejected"}){undoArmed=false;deleteNow(snapshot);return@enqueue}
+                drain(focus.get())
+                if (!blocked) { undoArmed = false; query(event) }
+            } else { deleteNow(capture()) }
+        }
+    }
+    fun choose(row: ImeLiveRow) {
+        if (blocked) return
+        val event = focus.get()
+        enqueue {
+            if(row.revision!=revision){render(raw,lastRows,"候选已更新，请重新选择");return@enqueue}
+            call("state", capture().state.toString())
+            if (row.id == "0" && learning && calibration && ink.isEmpty()) {
+                samples.take(256).forEach { sample ->
+                    command(JSONObject().put("command", "calibrate_touch").put("scope", scope)
+                        .put("intended_key", sample.first).put("point", JSONObject().put("x", sample.second).put("y", sample.third)), tolerate = true)
+                }
+                samples.clear()
+            }
+            if (event != focus.get() || closed.get()) return@enqueue
+            if (row.id == "0" && learning && ink.isEmpty()) command(JSONObject().put("command", "capture_rejection").put("revision", row.revision).put("chosen", "0"), tolerate = true)
+            val response = command(JSONObject().put("command", "lock_and_commit").put("revision", row.revision).put("candidate", row.id)
+                .put("learning", if (learning) JSONObject().put("kind", "frequent_word") else JSONObject.NULL), tolerate = true)
+            if (events(response).any { it.optString("event") == "rejected" }) { render(raw,lastRows,"候选已更新，请重新选择"); return@enqueue }
+            drain(event)
+        }
+    }
+    fun space() {
+        if (translationEnabled) { input(" "); return }
+        if (blocked) return
+        val displayed = lastRows.firstOrNull()
+        enqueue {
+            val row = if (english) { val snapshot=capture();if(knownDocumentRevision!=snapshot.state.getString("document_revision")){raw="";samples.clear()};raw += " "; refresh(snapshot); lastRows.firstOrNull { it.id == "0" } }
+                else if (raw.isEmpty()) { raw = " "; refresh(capture()); lastRows.firstOrNull() } else displayed
+            if (row == null) return@enqueue
+            call("state", capture().state.toString())
+            val response = command(JSONObject().put("command", "lock_and_commit").put("revision", row.revision).put("candidate", row.id).put("learning", JSONObject.NULL), tolerate = true)
+            if (events(response).any { it.optString("event") == "rejected" }) { render(raw,lastRows,"候选已更新，请重新选择"); return@enqueue }
+            drain(focus.get())
+        }
+    }
+    fun showPage(page:Int) { if(blocked)return;enqueue {
+        val result=command(JSONObject().put("command","candidate_page").put("revision",revision).put("page",page),paint=false)
+        val e=events(result).firstOrNull{it.optString("event")=="candidate_page"}?:return@enqueue
+        val list=e.getJSONArray("candidates");val r=e.getString("revision")
+        val rows=(0 until list.length()).map { ImeLiveRow(list.getJSONObject(it).getString("id"),list.getJSONObject(it).getString("text"),r) }+ImeLiveRow("0",raw,r)
+        lastRows=pageRows(if(e.getString("preferred")=="0")listOf(rows.last())+rows.dropLast(1)else rows,page,e.getInt("pages"));render(raw,lastRows,"候选第 ${page+1} 页")
+    } }
+    private fun pageRows(rows:List<ImeLiveRow>,page:Int,pages:Int):List<ImeLiveRow> = rows +
+        (if(page>0)listOf(ImeLiveRow("page:${page-1}","‹ 上一页",revision))else emptyList()) +
+        (if(page+1<pages)listOf(ImeLiveRow("page:${page+1}","下一页 ›",revision))else emptyList())
+    fun candidateAction(row:ImeLiveRow, action:String) { if(blocked||row.id=="0"||row.id.contains(":"))return; invalidate(); enqueue {
+        if(row.revision!=revision)return@enqueue
+        call("state",capture().state.toString())
+        command(JSONObject().put("command","candidate_action").put("revision",row.revision).put("candidate",row.id).put("action",action),tolerate=true)
+    } }
+    fun toggleScript() { if(blocked)return;val event=invalidate();enqueue {
+        call("state",capture().state.toString());traditional=!traditional
+        command(JSONObject().put("command","set_script").put("traditional",traditional),paint=false)
+        refresh(capture());query(event)
+    } }
+    fun selectT9(row:ImeLiveRow) {if(blocked)return;val event=invalidate();enqueue {
+        if(row.revision!=revision||raw!=t9Source)return@enqueue
+        call("state",capture().state.toString())
+        command(JSONObject().put("command","select_t9").put("scope",scope).put("input",raw).put("prefix",row.id.substringAfter(":")),paint=false)
+        query(event)
+    } }
+    fun showClipboard(text:String?=null,sensitive:Boolean=true) {if(blocked||!clipboardEnabled)return;enqueue {
+        if(raw.isNotEmpty())return@enqueue
+        refresh(capture())
+        val body=JSONObject().put("command",if(text==null)"clipboard_list" else "clipboard_add")
+        if(text!=null)body.put("text",text).put("sensitive",sensitive)
+        paintClipboard(command(body,paint=false))
+    } }
+    private fun paintClipboard(response:JSONObject) {
+        val values=events(response).firstOrNull{it.optString("event")=="clipboard_history"}?.getJSONArray("rows")?:return
+        lastRows=(0 until values.length()).flatMap{val c=values.getJSONObject(it);val id=c.getLong("id").toString();listOf(
+            ImeLiveRow("clip:$id",(if(c.getBoolean("pinned"))"★ " else "")+c.getString("text"),revision),
+            ImeLiveRow("clip_pin:$id:${!c.getBoolean("pinned")}",if(c.getBoolean("pinned"))"取消置顶" else "置顶",revision),
+            ImeLiveRow("clip_delete:$id","删除",revision))}+ImeLiveRow("clip_clear","清空全部历史",revision)
+        render(raw,lastRows,"本会话剪贴板（最多20条，非置顶1小时过期）")
+    }
+    fun clipboardAction(row:ImeLiveRow) {if(blocked)return;enqueue {
+        if(row.revision!=revision||raw.isNotEmpty())return@enqueue
+        call("state",capture().state.toString());val parts=row.id.split(":")
+        val body=JSONObject().put("command",when(parts[0]){"clip"->"clipboard_paste";"clip_pin"->"clipboard_pin";"clip_delete"->"clipboard_delete";else->"clipboard_clear"})
+        if(parts.size>1)body.put("id",parts[1]);if(parts[0]=="clip_pin")body.put("pinned",parts[2]=="true")
+        val response=command(body,paint=false,tolerate=true)
+        if(parts[0]=="clip")drain(focus.get())else paintClipboard(response)
+    } }
+    fun offerSuggestions(text:String) { if(blocked||text.length>4096)return;enqueue {
+        if(raw.isNotEmpty())return@enqueue
+        refresh(capture())
+        val result=command(JSONObject().put("command","offer_suggestions").put("text",text))
+        val event=events(result).firstOrNull{it.optString("event")=="suggestions"}?:return@enqueue
+        val values=event.getJSONArray("suggestions");val offer=event.getString("offer")
+        lastRows=(0 until values.length()).map{ImeLiveRow("suggestion:$offer:$it",values.getJSONObject(it).getString("label"),revision)}
+        render(raw,lastRows,"一次性建议（仅本次输入）")
+    } }
+    fun chooseSuggestion(row:ImeLiveRow) {if(blocked)return;enqueue {
+        if(row.revision!=revision)return@enqueue
+        val parts=row.id.split(":");if(parts.size!=3)return@enqueue
+        lastRows=emptyList();render(raw,lastRows,"建议已消费")
+        call("state",capture().state.toString())
+        command(JSONObject().put("command","consume_suggestion").put("offer",parts[1]).put("index",parts[2].toInt()),tolerate=true)
+        drain(focus.get())
+    } }
+    fun moveCursor(delta:Int) {if(blocked||delta==0)return;invalidate();enqueue {
+        if(raw.isNotEmpty()){render(raw,lastRows,"请先确认草稿再移动光标");return@enqueue}
+        refresh(capture());command(JSONObject().put("command","move_cursor").put("delta",delta.coerceIn(-16,16)));drain(focus.get())
+    } }
+    private fun punctuationNow(symbol:String) {
+        if(raw.isNotEmpty()){
+            val row=lastRows.firstOrNull()?:return
+            call("state",capture().state.toString())
+            val result=command(JSONObject().put("command","lock_and_commit").put("revision",row.revision).put("candidate",row.id).put("learning",JSONObject.NULL),tolerate=true)
+            if(events(result).any{it.optString("event")=="rejected"})return
+            drain(focus.get());if(blocked||raw.isNotEmpty())return
+        }
+        refresh(capture());command(JSONObject().put("command","punctuation").put("symbol",symbol).put("language",if(english)"english" else "chinese"));drain(focus.get())
+    }
+    fun observeExternalChange() {
+        if (blocked) return
+        invalidate(true)
+        enqueue { raw = ""; ink=emptyList();literalDraft=false; samples.clear(); refresh(capture());paintStudio() }
+    }
+    fun touch(key: String, x: Float, y: Float) {
+        if (blocked || key.length != 1 || key[0] !in 'a'..'z') return
+        enqueue {
+            if (scope.length() == 0 || raw.isEmpty()) return@enqueue
+            if (samples.size < 256) samples.add(Triple(key, x, y))
+            val priors = JSONArray(); ('a'..'z').forEach { priors.put(JSONObject().put("key", it.toString()).put("probability", 1.0/26.0)) }
+            command(JSONObject().put("command", "spatial_decode").put("scope", scope).put("point", JSONObject().put("x", x).put("y", y)).put("priors", priors).put("limit", 6), tolerate = true)
+        }
+    }
+    fun glide(points: List<Pair<Float, Float>>) {
+        if (blocked || points.size !in 2..256) return
+        enqueue {
+            val dictionary = JSONArray(); listOf("hello", "help", "world", "docker", "nihao", "zhongguo").forEach { dictionary.put(JSONObject().put("word", it).put("probability", 1.0/6.0)) }
+            val trace = JSONArray(); points.forEach { trace.put(JSONObject().put("x", it.first).put("y", it.second)) }
+            val response = command(JSONObject().put("command", "glide_decode").put("scope", scope).put("points", trace).put("dictionary", dictionary).put("limit", 6))
+            val rows = mutableListOf<ImeLiveRow>()
+            events(response).forEach { if (it.optString("event") == "glide_decoded") {
+                val candidates = it.getJSONObject("result").getJSONArray("candidates")
+                for (i in 0 until candidates.length()) rows.add(ImeLiveRow("glide", candidates.getJSONObject(i).getString("word"), revision))
+            } }
+            render(raw, rows, "滑行建议（选择上屏，替换当前草稿）")
+        }
+    }
+    fun chooseGlide(row: ImeLiveRow) = adopt(row, false)
+    fun choosePrediction(row: ImeLiveRow) = adopt(row, true)
+    private fun adopt(row: ImeLiveRow, requireEmpty: Boolean) {
+        if (blocked) return
+        val event = focus.get()
+        enqueue {
+            if (row.revision != revision || (requireEmpty && raw.isNotEmpty())) return@enqueue
+            val snapshot = capture()
+            if (knownDocumentRevision.isNotEmpty() && knownDocumentRevision != snapshot.state.getString("document_revision")) { raw="";samples.clear();refresh(snapshot);predict();return@enqueue }
+            samples.clear(); literalDraft=true; raw = row.text; refresh(snapshot)
+            command(JSONObject().put("command", "lock_and_commit").put("revision", revision).put("candidate", "0").put("learning", JSONObject.NULL))
+            drain(event)
+        }
+    }
+    fun confirm() { lastRows.firstOrNull()?.let { choose(it) } }
+    fun hasDraft(): Boolean = raw.isNotEmpty()
+    fun commitRaw() { lastRows.firstOrNull { it.id == "0" }?.let { choose(it) } }
+    fun clearDraft() { invalidate(); enqueue { raw = ""; ink=emptyList();literalDraft=false; samples.clear(); command(JSONObject().put("command", "cancel")); refresh(capture());paintStudio() } }
+    fun clearPersonal(done: () -> Unit = {}) = enqueue {
+        command(JSONObject().put("command", "clear_touch_calibration"))
+        command(JSONObject().put("command", "clear_rejections"))
+        command(JSONObject().put("command", "delete_all_learning"))
+        samples.clear(); render(raw, lastRows, "已清除本地实验会话学习与校准"); done()
+    }
+    /** Called synchronously by the existing voice gesture. Never wait on UI: only succeeds
+     * when no pending operation/draft/barrier exists; then native destroy is a bounded idle call. */
+    fun handoffIdle(): Boolean {
+        if (blocked || raw.isNotEmpty() || pending.get() != 0L || handle.isEmpty()) return false
+        if (!closed.compareAndSet(false, true)) return false
+        return try { translationTimer.shutdownNow();destroyNative(); worker.shutdown(); true }
+        catch (_: Throwable) { blocked=true;render(raw,emptyList(),"原生清理未确认，请重启输入法");worker.shutdown();false }
+    }
+    fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        translationTimer.shutdownNow();translationGeneration.incrementAndGet()
+        epoch.incrementAndGet(); focus.incrementAndGet(); raw = ""; ink=emptyList();committedInk=emptyList();translationPreview=null;lastRows = emptyList()
+        if (handle.isNotEmpty()) runCatching { call("revoke", "") }
+        worker.execute { runCatching { destroyNative() }; raw="";lastRows=emptyList();samples.clear(); worker.shutdown() }
+    }
+    private fun invalidate(revoke: Boolean = false): Long {
+        val event = epoch.incrementAndGet()
+        if (revoke) { focus.incrementAndGet(); if (handle.isNotEmpty()) runCatching { call("revoke", "") } }
+        return event
+    }
+    private fun capture(): ImeLiveSnapshot = port.capture().get(2, TimeUnit.SECONDS) ?: error("editor_unverifiable")
+    private fun refresh(snapshot: ImeLiveSnapshot) {
+        translationGeneration.incrementAndGet();translationJob?.cancel(false);translationPreview=null;translationTicket=""
+        undoArmed = false
+        knownDocumentRevision = snapshot.state.getString("document_revision")
+        call("state", snapshot.state.toString())
+        command(JSONObject().put("command", "refresh_context").put("document_revision", snapshot.state.getString("document_revision"))
+            .put("selection", snapshot.state.getJSONObject("selection")).put("composition", raw).put("before", snapshot.before).put("after", snapshot.after))
+    }
+    private fun query(event: Long) {
+        queueTranslation()
+        if(raw.isEmpty()){predict();return}
+        val source=raw
+        val plan=command(JSONObject().put("command","plan_pro").put("scope",scope).put("input",source).put("english",english||literalDraft),paint=false)
+        val planned=events(plan).first{it.optString("event")=="pro_planned"};val ticket=planned.getString("ticket");val queries=planned.getJSONArray("queries")
+        t9Source=source;val syllables=planned.optJSONArray("syllables")?:JSONArray()
+        t9Rows=if(syllables.length()==0)emptyList()else listOf(ImeLiveRow("t9:","全部",revision))+(0 until syllables.length()).map{ImeLiveRow("t9:"+syllables.getString(it),syllables.getString(it),revision)}
+        var work=CompletableFuture.completedFuture(emptyList<List<String>>())
+        // Sequential bounded queries: the private decoder deliberately coalesces parallel jobs.
+        for(i in 0 until queries.length()) {
+            val query=queries.getString(i)
+            work=work.thenCompose { accumulated ->
+                if(closed.get()||event!=epoch.get())CompletableFuture.completedFuture(accumulated+listOf(emptyList<String>()))
+                else decoder.decode(query).handle { rows,error -> accumulated+listOf(if(error==null)rows.take(16)else emptyList()) }
+            }
+        }
+        work.whenComplete { rows,error ->
+            if(closed.get()||event!=epoch.get()||error!=null)return@whenComplete
+            enqueue {
+                if(event!=epoch.get()||source!=raw)return@enqueue
+                call("state",capture().state.toString())
+                val clock=java.util.GregorianCalendar();val date=JSONObject().put("year",clock.get(java.util.Calendar.YEAR)).put("month",clock.get(java.util.Calendar.MONTH)+1).put("day",clock.get(java.util.Calendar.DAY_OF_MONTH)).put("hour",clock.get(java.util.Calendar.HOUR_OF_DAY)).put("minute",clock.get(java.util.Calendar.MINUTE))
+                val result=JSONArray();rows.forEach{result.put(JSONArray(it))}
+                command(JSONObject().put("command","publish_pro").put("ticket",ticket).put("results",result).put("clock",date),tolerate=true)
+                if(raw==t9Source){lastRows=lastRows+t9Rows.map{it.copy(revision=revision)};render(raw,lastRows,"事务候选 · 音节筛选")}
+            }
+        }
+    }
+    private fun drain(event: Long) {
+        val grant = call("take", "").optJSONObject("write") ?: return
+        var receipt: ImeLiveReceipt? = null
+        try {
+            receipt = port.execute(grant) { snapshot ->
+                !closed.get() && event == focus.get() && JSONObject(native("claim", handle, JSONObject().put("token", grant.getJSONObject("token")).put("state", snapshot.state).put("grant",grant).toString())).optBoolean("ok", false)
+            }.get(2, TimeUnit.SECONDS)
+        } catch (_: Exception) { blocked = true }
+        val outcome = receipt?.outcome ?: "outcome_unknown"
+        receipt?.snapshot?.let { knownDocumentRevision = it.state.getString("document_revision"); call("state", it.state.toString()) }
+        command(JSONObject().put("command", "ack_host_write").put("token", grant.getJSONObject("token")).put("outcome", outcome), tolerate = true, revoked = closed.get() || event != focus.get())
+        if (outcome == "outcome_unknown") { blocked = true; render(raw, emptyList(), "无法确认是否已写入，请检查文本并重新聚焦；不会自动重试"); return }
+        if (outcome != "applied" || event != focus.get()) { render(raw, emptyList(), "输入目标已变化，请重新聚焦"); return }
+        val snapshot = receipt?.snapshot ?: return
+        if(grant.getString("kind")=="commit"){committedInk=ink;ink=emptyList()}
+        if(grant.getString("kind")=="undo")ink=committedInk
+        translationPreview=null;translationTicket="";paintStudio()
+        if (grant.getString("kind") in listOf("punctuation","cursor","suggestion")) { raw="";lastRows=emptyList();refresh(snapshot);predict() }
+        else if (grant.getString("kind") == "delete") { raw="";refresh(snapshot);predict() }
+        else if (grant.getString("kind") == "undo") {
+            literalDraft=committedLiteral
+            command(JSONObject().put("command", "restore_undo_editing").put("document_revision", snapshot.state.getString("document_revision"))
+                .put("selection", snapshot.state.getJSONObject("selection")).put("before", snapshot.before).put("after", snapshot.after))
+        } else {
+            committedLiteral=literalDraft||english
+            val count = grant.getInt("consume_end"); raw = raw.substring(raw.offsetByCodePoints(0, count.coerceAtMost(raw.codePointCount(0, raw.length))))
+            if (raw.isEmpty()) samples.clear()
+            val armed = command(JSONObject().put("command", "arm_undo_commit").put("token", grant.getJSONObject("token"))
+                .put("document_revision", snapshot.state.getString("document_revision")).put("selection", snapshot.state.getJSONObject("selection")).put("replaced_text", receipt.replaced), tolerate = true)
+            undoArmed = events(armed).any { it.optString("event") == "undo_armed" }
+            lastRows = emptyList(); render(raw, lastRows, "已上屏；紧接退格可恢复编辑")
+            if (raw.isEmpty() && undoArmed) predict()
+        }
+        paintStudio()
+    }
+    private fun deleteNow(snapshot: ImeLiveSnapshot) {
+        raw="";samples.clear();refresh(snapshot)
+        command(JSONObject().put("command","delete_backward"))
+        drain(focus.get())
+    }
+    private fun predict() {
+        paintStudio()
+        val dictionary = JSONArray()
+        listOf("你好" to "世界", "用" to "Docker", "用 Docker" to "部署", "谢谢" to "你", "hello " to "world").forEach { dictionary.put(JSONObject().put("left",it.first).put("next",it.second).put("weight",20)) }
+        val response = command(JSONObject().put("command","predict_next").put("scope",scope).put("dictionary",dictionary).put("limit",6), tolerate=true)
+        val rows = mutableListOf<ImeLiveRow>()
+        events(response).forEach { event -> if(event.optString("event")=="predicted") { val list=event.getJSONArray("candidates"); for(i in 0 until list.length()) rows.add(ImeLiveRow("prediction",list.getJSONObject(i).getString("text"),revision)) } }
+        lastRows=rows; render(raw,rows,if(rows.isEmpty()) "事务输入就绪" else "下一词建议")
+    }
+    private fun call(op: String, payload: String): JSONObject {
+        val reply = JSONObject(native(op, handle, payload))
+        if (!reply.optBoolean("ok")) error("native_${reply.optString("error", "failed")}")
+        return reply
+    }
+    private fun command(command: JSONObject, tolerate: Boolean = false, paint: Boolean = true, revoked: Boolean = false): JSONObject {
+        if (closed.get() && !revoked) error("closed")
+        check(request < Long.MAX_VALUE)
+        val frame = JSONObject().put("version", 1).put("request", (++request).toString()).put("command", command)
+        val response = JSONObject(call(if (revoked) "dispatch_revoked" else "dispatch", frame.toString()).getString("response"))
+        for (event in events(response)) {
+            if (event.optString("event") == "state") {
+                scope = event.getJSONObject("scope")
+                if (event.optString("phase") == "outcome_unknown") blocked = true
+                val snapshot = event.optJSONObject("snapshot")
+                if (snapshot != null) {
+                    revision = snapshot.getString("revision"); raw = snapshot.getJSONObject("raw").getString("text")
+                    val rows = mutableListOf<ImeLiveRow>(); val candidates = snapshot.getJSONArray("candidates")
+                    for (i in 0 until candidates.length()) rows.add(ImeLiveRow(candidates.getJSONObject(i).getString("id"), candidates.getJSONObject(i).getString("text"), revision))
+                    val original = ImeLiveRow("0", raw, revision)
+                    if (snapshot.getString("preferred") == "0") rows.add(0, original) else rows.add(original)
+                    if (paint) { lastRows = if (raw.isEmpty() && candidates.length() == 0) emptyList() else if(candidates.length()>6)pageRows(if(snapshot.getString("preferred")=="0")listOf(original)+rows.filter{it.id!="0"}.take(6)else rows.filter{it.id!="0"}.take(6)+original,0,(candidates.length()+5)/6)else rows; if (!blocked) render(raw, lastRows, "事务候选") }
+                }
+            }
+        }
+        if (!tolerate && events(response).any { it.optString("event") == "rejected" }) error("core_rejected")
+        return response
+    }
+    private fun events(response: JSONObject): List<JSONObject> { val array = response.getJSONArray("events"); return (0 until array.length()).map { array.getJSONObject(it) } }
+    private fun destroyNative() {
+        if (handle.isEmpty()) return
+        repeat(3) { runCatching { JSONObject(native("destroy",handle,"")) }.getOrNull()?.let { reply ->
+            if (reply.optBoolean("ok",false) || reply.optString("error") == "destroyed") { handle=""; return }
+        } }
+        error("cleanup_unconfirmed")
+    }
+    private fun enqueue(action: () -> Unit) {
+        if (closed.get()) return
+        if (!budget.tryAcquire()) { render(raw,lastRows,"输入队列繁忙，本次事件未接收，请稍后重试"); return }
+        pending.incrementAndGet()
+        try { worker.execute {
+            try { if (!closed.get()) action() }
+            catch (_: Throwable) { render(raw, emptyList(), if (blocked) "结果未知，请重新聚焦" else "实验输入暂不可用，请关闭实验模式或重新聚焦") }
+            finally { pending.decrementAndGet(); budget.release() }
+        } } catch (_: java.util.concurrent.RejectedExecutionException) { pending.decrementAndGet(); budget.release() }
+    }
+}

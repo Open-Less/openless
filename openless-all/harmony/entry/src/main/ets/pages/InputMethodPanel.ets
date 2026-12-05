@@ -1,6 +1,7 @@
 import { inputMethod } from '@kit.IMEKit';
 import { imeStorage, inputSession } from '../inputmethod/InputSession';
 import { panelLayout } from '../inputmethod/PanelLayout';
+import { LiveRow, LivePoint, LiveProConfig, LiveStudio } from '../imeactor/ImeLiveController';
 import { SymbolGesture, letterSymbol, digitSymbol, symbolRows, localizedSymbol, liveSymbolHint } from '../inputmethod/SymbolGesture';
 import { ClipboardEntry } from '../inputmethod/ClipboardHistory';
 
@@ -15,6 +16,43 @@ const KEY_SHADOW: Resource = $r('app.color.ime_key_shadow');
 @Entry(imeStorage)
 @Component
 struct InputMethodPanel {
+  @LocalStorageLink('actorActive') @Watch('resetActorTouch') actorActive: boolean = false;
+  @LocalStorageLink('actorBlocked') actorBlocked: boolean = false;
+  @LocalStorageLink('actorEnabled') actorEnabled: boolean = false;
+  @LocalStorageLink('actorLearning') actorLearning: boolean = false;
+  @LocalStorageLink('actorCalibration') actorCalibration: boolean = false;
+  @LocalStorageLink('actorGlide') actorGlide: boolean = false;
+  @LocalStorageLink('actorPro') actorPro: string = '{}';
+  private proConfig():LiveProConfig{try{return JSON.parse(this.actorPro) as LiveProConfig;}catch(_){return {};}}
+  private proScheme():string{const values:string[]=['full','flypy','natural','microsoft','sogou'];const names:string[]=['全拼','小鹤双拼','自然码','微软双拼（ing=;）','搜狗双拼（ing=;）'];return names[Math.max(0,values.indexOf(this.proConfig().scheme||'full'))];}
+  @LocalStorageLink('actorRows') actorRows: LiveRow[] = [];
+  @LocalStorageLink('actorStudio') @Watch('studioChanged') actorStudio:LiveStudio={raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]};
+  private inkContext:CanvasRenderingContext2D=new CanvasRenderingContext2D(new RenderingContextSettings(true));
+  private inkWidth:number=1;private inkHeight:number=1;private inkDrawing:boolean=false;private inkStrokes:LivePoint[][]=[];
+  private studioChanged():void{if(!this.inkDrawing){this.inkStrokes=this.actorStudio.ink.map((s:LivePoint[])=>s.map((p:LivePoint):LivePoint=>({x:p.x,y:p.y})));this.drawInk();}}
+  private drawInk():void{const c=this.inkContext;c.clearRect(0,0,this.inkWidth,this.inkHeight);c.strokeStyle='#bbbbbb';c.lineWidth=1;c.beginPath();c.moveTo(this.inkWidth/2,0);c.lineTo(this.inkWidth/2,this.inkHeight);c.moveTo(0,this.inkHeight/2);c.lineTo(this.inkWidth,this.inkHeight/2);c.stroke();c.strokeStyle='#2865ba';c.lineWidth=3;c.lineCap='round';c.lineJoin='round';for(const s of this.inkStrokes){if(!s.length)continue;c.beginPath();c.moveTo(s[0].x*this.inkWidth,s[0].y*this.inkHeight);for(const p of s)c.lineTo(p.x*this.inkWidth,p.y*this.inkHeight);c.stroke();}}
+  private inkTouch(event:TouchEvent):void{
+    if(this.actorBlocked||!this.actorActive||this.password||!this.editorVerified)return;
+    const point=event.touches[0]||event.changedTouches[0];
+    if(event.type===TouchType.Down){if(this.inkStrokes.length>=32||this.inkStrokes.reduce((n:number,s:LivePoint[])=>n+s.length,0)>=4096)return;this.inkDrawing=true;this.inkStrokes.push([]);}
+    if(this.inkDrawing&&point&&(event.type===TouchType.Down||event.type===TouchType.Move||event.type===TouchType.Up)){const s=this.inkStrokes[this.inkStrokes.length-1];if(s.length<256&&this.inkStrokes.reduce((n:number,s:LivePoint[])=>n+s.length,0)<4096)s.push({x:Math.max(0,Math.min(1,point.x/this.inkWidth)),y:Math.max(0,Math.min(1,point.y/this.inkHeight))});this.drawInk();}
+    if(event.type===TouchType.Up&&this.inkDrawing){this.inkDrawing=false;inputSession.actorHandwriting(this.inkStrokes);}
+    if(event.type===TouchType.Cancel&&this.inkDrawing){this.inkDrawing=false;this.inkStrokes.pop();this.drawInk();}
+  }
+  private actorCursorSteps: number = 0;
+  private actorCandidateActions(row:LiveRow):void{
+    if(!/^[1-9][0-9]*$/.test(row.id)||this.actorBlocked)return;
+    ActionSheet.show({title:row.text,message:'仅当前实验会话；个性化关闭时不可用',sheets:[
+      {title:'屏蔽此候选',action:()=>{inputSession.actorCandidateAction(row,'block');}},
+      {title:'临时降权',action:()=>{inputSession.actorCandidateAction(row,'lower');}},
+      {title:'本会话置顶',action:()=>{inputSession.actorCandidateAction(row,'pin');}},
+      {title:'取消置顶',action:()=>{inputSession.actorCandidateAction(row,'unpin');}}
+    ]});
+  }
+  private actorTouch?: LivePoint;
+  private actorTouchId: string = '';
+  private glidePoints: LivePoint[] = [];
+  private glideOverflow: boolean = false;
   @LocalStorageLink('connected') connected: boolean = false;
   @LocalStorageLink('status') status: string = '等待输入框';
   @LocalStorageLink('enterLabel') enterLabel: string = '换行';
@@ -67,6 +105,7 @@ struct InputMethodPanel {
   private candidateScroller: Scroller = new Scroller();
   private expandedScroller: Scroller = new Scroller();
 
+  private resetActorTouch():void{this.actorTouch=undefined;this.actorTouchId='';this.glidePoints=[];this.glideOverflow=false;if(!this.actorActive){this.inkDrawing=false;this.inkStrokes=[];this.drawInk();if(this.utility===11||this.utility===12)this.utility=0;}}
   private resetCandidateScroll(): void {
     this.candidateScroller.scrollTo({ xOffset: 0, yOffset: 0 });
     this.expandedScroller.scrollTo({ xOffset: 0, yOffset: 0 });
@@ -145,7 +184,11 @@ struct InputMethodPanel {
   private tapKey(id: string, key: string, letter: boolean): void {
     if (!this.symbolGesture.tap(id, this.keyContext())) return;
     this.clearPreview(id);
-    if (letter) this.insert(key); else this.insertSymbol(key);
+    if (letter) {
+      this.insert(key);
+      if (this.actorActive && this.actorTouchId === id && this.actorTouch) inputSession.reportActorTouch(key,this.actorTouch);
+      this.actorTouch=undefined;this.actorTouchId='';
+    } else this.insertSymbol(key);
   }
 
   @Builder
@@ -165,10 +208,16 @@ struct InputMethodPanel {
         }.width('100%').height('100%')
       }.width('100%').height('100%').keySurface().padding(0)
         .backgroundColor(this.previewId === id && this.previewArmed ? ACCENT : KEY)
-        .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).pressMotion().focusable(false)
+        .enabled(this.connected && !this.pendingCommit && !this.actorBlocked && (!this.chinese || this.rimeReady || this.actorActive)).pressMotion().focusable(false)
         .accessibilityText(hint ? localizedSymbol(key, this.chinese) + (this.swipeSymbols ? '，长按或上滑输入' : '，长按输入') + liveSymbolHint(id, hint, this.chinese) : localizedSymbol(key, this.chinese))
         .onTouch((event: TouchEvent) => {
-          if (event.type === TouchType.Down && event.touches.length) this.symbolGesture.begin(id, this.keyContext(), event.touches[0].x, event.touches[0].y);
+          if (event.type === TouchType.Down && event.touches.length) {
+            this.symbolGesture.begin(id, this.keyContext(), event.touches[0].x, event.touches[0].y);
+            if(this.actorActive && !this.actorBlocked && this.editorVerified && !this.password && letter && this.keyboardLayout==='standard'){
+              const rows:string[]=['qwertyuiop','asdfghjkl','zxcvbnm'];const lower=key.toLowerCase();const row=rows.findIndex((text:string)=>text.includes(lower));
+              if(row>=0 && lower.length===1){const column=rows[row].indexOf(lower);this.actorTouchId=id;this.actorTouch={x:Math.max(0,Math.min(1,[0.05,0.10,0.20][row]+column*0.1+(event.touches[0].x/this.keyWidth-0.5)*0.1)),y:Math.max(0,Math.min(1,[0.17,0.5,0.83][row]+(event.touches[0].y/this.keyHeight-0.5)*0.33))};}
+            }
+          }
           else if (event.type === TouchType.Move && event.touches.length) {
             if (this.symbolGesture.moveTouch(id, event.touches[0].x, event.touches[0].y)) this.clearPreview(id);
           }
@@ -357,6 +406,7 @@ struct InputMethodPanel {
       case 5: return '剪贴板';
       case 6: return '润色模式';
       case 7: return '字体大小';
+      case 9: return '滑行输入（实验小词表）';
       case 8: return '常用语';
       default: return '编辑快捷入口';
     }
@@ -376,12 +426,123 @@ struct InputMethodPanel {
         Button(this.dictionaryStatus).width('100%').height(40).backgroundColor(KEY).fontColor(INK)
           .pressMotion().focusable(false).onClick(() => { inputSession.checkPublicDictionary(); })
         Text('公共词库每周检查；学习词仅保存在本机。按键音跟随媒体音量。').fontSize(12).fontColor(MUTED)
+        Text('事务输入实验（默认关闭）：空格/候选/回车确认草稿；空草稿回车执行编辑器动作。仅可验证普通字段启用。').fontSize(12).fontColor(MUTED)
+        Text('为核验写入，实验模式临时读回普通短字段有界全文，不上传/记录；不支持的编辑器保持旧路径。').fontSize(12).fontColor(MUTED)
+        Button(this.actorEnabled?'事务输入：开':'事务输入：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+          .onClick(()=>{inputSession.toggleActorOption('actorEnabled');})
+        Button(this.actorLearning?'本地实验会话学习：开':'本地实验会话学习：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+          .onClick(()=>{inputSession.toggleActorOption('actorLearning');})
+        Button(this.actorCalibration?'原文确认触控校准：开':'原文确认触控校准：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+          .onClick(()=>{inputSession.toggleActorOption('actorCalibration');})
+        Button(this.actorGlide?'滑行建议：开':'滑行建议：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+          .onClick(()=>{inputSession.toggleActorOption('actorGlide');})
+        Text('中文专业功能：仅实验路径；改动要求草稿为空，所有新增开关默认关闭。').fontSize(12).fontColor(MUTED)
+        Button(this.proConfig().translation?'翻译输入：开':'翻译输入：关').width('100%').height(40).onClick(()=>{inputSession.toggleActorProFlag('translation');})
+        Button(this.proConfig().translation_cloud?'翻译使用已配置LLM：开':'翻译使用已配置LLM：关').width('100%').height(40).onClick(()=>{inputSession.toggleActorProFlag('translation_cloud');})
+        Text('离线仅有限短语；开启LLM会发送源文，不发送宿主上下文。失败保留原文。').fontSize(12).fontColor(MUTED)
+        Button('打开翻译输入栏').width('100%').height(40).enabled(this.actorActive&&!this.actorBlocked&&this.proConfig().translation===true).onClick(()=>{this.utility=11;})
+        Button(this.proConfig().handwriting?'原生手写：开':'原生手写：关').width('100%').height(40).onClick(()=>{inputSession.toggleActorProFlag('handwriting');})
+        Button('打开手写画板（有限字形兜底）').width('100%').height(40).enabled(this.actorActive&&!this.actorBlocked&&this.proConfig().handwriting===true).onClick(()=>{this.utility=12;})
+        Button(this.proConfig().t9?'九宫格 T9：开':'九宫格 T9：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{inputSession.toggleActorProFlag('t9');})
+        Button(this.proConfig().traditional?'默认繁体输出':'默认简体输出').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{inputSession.toggleActorProFlag('traditional');})
+        Button(this.proConfig().clipboard?'实验剪贴板历史：开':'实验剪贴板历史：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{inputSession.toggleActorProFlag('clipboard');})
+        Text('历史仅在当前实验会话内存保留，最多20条；非置顶1小时过期。请勿导入敏感内容。').fontSize(12).fontColor(MUTED)
+        Button('查看实验剪贴板历史').width('100%').height(40).enabled(this.actorActive&&!this.actorBlocked).onClick(()=>{inputSession.actorClipboardList();this.utility=10;})
+        PasteButton({icon:PasteIconStyle.LINES,text:PasteDescription.PASTE}).width(180).height(40)
+          .enabled(this.actorActive&&this.editorVerified&&!this.password&&!this.actorBlocked&&this.proConfig().clipboard===true)
+          .onClick((_event:ClickEvent,result:PasteButtonOnClickResult)=>{if(result===PasteButtonOnClickResult.SUCCESS){inputSession.importActorClipboard();this.utility=10;}})
+        Button('拼音方案：'+this.proScheme()).width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+          .onClick(()=>{inputSession.cycleActorScheme();})
+        ForEach(['z/zh','c/ch','s/sh','l/n','f/h','an/ang','en/eng','in/ing','ian/iang','uan/uang'],(name:string,bit:number)=>{
+          Button('模糊 '+name+(((this.proConfig().fuzzy||0)&(1<<bit))!==0?'：开':'：关')).width('100%').height(36).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+            .onClick(()=>{inputSession.toggleActorFuzzy(bit);})
+        },(name:string)=>name)
+        Button('模糊惩罚：'+String(this.proConfig().penalty||800)+'（点按切换；越高越保守）').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+          .onClick(()=>{inputSession.cycleActorPenalty();})
+        Button(this.proConfig().emoji?'Emoji 联想：开':'Emoji 联想：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+          .onClick(()=>{inputSession.toggleActorProFlag('emoji');})
+        Button(this.proConfig().templates?'rq 日期 / sj 时间：开':'rq 日期 / sj 时间：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+          .onClick(()=>{inputSession.toggleActorProFlag('templates');})
+        Text('自定义短语：在普通编辑器编写每行 缩写=展开文本，支持 {date}、{time}、\\n；点击导入整份替换，最多64条。本机保存，不写入当前字段。').fontSize(12).fontColor(MUTED)
+        PasteButton({icon:PasteIconStyle.LINES,text:PasteDescription.PASTE}).width(180).height(40)
+          .enabled(this.connected&&this.editorVerified&&!this.password&&!this.actorBlocked)
+          .onClick((_event:ClickEvent,result:PasteButtonOnClickResult)=>{if(result===PasteButtonOnClickResult.SUCCESS)inputSession.importActorSnippets();})
+        Button('清空自定义实验短语').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+          .onClick(()=>{inputSession.clearActorSnippets();})
+        Button('即时简 / 繁（保留当前草稿）').width('100%').height(40).enabled(this.actorActive&&!this.actorBlocked).onClick(()=>{inputSession.toggleActorScript();})
+        Button('清除实验学习/拒绝/触控校准').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+          .onClick(()=>{inputSession.clearActorPersonal();})
+        Button('打开滑行轨迹板（小词表实验）').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+          .enabled(this.actorActive&&this.actorGlide&&!this.actorBlocked).onClick(()=>{this.utility=9;})
         Button('切换系统输入法').width('100%').height(40).backgroundColor(KEY).fontColor(INK)
           .pressMotion().focusable(false).onClick(() => { this.inputMethods(); })
       }.width('100%').padding({ top: 6, bottom: 8 })
     }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
   }
 
+  @Builder
+  translationInput(){
+    Column({space:3}){
+      Row({space:3}){
+        Button('源 '+this.actorStudio.source).layoutWeight(1).onClick(()=>{inputSession.actorTranslationLanguage(true);})
+        Button('目标 '+this.actorStudio.target).layoutWeight(1).onClick(()=>{inputSession.actorTranslationLanguage(false);})
+        Button('采用首选词').layoutWeight(1).onClick(()=>{inputSession.actorTranslationSource();})
+        Button('取消').layoutWeight(1).onClick(()=>{inputSession.actorTranslationCancel();})
+        Button('译文上屏').layoutWeight(1).enabled(this.actorStudio.preview.length>0).onClick(()=>{inputSession.actorTranslationCommit();})
+      }.height(34).width('100%').enabled(!this.actorBlocked)
+      Text('源文：'+this.actorStudio.raw.substring(0,100)).fontSize(12).fontColor(INK).maxLines(2).width('100%')
+      Text('译文：'+(this.actorStudio.preview.substring(0,100)||'—')+'  '+this.actorStudio.status).fontSize(12).fontColor(ACCENT).maxLines(2).width('100%')
+      Text('下方按键编辑源文；拼音先“采用首选词”。不会自动上屏译文。').fontSize(10).fontColor(MUTED)
+      this.keyRow(0)
+      this.keyRow(1)
+      this.keyRow(2)
+      this.bottomRow()
+    }.width('100%').layoutWeight(1).justifyContent(FlexAlign.End)
+  }
+  @Builder
+  handwritingInput(){
+    Column({space:4}){
+      Row({space:4}){
+        Button('清空').onClick(()=>{this.inkDrawing=false;this.inkStrokes=[];this.drawInk();inputSession.actorHandwriting([]);})
+        Button('退笔 / 退格').onClick(()=>{if(this.inkStrokes.length){this.inkStrokes.pop();this.drawInk();inputSession.actorHandwriting(this.inkStrokes);}else inputSession.backspace();})
+        Button('返回键盘').onClick(()=>{this.utility=0;})
+      }.height(36).enabled(!this.actorBlocked&&this.editorVerified&&!this.password)
+      Scroll(){Row({space:5}){ForEach(this.actorRows.filter((row:LiveRow)=>/^[0-9]+$/.test(row.id)),(row:LiveRow)=>{Button(row.text).height(36).enabled(!this.actorBlocked).onClick(()=>{inputSession.selectActorCandidate(row);})},(row:LiveRow)=>row.id)}}.scrollable(ScrollDirection.Horizontal).height(40).width('100%')
+      Canvas(this.inkContext).backgroundColor('#fafafa').width('100%').layoutWeight(1).accessibilityText('多笔画手写画板')
+        .onReady(()=>{this.drawInk();}).onAreaChange((_old:Area,area:Area)=>{this.inkWidth=Math.max(1,parseFloat(area.width.toString()));this.inkHeight=Math.max(1,parseFloat(area.height.toString()));this.drawInk();})
+        .onTouch((event:TouchEvent)=>{this.inkTouch(event);})
+      Text('按常用笔顺书写；轻量兜底仅识别有限字形，不联网。').fontSize(11).fontColor(MUTED)
+    }.width('100%').layoutWeight(1)
+  }
+  @Builder
+  actorHistory() {
+    Column({space:4}) {
+      Text('实验剪贴板 · 点击上屏 / 置顶 / 删除').fontSize(14).fontColor(INK)
+      Scroll(){Column({space:4}){ForEach(this.actorRows.filter((row:LiveRow)=>row.id.startsWith('clip')),(row:LiveRow)=>{
+        Button(row.text).width('100%').height(40).fontColor(INK).backgroundColor(KEY).focusable(false).enabled(!this.actorBlocked&&!this.password&&this.editorVerified)
+          .onClick(()=>{inputSession.selectActorCandidate(row);})
+      },(row:LiveRow)=>row.id)}}.layoutWeight(1).width('100%')
+      Button('返回键盘').onClick(()=>{this.utility=0;})
+    }.width('100%').layoutWeight(1)
+  }
+  @Builder
+  actorT9() {
+    Row({space:6}) {
+      Scroll(){Column(){ForEach(this.actorRows.filter((row:LiveRow)=>row.id.startsWith('t9:')),(row:LiveRow)=>{
+        Button(row.text).width(64).height(38).backgroundColor(KEY).fontColor(INK).focusable(false).enabled(!this.actorBlocked).onClick(()=>{inputSession.selectActorCandidate(row);})
+      },(row:LiveRow)=>row.id)}}.width(70).height('100%')
+      Column({space:6}) {
+        ForEach([['1 ·','2 abc','3 def'],['4 ghi','5 jkl','6 mno'],['7 pqrs','8 tuv','9 wxyz']],(keys:string[])=>{
+          Row({space:6}){ForEach(keys,(key:string)=>{Button(key).layoutWeight(1).height('100%').backgroundColor(KEY).fontColor(INK).focusable(false).enabled(!this.actorBlocked).onClick(()=>{inputSession.insert(key.startsWith('1')?'，':key.substring(0,1));})})}.width('100%').layoutWeight(1)
+        })
+        Row({space:6}){
+          Button('简 / 繁').layoutWeight(1).onClick(()=>{inputSession.toggleActorScript();})
+          Button('空格').layoutWeight(1).onClick(()=>{inputSession.space();})
+          Button('⌫').layoutWeight(1).onClick(()=>{inputSession.backspace();})
+        }.enabled(!this.actorBlocked)
+      }.layoutWeight(1).height('100%')
+    }.width('100%').layoutWeight(1)
+  }
   @Builder
   clipboardPanel() {
     Column({ space: 6 }) {
@@ -502,8 +663,20 @@ struct InputMethodPanel {
       }.width(38).height(34).padding(0).borderRadius(999)
         .backgroundColor(Color.Transparent).pressMotion().focusable(false)
         .accessibilityText('输入法工具').onClick(() => { this.openTools(0); })
+      if(this.actorActive){
+        Button('剪贴板建议',{type:ButtonType.Normal}).height(30).fontSize(12).backgroundColor(KEY).fontColor(ACCENT).focusable(false)
+          .enabled(!this.actorBlocked&&!this.password).onClick(()=>{inputSession.requestActorSuggestions();})
+      }
       Scroll(this.candidateScroller) {
         Row({ space: 2 }) {
+          if(this.actorActive){
+            ForEach(this.actorRows,(row:LiveRow,index:number)=>{
+              Button(row.text,{type:ButtonType.Normal}).height(32).fontSize(21).fontColor(index===0?ACCENT:INK).backgroundColor(Color.Transparent)
+                .padding({left:12,right:12}).pressMotion().focusable(false).enabled(this.connected&&!this.actorBlocked)
+                .onClick(()=>{inputSession.selectActorCandidate(row);this.expanded=false;this.utility=0;})
+                .gesture(LongPressGesture().onAction(()=>{this.actorCandidateActions(row);}))
+            },(row:LiveRow)=>row.revision+':'+row.id+':'+row.text)
+          } else {
           ForEach(this.candidates, (candidate: string, index: number) => {
             Button(candidate, { type: ButtonType.Normal }).height(32).fontSize(21)
               .fontWeight(index === 0 ? FontWeight.Medium : FontWeight.Regular)
@@ -512,6 +685,7 @@ struct InputMethodPanel {
               .enabled(this.connected && !this.pendingCommit && !this.candidatesLoading && (!this.chinese || this.rimeReady))
               .onClick(() => { inputSession.selectCandidate(index, candidate); this.expanded = false; this.utility = 0; })
           }, (candidate: string, index: number) => index.toString() + ':' + candidate)
+          }
         }.justifyContent(FlexAlign.Start)
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1).height(34)
         .align(Alignment.Start).onReachEnd(() => { inputSession.loadMoreCandidates(); })
@@ -592,7 +766,13 @@ struct InputMethodPanel {
     }.height(this.keyHeight).layoutWeight(weight).backgroundColor(KEY).keySurface().padding(0).pressMotion().focusable(false)
       .accessibilityText('空格，长按语音输入')
       .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady))
+      .onGestureJudgeBegin((info:GestureInfo,_event:BaseGestureEvent)=>{
+        return info.type===GestureControl.GestureType.PAN_GESTURE&&(!this.actorActive||this.actorBlocked||this.password||this.voicePhase!=='idle')?GestureJudgeResult.REJECT:GestureJudgeResult.CONTINUE;
+      })
       .gesture(GestureGroup(GestureMode.Exclusive,
+        PanGesture({direction:PanDirection.Horizontal,distance:14})
+          .onActionStart((event:GestureEvent)=>{this.actorCursorSteps=0;const steps=Math.trunc(event.offsetX/12);if(steps!==0){inputSession.actorMoveCursor(steps);this.actorCursorSteps=steps;}})
+          .onActionUpdate((event:GestureEvent)=>{const steps=Math.trunc(event.offsetX/12);const delta=steps-this.actorCursorSteps;if(delta!==0){inputSession.actorMoveCursor(delta);this.actorCursorSteps=steps;}}),
         LongPressGesture({ duration: 450, repeat: false })
           .onAction(() => { if (!this.password && this.voicePhase === 'idle') inputSession.startVoice(true); })
           .onActionEnd(() => { inputSession.releaseVoiceHold(); })
@@ -798,6 +978,13 @@ struct InputMethodPanel {
   expandedCandidates() {
     Column({ space: 8 }) {
       Grid(this.expandedScroller) {
+        if(this.actorActive){
+          ForEach(this.actorRows,(row:LiveRow,index:number)=>{
+            GridItem(){Button(row.text,{type:ButtonType.Normal}).height(54).width('100%').fontSize(20).fontColor(index===0?ACCENT:INK).backgroundColor(KEY).keySurface().pressMotion().focusable(false)
+              .enabled(this.connected&&!this.actorBlocked).onClick(()=>{inputSession.selectActorCandidate(row);this.expanded=false;this.utility=0;})
+              .gesture(LongPressGesture().onAction(()=>{this.actorCandidateActions(row);}))}
+          },(row:LiveRow)=>row.revision+':'+row.id+':'+row.text)
+        }else{
         ForEach(this.candidates, (candidate: string, index: number) => {
           GridItem() {
             Button({ type: ButtonType.Normal }) {
@@ -809,6 +996,7 @@ struct InputMethodPanel {
               .onClick(() => { inputSession.selectCandidate(index, candidate); this.expanded = false; this.utility = 0; })
           }
         }, (candidate: string, index: number) => index.toString() + ':' + candidate)
+        }
       }.columnsTemplate('1fr '.repeat(Math.max(2, Math.min(6, Math.floor(this.keyboardWidth / 152)))).trim())
         .columnsGap(6).rowsGap(6).width('100%').layoutWeight(1).scrollBar(BarState.Auto)
         .onReachEnd(() => { inputSession.loadMoreCandidates(); })
@@ -937,6 +1125,30 @@ struct InputMethodPanel {
     }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center).padding(12)
   }
 
+  @Builder
+  glideInput(){
+    Column({space:8}){
+      Text('在三行字母区域滑行；选择建议会替换当前草稿并写入').fontSize(12).fontColor(MUTED)
+      Column(){
+        ForEach(['qwertyuiop','asdfghjkl','zxcvbnm'],(row:string,index:number)=>{
+          Row(){ForEach(row.split(''),(key:string)=>{Text(key).layoutWeight(1).fontSize(20).textAlign(TextAlign.Center).fontColor(INK)})}
+            .width(index===0?'100%':index===1?'90%':'70%').height(40)
+        })
+      }.width(this.keyboardWidth).height(120).backgroundColor(KEY).borderRadius(10)
+        .onTouch((event:TouchEvent)=>{
+          if(!this.actorActive||this.actorBlocked)return;
+          if(event.type===TouchType.Down){this.glidePoints=[];this.glideOverflow=false;}
+          if((event.type===TouchType.Down||event.type===TouchType.Move)&&event.touches.length){
+            if(this.glidePoints.length>=256)this.glideOverflow=true;
+            else this.glidePoints.push({x:Math.max(0,Math.min(1,event.touches[0].x/this.keyboardWidth)),y:Math.max(0,Math.min(1,event.touches[0].y/120))});
+          }
+          if(event.type===TouchType.Up&&!this.glideOverflow)inputSession.submitActorGlide(this.glidePoints.slice());
+          if(event.type===TouchType.Cancel)this.glidePoints=[];
+        })
+      this.candidateBar()
+      Button('返回键盘').height(32).backgroundColor(KEY).fontColor(INK).pressMotion().onClick(()=>{this.utility=0;})
+    }.width(this.keyboardWidth).layoutWeight(1)
+  }
   private headerHint(): string {
     if (this.previewId) return (this.previewArmed ? '松开输入「' : '松开取消「') + this.previewSymbol + '」';
     if (this.symbolFeedback) return this.symbolFeedback;
@@ -964,7 +1176,7 @@ struct InputMethodPanel {
         if (this.utility >= 3) { this.shortcutEditorHeader() }
         else if (this.utility === 1) { this.toolTabs() }
         else if (this.commitNeedsConfirmation) { this.pendingBar() }
-        else if (this.candidates.length > 0 && this.voicePhase === 'idle') { this.candidateBar() }
+        else if ((this.actorActive || this.candidates.length > 0 || this.actorRows.length > 0) && this.voicePhase === 'idle') { this.candidateBar() }
         else { this.keyboardToolbar() }
       }.height(48).width(this.keyboardWidth)
         .justifyContent(FlexAlign.End)
@@ -975,9 +1187,14 @@ struct InputMethodPanel {
       else if (this.utility === 6) { this.polishPanel() }
       else if (this.utility === 7) { this.fontPanel() }
       else if (this.utility === 8) { this.phrasePanel() }
+      else if (this.utility === 9) { this.glideInput() }
+      else if (this.utility === 10) { this.actorHistory() }
+      else if (this.utility === 11) { this.translationInput() }
+      else if (this.utility === 12) { this.handwritingInput() }
       else if (this.utility === 1) { this.tools() }
       else if (this.utility === 2) { this.emoji() }
-      else if (this.expanded && this.candidates.length > 0) { this.expandedCandidates() }
+      else if (this.expanded && (this.candidates.length > 0 || this.actorRows.length > 0)) { this.expandedCandidates() }
+      else if (this.actorActive && this.chinese && this.proConfig().t9 && this.layer === 0) { this.actorT9() }
       else if (this.layer === 1) { this.numberPad() }
       else {
         Column({ space: 7 }) {

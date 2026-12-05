@@ -5,6 +5,7 @@ pub mod capture_lease;
 mod context;
 mod credentials;
 mod host_graph;
+pub mod ime_actor;
 pub mod insertion;
 use futures_util::future::BoxFuture;
 use jni::{
@@ -97,8 +98,10 @@ fn build_with_credentials_and_models(
             BackendConfig {
                 data_dir: data.clone(),
                 cache_dir: data.join("cache"),
-                platform_profile: openless_core::PlatformProfile::android(cfg!(target_arch = "aarch64"))
-                    .with_capabilities(capabilities()),
+                platform_profile: openless_core::PlatformProfile::android(cfg!(
+                    target_arch = "aarch64"
+                ))
+                .with_capabilities(capabilities()),
                 locale: "zh-CN".into(),
                 ..BackendConfig::default()
             },
@@ -194,6 +197,7 @@ fn startup(host: &Host) -> Result<Value, String> {
     )
 }
 const SUPPORTED: &[&str] = &[
+    "ime_translate",
     "get_startup_snapshot",
     "startup",
     "get_backend_snapshot",
@@ -276,6 +280,20 @@ fn credential_key(args: &Value) -> Result<openless_core::CredentialKey, String> 
         .map_err(|e| e.to_string())
 }
 fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
+    if command == "ime_translate" {
+        let request = openless_core::ime_live_host::native_translation_work(
+            args["handle"].as_str().ok_or("IME handle")?,
+            args["frame"].as_str().ok_or("IME frame")?,
+        )?;
+        if !request.cloud {
+            return Err("IME cloud translation not enabled".into());
+        }
+        return host
+            .runtime
+            .block_on(host.backend.services().auxiliary.ime_translate(request))
+            .map(|s| json!(s))
+            .map_err(|_| "IME translation failed".into());
+    }
     if !args.is_object() {
         return Err("command arguments must be a JSON object".into());
     }
@@ -351,9 +369,15 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         }
         "get_history" | "list_history" => json!(b.list_history().map_err(|e| e.to_string())?),
         "get_history_page" => {
-            let offset = args["offset"].as_u64().ok_or("offset must be an unsigned integer")? as usize;
-            let limit = args["limit"].as_u64().ok_or("limit must be an unsigned integer")? as usize;
-            if limit == 0 || limit > 100 { return Err("limit must be between 1 and 100".into()); }
+            let offset = args["offset"]
+                .as_u64()
+                .ok_or("offset must be an unsigned integer")? as usize;
+            let limit = args["limit"]
+                .as_u64()
+                .ok_or("limit must be an unsigned integer")? as usize;
+            if limit == 0 || limit > 100 {
+                return Err("limit must be between 1 and 100".into());
+            }
             let records = b.list_history().map_err(|e| e.to_string())?;
             let items = records.iter().skip(offset).take(limit).collect::<Vec<_>>();
             json!({"total":records.len(),"items":items})

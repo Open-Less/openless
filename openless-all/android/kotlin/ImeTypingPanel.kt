@@ -35,6 +35,9 @@ internal class ImeTypingPanel(
     private val onCommitRawPreedit: () -> Unit = {},
     private val onCursorMove: (Int) -> Unit = {},
     private val onDeleteWord: () -> Unit = {},
+    private val onLetterTouch: (String, Float, Float, List<Pair<Float, Float>>) -> Boolean = { _, _, _, _ -> false },
+    private val collectLetterTrace: () -> Boolean = { false },
+    private val preferGlide: () -> Boolean = { false },
 ) : LinearLayout(context) {
     internal data class Candidate(
         val label: String,
@@ -42,8 +45,71 @@ internal class ImeTypingPanel(
         val forget: (() -> Unit)? = null,
     )
 
+    fun setLiveSuggestionChips(chips:List<Candidate>) {
+        liveSuggestionStrip.removeAllViews()
+        liveSuggestionStrip.visibility=if(chips.isEmpty())GONE else VISIBLE
+        if(chips.isEmpty())return
+        val row=LinearLayout(context).apply{orientation=HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+        chips.forEachIndexed { index,item ->
+            val chip=label(item.label,13f).apply{
+                tag="ime-live-suggestion-$index";setTextColor(palette.accent);setPadding(dp(12),0,dp(12),0)
+                maxLines=1;maxWidth=dp(240);ellipsize=android.text.TextUtils.TruncateAt.END
+                isClickable=true;isFocusable=true
+                setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}
+            }
+            row.addView(chip,LayoutParams(LayoutParams.WRAP_CONTENT,LayoutParams.MATCH_PARENT))
+        }
+        liveSuggestionStrip.addView(row,ViewGroup.LayoutParams(LayoutParams.WRAP_CONTENT,LayoutParams.MATCH_PARENT))
+    }
+    private val studioControls=LinearLayout(context).apply{orientation=VERTICAL;visibility=GONE}
+    private val studioText=label("",12f).apply{maxLines=4;setPadding(dp(8),0,dp(8),0)}
+    private val studioInkFrame=FrameLayout(context).apply{visibility=GONE;setBackgroundColor(palette.surface)}
+    private var studioCanvas:ImeHandwritingView?=null
+    private var studioOwner:ImeLiveSession?=null
+    fun setStudioOwner(model:ImeLiveSession){
+        studioCanvas?.isEnabled=!model.blocked
+        if(studioOwner===model)return;studioOwner=model;studioCanvas?.reset();studioCanvas=null;studioControls.removeAllViews();studioInkFrame.removeAllViews();studioInkFrame.visibility=GONE
+        studioControls.visibility=if(model.translationEnabled||model.handwritingEnabled)VISIBLE else GONE
+        if(model.translationEnabled){studioControls.addView(studioText,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT));val row=LinearLayout(context)
+            listOf(Candidate("源语言",{model.cycleTranslationLanguage(true)}),Candidate("目标语言",{model.cycleTranslationLanguage(false)}),Candidate("采用首选词",{model.adoptTranslationSource()}),Candidate("取消",{model.cancelTranslation()}),Candidate("译文上屏",{model.commitTranslation()})).forEach{item->row.addView(label(item.label,11f).apply{gravity=Gravity.CENTER;setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}},LayoutParams(0,dp(34),1f))};studioControls.addView(row)
+        }
+        if(model.handwritingEnabled){val row=LinearLayout(context);listOf(Candidate("手写 / 键盘",{studioInkFrame.visibility=if(studioInkFrame.visibility==VISIBLE)GONE else VISIBLE}),Candidate("清空笔画",{studioCanvas?.clear()}),Candidate("退笔 / 退格",{if(studioCanvas?.backstroke()!=true)model.backspace()})).forEach{item->row.addView(label(item.label,12f).apply{gravity=Gravity.CENTER;setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}},LayoutParams(0,dp(32),1f))};studioControls.addView(row)
+            studioCanvas=ImeHandwritingView(context){value->model.recognizeInk(value)};studioInkFrame.addView(studioCanvas,FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT))
+        }
+    }
+    fun renderStudio(state:ImeStudioState){studioText.text="${state.source} → ${state.target} · 源文：${state.raw.take(100)}\n译文：${state.preview?.take(100)?:"—"}  ${state.status}";studioCanvas?.setInk(state.ink)}
+    private val experimentActions=LinearLayout(context).apply{visibility=GONE}
+    private val experimentHistory=android.widget.ScrollView(context).apply{visibility=GONE;setBackgroundColor(palette.surface)}
+    fun setExperimentalHistory(items:List<Candidate>) {
+        experimentHistory.removeAllViews();experimentHistory.visibility=if(items.isEmpty())GONE else VISIBLE
+        if(items.isEmpty())return
+        val list=LinearLayout(context).apply{orientation=VERTICAL}
+        (items+Candidate("返回键盘",{experimentHistory.visibility=GONE})).forEach{item->list.addView(label(item.label,16f).apply{setPadding(dp(12),dp(8),dp(12),dp(8));setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}},LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT))}
+        experimentHistory.addView(list)
+    }
+    fun clearExperiment() { studioOwner=null;studioControls.visibility=GONE;studioInkFrame.visibility=GONE;studioCanvas?.reset();studioCanvas=null;studioText.text="";studioInkFrame.removeAllViews();studioControls.removeAllViews();experimentActions.visibility=GONE;t9Panel.visibility=GONE;experimentHistory.visibility=GONE }
+    fun submitExperimentActions(model:ImeLiveSession, empty:Boolean, history:()->Unit) {
+        experimentActions.removeAllViews();experimentActions.visibility=VISIBLE
+        listOf(Candidate("简 / 繁",{model.toggleScript()})).plus(if(empty&&model.clipboardEnabled)listOf(Candidate("导入 / 剪贴板历史",history))else emptyList()).forEach{item->experimentActions.addView(label(item.label,13f).apply{gravity=Gravity.CENTER;setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}},LayoutParams(0,LayoutParams.MATCH_PARENT,1f))}
+    }
+    private val t9Panel = LinearLayout(context).apply { orientation=HORIZONTAL; visibility=GONE; setBackgroundColor(palette.surface) }
+    fun setExperimentalT9(enabled:Boolean, syllables:List<Candidate>) {
+        t9Panel.removeAllViews();t9Panel.visibility=if(enabled)VISIBLE else GONE
+        if(!enabled)return
+        val left=LinearLayout(context).apply{orientation=VERTICAL}
+        syllables.forEach{item->left.addView(label(item.label,17f).apply{setPadding(dp(8),dp(8),dp(8),dp(8));setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}},LayoutParams(LayoutParams.MATCH_PARENT,dp(40)))}
+        t9Panel.addView(android.widget.ScrollView(context).apply{addView(left)},LayoutParams(dp(70),LayoutParams.MATCH_PARENT))
+        val keys=LinearLayout(context).apply{orientation=VERTICAL}
+        listOf(listOf("1 ·","2 abc","3 def"),listOf("4 ghi","5 jkl","6 mno"),listOf("7 pqrs","8 tuv","9 wxyz"),listOf("空格","⌫")).forEach{values->
+            val row=LinearLayout(context)
+            values.forEach{value->row.addView(label(value,20f).apply{gravity=Gravity.CENTER;setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)onAction(when(value){"⌫"->ImeKeyAction.Backspace;"空格"->ImeKeyAction.Space;"1 ·"->ImeKeyAction.Text("，");else->ImeKeyAction.Text(value.take(1))})}},LayoutParams(0,LayoutParams.MATCH_PARENT,1f))}
+            keys.addView(row,LayoutParams(LayoutParams.MATCH_PARENT,0,1f))
+        }
+        t9Panel.addView(keys,LayoutParams(0,LayoutParams.MATCH_PARENT,1f))
+    }
     private var policy = interactionPolicy
     private val topSlot = FrameLayout(context)
+    private val liveSuggestionStrip = HorizontalScrollView(context).apply { visibility=GONE; isHorizontalScrollBarEnabled=false; setBackgroundColor(palette.surface) }
     private val preeditBar = LinearLayout(context)
     private val preeditScroll = HorizontalScrollView(context)
     private val preeditLabel = label("", 15f)
@@ -122,13 +188,19 @@ internal class ImeTypingPanel(
             addView(preeditClear, LayoutParams(dp(42), LayoutParams.MATCH_PARENT))
         }
         topSlot.addView(preeditBar, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        topSlot.addView(liveSuggestionStrip, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(topSlot, LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
 
         addView(candidateStrip, LayoutParams(LayoutParams.MATCH_PARENT, dp(42)))
+        addView(experimentActions, LayoutParams(LayoutParams.MATCH_PARENT, dp(32)))
+        addView(studioControls, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(View(context).apply { setBackgroundColor(palette.separator) }, LayoutParams(LayoutParams.MATCH_PARENT, dp(1)))
 
         body.addView(grid, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        body.addView(t9Panel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        body.addView(experimentHistory, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         body.addView(candidateStrip.expandedView, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        body.addView(studioInkFrame, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         voiceSheet.apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER
@@ -564,6 +636,26 @@ internal class ImeTypingPanel(
         private var pointerActive = false
         private var voiceRejected = false
         private var activePointer = -1
+        private val letterTrace = mutableListOf<Pair<Float, Float>>()
+        private var traceOverflow = false
+        private fun normalizedLetter(x: Float, y: Float): Pair<Float, Float>? {
+            if (!collectLetterTrace()) return null
+            val key = hit(x, y) ?: return null
+            val value = (specOf(key)?.action as? ImeKeyAction.Text)?.value?.lowercase() ?: return null
+            if (value.length != 1 || key.width <= 0 || key.height <= 0) return null
+            val rows = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
+            val row = rows.indexOfFirst { it.contains(value) }; if (row < 0) return null
+            val col = rows[row].indexOf(value)
+            val baseX = listOf(0.05f, 0.10f, 0.20f)[row] + col * 0.1f
+            val baseY = listOf(0.17f, 0.50f, 0.83f)[row]
+            return Pair((baseX + (x-key.left-key.width/2f)/key.width*0.1f).coerceIn(0f,1f),
+                (baseY + (y-key.top-key.height/2f)/key.height*0.33f).coerceIn(0f,1f))
+        }
+        private fun trace(x: Float, y: Float) {
+            val point = normalizedLetter(x,y) ?: return
+            if (letterTrace.size == 256) { traceOverflow = true; return }
+            letterTrace.add(point)
+        }
         private val repeat = object : Runnable {
             override fun run() {
                 if (pointerActive && specOf(pressed)?.action == ImeKeyAction.Backspace && !backspaceSwiping && isAttachedToWindow) {
@@ -717,6 +809,7 @@ internal class ImeTypingPanel(
                     val x = event.getX(index)
                     val y = event.getY(index)
                     val spec = specOf(pressed)
+                    if (spec?.action is ImeKeyAction.Text && !swipeUpSecondary && !longPressed) trace(x,y)
 
                     if (holdingVoice) {
                         voiceCancelled = downY - y > dp(48)
@@ -754,7 +847,7 @@ internal class ImeTypingPanel(
                     } else if (!longPressed && !repeating) {
                         val dx = x - downX
                         val dy = y - downY
-                        if (spec?.secondary != null && -dy > maxOf(dpf(26f), touchSlop * 1.8f) && abs(dy) > abs(dx) * 1.15f) {
+                        if (!preferGlide() && spec?.secondary != null && -dy > maxOf(dpf(26f), touchSlop * 1.8f) && abs(dy) > abs(dx) * 1.15f) {
                             if (!swipeUpSecondary) {
                                 handler.removeCallbacks(hold)
                                 swipeUpSecondary = true
@@ -808,6 +901,7 @@ internal class ImeTypingPanel(
             downX = x
             downY = y
             pressed = hit(x, y)
+            letterTrace.clear(); traceOverflow = false; trace(x,y)
             pressed?.isPressed = true
             showPreview(pressed)
             parent?.requestDisallowInterceptTouchEvent(true)
@@ -834,6 +928,9 @@ internal class ImeTypingPanel(
             val rejected = voiceRejected
             val terminal = hit(x, y)
             val hadTarget = terminal == pressed && pressed != null
+            trace(x,y)
+            val path = if (traceOverflow) emptyList() else letterTrace.toList()
+            val point = normalizedLetter(x,y)
             finishTouch()
             when {
                 wasVoice -> onVoiceEnd(cancelled)
@@ -842,7 +939,10 @@ internal class ImeTypingPanel(
                 wasSwipeSecondary && spec?.secondary != null -> onAction(ImeKeyAction.Text(spec.secondary))
                 !rejected && hadTarget && spec != null && !didRepeat -> {
                     if (wasLongPress && spec.secondary != null) onAction(ImeKeyAction.Text(spec.secondary))
-                    else if (!wasLongPress) onAction(spec.action)
+                    else if (!wasLongPress) {
+                        val text = spec.action as? ImeKeyAction.Text
+                        if (text == null || point == null || !onLetterTouch(text.value, point.first, point.second, path)) onAction(spec.action)
+                    }
                 }
             }
         }
@@ -871,6 +971,7 @@ internal class ImeTypingPanel(
         }
 
         private fun finishTouch() {
+            letterTrace.clear(); traceOverflow = false
             handler.removeCallbacks(hold)
             handler.removeCallbacks(repeat)
             pressed?.isPressed = false
