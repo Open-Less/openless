@@ -14,6 +14,46 @@ pub trait ShortcutPlatformRules: Send + Sync + std::fmt::Debug {
     fn cmd_display_label(&self) -> &'static str;
     fn alt_display_label(&self) -> &'static str;
     fn app_shortcut_modifiers(&self) -> Vec<String>;
+    fn supports_less_computer_hotkeys(&self) -> bool {
+        true
+    }
+}
+
+#[derive(Debug)]
+struct WithoutLessComputerHotkeys(Arc<dyn ShortcutPlatformRules>);
+
+impl ShortcutPlatformRules for WithoutLessComputerHotkeys {
+    fn cmd_maps_to_ctrl(&self) -> bool {
+        self.0.cmd_maps_to_ctrl()
+    }
+
+    fn supports_mac_dictation_key(&self) -> bool {
+        self.0.supports_mac_dictation_key()
+    }
+
+    fn rejects_single_modifier_skip_auto_style(&self) -> bool {
+        self.0.rejects_single_modifier_skip_auto_style()
+    }
+
+    fn legacy_fn_key_code(&self) -> &'static str {
+        self.0.legacy_fn_key_code()
+    }
+
+    fn cmd_display_label(&self) -> &'static str {
+        self.0.cmd_display_label()
+    }
+
+    fn alt_display_label(&self) -> &'static str {
+        self.0.alt_display_label()
+    }
+
+    fn app_shortcut_modifiers(&self) -> Vec<String> {
+        self.0.app_shortcut_modifiers()
+    }
+
+    fn supports_less_computer_hotkeys(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -290,6 +330,12 @@ impl PlatformProfile {
 
     pub fn with_capabilities(mut self, capabilities: PlatformCapabilities) -> Self {
         self.capabilities = capabilities;
+        self
+    }
+
+    /// Ignore legacy Less Computer bindings on hosts that no longer run them.
+    pub fn without_less_computer_hotkeys(mut self) -> Self {
+        self.shortcut_rules = Arc::new(WithoutLessComputerHotkeys(self.shortcut_rules));
         self
     }
 
