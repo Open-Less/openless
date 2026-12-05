@@ -1,5 +1,10 @@
 //! Production native keyboard dispatch and pure gesture tests, without Tauri/model runtimes.
 #![allow(dead_code)]
+mod build_identity {
+    pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
+        openless_core::PlatformProfile::windows()
+    }
+}
 mod types {
     pub use openless_core::shared_types::{
         HotkeyAdapterKind, HotkeyBinding, HotkeyCapability, HotkeyInstallError, HotkeyMode,

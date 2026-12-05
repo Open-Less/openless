@@ -1,6 +1,12 @@
 //! Execute shared hotkey matching and Windows key normalization without Tauri's
 //! native ASR DLLs. Windows additionally exercises its production VK mapper.
 
+mod build_identity {
+    pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
+        openless_core::PlatformProfile::windows()
+    }
+}
+
 mod types {
     pub use openless_core::shared_types::{
         HotkeyAdapterKind, HotkeyBinding, HotkeyCapability, HotkeyInstallError, HotkeyTrigger,

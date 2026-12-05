@@ -1,4 +1,10 @@
 //! Exercise the macOS side-aware key monitor with the host event types.
+mod build_identity {
+    pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
+        openless_core::PlatformProfile::macos(false)
+    }
+}
+
 mod types {
     pub use openless_core::shared_types::{
         HotkeyAdapterKind, HotkeyBinding, HotkeyCapability, HotkeyInstallError, HotkeyTrigger,

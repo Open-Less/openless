@@ -550,11 +550,10 @@ mod tests {
                 );
                 saved.qa_hotkey = Some(binding.clone());
                 preferences.set(saved).unwrap();
-                let reopened = PreferencesStore::open_with_profile(
-                    data_dir.join("preferences.json"),
-                    &profile,
-                )
-                .unwrap();
+                // Reopen the same data-directory store as BackendRepositories,
+                // not the separate database owned by the standalone file API.
+                let reopened =
+                    PreferencesStore::at_data_dir_with_profile(&data_dir, &profile).unwrap();
                 let loaded = reopened.get();
                 assert_eq!(loaded.qa_hotkey, Some(binding.clone()));
                 let backend = OpenLessBackend::new_with_repositories(
