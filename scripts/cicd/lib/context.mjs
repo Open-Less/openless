@@ -17,7 +17,7 @@ export const WINDOWS_ROOT = join(OPENLESS_ALL_ROOT, 'windows');
 export const WINDOWS_TAURI_ROOT = join(WINDOWS_ROOT, 'src-tauri');
 export const LINUX_ROOT = join(OPENLESS_ALL_ROOT, 'linux');
 export const ANDROID_ROOT = join(OPENLESS_ALL_ROOT, 'android');
-export const IOS_ROOT = join(OPENLESS_ALL_ROOT, 'ios');
+export const IOS_ROOT = process.env.OPENLESS_IOS_SOURCE_DIR || join(OPENLESS_ALL_ROOT, 'ios');
 export const HARMONY_ROOT = join(OPENLESS_ALL_ROOT, 'harmony');
 
 export const PINNED_RUST_TOOLCHAIN = '1.99.0';

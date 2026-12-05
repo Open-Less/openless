@@ -9,6 +9,9 @@ on:
       ci:
         type: boolean
         default: false
+      remote_objects:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,15 +28,26 @@ jobs:
         with:
           ref: ${{ inputs.source_sha }}
           persist-credentials: false
-      - uses: ./.github/actions/setup-node-deps
       - id: version
         run: |
           node --input-type=module -e '
-            import { readLinuxPackageVersion, buildLinuxFrontend } from "./scripts/cicd/lib/platforms/linux.mjs";
+            import { readLinuxPackageVersion } from "./scripts/cicd/lib/platforms/linux.mjs";
             import { writeGithubOutput } from "./scripts/cicd/lib/context.mjs";
-            writeGithubOutput({ version: readLinuxPackageVersion() });
-            buildLinuxFrontend();'
+            writeGithubOutput({ version: readLinuxPackageVersion() });'
+      - uses: ./.github/actions/build-frontend
+        if: hashFiles('.github/actions/build-frontend/inputs') != ''
+        with:
+          source-sha: ${{ inputs.source_sha }}
+          artifact-name: linux-gtk-dist
+          flavor: gtk
+
+      - uses: ./.github/actions/setup-node-deps
+        if: hashFiles('.github/actions/build-frontend/inputs') == ''
+      - name: Build GTK bundle from an older release checkout
+        if: hashFiles('.github/actions/build-frontend/inputs') == ''
+        run: node --input-type=module -e 'import { buildLinuxFrontend } from "./scripts/cicd/lib/platforms/linux.mjs"; buildLinuxFrontend()'
       - uses: actions/upload-artifact@v6
+        if: hashFiles('.github/actions/build-frontend/inputs') == ''
         with:
           name: linux-gtk-dist
           path: openless-all/linux/web/dist/
@@ -65,6 +79,7 @@ jobs:
         uses: ./.github/actions/setup-rust
         with:
           cache-key: linux-host-packages
+          remote-objects: ${{ inputs.remote_objects }}
           profile: check
           cache-on-failure: 'false'
           workspaces: openless-all/app -> target

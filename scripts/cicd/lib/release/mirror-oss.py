@@ -5,6 +5,7 @@ and atomically promote rolling Stable/Beta updater manifests only after binary u
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -13,12 +14,13 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 import urllib.parse
 
 DEFAULT_REPO = "Open-Less/openless"
 DEFAULT_CDN_BASE = "https://dl.aeoform.com"
 SIGNATURE_INDEX = "updater-signatures.json"
+BETA_CACHE_CONTROL = 'public, no-cache, max-age=0, must-revalidate'
+BETA_PROOF = 'SHA256SUMS.minisig'
 
 UPDATER_TARGETS = {
     "darwin-aarch64": r"^OpenLess_aarch64\.app\.tar\.gz$",
@@ -30,14 +32,32 @@ UPDATER_TARGETS = {
     "android-x86_64": r"^OpenLess_\d.*_x86_64\.apk$",
 }
 
-MIN_TRANSFER_SECONDS = 300
-MAX_TRANSFER_SECONDS = 2700
-MIN_BYTES_PER_SECOND = 64 * 1024
+PARALLEL_TRANSFERS = 4
 
 
-def transfer_timeout_seconds(size: int) -> int:
-    expected = 120 + (size + MIN_BYTES_PER_SECOND - 1) // MIN_BYTES_PER_SECOND
-    return min(MAX_TRANSFER_SECONDS, max(MIN_TRANSFER_SECONDS, expected))
+def public_tag_commit(repo: str, tag: str) -> str:
+    ref = f'refs/tags/{tag}'
+    text = subprocess.check_output(['git', 'ls-remote', f'https://github.com/{repo}.git', ref, ref + '^{}'], text=True)
+    refs = dict(reversed(line.split('\t')) for line in text.splitlines())
+    sha = refs.get(ref + '^{}', refs.get(ref, ''))
+    if not re.fullmatch('[a-f0-9]{40}', sha):
+        raise ValueError(f'Missing public tag {tag}')
+    return sha
+
+
+def verify_beta_proof(directory: Path, key: Path, tag: str, sha: str) -> None:
+    proof = directory / BETA_PROOF
+    subprocess.run(['minisign', '-Vqm', directory / 'SHA256SUMS', '-p', key, '-x', proof], check=True)
+    if proof.read_text().splitlines()[2] != f'trusted comment: OpenLess Beta {tag} source {sha}':
+        raise ValueError('Release proof is for a different commit or tag')
+
+
+def file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open('rb') as source:
+        for block in iter(lambda: source.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def release_sort_key(release: dict) -> tuple:
@@ -79,15 +99,16 @@ def tag_version(tag: str) -> str:
     return match.group(1)
 
 
-def signature_for(directory: Path, tag: str, name: str) -> str:
+def signature_for(directory: Path, tag: str, name: str, digests: dict[str, str] | None = None) -> str:
     index_path = directory / SIGNATURE_INDEX
     if index_path.exists():
         index = json.loads(index_path.read_text(encoding="utf-8"))
         if index.get("schema") != 1 or index.get("release_tag") != tag:
             raise ValueError("Signature index schema/tag mismatch")
         entry = index["artifacts"][name]
-        payload = (directory / name).read_bytes()
-        if entry["size"] != len(payload) or entry["sha256"] != hashlib.sha256(payload).hexdigest():
+        payload = directory / name
+        digest = digests[name] if digests is not None else file_digest(payload)
+        if entry["size"] != payload.stat().st_size or entry["sha256"] != digest:
             raise ValueError(f"Signature index digest mismatch for {name}")
         return entry["signature"].strip()
     return (directory / f"{name}.sig").read_text(encoding="utf-8").strip()
@@ -126,6 +147,7 @@ def generate_manifests(
     output: Path,
     verify_fn,
     cdn_base: str = DEFAULT_CDN_BASE,
+    digests: dict[str, str] | None = None,
 ) -> None:
     expected = tag_version(tag)
     if channel not in ("stable", "beta") or (channel == "beta") != ("-" in expected):
@@ -152,7 +174,7 @@ def generate_manifests(
         if len(matches) != 1:
             raise ValueError(f"{tag}: expected one payload for {target}, found {matches}")
         name = matches[0]
-        sig = signature_for(directory, tag, name)
+        sig = signature_for(directory, tag, name, digests)
         payload_path = directory / name
         verify_fn(payload_path, sig)
         ver = signed_version(sig, name, tag, legacy_version)
@@ -173,52 +195,54 @@ def generate_manifests(
             )
 
 
-def rclone_copy_dir(directory: Path, destination: str, cache_control: str, budget_seconds: int) -> None:
-    deadline = time.monotonic() + budget_seconds
-    for path in sorted(p for p in directory.iterdir() if p.is_file()):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("Mirror upload phase exceeded time budget")
-        size = path.stat().st_size
-        print(f"[mirror] uploading {path.name} ({size} bytes)", flush=True)
+def rclone_copy_dir(directory: Path, destination: str, cache_control: str, budget_seconds: int, *, immutable: bool = False) -> None:
+    subprocess.run(
+        [
+            'rclone', 'copy', str(directory), destination, '--max-depth', '1', '--checksum',
+            *(['--immutable'] if immutable else []),
+            '--transfers', str(PARALLEL_TRANSFERS), '--checkers', '8', '--retries', '2',
+            '--retries-sleep', '5s', '--timeout', '60s', '--contimeout', '20s',
+            '--stats', '30s', '--stats-one-line', '--stats-log-level', 'NOTICE', '--log-level', 'INFO',
+            '--s3-upload-cutoff', '8Mi', '--s3-chunk-size', '8Mi', '--s3-upload-concurrency', '4',
+            '--header-upload', f'Cache-Control: {cache_control}',
+        ],
+        check=True, timeout=budget_seconds,
+    )
+
+
+def download_assets(release: dict, repo: str, stage_dir: Path) -> dict[str, str]:
+    prefix = f"https://github.com/{repo}/releases/download/{release['tag_name']}/"
+    assets = {}
+    for asset in release.get('assets', []):
+        name = asset['name']
+        if Path(name).name != name or '\\' in name or name in ('', '.', '..') or name in assets:
+            raise ValueError(f'Invalid or duplicate asset name: {name}')
+        if not (re.search(r'\.(dmg|exe|msi|deb|rpm|apk|hap|ipa|sig|tar\.gz)$', name) or name in (SIGNATURE_INDEX, 'SHA256SUMS', 'SHA256SUMS-linux', 'SHA256SUMS.minisig')):
+            continue
+        url = asset['browser_download_url']
+        if not url.startswith(prefix) or urllib.parse.unquote(url[len(prefix):]) != name:
+            raise ValueError(f'Unexpected asset URL: {url}')
+        assets[name] = asset
+
+    def download(asset: dict) -> tuple[str, str]:
+        name = asset['name']
+        part = stage_dir / f'{name}.download'
         subprocess.run(
-            [
-                "rclone",
-                "copyto",
-                str(path),
-                f"{destination}/{path.name}",
-                "--checksum",
-                "--transfers",
-                "1",
-                "--checkers",
-                "1",
-                "--retries",
-                "2",
-                "--retries-sleep",
-                "5s",
-                "--timeout",
-                "60s",
-                "--contimeout",
-                "20s",
-                "--stats",
-                "30s",
-                "--stats-one-line",
-                "--stats-log-level",
-                "NOTICE",
-                "--log-level",
-                "INFO",
-                "--s3-upload-cutoff",
-                "8Mi",
-                "--s3-chunk-size",
-                "8Mi",
-                "--s3-upload-concurrency",
-                "4",
-                "--header-upload",
-                f"Cache-Control: {cache_control}",
-            ],
+            ['curl', '-fsSL', '--retry', '3', '--connect-timeout', '20', '--max-time', '600',
+             '-o', str(part), asset['browser_download_url']],
             check=True,
-            timeout=min(transfer_timeout_seconds(size), remaining),
         )
+        if part.stat().st_size != asset['size']:
+            raise ValueError(f'Size mismatch downloading {name}')
+        digest = file_digest(part)
+        expected = asset.get('digest') or ''
+        if expected.startswith('sha256:') and expected[7:] != digest:
+            raise ValueError(f'SHA-256 mismatch downloading {name}')
+        part.replace(stage_dir / name)
+        return name, digest
+
+    with ThreadPoolExecutor(max_workers=PARALLEL_TRANSFERS) as pool:
+        return dict(pool.map(download, assets.values()))
 
 
 def main() -> None:
@@ -280,36 +304,11 @@ def main() -> None:
                 tag = release["tag_name"]
                 stage_dir = work_root / "stage" / tag
                 stage_dir.mkdir(parents=True, exist_ok=True)
-                expected_prefix = f"https://github.com/{repo}/releases/download/{tag}/"
-                for asset in release.get("assets", []):
-                    name = asset["name"]
-                    if Path(name).name != name or "\\" in name or name in (".", ".."):
-                        raise ValueError(f"Unsafe asset name: {name}")
-                    if not (
-                        re.search(r"\.(dmg|exe|msi|deb|rpm|apk|hap|ipa|sig|tar\.gz)$", name)
-                        or name in (SIGNATURE_INDEX, "SHA256SUMS")
-                    ):
-                        continue
-                    url = asset["browser_download_url"]
-                    if not url.startswith(expected_prefix) or urllib.parse.unquote(url[len(expected_prefix) :]) != name:
-                        raise ValueError(f"Unexpected asset URL: {url}")
-                    target_path = stage_dir / name
-                    dl_path = stage_dir / f"{name}.download"
-                    subprocess.run(
-                        ["curl", "-fL", "--retry", "3", "--connect-timeout", "20", "--max-time", "600", "-o", str(dl_path), url],
-                        check=True,
-                    )
-                    if dl_path.stat().st_size != asset["size"]:
-                        raise ValueError(f"Size mismatch downloading {name}")
-                    digest = asset.get("digest") or ""
-                    if digest.startswith("sha256:"):
-                        actual = hashlib.sha256(dl_path.read_bytes()).hexdigest()
-                        if actual != digest[7:]:
-                            raise ValueError(f"SHA-256 mismatch downloading {name}")
-                    dl_path.replace(target_path)
+                digests = download_assets(release, repo, stage_dir)
 
                 sums_path = stage_dir / "SHA256SUMS"
                 if sums_path.exists():
+                    listed = set()
                     for line in sums_path.read_text(encoding="utf-8").splitlines():
                         line = line.strip()
                         if not line:
@@ -318,11 +317,18 @@ def main() -> None:
                         if len(parts) != 2:
                             raise ValueError(f"Malformed SHA256SUMS entry in {tag}: {line}")
                         expected_hex, fname = parts[0].lower(), parts[1].lstrip("*")
-                        fpath = stage_dir / fname
-                        if fpath.exists():
-                            actual_hex = hashlib.sha256(fpath.read_bytes()).hexdigest()
-                            if actual_hex != expected_hex:
-                                raise ValueError(f"SHA256SUMS mismatch for {fname} in {tag}")
+                        if fname.startswith('./'):
+                            fname = fname[2:]
+                        if fname in listed:
+                            raise ValueError(f"Duplicate checksum entry for {fname}")
+                        listed.add(fname)
+                        if fname in digests and digests[fname] != expected_hex:
+                            raise ValueError(f"SHA256SUMS mismatch for {fname} in {tag}")
+
+                if BETA_PROOF in digests:
+                    if channel != 'beta' or not sums_path.exists() or listed != set(digests) - {'SHA256SUMS', BETA_PROOF}:
+                        raise ValueError(f'Incomplete signed Beta inventory for {tag}')
+                    verify_beta_proof(stage_dir, pub_path, tag, public_tag_commit(repo, tag))
 
                 channel_dir = work_root / "channels" / channel
                 generate_manifests(
@@ -333,8 +339,9 @@ def main() -> None:
                     channel_dir,
                     verify_minisign,
                     cdn_base,
+                    digests,
                 )
-                rclone_copy_dir(stage_dir, f"oss:{bucket}/releases/{tag}", "public, max-age=31536000, immutable", 3600)
+                rclone_copy_dir(stage_dir, f"oss:{bucket}/releases/{tag}", "public, max-age=31536000, immutable", 3600, immutable=BETA_PROOF in digests)
                 if channel == "stable":
                     alias_dir = work_root / "aliases" / tag
                     alias_dir.mkdir(parents=True, exist_ok=True)
@@ -354,7 +361,8 @@ def main() -> None:
                             shutil.copy2(matched[0], alias_dir / alias_name)
                     if any(alias_dir.iterdir()):
                         rclone_copy_dir(alias_dir, f"oss:{bucket}/releases/latest", "public, max-age=300", 600)
-                rclone_copy_dir(channel_dir, f"oss:{bucket}/updates/{channel}", "public, max-age=60", 180)
+                cache_control = BETA_CACHE_CONTROL if channel == 'beta' else 'public, max-age=60'
+                rclone_copy_dir(channel_dir, f"oss:{bucket}/updates/{channel}", cache_control, 180)
                 print(f"[mirror] mirrored {channel}: {tag}", flush=True)
             except Exception as exc:
                 failures.append(channel)

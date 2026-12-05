@@ -10,14 +10,13 @@ rust-version = "1.99"
 
 [lib]
 name = "openless_macos_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
 name = "openless"
 path = "src/main.rs"
 
 [build-dependencies]
-tauri-build = { version = "=2.7.3", features = [] }
+tauri-build = { version = "=2.7.3", features = ["codegen"] }
 cc = "1.1"
 
 [dependencies]

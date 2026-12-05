@@ -1,0 +1,52 @@
+name: Build or restore the Windows TSF input methods
+description: Reuse the two native input method DLLs for matching project and compiler inputs.
+runs:
+  using: composite
+  steps:
+    - id: identity
+      shell: pwsh
+      env:
+        SOURCE_DIGEST: ${{ hashFiles('.gitattributes', 'openless-all/windows/ime/**', 'openless-all/windows/scripts/windows-ime-build.ps1', 'scripts/cicd/lib/platforms/windows.mjs', '.github/actions/build-windows-ime/action.yml') }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+        $vs = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -format json | ConvertFrom-Json | Select-Object -First 1
+        $tools = (Get-Content (Join-Path $vs.installationPath 'VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt') -Raw).Trim()
+        $sdk = (Get-ChildItem (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/Include') -Directory | Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1).Name
+        $inputs = @($env:SOURCE_DIGEST, $vs.installationVersion, $tools, $sdk, $env:ImageVersion, $env:OPENLESS_BETA_TOOLCHAIN_ID, $env:CL, $env:_CL_, $env:LINK, $env:INCLUDE, $env:LIB) | ConvertTo-Json -Compress
+        $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($inputs))).ToLowerInvariant()
+        "key=windows-ime-v1-$digest" >> $env:GITHUB_OUTPUT
+
+    - id: cache
+      uses: actions/cache/restore@v5
+      with:
+        key: ${{ steps.identity.outputs.key }}
+        path: |
+          openless-all/windows/src-tauri/target/windows-ime-msvc/x64/Release/OpenLessIme.dll
+          openless-all/windows/src-tauri/target/windows-ime-msvc/x86/Release/OpenLessIme.dll
+
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: node --input-type=module -e 'import { buildWindowsImeDlls } from "./scripts/cicd/lib/platforms/windows.mjs"; buildWindowsImeDlls()'
+
+    - name: Verify both native DLL architectures
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        foreach ($entry in @{ x64 = 0x8664; x86 = 0x014c }.GetEnumerator()) {
+          $file = "openless-all/windows/src-tauri/target/windows-ime-msvc/$($entry.Key)/Release/OpenLessIme.dll"
+          $bytes = [IO.File]::ReadAllBytes((Resolve-Path $file))
+          $pe = [BitConverter]::ToInt32($bytes, 60)
+          if ([BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550 -or [BitConverter]::ToUInt16($bytes, $pe + 4) -ne $entry.Value) {
+            throw "Incorrect PE architecture in $file"
+          }
+        }
+        'OPENLESS_PREBUILT_WINDOWS_IME=1' >> $env:GITHUB_ENV
+
+    - if: steps.cache.outputs.cache-hit != 'true' && startsWith(github.ref, 'refs/heads/') && github.event_name != 'pull_request'
+      uses: actions/cache/save@v5
+      with:
+        key: ${{ steps.identity.outputs.key }}
+        path: |
+          openless-all/windows/src-tauri/target/windows-ime-msvc/x64/Release/OpenLessIme.dll
+          openless-all/windows/src-tauri/target/windows-ime-msvc/x86/Release/OpenLessIme.dll

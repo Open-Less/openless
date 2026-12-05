@@ -145,7 +145,9 @@ for (const wfName of workflowFiles) {
 for (const actionName of readdirSync(actionsDir)) {
   const actionPath = join(actionsDir, actionName, 'action.yml');
   assert.ok(existsSync(actionPath), `Missing action.yml in ${actionName}`);
-  const doc = yaml.load(readFileSync(actionPath, 'utf8'));
+  const actionSource = readFileSync(actionPath, 'utf8');
+  assert.doesNotMatch(actionSource, /\$\{\{[^}]*\bvars\./, `Pass repository variables into composite action ${actionName} as inputs`);
+  const doc = yaml.load(actionSource);
   for (const step of doc.runs?.steps ?? []) {
     if (step.uses && !step.uses.startsWith('actions/') && !step.uses.startsWith('./')) {
       assert.match(

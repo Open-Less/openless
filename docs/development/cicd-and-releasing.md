@@ -171,6 +171,29 @@ Linux 定向 CI 在 32 分 29 秒通过。测试、打包及包验证用时 22 �
 
 正式发布标签的缓存命中率和端到端耗时，需要在 `beta` 生成发布配置缓存后随下一次正式标签构建记录。验证分支的预热用例测量了发布配置的冷跑时间。
 
+### 完整发布与同提交制品晋级
+
+确定版本和源码后，可在 `main` 或 `beta` 上执行 `gh workflow run build.yml --ref beta -f platform=release-candidate`。这个入口强制使用 release 配置、桌面安装验收、Android 四个 ABI 及发布签名，同时构建 Harmony HAP 和 Linux DEB/RPM。构建耗时计入候选版本的准备时间。
+
+给同一提交打发布标签后，Release 自动查找成功的候选构建。此前同一标签的完整签名构建也可用于修复草稿。查找要求提交、仓库、分支或标签事件、工作流及九个未过期的制品均匹配。发布任务按制品 ID 下载，校验归档摘要、安装包清单和更新签名，再更新草稿。查找未命中时走原有构建路径。商店上传继续通过正式的 Harmony 渠道构建完成，Linux 制品仍须满足该标签的设备验收条件。
+
+macOS Intel 包可在 Apple Silicon 上以 `x86_64-apple-darwin` 为目标构建。发布冒烟检查主程序与原生胶囊的 Mach-O 架构，并验证应用签名。设置仓库变量 `OPENLESS_MACOS_INTEL_RUNNER=macos-15-intel` 可选择原生 Intel runner。Windows 和 macOS 安装程序只链接所需的 Rust 库，Android 保留 JNI 共享库。
+
+分发按四路并发下载同一版本的制品，复用本次下载时计算的 SHA-256，并逐一做 minisign 验证。版本文件、稳定版别名、滚动更新清单分别批量写入，前一阶段成功后才进入下一阶段。定时对账继续覆盖两个渠道。
+
+#### 2026-12-03 同制品对照
+
+新源码提交到公开读回的验收口径、编译关键路径和逐类源码变更实验见[全平台 Beta 的 30 秒实验](beta-release-latency.md)。
+
+| 测量范围 | 对照 | 优化后 | 倍数 |
+| --- | ---: | ---: | ---: |
+| 从同一个工作流触发到 2.0.4 的九个签名归档完成草稿暂存、清单与兼容别名上传 | 167 秒 | 43 秒 | 3.88× |
+| 已发布 2.0.4 的下载、验签、校验及镜像写入，三次中位数 | 17.701 秒 | 9.254 秒 | 1.91× |
+
+晋级两条路径同时触发。对照保留重新打包、上传和再次下载的中转任务，优化后按原始 ID 直接下载。两边暂存的 15 个文件中，`SHA256SUMS` 和 `updater-signatures.json` 分别与正式版的同名文件逐字节一致。独立复跑包含 runner 排队，用时 228 秒，取得 runner 后 55 秒。草稿附件使用 runner 上的隔离目录，兼容别名实际上传至 GitHub Actions。[同次 A/B](https://github.com/Open-Less/openless/actions/runs/47116427142) · [独立复跑](https://github.com/Open-Less/openless/actions/runs/47115595392)
+
+镜像对照从 GitHub 下载真实签名制品，写入 runner 上的 rclone 本地目标。对照三次分别用时 17.701、15.211、18.528 秒，优化后三次为 16.078、9.254、8.537 秒。六次产出的 36 个文件总摘要一致。生产 OSS 的传输延迟需在下次正式分发时测量。[分发回放](https://github.com/Open-Less/openless/actions/runs/47113068393)
+
 ## 6. 签名、安装验收与苹果端隔离属性处理
 
 - **macOS**：未配置付费 Developer ID 证书时统一采用 **ad-hoc 签名（`APPLE_SIGNING_IDENTITY="-"`）+ `xattr -cr` 清除隔离扩展属性**，构建与冒烟阶段强制校验 `Info.plist` 麦克风权限描述、录音 Entitlement、`codesign --verify --deep --strict` 及无残留 `com.apple.quarantine`；Release 说明自动附带首次安装执行 `xattr -cr /Applications/OpenLess.app` 的指引。若注入 `APPLE_CERTIFICATE` 与公证凭据，自动切换至临时独立 Keychain 签名公证并在任务结束时销毁 Keychain。

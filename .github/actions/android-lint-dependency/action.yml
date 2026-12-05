@@ -1,0 +1,30 @@
+name: Restore and verify the Android lint Groovy dependency
+description: Provide the locked Maven Central artifact used by Android lint across ABI jobs.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v5
+      with:
+        path: ${{ runner.temp }}/openless-lint-maven
+        key: android-lint-maven-${{ hashFiles('.github/actions/android-lint-dependency/checksums') }}
+
+    - name: Verify cached Maven files or fetch from a Central endpoint
+      shell: bash
+      run: |
+        set -euo pipefail
+        repo="$RUNNER_TEMP/openless-lint-maven"
+        module=org/codehaus/groovy/groovy/3.0.22
+        mkdir -p "$repo/$module"
+        cd "$repo/$module"
+        while read -r checksum file || [ -n "${file:-}" ]; do
+          if echo "$checksum  $file" | sha256sum --check --status; then continue; fi
+          for base in https://maven-central.storage-download.googleapis.com/maven2 https://repo.maven.apache.org/maven2; do
+            if curl -fsSL --connect-timeout 5 --max-time 40 "$base/$module/$file" -o "$file.part" &&
+               echo "$checksum  $file.part" | sha256sum --check --status; then
+              mv "$file.part" "$file"
+              break
+            fi
+          done
+          echo "$checksum  $file" | sha256sum --check --status
+        done < "$GITHUB_ACTION_PATH/checksums"
+        echo "OPENLESS_ANDROID_LINT_REPOSITORY=$repo" >> "$GITHUB_ENV"
