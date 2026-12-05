@@ -10,16 +10,17 @@ extern "C" char* openless_ime_actor_create(const char*);
 extern "C" char* openless_ime_actor_dispatch_json(const char*, const char*);
 extern "C" char* openless_ime_actor_destroy(const char*);
 extern "C" void openless_free(char*);
+extern "C" char* openless_ime_actor_live_call(const char*, const char*, const char*);
 
 namespace {
 constexpr size_t FRAME_LIMIT = 16 * 1024 * 1024;
 std::atomic<unsigned> pending{0};
-std::atomic<unsigned> pending_destroy{0}; // reserved cleanup capacity (native registry max 16)
-enum class Operation { Create, Dispatch, Destroy };
+std::atomic<unsigned> pending_destroy{0}; // preview + live registries, at most 16 each
+enum class Operation { Create, Dispatch, Destroy, Live };
 struct Call {
     Operation operation;
     std::atomic<unsigned>* budget = nullptr;
-    std::string first, second;
+    std::string first, second, third;
     char* response = nullptr;
     napi_deferred deferred = nullptr;
     napi_async_work work = nullptr;
@@ -42,6 +43,7 @@ void Execute(napi_env, void* data) {
         case Operation::Create: call->response = openless_ime_actor_create(call->first.c_str()); break;
         case Operation::Dispatch: call->response = openless_ime_actor_dispatch_json(call->first.c_str(), call->second.c_str()); break;
         case Operation::Destroy: call->response = openless_ime_actor_destroy(call->first.c_str()); break;
+        case Operation::Live: call->response = openless_ime_actor_live_call(call->first.c_str(), call->second.c_str(), call->third.c_str()); break;
     }
 }
 void Reject(napi_env env, napi_deferred deferred) {
@@ -62,11 +64,14 @@ void Complete(napi_env env, napi_status status, void* data) {
 napi_value Start(napi_env env, napi_callback_info info, Operation operation) {
     size_t argc = 3; napi_value args[3] = {};
     if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok ||
-        argc != (operation == Operation::Dispatch ? 2u : 1u)) {
+        argc != (operation == Operation::Live ? 3u : operation == Operation::Dispatch ? 2u : 1u)) {
         napi_throw_type_error(env, nullptr, "ime_actor_argument_count"); return nullptr;
     }
-    auto& budget = operation == Operation::Destroy ? pending_destroy : pending;
-    const unsigned limit = operation == Operation::Destroy ? 16 : 64;
+    std::string liveOperation;
+    if (operation == Operation::Live && !ReadBounded(env,args[0],16,liveOperation)) { napi_throw_type_error(env,nullptr,"ime_actor_argument_invalid"); return nullptr; }
+    const bool cleanup = operation == Operation::Destroy || (operation == Operation::Live && liveOperation == "destroy");
+    auto& budget = cleanup ? pending_destroy : pending;
+    const unsigned limit = cleanup ? 32 : 64;
     if (budget.fetch_add(1) >= limit) {
         --budget; napi_throw_type_error(env, nullptr, "ime_actor_queue_limit"); return nullptr;
     }
@@ -74,7 +79,8 @@ napi_value Start(napi_env env, napi_callback_info info, Operation operation) {
     call->budget = &budget;
     call->operation = operation;
     if (!ReadBounded(env, args[0], operation == Operation::Create ? 256 : 20, call->first) ||
-        (operation == Operation::Dispatch && !ReadBounded(env, args[1], FRAME_LIMIT, call->second))) {
+        (operation == Operation::Dispatch && !ReadBounded(env, args[1], FRAME_LIMIT, call->second)) ||
+        (operation == Operation::Live && (!ReadBounded(env,args[1],20,call->second) || !ReadBounded(env,args[2],liveOperation == "create" ? 256 : FRAME_LIMIT,call->third)))) {
         napi_throw_type_error(env, nullptr, "ime_actor_argument_invalid"); return nullptr;
     }
     napi_value promise = nullptr, name = nullptr;
@@ -92,13 +98,15 @@ napi_value Start(napi_env env, napi_callback_info info, Operation operation) {
 napi_value Create(napi_env env, napi_callback_info info) { return Start(env, info, Operation::Create); }
 napi_value Dispatch(napi_env env, napi_callback_info info) { return Start(env, info, Operation::Dispatch); }
 napi_value Destroy(napi_env env, napi_callback_info info) { return Start(env, info, Operation::Destroy); }
+napi_value Live(napi_env env, napi_callback_info info) { return Start(env, info, Operation::Live); }
 } // namespace
 
 void RegisterImeActors(napi_env env, napi_value exports) {
     napi_property_descriptor props[] = {
         {"imeActorCreate", nullptr, Create, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"imeActorDispatchJson", nullptr, Dispatch, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"imeActorDestroy", nullptr, Destroy, nullptr, nullptr, nullptr, napi_default, nullptr}
+        {"imeActorDestroy", nullptr, Destroy, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"imeActorLiveCall", nullptr, Live, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
-    napi_define_properties(env, exports, 3, props);
+    napi_define_properties(env, exports, 4, props);
 }

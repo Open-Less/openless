@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.HorizontalScrollView
@@ -388,13 +389,32 @@ internal class ImeCandidateStrip(
             isClickable = true
             isFocusable = true
         }
+        // The same text view may be reused for a new revision with an identical label. Freeze
+        // its callback at DOWN; never retarget an in-progress click to a replacement slot item.
+        var pressedItem: Item? = null
+        view.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> pressedItem = slot.item
+                MotionEvent.ACTION_CANCEL -> pressedItem = null
+                MotionEvent.ACTION_UP -> if (event.x < 0 || event.y < 0 || event.x >= view.width || event.y >= view.height) pressedItem = null
+            }
+            false
+        }
+        view.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v:View) {}
+            override fun onViewDetachedFromWindow(v:View) { pressedItem=null }
+        })
         view.setOnClickListener {
+            val selected = pressedItem ?: slot.item
+            pressedItem = null
             if (!isSlotActive(slot, view, expanded)) return@setOnClickListener
-            slot.item?.select()
+            selected?.select()
         }
         view.setOnLongClickListener {
+            val selected = pressedItem ?: slot.item
+            pressedItem = null
             if (!isSlotActive(slot, view, expanded)) return@setOnLongClickListener true
-            val forget = slot.item?.forget
+            val forget = selected?.forget
             if (forget != null) {
                 forget()
                 true

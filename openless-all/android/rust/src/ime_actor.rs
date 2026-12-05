@@ -70,6 +70,29 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeImeActorDestro
     };
     output(&mut env, ime_actor_destroy(&handle))
 }
+#[no_mangle]
+pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeImeActorLiveCall(
+    mut env: JNIEnv,
+    _: JClass,
+    operation: JString,
+    handle: JString,
+    payload: JString,
+) -> jstring {
+    let (Some(operation), Some(handle), Some(payload)) = (
+        input(&mut env, &operation),
+        input(&mut env, &handle),
+        input(&mut env, &payload),
+    ) else {
+        return output(
+            &mut env,
+            "{\"ok\":false,\"error\":\"invalid_string\"}".into(),
+        );
+    };
+    output(
+        &mut env,
+        openless_core::ime_live_host::native_live_call(&operation, &handle, &payload),
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;

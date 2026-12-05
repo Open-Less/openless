@@ -1,0 +1,323 @@
+package com.openless.app
+
+import org.json.JSONObject
+import org.json.JSONArray
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/** UI-independent integration model. NativeWrite never leaves this model/real editor port. */
+data class ImeLiveSnapshot(val state: JSONObject, val before: String, val after: String)
+data class ImeLiveReceipt(val outcome: String, val snapshot: ImeLiveSnapshot?, val replaced: String)
+data class ImeLiveRow(val id: String, val text: String, val revision: String)
+interface ImeLivePort {
+    fun capture(): CompletableFuture<ImeLiveSnapshot?>
+    fun execute(grant: JSONObject, claim: (ImeLiveSnapshot) -> Boolean): CompletableFuture<ImeLiveReceipt>
+    fun legacyBackspace(): CompletableFuture<Unit>
+}
+interface ImeLiveDecoder { fun decode(raw: String): CompletableFuture<List<String>> }
+class ImeLiveSession(
+    private val native: (String, String, String) -> String,
+    private val port: ImeLivePort,
+    private val decoder: ImeLiveDecoder,
+    private val render: (String, List<ImeLiveRow>, String) -> Unit,
+    private val exited: () -> Unit,
+    private val learning: Boolean = false,
+    private val calibration: Boolean = false,
+    private val english: Boolean = false
+) {
+    private val worker = Executors.newSingleThreadExecutor { Thread(it, "OpenLessImeLive").apply { isDaemon = true } }
+    private val budget = Semaphore(32)
+    private val closed = AtomicBoolean(false)
+    private val epoch = AtomicLong(0) // candidate-request sequence, not a write revocation
+    private val focus = AtomicLong(0) // native editor/cursor revocation only
+    private val pending = AtomicLong(0)
+    @Volatile var blocked: Boolean = false; private set
+    @Volatile private var handle = ""
+    @Volatile private var raw = ""
+    private var request = 0L
+    private var scope = JSONObject()
+    private var revision = "0"
+    private var literalDraft = false
+    private var committedLiteral = false
+    private var undoArmed = false
+    private var knownDocumentRevision = ""
+    @Volatile private var lastRows: List<ImeLiveRow> = emptyList()
+    private val samples = mutableListOf<Triple<String, Float, Float>>()
+    fun start(config: String) = enqueue {
+        handle = call("create", config).getString("handle")
+        val snapshot = capture()
+        call("state", snapshot.state.toString())
+        command(JSONObject().put("command", "enter_editor").put("editor", snapshot.state.getString("editor"))
+            .put("field", "normal").put("allow_learning", learning).put("target", "verified"))
+        refresh(snapshot); predict()
+    }
+    fun input(text: String) {
+        if (blocked || text.isEmpty()) return
+        val event = invalidate()
+        enqueue {
+            val snapshot = capture()
+            if (knownDocumentRevision.isNotEmpty() && knownDocumentRevision != snapshot.state.getString("document_revision")) { raw = ""; samples.clear() }
+            if(raw.isEmpty())literalDraft=false
+            val last = raw.lastOrNull() ?: snapshot.before.lastOrNull()
+            // The layout already supplies localized glyphs. Do not rewrite URL/English
+            // bytes here; retain the existing decimal exception for the Pinyin period key.
+            val literal = if (!english && text == "。" && last != null && last in '0'..'9') "." else text
+            raw += literal
+            if (raw.codePointCount(0, raw.length) > 4096) error("input_limit")
+            refresh(snapshot); query(event)
+        }
+    }
+    fun backspace() {
+        if (blocked) return
+        val event = invalidate()
+        enqueue {
+            if (raw.isNotEmpty()) {
+                samples.clear(); val snapshot=capture()
+                if(knownDocumentRevision!=snapshot.state.getString("document_revision"))raw=""
+                else raw = raw.dropLast(Character.charCount(raw.codePointBefore(raw.length)))
+                refresh(snapshot); query(event)
+            } else if (undoArmed) {
+                val snapshot=capture();call("state", snapshot.state.toString())
+                val response=command(JSONObject().put("command", "smart_backspace"),tolerate=true)
+                if(events(response).any{it.optString("event")=="rejected"}){undoArmed=false;deleteNow(snapshot);return@enqueue}
+                drain(focus.get())
+                if (!blocked) { undoArmed = false; query(event) }
+            } else { deleteNow(capture()) }
+        }
+    }
+    fun choose(row: ImeLiveRow) {
+        if (blocked) return
+        val event = focus.get()
+        enqueue {
+            if(row.revision!=revision){render(raw,lastRows,"候选已更新，请重新选择");return@enqueue}
+            call("state", capture().state.toString())
+            if (row.id == "0" && learning && calibration) {
+                samples.take(256).forEach { sample ->
+                    command(JSONObject().put("command", "calibrate_touch").put("scope", scope)
+                        .put("intended_key", sample.first).put("point", JSONObject().put("x", sample.second).put("y", sample.third)), tolerate = true)
+                }
+                samples.clear()
+            }
+            if (event != focus.get() || closed.get()) return@enqueue
+            if (row.id == "0" && learning) command(JSONObject().put("command", "capture_rejection").put("revision", row.revision).put("chosen", "0"), tolerate = true)
+            val response = command(JSONObject().put("command", "lock_and_commit").put("revision", row.revision).put("candidate", row.id)
+                .put("learning", if (learning) JSONObject().put("kind", "frequent_word") else JSONObject.NULL), tolerate = true)
+            if (events(response).any { it.optString("event") == "rejected" }) { render(raw,lastRows,"候选已更新，请重新选择"); return@enqueue }
+            drain(event)
+        }
+    }
+    fun space() {
+        if (blocked) return
+        val displayed = lastRows.firstOrNull()
+        enqueue {
+            val row = if (english) { val snapshot=capture();if(knownDocumentRevision!=snapshot.state.getString("document_revision")){raw="";samples.clear()};raw += " "; refresh(snapshot); lastRows.firstOrNull { it.id == "0" } }
+                else if (raw.isEmpty()) { raw = " "; refresh(capture()); lastRows.firstOrNull() } else displayed
+            if (row == null) return@enqueue
+            call("state", capture().state.toString())
+            val response = command(JSONObject().put("command", "lock_and_commit").put("revision", row.revision).put("candidate", row.id).put("learning", JSONObject.NULL), tolerate = true)
+            if (events(response).any { it.optString("event") == "rejected" }) { render(raw,lastRows,"候选已更新，请重新选择"); return@enqueue }
+            drain(focus.get())
+        }
+    }
+    fun observeExternalChange() {
+        if (blocked) return
+        invalidate(true)
+        enqueue { raw = ""; literalDraft=false; samples.clear(); refresh(capture()) }
+    }
+    fun touch(key: String, x: Float, y: Float) {
+        if (blocked || key.length != 1 || key[0] !in 'a'..'z') return
+        enqueue {
+            if (scope.length() == 0 || raw.isEmpty()) return@enqueue
+            if (samples.size < 256) samples.add(Triple(key, x, y))
+            val priors = JSONArray(); ('a'..'z').forEach { priors.put(JSONObject().put("key", it.toString()).put("probability", 1.0/26.0)) }
+            command(JSONObject().put("command", "spatial_decode").put("scope", scope).put("point", JSONObject().put("x", x).put("y", y)).put("priors", priors).put("limit", 6), tolerate = true)
+        }
+    }
+    fun glide(points: List<Pair<Float, Float>>) {
+        if (blocked || points.size !in 2..256) return
+        enqueue {
+            val dictionary = JSONArray(); listOf("hello", "help", "world", "docker", "nihao", "zhongguo").forEach { dictionary.put(JSONObject().put("word", it).put("probability", 1.0/6.0)) }
+            val trace = JSONArray(); points.forEach { trace.put(JSONObject().put("x", it.first).put("y", it.second)) }
+            val response = command(JSONObject().put("command", "glide_decode").put("scope", scope).put("points", trace).put("dictionary", dictionary).put("limit", 6))
+            val rows = mutableListOf<ImeLiveRow>()
+            events(response).forEach { if (it.optString("event") == "glide_decoded") {
+                val candidates = it.getJSONObject("result").getJSONArray("candidates")
+                for (i in 0 until candidates.length()) rows.add(ImeLiveRow("glide", candidates.getJSONObject(i).getString("word"), revision))
+            } }
+            render(raw, rows, "滑行建议（选择上屏，替换当前草稿）")
+        }
+    }
+    fun chooseGlide(row: ImeLiveRow) = adopt(row, false)
+    fun choosePrediction(row: ImeLiveRow) = adopt(row, true)
+    private fun adopt(row: ImeLiveRow, requireEmpty: Boolean) {
+        if (blocked) return
+        val event = focus.get()
+        enqueue {
+            if (row.revision != revision || (requireEmpty && raw.isNotEmpty())) return@enqueue
+            val snapshot = capture()
+            if (knownDocumentRevision.isNotEmpty() && knownDocumentRevision != snapshot.state.getString("document_revision")) { raw="";samples.clear();refresh(snapshot);predict();return@enqueue }
+            samples.clear(); literalDraft=true; raw = row.text; refresh(snapshot)
+            command(JSONObject().put("command", "lock_and_commit").put("revision", revision).put("candidate", "0").put("learning", JSONObject.NULL))
+            drain(event)
+        }
+    }
+    fun confirm() { lastRows.firstOrNull()?.let { choose(it) } }
+    fun hasDraft(): Boolean = raw.isNotEmpty()
+    fun commitRaw() { lastRows.firstOrNull { it.id == "0" }?.let { choose(it) } }
+    fun clearDraft() { invalidate(); enqueue { raw = ""; literalDraft=false; samples.clear(); command(JSONObject().put("command", "cancel")); refresh(capture()) } }
+    fun clearPersonal(done: () -> Unit = {}) = enqueue {
+        command(JSONObject().put("command", "clear_touch_calibration"))
+        command(JSONObject().put("command", "clear_rejections"))
+        command(JSONObject().put("command", "delete_all_learning"))
+        samples.clear(); render(raw, lastRows, "已清除本地实验会话学习与校准"); done()
+    }
+    /** Called synchronously by the existing voice gesture. Never wait on UI: only succeeds
+     * when no pending operation/draft/barrier exists; then native destroy is a bounded idle call. */
+    fun handoffIdle(): Boolean {
+        if (blocked || raw.isNotEmpty() || pending.get() != 0L || handle.isEmpty()) return false
+        if (!closed.compareAndSet(false, true)) return false
+        return try { destroyNative(); worker.shutdown(); true }
+        catch (_: Throwable) { blocked=true;render(raw,emptyList(),"原生清理未确认，请重启输入法");worker.shutdown();false }
+    }
+    fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        epoch.incrementAndGet(); focus.incrementAndGet(); raw = ""; lastRows = emptyList()
+        if (handle.isNotEmpty()) runCatching { call("revoke", "") }
+        worker.execute { runCatching { destroyNative() }; raw="";lastRows=emptyList();samples.clear(); worker.shutdown() }
+    }
+    private fun invalidate(revoke: Boolean = false): Long {
+        val event = epoch.incrementAndGet()
+        if (revoke) { focus.incrementAndGet(); if (handle.isNotEmpty()) runCatching { call("revoke", "") } }
+        return event
+    }
+    private fun capture(): ImeLiveSnapshot = port.capture().get(2, TimeUnit.SECONDS) ?: error("editor_unverifiable")
+    private fun refresh(snapshot: ImeLiveSnapshot) {
+        undoArmed = false
+        knownDocumentRevision = snapshot.state.getString("document_revision")
+        call("state", snapshot.state.toString())
+        command(JSONObject().put("command", "refresh_context").put("document_revision", snapshot.state.getString("document_revision"))
+            .put("selection", snapshot.state.getJSONObject("selection")).put("composition", raw).put("before", snapshot.before).put("after", snapshot.after))
+    }
+    private fun query(event: Long) {
+        if (raw.isEmpty()) { predict(); return }
+        val source = raw
+        val reserved = command(JSONObject().put("command", "reserve_candidates").put("source", "local"), paint = false)
+        val ticket = events(reserved).first { it.optString("event") == "ticket" }.getString("ticket")
+        (if(literalDraft) CompletableFuture.completedFuture(emptyList<String>()) else decoder.decode(source)).whenComplete { rows, error ->
+            if (closed.get() || event != epoch.get()) return@whenComplete
+            enqueue {
+                if (event != epoch.get() || source != raw) return@enqueue
+                val list = JSONArray()
+                (if (error == null) rows else emptyList()).distinct().take(16).forEachIndexed { index, text ->
+                    if (text.isNotEmpty()) list.put(JSONObject().put("id", (index+1).toString()).put("text", text).put("consume_end", source.codePointCount(0, source.length)))
+                }
+                command(JSONObject().put("command", "publish_candidates").put("ticket", ticket).put("candidates", list).put("raw_preferred", false), tolerate = true, paint = false)
+                val rankInput = JSONArray().put(JSONObject().put("id", "0").put("text", source).put("origin", "raw"))
+                for (i in 0 until list.length()) { val c = list.getJSONObject(i); rankInput.put(JSONObject().put("id", c.getString("id")).put("text", c.getString("text")).put("origin", "local").put("lexicon_hit", true)) }
+                val reservedRank = command(JSONObject().put("command", "reserve_rerank").put("input", source).put("candidates", rankInput), paint = false)
+                val rankTicket = events(reservedRank).first { it.optString("event") == "rerank_queued" }.getString("ticket")
+                val rankedResponse = command(JSONObject().put("command", "rerank_scores").put("ticket", rankTicket).put("scores", JSONObject.NULL), paint = false)
+                val ranked = events(rankedResponse).first { it.optString("event") == "rerank_ready" }.getJSONArray("ranked")
+                if (event != epoch.get() || source != raw) return@enqueue
+                val publish = command(JSONObject().put("command", "reserve_candidates").put("source", "local"), paint = false)
+                val publishTicket = events(publish).first { it.optString("event") == "ticket" }.getString("ticket")
+                val output = JSONArray()
+                for (i in 0 until ranked.length()) { val c=ranked.getJSONObject(i); if (c.getString("id") != "0") output.put(JSONObject().put("id", c.getString("id")).put("text", c.getString("text")).put("consume_end", source.codePointCount(0,source.length))) }
+                command(JSONObject().put("command", "publish_candidates").put("ticket", publishTicket).put("candidates", output).put("raw_preferred", ranked.getJSONObject(0).getString("id") == "0"))
+            }
+        }
+    }
+    private fun drain(event: Long) {
+        val grant = call("take", "").optJSONObject("write") ?: return
+        var receipt: ImeLiveReceipt? = null
+        try {
+            receipt = port.execute(grant) { snapshot ->
+                !closed.get() && event == focus.get() && JSONObject(native("claim", handle, JSONObject().put("token", grant.getJSONObject("token")).put("state", snapshot.state).put("grant",grant).toString())).optBoolean("ok", false)
+            }.get(2, TimeUnit.SECONDS)
+        } catch (_: Exception) { blocked = true }
+        val outcome = receipt?.outcome ?: "outcome_unknown"
+        receipt?.snapshot?.let { knownDocumentRevision = it.state.getString("document_revision"); call("state", it.state.toString()) }
+        command(JSONObject().put("command", "ack_host_write").put("token", grant.getJSONObject("token")).put("outcome", outcome), tolerate = true, revoked = closed.get() || event != focus.get())
+        if (outcome == "outcome_unknown") { blocked = true; render(raw, emptyList(), "无法确认是否已写入，请检查文本并重新聚焦；不会自动重试"); return }
+        if (outcome != "applied" || event != focus.get()) { render(raw, emptyList(), "输入目标已变化，请重新聚焦"); return }
+        val snapshot = receipt?.snapshot ?: return
+        if (grant.getString("kind") == "delete") { raw="";refresh(snapshot);predict() }
+        else if (grant.getString("kind") == "undo") {
+            literalDraft=committedLiteral
+            command(JSONObject().put("command", "restore_undo_editing").put("document_revision", snapshot.state.getString("document_revision"))
+                .put("selection", snapshot.state.getJSONObject("selection")).put("before", snapshot.before).put("after", snapshot.after))
+        } else {
+            committedLiteral=literalDraft||english
+            val count = grant.getInt("consume_end"); raw = raw.substring(raw.offsetByCodePoints(0, count.coerceAtMost(raw.codePointCount(0, raw.length))))
+            if (raw.isEmpty()) samples.clear()
+            val armed = command(JSONObject().put("command", "arm_undo_commit").put("token", grant.getJSONObject("token"))
+                .put("document_revision", snapshot.state.getString("document_revision")).put("selection", snapshot.state.getJSONObject("selection")).put("replaced_text", receipt.replaced), tolerate = true)
+            undoArmed = events(armed).any { it.optString("event") == "undo_armed" }
+            lastRows = emptyList(); render(raw, lastRows, "已上屏；紧接退格可恢复编辑")
+            if (raw.isEmpty() && undoArmed) predict()
+        }
+    }
+    private fun deleteNow(snapshot: ImeLiveSnapshot) {
+        raw="";samples.clear();refresh(snapshot)
+        command(JSONObject().put("command","delete_backward"))
+        drain(focus.get())
+    }
+    private fun predict() {
+        val dictionary = JSONArray()
+        listOf("你好" to "世界", "用" to "Docker", "用 Docker" to "部署", "谢谢" to "你", "hello " to "world").forEach { dictionary.put(JSONObject().put("left",it.first).put("next",it.second).put("weight",20)) }
+        val response = command(JSONObject().put("command","predict_next").put("scope",scope).put("dictionary",dictionary).put("limit",6), tolerate=true)
+        val rows = mutableListOf<ImeLiveRow>()
+        events(response).forEach { event -> if(event.optString("event")=="predicted") { val list=event.getJSONArray("candidates"); for(i in 0 until list.length()) rows.add(ImeLiveRow("prediction",list.getJSONObject(i).getString("text"),revision)) } }
+        lastRows=rows; render(raw,rows,if(rows.isEmpty()) "事务输入就绪" else "下一词建议")
+    }
+    private fun call(op: String, payload: String): JSONObject {
+        val reply = JSONObject(native(op, handle, payload))
+        if (!reply.optBoolean("ok")) error("native_${reply.optString("error", "failed")}")
+        return reply
+    }
+    private fun command(command: JSONObject, tolerate: Boolean = false, paint: Boolean = true, revoked: Boolean = false): JSONObject {
+        if (closed.get() && !revoked) error("closed")
+        check(request < Long.MAX_VALUE)
+        val frame = JSONObject().put("version", 1).put("request", (++request).toString()).put("command", command)
+        val response = JSONObject(call(if (revoked) "dispatch_revoked" else "dispatch", frame.toString()).getString("response"))
+        for (event in events(response)) {
+            if (event.optString("event") == "state") {
+                scope = event.getJSONObject("scope")
+                if (event.optString("phase") == "outcome_unknown") blocked = true
+                val snapshot = event.optJSONObject("snapshot")
+                if (snapshot != null) {
+                    revision = snapshot.getString("revision"); raw = snapshot.getJSONObject("raw").getString("text")
+                    val rows = mutableListOf<ImeLiveRow>(); val candidates = snapshot.getJSONArray("candidates")
+                    for (i in 0 until candidates.length()) rows.add(ImeLiveRow(candidates.getJSONObject(i).getString("id"), candidates.getJSONObject(i).getString("text"), revision))
+                    val original = ImeLiveRow("0", raw, revision)
+                    if (snapshot.getString("preferred") == "0") rows.add(0, original) else rows.add(original)
+                    if (paint) { lastRows = if (raw.isEmpty() && candidates.length() == 0) emptyList() else rows; if (!blocked) render(raw, lastRows, "事务候选") }
+                }
+            }
+        }
+        if (!tolerate && events(response).any { it.optString("event") == "rejected" }) error("core_rejected")
+        return response
+    }
+    private fun events(response: JSONObject): List<JSONObject> { val array = response.getJSONArray("events"); return (0 until array.length()).map { array.getJSONObject(it) } }
+    private fun destroyNative() {
+        if (handle.isEmpty()) return
+        repeat(3) { runCatching { JSONObject(native("destroy",handle,"")) }.getOrNull()?.let { reply ->
+            if (reply.optBoolean("ok",false) || reply.optString("error") == "destroyed") { handle=""; return }
+        } }
+        error("cleanup_unconfirmed")
+    }
+    private fun enqueue(action: () -> Unit) {
+        if (closed.get()) return
+        if (!budget.tryAcquire()) { render(raw,lastRows,"输入队列繁忙，本次事件未接收，请稍后重试"); return }
+        pending.incrementAndGet()
+        try { worker.execute {
+            try { if (!closed.get()) action() }
+            catch (_: Throwable) { render(raw, emptyList(), if (blocked) "结果未知，请重新聚焦" else "实验输入暂不可用，请关闭实验模式或重新聚焦") }
+            finally { pending.decrementAndGet(); budget.release() }
+        } } catch (_: java.util.concurrent.RejectedExecutionException) { pending.decrementAndGet(); budget.release() }
+    }
+}

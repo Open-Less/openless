@@ -55,6 +55,14 @@ impl ImeTransaction {
         }
         Some(s.clone())
     }
+    pub fn armed_undo_evidence(&self) -> Option<UndoEvidence> {
+        let undo = self.undo.as_ref()?;
+        if self.phase == Phase::Acked && undo.scope == self.scope {
+            undo.armed
+        } else {
+            None
+        }
+    }
     pub fn discard_undo(&mut self) {
         self.undo = None;
         self.undo_restore = None;
@@ -130,6 +138,58 @@ impl ImeTransaction {
             kind: WriteKind::Undo,
             prior_snapshot: None,
             undo_snapshot: Some(u),
+            auxiliary_expected: None,
+        });
+        self.undo_authorized = true;
+        self.phase = Phase::PendingCommit;
+        Ok(())
+    }
+    /// Ordinary backspace is also an explicit sole-arbiter edit, not a legacy fallback.
+    /// Native owner proves the exact selected/previous grapheme text under the current version.
+    pub fn prepare_delete(&mut self, range: Range<usize>, expected: String) -> Result<(), Error> {
+        if !self.policy.permits(DataUse::LocalCandidates) {
+            return Err(Error::PrivacyDenied);
+        }
+        if matches!(
+            self.phase,
+            Phase::PendingCommit | Phase::HostWrite | Phase::Retryable | Phase::OutcomeUnknown
+        ) {
+            return Err(Error::Busy);
+        }
+        let snapshot = self.snapshot.as_ref().ok_or(Error::InvalidState)?;
+        if !snapshot.raw.text.is_empty()
+            || range.start >= range.end
+            || expected.is_empty()
+            || expected.chars().take(4097).count() != range.end - range.start
+            || range.end > u32::MAX as usize
+        {
+            return Err(Error::InvalidRange);
+        }
+        let revision = snapshot.candidate_revision;
+        let id = self
+            .next_transaction
+            .checked_add(1)
+            .ok_or(Error::CounterExhausted)?;
+        self.next_transaction = id;
+        self.undo = None;
+        self.undo_restore = None;
+        self.learning = None;
+        self.anchor = ReplaceAnchor {
+            scope: self.scope,
+            start: range.start,
+            end: range.end,
+        };
+        self.transaction = Some(Transaction {
+            id,
+            scope: self.scope,
+            candidate_revision: revision,
+            candidate: Candidate::new(CandidateId(0), String::new(), 0..0),
+            anchor: self.anchor,
+            attempt: 0,
+            kind: WriteKind::Delete,
+            prior_snapshot: None,
+            undo_snapshot: None,
+            auxiliary_expected: Some(expected),
         });
         self.undo_authorized = true;
         self.phase = Phase::PendingCommit;

@@ -1,0 +1,145 @@
+package com.openless.app
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+/** Requires host JNI cdylib via IME_LIVE_JNI_LIBRARY; otherwise standard Gradle tests skip it.
+ * Uses the REAL Rust registry/controller/mailbox, not a fake JSON server. Editor is deterministic.
+ */
+class ImeLiveSessionTest {
+    @Before fun load() {
+        val library = System.getenv("IME_LIVE_JNI_LIBRARY")
+        assumeTrue(!library.isNullOrEmpty())
+        System.load(requireNotNull(library))
+    }
+    private class FakeEditor : ImeLivePort {
+        var text = ""; var caret = 0; var selectionEnd: Int? = null; var version = 1L; var editor = "10"
+        var writes = 0; var deletes = 0; var unknown = false
+        var gate: CompletableFuture<Unit>? = null
+        val entered = LinkedBlockingQueue<Boolean>()
+        private fun snapshot(): ImeLiveSnapshot = ImeLiveSnapshot(JSONObject()
+            .put("editor",editor).put("document_revision",version.toString()).put("selection",JSONObject().put("start",caret).put("end",selectionEnd ?: caret))
+            .put("field","normal").put("verified",true).put("composing_region",false).put("document",text),text.substring(0,text.offsetByCodePoints(0,caret)),text.substring(text.offsetByCodePoints(0,selectionEnd ?: caret)))
+        override fun capture() = CompletableFuture.completedFuture<ImeLiveSnapshot?>(snapshot())
+        override fun execute(grant: JSONObject, claim: (ImeLiveSnapshot)->Boolean): CompletableFuture<ImeLiveReceipt> {
+            entered.offer(true)
+            return (gate ?: CompletableFuture.completedFuture(Unit)).thenApply {
+                val before = snapshot(); val range=grant.getJSONObject("replace")
+                val start=range.getInt("start");val end=range.getInt("end")
+                if(!claim(before)) ImeLiveReceipt("not_applied",before,"")
+                else {
+                    val a=text.offsetByCodePoints(0,start);val b=text.offsetByCodePoints(0,end)
+                    val replaced=text.substring(a,b);val value=grant.getString("text")
+                    text=text.substring(0,a)+value+text.substring(b);caret=start+value.codePointCount(0,value.length);selectionEnd=null;version++;writes++
+                    ImeLiveReceipt(if(unknown)"outcome_unknown" else "applied",snapshot(),replaced)
+                }
+            }
+        }
+        override fun legacyBackspace():CompletableFuture<Unit>{deletes++;return CompletableFuture.completedFuture(Unit)}
+    }
+    private class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false) {
+        val views=LinkedBlockingQueue<Pair<String,List<ImeLiveRow>>>()
+        val decoded=java.util.Collections.synchronizedList(mutableListOf<String>())
+        val model=ImeLiveSession(OpenLessNative::nativeImeActorLiveCall,editor,object:ImeLiveDecoder{
+            override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);return CompletableFuture.completedFuture(if(!english&&raw=="nihao")listOf("你好")else if(!english&&raw=="hello")listOf("喝咯")else emptyList())}
+        },{raw,rows,_->views.offer(Pair(raw,rows))},{},learning=true,english=english)
+        init {model.start("{\"dataset\":\"100\",\"replica\":\"auto\"}");await {it.first==""}}
+        fun await(predicate:(Pair<String,List<ImeLiveRow>>)->Boolean):Pair<String,List<ImeLiveRow>>{
+            val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5)
+            while(System.nanoTime()<until){val value=views.poll(100,TimeUnit.MILLISECONDS)?:continue;if(predicate(value))return value}
+            error("render timeout")
+        }
+    }
+    @Test fun realCoreCandidatesCommitPredictionAndSmartBackspaceRoundtrip(){
+        val h=Harness();try {
+            h.model.input("n");h.model.input("i");h.model.input("h");h.model.input("a");h.model.input("o")
+            val rows=h.await {it.first=="nihao"&&it.second.any {r->r.text=="你好"}}
+            h.model.choose(rows.second.first {it.text=="你好"})
+            h.await {it.second.any {r->r.id=="prediction"&&r.text=="世界"}}
+            assertEquals("你好",h.editor.text);assertEquals(1,h.editor.writes)
+            h.model.backspace();h.await {it.first=="nihao"&&it.second.any {r->r.text=="你好"}}
+            assertEquals("",h.editor.text);assertEquals(2,h.editor.writes);assertEquals(0,h.editor.deletes)
+        }finally{h.model.close()}
+    }
+    @Test fun glideSuggestionUsesRealCoreAndLiteralUndoDoesNotBecomeChinese(){
+        val h=Harness();try{
+            h.model.glide(listOf(0.60f to 0.50f,0.25f to 0.17f,0.90f to 0.50f,0.85f to 0.17f))
+            val glide=h.await{it.second.any{r->r.id=="glide"&&r.text=="hello"}}
+            h.model.chooseGlide(glide.second.first{it.text=="hello"});h.await{h.editor.writes==1&&it.first.isEmpty()};assertEquals("hello",h.editor.text)
+            h.model.backspace();h.await{it.first=="hello"};assertEquals("",h.editor.text)
+            assertFalse(h.decoded.contains("hello"))
+        }finally{h.model.close()}
+    }
+    @Test fun ordinaryBackspaceUsesCoreGraphemeGrantsAndKeepsSessionAlive(){
+        val h=Harness(FakeEditor().apply{text="甲👩🏽‍💻乙";caret=5});try{
+            h.model.backspace();h.await{h.editor.writes==1};assertEquals("甲乙",h.editor.text)
+            h.model.backspace();h.await{h.editor.writes==2};assertEquals("乙",h.editor.text)
+            assertEquals(0,h.editor.deletes)
+        }finally{h.model.close()}
+    }
+    @Test fun selectedUnicodeRegionIsReplacedThenRestoredWithExactReceipt(){
+        val editor=FakeEditor().apply{text="甲🙂旧乙";caret=1;selectionEnd=3}
+        val h=Harness(editor);try{
+            h.model.input("nihao");val rows=h.await{it.second.any{r->r.text=="你好"}}
+            h.model.choose(rows.second.first{it.text=="你好"});h.await{h.editor.writes==1&&it.first.isEmpty()}
+            assertEquals("甲你好乙",editor.text)
+            h.model.backspace();h.await{it.first=="nihao"}
+            assertEquals("甲🙂旧乙",editor.text);assertEquals(2,editor.writes)
+        }finally{h.model.close()}
+    }
+    @Test fun englishSpacePreservesLiteralTextAndPredictionIsExplicit(){
+        val h=Harness(english=true);try{
+            h.model.input("hello");h.await{it.first=="hello"};h.model.space()
+            val next=h.await{it.second.any{r->r.id=="prediction"&&r.text=="world"}}
+            assertEquals("hello ",h.editor.text);assertEquals(1,h.editor.writes)
+            h.model.choosePrediction(next.second.first{it.id=="prediction"});h.await{h.editor.writes==2&&it.first.isEmpty()}
+            assertEquals("hello world",h.editor.text)
+        }finally{h.model.close()}
+    }
+    @Test fun stalePredictionAfterCursorMoveCannotWriteAtNewAnchor(){
+        val h=Harness(english=true);try{
+            h.model.input("hello");h.await{it.first=="hello"};h.model.space()
+            val next=h.await{it.second.any{r->r.id=="prediction"}}
+            val old=next.second.first{it.id=="prediction"}
+            h.editor.caret=0;h.editor.version++;h.model.observeExternalChange();h.await{it.first.isEmpty()}
+            h.model.choosePrediction(old);h.model.input("x");h.await{it.first=="x"}
+            assertEquals("hello ",h.editor.text);assertEquals(1,h.editor.writes)
+        }finally{h.model.close()}
+    }
+    @Test fun unicodeGraphemeCommitAndUndoPreserveScalarBoundaries(){
+        val h=Harness();try{
+            val emoji="👩🏽‍💻";h.model.input(emoji)
+            val rows=h.await{it.first==emoji&&it.second.any{r->r.id=="0"}}
+            h.model.choose(rows.second.first{it.id=="0"});h.await{h.editor.writes==1&&it.first.isEmpty()}
+            assertEquals(emoji,h.editor.text);h.model.backspace();h.await{it.first==emoji}
+            assertEquals("",h.editor.text);assertEquals(2,h.editor.writes)
+        }finally{h.model.close()}
+    }
+    @Test fun unknownNeverFallsBackOrStartsSecondWrite(){
+        val h=Harness();try {
+            h.editor.unknown=true;h.model.input("nihao")
+            val rows=h.await {it.second.any {r->r.text=="你好"}}
+            h.model.choose(rows.second.first {it.text=="你好"})
+            h.await {h.model.blocked}
+            assertFalse(h.model.handoffIdle());h.model.input("x");h.model.backspace()
+            assertEquals(1,h.editor.writes);assertEquals(0,h.editor.deletes)
+        }finally{h.model.close()}
+    }
+    @Test fun focusRevocationDuringQueuedEditorWorkPreventsAnyMutation(){
+        val h=Harness();try {
+            h.model.input("nihao");val rows=h.await {it.second.any {r->r.text=="你好"}}
+            val gate=CompletableFuture<Unit>();h.editor.gate=gate
+            h.model.choose(rows.second.first {it.text=="你好"})
+            assertTrue(h.editor.entered.poll(5,TimeUnit.SECONDS)==true)
+            h.editor.editor="20";h.editor.text="new";h.editor.caret=3;h.editor.version++
+            h.model.observeExternalChange();gate.complete(Unit)
+            h.await {it.first==""};assertEquals(0,h.editor.writes);assertEquals("new",h.editor.text)
+        }finally{h.model.close()}
+    }
+}

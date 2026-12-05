@@ -10,6 +10,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -237,6 +238,22 @@ class OpenLessKeyboardSettingsActivity : Activity() {
             })
         }
         content.addView(View(this), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(14)))
+        content.addView(sectionLabel(ui("事务输入实验（默认关闭）", "Transactional IME (opt-in)")))
+        listOf(
+            Triple("ime_actor_enabled", "启用事务候选与智能退格（确认上屏）", "Transactional compose / Undo (confirm to commit)"),
+            Triple("ime_actor_learning", "实验会话个性化（仅普通字段）", "Session personalization (normal fields only)"),
+            Triple("ime_actor_calibration", "原文确认时校准触控偏移", "Calibrate touches on explicit raw confirmation"),
+            Triple("ime_actor_glide", "滑行建议（实验；字母上滑改用滑行，符号可长按）", "Glide (letter swipes prefer glide; hold for symbols)")
+        ).forEach { (key, zh, en) -> content.addView(Switch(this).apply {
+            text = ui(zh, en); textSize = 14f; setTextColor(tone(Color.rgb(220,220,220),Color.rgb(40,40,44))); isChecked = prefs.getBoolean(key, false)
+            setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean(key, checked).apply() }
+        }) }
+        content.addView(TextView(this).apply { textSize = 12f; setTextColor(tone(Color.rgb(180,180,184),Color.rgb(80,80,86))); text = ui("实验模式使用本地草稿：空格/候选/回车确认；空草稿回车才执行编辑器动作。仅普通短文本，为核验写入会临时读回有界全文（不上传/记录）；无法验证时保持旧路径。", "Experimental word composition: Space/candidate/Enter confirms. Normal short documents only; bounded full readback verifies edits (not uploaded/logged). Unverifiable editors stay on legacy.") })
+        content.addView(Button(this).apply {
+            text = ui("清除实验学习、拒绝与触控校准", "Clear experimental learning / rejection / calibration")
+            setOnClickListener { prefs.edit().putBoolean("ime_actor_clear_requested", true).apply()
+                android.widget.Toast.makeText(this@OpenLessKeyboardSettingsActivity, ui("返回键盘后清除；不影响旧词库", "Clears on return; legacy dictionary unchanged"), android.widget.Toast.LENGTH_SHORT).show() }
+        })
         content.addView(sectionLabel(ui("英文键盘", "English keyboard")))
         val englishSuggestionsRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         englishSuggestionsRow.addView(

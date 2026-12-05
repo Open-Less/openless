@@ -1,0 +1,64 @@
+package com.openless.app
+
+import android.content.Context
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/** Private, non-learning Rime session, separate from legacy controller. Coalesces to one
+ * pending decode; models run on existing Rime domain, never the UI or Core actor thread. */
+class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true) : ImeLiveDecoder {
+    private val app = context.applicationContext
+    private class Job(val raw: String, val future: CompletableFuture<List<String>>)
+    private val pending = AtomicReference<Job?>(null)
+    private val running = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
+    private var session = ""
+    override fun decode(raw: String): CompletableFuture<List<String>> {
+        val result = CompletableFuture<List<String>>()
+        if (!pinyin || closed.get() || !Regex("[a-z]{1,128}[，。！？；：、,.!?;:]?").matches(raw)) { result.complete(emptyList()); return result }
+        pending.getAndSet(Job(raw, result))?.future?.complete(emptyList())
+        schedule(); return result
+    }
+    private fun schedule() {
+        if (!running.compareAndSet(false, true)) return
+        RimeTaskQueue.executor.execute {
+            try {
+                while (!closed.get()) {
+                    val job = pending.getAndSet(null) ?: break
+                    try {
+                        OpenLessRime.initialize(app)
+                        if (session.isEmpty()) session = OpenLessRime.request("create", "", "private").getString("session")
+                        val input = job.raw.takeWhile { it in 'a'..'z' }; val suffix = job.raw.substring(input.length)
+                        fun replay(): org.json.JSONObject? {
+                            OpenLessRime.request("clear", session)
+                            for (c in input) { if (closed.get() || pending.get() != null) return null
+                                if (OpenLessRime.request("key", session, c.code.toString()).optString("commit").isNotEmpty()) return null }
+                            return OpenLessRime.request("candidates", session)
+                        }
+                        val state = replay(); val rows = state?.optJSONArray("candidates")
+                        val valid = mutableListOf<String>()
+                        if (rows != null) for (index in 0 until minOf(rows.length(), 6)) {
+                            val fresh = replay() ?: break
+                            val label = rows.getString(index)
+                            if (fresh.optJSONArray("candidates")?.optString(index) != label) continue
+                            val chosen = OpenLessRime.request("select", session, "$index@${fresh.getLong("revision")}")
+                            // Preview in PRIVATE Rime session only, never editor writes/learning.
+                            // Partial candidates lack a scalar consume contract, so omit them.
+                            if (chosen.optString("commit") == label && chosen.optString("input").isEmpty()) valid.add(label + suffix)
+                        }
+                        job.future.complete(valid)
+                    } catch (_: Exception) { if (session.isNotEmpty()) runCatching { OpenLessRime.request("destroy",session) }; session = ""; job.future.complete(emptyList()) }
+                }
+            } finally {
+                running.set(false)
+                if (pending.get() != null && !closed.get()) schedule()
+                if (closed.get() && session.isNotEmpty()) { runCatching { OpenLessRime.request("destroy", session) }; session = "" }
+            }
+        }
+    }
+    fun close() {
+        closed.set(true); pending.getAndSet(null)?.future?.complete(emptyList())
+        if (!running.get()) RimeTaskQueue.executor.execute { if (session.isNotEmpty()) { runCatching { OpenLessRime.request("destroy", session) }; session = "" } }
+    }
+}

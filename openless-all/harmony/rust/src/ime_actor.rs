@@ -65,6 +65,26 @@ pub unsafe extern "C" fn openless_ime_actor_destroy(handle: *const c_char) -> *m
         Err(_) => output("{\"ok\":false,\"error\":\"invalid_string\"}".into()),
     }
 }
+/// # Safety
+/// All three arguments must be valid NUL-terminated UTF-8; release result with openless_free.
+#[no_mangle]
+pub unsafe extern "C" fn openless_ime_actor_live_call(
+    operation: *const c_char,
+    handle: *const c_char,
+    payload: *const c_char,
+) -> *mut c_char {
+    if operation.is_null() || handle.is_null() || payload.is_null() {
+        return output("{\"ok\":false,\"error\":\"invalid_string\"}".into());
+    }
+    match (
+        unsafe { CStr::from_ptr(operation) }.to_str(),
+        unsafe { CStr::from_ptr(handle) }.to_str(),
+        unsafe { CStr::from_ptr(payload) }.to_str(),
+    ) {
+        (Ok(op), Ok(h), Ok(p)) => output(openless_core::ime_live_host::native_live_call(op, h, p)),
+        _ => output("{\"ok\":false,\"error\":\"invalid_string\"}".into()),
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

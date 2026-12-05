@@ -21,6 +21,7 @@ use undo::UndoSnapshot;
 pub enum WriteKind {
     Commit,
     Undo,
+    Delete,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -250,6 +251,7 @@ pub struct HostWrite {
     text: String,
 }
 impl HostWrite {
+    /// Exact region guard for Undo/Delete; historical method name retained for source compat.
     pub fn undo_expected_text(&self) -> Option<&str> {
         self.undo_expected_text.as_deref()
     }
@@ -302,6 +304,7 @@ struct Transaction {
     kind: WriteKind,
     prior_snapshot: Option<CandidateSnapshot>,
     undo_snapshot: Option<UndoSnapshot>,
+    auxiliary_expected: Option<String>,
 }
 
 /// One instance per IME session; session IDs must not be reused during delayed host callbacks.
@@ -649,6 +652,7 @@ impl ImeTransaction {
             kind: WriteKind::Commit,
             prior_snapshot,
             undo_snapshot: None,
+            auxiliary_expected: None,
         });
         self.phase = Phase::PendingCommit;
         Ok(())
@@ -689,7 +693,11 @@ impl ImeTransaction {
             consume_range: tx.candidate.consume_range.clone(),
             replace_anchor: tx.anchor,
             kind: tx.kind,
-            undo_expected_text: tx.undo_snapshot.as_ref().map(|u| u.written.clone()),
+            undo_expected_text: tx
+                .undo_snapshot
+                .as_ref()
+                .map(|u| u.written.clone())
+                .or_else(|| tx.auxiliary_expected.clone()),
             text: tx.candidate.text.clone(),
         }))
     }
@@ -717,12 +725,13 @@ impl ImeTransaction {
         // A failed refresh at counter exhaustion cannot advance scope, but still revoked
         // the local buffer authorization. Such an ack must not consume or learn from it.
         let current = tx.scope == self.scope
-            && (self.snapshot.is_some() || (tx.kind == WriteKind::Undo && self.undo_authorized));
+            && (self.snapshot.is_some() || (tx.kind != WriteKind::Commit && self.undo_authorized));
         let same_editor = tx.scope.editor_generation == self.scope.editor_generation;
         match result {
             WriteResult::Applied => {
                 let is_undo = tx.kind == WriteKind::Undo;
-                let consumed = (current && !is_undo).then(|| tx.candidate.consume_range.clone());
+                let consumed = (current && tx.kind == WriteKind::Commit)
+                    .then(|| tx.candidate.consume_range.clone());
                 let undo = if current && self.scope.context_revision.checked_add(1).is_some() {
                     if is_undo {
                         tx.undo_snapshot.take()
@@ -741,7 +750,7 @@ impl ImeTransaction {
                     None
                 };
                 if current
-                    && !is_undo
+                    && tx.kind == WriteKind::Commit
                     && self.policy.permits(DataUse::Learning)
                     && tx.candidate.id != CandidateId(0)
                 {

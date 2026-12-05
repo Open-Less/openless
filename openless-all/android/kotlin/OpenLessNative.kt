@@ -22,6 +22,8 @@ object OpenLessNative {
     @JvmStatic external fun nativeImeActorCreate(configJson: String): String
     @JvmStatic external fun nativeImeActorDispatchJson(handle: String, frame: String): String
     @JvmStatic external fun nativeImeActorDestroy(handle: String): String
+    /** Trusted live editor owner only: state/readback + one-shot grant mailbox. */
+    @JvmStatic external fun nativeImeActorLiveCall(operation: String, handle: String, payload: String): String
 
     @JvmStatic external fun nativeStartDictation()
 

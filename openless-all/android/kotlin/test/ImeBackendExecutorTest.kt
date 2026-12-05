@@ -59,7 +59,7 @@ class ImeBackendExecutorTest {
         override fun recoveryReady(token: ImeBackendToken) = recovery
     }
     @Test fun sharedParityFixtureCoversBatchMutationEvidenceAndNoFakeRollback() {
-        val root = generateSequence(File(System.getProperty("user.dir"))) { it.parentFile }
+        val root = generateSequence(File(requireNotNull(System.getProperty("user.dir")))) { it.parentFile }
             .first { File(it, "scripts/fixtures/ime-backend-parity.tsv").exists() }
         val fixtures = File(root, "scripts/fixtures/ime-backend-parity.tsv").readLines().filter { it.isNotBlank() }
         assertEquals(20, fixtures.size)

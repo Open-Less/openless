@@ -26,7 +26,7 @@ interface ImeInputConnectionPort {
     fun beginBatchEdit(): Boolean
     fun commitText(expected: ImeBackendState, text: String, stillAuthorized: () -> Boolean): ImeBackendResult
     fun endBatchEdit(): Boolean
-    /** Only a trusted Core Undo HostWrite may call this exact-region replacement. */
+    /** Only a trusted Core Undo/Delete HostWrite may call this exact-region replacement. */
     fun undoCommit(expected: ImeBackendState, start: Long, end: Long, text: String,
         expectedInserted: String, stillAuthorized: () -> Boolean): ImeBackendResult = ImeBackendResult.NOT_APPLIED
     // Declared for capability parity, deliberately NOT authorized by local-composition grants.
@@ -66,7 +66,7 @@ class ImeBackendExecutor(private val port: ImeInputConnectionPort, private val e
                 if (!port.beginBatchEdit()) return outcome
                 if (expired() || !current(write)) return outcome
                 mutationIssued = true
-                val receipt = if (write.kind == "undo") {
+                val receipt = if (write.kind == "undo" || write.kind == "delete") {
                     port.undoCommit(write.expected, requireNotNull(write.replaceStart), requireNotNull(write.replaceEnd),
                         write.text, requireNotNull(write.expectedInserted)) { bound == write.scope && !expired() }
                 } else port.commitText(write.expected, write.text) { bound == write.scope && !expired() }
@@ -108,9 +108,9 @@ class ImeBackendExecutor(private val port: ImeInputConnectionPort, private val e
         w.expected.end <= 0xffffffffL && w.text.length <= 8192 &&
         w.text.codePointCount(0, w.text.length) <= 4096 && when (w.kind) {
             "commit" -> w.consumeEnd in 1..4096 && w.text.isNotEmpty() && w.replaceStart == null && w.replaceEnd == null && w.expectedInserted == null
-            "undo" -> w.consumeEnd == 0 && w.replaceStart != null && w.replaceEnd != null && w.expectedInserted != null &&
+            "undo", "delete" -> (w.kind != "delete" || w.text.isEmpty()) && w.consumeEnd == 0 && w.replaceStart != null && w.replaceEnd != null && w.expectedInserted != null &&
                 w.replaceStart >= 0 && w.replaceEnd > w.replaceStart && w.replaceEnd <= 0xffffffffL &&
-                w.expected.start == w.expected.end && w.expected.end == w.replaceEnd &&
+                ((w.expected.start == w.expected.end && w.expected.end == w.replaceEnd) || (w.kind == "delete" && w.expected.start == w.replaceStart && w.expected.end == w.replaceEnd)) &&
                 w.expectedInserted.length <= 8192 && w.expectedInserted.codePointCount(0, w.expectedInserted.length).toLong() == w.replaceEnd - w.replaceStart
             else -> false
         }

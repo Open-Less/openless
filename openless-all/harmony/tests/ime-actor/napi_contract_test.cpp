@@ -45,13 +45,15 @@ static char* result(const char* text) { ++allocated; size_t n=std::strlen(text)+
 extern "C" char* openless_ime_actor_create(const char*) { ++created; return result("{\"ok\":true,\"handle\":\"18446744073709551615\"}"); }
 extern "C" char* openless_ime_actor_dispatch_json(const char* h,const char* frame) { assert(std::string(h)=="18446744073709551615"); ++dispatched; last_frame=frame; return result("{\"ok\":true,\"response\":\"opaque\"}"); }
 extern "C" char* openless_ime_actor_destroy(const char*) { ++destroyed; return result("{\"ok\":true}"); }
+extern "C" char* openless_ime_actor_live_call(const char* op,const char* h,const char* payload) { assert(std::string(op)=="state"); assert(std::string(h)=="1"); last_frame=payload; return result("{\"ok\":true}"); }
 extern "C" void openless_free(char* p) { if(p) { ++freed; delete[] p; } }
 void RegisterImeActors(napi_env,napi_value);
 static napi_value invoke(Env& env,const char* name,std::vector<napi_value> args) { Info info{std::move(args)}; return env.exports.at(name)(&env,&info); }
 int main() {
- Env env; RegisterImeActors(&env,nullptr); assert(env.exports.size()==3);
+ Env env; RegisterImeActors(&env,nullptr); assert(env.exports.size()==4);
  auto promise=invoke(env,"imeActorCreate",{env.value("{}")});
  assert(created==0 && !promise->resolved); env.pump(); assert(created==1 && promise->resolved && allocated==freed);
+ promise=invoke(env,"imeActorLiveCall",{env.value("state"),env.value("1"),env.value("{}")}); assert(!promise->resolved); env.pump(); assert(promise->resolved && allocated==freed);
  auto h=env.value("18446744073709551615"); std::string frame="{\"version\":1,\"request\":\"1\"}";
  promise=invoke(env,"imeActorDispatchJson",{h,env.value(frame)}); assert(dispatched==0); env.pump(); assert(last_frame==frame && promise->resolved && allocated==freed);
  promise=invoke(env,"imeActorDestroy",{h}); env.pump(); assert(destroyed==1 && promise->resolved && allocated==freed);

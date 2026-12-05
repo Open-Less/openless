@@ -59,6 +59,30 @@ test('backend parity adapters remain unexported to UI and are staged for Android
   assert.doesNotMatch(read('openless-all/harmony/entry/src/main/ets/imeactor/ImeActorBridge.ets'), /ImeBackendExecutor/);
 });
 
+test('live frontend routes remain opt-in, revision-bound, and use private native mailbox', () => {
+  const service = read('openless-all/android/kotlin/OpenLessImeService.kt');
+  assert.ok(service.includes('getBoolean("ime_actor_enabled", false)'));
+  assert.ok(service.includes('startLiveImeIfAllowed'));
+  assert.ok(service.includes('liveHandoff()'));
+  const android = read('openless-all/android/kotlin/AndroidImeLivePort.kt');
+  assert.ok(android.includes('ImeBackendExecutor'));
+  assert.ok(android.includes('getExtractedText'));
+  assert.ok(android.includes('claim?.invoke(before)'));
+  const harmony = read('openless-all/harmony/entry/src/main/ets/inputmethod/InputSession.ets');
+  assert.ok(harmony.includes("settings.get('actorEnabled', false)"));
+  assert.ok(harmony.includes('selectActorCandidate(row:LiveRow)'));
+  const panel = read('openless-all/harmony/entry/src/main/ets/pages/InputMethodPanel.ets');
+  assert.ok(panel.includes('row.revision'));
+  assert.doesNotMatch(panel, /instance\.animation\(/);
+  const port = read('openless-all/harmony/entry/src/main/ets/imeactor/HarmonyImeLivePort.ets');
+  assert.ok(port.includes('insertTextSync'));
+  assert.ok(port.includes('this.claim(before)'));
+  assert.doesNotMatch(port, /constructor\(private /);
+  const cpp = read('openless-all/harmony/entry/src/main/cpp/ime_actor_napi.cpp');
+  assert.ok(cpp.includes('openless_ime_actor_live_call'));
+  assert.ok(read('openless-all/android/rust/src/ime_actor.rs').includes('nativeImeActorLiveCall'));
+});
+
 test('grey-rollout factory is not imported into legacy IME/gesture paths', () => {
   for (const path of [
     'openless-all/harmony/entry/src/main/ets/inputmethod/OpenLessInputMethod.ets',

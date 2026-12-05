@@ -288,6 +288,7 @@ pub enum Command {
         replaced_text: String,
     },
     SmartBackspace,
+    DeleteBackward,
     RestoreUndoEditing {
         document_revision: Id,
         selection: Span,
@@ -522,6 +523,7 @@ pub enum Event {
     },
     UndoArmed,
     UndoRestored,
+    BackspaceNoop,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Response {
@@ -570,6 +572,13 @@ pub trait HostExecutor {
     fn cancel_asr(&mut self, recording: Id);
     /// Native-only retained BEFORE-write selection + current inserted-text readback proof.
     /// Default false keeps old/preview executors safely unable to arm undo.
+    /// Optional bounded native readback for post-commit predictions without invalidating Undo.
+    fn deletion_target(&mut self, _current: HostState) -> Result<Option<(Span, String)>, Error> {
+        Err(Error::Executor)
+    }
+    fn prediction_context(&mut self) -> Option<(HostState, String)> {
+        None
+    }
     fn verify_undo_receipt(
         &mut self,
         _token: WriteToken,
@@ -640,6 +649,12 @@ impl<E: HostExecutor> HostBridge<E> {
     }
     /// Registry destruction barrier: drop opaque handles, signal external cancellation and
     /// revoke queued grants. Already-issued native writes must be drained by the adapter.
+    /// Native focus/cursor revocation observed before a delayed ack. No wire request ID is
+    /// manufactured; queued grants and learning are revoked while in-flight barrier survives.
+    pub fn invalidate_native_context(&mut self) {
+        self.controller.malformed(&mut self.executor);
+        self.executor.bind_scope(None);
+    }
     pub fn shutdown(&mut self) {
         self.controller.expire(&mut self.executor);
         self.controller.composition.clear();
@@ -1263,8 +1278,30 @@ impl Controller {
                 dictionary,
                 limit,
             } => {
-                let policy = self.advanced(scope)?;
-                let before = self.transaction.context().map(|(b, _)| b).unwrap_or("");
+                let policy = self.transaction.policy();
+                if !policy.permits(tx::DataUse::LocalCandidates) {
+                    return Err(Error::PrivacyDenied);
+                }
+                let before_owned;
+                let before = if self.transaction.snapshot().is_some() {
+                    self.advanced(scope)?;
+                    self.transaction.context().map(|(b, _)| b).unwrap_or("")
+                } else {
+                    if scope != self.transaction.scope().into() {
+                        return Err(Error::StaleScope);
+                    }
+                    let evidence = self
+                        .transaction
+                        .armed_undo_evidence()
+                        .ok_or(Error::InvalidState)?;
+                    let (state, text) = host.prediction_context().ok_or(Error::Executor)?;
+                    self.undo_host_state(state)?;
+                    if undo_evidence(state) != evidence || !short_text(&text, 128) {
+                        return Err(Error::StaleScope);
+                    }
+                    before_owned = text;
+                    &before_owned
+                };
                 let candidates = prediction::predict(
                     policy,
                     before,
@@ -1368,6 +1405,35 @@ impl Controller {
                 host.bind_scope(Some(write.scope.into()));
                 let token = write.token;
                 self.active_write = Some((write.scope, write.candidate_id, write.kind));
+                events.push(Event::WriteDispatched {
+                    token: token.into(),
+                });
+                if let HostOutcome::Immediate(outcome) = host.write_once(current, write) {
+                    self.ack(token, outcome, host, events)?;
+                }
+            }
+            Command::DeleteBackward => {
+                self.advanced(self.transaction.scope().into())?;
+                let current = self.inspect(host)?;
+                self.undo_host_state(current)?;
+                let Some((range, expected)) = host.deletion_target(current)? else {
+                    events.push(Event::BackspaceNoop);
+                    return Ok(());
+                };
+                self.transaction
+                    .prepare_delete(range.start as usize..range.end as usize, expected)?;
+                self.expire(host);
+                let tx::Dispatch::Write(write) = self.transaction.host_write(
+                    self.transaction.scope(),
+                    self.transaction.replace_anchor(),
+                    tx::Target::Verified,
+                )?
+                else {
+                    return Err(Error::InvalidState);
+                };
+                let token = write.token;
+                self.active_write = Some((write.scope, write.candidate_id, write.kind));
+                host.bind_scope(Some(write.scope.into()));
                 events.push(Event::WriteDispatched {
                     token: token.into(),
                 });

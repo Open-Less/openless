@@ -66,7 +66,7 @@ export class ImeBackendExecutor {
         if (expired() || !await this.current(w)) return outcome;
         mutationIssued = true;
         const guard = () => scopeEqual(this.bound, w.scope) && !expired();
-        const receipt = w.kind === 'undo' ? (this.port.undoCommit ? await this.port.undoCommit(w.expected, w.replaceStart as number, w.replaceEnd as number, w.text, w.expectedInserted as string, guard) : 'not_applied') : await this.port.commitText(w.expected, w.text, guard);
+        const receipt = (w.kind === 'undo' || w.kind === 'delete') ? (this.port.undoCommit ? await this.port.undoCommit(w.expected, w.replaceStart as number, w.replaceEnd as number, w.text, w.expectedInserted as string, guard) : 'not_applied') : await this.port.commitText(w.expected, w.text, guard);
         outcome = (receipt === 'applied' || receipt === 'not_applied' || receipt === 'outcome_unknown') ? receipt : 'outcome_unknown';
         if (expired()) outcome = 'outcome_unknown';
       } catch (_) { outcome = mutationIssued ? 'outcome_unknown' : 'not_applied'; }
@@ -105,8 +105,8 @@ export class ImeBackendExecutor {
       w.expected.start >= 0 && w.expected.end >= w.expected.start && w.expected.end <= 0xffffffff &&
       Number.isInteger(w.consumeEnd) && w.text.length <= 8192 && scalars(w.text) <= 4096 &&
       ((w.kind === undefined || w.kind === 'commit') ? (w.consumeEnd >= 1 && w.consumeEnd <= 4096 && w.text.length > 0 && w.replaceStart === undefined && w.replaceEnd === undefined && w.expectedInserted === undefined) :
-      (w.kind === 'undo' && w.consumeEnd === 0 && Number.isInteger(w.replaceStart) && Number.isInteger(w.replaceEnd) && w.replaceStart !== undefined && w.replaceEnd !== undefined && w.expectedInserted !== undefined &&
-        w.replaceStart >= 0 && w.replaceEnd > w.replaceStart && w.replaceEnd <= 0xffffffff && w.expected.start === w.expected.end && w.expected.end === w.replaceEnd &&
+      ((w.kind === 'undo' || (w.kind === 'delete' && w.text.length === 0)) && w.consumeEnd === 0 && Number.isInteger(w.replaceStart) && Number.isInteger(w.replaceEnd) && w.replaceStart !== undefined && w.replaceEnd !== undefined && w.expectedInserted !== undefined &&
+        w.replaceStart >= 0 && w.replaceEnd > w.replaceStart && w.replaceEnd <= 0xffffffff && ((w.expected.start === w.expected.end && w.expected.end === w.replaceEnd) || (w.kind === 'delete' && w.expected.start === w.replaceStart && w.expected.end === w.replaceEnd)) &&
         w.expectedInserted.length <= 8192 && scalars(w.expectedInserted) === w.replaceEnd - w.replaceStart));
   }
 }

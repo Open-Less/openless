@@ -181,4 +181,6 @@ git diff --check
 
 四项后端核心与协议/双端契约在本批实现，**不等同于生产系统已启用**。下一阶段必须为真实设备提供：坐标标准化/布局确认、可信意图标签、native完整写入回执和写前选区保留、精确版本与区域替换、scope最终guard、有限读回、外部worker许可门禁，以及端上真实质量/延迟/内存评测。
 
+第十一批已增加 [前后端联合接入](ime-core-phase-eleven-frontend-integration.md)：真实客户端短字段验证与默认关闭的UI/私有邮箱/ack闭环；本篇未接线状态对应第十批交付点。真机验收仍必需。
+
 本批不修改 PanelLayout / KeyHoldGesture / SymbolGesture，不改旧IME，不新增前端开关，不推origin。任何能力缺少native证据时保持拒绝或raw-only，不为了“功能齐全”绕过安全门禁。iOS不接入。

@@ -35,6 +35,9 @@ internal class ImeTypingPanel(
     private val onCommitRawPreedit: () -> Unit = {},
     private val onCursorMove: (Int) -> Unit = {},
     private val onDeleteWord: () -> Unit = {},
+    private val onLetterTouch: (String, Float, Float, List<Pair<Float, Float>>) -> Boolean = { _, _, _, _ -> false },
+    private val collectLetterTrace: () -> Boolean = { false },
+    private val preferGlide: () -> Boolean = { false },
 ) : LinearLayout(context) {
     internal data class Candidate(
         val label: String,
@@ -564,6 +567,26 @@ internal class ImeTypingPanel(
         private var pointerActive = false
         private var voiceRejected = false
         private var activePointer = -1
+        private val letterTrace = mutableListOf<Pair<Float, Float>>()
+        private var traceOverflow = false
+        private fun normalizedLetter(x: Float, y: Float): Pair<Float, Float>? {
+            if (!collectLetterTrace()) return null
+            val key = hit(x, y) ?: return null
+            val value = (specOf(key)?.action as? ImeKeyAction.Text)?.value?.lowercase() ?: return null
+            if (value.length != 1 || key.width <= 0 || key.height <= 0) return null
+            val rows = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
+            val row = rows.indexOfFirst { it.contains(value) }; if (row < 0) return null
+            val col = rows[row].indexOf(value)
+            val baseX = listOf(0.05f, 0.10f, 0.20f)[row] + col * 0.1f
+            val baseY = listOf(0.17f, 0.50f, 0.83f)[row]
+            return Pair((baseX + (x-key.left-key.width/2f)/key.width*0.1f).coerceIn(0f,1f),
+                (baseY + (y-key.top-key.height/2f)/key.height*0.33f).coerceIn(0f,1f))
+        }
+        private fun trace(x: Float, y: Float) {
+            val point = normalizedLetter(x,y) ?: return
+            if (letterTrace.size == 256) { traceOverflow = true; return }
+            letterTrace.add(point)
+        }
         private val repeat = object : Runnable {
             override fun run() {
                 if (pointerActive && specOf(pressed)?.action == ImeKeyAction.Backspace && !backspaceSwiping && isAttachedToWindow) {
@@ -717,6 +740,7 @@ internal class ImeTypingPanel(
                     val x = event.getX(index)
                     val y = event.getY(index)
                     val spec = specOf(pressed)
+                    if (spec?.action is ImeKeyAction.Text && !swipeUpSecondary && !longPressed) trace(x,y)
 
                     if (holdingVoice) {
                         voiceCancelled = downY - y > dp(48)
@@ -754,7 +778,7 @@ internal class ImeTypingPanel(
                     } else if (!longPressed && !repeating) {
                         val dx = x - downX
                         val dy = y - downY
-                        if (spec?.secondary != null && -dy > maxOf(dpf(26f), touchSlop * 1.8f) && abs(dy) > abs(dx) * 1.15f) {
+                        if (!preferGlide() && spec?.secondary != null && -dy > maxOf(dpf(26f), touchSlop * 1.8f) && abs(dy) > abs(dx) * 1.15f) {
                             if (!swipeUpSecondary) {
                                 handler.removeCallbacks(hold)
                                 swipeUpSecondary = true
@@ -808,6 +832,7 @@ internal class ImeTypingPanel(
             downX = x
             downY = y
             pressed = hit(x, y)
+            letterTrace.clear(); traceOverflow = false; trace(x,y)
             pressed?.isPressed = true
             showPreview(pressed)
             parent?.requestDisallowInterceptTouchEvent(true)
@@ -834,6 +859,9 @@ internal class ImeTypingPanel(
             val rejected = voiceRejected
             val terminal = hit(x, y)
             val hadTarget = terminal == pressed && pressed != null
+            trace(x,y)
+            val path = if (traceOverflow) emptyList() else letterTrace.toList()
+            val point = normalizedLetter(x,y)
             finishTouch()
             when {
                 wasVoice -> onVoiceEnd(cancelled)
@@ -842,7 +870,10 @@ internal class ImeTypingPanel(
                 wasSwipeSecondary && spec?.secondary != null -> onAction(ImeKeyAction.Text(spec.secondary))
                 !rejected && hadTarget && spec != null && !didRepeat -> {
                     if (wasLongPress && spec.secondary != null) onAction(ImeKeyAction.Text(spec.secondary))
-                    else if (!wasLongPress) onAction(spec.action)
+                    else if (!wasLongPress) {
+                        val text = spec.action as? ImeKeyAction.Text
+                        if (text == null || point == null || !onLetterTouch(text.value, point.first, point.second, path)) onAction(spec.action)
+                    }
                 }
             }
         }
@@ -871,6 +902,7 @@ internal class ImeTypingPanel(
         }
 
         private fun finishTouch() {
+            letterTrace.clear(); traceOverflow = false
             handler.removeCallbacks(hold)
             handler.removeCallbacks(repeat)
             pressed?.isPressed = false

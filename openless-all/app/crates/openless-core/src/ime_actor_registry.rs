@@ -52,6 +52,14 @@ impl<E: HostExecutor + Send> ImeActorRegistry<E> {
         Ok(Id(id))
     }
     pub fn dispatch_json(&self, handle: Id, frame: &str) -> Result<String, Error> {
+        self.dispatch_json_rebased(handle, frame, false)
+    }
+    pub fn dispatch_json_rebased(
+        &self,
+        handle: Id,
+        frame: &str,
+        revoked: bool,
+    ) -> Result<String, Error> {
         let slot = self
             .state
             .lock()
@@ -65,7 +73,11 @@ impl<E: HostExecutor + Send> ImeActorRegistry<E> {
             Err(TryLockError::WouldBlock) => return Err(Error::Busy),
             Err(TryLockError::Poisoned(_)) => return Err(Error::Poisoned),
         };
-        Ok(actor.as_mut().ok_or(Error::Destroyed)?.handle_json(frame))
+        let bridge = actor.as_mut().ok_or(Error::Destroyed)?;
+        if revoked {
+            bridge.invalidate_native_context();
+        }
+        Ok(bridge.handle_json(frame))
     }
     /// Remove first, then wait ONLY for the bounded reducer currently executing. After this
     /// returns, even a dispatch that captured the old Arc sees None. No worker joins here.
