@@ -1,0 +1,73 @@
+package com.openless.app
+
+import android.app.Activity
+import android.app.Application
+import android.text.InputType
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
+import android.widget.EditText
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[29], application=Application::class, manifest=Config.NONE)
+class AndroidSpeechPreeditTest {
+    private fun fixture(test:(EditText,InputConnection)->Unit) {
+        val a=Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val e=EditText(a.get()).apply { inputType=InputType.TYPE_CLASS_TEXT;setText("甲乙");setSelection(1) }
+            a.get().setContentView(e);e.requestFocus()
+            test(e,requireNotNull(e.onCreateInputConnection(EditorInfo())))
+        } finally { a.pause().stop().destroy() }
+    }
+    @Test fun defaultOffAndPrivateFieldNeverReadOrWrite()=fixture { e,c ->
+        var reads=0;var writes=0
+        val spy=object:InputConnectionWrapper(c,false) {
+            override fun getExtractedText(r:android.view.inputmethod.ExtractedTextRequest?,f:Int):android.view.inputmethod.ExtractedText? { reads++;return super.getExtractedText(r,f) }
+            override fun setComposingText(t:CharSequence?,p:Int):Boolean { writes++;return super.setComposingText(t,p) }
+        }
+        assertFalse(AndroidSpeechPreedit(spy,1,1,{true},{true}).apply(1,"草稿"))
+        assertFalse(AndroidSpeechPreedit(spy,1,1,{true},{false},true).apply(1,"草稿"))
+        assertEquals(0,reads);assertEquals(0,writes);assertEquals("甲乙",e.text.toString())
+    }
+    @Test fun composingRewritesOnlyOwnedRangeAndFinishesOnce()=fixture { e,c ->
+        val p=AndroidSpeechPreedit(c,1,1,{true},{true},true)
+        assertTrue(p.apply(1,"👩🏽‍💻草稿"));assertEquals("甲👩🏽‍💻草稿乙",e.text.toString())
+        assertFalse(p.apply(1,"旧revision"));assertTrue(p.apply(2,"改写"))
+        assertEquals("甲改写乙",e.text.toString());assertTrue(p.apply(3,"最终。",true))
+        assertEquals("甲最终。乙",e.text.toString());assertFalse(p.apply(4,"迟到",true))
+    }
+    @Test fun cursorMovedThenRestoredStillRevoked()=fixture { e,c ->
+        val p=AndroidSpeechPreedit(c,1,1,{true},{true},true);assertTrue(p.apply(1,"草稿"))
+        p.observeSelection(0,0,1,3);p.observeSelection(3,3,1,3)
+        assertFalse(p.apply(2,"不能覆盖"));assertEquals("甲草稿乙",e.text.toString())
+    }
+    @Test fun silentlyFinishedComposingDoesNotBecomeSecondInsertion()=fixture { e,c ->
+        val p=AndroidSpeechPreedit(c,1,1,{true},{true},true);assertTrue(p.apply(1,"草稿"))
+        c.finishComposingText();assertFalse(p.apply(2,"润色"));assertEquals("甲草稿乙",e.text.toString())
+    }
+    @Test fun externalSameCaretEditRevokesEvenAfterAba()=fixture { e,c ->
+        val p=AndroidSpeechPreedit(c,1,1,{true},{true},true);assertTrue(p.apply(1,"草稿"))
+        p.observeExternalEdit();assertFalse(p.apply(2,"润色"));assertEquals("甲草稿乙",e.text.toString())
+    }
+    @Test fun unsupportedRegionNeverFallsBackToCommitOrDelete()=fixture { e,c ->
+        var inserts=0;var deletes=0;var compositions=0
+        val bad=object:InputConnectionWrapper(c,false) {
+            override fun setComposingRegion(s:Int,e:Int)=false
+            override fun setComposingText(t:CharSequence?,p:Int):Boolean { compositions++;return true }
+            override fun commitText(t:CharSequence?,p:Int):Boolean { inserts++;return true }
+            override fun deleteSurroundingText(b:Int,a:Int):Boolean { deletes++;return true }
+        }
+        val p=AndroidSpeechPreedit(bad,1,1,{true},{true},true)
+        assertFalse(p.apply(1,"草稿"));assertFalse(p.apply(2,"草稿"));assertEquals(0,inserts);assertEquals(0,deletes);assertEquals(0,compositions);assertEquals("甲乙",e.text.toString())
+    }
+    @Test fun focusLostBeforePolishNeverFinishesNewEditor()=fixture { e,c ->
+        var alive=true;val p=AndroidSpeechPreedit(c,1,1,{alive},{true},true);assertTrue(p.apply(1,"草稿"))
+        alive=false;assertFalse(p.apply(2,"润色",true));assertEquals("甲草稿乙",e.text.toString())
+    }
+}

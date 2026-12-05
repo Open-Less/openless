@@ -1,5 +1,6 @@
 import { inputMethodEngine } from '@kit.IMEKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
+import { HarmonySpeechPreedit, SpeechPreviewEvidence } from './HarmonySpeechPreedit';
 import { LivePort, LiveGrant, LiveSnapshot, LiveReceipt, LiveState } from './ImeLiveController';
 import { ImeBackendExecutor, InputSessionPort, BackendState, BackendToken, BackendResult, BackendScope, BackendWrite } from './ImeBackendExecutor';
 
@@ -64,6 +65,12 @@ export class HarmonyImeLivePort implements LivePort, InputSessionPort {
     const b=Array.from(doc).slice(0,this.last.state.selection.end).join('').length;
     if(text!==undefined ? text!==doc : (begin!==a||end!==b)){this.version++;this.settled=undefined;return true;}
     return false;
+  }
+  // Dedicated experimental recording owner, not the legacy transaction executor. Generic
+  // API-23 hosts cannot supply preview ownership readback: leave enabled=false in that case.
+  createSpeechPreedit(generation: number, session: number,
+    evidence: () => SpeechPreviewEvidence | undefined, enabled: boolean = false): HarmonySpeechPreedit {
+    return new HarmonySpeechPreedit(this.client, generation, session, evidence, this.alive, enabled);
   }
   async capture(): Promise<LiveSnapshot | undefined> { return this.readNow(); }
   async execute(grant: LiveGrant, claim: (snapshot: LiveSnapshot) => Promise<boolean>): Promise<LiveReceipt> {
