@@ -5,9 +5,9 @@
 //! `encrypted-sync/`, `models/`, `recordings/`, `style-pack-assets/`, `rime/`
 //! and the temporary `history-materials/` are untouched.
 //!
-//! Work in progress: see `docs/development/core-sqlite-store.md` for release
-//! blockers. Typed row payloads currently preserve semantic values, not the
-//! exact source JSON spelling. Per-document import validates its read-back
+//! Original JSON bytes are retained independently of typed SQL projections.
+//! Unchanged exports are byte-exact; edits patch known fields without rewriting
+//! unknown JSON values. Per-document import validates its typed read-back
 //! inside the transaction containing the migration ledger; only then is the
 //! source retired as `*.migrated.bak`. Rollback archives the database and copies
 //! backups back without consuming the evidence.
@@ -18,8 +18,8 @@
 //! `encrypted-sync/` journal all still address the same logical documents.
 
 mod legacy;
-mod rows;
 mod recovery;
+mod rows;
 #[cfg(test)]
 mod safety_tests;
 mod schema;
@@ -139,6 +139,12 @@ pub(crate) struct Db {
 impl Db {
     /// Opens (or reuses) the database for a scope.
     pub(crate) fn shared(scope: &Scope) -> Result<Arc<Self>, BackendError> {
+        if !scope.is_empty()
+            && std::env::var_os("OPENLESS_STORE_BACKEND").as_deref()
+                == Some(std::ffi::OsStr::new("json"))
+        {
+            return Err(persistence_error("JSON escape backend cannot open SQLite"));
+        }
         if scope.is_empty() {
             // Memory-only fallback: never cached, never persisted.
             return Ok(Arc::new(Self::open_connection(PathBuf::new(), false)?));
@@ -160,7 +166,9 @@ impl Db {
         let db = Arc::new(match opened {
             Ok(db) => db,
             Err(error) => {
-                if !recovery::quarantine(&key)? { return Err(error); }
+                if !recovery::quarantine(&key)? {
+                    return Err(error);
+                }
                 Self::open_connection(key.clone(), secure)?
             }
         });
@@ -179,6 +187,9 @@ impl Db {
                 crate::fs_ops::set_private_directory_permissions(&directory)
                     .map_err(|_| persistence_error("secure store directory"))?;
             }
+        }
+        if !path.as_os_str().is_empty() {
+            recovery::resume(&path)?;
         }
         let lease = if path.as_os_str().is_empty() {
             None
@@ -199,6 +210,9 @@ impl Db {
             }
             Some(file)
         };
+        if !path.as_os_str().is_empty() && recovery::truncated_with_evidence(&path) {
+            return Err(persistence_error("store truncated after legacy migration"));
+        }
         if !path.as_os_str().is_empty() {
             // Set permissions before SQLite creates a WAL (its mode derives
             // from the database file); never expose initial payloads as 0644.
@@ -301,8 +315,9 @@ impl Db {
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| persistence_error("begin store transaction"))?;
+        let before = tx.total_changes();
         let result = operation(&tx)?;
-        if !recording_automatic() {
+        if !recording_automatic() && tx.total_changes() != before {
             store_meta_set(&tx, "last_write_ms", &now_ms().to_string())?;
             // Never infer safety from wall-clock ordering: writes may happen in
             // the same millisecond, and clocks can move backwards.
@@ -438,6 +453,7 @@ pub(crate) struct DocHandle {
     path: PathBuf,
     data_dir: PathBuf,
     data_dir_scope: bool,
+    readonly_source: Option<PathBuf>,
     backing: Backing,
 }
 
@@ -464,6 +480,32 @@ impl DocHandle {
 
     fn open_at(scope: &Scope, name: &str, path: PathBuf) -> Self {
         let data_dir = scope.directory();
+        if std::env::var_os("OPENLESS_STORE_BACKEND").as_deref()
+            == Some(std::ffi::OsStr::new("json"))
+        {
+            // Escape mode does not open SQLite, migrate, rename, or create any
+            // filesystem state. Original JSON or its evidence is strictly read-only.
+            let source = if path.exists() {
+                path.clone()
+            } else {
+                path.with_file_name(format!(
+                    "{}.migrated.bak",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ))
+            };
+            return Self {
+                db: Db::shared(&Scope::file(PathBuf::new())).expect("in-memory SQLite"),
+                name: name.to_string(),
+                path,
+                data_dir,
+                data_dir_scope: matches!(scope, Scope::DataDir(_)),
+                readonly_source: Some(source),
+                backing: Backing::LegacyFile {
+                    code: BackendErrorCode::Unsupported,
+                    message: "JSON escape backend is read-only".into(),
+                },
+            };
+        }
         let db = match Db::shared(scope) {
             Ok(db) => db,
             Err(error) => {
@@ -476,6 +518,7 @@ impl DocHandle {
                     path,
                     data_dir,
                     data_dir_scope: matches!(scope, Scope::DataDir(_)),
+                    readonly_source: None,
                     backing: Backing::Unavailable {
                         code: error.code,
                         message: error.message,
@@ -489,6 +532,7 @@ impl DocHandle {
             path,
             data_dir,
             data_dir_scope: matches!(scope, Scope::DataDir(_)),
+            readonly_source: None,
             backing: Backing::Database,
         };
         match legacy::migrate(&handle.db, &handle.name, &handle.path, &handle.data_dir) {
@@ -561,6 +605,14 @@ impl DocHandle {
         }
     }
 
+    pub(crate) fn is_readonly_json(&self) -> bool {
+        self.readonly_source.is_some()
+    }
+
+    fn source_path(&self) -> &Path {
+        self.readonly_source.as_deref().unwrap_or(&self.path)
+    }
+
     /// True when the legacy JSON file is still authoritative.
     pub(crate) fn is_legacy_fallback(&self) -> bool {
         matches!(self.backing, Backing::LegacyFile { .. })
@@ -576,7 +628,7 @@ impl DocHandle {
         match &self.backing {
             Backing::Database => self.db.read(load),
             Backing::LegacyFile { .. } => {
-                crate::persistence::read_lossless_rows(&self.path, aliases)
+                crate::persistence::read_lossless_rows(self.source_path(), aliases)
             }
             Backing::Unavailable { code, message } => {
                 Err(BackendError::new(*code, message.clone()))
@@ -628,21 +680,62 @@ impl DocHandle {
     }
 
     /// Reads and edits a document under the same cross-process write lock.
-    pub(crate) fn update_document<T>(&self, update: impl FnOnce(Option<&str>) -> Result<(String, T), BackendError>) -> Result<T, BackendError> {
-        self.store(|tx| {
+    pub(crate) fn update_document<T>(
+        &self,
+        update: impl FnOnce(Option<&str>) -> Result<(String, T), BackendError>,
+    ) -> Result<T, BackendError> {
+        if let Some(error) = self.failure() {
+            return Err(error);
+        }
+        if take_test_fault(&self.path, false) {
+            return Err(persistence_error("fixture pre-write failure"));
+        }
+        let (result, changed) = self.db.write(|tx| {
             use rusqlite::OptionalExtension;
-            let previous: Option<String> = tx.query_row("SELECT payload FROM store_document WHERE name=?1", [&self.name], |row| row.get(0))
-                .optional().map_err(|_| persistence_error("read document for update"))?;
+            let previous: Option<String> = tx
+                .query_row(
+                    "SELECT payload FROM store_document WHERE name=?1",
+                    [&self.name],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|_| persistence_error("read document for update"))?;
             let (payload, result) = update(previous.as_deref())?;
-            rows::insert(tx, &self.name, &rows::Prepared::Document(payload))?;
-            Ok(result)
-        })
+            let payload = if self.name == "preferences.json" {
+                match previous.as_deref().filter(|text| !text.is_empty()) {
+                    Some(previous) => source::patch_text(previous, &payload)?,
+                    None => payload,
+                }
+            } else {
+                payload
+            };
+            let changed = previous.as_deref() != Some(&payload);
+            if changed {
+                rows::insert(tx, &self.name, &rows::Prepared::Document(payload))?;
+                store_meta_set(
+                    tx,
+                    &format!("modified_at:{}", self.name),
+                    &now_ms().to_string(),
+                )?;
+            }
+            Ok((result, changed))
+        })?;
+        if changed {
+            crate::cloud_sync_e2ee_store::gate::note_successful_write(self.path());
+        }
+        if take_test_fault(&self.path, true) {
+            return Err(BackendError::new(
+                BackendErrorCode::OutcomeUnknown,
+                "fixture post-write failure",
+            ));
+        }
+        Ok(result)
     }
 
     /// Raw document payload text, if the document exists.
     pub(crate) fn document(&self) -> Result<Option<String>, BackendError> {
         if self.is_legacy_fallback() {
-            return match std::fs::read(&self.path) {
+            return match std::fs::read(self.source_path()) {
                 Ok(bytes) => Ok(Some(
                     String::from_utf8(bytes)
                         .map_err(|_| persistence_error("decode store document"))?,
@@ -720,7 +813,7 @@ impl DocHandle {
         &self,
     ) -> Result<std::collections::BTreeMap<String, crate::activity::DayBucket>, BackendError> {
         if self.is_legacy_fallback() {
-            let bytes = std::fs::read(&self.path).unwrap_or_default();
+            let bytes = self.document_bytes()?.unwrap_or_default();
             return rows::parse_activity(&bytes);
         }
         if let Some(error) = self.failure() {
@@ -737,7 +830,7 @@ impl DocHandle {
         BackendError,
     > {
         if self.is_legacy_fallback() {
-            let bytes = std::fs::read(&self.path).unwrap_or_default();
+            let bytes = self.document_bytes()?.unwrap_or_default();
             return rows::parse_apps(&bytes);
         }
         if let Some(error) = self.failure() {
@@ -777,7 +870,20 @@ impl DocHandle {
 
     /// Stores raw document text (already canonical JSON).
     pub(crate) fn write_document_text(&self, text: &str) -> Result<(), BackendError> {
-        crate::persistence::guarded_write(self.path(), || self.store_document(text))
+        crate::persistence::guarded_write(self.path(), || {
+            if self.name == "preferences.json" {
+                self.update_document(|previous| {
+                    let payload = match previous.filter(|text| !text.is_empty()) {
+                        Some(previous) => source::patch_text(previous, text)?,
+                        None => text.to_string(),
+                    };
+                    let changed = previous != Some(payload.as_str());
+                    Ok((payload, changed))
+                })
+            } else {
+                self.store_document(text)
+            }
+        })
     }
 }
 
@@ -813,18 +919,28 @@ fn take_test_fault(path: &Path, after_commit: bool) -> bool {
 /// Atomically replaces structured documents belonging to one data directory.
 /// All inputs and backing states are validated before the first SQL write.
 pub(crate) fn restore_documents(documents: &[(&Path, &str, Vec<u8>)]) -> Result<(), BackendError> {
-    let directory = documents.first().and_then(|(path, _, _)| path.parent())
+    let directory = documents
+        .first()
+        .and_then(|(path, _, _)| path.parent())
         .ok_or_else(|| persistence_error("restore data directory unavailable"))?;
-    if documents.iter().any(|(path, name, _)| path.parent() != Some(directory) || path.file_name().and_then(|s| s.to_str()) != Some(*name)) {
-        return Err(persistence_error("restore documents must share one database"));
+    if documents.iter().any(|(path, name, _)| {
+        path.parent() != Some(directory) || path.file_name().and_then(|s| s.to_str()) != Some(*name)
+    }) {
+        return Err(persistence_error(
+            "restore documents must share one database",
+        ));
     }
     let scope = Scope::data_dir(directory);
     let mut prepared = Vec::new();
     for (path, name, bytes) in documents {
         let handle = DocHandle::open(&scope, name);
-        if let Some(error) = handle.failure() { return Err(error); }
+        if let Some(error) = handle.failure() {
+            return Err(error);
+        }
         prepared.push((handle, rows::prepare(name, bytes)?));
-        if take_test_fault(path, false) { return Err(persistence_error("fixture restore failure")); }
+        if take_test_fault(path, false) {
+            return Err(persistence_error("fixture restore failure"));
+        }
     }
     let db = Db::shared(&scope)?;
     db.write(|tx| {
@@ -833,13 +949,19 @@ pub(crate) fn restore_documents(documents: &[(&Path, &str, Vec<u8>)]) -> Result<
             if rows::load_value(tx, name)? != prepared.expected() {
                 return Err(persistence_error("restored document does not round trip"));
             }
-            if rows::is_row_document(name) { source::record(tx, name, bytes, &prepared.expected())?; }
+            if rows::is_row_document(name) {
+                source::record(tx, name, bytes, &prepared.expected())?;
+            }
             store_meta_set(tx, &format!("modified_at:{name}"), &now_ms().to_string())?;
-            if take_test_fault(handle.path(), true) { return Err(persistence_error("fixture mid-restore failure")); }
+            if take_test_fault(handle.path(), true) {
+                return Err(persistence_error("fixture mid-restore failure"));
+            }
         }
         Ok(())
     })?;
-    for (path, _, _) in documents { crate::cloud_sync_e2ee_store::gate::note_successful_write(path); }
+    for (path, _, _) in documents {
+        crate::cloud_sync_e2ee_store::gate::note_successful_write(path);
+    }
     Ok(())
 }
 
@@ -967,7 +1089,9 @@ pub fn documents_modified_at(data_dir: &Path, names: &[&str]) -> Option<String> 
 pub fn debug_document_bytes(data_dir: &Path, name: &str) -> Option<Vec<u8>> {
     let db = Db::shared(&Scope::data_dir(data_dir)).ok()?;
     db.read(|conn| {
-        if rows::is_row_document(name) { return rows::export_bytes(conn, name).map(Some); }
+        if rows::is_row_document(name) {
+            return rows::export_bytes(conn, name).map(Some);
+        }
         use rusqlite::OptionalExtension;
         let payload: Option<String> = conn
             .query_row(
@@ -977,7 +1101,9 @@ pub fn debug_document_bytes(data_dir: &Path, name: &str) -> Option<Vec<u8>> {
             )
             .optional()
             .map_err(|_| persistence_error("read store document"))?;
-        Ok(payload.map(String::into_bytes))
+        Ok(payload
+            .map(String::into_bytes)
+            .or_else(|| std::fs::read(data_dir.join(name)).ok()))
     })
     .ok()
     .flatten()
@@ -995,6 +1121,9 @@ pub fn database_path(data_dir: &Path) -> PathBuf {
 /// data was written after the migration.
 pub fn revert_data_dir(data_dir: &Path, force: bool) -> Result<Vec<PathBuf>, BackendError> {
     use std::io::Write;
+    if std::env::var_os("OPENLESS_STORE_BACKEND").as_deref() == Some(std::ffi::OsStr::new("json")) {
+        return Err(persistence_error("JSON escape backend is read-only"));
+    }
     // Every live Db owns a shared lease, including those in other processes.
     let lease = std::fs::OpenOptions::new()
         .read(true)

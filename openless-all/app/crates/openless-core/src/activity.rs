@@ -166,8 +166,9 @@ impl ActivityStore {
         }
         if let Some(doc) = &self.apps_doc {
             let apps_file = self.apps_file.clone();
-            doc.store(|tx| {
-                crate::store::activity_rows::bump_app(tx, &apps_file, date, name)
+            next = doc.store(|tx| {
+                crate::store::activity_rows::bump_app(tx, &apps_file, date, name)?;
+                crate::store::activity_rows::load_apps(tx, &apps_file)
             })?;
         }
         *state = Some(next);
@@ -175,10 +176,13 @@ impl ActivityStore {
     }
 
     pub fn app_counts(&self, year: &str) -> Result<Vec<(String, u32)>, BackendError> {
-        let state = self
+        let mut state = self
             .apps
             .lock()
             .map_err(|_| persistence_error("application activity lock"))?;
+        if let Some(doc) = &self.apps_doc {
+            *state = Some(doc.load_apps()?);
+        }
         let mut totals = BTreeMap::<String, u32>::new();
         let days = state
             .as_ref()
@@ -225,47 +229,48 @@ impl ActivityStore {
                 }
                 let mut state = self.lock_cache()?;
                 let mutate = |tx: Option<&rusqlite::Transaction<'_>>| {
-                let mut days = match tx {
-                    Some(tx) => crate::store::activity_rows::load_days(tx)?,
-                    None => state.days.clone(),
-                };
-                let bucket = days.entry(date.to_string()).or_default();
-                if let Some(device) = &state.local_source {
-                    if bucket.source_contributions.is_empty() {
-                        bucket
-                            .source_contributions
-                            .insert(device.clone(), bucket.stats);
-                    }
-                    let own = bucket
-                        .source_contributions
-                        .entry(device.clone())
-                        .or_default();
-                    own.count = own.count.saturating_add(1);
-                    own.chars = own.chars.saturating_add(chars);
-                    own.duration_ms = own.duration_ms.saturating_add(duration_ms);
-                    bucket.stats = totals(&bucket.source_contributions);
-                } else {
-                    if !bucket.source_contributions.is_empty() {
-                        return Err(persistence_error(
-                            "activity source must be bound before mutation",
-                        ));
-                    }
-                    bucket.stats.count = bucket.stats.count.saturating_add(1);
-                    bucket.stats.chars = bucket.stats.chars.saturating_add(chars);
-                    bucket.stats.duration_ms = bucket.stats.duration_ms.saturating_add(duration_ms);
-                }
-                while days.len() > ACTIVITY_RETENTION_DAYS {
-                    let Some(oldest) = days.keys().next().cloned() else {
-                        break;
+                    let mut days = match tx {
+                        Some(tx) => crate::store::activity_rows::load_days(tx)?,
+                        None => state.days.clone(),
                     };
-                    days.remove(&oldest);
-                }
-                if let Some(tx) = tx {
-                    if let Some(bucket) = days.get(date) {
-                        crate::store::activity_rows::store_day(tx, date, bucket)?;
+                    let bucket = days.entry(date.to_string()).or_default();
+                    if let Some(device) = &state.local_source {
+                        if bucket.source_contributions.is_empty() {
+                            bucket
+                                .source_contributions
+                                .insert(device.clone(), bucket.stats);
+                        }
+                        let own = bucket
+                            .source_contributions
+                            .entry(device.clone())
+                            .or_default();
+                        own.count = own.count.saturating_add(1);
+                        own.chars = own.chars.saturating_add(chars);
+                        own.duration_ms = own.duration_ms.saturating_add(duration_ms);
+                        bucket.stats = totals(&bucket.source_contributions);
+                    } else {
+                        if !bucket.source_contributions.is_empty() {
+                            return Err(persistence_error(
+                                "activity source must be bound before mutation",
+                            ));
+                        }
+                        bucket.stats.count = bucket.stats.count.saturating_add(1);
+                        bucket.stats.chars = bucket.stats.chars.saturating_add(chars);
+                        bucket.stats.duration_ms =
+                            bucket.stats.duration_ms.saturating_add(duration_ms);
                     }
-                }
-                Ok(days)
+                    while days.len() > ACTIVITY_RETENTION_DAYS {
+                        let Some(oldest) = days.keys().next().cloned() else {
+                            break;
+                        };
+                        days.remove(&oldest);
+                    }
+                    if let Some(tx) = tx {
+                        if let Some(bucket) = days.get(date) {
+                            crate::store::activity_rows::store_day(tx, date, bucket)?;
+                        }
+                    }
+                    Ok(days)
                 };
                 state.days = match &self.doc {
                     Some(doc) => doc.store(|tx| mutate(Some(tx)))?,
@@ -278,7 +283,9 @@ impl ActivityStore {
 
     pub fn snapshot(&self) -> Result<Vec<ActivityDay>, BackendError> {
         let mut state = self.lock_cache()?;
-        if let Some(doc) = &self.doc { state.days = doc.load_days()?; }
+        if let Some(doc) = &self.doc {
+            state.days = doc.load_days()?;
+        }
         Ok(state
             .days
             .iter()
@@ -389,8 +396,10 @@ impl ActivityStore {
 }
 fn validate_apps_file(apps_file: &str) -> Result<(), BackendError> {
     let mut components = Path::new(apps_file).components();
-    let single_normal =
-        matches!((components.next(), components.next()), (Some(Component::Normal(_)), None));
+    let single_normal = matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    );
     let safe_ascii = !apps_file.is_empty()
         && apps_file
             .bytes()
@@ -425,7 +434,8 @@ mod tests {
         let default_path = dir.join("activity-apps.json");
         let default_bytes = br#"{"2026-01-01":{"Default":3}}"#;
         std::fs::write(&default_path, default_bytes).unwrap();
-        let store = ActivityStore::at_data_dir_with_apps_file(&dir, "activity-apps-v2.json").unwrap();
+        let store =
+            ActivityStore::at_data_dir_with_apps_file(&dir, "activity-apps-v2.json").unwrap();
         assert!(store.app_counts("2026-").unwrap().is_empty());
         store.bump_app("2026-01-01", Some("Custom")).unwrap();
         drop(store);
@@ -437,8 +447,12 @@ mod tests {
             vec![("Custom".into(), 1)]
         );
         assert_eq!(std::fs::read(&default_path).unwrap(), default_bytes);
-        let default = ActivityStore::at_data_dir_with_apps_file(&dir, "activity-apps.json").unwrap();
-        assert_eq!(default.app_counts("2026-").unwrap(), vec![("Default".into(), 3)]);
+        let default =
+            ActivityStore::at_data_dir_with_apps_file(&dir, "activity-apps.json").unwrap();
+        assert_eq!(
+            default.app_counts("2026-").unwrap(),
+            vec![("Default".into(), 3)]
+        );
         default.bump_app("2026-01-01", Some("Default")).unwrap();
         assert_eq!(
             reopened.app_counts("2026-").unwrap(),

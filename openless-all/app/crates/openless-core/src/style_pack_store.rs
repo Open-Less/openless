@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::errors::{BackendError, BackendErrorCode};
-use crate::persistence::{atomic_write, guarded_write, guarded_write_for_sync, persistence_error};
-use crate::store::{DocHandle, Scope};
+use crate::persistence::{atomic_write, guarded_write_for_sync, persistence_error};
 use crate::shared_types::UserPreferences;
+use crate::store::{DocHandle, Scope};
 use crate::style_pack_archive::{
     cleanup_style_pack_asset_dir, persist_style_pack_icon, read_style_pack_archive,
     read_style_pack_archive_bytes, validate_icon_content, ParsedStylePackArchive,
@@ -82,7 +82,9 @@ impl StylePackStore {
     ) -> Result<Self, BackendError> {
         let doc = DocHandle::open(&scope, "style-packs.json");
         let operation_path = path.clone();
-        if crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(&path) {
+        if doc.is_readonly_json()
+            || crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(&path)
+        {
             let packs = doc.load_rows(&[], crate::store::style_pack_rows::load_all)?;
             return Ok(Self {
                 doc: Some(doc),
@@ -113,13 +115,19 @@ impl StylePackStore {
                     reconcile_builtin_packs(&mut packs) | ensure_at_least_one_enabled(&mut packs);
                 sort_packs(&mut packs);
                 if changed {
-                    crate::store::automatic_mutation(|| doc.store(|tx| {
-                        let current = crate::store::style_pack_rows::load_all(tx)?;
-                        if serde_json::to_value(&current).ok() != serde_json::to_value(&expected).ok() {
-                            return Err(persistence_error("style packs changed during normalization; retry open"));
-                        }
-                        crate::store::style_pack_rows::replace_all(tx, &packs)
-                    }))?;
+                    crate::store::automatic_mutation(|| {
+                        doc.store(|tx| {
+                            let current = crate::store::style_pack_rows::load_all(tx)?;
+                            if serde_json::to_value(&current).ok()
+                                != serde_json::to_value(&expected).ok()
+                            {
+                                return Err(persistence_error(
+                                    "style packs changed during normalization; retry open",
+                                ));
+                            }
+                            crate::store::style_pack_rows::replace_all(tx, &packs)
+                        })
+                    })?;
                 }
                 Ok(Self {
                     doc: Some(doc),
@@ -319,14 +327,24 @@ impl StylePackStore {
         let resolve = |ids: Vec<&str>| {
             ids.into_iter()
                 .find_map(|id| packs.iter().find(|pack| pack.id == id && pack.enabled))
-                .or_else(|| packs.iter().find(|pack| pack.id == default_active_style_pack_id() && pack.enabled))
+                .or_else(|| {
+                    packs
+                        .iter()
+                        .find(|pack| pack.id == default_active_style_pack_id() && pack.enabled)
+                })
                 .or_else(|| packs.iter().find(|pack| pack.enabled))
                 .cloned()
-                .ok_or_else(|| BackendError::new(BackendErrorCode::InvalidState, "no enabled style pack"))
+                .ok_or_else(|| {
+                    BackendError::new(BackendErrorCode::InvalidState, "no enabled style pack")
+                })
         };
         let automatic = resolve(assigned_ids.into_iter().chain([active_id]).collect())?;
         let polish = resolve(vec![polish_id])?;
-        Ok((automatic, polish, packs.iter().filter(|pack| pack.enabled).cloned().collect()))
+        Ok((
+            automatic,
+            polish,
+            packs.iter().filter(|pack| pack.enabled).cloned().collect(),
+        ))
     }
 
     pub(crate) fn get_for_dictation<'a>(
@@ -852,12 +870,18 @@ impl StylePackStore {
         self.lock()
     }
 
-    fn persist_locked(&self, expected: &[StylePack], packs: &[StylePack]) -> Result<(), BackendError> {
+    fn persist_locked(
+        &self,
+        expected: &[StylePack],
+        packs: &[StylePack],
+    ) -> Result<(), BackendError> {
         match &self.doc {
             Some(doc) => doc.store(|tx| {
                 let current = crate::store::style_pack_rows::load_all(tx)?;
                 if serde_json::to_value(&current).ok() != serde_json::to_value(expected).ok() {
-                    return Err(persistence_error("style packs changed in another process; retry the edit"));
+                    return Err(persistence_error(
+                        "style packs changed in another process; retry the edit",
+                    ));
                 }
                 crate::store::style_pack_rows::replace_all(tx, packs)
             }),
@@ -950,13 +974,6 @@ pub fn migrate_style_packs_from_preferences(
     changed
 }
 
-fn write_packs(doc: &DocHandle, packs: &[StylePack]) -> Result<(), BackendError> {
-    guarded_write(doc.path(), || {
-        doc.store(|tx| crate::store::style_pack_rows::replace_all(tx, packs))?;
-        Ok(true)
-    })
-}
-
 fn reconcile_builtin_packs(packs: &mut Vec<StylePack>) -> bool {
     use crate::style_packs::{
         is_known_intent_release, normalize_synced_builtin_pack, released_dictation_version,
@@ -964,10 +981,15 @@ fn reconcile_builtin_packs(packs: &mut Vec<StylePack>) -> bool {
     };
     let mut changed = false;
     for builtin in builtin_style_packs() {
-        let indices: Vec<usize> = packs.iter().enumerate()
-            .filter(|(_, pack)| pack.id == builtin.id
-                || builtin.id == BUILTIN_INTENT_ID && is_known_intent_release(pack))
-            .map(|(index, _)| index).collect();
+        let indices: Vec<usize> = packs
+            .iter()
+            .enumerate()
+            .filter(|(_, pack)| {
+                pack.id == builtin.id
+                    || builtin.id == BUILTIN_INTENT_ID && is_known_intent_release(pack)
+            })
+            .map(|(index, _)| index)
+            .collect();
         if !indices.is_empty() {
             for index in indices {
                 let local = &mut packs[index];
@@ -975,7 +997,8 @@ fn reconcile_builtin_packs(packs: &mut Vec<StylePack>) -> bool {
                 let released = if intent {
                     is_known_intent_release(local)
                 } else {
-                    local.kind == StylePackKind::Builtin && released_dictation_version(local).is_some()
+                    local.kind == StylePackKind::Builtin
+                        && released_dictation_version(local).is_some()
                 };
                 let before_kind = local.kind;
                 normalize_synced_builtin_pack(local);

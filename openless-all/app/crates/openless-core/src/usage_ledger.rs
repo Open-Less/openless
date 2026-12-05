@@ -415,19 +415,32 @@ impl UsageLedger {
         if self.generation.load(Ordering::Acquire) != expected_generation {
             return Ok(false);
         }
-        if state.is_none() { return Err(persistence_error("service usage needs reload")); }
+        if state.is_none() {
+            return Err(persistence_error("service usage needs reload"));
+        }
         let records: Vec<_> = records.into_iter().collect();
-        let result = self.doc.store(|tx| crate::store::usage_rows::merge_retained(tx, &records));
+        let result = self
+            .doc
+            .store(|tx| crate::store::usage_rows::merge_retained(tx, &records));
         if let Err(error) = &result {
-            if error.code == crate::BackendErrorCode::OutcomeUnknown { *state = None; }
+            if error.code == crate::BackendErrorCode::OutcomeUnknown {
+                *state = None;
+            }
         }
         result
     }
 
     pub fn list(&self) -> Result<Vec<UsageRecord>, BackendError> {
-        let mut state = self.records.lock().map_err(|_| persistence_error("lock service usage"))?;
-        if state.is_none() { return Err(persistence_error("service usage needs reload")); }
-        let mut records = self.doc.load_rows(&[], crate::store::usage_rows::load_all)?;
+        let mut state = self
+            .records
+            .lock()
+            .map_err(|_| persistence_error("lock service usage"))?;
+        if state.is_none() {
+            return Err(persistence_error("service usage needs reload"));
+        }
+        let mut records = self
+            .doc
+            .load_rows(&[], crate::store::usage_rows::load_all)?;
         records.sort_unstable_by_key(retention_key);
         *state = Some(records.clone());
         Ok(records)

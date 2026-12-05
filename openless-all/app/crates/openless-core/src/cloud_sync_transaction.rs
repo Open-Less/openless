@@ -64,7 +64,10 @@ impl RestoreTransaction {
         self.commit_with(|| Ok(()))
     }
 
-    pub(crate) fn commit_with(mut self, publish: impl FnOnce() -> Result<(), BackendError>) -> Result<(), BackendError> {
+    pub(crate) fn commit_with(
+        mut self,
+        publish: impl FnOnce() -> Result<(), BackendError>,
+    ) -> Result<(), BackendError> {
         for index in 0..self.files.len() {
             if fs::rename(&self.files[index].replacement, &self.files[index].target).is_err() {
                 let mut restored = true;
@@ -96,12 +99,16 @@ impl RestoreTransaction {
                     Some(backup) => fs::rename(backup, &file.target),
                     None => fs::remove_file(&file.target),
                 };
-                if result.is_err() { restored = false; }
+                if result.is_err() {
+                    restored = false;
+                }
             }
             if !restored {
                 self.preserve_backups = true;
-                return Err(BackendError::new(BackendErrorCode::OutcomeUnknown,
-                    "cloud restore database failed and asset compensation needs recovery"));
+                return Err(BackendError::new(
+                    BackendErrorCode::OutcomeUnknown,
+                    "cloud restore database failed and asset compensation needs recovery",
+                ));
             }
             return Err(error);
         }
@@ -173,6 +180,26 @@ mod tests {
         assert_eq!(fs::read(first).unwrap(), b"old first");
         assert_eq!(fs::read(second).unwrap(), b"old second");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn database_failure_compensates_existing_and_new_assets() {
+        let root = directory();
+        let existing = root.join("existing.png");
+        let new = root.join("new.png");
+        fs::write(&existing, b"original").unwrap();
+        let transaction = RestoreTransaction::prepare(vec![
+            (existing.clone(), b"replacement".to_vec()),
+            (new.clone(), b"new".to_vec()),
+        ])
+        .unwrap();
+        assert!(transaction
+            .commit_with(|| Err(failure("injected database failure")))
+            .is_err());
+        assert_eq!(fs::read(existing).unwrap(), b"original");
+        assert!(!new.exists());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         fs::remove_dir_all(root).unwrap();
     }
 

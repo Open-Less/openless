@@ -8,8 +8,8 @@ use chrono::Utc;
 
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::persistence::persistence_error;
-use crate::store::{DocHandle, Scope};
 use crate::shared_types::LEARNED_VOCAB_NOTE;
+use crate::store::{DocHandle, Scope};
 use crate::types::{DictionaryEntry, VocabPreset, VocabPresetStore};
 
 /// Number of newest manual entries guaranteed ASR hotword seats before hit-count ranking.
@@ -124,18 +124,18 @@ impl DictionaryStore {
             || {
                 let _guard = self.lock_store()?;
                 self.doc.store(|tx| {
-                let entries = crate::store::dictionary_rows::load_all(tx)?;
-                let additions =
-                    unique_phrases(phrases, entries.iter().map(|entry| entry.phrase.as_str()));
-                let count = additions.len();
-                if count > 0 {
-                    let added: Vec<DictionaryEntry> = additions
-                        .into_iter()
-                        .map(|phrase| new_entry(phrase, None))
-                        .collect();
-                    crate::store::dictionary_rows::insert_front(tx, &added)?;
-                }
-                Ok(count)
+                    let entries = crate::store::dictionary_rows::load_all(tx)?;
+                    let additions =
+                        unique_phrases(phrases, entries.iter().map(|entry| entry.phrase.as_str()));
+                    let count = additions.len();
+                    if count > 0 {
+                        let added: Vec<DictionaryEntry> = additions
+                            .into_iter()
+                            .map(|phrase| new_entry(phrase, None))
+                            .collect();
+                        crate::store::dictionary_rows::insert_front(tx, &added)?;
+                    }
+                    Ok(count)
                 })
             },
         )
@@ -209,13 +209,13 @@ impl DictionaryStore {
                 }
                 let _guard = self.lock_store()?;
                 self.doc.store(|tx| {
-                let entries = crate::store::dictionary_rows::load_all(tx)?;
-                if entries.iter().any(|entry| entry.phrase == phrase) {
-                    return Ok(None);
-                }
-                let entry = new_entry(phrase, note);
-                crate::store::dictionary_rows::push_back(tx, &entry)?;
-                Ok(Some(entry))
+                    let entries = crate::store::dictionary_rows::load_all(tx)?;
+                    if entries.iter().any(|entry| entry.phrase == phrase) {
+                        return Ok(None);
+                    }
+                    let entry = new_entry(phrase, note);
+                    crate::store::dictionary_rows::push_back(tx, &entry)?;
+                    Ok(Some(entry))
                 })
             },
         )
@@ -241,21 +241,22 @@ impl DictionaryStore {
             || {
                 let _guard = self.lock_store()?;
                 self.doc.store(|tx| {
-                let mut entries = crate::store::dictionary_rows::load_all(tx)?;
-                let entry = entries
-                    .iter_mut()
-                    .find(|entry| entry.id == id)
-                    .ok_or_else(|| {
-                        BackendError::new(
-                            BackendErrorCode::InvalidArgument,
-                            "dictionary entry not found",
-                        )
-                    })?;
-                if entry.enabled != enabled {
-                    entry.enabled = enabled;
-                    crate::store::dictionary_rows::update(tx, entry)?;
-                }
-                Ok(())
+                    let mut entries = crate::store::dictionary_rows::load_all(tx)?;
+                    let entry =
+                        entries
+                            .iter_mut()
+                            .find(|entry| entry.id == id)
+                            .ok_or_else(|| {
+                                BackendError::new(
+                                    BackendErrorCode::InvalidArgument,
+                                    "dictionary entry not found",
+                                )
+                            })?;
+                    if entry.enabled != enabled {
+                        entry.enabled = enabled;
+                        crate::store::dictionary_rows::update(tx, entry)?;
+                    }
+                    Ok(())
                 })
             },
         )
@@ -275,30 +276,31 @@ impl DictionaryStore {
                 }
                 let _guard = self.lock_store()?;
                 self.doc.store(|tx| {
-                let mut entries = crate::store::dictionary_rows::load_all(tx)?;
-                if entries
-                    .iter()
-                    .any(|entry| entry.id != id && entry.phrase == phrase)
-                {
-                    return Err(BackendError::new(
-                        BackendErrorCode::InvalidArgument,
-                        "dictionary phrase already exists",
-                    ));
-                }
-                let entry = entries
-                    .iter_mut()
-                    .find(|entry| entry.id == id)
-                    .ok_or_else(|| {
-                        BackendError::new(
+                    let mut entries = crate::store::dictionary_rows::load_all(tx)?;
+                    if entries
+                        .iter()
+                        .any(|entry| entry.id != id && entry.phrase == phrase)
+                    {
+                        return Err(BackendError::new(
                             BackendErrorCode::InvalidArgument,
-                            "dictionary entry not found",
-                        )
-                    })?;
-                if entry.phrase != phrase {
-                    entry.phrase = phrase;
-                    crate::store::dictionary_rows::update(tx, entry)?;
-                }
-                Ok(())
+                            "dictionary phrase already exists",
+                        ));
+                    }
+                    let entry =
+                        entries
+                            .iter_mut()
+                            .find(|entry| entry.id == id)
+                            .ok_or_else(|| {
+                                BackendError::new(
+                                    BackendErrorCode::InvalidArgument,
+                                    "dictionary entry not found",
+                                )
+                            })?;
+                    if entry.phrase != phrase {
+                        entry.phrase = phrase;
+                        crate::store::dictionary_rows::update(tx, entry)?;
+                    }
+                    Ok(())
                 })
             },
         )
@@ -315,23 +317,23 @@ impl DictionaryStore {
                 }
                 let _guard = self.lock_store()?;
                 self.doc.store(|tx| {
-                let mut entries = crate::store::dictionary_rows::load_all(tx)?;
-                let haystack = text.to_lowercase();
-                let mut total = 0_u64;
-                let mut touched = Vec::new();
-                for entry in entries.iter_mut().filter(|entry| entry.enabled) {
-                    let needle = entry.phrase.trim().to_lowercase();
-                    let count = count_occurrences(&haystack, &needle);
-                    if count > 0 {
-                        entry.hits = entry.hits.saturating_add(count);
-                        total = total.saturating_add(count);
-                        touched.push(entry.clone());
+                    let mut entries = crate::store::dictionary_rows::load_all(tx)?;
+                    let haystack = text.to_lowercase();
+                    let mut total = 0_u64;
+                    let mut touched = Vec::new();
+                    for entry in entries.iter_mut().filter(|entry| entry.enabled) {
+                        let needle = entry.phrase.trim().to_lowercase();
+                        let count = count_occurrences(&haystack, &needle);
+                        if count > 0 {
+                            entry.hits = entry.hits.saturating_add(count);
+                            total = total.saturating_add(count);
+                            touched.push(entry.clone());
+                        }
                     }
-                }
-                for entry in &touched {
-                    crate::store::dictionary_rows::update(tx, entry)?;
-                }
-                Ok(total)
+                    for entry in &touched {
+                        crate::store::dictionary_rows::update(tx, entry)?;
+                    }
+                    Ok(total)
                 })
             },
         )
@@ -383,10 +385,7 @@ const ACTIVE_GROUP_FILE: &str = "active-vocab-group.json";
 static PRESET_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 fn presets_doc(data_dir: &Path) -> DocHandle {
-    DocHandle::open(
-        &Scope::data_dir(data_dir.to_path_buf()),
-        VOCAB_PRESETS_FILE,
-    )
+    DocHandle::open(&Scope::data_dir(data_dir.to_path_buf()), VOCAB_PRESETS_FILE)
 }
 
 fn active_group_doc(data_dir: &Path) -> DocHandle {
@@ -415,8 +414,8 @@ pub(crate) fn set_active_vocab_group(
             return Err(group_missing());
         }
     }
-    let json =
-        serde_json::to_string(&id).map_err(|_| persistence_error("encode active vocabulary group"))?;
+    let json = serde_json::to_string(&id)
+        .map_err(|_| persistence_error("encode active vocabulary group"))?;
     active_group_doc(data_dir).write_document_text(&json)
 }
 
@@ -567,12 +566,31 @@ fn mutate_vocab_presets<T>(
             let _guard = PRESET_WRITE_LOCK
                 .lock()
                 .map_err(|_| persistence_error("lock vocabulary presets"))?;
-            let mut store = doc.load_object()?;
-            let (result, changed) = mutate(&mut store)?;
-            if changed {
-                doc.write_object(&store)?;
-            }
-            Ok(result)
+            doc.update_document(|previous| {
+                let mut store: VocabPresetStore = match previous.filter(|text| !text.is_empty()) {
+                    Some(text) => {
+                        let raw: serde_json::Value = serde_json::from_str(text)
+                            .map_err(|_| persistence_error("decode vocabulary presets"))?;
+                        let store = serde_json::from_value(raw.clone())
+                            .map_err(|_| persistence_error("decode vocabulary presets"))?;
+                        crate::persistence::ensure_lossless_value(
+                            &raw,
+                            &serde_json::to_value(&store)
+                                .map_err(|_| persistence_error("encode vocabulary presets"))?,
+                            &[],
+                        )?;
+                        store
+                    }
+                    None => VocabPresetStore::default(),
+                };
+                let (result, changed) = mutate(&mut store)?;
+                let payload = match previous {
+                    Some(previous) if !changed => previous.to_string(),
+                    _ => serde_json::to_string_pretty(&store)
+                        .map_err(|_| persistence_error("encode vocabulary presets"))?,
+                };
+                Ok((payload, result))
+            })
         },
     )
 }
@@ -596,7 +614,8 @@ mod tests {
     use crate::types::VocabPreset;
 
     fn temp_group_dir() -> PathBuf {
-        let path = std::env::temp_dir().join(format!("openless-vocab-groups-{}", uuid::Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("openless-vocab-groups-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
         path
     }

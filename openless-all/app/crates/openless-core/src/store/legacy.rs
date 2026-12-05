@@ -130,7 +130,40 @@ pub(crate) fn migrate(
     if path.as_os_str().is_empty() {
         return Ok(Outcome::Absent);
     }
-    if ledger_lookup(db, name)?.is_some() {
+    if let Some(digest) = ledger_lookup(db, name)? {
+        if path.exists() && sha256(&read_limited(path)?) != digest {
+            return Err(persistence_error(
+                "legacy source changed after import; preserve both copies",
+            ));
+        }
+        let backup = backup_path(path);
+        if backup.exists() && sha256(&read_limited(&backup)?) != digest {
+            return Err(persistence_error("migrated backup hash mismatch"));
+        }
+        if rows::is_row_document(name) {
+            // v1 retained only typed rows. Rehydrate the original source from
+            // hash-verified evidence without replacing any newer SQL values.
+            let source = if backup.exists() { &backup } else { path };
+            if source.exists() {
+                let bytes = read_limited(source)?;
+                let prepared = rows::prepare(name, &bytes)?;
+                super::automatic_mutation(|| {
+                    db.write(|tx| {
+                        let exists: bool = tx
+                            .query_row(
+                                "SELECT EXISTS(SELECT 1 FROM source_document WHERE name=?1)",
+                                [name],
+                                |row| row.get(0),
+                            )
+                            .map_err(|_| persistence_error("check original source"))?;
+                        if !exists {
+                            super::source::record(tx, name, &bytes, &prepared.expected())?;
+                        }
+                        Ok(())
+                    })
+                })?;
+            }
+        }
         // The database is authoritative from here on. While a restore journal is
         // pending, leave any stale copy in place and retire it on the next start.
         if !crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(path) {
@@ -139,7 +172,7 @@ pub(crate) fn migrate(
         return Ok(Outcome::AlreadyMigrated);
     }
     let backup = backup_path(path);
-    let recovered = data_dir.join(".store-corruption-recovered").exists();
+    let recovered = super::recovery::recovered(db.path());
     let backup_source = !path.exists() && recovered && backup.exists();
     if !path.exists() && !backup_source {
         // `*.migrated.bak` left behind while the ledger has no record means the
@@ -158,7 +191,7 @@ pub(crate) fn migrate(
     if crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(path) {
         return Ok(Outcome::Deferred);
     }
-    if backup.exists() && !recovered {
+    if backup.exists() && !backup_source {
         // Both the live file and the backup exist while the ledger is empty: a
         // stale writer recreated the file. Never import twice.
         return Err(BackendError::new(
@@ -178,6 +211,7 @@ pub(crate) fn migrate(
     let digest = sha256(&bytes);
     let prepared = match rows::prepare(name, &bytes) {
         Ok(prepared) => prepared,
+        Err(error) if backup_source => return Err(error),
         Err(error) => return Ok(Outcome::Unsupported(error)),
     };
     let expected = prepared.expected();
@@ -209,7 +243,7 @@ pub(crate) fn migrate(
     });
     if let Err(error) = import {
         // The transaction rolled back: nothing was written.
-        if rows::is_unsupported(&error) {
+        if rows::is_unsupported(&error) && !backup_source {
             return Ok(Outcome::Unsupported(error));
         }
         return Err(error);
@@ -225,7 +259,9 @@ pub(crate) fn migrate(
         }
         Ok(())
     })?;
-    if !backup_source { finish_rename(path, data_dir)?; }
+    if !backup_source {
+        finish_rename(path, data_dir)?;
+    }
     log::info!("[store] migrated {} into the SQLite store", name);
     Ok(Outcome::Migrated)
 }

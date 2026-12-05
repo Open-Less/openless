@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::config::{Clock, SystemClock};
 use crate::dictation_references::{self, Reference, ReferenceKind};
@@ -15,7 +15,9 @@ use crate::types::{DictationSession, HistoryReference, HistoryReferenceKind, His
 
 pub const HISTORY_CAP: usize = 200;
 const HISTORY_MATERIALS_DIR: &str = "history-materials";
-const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp", "heic"];
+const IMAGE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp", "heic",
+];
 
 pub fn history_materials_root(data_dir: &Path) -> PathBuf {
     data_dir.join(HISTORY_MATERIALS_DIR)
@@ -107,7 +109,9 @@ fn archive_image_file(
     source: &Path,
 ) -> Option<String> {
     let meta = fs::symlink_metadata(source).ok()?;
-    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > dictation_references::MAX_BYTES
+    if !meta.is_file()
+        || meta.file_type().is_symlink()
+        || meta.len() > dictation_references::MAX_BYTES
     {
         return None;
     }
@@ -226,7 +230,12 @@ pub struct HistoryStore {
     lock: Mutex<()>,
     recording_io: Mutex<HashMap<crate::SessionId, Weak<Mutex<()>>>>,
     #[cfg(test)]
-    write_pause: Mutex<Option<(tokio::sync::oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    write_pause: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            std::sync::mpsc::Receiver<()>,
+        )>,
+    >,
     learning_revision: AtomicU64,
     /// Clock used for retention pruning and recent-window checks.
     clock: Mutex<Arc<dyn Clock>>,
@@ -333,22 +342,22 @@ impl HistoryStore {
             || {
                 let _guard = self.lock_store()?;
                 let (before_ids, kept) = self.write_locked(|tx| {
-                let mut meta = crate::store::history_rows::load_meta(tx)?;
-                let before_ids: Vec<String> = meta.iter().map(|row| row.id.clone()).collect();
-                let ask = session.source == HistorySource::Qa;
-                meta.insert(0, crate::store::history_rows::Meta::from_session(&session));
-                if ask {
-                    retain_ask_history(&mut meta, retention_days, max_entries, self.now_utc());
-                } else {
-                    retain_with_policy(&mut meta, retention_days, max_entries, self.now_utc());
-                }
-                let kept: Vec<String> = meta.iter().map(|row| row.id.clone()).collect();
-                let removed: Vec<String> = before_ids
-                    .iter()
-                    .filter(|id| !kept.iter().any(|kept_id| kept_id == *id))
-                    .cloned()
-                    .collect();
-                let keep_new = kept.iter().any(|id| id == &session.id);
+                    let mut meta = crate::store::history_rows::load_meta(tx)?;
+                    let before_ids: Vec<String> = meta.iter().map(|row| row.id.clone()).collect();
+                    let ask = session.source == HistorySource::Qa;
+                    meta.insert(0, crate::store::history_rows::Meta::from_session(&session));
+                    if ask {
+                        retain_ask_history(&mut meta, retention_days, max_entries, self.now_utc());
+                    } else {
+                        retain_with_policy(&mut meta, retention_days, max_entries, self.now_utc());
+                    }
+                    let kept: Vec<String> = meta.iter().map(|row| row.id.clone()).collect();
+                    let removed: Vec<String> = before_ids
+                        .iter()
+                        .filter(|id| !kept.iter().any(|kept_id| kept_id == *id))
+                        .cloned()
+                        .collect();
+                    let keep_new = kept.iter().any(|id| id == &session.id);
                     crate::store::history_rows::delete_many(tx, &removed)?;
                     if keep_new {
                         crate::store::history_rows::insert_front(tx, &session)?;
@@ -374,24 +383,24 @@ impl HistoryStore {
             || {
                 let _guard = self.lock_store()?;
                 let (before_ids, kept) = self.write_locked(|tx| {
-                let mut sessions = crate::store::history_rows::load_all(tx)?;
-                let before_ids: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
-                if let Some(existing) = sessions.iter_mut().find(|item| item.id == session.id) {
-                    let mut replacement = session;
-                    if replacement.has_audio_recording.is_none() {
-                        replacement.has_audio_recording = existing.has_audio_recording;
+                    let mut sessions = crate::store::history_rows::load_all(tx)?;
+                    let before_ids: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
+                    if let Some(existing) = sessions.iter_mut().find(|item| item.id == session.id) {
+                        let mut replacement = session;
+                        if replacement.has_audio_recording.is_none() {
+                            replacement.has_audio_recording = existing.has_audio_recording;
+                        }
+                        if replacement.references.is_empty() && !existing.references.is_empty() {
+                            replacement.references = existing.references.clone();
+                        }
+                        *existing = replacement;
+                    } else {
+                        sessions.insert(0, session);
                     }
-                    if replacement.references.is_empty() && !existing.references.is_empty() {
-                        replacement.references = existing.references.clone();
-                    }
-                    *existing = replacement;
-                } else {
-                    sessions.insert(0, session);
-                }
-                retain_with_policy(&mut sessions, retention_days, max_entries, self.now_utc());
-                crate::store::history_rows::apply_retained(tx, &sessions)?;
-                let kept: Vec<String> = sessions.iter().map(|row| row.id.clone()).collect();
-                Ok((before_ids, kept))
+                    retain_with_policy(&mut sessions, retention_days, max_entries, self.now_utc());
+                    crate::store::history_rows::apply_retained(tx, &sessions)?;
+                    let kept: Vec<String> = sessions.iter().map(|row| row.id.clone()).collect();
+                    Ok((before_ids, kept))
                 })?;
                 self.cleanup_pruned_materials(&before_ids, &kept);
                 Ok(())
@@ -411,25 +420,28 @@ impl HistoryStore {
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                self.write_locked(|tx| {
-                let mut rows = crate::store::history_rows::load_all(tx)?;
-                if let Some(row) = rows.iter_mut().find(|row| row.id == entry.id) {
-                    if row.error_code.as_deref() != Some("recording") {
-                        return Ok(false);
+                let (saved, removed) = self.write_locked(|tx| {
+                    let mut removed = Vec::new();
+                    let mut rows = crate::store::history_rows::load_all(tx)?;
+                    if let Some(row) = rows.iter_mut().find(|row| row.id == entry.id) {
+                        if row.error_code.as_deref() != Some("recording") {
+                            return Ok((false, removed));
+                        }
+                        row.raw_transcript = entry.raw_transcript;
+                        row.duration_ms = entry.duration_ms;
+                        crate::store::history_rows::update(tx, row)?;
+                    } else {
+                        let before = rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
+                        rows.insert(0, entry);
+                        retain_with_policy(&mut rows, days, cap, self.now_utc());
+                        crate::store::history_rows::apply_retained(tx, &rows)?;
+                        let kept: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
+                        removed = before.into_iter().filter(|id| !kept.contains(id)).collect();
                     }
-                    row.raw_transcript = entry.raw_transcript;
-                    row.duration_ms = entry.duration_ms;
-                    crate::store::history_rows::update(tx, row)?;
-                } else {
-                    let before = rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
-                    rows.insert(0, entry);
-                    retain_with_policy(&mut rows, days, cap, self.now_utc());
-                    crate::store::history_rows::apply_retained(tx, &rows)?;
-                    let kept: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
-                    self.cleanup_pruned_materials(&before, &kept);
-                }
-                Ok(true)
-                })
+                    Ok((true, removed))
+                })?;
+                self.cleanup_pruned_materials(&removed, &[]);
+                Ok(saved)
             },
         )
     }
@@ -473,8 +485,7 @@ impl HistoryStore {
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let removed = self
-                    .write_locked(|tx| crate::store::history_rows::delete(tx, id))?;
+                let removed = self.write_locked(|tx| crate::store::history_rows::delete(tx, id))?;
                 let _ = removed;
                 if let Some(data_dir) = self.data_dir() {
                     remove_history_materials(data_dir, id);
@@ -495,32 +506,32 @@ impl HistoryStore {
             || {
                 let _guard = self.lock_store()?;
                 let (updated, removed_file) = self.write_locked(|tx| {
-                let mut sessions = crate::store::history_rows::load_all(tx)?;
-                let Some(slot) = sessions.iter_mut().find(|session| session.id == id) else {
-                    return Ok((None, None));
-                };
-                let Some(reference) = slot
-                    .references
-                    .iter_mut()
-                    .find(|reference| reference.sequence == sequence)
-                else {
-                    return Ok((Some(slot.clone()), None));
-                };
-                let removed_file = reference.stored_file.take();
-                let updated = slot.clone();
-                if removed_file.is_some() {
-                    crate::store::history_rows::update(tx, &updated)?;
-                }
-                Ok((Some(updated), removed_file))
+                    let mut sessions = crate::store::history_rows::load_all(tx)?;
+                    let Some(slot) = sessions.iter_mut().find(|session| session.id == id) else {
+                        return Ok((None, None));
+                    };
+                    let Some(reference) = slot
+                        .references
+                        .iter_mut()
+                        .find(|reference| reference.sequence == sequence)
+                    else {
+                        return Ok((Some(slot.clone()), None));
+                    };
+                    let removed_file = reference.stored_file.take();
+                    let updated = slot.clone();
+                    if removed_file.is_some() {
+                        crate::store::history_rows::update(tx, &updated)?;
+                    }
+                    Ok((Some(updated), removed_file))
                 })?;
-                    if let (Some(data_dir), Some(file_name)) = (self.data_dir(), removed_file) {
-                        if let Some(path) = history_material_file_path(data_dir, id, &file_name) {
-                            let _ = fs::remove_file(&path);
-                            if let Some(parent) = path.parent() {
-                                let _ = fs::remove_dir(parent);
-                            }
+                if let (Some(data_dir), Some(file_name)) = (self.data_dir(), removed_file) {
+                    if let Some(path) = history_material_file_path(data_dir, id, &file_name) {
+                        let _ = fs::remove_file(&path);
+                        if let Some(parent) = path.parent() {
+                            let _ = fs::remove_dir(parent);
                         }
                     }
+                }
                 Ok(updated)
             },
         )
@@ -533,7 +544,10 @@ impl HistoryStore {
             || {
                 let _guard = self.lock_store()?;
                 self.write_locked(|tx| {
-                    if !crate::store::history_rows::load_meta(tx)?.iter().any(|row| row.id == updated.id) {
+                    if !crate::store::history_rows::load_meta(tx)?
+                        .iter()
+                        .any(|row| row.id == updated.id)
+                    {
                         return Ok(false);
                     }
                     crate::store::history_rows::update(tx, &updated)?;
@@ -576,19 +590,27 @@ impl HistoryStore {
 
     /// Execute source validation and its sink under the history write lock.
     pub(crate) fn with_learning_source<T>(
-        &self, id: &str, expected: Option<u64>,
+        &self,
+        id: &str,
+        expected: Option<u64>,
         operation: impl FnOnce(&DictationSession, u64) -> Result<T, BackendError>,
     ) -> Result<T, BackendError> {
-        let _guard = self.lock_store().map_err(|_| BackendError::new(
-            BackendErrorCode::Internal, "learningStoreFailed"))?;
+        let _guard = self
+            .lock_store()
+            .map_err(|_| BackendError::new(BackendErrorCode::Internal, "learningStoreFailed"))?;
         let revision = self.learning_revision.load(Ordering::Acquire);
         if expected.is_some_and(|value| value != revision) {
-            return Err(BackendError::new(BackendErrorCode::InvalidArgument, "learningSourceExpired"));
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidArgument,
+                "learningSourceExpired",
+            ));
         }
-        let records = self.read_locked().map_err(|_| BackendError::new(
-            BackendErrorCode::Internal, "learningStoreFailed"))?;
-        let entry = records.iter().find(|entry| entry.id == id).ok_or_else(||
-            BackendError::new(BackendErrorCode::InvalidArgument, "learningSourceExpired"))?;
+        let records = self
+            .read_locked()
+            .map_err(|_| BackendError::new(BackendErrorCode::Internal, "learningStoreFailed"))?;
+        let entry = records.iter().find(|entry| entry.id == id).ok_or_else(|| {
+            BackendError::new(BackendErrorCode::InvalidArgument, "learningSourceExpired")
+        })?;
         operation(entry, revision)
     }
 
@@ -671,14 +693,15 @@ fn retain_with_policy<T: RetentionRow>(
     if retention_days > 0 {
         let cutoff = now - chrono::Duration::days(i64::from(retention_days));
         sessions.retain(|session| {
-            matches!(session.source(), HistorySource::QuickNote | HistorySource::Qa)
-                || matches!(
-                    session.error_code(),
-                    Some("recording" | "selectionProcessing")
-                )
-                || chrono::DateTime::parse_from_rfc3339(session.created_at())
-                    .map(|time| time.with_timezone(&chrono::Utc) >= cutoff)
-                    .unwrap_or(true)
+            matches!(
+                session.source(),
+                HistorySource::QuickNote | HistorySource::Qa
+            ) || matches!(
+                session.error_code(),
+                Some("recording" | "selectionProcessing")
+            ) || chrono::DateTime::parse_from_rfc3339(session.created_at())
+                .map(|time| time.with_timezone(&chrono::Utc) >= cutoff)
+                .unwrap_or(true)
         });
     }
     let cap = max_entries
@@ -686,12 +709,13 @@ fn retain_with_policy<T: RetentionRow>(
         .unwrap_or(HISTORY_CAP);
     let mut ordinary_seen = 0usize;
     sessions.retain(|session| {
-        if matches!(session.source(), HistorySource::QuickNote | HistorySource::Qa)
-            || matches!(
-                session.error_code(),
-                Some("recording" | "selectionProcessing")
-            )
-        {
+        if matches!(
+            session.source(),
+            HistorySource::QuickNote | HistorySource::Qa
+        ) || matches!(
+            session.error_code(),
+            Some("recording" | "selectionProcessing")
+        ) {
             true
         } else {
             ordinary_seen += 1;
@@ -702,15 +726,24 @@ fn retain_with_policy<T: RetentionRow>(
 
 fn retain_ask_history<T: RetentionRow>(
     sessions: &mut Vec<T>,
-    retention_days: u32, max_entries: Option<u32>, now: chrono::DateTime<chrono::Utc>,
+    retention_days: u32,
+    max_entries: Option<u32>,
+    now: chrono::DateTime<chrono::Utc>,
 ) {
-    let cutoff = (retention_days > 0).then(|| now - chrono::Duration::days(i64::from(retention_days)));
-    let cap = max_entries.map(|count| (count as usize).clamp(5, HISTORY_CAP)).unwrap_or(HISTORY_CAP);
+    let cutoff =
+        (retention_days > 0).then(|| now - chrono::Duration::days(i64::from(retention_days)));
+    let cap = max_entries
+        .map(|count| (count as usize).clamp(5, HISTORY_CAP))
+        .unwrap_or(HISTORY_CAP);
     let mut seen = 0;
     sessions.retain(|session| {
-        if session.source() != HistorySource::Qa { return true; }
-        if cutoff.is_some_and(|cutoff| chrono::DateTime::parse_from_rfc3339(session.created_at())
-            .is_ok_and(|time| time.with_timezone(&chrono::Utc) < cutoff)) {
+        if session.source() != HistorySource::Qa {
+            return true;
+        }
+        if cutoff.is_some_and(|cutoff| {
+            chrono::DateTime::parse_from_rfc3339(session.created_at())
+                .is_ok_and(|time| time.with_timezone(&chrono::Utc) < cutoff)
+        }) {
             return false;
         }
         seen += 1;
@@ -783,13 +816,22 @@ mod tests {
     #[test]
     fn legacy_selection_history_keeps_the_full_original_separate_from_the_result() {
         let temp = Temp::new("legacy-selection");
-        let original = format!(" \t{} LEGACY_MIDDLE {}\n ", "字".repeat(9000), "尾".repeat(9000));
+        let original = format!(
+            " \t{} LEGACY_MIDDLE {}\n ",
+            "字".repeat(9000),
+            "尾".repeat(9000)
+        );
         let mut row = session("legacy-selection", chrono::Utc::now().to_rfc3339());
         row.source = HistorySource::SelectionPolish;
         row.raw_transcript = original.clone();
         row.final_text = "existing result".into();
         let mut legacy = serde_json::to_value(&row).unwrap();
-        for field in ["asrTranscript", "polishSource", "pipelineMode", "hasAudioRecording"] {
+        for field in [
+            "asrTranscript",
+            "polishSource",
+            "pipelineMode",
+            "hasAudioRecording",
+        ] {
             legacy.as_object_mut().unwrap().remove(field);
         }
         temp.write("history.json", &serde_json::to_vec(&vec![legacy]).unwrap());
@@ -984,8 +1026,8 @@ mod tests {
         let text_file = staging.join("copy3.txt");
         std::fs::write(&text_file, b"copied snippet").unwrap();
 
-        let reference = |kind: ReferenceKind, sequence: u32, path: std::path::PathBuf, name: &str| {
-            Reference {
+        let reference =
+            |kind: ReferenceKind, sequence: u32, path: std::path::PathBuf, name: &str| Reference {
                 kind,
                 elapsed_ms: sequence as u64 * 100,
                 sequence,
@@ -997,12 +1039,21 @@ mod tests {
                 inline: None,
                 transcript_chars: Some(4),
                 original_only: false,
-            }
-        };
+            };
         let mut refs = vec![
-            reference(ReferenceKind::ClipboardImage, 1, live_image.clone(), "Copied image 1"),
+            reference(
+                ReferenceKind::ClipboardImage,
+                1,
+                live_image.clone(),
+                "Copied image 1",
+            ),
             reference(ReferenceKind::ClipboardText, 2, text_file, "Copied text 2"),
-            reference(ReferenceKind::ClipboardImage, 3, deleted_image, "Copied image 3"),
+            reference(
+                ReferenceKind::ClipboardImage,
+                3,
+                deleted_image,
+                "Copied image 3",
+            ),
         ];
         refs[1].inline = Some("copied snippet".into());
 
@@ -1013,7 +1064,8 @@ mod tests {
         assert_eq!(archived[0].kind, HistoryReferenceKind::Image);
         assert_eq!(archived[0].image_index, Some(1));
         assert_eq!(archived[0].stored_file.as_deref(), Some("image-1.png"));
-        let stored_path = history_material_file_path(&data_dir, &session_id, "image-1.png").unwrap();
+        let stored_path =
+            history_material_file_path(&data_dir, &session_id, "image-1.png").unwrap();
         assert!(stored_path.is_file());
         assert_eq!(archived[1].kind, HistoryReferenceKind::Text);
         assert_eq!(archived[1].text.as_deref(), Some("copied snippet"));

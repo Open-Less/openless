@@ -284,16 +284,22 @@ pub(crate) mod history {
     }
 
     /// Retention/upsert delta: leave untouched payloads and sequence keys alone.
-    pub(crate) fn apply_retained(conn: &Connection, sessions: &[DictationSession]) -> Result<(), BackendError> {
+    pub(crate) fn apply_retained(
+        conn: &Connection,
+        sessions: &[DictationSession],
+    ) -> Result<(), BackendError> {
         let existing = load_all(conn)?;
-        let removed = existing.iter().filter(|row| !sessions.iter().any(|next| next.id == row.id))
-            .map(|row| row.id.clone()).collect::<Vec<_>>();
+        let removed = existing
+            .iter()
+            .filter(|row| !sessions.iter().any(|next| next.id == row.id))
+            .map(|row| row.id.clone())
+            .collect::<Vec<_>>();
         delete_many(conn, &removed)?;
         for session in sessions.iter().rev() {
             match existing.iter().find(|row| row.id == session.id) {
                 Some(previous) if encode(previous)? != encode(session)? => update(conn, session)?,
                 None => insert_front(conn, session)?,
-                _ => {},
+                _ => {}
             }
         }
         Ok(())
@@ -589,10 +595,39 @@ pub(crate) mod usage {
     pub(crate) const MAX_BYTES: usize = 8 * 1024 * 1024;
 
     #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    #[serde(rename_all = "camelCase")]
     struct UsageDocument {
         version: u32,
-        records: Vec<UsageRecord>,
+        records: Vec<Value>,
+    }
+
+    fn parse_source_record(value: &Value) -> Result<UsageRecord, BackendError> {
+        let mut known = value.clone();
+        if let Some(object) = known.as_object_mut() {
+            object.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "id" | "occurredAtMs"
+                        | "kind"
+                        | "purpose"
+                        | "outcome"
+                        | "provider"
+                        | "service"
+                        | "protocol"
+                        | "inputAccounting"
+                        | "channel"
+                        | "model"
+                        | "audioMs"
+                        | "inputTokens"
+                        | "outputTokens"
+                        | "cachedInputTokens"
+                        | "cacheWriteInputTokens"
+                        | "reasoningTokens"
+                        | "synthesizedCharacters"
+                )
+            });
+        }
+        serde_json::from_value(known).map_err(|_| persistence_error("decode service usage"))
     }
 
     /// Parses the legacy `service-usage.json` document with the same strictness
@@ -606,16 +641,19 @@ pub(crate) mod usage {
         if document.version != 1 || document.records.len() > MAX_RECORDS {
             return Err(persistence_error("invalid service usage"));
         }
-        let mut ids = std::collections::HashSet::new();
-        if document
+        let mut records = document
             .records
+            .iter()
+            .map(parse_source_record)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut ids = std::collections::HashSet::new();
+        if records
             .iter()
             .any(|record| !record.valid() || !ids.insert(record.id))
         {
             return Err(persistence_error("invalid service usage record"));
         }
         validate_lossless(bytes)?;
-        let mut records = document.records;
         records.sort_unstable_by_key(|record| (record.occurred_at_ms, record.id));
         Ok(records)
     }
@@ -628,11 +666,10 @@ pub(crate) mod usage {
             .and_then(Value::as_array)
             .ok_or_else(|| persistence_error("decode service usage"))?;
         for record in records {
-            let parsed: UsageRecord = serde_json::from_value(record.clone())
-                .map_err(|_| persistence_error("decode service usage"))?;
+            let parsed = parse_source_record(record)?;
             let canonical = serde_json::to_value(&parsed)
                 .map_err(|_| persistence_error("encode service usage"))?;
-            ensure_lossless_value(record, &canonical, &[])?;
+            super::super::source::validate_known(record, &canonical, &[])?;
         }
         Ok(())
     }
@@ -688,21 +725,36 @@ pub(crate) mod usage {
 
     /// Merge and retain inside the caller's IMMEDIATE transaction. SQL computes
     /// the exact UTF-8 JSON budget without serializing the retained set.
-    pub(crate) fn merge_retained(conn: &Connection, records: &[UsageRecord]) -> Result<bool, BackendError> {
+    pub(crate) fn merge_retained(
+        conn: &Connection,
+        records: &[UsageRecord],
+    ) -> Result<bool, BackendError> {
         use rusqlite::OptionalExtension;
         let mut added = Vec::new();
         for record in records {
-            if !record.valid() { return Err(persistence_error("invalid service usage record")); }
-            let previous: Option<String> = conn.query_row("SELECT payload FROM usage_record WHERE id=?1", [record.id.to_string()], |row| row.get(0))
-                .optional().map_err(|_| persistence_error("read service usage record"))?;
+            if !record.valid() {
+                return Err(persistence_error("invalid service usage record"));
+            }
+            let previous: Option<String> = conn
+                .query_row(
+                    "SELECT payload FROM usage_record WHERE id=?1",
+                    [record.id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|_| persistence_error("read service usage record"))?;
             if let Some(previous) = previous {
-                if decode::<UsageRecord>(&previous, &[])? != *record { return Err(persistence_error("conflicting service usage record")); }
+                if decode::<UsageRecord>(&previous, &[])? != *record {
+                    return Err(persistence_error("conflicting service usage record"));
+                }
             } else {
                 insert(conn, record)?;
                 added.push(record.id.to_string());
             }
         }
-        if added.is_empty() { return Ok(false); }
+        if added.is_empty() {
+            return Ok(false);
+        }
         conn.execute(
             "DELETE FROM usage_record WHERE id IN (
                 SELECT id FROM (
@@ -714,9 +766,16 @@ pub(crate) mod usage {
             )", rusqlite::params![MAX_RECORDS as i64, br#"{"version":1,"records":[]}"#.len() as i64, MAX_BYTES as i64])
             .map_err(|_| persistence_error("retain service usage"))?;
         for id in added {
-            let retained: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM usage_record WHERE id=?1)", [id], |row| row.get(0))
+            let retained: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM usage_record WHERE id=?1)",
+                    [id],
+                    |row| row.get(0),
+                )
                 .map_err(|_| persistence_error("read retained service usage"))?;
-            if retained { return Ok(true); }
+            if retained {
+                return Ok(true);
+            }
         }
         Ok(false)
     }
@@ -936,7 +995,7 @@ pub(crate) mod activity {
     ) -> Result<(), BackendError> {
         conn.execute(
             "INSERT INTO activity_app_count(apps_file, date, app, count) VALUES(?1, ?2, ?3, 1)
-             ON CONFLICT(apps_file, date, app) DO UPDATE SET count = count + 1",
+             ON CONFLICT(apps_file, date, app) DO UPDATE SET count = MIN(count + 1, 4294967295)",
             rusqlite::params![apps_file, date, app],
         )
         .map_err(|_| persistence_error("write application activity"))?;
@@ -967,6 +1026,13 @@ pub(crate) fn prepare(name: &str, bytes: &[u8]) -> Result<Prepared, BackendError
         "style-packs.json" => Ok(Prepared::StylePacks(parse_rows(bytes, &[])?)),
         "service-usage.json" => Ok(Prepared::Usage(usage::parse_legacy(bytes)?)),
         "activity.json" => Ok(Prepared::Activity(parse_activity(bytes)?)),
+        "expression-profile.json" => {
+            crate::expression_observation::decode_profile(bytes)?;
+            Ok(Prepared::Document(
+                String::from_utf8(bytes.to_vec())
+                    .map_err(|_| persistence_error("decode expression profile"))?,
+            ))
+        }
         _ if is_activity_apps_file(name) => Ok(Prepared::ActivityApps(parse_apps(bytes)?)),
         _ => Ok(Prepared::Document(
             String::from_utf8(bytes.to_vec())
@@ -982,15 +1048,15 @@ fn parse_rows<T: DeserializeOwned + Serialize>(
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
-    let raw: Vec<Value> =
+    let raw: Vec<Box<serde_json::value::RawValue>> =
         serde_json::from_slice(bytes).map_err(|_| persistence_error("decode sync rows"))?;
     raw.into_iter()
         .map(|value| {
-            let row: T = serde_json::from_value(value.clone())
+            let row: T = serde_json::from_str(value.get())
                 .map_err(|_| persistence_error("decode sync row"))?;
             let canonical =
                 serde_json::to_value(&row).map_err(|_| persistence_error("encode sync row"))?;
-            super::source::validate_known(&value, &canonical, aliases)?;
+            super::source::validate_raw(&value, &canonical, aliases)?;
             Ok(row)
         })
         .collect()
@@ -1091,12 +1157,22 @@ pub(crate) fn load_value(conn: &Connection, name: &str) -> Result<Value, Backend
 }
 
 pub(super) fn is_row_document(name: &str) -> bool {
-    matches!(name, "history.json" | "dictionary.json" | "correction-rules.json" | "style-packs.json" | "service-usage.json" | "activity.json") || is_activity_apps_file(name)
+    matches!(
+        name,
+        "history.json"
+            | "dictionary.json"
+            | "correction-rules.json"
+            | "style-packs.json"
+            | "service-usage.json"
+            | "activity.json"
+    ) || is_activity_apps_file(name)
 }
 
 pub(super) fn export_bytes(conn: &Connection, name: &str) -> Result<Vec<u8>, BackendError> {
     let current = load_value(conn, name)?;
-    if let Some(bytes) = super::source::bytes(conn, name, &current)? { return Ok(bytes); }
+    if let Some(bytes) = super::source::bytes(conn, name, &current)? {
+        return Ok(bytes);
+    }
     serde_json::to_vec(&current).map_err(|_| persistence_error("encode store document"))
 }
 

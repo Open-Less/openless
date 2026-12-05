@@ -1,94 +1,133 @@
-# PR 2 — SQLite storage work in progress
+# Core SQLite storage
 
 Branch: `feat/core-sqlite-storage`, based on `refactor/core-platform-decouple-final`.
-This is **not yet a release-ready implementation of the approved design**.
-Passing the existing tests does not establish the missing guarantees below.
+Production data-directory constructors share `openless.sqlite3`; standalone
+arbitrary-path constructors use a neighbouring scoped SQLite database. Do not
+mix those constructors for one logical document.
 
-## Implemented
+## Persistence and source fidelity
 
-- `rusqlite 0.37` with bundled SQLite; workspace C compilation flags and OHOS
-  toolchain-change cleanup for `libsqlite3-sys`.
-- Data-directory database `openless.sqlite3`, WAL (DELETE fallback when SQLite
-  reports a different file-backed mode), synchronous FULL, 5 s busy timeout,
-  foreign keys, 400-page auto checkpoint and a 2 MiB page cache.
-- `PRAGMA user_version`, schema migration audit table, forward-only v1 schema;
-  newer schemas are refused. Private database permissions precede WAL creation.
-- Row tables for history, dictionary, corrections, style-pack metadata, usage
-  and activity; document payloads for preferences, presets, routing and profiles.
-  Preferences preserve unknown keys through existing repository semantics.
-- Lazy per-document import with a cross-process migration lock, SHA-256 ledger,
-  read-back **inside the importing transaction**, and legacy `.migrated.bak`
-  evidence. Failure rolls back both rows and ledger. Duplicate IDs are rejected
-  by the read-back comparison rather than silently collapsing records.
-- Repository integration with virtual JSON paths for the existing sync gate.
-  Row-backed writes notify the gate and contribute to `local_modified_at`.
-  E2EE journals and binary assets stay in the filesystem.
-- Offline `store::revert_data_dir(data_dir, force)`: lifetime shared file leases
-  prevent rollback with live connections; rollback obtains an exclusive lease.
-  A sticky write marker, not wall-clock ordering, guards against silently
-  discarding newer data. A VACUUM snapshot and the original database are kept;
-  legacy files are restored by copying, never consuming `.migrated.bak` files.
-  A durable pending marker blocks ordinary startup during rollback; re-running
-  the function resumes publication after interruption. Call this only with all
-  repositories closed, and subsequently run a legacy build against the JSON.
-- Existing repository / sync / host tests adapted to query the database instead
-  of assuming that saving creates a JSON file. Migration/revert safety tests are
-  in `src/store/safety_tests.rs`.
+- Bundled `rusqlite 0.37`; WAL (DELETE fallback), synchronous FULL, 5-second
+  `busy_timeout`, foreign keys, 400-page checkpoint and a 2 MiB page cache.
+  Private database permissions are applied before WAL creation.
+- Forward-only schema migrations run under `BEGIN IMMEDIATE`, including the
+  version read. Newer schemas are refused, not quarantined or downgraded.
+- Schema v2 adds `source_document`: the original UTF-8 JSON bytes and the typed
+  baseline are stored in the same transaction as imported rows and the SHA-256
+  migration ledger. SQL columns/row payloads are typed projections, **not** a
+  substitute for the original source.
+- Row-document payload export (`DocHandle::document_bytes`, file payload helpers
+  and `debug_document_bytes`) returns the original bytes when unchanged. After
+  edits, it patches the typed delta into the raw source: unknown keys, nested
+  values, aliases and omitted defaults survive. Untouched values use `RawValue`,
+  preserving numeric precision and escape spellings without changing the JSON
+  parser/security policy used by encrypted sync. Changed documents need not
+  retain their original whitespace or object-key order.
+- Activity's compact count-only representation and unknown day fields are
+  retained alongside derived integer tables. Generic document payloads retain
+  their original text. Expression profiles undergo owner-specific version,
+  size, evidence-count and evidence validation before a ledger can commit.
+- Existing v1 installations recover source fidelity from hash-verified
+  `.migrated.bak` evidence without overwriting newer SQL values. If that evidence
+  has been removed, original spelling cannot be reconstructed from v1 typed rows.
+- Lazy import uses a cross-process migration lock and transactional read-back.
+  Duplicate IDs roll back rows and ledger together. Interrupted imports verify
+  source/backup hashes before retiring files; backups are never consumed.
 
-Standalone arbitrary-path constructors currently use a neighbouring scoped
-SQLite database; production data-directory constructors share `openless.sqlite3`.
-Hosts must not mix the two constructors for one logical document.
+## Cross-process read/modify/write
 
-## Not yet implemented / release blockers
+- History retention, upsert, checkpoint, reference edits and existence-checked
+  updates read and mutate under the same SQLite `BEGIN IMMEDIATE` transaction.
+  Upsert/retention applies row deltas rather than replacing the entire history.
+  Material cleanup happens only after successful SQL commit.
+- Dictionary deduplication, hit increments and edits, correction toggles,
+  preference updates, vocabulary-preset mutations, routing updates, expression
+  observations and activity increments likewise read inside their write
+  transaction. Relevant usage/activity/style reads refresh persisted values.
+- Style edits and startup normalisation compare their expected snapshot inside
+  the write transaction. A competing edit causes a retryable-by-the-caller
+  failure, never silent last-writer-wins replacement of stale state.
+- Usage union/conflict detection and retention run in one SQL transaction.
+  Window functions enforce count and exact UTF-8 payload-byte budgets without
+  serializing the retained document to calculate its size.
+- Subprocess tests contend on the same database, assert the 5000 ms timeout,
+  verify lock waiting and timeout exhaustion, and check that both processes'
+  increments survive. Lock contention must not quarantine a healthy database.
 
-1. **Cross-process read-modify-write isolation**: `BEGIN IMMEDIATE` protects SQL
-   writes, but several repositories still read outside that transaction, some
-   with process-local caches. Two writers can overwrite one another. History
-   upsert/checkpoint/reference updates still replace all rows in some paths.
-   Usage retention still serializes the retained set in memory to calculate its
-   byte budget. Move these operations and retention decisions into one SQL
-   transaction before claiming the intended P0 concurrency/performance benefit.
-2. **Canonical source preservation**: typed row imports serialize normalized
-   records. Backups retain the original bytes, but row payloads do not retain
-   exact alias spellings, whitespace or omitted default fields as required by
-   the design. Activity has derived integer tables rather than an authoritative
-   raw payload. Generic document migration also needs owner-specific validation
-   (in particular expression profile limits) before committing the ledger.
-3. **Legacy cloud restore atomicity**: `cloud_sync.rs` now calls repositories,
-   but its structured replacements are separate SQL transactions and the asset
-   transaction commits first. Convert the entire structured replacement into
-   one DB transaction, with appropriate asset compensation and generation
-   handling, before claiming atomic legacy restore.
-4. **Corrupt database escape/recovery**: integrity-check, database quarantine,
-   backup-based JSON fallback, and the strictly read-only
-   `OPENLESS_STORE_BACKEND=json` escape path are still missing. Startup should
-   not silently fall back to empty in-memory style/activity repositories when
-   the database or migration has failed.
-5. **Lifecycle / migration edges**: lazy import and post-commit rename need
-   process-kill fault tests and backup-hash verification on interrupted imports.
-   Rollback needs subprocess fault tests for each publish/archive boundary and
-   path validation hardened against tampered on-disk plans. There is no legacy
-   JSON write backend in this new build; revert is intended for an older build.
-6. **Portability validation**: only local Linux Rust checks/tests have run. The
-   approved Android/OHOS cross-check and three desktop CI coverage are not yet
-   added/run. Other host lockfiles may need updating for bundled SQLite.
-7. **API cleanup**: raw payload / fault-injection diagnostic functions are public
-   to support integration tests. Narrow their production exposure and consolidate
-   standalone versus data-directory constructor semantics.
+## Legacy cloud restore
 
-## Local validation of this WIP
+The dictionary, correction rules, style packs and preferences are prepared and
+validated before publication, then replaced in **one database transaction**.
+A failed mid-batch write rolls back every structured replacement. Live caches
+are updated only after commit; successful-write notifications follow the SQL
+commit and the enclosing sync mutation owns generation publication.
 
-- `cargo test -p openless-core --locked`: **2157 passed, 12 ignored**, including
-  integration tests and doc tests; exit 0.
-- `cargo clippy --locked -p openless-core --all-targets -- -D warnings`: exit 0.
-- `git diff --check`: exit 0.
-- No push or PR creation. These results do **not** close the release blockers
-  listed above, and are not evidence of five-host compilation or power-loss
-  durability. Existing tests use semantic round trips, not exact source payload
-  byte preservation.
+Icon assets remain filesystem objects. Their previous images are retained while
+the SQL transaction runs; SQL failure compensates both existing and new assets.
+Compensation failure reports `OutcomeUnknown` and preserves recovery backups.
+This is not a claim that filesystem assets and SQLite form a single power-loss
+atomic resource manager; encrypted-sync journals retain their existing role.
+
+## Damaged database recovery and read-only escape
+
+- Startup runs `PRAGMA integrity_check`. Confirmed corruption/invalid headers
+  trigger recovery, while busy, permission and newer-schema failures do not.
+  A zero-length database with migration evidence is treated as truncation rather
+  than silently accepting an empty fresh database.
+- Recovery requires an exclusive lifecycle lease: databases used by live
+  repositories/processes cannot be moved. The damaged main database and all
+  sidecars are isolated in a private `openless.sqlite3.corrupt-<UUID>/` directory.
+- A durable, validated `.recovery-pending` move plan fences startup and resumes
+  an interrupted quarantine before SQLite can create a replacement. Sidecars
+  move before the main file, preventing old WAL from attaching to a rebuilt DB.
+- The replacement lazily reimports available `.migrated.bak` files without
+  consuming them. Invalid backup content fails closed. With no backups, it
+  rebuilds the schema, retaining the damaged evidence and emitting a warning.
+  **SQL-only writes newer than legacy backups may be unrecoverable**; quarantine
+  is evidence preservation, not an assertion that corrupt data can be recovered.
+- `OPENLESS_STORE_BACKEND=json` bypasses disk SQLite entirely and reads original
+  JSON or `.migrated.bak` evidence strictly read-only. Writes, explicit profile
+  resets and SQLite rollback are refused. Preference salvage is memory-only.
+  Set this before starting the process; it is not a live backend-switch API.
+- Fault tests cover damaged headers, truncation, backup-based recovery, safe
+  rebuild, interrupted sidecar quarantine, hash tampering, invalid profiles,
+  newer-schema refusal, mid-batch restore failure and asset compensation.
+
+## Offline rollback
+
+`store::revert_data_dir(data_dir, force)` requires all repositories closed and
+obtains an exclusive lifecycle lease. A sticky write marker guards against
+silently discarding newer data, independent of wall-clock ordering. A VACUUM
+snapshot and the original database are archived; JSON is restored by copying,
+never consuming `.migrated.bak`. A durable pending marker blocks ordinary startup
+until publication is resumed. Subsequently run a legacy JSON build, not this
+SQLite build, against the restored directory.
+
+## Validation and rollout limits
+
+Local acceptance commands (run from `openless-all/app`):
+
+```sh
+cargo test -p openless-core --locked
+cargo clippy -p openless-core --all-targets -- -D warnings
+git diff --check
+```
+
+Local results: **2176 passed, 12 ignored**, including integration/doc tests
+(excluding three additional successful subprocess fixture runs); Clippy exit 0
+with warnings denied; `git diff --check` exit 0. Validation used an isolated
+`CARGO_TARGET_DIR` under `/tmp`, two build jobs, and debug information/incremental
+compilation disabled to avoid the shared mechanical-disk build backlog.
+
+Local checks are not evidence of Android/OHOS cross-compilation, three-desktop CI, or exhaustive
+process-kill/power-loss testing at every rollback/asset publication boundary.
+Those remain rollout validation work. Existing public diagnostic/fault helpers
+and standalone-constructor APIs retain compatibility; further API narrowing is
+separate cleanup.
 
 ## Filesystem exclusions
 
 No migration of `encrypted-sync/`, models, recordings, history-materials,
 style-pack binary assets, rime/IME assets or process-leased dictation references.
-The initial schema is `src/store/migrations/0001_init.sql`.
+The initial schema is `src/store/migrations/0001_init.sql`; raw-source retention
+is `0002_source.sql`.

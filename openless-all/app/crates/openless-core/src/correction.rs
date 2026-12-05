@@ -109,9 +109,8 @@ impl CorrectionRuleStore {
                     created_at: Utc::now().to_rfc3339(),
                     source,
                 };
-                self.doc.store(|tx| {
-                    crate::store::correction_rows::insert_front(tx, &rule)
-                })?;
+                self.doc
+                    .store(|tx| crate::store::correction_rows::insert_front(tx, &rule))?;
                 Ok(rule)
             },
         )
@@ -137,18 +136,18 @@ impl CorrectionRuleStore {
             || {
                 let _guard = self.lock_store()?;
                 self.doc.store(|tx| {
-                let mut rules = crate::store::correction_rows::load_all(tx)?;
-                let rule = rules.iter_mut().find(|rule| rule.id == id).ok_or_else(|| {
-                    BackendError::new(
-                        BackendErrorCode::InvalidArgument,
-                        "correction rule not found",
-                    )
-                })?;
-                if rule.enabled != enabled {
-                    rule.enabled = enabled;
-                    crate::store::correction_rows::update(tx, rule)?;
-                }
-                Ok(())
+                    let mut rules = crate::store::correction_rows::load_all(tx)?;
+                    let rule = rules.iter_mut().find(|rule| rule.id == id).ok_or_else(|| {
+                        BackendError::new(
+                            BackendErrorCode::InvalidArgument,
+                            "correction rule not found",
+                        )
+                    })?;
+                    if rule.enabled != enabled {
+                        rule.enabled = enabled;
+                        crate::store::correction_rows::update(tx, rule)?;
+                    }
+                    Ok(())
                 })
             },
         )

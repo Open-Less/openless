@@ -388,14 +388,37 @@ impl CloudSyncService {
         // A failed SQL write compensates all published assets; live caches change
         // only after both stages succeed.
         let documents = [
-            (_dictionary_path, "dictionary.json", serde_json::to_vec(&dictionary)),
-            (_corrections_path, "correction-rules.json", serde_json::to_vec(&corrections)),
-            (_packs_path, "style-packs.json", serde_json::to_vec(&next_packs)),
-            (_preferences_path, "preferences.json", serde_json::to_vec(&self.repositories.preferences.disk_value(&next_preferences)?)),
-        ].into_iter().map(|(path, name, bytes)| {
-            Ok((path, name, bytes.map_err(|_| invalid_remote())?))
-        }).collect::<Result<Vec<_>, BackendError>>()?;
-        RestoreTransaction::prepare(writes)?.commit_with(|| crate::store::restore_documents(&documents))?;
+            (
+                _dictionary_path,
+                "dictionary.json",
+                serde_json::to_vec(&dictionary),
+            ),
+            (
+                _corrections_path,
+                "correction-rules.json",
+                serde_json::to_vec(&corrections),
+            ),
+            (
+                _packs_path,
+                "style-packs.json",
+                serde_json::to_vec(&next_packs),
+            ),
+            (
+                _preferences_path,
+                "preferences.json",
+                serde_json::to_vec(
+                    &self
+                        .repositories
+                        .preferences
+                        .disk_value(&next_preferences)?,
+                ),
+            ),
+        ]
+        .into_iter()
+        .map(|(path, name, bytes)| Ok((path, name, bytes.map_err(|_| invalid_remote())?)))
+        .collect::<Result<Vec<_>, BackendError>>()?;
+        RestoreTransaction::prepare(writes)?
+            .commit_with(|| crate::store::restore_documents(&documents))?;
         *packs = next_packs;
         *preferences = next_preferences;
         Ok(())
