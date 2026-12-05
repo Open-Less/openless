@@ -356,6 +356,9 @@ impl UsageLedger {
     pub fn reset(path: PathBuf) -> Result<Self, BackendError> {
         let scope = Scope::file(path);
         let doc = DocHandle::open(&scope, "service-usage.json");
+        if doc.is_readonly_json() {
+            return Err(persistence_error("JSON escape backend is read-only"));
+        }
         if doc.is_legacy_fallback() {
             std::fs::write(doc.path(), EMPTY_DOCUMENT)
                 .map_err(|_| persistence_error("reset service usage"))?;

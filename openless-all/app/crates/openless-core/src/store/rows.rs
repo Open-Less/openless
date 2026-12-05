@@ -808,9 +808,23 @@ pub(crate) mod activity {
 
     pub(crate) const RETENTION_DAYS: usize = 731;
 
+    #[cfg(test)]
+    thread_local! {
+        pub(crate) static AFTER_TOTALS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    }
+
     pub(crate) fn load_days(
         conn: &Connection,
     ) -> Result<BTreeMap<String, DayBucket>, BackendError> {
+        if conn.is_autocommit() {
+            let tx = conn
+                .unchecked_transaction()
+                .map_err(|_| persistence_error("begin activity read snapshot"))?;
+            let result = load_days(&tx)?;
+            tx.commit()
+                .map_err(|_| persistence_error("finish activity read snapshot"))?;
+            return Ok(result);
+        }
         let mut days: BTreeMap<String, DayBucket> = BTreeMap::new();
         {
             let mut stmt = conn
@@ -840,6 +854,12 @@ pub(crate) mod activity {
                 );
             }
         }
+        #[cfg(test)]
+        AFTER_TOTALS.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook();
+            }
+        });
         let mut stmt = conn
             .prepare(
                 "SELECT date, source, count, chars, duration_ms FROM activity_source
@@ -1001,7 +1021,7 @@ pub(crate) mod activity {
         .map_err(|_| persistence_error("write application activity"))?;
         conn.execute(
             "DELETE FROM activity_app_count WHERE apps_file = ?1 AND date NOT IN
-                 (SELECT date FROM activity_app_count WHERE apps_file = ?1
+                 (SELECT DISTINCT date FROM activity_app_count WHERE apps_file = ?1
                   ORDER BY date DESC LIMIT ?2)",
             rusqlite::params![apps_file, RETENTION_DAYS as i64],
         )

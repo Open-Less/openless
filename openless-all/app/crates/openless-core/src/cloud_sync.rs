@@ -244,6 +244,7 @@ impl CloudSyncService {
     }
 
     fn capture(&self, ui: CloudSyncUiPreferences) -> Result<CloudSyncPayload, BackendError> {
+        crate::store::require_sync_ready(&self.config.data_dir)?;
         let _settings = self
             .settings_gate
             .lock()

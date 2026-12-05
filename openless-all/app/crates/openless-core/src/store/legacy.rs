@@ -207,7 +207,13 @@ pub(crate) fn migrate(
     if !path.exists() && !backup_source {
         return Ok(Outcome::Absent);
     }
-    let bytes = read_limited(if backup_source { &backup } else { path })?;
+    let bytes = match read_limited(if backup_source { &backup } else { path }) {
+        Ok(bytes) => bytes,
+        Err(error) if !backup_source && rows::is_unsupported(&error) => {
+            return Ok(Outcome::Unsupported(error))
+        }
+        Err(error) => return Err(error),
+    };
     let digest = sha256(&bytes);
     let prepared = match rows::prepare(name, &bytes) {
         Ok(prepared) => prepared,
@@ -266,14 +272,31 @@ pub(crate) fn migrate(
     Ok(Outcome::Migrated)
 }
 
+// Local upgrade limits are independent of cloud transport budgets. Above this
+// bounded import budget the original live document remains readable, read-only.
+pub(super) const LOCAL_MIGRATION_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
 fn read_limited(path: &Path) -> Result<Vec<u8>, BackendError> {
-    let limit = crate::cloud_sync_e2ee_documents::MAX_JSON_BYTES as u64;
+    let limit = LOCAL_MIGRATION_MAX_BYTES;
+    if std::fs::metadata(path)
+        .map_err(|_| persistence_error("inspect legacy store"))?
+        .len()
+        > limit
+    {
+        return Err(BackendError::new(
+            BackendErrorCode::Unsupported,
+            "legacy store exceeds local migration budget; use read-only legacy data",
+        ));
+    }
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
         .map_err(|_| persistence_error("read legacy store"))?;
     if bytes.len() as u64 > limit {
-        return Err(persistence_error("legacy store too large"));
+        return Err(BackendError::new(
+            BackendErrorCode::Unsupported,
+            "legacy store exceeds local migration budget; use read-only legacy data",
+        ));
     }
     Ok(bytes)
 }

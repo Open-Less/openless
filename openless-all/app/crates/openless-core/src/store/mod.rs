@@ -19,11 +19,14 @@
 
 mod legacy;
 mod recovery;
+#[cfg(test)]
+mod review_tests;
 mod rows;
 #[cfg(test)]
 mod safety_tests;
 mod schema;
 mod source;
+mod split_preferences;
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +46,11 @@ use sha2::Digest;
 
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::persistence::persistence_error;
+
+pub use recovery::{
+    accept_recovered_local_data_for_sync, recovery_status, require_sync_ready, RecoveryStatus,
+};
+pub use split_preferences::{resolve_split_preferences, SplitPreferencesChoice};
 
 /// Database file name inside a data directory.
 pub const DB_FILE_NAME: &str = "openless.sqlite3";
@@ -149,6 +157,9 @@ impl Db {
             // Memory-only fallback: never cached, never persisted.
             return Ok(Arc::new(Self::open_connection(PathBuf::new(), false)?));
         }
+        if let Scope::DataDir(directory) = scope {
+            split_preferences::consolidate(directory, None)?;
+        }
         let key = scope.registry_key();
         let mut slots = registry()
             .lock()
@@ -177,6 +188,14 @@ impl Db {
     }
 
     fn open_connection(path: PathBuf, secure_directory: bool) -> Result<Self, BackendError> {
+        Self::open_connection_inner(path, secure_directory, true)
+    }
+
+    fn open_connection_inner(
+        path: PathBuf,
+        secure_directory: bool,
+        acquire_lease: bool,
+    ) -> Result<Self, BackendError> {
         let directory = path.parent().map(Path::to_path_buf).unwrap_or_default();
         if !directory.as_os_str().is_empty() {
             std::fs::create_dir_all(&directory)
@@ -191,7 +210,7 @@ impl Db {
         if !path.as_os_str().is_empty() {
             recovery::resume(&path)?;
         }
-        let lease = if path.as_os_str().is_empty() {
+        let lease = if path.as_os_str().is_empty() || !acquire_lease {
             None
         } else {
             let file = std::fs::OpenOptions::new()

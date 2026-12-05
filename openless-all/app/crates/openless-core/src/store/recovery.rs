@@ -79,7 +79,6 @@ pub(super) fn resume(path: &Path) -> Result<(), BackendError> {
 }
 
 fn finish(path: &Path) -> Result<(), BackendError> {
-    use std::io::Write;
     let pending = sibling(path, ".recovery-pending");
     let directory = path
         .parent()
@@ -121,15 +120,8 @@ fn finish(path: &Path) -> Result<(), BackendError> {
     crate::fs_ops::sync_directory(directory)
         .map_err(|_| persistence_error("flush store recovery"))?;
     let marker = sibling(path, ".recovered");
-    match crate::fs_ops::create_private_file(&marker) {
-        Ok(mut file) => {
-            file.write_all(name.as_bytes())
-                .and_then(|_| file.sync_all())
-                .map_err(|_| persistence_error("flush recovery marker"))?;
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(_) => return Err(persistence_error("record store recovery")),
-    }
+    // Bind approval to this specific recovery, including repeated corruption.
+    crate::persistence::atomic_write(&marker, name.as_bytes())?;
     crate::fs_ops::sync_directory(directory)
         .map_err(|_| persistence_error("flush recovery marker"))?;
     std::fs::remove_file(pending).map_err(|_| persistence_error("complete store quarantine"))?;
@@ -137,6 +129,77 @@ fn finish(path: &Path) -> Result<(), BackendError> {
         .map_err(|_| persistence_error("flush completed quarantine"))?;
     log::error!("[store] quarantined damaged database at {}; rebuilding from available migrated backups (newer SQL-only writes may be lost)", quarantine.display());
     Ok(())
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct RecoveryStatus {
+    pub quarantine: String,
+    pub sync_blocked: bool,
+}
+
+/// Rebuilt data is available for local inspection, but is not authoritative for
+/// cloud publication until explicitly accepted with all repositories closed.
+pub fn recovery_status(directory: &Path) -> Result<Option<RecoveryStatus>, BackendError> {
+    let path = directory.join(super::DB_FILE_NAME);
+    let token = match std::fs::read_to_string(sibling(&path, ".recovered")) {
+        Ok(token) => token,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(persistence_error("read store recovery status")),
+    };
+    let approved = std::fs::read(sibling(&path, ".recovery-approved")).ok();
+    Ok(Some(RecoveryStatus {
+        sync_blocked: approved.as_deref() != Some(token.as_bytes()),
+        quarantine: token,
+    }))
+}
+
+pub fn require_sync_ready(directory: &Path) -> Result<(), BackendError> {
+    if directory
+        .join(format!("{}.recovery-pending", super::DB_FILE_NAME))
+        .exists()
+    {
+        let mut error =
+            persistence_error("store quarantine is incomplete; sync publication is blocked");
+        error.details = Some(serde_json::json!({"recoveryRequired":true}));
+        return Err(error);
+    }
+    if directory.join("preferences.json.sqlite3").exists()
+        || directory
+            .join(".preferences-consolidation-pending")
+            .exists()
+    {
+        return Err(persistence_error(
+            "split preferences require offline consolidation before sync publication",
+        ));
+    }
+    if let Some(status) = recovery_status(directory)?.filter(|status| status.sync_blocked) {
+        let mut error = persistence_error(
+            "store recovery requires explicit data-loss confirmation before sync publication",
+        );
+        error.details =
+            Some(serde_json::json!({"recoveryRequired":true,"quarantine":status.quarantine}));
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Explicitly accepts the currently rebuilt local snapshot for future syncing.
+/// This never runs automatically. Inspect/select recovered data first; otherwise
+/// keep the guard and restore from an independently verified offline backup.
+pub fn accept_recovered_local_data_for_sync(directory: &Path) -> Result<(), BackendError> {
+    let path = directory.join(super::DB_FILE_NAME);
+    if std::env::var_os("OPENLESS_STORE_BACKEND").as_deref() == Some(std::ffi::OsStr::new("json")) {
+        return Err(persistence_error("JSON escape backend is read-only"));
+    }
+    let _lease = exclusive(&path)?;
+    if sibling(&path, ".recovery-pending").exists() {
+        return Err(persistence_error(
+            "finish quarantine before accepting recovered data",
+        ));
+    }
+    let token = std::fs::read(sibling(&path, ".recovered"))
+        .map_err(|_| persistence_error("no recovered snapshot to accept"))?;
+    crate::persistence::atomic_write(&sibling(&path, ".recovery-approved"), &token)
 }
 
 pub(super) fn quarantine(path: &Path) -> Result<bool, BackendError> {

@@ -319,6 +319,21 @@ struct Fixture {
     scope: SyncScope,
     effects: TestEffects,
 }
+#[tokio::test]
+async fn sqlite_recovery_guard_blocks_readonly_and_locked_exports_before_tombstones() {
+    let fixture = Fixture::new();
+    let before = fixture.extensions.values.lock().unwrap().clone();
+    std::fs::write(
+        fixture._temp.0.join("openless.sqlite3.recovered"),
+        "injected-lossy-recovery",
+    )
+    .unwrap();
+    assert!(fixture.store.export_scope(fixture.scope.clone()).await.is_err());
+    let permit = fixture.store.inner.gate.try_exclusive().unwrap();
+    assert!(fixture.store.capture_locked(&fixture.scope, &permit).await.is_err());
+    assert_eq!(*fixture.extensions.values.lock().unwrap(), before);
+}
+
 impl Fixture {
     fn new() -> Self {
         Self::with_profile(crate::PlatformProfile::linux(), "fixture-device", "macos")
@@ -1456,8 +1471,8 @@ fn pending_restore_constructors_never_salvage_or_normalize_original_files() {
     );
     write_document(&styles, b"[]");
     let before = disk_document(&preferences);
-    let _prefs = crate::preferences::PreferencesStore::open(
-        &preferences,
+    let _prefs = crate::preferences::PreferencesStore::at_data_dir_with_profile(
+        &temp.0,
         &crate::PlatformProfile::portable(),
     )
     .unwrap();
@@ -2203,7 +2218,7 @@ fn pending_recovery_salvages_with_the_injected_profile_without_backup_or_disk_wr
         assert!(gate::recovery_pending_for_path(&path));
         let names_before: std::collections::BTreeSet<_> = std::fs::read_dir(&fixture._temp.0)
             .unwrap().map(|entry| entry.unwrap().file_name()).collect();
-        let store = crate::PreferencesStore::open_with_profile(&path, &profile).unwrap();
+        let store = crate::PreferencesStore::at_data_dir_with_profile(&fixture._temp.0, &profile).unwrap();
         assert_eq!(store.get().active_asr_provider, "pending-profile-provider");
         assert_eq!(store.get().hotkey.trigger, profile.hotkeys.default_legacy_trigger);
         assert_eq!(disk_document(&path), bytes);

@@ -411,6 +411,18 @@ fn subprocess_readonly_escape() {
     )
     .unwrap();
     assert!(preferences.update(|p| p.show_capsule = false).is_err());
+    for name in ["service-usage.json", "backup-only-usage.json"] {
+        assert!(crate::usage_ledger::UsageLedger::reset(directory.join(name)).is_err());
+    }
+    assert_eq!(
+        std::fs::read(directory.join("service-usage.json")).unwrap(),
+        b"original usage evidence"
+    );
+    assert!(!directory.join("backup-only-usage.json").exists());
+    assert_eq!(
+        std::fs::read(directory.join("backup-only-usage.json.migrated.bak")).unwrap(),
+        b"backup usage evidence"
+    );
     assert!(!database_path(&directory).exists());
 }
 
@@ -425,6 +437,12 @@ fn json_escape_reads_backups_without_writing_or_opening_sqlite() {
     .unwrap();
     // A malformed preference also must not produce salvage backups in escape mode.
     std::fs::write(dir.0.join("preferences.json"), b"{broken").unwrap();
+    std::fs::write(dir.0.join("service-usage.json"), b"original usage evidence").unwrap();
+    std::fs::write(
+        dir.0.join("backup-only-usage.json.migrated.bak"),
+        b"backup usage evidence",
+    )
+    .unwrap();
     let before = std::fs::read_dir(&dir.0).unwrap().count();
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
