@@ -36,7 +36,7 @@ x11-clipboard = ["dep:x11rb"]
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9"
 keyring = "4.2.0"
-cpal = { version = "0.18.2", default-features = false, features = ["pipewire", "pulseaudio"] }
+cpal = { version = "0.18.2", path = "../../app/vendor/cpal-linux", default-features = false, features = ["pipewire", "pulseaudio"] }
 
 # wlr-layer-shell 胶囊窗口：KWin 6.7+/sway/Hyprland 等合成器直接给
 # 「贴底居中 + 不抢键盘焦点」的 overlay surface；不支持时回退到 X11 叠加层。

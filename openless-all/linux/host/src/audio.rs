@@ -215,7 +215,7 @@ impl AudioRecorder for LinuxCpalRecorder {
                 "early Linux capture is disabled",
             ));
         }
-        Ok(Box::new(LinuxPendingCapture::arm(self.clone(), request)?))
+        Ok(Box::new(LinuxPendingCapture::arm(self.clone(), request, false)?))
     }
 
     fn start(
@@ -303,6 +303,7 @@ impl LinuxPendingCapture {
     fn arm(
         recorder: LinuxCpalRecorder,
         request: openless_core::CaptureStartRequest,
+        passive: bool,
     ) -> Result<Self, BackendError> {
         let device = request
             .microphone_device_name
@@ -334,6 +335,7 @@ impl LinuxPendingCapture {
                     &thread_error,
                     &thread_reference,
                     system_echo,
+                    passive,
                 ) {
                     Ok(streams) => {
                         if startup_tx.send(Ok(())).is_ok() {
@@ -414,6 +416,7 @@ impl MicrophoneMonitor {
                 pre_roll_ms: 0,
                 audio_processing: Default::default(),
             },
+            true,
         )?;
         capture
             .startup
@@ -929,6 +932,7 @@ fn run_audio_thread(args: LinuxAudioThreadArgs) {
         &runtime_error,
         &reference_slot,
         audio_processing.echo_cancellation_enabled,
+        false,
     );
     match result {
         Ok(streams) => {
@@ -954,6 +958,7 @@ fn open_audio_stream(
     runtime_error: &Arc<std::sync::Mutex<Option<BackendError>>>,
     reference_slot: &EchoSlot,
     system_echo: bool,
+    passive: bool,
 ) -> Result<LinuxAudioStreams, BackendError> {
     let mut result = Err(BackendError::new(
         BackendErrorCode::Platform,
@@ -986,6 +991,7 @@ fn open_audio_stream(
             runtime_error,
             reference_slot,
             system_echo,
+            passive,
         ) {
             Ok(stream) => return Ok(stream),
             Err(error) if error.code == BackendErrorCode::PermissionDenied => return Err(error),
@@ -1126,13 +1132,14 @@ pub fn start_reference_capture(
                         None => is_loopback_device_name(&name),
                     }
                 });
-                let Some(device) = device else {
+                let Some(mut device) = device else {
                     last_error = Some(BackendError::new(
                         BackendErrorCode::Platform,
                         format!("{backend}: no speaker loopback source"),
                     ));
                     continue;
                 };
+                set_monitor_passive(&mut device, true);
                 let Ok(config) = device.default_input_config() else {
                     last_error = Some(BackendError::new(
                         BackendErrorCode::Platform,
@@ -1288,10 +1295,12 @@ fn try_start_audio_stream(
     runtime_error: &Arc<std::sync::Mutex<Option<BackendError>>>,
     reference_slot: &Arc<std::sync::Mutex<Option<Arc<openless_core::ReferenceAudioBuffer>>>>,
     echo_cancellation_enabled: bool,
+    passive: bool,
 ) -> Result<LinuxAudioStreams, BackendError> {
-    let device = select_input_device(host, preferred_device_name).map_err(|error| {
+    let mut device = select_input_device(host, preferred_device_name).map_err(|error| {
         BackendError::new(error.code, format!("{backend} backend: {}", error.message))
     })?;
+    set_monitor_passive(&mut device, passive);
     let stream = try_start_microphone_stream(&device, backend, frame_tx, stop, runtime_error)?;
     let reference_stream = if echo_cancellation_enabled && backend != "alsa" {
         match start_reference_stream(host, backend, reference_slot, stop) {
@@ -1394,7 +1403,8 @@ fn start_reference_stream(
 ) -> Result<cpal::Stream, BackendError> {
     use cpal::traits::{DeviceTrait, StreamTrait};
 
-    let device = select_playback_monitor_device(host, backend)?;
+    let mut device = select_playback_monitor_device(host, backend)?;
+    set_monitor_passive(&mut device, true);
     let supported = device.default_input_config().map_err(|error| {
         classify_audio_error("default playback monitor config", error.to_string())
     })?;
@@ -1417,6 +1427,13 @@ fn start_reference_stream(
         .lock()
         .expect("Linux echo reference lock poisoned") = Some(reference);
     Ok(stream)
+}
+
+#[cfg(target_os = "linux")]
+fn set_monitor_passive(device: &mut cpal::Device, passive: bool) {
+    if let cpal::platform::DeviceInner::PipeWire(device) = device.as_inner_mut() {
+        device.set_passive(passive);
+    }
 }
 
 #[cfg(target_os = "linux")]

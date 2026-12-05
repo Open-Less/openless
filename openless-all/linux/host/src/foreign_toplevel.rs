@@ -12,7 +12,7 @@ use wayland_client::{
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
     ext_foreign_toplevel_handle_v1 as handle, ext_foreign_toplevel_list_v1 as list,
 };
-#[derive(Clone, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowIdentity {
     pub identifier: String,
@@ -23,6 +23,22 @@ struct Entry {
     identifier: Option<String>,
     app_id: Option<String>,
     done: bool,
+}
+impl Entry {
+    fn apply(&mut self, event: handle::Event) {
+        match event {
+            handle::Event::Identifier { identifier } => {
+                self.identifier = bounded(identifier);
+                self.done = false;
+            }
+            handle::Event::AppId { app_id } => {
+                self.app_id = bounded(app_id);
+                self.done = false;
+            }
+            handle::Event::Done => self.done = true,
+            _ => {} // Titles deliberately ignored: no focus information here.
+        }
+    }
 }
 #[derive(Default)]
 struct State {
@@ -36,7 +52,7 @@ fn bounded(value: String) -> Option<String> {
         .then_some(value)
 }
 fn collect(entries: impl Iterator<Item = Entry>) -> Vec<WindowIdentity> {
-    entries
+    let mut windows: Vec<_> = entries
         .filter(|entry| entry.done)
         .filter_map(|entry| {
             Some(WindowIdentity {
@@ -44,7 +60,9 @@ fn collect(entries: impl Iterator<Item = Entry>) -> Vec<WindowIdentity> {
                 app_id: entry.app_id?,
             })
         })
-        .collect()
+        .collect();
+    windows.sort_by(|a, b| a.identifier.cmp(&b.identifier));
+    windows
 }
 pub fn inventory() -> Option<Vec<WindowIdentity>> {
     std::env::var_os("WAYLAND_DISPLAY")?;
@@ -118,15 +136,21 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_registry::Event::Global {
-            name,
-            interface,
-            version,
-        } = event
-        {
-            if interface == "ext_foreign_toplevel_list_v1" {
-                state.global = Some((name, version));
+        match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } if interface == "ext_foreign_toplevel_list_v1" => {
+                state.global = Some((name, version))
             }
+            wl_registry::Event::GlobalRemove { name }
+                if state.global.is_some_and(|(bound, _)| bound == name) =>
+            {
+                state.global = None;
+                state.finished = true;
+            }
+            _ => {}
         }
     }
 }
@@ -155,6 +179,8 @@ impl Dispatch<list::ExtForeignToplevelListV1, ()> for State {
             list::Event::Toplevel { toplevel } => {
                 if state.windows.len() < 256 {
                     state.windows.insert(toplevel.id(), Entry::default());
+                } else {
+                    toplevel.destroy();
                 }
             }
             list::Event::Finished => state.finished = true,
@@ -180,23 +206,52 @@ impl Dispatch<handle::ExtForeignToplevelHandleV1, ()> for State {
         let Some(entry) = state.windows.get_mut(&proxy.id()) else {
             return;
         };
-        match event {
-            handle::Event::Identifier { identifier } => {
-                entry.identifier = bounded(identifier);
-                entry.done = false;
-            }
-            handle::Event::AppId { app_id } => {
-                entry.app_id = bounded(app_id);
-                entry.done = false;
-            }
-            handle::Event::Done => entry.done = true,
-            _ => {}
-        } // Titles deliberately ignored.
+        entry.apply(event);
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn batches_require_done_and_invalid_updates_cannot_reuse_old_identity() {
+        let mut entry = Entry::default();
+        entry.apply(handle::Event::Identifier {
+            identifier: "stable-id".into(),
+        });
+        entry.apply(handle::Event::AppId {
+            app_id: "org.editor".into(),
+        });
+        assert!(!entry.done);
+        entry.apply(handle::Event::Done);
+        assert!(entry.done);
+        entry.apply(handle::Event::Title {
+            title: "private title".into(),
+        });
+        assert!(entry.done);
+        entry.apply(handle::Event::AppId {
+            app_id: "invalid\n".into(),
+        });
+        assert!(!entry.done);
+        entry.apply(handle::Event::Done);
+        assert!(collect(std::iter::once(entry)).is_empty());
+    }
+    #[test]
+    fn inventories_have_stable_order_without_inventing_focus() {
+        let entries = ["z", "a"].map(|id| Entry {
+            identifier: Some(id.into()),
+            app_id: Some("org.editor".into()),
+            done: true,
+        });
+        let windows = collect(entries.into_iter());
+        assert_eq!(
+            windows
+                .iter()
+                .map(|w| w.identifier.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "z"]
+        );
+        assert!(collect(std::iter::empty()).is_empty());
+    }
     #[test]
     fn inventory_is_not_focus_and_only_complete_bounded_identities_are_exposed() {
         let entries = vec![

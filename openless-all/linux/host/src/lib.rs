@@ -25,6 +25,8 @@ pub use capability_matrix::matrix as capability_matrix;
 pub mod sandbox_secret;
 mod commit_epoch;
 pub mod foreign_toplevel;
+#[cfg(target_os = "linux")]
+pub mod audio_devices;
 pub mod ibus;
 pub mod remote_desktop;
 pub mod session_lifecycle;

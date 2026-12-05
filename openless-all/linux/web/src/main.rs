@@ -453,11 +453,9 @@ fn spawn_host_actions(host: std::sync::Arc<Host>, wake: std::sync::mpsc::Receive
         .ok();
 }
 
-/// 麦克风热插拔：用 inotify 监视 `/dev/snd`，设备节点增删时立刻刷新。
-///
-/// 不轮询：`/dev/snd/controlC*` 一出现/消失就说明声卡变了（USB、蓝牙、HDMI 都走这里），
-/// 内核直接通知我们。inotify 初始化失败时才退回 5 秒轮询——那种情况基本只出现在
-/// 容器里没有 /dev/snd 的环境。
+/// Control-plane subscriptions cover PipeWire defaults and Bluetooth/profile
+/// hotplug without opening capture. Keep bounded reconciliation if optional
+/// helpers or the sound server are unavailable.
 fn spawn_device_watcher(host: std::sync::Arc<Host>) {
     std::thread::Builder::new()
         .name("openless-devices".into())
@@ -491,67 +489,19 @@ fn spawn_device_watcher(host: std::sync::Arc<Host>) {
 
             refresh(&host, true);
 
-            // inotify 钩子。`IN_CREATE|IN_DELETE|IN_ATTRIB` 覆盖声卡节点增删与权限变化。
-            const IN_CREATE: u32 = 0x0000_0100;
-            const IN_DELETE: u32 = 0x0000_0200;
-            const IN_ATTRIB: u32 = 0x0000_0004;
-            const IN_NONBLOCK: i32 = 0o4000;
-            unsafe {
-                let fd = libc::inotify_init1(IN_NONBLOCK);
-                if fd >= 0 {
-                    let dir = std::ffi::CString::new("/dev/snd").unwrap_or_default();
-                    let watch = libc::inotify_add_watch(
-                        fd,
-                        dir.as_ptr(),
-                        IN_CREATE | IN_DELETE | IN_ATTRIB,
-                    );
-                    if watch >= 0 {
-                        let mut buffer = [0u8; 4096];
-                        loop {
-                            // 阻塞读：没有事件时内核把线程挂住，等价于 hook。
-                            let mut pollfd = libc::pollfd {
-                                fd,
-                                events: libc::POLLIN,
-                                revents: 0,
-                            };
-                            // /dev/snd does not change when a PipeWire virtual
-                            // source, default source, Bluetooth profile, or
-                            // WirePlumber policy changes. Keep the kernel hook,
-                            // but wake periodically for a bounded reconciliation.
-                            let ready = libc::poll(&mut pollfd, 1, 5_000);
-                            if ready < 0 {
-                                continue;
-                            }
-                            if ready == 0 {
-                                refresh(&host, false);
-                                continue;
-                            }
-                            let read = libc::read(
-                                fd,
-                                buffer.as_mut_ptr() as *mut libc::c_void,
-                                buffer.len(),
-                            );
-                            if read <= 0 {
-                                continue;
-                            }
-                            // 内核可能一次给多个事件；合并去抖后刷一次。
-                            std::thread::sleep(std::time::Duration::from_millis(300));
-                            while libc::read(
-                                fd,
-                                buffer.as_mut_ptr() as *mut libc::c_void,
-                                buffer.len(),
-                            ) > 0 {}
-                            refresh(&host, false);
-                        }
-                    }
-                    libc::close(fd);
-                }
-            }
-
-            // 兜底：拿不到 inotify 时（无 /dev/snd 的容器）才用低频轮询。
+            let mut watcher = openless_linux_host::audio_devices::AudioDeviceWatcher::default();
+            let mut reconciled = std::time::Instant::now();
             loop {
-                std::thread::sleep(std::time::Duration::from_secs(5));
-                refresh(&host, false);
+                let changed = watcher.wait(std::time::Duration::from_millis(500));
+                if changed || reconciled.elapsed() >= std::time::Duration::from_secs(5) {
+                    if changed {
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                        // Drain coalesced policy events before one enumeration.
+                        let _ = watcher.wait(std::time::Duration::ZERO);
+                    }
+                    refresh(&host, false);
+                    reconciled = std::time::Instant::now();
+                }
             }
         })
         .ok();

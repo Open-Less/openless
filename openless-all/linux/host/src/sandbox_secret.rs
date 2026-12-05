@@ -302,6 +302,29 @@ mod tests {
             .is_err());
     }
     #[test]
+    fn repeated_status_and_reads_share_the_cached_vault_without_reopening_portal() {
+        let store = Sandbox::new();
+        for _ in 0..1000 {
+            assert!(!store.ready());
+            assert!(store.snapshot().is_err());
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(runtime().block_on(oo7::file::Keyring::load(
+            &directory.path().join("cache.keyring"), oo7::Secret::blob([42u8; 64]),
+        )).unwrap());
+        let ticket = store.gate.ticket();
+        store.state.lock().unwrap().vault = Some((ticket, vault.clone()));
+        for _ in 0..1000 {
+            assert!(store.ready());
+            assert!(Arc::ptr_eq(&store.snapshot().unwrap().1, &vault));
+        }
+        store.lock();
+        for _ in 0..1000 {
+            assert!(!store.ready());
+            assert!(store.snapshot().is_err());
+        }
+    }
+    #[test]
     fn oo7_file_backend_round_trips_without_plaintext_storage() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("vault.keyring");

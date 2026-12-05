@@ -156,6 +156,35 @@ impl Drop for Auth {
 fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.len() <= 4096 && !token.chars().any(char::is_control)
 }
+fn restore_options(token: Option<&SecretValue>) -> (Option<&str>, PersistMode) {
+    (
+        token
+            .map(SecretValue::expose_secret)
+            .filter(|token| valid_token(token)),
+        PersistMode::ExplicitlyRevoked,
+    )
+}
+fn persist_token(
+    token: Option<SecretValue>,
+    write: impl FnOnce(SecretValue) -> Result<(), BackendError>,
+    remove: impl FnOnce() -> Result<(), BackendError>,
+) -> bool {
+    if let Some(token) = token.filter(|token| valid_token(token.expose_secret())) {
+        if write(token).is_ok() {
+            true
+        } else {
+            // Start may consume the old token even if saving its replacement
+            // fails. Do not deliberately retain that stale single-use grant.
+            let _ = remove();
+            false
+        }
+    } else {
+        // A non-persistent grant (or revoked persistence) must not leave an old,
+        // single-use restore token to be replayed on the next explicit enable.
+        let _ = remove();
+        false
+    }
+}
 pub fn enable() -> Result<Value, BackendError> {
     if state()
         .lock()
@@ -186,9 +215,11 @@ pub fn enable() -> Result<Value, BackendError> {
                 &ticket,
                 published,
                 || {
-                    let stored = prepared.token.is_some_and(|secret| {
-                        crate::credentials::write_remote_grant(secret).is_ok()
-                    });
+                    let stored = persist_token(
+                        prepared.token,
+                        crate::credentials::write_remote_grant,
+                        crate::credentials::remove_remote_grant,
+                    );
                     live.stored.store(stored, Ordering::Release);
                 },
                 || {
@@ -230,10 +261,7 @@ async fn authorize() -> Result<Prepared, BackendError> {
         .ok()
         .and_then(Result::ok)
         .flatten();
-    let token = token
-        .as_ref()
-        .map(SecretValue::expose_secret)
-        .filter(|token| valid_token(token));
+    let (token, persist_mode) = restore_options(token.as_ref());
     let session = portal
         .create_session()
         .await
@@ -241,12 +269,7 @@ async fn authorize() -> Result<Prepared, BackendError> {
     let mut pending = Pending(Some(session));
     let session = pending.0.as_ref().unwrap();
     portal
-        .select_devices(
-            session,
-            DeviceType::Keyboard.into(),
-            token,
-            PersistMode::ExplicitlyRevoked,
-        )
+        .select_devices(session, DeviceType::Keyboard.into(), token, persist_mode)
         .await
         .map_err(|_| failure(BackendErrorCode::PermissionDenied))?
         .response()
@@ -510,6 +533,42 @@ impl TextInsertionSession for KeyboardSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn persistent_grants_rotate_restore_tokens_and_clear_nonpersistent_grants() {
+        let vault = Mutex::new(None::<SecretValue>);
+        let save = |value| {
+            *vault.lock().unwrap() = Some(value);
+            Ok(())
+        };
+        let remove = || {
+            *vault.lock().unwrap() = None;
+            Ok(())
+        };
+        for value in ["first-grant", "rotated-grant"] {
+            assert!(persist_token(Some(SecretValue::new(value)), save, remove));
+            let saved = vault.lock().unwrap();
+            let (token, mode) = restore_options(saved.as_ref());
+            assert_eq!(token, Some(value));
+            assert!(matches!(mode, PersistMode::ExplicitlyRevoked));
+        }
+        assert!(!persist_token(None, save, remove));
+        assert!(vault.lock().unwrap().is_none());
+        assert!(!persist_token(
+            Some(SecretValue::new("bad\n")),
+            save,
+            remove
+        ));
+        assert!(restore_options(Some(&SecretValue::new("bad\n")))
+            .0
+            .is_none());
+        *vault.lock().unwrap() = Some(SecretValue::new("consumed-grant"));
+        assert!(!persist_token(
+            Some(SecretValue::new("valid")),
+            |_| Err(failure(BackendErrorCode::Persistence)),
+            remove
+        ));
+        assert!(vault.lock().unwrap().is_none());
+    }
     #[test]
     fn late_authorization_cannot_publish_after_suspend() {
         let protocol = GrantProtocol::<u8>::new();

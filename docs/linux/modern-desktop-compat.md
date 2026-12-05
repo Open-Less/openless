@@ -1,7 +1,7 @@
 # Modern Linux compatibility: input, clipboard, sandbox and packaging
 
-Implemented on the local `feat/linux-compat-and-ask` branch. No push or old-branch
-update is required. These APIs are capability-gated, not claims that every
+Implemented on `feat/linux-compat-and-ask` (PR #1540). These APIs are
+capability-gated, not claims that every
 GNOME/COSMIC/Wayland application supports safe automatic insertion.
 
 ## Clipboard: ext first, wlr fallback
@@ -28,8 +28,18 @@ text/image/file-URI transfer bounds and ownership markers.
   The Linux UI renews only while the menu is open and closes it on blur/hidden
   visibility. Stop, expiry or lifecycle revocation cannot be renewed into a new
   stream. The recorder drops the native stream after the stop flag is set.
-- A native meter is not made permanently active just to set `node.passive`:
-  the CPAL adapter provides an on-demand stream with bounded ownership instead.
+- PipeWire microphone meters and AEC/reference monitors set `node.passive=true`.
+  A clone-local CPAL 0.18.2 patch exposes this property without process-global
+  environment mutation. Actual recording streams remain active. A passive meter
+  cannot force a sleeping device into HFP merely to display a level; it may show
+  zero until hardware is otherwise active. The older Windows CPAL fork is untouched.
+- `pw-metadata --monitor --name default` observes native default-source changes;
+  `pactl subscribe` observes source/server/card hotplug and profile changes,
+  including PipeWire-Pulse. `/dev/snd` inotify and five-second reconciliation
+  remain fallbacks when optional helpers are missing, fail, or daemons restart.
+  Subscriptions never capture audio, discard unrelated client events, bound their
+  input buffers and are reaped when dropped. No additional system-library version
+  is required.
 
 Actual Bluetooth profile transitions still need WirePlumber/headset acceptance;
 unit tests prove lifecycle policy, not radio behavior.
@@ -58,7 +68,9 @@ They do not access the user's vault or Secret Portal.
 
 `get_linux_window_inventory` exposes bounded, completed `identifier`/`appId`
 records through `active_window.rs`. Titles are ignored, closed handles removed,
-and protocol probing is deadline-bound. No inventory is cached as active focus.
+and protocol probing is deadline-bound. Records have deterministic identifier
+ordering; incomplete/invalid updates are excluded and removed globals invalidate
+the inventory. Excess handles are destroyed. No inventory is cached as active focus.
 
 **This protocol has no activated/focused state.** A single window, `done` event
 or list order cannot prove focus. COSMIC/wlroots inventory is supported, but
@@ -75,6 +87,14 @@ controls. Backends expose:
 - `enable_linux_remote_desktop`: version >= 2, keyboard capability, explicit
   CreateSession/SelectDevices/Start; only one attempt, no consent retry loop;
 - `disable_linux_remote_desktop`: close the session and remove the local grant.
+
+`SelectDevices` requests `persist_mode=2` (until explicitly revoked) and passes
+any validated saved `restore_token`. The token returned by **Start** (not
+SelectDevices, whose response is empty) replaces the previous single-use token.
+A grant with no valid replacement removes the stale saved token. Tokens are
+reused on the next explicit enable, including after restarting the app; startup
+status probes never create sessions or risk displaying a permission dialog.
+The compositor remains free to reject persistence or require consent again.
 
 A returned restore token is saved only in the existing secure native vault or
 the unlocked oo7 sandbox vault. It never enters provider metadata, sync exports,
