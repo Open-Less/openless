@@ -128,4 +128,24 @@ rustfmt --check --edition 2021 openless-all/app/crates/openless-core/src/{ime_pr
 git diff --check
 ```
 
-最终结果待最后一轮构建汇总。不把源码接线/host联调/SDK编译等同于手机真机、时延矩阵、商业级词库覆盖或已签名 APK/HAP 交付。
+### 最终验证结果
+
+| 检查 | 结果 |
+| --- | --- |
+| `cargo test -p openless-core --locked` | **2269通过、0失败、12忽略**（最终源码完整重跑） |
+| Android / 鸿蒙 Rust `--locked` | **141 / 9通过**；双端host库重新构建通过 |
+| 实际 Rust JNI + Kotlin coordinator | **17 个测试方法通过**（新增4方法中包含9个专业场景） |
+| 实际鸿蒙 Rust C ABI + TS coordinator | **22场景通过（原13 + 专业9）** |
+| 实际 Rime1.17 + 实际 Core C ABI | **通过**：四方案你好/中国/谢谢、strict不受旧模糊补丁污染、legacy prism不变、模糊惩罚、Emoji、动态短语grant |
+| Android完整 Gradle单测 / Kotlin与Java编译 | **458总项，441通过、17个专用JNI skip**；这17个已在上述真实JNI单独实际运行 |
+| Robolectric实际InputConnection/候选/设置 | **8项通过，含于Gradle总项** |
+| 鸿蒙 ArkTS SDK `default@CompileArkTS` | **通过**，staging compatibleSdkVersion=23，SDK26编译器 |
+| Kotlin适配器 / 绑定灰度合同 | **13 / 5项通过** |
+| 双端20故障后端、ArkTS controller、N-API C++ | **通过** |
+| 真实Rime C++编译 | **通过**，`-Wall -Wextra -Werror -Wno-missing-field-initializers`（仅豁免Rime头文件既有零初始化宏告警） |
+| Harmony IPC audit `--check` | **通过**（108/210；无新增Web IPC） |
+| IME Rust `rustfmt --check` / `git diff --check` | **通过** |
+
+复查全408音节映射时，测试发现小鹤漏了 `uo→o` 与 `ie→p`，均已补齐；不是只用“你好”单词冒充完整映射。最终 golden 测试逐方案遍历全部音节编码/解码roundtrip，真实Rime联调也增加“中国”和“谢谢”。既有全库 `lib.rs` 模块顺序和无关语音/风格模块的格式债务仍保留，本表格式通过仅指本批IME模块，不宣称全仓库格式全绿。Android Rust host、Android SDK及鸿蒙SDK仍有既有unused/弃用/syscap告警。
+
+不把源码接线/host联调/SDK编译等同于手机真机、时延矩阵、商业级词库覆盖或已签名 APK/HAP 交付。

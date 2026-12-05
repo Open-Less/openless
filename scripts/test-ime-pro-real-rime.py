@@ -115,6 +115,8 @@ for scheme, code in [('flypy','nihc'),('natural','nihk'),('microsoft','nihk'),('
         assert all(c['consume_end']==4 for c in snapshot['candidates'])
         national=actor.candidates('vsgo')
         assert any(c['text']=='中国' and c['consume_end']==4 for c in national['candidates']), scheme
+        thanks=actor.candidates('xpxp' if scheme=='flypy' else 'xxxx')
+        assert any(c['text']=='谢谢' and c['consume_end']==4 for c in thanks['candidates']), scheme
     finally:
         actor.close()
 for penalty, present in [(800,True),(5000,False)]:

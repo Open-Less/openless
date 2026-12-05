@@ -188,6 +188,7 @@ fn final_key(scheme: Scheme, final_: &str) -> Option<char> {
         ("ue", 't'),
         ("ve", 't'),
         ("un", 'y'),
+        ("ie", 'p'),
         ("uo", 'o'),
         ("ong", 's'),
         ("iong", 's'),
