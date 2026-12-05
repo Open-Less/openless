@@ -1,0 +1,25 @@
+[package]
+name = "openless-gpui-demo"
+version = "0.1.2"
+edition = "2024"
+publish = false
+
+[dependencies]
+gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+rust-embed = { version = "8", features = ["debug-embed"] }
+
+[target.'cfg(windows)'.dependencies]
+async-channel = "2"
+global-hotkey = "0.7"
+log = "0.4"
+raw-window-handle = "0.6"
+tray-icon = "0.21"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Threading",
+    "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.dev]
+debug = 0
+incremental = false

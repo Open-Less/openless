@@ -1,0 +1,59 @@
+--- a/src/directx_renderer.rs
++++ b/src/directx_renderer.rs
+@@ -1729,10 +1729,10 @@
+     #[cfg(debug_assertions)]
+     use windows::{
+         Win32::Graphics::Direct3D::{
+-            Fxc::{D3DCOMPILE_DEBUG, D3DCOMPILE_SKIP_OPTIMIZATION, D3DCompileFromFile},
++            Fxc::{D3DCOMPILE_DEBUG, D3DCOMPILE_SKIP_OPTIMIZATION, D3DCompile},
+             ID3DBlob,
+         },
+-        core::{HSTRING, PCSTR},
++        core::PCSTR,
+     };
+ 
+     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+@@ -1826,10 +1826,6 @@
+     #[cfg(debug_assertions)]
+     pub(super) fn build_shader_blob(entry: ShaderModule, target: ShaderTarget) -> Result<ID3DBlob> {
+         unsafe {
+-            use windows::Win32::Graphics::{
+-                Direct3D::ID3DInclude, Hlsl::D3D_COMPILE_STANDARD_FILE_INCLUDE,
+-            };
+-
+             let entry = format!(
+                 "{}_{}\0",
+                 entry.as_str(),
+@@ -1845,22 +1841,20 @@
+ 
+             let mut compile_blob = None;
+             let mut error_blob = None;
+-            let shader_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+-                .join("src/shaders.hlsl")
+-                .canonicalize()?;
+-
++            let source = include_str!("shaders.hlsl").replacen(
++                "#include \"alpha_correction.hlsl\"",
++                include_str!("alpha_correction.hlsl"),
++                1,
++            );
+             let entry_point = PCSTR::from_raw(entry.as_ptr());
+             let target_cstr = PCSTR::from_raw(target.as_ptr());
+ 
+-            // really dirty trick because winapi bindings are unhappy otherwise
+-            let include_handler = &std::mem::transmute::<usize, ID3DInclude>(
+-                D3D_COMPILE_STANDARD_FILE_INCLUDE as usize,
+-            );
+-
+-            let ret = D3DCompileFromFile(
+-                &HSTRING::from(shader_path.to_str().unwrap()),
++            let ret = D3DCompile(
++                source.as_ptr().cast(),
++                source.len(),
++                windows::core::s!("shaders.hlsl"),
+                 None,
+-                include_handler,
++                None::<&windows::Win32::Graphics::Direct3D::ID3DInclude>,
+                 entry_point,
+                 target_cstr,
+                 D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION,
