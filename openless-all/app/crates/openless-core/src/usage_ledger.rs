@@ -4,7 +4,6 @@ use crate::errors::BackendError;
 use crate::persistence::persistence_error;
 use crate::store::{DocHandle, Scope};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -13,7 +12,7 @@ use std::sync::{
 use uuid::Uuid;
 
 mod retention;
-use retention::{merge_retained_records, retention_key, EMPTY_DOCUMENT, MAX_RECORDS};
+use retention::{retention_key, EMPTY_DOCUMENT, MAX_RECORDS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -416,38 +415,22 @@ impl UsageLedger {
         if self.generation.load(Ordering::Acquire) != expected_generation {
             return Ok(false);
         }
-        let current = state
-            .as_ref()
-            .ok_or_else(|| persistence_error("service usage needs reload"))?;
-        let current_ids: HashSet<Uuid> = current.iter().map(|record| record.id).collect();
-        let Some(update) = merge_retained_records(current, records)? else {
-            return Ok(false);
-        };
-        let next_ids: HashSet<Uuid> = update.records.iter().map(|record| record.id).collect();
-        let added: Vec<UsageRecord> = update
-            .records
-            .iter()
-            .filter(|record| !current_ids.contains(&record.id))
-            .cloned()
-            .collect();
-        let removed: Vec<Uuid> = current_ids.difference(&next_ids).copied().collect();
-        if let Err(error) = self
-            .doc
-            .store(|tx| crate::store::usage_rows::apply_delta(tx, &added, &removed))
-        {
-            *state = None;
-            return Err(error);
+        if state.is_none() { return Err(persistence_error("service usage needs reload")); }
+        let records: Vec<_> = records.into_iter().collect();
+        let result = self.doc.store(|tx| crate::store::usage_rows::merge_retained(tx, &records));
+        if let Err(error) = &result {
+            if error.code == crate::BackendErrorCode::OutcomeUnknown { *state = None; }
         }
-        *state = Some(update.records);
-        Ok(true)
+        result
     }
 
     pub fn list(&self) -> Result<Vec<UsageRecord>, BackendError> {
-        self.records
-            .lock()
-            .map_err(|_| persistence_error("lock service usage"))?
-            .clone()
-            .ok_or_else(|| persistence_error("service usage needs reload"))
+        let mut state = self.records.lock().map_err(|_| persistence_error("lock service usage"))?;
+        if state.is_none() { return Err(persistence_error("service usage needs reload")); }
+        let mut records = self.doc.load_rows(&[], crate::store::usage_rows::load_all)?;
+        records.sort_unstable_by_key(retention_key);
+        *state = Some(records.clone());
+        Ok(records)
     }
 
     pub fn clear(&self) -> Result<(), BackendError> {

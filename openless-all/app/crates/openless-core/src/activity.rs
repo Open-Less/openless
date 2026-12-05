@@ -224,8 +224,9 @@ impl ActivityStore {
                     ));
                 }
                 let mut state = self.lock_cache()?;
-                let mut days = match &self.doc {
-                    Some(doc) => doc.load_days()?,
+                let mutate = |tx: Option<&rusqlite::Transaction<'_>>| {
+                let mut days = match tx {
+                    Some(tx) => crate::store::activity_rows::load_days(tx)?,
                     None => state.days.clone(),
                 };
                 let bucket = days.entry(date.to_string()).or_default();
@@ -259,22 +260,26 @@ impl ActivityStore {
                     };
                     days.remove(&oldest);
                 }
-                if let Some(doc) = &self.doc {
-                    if let Some(bucket) = days.get(date).cloned() {
-                        doc.store(|tx| {
-                            crate::store::activity_rows::store_day(tx, date, &bucket)
-                        })?;
+                if let Some(tx) = tx {
+                    if let Some(bucket) = days.get(date) {
+                        crate::store::activity_rows::store_day(tx, date, bucket)?;
                     }
                 }
-                state.days = days;
+                Ok(days)
+                };
+                state.days = match &self.doc {
+                    Some(doc) => doc.store(|tx| mutate(Some(tx)))?,
+                    None => mutate(None)?,
+                };
                 Ok(())
             },
         )
     }
 
     pub fn snapshot(&self) -> Result<Vec<ActivityDay>, BackendError> {
-        Ok(self
-            .lock_cache()?
+        let mut state = self.lock_cache()?;
+        if let Some(doc) = &self.doc { state.days = doc.load_days()?; }
+        Ok(state
             .days
             .iter()
             .map(|(date, bucket)| ActivityDay {

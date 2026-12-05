@@ -138,7 +138,10 @@ pub(crate) fn migrate(
         }
         return Ok(Outcome::AlreadyMigrated);
     }
-    if !path.exists() {
+    let backup = backup_path(path);
+    let recovered = data_dir.join(".store-corruption-recovered").exists();
+    let backup_source = !path.exists() && recovered && backup.exists();
+    if !path.exists() && !backup_source {
         // `*.migrated.bak` left behind while the ledger has no record means the
         // database was rebuilt or restored while the JSON file was already
         // retired. Refuse to guess which copy is authoritative.
@@ -155,7 +158,7 @@ pub(crate) fn migrate(
     if crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(path) {
         return Ok(Outcome::Deferred);
     }
-    if backup_path(path).exists() {
+    if backup.exists() && !recovered {
         // Both the live file and the backup exist while the ledger is empty: a
         // stale writer recreated the file. Never import twice.
         return Err(BackendError::new(
@@ -168,10 +171,10 @@ pub(crate) fn migrate(
         finish_rename(path, data_dir)?;
         return Ok(Outcome::AlreadyMigrated);
     }
-    if !path.exists() {
+    if !path.exists() && !backup_source {
         return Ok(Outcome::Absent);
     }
-    let bytes = read_limited(path)?;
+    let bytes = read_limited(if backup_source { &backup } else { path })?;
     let digest = sha256(&bytes);
     let prepared = match rows::prepare(name, &bytes) {
         Ok(prepared) => prepared,
@@ -189,6 +192,9 @@ pub(crate) fn migrate(
                     BackendErrorCode::Unsupported,
                     "migrated store does not round trip",
                 ));
+            }
+            if rows::is_row_document(name) {
+                super::source::record(tx, name, &bytes, &expected)?;
             }
             tx.execute(
                 "INSERT OR REPLACE INTO migration_source
@@ -219,7 +225,7 @@ pub(crate) fn migrate(
         }
         Ok(())
     })?;
-    finish_rename(path, data_dir)?;
+    if !backup_source { finish_rename(path, data_dir)?; }
     log::info!("[store] migrated {} into the SQLite store", name);
     Ok(Outcome::Migrated)
 }

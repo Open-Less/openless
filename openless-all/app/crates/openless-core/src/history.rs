@@ -332,7 +332,8 @@ impl HistoryStore {
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let mut meta = self.read_meta_locked()?;
+                let (before_ids, kept) = self.write_locked(|tx| {
+                let mut meta = crate::store::history_rows::load_meta(tx)?;
                 let before_ids: Vec<String> = meta.iter().map(|row| row.id.clone()).collect();
                 let ask = session.source == HistorySource::Qa;
                 meta.insert(0, crate::store::history_rows::Meta::from_session(&session));
@@ -348,12 +349,11 @@ impl HistoryStore {
                     .cloned()
                     .collect();
                 let keep_new = kept.iter().any(|id| id == &session.id);
-                self.write_locked(|tx| {
                     crate::store::history_rows::delete_many(tx, &removed)?;
                     if keep_new {
                         crate::store::history_rows::insert_front(tx, &session)?;
                     }
-                    Ok(())
+                    Ok((before_ids, kept))
                 })?;
                 self.cleanup_pruned_materials(&before_ids, &kept);
                 Ok(())
@@ -373,7 +373,8 @@ impl HistoryStore {
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let mut sessions = self.read_locked()?;
+                let (before_ids, kept) = self.write_locked(|tx| {
+                let mut sessions = crate::store::history_rows::load_all(tx)?;
                 let before_ids: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
                 if let Some(existing) = sessions.iter_mut().find(|item| item.id == session.id) {
                     let mut replacement = session;
@@ -388,8 +389,10 @@ impl HistoryStore {
                     sessions.insert(0, session);
                 }
                 retain_with_policy(&mut sessions, retention_days, max_entries, self.now_utc());
-                self.write_locked(|tx| crate::store::history_rows::replace_all(tx, &sessions))?;
+                crate::store::history_rows::apply_retained(tx, &sessions)?;
                 let kept: Vec<String> = sessions.iter().map(|row| row.id.clone()).collect();
+                Ok((before_ids, kept))
+                })?;
                 self.cleanup_pruned_materials(&before_ids, &kept);
                 Ok(())
             },
@@ -408,23 +411,25 @@ impl HistoryStore {
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let mut rows = self.read_locked()?;
+                self.write_locked(|tx| {
+                let mut rows = crate::store::history_rows::load_all(tx)?;
                 if let Some(row) = rows.iter_mut().find(|row| row.id == entry.id) {
                     if row.error_code.as_deref() != Some("recording") {
                         return Ok(false);
                     }
                     row.raw_transcript = entry.raw_transcript;
                     row.duration_ms = entry.duration_ms;
-                    self.write_locked(|tx| crate::store::history_rows::replace_all(tx, &rows))?;
+                    crate::store::history_rows::update(tx, row)?;
                 } else {
                     let before = rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
                     rows.insert(0, entry);
                     retain_with_policy(&mut rows, days, cap, self.now_utc());
-                    self.write_locked(|tx| crate::store::history_rows::replace_all(tx, &rows))?;
+                    crate::store::history_rows::apply_retained(tx, &rows)?;
                     let kept: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
                     self.cleanup_pruned_materials(&before, &kept);
                 }
                 Ok(true)
+                })
             },
         )
     }
@@ -489,21 +494,25 @@ impl HistoryStore {
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let mut sessions = self.read_locked()?;
+                let (updated, removed_file) = self.write_locked(|tx| {
+                let mut sessions = crate::store::history_rows::load_all(tx)?;
                 let Some(slot) = sessions.iter_mut().find(|session| session.id == id) else {
-                    return Ok(None);
+                    return Ok((None, None));
                 };
                 let Some(reference) = slot
                     .references
                     .iter_mut()
                     .find(|reference| reference.sequence == sequence)
                 else {
-                    return Ok(Some(slot.clone()));
+                    return Ok((Some(slot.clone()), None));
                 };
                 let removed_file = reference.stored_file.take();
                 let updated = slot.clone();
                 if removed_file.is_some() {
-                    self.write_locked(|tx| crate::store::history_rows::replace_all(tx, &sessions))?;
+                    crate::store::history_rows::update(tx, &updated)?;
+                }
+                Ok((Some(updated), removed_file))
+                })?;
                     if let (Some(data_dir), Some(file_name)) = (self.data_dir(), removed_file) {
                         if let Some(path) = history_material_file_path(data_dir, id, &file_name) {
                             let _ = fs::remove_file(&path);
@@ -512,8 +521,7 @@ impl HistoryStore {
                             }
                         }
                     }
-                }
-                Ok(Some(updated))
+                Ok(updated)
             },
         )
     }
@@ -524,12 +532,13 @@ impl HistoryStore {
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let sessions = self.read_locked()?;
-                if !sessions.iter().any(|session| session.id == updated.id) {
-                    return Ok(false);
-                }
-                self.write_locked(|tx| crate::store::history_rows::update(tx, &updated))?;
-                Ok(true)
+                self.write_locked(|tx| {
+                    if !crate::store::history_rows::load_meta(tx)?.iter().any(|row| row.id == updated.id) {
+                        return Ok(false);
+                    }
+                    crate::store::history_rows::update(tx, &updated)?;
+                    Ok(true)
+                })
             },
         )
     }
@@ -592,18 +601,6 @@ impl HistoryStore {
     fn read_locked(&self) -> Result<Vec<DictationSession>, BackendError> {
         self.doc
             .load_rows(&[], crate::store::history_rows::load_all)
-    }
-
-    /// Retention only needs the ordering keys, not the transcripts.
-    fn read_meta_locked(&self) -> Result<Vec<crate::store::history_rows::Meta>, BackendError> {
-        if self.doc.is_legacy_fallback() {
-            let rows = self.read_locked()?;
-            return Ok(rows
-                .iter()
-                .map(crate::store::history_rows::Meta::from_session)
-                .collect());
-        }
-        self.doc.read(crate::store::history_rows::load_meta)
     }
 
     #[cfg(test)]

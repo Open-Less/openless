@@ -8,7 +8,10 @@ use crate::persistence::persistence_error;
 use super::{now_ms, Db, SCHEMA_VERSION};
 
 /// Ordered migration scripts. Index `n` upgrades the store from `n` to `n + 1`.
-const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/0001_init.sql"),
+    include_str!("migrations/0002_source.sql"),
+];
 
 pub(crate) fn apply(db: &Db) -> Result<(), BackendError> {
     let paths = db.path().to_path_buf();

@@ -103,6 +103,7 @@ impl StylePackStore {
                         state: Mutex::new(packs),
                     });
                 }
+                let expected = packs.clone();
                 let mut changed = preferences
                     .map(|preferences| {
                         migrate_style_packs_from_preferences(&mut packs, preferences)
@@ -112,7 +113,13 @@ impl StylePackStore {
                     reconcile_builtin_packs(&mut packs) | ensure_at_least_one_enabled(&mut packs);
                 sort_packs(&mut packs);
                 if changed {
-                    crate::store::automatic_mutation(|| write_packs(&doc, &packs))?;
+                    crate::store::automatic_mutation(|| doc.store(|tx| {
+                        let current = crate::store::style_pack_rows::load_all(tx)?;
+                        if serde_json::to_value(&current).ok() != serde_json::to_value(&expected).ok() {
+                            return Err(persistence_error("style packs changed during normalization; retry open"));
+                        }
+                        crate::store::style_pack_rows::replace_all(tx, &packs)
+                    }))?;
                 }
                 Ok(Self {
                     doc: Some(doc),
@@ -267,23 +274,6 @@ impl StylePackStore {
         Ok(())
     }
 
-    /// Whole-document replacement used by the legacy coordinated restore, which
-    /// already holds every participating store lock.
-    pub(crate) fn replace_all_coordinated(
-        &self,
-        packs: &[StylePack],
-    ) -> Result<(), BackendError> {
-        let Some(doc) = &self.doc else {
-            return Ok(());
-        };
-        // The caller already holds the state lock and owns the generation bump.
-        let result = doc.store(|tx| crate::store::style_pack_rows::replace_all(tx, packs));
-        if result.is_ok() {
-            crate::cloud_sync_e2ee_store::gate::note_successful_write(doc.path());
-        }
-        result
-    }
-
     pub(crate) fn cloud_sync_access(
         &self,
     ) -> Result<(std::sync::MutexGuard<'_, Vec<StylePack>>, &Path, &Path), BackendError> {
@@ -385,7 +375,7 @@ impl StylePackStore {
                 pack.examples = normalized_examples(pack.examples);
                 pack.tags = normalized_tags(&pack.tags);
                 packs.push(pack.clone());
-                self.persist_locked(&packs)?;
+                self.persist_locked(&live, &packs)?;
                 *live = packs;
                 Ok(pack)
             },
@@ -416,7 +406,7 @@ impl StylePackStore {
                 slot.compatible_app_version = normalized_optional(incoming.compatible_app_version);
                 slot.updated_at = Some(chrono::Utc::now().to_rfc3339());
                 let updated = slot.clone();
-                self.persist_locked(&packs)?;
+                self.persist_locked(&live, &packs)?;
                 *live = packs;
                 Ok(updated)
             },
@@ -482,7 +472,7 @@ impl StylePackStore {
                     .as_ref()
                     .map(|path| path.to_string_lossy().into_owned());
                 next[index].updated_at = Some(chrono::Utc::now().to_rfc3339());
-                if let Err(error) = self.persist_locked(&next) {
+                if let Err(error) = self.persist_locked(&packs, &next) {
                     if error.code != BackendErrorCode::OutcomeUnknown {
                         if let Some(path) = new_path {
                             let _ = fs::remove_file(path);
@@ -581,7 +571,7 @@ impl StylePackStore {
                 slot.origin_author_login = normalized_optional(origin_author_login);
                 slot.updated_at = Some(chrono::Utc::now().to_rfc3339());
                 let updated = slot.clone();
-                self.persist_locked(&packs)?;
+                self.persist_locked(&live, &packs)?;
                 *live = packs;
                 Ok(updated)
             },
@@ -603,7 +593,7 @@ impl StylePackStore {
                 packs[index].updated_at = Some(chrono::Utc::now().to_rfc3339());
                 ensure_at_least_one_enabled(&mut packs);
                 let updated = packs[index].clone();
-                self.persist_locked(&packs)?;
+                self.persist_locked(&live, &packs)?;
                 *live = packs;
                 Ok(updated)
             },
@@ -641,7 +631,7 @@ impl StylePackStore {
                 reset.created_at = existing.created_at.clone();
                 reset.updated_at = Some(chrono::Utc::now().to_rfc3339());
                 packs[index] = reset.clone();
-                self.persist_locked(&packs)?;
+                self.persist_locked(&live, &packs)?;
                 *live = packs;
                 Ok(reset)
             },
@@ -667,7 +657,7 @@ impl StylePackStore {
                 }
                 let removed = packs.remove(index);
                 ensure_at_least_one_enabled(&mut packs);
-                self.persist_locked(&packs)?;
+                self.persist_locked(&live, &packs)?;
                 *live = packs;
                 if let Some(asset_root) = &self.asset_root {
                     cleanup_style_pack_asset_dir(asset_root, &removed.id);
@@ -763,7 +753,7 @@ impl StylePackStore {
         };
         let mut next = packs.clone();
         next.insert(0, pack.clone());
-        if let Err(error) = self.persist_locked(&next) {
+        if let Err(error) = self.persist_locked(&packs, &next) {
             if error.code != BackendErrorCode::OutcomeUnknown && pack.icon_path.is_some() {
                 if let Some(asset_root) = &self.asset_root {
                     cleanup_style_pack_asset_dir(asset_root, &pack.id);
@@ -849,25 +839,28 @@ impl StylePackStore {
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Vec<StylePack>>, BackendError> {
-        self.state.lock().map_err(|_| {
+        let mut state = self.state.lock().map_err(|_| {
             BackendError::new(BackendErrorCode::Internal, "style pack store lock poisoned")
-        })
-    }
-
-    fn lock_for_mutation(&self) -> Result<std::sync::MutexGuard<'_, Vec<StylePack>>, BackendError> {
-        let mut state = self.lock()?;
+        })?;
         if let Some(doc) = &self.doc {
-            let rows = doc.load_rows(&[], crate::store::style_pack_rows::load_all)?;
-            if !rows.is_empty() {
-                *state = rows;
-            }
+            *state = doc.load_rows(&[], crate::store::style_pack_rows::load_all)?;
         }
         Ok(state)
     }
 
-    fn persist_locked(&self, packs: &[StylePack]) -> Result<(), BackendError> {
+    fn lock_for_mutation(&self) -> Result<std::sync::MutexGuard<'_, Vec<StylePack>>, BackendError> {
+        self.lock()
+    }
+
+    fn persist_locked(&self, expected: &[StylePack], packs: &[StylePack]) -> Result<(), BackendError> {
         match &self.doc {
-            Some(doc) => write_packs(doc, packs),
+            Some(doc) => doc.store(|tx| {
+                let current = crate::store::style_pack_rows::load_all(tx)?;
+                if serde_json::to_value(&current).ok() != serde_json::to_value(expected).ok() {
+                    return Err(persistence_error("style packs changed in another process; retry the edit"));
+                }
+                crate::store::style_pack_rows::replace_all(tx, packs)
+            }),
             None => Ok(()),
         }
     }

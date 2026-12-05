@@ -64,22 +64,6 @@ impl CorrectionRuleStore {
         })
     }
 
-    /// Whole-document replacement used by the legacy coordinated restore, which
-    /// already holds every participating store lock.
-    pub(crate) fn replace_all_coordinated(
-        &self,
-        records: &[CorrectionRule],
-    ) -> Result<(), BackendError> {
-        // The caller already holds the store lock and owns the generation bump.
-        let result = self
-            .doc
-            .store(|tx| crate::store::correction_rows::replace_all(tx, records));
-        if result.is_ok() {
-            crate::cloud_sync_e2ee_store::gate::note_successful_write(self.path());
-        }
-        result
-    }
-
     pub(crate) fn cloud_sync_access(
         &self,
     ) -> Result<(std::sync::MutexGuard<'_, ()>, &Path), BackendError> {
@@ -152,7 +136,8 @@ impl CorrectionRuleStore {
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let mut rules = self.read_locked()?;
+                self.doc.store(|tx| {
+                let mut rules = crate::store::correction_rows::load_all(tx)?;
                 let rule = rules.iter_mut().find(|rule| rule.id == id).ok_or_else(|| {
                     BackendError::new(
                         BackendErrorCode::InvalidArgument,
@@ -161,12 +146,10 @@ impl CorrectionRuleStore {
                 })?;
                 if rule.enabled != enabled {
                     rule.enabled = enabled;
-                    let updated = rule.clone();
-                    self.doc.store(|tx| {
-                        crate::store::correction_rows::update(tx, &updated)
-                    })?;
+                    crate::store::correction_rows::update(tx, rule)?;
                 }
                 Ok(())
+                })
             },
         )
     }

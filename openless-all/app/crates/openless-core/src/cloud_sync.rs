@@ -384,25 +384,18 @@ impl CloudSyncService {
         }
         crate::style_pack_store::normalize_cloud_style_packs(&mut next_packs);
         crate::sync_style_pack_preferences(&mut next_preferences, &next_packs);
-        // Icon assets stay on the filesystem; the staged transaction keeps them
-        // consistent with the document replacements below.
-        RestoreTransaction::prepare(writes)?.commit()?;
-        // Structured documents moved to the SQLite store, so the restore writes
-        // through the repositories instead of replacing JSON bytes.
-        self.repositories
-            .vocabulary
-            .replace_all_coordinated(&dictionary)?;
-        self.repositories
-            .correction_rules
-            .replace_all_coordinated(&corrections)?;
-        self.repositories
-            .style_packs
-            .replace_all_coordinated(&next_packs)?;
-        self.repositories.preferences.replace_value_coordinated(
-            self.repositories
-                .preferences
-                .disk_value(&next_preferences)?,
-        )?;
+        // Keep asset backups until the single structured SQL transaction commits.
+        // A failed SQL write compensates all published assets; live caches change
+        // only after both stages succeed.
+        let documents = [
+            (_dictionary_path, "dictionary.json", serde_json::to_vec(&dictionary)),
+            (_corrections_path, "correction-rules.json", serde_json::to_vec(&corrections)),
+            (_packs_path, "style-packs.json", serde_json::to_vec(&next_packs)),
+            (_preferences_path, "preferences.json", serde_json::to_vec(&self.repositories.preferences.disk_value(&next_preferences)?)),
+        ].into_iter().map(|(path, name, bytes)| {
+            Ok((path, name, bytes.map_err(|_| invalid_remote())?))
+        }).collect::<Result<Vec<_>, BackendError>>()?;
+        RestoreTransaction::prepare(writes)?.commit_with(|| crate::store::restore_documents(&documents))?;
         *packs = next_packs;
         *preferences = next_preferences;
         Ok(())

@@ -123,7 +123,8 @@ impl DictionaryStore {
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let entries = self.read_locked()?;
+                self.doc.store(|tx| {
+                let entries = crate::store::dictionary_rows::load_all(tx)?;
                 let additions =
                     unique_phrases(phrases, entries.iter().map(|entry| entry.phrase.as_str()));
                 let count = additions.len();
@@ -132,11 +133,10 @@ impl DictionaryStore {
                         .into_iter()
                         .map(|phrase| new_entry(phrase, None))
                         .collect();
-                    self.doc.store(|tx| {
-                        crate::store::dictionary_rows::insert_front(tx, &added)
-                    })?;
+                    crate::store::dictionary_rows::insert_front(tx, &added)?;
                 }
                 Ok(count)
+                })
             },
         )
     }
@@ -161,23 +161,6 @@ impl DictionaryStore {
             self.doc
                 .store(|tx| crate::store::dictionary_rows::replace_all(tx, records))
         })
-    }
-
-    /// Whole-document replacement used by the legacy coordinated restore, which
-    /// already holds every participating store lock.
-    pub(crate) fn replace_all_coordinated(
-        &self,
-        records: &[DictionaryEntry],
-    ) -> Result<(), BackendError> {
-        // The caller already holds the store lock and owns the generation bump for
-        // the whole coordinated restore, exactly like `atomic_write_for_sync`.
-        let result = self
-            .doc
-            .store(|tx| crate::store::dictionary_rows::replace_all(tx, records));
-        if result.is_ok() {
-            crate::cloud_sync_e2ee_store::gate::note_successful_write(self.path());
-        }
-        result
     }
 
     pub(crate) fn cloud_sync_access(
@@ -225,15 +208,15 @@ impl DictionaryStore {
                     return Ok(None);
                 }
                 let _guard = self.lock_store()?;
-                let entries = self.read_locked()?;
+                self.doc.store(|tx| {
+                let entries = crate::store::dictionary_rows::load_all(tx)?;
                 if entries.iter().any(|entry| entry.phrase == phrase) {
                     return Ok(None);
                 }
                 let entry = new_entry(phrase, note);
-                self.doc.store(|tx| {
-                    crate::store::dictionary_rows::push_back(tx, &entry)
-                })?;
+                crate::store::dictionary_rows::push_back(tx, &entry)?;
                 Ok(Some(entry))
+                })
             },
         )
     }
@@ -257,7 +240,8 @@ impl DictionaryStore {
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let mut entries = self.read_locked()?;
+                self.doc.store(|tx| {
+                let mut entries = crate::store::dictionary_rows::load_all(tx)?;
                 let entry = entries
                     .iter_mut()
                     .find(|entry| entry.id == id)
@@ -269,11 +253,10 @@ impl DictionaryStore {
                     })?;
                 if entry.enabled != enabled {
                     entry.enabled = enabled;
-                    let updated = entry.clone();
-                    self.doc
-                        .store(|tx| crate::store::dictionary_rows::update(tx, &updated))?;
+                    crate::store::dictionary_rows::update(tx, entry)?;
                 }
                 Ok(())
+                })
             },
         )
     }
@@ -291,7 +274,8 @@ impl DictionaryStore {
                     ));
                 }
                 let _guard = self.lock_store()?;
-                let mut entries = self.read_locked()?;
+                self.doc.store(|tx| {
+                let mut entries = crate::store::dictionary_rows::load_all(tx)?;
                 if entries
                     .iter()
                     .any(|entry| entry.id != id && entry.phrase == phrase)
@@ -312,11 +296,10 @@ impl DictionaryStore {
                     })?;
                 if entry.phrase != phrase {
                     entry.phrase = phrase;
-                    let updated = entry.clone();
-                    self.doc
-                        .store(|tx| crate::store::dictionary_rows::update(tx, &updated))?;
+                    crate::store::dictionary_rows::update(tx, entry)?;
                 }
                 Ok(())
+                })
             },
         )
     }
@@ -331,7 +314,8 @@ impl DictionaryStore {
                     return Ok(0);
                 }
                 let _guard = self.lock_store()?;
-                let mut entries = self.read_locked()?;
+                self.doc.store(|tx| {
+                let mut entries = crate::store::dictionary_rows::load_all(tx)?;
                 let haystack = text.to_lowercase();
                 let mut total = 0_u64;
                 let mut touched = Vec::new();
@@ -344,15 +328,11 @@ impl DictionaryStore {
                         touched.push(entry.clone());
                     }
                 }
-                if !touched.is_empty() {
-                    self.doc.store(|tx| {
-                        for entry in &touched {
-                            crate::store::dictionary_rows::update(tx, entry)?;
-                        }
-                        Ok(())
-                    })?;
+                for entry in &touched {
+                    crate::store::dictionary_rows::update(tx, entry)?;
                 }
                 Ok(total)
+                })
             },
         )
     }

@@ -179,22 +179,24 @@ fn interrupted_migration_only_completes_the_rename() {
 }
 
 #[test]
-fn unsupported_legacy_document_stays_on_the_filesystem() {
-    let temp = Temp::new("unsupported");
-    // `bogus` is not representable by `DictionaryEntry`, so the import must abort.
-    temp.write(
-        "dictionary.json",
-        r#"[{"id":"a","phrase":"x","enabled":true,"hits":0,"createdAt":"","bogus":1}]"#,
-    );
+fn unknown_fields_and_original_source_survive_import_and_typed_edits() {
+    let temp = Temp::new("raw-source");
+    let raw = "[ {\"id\":\"a\", \"phrase\":\"x\", \"enabled\":true, \"hitCount\":0, \"createdAt\":\"\", \"future\":{\"nested\":[1,2]}} ]\n";
+    temp.write("dictionary.json", raw);
+    {
+        let store = crate::vocabulary::DictionaryStore::at_data_dir(temp.path());
+        assert_eq!(store.list().unwrap().len(), 1);
+        assert_eq!(super::debug_document_bytes(temp.path(), "dictionary.json").unwrap(), raw.as_bytes());
+        store.record_hits("x x").unwrap();
+        let edited: serde_json::Value = serde_json::from_slice(&super::debug_document_bytes(temp.path(), "dictionary.json").unwrap()).unwrap();
+        assert_eq!(edited[0]["hitCount"], 2);
+        assert_eq!(edited[0]["future"], serde_json::json!({"nested":[1,2]}));
+        assert!(edited[0].get("hits").is_none());
+        assert!(edited[0].get("note").is_none());
+    }
+    assert_eq!(fs::read(temp.path().join("dictionary.json.migrated.bak")).unwrap(), raw.as_bytes());
     let store = crate::vocabulary::DictionaryStore::at_data_dir(temp.path());
-    let error = store.list().unwrap_err();
-    assert_eq!(error.code, BackendErrorCode::Unsupported);
-    assert!(temp.path().join("dictionary.json").is_file());
-    assert!(!temp.path().join("dictionary.json.migrated.bak").exists());
-    let db = super::Db::shared(&Scope::data_dir(temp.path())).unwrap();
-    assert!(super::legacy::ledger_rows(&db, "dictionary.json").is_none());
-    // Writes stay impossible instead of silently dropping the unreadable data.
-    assert!(store.add("blocked".into(), None).is_err());
+    assert_eq!(store.list().unwrap()[0].hits, 2);
 }
 
 #[test]

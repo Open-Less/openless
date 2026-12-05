@@ -283,6 +283,22 @@ pub(crate) mod history {
         Ok(removed)
     }
 
+    /// Retention/upsert delta: leave untouched payloads and sequence keys alone.
+    pub(crate) fn apply_retained(conn: &Connection, sessions: &[DictationSession]) -> Result<(), BackendError> {
+        let existing = load_all(conn)?;
+        let removed = existing.iter().filter(|row| !sessions.iter().any(|next| next.id == row.id))
+            .map(|row| row.id.clone()).collect::<Vec<_>>();
+        delete_many(conn, &removed)?;
+        for session in sessions.iter().rev() {
+            match existing.iter().find(|row| row.id == session.id) {
+                Some(previous) if encode(previous)? != encode(session)? => update(conn, session)?,
+                None => insert_front(conn, session)?,
+                _ => {},
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn replace_all(
         conn: &Connection,
         sessions: &[DictationSession],
@@ -670,21 +686,39 @@ pub(crate) mod usage {
         Ok(())
     }
 
-    /// Applies an in-memory retention decision: insert the additions, drop the
-    /// records the policy retired.
-    pub(crate) fn apply_delta(
-        conn: &Connection,
-        added: &[UsageRecord],
-        removed: &[uuid::Uuid],
-    ) -> Result<(), BackendError> {
-        for record in added {
-            insert(conn, record)?;
+    /// Merge and retain inside the caller's IMMEDIATE transaction. SQL computes
+    /// the exact UTF-8 JSON budget without serializing the retained set.
+    pub(crate) fn merge_retained(conn: &Connection, records: &[UsageRecord]) -> Result<bool, BackendError> {
+        use rusqlite::OptionalExtension;
+        let mut added = Vec::new();
+        for record in records {
+            if !record.valid() { return Err(persistence_error("invalid service usage record")); }
+            let previous: Option<String> = conn.query_row("SELECT payload FROM usage_record WHERE id=?1", [record.id.to_string()], |row| row.get(0))
+                .optional().map_err(|_| persistence_error("read service usage record"))?;
+            if let Some(previous) = previous {
+                if decode::<UsageRecord>(&previous, &[])? != *record { return Err(persistence_error("conflicting service usage record")); }
+            } else {
+                insert(conn, record)?;
+                added.push(record.id.to_string());
+            }
         }
-        for id in removed {
-            conn.execute("DELETE FROM usage_record WHERE id = ?1", [id.to_string()])
-                .map_err(|_| persistence_error("trim service usage"))?;
+        if added.is_empty() { return Ok(false); }
+        conn.execute(
+            "DELETE FROM usage_record WHERE id IN (
+                SELECT id FROM (
+                    SELECT id,
+                        ROW_NUMBER() OVER (ORDER BY occurred_at_ms DESC, id DESC) AS n,
+                        SUM(length(CAST(payload AS BLOB))) OVER (ORDER BY occurred_at_ms DESC, id DESC ROWS UNBOUNDED PRECEDING) AS bytes
+                    FROM usage_record
+                ) WHERE n > ?1 OR bytes + n - 1 + ?2 > ?3
+            )", rusqlite::params![MAX_RECORDS as i64, br#"{"version":1,"records":[]}"#.len() as i64, MAX_BYTES as i64])
+            .map_err(|_| persistence_error("retain service usage"))?;
+        for id in added {
+            let retained: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM usage_record WHERE id=?1)", [id], |row| row.get(0))
+                .map_err(|_| persistence_error("read retained service usage"))?;
+            if retained { return Ok(true); }
         }
-        Ok(())
+        Ok(false)
     }
 
     pub(crate) fn replace_all(
@@ -956,7 +990,7 @@ fn parse_rows<T: DeserializeOwned + Serialize>(
                 .map_err(|_| persistence_error("decode sync row"))?;
             let canonical =
                 serde_json::to_value(&row).map_err(|_| persistence_error("encode sync row"))?;
-            ensure_lossless_value(&value, &canonical, aliases)?;
+            super::source::validate_known(&value, &canonical, aliases)?;
             Ok(row)
         })
         .collect()
@@ -973,7 +1007,7 @@ pub(crate) fn parse_activity(bytes: &[u8]) -> Result<BTreeMap<String, DayBucket>
         let day: crate::activity::StoredDay = serde_json::from_value(value.clone())
             .map_err(|_| persistence_error("decode activity day"))?;
         if let crate::activity::StoredDay::Full(bucket) = &day {
-            ensure_lossless_value(
+            super::source::validate_known(
                 &value,
                 &serde_json::to_value(bucket)
                     .map_err(|_| persistence_error("encode activity day"))?,
@@ -1054,6 +1088,16 @@ pub(crate) fn load_value(conn: &Connection, name: &str) -> Result<Value, Backend
             Ok(payload.map(Value::String).unwrap_or(Value::Null))
         }
     }
+}
+
+pub(super) fn is_row_document(name: &str) -> bool {
+    matches!(name, "history.json" | "dictionary.json" | "correction-rules.json" | "style-packs.json" | "service-usage.json" | "activity.json") || is_activity_apps_file(name)
+}
+
+pub(super) fn export_bytes(conn: &Connection, name: &str) -> Result<Vec<u8>, BackendError> {
+    let current = load_value(conn, name)?;
+    if let Some(bytes) = super::source::bytes(conn, name, &current)? { return Ok(bytes); }
+    serde_json::to_vec(&current).map_err(|_| persistence_error("encode store document"))
 }
 
 /// Error code helper used by the migration fallback decision.

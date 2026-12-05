@@ -109,6 +109,18 @@ fn preferences_json_preserving_unknown(
     Ok(value)
 }
 
+fn preferences_json_preserving_bytes(bytes: Option<&[u8]>, preferences: &UserPreferences, profile: &PlatformProfile) -> Result<Value, BackendError> {
+    let mut value = serde_json::to_value(preferences).map_err(|_| persistence_error("encode preferences"))?;
+    let mut old = bytes.map(disk_fields).unwrap_or_default();
+    old.retain(|key, _| !crate::compat_v1_wire::is_preference_alias(key)
+        && !crate::compat_v1_wire::is_retired_preference_key(key)
+        && !profile.deprecated_preference_keys.contains(key)
+        && profile.preference_extension(key).is_none());
+    merge_unknown_nested_builtin_fields(&mut value, &old)?;
+    merge_unknown_top_level_disk_fields(&mut value, old)?;
+    Ok(value)
+}
+
 fn read_preference_bytes(doc: &DocHandle) -> Result<Option<Vec<u8>>, BackendError> {
     doc.document_bytes()
 }
@@ -434,13 +446,6 @@ impl PreferencesStore {
         }
     }
 
-    fn write_text(&self, text: &str) -> Result<(), BackendError> {
-        match &self.doc {
-            Some(doc) => doc.write_document_text(text),
-            None => Err(persistence_error("preferences store is memory only")),
-        }
-    }
-
     fn write_text_for_sync(
         &self,
         text: &str,
@@ -486,23 +491,6 @@ impl PreferencesStore {
     /// Immutable Host-selected path, used to check a write barrier before taking store locks.
     pub(crate) fn persistence_path(&self) -> &Path {
         &self.path
-    }
-
-    /// Keep the live value locked until a coordinated restore has committed all of its files.
-    /// Whole-document replacement used by the legacy coordinated restore, which
-    /// already holds every participating store lock.
-    pub(crate) fn replace_value_coordinated(
-        &self,
-        value: serde_json::Value,
-    ) -> Result<(), BackendError> {
-        let text = serde_json::to_string_pretty(&value)
-            .map_err(|_| persistence_error("encode restored preferences"))?;
-        // The caller already holds the coordinated restore lock.
-        let result = self.write_text(&text);
-        if result.is_ok() {
-            crate::cloud_sync_e2ee_store::gate::note_successful_write(&self.path);
-        }
-        result
     }
 
     pub(crate) fn cloud_sync_access(&self) -> (PreferencesAccess<'_>, &Path) {
@@ -646,14 +634,17 @@ impl PreferencesStore {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut next = match self.read_bytes()? {
+            let doc = self.doc.as_ref().ok_or_else(|| persistence_error("preferences store is memory only"))?;
+            let (result, origin, next) = doc.update_document(|previous_payload| {
+            let previous_bytes = previous_payload.map(str::as_bytes);
+            let mut next = match previous_bytes {
                 Some(bytes) if !bytes.is_empty() => {
-                    UserPreferences::decode_with_profile(&bytes, &self.profile)
+                    UserPreferences::decode_with_profile(bytes, &self.profile)
                         .map_err(|_| persistence_error("decode preferences before save"))?
                 }
                 _ => state.clone(),
             };
-            let previous = self.disk_value(&next)?;
+            let previous = preferences_json_preserving_bytes(previous_bytes, &next, &self.profile)?;
             let result = update(&mut next)?;
             if next
                 .host_extensions
@@ -665,7 +656,7 @@ impl PreferencesStore {
                     "undeclared preference extension",
                 ));
             }
-            let value = self.disk_value(&next)?;
+            let value = preferences_json_preserving_bytes(previous_bytes, &next, &self.profile)?;
             let changed = crate::cloud_sync_e2ee_documents::registry::PREFERENCE_FIELDS
                 .iter()
                 .any(|field| {
@@ -683,7 +674,8 @@ impl PreferencesStore {
             };
             let json = serde_json::to_string_pretty(&value)
                 .map_err(|_| persistence_error("encode preferences"))?;
-            self.write_text(&json)?;
+            Ok((json, (result, origin, next)))
+            })?;
             self.document_transition(&state, &next);
             *state = next;
             Ok((result, origin))

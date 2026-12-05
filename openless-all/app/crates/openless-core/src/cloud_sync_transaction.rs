@@ -59,7 +59,12 @@ impl RestoreTransaction {
         Ok(transaction)
     }
 
-    pub(crate) fn commit(mut self) -> Result<(), BackendError> {
+    #[cfg(test)]
+    pub(crate) fn commit(self) -> Result<(), BackendError> {
+        self.commit_with(|| Ok(()))
+    }
+
+    pub(crate) fn commit_with(mut self, publish: impl FnOnce() -> Result<(), BackendError>) -> Result<(), BackendError> {
         for index in 0..self.files.len() {
             if fs::rename(&self.files[index].replacement, &self.files[index].target).is_err() {
                 let mut restored = true;
@@ -83,6 +88,22 @@ impl RestoreTransaction {
                 }
                 return Err(failure("云端恢复失败，本地数据已回滚。"));
             }
+        }
+        if let Err(error) = publish() {
+            let mut restored = true;
+            for file in self.files.iter().rev() {
+                let result = match &file.backup {
+                    Some(backup) => fs::rename(backup, &file.target),
+                    None => fs::remove_file(&file.target),
+                };
+                if result.is_err() { restored = false; }
+            }
+            if !restored {
+                self.preserve_backups = true;
+                return Err(BackendError::new(BackendErrorCode::OutcomeUnknown,
+                    "cloud restore database failed and asset compensation needs recovery"));
+            }
+            return Err(error);
         }
         for file in &self.files {
             crate::cloud_sync_e2ee_store::gate::note_successful_write(&file.target);
