@@ -144,6 +144,24 @@ class ImeLiveInputConnectionTest {
             assertFalse(prefs.contains("rime_fuzzy_groups"));prefs.edit().clear().commit()
         }finally{activity.pause().stop().destroy()}
     }
+    @Test fun fourteenNativeT9SidebarAndExperimentalDefaults(){
+        val activity=Robolectric.buildActivity(Activity::class.java).setup()
+        try{
+            val context=activity.get();val prefs=context.getSharedPreferences("ime14-settings",0);prefs.edit().clear().commit()
+            val content=android.widget.LinearLayout(context);ImeProSettings.add(context,content,prefs)
+            val flags=(0 until content.childCount).map{content.getChildAt(it)}.filterIsInstance<android.widget.Switch>().filter{it.text.startsWith("实验九宫格")||it.text.startsWith("实验繁体")||it.text.startsWith("实验会话剪贴板")}
+            assertEquals(3,flags.size);assertTrue(flags.none{it.isChecked});flags.forEach{it.isChecked=true}
+            val config=JSONObject(prefs.getString("ime_actor_pro","{}")!!);assertTrue(config.getBoolean("t9"));assertTrue(config.getBoolean("traditional"));assertTrue(config.getBoolean("clipboard"))
+            val actions=mutableListOf<ImeKeyAction>();val panel=ImeTypingPanel(context,ImePalette.resolve(false),android.view.View(context),{actions.add(it)},{},{false},{})
+            context.setContentView(panel);var selected=0
+            panel.setExperimentalT9(true,listOf(ImeTypingPanel.Candidate("ni",{selected++})))
+            fun texts(view:android.view.View):List<android.widget.TextView> = if(view is android.view.ViewGroup)(0 until view.childCount).flatMap{texts(view.getChildAt(it))}else if(view is android.widget.TextView)listOf(view)else emptyList()
+            texts(panel).first{it.text=="6 mno"}.performClick();assertEquals(ImeKeyAction.Text("6"),actions.single())
+            val ni=texts(panel).first{it.text=="ni"};ni.performClick();assertEquals(1,selected)
+            panel.setExperimentalT9(true,emptyList());ni.performClick();assertEquals(1,selected)
+            panel.clearExperiment();prefs.edit().clear().commit()
+        }finally{activity.pause().stop().destroy()}
+    }
     @Test fun systemComposingRegionIsNotAdmitted(){
         val activity=Robolectric.buildActivity(Activity::class.java).setup()
         try {

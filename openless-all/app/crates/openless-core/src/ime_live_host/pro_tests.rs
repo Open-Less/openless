@@ -79,6 +79,122 @@ fn rejected(r: &Value) -> bool {
         .any(|e| e["event"] == "rejected")
 }
 #[test]
+fn fourteen_t9_lock_script_and_original_learning() {
+    let mut f = Fixture::new(json!({"t9":true,"traditional":true}));
+    let p = f.plan("64426");
+    assert!(p["syllables"].as_array().unwrap().contains(&json!("ni")));
+    assert!(!rejected(&f.send(
+        json!({"command":"select_t9","scope":p["scope"],"input":"64426","prefix":"ni"})
+    )));
+    let p = f.plan("64426");
+    assert!(p["queries"].as_array().unwrap().contains(&json!("ni'hao")));
+    assert!(p["queries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|q| q.as_str().unwrap().starts_with("ni'")));
+    f.send(json!({"command":"cancel"}));
+    let unlocked = f.plan("64426");
+    assert!(unlocked["queries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|q| q.as_str().unwrap().starts_with("mi'")));
+    f.send(json!({"command":"select_t9","scope":unlocked["scope"],"input":"64426","prefix":"ni"}));
+    let p = f.plan("64426");
+    let rows: Vec<_> = p["queries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|_| json!(["汉语"]))
+        .collect();
+    let out = f.publish(&p, json!(rows));
+    let s = &event(&out, "state")["snapshot"];
+    assert_eq!(s["candidates"][0]["text"], "漢語");
+    assert_eq!(s["candidates"][0]["consume_end"], 5);
+    f.send(json!({"command":"lock_and_commit","revision":s["revision"],"candidate":"1","learning":{"kind":"frequent_word"}}));
+    let g = f.grant();
+    assert_eq!(g["text"], "漢語");
+    f.state("漢語", 2, 2);
+    let ack = f.send(json!({"command":"ack_host_write","token":g["token"],"outcome":"applied"}));
+    assert!(!rejected(&ack));
+    let exported = f.send(json!({"command":"export_learning"})).to_string();
+    assert!(exported.contains("汉语"));
+    assert!(!exported.contains("漢語"));
+    let mut f = Fixture::new(json!({}));
+    let p = f.plan("hanyu");
+    f.send(json!({"command":"set_script","traditional":true}));
+    assert!(rejected(&f.publish(&p, json!([["汉语"]]))));
+    let p = f.plan("hanyu");
+    let out = f.publish(&p, json!([["汉语"]]));
+    assert_eq!(
+        event(&out, "state")["snapshot"]["candidates"][0]["text"],
+        "漢語"
+    );
+    f.send(json!({"command":"set_script","traditional":false}));
+    let p = f.plan("hanyu");
+    let out = f.publish(&p, json!([["漢語"]]));
+    assert_eq!(
+        event(&out, "state")["snapshot"]["candidates"][0]["text"],
+        "汉语"
+    );
+}
+#[test]
+fn fourteen_clipboard_management_transaction_and_privacy() {
+    let mut f = Fixture::new(json!({"clipboard":true}));
+    assert!(rejected(&f.send(
+        json!({"command":"clipboard_add","text":"secret","sensitive":true})
+    )));
+    let a = f.send(json!({"command":"clipboard_add","text":"hello🙂","sensitive":false}));
+    let id = event(&a, "clipboard_history")["rows"][0]["id"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let a = f.send(json!({"command":"clipboard_add","text":"hello🙂","sensitive":false}));
+    assert_eq!(
+        event(&a, "clipboard_history")["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let a = f.send(json!({"command":"clipboard_pin","id":id,"pinned":true}));
+    assert_eq!(event(&a, "clipboard_history")["rows"][0]["pinned"], true);
+    assert!(!rejected(
+        &f.send(json!({"command":"clipboard_paste","id":id}))
+    ));
+    let g = f.grant();
+    assert_eq!(g["kind"], "suggestion");
+    assert_eq!(g["text"], "hello🙂");
+    assert!(rejected(
+        &f.send(json!({"command":"clipboard_paste","id":id}))
+    ));
+    f.state("hello🙂", 6, 2);
+    f.send(json!({"command":"ack_host_write","token":g["token"],"outcome":"applied"}));
+    f.refresh("", 6, 2);
+    assert!(!rejected(
+        &f.send(json!({"command":"clipboard_delete","id":id}))
+    ));
+    assert!(rejected(
+        &f.send(json!({"command":"clipboard_paste","id":id}))
+    ));
+    let a = f.send(json!({"command":"clipboard_clear"}));
+    assert!(event(&a, "clipboard_history")["rows"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let private = json!({"editor":"1","document_revision":"3","selection":{"start":0,"end":0},"field":"password","verified":true,"composing_region":false,"document":"secret"});
+    f.live.call("state", &f.h, &private.to_string());
+    assert!(rejected(&f.send(json!({"command":"clipboard_list"}))));
+    assert!(rejected(&f.send(
+        json!({"command":"clipboard_add","text":"secret","sensitive":false})
+    )));
+    let mut disabled = Fixture::new(json!({}));
+    assert!(rejected(
+        &disabled.send(json!({"command":"clipboard_list"}))
+    ));
+}
+#[test]
 fn dual_code_consumes_original_keys_learns_and_undo_restores_original_draft() {
     for (scheme, raw) in [
         ("flypy", "nihc"),

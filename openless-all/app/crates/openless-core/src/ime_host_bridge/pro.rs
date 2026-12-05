@@ -3,8 +3,11 @@ use super::*;
 use crate::ime_pro::{self as features, Clock, Config, Query};
 #[derive(Default)]
 pub(super) struct ProState {
-    config: Config,
+    pub config: Config,
     pub pending: Option<Pending>,
+    pub t9_lock: Option<(String, String, Id)>,
+    pub clipboard: crate::ime_fourteen::Clipboard,
+    pub originals: BTreeMap<String, String>,
 }
 pub(super) struct Pending {
     id: Id,
@@ -21,6 +24,47 @@ fn error(e: features::Error) -> Error {
     }
 }
 impl Controller {
+    pub(super) fn set_script(
+        &mut self,
+        traditional: bool,
+        host: &mut impl HostExecutor,
+    ) -> Result<(), Error> {
+        let s = self.transaction.snapshot().ok_or(Error::StaleScope)?;
+        let raw_preferred = s.preferred().id().0 == 0;
+        let mut originals = BTreeMap::new();
+        let mut seen = std::collections::HashSet::new();
+        let candidates = s
+            .candidates()
+            .iter()
+            .filter_map(|c| {
+                let original = self
+                    .pro
+                    .originals
+                    .get(c.text())
+                    .map(String::as_str)
+                    .unwrap_or(c.text());
+                let text = crate::ime_fourteen::script(original, traditional);
+                if !seen.insert(text.clone()) {
+                    return None;
+                }
+                originals.insert(text.clone(), original.to_string());
+                Some(tx::Candidate::new(c.id(), text, c.consume_range()))
+            })
+            .collect();
+        self.expire(host);
+        self.pro.config.traditional = traditional;
+        self.pro.originals = originals;
+        let request = self
+            .transaction
+            .reserve_candidates(tx::CandidateSource::Local)?;
+        if raw_preferred {
+            self.transaction
+                .publish_raw_preferred(request, candidates)?;
+        } else {
+            self.transaction.publish(request, candidates)?;
+        }
+        Ok(())
+    }
     pub(super) fn configure_pro(
         &mut self,
         config: Config,
@@ -33,6 +77,11 @@ impl Controller {
         }
         config.validate().map_err(error)?;
         self.expire(host);
+        self.pro.t9_lock = None;
+        self.pro.originals.clear();
+        if !config.clipboard {
+            self.pro.clipboard.clear();
+        }
         self.pro.config = config;
         Ok(())
     }
@@ -54,7 +103,28 @@ impl Controller {
         {
             return Err(Error::StaleScope);
         }
-        let queries = features::plan(policy, &self.pro.config, &input, english).map_err(error)?;
+        let prefix = self
+            .pro
+            .t9_lock
+            .as_ref()
+            .filter(|(raw, _, revision)| {
+                input.starts_with(raw) && *revision == self.document_revision
+            })
+            .map(|(_, s, _)| s.as_str())
+            .unwrap_or("");
+        let queries = features::plan_prefix(policy, &self.pro.config, &input, english, prefix)
+            .map_err(error)?;
+        let syllables = if self.pro.config.t9
+            && input.len() <= 32
+            && !english
+            && input.bytes().all(|b| (b'2'..=b'9').contains(&b))
+        {
+            crate::ime_fourteen::t9(&input, prefix)
+                .map_err(error)?
+                .syllables
+        } else {
+            vec![]
+        };
         let id = self.handle_id()?;
         let reservation = self
             .transaction
@@ -62,6 +132,7 @@ impl Controller {
         events.push(Event::ProPlanned {
             ticket: id,
             queries: queries.iter().map(|q| q.text.clone()).collect(),
+            syllables,
         });
         self.pro.pending = Some(Pending {
             id,
@@ -101,13 +172,20 @@ impl Controller {
             return Err(Error::Limit);
         }
         let mut texts: Vec<(String, u16)> = vec![];
-        for (query, rows) in p.queries.iter().zip(results) {
-            for text in rows {
-                if text == p.input || texts.iter().any(|(s, _)| s == &text) {
+        // Fair round-robin: an ambiguous T9 path must not consume the entire merge budget
+        // before later paths (e.g. ni'hao) contribute even their first candidate.
+        for row in 0..16 {
+            for (query, rows) in p.queries.iter().zip(&results) {
+                let Some(text) = rows.get(row) else {
+                    continue;
+                };
+                if text == &p.input {
                     continue;
                 }
-                if texts.len() < 28 {
-                    texts.push((text, query.cost));
+                if let Some((_, cost)) = texts.iter_mut().find(|(s, _)| s == text) {
+                    *cost = (*cost).min(query.cost);
+                } else if texts.len() < 28 {
+                    texts.push((text.clone(), query.cost));
                 }
             }
         }
@@ -179,6 +257,12 @@ impl Controller {
                 .filter(|(_, snippet)| !*snippet)
                 .map(|(s, _)| s),
         );
+        self.pro.originals.clear();
+        for text in &mut output {
+            let original = text.clone();
+            *text = crate::ime_fourteen::script(&original, self.pro.config.traditional);
+            self.pro.originals.entry(text.clone()).or_insert(original);
+        }
         let mut seen = std::collections::HashSet::new();
         output.retain(|s| s != &p.input && seen.insert(s.clone()));
         output.truncate(32);

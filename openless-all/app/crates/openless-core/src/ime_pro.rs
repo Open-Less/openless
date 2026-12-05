@@ -25,6 +25,9 @@ fn penalty() -> u16 {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub scheme: Scheme,
+    pub t9: bool,
+    pub traditional: bool,
+    pub clipboard: bool,
     pub fuzzy: u16,
     #[serde(default = "penalty")]
     pub penalty: u16,
@@ -36,6 +39,9 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             scheme: Scheme::Full,
+            t9: false,
+            traditional: false,
+            clipboard: false,
             fuzzy: 0,
             penalty: penalty(),
             emoji: false,
@@ -107,7 +113,7 @@ impl Config {
 }
 // Standard Hanyu Pinyin syllables (orthographic y/w included; v denotes ü on a keyboard).
 // Explicit table prevents illegal initial/final combinations from leaking into ambiguity beams.
-fn syllables() -> &'static [&'static str] {
+pub(crate) fn syllables() -> &'static [&'static str] {
     const ROWS:&[&str]=&[
  "a ai an ang ao e ei en eng er o ou",
  "ba bai ban bang bao bei ben beng bi bian biao bie bin bing bo bu",
@@ -365,6 +371,15 @@ const FUZZY: &[(&str, &str)] = &[
 /// At most eight complete decoder queries, exact first. One fuzzy edit per query, no
 /// combinatorial correction of every syllable. Invalid/incomplete dual codes stay raw-only.
 pub fn plan(p: PrivacyPolicy, c: &Config, input: &str, english: bool) -> Result<Vec<Query>, Error> {
+    plan_prefix(p, c, input, english, "")
+}
+pub(crate) fn plan_prefix(
+    p: PrivacyPolicy,
+    c: &Config,
+    input: &str,
+    english: bool,
+    prefix: &str,
+) -> Result<Vec<Query>, Error> {
     allowed(p)?;
     c.validate()?;
     if input.chars().count() > 4096 {
@@ -374,7 +389,17 @@ pub fn plan(p: PrivacyPolicy, c: &Config, input: &str, english: bool) -> Result<
         return Ok(vec![]);
     }
     let all = syllables();
-    let exact = if c.scheme == Scheme::Full {
+    let exact = if c.t9 && input.bytes().all(|b| (b'2'..=b'9').contains(&b)) {
+        if input.len() > 32 {
+            vec![]
+        } else {
+            let mut paths = crate::ime_fourteen::t9(input, prefix)?.queries;
+            if !prefix.is_empty() && c.fuzzy != 0 {
+                paths.truncate(4);
+            }
+            paths
+        }
+    } else if c.scheme == Scheme::Full {
         if input.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'') && !input.is_empty() {
             vec![input.into()]
         } else {
@@ -399,6 +424,10 @@ pub fn plan(p: PrivacyPolicy, c: &Config, input: &str, english: bool) -> Result<
             continue;
         };
         for (pos, s) in parts.iter().enumerate() {
+            // An explicitly selected T9 syllable is a constraint, not another fuzzy hint.
+            if c.t9 && !prefix.is_empty() && pos == 0 {
+                continue;
+            }
             let (i, f) = split(s);
             for (group, (a, b)) in FUZZY.iter().enumerate() {
                 if c.fuzzy & (1 << group) == 0 {
@@ -562,6 +591,20 @@ mod tests {
         assert_eq!(encode(Scheme::Natural, "ai").unwrap(), "ai");
         assert_eq!(encode(Scheme::Sogou, "ai").unwrap(), "ol");
         assert_eq!(encode(Scheme::Microsoft, "er").unwrap(), "or");
+    }
+    #[test]
+    fn t9_fuzzy_keeps_explicit_first_syllable_and_raw_budget() {
+        let c = Config {
+            t9: true,
+            fuzzy: 1023,
+            ..Config::default()
+        };
+        let q = plan_prefix(p(), &c, "64426", false, "ni").unwrap();
+        assert!(q.iter().any(|q| q.text == "ni'hao"));
+        assert!(q.iter().all(|q| q.text.starts_with("ni'")));
+        assert!(q.len() <= 8);
+        assert!(plan(p(), &c, &"2".repeat(33), false).unwrap().is_empty());
+        assert!(q.iter().any(|q| q.cost == 800));
     }
     #[test]
     fn all_fuzzy_groups_are_independent_bounded_and_penalized() {

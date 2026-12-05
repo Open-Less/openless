@@ -138,5 +138,24 @@ try:
     assert grant['text']==row['text'] and grant['consume_end']==4
 finally:
     actor.close()
+actor = Actor({'t9':True})
+try:
+    snapshot = actor.candidates('64426')
+    assert any(c['text']=='你好' and c['consume_end']==5 for c in snapshot['candidates'])
+    state = actor.refresh('64426')
+    actor.send(command='select_t9', scope=state['scope'], input='64426', prefix='ni')
+    snapshot = actor.candidates('64426')
+    assert any(c['text']=='你好' for c in snapshot['candidates'])
+finally:
+    actor.close()
+actor = Actor({'traditional':True})
+try:
+    snapshot = actor.candidates('hanyu')
+    assert any(c['text']=='漢語' for c in snapshot['candidates'])
+    actor.send(command='set_script', traditional=False)
+    snapshot = actor.candidates('hanyu')
+    assert any(c['text']=='汉语' for c in snapshot['candidates'])
+finally:
+    actor.close()
 r('destroy', exact)
-print('IME pro: real Rime + Core C ABI PASS (4 schemes, strict/fuzzy isolation, penalty, Emoji, dynamic snippet grant)')
+print('IME pro: real Rime + Core C ABI PASS (4 schemes, strict/fuzzy isolation, penalty, Emoji, dynamic snippet grant, T9 prefix, live script switch)')

@@ -178,6 +178,30 @@ pub struct Envelope {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    SelectT9 {
+        scope: Scope,
+        input: String,
+        prefix: String,
+    },
+    SetScript {
+        traditional: bool,
+    },
+    ClipboardAdd {
+        text: String,
+        sensitive: bool,
+    },
+    ClipboardList,
+    ClipboardPin {
+        id: Id,
+        pinned: bool,
+    },
+    ClipboardDelete {
+        id: Id,
+    },
+    ClipboardClear,
+    ClipboardPaste {
+        id: Id,
+    },
     ConfigurePro {
         config: crate::ime_pro::Config,
     },
@@ -453,6 +477,11 @@ pub enum Event {
     ProPlanned {
         ticket: Id,
         queries: Vec<String>,
+        #[serde(default)]
+        syllables: Vec<String>,
+    },
+    ClipboardHistory {
+        rows: Vec<crate::ime_fourteen::ClipRow>,
     },
     CandidatePage {
         revision: Id,
@@ -862,6 +891,11 @@ impl Controller {
                 allow_learning,
                 target,
             } => {
+                self.pro.t9_lock = None;
+                self.pro.originals.clear();
+                if field != tx::FieldKind::Normal || self.editor != Some(editor) {
+                    self.pro.clipboard.clear();
+                }
                 self.expire(host);
                 self.composition.clear();
                 self.editor = None;
@@ -903,6 +937,13 @@ impl Controller {
                     &before,
                     &after,
                 )?;
+                if self.pro.t9_lock.as_ref().is_some_and(|(raw, _, revision)| {
+                    composition.is_empty()
+                        || !composition.starts_with(raw)
+                        || *revision != document_revision
+                }) {
+                    self.pro.t9_lock = None;
+                }
                 self.composition = composition;
                 self.document_revision = document_revision;
             }
@@ -932,6 +973,7 @@ impl Controller {
                 )?;
             }
             Command::Cancel => {
+                self.pro.t9_lock = None;
                 self.expire(host);
                 self.composition.clear();
                 if let Err(error) = self.transaction.cancel() {
@@ -1476,6 +1518,62 @@ impl Controller {
                     self.ack(token, outcome, host, events)?;
                 }
             }
+            Command::SelectT9 {
+                scope,
+                input,
+                prefix,
+            } => {
+                self.advanced(scope)?;
+                if !self.pro.config.t9 {
+                    return Err(Error::InvalidState);
+                }
+                crate::ime_fourteen::t9(&input, &prefix).map_err(|_| Error::InvalidInput)?;
+                if self
+                    .transaction
+                    .snapshot()
+                    .is_none_or(|s| s.raw().text() != input)
+                {
+                    return Err(Error::StaleScope);
+                }
+                self.pro.t9_lock = Some((input, prefix, self.document_revision));
+                self.expire(host);
+                let reservation = self
+                    .transaction
+                    .reserve_candidates(tx::CandidateSource::Local)?;
+                self.transaction
+                    .publish_raw_preferred(reservation, vec![])?;
+            }
+            Command::SetScript { traditional } => {
+                self.advanced(self.transaction.scope().into())?;
+                self.undo_host_state(self.inspect(host)?)?;
+                self.set_script(traditional, host)?;
+            }
+            Command::ClipboardAdd { text, sensitive } => {
+                self.clipboard_add(text, sensitive, host, events)?
+            }
+            Command::ClipboardList => self.clipboard_list(host, events)?,
+            Command::ClipboardPin { id, pinned } => {
+                self.clipboard_gate(host)?;
+                self.pro
+                    .clipboard
+                    .pin(id.0, pinned)
+                    .map_err(|_| Error::InvalidInput)?;
+                self.clipboard_list(host, events)?;
+            }
+            Command::ClipboardDelete { id } => {
+                self.clipboard_gate(host)?;
+                self.pro
+                    .clipboard
+                    .delete(id.0)
+                    .map_err(|_| Error::InvalidInput)?;
+                self.clipboard_list(host, events)?;
+            }
+            Command::ClipboardClear => {
+                self.clipboard_gate(host)?;
+                self.pro.clipboard.clear();
+                self.clipboard_list(host, events)?;
+            }
+            Command::ClipboardPaste { id } => self.clipboard_paste(id, host, events)?,
             Command::ConfigurePro { config } => self.configure_pro(config, host)?,
             Command::PlanPro {
                 scope,
@@ -1940,7 +2038,17 @@ impl Controller {
         }
         if let Some(sample) = self.transaction.take_learning() {
             if let Some(intent) = self.pending_learning.take() {
-                match self.learning.record(sample, &self.transaction, intent) {
+                let original = if active
+                    .is_some_and(|(_, id, kind)| id.0 != 0 && kind == tx::WriteKind::Commit)
+                {
+                    self.pro.originals.get(sample.text()).map(String::as_str)
+                } else {
+                    None
+                };
+                match self
+                    .learning
+                    .record_word(sample, &self.transaction, intent, original)
+                {
                     Ok(id) => events.push(Event::Learned { id: id.into() }),
                     Err(_) => events.push(Event::LearningRejected),
                 }

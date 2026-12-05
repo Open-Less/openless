@@ -61,6 +61,35 @@ internal class ImeTypingPanel(
         }
         liveSuggestionStrip.addView(row,ViewGroup.LayoutParams(LayoutParams.WRAP_CONTENT,LayoutParams.MATCH_PARENT))
     }
+    private val experimentActions=LinearLayout(context).apply{visibility=GONE}
+    private val experimentHistory=android.widget.ScrollView(context).apply{visibility=GONE;setBackgroundColor(palette.surface)}
+    fun setExperimentalHistory(items:List<Candidate>) {
+        experimentHistory.removeAllViews();experimentHistory.visibility=if(items.isEmpty())GONE else VISIBLE
+        if(items.isEmpty())return
+        val list=LinearLayout(context).apply{orientation=VERTICAL}
+        (items+Candidate("返回键盘",{experimentHistory.visibility=GONE})).forEach{item->list.addView(label(item.label,16f).apply{setPadding(dp(12),dp(8),dp(12),dp(8));setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}},LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT))}
+        experimentHistory.addView(list)
+    }
+    fun clearExperiment() { experimentActions.visibility=GONE;t9Panel.visibility=GONE;experimentHistory.visibility=GONE }
+    fun submitExperimentActions(model:ImeLiveSession, empty:Boolean, history:()->Unit) {
+        experimentActions.removeAllViews();experimentActions.visibility=VISIBLE
+        listOf(Candidate("简 / 繁",{model.toggleScript()})).plus(if(empty&&model.clipboardEnabled)listOf(Candidate("导入 / 剪贴板历史",history))else emptyList()).forEach{item->experimentActions.addView(label(item.label,13f).apply{gravity=Gravity.CENTER;setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}},LayoutParams(0,LayoutParams.MATCH_PARENT,1f))}
+    }
+    private val t9Panel = LinearLayout(context).apply { orientation=HORIZONTAL; visibility=GONE; setBackgroundColor(palette.surface) }
+    fun setExperimentalT9(enabled:Boolean, syllables:List<Candidate>) {
+        t9Panel.removeAllViews();t9Panel.visibility=if(enabled)VISIBLE else GONE
+        if(!enabled)return
+        val left=LinearLayout(context).apply{orientation=VERTICAL}
+        syllables.forEach{item->left.addView(label(item.label,17f).apply{setPadding(dp(8),dp(8),dp(8),dp(8));setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}},LayoutParams(LayoutParams.MATCH_PARENT,dp(40)))}
+        t9Panel.addView(android.widget.ScrollView(context).apply{addView(left)},LayoutParams(dp(70),LayoutParams.MATCH_PARENT))
+        val keys=LinearLayout(context).apply{orientation=VERTICAL}
+        listOf(listOf("1 ·","2 abc","3 def"),listOf("4 ghi","5 jkl","6 mno"),listOf("7 pqrs","8 tuv","9 wxyz"),listOf("空格","⌫")).forEach{values->
+            val row=LinearLayout(context)
+            values.forEach{value->row.addView(label(value,20f).apply{gravity=Gravity.CENTER;setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)onAction(when(value){"⌫"->ImeKeyAction.Backspace;"空格"->ImeKeyAction.Space;"1 ·"->ImeKeyAction.Text("，");else->ImeKeyAction.Text(value.take(1))})}},LayoutParams(0,LayoutParams.MATCH_PARENT,1f))}
+            keys.addView(row,LayoutParams(LayoutParams.MATCH_PARENT,0,1f))
+        }
+        t9Panel.addView(keys,LayoutParams(0,LayoutParams.MATCH_PARENT,1f))
+    }
     private var policy = interactionPolicy
     private val topSlot = FrameLayout(context)
     private val liveSuggestionStrip = HorizontalScrollView(context).apply { visibility=GONE; isHorizontalScrollBarEnabled=false; setBackgroundColor(palette.surface) }
@@ -146,9 +175,12 @@ internal class ImeTypingPanel(
         addView(topSlot, LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
 
         addView(candidateStrip, LayoutParams(LayoutParams.MATCH_PARENT, dp(42)))
+        addView(experimentActions, LayoutParams(LayoutParams.MATCH_PARENT, dp(32)))
         addView(View(context).apply { setBackgroundColor(palette.separator) }, LayoutParams(LayoutParams.MATCH_PARENT, dp(1)))
 
         body.addView(grid, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        body.addView(t9Panel, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        body.addView(experimentHistory, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         body.addView(candidateStrip.expandedView, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         voiceSheet.apply {
             orientation = VERTICAL

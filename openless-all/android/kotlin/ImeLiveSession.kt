@@ -42,6 +42,12 @@ class ImeLiveSession(
     private var request = 0L
     private var scope = JSONObject()
     private var revision = "0"
+    private var t9Rows: List<ImeLiveRow> = emptyList()
+    private var t9Source = ""
+    private val initialPro = runCatching { JSONObject(proConfig) }.getOrElse { JSONObject() }
+    private var traditional = initialPro.optBoolean("traditional",false)
+    val t9Enabled: Boolean get() = !english && initialPro.optBoolean("t9",false)
+    val clipboardEnabled: Boolean get() = initialPro.optBoolean("clipboard",false)
     private var semicolonMode = false
     private var literalDraft = false
     private var committedLiteral = false
@@ -145,6 +151,40 @@ class ImeLiveSession(
         if(row.revision!=revision)return@enqueue
         call("state",capture().state.toString())
         command(JSONObject().put("command","candidate_action").put("revision",row.revision).put("candidate",row.id).put("action",action),tolerate=true)
+    } }
+    fun toggleScript() { if(blocked)return;val event=invalidate();enqueue {
+        call("state",capture().state.toString());traditional=!traditional
+        command(JSONObject().put("command","set_script").put("traditional",traditional),paint=false)
+        refresh(capture());query(event)
+    } }
+    fun selectT9(row:ImeLiveRow) {if(blocked)return;val event=invalidate();enqueue {
+        if(row.revision!=revision||raw!=t9Source)return@enqueue
+        call("state",capture().state.toString())
+        command(JSONObject().put("command","select_t9").put("scope",scope).put("input",raw).put("prefix",row.id.substringAfter(":")),paint=false)
+        query(event)
+    } }
+    fun showClipboard(text:String?=null,sensitive:Boolean=true) {if(blocked||!clipboardEnabled)return;enqueue {
+        if(raw.isNotEmpty())return@enqueue
+        refresh(capture())
+        val body=JSONObject().put("command",if(text==null)"clipboard_list" else "clipboard_add")
+        if(text!=null)body.put("text",text).put("sensitive",sensitive)
+        paintClipboard(command(body,paint=false))
+    } }
+    private fun paintClipboard(response:JSONObject) {
+        val values=events(response).firstOrNull{it.optString("event")=="clipboard_history"}?.getJSONArray("rows")?:return
+        lastRows=(0 until values.length()).flatMap{val c=values.getJSONObject(it);val id=c.getLong("id").toString();listOf(
+            ImeLiveRow("clip:$id",(if(c.getBoolean("pinned"))"★ " else "")+c.getString("text"),revision),
+            ImeLiveRow("clip_pin:$id:${!c.getBoolean("pinned")}",if(c.getBoolean("pinned"))"取消置顶" else "置顶",revision),
+            ImeLiveRow("clip_delete:$id","删除",revision))}+ImeLiveRow("clip_clear","清空全部历史",revision)
+        render(raw,lastRows,"本会话剪贴板（最多20条，非置顶1小时过期）")
+    }
+    fun clipboardAction(row:ImeLiveRow) {if(blocked)return;enqueue {
+        if(row.revision!=revision||raw.isNotEmpty())return@enqueue
+        call("state",capture().state.toString());val parts=row.id.split(":")
+        val body=JSONObject().put("command",when(parts[0]){"clip"->"clipboard_paste";"clip_pin"->"clipboard_pin";"clip_delete"->"clipboard_delete";else->"clipboard_clear"})
+        if(parts.size>1)body.put("id",parts[1]);if(parts[0]=="clip_pin")body.put("pinned",parts[2]=="true")
+        val response=command(body,paint=false,tolerate=true)
+        if(parts[0]=="clip")drain(focus.get())else paintClipboard(response)
     } }
     fun offerSuggestions(text:String) { if(blocked||text.length>4096)return;enqueue {
         if(raw.isNotEmpty())return@enqueue
@@ -261,6 +301,8 @@ class ImeLiveSession(
         val source=raw
         val plan=command(JSONObject().put("command","plan_pro").put("scope",scope).put("input",source).put("english",english||literalDraft),paint=false)
         val planned=events(plan).first{it.optString("event")=="pro_planned"};val ticket=planned.getString("ticket");val queries=planned.getJSONArray("queries")
+        t9Source=source;val syllables=planned.optJSONArray("syllables")?:JSONArray()
+        t9Rows=if(syllables.length()==0)emptyList()else listOf(ImeLiveRow("t9:","全部",revision))+(0 until syllables.length()).map{ImeLiveRow("t9:"+syllables.getString(it),syllables.getString(it),revision)}
         var work=CompletableFuture.completedFuture(emptyList<List<String>>())
         // Sequential bounded queries: the private decoder deliberately coalesces parallel jobs.
         for(i in 0 until queries.length()) {
@@ -278,6 +320,7 @@ class ImeLiveSession(
                 val clock=java.util.GregorianCalendar();val date=JSONObject().put("year",clock.get(java.util.Calendar.YEAR)).put("month",clock.get(java.util.Calendar.MONTH)+1).put("day",clock.get(java.util.Calendar.DAY_OF_MONTH)).put("hour",clock.get(java.util.Calendar.HOUR_OF_DAY)).put("minute",clock.get(java.util.Calendar.MINUTE))
                 val result=JSONArray();rows.forEach{result.put(JSONArray(it))}
                 command(JSONObject().put("command","publish_pro").put("ticket",ticket).put("results",result).put("clock",date),tolerate=true)
+                if(raw==t9Source){lastRows=lastRows+t9Rows.map{it.copy(revision=revision)};render(raw,lastRows,"事务候选 · 音节筛选")}
             }
         }
     }

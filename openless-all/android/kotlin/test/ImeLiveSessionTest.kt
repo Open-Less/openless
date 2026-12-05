@@ -74,6 +74,33 @@ class ImeLiveSessionTest {
             assertEquals(0,h.editor.writes);h.model.choose(row);h.await{h.editor.writes==1};assertEquals("宁",h.editor.text)
         }finally{h.model.close()}
     }
+    @Test fun fourteenT9SelectsPrefixAndCommitsOriginalDigitRange(){
+        val h=Harness(pro="{\"t9\":true}");try{
+            h.model.input("64426");val rows=h.await{it.second.any{r->r.id=="t9:ni"}}.second
+            h.model.selectT9(rows.first{it.id=="t9:ni"});val row=h.await{it.second.any{r->r.text=="你好"}&&it.second.any{r->r.id=="t9:ni"}}.second.first{it.text=="你好"}
+            h.model.choose(row);h.await{h.editor.writes==1};assertEquals("你好",h.editor.text)
+            h.model.backspace();h.await{it.first=="64426"};assertEquals("",h.editor.text)
+        }finally{h.model.close()}
+    }
+    @Test fun fourteenScriptSwitchInvalidatesOldRowsAndPreservesDraft(){
+        val h=Harness();try{
+            h.model.input("hanyu");val old=h.await{it.second.any{r->r.text=="汉语"}}.second.first{it.text=="汉语"}
+            h.model.toggleScript();h.await{it.first=="hanyu"&&it.second.any{r->r.text=="漢語"}}
+            h.model.choose(old);h.model.toggleScript();val row=h.await{it.second.any{r->r.text=="汉语"&&r.revision!=old.revision}}.second.first{it.text=="汉语"}
+            assertEquals(0,h.editor.writes);h.model.choose(row);h.await{h.editor.writes==1};assertEquals("汉语",h.editor.text)
+        }finally{h.model.close()}
+    }
+    @Test fun fourteenClipboardDedupPinDeleteClearAndTransactionalPaste(){
+        val h=Harness(pro="{\"clipboard\":true}");try{
+            h.model.showClipboard("hello🙂",false);val row=h.await{it.second.any{r->r.id.startsWith("clip:")}}.second.first{it.id.startsWith("clip:")}
+            h.model.showClipboard("hello🙂",false);val rows=h.await{it.second.count{r->r.id.startsWith("clip:")}==1}.second
+            h.model.clipboardAction(rows.first{it.id.startsWith("clip_pin:")});val pinned=h.await{it.second.any{r->r.text.startsWith("★")}}.second.first{it.id.startsWith("clip:")}
+            h.model.clipboardAction(pinned);h.await{h.editor.writes==1};assertEquals("hello🙂",h.editor.text)
+            h.model.showClipboard();val rows2=h.await{it.second.any{r->r.id.startsWith("clip:")}}.second
+            h.model.clipboardAction(rows2.first{it.id.startsWith("clip_delete:")});h.await{it.second.size==1&&it.second.first().id=="clip_clear"}
+            h.model.clipboardAction(ImeLiveRow("clip_clear","",rows2.first().revision));h.await{it.second.size==1&&it.second.first().id=="clip_clear"}
+        }finally{h.model.close()}
+    }
     @Before fun load() {
         val library = System.getenv("IME_LIVE_JNI_LIBRARY")
         assumeTrue(!library.isNullOrEmpty())
@@ -109,7 +136,7 @@ class ImeLiveSessionTest {
         val views=LinkedBlockingQueue<Pair<String,List<ImeLiveRow>>>()
         val decoded=java.util.Collections.synchronizedList(mutableListOf<String>())
         val model=ImeLiveSession(OpenLessNative::nativeImeActorLiveCall,editor,object:ImeLiveDecoder{
-            override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);return CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="ning")listOf("宁")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
+            override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);return CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="hanyu")listOf("汉语")else if(raw=="ning")listOf("宁")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
         },{raw,rows,_->views.offer(Pair(raw,rows))},{},learning=true,english=english,proConfig=pro)
         init {model.start("{\"dataset\":\"100\",\"replica\":\"auto\"}");await {it.first==""}}
         fun await(predicate:(Pair<String,List<ImeLiveRow>>)->Boolean):Pair<String,List<ImeLiveRow>>{

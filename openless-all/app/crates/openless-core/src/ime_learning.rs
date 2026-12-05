@@ -237,6 +237,16 @@ impl LearningStore {
         ime: &ImeTransaction,
         semantics: Semantics,
     ) -> Result<EventId, Error> {
+        self.record_word(sample, ime, semantics, None)
+    }
+    /// Core-only display conversion must not alter the decoder's original learning key.
+    pub(crate) fn record_word(
+        &mut self,
+        sample: LearningSample,
+        ime: &ImeTransaction,
+        semantics: Semantics,
+        original: Option<&str>,
+    ) -> Result<EventId, Error> {
         if !ime.policy().permits(DataUse::Learning) {
             return Err(Error::PrivacyDenied);
         }
@@ -262,7 +272,7 @@ impl LearningStore {
         if self.is_paused(class) {
             return Err(Error::Paused);
         }
-        let key = EntryKey::new(class, context, sample.text().to_owned())?;
+        let key = EntryKey::new(class, context, original.unwrap_or(sample.text()).to_owned())?;
         if self.deletions.contains_key(&key.fingerprint()) {
             return Err(Error::Deleted);
         }

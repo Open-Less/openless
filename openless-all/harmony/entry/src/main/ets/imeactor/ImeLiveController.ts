@@ -8,7 +8,7 @@ export interface LiveSnapshot { state: LiveState; before: string; after: string;
 export interface LiveGrant { token: LiveToken; scope: LiveScope; kind: string; expected: LiveState; replace: LiveSpan; text: string; consume_end: number; expected_inserted?: string; selection_after?: LiveSpan; }
 export interface LiveReceipt { outcome: string; snapshot?: LiveSnapshot; replaced: string; }
 export interface LiveSnippet { trigger: string; template: string; }
-export interface LiveProConfig { scheme?: string; fuzzy?: number; penalty?: number; emoji?: boolean; templates?: boolean; snippets?: LiveSnippet[]; }
+export interface LiveProConfig { t9?:boolean; traditional?:boolean; clipboard?:boolean; scheme?: string; fuzzy?: number; penalty?: number; emoji?: boolean; templates?: boolean; snippets?: LiveSnippet[]; }
 export interface LiveRow { id: string; text: string; revision: string; }
 export interface LivePort {
   capture(): Promise<LiveSnapshot | undefined>;
@@ -18,10 +18,11 @@ export interface LivePort {
 interface Candidate { id: string; text: string; consume_end?: number; }
 interface RenderSnapshot { revision: string; raw: Candidate; candidates: Candidate[]; preferred: string; }
 interface WireEvent { event: string; scope?: LiveScope; phase?: string; snapshot?: RenderSnapshot;
-  queries?: string[]; preferred?: string; pages?: number; offer?: string; suggestions?: SuggestionLabel[]; ticket?: string; ranked?: Candidate[]; candidates?: Candidate[]; result?: GlideResult; }
+  syllables?:string[]; rows?:LiveClip[]; queries?: string[]; preferred?: string; pages?: number; offer?: string; suggestions?: SuggestionLabel[]; ticket?: string; ranked?: Candidate[]; candidates?: Candidate[]; result?: GlideResult; }
 interface SuggestionLabel { label: string; }
 interface GlideResult { candidates: GlideWord[]; }
 interface GlideWord { word: string; }
+interface LiveClip { id:number; text:string; pinned:boolean; }
 interface WireResponse { events: WireEvent[]; }
 interface Outer { ok: boolean; error?: string; handle?: string; response?: string; write?: LiveGrant; }
 export interface LivePoint { x: number; y: number; }
@@ -121,9 +122,21 @@ export class ImeLiveController {
   closeAndWait(): Promise<void> { this.close(); return this.tail; }
   private async capture(): Promise<LiveSnapshot> {const snapshot=await this.port.capture();if(!snapshot)throw Error('editor_unverifiable');return snapshot;}
   private async refresh(snapshot:LiveSnapshot):Promise<void>{this.undoArmed=false;this.knownDocumentRevision=snapshot.state.document_revision;await this.call('state',JSON.stringify(snapshot.state));await this.command({command:'refresh_context',document_revision:snapshot.state.document_revision,selection:snapshot.state.selection,composition:this.raw,before:snapshot.before,after:snapshot.after});}
+  toggleScript():void{if(this.blocked)return;const sequence=++this.sequence;this.enqueue(async()=>{await this.call('state',JSON.stringify((await this.capture()).state));this.proConfig.traditional=!this.proConfig.traditional;await this.command({command:'set_script',traditional:this.proConfig.traditional},false,false);await this.refresh(await this.capture());await this.query(sequence);});}
+  selectT9(row:LiveRow):void{if(this.blocked)return;const sequence=++this.sequence;this.enqueue(async()=>{if(row.revision!==this.revision||this.raw!==this.t9Source)return;await this.call('state',JSON.stringify((await this.capture()).state));await this.command({command:'select_t9',scope:this.scope,input:this.raw,prefix:row.id.slice(3)},false,false);await this.query(sequence);});}
+  showClipboard(text?:string,sensitive:boolean=true):void{if(this.blocked||!this.proConfig.clipboard)return;this.enqueue(async()=>{if(this.raw)return;await this.refresh(await this.capture());const response=await this.command(text===undefined?{command:'clipboard_list'}:{command:'clipboard_add',text,sensitive},false,false);this.paintClipboard(response);});}
+  private paintClipboard(response:WireResponse):void{const values=response.events.find(e=>e.event==='clipboard_history')?.rows;if(!values)return;const rows:LiveRow[]=[];for(const c of values){rows.push({id:'clip:'+String(c.id),text:(c.pinned?'★ ':'')+c.text,revision:this.revision});rows.push({id:'clip_pin:'+String(c.id)+':'+String(!c.pinned),text:c.pinned?'取消置顶':'置顶',revision:this.revision});rows.push({id:'clip_delete:'+String(c.id),text:'删除',revision:this.revision});}rows.push({id:'clip_clear',text:'清空全部历史',revision:this.revision});this.rows=rows;this.render(this.raw,rows,'本会话剪贴板：20条，非置顶1小时过期');}
+  clipboardAction(row:LiveRow):void{if(this.blocked)return;this.enqueue(async()=>{if(row.revision!==this.revision||this.raw)return;await this.call('state',JSON.stringify((await this.capture()).state));const parts=row.id.split(':');let response:WireResponse;
+    if(parts[0]==='clip')response=await this.command({command:'clipboard_paste',id:parts[1]},true,false);
+    else if(parts[0]==='clip_pin')response=await this.command({command:'clipboard_pin',id:parts[1],pinned:parts[2]==='true'},true,false);
+    else if(parts[0]==='clip_delete')response=await this.command({command:'clipboard_delete',id:parts[1]},true,false);
+    else response=await this.command({command:'clipboard_clear'},true,false);
+    if(parts[0]==='clip')await this.drain(this.focus);else this.paintClipboard(response);
+  });}
+  private t9Source:string='';
   private async query(sequence:number):Promise<void>{
     if(!this.raw){await this.predict();return;}const source=this.raw;
-    const response=await this.command({command:'plan_pro',scope:this.scope,input:source,english:this.english||this.literalDraft},false,false);const plan=response.events.find(e=>e.event==='pro_planned');if(!plan?.ticket)return;const ticket=plan.ticket;
+    const response=await this.command({command:'plan_pro',scope:this.scope,input:source,english:this.english||this.literalDraft},false,false);const plan=response.events.find(e=>e.event==='pro_planned');if(!plan?.ticket)return;const ticket=plan.ticket;this.t9Source=source;const syllables=plan.syllables||[];
     const decode=async():Promise<void>=>{
       const results:string[][]=[];
       for(const query of plan.queries||[]){if(this.closed||sequence!==this.sequence)return;try{results.push((await this.decoder(query)).slice(0,16));}catch(_){results.push([]);}}
@@ -131,6 +144,7 @@ export class ImeLiveController {
       this.enqueue(async()=>{if(sequence!==this.sequence||source!==this.raw)return;
         await this.call('state',JSON.stringify((await this.capture()).state));const now=new Date();
         await this.command({command:'publish_pro',ticket,results,clock:{year:now.getFullYear(),month:now.getMonth()+1,day:now.getDate(),hour:now.getHours(),minute:now.getMinutes()}},true);
+        if(this.raw===source){this.rows=this.rows.concat(syllables.length?[{id:'t9:',text:'全部',revision:this.revision}].concat(syllables.map((s:string):LiveRow=>({id:'t9:'+s,text:s,revision:this.revision}))):[]);this.render(this.raw,this.rows,'事务候选 · 音节筛选');}
       });
     };decode().catch(()=>{});
   }

@@ -96,7 +96,17 @@ class InputSession {
       controller.start(JSON.stringify({dataset:'11',replica:'auto'}));
     }).catch(()=>{});
   }
-  selectActorCandidate(row:LiveRow):void{if(this.liveQuarantined||!this.live)return;if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
+  selectActorCandidate(row:LiveRow):void{if(this.liveQuarantined||!this.live)return;if(row.id.startsWith('t9:')){this.live.selectT9(row);return;}if(row.id.startsWith('clip')){this.live.clipboardAction(row);return;}if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
+  toggleActorScript():void{if(!this.liveQuarantined)this.live?.toggleScript();}
+  actorClipboardList():void{this.live?.showClipboard();}
+  importActorClipboard():void{
+    const actor=this.live;const generation=this.generation;
+    if(!actor||actor.blocked||actor.hasDraft()||!this.actorProConfig().clipboard||!this.livePort?.readNow()||imeStorage.get<boolean>('password')||!imeStorage.get<boolean>('editorVerified'))return;
+    pasteboard.getSystemPasteboard().getData().then((data:pasteboard.PasteData)=>{
+      if(this.live!==actor||generation!==this.generation||actor.blocked||!this.livePort?.readNow())return;
+      const text=data.getPrimaryText();if(text)actor.showClipboard(text,/sensitive|private|secret|password|credential/i.test(data.getTag()));
+    }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
+  }
   actorCandidateAction(row:LiveRow,action:string):void{this.live?.candidateAction(row,action);}
   actorMoveCursor(delta:number):void{if(!this.liveQuarantined)this.live?.moveCursor(delta);}
   requestActorSuggestions():void{
@@ -127,7 +137,7 @@ class InputSession {
   cycleActorScheme():void{const config=this.actorProConfig();const values:string[]=['full','flypy','natural','microsoft','sogou'];config.scheme=values[(values.indexOf(config.scheme||'full')+1)%values.length];this.saveActorPro(config);}
   toggleActorFuzzy(bit:number):void{if(bit<0||bit>9)return;const config=this.actorProConfig();config.fuzzy=(config.fuzzy||0)^(1<<bit);this.saveActorPro(config);}
   cycleActorPenalty():void{const config=this.actorProConfig();const values:number[]=[100,800,2000,5000];config.penalty=values[(values.indexOf(config.penalty||800)+1)%values.length];this.saveActorPro(config);}
-  toggleActorProFlag(flag:string):void{const config=this.actorProConfig();if(flag==='emoji')config.emoji=!config.emoji;else if(flag==='templates')config.templates=!config.templates;else return;this.saveActorPro(config);}
+  toggleActorProFlag(flag:string):void{const config=this.actorProConfig();if(flag==='emoji')config.emoji=!config.emoji;else if(flag==='templates')config.templates=!config.templates;else if(flag==='t9')config.t9=!config.t9;else if(flag==='clipboard')config.clipboard=!config.clipboard;else if(flag==='traditional')config.traditional=!config.traditional;else return;this.saveActorPro(config);}
   clearActorSnippets():void{const config=this.actorProConfig();config.snippets=[];this.saveActorPro(config);}
   importActorSnippets():void{
     const generation=this.generation;

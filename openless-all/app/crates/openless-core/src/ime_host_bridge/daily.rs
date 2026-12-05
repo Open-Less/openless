@@ -21,6 +21,13 @@ fn key(input: &str, text: &str) -> [u8; 32] {
     h.update(text.as_bytes());
     h.finalize().into()
 }
+fn ux_clip_error(e: crate::ime_pro::Error) -> Error {
+    match e {
+        crate::ime_pro::Error::Privacy => Error::PrivacyDenied,
+        crate::ime_pro::Error::Limit => Error::Limit,
+        _ => Error::InvalidInput,
+    }
+}
 fn ux_error(e: ux::Error) -> Error {
     match e {
         ux::Error::PrivacyDenied => Error::PrivacyDenied,
@@ -29,6 +36,67 @@ fn ux_error(e: ux::Error) -> Error {
     }
 }
 impl Controller {
+    pub(super) fn clipboard_gate(&mut self, host: &mut impl HostExecutor) -> Result<(), Error> {
+        let result = self
+            .advanced(self.transaction.scope().into())
+            .and_then(|_| self.undo_host_state(self.inspect(host)?));
+        if matches!(
+            result,
+            Err(Error::PrivacyDenied | Error::StaleScope | Error::Executor)
+        ) {
+            self.pro.clipboard.clear();
+        }
+        result?;
+        if !self.pro.config.clipboard {
+            return Err(Error::PrivacyDenied);
+        }
+        Ok(())
+    }
+    pub(super) fn clipboard_list(
+        &mut self,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        self.clipboard_gate(host)?;
+        events.push(Event::ClipboardHistory {
+            rows: self.pro.clipboard.list(),
+        });
+        Ok(())
+    }
+    pub(super) fn clipboard_add(
+        &mut self,
+        text: String,
+        sensitive: bool,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        self.clipboard_gate(host)?;
+        self.pro
+            .clipboard
+            .add(text, sensitive)
+            .map_err(ux_clip_error)?;
+        self.clipboard_list(host, events)
+    }
+    pub(super) fn clipboard_paste(
+        &mut self,
+        id: Id,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        self.clipboard_gate(host)?;
+        let (current, doc) = self.daily_document(host)?;
+        let text = self.pro.clipboard.get(id.0).map_err(ux_clip_error)?;
+        let caret = current.selection.start as usize + text.chars().count();
+        self.daily_write(
+            current,
+            &doc,
+            tx::WriteKind::Suggestion,
+            text,
+            caret,
+            host,
+            events,
+        )
+    }
     pub(super) fn daily_page(
         &self,
         revision: Id,

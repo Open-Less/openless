@@ -424,6 +424,14 @@ struct InputMethodPanel {
         Button(this.actorGlide?'滑行建议：开':'滑行建议：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
           .onClick(()=>{inputSession.toggleActorOption('actorGlide');})
         Text('中文专业功能：仅实验路径；改动要求草稿为空，所有新增开关默认关闭。').fontSize(12).fontColor(MUTED)
+        Button(this.proConfig().t9?'九宫格 T9：开':'九宫格 T9：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{inputSession.toggleActorProFlag('t9');})
+        Button(this.proConfig().traditional?'默认繁体输出':'默认简体输出').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{inputSession.toggleActorProFlag('traditional');})
+        Button(this.proConfig().clipboard?'实验剪贴板历史：开':'实验剪贴板历史：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{inputSession.toggleActorProFlag('clipboard');})
+        Text('历史仅在当前实验会话内存保留，最多20条；非置顶1小时过期。请勿导入敏感内容。').fontSize(12).fontColor(MUTED)
+        Button('查看实验剪贴板历史').width('100%').height(40).enabled(this.actorActive&&!this.actorBlocked).onClick(()=>{inputSession.actorClipboardList();this.utility=10;})
+        PasteButton({icon:PasteIconStyle.LINES,text:PasteDescription.PASTE}).width(180).height(40)
+          .enabled(this.actorActive&&this.editorVerified&&!this.password&&!this.actorBlocked&&this.proConfig().clipboard===true)
+          .onClick((_event:ClickEvent,result:PasteButtonOnClickResult)=>{if(result===PasteButtonOnClickResult.SUCCESS){inputSession.importActorClipboard();this.utility=10;}})
         Button('拼音方案：'+this.proScheme()).width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
           .onClick(()=>{inputSession.cycleActorScheme();})
         ForEach(['z/zh','c/ch','s/sh','l/n','f/h','an/ang','en/eng','in/ing','ian/iang','uan/uang'],(name:string,bit:number)=>{
@@ -442,6 +450,7 @@ struct InputMethodPanel {
           .onClick((_event:ClickEvent,result:PasteButtonOnClickResult)=>{if(result===PasteButtonOnClickResult.SUCCESS)inputSession.importActorSnippets();})
         Button('清空自定义实验短语').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
           .onClick(()=>{inputSession.clearActorSnippets();})
+        Button('即时简 / 繁（保留当前草稿）').width('100%').height(40).enabled(this.actorActive&&!this.actorBlocked).onClick(()=>{inputSession.toggleActorScript();})
         Button('清除实验学习/拒绝/触控校准').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
           .onClick(()=>{inputSession.clearActorPersonal();})
         Button('打开滑行轨迹板（小词表实验）').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
@@ -452,6 +461,35 @@ struct InputMethodPanel {
     }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
   }
 
+  @Builder
+  actorHistory() {
+    Column({space:4}) {
+      Text('实验剪贴板 · 点击上屏 / 置顶 / 删除').fontSize(14).fontColor(INK)
+      Scroll(){Column({space:4}){ForEach(this.actorRows.filter((row:LiveRow)=>row.id.startsWith('clip')),(row:LiveRow)=>{
+        Button(row.text).width('100%').height(40).fontColor(INK).backgroundColor(KEY).focusable(false).enabled(!this.actorBlocked&&!this.password&&this.editorVerified)
+          .onClick(()=>{inputSession.selectActorCandidate(row);})
+      },(row:LiveRow)=>row.id)}}.layoutWeight(1).width('100%')
+      Button('返回键盘').onClick(()=>{this.utility=0;})
+    }.width('100%').layoutWeight(1)
+  }
+  @Builder
+  actorT9() {
+    Row({space:6}) {
+      Scroll(){Column(){ForEach(this.actorRows.filter((row:LiveRow)=>row.id.startsWith('t9:')),(row:LiveRow)=>{
+        Button(row.text).width(64).height(38).backgroundColor(KEY).fontColor(INK).focusable(false).enabled(!this.actorBlocked).onClick(()=>{inputSession.selectActorCandidate(row);})
+      },(row:LiveRow)=>row.id)}}.width(70).height('100%')
+      Column({space:6}) {
+        ForEach([['1 ·','2 abc','3 def'],['4 ghi','5 jkl','6 mno'],['7 pqrs','8 tuv','9 wxyz']],(keys:string[])=>{
+          Row({space:6}){ForEach(keys,(key:string)=>{Button(key).layoutWeight(1).height('100%').backgroundColor(KEY).fontColor(INK).focusable(false).enabled(!this.actorBlocked).onClick(()=>{inputSession.insert(key.startsWith('1')?'，':key.substring(0,1));})})}.width('100%').layoutWeight(1)
+        })
+        Row({space:6}){
+          Button('简 / 繁').layoutWeight(1).onClick(()=>{inputSession.toggleActorScript();})
+          Button('空格').layoutWeight(1).onClick(()=>{inputSession.space();})
+          Button('⌫').layoutWeight(1).onClick(()=>{inputSession.backspace();})
+        }.enabled(!this.actorBlocked)
+      }.layoutWeight(1).height('100%')
+    }.width('100%').layoutWeight(1)
+  }
   @Builder
   clipboardPanel() {
     Column({ space: 6 }) {
@@ -1097,9 +1135,11 @@ struct InputMethodPanel {
       else if (this.utility === 7) { this.fontPanel() }
       else if (this.utility === 8) { this.phrasePanel() }
       else if (this.utility === 9) { this.glideInput() }
+      else if (this.utility === 10) { this.actorHistory() }
       else if (this.utility === 1) { this.tools() }
       else if (this.utility === 2) { this.emoji() }
       else if (this.expanded && (this.candidates.length > 0 || this.actorRows.length > 0)) { this.expandedCandidates() }
+      else if (this.actorActive && this.chinese && this.proConfig().t9 && this.layer === 0) { this.actorT9() }
       else if (this.layer === 1) { this.numberPad() }
       else {
         Column({ space: 7 }) {
