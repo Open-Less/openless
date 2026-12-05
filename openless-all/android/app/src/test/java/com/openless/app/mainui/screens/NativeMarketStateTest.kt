@@ -103,12 +103,32 @@ class NativeMarketStateTest {
                 owner.get().setContentView(view)
                 gateway.reads[0].succeed(entries(*(0 until 20).map { "Pack $it" }.toTypedArray()))
                 val card=all(view).filterIsInstance<TextView>().single { it.text.toString()=="Pack 0" }.parent
-                all(view).filterIsInstance<Button>().single { it.text=="Load more" }.performClick()
+                view.onViewportChanged(1000)
+                assertEquals(1, gateway.reads.size)
+                view.onViewportChanged(0)
+                repeat(5) { view.onViewportChanged(0) }
+                assertEquals(2, gateway.reads.size)
+                assertTrue(all(view).filterIsInstance<TextView>().any { it.text == "Loading…" })
+                assertTrue(all(view).filterIsInstance<Button>().none { it.text == "Load more" })
                 assertEquals(40,gateway.args.last().getInt("limit"))
                 gateway.reads[1].succeed(entries(*(0 until 40).map { "Pack $it" }.toTypedArray()))
                 assertEquals(40,state.rows.size)
                 assertSame(card,all(view).filterIsInstance<TextView>().single { it.text.toString()=="Pack 0" }.parent)
+                view.onViewportChanged(0)
+                gateway.reads[2].fail()
+                repeat(3) { view.onViewportChanged(0) }
+                assertEquals(3, gateway.reads.size) // No automatic retry storm on failure.
+                all(view).filterIsInstance<Button>().single { it.text == "Retry" }.performClick()
+                assertEquals(60, gateway.args.last().getInt("limit"))
+                gateway.reads[3].succeed(entries(*(0 until 43).map { "Pack $it" }.toTypedArray()))
+                assertEquals(43, state.rows.size)
+                assertFalse(state.hasMore)
+                assertTrue(all(view).filterIsInstance<TextView>().any { it.text == "All styles loaded" })
+                repeat(3) { view.onViewportChanged(0) }
+                assertEquals(4, gateway.reads.size)
                 view.close()
+                view.onViewportChanged(0)
+                assertEquals(4, gateway.reads.size)
             }
         } finally { Locale.setDefault(previous) }
     }

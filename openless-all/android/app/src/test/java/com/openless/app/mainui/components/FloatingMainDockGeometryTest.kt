@@ -60,6 +60,43 @@ class FloatingMainDockGeometryTest {
     fun fractionalDensity() = verifyGeometry()
     @Test fun accessibleFontScaleDoesNotRearrangeTabs() = verifyGeometry(2.5f)
 
+    @Test fun fabCapsulesHaveAlignedIconsSpacingAndNoPlatformButtonInsetsAtLargeFont() {
+        Robolectric.buildActivity(Activity::class.java).setup().visible().use { owner ->
+            val activity = owner.get()
+            val context = activity.createConfigurationContext(Configuration(activity.resources.configuration).apply { fontScale = 2f })
+            val sections = mutableListOf<StyleSection>()
+            val destinations = mutableListOf<MainDestination>()
+            val dock = FloatingMainDock(context, labels, { destinations += it }, { sections += it })
+            activity.setContentView(FrameLayout(activity).apply { addView(dock) })
+            layout(dock, context.dp(360))
+            val fab = (dock.getChildAt(1) as LinearLayout).getChildAt(0)
+            repeat(3) { index ->
+                fab.performClick()
+                val popup = org.robolectric.util.ReflectionHelpers.getField<android.widget.PopupWindow>(dock, "menu")
+                val content = popup.contentView as LinearLayout
+                content.measure(View.MeasureSpec.makeMeasureSpec(popup.width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                content.layout(0, 0, content.measuredWidth, content.measuredHeight)
+                assertNull(content.background)
+                assertEquals(3, content.childCount)
+                repeat(3) { row ->
+                    val button = content.getChildAt(row) as android.widget.Button
+                    assertEquals(context.dp(24), button.compoundDrawablesRelative[0]!!.bounds.width())
+                    assertEquals(context.dp(14), button.compoundDrawablePadding)
+                    assertEquals(android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL, button.gravity)
+                    assertNull(button.stateListAnimator)
+                    assertTrue(button.height >= context.dp(56))
+                    assertTrue(button.height >= button.layout.height + button.paddingTop + button.paddingBottom)
+                    assertEquals(if (row == 0) 0 else context.dp(8), (button.layoutParams as LinearLayout.LayoutParams).topMargin)
+                }
+                content.getChildAt(index).performClick()
+                assertFalse(popup.isShowing)
+            }
+            assertEquals(listOf(StyleSection.MARKETPLACE, StyleSection.TRANSLATION), sections)
+            assertEquals(listOf(MainDestination.HISTORY), destinations)
+        }
+    }
+
     @Test fun fabOpensWithoutNavigationAndBackDismissesWithoutMovingTabs() {
         Robolectric.buildActivity(Activity::class.java).setup().visible().use { owner ->
             val activity = owner.get()

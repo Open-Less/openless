@@ -5,7 +5,6 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import androidx.lifecycle.ViewModel
 import com.openless.app.mainui.components.*
@@ -13,12 +12,10 @@ import com.openless.app.mainui.core.NativeCommandQueue
 import com.openless.app.mainui.core.NativeUiGateway
 import org.json.JSONObject
 
-/** Cached query/results survive detail and Activity recreation. Categories filter only actual returned tags. */
+/** Cached query/results survive detail and Activity recreation; one unfiltered market feed. */
 class NativeMarketState : ViewModel() {
     data class Search(val query: String, val sort: String)
     var query = ""
-    var sort = "popular"
-    var category: String? = null
     var rows = emptyList<NativeMarketPack>()
     var installed = emptyList<NativeStyle>()
     var resultKey: Search? = null
@@ -33,7 +30,7 @@ class NativeMarketState : ViewModel() {
     var contentOpen = false
     var contentSegment = 0
     var detailScroll = 0
-    fun key() = Search(query.trim(), sort)
+    fun key() = Search(query.trim(), "popular") // Stable backend default, not a user-facing sort.
 }
 
 internal class NativeStyleMarketView(context: Context, private val gateway: NativeUiGateway,
@@ -46,6 +43,7 @@ internal class NativeStyleMarketView(context: Context, private val gateway: Nati
     private var debounce: Runnable? = null
     private var closed = false
     private var loading = false
+    private var appending = false
     private var failedLimit: Int? = null
     private var uncertain = false
     private var pendingInstallId: String? = null
@@ -60,9 +58,9 @@ internal class NativeStyleMarketView(context: Context, private val gateway: Nati
     private fun t(zh: String, en: String) = copy.text(zh, en)
     val searchBar = NativeMarketSearchBar(context, state.query, theme) { value ->
         if (!closed && !busy) {
-            state.query = value; state.category = null
+            state.query = value
             invalidateRequest(); state.failure = false
-            renderCategories(); drawRows(); updateFeedback()
+            drawRows(); updateFeedback()
             val key = state.key(); val epoch = state.epoch
             debounce = Runnable { debounce = null; if (!closed && state.epoch == epoch) search(key, 20) }.also { main.postDelayed(it, 280L) }
         }
@@ -70,11 +68,6 @@ internal class NativeStyleMarketView(context: Context, private val gateway: Nati
     private val list = MainUiViews.column(context)
     private val feedback = MainUiViews.column(context)
     private val footer = MainUiViews.column(context)
-    private val tagRow = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-    private val tags = HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false; addView(tagRow, android.widget.FrameLayout.LayoutParams(-2, -2)) }
-    private var drawnTags: List<String>? = null
-    private var drawnCategory: String? = null
-    private var sortControl: NativeSegmentedControl? = null
     private val cards = linkedMapOf<String, NativeMarketCard>()
     private val pullText = MainUiViews.text(context, "", 13f, theme.secondaryText)
     private val spinner = android.widget.ProgressBar(context).apply { isIndeterminate = true }
@@ -92,21 +85,14 @@ internal class NativeStyleMarketView(context: Context, private val gateway: Nati
                 LayoutParams(context.dp(if (line == 0) 130 else if (line == 1) 230 else 90), context.dp(10)).apply { bottomMargin = context.dp(8) }) }
         }, LayoutParams(-1, -2).apply { bottomMargin = context.dp(12) }) }
     }
-    /** Revealed by the top-right more button; the market keeps a clean summary/detail toolbar by default. */
-    val filterPanel = LinearLayout(context).apply {
-        orientation = VERTICAL
-        addView(NativeSegmentedControl(context, listOf(t("热门", "Popular"), t("最新", "Newest")), theme) {
-            if (!closed && !busy) { state.sort = if (it == 0) "popular" else "new"; state.category = null; search(state.key(), 20) }
-        }.apply { select(if (state.sort == "new") 1 else 0, animate = false); sortControl = this }, LayoutParams(-1, -2).apply { bottomMargin = context.dp(8) })
-    }
-    internal fun tagStripForTest(): View = tags
-    fun showFilters() {
-        if (closed || busy) return
+    /** Called on scroll and layout so a short first page can also fill the viewport. */
+    fun onViewportChanged(distanceToBottom: Int) {
+        if (distanceToBottom > context.dp(240) || closed || busy || loading || debounce != null ||
+            state.failure || state.resultKey != state.key() || !state.hasMore) return
+        search(state.key(), (state.limit + 20).coerceAtMost(200), append = true)
     }
     init {
         orientation = VERTICAL
-        addView(filterPanel, LayoutParams(-1, -2).apply { bottomMargin = context.dp(10) })
-        addView(tags, LayoutParams(-1, -2).apply { bottomMargin = context.dp(12) })
         addView(pull, LayoutParams(-1, 0))
         addView(feedback); addView(skeletons); addView(list); addView(footer)
         drawRows(); updateFeedback(); readInstalled()
@@ -115,7 +101,7 @@ internal class NativeStyleMarketView(context: Context, private val gateway: Nati
     fun refresh() { if (canRefresh) search(state.key(), currentLimit()) }
     fun setPullProgress(progress: Float) { if (!closed) { pullProgress = progress.coerceIn(0f, 1f); renderPull(direct = progress > 0f) } }
     private fun renderPull(direct: Boolean = false) {
-        val target = if (pullProgress > 0f) (context.dp(48) * pullProgress).toInt() else if (loading && state.rows.isNotEmpty()) context.dp(28) else 0
+        val target = if (pullProgress > 0f) (context.dp(48) * pullProgress).toInt() else if (loading && !appending && state.rows.isNotEmpty()) context.dp(28) else 0
         spinner.visibility = if (loading) VISIBLE else GONE
         pullText.text = when { loading -> t("正在刷新…", "Refreshing…"); pullProgress >= 1f -> t("松手刷新", "Release to refresh"); else -> t("下拉刷新", "Pull to refresh") }
         heightAnimation?.cancel(); heightAnimation = null
@@ -138,7 +124,7 @@ internal class NativeStyleMarketView(context: Context, private val gateway: Nati
         if (closed || busy) return
         invalidateRequest()
         val epoch = state.epoch
-        loading = true; state.failure = false; updateFeedback()
+        loading = true; appending = append; state.failure = false; updateFeedback()
         val args = JSONObject().put("query", key.query).put("sort", key.sort).put("limit", limit)
         request = gateway.invoke(scope, "list_native_marketplace", args, NativeScreenData::marketplace) { reply ->
             if (closed || state.epoch != epoch || key != state.key()) return@invoke
@@ -153,25 +139,9 @@ internal class NativeStyleMarketView(context: Context, private val gateway: Nati
             updateFeedback()
         }
     }
-    private fun renderCategories() {
-        val actual = state.rows.flatMap { it.tags }.distinctBy { it.lowercase(java.util.Locale.ROOT) }.take(16)
-        if (state.category != null && state.category !in actual) state.category = null
-        tags.visibility = if (actual.isEmpty()) GONE else VISIBLE
-        if (actual == drawnTags && state.category == drawnCategory) return
-        drawnTags = actual; drawnCategory = state.category; tagRow.removeAllViews()
-        (if (actual.isEmpty()) emptyList() else listOf<String?>(null) + actual).forEach { tag ->
-            tagRow.addView(MainUiViews.action(context, tag ?: t("全部", "All"), theme, false) {
-                if (!busy && !closed) { state.category = tag; renderCategories(); drawRows(); updateFeedback() }
-            }.apply {
-                isSelected = state.category == tag
-                background = rounded(if (isSelected) theme.accentSoft else theme.surface, context.dp(24f), theme.outline)
-            }, LayoutParams(-2, context.dp(48)).apply { marginEnd = context.dp(8) })
-        }
-    }
     private fun updateFeedback() {
         feedback.removeAllViews(); footer.removeAllViews()
-        searchBar.setControlsEnabled(!busy); sortControl?.setControlsEnabled(!busy)
-        for (index in 0 until tagRow.childCount) tagRow.getChildAt(index).isEnabled = !busy
+        searchBar.setControlsEnabled(!busy)
         val key = state.key()
         skeletons.visibility = if (loading && state.rows.isEmpty()) VISIBLE else GONE
         renderPull()
@@ -191,19 +161,27 @@ internal class NativeStyleMarketView(context: Context, private val gateway: Nati
         if (initialInstallReadFailed && !state.installedKnown && !installedRetrying) footer.addView(MainUiViews.action(context, t("重新读取安装状态", "Reload installation status"), theme, false) { if (!busy) readInstalled() })
         if (state.resultKey == key && state.limit >= 200 && state.rows.size >= 200) footer.addView(MainUiViews.text(context,
             t("已展示前 200 项，可缩小搜索范围查看更多。", "Showing the first 200 items. Narrow the search to find more."), 12f, theme.secondaryText))
-        if (state.category != null) footer.addView(MainUiViews.text(context, t("标签仅筛选当前结果", "Tags filter the current results"), 12f, theme.secondaryText))
         if (state.rows.isNotEmpty() && state.resultKey != key) feedback.addView(MainUiViews.text(context, t("下方保留上次查询结果", "Previous query results remain below"), 12f, theme.secondaryText))
-        if (!loading && !busy && state.resultKey == key && state.hasMore && !state.failure) footer.addView(
-            MainUiViews.action(context, t("加载更多", "Load more"), theme, false) { search(key, (state.limit + 20).coerceAtMost(200), append = true) })
+        if (state.rows.isNotEmpty() && state.resultKey == key) {
+            val label = when {
+                loading && appending -> t("正在加载…", "Loading…")
+                !loading && !state.failure && !state.hasMore && state.rows.size < 200 -> t("已全部加载", "All styles loaded")
+                else -> null
+            }
+            label?.let { footer.addView(MainUiViews.text(context, it, 12f, theme.secondaryText).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, context.dp(12), 0, context.dp(16))
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            }, LayoutParams(-1, -2)) }
+        }
     }
     private fun bindCard(pack: NativeMarketPack, card: NativeMarketCard) {
         val installed = NativeScreenData.installedMatch(state.installed.takeIf { state.installedKnown }.orEmpty(), pack.id)
         val command = if (installed == null) "install_native_marketplace_pack" else "activate_native_style"
         card.bind(pack, installed, state.installedKnown, busy && pendingInstallId == pack.id, !busy && !uncertain && command in commands)
-        card.visibility = if (state.category == null || state.category in pack.tags) VISIBLE else GONE
+        card.visibility = VISIBLE
     }
     private fun drawRows() {
-        renderCategories()
         val ids = state.rows.map { it.id }.toSet()
         cards.keys.filter { it !in ids }.forEach { id -> cards.remove(id)?.let(list::removeView) }
         state.rows.forEachIndexed { index, pack ->

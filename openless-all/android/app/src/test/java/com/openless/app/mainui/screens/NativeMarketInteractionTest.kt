@@ -74,7 +74,7 @@ class NativeMarketInteractionTest {
     private fun english(block: () -> Unit) { val old = Locale.getDefault(); Locale.setDefault(Locale.US); try { block() } finally { Locale.setDefault(old) } }
     private fun view(a: Activity, h: Host, state: NativeMarketState = NativeMarketState()) = NativeStyleMarketView(a, h, state, MainUiTheme.light(), {}, h.commands)
     private fun summary() = NativeMarketPack("m0", "Market 0", "Description 0", "author", "1.0", "light", listOf("work"), 40, 5)
-    @Test fun bottomSearchDebouncesAndRealTagsOnlyFilterCachedResultsWithoutChangingBackendContract() = english {
+    @Test fun bottomSearchDebouncesAndSingleFeedHasNoCategoriesSortOrLoadMoreButton() = english {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             val h = Host(); val state = NativeMarketState(); val v = view(owner.get(), h, state); h.pump()
             val original = all(v).filterIsInstance<NativeMarketCard>().first()
@@ -84,16 +84,15 @@ class NativeMarketInteractionTest {
             assertEquals(1, h.calls.count { it.first == "list_native_marketplace" })
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1)); h.pump()
             assertEquals("work", h.calls.last { it.first == "list_native_marketplace" }.second.getString("query"))
-            val count = h.calls.size
-            button(v, "work").performClick(); h.pump()
-            assertEquals(count, h.calls.size); assertEquals(10, all(v).filterIsInstance<NativeMarketCard>().count { it.visibility == View.VISIBLE })
-            button(v, "Load more").performClick(); h.pump()
+            assertTrue(all(v).filterIsInstance<Button>().none { it.text in listOf("work", "notes", "Popular", "Newest", "Load more") })
+            assertTrue(all(v).none { it is NativeSegmentedControl })
+            assertEquals(20, all(v).filterIsInstance<NativeMarketCard>().count { it.visibility == View.VISIBLE })
+            v.onViewportChanged(0); h.pump()
             assertEquals(40, state.rows.size); assertEquals(40, state.rows.map { it.id }.distinct().size)
             assertSame(original, all(v).filterIsInstance<NativeMarketCard>().first())
-            assertEquals(20, all(v).filterIsInstance<NativeMarketCard>().count { it.visibility == View.VISIBLE })
+            assertEquals(40, all(v).filterIsInstance<NativeMarketCard>().count { it.visibility == View.VISIBLE })
             assertEquals(setOf("query", "sort", "limit"), h.calls.last { it.first == "list_native_marketplace" }.second.keys().asSequence().toSet())
-            button(v, "Newest").performClick(); h.pump()
-            assertEquals("new", h.calls.last { it.first == "list_native_marketplace" }.second.getString("sort")); assertNull(state.category)
+            assertEquals("popular", h.calls.last { it.first == "list_native_marketplace" }.second.getString("sort"))
             v.close()
         }
     }

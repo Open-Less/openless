@@ -70,6 +70,7 @@ class UiFixtureGateway : NativeUiGateway {
     var settingsSupported = false
     var settingsWritable = true
     var batchAPorts = false
+    var marketFeedSize: Int? = null
     var batchBPorts = false
     var omniModelPorts = false
     var activeOmni = "custom"
@@ -188,7 +189,12 @@ class UiFixtureGateway : NativeUiGateway {
             "get_native_account_status" -> JSONObject().put("signedIn",true).put("login","fixture-user")
             "cloud_sync_e2ee_status" -> JSONObject().put("authState", "signed_in").put("syncState", "unlock_required")
                 .put("serviceOrigin", "https://apic.openless.top:9443").put("account", JSONObject().put("login", "fixture-user"))
-            "list_native_marketplace" -> JSONArray().put(JSONObject().put("id", "fixture-market").put("name", "Actual market pack")
+            "list_native_marketplace" -> marketFeedSize?.let { count ->
+                JSONArray((0 until minOf(count, args.getInt("limit"))).map { index ->
+                    JSONObject().put("id", "market-$index").put("name", "Market $index")
+                        .put("description", "Market description").put("authorLogin", "fixture-author")
+                })
+            } ?: JSONArray().put(JSONObject().put("id", "fixture-market").put("name", "Actual market pack")
                 .put("description", "Market description").put("authorLogin", "fixture-author"))
             "get_native_marketplace_detail" -> { if(failMarketDetail) error("fixture marketplace offline"); JSONObject().put("id", args.getString("id"))
                 .put("name", "Actual market pack").put("description", "Market description").put("authorLogin", "fixture-author")
@@ -1535,11 +1541,29 @@ class NativeMainActivityTest {
         assertTrue(texts(market).none { it == "Could not load market" })
         assertTrue(texts(market).none { it == "No matching styles" })
         val marketView = all(root(activity)).filterIsInstance<NativeStyleMarketView>().single()
-        assertEquals(View.VISIBLE, marketView.filterPanel.visibility)
-        assertEquals(View.GONE, marketView.tagStripForTest().visibility)
+        assertTrue(all(marketView).none { it is com.openless.app.mainui.components.NativeSegmentedControl })
+        assertTrue(texts(marketView).none { it in listOf("Popular", "Newest", "Load more") })
         assertEquals(View.GONE, dock(activity).visibility)
         assertTrue(all(root(activity)).none { (it.contentDescription == "Market filters" || it.contentDescription == "More actions") && it.isShown })
     }
+    @Test fun marketScrollAutomaticallyLoadsNextPageAndStopsAfterLastPage() {
+        host.batchAPorts = true
+        host.marketFeedSize = 43
+        val activity = start()
+        tapDock(activity, "Market"); settle(); layout(activity)
+        val screen = ReflectionHelpers.getField<NativeMainScreen>(activity, "screen")
+        assertEquals(20, all(screen.scroll).filterIsInstance<NativeMarketCard>().size)
+        screen.scroll.scrollTo(0, screen.scroll.getChildAt(0).height)
+        settle(); layout(activity)
+        assertEquals(40, all(screen.scroll).filterIsInstance<NativeMarketCard>().size)
+        screen.scroll.scrollTo(0, screen.scroll.getChildAt(0).height)
+        settle(); layout(activity)
+        assertEquals(43, all(screen.scroll).filterIsInstance<NativeMarketCard>().size)
+        assertTrue(texts(screen.scroll).contains("All styles loaded"))
+        repeat(3) { screen.scroll.scrollTo(0, screen.scroll.getChildAt(0).height); settle(); layout(activity) }
+        assertEquals(3, host.commands.count { it == "list_native_marketplace" })
+    }
+
     @Test fun marketSearchFloatsOutsideTheListTracksImeAndReturnsAsTheSameFieldAfterDetail() {
         host.batchAPorts = true
         val activity = start()
@@ -1573,7 +1597,7 @@ class NativeMainActivityTest {
         assertSame(field, all(root(activity)).filterIsInstance<EditText>().single())
         assertEquals("kept query", field.text.toString())
         assertEquals(View.VISIBLE, screen.bottomBar.visibility)
-        assertEquals(View.GONE, all(root(activity)).filterIsInstance<NativeStyleMarketView>().single().tagStripForTest().visibility)
+        assertTrue(all(all(root(activity)).filterIsInstance<NativeStyleMarketView>().single()).none { it is com.openless.app.mainui.components.NativeSegmentedControl })
     }
     @Test fun nativeBackRestoresPreviousDestinationRatherThanFinishingImmediately() {
         val activity = start()

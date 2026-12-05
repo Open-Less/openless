@@ -182,6 +182,7 @@ class FloatingMainDock(context: Context, labels: DockLabels, onDestination: (Mai
     }
     fun updateTheme(theme: MainUiTheme) {
         if (this.theme == theme) return
+        closeMenu()
         this.theme = theme; shell = dockGlass(context, theme, heightPx / 2f)
         items.forEach { it.button.background = null }
         updateLensColor(); updateButtons(); invalidate()
@@ -199,13 +200,34 @@ class FloatingMainDock(context: Context, labels: DockLabels, onDestination: (Mai
     fun closeMenu(): Boolean { val popup = menu ?: return false; popup.dismiss(); return true }
     private fun showMenu(anchor: View) {
         if (closeMenu() || !dockEnabled) return
-        val content = MainUiViews.column(context, 8).apply { background = dockGlass(context, theme, context.dp(26f)) }
-        val popup = android.widget.PopupWindow(content, context.dp(240), -2, true).apply {
+        // Separate floating capsules, not platform Buttons stacked on a second glass slab.
+        // Padding reserves room for each capsule's shadow; wrap-content height respects font scale.
+        val content = MainUiViews.column(context, 12).apply { clipChildren = false; clipToPadding = false }
+        val popupWidth = context.dp(264).coerceAtMost(resources.displayMetrics.widthPixels - context.dp(24))
+        val popup = android.widget.PopupWindow(content, popupWidth, -2, true).apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)); isOutsideTouchable = true
-            elevation = if (theme.canvas == Color.BLACK) 0f else context.dp(8f)
+            elevation = 0f
         }
-        fun item(label: String, action: () -> Unit) { content.addView(MainUiViews.action(context, label, theme, false) { popup.dismiss(); action() }, LinearLayout.LayoutParams(-1, context.dp(48))) }
-        item(copy.marketplace) { sectionAction(StyleSection.MARKETPLACE) }; item(copy.translation) { sectionAction(StyleSection.TRANSLATION) }; item(copy.history) { destinationAction(MainDestination.HISTORY) }
+        fun item(label: String, icon: Drawable, action: () -> Unit) {
+            icon.setBounds(0, 0, context.dp(24), context.dp(24))
+            content.addView(MainUiViews.action(context, label, theme, false) { popup.dismiss(); action() }.apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                minWidth = 0; minimumWidth = 0
+                minimumHeight = context.dp(56)
+                setPadding(context.dp(18), context.dp(14), context.dp(18), context.dp(14))
+                setTextColor(theme.text)
+                background = ripple(theme.surface, context.dp(24f), theme.outline, theme.accent)
+                stateListAnimator = null
+                elevation = context.dp(4f)
+                compoundDrawablePadding = context.dp(14)
+                setCompoundDrawablesRelative(icon, null, null, null)
+            }, LinearLayout.LayoutParams(-1, -2).apply {
+                if (content.childCount > 0) topMargin = context.dp(8)
+            })
+        }
+        item(copy.marketplace, SettingsGlyphDrawable(SettingsGlyph.SPARKLE, theme.accent)) { sectionAction(StyleSection.MARKETPLACE) }
+        item(copy.translation, SettingsGlyphDrawable(SettingsGlyph.TRANSLATE, theme.accent)) { sectionAction(StyleSection.TRANSLATION) }
+        item(copy.history, context.getDrawable(android.R.drawable.ic_menu_recent_history)!!.mutate().apply { setTint(theme.accent) }) { destinationAction(MainDestination.HISTORY) }
         menu = popup
         anchor.animate().cancel()
         if (nativeMotionEnabled()) anchor.animate().rotation(45f).setDuration(180).start() else anchor.rotation = 45f
@@ -214,8 +236,12 @@ class FloatingMainDock(context: Context, labels: DockLabels, onDestination: (Mai
             anchor.animate().cancel()
             if (nativeMotionEnabled() && anchor.isAttachedToWindow) anchor.animate().rotation(0f).setDuration(180).start() else anchor.rotation = 0f
         }
-        content.measure(MeasureSpec.makeMeasureSpec(context.dp(240), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-        popup.showAsDropDown(anchor, anchor.width - context.dp(240), -anchor.height - content.measuredHeight - context.dp(12))
+        content.measure(MeasureSpec.makeMeasureSpec(popupWidth, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        popup.showAsDropDown(anchor, anchor.width - popupWidth + context.dp(12), -anchor.height - content.measuredHeight)
+        if (nativeMotionEnabled()) {
+            content.alpha = 0f; content.translationY = context.dp(8f)
+            content.animate().alpha(1f).translationY(0f).setDuration(180L).start()
+        }
     }
     override fun onDetachedFromWindow() { closeMenu(); cancelLens(); super.onDetachedFromWindow() }
 }

@@ -178,7 +178,10 @@ class NativeMainScreen(
             navigationBar.background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(topColor, (theme.canvas and 0x00ffffff) or ((p * 245).toInt() shl 24)))
         }
-        scroll.setOnScrollChangeListener { _, _, _, _, _ -> progress() }
+        scroll.setOnScrollChangeListener { _, _, _, _, _ ->
+            progress()
+            checkMarketViewport()
+        }
         progress()
     }
     private var dialog: NativeSheetDialog? = null
@@ -200,6 +203,11 @@ class NativeMainScreen(
     private var speechView: NativeSpeechSettingsView? = null
     private val settingsWords = NativeSettingsCopy()
     private var marketView: NativeStyleMarketView? = null
+    private fun checkMarketViewport() {
+        if (!disposed && scroll.height > 0 && !hasModal) {
+            marketView?.onViewportChanged(content.height - scroll.scrollY - (scroll.height - scroll.paddingBottom))
+        }
+    }
     var historyItemsShown: Int = 0
         private set
     val hasModal: Boolean get() = dialog != null || styleLibraryView?.hasModal == true || vocabularyView?.hasModal == true || accountView?.hasModal == true || channelForm?.hasModal == true || localModelsView?.hasModal == true || shizukuView?.hasModal == true
@@ -216,7 +224,8 @@ class NativeMainScreen(
         scroll.pullChanged = { marketView?.setPullProgress(it) }
         scroll.refresh = { marketView?.refresh() }
         scroll.addView(content)
-        scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyScrollRestore() }
+        scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyScrollRestore(); checkMarketViewport() }
+        content.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> checkMarketViewport() }
         content.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyScrollRestore() }
         scroll.setOnTouchListener { _, event ->
             if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) restoreY = null
