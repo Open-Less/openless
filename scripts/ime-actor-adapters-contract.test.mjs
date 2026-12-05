@@ -1,0 +1,52 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+const root = new URL('../', import.meta.url);
+const read = p => readFileSync(new URL(p, root), 'utf8');
+
+test('Android Kotlin declarations exactly match isolated Rust JNI symbols', () => {
+  const declarations = read('openless-all/android/kotlin/OpenLessNative.kt');
+  const rust = read('openless-all/android/rust/src/ime_actor.rs');
+  for (const name of ['Create', 'DispatchJson', 'Destroy']) {
+    assert.match(declarations, new RegExp(`@JvmStatic external fun nativeImeActor${name}\\(`));
+    assert.ok(rust.includes(`Java_com_openless_app_OpenLessNative_nativeImeActor${name}`));
+  }
+  const factory = read('openless-all/android/kotlin/ImeActorNativeBridge.kt');
+  assert.match(factory, /enabled: Boolean = false/);
+  assert.ok(factory.includes('JSONObject'));
+  assert.ok(factory.includes('ime_actor_destroy_rejected'));
+  const controller = read('openless-all/android/kotlin/ImeActorBridge.kt');
+  assert.match(controller, /Semaphore\(32\)/);
+  assert.match(controller, /LinkedBlockingQueue<Runnable>\(33\)/);
+  assert.ok(controller.includes('transportFactory()'));
+  const staging = read('openless-all/android/scripts/copy-android-scaffolding.mjs');
+  assert.ok(staging.includes("'ImeActorBridge.kt'"));
+  assert.ok(staging.includes("'ImeActorNativeBridge.kt'"));
+});
+
+test('Harmony N-API exports, typings, ArkTS adapter and Rust ABI agree', () => {
+  const napi = read('openless-all/harmony/entry/src/main/cpp/ime_actor_napi.cpp');
+  const rust = read('openless-all/harmony/rust/src/ime_actor.rs');
+  const types = read('openless-all/harmony/entry/src/main/cpp/types/libopenless_harmony/index.d.ts');
+  const facade = read('openless-all/harmony/entry/src/main/ets/imeactor/ImeActorBridge.ets');
+  for (const [js, abi] of [['Create','create'], ['DispatchJson','dispatch_json'], ['Destroy','destroy']]) {
+    assert.ok(napi.includes(`"imeActor${js}"`));
+    assert.ok(types.includes(`imeActor${js}:`));
+    assert.ok(facade.includes(`nativeHost.imeActor${js}(`));
+    assert.ok(napi.includes(`openless_ime_actor_${abi}`));
+    assert.ok(rust.includes(`fn openless_ime_actor_${abi}`));
+  }
+  assert.ok(read('openless-all/harmony/entry/src/main/cpp/CMakeLists.txt').includes('bridge.cpp ime_actor_napi.cpp'));
+  assert.ok(read('openless-all/harmony/entry/src/main/cpp/bridge.cpp').includes('RegisterImeActors(env, exports)'));
+  assert.match(facade, /enabled: boolean = false/);
+  assert.ok(napi.includes('openless_free(response)'));
+  assert.ok(napi.includes('napi_create_async_work'));
+  assert.ok(napi.includes('pending_destroy'));
+});
+
+test('grey-rollout factory is not imported into legacy IME/gesture paths', () => {
+  for (const path of [
+    'openless-all/harmony/entry/src/main/ets/inputmethod/OpenLessInputMethod.ets',
+    'openless-all/harmony/entry/src/main/ets/inputmethod/PanelLayout.ets',
+  ]) assert.doesNotMatch(read(path), /ImeActorBridge|ImeActorController|imeActorDispatchJson/);
+});

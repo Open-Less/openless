@@ -127,4 +127,4 @@ git diff --check
 
 Android 独立 Cargo.lock 补入 Core 第二批已经锁定的 `unicode-segmentation 1.13.3`，只增加这一依赖边，不升级其他包。
 
-下一步：为两端实现 native actor thread registry 的 UI 异步绑定、真实 HostExecutor 最终 guard / revision / recovery latch、外部 worker 当前许可门禁，再以平台 fake-client 与真机灰度验证。不能在灰度入口与旧输入路径同时启用真实提交。
+第八批已增加 [Kotlin / N-API / ArkTS 灰度适配器](ime-core-phase-eight-host-adapters.md)，将上述 Rust 导出接到默认关闭的端侧异步 FIFO；本篇关于未接线状态的描述对应第七批交付点。真实 HostExecutor 最终 guard / revision / recovery latch、外部 worker 当前许可门禁仍待实现，再以平台 fake-client 与真机灰度验证。不能在灰度入口与旧输入路径同时启用真实提交。
