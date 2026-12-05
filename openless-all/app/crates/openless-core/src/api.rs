@@ -11795,6 +11795,7 @@ fn ensure_active_session(state: &MutableState, session_id: SessionId) -> Result<
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     include!("document_permission_tests.rs");
     include!("range_identity_tests.rs");
     include!("recording_overlap_tests.rs");

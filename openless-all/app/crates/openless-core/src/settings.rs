@@ -368,6 +368,7 @@ pub struct StylePackRemovalOutcome {
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
 
     fn preferences(mode: WindowsInsertionMode, show: bool) -> UserPreferences {

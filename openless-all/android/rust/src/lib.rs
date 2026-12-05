@@ -1,3 +1,6 @@
+#[path = "../../../app/hosts/profiles/mod.rs"]
+pub mod host_profiles;
+use host_profiles::HostProfileFactories as _;
 pub mod asr;
 pub mod audio;
 pub mod capture_host;

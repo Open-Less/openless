@@ -1,3 +1,6 @@
+#[path = "../../../app/hosts/profiles/mod.rs"]
+pub mod host_profiles;
+use host_profiles::HostProfileFactories as _;
 mod credentials;
 mod history;
 mod self_test;
@@ -57,6 +60,8 @@ unsafe fn text(ptr: *const c_char) -> Result<String, String> {
         .map(str::to_owned)
         .map_err(|e| e.to_string())
 }
+/// # Safety
+/// `data` and `cache` must point to valid NUL-terminated strings for this call.
 #[no_mangle]
 pub unsafe extern "C" fn openless_init(data: *const c_char, cache: *const c_char) -> *mut c_char {
     filesystem::install();
@@ -892,6 +897,8 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
     };
     Ok(value)
 }
+/// # Safety
+/// `command` and `args` must point to valid NUL-terminated strings for this call.
 #[no_mangle]
 pub unsafe extern "C" fn openless_invoke(
     command: *const c_char,
@@ -947,6 +954,9 @@ pub unsafe extern "C" fn openless_invoke(
         .unwrap_or_else(|_| Err("native command failed".into())),
     )
 }
+/// # Safety
+/// `session` must be a valid NUL-terminated string and non-null `pcm` must
+/// reference at least `length` readable bytes for the duration of this call.
 #[no_mangle]
 pub unsafe extern "C" fn openless_feed_pcm(
     session: *const c_char,
@@ -955,7 +965,7 @@ pub unsafe extern "C" fn openless_feed_pcm(
 ) -> *mut c_char {
     response(
         std::panic::catch_unwind(|| {
-            if pcm.is_null() || length == 0 || length > 32768 || length % 2 != 0 {
+            if pcm.is_null() || length == 0 || length > 32768 || !length.is_multiple_of(2) {
                 return Err("invalid PCM frame".into());
             }
             let id = serde_json::from_value(json!(text(session)?)).map_err(|e| e.to_string())?;
@@ -973,6 +983,9 @@ pub unsafe extern "C" fn openless_feed_pcm(
         .unwrap_or_else(|_| Err("PCM delivery failed".into())),
     )
 }
+/// # Safety
+/// `ptr` must be null or an unfreed string returned by this library. After
+/// this call it must not be accessed or freed again.
 #[no_mangle]
 pub unsafe extern "C" fn openless_free(ptr: *mut c_char) {
     if !ptr.is_null() {

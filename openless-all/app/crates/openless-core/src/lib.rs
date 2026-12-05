@@ -3,6 +3,10 @@
 #[cfg(any(test, feature = "test-filesystem"))]
 extern crate self as openless_core;
 
+#[cfg(test)]
+#[path = "../../../hosts/profiles/mod.rs"]
+mod host_profiles;
+
 pub mod activity;
 pub mod app_catalog;
 pub mod app_style_routing;
@@ -70,7 +74,7 @@ pub mod output_cleaning;
 mod persistence;
 pub mod platform_profile;
 pub use platform_profile::{
-    BuiltinShortcutPlatformRules, HotkeyPlatformProfile, PlatformProfile, PreferenceExtensionSpec,
+    HotkeyPlatformProfile, PlatformProfile, PreferenceExtensionSpec,
     ShortcutPlatformRules,
 };
 pub mod polish;

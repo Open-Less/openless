@@ -7,6 +7,7 @@ mod __runtime_seam_test_marker {}
 mod v1_compat;
 
 use super::*;
+use crate::host_profiles::HostProfileFactories as _;
 use crate::cloud_sync_e2ee_documents::*;
 use crate::cloud_sync_e2ee_protocol::{
     crypto::DerivedKey,

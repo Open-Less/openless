@@ -1,3 +1,6 @@
+#[path = "../../../app/hosts/profiles/mod.rs"]
+mod host_profiles;
+use host_profiles::HostProfileFactories as _;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -496,8 +499,8 @@ mod tests {
                     let expected = baseline.shortcut_rules.as_ref();
                     assert_eq!(rules.cmd_maps_to_ctrl(), expected.cmd_maps_to_ctrl());
                     assert_eq!(
-                        rules.supports_mac_dictation_key(),
-                        expected.supports_mac_dictation_key()
+                        rules.supports_trigger("MacDictationKey"),
+                        expected.supports_trigger("MacDictationKey")
                     );
                     assert_eq!(
                         rules.rejects_single_modifier_skip_auto_style(),

@@ -2127,6 +2127,7 @@ mod translation_effective_tests {
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
 
     #[test]
@@ -3135,6 +3136,7 @@ pub(crate) fn default_capsule_transcript_font_size() -> u8 {
 
 #[cfg(test)]
 mod capsule_transcript_preferences_tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
     #[test]
     fn capsule_transcript_defaults_and_roundtrip() {

@@ -627,6 +627,7 @@ impl PreferencesStore {
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
     use crate::shared_types::{builtin_style_pack_id, PolishMode};
 

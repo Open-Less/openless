@@ -60,6 +60,22 @@ assert.equal(iosOnly.mode, 'incremental');
 assert.equal(Object.hasOwn(iosOnly, 'ios'), false);
 assert.equal(Object.values(iosOnly).includes(true), false, 'iOS-only changes skip every platform check');
 
+// Host source inclusion is outside Cargo's dependency graph. Every policy or
+// catalog change must rerun all consumers and the cross-host contract fixtures.
+for (const file of [
+  'openless-all/app/hosts/profiles/mod.rs',
+  'openless-all/app/hosts/profiles/ios.rs',
+  ...['macos/src-tauri', 'windows/src-tauri', 'linux/host', 'android/rust', 'harmony/rust']
+    .map(host => `openless-all/${host}/src/platform_profile.rs`),
+  'openless-all/linux/host/src/app_catalog.rs',
+  'openless-all/linux/host/src/app_catalog_tests.rs',
+]) {
+  const impact = computeImpact({ changedFiles: [file] });
+  for (const platform of ['macos', 'windows', 'linux', 'android', 'harmony']) {
+    assert.equal(impact[platform], true, `${file} must check ${platform}`);
+  }
+}
+
 const macosOnly = computeImpact({ changedFiles: ['openless-all/macos/src-tauri/src/lib.rs'] });
 assert.equal(macosOnly.macos, true);
 assert.equal(macosOnly.windows, false);

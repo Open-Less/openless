@@ -2,13 +2,16 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use serde::{Deserialize, Serialize};
 
 use crate::app_style_routing::InputApp;
 use crate::errors::{BackendError, BackendErrorCode};
-mod linux;
+/// Host-owned, deterministic supplements, applied to snapshot clones only.
+pub trait AppCatalogEnricher: Send + Sync + std::fmt::Debug {
+    fn enrich(&self, catalog: &mut AppCatalog);
+}
 use crate::persistence::{atomic_write, read_or_default};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,7 +127,7 @@ impl AppCatalog {
 pub(crate) struct AppCatalogStore {
     path: Option<PathBuf>,
     base_url: Option<reqwest::Url>,
-    enrich_linux: bool,
+    enricher: Option<Arc<dyn AppCatalogEnricher>>,
     current: RwLock<AppCatalog>,
     refresh_gate: tokio::sync::Mutex<()>,
 }
@@ -132,13 +135,13 @@ pub(crate) struct AppCatalogStore {
 impl AppCatalogStore {
     #[cfg(test)]
     pub(crate) fn open(data_dir: &Path, base_url: Option<reqwest::Url>) -> Self {
-        Self::open_with_linux_enrichment(data_dir, base_url, false)
+        Self::open_with_enricher(data_dir, base_url, None)
     }
 
-    pub(crate) fn open_with_linux_enrichment(
+    pub(crate) fn open_with_enricher(
         data_dir: &Path,
         base_url: Option<reqwest::Url>,
-        enrich_linux: bool,
+        enricher: Option<Arc<dyn AppCatalogEnricher>>,
     ) -> Self {
         let path = data_dir.join("input-app-catalog-cache.json");
         let catalog = read_or_default::<AppCatalog>(&path)
@@ -148,17 +151,17 @@ impl AppCatalogStore {
         Self {
             path: Some(path),
             base_url,
-            enrich_linux,
+            enricher,
             current: RwLock::new(catalog),
             refresh_gate: tokio::sync::Mutex::new(()),
         }
     }
 
-    pub(crate) fn in_memory_with_linux_enrichment(enrich_linux: bool) -> Self {
+    pub(crate) fn in_memory_with_enricher(enricher: Option<Arc<dyn AppCatalogEnricher>>) -> Self {
         Self {
             path: None,
             base_url: None,
-            enrich_linux,
+            enricher,
             current: RwLock::new(AppCatalog::default()),
             refresh_gate: tokio::sync::Mutex::new(()),
         }
@@ -166,7 +169,7 @@ impl AppCatalogStore {
 
     pub(crate) fn snapshot(&self) -> AppCatalog {
         let mut catalog = self.current.read().unwrap().clone();
-        if self.enrich_linux { linux::enrich(&mut catalog); }
+        if let Some(enricher) = &self.enricher { enricher.enrich(&mut catalog); }
         catalog
     }
 
@@ -211,21 +214,23 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    #[test]
-    fn linux_classification_is_explicit_offline_and_respects_remote_categories() {
-        let mut catalog = AppCatalog::default();
-        linux::enrich(&mut catalog);
-        for (program, category) in [("code", "coding"), ("firefox", "browser"), ("org.mozilla.Thunderbird", "email"), ("soffice.bin", "office"), ("obsidian", "writing"), ("signal-desktop", "chat")] {
-            let app = InputApp { id: format!("linux:{program}"), name: "User renamed this application".into() };
-            assert_eq!(catalog.client_for(&app).unwrap().category, category);
+    #[derive(Debug)]
+    struct TestEnricher;
+    impl AppCatalogEnricher for TestEnricher {
+        fn enrich(&self, catalog: &mut AppCatalog) {
+            catalog.reviewed_at.push_str("-host");
         }
-        assert!(catalog.client_for(&InputApp { id: "linux:unknown".into(), name: "Visual Studio Code".into() }).is_none());
-        assert!(catalog.client_for(&InputApp { id: "linux:my-code-helper".into(), name: "code".into() }).is_none());
-        let mut remote: AppCatalog = serde_json::from_str(include_str!("../tests/fixtures/app-catalog.json")).unwrap();
-        remote.clients[0].category = "office".into();
-        linux::enrich(&mut remote);
-        let app = InputApp { id: "linux:code".into(), name: "code".into() };
-        assert_eq!(remote.client_for(&app).unwrap().category, "office");
+    }
+
+    #[test]
+    fn enrichment_is_explicit_and_never_mutates_the_authoritative_catalog() {
+        let plain = AppCatalogStore::in_memory_with_enricher(None);
+        assert_eq!(plain.snapshot(), AppCatalog::default());
+        let supplemented = AppCatalogStore::in_memory_with_enricher(Some(Arc::new(TestEnricher)));
+        assert_eq!(supplemented.snapshot().reviewed_at, "-host");
+        assert_eq!(supplemented.snapshot().reviewed_at, "-host");
+        assert_eq!(*supplemented.current.read().unwrap(), AppCatalog::default());
+        assert_eq!(plain.snapshot(), AppCatalog::default());
     }
 
     #[test]
@@ -264,13 +269,16 @@ mod tests {
             socket.write_all(reply.as_bytes()).await.unwrap();
             socket.shutdown().await.unwrap();
         });
-        let store = AppCatalogStore::open(&directory, Some(base));
+        let store = AppCatalogStore::open_with_enricher(&directory, Some(base), Some(Arc::new(TestEnricher)));
         let app = InputApp::macos("com.microsoft.VSCode", Some("Any display name")).unwrap();
         assert_eq!(
             store.snapshot().client_for(&app).unwrap().category,
             "coding"
         );
-        store.refresh().await.unwrap();
+        let refreshed = store.refresh().await.unwrap();
+        assert!(refreshed.reviewed_at.ends_with("-host"));
+        let cached: AppCatalog = serde_json::from_slice(&crate::fs_ops::read(directory.join("input-app-catalog-cache.json")).unwrap()).unwrap();
+        assert!(!cached.reviewed_at.ends_with("-host"));
         server.await.unwrap();
         assert_eq!(
             store.snapshot().client_for(&app).unwrap().category,
@@ -278,6 +286,8 @@ mod tests {
         );
         assert!(store.refresh().await.is_err());
         let reopened = AppCatalogStore::open(&directory, None);
+        let supplemented = AppCatalogStore::open_with_enricher(&directory, None, Some(Arc::new(TestEnricher)));
+        assert_eq!(supplemented.snapshot().reviewed_at, format!("{}-host", reopened.snapshot().reviewed_at));
         assert_eq!(
             reopened.snapshot().client_for(&app).unwrap().category,
             "office"

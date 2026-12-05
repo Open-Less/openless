@@ -309,6 +309,13 @@ function classifyWithLazyGraph(rawFile, getGraph) {
   if (isGlobalBuildOrWorkflow(file)) {
     return new Set([...ALL_CORE_AREAS, 'android_emulator']);
   }
+  // These source modules are shared through Host assembly (including Core's
+  // cross-platform compatibility tests), not represented by Cargo path deps.
+  if (file.startsWith('openless-all/app/hosts/profiles/') ||
+      /^openless-all\/(macos\/src-tauri|windows\/src-tauri|linux\/host|android\/rust|harmony\/rust)\/src\/platform_profile\.rs$/.test(file) ||
+      /^openless-all\/linux\/host\/src\/app_catalog(?:_tests)?\.rs$/.test(file)) {
+    return new Set(ALL_CORE_AREAS);
+  }
   // Keep iOS-only changes out of the general CI plan.
   if (file.startsWith('openless-all/ios/')) {
     return new Set();
