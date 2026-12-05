@@ -22,12 +22,16 @@ assert.equal(depth, 0);
 const port = source.slice(start, end);
 const adapter = JSON.stringify(join(app, 'hosts/filesystem.rs'));
 const dispatch = JSON.stringify(join(app, 'crates/openless-core/src/fs_ops.rs'));
+const filesystem = JSON.stringify(join(app, 'crates/openless-core/src/filesystem.rs'));
 const directory = mkdtempSync(join(tmpdir(), 'openless-fs-crosscheck-'));
 try {
   const file = join(directory, 'filesystem_crosscheck.rs');
   const harness = `
 extern crate self as openless_core;
+#[path = ${filesystem}]
+pub mod filesystem;
 pub mod ports {
+    use crate::filesystem::{File, Metadata, OpenOptions, ReadDir};
     use std::path::{Path, PathBuf};
     ${port}
 }
