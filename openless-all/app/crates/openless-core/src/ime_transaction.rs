@@ -22,6 +22,9 @@ pub enum WriteKind {
     Commit,
     Undo,
     Delete,
+    Punctuation,
+    Cursor,
+    Suggestion,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -247,6 +250,7 @@ pub struct HostWrite {
     pub consume_range: Range<usize>,
     pub replace_anchor: ReplaceAnchor,
     pub kind: WriteKind,
+    pub selection_after: Option<Range<usize>>,
     undo_expected_text: Option<String>,
     text: String,
 }
@@ -305,6 +309,7 @@ struct Transaction {
     prior_snapshot: Option<CandidateSnapshot>,
     undo_snapshot: Option<UndoSnapshot>,
     auxiliary_expected: Option<String>,
+    selection_after: Option<Range<usize>>,
 }
 
 /// One instance per IME session; session IDs must not be reused during delayed host callbacks.
@@ -653,6 +658,7 @@ impl ImeTransaction {
             prior_snapshot,
             undo_snapshot: None,
             auxiliary_expected: None,
+            selection_after: None,
         });
         self.phase = Phase::PendingCommit;
         Ok(())
@@ -693,6 +699,7 @@ impl ImeTransaction {
             consume_range: tx.candidate.consume_range.clone(),
             replace_anchor: tx.anchor,
             kind: tx.kind,
+            selection_after: tx.selection_after.clone(),
             undo_expected_text: tx
                 .undo_snapshot
                 .as_ref()
