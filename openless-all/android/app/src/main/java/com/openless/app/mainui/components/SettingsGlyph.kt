@@ -8,7 +8,7 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 
 /** Small monochrome foreground glyphs over the separately tinted settings tiles. */
-enum class SettingsGlyph { PERSON, APPEARANCE, WAVE, KEYBOARD, SHIELD, SLIDERS, LEAF, SPARKLE, UNKNOWN, CHEVRON, TRANSLATE, INFO, SEARCH, COPY, TRASH, CLOSE }
+enum class SettingsGlyph { PERSON, APPEARANCE, WAVE, KEYBOARD, SHIELD, SLIDERS, LEAF, SPARKLE, UNKNOWN, CHEVRON, TRANSLATE, INFO, SEARCH, COPY, TRASH, CLOSE, SHARE }
 
 internal class SettingsGlyphDrawable(private val glyph: SettingsGlyph, color: Int) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; strokeWidth = 2f; strokeCap = Paint.Cap.ROUND }
@@ -40,6 +40,15 @@ internal class SettingsGlyphDrawable(private val glyph: SettingsGlyph, color: In
             SettingsGlyph.SHIELD -> {
                 paint.style = Paint.Style.STROKE; canvas.drawPath(shield,paint); paint.style = Paint.Style.FILL
                 canvas.drawLine(8f,12f,11f,15f,paint); canvas.drawLine(11f,15f,16f,9f,paint)
+            }
+            SettingsGlyph.SHARE -> {
+                paint.style = Paint.Style.STROKE
+                canvas.drawLine(7f, 12f, 17f, 6f, paint)
+                canvas.drawLine(7f, 12f, 17f, 18f, paint)
+                canvas.drawCircle(5f, 12f, 3f, paint)
+                canvas.drawCircle(19f, 5f, 3f, paint)
+                canvas.drawCircle(19f, 19f, 3f, paint)
+                paint.style = Paint.Style.FILL
             }
             SettingsGlyph.CHEVRON -> {
                 canvas.drawLine(9f, 5f, 16f, 12f, paint)

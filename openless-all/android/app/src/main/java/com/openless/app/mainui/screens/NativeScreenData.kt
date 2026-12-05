@@ -93,6 +93,14 @@ object NativeScreenData {
             optional(o, "errorCode").takeIf { it.isNotBlank() },
             if (o.isNull("asrTranscript")) null else o.getString("asrTranscript"))
     }
+    /** Legacy history is a complete array; decode all pages before applying UI search. */
+    fun completeHistory(value: Any): NativeListPage<NativeHistoryRecord> {
+        val array = value as? JSONArray ?: error("Invalid native history list")
+        val items = (0 until array.length()).chunked(100).flatMap { indices ->
+            history(JSONArray().apply { indices.forEach { put(array.getJSONObject(it)) } }).items
+        }
+        return NativeListPage(array.length(), items)
+    }
     /** Identity lookup for restoring details on older hosts, beyond the 100-row UI preview. */
     fun historyRecord(value: Any, id: String): NativeHistoryRecord? {
         val array = value as? JSONArray ?: error("Invalid native history list")

@@ -47,13 +47,13 @@ class NativeHistoryDetailViewTest {
         val page = NativeHistoryDetailView(activity, { closes++ })
         activity.setContentView(page)
         for ((audio, message) in listOf(
-            true to "This record has audio; playback, export and reprocessing are still being ported.",
-            false to "This record has no recording.",
+            true to "Recording file unavailable. It may have expired.",
+            false to "Final text",
             null to "Recording availability is unknown for this record."
         )) {
             page.bind(record(audio))
             assertTrue(all(page).filterIsInstance<TextView>().any { it.text.toString() == message })
-            assertEquals(listOf("×", "Copy result", "Copy original", "Share text"), all(page).filterIsInstance<Button>().map { it.text.toString() })
+            assertEquals(listOf("‹", "", "Copy result", "Copy original", "Share text"), all(page).filterIsInstance<Button>().map { it.text.toString() })
             assertTrue(all(page).filterIsInstance<Button>().all { it.minimumHeight >= activity.dp(48) })
         }
         assertEquals(0, closes)
@@ -86,7 +86,10 @@ class NativeHistoryDetailViewTest {
         val original="10粒😀\n".repeat(250)
         page.bind(record(false).copy(raw="10例",finalText="润色结果",asrTranscript=original))
         assertTrue(all(page).filterIsInstance<TextView>().any{it.text.toString()==original})
-        assertFalse(all(page).filterIsInstance<TextView>().any{it.text.toString()=="10例"})
+        assertTrue(all(page).filterIsInstance<TextView>().any{it.text.toString()=="10例"})
+        button(page,"Copy corrected text").performClick()
+        val correctedClipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        assertEquals("10例", correctedClipboard.primaryClip!!.getItemAt(0).text.toString())
         button(page,"Copy original").performClick()
         val clipboard=activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         assertEquals(original,clipboard.primaryClip!!.getItemAt(0).text.toString())

@@ -39,6 +39,7 @@ class NativeMainScreen(
     private val accountFlow: NativeAccountFlow? = null,
     private val settingsHomeState: NativeSettingsHomeState = NativeSettingsHomeState(),
     private val vocabularyState: NativeVocabularyState = NativeVocabularyState(),
+    private val historyState: NativeHistoryState = NativeHistoryState(),
     private val styleLibraryState: NativeStyleLibraryState = NativeStyleLibraryState(),
     private val onImportStyle: () -> Unit = {},
     private val openStyleMarket: () -> Unit = {},
@@ -59,6 +60,8 @@ class NativeMainScreen(
     private val scrollTopInset get() = if (destination == MainDestination.VOCABULARY) 0 else activity.dp(56)
     val navigationBar = android.widget.FrameLayout(activity)
     val bottomBar = android.widget.FrameLayout(activity)
+    private var historyView: NativeHistoryListView? = null
+    fun removeHistoryConfirmed(id: String) { historyView?.removeConfirmed(id) { historyItemsShown = (historyItemsShown - 1).coerceAtLeast(0) } }
     private var vocabularyView: NativeVocabularyView? = null
     private var styleLibraryView: NativeStyleLibraryView? = null
     private var installedDetailWasOpen = styleLibraryState.detailId != null
@@ -252,6 +255,7 @@ class NativeMainScreen(
     }
     fun dispose() {
         disposed = true
+        historyView?.close(); historyView = null
         vocabularyView?.close(); vocabularyView = null
         styleLibraryView?.close(); styleLibraryView = null
         inputView?.close(); inputView = null
@@ -283,21 +287,24 @@ class NativeMainScreen(
     }
     private fun unavailable(zh: String, en: String) { line(t(zh, en)) }
     private fun <T> load(command: String, args: JSONObject = JSONObject(), decode: (Any) -> T,
-                         target: LinearLayout = content, result: (T) -> Unit) {
+                         target: LinearLayout = content, failure: (() -> Unit)? = null,
+                         showLoading: Boolean = true, result: (T) -> Unit) {
         if (command !in capabilities.commands) {
             target.addView(MainUiViews.text(activity, t("此功能尚在原生迁移中，未执行操作。", "This feature is still being ported; no operation was performed."), 14f, theme.secondaryText))
             return
         }
         val loading = MainUiViews.text(activity, t("正在读取…", "Loading…"), 14f, theme.secondaryText)
-        target.addView(loading)
+        if (showLoading) target.addView(loading)
         val epoch = viewEpoch
         pendingReads++
         gateway.invoke(scope, command, args, decode) { reply ->
             if (disposed || epoch != viewEpoch) return@invoke
             target.removeView(loading)
             reply.fold(onSuccess = result, onFailure = {
-                target.addView(MainUiViews.text(activity, t("读取失败，请重试。", "Could not load. Please retry."), 14f, theme.secondaryText))
-                target.addView(MainUiViews.action(activity, t("重新读取", "Retry"), theme, false) { render() })
+                if (failure != null) failure() else {
+                    target.addView(MainUiViews.text(activity, t("读取失败，请重试。", "Could not load. Please retry."), 14f, theme.secondaryText))
+                    target.addView(MainUiViews.action(activity, t("重新读取", "Retry"), theme, false) { render() })
+                }
             })
             pendingReads--
             applyScrollRestore()
@@ -311,6 +318,7 @@ class NativeMainScreen(
         viewEpoch++
         vocabularyView?.close(); vocabularyView = null
         styleLibraryView?.close(); styleLibraryView = null
+        historyView?.close(); historyView = null
         bottomBar.removeAllViews()
         mutationUncertain = false
         pendingReads = 0
@@ -385,35 +393,32 @@ class NativeMainScreen(
     }
     private fun history() {
         var loaded = 0
-        var more: View? = null
-        val formatting = NativeHistoryFormatting()
-        val summary = MainUiViews.text(activity, "", 12f, theme.secondaryText)
-        content.addView(summary, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
+        historyItemsShown = 0
+        var loading = false
+        var complete = false
         val paged = "get_history_page" in capabilities.commands
-        fun request(offset: Int) {
-            more?.let { content.removeView(it) }; more = null
+        lateinit var view: NativeHistoryListView
+        fun request() {
+            if (disposed || loading || complete) return
+            loading = true
+            view.loading()
+            loaded = historyItemsShown
             val command = if (paged) "get_history_page" else "get_history"
-            val args = if (paged) JSONObject().put("offset", offset).put("limit", 50) else JSONObject()
-            val decode: (Any) -> NativeListPage<NativeHistoryRecord> = if (paged) NativeScreenData::historyPage else NativeScreenData::history
-            load(command, args, decode) { page ->
-                loaded = offset + page.items.size
+            val args = if (paged) JSONObject().put("offset", loaded).put("limit", 50) else JSONObject()
+            val decode: (Any) -> NativeListPage<NativeHistoryRecord> = if (paged) NativeScreenData::historyPage else NativeScreenData::completeHistory
+            load(command, args, decode, failure = { loading = false; view.failed() }, showLoading = false) { page ->
+                loading = false
+                loaded += page.items.size
                 historyItemsShown = loaded
-                summary.text = t("已显示 $loaded / ${page.total} 项", "Showing $loaded of ${page.total} items")
-                if (offset == 0 && page.items.isEmpty()) line(t("暂无保留记录", "No retained records"))
-                page.items.forEach { row ->
-                    content.addView(NativeHistoryCard(activity, row, formatting, theme, copy) { historyDetail(row) },
-                        LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
-                }
-                if (paged && loaded < page.total && page.items.isNotEmpty() && loaded < restoredHistoryItems) {
-                    request(loaded)
-                } else if (paged && loaded < page.total) {
-                    val button=MainUiViews.action(activity,t("加载更多", "Load more"),theme,false){request(loaded)}
-                    more=button
-                    content.addView(button,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=activity.dp(12)})
-                }
+                complete = !paged || loaded >= page.total || page.items.isEmpty()
+                view.append(page, complete)
+                if (!complete && loaded < restoredHistoryItems) request()
             }
         }
-        request(0)
+        view = NativeHistoryListView(activity, theme, historyState, ::historyDetail, ::request)
+        historyView = view
+        content.addView(view, LinearLayout.LayoutParams(-1, -2))
+        request()
     }
     private fun historyDetail(row: NativeHistoryRecord) {
         if (!disposed && !hasModal && !mutationBusy) openHistoryDetail(row)

@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private var screenRouteKey: String? = null
     private var settingsRoute: NativeSettingsRoute? = null
     private val vocabularyState by lazy { androidx.lifecycle.ViewModelProvider(this)[NativeVocabularyState::class.java] }
+    private val historyState by lazy { androidx.lifecycle.ViewModelProvider(this)[NativeHistoryState::class.java] }
     private val styleLibraryState by lazy { androidx.lifecycle.ViewModelProvider(this)[NativeStyleLibraryState::class.java] }
     private var pendingStyleImport: android.net.Uri? = null
     private val styleImport = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -233,6 +234,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         updateRecordingVisibility()
     }
     override fun onPause() {
+        detailView?.pausePlayback()
         resumed = false
         recording?.setVisible(recordingVisibilityToken, false)
         super.onPause()
@@ -436,7 +438,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             navigate = { navigate(it) }, openHistoryDetail = ::openHistoryDetail,
             restoredHistoryItems = historyItemsToRestore,
             settingsRoute = settingsRoute, openSettingsPage = ::openSettingsPage, accountFlow = accountFlow,
-            settingsHomeState = settingsHomeState, vocabularyState = vocabularyState, styleLibraryState = styleLibraryState,
+            settingsHomeState = settingsHomeState, vocabularyState = vocabularyState, historyState = historyState, styleLibraryState = styleLibraryState,
             onImportStyle = { runCatching { styleImport.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }
                 .onFailure { NativeToast.show(this, t("无法打开文件选择器", "Could not open file picker"), currentTheme) } },
             openStyleMarket = { navigate(MainDestination.STYLE, StyleSection.MARKETPLACE) },
@@ -480,6 +482,8 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private fun openHistoryDetail(record: NativeHistoryRecord) {
         if (!active || detailId != null || noticeDialog != null || screen?.hasModal == true || screen?.isBusy == true) return
         saveScroll()
+        currentFocus?.clearFocus()
+        WindowCompat.getInsetsController(window, root).hide(WindowInsetsCompat.Type.ime())
         detailId = record.id
         detailRecord = record
         detailScroll = 0
@@ -553,8 +557,9 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                 historyDeleteScope?.close(); historyDeleteScope = null
                 reply.fold({ result ->
                     sheet.dismiss(); historyDeleteDialog = null
-                    refreshAfterDetail = true
+                    refreshAfterDetail = false
                     closeHistoryDetail()
+                    screen?.removeHistoryConfirmed(id)
                     if (!result.optBoolean("recordingFilesRemoved", true)) NativeToast.show(this,
                         t("记录已删除，但部分录音文件未能清理。", "Entry deleted, but some audio files could not be removed."), currentTheme)
                 }, {

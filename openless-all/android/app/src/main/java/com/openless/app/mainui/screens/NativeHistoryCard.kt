@@ -18,6 +18,15 @@ import java.util.Locale
 internal class NativeHistoryFormatting(locale: Locale = Locale.getDefault(), private val zone: ZoneId = ZoneId.systemDefault()) {
     private val timestamp = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT).withLocale(locale)
     fun date(value: String): String? = runCatching { timestamp.format(OffsetDateTime.parse(value).atZoneSameInstant(zone)) }.getOrNull()
+    fun localDate(value: String): java.time.LocalDate? = runCatching {
+        OffsetDateTime.parse(value).atZoneSameInstant(zone).toLocalDate()
+    }.getOrNull()
+    fun group(day: java.time.LocalDate?, today: java.time.LocalDate, copy: MainUiCopy): String = when (day) {
+        null -> copy.text("时间未知", "Time unknown")
+        today -> copy.text("今天", "Today")
+        today.minusDays(1) -> copy.text("昨天", "Yesterday")
+        else -> DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.getDefault()).format(day)
+    }
     fun duration(ms: Long, copy: MainUiCopy): String {
         val sec = ms / 1000L
         val minutes = sec / 60
@@ -52,10 +61,11 @@ internal class NativeHistoryCard(context: Context, record: NativeHistoryRecord, 
         val preview = if (excerpt.length < transcript.length) "$excerpt…" else excerpt
         val warning = record.errorCode?.let { formatting.error(it, copy) }
         val metadata = LinearLayout(context).apply {
-            orientation = HORIZONTAL
+            orientation = if (context.resources.configuration.fontScale >= 1.3f) VERTICAL else HORIZONTAL
             gravity = Gravity.TOP
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            addView(MainUiViews.text(context, date, 12f, theme.secondaryText), LayoutParams(0, -2, 1f))
+            addView(MainUiViews.text(context, date, 12f, theme.secondaryText),
+                if (orientation == HORIZONTAL) LayoutParams(0, -2, 1f) else LayoutParams(-1, -2))
             if (duration != null) addView(MainUiViews.text(context, duration, 12f, theme.secondaryText),
                 LayoutParams(-2, -2).apply { marginStart = context.dp(8) })
         }
@@ -66,6 +76,8 @@ internal class NativeHistoryCard(context: Context, record: NativeHistoryRecord, 
             setLineSpacing(context.dp(4f), 1f)
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }, LayoutParams(-1, -2).apply { topMargin = context.dp(6) })
+        if (record.hasAudio == true) addView(MainUiViews.text(context, copy.text("录音已保留", "Audio retained"), 12f, theme.secondaryText),
+            LayoutParams(-1, -2).apply { topMargin = context.dp(8) })
         if (warning != null) addView(MainUiViews.text(context, "ⓘ $warning", 12f, theme.danger).apply {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }, LayoutParams(-1, -2).apply { topMargin = context.dp(8) })

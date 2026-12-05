@@ -943,6 +943,23 @@ class NativeMainActivityTest {
             all(root(activity)).filterIsInstance<NativeVocabularyRow>().map { it.contentDescription.toString() })
         assertTrue(host.mutationArguments.isEmpty())
     }
+    @Test fun historySearchScansLaterPagesAndKeepsFiltersAcrossDetailAndRecreation() {
+        host.pagedHistorySupported = true
+        host.historyOverrides[105] = JSONObject().put("id", "h105").put("createdAt", "2026-11-28T00:00:00Z")
+            .put("rawTranscript", "Original 105").put("asrTranscript", "Unique needle").put("finalText", "Record 105")
+            .put("hasAudioRecording", true)
+        val activity = start("history")
+        all(root(activity)).filterIsInstance<android.widget.EditText>().single().setText("unique needle"); settle()
+        assertEquals(listOf("h105"), all(root(activity)).filterIsInstance<NativeHistoryCard>().map { it.recordId })
+        assertEquals(listOf(0, 50, 100), host.requests.filter { it.first == "get_history_page" }.map { it.second.getInt("offset") })
+        openRecord(activity, 105)
+        detail(activity).closeButton.performClick(); settle()
+        assertEquals("unique needle", all(root(activity)).filterIsInstance<android.widget.EditText>().single().text.toString())
+        controller!!.recreate(); settle()
+        val recreated = controller!!.get()
+        assertEquals("unique needle", all(root(recreated)).filterIsInstance<android.widget.EditText>().single().text.toString())
+        assertEquals(listOf("h105"), all(root(recreated)).filterIsInstance<NativeHistoryCard>().map { it.recordId })
+    }
     @Test fun historyCardUsesFormattedMetadataThreeLineBodyAndMappedFailure() {
         host.historyOverrides[0] = JSONObject().put("id", "h0").put("createdAt", "2026-11-28T00:00:00Z")
             .put("rawTranscript", "Original 0").put("finalText", "Record 0")
@@ -1009,7 +1026,7 @@ class NativeMainActivityTest {
         assertTrue(texts(root(activity)).contains("0"))
         tapDock(activity, "History")
         assertTrue(texts(root(activity)).contains("Record 0"))
-        assertTrue(texts(root(activity)).contains("Showing 100 of 120 items"))
+        assertTrue(texts(root(activity)).contains("Showing 120 of 120 items"))
         tapDock(activity, "Words"); assertTrue(texts(root(activity)).contains("Existing phrase"))
         tapDock(activity, "Settings")
         tapSettingsRow(activity, "Speech and language models"); assertTrue(texts(root(activity)).contains("Added channel"))
