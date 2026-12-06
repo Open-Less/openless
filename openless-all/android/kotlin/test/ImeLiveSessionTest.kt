@@ -13,6 +13,71 @@ import java.util.concurrent.TimeUnit
  * Uses the REAL Rust registry/controller/mailbox, not a fake JSON server. Editor is deterministic.
  */
 class ImeLiveSessionTest {
+    @Test fun eighteenFormulaTypingInterceptsDecimalAndParenthesesBeforePunctuation() {
+        for(pro in listOf("{}","{\"translation\":true,\"translation_cloud\":true}")) {
+            val providerEntered=java.util.concurrent.CountDownLatch(1)
+            val h=Harness(pro=pro,cloud={_,_->providerEntered.countDown();"{}"});try {
+                for(value in listOf("1","2","5","*","(","8","+","0","。","0",")","="))h.model.input(value)
+                val rows=h.await{it.second.any{r->r.text=="1000"}}
+                assertEquals(0,h.editor.writes)
+                assertFalse("formula must never enter translation/LLM",providerEntered.await(600,TimeUnit.MILLISECONDS))
+                h.model.choose(rows.second.first{it.text=="1000"});h.await{h.editor.writes==1}
+                assertEquals("1000",h.editor.text)
+            }finally{h.model.close()}
+        }
+    }
+    @Test fun eighteenMiddlePinyinInsertDeleteAndStaleSelectionAreSafe() {
+        val h=Harness();try {
+            h.model.input("nihao");val old=h.await{it.second.any{r->r.text=="你好"}}.second.first{it.text=="你好"}
+            h.model.setDraftCursor(2);h.model.input("x");h.await{it.first=="nixhao"}
+            h.model.choose(old);h.model.backspace();val rows=h.await{it.first=="nihao"&&it.second.any{r->r.text=="你好"&&r.revision!=old.revision}}
+            assertEquals(0,h.editor.writes);h.model.choose(rows.second.first{it.text=="你好"});h.await{h.editor.writes==1}
+            h.model.input("z");h.await{it.first=="z"};assertEquals(-1,h.model.draftCursor)
+        }finally{h.model.close()}
+    }
+    @Test fun eighteenQueuedCursorDeltasAccumulateAndExternalFocusClearsDraft() {
+        val h=Harness();try {
+            h.model.input("nihao");h.await{it.second.any{r->r.text=="你好"}}
+            h.model.moveCursor(-1);h.model.moveCursor(-1);h.model.input("x");h.await{it.first=="nihxao"}
+            h.editor.version++;h.model.observeExternalChange();h.await{it.first.isEmpty()}
+            assertEquals(-1,h.model.draftCursor);assertEquals(0,h.editor.writes)
+        }finally{h.model.close()}
+    }
+    @Test fun eighteenDoubleSpaceIsOptInAndAvoidsDecimalUrlAndEmail() {
+        for(value in listOf("hello","1.2","https://example.com","a@b.com")) {
+            val h=Harness(english=true);try {
+                h.model.configureUx(true,false,false)
+                h.model.input(value);h.await{it.first==value};h.model.space();h.model.space()
+                h.await{h.editor.writes==2}
+                assertEquals(if(value=="hello")"hello. " else "$value  ",h.editor.text)
+            }finally{h.model.close()}
+        }
+        val chinese=Harness();try {
+            chinese.model.configureUx(true,false,false);chinese.model.input("nihao")
+            chinese.await{it.second.any{r->r.text=="你好"}};chinese.model.space();chinese.model.space()
+            chinese.await{chinese.editor.writes==2};assertEquals("你好。",chinese.editor.text)
+        }finally{chinese.model.close()}
+    }
+    @Test fun eighteenKaomojiLiteralNeverReentersPunctuationOrDecoderAndUnknownCannotRetry() {
+        val h=Harness();try {
+            val face="(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧";h.model.insertLiteral(face);h.await{h.editor.writes==1}
+            assertEquals(face,h.editor.text)
+            h.model.input("ni");h.await{it.first=="ni"};h.model.insertLiteral("(＾▽＾)");h.model.input("x");h.await{it.first=="nix"}
+            assertEquals(1,h.editor.writes)
+        }finally{h.model.close()}
+        val unknown=Harness();try {
+            unknown.editor.unknown=true;unknown.model.insertLiteral("(＾▽＾)");unknown.await{unknown.model.blocked}
+            unknown.model.insertLiteral("(＾▽＾)");unknown.model.backspace();assertEquals(1,unknown.editor.writes)
+        }finally{unknown.model.close()}
+    }
+    @Test fun eighteenIndependentMixedSpacingUsesNativeCommit() {
+        val h=Harness();try {
+            h.model.configureUx(false,true,false);h.model.input("中文abc中文123")
+            val rows=h.await{it.first=="中文abc中文123"&&it.second.any{r->r.id=="0"}}
+            h.model.choose(rows.second.first{it.id=="0"});h.await{h.editor.writes==1}
+            assertEquals("中文 abc 中文123",h.editor.text)
+        }finally{h.model.close()}
+    }
     @Test fun dailyPairsAndCursorUseRealCoreGrants(){
         val h=Harness();try{
             h.model.input("(");h.await{h.editor.writes==1};assertEquals("（）",h.editor.text);assertEquals(1,h.editor.caret)

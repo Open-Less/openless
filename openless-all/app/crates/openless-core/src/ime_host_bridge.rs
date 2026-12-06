@@ -280,6 +280,20 @@ pub enum Command {
     InputText {
         text: String,
     },
+    /// Scalar-indexed edit of the uncommitted draft; never edits the host document.
+    EditComposition {
+        position: u32,
+        delete_before: u32,
+        text: String,
+    },
+    Calculate,
+    DoubleSpace {
+        language: crate::ime_ux::InputLanguage,
+    },
+    ConfigureUx {
+        auto_space_letters: bool,
+        auto_space_digits: bool,
+    },
     Cancel,
     ReserveCandidates {
         source: tx::CandidateSource,
@@ -1016,6 +1030,60 @@ impl Controller {
                 }
                 self.composition = composition;
                 self.document_revision = document_revision;
+            }
+            Command::ConfigureUx {
+                auto_space_letters,
+                auto_space_digits,
+            } => {
+                self.daily.auto_space_letters = auto_space_letters;
+                self.daily.auto_space_digits = auto_space_digits;
+            }
+            Command::DoubleSpace { language } => self.daily_double_space(language, host, events)?,
+            Command::Calculate => {
+                self.expire(host);
+                let result = calculator::calculate(&self.composition).ok_or(Error::InvalidInput)?;
+                let ticket = self
+                    .transaction
+                    .reserve_candidates(tx::CandidateSource::Local)?;
+                self.transaction.publish(
+                    ticket,
+                    vec![tx::Candidate::new(
+                        tx::CandidateId(1),
+                        result,
+                        0..self.composition.chars().count(),
+                    )],
+                )?;
+            }
+            Command::EditComposition {
+                position,
+                delete_before,
+                text,
+            } => {
+                let mut chars: Vec<char> = self.composition.chars().collect();
+                let pos = position as usize;
+                let delete = delete_before as usize;
+                if pos > chars.len()
+                    || delete > pos
+                    || !short_text(&text, 4096)
+                    || chars.len() - delete + text.chars().count() > 4096
+                {
+                    return Err(Error::InvalidInput);
+                }
+                if self.transaction.snapshot().is_none() {
+                    return Err(Error::StaleScope);
+                }
+                self.expire(host);
+                chars.splice(pos - delete..pos, text.chars());
+                let edited: String = chars.into_iter().collect();
+                let anchor = self.transaction.replace_anchor();
+                let (before, after) = self
+                    .transaction
+                    .context()
+                    .map(|(b, a)| (b.to_owned(), a.to_owned()))
+                    .unwrap_or_default();
+                self.transaction
+                    .refresh(anchor.start..anchor.end, &edited, &before, &after)?;
+                self.composition = edited;
             }
             Command::InputText { text } => {
                 self.expire(host);
@@ -1820,7 +1888,7 @@ impl Controller {
                 candidate,
                 learning,
             } => {
-                let lock = self.press(revision, candidate)?;
+                let lock = self.daily_spacing_press(revision, candidate)?;
                 self.commit(lock, learning, host, events)?;
             }
             Command::AckHostWrite { token, outcome } => {
@@ -2234,6 +2302,7 @@ fn short_text(s: &str, limit: usize) -> bool {
     s.chars().take(limit + 1).count() <= limit
 }
 
+mod calculator;
 mod daily;
 mod delete_gesture;
 mod fifteen;

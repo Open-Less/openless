@@ -155,6 +155,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             render = { draft, rows, hint -> android.os.Handler(Looper.getMainLooper()).post {
                 if (liveIme !== model) return@post
                 typingPanel?.setStudioOwner(model)
+                typingPanel?.setDraftCursor(model.draftCursor)
                 liveQuarantined = liveQuarantined || model.blocked
                 liveSuggestion=rows.firstOrNull { it.id.startsWith("suggestion:") }
                 typingPanel?.setExperimentalHistory(rows.filter{it.id.startsWith("clip")}.map{row->ImeTypingPanel.Candidate(row.text,{model.clipboardAction(row)})})
@@ -173,6 +174,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             proConfig = prefs.getString("ime_actor_pro", "{}")?:"{}",
             studio = {state->android.os.Handler(Looper.getMainLooper()).post{if(liveIme===model){typingPanel?.setStudioOwner(model);typingPanel?.renderStudio(state)}}},
             cloudTranslate = {handle,frame->OpenLessNative.nativeInvoke("ime_translate",org.json.JSONObject().put("handle",handle).put("frame",frame).toString())})
+        model.doubleSpaceEnabled=prefs.getBoolean("ime_double_space",false)
+        model.autoSpaceLetters=prefs.getBoolean("ime_auto_space_letters",false)
+        model.autoSpaceDigits=prefs.getBoolean("ime_auto_space_digits",false)
         liveIme = model; liveImePort = port; liveImeDecoder = decoder
         model.start("{\"dataset\":\"11\",\"replica\":\"auto\"}")
         if (prefs.getBoolean("ime_actor_clear_requested", false)) model.clearPersonal {
@@ -889,6 +893,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
      * to the mode, not an optional suggestion feature.
      */
     private fun refreshLatinCandidateBar() {
+        liveIme?.let { it.repaint();return }
         if (latinInputMode == LatinInputMode.PINYIN) {
             rimePinyinController.refresh { renderPinyinCandidates(it) }
         } else {
@@ -1340,6 +1345,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             },
             collectLetterTrace = { liveIme?.blocked == false && !liveQuarantined && !recording && !processing },
             preferGlide = { liveIme?.blocked == false && getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getBoolean("ime_actor_glide",false) },
+            onSystemInputMethod = { if(!dictationEditingLocked()) (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showInputMethodPicker() },
+            onLiteral = { value -> val actor=liveIme
+                if(actor!=null && !actor.blocked && !actor.hasDraft()){actor.insertLiteral(value);true}
+                else {updateStatus("请先启用事务输入并确认草稿");false}
+            },
+            onPreeditCursor = { position -> val actor=liveIme;if(actor!=null){actor.setDraftCursor(position);true}else false },
             onLetterTouch = { key, x, y, trace ->
                 val actor = liveIme
                 if (actor == null) false else if (dictationEditingLocked()) true else {
@@ -1441,7 +1452,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         // user tapping Shift there wants lowercase, not caps lock.
         shiftState = when {
             autoShift && shiftState == ShiftState.SHIFT_ONCE -> ShiftState.OFF
-            shiftState == ShiftState.OFF -> ShiftState.SHIFT_ONCE
+            shiftState == ShiftState.OFF -> if(getSharedPreferences("openless_ime_ui",MODE_PRIVATE).getBoolean("ime_shift_lock",false))ShiftState.CAPS_LOCK else ShiftState.SHIFT_ONCE
             shiftState == ShiftState.SHIFT_ONCE -> ShiftState.CAPS_LOCK
             else -> ShiftState.OFF
         }
@@ -1926,6 +1937,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private fun performKeyHaptic() {
         val preferences = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
+        if(preferences.getBoolean("ime_key_sound",false)) runCatching {
+            (getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager).playSoundEffect(android.media.AudioManager.FX_KEY_CLICK)
+        }
         if (!preferences.getBoolean("key_haptic_enabled", true)) return
         val durationMs = preferences.getLong("key_haptic_duration_ms", 12L).coerceIn(1L, 500L)
         val amplitude = preferences.getInt("key_haptic_amplitude", 55).coerceIn(1, 255)

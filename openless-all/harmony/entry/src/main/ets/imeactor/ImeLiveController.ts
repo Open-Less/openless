@@ -35,6 +35,26 @@ export class ImeLiveController {
   private handle: string = '';
   private sequence: number = 0;
   private focus: number = 0;
+  draftCursor: number = -1;
+  doubleSpaceEnabled: boolean = false;
+  autoSpaceLetters: boolean = false;
+  autoSpaceDigits: boolean = false;
+  configureUx(doubleSpace:boolean,letters:boolean,digits:boolean):void {
+    this.doubleSpaceEnabled=doubleSpace;this.autoSpaceLetters=letters;this.autoSpaceDigits=digits;
+    this.enqueue(async()=>{await this.command({command:'configure_ux',auto_space_letters:letters,auto_space_digits:digits},false,false);});
+  }
+  private lastSpaceAt: number = 0;
+  setDraftCursor(position:number):void {
+    if(this.blocked)return;this.lastSpaceAt=0;const sequence=++this.sequence;
+    this.enqueue(async()=>{this.lastSpaceAt=0;const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];this.draftCursor=-1;await this.refresh(snapshot);}else this.draftCursor=Math.max(0,Math.min(Array.from(this.raw).length,position));this.render(this.raw,this.rows,'草稿光标已移动');await this.query(sequence,false);});
+  }
+  private async editDraft(snapshot:LiveSnapshot,text:string,remove:boolean=false):Promise<void>{
+    const count=Array.from(this.raw).length;const pos=this.draftCursor<0?count:Math.min(count,this.draftCursor);const deleted=remove&&pos>0?1:0;
+    await this.refresh(snapshot);this.draftCursor=pos===count?-1:pos-deleted+Array.from(text).length;
+    await this.command({command:'edit_composition',position:pos,delete_before:deleted,text});
+  }
+  private formulaDraft(value:string):boolean{return /[0-9]/.test(value)&&/^[0-9.+*/()=\-]+$/.test(value);}
+  insertLiteral(text:string):void{if(this.blocked||!text||Array.from(text).length>4096)return;const focused=this.focus;this.sequence++;this.enqueue(async()=>{this.lastSpaceAt=0;if(focused!==this.focus)return;if(this.raw){this.render(this.raw,this.rows,'请先确认草稿');return;}this.literalDraft=true;this.raw=text;this.draftCursor=-1;await this.refresh(await this.capture());await this.command({command:'lock_and_commit',revision:this.revision,candidate:'0',learning:null},true);await this.drain(focused);});}
   private request: number = 0;
   private raw: string = '';
   private revision: string = '0';
@@ -71,23 +91,25 @@ export class ImeLiveController {
     const created=await this.call('create',config); this.handle=created.handle || '';
     const snapshot=await this.capture(); await this.call('state',JSON.stringify(snapshot.state));
     await this.command({command:'enter_editor',editor:snapshot.state.editor,field:'normal',allow_learning:this.learning,target:'verified'});
-    await this.refresh(snapshot);await this.command({command:'configure_pro',config:this.proConfig});await this.predict();
+    await this.refresh(snapshot);await this.command({command:'configure_pro',config:this.proConfig});await this.command({command:'configure_ux',auto_space_letters:this.autoSpaceLetters,auto_space_digits:this.autoSpaceDigits});await this.predict();
   }); }
   input(value: string): void { if(this.blocked||!value)return;
     const sequence=++this.sequence;
     this.enqueue(async()=>{const snapshot=await this.capture();if(this.knownDocumentRevision&&this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}
-      const dual=!this.english&&!this.literalDraft&&/^[a-z;]+$/.test(this.raw)&&(this.proConfig.scheme==='microsoft'||this.proConfig.scheme==='sogou')&&this.raw.length%2===1&&(value===';'||value==='；');const text=dual?';':value;
-      if(!this.proConfig.translation&&!dual&&Array.from(text).length===1&&',.。，:;?!？！：；()[]{}（）【】\"\''.includes(text)){await this.punctuationNow(text);return;}
-      if(!this.raw)this.literalDraft=false;const last=this.raw||snapshot.before;const literal=!this.english&&text==='。'&&/[0-9]$/.test(last)?'.':text;this.ink=[];this.raw+=literal;if(Array.from(this.raw).length>4096)throw Error('input_limit');await this.refresh(snapshot);await this.query(sequence);});
+      const dual=!this.english&&!this.literalDraft&&/^[a-z;]+$/.test(this.raw)&&(this.proConfig.scheme==='microsoft'||this.proConfig.scheme==='sogou')&&this.raw.length%2===1&&(value===';'||value==='；');const text=dual?';':this.formulaDraft(this.raw)?value.replace(/。/g,'.').replace(/（/g,'(').replace(/）/g,')').replace(/×/g,'*').replace(/÷/g,'/').replace(/—/g,'-'):value;
+      if(!this.proConfig.translation&&!dual&&!this.formulaDraft(this.raw+text)&&Array.from(text).length===1&&',.。，:;?!？！：；()[]{}（）【】\"\''.includes(text)){await this.punctuationNow(text);return;}
+      if(!this.raw)this.literalDraft=false;const last=this.raw||snapshot.before;const literal=!this.english&&text==='。'&&/[0-9]$/.test(last)?'.':text;this.ink=[];this.lastSpaceAt=0;await this.editDraft(snapshot,literal);await this.query(sequence);});
   }
-  backspace(): void { if(this.blocked)return;const sequence=++this.sequence;
+  backspace(): void { if(this.blocked)return;this.lastSpaceAt=0;const sequence=++this.sequence;
     this.enqueue(async()=>{
-      if(this.raw){this.ink=[];this.samples=[];const snapshot=await this.capture();this.raw=this.knownDocumentRevision!==snapshot.state.document_revision?'':Array.from(this.raw).slice(0,-1).join('');await this.refresh(snapshot);await this.query(sequence);}
+      this.lastSpaceAt=0;
+      if(this.raw){this.ink=[];this.samples=[];const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.draftCursor=-1;await this.refresh(snapshot);}else await this.editDraft(snapshot,'',true);await this.query(sequence);}
       else if(this.undoArmed){const snapshot=await this.capture();await this.call('state',JSON.stringify(snapshot.state));const response=await this.command({command:'smart_backspace'},true);if(response.events.some(e=>e.event==='rejected')){this.undoArmed=false;await this.deleteNow(snapshot);return;}await this.drain(this.focus);this.undoArmed=false;if(!this.blocked)await this.query(sequence);}
       else{await this.deleteNow(await this.capture());}
     });
   }
-  choose(row: LiveRow): void {if(this.blocked)return;const focus=this.focus;this.enqueue(async()=>{
+  choose(row: LiveRow): void {if(this.blocked)return;this.lastSpaceAt=0;const focus=this.focus;this.enqueue(async()=>{
+    this.lastSpaceAt=0;
     if(row.revision!==this.revision){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}
     await this.call('state',JSON.stringify((await this.capture()).state));
     if(row.id==='0'&&this.learning&&this.calibration&&!this.ink.length){for(const s of this.samples){await this.command({command:'calibrate_touch',scope:this.scope,intended_key:s.key,point:s.point},true);}this.samples=[];}
@@ -95,8 +117,8 @@ export class ImeLiveController {
     if(row.id==='0'&&this.learning&&!this.ink.length)await this.command({command:'capture_rejection',revision:row.revision,chosen:'0'},true);
     const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:this.learning?{kind:'frequent_word'}:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(focus);
   });}
-  space(): void {if(this.proConfig.translation){this.input(' ');return;}if(this.blocked)return;const displayed=this.rows[0];this.enqueue(async()=>{let row=displayed;if(this.english){const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}this.raw+=' ';await this.refresh(snapshot);row=this.rows.find(r=>r.id==='0')||this.rows[0];}else if(!this.raw){this.raw=' ';await this.refresh(await this.capture());row=this.rows[0];}if(!row)return;
-    await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(this.focus);
+  space(): void {if(this.proConfig.translation){this.input(' ');return;}if(this.blocked)return;const now=Date.now();this.enqueue(async()=>{const before=await this.capture();if(this.doubleSpaceEnabled&&!this.raw&&this.lastSpaceAt>0&&now-this.lastSpaceAt>=0&&now-this.lastSpaceAt<=400&&this.knownDocumentRevision===before.state.document_revision){this.lastSpaceAt=0;await this.refresh(before);const result=await this.command({command:'double_space',language:this.english?'english':'chinese'},true);if(!result.events.some(e=>e.event==='rejected')){await this.drain(this.focus);return;}}let row=this.rows[0];if(this.english){const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}this.raw+=' ';await this.refresh(snapshot);row=this.rows.find(r=>r.id==='0')||this.rows[0];}else if(!this.raw){this.raw=' ';await this.refresh(await this.capture());row=this.rows[0];}if(!row)return;
+    await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(this.focus);if(!this.blocked&&!this.raw)this.lastSpaceAt=now;
   });}
   adopt(row: LiveRow, prediction: boolean = false): void {if(this.blocked)return;const focus=this.focus;this.enqueue(async()=>{
     if(row.revision!==this.revision||(prediction&&this.raw))return;const snapshot=await this.capture();if(this.knownDocumentRevision&&this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];await this.refresh(snapshot);await this.predict();return;}this.samples=[];this.literalDraft=true;this.raw=row.text;await this.refresh(snapshot);await this.command({command:'lock_and_commit',revision:this.revision,candidate:'0',learning:null});await this.drain(focus);
@@ -109,14 +131,26 @@ export class ImeLiveController {
     this.rows=(event.suggestions||[]).map((s:SuggestionLabel,index:number)=>({id:`suggestion:${event.offer}:${index}`,text:s.label,revision:this.revision}));this.render(this.raw,this.rows,'一次性建议（仅本次输入）');
   });}
   chooseSuggestion(row:LiveRow):void{if(this.blocked)return;this.enqueue(async()=>{if(row.revision!==this.revision)return;const parts=row.id.split(':');if(parts.length!==3)return;this.rows=[];this.render(this.raw,[],'建议已消费');await this.call('state',JSON.stringify((await this.capture()).state));await this.command({command:'consume_suggestion',offer:parts[1],index:Number(parts[2])},true);await this.drain(this.focus);});}
-  moveCursor(delta:number):void{if(this.blocked||!delta)return;this.sequence++;this.enqueue(async()=>{if(this.raw){this.render(this.raw,this.rows,'请先确认草稿再移动光标');return;}await this.refresh(await this.capture());await this.command({command:'move_cursor',delta:Math.max(-16,Math.min(16,Math.trunc(delta)))});await this.drain(this.focus);});}
+  moveCursor(delta:number):void {
+    if(this.blocked||!delta)return;this.lastSpaceAt=0;const sequence=++this.sequence;
+    this.enqueue(async()=>{
+      this.lastSpaceAt=0;const snapshot=await this.capture();
+      if(this.raw){
+        if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.draftCursor=-1;this.samples=[];await this.refresh(snapshot);}
+        else{const length=Array.from(this.raw).length;this.draftCursor=Math.max(0,Math.min(length,(this.draftCursor<0?length:this.draftCursor)+Math.max(-16,Math.min(16,Math.trunc(delta)))));}
+        this.render(this.raw,this.rows,'草稿光标已移动');await this.query(sequence,false);return;
+      }
+      await this.refresh(snapshot);await this.command({command:'move_cursor',delta:Math.max(-16,Math.min(16,Math.trunc(delta)))});await this.drain(this.focus);
+    });
+  }
   private async punctuationNow(symbol:string):Promise<void>{
+    this.lastSpaceAt=0;
     if(this.raw){const row=this.rows[0];if(!row)return;await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:null},true);if(result.events.some(e=>e.event==='rejected'))return;await this.drain(this.focus);if(this.blocked||this.raw)return;}
     await this.refresh(await this.capture());await this.command({command:'punctuation',symbol,language:this.english?'english':'chinese'});await this.drain(this.focus);
   }
   observe(): void {if(this.blocked)return;this.sequence++;this.focus++;
     if(this.handle)this.native('revoke',this.handle,'').catch(()=>{});
-    this.enqueue(async()=>{this.raw='';this.ink=[];this.literalDraft=false;this.samples=[];await this.refresh(await this.capture());this.paintStudio();});
+    this.enqueue(async()=>{this.raw='';this.draftCursor=-1;this.lastSpaceAt=0;this.ink=[];this.literalDraft=false;this.samples=[];await this.refresh(await this.capture());this.paintStudio();});
   }
   touch(key: string,point: LivePoint): void {if(this.blocked||!/^[a-z]$/.test(key))return;this.enqueue(async()=>{
     if(!this.raw)return;if(this.samples.length<256)this.samples.push({key,point});
@@ -189,8 +223,10 @@ export class ImeLiveController {
     });},(queued.delay_ms||350)+30);
   }
   private t9Source:string='';
-  private async query(sequence:number):Promise<void>{
-    await this.queueTranslation();if(!this.raw){await this.predict();return;}const source=this.raw;
+  private async query(sequence:number,translate:boolean=true):Promise<void>{
+    if(this.formulaDraft(this.raw)&&(!this.proConfig.t9||/[^0-9]/.test(this.raw))){if(this.raw.endsWith('='))await this.command({command:'calculate'},true);return;}
+    if(!this.raw)this.draftCursor=-1;
+    if(translate)await this.queueTranslation();if(!this.raw){await this.predict();return;}const source=this.raw;
     const response=await this.command({command:'plan_pro',scope:this.scope,input:source,english:this.english||this.literalDraft},false,false);const plan=response.events.find(e=>e.event==='pro_planned');if(!plan?.ticket)return;const ticket=plan.ticket;this.t9Source=source;const syllables=plan.syllables||[];
     const decode=async():Promise<void>=>{
       const results:string[][]=[];
@@ -242,7 +278,7 @@ export class ImeLiveController {
     const response:WireResponse=JSON.parse(outer.response||'{}') as WireResponse;
     for(const event of response.events){if(event.event==='state'){
       if(event.scope)this.scope=event.scope;if(event.phase==='outcome_unknown')this.blocked=true;
-      if(event.snapshot){const s=event.snapshot;this.revision=s.revision;this.raw=s.raw.text;
+      if(event.snapshot){const s=event.snapshot;this.revision=s.revision;this.raw=s.raw.text;if(!this.raw)this.draftCursor=-1;
         const original:LiveRow={id:'0',text:this.raw,revision:this.revision};const rows=s.candidates.map(c=>({id:c.id,text:c.text,revision:this.revision}));
         if(s.preferred==='0')rows.unshift(original);else rows.push(original);if(paint){this.rows=(!this.raw&&s.candidates.length===0)?[]:s.candidates.length>6?this.pageRows(s.preferred==='0'?[original].concat(rows.filter(r=>r.id!=='0').slice(0,6)):rows.filter(r=>r.id!=='0').slice(0,6).concat([original]),0,Math.ceil(s.candidates.length/6)):rows;if(!this.blocked)this.render(this.raw,this.rows,'事务候选');}
       }

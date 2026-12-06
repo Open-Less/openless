@@ -36,6 +36,15 @@ class InputPanelState {
   keyFontSize: number = 22;
   swipeSymbols: boolean = true;
   keySound: boolean = false;
+  keyPopup: boolean = true;
+  doubleSpace: boolean = false;
+  shiftLock: boolean = false;
+  autoSpaceLetters: boolean = false;
+  autoSpaceDigits: boolean = false;
+  preeditCandidates: boolean = false;
+  candidateSize: number = 1;
+  draftCursor: number = -1;
+  kaomojiRecent: string[] = [];
   clipboardItems: ClipboardEntry[] = [];
   clipboardStatus: string = '';
   clipboardAutoRead: boolean = false;
@@ -95,9 +104,13 @@ class InputSession {
         (raw:string,rows:LiveRow[],hint:string)=>{
           if(this.live!==controller||generation!==this.generation)return;
           this.liveQuarantined=this.liveQuarantined||controller.blocked;
+          imeStorage.setOrCreate('draftCursor',controller.draftCursor);
           imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);imeStorage.setOrCreate('actorRows',rows);imeStorage.setOrCreate('preedit',raw);imeStorage.setOrCreate('candidates',[] as string[]);imeStorage.setOrCreate('status',hint);
         },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true,this.actorProConfig(),(state:LiveStudio)=>{if(this.live===controller)imeStorage.setOrCreate('actorStudio',state);},(handle:string,frame:string):Promise<string>=>{const context=this.context;if(!context)return Promise.reject(new Error('IME context unavailable'));return nativeHost.invokeAsync('ime_translate',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'}));},(before:string):Promise<string[]>=>decoder.predict(before));
       this.live=controller;this.livePort=port;this.liveDecoder=decoder;imeStorage.setOrCreate('actorActive',true);
+      controller.doubleSpaceEnabled=imeStorage.get<boolean>('doubleSpace')===true;
+      controller.autoSpaceLetters=imeStorage.get<boolean>('autoSpaceLetters')===true;
+      controller.autoSpaceDigits=imeStorage.get<boolean>('autoSpaceDigits')===true;
       controller.start(JSON.stringify({dataset:'11',replica:'auto'}));
     }).catch(()=>{});
   }
@@ -118,6 +131,22 @@ class InputSession {
     }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
   }
   actorCandidateAction(row:LiveRow,action:string):void{this.live?.candidateAction(row,action);}
+  actorDraftCursor(position:number):void{if(!this.liveQuarantined)this.live?.setDraftCursor(position);}
+  insertKaomoji(value:string):void {
+    if(!this.live||this.liveQuarantined||this.live.hasDraft()){imeStorage.setOrCreate('status','请先启用事务输入并确认草稿');return;}
+    this.live.insertLiteral(value);
+    const recent=[value].concat(imeStorage.get<string[]>('kaomojiRecent')||[]).filter((s:string,index:number,rows:string[])=>rows.indexOf(s)===index).slice(0,24);
+    imeStorage.setOrCreate('kaomojiRecent',recent);this.cloudSettings?.put('kaomojiRecent',recent.join('\n')).then(()=>this.cloudSettings?.flush()).catch(()=>{});
+  }
+  toggleUx(option:string):void {
+    if(!['keyPopup','doubleSpace','shiftLock','autoSpaceLetters','autoSpaceDigits','preeditCandidates','candidateSize'].includes(option))return;
+    if(option==='candidateSize') {
+      const next=((imeStorage.get<number>('candidateSize') ?? 1)+1)%3;imeStorage.setOrCreate(option,next);this.cloudSettings?.put(option,next).then(()=>this.cloudSettings?.flush()).catch(()=>{});
+    } else {
+      const next=imeStorage.get<boolean>(option)!==true;imeStorage.setOrCreate(option,next);this.cloudSettings?.put(option,next).then(()=>this.cloudSettings?.flush()).catch(()=>{});
+    }
+    this.live?.configureUx(imeStorage.get<boolean>('doubleSpace')===true,imeStorage.get<boolean>('autoSpaceLetters')===true,imeStorage.get<boolean>('autoSpaceDigits')===true);
+  }
   actorMoveCursor(delta:number):void{if(!this.liveQuarantined)this.live?.moveCursor(delta);}
   requestActorSuggestions():void{
     const actor=this.live;const generation=this.generation;
@@ -229,6 +258,13 @@ class InputSession {
       const font = Number(await settings.get('key_font_size', 22));
       const swipe = await settings.get('swipe_symbols', true);
       const sound = await settings.get('key_sound', false);
+      for(const option of ['keyPopup','doubleSpace','shiftLock','autoSpaceLetters','autoSpaceDigits','preeditCandidates']) {
+        const value=await settings.get(option,option==='keyPopup');
+        if(generation===this.generation)imeStorage.setOrCreate(option,value===true);
+      }
+      const size=Number(await settings.get('candidateSize',1));
+      const recent=String(await settings.get('kaomojiRecent',''));
+      if(generation===this.generation){imeStorage.setOrCreate('candidateSize',Number.isInteger(size)&&size>=0&&size<=2?size:1);imeStorage.setOrCreate('kaomojiRecent',recent.split('\n').filter((s:string)=>s.length>0&&s.length<=128).slice(0,24));}
       const actorEnabled = await settings.get('actorEnabled', false);
       const speechDraftEnabled = await settings.get('speechDraftEnabled', false);
       const actorLearning = await settings.get('actorLearning', false);

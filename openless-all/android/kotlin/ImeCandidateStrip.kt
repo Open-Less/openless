@@ -22,6 +22,7 @@ internal class ImeCandidateStrip(
     context: Context,
     private val palette: ImePalette,
     private val englishUi: Boolean,
+    private val onPreeditCursor: (Int) -> Unit = {},
     private val onExpansionChanged: (Boolean) -> Unit = {},
 ) : LinearLayout(context) {
 
@@ -219,6 +220,14 @@ internal class ImeCandidateStrip(
             return
         }
         val view = preeditTextView(text)
+        view.setOnTouchListener { _, event ->
+            if(event.actionMasked==MotionEvent.ACTION_UP && !isBlocked && !interactionDisabled) {
+                val index=view.getOffsetForPosition(event.x,event.y).coerceIn(0,view.text.length)
+                val visible=view.text.take(index).toString().replace("│", "")
+                onPreeditCursor(visible.codePointCount(0,visible.length))
+            }
+            true
+        }
         preeditView = view
         row.addView(view, 0, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
     }
@@ -363,6 +372,7 @@ internal class ImeCandidateStrip(
         val view = slot.view ?: return
         val item = slot.item ?: return
         view.text = item.label
+        view.textSize = when(context.getSharedPreferences("openless_ime_ui",Context.MODE_PRIVATE).getInt("ime_candidate_size",1)){0->15f;2->22f;else->18f} - if(expanded)1f else 0f
         view.tag = if (expanded) "ime-cand-expanded-${slot.index}" else "ime-cand-${slot.index}"
         view.contentDescription = item.label
         val isPrimary = slot.index == 0 && !expanded
@@ -379,7 +389,7 @@ internal class ImeCandidateStrip(
 
     private fun createCandidateView(slot: Slot, expanded: Boolean): TextView {
         val view = TextView(context).apply {
-            textSize = if (expanded) 17f else 18f
+            textSize = when(context.getSharedPreferences("openless_ime_ui",Context.MODE_PRIVATE).getInt("ime_candidate_size",1)){0->15f;2->22f;else->18f} - if(expanded)1f else 0f
             gravity = Gravity.CENTER
             includeFontPadding = false
             maxLines = 1

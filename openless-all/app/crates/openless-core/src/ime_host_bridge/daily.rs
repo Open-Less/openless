@@ -4,6 +4,8 @@ use crate::ime_ux::{self as ux, CandidateAction, InputLanguage};
 use sha2::{Digest, Sha256};
 #[derive(Default)]
 pub(super) struct DailyState {
+    pub auto_space_letters: bool,
+    pub auto_space_digits: bool,
     pub preferences: BTreeMap<[u8; 32], CandidateAction>,
     pub(super) offer: Option<(
         Id,
@@ -35,7 +37,88 @@ fn ux_error(e: ux::Error) -> Error {
         _ => Error::InvalidInput,
     }
 }
+fn cjk(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x9fff | 0x20000..=0x3134f)
+}
+fn needs_space(a: char, b: char, letters: bool, digits: bool) -> bool {
+    (cjk(a) && ((letters && b.is_ascii_alphabetic()) || (digits && b.is_ascii_digit())))
+        || (cjk(b) && ((letters && a.is_ascii_alphabetic()) || (digits && a.is_ascii_digit())))
+}
 impl Controller {
+    pub(super) fn daily_spacing_press(
+        &mut self,
+        revision: Id,
+        candidate: Option<Id>,
+    ) -> Result<tx::PressLock, Error> {
+        if !self.daily.auto_space_letters && !self.daily.auto_space_digits {
+            return self.press(revision, candidate);
+        }
+        let snapshot = self.transaction.snapshot().ok_or(Error::StaleScope)?;
+        if snapshot.candidate_revision() != revision.0 {
+            return Err(Error::StaleScope);
+        }
+        let chosen_id = candidate
+            .map(|id| id.0)
+            .unwrap_or(snapshot.preferred().id().0);
+        let chosen = if chosen_id == 0 {
+            snapshot.raw()
+        } else {
+            snapshot
+                .candidates()
+                .iter()
+                .find(|c| c.id().0 == chosen_id)
+                .ok_or(Error::StaleHandle)?
+        };
+        let source = chosen.text().to_owned();
+        let end = chosen.consume_range().end;
+        let (before, after) = self.transaction.context().unwrap_or_default();
+        // Never rewrite URL/mail tokens. This preference only adds at proven CJK/ASCII edges.
+        if source.contains(['@', '/', ':']) {
+            return self.press(revision, candidate);
+        }
+        let mut text = String::new();
+        let mut previous = before.chars().last();
+        for c in source.chars() {
+            if previous.is_some_and(|p| {
+                needs_space(
+                    p,
+                    c,
+                    self.daily.auto_space_letters,
+                    self.daily.auto_space_digits,
+                )
+            }) {
+                text.push(' ');
+            }
+            text.push(c);
+            previous = Some(c);
+        }
+        if previous.zip(after.chars().next()).is_some_and(|(a, b)| {
+            needs_space(
+                a,
+                b,
+                self.daily.auto_space_letters,
+                self.daily.auto_space_digits,
+            )
+        }) {
+            text.push(' ');
+        }
+        if text == source {
+            return self.press(revision, candidate);
+        }
+        let ticket = self
+            .transaction
+            .reserve_candidates(tx::CandidateSource::Local)?;
+        self.transaction.publish(
+            ticket,
+            vec![tx::Candidate::new(tx::CandidateId(1), text, 0..end)],
+        )?;
+        let updated = Id(self
+            .transaction
+            .snapshot()
+            .ok_or(Error::StaleScope)?
+            .candidate_revision());
+        self.press(updated, Some(Id(1)))
+    }
     pub(super) fn clipboard_gate(&mut self, host: &mut impl HostExecutor) -> Result<(), Error> {
         let result = self
             .advanced(self.transaction.scope().into())
@@ -255,10 +338,11 @@ impl Controller {
         host: &mut impl HostExecutor,
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
+        let anchor = self.transaction.replace_anchor();
         let expected: String = doc
             .chars()
-            .skip(current.selection.start as usize)
-            .take((current.selection.end - current.selection.start) as usize)
+            .skip(anchor.start)
+            .take(anchor.end - anchor.start)
             .collect();
         self.transaction
             .prepare_daily(kind, text, expected, caret)?;
@@ -334,6 +418,43 @@ impl Controller {
             tx::WriteKind::Cursor,
             String::new(),
             caret,
+            host,
+            events,
+        )
+    }
+    pub(super) fn daily_double_space(
+        &mut self,
+        language: InputLanguage,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        let (current, doc) = self.daily_document(host)?;
+        let caret = current.selection.start as usize;
+        if current.selection.start != current.selection.end || caret < 1 {
+            return Err(Error::InvalidInput);
+        }
+        let before: String = doc.chars().take(caret).collect();
+        let has_space = before.ends_with(' ');
+        let stem = before.strip_suffix(' ').unwrap_or(&before);
+        let token = stem.split_whitespace().last().ok_or(Error::InvalidInput)?;
+        if !stem.chars().last().is_some_and(char::is_alphabetic)
+            || token.contains(['.', ':', '/', '@', '\\'])
+        {
+            return Err(Error::InvalidInput);
+        }
+        let text = if matches!(language, InputLanguage::Chinese) {
+            "。"
+        } else {
+            ". "
+        };
+        let start = caret - usize::from(has_space);
+        self.transaction.refresh(start..caret, "", "", "")?;
+        self.daily_write(
+            current,
+            &doc,
+            tx::WriteKind::Punctuation,
+            text.into(),
+            start + text.chars().count(),
             host,
             events,
         )

@@ -1,5 +1,7 @@
 use super::*;
 use serde_json::{json, Value};
+#[path = "ux_parity_tests.rs"]
+mod ux_parity_tests;
 struct Fixture {
     live: LiveActors,
     h: String,

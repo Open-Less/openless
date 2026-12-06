@@ -39,6 +39,9 @@ internal class ImeTypingPanel(
     private val onLetterTouch: (String, Float, Float, List<Pair<Float, Float>>) -> Boolean = { _, _, _, _ -> false },
     private val collectLetterTrace: () -> Boolean = { false },
     private val preferGlide: () -> Boolean = { false },
+    private val onSystemInputMethod: () -> Unit = {},
+    private val onLiteral: (String) -> Boolean = { false },
+    private val onPreeditCursor: (Int) -> Boolean = { false },
 ) : LinearLayout(context) {
     internal data class Candidate(
         val label: String,
@@ -119,7 +122,7 @@ internal class ImeTypingPanel(
     private val body = FrameLayout(context)
     private val grid = KeyGrid(context)
     private var candidateExpanded = false
-    private val candidateStrip = ImeCandidateStrip(context, palette, interfaceEnglish) { expanded ->
+    private val candidateStrip = ImeCandidateStrip(context, palette, interfaceEnglish, onPreeditCursor={ if(!onPreeditCursor(it))onCommitRawPreedit() }) { expanded ->
         candidateExpanded = expanded
         updateGridAccessibility()
     }
@@ -130,6 +133,15 @@ internal class ImeTypingPanel(
     private val voiceCancel = label("取消 / Cancel", 15f)
     private var candidates = emptyList<Candidate>()
     private var candidatePreedit: String? = null
+    private val uxPrefs = context.getSharedPreferences("openless_ime_ui",Context.MODE_PRIVATE)
+    private var draftCursor = -1
+    fun setDraftCursor(position: Int) { draftCursor=position; paintDraft() }
+    private fun paintDraft() {
+        val raw=candidatePreedit.orEmpty()
+        val pos=if(draftCursor<0)raw.codePointCount(0,raw.length)else draftCursor.coerceIn(0,raw.codePointCount(0,raw.length))
+        val index=raw.offsetByCodePoints(0,pos)
+        preeditLabel.text=raw.substring(0,index)+"│"+raw.substring(index)
+    }
     private var english = interfaceEnglish
     private var currentLanguage = ImeTypingLanguage.ENGLISH
     private var currentLetterCase = ImeLetterCase.LOWER
@@ -154,12 +166,16 @@ internal class ImeTypingPanel(
             tag = "ime-cand-preedit"
             isClickable = true
             isFocusable = true
-            setOnClickListener {
-                if (!listening && !processing && !candidatePreedit.isNullOrEmpty()) {
-                    onFeedback()
-                    onCommitRawPreedit()
+            setOnTouchListener { _, event ->
+                if(event.actionMasked==MotionEvent.ACTION_UP && !listening && !processing && !candidatePreedit.isNullOrEmpty()) {
+                    val index=getOffsetForPosition(event.x,event.y).coerceIn(0,text.length)
+                    val visible=text.take(index).toString().replace("│", "")
+                    if(!onPreeditCursor(visible.codePointCount(0,visible.length)))onCommitRawPreedit()
                 }
+                true
             }
+            setOnClickListener { if(!listening&&!processing && !onPreeditCursor(if(draftCursor<0)0 else (draftCursor+1).coerceAtMost(candidatePreedit.orEmpty().codePointCount(0,candidatePreedit.orEmpty().length))))onCommitRawPreedit() }
+            setOnLongClickListener { if(!listening&&!processing)onCommitRawPreedit();true }
         }
         preeditScroll.apply {
             isHorizontalScrollBarEnabled = false
@@ -192,6 +208,16 @@ internal class ImeTypingPanel(
         topSlot.addView(liveSuggestionStrip, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(topSlot, LayoutParams(LayoutParams.MATCH_PARENT, dp(40)))
 
+        val utilities=LinearLayout(context).apply { orientation=HORIZONTAL }
+        listOf("🌐 系统输入法" to onSystemInputMethod, "颜文字" to {
+            body.findViewWithTag<View>("ime-kaomoji-panel")?.let { body.removeView(it) }
+            val panel=ImeKaomojiPanel(context,palette,onLiteral) { body.findViewWithTag<View>("ime-kaomoji-panel")?.let { body.removeView(it) } }.apply { tag="ime-kaomoji-panel" }
+            body.addView(panel,FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT))
+        }).forEach { (title, action) -> utilities.addView(label(title,12f).apply {
+            gravity=Gravity.CENTER;isClickable=true;isFocusable=true;contentDescription=title
+            setOnClickListener { if(!listening&&!processing)action() }
+        },LayoutParams(0,dp(30),1f)) }
+        addView(utilities)
         addView(candidateStrip, LayoutParams(LayoutParams.MATCH_PARENT, dp(42)))
         addView(experimentActions, LayoutParams(LayoutParams.MATCH_PARENT, dp(32)))
         addView(studioControls, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -262,15 +288,18 @@ internal class ImeTypingPanel(
         candidates = items
         candidatePreedit = preedit
         val hasPreedit = !preedit.isNullOrEmpty()
-        preeditBar.visibility = if (hasPreedit) VISIBLE else GONE
+        preeditBar.visibility = if (hasPreedit && !uxPrefs.getBoolean("ime_preedit_candidates",false)) VISIBLE else GONE
         if (hasPreedit) {
-            preeditLabel.text = preedit
+            paintDraft()
             preeditLabel.contentDescription = preedit
-            preeditScroll.post { preeditScroll.fullScroll(View.FOCUS_RIGHT) }
+            preeditScroll.post {
+                if(draftCursor<0)preeditScroll.fullScroll(View.FOCUS_RIGHT)
+                else preeditScroll.smoothScrollTo((preeditLabel.paint.measureText(candidatePreedit.orEmpty().take(draftCursor))-preeditScroll.width/2).toInt().coerceAtLeast(0),0)
+            }
         }
         candidateStrip.submit(
             items.map { ImeCandidateStrip.Item(it.label, it.select, it.forget) },
-            preedit = null,
+            preedit = if(hasPreedit && uxPrefs.getBoolean("ime_preedit_candidates",false))preeditLabel.text else null,
             emptyHint = statusHint ?: if (english) "Hold space to speak" else "按住空格说话",
         )
         candidateStrip.setBlocked(listening || processing)
@@ -305,6 +334,7 @@ internal class ImeTypingPanel(
     }
 
     fun closeTransientUi() {
+        body.findViewWithTag<View>("ime-kaomoji-panel")?.let { body.removeView(it) }
         grid.cancelTouch()
         candidateStrip.cancelInteractions()
     }
@@ -862,7 +892,7 @@ internal class ImeTypingPanel(
                     } else if (!longPressed && !repeating) {
                         val dx = x - downX
                         val dy = y - downY
-                        if (!preferGlide() && spec?.secondary != null && -dy > maxOf(dpf(26f), touchSlop * 1.8f) && abs(dy) > abs(dx) * 1.15f) {
+                        if (uxPrefs.getBoolean("ime_swipe_symbols",true) && !preferGlide() && spec?.secondary != null && -dy > maxOf(dpf(26f), touchSlop * 1.8f) && abs(dy) > abs(dx) * 1.15f) {
                             if (!swipeUpSecondary) {
                                 handler.removeCallbacks(hold)
                                 swipeUpSecondary = true
@@ -969,11 +999,12 @@ internal class ImeTypingPanel(
 
         private fun showPreview(key: KeyCapView?, override: String? = null, accented: Boolean = false) {
             val spec = specOf(key)
-            if (key == null || spec?.action !is ImeKeyAction.Text || holdingVoice) {
+            if (!uxPrefs.getBoolean("ime_key_popup",true) || key == null || spec?.action !is ImeKeyAction.Text || holdingVoice) {
                 preview.visibility = GONE
                 return
             }
             val text = override ?: spec.label
+            preview.tag="ime-key-popup"
             preview.show(text, accented)
             preview.x = (key.left + key.width / 2f - dp(27)).coerceIn(0f, (width - dp(54)).coerceAtLeast(0).toFloat())
             preview.y = (key.top - dp(58)).toFloat()

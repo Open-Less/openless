@@ -255,6 +255,24 @@ class OpenLessKeyboardSettingsActivity : Activity() {
             setOnClickListener { prefs.edit().putBoolean("ime_actor_clear_requested", true).apply()
                 android.widget.Toast.makeText(this@OpenLessKeyboardSettingsActivity, ui("返回键盘后清除；不影响旧词库", "Clears on return; legacy dictionary unchanged"), android.widget.Toast.LENGTH_SHORT).show() }
         })
+        content.addView(sectionLabel(ui("打字体验", "Typing experience")))
+        listOf(
+            Triple("ime_double_space","双击空格插入句号（事务模式）",false),
+            Triple("ime_shift_lock","Shift 单击锁定大写",false),
+            Triple("ime_swipe_symbols","上滑输入数字/符号",true),
+            Triple("ime_auto_space_letters","中英自动空格（事务模式）",false),
+            Triple("ime_auto_space_digits","中数自动空格（事务模式）",false),
+            Triple("ime_key_popup","按键气泡",true),
+            Triple("ime_key_sound","按键提示音（遵循系统声音设置）",false),
+            Triple("ime_preedit_candidates","拼音显示在候选栏（关闭：输入框）",false)
+        ).forEach { (key,label,default) -> content.addView(Switch(this).apply {
+            text=label;isChecked=prefs.getBoolean(key,default)
+            setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean(key,checked).apply() }
+        }) }
+        content.addView(Button(this).apply {
+            fun title()="候选字大小："+listOf("小","中","大")[prefs.getInt("ime_candidate_size",1).coerceIn(0,2)]
+            text=title();setOnClickListener { prefs.edit().putInt("ime_candidate_size",(prefs.getInt("ime_candidate_size",1)+1)%3).apply();text=title() }
+        })
         ImeProSettings.add(this,content,prefs)
         content.addView(sectionLabel(ui("英文键盘", "English keyboard")))
         val englishSuggestionsRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }

@@ -45,6 +45,37 @@ class ImeLiveSession(
     @Volatile var blocked: Boolean = false; private set
     @Volatile private var handle = ""
     @Volatile private var raw = ""
+    @Volatile var draftCursor = -1; private set
+    @Volatile private var lastSpaceAt = 0L
+    @Volatile var doubleSpaceEnabled = false
+    var autoSpaceLetters = false
+    var autoSpaceDigits = false
+    fun configureUx(doubleSpace: Boolean, letters: Boolean, digits: Boolean) {
+        doubleSpaceEnabled=doubleSpace;autoSpaceLetters=letters;autoSpaceDigits=digits
+        enqueue { command(JSONObject().put("command","configure_ux").put("auto_space_letters",letters).put("auto_space_digits",digits),paint=false) }
+    }
+    fun repaint() { enqueue { render(raw,lastRows,"事务候选") } }
+    fun setDraftCursor(position: Int) {
+        if (blocked) return
+        val event = invalidate()
+        enqueue {
+            lastSpaceAt=0
+            val snapshot=capture()
+            if(knownDocumentRevision!=snapshot.state.getString("document_revision")){raw="";samples.clear();draftCursor=-1;refresh(snapshot)}
+            else draftCursor=position.coerceIn(0,raw.codePointCount(0,raw.length))
+            render(raw,lastRows,"草稿光标已移动")
+            query(event,false)
+        }
+    }
+    private fun editDraft(snapshot: ImeLiveSnapshot, text: String, delete: Boolean = false) {
+        val count = raw.codePointCount(0,raw.length)
+        val pos = if(draftCursor < 0) count else draftCursor.coerceIn(0,count)
+        val remove = if(delete && pos > 0) 1 else 0
+        refresh(snapshot)
+        draftCursor = if(pos == count) -1 else pos-remove+text.codePointCount(0,text.length)
+        command(JSONObject().put("command","edit_composition").put("position",pos).put("delete_before",remove).put("text",text))
+    }
+    private fun formulaDraft(value: String) = value.any { it in '0'..'9' } && value.all { it in "0123456789.+-*/()=" }
     private var request = 0L
     private var scope = JSONObject()
     private var revision = "0"
@@ -140,6 +171,7 @@ class ImeLiveSession(
         refresh(snapshot)
         val pro=JSONObject(proConfig);semicolonMode=!english&&pro.optString("scheme") in listOf("microsoft","sogou")
         command(JSONObject().put("command","configure_pro").put("config",pro))
+        command(JSONObject().put("command","configure_ux").put("auto_space_letters",autoSpaceLetters).put("auto_space_digits",autoSpaceDigits))
         predict()
     }
     fun input(value: String) {
@@ -149,29 +181,29 @@ class ImeLiveSession(
             val snapshot = capture()
             if (knownDocumentRevision.isNotEmpty() && knownDocumentRevision != snapshot.state.getString("document_revision")) { raw = ""; samples.clear() }
             val dualSemicolon=semicolonMode&&!literalDraft&&raw.all{it in 'a'..'z'||it==';'}&&raw.length%2==1&&(value==";"||value=="；")
-            val text=if(dualSemicolon)";"else value
-            if(!translationEnabled&&!dualSemicolon&&text.codePointCount(0,text.length)==1&&text in listOf(",",".","。","，",":",";","?","!","？","！","：","；","(",")","[","]","{","}","（","）","【","】","\"","'")){punctuationNow(text);return@enqueue}
+            val text=if(dualSemicolon)";"else if(value=="。" && formulaDraft(raw) && raw.any{it.isDigit()})"." else value
+            if(!translationEnabled&&!dualSemicolon&&!formulaDraft(raw+text)&&text.codePointCount(0,text.length)==1&&text in listOf(",",".","。","，",":",";","?","!","？","！","：","；","(",")","[","]","{","}","（","）","【","】","\"","'")){punctuationNow(text);return@enqueue}
             if(raw.isEmpty())literalDraft=false
             val last = raw.lastOrNull() ?: snapshot.before.lastOrNull()
             // The layout already supplies localized glyphs. Do not rewrite URL/English
             // bytes here; retain the existing decimal exception for the Pinyin period key.
             val literal = if (!english && text == "。" && last != null && last in '0'..'9') "." else text
             ink=emptyList()
-            raw += literal
-            if (raw.codePointCount(0, raw.length) > 4096) error("input_limit")
-            refresh(snapshot); query(event)
+            lastSpaceAt = 0
+            editDraft(snapshot,literal); query(event)
         }
     }
     fun backspace() {
         if (blocked) return
         val event = invalidate()
         enqueue {
+            lastSpaceAt=0
             if (raw.isNotEmpty()) {
                 ink=emptyList()
                 samples.clear(); val snapshot=capture()
                 if(knownDocumentRevision!=snapshot.state.getString("document_revision"))raw=""
-                else raw = raw.dropLast(Character.charCount(raw.codePointBefore(raw.length)))
-                refresh(snapshot); query(event)
+                else { editDraft(snapshot,"",true); query(event); return@enqueue }
+                draftCursor=-1; refresh(snapshot); query(event)
             } else if (undoArmed) {
                 val snapshot=capture();call("state", snapshot.state.toString())
                 val response=command(JSONObject().put("command", "smart_backspace"),tolerate=true)
@@ -183,8 +215,10 @@ class ImeLiveSession(
     }
     fun choose(row: ImeLiveRow) {
         if (blocked) return
+        lastSpaceAt=0
         val event = focus.get()
         enqueue {
+            lastSpaceAt=0
             if(row.revision!=revision){render(raw,lastRows,"候选已更新，请重新选择");return@enqueue}
             call("state", capture().state.toString())
             if (row.id == "0" && learning && calibration && ink.isEmpty()) {
@@ -202,11 +236,30 @@ class ImeLiveSession(
             drain(event)
         }
     }
+    fun insertLiteral(text: String) {
+        if(blocked || text.isEmpty() || text.codePointCount(0,text.length)>4096)return
+        val focused=focus.get()
+        invalidate();enqueue {
+            lastSpaceAt=0
+            if(focused!=focus.get())return@enqueue
+            if(raw.isNotEmpty()){render(raw,lastRows,"请先确认草稿");return@enqueue}
+            literalDraft=true;raw=text;draftCursor=-1;refresh(capture())
+            command(JSONObject().put("command","lock_and_commit").put("revision",revision).put("candidate","0").put("learning",JSONObject.NULL),tolerate=true)
+            drain(focused)
+        }
+    }
     fun space() {
         if (translationEnabled) { input(" "); return }
         if (blocked) return
-        val displayed = lastRows.firstOrNull()
+        val now = System.nanoTime()/1_000_000
         enqueue {
+            val snapshotBefore = capture()
+            if(doubleSpaceEnabled && raw.isEmpty() && lastSpaceAt>0 && now-lastSpaceAt in 0..400 && knownDocumentRevision==snapshotBefore.state.getString("document_revision")) {
+                lastSpaceAt=0; refresh(snapshotBefore)
+                val result=command(JSONObject().put("command","double_space").put("language",if(english)"english" else "chinese"),tolerate=true)
+                if(events(result).none{it.optString("event")=="rejected"}) { drain(focus.get());return@enqueue }
+            }
+            val displayed = lastRows.firstOrNull()
             val row = if (english) { val snapshot=capture();if(knownDocumentRevision!=snapshot.state.getString("document_revision")){raw="";samples.clear()};raw += " "; refresh(snapshot); lastRows.firstOrNull { it.id == "0" } }
                 else if (raw.isEmpty()) { raw = " "; refresh(capture()); lastRows.firstOrNull() } else displayed
             if (row == null) return@enqueue
@@ -214,6 +267,7 @@ class ImeLiveSession(
             val response = command(JSONObject().put("command", "lock_and_commit").put("revision", row.revision).put("candidate", row.id).put("learning", JSONObject.NULL), tolerate = true)
             if (events(response).any { it.optString("event") == "rejected" }) { render(raw,lastRows,"候选已更新，请重新选择"); return@enqueue }
             drain(focus.get())
+            if(!blocked && raw.isEmpty())lastSpaceAt=now
         }
     }
     fun showPage(page:Int) { if(blocked)return;enqueue {
@@ -282,11 +336,22 @@ class ImeLiveSession(
         command(JSONObject().put("command","consume_suggestion").put("offer",parts[1]).put("index",parts[2].toInt()),tolerate=true)
         drain(focus.get())
     } }
-    fun moveCursor(delta:Int) {if(blocked||delta==0)return;invalidate();enqueue {
-        if(raw.isNotEmpty()){render(raw,lastRows,"请先确认草稿再移动光标");return@enqueue}
-        refresh(capture());command(JSONObject().put("command","move_cursor").put("delta",delta.coerceIn(-16,16)));drain(focus.get())
-    } }
+    fun moveCursor(delta:Int) {
+        if(blocked||delta==0)return
+        val event=invalidate()
+        enqueue {
+            lastSpaceAt=0
+            val snapshot=capture()
+            if(raw.isNotEmpty()) {
+                if(knownDocumentRevision!=snapshot.state.getString("document_revision")){raw="";draftCursor=-1;samples.clear();refresh(snapshot)}
+                else { val length=raw.codePointCount(0,raw.length);draftCursor=((if(draftCursor<0)length else draftCursor)+delta.coerceIn(-16,16)).coerceIn(0,length) }
+                render(raw,lastRows,"草稿光标已移动");query(event,false);return@enqueue
+            }
+            refresh(snapshot);command(JSONObject().put("command","move_cursor").put("delta",delta.coerceIn(-16,16)));drain(focus.get())
+        }
+    }
     private fun punctuationNow(symbol:String) {
+        lastSpaceAt=0
         if(raw.isNotEmpty()){
             val row=lastRows.firstOrNull()?:return
             call("state",capture().state.toString())
@@ -368,6 +433,7 @@ class ImeLiveSession(
         worker.execute { runCatching { destroyNative() }; raw="";lastRows=emptyList();samples.clear(); worker.shutdown() }
     }
     private fun invalidate(revoke: Boolean = false): Long {
+        lastSpaceAt=0
         val event = epoch.incrementAndGet()
         if (revoke) { focus.incrementAndGet(); if (handle.isNotEmpty()) runCatching { call("revoke", "") } }
         return event
@@ -382,9 +448,13 @@ class ImeLiveSession(
         command(JSONObject().put("command", "refresh_context").put("document_revision", snapshot.state.getString("document_revision"))
             .put("selection", snapshot.state.getJSONObject("selection")).put("composition", raw).put("before", snapshot.before).put("after", snapshot.after))
     }
-    private fun query(event: Long) {
-        queueTranslation()
-        if(raw.isEmpty()){predict();return}
+    private fun query(event: Long, translate: Boolean = true) {
+        if(raw.isEmpty()){draftCursor=-1;predict();return}
+        if(formulaDraft(raw) && (!t9Enabled || raw.any{it !in '0'..'9'})) {
+            if(raw.endsWith("=")) command(JSONObject().put("command","calculate"),tolerate=true)
+            return
+        }
+        if(translate)queueTranslation()
         val source=raw
         val plan=command(JSONObject().put("command","plan_pro").put("scope",scope).put("input",source).put("english",english||literalDraft),paint=false)
         val planned=events(plan).first{it.optString("event")=="pro_planned"};val ticket=planned.getString("ticket");val queries=planned.getJSONArray("queries")
@@ -485,6 +555,7 @@ class ImeLiveSession(
                 val snapshot = event.optJSONObject("snapshot")
                 if (snapshot != null) {
                     revision = snapshot.getString("revision"); raw = snapshot.getJSONObject("raw").getString("text")
+                    if(raw.isEmpty())draftCursor=-1
                     val rows = mutableListOf<ImeLiveRow>(); val candidates = snapshot.getJSONArray("candidates")
                     for (i in 0 until candidates.length()) rows.add(ImeLiveRow(candidates.getJSONObject(i).getString("id"), candidates.getJSONObject(i).getString("text"), revision))
                     val original = ImeLiveRow("0", raw, revision)
