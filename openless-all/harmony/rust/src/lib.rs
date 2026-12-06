@@ -318,14 +318,35 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             .block_on(b.start_external_dictation_with_options(
                 openless_core::DictationStartOptions {
                     insert_text: false,
+                    skip_auto_style: args["streaming"].as_bool().unwrap_or(false),
                     ..Default::default()
                 }
             ))
             .map_err(|e| e.to_string())?),
+        "ime_speech_create" => openless_core::ime_sixteen::runtime::create_backend(
+            b,
+            args["generation"].as_u64().ok_or("generation")?,
+        )?,
+        "ime_speech_poll" => {
+            openless_core::ime_sixteen::runtime::poll_backend(b, required(&args, "handle")?)?
+        }
+        "ime_speech_polish" => {
+            let handle = required(&args, "handle")?;
+            let source = openless_core::ime_sixteen::runtime::claim_polish(handle)?;
+            let result = host
+                .runtime
+                .block_on(b.services().auxiliary.ime_speech_polish(source));
+            openless_core::ime_sixteen::runtime::finish_polish(handle, result.as_deref().ok())?
+        }
         "stop_dictation" => json!(host
             .runtime
-            .block_on(b.stop_dictation_session(
-                serde_json::from_value(args["session"].clone()).map_err(|e| e.to_string())?
+            .block_on(b.stop_dictation_session_with_options(
+                Some(serde_json::from_value(args["session"].clone()).map_err(|e| e.to_string())?),
+                openless_core::DictationStopOptions {
+                    raw_requested: args["streaming"].as_bool().filter(|v| *v),
+                    ..Default::default()
+                },
+                None
             ))
             .map_err(|e| e.to_string())?),
         "cancel_dictation" => {

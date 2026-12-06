@@ -199,6 +199,75 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         get() = (application as? OpenLessProducerCaptureOwner)?.producerCaptureBridge
     private val producerBinding by lazy { ImeProducerCaptureBinding(nativeProducerBridge) }
     private var producerViewActive = false
+    private val handler = Handler(Looper.getMainLooper())
+    private var speechDraft: ImeSpeechDraft? = null
+    private var speechPreedit: AndroidSpeechPreedit? = null
+    private var speechFrame: ImeSpeechFrame? = null
+    private var speechPreview: TextView? = null
+    private var speechConfirm: android.widget.Button? = null
+    private var speechWriteRevision = 0L
+    private var speechWritten = ""
+    private var speechFinished = false
+    private var speechNativeAllowed = true
+    private fun closeSpeechDraft() {
+        speechPreedit?.revoke();speechPreedit=null
+        speechDraft?.close();speechDraft=null;speechFrame=null
+        speechPreview?.visibility=View.GONE;speechConfirm?.visibility=View.GONE
+    }
+    private fun beginSpeechDraft(start:()->Unit): Boolean {
+        closeSpeechDraft()
+        val prefs=getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
+        if(nativeProducerBridge==null || !prefs.getBoolean("ime_actor_enabled",false) ||
+            !prefs.getBoolean("ime_speech_draft",false) || draftEdit!=null || cloudNoteArmed || quickNoteArmed || isSensitiveField(currentInputEditorInfo))return false
+        val connection=currentInputConnection?:return false
+        val epoch=sessionEpoch
+        speechWriteRevision=0;speechWritten="";speechFinished=false;speechNativeAllowed=true
+        val p=AndroidSpeechPreedit(connection,epoch.coerceAtLeast(1),imeRequestId,
+            {sessionEpoch==epoch && currentInputConnection===connection && isInputViewShown},
+            {!isSensitiveField(currentInputEditorInfo)},enabled=true)
+        speechPreedit=p
+        speechNativeAllowed=p.acquire()
+        lateinit var owner:ImeSpeechDraft
+        owner=ImeSpeechDraft(epoch.coerceAtLeast(1),OpenLessNative::nativeImeActorLiveCall,OpenLessNative::nativeInvoke,
+            {frame->handler.post {
+                if(speechDraft!==owner || sessionEpoch!=epoch)return@post
+                speechFrame=frame
+                if(speechNativeAllowed && !frame.revoked && !speechFinished && frame.text.isNotEmpty() &&
+                    (frame.text!=speechWritten || frame.settled)) {
+                    if(p.apply(++speechWriteRevision,frame.text,frame.settled)) {
+                        speechWritten=frame.text;if(frame.settled)speechFinished=true
+                    }else if(!p.staleFrame){ p.revoke();speechNativeAllowed=false;if(p.touched)owner.revoke() }
+                }
+                paintSpeechPreview()
+            }}, {handler.post { if(speechDraft===owner){
+                if(imeSessionId==null && speechFrame==null){cancelImeSession();setState("error","实时草稿需独立 ASR 渠道，请检查设置")}
+                else updateStatus("语音草稿保留，润色不可用")
+            } }}, {handler.post {if(speechDraft===owner && sessionEpoch==epoch){
+                speechNativeAllowed=speechNativeAllowed && p.bindCore(owner::lease)
+                start()
+            }}})
+        speechDraft=owner
+        return true
+    }
+    private fun paintSpeechPreview() {
+        val f=speechFrame?:return
+        speechPreview?.apply { text=if(f.suggestion!=null) "${f.text}\n迟到润色建议（未采用）：${f.suggestion}" else f.text
+            visibility=if(text.isNotEmpty())View.VISIBLE else View.GONE }
+        speechConfirm?.apply {
+            visibility=if(f.settled && f.target.isNotEmpty() && !speechFinished)View.VISIBLE else View.GONE
+            isEnabled=speechPreedit?.touched!=true
+            text=if(isEnabled)"确认草稿上屏" else "仅预览：请检查编辑器，不重复写入"
+        }
+    }
+    private fun confirmSpeechDraft() {
+        val f=speechFrame?:return
+        if(!f.settled || f.target.isEmpty() || speechPreedit?.touched==true)return
+        // Explicit tap only. No late result may auto-write after this point.
+        val text=f.target
+        speechDraft?.revoke();speechPreedit?.revoke()
+        commitImeText(text)
+        closeSpeechDraft()
+    }
 
     private fun updateProducerTarget(attribute: EditorInfo?, newTarget: Boolean = false) {
         if (nativeProducerBridge == null) return
@@ -218,13 +287,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun sendImeCommand(action: String, cursorContext: AndroidCursorContext? = null): Boolean = try {
+        check(speechDraft==null || action in listOf("start","stop","cancel"))
         val request = org.json.JSONObject().apply {
             put("action", action)
             put("requestId", imeRequestId)
             imeSessionId?.let { put("sessionId", it) }
-            put("raw", rawModeArmed)
-            put("quickNote", quickNoteArmed)
-            put("cloud", cloudNoteArmed)
+            put("raw", rawModeArmed || speechDraft!=null)
+            put("quickNote", quickNoteArmed && speechDraft==null)
+            put("cloud", cloudNoteArmed && speechDraft==null)
             // Core builds the prompt envelope; only the session's "start" carries the snapshot.
             if (action == "start" && cursorContext != null) {
                 cursorContext.packageName?.let { put("frontApp", it) }
@@ -262,6 +332,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun cancelImeSession() {
+        closeSpeechDraft()
         if (imeRequestId != 0L) { lastCancelledImeRequest = imeRequestId; sendImeCommand("cancel") }
         imeRequestId = 0L
         imeSessionId = null
@@ -316,6 +387,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     return
                 }
                 imeSessionId = identity
+                speechDraft?.bind(identity)
                 if (!ImeVoiceFramePolicy.canApplyQueuedStartActions(buffered?.state)) {
                     // The backend already stopped/failed before this ack. Stop is
                     // not idempotent: never send another stop just to obtain text.
@@ -350,9 +422,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     else submitCloudNoteText(event.optString("text"), destination, imeRequestId)
                 }
                 else if (event.optBoolean("quickNote")) setState("done", ui("笔记已记录", "Note saved"))
-                else commitImeText(event.optString("text"))
+                else if(speechDraft!=null) {
+                    speechDraft?.finalText(event.optString("text"))
+                    setState("done", "草稿已保留，正在最终润色")
+                } else commitImeText(event.optString("text"))
             }
             "error" -> {
+                speechDraft?.finalText(null)
                 typingVoiceOwner = null
                 imeFrameGate.finish(activeImeOwner)
                 activeImeOwner = null
@@ -962,7 +1038,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 if (clipboardHistoryMode) buildClipboardHistoryView() else buildClipboardView()
             else -> buildVoiceInputView()
         }
-        val keyboard = applyKeyboardRaise(content)
+        val speechPrefs=getSharedPreferences("openless_ime_ui",MODE_PRIVATE)
+        val speechUi=nativeProducerBridge!=null && speechPrefs.getBoolean("ime_actor_enabled",false) && speechPrefs.getBoolean("ime_speech_draft",false)
+        val keyboard = if(speechUi){
+            val speechContainer=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL
+                speechPreview=TextView(this@OpenLessImeService).apply { textSize=18f;setPadding(dp(12),dp(4),dp(12),dp(4));maxLines=4;visibility=View.GONE }
+                speechConfirm=android.widget.Button(this@OpenLessImeService).apply { visibility=View.GONE;setOnClickListener {confirmSpeechDraft()} }
+                addView(speechPreview);addView(speechConfirm);addView(content)
+            }
+            paintSpeechPreview();applyKeyboardRaise(speechContainer)
+        }else{speechPreview=null;speechConfirm=null;applyKeyboardRaise(content)}
         keyboardSurface = keyboard
         val draft = buildDraftBar()
         surfaceHost?.render(keyboard, draft, draftEdit)
@@ -1022,6 +1107,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun handleVoiceGesture(action: ImeVoiceGesture) {
+        if(speechDraft!=null && action!=ImeVoiceGesture.TAP && action!=ImeVoiceGesture.CANCEL)return
         if (hasForeignVoiceActivity()) { renderVoiceUi(); return }
         if (processing && action != ImeVoiceGesture.CANCEL) return
         when (action) {
@@ -2306,6 +2392,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     override fun onUpdateExtractedText(token: Int, text: android.view.inputmethod.ExtractedText?) {
         super.onUpdateExtractedText(token,text)
+        speechPreedit?.let { p->if(!speechFinished){p.observeExtracted(token,text);if(!p.valid){speechNativeAllowed=false;speechDraft?.revoke()}} }
         if (liveImePort?.observeExtracted(token,text) == true) liveIme?.observeExternalChange()
     }
 
@@ -2318,6 +2405,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        speechPreedit?.let { p->
+            if(!speechFinished){p.observeSelection(newSelStart,newSelEnd,candidatesStart,candidatesEnd);if(!p.valid){speechNativeAllowed=false;speechDraft?.revoke()}}
+        }
         liveImePort?.let { port ->
             if (!port.writing) {
                 val old = port.last?.state?.toString(); val next = port.readNow()?.state?.toString()
@@ -2362,6 +2452,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     internal fun toggleDictation(initialCloud: Boolean = false) {
         if (!recording && !liveHandoff()) return
         if (processing) return
+        if (!recording) closeSpeechDraft()
         if (recording && quickNoteArmed) {
             quickNoteDictation()
             return
@@ -2445,13 +2536,15 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             externalProcessing = false
             externalVoiceSessionId = null
             pendingImeStop = false
-            if (!sendImeCommand("start", captureCursorContext())) {
-                recording = false
-                processing = false
-                imeFrameGate.finish(activeImeOwner)
-                activeImeOwner = null
+            val start:()->Unit = {
+                if (!sendImeCommand("start", if(speechDraft==null)captureCursorContext() else null)) {
+                    recording = false;processing = false
+                    imeFrameGate.finish(activeImeOwner);activeImeOwner = null
+                    closeSpeechDraft()
+                }
                 updateStatus(currentMessage)
-            } else updateStatus(currentMessage)
+            }
+            if(!beginSpeechDraft(start))start()
         }
     }
 
@@ -2746,6 +2839,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun invalidateSession(message: String) {
+        closeSpeechDraft()
         sessionEpoch++
         updateStatus(message)
     }

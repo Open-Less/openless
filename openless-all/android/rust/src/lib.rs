@@ -198,6 +198,9 @@ fn startup(host: &Host) -> Result<Value, String> {
 }
 const SUPPORTED: &[&str] = &[
     "ime_translate",
+    "ime_speech_create",
+    "ime_speech_poll",
+    "ime_speech_polish",
     "get_startup_snapshot",
     "startup",
     "get_backend_snapshot",
@@ -299,6 +302,21 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
     }
     let b = &host.backend;
     Ok(match command {
+        "ime_speech_create" => openless_core::ime_sixteen::runtime::create_backend(
+            b,
+            args["generation"].as_u64().ok_or("generation")?,
+        )?,
+        "ime_speech_poll" => {
+            openless_core::ime_sixteen::runtime::poll_backend(b, required(&args, "handle")?)?
+        }
+        "ime_speech_polish" => {
+            let handle = required(&args, "handle")?;
+            let source = openless_core::ime_sixteen::runtime::claim_polish(handle)?;
+            let result = host
+                .runtime
+                .block_on(b.services().auxiliary.ime_speech_polish(source));
+            openless_core::ime_sixteen::runtime::finish_polish(handle, result.as_deref().ok())?
+        }
         "get_startup_snapshot" | "startup" => startup(host)?,
         "capture_finish" => host
             .runtime
@@ -1122,6 +1140,26 @@ mod tests {
             let read = dispatch(&host, "get_settings_snapshot", json!({})).unwrap();
             assert_eq!(read, *result);
         }
+        close_preferences_fixture(host);
+    }
+    #[test]
+    fn native_speech_dispatch_uses_one_admission_and_retains_local_on_unconfigured_provider() {
+        let host = preferences_fixture("speech-final");
+        let created = dispatch(&host, "ime_speech_create", json!({"generation":41})).unwrap();
+        let handle = created["handle"].as_str().unwrap();
+        let final_frame: Value =
+            serde_json::from_str(&openless_core::ime_live_host::native_live_call(
+                "speech_final",
+                handle,
+                r#"{"text":"本地草稿"}"#,
+            ))
+            .unwrap();
+        assert_eq!(final_frame["text"], "本地草稿");
+        let result = dispatch(&host, "ime_speech_polish", json!({"handle":handle})).unwrap();
+        assert_eq!(result["settled"], true);
+        assert_eq!(result["target"], "本地草稿");
+        assert!(dispatch(&host, "ime_speech_polish", json!({"handle":handle})).is_err());
+        openless_core::ime_live_host::native_live_call("speech_destroy", handle, "{}");
         close_preferences_fixture(host);
     }
     #[test]

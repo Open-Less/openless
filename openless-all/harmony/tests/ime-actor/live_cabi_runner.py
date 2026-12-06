@@ -19,9 +19,24 @@ free.restype = None
 invoke = library.openless_invoke
 invoke.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
 invoke.restype = ctypes.c_void_p
+speech_initialized = False
 for line in sys.stdin:
     request = json.loads(line)
-    if request.get('operation') == 'ime_translate_invoke':
+    if request.get('operation') == 'ime_speech_invoke':
+        if not speech_initialized:
+            init = library.openless_init
+            init.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+            init.restype = ctypes.c_void_p
+            p = init((profile.name + '/data').encode(), (profile.name + '/cache').encode())
+            try:
+                if not json.loads(ctypes.string_at(p)).get('ok'):
+                    raise RuntimeError('isolated speech backend init failed')
+            finally:
+                free(p)
+            speech_initialized = True
+        frame = json.loads(request['payload'])
+        pointer = invoke(frame['command'].encode(), json.dumps(frame['args']).encode())
+    elif request.get('operation') == 'ime_translate_invoke':
         args = {'handle': request['handle'], 'frame': request['payload'],
                 'dataDir': profile.name + '/data', 'cacheDir': profile.name + '/cache'}
         pointer = invoke(b'ime_translate', json.dumps(args).encode('utf-8'))

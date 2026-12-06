@@ -66,6 +66,39 @@ class AndroidSpeechPreeditTest {
         val p=AndroidSpeechPreedit(bad,1,1,{true},{true},true)
         assertFalse(p.apply(1,"草稿"));assertFalse(p.apply(2,"草稿"));assertEquals(0,inserts);assertEquals(0,deletes);assertEquals(0,compositions);assertEquals("甲乙",e.text.toString())
     }
+    @Test fun staleUiFrameIsDiscardedWithoutRevokingLeaseOrWritingOldText()=fixture { e,c ->
+        var stale=true
+        val p=AndroidSpeechPreedit(c,1,1,{true},{true},true)
+        assertTrue(p.bindCore {op,_,_,_->if(op=="speech_lease_plan" && stale)throw ImeSpeechStaleFrame();true})
+        assertFalse(p.apply(1,"旧帧"));assertTrue(p.staleFrame);assertTrue(p.valid);assertFalse(p.touched)
+        stale=false;assertTrue(p.apply(2,"新草稿"));assertEquals("甲新草稿乙",e.text.toString())
+    }
+    @Test fun corePlanMustAuthorizeBeforeAnyOsWrite()=fixture { e,c ->
+        val calls=mutableListOf<String>();val p=AndroidSpeechPreedit(c,1,1,{true},{true},true)
+        assertTrue(p.acquire());assertTrue(p.bindCore {op,_,_,_->calls.add(op);op!="speech_lease_plan"})
+        assertFalse(p.apply(1,"草稿"));assertFalse(p.touched);assertEquals("甲乙",e.text.toString())
+        assertEquals(listOf("speech_lease_acquire","speech_lease_plan"),calls)
+    }
+    @Test fun coreAckFailureNeverRepeatsAnUnknownNativeWrite()=fixture { e,c ->
+        val p=AndroidSpeechPreedit(c,1,1,{true},{true},true)
+        assertTrue(p.bindCore {op,_,_,_->op!="speech_lease_ack"})
+        assertFalse(p.apply(1,"草稿"));assertTrue(p.touched);assertEquals("甲草稿乙",e.text.toString())
+        assertFalse(p.apply(2,"重复插入"));assertEquals("甲草稿乙",e.text.toString())
+    }
+    @Test fun leaseIsBoundBeforeTheFirstPartialAndCursorMoveRevokes()=fixture { e,c ->
+        val p=AndroidSpeechPreedit(c,1,1,{true},{true},true);assertTrue(p.acquire())
+        p.observeSelection(0,0,-1,-1)
+        assertFalse(p.apply(1,"迟到首条partial"));assertEquals("甲乙",e.text.toString())
+    }
+    @Test fun monitoredSameCaretTextChangeRevokesBeforeFirstPartial()=fixture { e,c ->
+        var token=0
+        val spy=object:InputConnectionWrapper(c,false){
+            override fun getExtractedText(r:android.view.inputmethod.ExtractedTextRequest?,f:Int):android.view.inputmethod.ExtractedText? { token=r?.token?:0;return super.getExtractedText(r,f) }
+        }
+        val p=AndroidSpeechPreedit(spy,1,1,{true},{true},true);assertTrue(p.acquire())
+        val changed=android.view.inputmethod.ExtractedText().apply {text="用户输入";selectionStart=1;selectionEnd=1;startOffset=0;partialStartOffset=-1;partialEndOffset=-1}
+        p.observeExtracted(token,changed);assertFalse(p.valid);assertFalse(p.apply(1,"覆盖"));assertEquals("甲乙",e.text.toString())
+    }
     @Test fun focusLostBeforePolishNeverFinishesNewEditor()=fixture { e,c ->
         var alive=true;val p=AndroidSpeechPreedit(c,1,1,{alive},{true},true);assertTrue(p.apply(1,"草稿"))
         alive=false;assertFalse(p.apply(2,"润色",true));assertEquals("甲草稿乙",e.text.toString())

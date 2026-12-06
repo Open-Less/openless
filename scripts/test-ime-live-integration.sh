@@ -13,12 +13,15 @@ TSC=${TSC:-tsc}
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/ime-live-integration.XXXXXX")
 trap 'rm -rf "$OUT"' EXIT
 cd "$ROOT"
+node --test scripts/ime-speech-wiring-contract.test.mjs
 STDLIB=$(find "$KOTLIN_LIB_DIR" -maxdepth 1 -name 'kotlin-stdlib-[0-9]*.jar' -print -quit)
 ANNOTATIONS=$(find "$KOTLIN_LIB_DIR" -maxdepth 1 -name 'annotations-[0-9]*.jar' -print -quit)
 java --enable-native-access=ALL-UNNAMED -cp "$KOTLIN_LIB_DIR/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
   -no-stdlib -no-reflect -classpath "$STDLIB:$ANNOTATIONS:$JUNIT_JAR:$JSON_JAR" -d "$OUT/kotlin" \
-  openless-all/android/kotlin/ImeLiveSession.kt scripts/tests/ime-live-jni/OpenLessNative.kt openless-all/android/kotlin/test/ImeLiveSessionTest.kt
+  openless-all/android/kotlin/ImeLiveSession.kt openless-all/android/kotlin/ImeSpeechDraft.kt scripts/tests/ime-live-jni/OpenLessNative.kt openless-all/android/kotlin/test/ImeLiveSessionTest.kt openless-all/android/kotlin/test/ImeSpeechDraftTest.kt
 java --enable-native-access=ALL-UNNAMED -cp "$OUT/kotlin:$STDLIB:$JUNIT_JAR:$HAMCREST_JAR:$JSON_JAR" \
-  org.junit.runner.JUnitCore com.openless.app.ImeLiveSessionTest
+  org.junit.runner.JUnitCore com.openless.app.ImeLiveSessionTest com.openless.app.ImeSpeechDraftTest
 "$TSC" --strict --target ES2020 --module commonjs --outDir "$OUT/ts" openless-all/harmony/entry/src/main/ets/imeactor/ImeLiveController.ts
 node openless-all/harmony/scripts/test-ime-live-controller.cjs "$OUT/ts/ImeLiveController.js"
+"$TSC" --strict --target ES2020 --module commonjs --outDir "$OUT/ts" openless-all/harmony/entry/src/main/ets/imeactor/ImeSpeechDraft.ts
+node openless-all/harmony/scripts/test-ime-speech-draft.cjs "$OUT/ts/ImeSpeechDraft.js"

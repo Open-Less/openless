@@ -322,7 +322,7 @@ export class HarmonyApi {
   }
 
   invoke(command: string, args: string): string {
-    if (command === 'ime_translate') return JSON.stringify({ok:false,error:'Native-only IME operation'} as Reply);
+    if (command === 'ime_translate' || command.startsWith('ime_speech_')) return JSON.stringify({ok:false,error:'Native-only IME operation'} as Reply);
     if (command.startsWith('__siwc')) {
       const reply: Reply = {ok: false, error: 'Native-only SIWC operation'};
       return JSON.stringify(reply);
@@ -398,7 +398,7 @@ export class HarmonyApi {
 
   async invokeAsync(command: string, argsJson: string): Promise<string> {
     try {
-      if (command === 'ime_translate') throw new Error('Native-only IME operation');
+      if (command === 'ime_translate' || command.startsWith('ime_speech_')) throw new Error('Native-only IME operation');
       if (command.startsWith('__siwc')) throw new Error('Native-only SIWC operation');
       const args: CommandArgs = JSON.parse(argsJson);
       let value: Object | null = null;

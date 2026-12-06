@@ -516,6 +516,9 @@ fn native_actors() -> &'static LiveActors {
     ACTORS.get_or_init(LiveActors::new)
 }
 pub fn native_live_call(operation: &str, handle: &str, payload: &str) -> String {
+    if operation.starts_with("speech_") {
+        return crate::ime_sixteen::runtime::call(operation, handle, payload);
+    }
     native_actors().call(operation, handle, payload)
 }
 pub fn native_translation_work(

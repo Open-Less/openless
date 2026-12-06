@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
+pub mod runtime;
+
 const MAX_TEXT: usize = 4096;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -131,7 +133,7 @@ impl SpeechSession {
         &self.draft
     }
     pub fn partial(&mut self, revision: u64, raw: &str) -> Result<Option<Draft>, Error> {
-        if self.released || self.revoked {
+        if self.released {
             return Err(Error::Finished);
         }
         if revision <= self.asr_revision {
@@ -155,7 +157,7 @@ impl SpeechSession {
     }
     /// A returned string is the sole final polish request, not a per-partial request.
     pub fn release(&mut self, now_ms: u64, timeout_ms: u64) -> Option<String> {
-        if self.released || self.revoked {
+        if self.released {
             return None;
         }
         self.released = true;

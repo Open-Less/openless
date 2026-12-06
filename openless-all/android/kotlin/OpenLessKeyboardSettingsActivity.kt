@@ -241,6 +241,7 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         content.addView(sectionLabel(ui("事务输入实验（默认关闭）", "Transactional IME (opt-in)")))
         listOf(
             Triple("ime_actor_enabled", "启用事务候选与智能退格（确认上屏）", "Transactional compose / Undo (confirm to commit)"),
+            Triple("ime_speech_draft", "语音实时草稿（原生宿主；仅一次最终润色）", "Streaming speech draft (native host; one final polish)"),
             Triple("ime_actor_learning", "实验会话个性化（仅普通字段）", "Session personalization (normal fields only)"),
             Triple("ime_actor_calibration", "原文确认时校准触控偏移", "Calibrate touches on explicit raw confirmation"),
             Triple("ime_actor_glide", "滑行建议（实验；字母上滑改用滑行，符号可长按）", "Glide (letter swipes prefer glide; hold for symbols)")

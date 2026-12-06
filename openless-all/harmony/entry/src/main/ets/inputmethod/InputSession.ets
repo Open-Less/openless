@@ -3,6 +3,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { initializeRime, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo } from './RimeClient';
 import { preferences } from '@kit.ArkData';
 import { VoiceClient } from './VoiceClient';
+import { SpeechFrame } from '../imeactor/ImeSpeechDraft';
 import { KeySound } from './KeySound';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
@@ -14,6 +15,8 @@ interface LiveCapability { ok: boolean; protocol?: number; }
 
 class InputPanelState {
   actorEnabled: boolean = false;
+  speechDraftEnabled: boolean = false;
+  speechSuggestion: string = '';
   actorActive: boolean = false;
   actorBlocked: boolean = false;
   actorLearning: boolean = false;
@@ -59,6 +62,7 @@ class InputPanelState {
 export const imeStorage: LocalStorage = new LocalStorage(new InputPanelState());
 
 class InputSession {
+  private voiceStreaming: boolean = false;
   private client?: inputMethodEngine.InputClient;
   private live?: ImeLiveController;
   private livePort?: HarmonyImeLivePort;
@@ -126,7 +130,7 @@ class InputSession {
   reportActorTouch(key:string,point:LivePoint):void{this.live?.touch(key.toLowerCase(),point);}
   submitActorGlide(points:LivePoint[]):void{if(!this.liveQuarantined&&imeStorage.get<boolean>('actorGlide'))this.live?.glide(points);}
   toggleActorOption(key:string):void{
-    if(!['actorEnabled','actorLearning','actorCalibration','actorGlide'].includes(key))return;
+    if(!['actorEnabled','actorLearning','actorCalibration','actorGlide','speechDraftEnabled'].includes(key))return;
     if(key==='actorEnabled'&&imeStorage.get<boolean>(key)===true&&this.liveQuarantined){imeStorage.setOrCreate(key,false);const settings=this.cloudSettings;if(settings)settings.put(key,false).then(()=>settings.flush()).catch(()=>{});imeStorage.setOrCreate('status','已为后续会话关闭实验输入；当前结果仍需检查并重新聚焦');return;}
     if(this.live&&!this.live.canHandoff()){imeStorage.setOrCreate('status','请先确认草稿；结果未知时请检查文本并重新聚焦');return;}
     this.stopLive();const value=imeStorage.get<boolean>(key)!==true;imeStorage.setOrCreate(key,value);
@@ -225,6 +229,7 @@ class InputSession {
       const swipe = await settings.get('swipe_symbols', true);
       const sound = await settings.get('key_sound', false);
       const actorEnabled = await settings.get('actorEnabled', false);
+      const speechDraftEnabled = await settings.get('speechDraftEnabled', false);
       const actorLearning = await settings.get('actorLearning', false);
       const actorPro = await settings.get('actorPro', '{}');
       const actorCalibration = await settings.get('actorCalibration', false);
@@ -248,6 +253,7 @@ class InputSession {
           }
         }
         imeStorage.setOrCreate('actorEnabled',actorEnabled===true);
+        imeStorage.setOrCreate('speechDraftEnabled',speechDraftEnabled===true);
         imeStorage.setOrCreate('actorLearning',actorLearning===true);
         imeStorage.setOrCreate('actorPro',typeof actorPro==='string'?actorPro:'{}');
         imeStorage.setOrCreate('actorCalibration',actorCalibration===true);
@@ -388,6 +394,7 @@ class InputSession {
     if (!this.client) return;
     // Position metadata may arrive before attributes; retain it but never read text or admit
     // a live actor until the Normal-field verification below has completed.
+    if (this.selectionBegin !== Math.min(begin,end) || this.selectionEnd !== Math.max(begin,end)) this.voice.revokeDraft();
     this.selectionBegin = Math.min(begin, end);
     this.selectionEnd = Math.max(begin, end);
     if (!imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
@@ -398,6 +405,7 @@ class InputSession {
   observeText(text: string): void {
     if (!this.client || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
     if (this.expectedText !== undefined && text === this.expectedText) this.confirmWrite?.();
+    if (this.observedText !== text) this.voice.revokeDraft();
     this.observedText = text.length <= 4096 ? text : undefined;
     if(this.livePort?.observeMetadata(this.selectionBegin,this.selectionEnd,this.observedText))this.live?.observe();
     this.observeLive();this.maybeStartLive();
@@ -924,10 +932,12 @@ class InputSession {
     if (imeStorage.get<boolean>('pendingCommit')) { imeStorage.setOrCreate('status', '请先重新确认待写入的候选词'); return; }
     const generation = this.generation;
     const voiceGeneration = ++this.voiceGeneration;
+    this.voiceStreaming = imeStorage.get<boolean>('actorEnabled') === true && imeStorage.get<boolean>('speechDraftEnabled') === true;
     this.voiceReleaseRequested = false;
     imeStorage.setOrCreate('voiceHolding', holdToTalk);
     imeStorage.setOrCreate('voicePhase', 'starting');
     imeStorage.setOrCreate('voiceText', '');
+    imeStorage.setOrCreate('speechSuggestion', '');
     imeStorage.setOrCreate('status', '正在准备麦克风');
     try {
       if(this.live){const controller=this.live;if(!controller.canHandoff())throw new Error('请先确认事务草稿/检查未知结果');if(!await controller.handoff())throw new Error('事务输入未移交');if(this.live===controller)this.stopLive();}
@@ -944,7 +954,11 @@ class InputSession {
           imeStorage.setOrCreate('voiceHolding', false);
           imeStorage.setOrCreate('status', message);
         }
-      });
+      }, this.voiceStreaming ? (frame: SpeechFrame): void => {
+        if (generation !== this.generation || voiceGeneration !== this.voiceGeneration || imeStorage.get<string>('voicePhase') === 'idle') return;
+        imeStorage.setOrCreate('voiceText',frame.text);
+        imeStorage.setOrCreate('speechSuggestion',frame.suggestion || '');
+      } : undefined, generation);
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
       imeStorage.setOrCreate('voicePhase', 'recording');
       imeStorage.setOrCreate('status', holdToTalk ? '正在录音，松开空格识别并输入' : '正在录音，点结束识别并输入');
@@ -983,7 +997,8 @@ class InputSession {
       imeStorage.setOrCreate('voiceText', text);
       imeStorage.setOrCreate('voicePhase', text ? 'review' : 'idle');
       imeStorage.setOrCreate('status', text ? '正在写入识别结果' : '未识别到文字，请重新录音');
-      if (text) this.confirmVoice();
+      if (text && !this.voiceStreaming) this.confirmVoice();
+      else if (text) imeStorage.setOrCreate('status','草稿已落定，请确认写入；迟到建议不自动替换');
     } catch (error) {
       if (generation === this.generation && voiceGeneration === this.voiceGeneration) {
         imeStorage.setOrCreate('voicePhase', 'idle');
@@ -995,6 +1010,7 @@ class InputSession {
   confirmVoice(): void {
     if (imeStorage.get<string>('voicePhase') !== 'review') return;
     const text = imeStorage.get<string>('voiceText') || '';
+    this.voice.revokeDraft();
     const generation = this.generation;
     const voiceGeneration = this.voiceGeneration;
     imeStorage.setOrCreate('voicePhase', 'inserting');
@@ -1004,7 +1020,7 @@ class InputSession {
       try { ok = await this.writeText(client, text); return ok; } finally {
         if (generation === this.generation && voiceGeneration === this.voiceGeneration) {
           imeStorage.setOrCreate('voicePhase', ok ? 'idle' : 'review');
-          if (ok) imeStorage.setOrCreate('voiceText', '');
+          if (ok) { imeStorage.setOrCreate('voiceText', '');this.voice.cancel().catch(()=>{}); }
         }
       }
     });

@@ -79,6 +79,8 @@ struct InputMethodPanel {
   @LocalStorageLink('voicePhase') voicePhase: string = 'idle';
   @LocalStorageLink('voiceHolding') voiceHolding: boolean = false;
   @LocalStorageLink('voiceText') voiceText: string = '';
+  @LocalStorageLink('speechSuggestion') speechSuggestion: string = '';
+  @LocalStorageLink('speechDraftEnabled') speechDraftEnabled: boolean = false;
   @LocalStorageLink('voiceLevel') voiceLevel: number = 0;
   @LocalStorageLink('pendingCommit') pendingCommit: boolean = false;
   @LocalStorageLink('writeInFlight') writeInFlight: boolean = false;
@@ -428,6 +430,8 @@ struct InputMethodPanel {
         Text('公共词库每周检查；学习词仅保存在本机。按键音跟随媒体音量。').fontSize(12).fontColor(MUTED)
         Text('事务输入实验（默认关闭）：空格/候选/回车确认草稿；空草稿回车执行编辑器动作。仅可验证普通字段启用。').fontSize(12).fontColor(MUTED)
         Text('为核验写入，实验模式临时读回普通短字段有界全文，不上传/记录；不支持的编辑器保持旧路径。').fontSize(12).fontColor(MUTED)
+        Button(this.speechDraftEnabled?'语音实时草稿：开（确认写入）':'语音实时草稿：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
+          .onClick(()=>{inputSession.toggleActorOption('speechDraftEnabled');})
         Button(this.actorEnabled?'事务输入：开':'事务输入：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
           .onClick(()=>{inputSession.toggleActorOption('actorEnabled');})
         Button(this.actorLearning?'本地实验会话学习：开':'本地实验会话学习：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
@@ -1100,6 +1104,9 @@ struct InputMethodPanel {
   @Builder
   voicePanel() {
     Column({ space: 16 }) {
+      if (this.speechSuggestion) {
+        Text('迟到润色建议（未采用）：' + this.speechSuggestion).fontSize(14).fontColor(MUTED).maxLines(3)
+      }
       if (this.voicePhase === 'review' || this.voicePhase === 'inserting') {
         Scroll() { Text(this.voiceText).fontSize(22).fontColor(INK).width('100%') }
           .width('100%').layoutWeight(1).padding(12)
@@ -1111,6 +1118,10 @@ struct InputMethodPanel {
             .onClick(() => { inputSession.confirmVoice(); })
         }
       } else {
+        if (this.voiceText) {
+          Scroll() { Text(this.voiceText).fontSize(22).fontColor(INK).width('100%') }
+            .width('100%').layoutWeight(1).padding(12)
+        }
         Text(this.voicePhase === 'recording' ? '正在听你说' : this.voicePhase === 'processing' ? '正在识别…' : '正在准备…')
           .fontSize(22).fontColor(INK)
         if (this.voicePhase === 'recording') {
