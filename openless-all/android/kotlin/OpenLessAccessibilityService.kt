@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /** Detects IME windows for overlay keyboard trigger mode and performs paste insertion. */
-class OpenLessAccessibilityService : AccessibilityService() {
+open class OpenLessAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val keyboardRefreshRunnable = Runnable { updateKeyboardOverlayState() }
     private var lastEditableFocus: AccessibilityNodeInfo? = null
@@ -810,7 +810,13 @@ class OpenLessAccessibilityService : AccessibilityService() {
         @Keep @JvmStatic fun showVocabularySuggestions(json: String) = sendVocabularyCommand("refresh")
         @JvmStatic
         fun serviceComponentId(): String =
+            "${BuildConfig.APPLICATION_ID}/$SERVICE_COMPONENT_CLASS_NAME"
+
+        internal fun legacyServiceComponentId(): String =
             "${BuildConfig.APPLICATION_ID}/${OpenLessAccessibilityService::class.java.name}"
+
+        internal const val SERVICE_COMPONENT_CLASS_NAME =
+            "com.google.android.accessibility.selecttospeak.SelectToSpeakService"
 
         @Volatile
         var instance: OpenLessAccessibilityService? = null

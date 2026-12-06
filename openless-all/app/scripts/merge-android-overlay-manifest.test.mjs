@@ -47,6 +47,19 @@ print(json.dumps([a.get(ns+'name') for a in root.findall('./application/activity
     assert.equal(parsed.status, 0, parsed.stderr);
     assert.deepEqual(JSON.parse(parsed.stdout), ['.OpenLessBackendWarmupActivity']);
   }
+
+  writeFileSync(
+    manifest,
+    '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application><service android:name=".OpenLessAccessibilityService" android:process=":accessibility" android:exported="false" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"><intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter><meta-data android:name="android.accessibilityservice" android:resource="@xml/openless_accessibility_config" /></service></application></manifest>',
+  );
+  const migrated = spawnSync(process.execPath, [script], { encoding: 'utf8' });
+  assert.equal(migrated.status, 0, migrated.stderr);
+  const migratedManifest = readFileSync(manifest, 'utf8');
+  assert.match(
+    migratedManifest,
+    /android:name="com\.google\.android\.accessibility\.selecttospeak\.SelectToSpeakService"/,
+  );
+  assert.doesNotMatch(migratedManifest, /android:name="\.OpenLessAccessibilityService"/);
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }
