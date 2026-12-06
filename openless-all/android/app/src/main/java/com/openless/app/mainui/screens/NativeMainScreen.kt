@@ -97,10 +97,6 @@ class NativeMainScreen(
             marginStart = activity.dp(if (destination == MainDestination.OVERVIEW) 16 else 64)
             marginEnd = activity.dp(if (destination == MainDestination.VOCABULARY || (destination == MainDestination.STYLE && section == StyleSection.MY_STYLES && !installedDetail)) 132 else 64)
         })
-        if (translationView?.adding == true) {
-            compactTitle.text = t("添加目标语言", "Add target language")
-            largeTitle?.visibility = View.GONE
-        }
         if (secondary) navigationBar.addView(MainUiViews.action(activity, "‹", theme, false) {
             if (!isBusy && !hasModal) {
                 if (closeTranslationMode()) Unit else if (installedDetail) closeInstalledStyleDetail() else if (route != null) openSettingsPage(route.parent) else onBack()
@@ -144,7 +140,7 @@ class NativeMainScreen(
                 if (!editing) styleButton("+", t("导入风格包", "Import style pack"), 16, "import_native_style_pack" in capabilities.commands) { styleLibraryView?.requestImport() }
             } else if (styleLibraryView?.contentOpen == true) styleButton("⧉", t("复制内容", "Copy content"), 16) { styleLibraryView?.copyContent() }
         }
-        if (isTranslation && translationView?.adding != true) {
+        if (isTranslation) {
             val editing = translationView?.editing == true
             navigationBar.addView(android.widget.ImageButton(activity).apply {
                 contentDescription = if (editing) t("完成编辑", "Finish editing languages") else t("编辑目标语言", "Edit target languages")
@@ -187,7 +183,7 @@ class NativeMainScreen(
         }
         fun progress() {
             val p = (scroll.scrollY / activity.dp(36f)).coerceIn(0f, 1f)
-            compactTitle.alpha = if (destination == MainDestination.OVERVIEW || hasInstalledStyleDetail || translationView?.adding == true) 1f else if (destination == MainDestination.SETTINGS && settingsRoute == null && settingsHomeState.searchOpen) 0f else p
+            compactTitle.alpha = if (destination == MainDestination.OVERVIEW || hasInstalledStyleDetail) 1f else if (destination == MainDestination.SETTINGS && settingsRoute == null && settingsHomeState.searchOpen) 0f else p
             largeTitle?.alpha = 1f - p
             val topColor = if (destination == MainDestination.VOCABULARY) (theme.canvas and 0x00ffffff) or ((p * 255).toInt() shl 24) else theme.canvas
             navigationBar.background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
@@ -602,7 +598,7 @@ class NativeMainScreen(
             openSettingsPage(target)
         }).also {
             content.addView(it, LinearLayout.LayoutParams(-1, -2))
-            bottomBar.addView(it.searchBar, android.widget.FrameLayout.LayoutParams(-1, activity.dp(48)))
+            bottomBar.addView(it.searchBar, android.widget.FrameLayout.LayoutParams(-1, -2))
         }
         bindNavigation()
     }

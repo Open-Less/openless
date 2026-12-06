@@ -39,6 +39,7 @@ internal class NativeTranslationView(private val activity: Activity, private val
     private var targets = mutableListOf<String>()
     private var closed = false
     private var popup: PopupWindow? = null
+    private var languageSheet: NativeTranslationLanguageSheet? = null
     private var popupAnimation: android.animation.ValueAnimator? = null
     private var query = ""
     private var model = t("尚未配置", "Not configured")
@@ -49,10 +50,11 @@ internal class NativeTranslationView(private val activity: Activity, private val
         private set
     var busy = false
         private set
-    val hasModal get() = popup != null
+    val hasModal get() = popup != null || languageSheet != null
     val writable get() = config?.writable == true && "update_setting_fields" in caps.commands
-    val searchBar = NativeSearchBar(activity, t("搜索目标语言…", "Search target languages…"), "", theme) {
-        query = it.trim(); bind()
+    // Exactly the accepted marketplace component/material, not the settings text box.
+    val searchBar = NativeMarketSearchBar(activity, "", baseTheme, t("搜索目标语言…", "Search target languages…")) {
+        if (!closed) { query = it.trim(); bind() }
     }
     private fun t(zh: String, en: String) = copy.text(zh, en)
     private val ink = if (Color.red(theme.canvas) < 64) Color.WHITE else 0xff111827.toInt()
@@ -80,7 +82,7 @@ internal class NativeTranslationView(private val activity: Activity, private val
     }
     fun back(): Boolean {
         if (popup != null) { dismissPopup(); return true }
-        if (adding) { adding = false; bind(); chromeChanged(); return true }
+        if (languageSheet != null) { if (!busy) languageSheet?.dismiss(); return true }
         if (editing) { editing = false; bind(); chromeChanged(); return true }
         return false
     }
@@ -133,7 +135,8 @@ internal class NativeTranslationView(private val activity: Activity, private val
             addView(MainUiViews.text(activity, label, 17f, if (accent) theme.accent else ink, accent).apply { includeFontPadding = false }, LayoutParams(0, -2, 1f))
             if (value.isNotEmpty()) addView(MainUiViews.text(activity, value, 17f, if (label == t("默认输出语言", "Default output language")) theme.accent else theme.secondaryText).apply { includeFontPadding = false })
             if (click != null) {
-                background = ripple(Color.TRANSPARENT, activity.dp(0f), null, theme.text)
+                background = ripple(Color.TRANSPARENT, activity.dp(16f), null, theme.text)
+                clipToOutline = true; stateListAnimator = null; elevation = 0f; translationZ = 0f
                 contentDescription = listOf(label, value).filter { it.isNotEmpty() }.joinToString(", ")
                 isFocusable = true
                 setOnClickListener { if (!closed && !busy) click(this) }
@@ -150,21 +153,7 @@ internal class NativeTranslationView(private val activity: Activity, private val
             row(card, message, click = { read() })
         }
         if (saved == null) return
-        if (adding) {
-            val available = saved.catalog.filter { it.name !in targets && matches(it.name) }
-            val card = group("")
-            if (available.isEmpty()) row(card, t("常用语言已全部添加", "All languages added"))
-            available.forEach { language ->
-                val item = row(card, language.name, click = {
-                    if (targets.isEmpty() && saved.target.isEmpty()) save(language.name) {
-                        targets.add(language.name); persist(); adding = false; bind(); chromeChanged()
-                    } else { targets.add(language.name); persist(); adding = false; bind(); chromeChanged() }
-                })
-                (item.getChildAt(0) as TextView).textSize = 16f
-                item.addView(glyph(SettingsGlyph.PLUS, t("添加", "Add"), theme.accent), LayoutParams(activity.dp(17), activity.dp(17)))
-            }
-            return
-        }
+        languageSheet?.bind(targets, busy, message)
         if (query.isEmpty() || matches(t("输出语言 默认 翻译", "Output language default translation"))) {
             val output = group(t("输出语言", "Output language"))
             val out = row(output, t("默认输出语言", "Default output language"), saved.target.ifEmpty { t("请先添加目标语言", "Add a target language first") },
@@ -179,8 +168,16 @@ internal class NativeTranslationView(private val activity: Activity, private val
             row(languages, if (query.isEmpty()) t("暂未添加目标语言", "No target languages yet") else t("未找到相关语言", "No matching languages"))
         }
         if (query.isEmpty() && writable) row(languages, t("+ 添加语言", "+ Add language"), accent = true, click = {
-            adding = true; dismissPopup(); bind(); chromeChanged()
-        })
+            openLanguageSheet()
+        }).apply {
+            // This is the last row INSIDE the 24dp card, not a raised Android Button.
+            // Both the ripple mask and the row outline share the card's bottom corners.
+            val r = activity.dp(24f)
+            fun shape() = rounded(Color.WHITE, 0f).apply { cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, r, r, r, r) }
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf((theme.text and 0xffffff) or 0x14000000),
+                shape().apply { setColor(Color.TRANSPARENT) }, shape())
+        }
         if (!writable) row(languages, t("当前版本仅可查看目标语言。", "This version provides read-only target language settings."))
         if (query.isEmpty() || matches(t("翻译模型", "Translation model")) || matches(model)) {
             val models = group(t("模型", "Model"))
@@ -188,6 +185,31 @@ internal class NativeTranslationView(private val activity: Activity, private val
                 click = if ("list_channels" in caps.commands) ({ openModel() }) else null)
             if ("list_channels" in caps.commands) item.addView(glyph(SettingsGlyph.CHEVRON, "", theme.secondaryText), LayoutParams(activity.dp(14), activity.dp(14)).apply { marginStart = activity.dp(6) })
         }
+    }
+    private fun openLanguageSheet() {
+        val saved = config ?: return
+        if (closed || busy || !writable || languageSheet != null) return
+        dismissPopup(); searchBar.dismissKeyboard()
+        val next = NativeTranslationLanguageSheet(activity, theme, saved.catalog, ::toggleSheetLanguage)
+        languageSheet = next; adding = true
+        next.setOnDismissListener {
+            if (languageSheet === next) { languageSheet = null; adding = false; if (!closed) chromeChanged() }
+        }
+        next.bind(targets, busy, ""); next.show(); chromeChanged()
+    }
+    private fun toggleSheetLanguage(name: String) {
+        val saved = config ?: return
+        if (closed || busy || !writable || languageSheet == null || saved.catalog.none { it.name == name }) return
+        val selected = name in targets
+        if (selected && targets.size <= 1) {
+            languageSheet?.bind(targets, false, t("至少保留一项目标语言", "Keep at least one target language")); return
+        }
+        val after = targets.toMutableList().apply { if (selected) remove(name) else add(name) }
+        fun confirmed() { targets = after; persist(); bind() }
+        // Only a default change needs a Core write. Keep the sheet mounted for
+        // multi-select; apply checked state only after any required CAS succeeds.
+        if (saved.target.isEmpty() || selected && saved.target == name) save(after.firstOrNull().orEmpty(), ::confirmed)
+        else confirmed()
     }
     private fun matches(name: String): Boolean = query.isEmpty() || name.contains(query, true) ||
         config?.catalog?.any { it.name == name && it.code.contains(query, true) } == true
@@ -283,7 +305,7 @@ internal class NativeTranslationView(private val activity: Activity, private val
         else { targets = after.toMutableList(); persist(); bind() }
     }
     private fun outputMenu(anchor: View) {
-        if (targets.isEmpty()) { adding = true; bind(); chromeChanged(); return }
+        if (targets.isEmpty()) { openLanguageSheet(); return }
         val card = MainUiViews.column(activity, 6).apply {
             background = if (dark) rounded(0xff2c2c2e.toInt(), activity.dp(22f), 0x24ffffff) else dockGlass(activity, theme, activity.dp(22f))
             clipToOutline = true; tag = "translation-output-menu"
@@ -332,7 +354,7 @@ internal class NativeTranslationView(private val activity: Activity, private val
         val before = config ?: return
         if (closed || busy || !writable) return
         if (before.target == target) { confirmed(); return }
-        busy = true; message = ""; chromeChanged()
+        busy = true; message = ""; languageSheet?.bind(targets, true, ""); chromeChanged()
         gateway.invoke(scope, "update_setting_fields", NativeScreenData.translationPatch(before, target), decode = { value ->
             check(NativeScreenData.translationSaved(value, before, target))
             (value as JSONObject).getLong("revision")
@@ -349,5 +371,8 @@ internal class NativeTranslationView(private val activity: Activity, private val
             })
         }
     }
-    fun close() { closed = true; dismissPopup(); scope.close(); android.transition.TransitionManager.endTransitions(this) }
+    fun close() {
+        closed = true; dismissPopup(); languageSheet?.setOnDismissListener(null); languageSheet?.dispose(); languageSheet = null; adding = false
+        searchBar.dismissKeyboard(); scope.close(); android.transition.TransitionManager.endTransitions(this)
+    }
 }

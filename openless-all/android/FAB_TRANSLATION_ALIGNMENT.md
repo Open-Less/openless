@@ -17,9 +17,9 @@ not the older static translation arc or an inferred Material design.
 | Translation searchable body (10785–10854) | Output language, target languages, model, in that order. Each group has a 13sp header, 8dp header gap, 24dp card corners, 52dp minimum rows, 17sp labels, 16dp row horizontal padding, 14dp section spacing. Plain separators start at 16dp. Light translucent flat cards/dark flat cards follow the final `.nav2-sky-canvas` override (3296–3317) |
 | Translation toolbar (11204–11210) | 44dp circular ImageButton with pencil, directly toggles editing; close glyph finishes editing. No overflow menu |
 | Target-language edit slots / swipe rules (3517–3535, 3606–3671) | Red minus disks and reorder handles appear only in edit mode. Handles support native drag/drop and persist order. Outside edit mode a 64dp horizontal reveal exposes a 40dp icon-only destructive circle; long press exposes the same inline action. Gesture cancellation does not delete |
-| Add-language row and dedicated page (10837–10840, 11261–11283) | Accent `+ Add language` row inside the same card, not a filled button. Dedicated in-page language picker lists only missing catalog entries, with 16sp names and trailing plus. Back returns to Translation |
+| Add-language row (10837–10840) and actual interactive binding (16355–16358), `addLang` Sheet (11628–11647), tile CSS (3430–3461) | Accent `+ Add language` stays inside the card. Its ripple and outline share the card's 24dp bottom corners; zero elevation/translationZ and no platform press animator. The actual HTML click handler opens a bottom Sheet, NOT the unused `addLanguagePage` rendering branch. Native Sheet has grabber, centered title, 44dp close circle, two columns of 54dp tiles, 10dp gaps, 16dp tile corners, 14.5sp medium text, and 22dp circular check indicators. Selection updates in place and persists without closing the Sheet; deselecting the default uses confirmed CAS and at least one language is retained inside the Sheet |
 | Default-language origin submenu (4041–4072) | Right-aligned 192dp popup, 6dp inset, 22dp radius, 40dp rows, gap 2, 15sp medium text and an active checkmark; opens with top-right clip reveal. Selection saves immediately, with no separate Save button |
-| Bottom search and empty-state branches | A 48dp native search bar filters target names and language codes. Empty targets and no results are distinct. No extra enable-target/current-configuration rows |
+| Bottom search (3099–3184) and accepted Style Market implementation | Translation and Market use the SAME `NativeMarketSearchBar`, with only the placeholder customized. Shared dock-glass 24dp-radius clipped pill, search glyph, in-field clear, separate 48dp close circle and 10dp gap. Standard font-scale shell/field height is explicitly 48dp, not a platform EditText's suggested height. Actual scaled text may grow it at large accessibility font scales. The field is outside the scroll content; both pages share the existing navigation inset + 10dp bottom gap, no duplicate inset when IME is visible, and the same measured scroll clearance. Clear resets query; close additionally releases focus/hides IME. Empty targets/no results remain distinct |
 
 ## Persistence and backend boundaries
 
@@ -41,11 +41,15 @@ not the older static translation arc or an inferred Material design.
 
 ## Validation / delivery
 
-- Full `:app:testDebugUnitTest`: **609 tests, 0 failures, 0 errors, 0 skipped**,
+- Full `:app:testDebugUnitTest`: **612 tests, 0 failures, 0 errors, 0 skipped**,
   across 80 suites, including native-pixel liquid-field rendering, FAB geometry,
   contextual action ordering, default-language persistence, two sequential CAS
   writes, lost acknowledgements, reorder/removal persistence, empty/add/search
   states, direct edit entry, read-only behavior and cancelled swipe gestures.
+  Follow-up regressions also cover the bottom-corner ripple mask, rounded tile
+  masks/zero press elevation, Sheet selection/default CAS/dismiss/recreation,
+  unchanged underlying page, multi-select persistence, shared Market search
+  material/padding/48dp geometry, clear/close behavior, and IME/system insets.
 - Fresh Kotlin/DEX/resources assembled as ARM64-only Debug. Existing staged
   native libraries/Rime data were reused; no Rust/native source changed. Host
   readiness remains `readyForDistribution=false`; this is local debug acceptance,
@@ -54,7 +58,14 @@ not the older static translation arc or an inferred Material design.
 - APK Signature Scheme v2 and 16KiB zip alignment checked. The debug certificate
   matches the already-installed application's certificate. `adb -s
   192.168.1.24:5555 install -r` returned `Success`; no uninstall or data reset.
-- Full build/test log: `/data-win/openless-cache/agent/scratch/android-fab-trans-full.log`.
+- Latest full build/test log: `/data-win/openless-cache/agent/scratch/android-translation-polish-full.log`.
+- Latest APK SHA-256: `da45620081cd66e9abf1c7822f223ae2a5228bb0005aed31ff03d42013eb69a6`.
+- Sheet opens with a bounded 280ms slide/fade and closes in 180ms; reduced-motion
+  skips animation. Repeated add taps cannot create duplicate Sheet windows.
+  Dismiss, outside tap, Back and Activity destruction release modal ownership;
+  destructive/default writes cannot be interrupted by another selection while
+  awaiting acknowledgement. The Sheet owns its navigation/IME insets and caps
+  its grid height so long catalogs scroll rather than covering the entire screen.
 - Physical device is Android 10 (API 29). After installation it was at the secure
   password lock screen. On-device visual/gesture acceptance remains pending
   owner unlock; successful installation and JVM tests are not a claim of

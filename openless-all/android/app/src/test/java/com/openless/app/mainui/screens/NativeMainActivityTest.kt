@@ -851,19 +851,26 @@ class NativeMainActivityTest {
         assertEquals("日本語", host.preferences.getString("translationTargetLanguage"))
         assertEquals(8L, host.mutationArguments.last().getLong("expectedRevision"))
     }
-    @Test fun translationAddPageSearchAndEmptyStateHaveNoExtraConfigurationRows() {
+    @Test fun translationAddSheetKeepsPageMountedPersistsChecksAndSearchAndEmptyStateWork() {
         host.settingsSupported = true; host.batchBPorts = true
         val activity = start()
         tapDock(activity, "Translate")
         tapSettingsRow(activity, "+ Add language")
         var page = all(root(activity)).filterIsInstance<NativeTranslationView>().single()
         assertTrue(page.adding)
-        assertFalse(page.hasModal)
+        assertTrue(page.hasModal)
+        val sheet = ShadowDialog.getLatestDialog() as NativeTranslationLanguageSheet
+        assertTrue(sheet.isShowing)
+        val tile = all(sheet.window!!.decorView).single { it.contentDescription == "Español" }
+        assertFalse(tile.isSelected)
+        tile.performClick(); settle()
+        assertTrue(page.adding) // Multi-select sheet stays open and updates in place.
+        assertTrue(tile.isSelected)
         assertTrue(texts(page).contains("Español"))
-        assertFalse(texts(page).contains("English"))
-        tapSettingsRow(activity, "Español")
+        assertTrue(texts(page).contains("English")) // No page replacement/title jump.
+        assertTrue(all(sheet.window!!.decorView).single { it.contentDescription == "English" }.isSelected)
+        sheet.dismiss(); mainLooper().idleFor(java.time.Duration.ofMillis(220)); settle()
         assertFalse(page.adding)
-        assertTrue(texts(page).contains("Español"))
         assertTrue(host.mutationArguments.isEmpty())
         val input = all(root(activity)).filterIsInstance<EditText>().single()
         input.setText("ja"); settle()
@@ -879,6 +886,116 @@ class NativeMainActivityTest {
         controller!!.recreate(); settle()
         page = all(root(controller!!.get())).filterIsInstance<NativeTranslationView>().single()
         assertTrue(texts(page).contains("No target languages yet"))
+    }
+    @Test fun translationAddRowAndSheetTilesHaveMatchingRoundedMasksAndNoRaisedPressShadow() {
+        host.settingsSupported = true; host.batchBPorts = true
+        val activity = start()
+        tapDock(activity, "Translate")
+        val page = all(root(activity)).filterIsInstance<NativeTranslationView>().single()
+        val add = all(page).single { it.tag == "+ Add language" }
+        assertTrue(add.clipToOutline); assertNull(add.stateListAnimator)
+        assertEquals(0f, add.elevation); assertEquals(0f, add.translationZ)
+        val ripple = add.background as android.graphics.drawable.RippleDrawable
+        val mask = ripple.findDrawableByLayerId(android.R.id.mask) as android.graphics.drawable.GradientDrawable
+        assertArrayEquals(floatArrayOf(0f, 0f, 0f, 0f, 24f, 24f, 24f, 24f), mask.cornerRadii, 0.01f)
+        add.isPressed = true; add.isPressed = false
+        add.performClick(); add.performClick(); settle()
+        val sheet = ShadowDialog.getLatestDialog() as NativeTranslationLanguageSheet
+        val panel = sheet.window!!.decorView.findViewWithTag<View>("translation-language-sheet")
+        assertTrue(panel.clipToOutline)
+        assertEquals(0f, panel.elevation)
+        val tile = all(panel).single { it.contentDescription == "Español" }
+        assertTrue(tile.clipToOutline); assertNull(tile.stateListAnimator)
+        assertEquals(0f, tile.elevation); assertEquals(0f, tile.translationZ)
+        val tileMask = (tile.background as android.graphics.drawable.RippleDrawable).findDrawableByLayerId(android.R.id.mask) as android.graphics.drawable.GradientDrawable
+        assertEquals(activity.dp(16f), tileMask.cornerRadius, 0.01f)
+        assertEquals(activity.dp(54), tile.minimumHeight)
+        val line = tile.parent as android.widget.LinearLayout
+        assertEquals(2, line.childCount)
+        assertEquals(activity.dp(10), (line.getChildAt(1).layoutParams as android.widget.LinearLayout.LayoutParams).marginStart)
+        assertTrue(host.mutationArguments.isEmpty())
+        sheet.cancel(); mainLooper().idleFor(java.time.Duration.ofMillis(220)); settle()
+        assertFalse(page.adding); assertFalse(page.hasModal)
+        assertTrue(host.mutationArguments.isEmpty())
+    }
+    @Test fun translationSheetToggleDefaultUsesCasAndBackOutsideAndRecreationDoNotLeakTheSheet() {
+        host.settingsSupported = true; host.batchBPorts = true
+        val activity = start()
+        tapDock(activity, "Translate")
+        val page = all(root(activity)).filterIsInstance<NativeTranslationView>().single()
+        val search = all(root(activity)).filterIsInstance<com.openless.app.mainui.components.NativeMarketSearchBar>().single()
+        search.field.requestFocus()
+        tapSettingsRow(activity, "+ Add language")
+        assertFalse(search.field.hasFocus())
+        val sheet = ShadowDialog.getLatestDialog() as NativeTranslationLanguageSheet
+        val english = all(sheet.window!!.decorView).single { it.contentDescription == "English" }
+        english.performClick(); settle()
+        assertEquals("日本語", host.preferences.getString("translationTargetLanguage"))
+        assertFalse(english.isSelected)
+        assertEquals(7L, host.mutationArguments.single().getLong("expectedRevision"))
+        sheet.cancel(); mainLooper().idleFor(java.time.Duration.ofMillis(220)); settle()
+        assertFalse(page.hasModal)
+        assertFalse(page.adding)
+        tapSettingsRow(activity, "+ Add language")
+        val second = ShadowDialog.getLatestDialog() as NativeTranslationLanguageSheet
+        assertFalse(all(second.window!!.decorView).single { it.contentDescription == "English" }.isSelected)
+        controller!!.recreate(); settle()
+        assertFalse(second.isShowing)
+        assertFalse(all(root(controller!!.get())).filterIsInstance<NativeTranslationView>().single().hasModal)
+        assertEquals(1, host.mutationArguments.size)
+    }
+    @Test fun translationSearchUsesTheMarketPillAndTracksTheSameImeAndSystemInsets() {
+        host.batchAPorts = true; host.settingsSupported = true; host.batchBPorts = true
+        val activity = start()
+        tapDock(activity, "Market")
+        val market = all(root(activity)).filterIsInstance<com.openless.app.mainui.components.NativeMarketSearchBar>().single()
+        val material = (market.getChildAt(0) as View).background.javaClass
+        val marketHeight = market.height
+        val marketPadding = listOf(market.field.paddingLeft, market.field.paddingTop, market.field.paddingRight, market.field.paddingBottom)
+        tapDock(activity, "Translate")
+        val bar = all(root(activity)).filterIsInstance<com.openless.app.mainui.components.NativeMarketSearchBar>().single()
+        val screen = ReflectionHelpers.getField<NativeMainScreen>(activity, "screen")
+        assertEquals(marketHeight, bar.height)
+        assertEquals("bar=${bar.height} pad=${bar.paddingTop}/${bar.paddingBottom} field=${bar.field.height} lp=${bar.field.layoutParams.height} metrics=${bar.field.paint.fontMetricsInt} pill=${bar.getChildAt(0).height} close=${bar.getChildAt(1).height}", activity.dp(48), bar.height)
+        assertEquals(material, bar.getChildAt(0).background.javaClass)
+        assertEquals(marketPadding, listOf(bar.field.paddingLeft, bar.field.paddingTop, bar.field.paddingRight, bar.field.paddingBottom))
+        assertEquals("Search target languages…", bar.field.hint.toString())
+        assertNull(bar.field.background)
+        assertTrue(bar.getChildAt(0).clipToOutline)
+        assertTrue(all(screen.bottomBar).contains(bar))
+        assertFalse(all(screen.scroll).any { it is EditText })
+        val close = all(bar).single { it.contentDescription == "Close search" }
+        val clear = all(bar).single { it.contentDescription == "Clear search" }
+        assertEquals(activity.dp(10), (close.layoutParams as android.widget.LinearLayout.LayoutParams).marginStart)
+        assertEquals(activity.dp(48), close.width)
+        assertEquals(View.GONE, clear.visibility)
+        bar.field.setText("ja"); settle()
+        assertEquals(View.VISIBLE, clear.visibility)
+        assertTrue(texts(screen.scroll).contains("日本語")); assertFalse(texts(screen.scroll).contains("Français"))
+        clear.performClick(); settle()
+        assertEquals("", bar.field.text.toString())
+        bar.field.requestFocus(); bar.field.setText("fr"); settle()
+        close.performClick(); settle()
+        assertEquals("", bar.field.text.toString()); assertFalse(bar.field.hasFocus())
+        val viewRoot = ReflectionHelpers.callInstanceMethod<Any>(root(activity), "getViewRootImpl")
+        fun insets(ime: Boolean) {
+            val frame = android.view.WindowInsets.Builder()
+                .setSystemWindowInsets(android.graphics.Insets.of(0, 24, 0, if (ime) 300 else 24))
+                .setStableInsets(android.graphics.Insets.of(0, 24, 0, 24)).build()
+            ReflectionHelpers.setField(viewRoot, "mLastWindowInsets", frame)
+            ViewCompat.dispatchApplyWindowInsets(root(activity), WindowInsetsCompat.toWindowInsetsCompat(frame, root(activity)))
+            layout(activity)
+        }
+        insets(false)
+        assertEquals(34, (screen.bottomBar.layoutParams as android.widget.FrameLayout.LayoutParams).bottomMargin)
+        assertEquals(24 + 10 + maxOf(screen.bottomBar.height, 48) + 16, screen.scroll.paddingBottom)
+        insets(true)
+        assertEquals(0, (screen.bottomBar.layoutParams as android.widget.FrameLayout.LayoutParams).bottomMargin)
+        assertEquals(300, ReflectionHelpers.getField<View>(activity, "body").paddingBottom)
+        assertEquals(maxOf(screen.bottomBar.height, 48) + 16, screen.scroll.paddingBottom)
+        insets(false)
+        assertEquals(34, (screen.bottomBar.layoutParams as android.widget.FrameLayout.LayoutParams).bottomMargin)
+        assertSame(bar.field, all(screen.bottomBar).filterIsInstance<EditText>().single())
     }
     @Test fun translationLostSaveAcknowledgementReconcilesWithoutReplayingAndUsesFreshRevision() {
         host.settingsSupported = true; host.batchBPorts = true
