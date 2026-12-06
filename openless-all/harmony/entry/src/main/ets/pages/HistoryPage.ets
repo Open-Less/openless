@@ -647,12 +647,6 @@ export struct HistoryPage {
     this.repolish(entry, style);
   }
 
-  private openDelete(): void {
-    if (this.busy || this.mutationBusy) return;
-    const entry = this.activeEntry();
-    if (entry !== undefined) this.requestDelete(entry.id);
-  }
-
   // ── 速记 (quick note) ──────────────────────────────────────────────────────
 
   private async dictate(): Promise<void> {
@@ -1031,7 +1025,6 @@ export struct HistoryPage {
       appName: this.activeEntry()?.appName ?? '',
       failed: this.activeEntry() !== undefined && this.hasError(this.activeEntry()!),
       correctedText: this.activeEntry()?.rawTranscript ?? '',
-      onBack: () => Store.put<string>('detailId', ''),
       onCopyCorrected: () => this.copy(this.activeEntry()?.rawTranscript ?? '', '已复制纠错文本'),
       status: this.detailStatus(),
       date: this.detailDate(),
@@ -1065,9 +1058,6 @@ export struct HistoryPage {
       },
       onPickStyle: () => {
         this.openStyleMenu();
-      },
-      onDelete: () => {
-        this.openDelete();
       }
     })
   }

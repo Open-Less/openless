@@ -29,6 +29,40 @@ function compile(source, globals = {}) {
   return exports;
 }
 
+test('history document uses the sole shell back bar and pops its ID before the route', () => {
+  const state = new Map([['route', 'overview']]);
+  const { Nav } = compile(read('components/Nav.ets').replace(/^import .*;\n/gm, ''), {
+    AppStorage: { get: key => state.get(key) }, Store: { put: (key, value) => state.set(key, value) },
+  });
+  const shell = read('components/AppShell.ets');
+  const { Shell } = compile('export class Shell {' + method(shell, 'backLabel') + '}', { Nav });
+  Nav.go(Nav.STYLE); Nav.go(Nav.HISTORY); state.set('detailId', 'record-A');
+  const view = new Shell(); view.route = Nav.HISTORY; view.detailId = 'record-A';
+  assert.equal(view.backLabel(), Nav.label(Nav.HISTORY));
+  assert.equal(Nav.back(), true); assert.equal(state.get('detailId'), '');
+  assert.equal(state.get('route'), Nav.HISTORY, 'back from document must preserve the history list');
+  view.detailId = ''; assert.equal(view.backLabel(), Nav.label(Nav.STYLE));
+  assert.equal(Nav.back(), true); assert.equal(state.get('route'), Nav.STYLE);
+  assert.equal((shell.match(/PageBackBar\(\{/g) ?? []).length, 1);
+  assert.match(shell, /PageBackBar\(\{ label: this\.backLabel\(\), onTap: \(\) => Nav\.back\(\)/);
+  const detail = read('components/history/HistoryDetail.ets');
+  assert.doesNotMatch(detail, /PageBackBar\(|symbolOf\('chevron_left'\)|onDelete|symbolOf\('trash'\)/);
+  assert.doesNotMatch(detail, /expandSafeArea|safeAreaPadding|systemTopVp/, 'no second system inset');
+  assert.match(read('components/Kit.ets'), /SymbolGlyph\(symbolOf\('chevron_left'\)\)/, 'reuse the canonical secondary-page glyph');
+});
+
+test('language tiles preserve rounded borders and masks for both selected states', () => {
+  const tools = read('pages/ToolPages.ets');
+  const picker = tools.slice(tools.indexOf('  languagePicker()'), tools.indexOf('@Component\nexport struct QaPage'));
+  for (const radius of [11, 16]) {
+    assert.match(picker, new RegExp(String.raw`border\(\{ width: 1, radius: ${radius},[^\n]+\}\)\s*\.clip\(true\)`));
+  }
+  assert.match(picker, /GridItem\(\)[\s\S]*\}\.borderRadius\(16\)\.clip\(true\)/);
+  assert.match(picker, /padding\(16\)\.borderRadius\(28\)\.clip\(true\)/);
+  assert.match(picker, /height\(54\)/);
+  assert.match(picker, /width\(22\)\.height\(22\)/);
+});
+
 test('final DESIGN_SPEC maps four stable roots and all global menu tasks to native navigation', () => {
   const state = new Map([['route', 'overview']]);
   const { Nav } = compile(read('components/Nav.ets').replace(/^import .*;\n/gm, ''), {

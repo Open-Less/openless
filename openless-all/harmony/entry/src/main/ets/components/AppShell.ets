@@ -23,6 +23,7 @@ import { LocalAsrPage } from '../pages/ModelsPage';
 export struct AppShell {
   @StorageLink('bp') bp: string = 'sm';
   @StorageLink('route') route: string = 'overview';
+  @StorageLink('detailId') detailId: string = '';
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('overlayOpen') overlayOpen: boolean = false;
   @StorageLink('keyboardVisible') keyboardVisible: boolean = false;
@@ -49,6 +50,13 @@ export struct AppShell {
     return Layout.bodyMax(this.bp, this.route);
   }
 
+  /** Same native back affordance and safe-area owner as every secondary page.
+   * Nav.back already pops the retained document ID before leaving History. */
+  private backLabel(): string {
+    if (this.route === Nav.HISTORY && this.detailId.length > 0) return Nav.label(Nav.HISTORY);
+    return Nav.label(Nav.backTarget(this.route));
+  }
+
   build() {
     Row() {
       if (this.usesRail()) {
@@ -61,7 +69,7 @@ export struct AppShell {
           Column() {
             if (Nav.isSecondary(this.route) && this.route !== Nav.MARKET) {
               Row() {
-                PageBackBar({ label: Nav.label(Nav.backTarget(this.route)), onTap: () => Nav.back() })
+                PageBackBar({ label: this.backLabel(), onTap: () => Nav.back() })
               }
               .width('100%')
               .constraintSize({ maxWidth: this.bodyMax() })

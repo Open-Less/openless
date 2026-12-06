@@ -307,7 +307,9 @@ for (const action of ['select', 'leave']) {
   view.originalText = 'final';
   view.correctedText = 'corrected';
   assert.equal(view.hasComparison(), true, 'intermediate correction remains accessible');
-  assert.match(detail, /PageBackBar\(/);
+  assert.doesNotMatch(detail, /PageBackBar\(/, 'AppShell owns the only secondary back bar');
+  assert.doesNotMatch(detail, /onDelete|symbolOf\('trash'\)|删除这条记录/, 'detail has no destructive top action');
+  assert.match(detail, /Text\('记录详情'\)\.fontSize\(Type\.pageTitle\)/);
   assert.match(detail, /this\.expandedId === this\.recordId/, 'expanded comparison is scoped to the selected ID');
   assert.match(detail, /onCopyCorrected/);
   assert.doesNotMatch(source, /bindSheet\(\$\$this\.deleteOpen/, 'deletion uses native custom confirmation, not a second sheet');

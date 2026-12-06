@@ -1,10 +1,11 @@
 import { Layout, Leading, Palette, Space, Type } from '../../common/Theme';
-import { CardPressModifier, ErrorNote, PageBackBar, Surface, Tag, TextButton, TonalButton } from '../Kit';
+import { CardPressModifier, ErrorNote, Surface, Tag, TextButton, TonalButton } from '../Kit';
 import { symbolOf } from '../Icons';
 import { HistoryTextCard } from './HistoryTextCard';
 
 /** Native mobile detail, also used in the wide workspace's right column.
- * Only the document scrolls; navigation and destructive actions never move.
+ * AppShell owns the single secondary back bar and Index owns system insets.
+ * This document owns only its heading/body; deletion stays on the history list.
  * Playback and all persisted mutations remain owned by HistoryPage.
  */
 @Component
@@ -29,7 +30,6 @@ export struct HistoryDetail {
   @Prop repolished: string = '';
   @Prop failure: string = '';
   @State private expandedId: string = '';
-  onBack: () => void = () => {};
   onPlay: () => void = () => {};
   onCopyFinal: () => void = () => {};
   onCopyOriginal: () => void = () => {};
@@ -37,7 +37,6 @@ export struct HistoryDetail {
   onCopyRepolished: () => void = () => {};
   onRetranscribe: () => void = () => {};
   onPickStyle: () => void = () => {};
-  onDelete: () => void = () => {};
 
   private resultText(): string {
     return this.finalText.length > 0 ? this.finalText : this.originalText;
@@ -51,16 +50,10 @@ export struct HistoryDetail {
 
   build() {
     Column({ space: Space.sm }) {
-      Row({ space: Space.xs }) {
-        PageBackBar({ label: '历史', onTap: () => this.onBack() })
-        Text('记录详情').fontSize(Type.navTitle).fontWeight(FontWeight.Medium)
+      Row() {
+        Text('记录详情').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold)
           .fontColor(Palette.text1()).layoutWeight(1).maxLines(1)
-        Button({ type: ButtonType.Circle }) {
-          SymbolGlyph(symbolOf('trash')).fontSize(18).fontColor([Palette.danger()])
-        }.width(44).height(44).backgroundColor(Palette.card())
-          .attributeModifier(new CardPressModifier()).enabled(!this.busy)
-          .accessibilityText('删除这条记录').onClick(() => this.onDelete())
-      }.width('100%').constraintSize({ minHeight: 52 })
+      }.width('100%').height(52)
 
       Scroll() {
         Column({ space: Space.md }) {

@@ -62,3 +62,27 @@
 最终 HAP 已另存，避免后续共享 staging 构建覆盖：
 `/data-win/openless-cache/agent/scratch/translation-history-alignment/openless-translation-history-signed.hap`。
 SHA-256：`1e061c37a6a2bd1402ffdf85fbfdb6e8db7d7dcd30d2d4aad9a66bcb8533048b`。
+
+## 第二轮真机反馈：圆角与详情导航（本轮交付替代上述 HAP）
+
+1. 语言勾选节点 `border` 显式携带 11vp radius 并 clip；语言卡片 `border` 显式携带 16vp radius 并 clip。
+   GridItem 同样 16vp clip，Sheet 内容容器为 28vp clip。避免仅设置 borderRadius 后又被 border 默认半径覆盖。
+   保留原型 54vp 卡片 / 22vp 圆形勾选尺寸；Android 对应为 rounded(16) 与 rounded(11)。
+2. 历史详情不再自行叠加第二条返回栏；AppShell 保持与其他二级页相同的唯一 PageBackBar，Index 仍是系统安全区唯一所有者。
+   详情自身仅显示 52vp 文档标题行与正文，与 Translation 等页的标题结构一致，不追加状态栏留白。
+3. AppShell 的详情返回文字为「历史」，图标直接复用规范 PageBackBar 的 chevron_left。
+   保留 Nav.back 原有顺序：第一次仅清空 detailId 返回列表，第二次才返回历史页的来源页面。
+4. 删除 HistoryDetail 顶栏删除按钮及 onDelete 回调/旧详情删除入口；列表删除确认和动画不受影响。
+
+验证：全量 Harmony 回归 141/141；新增真实 Nav.back + AppShell.backLabel 行为测试与显式圆角/裁切契约。
+`devecocli check lint` 0 errors / 115 warnings；`devecocli build` 成功；原生构建、签名验证、IPC 与图标检查通过。
+首次 Rust 构建因主机高负载超时，恢复临时 app 版本修改后重新完整构建；成功记录明确包含 Rust release 重编译。
+核对了四个修改视图的源码/staging 一致性、Rust built/staged 字节一致，以及 Rust/N-API 编译库与 HAP `.text` 一致。
+
+指定 hdc 设备已覆盖安装并启动成功，PID 38343，进程日志显示 `core ready`，未见 `Method not implemented`。
+仍需用户逐项真机视觉复验；API 23 静态声明路径未引入新 API，API 26 真机不替代 API 23 实测，Linux compat 工具限制同前。
+三个禁改 IME 文件未修改，AttributeModifier 未新增 animation 调用。
+
+日志目录：`/data-win/openless-cache/agent/scratch/harmony-detail-rounding/`。
+最终 HAP：`/data-win/openless-cache/agent/scratch/harmony-detail-rounding/openless-detail-rounding-signed.hap`。
+SHA-256：`a1c037a7f6d1b46b2e0f73a80231c2aa46270636ab17f72ff4ade4c63c715e94`。

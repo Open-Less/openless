@@ -408,22 +408,24 @@ export struct TranslationPage {
                   }
                 }.width(22).height(22).borderRadius(11).justifyContent(FlexAlign.Center)
                   .backgroundColor(this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Color.Transparent)
-                  .border({ width: 1, color: this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Palette.line() })
+                  .border({ width: 1, radius: 11, color: this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Palette.line() })
+                  .clip(true)
               }.width('100%')
             }.width('100%').height(54).padding({ left: 12, right: 12 }).borderRadius(16)
               .backgroundColor(this.targets.indexOf(language.nativeName) >= 0 ? Palette.accentSoft() : Palette.cardAlt())
-              .border({ width: 1, color: this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Palette.line() })
+              .border({ width: 1, radius: 16, color: this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Palette.line() })
+              .clip(true)
               .attributeModifier(new CardPressModifier(1, false, 0.95, 0.95)).stateEffect(false)
               .enabled(!this.busy).accessibilityText(language.nativeName + (this.targets.indexOf(language.nativeName) >= 0 ? '，已勾选' : '，未勾选'))
               .onClick(() => this.toggleLanguage(language.nativeName))
-          }
+          }.borderRadius(16).clip(true)
         }, (language: TranslationLanguage) => language.code)
       }.columnsTemplate('1fr 1fr').columnsGap(10).rowsGap(10)
         .height(Math.min(Math.ceil(this.config.catalog.length / 2) * 64, 400)).width('100%')
       if (this.pickerError.length > 0) {
         Text(this.pickerError).fontSize(Type.caption).fontColor(Palette.danger()).width('100%')
       }
-    }.width('100%').padding(16)
+    }.width('100%').padding(16).borderRadius(28).clip(true)
   }
 }
 
