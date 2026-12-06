@@ -1,4 +1,5 @@
 import { LengthMetrics } from '@kit.ArkUI';
+import { MarketSearchBar } from '../components/library/MarketSearchBar';
 import { HistoryDateFilter } from '../components/history/HistoryDateFilter';
 import { HistoryDetail } from '../components/history/HistoryDetail';
 import { HistoryNoteComposer } from '../components/history/HistoryNoteComposer';
@@ -10,12 +11,11 @@ import { Store } from '../common/Store';
 import { Layout, Motion, Palette, Radius, Space, Type } from '../common/Theme';
 import {
   EmptyHint,
+  CardPressModifier,
   Segmented,
   ErrorNote,
   Group,
-  PageScaffold,
   RowItem,
-  PinnedSearchBar,
   SheetTitle,
   Skeleton,
   TextButton,
@@ -27,9 +27,6 @@ import { HistoryEntry, SettingsSnapshot, StylePack, UserPreferences } from '../d
 
 /** Fixed width of the list column on lg/xl; the detail takes the rest. */
 const LIST_WIDTH: number = 360;
-
-/** Same 250 ms the iOS `.task(id: query)` search drawer waits before filtering. */
-const SEARCH_DEBOUNCE_MS: number = 250;
 
 /** Type-ahead draft save: short enough to survive a swipe away, long enough to batch. */
 const DRAFT_DEBOUNCE_MS: number = 400;
@@ -53,7 +50,7 @@ function formattedDate(iso: string): string {
 
 /** iOS `HistoryFormatting.duration`: 42秒 / 1分05秒 / 1小时02分. */
 function durationText(ms: number | null | undefined): string {
-  if (ms === undefined || ms === null || ms <= 0) return '';
+  if (ms === undefined || ms === null || !Number.isFinite(ms) || ms < 0) return '';
   const seconds: number = Math.floor(ms / 1000);
   if (seconds >= 3600) {
     return Math.floor(seconds / 3600).toString() + '小时' +
@@ -87,6 +84,11 @@ export struct HistoryPage {
   @State private entries: HistoryEntry[] = [];
   @State private styles: StylePack[] = [];
   @State private query: string = '';
+  @State private searchExpanded: boolean = false;
+  @State private cornerOpen: boolean = false;
+  @State private selecting: boolean = false;
+  @State private selectedIds: string[] = [];
+  private deleteIds: string[] = [];
   @State private appliedQuery: string = '';
   @State private dateFilter: boolean = false;
   @State private startDate: Date = new Date();
@@ -234,15 +236,50 @@ export struct HistoryPage {
     return !this.phoneLayout && (this.bp === Layout.LG || this.bp === Layout.XL);
   }
 
-  // ── Search (inline stand-in for the iOS searchable drawer) ──────────────────
+  // ── Mobile bottom search: filter immediately; close clears query and focus ──
 
   private onQuery(value: string): void {
     this.query = value;
     this.cancelSearch();
-    this.searchTimer = setTimeout(() => {
-      this.searchTimer = -1;
-      this.appliedQuery = this.query;
-    }, SEARCH_DEBOUNCE_MS);
+    this.appliedQuery = value;
+  }
+
+  private closeSearch(): void {
+    this.onQuery('');
+    this.searchExpanded = false;
+    this.getUIContext().getFocusController().clearFocus();
+  }
+
+  private styleName(entry: HistoryEntry): string {
+    const id: string = entry.stylePackId ?? '';
+    if (id.length === 0) return '';
+    return this.styles.find((style: StylePack) => style.id === id)?.name ?? '已移除的风格';
+  }
+
+  private selectEntry(entry: HistoryEntry): void {
+    if (this.mutationBusy) return;
+    if (this.selecting) {
+      this.selectedIds = this.selectedIds.indexOf(entry.id) >= 0 ?
+        this.selectedIds.filter((id: string) => id !== entry.id) : this.selectedIds.concat([entry.id]);
+      return;
+    }
+    this.audio.stop();
+    this.playing = false;
+    Store.put<string>('detailId', entry.id);
+  }
+
+  private requestSelectedDelete(): void {
+    if (this.selectedIds.length === 0 || this.mutationBusy) return;
+    this.requestDelete(this.selectedIds[0]);
+    if (!this.deleteOpen) return;
+    this.deleteIds = this.selectedIds.slice();
+    this.confirmTitle = '删除所选 ' + this.deleteIds.length.toString() + ' 条记录？';
+  }
+
+  private copySelected(): void {
+    const text: string = this.entries.filter((entry: HistoryEntry) => this.selectedIds.indexOf(entry.id) >= 0)
+      .map((entry: HistoryEntry) => this.displayText(entry)).join('\n\n');
+    this.copy(text, '已复制所选记录');
   }
 
   private cancelSearch(): void {
@@ -305,7 +342,8 @@ export struct HistoryPage {
       }
       if (needle.length > 0) {
         const text: string = (entry.finalText + ' ' + (entry.rawTranscript ?? '') + ' ' +
-          (entry.asrTranscript ?? '') + ' ' + (entry.appName ?? '')).toLowerCase();
+          (entry.asrTranscript ?? '') + ' ' + (entry.appName ?? '') + ' ' + this.styleName(entry) + ' ' +
+          this.dateGroup(entry) + ' ' + formattedDate(entry.createdAt)).toLowerCase();
         if (text.indexOf(needle) < 0) continue;
       }
       result.push(entry);
@@ -410,6 +448,7 @@ export struct HistoryPage {
       notify(done);
     } catch (error) {
       this.detailError = (error as Error).message;
+      notify('复制失败：' + this.detailError);
     }
   }
 
@@ -443,6 +482,7 @@ export struct HistoryPage {
     this.deleteOpen = false;
     this.deleteId = '';
     this.clearTarget = false;
+    this.deleteIds = [];
     Store.put<boolean>('overlayOpen', false);
   }
 
@@ -469,7 +509,12 @@ export struct HistoryPage {
       this.dismissConfirm();
       return;
     }
-    const ids: string[] = clear ? this.entries.map((entry: HistoryEntry) => entry.id) : [id];
+    const ids: string[] = clear ? this.entries.map((entry: HistoryEntry) => entry.id) :
+      (this.deleteIds.length > 0 ? this.deleteIds.slice() : [id]);
+    if (ids.some((target: string) => !this.entries.some((entry: HistoryEntry) => entry.id === target))) {
+      this.dismissConfirm();
+      return;
+    }
     this.mutationBusy = true;
     this.busy = true;
     this.readGeneration++;
@@ -479,10 +524,18 @@ export struct HistoryPage {
       await this.audio.stop();
       this.playing = false;
       if (clear) await Api.clearHistory();
-      else await Api.deleteHistoryEntry(id);
+      else if (ids.length === 1) await Api.deleteHistoryEntry(id);
+      else {
+        for (const target of ids) {
+          await Api.deleteHistoryEntry(target);
+          if (this.pageActive) await this.applyConfirmedRemoval([target]);
+        }
+      }
       if (!this.pageActive) return;
-      if (clear || this.detailId === id) Store.put<string>('detailId', '');
+      if (clear || ids.indexOf(this.detailId) >= 0) Store.put<string>('detailId', '');
       await this.applyConfirmedRemoval(ids);
+      this.selectedIds = [];
+      this.selecting = false;
       notify(clear ? '已清空历史' : '已删除');
     } catch (error) {
       if (this.pageActive) {
@@ -724,29 +777,68 @@ export struct HistoryPage {
         this.sheetHost()
       }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
     } else {
-    PageScaffold({
-      title: this.detailOpen() ? '记录详情' : '历史',
-      actionLabel: this.detailOpen() ? '完成' : (this.tab === 0 ? '历史管理' : ''),
-      actionSymbol: this.detailOpen() ? '' : (this.tab === 0 ? 'more' : ''),
-      scrollable: false,
-      gap: Space.sm,
-      onAction: () => {
-        if (this.detailOpen()) {
-          Store.put<string>('detailId', '');
-          return;
-        }
-        this.menuMode = MENU_MORE;
-        this.menuOpen = true;
-      }
-    }) {
+    Column({ space: Space.sm }) {
+      this.historyHeader()
       if (this.tab === 0) {
         this.recordsPane()
       } else {
         this.quickNotePane()
       }
       this.sheetHost()
+    }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
     }
-    }
+  }
+
+  @Builder
+  historyHeader() {
+    Row({ space: 8 }) {
+      Text(this.selecting ? '选择记录' : '历史').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold)
+        .fontColor(Palette.text1()).layoutWeight(1)
+      if (this.selecting) {
+        TextButton({ label: '全选', onTap: () => { this.selectedIds = this.filteredEntries().map((entry: HistoryEntry) => entry.id); } })
+        TextButton({ label: '完成', onTap: () => { this.selecting = false; this.selectedIds = []; } })
+      } else {
+        Button({ type: ButtonType.Circle }) {
+          Image($r('app.media.history_more')).width(19).height(19)
+        }.width(44).height(44).backgroundColor(Palette.card()).stateEffect(false)
+          .attributeModifier(new CardPressModifier(1, false, 0.88, 0.88))
+          .accessibilityText('更多操作').onClick(() => {
+            this.getUIContext().getFocusController().clearFocus();
+            this.cornerOpen = !this.cornerOpen;
+          })
+          .bindPopup(this.cornerOpen, { builder: this.cornerMenu, placement: Placement.BottomRight,
+            width: 224, radius: 22, popupColor: Palette.card(), enableArrow: false, autoCancel: true,
+            onStateChange: (event) => { this.cornerOpen = event.isVisible; } })
+      }
+    }.height(52).width('100%')
+  }
+
+  @Builder
+  cornerMenu() {
+    Column() {
+      this.cornerAction('选择记录', $r('app.media.history_select'), false, () => {
+        this.cornerOpen = false; this.selecting = true; this.closeSearch();
+      })
+      this.cornerAction('按日期筛选', $r('app.media.history_calendar'), false, () => {
+        this.cornerOpen = false; this.menuMode = 'date'; this.menuOpen = true;
+      })
+      Divider().color(Palette.line()).margin({ top: 4, bottom: 4 })
+      this.cornerAction('清空历史', $r('app.media.history_delete'), true, () => {
+        this.cornerOpen = false; this.requestDelete('', true);
+      })
+    }.width('100%').padding(6)
+  }
+
+  @Builder
+  cornerAction(label: string, icon: Resource, danger: boolean, action: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 8 }) {
+        Text(label).fontSize(Type.label).fontColor(danger ? Palette.danger() : Palette.text1()).layoutWeight(1)
+        Image(icon).width(17).height(17).fillColor(danger ? Palette.danger() : Palette.text2())
+      }.width('100%')
+    }.width('100%').height(44).borderRadius(14).padding({ left: 12, right: 12 })
+      .backgroundColor(Color.Transparent).enabled(!this.mutationBusy)
+      .onClick(() => action())
   }
 
   @Builder
@@ -774,11 +866,19 @@ export struct HistoryPage {
       this.errorNote()
       this.detailComponent()
     } else {
-      this.filterArea()
+      if (this.dateFilter) { this.filterArea() }
       this.errorNote()
       this.listPane()
       Column() {
-        this.historySearch()
+        if (this.selecting) {
+          Row() {
+            TextButton({ label: '复制', onTap: () => this.copySelected() })
+            Text('已选 ' + this.selectedIds.length.toString() + ' 条').layoutWeight(1).textAlign(TextAlign.Center)
+              .fontColor(Palette.text2())
+            TextButton({ label: '删除', usable: this.selectedIds.length > 0 && !this.mutationBusy,
+              onTap: () => this.requestSelectedDelete() })
+          }.width('100%').height(48)
+        } else { this.historySearch() }
       }
       .width('100%')
       .padding({ bottom: 0 })
@@ -787,13 +887,9 @@ export struct HistoryPage {
 
   @Builder
   historySearch() {
-    PinnedSearchBar({
-      placeholder: '搜索历史',
-      value: this.query,
-      inset: false,
-      showHairline: false,
-      onInput: (value: string) => this.onQuery(value)
-    })
+    MarketSearchBar({ placeholder: '搜索历史记录…', value: this.query, expanded: this.searchExpanded,
+      onExpand: () => { this.searchExpanded = true; },
+      onInput: (value: string) => this.onQuery(value), onClose: () => this.closeSearch() })
   }
 
   /** Wide workspaces keep the search near the list; compact tasks pin it below. */
@@ -878,17 +974,19 @@ export struct HistoryPage {
             HistoryPreviewCard({
               timestamp: this.entryClock(entry),
               appName: entry.appName ?? '',
+              styleName: this.styleName(entry),
+              selecting: this.selecting,
+              usable: !this.mutationBusy,
+              onCopy: () => this.copy(this.displayText(entry), '已复制文本'),
+              onDelete: () => this.requestDelete(entry.id),
+              onLongPress: () => { this.selecting = true; this.selectedIds = [entry.id]; },
               hasAudio: this.hasAudio(entry),
-              duration: durationText(entry.durationMs),
+              duration: durationText(entry.durationMs) || '时长未知',
               text: this.displayText(entry),
               status: this.statusTitle(entry),
               failed: this.hasError(entry),
-              selected: this.detailId === entry.id,
-              onSelect: () => {
-                this.audio.stop();
-                this.playing = false;
-                Store.put<string>('detailId', entry.id);
-              }
+              selected: this.selecting ? this.selectedIds.indexOf(entry.id) >= 0 : this.detailId === entry.id,
+              onSelect: () => this.selectEntry(entry)
             })
             }.width('100%')
           }
@@ -1063,6 +1161,11 @@ export struct HistoryPage {
   @Builder
   menuSheet() {
     Column({ space: Space.md }) {
+      if (this.menuMode === 'date') {
+        SheetTitle({ title: '按日期筛选' })
+        this.filterArea()
+        TextButton({ label: '完成', onTap: () => { this.menuOpen = false; } })
+      } else {
       if (this.menuMode === MENU_MORE) {
         RowItem({
           symbol: 'edit',
@@ -1112,6 +1215,7 @@ export struct HistoryPage {
             this.menuOpen = false;
           }
         })
+      }
       }
     }
     .width('100%')

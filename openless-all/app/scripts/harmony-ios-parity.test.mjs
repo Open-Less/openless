@@ -38,13 +38,17 @@ assert.match(overview, /Scroll\(\)/, 'home body scrolls');
 
 // 2. Centred inline titles for history, settings and the style sections.
 for (const [label, source, title] of [
-  ['history', history, "title: this.detailOpen() ? '记录详情' : '历史'"],
   ['settings', settings, 'title: this.pageTitle()'],
 ]) {
   assert.ok(source.includes(title), `${label} uses its inline title`);
   assert.match(source, /PageScaffold\(/, `${label} keeps the shared scaffold`);
   assert.doesNotMatch(source, /largeTitle: true/, `${label} must not draw a large title`);
 }
+
+// History follows the accepted mobile nav2 custom header and exact more icon.
+assert.match(history, /this\.historyHeader\(\)/);
+assert.match(history, /Text\(this\.selecting \? '选择记录' : '历史'\)/);
+assert.match(history, /app\.media\.history_more/);
 
 // 3. Dictionary: 34vp large title drawn in the body, not by the scaffold.
 assert.match(
@@ -76,7 +80,7 @@ assert.doesNotMatch(
   'the 记录/速记 segment lives in the menu, not on the page',
 );
 assert.match(history, /速记/, 'the scratchpad entry stays reachable');
-assert.match(history, /PinnedSearchBar\(/, 'history pins its search bar');
+assert.match(history, /MarketSearchBar\(/, 'history uses the accepted expandable bottom search');
 
 // 5. Dictionary chips + orbs.
 assert.match(kit, /export struct CapsuleTrack/, 'the capsule track is shared, not page-local');

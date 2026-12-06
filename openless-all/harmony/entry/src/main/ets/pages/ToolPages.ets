@@ -1,3 +1,6 @@
+import { common } from '@kit.AbilityKit';
+import { LengthMetrics } from '@kit.ArkUI';
+import { TranslationTargets } from '../common/TranslationTargets';
 import { Fmt } from '../common/Format';
 import { Labels } from '../common/Labels';
 import { Layout, Leading, Palette, Size, Space, Type } from '../common/Theme';
@@ -25,8 +28,8 @@ import {
 import { Nav } from '../components/Nav';
 import { symbolOf } from '../components/Icons';
 import { MarketSearchBar } from '../components/library/MarketSearchBar';
-import { Api, CredentialStatus } from '../data/Api';
-import { PlatformCapabilities, SettingsSnapshot, TranslationConfig, TranslationLanguage, UserPreferences } from '../data/Types';
+import { Api } from '../data/Api';
+import { Channel, PlatformCapabilities, SettingsSnapshot, TranslationConfig, TranslationLanguage, UserPreferences } from '../data/Types';
 
 /** One dictation result kept on the 问答 page for the current session. */
 interface QaTurn {
@@ -54,11 +57,11 @@ export struct TranslationPage {
   @State private config: TranslationConfig = { catalog: [], targetLanguage: '', effective: false, revision: 0, writable: false };
   @State private pickerOpen: boolean = false;
   @State private draftTarget: string = '';
-  @State private pickerQuery: string = '';
+  @State private targets: string[] = [];
+  @State private outputOpen: boolean = false;
   @State private pickerError: string = '';
   @State private loaded: boolean = false;
   @State private modelStatus: string = '加载中…';
-  @State private llmConfigured: boolean = false;
   private viewActive: boolean = false;
   private generation: number = 0;
   @State private error: string = '';
@@ -76,6 +79,7 @@ export struct TranslationPage {
     this.viewActive = false;
     this.generation++;
     this.pickerOpen = false;
+    this.outputOpen = false;
   }
 
   private async reload(): Promise<void> {
@@ -84,15 +88,25 @@ export struct TranslationPage {
       const config: TranslationConfig = await Api.translationConfig();
       const snapshot: SettingsSnapshot = await Api.settings();
       if (!this.viewActive || generation !== this.generation) return;
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const targets: string[] = await TranslationTargets.load(context, config);
+      if (!this.viewActive || generation !== this.generation) return;
+      this.targets = targets;
       this.config = config;
       this.prefs = snapshot.preferences;
       this.loaded = true;
       this.error = '';
       try {
-        const status: CredentialStatus = await Api.credentialStatus();
+        const channels: Channel[] = await Api.channels('llm');
         if (!this.viewActive || generation !== this.generation) return;
-        this.llmConfigured = status.llmConfigured === true;
-        this.modelStatus = this.llmConfigured ? '已配置' : '尚未配置';
+        const channel: Channel | undefined = channels.find((item: Channel) => item.enabled);
+        this.modelStatus = channel?.name || '尚未配置';
+        if (channel !== undefined) {
+          try {
+            const model: string = (await Api.readCredential('ark.model_id', channel.id)) ?? '';
+            if (this.viewActive && generation === this.generation && model.trim().length > 0) this.modelStatus = model;
+          } catch (_) { /* Retain the real channel name if its optional model id cannot be read. */ }
+        }
       } catch (_) {
         if (this.viewActive && generation === this.generation) this.modelStatus = '暂时无法读取';
       }
@@ -117,7 +131,8 @@ export struct TranslationPage {
   private openPicker(clear: boolean = false): void {
     if (this.busy || !this.loaded || !this.config.writable || this.pickerOpen) return;
     this.draftTarget = clear ? '' : this.config.targetLanguage;
-    this.pickerQuery = '';
+    this.outputOpen = false;
+    this.getUIContext().getFocusController().clearFocus();
     this.pickerError = '';
     this.pickerOpen = true;
   }
@@ -133,10 +148,13 @@ export struct TranslationPage {
     return this.draftTarget === '' || this.config.catalog.some((language: TranslationLanguage) => language.nativeName === this.draftTarget);
   }
 
-  private async saveTarget(): Promise<void> {
-    if (this.busy || !this.pickerOpen || !this.config.writable || !this.validDraft()) return;
+  private async saveTarget(after: string[] = this.targets, keepSheet: boolean = false): Promise<void> {
+    if (this.busy || !this.config.writable || !this.validDraft()) return;
     const target: string = this.draftTarget;
-    if (target === this.config.targetLanguage) { this.cancelPicker(); return; }
+    if (target === this.config.targetLanguage) {
+      this.outputOpen = false;
+      return;
+    }
     const revision: number = this.config.revision;
     const generation: number = this.generation;
     this.busy = true;
@@ -149,8 +167,9 @@ export struct TranslationPage {
       if (!this.viewActive || generation !== this.generation) return;
       this.prefs = snapshot.preferences;
       this.config = config;
+      await this.saveShortlist(after);
       this.error = '';
-      this.pickerOpen = false;
+      if (!keepSheet) this.outputOpen = false;
     } catch (error) {
       if (!this.viewActive || generation !== this.generation) return;
       this.pickerError = (error as Error).message;
@@ -168,16 +187,47 @@ export struct TranslationPage {
     }
   }
 
-  private visibleLanguages(): string[] {
-    const target: string = this.config.targetLanguage;
-    const needle: string = this.query.trim().toLowerCase();
-    return target.length > 0 && target.toLowerCase().indexOf(needle) >= 0 ? [target] : [];
+  private async saveShortlist(names: string[]): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    await TranslationTargets.save(context, names);
+    if (this.viewActive) this.targets = names;
   }
 
-  private pickerLanguages(): TranslationLanguage[] {
-    const needle: string = this.pickerQuery.trim().toLowerCase();
-    return this.config.catalog.filter((language: TranslationLanguage) =>
-      language.nativeName.toLowerCase().indexOf(needle) >= 0 || language.code.toLowerCase().indexOf(needle) >= 0);
+  private async toggleLanguage(name: string, removing: boolean = false): Promise<void> {
+    if (this.busy || !this.config.writable || !this.viewActive ||
+      !this.config.catalog.some((item: TranslationLanguage) => item.nativeName === name)) return;
+    const selected: boolean = this.targets.indexOf(name) >= 0;
+    if (selected && this.targets.length <= 1 && !removing) {
+      this.pickerError = '至少保留一项目标语言';
+      return;
+    }
+    const after: string[] = selected ? this.targets.filter((item: string) => item !== name) : this.targets.concat([name]);
+    this.pickerError = '';
+    if (this.config.targetLanguage === '' || (selected && this.config.targetLanguage === name)) {
+      this.draftTarget = after[0] ?? '';
+      if (this.draftTarget === this.config.targetLanguage) {
+        this.busy = true;
+        try { await this.saveShortlist(after); }
+        catch (error) { this.pickerError = (error as Error).message; }
+        finally { this.busy = false; }
+      } else { await this.saveTarget(after, true); }
+    } else {
+      this.busy = true;
+      try { await this.saveShortlist(after); }
+      catch (error) { this.pickerError = (error as Error).message; }
+      finally { this.busy = false; }
+    }
+  }
+
+  private chooseOutput(name: string): void {
+    this.draftTarget = name;
+    this.saveTarget();
+  }
+
+  private visibleLanguages(): string[] {
+    const needle: string = this.query.trim().toLowerCase();
+    return this.targets.filter((name: string) => name.toLowerCase().indexOf(needle) >= 0 ||
+      this.config.catalog.some((item: TranslationLanguage) => item.nativeName === name && item.code.toLowerCase().indexOf(needle) >= 0));
   }
 
   private closeSearch(): void {
@@ -193,7 +243,7 @@ export struct TranslationPage {
           .fontColor(Palette.text1()).layoutWeight(1)
         Button({ type: ButtonType.Circle }) {
           if (this.editing) {
-            SymbolGlyph(symbolOf('check')).fontSize(Size.icon).fontColor([Palette.text1()])
+            Image($r('app.media.market_close')).width(Size.icon).height(Size.icon)
           } else {
             Image($r('app.media.style_edit')).width(Size.icon).height(Size.icon)
               .objectFit(ImageFit.Contain).accessibilityLevel('no')
@@ -208,53 +258,60 @@ export struct TranslationPage {
         ErrorNote({ message: this.error, onRetry: () => this.reload() })
       }
       Scroll() {
-        Column({ space: Space.md }) {
+        Column({ space: 14 }) {
+          Column({ space: 8 }) {
+          this.translationHeading('输出语言')
           Group({ radius: 24 }) {
             Column() {
               Button({ type: ButtonType.Normal }) {
                 Row() {
                 Text('默认输出语言').fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
-                Text(this.targetName()).fontSize(Type.label).fontWeight(FontWeight.Medium)
+                Text(this.targetName()).fontSize(Type.body).fontWeight(FontWeight.Medium)
                   .fontColor(this.translationOn() ? Palette.accent() : Palette.text3())
-                SymbolGlyph(symbolOf('chevron_down')).fontSize(Size.iconSmall).fontColor([Palette.text3()])
+                SymbolGlyph(symbolOf('chevron_down')).fontSize(Size.iconSmall).fontColor([Palette.accent()])
                 }.width('100%')
               }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
                 .backgroundColor(Color.Transparent).borderRadius(24)
                 .id('translation-default-language').accessibilityText('默认输出语言：' + this.targetName())
                 .enabled(!this.busy && this.loaded && this.config.writable)
-                .onClick(() => this.openPicker())
+                .onClick(() => { if (this.targets.length === 0) this.openPicker(); else this.outputOpen = !this.outputOpen; })
+                .bindPopup(this.outputOpen, { builder: this.outputMenu, placement: Placement.BottomRight,
+                  width: 192, radius: 22, popupColor: Palette.card(), enableArrow: false,
+                  autoCancel: true, onStateChange: (event) => { this.outputOpen = event.isVisible; } })
             }.width('100%')
           }
+          }.width('100%')
+          Column({ space: 8 }) {
+          this.translationHeading('目标语言')
           Group({ radius: 24 }) {
             Column() {
               ForEach(this.visibleLanguages(), (language: string, index: number) => {
                 Row({ space: Space.sm }) {
                   if (this.editing) {
                     Button({ type: ButtonType.Circle }) {
-                      SymbolGlyph(symbolOf('remove')).fontSize(Type.caption).fontColor([Palette.danger()])
-                    }.width(28).height(28).backgroundColor(Palette.dangerSoft())
+                      Text('−').fontSize(Type.section).fontColor(Color.White)
+                    }.width(22).height(22).backgroundColor(Palette.danger())
                       .accessibilityText('移除' + language).enabled(!this.busy)
-                      .onClick(() => this.openPicker(true))
+                      .onClick(() => this.toggleLanguage(language, true))
                   }
                   Text(language).fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
-                  SymbolGlyph(symbolOf('check')).fontSize(Size.iconSmall).fontColor([Palette.accent()])
                 }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: Space.md, right: Space.md })
-                  .backgroundColor(Palette.accentSoft())
+                  .backgroundColor(Palette.card())
+                  .border({ width: { bottom: 0.5 }, color: Palette.line() })
                   .enabled(!this.busy && this.config.writable)
-                  .onClick(() => { if (!this.editing) this.openPicker(); })
               }, (language: string) => language)
               if (!this.editing) {
-                Button({ type: ButtonType.Capsule }) {
+                Button({ type: ButtonType.Normal }) {
                   Row({ space: Space.xs }) {
                     SymbolGlyph(symbolOf('add')).fontSize(Size.iconSmall).fontColor([Palette.accent()])
-                    Text('添加语言').fontSize(Type.label).fontWeight(FontWeight.Medium).fontColor(Palette.accent())
-                  }
-                }.constraintSize({ minHeight: Size.touch }).width('100%')
-                  .backgroundColor(Palette.accentSoft()).stateEffect(false)
+                    Text('添加语言').fontSize(Type.body).fontWeight(FontWeight.Medium).fontColor(Palette.accent())
+                  }.width('100%')
+                }.constraintSize({ minHeight: 52 }).width('100%').padding({ left: 16, right: 16 })
+                  .backgroundColor(Color.Transparent).stateEffect(false)
                   .attributeModifier(new CardPressModifier(1, false))
                   .id('translation-add-language').accessibilityText('添加目标语言')
                   .enabled(!this.busy && this.loaded && this.config.writable).onClick(() => this.openPicker())
-                  .margin({ top: Space.xs, bottom: Space.sm })
+
               }
               if (this.visibleLanguages().length === 0) {
                 EmptyHint({ symbol: 'translation', title: this.query.trim() ? '未找到相关目标语言' : '暂未添加目标语言',
@@ -262,20 +319,25 @@ export struct TranslationPage {
               }
             }.width('100%')
           }
-          Text('当前支持一个翻译目标，可选择语言或关闭翻译。')
-            .fontSize(Type.caption).fontColor(Palette.text3()).width('100%')
+          }.width('100%')
+
           if (this.translationOn() && !this.config.effective) {
             Text('目标与唯一工作语言相同，不会触发翻译').fontSize(Type.caption).fontColor(Palette.text3()).width('100%')
           }
-          SectionTitle({ title: '翻译模型' })
+          Column({ space: 8 }) {
+          this.translationHeading('模型')
           Group({ radius: 24 }) {
-            Column() {
-              RowItem({ title: '文字处理渠道', value: this.modelStatus,
-                subtitle: this.llmConfigured ? '未验证模型的目标语言支持' : '' })
-              RowItem({ title: '配置文字模型', showChevron: true, showDivider: false,
-                onTap: () => Nav.go(Nav.CREDENTIALS) })
-            }.width('100%')
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                Text('翻译模型').fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
+                Text(this.modelStatus).fontSize(Type.body).fontColor(Palette.text2()).maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '50%' })
+                SymbolGlyph(symbolOf('chevron')).fontSize(Size.iconSmall).fontColor([Palette.text2()])
+              }.width('100%')
+            }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16 })
+              .backgroundColor(Color.Transparent).onClick(() => Nav.go(Nav.CREDENTIALS))
           }
+          }.width('100%')
         }.width('100%').padding({ top: Space.xs, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off).edgeEffect(EdgeEffect.Spring)
       MarketSearchBar({ placeholder: '搜索目标语言…', value: this.query, expanded: this.searchExpanded,
@@ -284,36 +346,84 @@ export struct TranslationPage {
         onClose: () => this.closeSearch() })
     }.width('100%').height('100%').padding({ left: Space.md, right: Space.md })
       .bindSheet($$this.pickerOpen, this.languagePicker, {
-        height: SheetSize.LARGE, showClose: false, dragBar: false,
+        height: SheetSize.FIT_CONTENT, showClose: false, dragBar: false,
+        preferType: SheetType.BOTTOM, width: this.bp === Layout.SM ? '100%' : 568,
+        radius: LengthMetrics.vp(28), backgroundColor: Palette.card(),
         shouldDismiss: (action: SheetDismiss) => { if (!this.busy) action.dismiss(); }
       })
   }
 
   @Builder
-  languagePicker() {
-    Column({ space: Space.md }) {
-      SheetTitle({ title: '选择目标语言', hint: '当前支持一个翻译目标' })
-      TextInput({ placeholder: '搜索语言…', text: this.pickerQuery })
-        .onChange((value: string) => { this.pickerQuery = value; }).enabled(!this.busy)
+  translationHeading(title: string) {
+    Text(title).fontSize(Type.caption).fontWeight(FontWeight.Medium).fontColor(Palette.text2())
+      .width('100%').padding({ left: 16 })
+  }
+
+  @Builder
+  outputMenu() {
+    Column({ space: 2 }) {
+      ForEach(this.targets, (name: string) => {
+        Button({ type: ButtonType.Normal }) {
+          Row() {
+            Text(name).fontSize(Type.label).fontWeight(FontWeight.Medium).layoutWeight(1)
+              .fontColor(this.config.targetLanguage === name ? Palette.accent() : Palette.text1())
+            if (this.config.targetLanguage === name) {
+              SymbolGlyph(symbolOf('check')).fontSize(Type.label).fontColor([Palette.accent()])
+            }
+          }.width('100%')
+        }.width('100%').height(40).padding({ left: 12, right: 12 }).borderRadius(14)
+          .backgroundColor(Color.Transparent).enabled(!this.busy)
+          .accessibilityText('选择' + name).onClick(() => this.chooseOutput(name))
+      }, (name: string) => name)
       if (this.pickerError.length > 0) {
-        Text(this.pickerError).fontSize(Type.label).fontColor(Palette.danger()).width('100%')
+        Text(this.pickerError).fontSize(Type.caption).fontColor(Palette.danger())
       }
-      Scroll() {
-        Column() {
-          RowItem({ title: '关闭翻译目标', value: this.draftTarget === '' ? '已选择' : '',
-            onTap: () => { if (!this.busy) this.draftTarget = ''; } })
-          ForEach(this.pickerLanguages(), (language: TranslationLanguage) => {
-            RowItem({ title: language.nativeName, value: this.draftTarget === language.nativeName ? '已选择' : '',
-              onTap: () => { if (!this.busy) this.draftTarget = language.nativeName; } })
-          }, (language: TranslationLanguage) => language.code)
-        }.width('100%')
-      }.width('100%').layoutWeight(1)
-      Row({ space: Space.sm }) {
-        TonalButton({ label: '取消', usable: !this.busy, onTap: () => this.cancelPicker() })
-        PrimaryButton({ label: this.busy ? '保存中…' : '保存', usable: !this.busy && this.validDraft(),
-          onTap: () => this.saveTarget() })
-      }.width('100%').justifyContent(FlexAlign.End)
-    }.width('100%').height('100%').padding(Space.md)
+    }.width('100%').padding(6)
+  }
+
+  @Builder
+  languagePicker() {
+    Column({ space: 16 }) {
+      Row().width(36).height(4).backgroundColor(Palette.line()).borderRadius(2)
+      Row() {
+        Button({ type: ButtonType.Circle }) {
+          Image($r('app.media.market_close')).width(18).height(18)
+        }.width(44).height(44).backgroundColor(Palette.cardAlt()).accessibilityText('关闭')
+          .enabled(!this.busy).onClick(() => this.cancelPicker())
+        Text('添加目标语言').fontSize(Type.body).fontWeight(FontWeight.Bold).fontColor(Palette.text1())
+          .layoutWeight(1).textAlign(TextAlign.Center)
+        Row().width(44).height(44)
+      }.width('100%')
+      Grid() {
+        ForEach(this.config.catalog, (language: TranslationLanguage) => {
+          GridItem() {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 8 }) {
+                Text(language.nativeName).fontSize(Type.languageTile).fontWeight(FontWeight.Medium)
+                  .fontColor(this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Palette.text1())
+                  .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                Row() {
+                  if (this.targets.indexOf(language.nativeName) >= 0) {
+                    SymbolGlyph(symbolOf('check')).fontSize(Type.caption).fontColor([Color.White])
+                  }
+                }.width(22).height(22).borderRadius(11).justifyContent(FlexAlign.Center)
+                  .backgroundColor(this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Color.Transparent)
+                  .border({ width: 1, color: this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Palette.line() })
+              }.width('100%')
+            }.width('100%').height(54).padding({ left: 12, right: 12 }).borderRadius(16)
+              .backgroundColor(this.targets.indexOf(language.nativeName) >= 0 ? Palette.accentSoft() : Palette.cardAlt())
+              .border({ width: 1, color: this.targets.indexOf(language.nativeName) >= 0 ? Palette.accent() : Palette.line() })
+              .attributeModifier(new CardPressModifier(1, false, 0.95, 0.95)).stateEffect(false)
+              .enabled(!this.busy).accessibilityText(language.nativeName + (this.targets.indexOf(language.nativeName) >= 0 ? '，已勾选' : '，未勾选'))
+              .onClick(() => this.toggleLanguage(language.nativeName))
+          }
+        }, (language: TranslationLanguage) => language.code)
+      }.columnsTemplate('1fr 1fr').columnsGap(10).rowsGap(10)
+        .height(Math.min(Math.ceil(this.config.catalog.length / 2) * 64, 400)).width('100%')
+      if (this.pickerError.length > 0) {
+        Text(this.pickerError).fontSize(Type.caption).fontColor(Palette.danger()).width('100%')
+      }
+    }.width('100%').padding(16)
   }
 }
 

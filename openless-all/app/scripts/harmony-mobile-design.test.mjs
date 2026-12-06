@@ -197,7 +197,9 @@ test('market install refreshes confirmed local badges without reloading the mark
   assert.match(success, /await this\.reload\(\)/);
   assert.doesNotMatch(success, /reloadMarket|marketQuery\s*=|marketPacks\s*=/);
   assert.match(source, /MarketSearchBar\(\{ value: this\.marketQuery/, 'market pins the native expandable search bar below its scrolling list');
-  assert.match(read('pages/HistoryPage.ets'), /this\.listPane\(\)\s*Column\(\) \{\s*this\.historySearch\(\)/);
+  const history = read('pages/HistoryPage.ets');
+  assert.match(history, /this\.listPane\(\)\s*Column\(\)/);
+  assert.match(history, /else \{ this\.historySearch\(\) \}/, 'search stays pinned below the list except during selection');
 });
 
 test('flat dark App and IME palettes have no blue canvas or raised keyboard shadow', () => {

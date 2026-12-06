@@ -1,51 +1,81 @@
-import { cardShadow, Leading, Palette, Space, Type } from '../../common/Theme';
-import { activateOnKey, CardPressModifier } from '../Kit';
-import { symbolOf } from '../Icons';
+import { cardShadow, Palette } from '../../common/Theme';
+import { activateOnKey, CardPressModifier, stopButtonKeyBubbling } from '../Kit';
 
-/** Stable-ID native list card; timestamp is time-only under the date group. */
+/** mobile-ui-wireframe renderNav2HistoryCardHTML: metadata and right-aligned
+ * copy/delete ABOVE the transcript, with no navigation chevron or audio footer. */
 @Component
 export struct HistoryPreviewCard {
   @Prop timestamp: string = '';
   @Prop duration: string = '';
   @Prop text: string = '';
   @Prop status: string = '';
+  @Prop styleName: string = '';
   @Prop appName: string = '';
   @Prop hasAudio: boolean = false;
   @Prop failed: boolean = false;
   @Prop selected: boolean = false;
+  @Prop selecting: boolean = false;
+  @Prop usable: boolean = true;
   onSelect: () => void = () => {};
+  onCopy: () => void = () => {};
+  onDelete: () => void = () => {};
+  onLongPress: () => void = () => {};
+
+  @Builder
+  contextMenu() {
+    Menu() {
+      MenuItem({ content: '复制记录' }).enabled(this.usable).onClick(() => this.onCopy())
+      MenuItem({ content: '选择记录' }).enabled(this.usable).onClick(() => this.onLongPress())
+      MenuItem({ content: '删除记录' }).enabled(this.usable).contentFontColor(Palette.danger()).onClick(() => this.onDelete())
+    }
+  }
 
   build() {
-    Column({ space: Space.sm }) {
-      Row({ space: Space.xs }) {
-        Text(this.timestamp).fontSize(Type.caption).fontColor(Palette.text2()).fontFeature('"tnum" 1')
-        if (this.appName.length > 0) {
-          Text(this.appName).fontSize(Type.caption).fontColor(Palette.text3()).layoutWeight(1)
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        } else {
-          Blank()
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        if (this.selecting) {
+          Text(this.selected ? '✓' : '○').fontSize(18).fontColor(Palette.accent())
         }
-        SymbolGlyph(symbolOf('chevron')).fontSize(14).fontColor([Palette.text3()])
-      }.width('100%')
-      Text(this.text.length > 0 ? this.text : '尚未生成文字，查看录音与详情')
-        .fontSize(Type.body).lineHeight(Leading.body + 4).fontColor(Palette.text1())
-        .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%').textAlign(TextAlign.Start)
-      Row({ space: Space.xs }) {
-        Text(this.status).fontSize(Type.caption2).fontColor(this.failed ? Palette.danger() : Palette.text3())
-          .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (this.hasAudio) {
-          SymbolGlyph(symbolOf('mic')).fontSize(12).fontColor([Palette.text3()])
+        Text(this.timestamp).fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(Palette.text2()).fontFeature('"tnum" 1')
+        if (this.styleName.length > 0) {
+          Text(this.styleName).fontSize(11).fontWeight(FontWeight.Medium).fontColor(Palette.accent())
+            .padding({ left: 8, right: 8, top: 2, bottom: 2 }).borderRadius(999)
+            .backgroundColor(Palette.accentSoft()).maxLines(1).constraintSize({ maxWidth: '30%' })
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         if (this.duration.length > 0) {
-          Text(this.duration).fontSize(Type.caption2).fontColor(Palette.text3()).fontFeature('"tnum" 1')
+          Text(this.duration).fontSize(11.5).fontWeight(FontWeight.Medium).fontColor(Palette.text2()).fontFeature('"tnum" 1')
+            .padding({ left: 7, right: 7, top: 2, bottom: 2 }).borderRadius(999).backgroundColor(Palette.cardAlt())
+        }
+        Blank()
+        if (!this.selecting) {
+          Button({ type: ButtonType.Circle }) {
+            Image($r('app.media.history_copy')).width(14).height(14).fillColor(Palette.text2())
+          }.width(30).height(30).backgroundColor(Palette.cardAlt()).stateEffect(false)
+            .attributeModifier(new CardPressModifier(1, false, 0.88, 0.88))
+            .enabled(this.usable).accessibilityText('复制记录').onKeyEvent(stopButtonKeyBubbling)
+            .onClick(() => this.onCopy())
+          Button({ type: ButtonType.Circle }) {
+            Image($r('app.media.history_delete')).width(14).height(14).fillColor(Palette.danger())
+          }.width(30).height(30).backgroundColor(Palette.cardAlt()).stateEffect(false)
+            .attributeModifier(new CardPressModifier(1, false, 0.88, 0.88))
+            .enabled(this.usable).accessibilityText('删除记录').onKeyEvent(stopButtonKeyBubbling)
+            .onClick(() => this.onDelete())
         }
       }.width('100%')
-    }.width('100%').padding(Space.md).alignItems(HorizontalAlign.Start)
+      Text(this.text.length > 0 ? this.text : '尚未生成文字，查看录音与详情')
+        .fontSize(16).lineHeight(24).fontColor(Palette.text1())
+        .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%').textAlign(TextAlign.Start)
+      if (this.failed) {
+        Text(this.status).fontSize(12).fontColor(Palette.danger()).maxLines(2)
+      }
+    }.width('100%').padding({ left: 16, right: 16, top: 14, bottom: 14 }).alignItems(HorizontalAlign.Start)
       .backgroundColor(this.selected ? Palette.accentSoft() : Palette.card()).borderRadius(22)
       .shadow(cardShadow()).border({ width: 0.5, color: this.selected ? Palette.accent() : Palette.line() })
-      .attributeModifier(new CardPressModifier()).hoverEffect(HoverEffect.Highlight).focusable(true)
+      .attributeModifier(new CardPressModifier(1, false, 0.98, 0.98)).focusable(true)
       .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onSelect()))
-      .onClick(() => this.onSelect()).accessibilityGroup(true)
-      .accessibilityText(this.timestamp + '，' + this.text + '，' + this.status)
+      .onClick(() => this.onSelect())
+      .bindContextMenu(this.contextMenu, ResponseType.LongPress)
+      .accessibilityText(this.timestamp + '，' + this.styleName + '，' + this.duration + '，' + this.text)
   }
 }

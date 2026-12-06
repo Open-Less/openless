@@ -26,10 +26,37 @@ function harness() {
     },
   };
   const exports = {};
-  vm.runInNewContext(compiled, { exports, Api });
+  let targets = ['English', '日本語', '한국어', 'Français'];
+  const TranslationTargets = {
+    load: async () => targets.slice(),
+    save: async (_, next) => { targets = Array.from(next); },
+  };
+  vm.runInNewContext(compiled, { exports, Api, TranslationTargets });
   const page = new exports.TranslationPage(); page.viewActive = true;
+  page.getUIContext = () => ({ getHostContext: () => ({}), getFocusController: () => ({ clearFocus() {} }) });
   return { page, state, Api };
 }
+
+test('local shortlist persists, intersects the real catalog and always includes the Core default', async () => {
+  const text = readFileSync(new URL('../../harmony/entry/src/main/ets/common/TranslationTargets.ets', import.meta.url), 'utf8')
+    .replace(/^import[^\n]*\n/gm, '');
+  const code = ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+  const stored = new Map(); let flushes = 0;
+  const store = { get: async (key, fallback) => stored.get(key) ?? fallback,
+    put: async (key, value) => stored.set(key, value), flush: async () => { flushes++; } };
+  const exports = {};
+  vm.runInNewContext(code, { exports, preferences: { getPreferences: async () => store } });
+  const targets = exports.TranslationTargets;
+  const config = { catalog, targetLanguage: 'Nederlands' };
+  const first = await targets.load({}, config);
+  assert.equal(first[0], 'Nederlands'); assert.ok(first.includes('English'));
+  await targets.save({}, ['日本語', '日本語', 'made-up']);
+  assert.equal(flushes, 1);
+  const restored = await targets.load({}, config);
+  assert.deepEqual(Array.from(restored), ['Nederlands', '日本語']);
+  await targets.save({}, []);
+  assert.deepEqual(Array.from(await targets.load({}, { catalog, targetLanguage: '' })), [], 'empty is not first use');
+});
 
 test('edit immediately enters editing without opening any menu or changing persisted target', async () => {
   const { page, state } = harness(); await page.reload();
@@ -37,25 +64,32 @@ test('edit immediately enters editing without opening any menu or changing persi
   page.toggleEditing(); assert.equal(page.editing, false); assert.equal(state.writes.length, 0);
 });
 
-test('default/add target picker stages selection, cancel and same-value save never mutate', async () => {
+test('dismissing the add sheet and selecting the current default never write Core', async () => {
   const { page, state } = harness(); await page.reload();
   page.openPicker(); page.draftTarget = '日本語'; page.cancelPicker();
   assert.equal(page.targetName(), 'English'); assert.equal(state.writes.length, 0);
   page.openPicker(); await page.saveTarget(); assert.equal(state.writes.length, 0);
-  assert.equal(page.pickerOpen, false);
+  assert.equal(page.pickerOpen, true, 'multi-select sheet stays mounted');
 });
 
-test('one canonical target, extended catalog, explicit save, revision advance and reload persistence', async () => {
+test('shortlist toggles persist immediately; only default changes use Core CAS', async () => {
   const { page, state } = harness(); await page.reload();
   assert.ok(page.config.catalog.length > 4);
-  page.openPicker(); page.pickerQuery = 'nl';
-  assert.ok(page.pickerLanguages().some((language) => language.nativeName === 'Nederlands'));
+  page.openPicker(); await page.toggleLanguage('Nederlands');
+  assert.equal(state.writes.length, 0, 'adding a non-default is only a local shortlist write');
+  assert.equal(page.pickerOpen, true);
+  assert.ok(page.targets.includes('Nederlands'));
   page.draftTarget = 'Nederlands'; await page.saveTarget();
   assert.deepEqual(state.writes, [['Nederlands', 7]]);
-  assert.equal(page.config.revision, 8); assert.equal(page.pickerOpen, false);
-  assert.deepEqual(Array.from(page.visibleLanguages()), ['Nederlands']);
-  await page.reload(); assert.equal(page.targetName(), 'Nederlands');
-  page.openPicker(true); assert.equal(state.target, 'Nederlands'); await page.saveTarget();
+  assert.equal(page.config.revision, 8);
+  page.query = 'nl'; assert.deepEqual(Array.from(page.visibleLanguages()), ['Nederlands']);
+  page.query = ''; await page.reload(); assert.equal(page.targetName(), 'Nederlands');
+  await page.toggleLanguage('Nederlands');
+  assert.equal(state.target, 'English', 'removing the default selects the first retained target');
+  assert.ok(!page.targets.includes('Nederlands'));
+  page.targets = ['English']; await page.toggleLanguage('English');
+  assert.match(page.pickerError, /至少保留/); assert.equal(state.target, 'English');
+  await page.toggleLanguage('English', true);
   assert.equal(state.target, ''); assert.equal(page.visibleLanguages().length, 0);
 });
 
@@ -68,6 +102,16 @@ test('unsupported draft and read-only config cannot write; failed save keeps she
   assert.equal(page.targetName(), 'English');
   page.cancelPicker(); page.config.writable = false; page.openPicker(); page.toggleEditing();
   assert.equal(page.pickerOpen, false); assert.equal(page.editing, false);
+});
+
+test('failed default removal never publishes the local shortlist', async () => {
+  const { page, state } = harness(); await page.reload(); page.openPicker(); state.fail = true;
+  const before = Array.from(page.targets);
+  await page.toggleLanguage('English');
+  assert.deepEqual(Array.from(page.targets), before); assert.equal(page.targetName(), 'English');
+  assert.match(page.pickerError, /storage failure/); assert.equal(page.pickerOpen, true);
+  const writes = state.writes.length;
+  await page.toggleLanguage('unsupported'); assert.equal(state.writes.length, writes);
 });
 
 test('stale revision reloads actual target and never silently retries/overwrites another page', async () => {

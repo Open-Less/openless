@@ -368,10 +368,12 @@ function compile(source, globals = {}) {
   const { TranslationPage } = compile(controller, {
     Api,
     Labels,
+    TranslationTargets: { load: async () => ['English', '日本語'], save: async () => {} },
     notify() {},
     Layout: { LG: 'lg', XL: 'xl' },
   });
   const page = new TranslationPage();
+  page.getUIContext = () => ({ getHostContext: () => ({}), getFocusController: () => ({ clearFocus() {} }) });
   page.viewActive = true;
   await page.reload();
   assert.equal(page.translationOn(), true);
@@ -381,7 +383,7 @@ function compile(source, globals = {}) {
   assert.deepEqual(writes.at(-1), ['日本語', 7]);
   assert.equal(page.targetName(), '日本語');
   assert.equal(prefs.defaultMode, 'light', 'target changes never modify polish mode');
-  page.openPicker(true); await page.saveTarget();
+  page.cancelPicker(); page.openPicker(true); await page.saveTarget();
   assert.deepEqual(writes.at(-1), ['', 8]);
   assert.equal(page.translationOn(), false);
   assert.equal(Labels.polishMode('light'), '轻度润色');

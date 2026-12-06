@@ -72,7 +72,10 @@ test('translation page follows mobile target-language list, output config and bo
   assert.match(page, /Text\('默认输出语言'\)/);
   assert.match(page, /ForEach\(this\.visibleLanguages\(\)/);
   assert.match(page, /symbolOf\('check'\)/);
-  assert.match(page, /title: '翻译模型'/);
+  assert.match(page, /Text\('翻译模型'\)/);
+  assert.match(page, /Text\(this\.modelStatus\)\.fontSize\(Type\.body\)/);
+  assert.match(page, /onClick\(\(\) => Nav\.go\(Nav\.CREDENTIALS\)\)/);
+  assert.doesNotMatch(page, /文字处理渠道|配置文字模型|未验证模型的目标语言支持/);
   assert.doesNotMatch(page, /当前翻译配置|启用翻译目标/);
   assert.match(page, /Image\(\$r\('app.media.style_edit'\)\)/);
   assert.doesNotMatch(page, /symbolOf\([^\n]*'edit'/, 'edit must not fall back to the circle glyph');

@@ -313,6 +313,64 @@ for (const action of ['select', 'leave']) {
   assert.doesNotMatch(source, /bindSheet\(\$\$this\.deleteOpen/, 'deletion uses native custom confirmation, not a second sheet');
 }
 
+// Acceptance regressions: exact metadata, immediate search, copy and fixed-ID selection.
+{
+  const { formatDuration } = load(methods + '\nexport const formatDuration = durationText;', {});
+  assert.equal(formatDuration(18000), '18秒');
+  assert.equal(formatDuration(65000), '1分5秒');
+  assert.equal(formatDuration(0), '0秒');
+  assert.equal(formatDuration(null), '', 'missing duration must never invent a recording length');
+  assert.equal(formatDuration(NaN), '');
+}
+{
+  const h = history();
+  h.page.styles = [{ id: 'polish', name: '口语精简' }];
+  h.page.entries = [{ ...A, createdAt: '2026-06-04T10:15:00Z', stylePackId: 'polish', durationMs: 18000 },
+    { ...B, createdAt: '2026-06-03T09:00:00Z' }];
+  assert.equal(h.page.styleName(h.page.entries[0]), '口语精简');
+  h.page.onQuery('口语精简');
+  assert.deepEqual(Array.from(h.page.filteredEntries(), e => e.id), ['A'], 'style names filter synchronously');
+  h.page.onQuery('b raw');
+  assert.deepEqual(Array.from(h.page.filteredEntries(), e => e.id), ['B'], 'retained original text is searchable');
+  let focusCleared = false;
+  h.page.getUIContext = () => ({ getFocusController: () => ({ clearFocus: () => { focusCleared = true; } }) });
+  h.page.searchExpanded = true; h.page.closeSearch();
+  assert.equal(h.page.query, ''); assert.equal(h.page.appliedQuery, '');
+  assert.equal(h.page.searchExpanded, false); assert.equal(focusCleared, true);
+  const copied = [];
+  h.Api.copyText = async text => copied.push(text);
+  await h.page.copy(h.page.displayText(A), '已复制文本');
+  assert.deepEqual(copied, ['A final']);
+  assert.ok(h.notices.includes('已复制文本'));
+  h.Api.copyText = async () => { throw new Error('clipboard denied'); };
+  await h.page.copy('B final', '已复制文本');
+  assert.match(h.notices.at(-1), /复制失败.*clipboard denied/);
+}
+{
+  const h = history(); h.page.reduceMotion = true;
+  h.page.selecting = true; h.page.selectedIds = ['A', 'B'];
+  h.page.requestSelectedDelete(); h.page.dismissConfirm(); await h.page.confirmDelete();
+  assert.equal(h.deleted.length, 0, 'batch cancellation is not destructive');
+  h.page.requestSelectedDelete();
+  h.page.selectedIds = ['B'];
+  const pending = h.page.confirmDelete(); await tick();
+  assert.equal(h.deleted[0].id, 'A', 'confirmation snapshots the IDs, not the live selection');
+  h.deleted[0].resolve(); await tick();
+  assert.equal(h.deleted[1].id, 'B');
+  h.deleted[1].reject(new Error('B failed')); await pending;
+  assert.deepEqual(Array.from(h.page.entries, e => e.id), ['B'], 'only Core-confirmed successes disappear');
+  assert.match(h.page.error, /B failed/);
+}
+{
+  const card = ets('components/history/HistoryPreviewCard.ets');
+  assert.ok(card.indexOf('Text(this.timestamp)') < card.indexOf('Text(this.duration)'));
+  assert.ok(card.indexOf('Text(this.duration)') < card.indexOf('history_copy'));
+  assert.ok(card.indexOf('history_delete') < card.indexOf('Text(this.text'));
+  assert.match(card, /onKeyEvent\(stopButtonKeyBubbling\)/);
+  assert.match(card, /bindContextMenu\(this.contextMenu, ResponseType.LongPress\)/);
+  assert.doesNotMatch(card, /symbolOf\('chevron'\)/);
+}
+
 const playback = ets('common/AudioPlayback.ets');
 function playerHarness() {
   const create = [],
