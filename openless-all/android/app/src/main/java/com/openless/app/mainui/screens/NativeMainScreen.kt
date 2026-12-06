@@ -92,6 +92,8 @@ class NativeMainScreen(
         largeTitle?.visibility = if (installedDetail) View.GONE else View.VISIBLE
         compactTitle.text = if (installedDetail) styleLibraryView?.title else if (isSelectingVocabulary) t("选择词条", "Select phrases") else route?.let { settingsTitle(it.page) } ?: title()
         if (destination == MainDestination.VOCABULARY) largeTitle?.text = compactTitle.text
+        compactTitle.importantForAccessibility = if (route?.page == Page.CHANNELS) View.IMPORTANT_FOR_ACCESSIBILITY_YES else View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        if (android.os.Build.VERSION.SDK_INT >= 28) compactTitle.isAccessibilityHeading = route?.page == Page.CHANNELS
         compactTitle.gravity = if (destination == MainDestination.OVERVIEW) android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL else android.view.Gravity.CENTER
         navigationBar.addView(compactTitle, android.widget.FrameLayout.LayoutParams(-1, -1).apply {
             marginStart = activity.dp(if (destination == MainDestination.OVERVIEW) 16 else 64)
@@ -183,7 +185,7 @@ class NativeMainScreen(
         }
         fun progress() {
             val p = (scroll.scrollY / activity.dp(36f)).coerceIn(0f, 1f)
-            compactTitle.alpha = if (destination == MainDestination.OVERVIEW || hasInstalledStyleDetail) 1f else if (destination == MainDestination.SETTINGS && settingsRoute == null && settingsHomeState.searchOpen) 0f else p
+            compactTitle.alpha = if (destination == MainDestination.OVERVIEW || hasInstalledStyleDetail || settingsRoute?.page == Page.CHANNELS) 1f else if (destination == MainDestination.SETTINGS && settingsRoute == null && settingsHomeState.searchOpen) 0f else p
             largeTitle?.alpha = 1f - p
             val topColor = if (destination == MainDestination.VOCABULARY) (theme.canvas and 0x00ffffff) or ((p * 255).toInt() shl 24) else theme.canvas
             navigationBar.background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
@@ -225,7 +227,7 @@ class NativeMainScreen(
     }
     var historyItemsShown: Int = 0
         private set
-    val hasModal: Boolean get() = translationView?.hasModal == true || dialog != null || styleLibraryView?.hasModal == true || vocabularyView?.hasModal == true || accountView?.hasModal == true || channelForm?.hasModal == true || localModelsView?.hasModal == true || shizukuView?.hasModal == true
+    val hasModal: Boolean get() = speechView?.hasModal == true || translationView?.hasModal == true || dialog != null || styleLibraryView?.hasModal == true || vocabularyView?.hasModal == true || accountView?.hasModal == true || channelForm?.hasModal == true || localModelsView?.hasModal == true || shizukuView?.hasModal == true
     val isBusy: Boolean get() = translationView?.busy == true || mutationBusy || marketView?.busy == true || styleLibraryView?.busy == true || vocabularyView?.busy == true || accountView?.busy == true || channelForm?.busy == true || localModelsView?.busy == true || shizukuView?.busy == true || speechView?.busy == true
     val hasLiveRecording: Boolean get() = recordingCard?.hasLiveRecording == true
     fun bindRecordingPermission(granted: Boolean, pending: Boolean = false, message: String = "") {
@@ -361,7 +363,7 @@ class NativeMainScreen(
         translationView?.close(); translationView = null
         marketView?.close(); marketView = null
         val route = settingsRoute
-        largeTitle = if (destination == MainDestination.OVERVIEW) null else MainUiViews.heading(activity, route?.let { settingsTitle(it.page) } ?: title(), theme).also {
+        largeTitle = if (destination == MainDestination.OVERVIEW || route?.page == Page.CHANNELS) null else MainUiViews.heading(activity, route?.let { settingsTitle(it.page) } ?: title(), theme).also {
             if (destination == MainDestination.VOCABULARY) it.setPadding(0, 0, activity.dp(132), 0)
             content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(if (destination == MainDestination.VOCABULARY) 12 else if (isTranslation) 14 else 20) })
         }
@@ -701,6 +703,7 @@ class NativeMainScreen(
         if (disposed) return
         advancedView?.refreshPlatformStatus()
         inputView?.refreshPlatformStatus()
+        speechView?.refreshPlatformStatus()
         shizukuView?.refreshPlatformStatus()
         overlayStatus?.bindValue(when {
             !android.provider.Settings.canDrawOverlays(activity) -> t("需要在系统设置允许显示在其他应用上层", "Allow display over other apps in system settings")
@@ -798,7 +801,7 @@ class NativeMainScreen(
     private fun settingsTitle(page: Page): String = when (page) {
         Page.APPEARANCE -> t("界面外观", "Appearance")
         Page.PRIVACY -> t("历史与隐私", "History and privacy")
-        Page.CHANNELS -> t("语音与大模型", "Speech and language models")
+        Page.CHANNELS -> t("语音设置", "Speech settings")
         Page.INPUT -> t("输入法与悬浮球", "Keyboard and floating overlay")
         Page.ACCOUNT -> t("账户与云同步", "Account and cloud sync")
         Page.DIAGNOSTICS -> t("高级设置", "Advanced settings")

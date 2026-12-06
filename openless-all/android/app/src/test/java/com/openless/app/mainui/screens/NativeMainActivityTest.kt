@@ -78,6 +78,9 @@ class UiFixtureGateway : NativeUiGateway {
     var modelBytes = 0L
     var modelInstalled = false
     var localActive = false
+    var failModelRead = false
+    var failModelActivationAck = false
+    var channelEnabled = true
     var translationWritable = true
     var marketInstalled = false
     var failStyleList = false
@@ -169,17 +172,17 @@ class UiFixtureGateway : NativeUiGateway {
             "get_native_omni_status" -> JSONObject().put("activeOmniProvider", activeOmni)
             "set_native_omni_provider" -> { activeOmni = args.getString("id"); JSONObject().put("activeOmniProvider", activeOmni) }
             "list_provider_models" -> JSONObject().put("models", JSONArray(listOf("remote-audio")))
-            "get_native_local_models" -> JSONObject()
+            "get_native_local_models" -> { if (failModelRead) error("fixture model status unavailable"); JSONObject()
                 .put("models", JSONArray().put(JSONObject().put("target", JSONObject().put("runtime", "sherpa_onnx").put("modelId", "sense-voice-small-zh"))
                     .put("displayName", "SenseVoice").put("family", "sense_voice").put("installed", modelInstalled).put("downloadedBytes", modelBytes)))
                 .put("activeModel", if (localActive) "sense-voice-small-zh" else JSONObject.NULL)
                 .put("fallbackModel", "sense-voice-small-zh").put("fallbackEnabled", preferences.optBoolean("localAsrFallbackEnabled"))
                 .put("download", modelPhase?.let { JSONObject().put("modelId", "sense-voice-small-zh").put("phase", it)
-                    .put("bytesDownloaded", modelBytes).put("bytesTotal", 4L * 1024 * 1024) } ?: JSONObject.NULL)
+                    .put("bytesDownloaded", modelBytes).put("bytesTotal", 4L * 1024 * 1024) } ?: JSONObject.NULL) }
             "start_native_model_download" -> { modelPhase = "downloading"; JSONObject.NULL }
             "cancel_native_model_download" -> { modelPhase = "cancelled"; JSONObject.NULL }
             "cleanup_native_model" -> { modelPhase = null; modelBytes = 0; JSONObject.NULL }
-            "activate_native_model" -> { check(modelInstalled); localActive = true; JSONObject() }
+            "activate_native_model" -> { check(modelInstalled); localActive = true; if (failModelActivationAck) error("fixture activation acknowledgement lost"); JSONObject() }
             "disable_native_model" -> { localActive = false; JSONObject.NULL }
             "delete_native_model" -> { check(!localActive); modelInstalled = false; modelBytes = 0; modelPhase = null; JSONObject.NULL }
             "get_native_channel_fields" -> JSONObject().put("endpoint", "https://fixture.example/v1").put("model", "fixture-model")
@@ -187,7 +190,9 @@ class UiFixtureGateway : NativeUiGateway {
             "create_channel" -> "new-fixture-channel"
             "set_credential" -> { mutationArguments.add(args); JSONObject() }
             "rename_channel", "set_channel_enabled", "reorder_channels", "delete_channel" -> {
-                mutationArguments.add(args); JSONObject.NULL
+                mutationArguments.add(args)
+                if (command == "reorder_channels" && args.getString("kind") == "asr") localActive = false
+                JSONObject.NULL
             }
             "get_native_account_status" -> JSONObject().put("signedIn",true).put("login","fixture-user")
             "cloud_sync_e2ee_status" -> JSONObject().put("authState", "signed_in").put("syncState", "unlock_required")
@@ -226,7 +231,7 @@ class UiFixtureGateway : NativeUiGateway {
             "list_local_models" -> legacyModels
             "get_host_port_status" -> JSONObject().put("schemaVersion", 1).put("readyForDistribution", false).put("recorder", "fixture-recorder").put("textInsertion", "fixture-insertion").put("overlayControl", "not-implemented")
             "get_settings" -> JSONObject().put("themeMode", "system").put("historyRetentionDays", 30).put("recordAudioForDebug", false)
-            "list_channels" -> JSONArray().put(JSONObject().put("id", "channel1").put("name", "Added channel").put("providerType", "openai").put("enabled", true))
+            "list_channels" -> JSONArray().put(JSONObject().put("id", "channel1").put("name", "Added channel").put("providerType", "openai").put("enabled", channelEnabled))
             "add_vocab", "update_vocab", "update_native_vocabulary_entry", "remove_vocab", "set_vocab_enabled" -> {
                 mutationArguments.add(args)
                 duringMutation?.invoke()
@@ -556,7 +561,7 @@ class NativeMainActivityTest {
         host.settingsSupported = true
         val activity = start("settings")
         val groups = all(root(activity)).filterIsInstance<MainSettingsGroup>()
-        assertEquals(listOf("Account", "Voice and input", "General", "Help and about", "Advanced"),
+        assertEquals(listOf("Account", "Input and speech", "General", "Help and about", "Advanced"),
             groups.map { (it.getChildAt(0) as TextView).text.toString() })
         assertFalse(texts(root(activity)).contains("fixture-provider"))
         assertFalse(host.commands.contains("get_credentials"))
@@ -623,7 +628,7 @@ class NativeMainActivityTest {
     @Test fun settingsChannelEditorReadsOnlyPublicValuesTestsSavedChannelAndPersistsExplicitEdits() {
         host.settingsSupported = true; host.batchAPorts = true
         val activity = start("settings")
-        tapSettingsRow(activity, "Speech and language models")
+        tapSettingsRow(activity, "Speech settings")
         tapSettingsRow(activity, "Added channel")
         val form = all(root(activity)).filterIsInstance<NativeChannelEditorView>().single()
         val editors = all(form).filterIsInstance<EditText>()
@@ -663,7 +668,7 @@ class NativeMainActivityTest {
     @Test fun providerRejectsEmptyModelAndInvalidEndpointWithoutSendingAnyWrites() {
         host.settingsSupported = true; host.batchAPorts = true
         val activity = start("settings")
-        tapSettingsRow(activity, "Speech and language models")
+        tapSettingsRow(activity, "Speech settings")
         tapSettingsRow(activity, "Added channel")
         val form = all(root(activity)).filterIsInstance<NativeChannelEditorView>().single()
         val fields = all(form).filterIsInstance<EditText>()
@@ -1128,7 +1133,7 @@ class NativeMainActivityTest {
         assertTrue(texts(root(activity)).contains("Speech configuration"))
         assertEquals(View.GONE, dock(activity).visibility)
         activity.onBackPressedDispatcher.onBackPressed();settle()
-        tapSettingsRow(activity,"Speech and language models")
+        tapSettingsRow(activity,"Speech settings")
         tapSettingsRow(activity,"Manage Sherpa models")
         assertTrue(texts(root(activity)).any{it.contains("1.0 KiB")})
         assertTrue(texts(root(activity)).any{it.contains("1.0 MiB")})
@@ -1204,7 +1209,7 @@ class NativeMainActivityTest {
     @Test fun omniPipelineAndModelSelectionUseRealCommandsWithoutEchoingCredentials() {
         host.settingsSupported = true; host.batchAPorts = true; host.omniModelPorts = true
         val activity = start("settings")
-        tapSettingsRow(activity, "Speech and language models")
+        tapSettingsRow(activity, "Speech settings")
         button(root(activity), "Multimodal audio").performClick(); settle()
         assertEquals("multimodal", host.mutationArguments.single().getJSONObject("edits").getString("/pipelineMode"))
         assertTrue(host.mutationArguments.single().getJSONObject("edits").getBoolean("/multimodalPipelineEnabled"))
@@ -1225,7 +1230,7 @@ class NativeMainActivityTest {
     @Test fun sherpaPagePollsRealProgressAndManagesInstalledModelWithConfirmation() {
         host.settingsSupported = true; host.omniModelPorts = true
         val activity = start("settings")
-        tapSettingsRow(activity, "Speech and language models")
+        tapSettingsRow(activity, "Speech settings")
         tapSettingsRow(activity, "Manage Sherpa models")
         val page = all(root(activity)).filterIsInstance<NativeLocalModelsView>().single()
         button(page, "Download").performClick(); settle()
@@ -1255,7 +1260,7 @@ class NativeMainActivityTest {
         assertTrue(texts(root(activity)).contains("Showing 120 of 120 items"))
         tapDock(activity, "Words"); assertTrue(texts(root(activity)).contains("Existing phrase"))
         tapDock(activity, "Settings")
-        tapSettingsRow(activity, "Speech and language models"); assertTrue(texts(root(activity)).contains("Added channel"))
+        tapSettingsRow(activity, "Speech settings"); assertTrue(texts(root(activity)).contains("Added channel"))
         activity.onBackPressedDispatcher.onBackPressed(); settle()
         tapDock(activity, "Style"); assertTrue(texts(root(activity)).contains("Actual style"))
         assertEquals(listOf("Home", "Words", "My styles", "Settings", "More actions"),
@@ -1545,10 +1550,30 @@ class NativeMainActivityTest {
         assertEquals(View.VISIBLE, dock(activity).visibility)
         assertTrue(host.mutationArguments.isEmpty())
     }
+    @Test fun voiceEntryAndFixedL2HeaderMatchP13WithoutADuplicateLargeTitleOrDock() {
+        host.settingsSupported = true; host.omniModelPorts = true
+        val activity = start("settings")
+        val home = all(root(activity)).filterIsInstance<NativeSettingsHomeView>().single()
+        val input = all(home).filterIsInstance<MainSettingsGroup>().single {
+            (it.getChildAt(0) as TextView).text == "Input and speech"
+        }
+        assertTrue(all(input).filterIsInstance<MainSettingsRow>().first().contentDescription.toString().startsWith("Speech settings,"))
+        tapSettingsRow(activity, "Speech settings")
+        val title = all(root(activity)).filterIsInstance<TextView>().single { it.text == "Speech settings" }
+        assertEquals(17f, title.textSize, 0.01f)
+        assertEquals(1f, title.alpha, 0f)
+        assertEquals(View.GONE, dock(activity).visibility)
+        val screen = ReflectionHelpers.getField<NativeMainScreen>(activity, "screen")
+        screen.scroll.scrollTo(0, 600); settle()
+        assertEquals(1f, title.alpha, 0f)
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
+        assertTrue(all(root(activity)).any { it is NativeSettingsHomeView })
+        assertTrue(host.mutationArguments.isEmpty())
+    }
     @Test fun pipelineSwitchReusesThePageAndControlsAndNeverReloadsChannelLists() {
         host.settingsSupported = true; host.omniModelPorts = true
         val activity = start("settings")
-        tapSettingsRow(activity, "Speech and language models")
+        tapSettingsRow(activity, "Speech settings")
         val view = all(root(activity)).filterIsInstance<NativeSpeechSettingsView>().single()
         val control = all(view).filterIsInstance<com.openless.app.mainui.components.NativeSegmentedControl>().single()
         val channels = host.commands.count { it == "list_channels" }
@@ -1567,7 +1592,7 @@ class NativeMainActivityTest {
         host.settingsSupported = true; host.omniModelPorts = true
         ReflectionHelpers.getField<JSONObject>(host, "preferences").put("pipelineMode", "future-mode")
         val activity = start("settings")
-        tapSettingsRow(activity, "Speech and language models")
+        tapSettingsRow(activity, "Speech settings")
         val view = all(root(activity)).filterIsInstance<NativeSpeechSettingsView>().single()
         val selector = all(view).filterIsInstance<com.openless.app.mainui.components.NativeSegmentedControl>().single()
         assertTrue(all(selector).filterIsInstance<Button>().none { it.isEnabled })
@@ -1577,7 +1602,7 @@ class NativeMainActivityTest {
     @Test fun uncertainPipelineAcknowledgementReadsBackWithoutReplayingOrRebuilding() {
         host.settingsSupported = true; host.omniModelPorts = true
         val activity = start("settings")
-        tapSettingsRow(activity, "Speech and language models")
+        tapSettingsRow(activity, "Speech settings")
         val view = all(root(activity)).filterIsInstance<NativeSpeechSettingsView>().single()
         val selector = all(view).filterIsInstance<com.openless.app.mainui.components.NativeSegmentedControl>().single()
         host.failSettingMutation = true // Backend applies the edit, but its acknowledgement is lost.

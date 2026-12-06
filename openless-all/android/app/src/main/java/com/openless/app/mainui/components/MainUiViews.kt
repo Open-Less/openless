@@ -84,7 +84,8 @@ object MainUiViews {
 
 /** A settings section owns one shared card; asynchronous results append inside that card. */
 class MainSettingsGroup(context: Context, title: CharSequence,
-                        private val theme: MainUiTheme = MainUiTheme.from(context)) : LinearLayout(context) {
+                        private val theme: MainUiTheme = MainUiTheme.from(context),
+                        private val plain: Boolean = false) : LinearLayout(context) {
     val rows = MainUiViews.column(context).apply {
         background = rounded(theme.surface, context.dp(24).toFloat(), theme.outline)
         clipToOutline = true
@@ -106,6 +107,7 @@ class MainSettingsGroup(context: Context, title: CharSequence,
     }
 
     private val dividers = mutableMapOf<View, View>()
+    fun clearRows() { rows.removeAllViews(); dividers.clear() }
     fun addRow(row: MainSettingsRow) = addControl(row)
     fun addControl(control: View) {
         if (rows.childCount > 0) {
@@ -114,7 +116,7 @@ class MainSettingsGroup(context: Context, title: CharSequence,
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             dividers[control] = divider
-            rows.addView(divider, LayoutParams(-1, context.dp(1)).apply { marginStart = context.dp(56); marginEnd = context.dp(16) })
+            rows.addView(divider, LayoutParams(-1, context.dp(if (plain) 0.5f else 1f).toInt().coerceAtLeast(1)).apply { marginStart = context.dp(if (plain) 16 else 56); marginEnd = context.dp(if (plain) 0 else 16) })
         }
         rows.addView(control, LayoutParams(-1, -2))
     }
@@ -135,22 +137,26 @@ class MainSettingsRow(context: Context, title: CharSequence, value: CharSequence
                       subtitle: CharSequence = "", iconRes: Int = android.R.drawable.ic_menu_preferences,
                       theme: MainUiTheme = MainUiTheme.from(context), glyph: SettingsGlyph? = null,
                       glyphColor: Int = theme.accent, featured: Boolean = false,
+                      private val plain: Boolean = false, disclosure: Boolean = true,
+                      valueColor: Int = theme.secondaryText,
                       onClick: (() -> Unit)? = null) : LinearLayout(context) {
-    private val valueView = MainUiViews.text(context, value, 17f, theme.secondaryText)
+    private val valueView = MainUiViews.text(context, value, if (plain) 14f else 17f, valueColor)
+    private val choiceTint = theme.accent
     private val accessibleTitle = title
     private val accessibleSubtitle = subtitle
     private val labels = MainUiViews.column(context)
-    private val titleView = MainUiViews.text(context, title, if (featured) 20f else 17f, theme.text, featured)
+    private val titleView = MainUiViews.text(context, title, if (featured) 20f else if (plain) 16f else 17f, theme.text, featured || plain)
     private val large = context.resources.configuration.fontScale >= 1.3f
-    private val chromeWidth = context.dp((if (featured) 52 + 14 else 30 + 12) + if (onClick != null) 15 + 8 else 0)
+    private val chromeWidth = context.dp((if (plain) 0 else if (featured) 52 + 14 else 30 + 12) + if (onClick != null && disclosure) 15 + 8 else 0)
     private var stackedValue = large
+    private var choice = false
     private fun arrangeValue(value: CharSequence, rowWidth: Int = width) {
         // Use rendered text widths, not character counts: CJK, narrow phones and
         // asynchronous status updates must not consume the title's entire column.
         val available = rowWidth - paddingLeft - paddingRight - chromeWidth
         val required = titleView.paint.measureText(accessibleTitle.toString()) +
             valueView.paint.measureText(value.toString()) + context.dp(12)
-        val stack = large || accessibleSubtitle.isNotEmpty() || (rowWidth > 0 && required > available)
+        val stack = large || (!plain && accessibleSubtitle.isNotEmpty()) || (rowWidth > 0 && required > available)
         if (valueView.parent == null || stack == stackedValue) return
         (valueView.parent as android.view.ViewGroup).removeView(valueView)
         stackedValue = stack
@@ -164,11 +170,22 @@ class MainSettingsRow(context: Context, title: CharSequence, value: CharSequence
             addView(valueView, indexOfChild(labels) + 1, LayoutParams(-2, -2).apply { marginStart = context.dp(12) })
         }
     }
-    fun bindValue(value: CharSequence) {
+    fun bindValue(value: CharSequence, color: Int? = null) {
+        if (color != null) valueView.setTextColor(color)
         valueView.text = value
         arrangeValue(value)
         valueView.visibility = if (value.isEmpty()) GONE else VISIBLE
         contentDescription = listOf(accessibleTitle, value, accessibleSubtitle).filter { it.isNotEmpty() }.joinToString(", ")
+    }
+    fun bindChoice(selected: Boolean) {
+        choice = true
+        isSelected = selected
+        valueView.textSize = 18f
+        bindValue(if (selected) "✓" else "")
+        valueView.setTextColor(choiceTint)
+        contentDescription = listOf(accessibleTitle, accessibleSubtitle,
+            if (selected) { if (java.util.Locale.getDefault().language == "zh") "已选中" else "Selected" } else "")
+            .filter { it.isNotEmpty() }.joinToString(", ")
     }
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         arrangeValue(valueView.text, MeasureSpec.getSize(widthMeasureSpec))
@@ -178,7 +195,7 @@ class MainSettingsRow(context: Context, title: CharSequence, value: CharSequence
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         minimumHeight = context.dp(if (featured) 88 else 52)
-        val padY = context.dp(if (featured) 14 else 8)
+        val padY = context.dp(if (featured) 14 else if (plain) 12 else 8)
         setPadding(context.dp(16), padY, context.dp(16), padY)
         background = ripple(android.graphics.Color.TRANSPARENT, context.dp(24).toFloat(), null, theme.accent)
         val icon = ImageView(context).apply {
@@ -192,7 +209,7 @@ class MainSettingsRow(context: Context, title: CharSequence, value: CharSequence
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         val iconSize = context.dp(if (featured) 52 else 30)
-        addView(icon, LayoutParams(iconSize, iconSize).apply { marginEnd = context.dp(if (featured) 14 else 12) })
+        if (!plain) addView(icon, LayoutParams(iconSize, iconSize).apply { marginEnd = context.dp(if (featured) 14 else 12) })
         labels.addView(titleView)
         if (subtitle.isNotEmpty()) labels.addView(MainUiViews.text(context, subtitle, 13f, theme.secondaryText))
         valueView.visibility = if (value.isEmpty()) GONE else VISIBLE
@@ -202,7 +219,7 @@ class MainSettingsRow(context: Context, title: CharSequence, value: CharSequence
             maxWidth = context.dp(160)
             gravity = Gravity.END
         }, LayoutParams(-2, -2).apply { marginStart = context.dp(12) })
-        if (onClick != null) addView(ImageView(context).apply {
+        if (onClick != null && disclosure) addView(ImageView(context).apply {
             setImageDrawable(SettingsGlyphDrawable(SettingsGlyph.CHEVRON, theme.secondaryText))
         }, LayoutParams(context.dp(15), context.dp(15)).apply { marginStart = context.dp(8) })
         fun decorative(view: View) {
@@ -219,7 +236,8 @@ class MainSettingsRow(context: Context, title: CharSequence, value: CharSequence
         accessibilityDelegate = object : View.AccessibilityDelegate() {
             override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
-                info.className = if (onClick != null) Button::class.java.name else TextView::class.java.name
+                info.className = if (choice) "android.widget.RadioButton" else if (onClick != null) Button::class.java.name else TextView::class.java.name
+                if (choice) { info.isCheckable = true; info.isChecked = host.isSelected }
             }
         }
     }

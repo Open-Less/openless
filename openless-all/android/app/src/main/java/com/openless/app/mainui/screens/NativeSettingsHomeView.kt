@@ -43,9 +43,9 @@ internal class NativeSettingsHomeView(context: Context, private val theme: MainU
         accountRow = link(group("账户", "Account"), Page.ACCOUNT, "账户与云同步", "Account and cloud sync",
             t("GitHub 登录与加密同步状态", "GitHub sign-in and encrypted sync status"), SettingsGlyph.PERSON,
             keywords = "github account sync e2ee 登录 账户 加密 同步", featured = true)
-        val voice = group("语音与输入", "Voice and input")
-        link(voice, Page.CHANNELS, "语音与大模型", "Speech and language models",
-            t("处理方式、语音识别与文字处理", "Pipeline, speech recognition and text processing"), SettingsGlyph.WAVE,
+        val voice = group("输入与语音", "Input and speech")
+        link(voice, Page.CHANNELS, "语音设置", "Speech settings",
+            t("识别引擎、模型与采集权限", "Recognition engine, models and microphone access"), SettingsGlyph.WAVE,
             keywords = "asr llm omni provider api 语音 识别 模型 提供商")
         link(voice, Page.LOCAL_MODELS, "本地语音模型", "Local speech models",
             t("Sherpa · 离线识别与下载管理", "Sherpa · Offline recognition and downloads"), SettingsGlyph.LEAF,

@@ -18,7 +18,7 @@ import android.widget.ScrollView
 
 /** Window/focus/Back are native. Vocabulary uses dedicated lightweight editor/menu/action-sheet layouts. */
 class NativeSheetDialog private constructor(context: Context, private val spec: Builder) : Dialog(context) {
-    enum class Presentation { DEFAULT, WORD_EDITOR, ACTION_SHEET, MENU }
+    enum class Presentation { DEFAULT, WORD_EDITOR, ACTION_SHEET, MENU, SETTINGS_PICKER }
     val presentation get() = spec.presentation
     private val theme = spec.theme
     private val buttons = mutableMapOf<Int, Button>()
@@ -29,15 +29,16 @@ class NativeSheetDialog private constructor(context: Context, private val spec: 
         val compact = presentation == Presentation.WORD_EDITOR
         val menu = presentation == Presentation.MENU
         val actionSheet = presentation == Presentation.ACTION_SHEET
+        val settingsPicker = presentation == Presentation.SETTINGS_PICKER
         val stack = MainUiViews.column(context)
-        val card = MainUiViews.card(context, theme, if (menu) 8 else if (compact || actionSheet) 16 else 20).apply {
+        val card = MainUiViews.card(context, theme, if (menu) 8 else if (compact || actionSheet || settingsPicker) 16 else 20).apply {
             background = rounded(theme.surface, context.dp(if (menu) 26f else 28f))
             clipToOutline = true
             isFocusableInTouchMode = true
         }
         stack.addView(card, LinearLayout.LayoutParams(-1, -2))
         fun copy(text: CharSequence, title: Boolean) {
-            card.addView(MainUiViews.text(context, text, if (title) { if (actionSheet) 13f else 20f } else 15f,
+            card.addView(MainUiViews.text(context, text, if (title) { if (actionSheet) 13f else if (settingsPicker) 17f else 20f } else 15f,
                 if (title && !actionSheet) theme.text else theme.secondaryText, title && !actionSheet).apply {
                 gravity = Gravity.CENTER
                 if (title && android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
@@ -46,7 +47,14 @@ class NativeSheetDialog private constructor(context: Context, private val spec: 
         fun action(role: Int, label: CharSequence, callback: ((DialogInterface, Int) -> Unit)?): Button =
             MainUiViews.action(context, label, theme, !actionSheet && role == DialogInterface.BUTTON_POSITIVE) {
                 if (isShowing) { dismiss(); callback?.invoke(this, role) }
-            }.also { buttons[role] = it }
+            }.also {
+                if (settingsPicker) {
+                    it.stateListAnimator = null; it.elevation = 0f; it.translationZ = 0f
+                    it.background = ripple(if (role == DialogInterface.BUTTON_POSITIVE) theme.accent else theme.canvas,
+                        context.dp(24f), null, theme.text)
+                }
+                buttons[role] = it
+            }
         if (compact) {
             val header = android.widget.FrameLayout(context)
             val title = MainUiViews.text(context, spec.title ?: "", 17f, theme.text, true).apply {
@@ -76,6 +84,13 @@ class NativeSheetDialog private constructor(context: Context, private val spec: 
         spec.options?.let { labels ->
             var selected = spec.selected
             listView = object : ListView(context) {
+                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                    // Settings model names can wrap (and fontScale is not capped). Measure real
+                    // option heights instead of clipping them into count * 52dp.
+                    super.onMeasure(widthMeasureSpec, if (settingsPicker)
+                        View.MeasureSpec.makeMeasureSpec(context.resources.displayMetrics.heightPixels / 3, View.MeasureSpec.AT_MOST)
+                        else heightMeasureSpec)
+                }
                 override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
                     if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN && (canScrollVertically(1) || canScrollVertically(-1)))
                         parent?.requestDisallowInterceptTouchEvent(true)
@@ -88,13 +103,33 @@ class NativeSheetDialog private constructor(context: Context, private val spec: 
                     override fun getCount() = labels.size
                     override fun getItem(position: Int) = labels[position]
                     override fun getItemId(position: Int) = position.toLong()
-                    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
-                        MainUiViews.text(context, if (spec.single) "${if (position == selected) "✓" else "　"}  ${labels[position]}" else labels[position],
+                    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                        if (settingsPicker) return LinearLayout(context).apply {
+                            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                            minimumHeight = context.dp(52)
+                            setPadding(context.dp(16), context.dp(12), context.dp(16), context.dp(12))
+                            val checked = spec.single && selected == position
+                            addView(MainUiViews.text(context, labels[position], 16f, theme.text), LinearLayout.LayoutParams(0, -2, 1f))
+                            addView(android.widget.ImageView(context).apply {
+                                setImageDrawable(SettingsGlyphDrawable(SettingsGlyph.CHECK, theme.accent))
+                                visibility = if (checked) View.VISIBLE else View.INVISIBLE
+                                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                            }, LinearLayout.LayoutParams(context.dp(18), context.dp(18)).apply { marginStart = context.dp(12) })
+                            isSelected = checked; contentDescription = labels[position]
+                            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                                override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                                    super.onInitializeAccessibilityNodeInfo(host, info)
+                                    info.className = "android.widget.RadioButton"; info.isCheckable = true; info.isChecked = checked
+                                }
+                            }
+                        }
+                        return MainUiViews.text(context, if (spec.single) "${if (position == selected) "✓" else "　"}  ${labels[position]}" else labels[position],
                             17f, if (menu && position in spec.destructiveOptions) theme.danger else if (spec.single && selected == position) theme.accent else theme.text).apply {
                             gravity = Gravity.CENTER_VERTICAL; minimumHeight = context.dp(48)
                             setPadding(context.dp(14), context.dp(8), context.dp(14), context.dp(8))
                             isSelected = spec.single && selected == position; contentDescription = labels[position]
                         }
+                    }
                 }
                 setOnItemClickListener { _, _, index, _ ->
                     if (spec.single) {
@@ -104,7 +139,7 @@ class NativeSheetDialog private constructor(context: Context, private val spec: 
                 }
             }
             val maxHeight = (context.resources.displayMetrics.heightPixels / 3).coerceAtLeast(context.dp(96))
-            card.addView(listView, LinearLayout.LayoutParams(-1, (context.dp(52) * labels.size).coerceIn(context.dp(48), maxHeight)))
+            card.addView(listView, LinearLayout.LayoutParams(-1, if (settingsPicker) -2 else (context.dp(52) * labels.size).coerceIn(context.dp(48), maxHeight)))
         }
         spec.body?.let { card.addView(it, LinearLayout.LayoutParams(-1, -2)) }
         if (!compact) for ((role, item) in spec.actions) {
@@ -126,7 +161,7 @@ class NativeSheetDialog private constructor(context: Context, private val spec: 
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setDimAmount(if (menu) 0.12f else 0.42f)
-            setGravity(if (menu) Gravity.TOP or Gravity.END else if (compact || actionSheet || spec.options != null) Gravity.BOTTOM else Gravity.CENTER)
+            setGravity(if (menu) Gravity.TOP or Gravity.END else if (compact || actionSheet || settingsPicker || spec.options != null) Gravity.BOTTOM else Gravity.CENTER)
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                 if (compact) WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE else WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
             setWindowAnimations(0)
@@ -171,6 +206,7 @@ class NativeSheetDialog private constructor(context: Context, private val spec: 
         internal var presentation = Presentation.DEFAULT
         internal var menuAnchor: View? = null
         internal var destructiveOptions = emptySet<Int>()
+        fun asSettingsPicker() = apply { presentation = Presentation.SETTINGS_PICKER }
         fun asWordEditor() = apply { presentation = Presentation.WORD_EDITOR }
         fun asActionSheet() = apply { presentation = Presentation.ACTION_SHEET }
         fun asMenu(anchor: View? = null, destructiveIndices: Set<Int> = emptySet()) = apply {
