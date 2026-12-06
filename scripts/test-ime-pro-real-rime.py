@@ -157,5 +157,33 @@ try:
     assert any(c['text']=='汉语' for c in snapshot['candidates'])
 finally:
     actor.close()
+# Phase seventeen: real native lexicon -> geometry -> actual private Rime decode.
+def points(word):
+    centers = {}
+    for letters, x, y in [('qwertyuiop', .05, .17), ('asdfghjkl', .10, .50), ('zxcvbnm', .20, .83)]:
+        centers.update({char: {'x': x + i * .1, 'y': y} for i, char in enumerate(letters)})
+    return [centers[c] for c in word]
+
+actor = Actor({})
+try:
+    for english, words in [(True, ['hello', 'computer', 'keyboard', 'tomorrow', 'meeting']),
+                           (False, ['nihao', 'jisuanji', 'zhongguo', 'shurufa', 'gongzuo'])]:
+        for word in words:
+            state = actor.refresh('')
+            result = actor.send(command='native_glide_decode', scope=state['scope'], points=points(word), english=english, limit=6)
+            spellings = [c['word'] for e in result if e['event']=='glide_decoded' for c in e['result']['candidates']]
+            assert word in spellings, (word, spellings)
+            if not english:
+                decoded = decode(word)
+                assert any(any('\u3400' <= c <= '\u9fff' for c in label) for label in decoded), (word, decoded)
+    real_predictions = r('predict', '', '计算')['candidates'][:16]
+    assert real_predictions, 'native predict.db must be loaded, not a fixture/fallback'
+    native('state', actor.handle, json.dumps({'editor':'1','document_revision':'2','selection':{'start':2,'end':2},'field':'normal','verified':True,'composing_region':False,'document':'计算'}))
+    state = next(e for e in actor.send(command='refresh_context', document_revision='2', selection={'start':2,'end':2}, composition='', before='计算', after='') if e['event']=='state')
+    result = actor.send(command='predict_next', scope=state['scope'], dictionary=[{'left':'计算','next':text,'weight':1000-i} for i,text in enumerate(real_predictions)], limit=6)
+    actual = [c['text'] for e in result if e['event']=='predicted' for c in e['candidates']]
+    assert actual and actual[0] == real_predictions[0], (actual, real_predictions)
+finally:
+    actor.close()
 r('destroy', exact)
-print('IME pro: real Rime + Core C ABI PASS (4 schemes, strict/fuzzy isolation, penalty, Emoji, dynamic snippet grant, T9 prefix, live script switch)')
+print('IME pro: real Rime + Core C ABI PASS (4 schemes, strict/fuzzy isolation, penalty, Emoji, dynamic snippet grant, T9 prefix, live script switch; phase17 10/10 native glide Top6 templates, 5/5 Chinese decode, actual predict.db -> Core ranking)')

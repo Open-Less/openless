@@ -90,6 +90,27 @@ struct InputMethodPanel {
   @LocalStorageLink('keyWidth') keyWidth: number = 52;
   @LocalStorageLink('keyboardWidth') keyboardWidth: number = 574;
   @LocalStorageLink('showNumberRow') showNumberRow: boolean = true;
+  private deleteX: number = 0;
+  private deleteY: number = 0;
+  private deleteSliding: boolean = false;
+  private deleteRepeated: boolean = false;
+  private deleteSteps: number = -1;
+  private deleteRecall: boolean = false;
+  private deleteTouch(event: TouchEvent): void {
+    if(!this.actorEnabled)return;
+    if(event.type===TouchType.Down&&event.touches.length===1){this.deleteX=event.touches[0].x;this.deleteY=event.touches[0].y;this.deleteSliding=false;this.deleteRepeated=false;this.deleteSteps=-1;this.deleteRecall=false;}
+    if(event.type===TouchType.Move&&event.touches.length===1&&!this.deleteRepeated){
+      const dx=event.touches[0].x-this.deleteX;const dy=event.touches[0].y-this.deleteY;
+      if(!this.deleteSliding&&-dx>38&&Math.abs(dx)>Math.abs(dy)*1.3)this.deleteSliding=true;
+      if(this.deleteSliding){const steps=dy>48?0:Math.max(0,Math.min(128,Math.trunc((-dx-24)/20)));this.deleteRecall=dy>48;if(steps!==this.deleteSteps){this.deleteSteps=steps;inputSession.actorDeleteGesture(steps,false,this.deleteRecall);}}
+    }
+    if((event.type===TouchType.Up||event.type===TouchType.Cancel)&&this.deleteSliding)inputSession.actorDeleteGesture(Math.max(0,this.deleteSteps),true,this.deleteRecall);
+  }
+  private deleteClick(repeat: boolean = false): void {
+    if(this.actorEnabled&&this.deleteSliding)return;
+    if(repeat)this.deleteRepeated=true;
+    inputSession.backspace();
+  }
   @State uppercase: boolean = false;
   @State capsLock: boolean = false;
   @State layer: number = 0;
@@ -732,9 +753,10 @@ struct InputMethodPanel {
       if (index === 2) {
         Button('⌫', { type: ButtonType.Normal }).height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 1 : 1.5).fontSize(25)
           .fontColor(INK).backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
-          .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).accessibilityText('删除光标前的文字')
-          .onClick(() => { inputSession.backspace(); })
-          .gesture(LongPressGesture({ repeat: true }).onAction(() => { inputSession.backspace(); }))
+          .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).accessibilityText('删除光标前的文字；左滑选删，右拉恢复')
+          .onTouch((event:TouchEvent)=>{this.deleteTouch(event);})
+          .onClick(() => { this.deleteClick(); })
+          .gesture(LongPressGesture({ repeat: true }).onAction(() => { this.deleteClick(true); }))
       }
     }.width('100%').height(this.keyHeight).justifyContent(FlexAlign.Center)
   }
@@ -965,9 +987,10 @@ struct InputMethodPanel {
       Column({ space: 6 }) {
         Button('⌫', { type: ButtonType.Normal }).height(this.keyHeight).width('100%').fontSize(25)
           .fontColor(INK).backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false)
-          .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).accessibilityText('删除光标前的文字')
-          .onClick(() => { inputSession.backspace(); })
-          .gesture(LongPressGesture({ repeat: true }).onAction(() => { inputSession.backspace(); }))
+          .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).accessibilityText('删除光标前的文字；左滑选删，右拉恢复')
+          .onTouch((event:TouchEvent)=>{this.deleteTouch(event);})
+          .onClick(() => { this.deleteClick(); })
+          .gesture(LongPressGesture({ repeat: true }).onAction(() => { this.deleteClick(true); }))
         Button('.', { type: ButtonType.Normal }).height(this.keyHeight).width('100%').fontSize(25)
           .fontColor(INK).backgroundColor(KEY).keySurface().padding(0).pressMotion().focusable(false)
           .enabled(this.connected && !this.pendingCommit && (!this.chinese || this.rimeReady)).onClick(() => { this.insert('.'); })

@@ -35,6 +35,7 @@ internal class ImeTypingPanel(
     private val onCommitRawPreedit: () -> Unit = {},
     private val onCursorMove: (Int) -> Unit = {},
     private val onDeleteWord: () -> Unit = {},
+    private val onDeleteGesture: (Int, Boolean, Boolean) -> Boolean = { _, _, _ -> false },
     private val onLetterTouch: (String, Float, Float, List<Pair<Float, Float>>) -> Boolean = { _, _, _, _ -> false },
     private val collectLetterTrace: () -> Boolean = { false },
     private val preferGlide: () -> Boolean = { false },
@@ -632,6 +633,9 @@ internal class ImeTypingPanel(
         private var cursorSliding = false
         private var cursorAnchorX = 0f
         private var backspaceSwiping = false
+        private var deleteGestureHandled = false
+        private var deleteSteps = -1
+        private var deleteRecall = false
         private var repeating = false
         private var pointerActive = false
         private var voiceRejected = false
@@ -722,7 +726,9 @@ internal class ImeTypingPanel(
             layout.flatten().forEach { spec ->
                 val key = KeyCapView(context, spec).apply {
                     setOnClickListener {
-                        if (!listening && !processing) keys[this]?.let { onAction(it.action) }
+                        if (!listening && !processing) keys[this]?.let {
+                            completeKey(it, false, normalizedLetter(left + width / 2f, top + height / 2f), emptyList())
+                        }
                     }
                 }
                 keys[key] = spec
@@ -787,16 +793,16 @@ internal class ImeTypingPanel(
                     val newX = event.getX(newIndex)
                     val newY = event.getY(newIndex)
                     val prevSpec = specOf(pressed)
-                    val prevSecondary = swipeUpSecondary || longPressed
                     val prevCanRollover = pointerActive && !cursorSliding && !backspaceSwiping && !repeating &&
                         !voiceRejected && prevSpec != null && prevSpec.action is ImeKeyAction.Text
                     if (prevCanRollover) {
-                        finishTouch()
-                        if (prevSecondary && prevSpec.secondary != null) {
-                            onAction(ImeKeyAction.Text(prevSpec.secondary))
-                        } else {
-                            onAction(prevSpec.action)
-                        }
+                        // Complete the previous pointer BEFORE replacing its geometry/state.
+                        // Its eventual POINTER_UP is ignored because activePointer now belongs
+                        // to the new finger. Rollover is a tap, never a glide submission.
+                        val previousIndex = event.findPointerIndex(activePointer)
+                        val previousX = if (previousIndex >= 0) event.getX(previousIndex) else downX
+                        val previousY = if (previousIndex >= 0) event.getY(previousIndex) else downY
+                        completeActivePointer(previousX, previousY, rollover = true)
                         beginPointer(newPointerId, newX, newY)
                     } else if (!cursorSliding && !backspaceSwiping) {
                         cancelTouch()
@@ -843,6 +849,15 @@ internal class ImeTypingPanel(
                             handler.removeCallbacks(repeat)
                             backspaceSwiping = true
                             onFeedback()
+                        }
+                        if (backspaceSwiping) {
+                            val steps = ((-dx - dpf(24f)) / dpf(20f)).toInt().coerceIn(0,128)
+                            deleteRecall = dy > dpf(48f)
+                            val target = if(deleteRecall)0 else steps
+                            if (target != deleteSteps) {
+                                deleteSteps=target
+                                deleteGestureHandled=onDeleteGesture(target,false,deleteRecall) || deleteGestureHandled
+                            }
                         }
                     } else if (!longPressed && !repeating) {
                         val dx = x - downX
@@ -916,7 +931,13 @@ internal class ImeTypingPanel(
             }
         }
 
-        private fun completeActivePointer(x: Float, y: Float) {
+        private fun completeKey(spec: ImeKeySpec, secondary: Boolean, point: Pair<Float, Float>?, path: List<Pair<Float, Float>>) {
+            val action = if (secondary && spec.secondary != null) ImeKeyAction.Text(spec.secondary) else spec.action
+            val text = action as? ImeKeyAction.Text
+            if (text == null || point == null || !onLetterTouch(text.value, point.first, point.second, path)) onAction(action)
+        }
+
+        private fun completeActivePointer(x: Float, y: Float, rollover: Boolean = false) {
             val spec = specOf(pressed)
             val wasVoice = holdingVoice
             val cancelled = voiceCancelled
@@ -925,24 +946,23 @@ internal class ImeTypingPanel(
             val wasSwipeSecondary = swipeUpSecondary
             val wasCursorSlide = cursorSliding
             val wasBackspaceSwipe = backspaceSwiping
+            val handledDelete = deleteGestureHandled
+            val finalDeleteSteps = deleteSteps.coerceAtLeast(0)
+            val recallDelete = deleteRecall
             val rejected = voiceRejected
             val terminal = hit(x, y)
-            val hadTarget = terminal == pressed && pressed != null
+            val hadTarget = (rollover || terminal == pressed) && pressed != null
             trace(x,y)
-            val path = if (traceOverflow) emptyList() else letterTrace.toList()
+            val path = if (traceOverflow || rollover) emptyList() else letterTrace.toList()
             val point = normalizedLetter(x,y)
             finishTouch()
             when {
                 wasVoice -> onVoiceEnd(cancelled)
                 wasCursorSlide -> Unit
-                wasBackspaceSwipe -> onDeleteWord()
-                wasSwipeSecondary && spec?.secondary != null -> onAction(ImeKeyAction.Text(spec.secondary))
+                wasBackspaceSwipe -> if(handledDelete) { onDeleteGesture(finalDeleteSteps,true,recallDelete); Unit } else onDeleteWord()
+                wasSwipeSecondary && spec?.secondary != null -> completeKey(spec, true, point, emptyList())
                 !rejected && hadTarget && spec != null && !didRepeat -> {
-                    if (wasLongPress && spec.secondary != null) onAction(ImeKeyAction.Text(spec.secondary))
-                    else if (!wasLongPress) {
-                        val text = spec.action as? ImeKeyAction.Text
-                        if (text == null || point == null || !onLetterTouch(text.value, point.first, point.second, path)) onAction(spec.action)
-                    }
+                    if (!wasLongPress || spec.secondary != null) completeKey(spec, wasLongPress, point, path)
                 }
             }
         }
@@ -985,6 +1005,7 @@ internal class ImeTypingPanel(
             swipeUpSecondary = false
             cursorSliding = false
             backspaceSwiping = false
+            deleteGestureHandled=false; deleteSteps=-1; deleteRecall=false
             repeating = false
             holdingVoice = false
             voiceCancelled = false

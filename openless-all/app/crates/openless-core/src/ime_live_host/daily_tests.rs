@@ -160,6 +160,101 @@ fn candidate_pages_pin_block_and_personalization_gate() {
         assert_eq!(event(&stats, "rejection_stats")["pairs"], 1);
     }
 }
+fn gesture_apply(f: &mut Fixture, doc: &str, caret: u32, revision: u32) {
+    let a = f.take();
+    assert!(!a.is_null());
+    let claim = json!({"token":a["token"],"state":a["expected"],"grant":a});
+    assert_eq!(f.live.call("claim", &f.h, &claim.to_string()), ok());
+    f.state(doc, caret, caret, revision);
+    assert!(!rejected(&f.send(
+        json!({"command":"ack_host_write","token":a["token"],"outcome":"applied"})
+    )));
+    assert!(!rejected(&f.send(json!({"command":"arm_delete_gesture"}))));
+}
+#[test]
+fn continuous_delete_keeps_emoji_whole_and_hidden_owner_cannot_recall() {
+    let mut f = Fixture::new(false);
+    assert!(!rejected(&f.send(
+        json!({"command":"delete_gesture","steps":1,"words":false})
+    )));
+    gesture_apply(&mut f, "甲乙", 1, 2);
+    assert!(!rejected(&f.send(
+        json!({"command":"delete_gesture","steps":0,"words":false})
+    )));
+    gesture_apply(&mut f, "甲👩🏽‍💻乙", 5, 3);
+    assert_eq!(f.live.call("revoke", &f.h, ""), ok());
+    assert!(rejected(&f.send(
+        json!({"command":"delete_gesture","steps":0,"words":false})
+    )));
+    assert!(f.take().is_null());
+}
+#[test]
+fn gesture_deltas_are_exact_and_recall_expires_on_external_aba_or_input() {
+    let mut f = Fixture::new(false);
+    f.state("hello world!", 11, 11, 2);
+    f.refresh(11, 11, 2, "");
+    assert!(!rejected(&f.send(
+        json!({"command":"delete_gesture","steps":1,"words":true})
+    )));
+    gesture_apply(&mut f, "hello !", 6, 3);
+    assert!(!rejected(&f.send(
+        json!({"command":"delete_gesture","steps":2,"words":true})
+    )));
+    gesture_apply(&mut f, "!", 0, 4);
+    assert!(!rejected(&f.send(
+        json!({"command":"delete_gesture","steps":1,"words":true})
+    )));
+    gesture_apply(&mut f, "hello !", 6, 5);
+    assert!(!rejected(&f.send(
+        json!({"command":"delete_gesture","steps":0,"words":true})
+    )));
+    gesture_apply(&mut f, "hello world!", 11, 6);
+    assert!(!rejected(&f.send(
+        json!({"command":"delete_gesture","steps":1,"words":true})
+    )));
+    gesture_apply(&mut f, "hello !", 6, 7);
+    // Same text/caret after an external edit is NOT the same native evidence.
+    f.state("hello !", 6, 6, 9);
+    assert!(rejected(&f.send(
+        json!({"command":"delete_gesture","steps":0,"words":true})
+    )));
+    assert!(f.take().is_null());
+}
+#[test]
+fn gesture_rejects_caret_inside_grapheme_and_active_selection() {
+    for (start, end) in [(2, 2), (1, 5)] {
+        let mut f = Fixture::new(false);
+        f.state("甲👩🏽‍💻乙", start, end, 2);
+        f.refresh(start, end, 2, "");
+        assert!(rejected(&f.send(
+            json!({"command":"delete_gesture","steps":1,"words":true})
+        )));
+        assert!(f.take().is_null());
+    }
+}
+#[test]
+fn gesture_unknown_not_applied_and_unrelated_command_cannot_recall() {
+    for outcome in ["not_applied", "outcome_unknown"] {
+        let mut f = Fixture::new(false);
+        assert!(!rejected(&f.send(
+            json!({"command":"delete_gesture","steps":1,"words":false})
+        )));
+        let action = f.take();
+        f.send(json!({"command":"ack_host_write","token":action["token"],"outcome":outcome}));
+        assert!(rejected(&f.send(json!({"command":"arm_delete_gesture"}))));
+        assert!(f.take().is_null());
+    }
+    let mut f = Fixture::new(false);
+    assert!(!rejected(&f.send(
+        json!({"command":"delete_gesture","steps":1,"words":false})
+    )));
+    gesture_apply(&mut f, "甲乙", 1, 2);
+    f.refresh(1, 1, 2, "");
+    assert!(!rejected(&f.send(
+        json!({"command":"delete_gesture","steps":0,"words":false})
+    )));
+    assert!(f.take().is_null()); // new journal cannot recover a prior journal's text
+}
 #[test]
 fn private_native_state_revokes_all_daily_document_access() {
     let mut f = Fixture::new(true);

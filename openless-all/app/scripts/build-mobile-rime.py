@@ -199,7 +199,7 @@ def main():
     CACHE.mkdir(parents=True, exist_ok=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         futures = {name: pool.submit(fetch, name + '-' + ref, f'https://codeload.github.com/{repo}/tar.gz/{ref}')
-                   for name, (repo, ref) in SOURCES.items() if name != 'predict' or opts.platform == 'android'}
+                   for name, (repo, ref) in SOURCES.items()}
         boost_future = pool.submit(fetch, 'boost-1.85.0', 'https://archives.boost.io/release/1.85.0/source/boost_1_85_0.tar.bz2')
         src = {name: future.result() for name, future in futures.items()}
         boost = boost_future.result()
@@ -257,8 +257,14 @@ def main():
     shutil.copy2(src['rime'] / 'src/rime_api.h', prefix / 'include/rime_api.h')
     data = CACHE / ('data-android' if opts.platform == 'android' else 'data')
     data.mkdir(exist_ok=True)
-    if opts.platform == 'android':
-        build_prediction_data(src, boost, directory, data)
+    build_prediction_data(src, boost, directory, data)
+    # Native Harmony CMake consumes pinned dependency paths from the installed prefix;
+    # do not rely on hard-coded cache layout or silently compile without predict.db.
+    (prefix / 'openless-predict.cmake').write_text('\n'.join(
+        f'set({name} "{str(path).replace(chr(92), chr(47))}")' for name, path in [
+            ('OPENLESS_PREDICT_SOURCE', src['predict']), ('OPENLESS_RIME_SOURCE', src['rime']),
+            ('OPENLESS_RIME_BUILD', directory), ('OPENLESS_BOOST_SOURCE', boost)]
+    ) + '\n')
     for name in ['pinyin', 'prelude']:
         for path in src[name].glob('*.yaml'):
             shutil.copy2(path, data / path.name)

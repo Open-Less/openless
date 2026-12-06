@@ -66,6 +66,7 @@ struct Port {
     scope: Option<Scope>,
     queued: Option<Queued>,
     receipt: Option<(WriteToken, String)>,
+    revoked: bool,
 }
 pub struct LiveExecutor {
     port: Arc<Mutex<Port>>,
@@ -338,6 +339,7 @@ impl LiveActors {
             "revoke" => {
                 if let Ok(mut p) = port.lock() {
                     p.scope = None;
+                    p.revoked = true;
                 }
                 ok()
             }
@@ -350,6 +352,7 @@ impl LiveActors {
                         p.scope = None;
                         p.state = None;
                         p.receipt = None;
+                        p.revoked = true;
                     }
                     return error("unsupported_editor");
                 };
@@ -445,7 +448,8 @@ impl LiveActors {
                 ) {
                     return error("voice_handoff_required");
                 }
-                let revoked = operation == "dispatch_revoked"
+                let native_revoked = port.lock().map(|mut p| std::mem::take(&mut p.revoked)).unwrap_or(true);
+                let revoked = native_revoked || operation == "dispatch_revoked"
                     || if matches!(envelope.command, bridge::Command::AckHostWrite { .. }) {
                         port.lock().ok().is_some_and(|p| {
                             p.queued

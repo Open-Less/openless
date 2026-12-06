@@ -19,7 +19,10 @@ interface ImeLivePort {
     fun execute(grant: JSONObject, claim: (ImeLiveSnapshot) -> Boolean): CompletableFuture<ImeLiveReceipt>
     fun legacyBackspace(): CompletableFuture<Unit>
 }
-interface ImeLiveDecoder { fun decode(raw: String): CompletableFuture<List<String>> }
+interface ImeLiveDecoder {
+    fun decode(raw: String): CompletableFuture<List<String>>
+    fun predict(before: String): CompletableFuture<List<String>> = CompletableFuture.completedFuture(emptyList())
+}
 class ImeLiveSession(
     private val native: (String, String, String) -> String,
     private val port: ImeLivePort,
@@ -106,6 +109,25 @@ class ImeLiveSession(
     private var literalDraft = false
     private var committedLiteral = false
     private var undoArmed = false
+    private var deleteGestureActive = false
+    private var deleteGestureWriting = false
+    private var deleteGestureEnded = false
+    fun deleteGesture(steps: Int, finished: Boolean = false, recall: Boolean = false) {
+        if (blocked) return
+        invalidate()
+        enqueue {
+            if (raw.isNotEmpty()) { render(raw,lastRows,"请先确认草稿再选删"); return@enqueue }
+            if (recall && !deleteGestureActive) { render(raw,emptyList(),"恢复凭据已失效"); return@enqueue }
+            if (!deleteGestureActive || (deleteGestureEnded && !recall)) { refresh(capture()); deleteGestureActive = true; deleteGestureEnded=false }
+            else call("state", capture().state.toString())
+            val result = command(JSONObject().put("command","delete_gesture").put("steps",if(recall)0 else steps.coerceIn(0,128)).put("words",true),tolerate=true,paint=false)
+            if (events(result).any { it.optString("event")=="rejected" }) { deleteGestureActive=false;render(raw,emptyList(),"选删锚点已失效");return@enqueue }
+            deleteGestureWriting=true
+            try { drain(focus.get()) } finally { deleteGestureWriting=false }
+            deleteGestureEnded=finished
+            if(!blocked && deleteGestureActive) { lastRows=listOf(ImeLiveRow("delete_recall","恢复选删",revision));render(raw,lastRows,if(finished)"选删已完成；新输入后恢复失效" else "左滑扩大 · 右拉恢复 · 下滑全恢复") }
+        }
+    }
     private var knownDocumentRevision = ""
     @Volatile private var lastRows: List<ImeLiveRow> = emptyList()
     private val samples = mutableListOf<Triple<String, Float, Float>>()
@@ -291,15 +313,19 @@ class ImeLiveSession(
     fun glide(points: List<Pair<Float, Float>>) {
         if (blocked || points.size !in 2..256) return
         enqueue {
-            val dictionary = JSONArray(); listOf("hello", "help", "world", "docker", "nihao", "zhongguo").forEach { dictionary.put(JSONObject().put("word", it).put("probability", 1.0/6.0)) }
             val trace = JSONArray(); points.forEach { trace.put(JSONObject().put("x", it.first).put("y", it.second)) }
-            val response = command(JSONObject().put("command", "glide_decode").put("scope", scope).put("points", trace).put("dictionary", dictionary).put("limit", 6))
+            val response = command(JSONObject().put("command", "native_glide_decode").put("scope", scope).put("points", trace).put("english", english).put("limit", 6))
             val rows = mutableListOf<ImeLiveRow>()
             events(response).forEach { if (it.optString("event") == "glide_decoded") {
                 val candidates = it.getJSONObject("result").getJSONArray("candidates")
-                for (i in 0 until candidates.length()) rows.add(ImeLiveRow("glide", candidates.getJSONObject(i).getString("word"), revision))
+                for (i in 0 until candidates.length()) {
+                    val word = candidates.getJSONObject(i).getString("word")
+                    val decoded = if (english) listOf(word) else decoder.decode(word).get(5, TimeUnit.SECONDS)
+                    decoded.filter { text -> english || text.any { it in '\u3400'..'\u9fff' } }.take(3).forEach { text -> if (rows.none { it.text == text }) rows.add(ImeLiveRow("glide", text, revision)) }
+                }
             } }
-            render(raw, rows, "滑行建议（选择上屏，替换当前草稿）")
+            lastRows=rows.take(16)
+            render(raw, lastRows, "滑行建议（选择上屏，替换当前草稿）")
         }
     }
     fun chooseGlide(row: ImeLiveRow) = adopt(row, false)
@@ -350,6 +376,7 @@ class ImeLiveSession(
     private fun refresh(snapshot: ImeLiveSnapshot) {
         translationGeneration.incrementAndGet();translationJob?.cancel(false);translationPreview=null;translationTicket=""
         undoArmed = false
+        deleteGestureActive = false
         knownDocumentRevision = snapshot.state.getString("document_revision")
         call("state", snapshot.state.toString())
         command(JSONObject().put("command", "refresh_context").put("document_revision", snapshot.state.getString("document_revision"))
@@ -396,8 +423,13 @@ class ImeLiveSession(
         receipt?.snapshot?.let { knownDocumentRevision = it.state.getString("document_revision"); call("state", it.state.toString()) }
         command(JSONObject().put("command", "ack_host_write").put("token", grant.getJSONObject("token")).put("outcome", outcome), tolerate = true, revoked = closed.get() || event != focus.get())
         if (outcome == "outcome_unknown") { blocked = true; render(raw, emptyList(), "无法确认是否已写入，请检查文本并重新聚焦；不会自动重试"); return }
-        if (outcome != "applied" || event != focus.get()) { render(raw, emptyList(), "输入目标已变化，请重新聚焦"); return }
-        val snapshot = receipt?.snapshot ?: return
+        if (outcome != "applied" || event != focus.get()) { if(deleteGestureWriting)deleteGestureActive=false; render(raw, emptyList(), "输入目标已变化，请重新聚焦"); return }
+        val snapshot = receipt?.snapshot ?: run { if(deleteGestureWriting)deleteGestureActive=false; return }
+        if (deleteGestureWriting) {
+            val armed=command(JSONObject().put("command","arm_delete_gesture"),tolerate=true,paint=false)
+            if(events(armed).any { it.optString("event")=="rejected" }) { deleteGestureActive=false;render(raw,emptyList(),"恢复凭据校验失败") }
+            return
+        }
         if(grant.getString("kind")=="commit"){committedInk=ink;ink=emptyList()}
         if(grant.getString("kind")=="undo")ink=committedInk
         translationPreview=null;translationTicket="";paintStudio()
@@ -426,8 +458,11 @@ class ImeLiveSession(
     }
     private fun predict() {
         paintStudio()
-        val dictionary = JSONArray()
-        listOf("你好" to "世界", "用" to "Docker", "用 Docker" to "部署", "谢谢" to "你", "hello " to "world").forEach { dictionary.put(JSONObject().put("left",it.first).put("next",it.second).put("weight",20)) }
+        val snapshot=capture()
+        val dictionary=JSONArray()
+        if(snapshot.before.isNotEmpty()) decoder.predict(snapshot.before).get(3,TimeUnit.SECONDS).take(16).forEachIndexed { index,text ->
+            dictionary.put(JSONObject().put("left",snapshot.before).put("next",text).put("weight",1000-index))
+        }
         val response = command(JSONObject().put("command","predict_next").put("scope",scope).put("dictionary",dictionary).put("limit",6), tolerate=true)
         val rows = mutableListOf<ImeLiveRow>()
         events(response).forEach { event -> if(event.optString("event")=="predicted") { val list=event.getJSONArray("candidates"); for(i in 0 until list.length()) rows.add(ImeLiveRow("prediction",list.getJSONObject(i).getString("text"),revision)) } }

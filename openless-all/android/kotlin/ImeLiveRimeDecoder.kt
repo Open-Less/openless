@@ -20,6 +20,19 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true) :
         pending.getAndSet(Job(raw, result))?.future?.complete(emptyList())
         schedule(); return result
     }
+    override fun predict(before: String): CompletableFuture<List<String>> {
+        val result=CompletableFuture<List<String>>()
+        if(closed.get()||before.isEmpty()){result.complete(emptyList());return result}
+        RimeTaskQueue.executor.execute {
+            if(closed.get()){result.complete(emptyList());return@execute}
+            try {
+                OpenLessRime.initialize(app)
+                val values=OpenLessRime.request("predict","",before.takeLast(8)).optJSONArray("candidates")
+                result.complete(if(values==null)emptyList() else (0 until minOf(values.length(),16)).map{values.getString(it)}.filter{it.isNotEmpty()}.distinct())
+            } catch(_:Exception){result.complete(emptyList())}
+        }
+        return result
+    }
     private fun schedule() {
         if (!running.compareAndSet(false, true)) return
         RimeTaskQueue.executor.execute {

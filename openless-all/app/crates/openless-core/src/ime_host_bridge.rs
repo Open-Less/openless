@@ -345,6 +345,12 @@ pub enum Command {
     },
     TouchCalibrationStats,
     ClearTouchCalibration,
+    NativeGlideDecode {
+        scope: Scope,
+        points: Vec<spatial::Point>,
+        english: bool,
+        limit: u8,
+    },
     GlideDecode {
         scope: Scope,
         points: Vec<spatial::Point>,
@@ -353,6 +359,7 @@ pub enum Command {
     },
     PredictNext {
         scope: Scope,
+        #[serde(default)]
         dictionary: Vec<prediction::NextWord>,
         limit: u8,
     },
@@ -375,6 +382,11 @@ pub enum Command {
     },
     SmartBackspace,
     DeleteBackward,
+    DeleteGesture {
+        steps: u16,
+        words: bool,
+    },
+    ArmDeleteGesture,
     RestoreUndoEditing {
         document_revision: Id,
         selection: Span,
@@ -745,6 +757,7 @@ struct Controller {
     rejection: rerank::RejectionMemory,
     pending_rejection: Option<rerank::RejectionCapture>,
     daily: daily::DailyState,
+    delete_journal: Option<delete_gesture::Journal>,
     pro: pro::ProState,
     fifteen: fifteen::FifteenState,
     rerank_tickets: BTreeMap<Id, RerankTicket>,
@@ -826,6 +839,7 @@ impl Controller {
             rejection: rerank::RejectionMemory::new(dataset).map_err(|_| Error::InvalidInput)?,
             pending_rejection: None,
             daily: daily::DailyState::default(),
+            delete_journal: None,
             pro: pro::ProState::default(),
             fifteen: fifteen::FifteenState::default(),
             rerank_tickets: BTreeMap::new(),
@@ -919,6 +933,7 @@ impl Controller {
         self.pending_learning = None;
     }
     fn malformed(&mut self, host: &mut impl HostExecutor) {
+        self.delete_journal = None;
         self.expire(host);
         self.composition.clear();
         // Event payload cannot be trusted: revoke local authorization, preserving write barriers.
@@ -930,6 +945,15 @@ impl Controller {
         host: &mut impl HostExecutor,
         events: &mut Vec<Event>,
     ) -> Result<(), Error> {
+        // Any unrelated edit/query or editor event invalidates recall, even an ABA change.
+        if !matches!(
+            &command,
+            Command::DeleteGesture { .. }
+                | Command::ArmDeleteGesture
+                | Command::AckHostWrite { .. }
+        ) {
+            self.delete_journal = None;
+        }
         match command {
             Command::EnterEditor {
                 editor,
@@ -1408,6 +1432,34 @@ impl Controller {
                 self.calibration.clear();
                 events.push(Event::TouchCalibrationCleared);
             }
+            Command::NativeGlideDecode {
+                scope,
+                points,
+                english,
+                limit,
+            } => {
+                let policy = self.advanced(scope)?;
+                if !(2..=256).contains(&points.len())
+                    || points.iter().any(|p| {
+                        !p.x.is_finite()
+                            || !p.y.is_finite()
+                            || !(0.0..=1.0).contains(&p.x)
+                            || !(0.0..=1.0).contains(&p.y)
+                    })
+                {
+                    return Err(Error::InvalidInput);
+                }
+                let dictionary = lexicon::glide(&points, english);
+                let result = spatial::decode_glide(
+                    policy,
+                    &self.calibration,
+                    &points,
+                    &dictionary,
+                    limit as usize,
+                )
+                .map_err(|_| Error::InvalidInput)?;
+                events.push(Event::GlideDecoded { scope, result });
+            }
             Command::GlideDecode {
                 scope,
                 points,
@@ -1453,6 +1505,11 @@ impl Controller {
                     }
                     before_owned = text;
                     &before_owned
+                };
+                let dictionary = if dictionary.is_empty() {
+                    lexicon::predictions(before)
+                } else {
+                    dictionary
                 };
                 let candidates = prediction::predict(
                     policy,
@@ -1669,6 +1726,10 @@ impl Controller {
             Command::ConsumeSuggestion { offer, index } => {
                 self.daily_consume(offer, index, host, events)?
             }
+            Command::DeleteGesture { steps, words } => {
+                self.delete_gesture(steps, words, host, events)?
+            }
+            Command::ArmDeleteGesture => self.arm_delete_gesture(host)?,
             Command::DeleteBackward => {
                 self.advanced(self.transaction.scope().into())?;
                 let current = self.inspect(host)?;
@@ -2174,7 +2235,9 @@ fn short_text(s: &str, limit: usize) -> bool {
 }
 
 mod daily;
+mod delete_gesture;
 mod fifteen;
+mod lexicon;
 mod pro;
 #[cfg(test)]
 mod tests;

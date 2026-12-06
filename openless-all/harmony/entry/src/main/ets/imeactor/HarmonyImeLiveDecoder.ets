@@ -19,6 +19,10 @@ export class HarmonyImeLiveDecoder {
       this.pending?.resolve([]);this.pending=new DecodeJob(raw,resolve);this.run();
     });
   }
+  async predict(before:string):Promise<string[]>{
+    if(this.closed||!before)return [];
+    try{await initializeRime(this.context.filesDir,this.context.resourceManager,'rime-user',this.context.cacheDir);if(this.closed)return [];const result=await rimeRequest('predict','',Array.from(before).slice(-8).join(''));return result.candidates.filter((text:string)=>text.length>0).slice(0,16);}catch(_){return [];}
+  }
   private async run():Promise<void>{
     if(this.running)return;this.running=true;
     try{while(this.pending&&!this.closed){const job=this.pending;this.pending=undefined;

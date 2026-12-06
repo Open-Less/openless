@@ -10,7 +10,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
-#ifdef OPENLESS_PREDICT
+#if defined(OPENLESS_PREDICT) || defined(OPENLESS_PREDICT_DB)
 #include <rime/common.h>
 #include "predict_db.h"
 #endif
@@ -125,7 +125,7 @@ std::string request(const std::string& op, const std::string& handle, const std:
         return "{\"ok\":true}";
     }
     if (!api) throw std::runtime_error("Rime is not initialized");
-#ifdef OPENLESS_PREDICT
+#if defined(OPENLESS_PREDICT) || defined(OPENLESS_PREDICT_DB)
     if (op == "predict") {
         static auto db = [] {
             const auto path = rime::path{shared_dir.c_str()} / "predict.db";

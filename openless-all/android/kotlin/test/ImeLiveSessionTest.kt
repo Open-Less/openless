@@ -174,14 +174,27 @@ class ImeLiveSessionTest {
         }
         override fun legacyBackspace():CompletableFuture<Unit>{deletes++;return CompletableFuture.completedFuture(Unit)}
     }
-    private class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}",cloud:((String,String)->String)?=null) {
+    private class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}",cloud:((String,String)->String)?=null, calibration:Boolean=false) {
         val studioViews=LinkedBlockingQueue<ImeStudioState>()
         fun awaitStudio(predicate:(ImeStudioState)->Boolean):ImeStudioState{val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<until){val state=studioViews.poll(100,TimeUnit.MILLISECONDS)?:continue;if(predicate(state))return state};error("studio timeout")}
         val views=LinkedBlockingQueue<Pair<String,List<ImeLiveRow>>>()
         val decoded=java.util.Collections.synchronizedList(mutableListOf<String>())
-        val model=ImeLiveSession(OpenLessNative::nativeImeActorLiveCall,editor,object:ImeLiveDecoder{
+        val calibrated=java.util.Collections.synchronizedList(mutableListOf<String>())
+        val spatialSamples=java.util.Collections.synchronizedList(mutableListOf<String>())
+        val model=ImeLiveSession({op,handle,payload ->
+            if(op=="dispatch") {
+                val body=JSONObject(payload).getJSONObject("command")
+                if(body.optString("command")=="native_glide_decode") assertFalse(body.has("dictionary"))
+                if(body.optString("command")=="predict_next") assertTrue((body.optJSONArray("dictionary")?.length()?:0)<=16)
+                if(body.optString("command")=="calibrate_touch") calibrated.add(body.getString("intended_key"))
+                if(body.optString("command")=="spatial_decode") spatialSamples.add(body.getJSONObject("point").toString())
+            }
+            OpenLessNative.nativeImeActorLiveCall(op,handle,payload)
+        },editor,object:ImeLiveDecoder{
+            // Deterministic native predictor fixture, NOT a production dictionary.
+            override fun predict(before:String)=CompletableFuture.completedFuture(when(before){"你好"->listOf("世界");"hello "->listOf("world");else->emptyList()})
             override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);return CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="hanyu")listOf("汉语")else if(raw=="ning")listOf("宁")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
-        },{raw,rows,_->views.offer(Pair(raw,rows))},{},learning=true,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud)
+        },{raw,rows,_->views.offer(Pair(raw,rows))},{},learning=true,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud)
         init {model.start("{\"dataset\":\"100\",\"replica\":\"auto\"}");await {it.first==""}}
         fun await(predicate:(Pair<String,List<ImeLiveRow>>)->Boolean):Pair<String,List<ImeLiveRow>>{
             val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5)
@@ -201,13 +214,49 @@ class ImeLiveSessionTest {
         }finally{h.model.close()}
     }
     @Test fun glideSuggestionUsesRealCoreAndLiteralUndoDoesNotBecomeChinese(){
-        val h=Harness();try{
+        val h=Harness(english=true);try{
             h.model.glide(listOf(0.60f to 0.50f,0.25f to 0.17f,0.90f to 0.50f,0.85f to 0.17f))
             val glide=h.await{it.second.any{r->r.id=="glide"&&r.text=="hello"}}
             h.model.chooseGlide(glide.second.first{it.text=="hello"});h.await{h.editor.writes==1&&it.first.isEmpty()};assertEquals("hello",h.editor.text)
             h.model.backspace();h.await{it.first=="hello"};assertEquals("",h.editor.text)
             assertFalse(h.decoded.contains("hello"))
         }finally{h.model.close()}
+    }
+    @Test fun consecutiveLetterSamplesReachBayesianDecodeAndConfirmedCalibration(){
+        val h=Harness(english=true,calibration=true);try{
+            h.model.input("q");h.model.touch("q",.05f,.17f);h.model.input("w");h.model.touch("w",.15f,.17f)
+            val row=h.await{it.first=="qw"&&it.second.any{r->r.id=="0"}}.second.first{it.id=="0"}
+            h.model.choose(row);h.await{h.editor.writes==1}
+            assertEquals(2,h.spatialSamples.size);assertEquals(listOf("q","w"),h.calibrated)
+        }finally{h.model.close()}
+    }
+    @Test fun pinyinGlideMustDecodeToChineseInsteadOfPublishingRawPinyin(){
+        val h=Harness();try {
+            h.model.glide(listOf(.70f to .83f,.75f to .17f,.60f to .50f,.10f to .50f,.85f to .17f))
+            val rows=h.await{it.second.any{r->r.id=="glide"&&r.text=="你好"}}
+            assertTrue(h.decoded.contains("nihao"));assertFalse(rows.second.any{it.text=="nihao"})
+            h.model.chooseGlide(rows.second.first{it.text=="你好"});h.await{h.editor.writes==1};assertEquals("你好",h.editor.text)
+        } finally{h.model.close()}
+    }
+    @Test fun continuousDeleteRightPullAndReleasedRecallUseNativeTransactions(){
+        val h=Harness(FakeEditor().apply{text="hello world!";caret=11});try{
+            h.model.deleteGesture(1);h.await{it.second.any{r->r.id=="delete_recall"}};assertEquals("hello !",h.editor.text)
+            h.model.deleteGesture(2);h.await{h.editor.writes==2};assertEquals("!",h.editor.text)
+            h.model.deleteGesture(1);h.await{h.editor.writes==3};assertEquals("hello !",h.editor.text)
+            h.model.deleteGesture(1,true);h.await{it.second.any{r->r.id=="delete_recall"}}
+            h.model.deleteGesture(0,true,true);h.await{h.editor.writes==4};assertEquals("hello world!",h.editor.text)
+            assertEquals(0,h.editor.deletes)
+        }finally{h.model.close()}
+    }
+    @Test fun deleteRecallCannotSurviveExternalEditOrNewInput(){
+        for(external in listOf(false,true)){
+            val h=Harness(FakeEditor().apply{text="hello world!";caret=11});try{
+                h.model.deleteGesture(1,true);h.await{it.second.any{r->r.id=="delete_recall"}};assertEquals("hello !",h.editor.text)
+                if(external){h.editor.text="changed";h.editor.caret=7;h.editor.version++;h.model.observeExternalChange();h.await{it.first.isEmpty()}}
+                else{h.model.input("x");h.await{it.first=="x"}}
+                h.model.deleteGesture(0,true,true);h.model.input("z");h.await{it.first.endsWith("z")};assertEquals(1,h.editor.writes)
+            }finally{h.model.close()}
+        }
     }
     @Test fun ordinaryBackspaceUsesCoreGraphemeGrantsAndKeepsSessionAlive(){
         val h=Harness(FakeEditor().apply{text="甲👩🏽‍💻乙";caret=5});try{

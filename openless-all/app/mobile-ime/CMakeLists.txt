@@ -14,12 +14,17 @@ target_link_libraries(openless_rime_engine PUBLIC
   ${OPENLESS_RIME_PREFIX}/lib/libleveldb.a
   ${OPENLESS_RIME_PREFIX}/lib/libopencc.a
   ${OPENLESS_RIME_PREFIX}/lib/libmarisa.a)
-if(ANDROID)
+if(ANDROID OR OPENLESS_PREDICTION_DB)
   target_sources(openless_rime_engine PRIVATE ${OPENLESS_PREDICT_SOURCE}/src/predict_db.cc)
-  target_compile_definitions(openless_rime_engine PRIVATE OPENLESS_PREDICT=1)
+  target_compile_definitions(openless_rime_engine PRIVATE OPENLESS_PREDICT_DB=1)
   target_include_directories(openless_rime_engine PRIVATE ${OPENLESS_PREDICT_SOURCE}/src
     ${OPENLESS_RIME_SOURCE}/include ${OPENLESS_RIME_SOURCE}/src ${OPENLESS_RIME_BUILD}/src
     ${OPENLESS_BOOST_SOURCE})
+endif()
+if(ANDROID)
+  # Retain Android's existing optional stroke/English schemas; enabling Harmony's
+  # prediction DB must not change its legacy schema deployment list.
+  target_compile_definitions(openless_rime_engine PRIVATE OPENLESS_PREDICT=1)
   add_library(openless_rime SHARED android_jni.cpp)
   target_link_libraries(openless_rime PRIVATE openless_rime_engine)
 endif()
