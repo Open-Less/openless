@@ -130,6 +130,7 @@ export struct Group {
   @Prop fill: string = 'card';
   /** iOS inset-grouped default is tighter than the 18vp product card. */
   @Prop radius: number = Radius.card;
+  @Prop flat: boolean = false;
   @BuilderParam content: () => void;
 
   build() {
@@ -142,7 +143,7 @@ export struct Group {
     .borderRadius(this.radius)
     .border({ width: 0.5, color: Palette.line() })
     .clip(true)
-    .shadow(cardShadow())
+    .shadow(this.flat ? { radius: 0, color: Color.Transparent } : cardShadow())
   }
 }
 

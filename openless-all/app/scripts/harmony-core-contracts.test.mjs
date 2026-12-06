@@ -57,7 +57,11 @@ function compile(source, globals = {}) {
           ],
         });
       }
+      if (command === 'get_settings_snapshot') {
+        return JSON.stringify({ ok: true, value: { preferences: {}, revision: 1 } });
+      }
       if (command === 'update_setting_fields') {
+        assert.equal(args.expectedRevision, 1, 'preference writes must use the captured revision');
         return JSON.stringify({
           ok: true,
           value: {
@@ -95,8 +99,14 @@ function compile(source, globals = {}) {
   assert.equal(switched.preferences.multimodalPipelineEnabled, true);
   assert.deepEqual(calls.at(-1), {
     command: 'update_setting_fields',
-    args: { edits: { '/pipelineMode': 'multimodal', '/multimodalPipelineEnabled': true } },
+    args: { expectedRevision: 1, edits: { '/pipelineMode': 'multimodal', '/multimodalPipelineEnabled': true } },
   });
+  await Api.saveUpdateChannel('beta', 1);
+  assert.deepEqual(calls.at(-1), { command: 'update_setting_fields', args: {
+    expectedRevision: 1, edits: { '/updateChannel': 'beta', '/updateChannelExplicit': true },
+  } });
+  await Api.writeBool('/recordAudioForDebug', true, 1);
+  assert.equal(calls.at(-1).args.expectedRevision, 1);
   await Api.addVocabulary('OpenLess', '产品名');
   assert.deepEqual(calls.at(-1), { command: 'add_vocab', args: { phrase: 'OpenLess', note: '产品名' } });
   await Api.addVocabulary('词条');
@@ -243,7 +253,10 @@ function compile(source, globals = {}) {
       uploads.push({ baseRevision, uiPreferences: JSON.parse(uiPreferencesJson) });
     },
     getUpdateChannel: async () => 'stable',
-    setUpdateChannel: async (channel) => channel,
+    saveUpdateChannel: async (value, expectedRevision) => {
+      assert.equal(expectedRevision, 1);
+      return { preferences: { updateChannel: value }, revision: 2 };
+    },
     checkUpdate: async (currentVersion, channel) => ({
       currentVersion,
       latestVersion: '2.1.0',

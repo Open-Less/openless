@@ -64,9 +64,15 @@ async function harness(mode = 'traditional') {
 
 test('settings and the speech trial both link to native model configuration', () => {
   const settings = read('pages/SettingsPage.ets');
-  assert.match(settings, /SettingsSection\(\{ title: '模型与语音' \}\)/);
+  const sections = ['语音识别引擎', '模型与资源', '采集与权限', '音频处理'];
+  let previous = -1;
+  for (const title of sections) {
+    const position = settings.indexOf(`SettingsSection({ title: '${title}'`);
+    assert.ok(position > previous, `${title} follows prototype voice-page order`);
+    previous = position;
+  }
   assert.doesNotMatch(settings, /id: 'voice'|title: '语音与模型'|title: '大模型与凭据'/);
-  for (const title of ['模型与服务配置', '当前听写管线', '输入设备', '麦克风电平', '系统语音试用']) {
+  for (const title of ['模型与供应商', '自定义语音 API', '输入设备', '麦克风电平', '系统语音试用']) {
     assert.ok(settings.includes(title), title);
   }
   const trial = read('pages/ModelsPage.ets');

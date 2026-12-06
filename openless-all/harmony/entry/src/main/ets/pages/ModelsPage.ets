@@ -1,6 +1,7 @@
 import { Labels } from '../common/Labels';
 import { Layout } from '../common/Theme';
 import { AdaptiveColumns } from '../components/AdaptiveLayout';
+import { SettingsSection } from '../components/settings/SettingsSection';
 import { Banner, ErrorNote, Group, PageScaffold, RowItem, SettingSwitch, notify } from '../components/Kit';
 import { SystemSpeechCard } from '../components/models/SystemSpeechCard';
 import { Nav } from '../components/Nav';
@@ -14,6 +15,7 @@ export struct LocalAsrPage {
   @StorageLink('phoneLayout') phoneLayout: boolean = true;
   @State private capabilities: PlatformCapabilities = { platform: 'harmony' };
   @State private prefs: UserPreferences = {};
+  @State private settingsRevision: number = -1;
   @State private dictation: DictationRouting = { pipelineMode: '', speech: '读取中…' };
   @State private error: string = '';
   @State private busy: boolean = false;
@@ -28,6 +30,7 @@ export struct LocalAsrPage {
       this.capabilities = await Api.platformCapabilities();
       const settings: SettingsSnapshot = await Api.settings();
       this.prefs = settings.preferences;
+      this.settingsRevision = settings.revision;
       this.error = '';
     } catch (error) {
       this.error = (error as Error).message;
@@ -35,11 +38,12 @@ export struct LocalAsrPage {
   }
 
   private async enableLocalFallback(value: boolean): Promise<void> {
-    if (this.busy || this.capabilities.supportsLocalAsr !== true) return;
+    if (this.busy || this.settingsRevision < 0 || this.capabilities.supportsLocalAsr !== true) return;
     this.busy = true;
     try {
-      const settings: SettingsSnapshot = await Api.writeBool('/localAsrFallbackEnabled', value);
+      const settings: SettingsSnapshot = await Api.writeBool('/localAsrFallbackEnabled', value, this.settingsRevision);
       this.prefs = settings.preferences;
+      this.settingsRevision = settings.revision;
       this.error = '';
     } catch (error) {
       this.error = (error as Error).message;
@@ -74,14 +78,14 @@ export struct LocalAsrPage {
 
   @Builder
   engineContent() {
-    Group() {
+    SettingsSection({ title: '当前主听写' }) {
       RowItem({ symbol: 'localasr', title: '主听写使用的语音服务', value: Labels.pipeline(this.dictation.pipelineMode),
         subtitle: this.dictation.speech })
       RowItem({ symbol: 'settings', title: '模型与服务配置', subtitle: '更改听写管线或当前渠道',
         showDivider: false, showChevron: true, onTap: () => Nav.go(Nav.CREDENTIALS) })
     }
     if (this.capabilities.supportsLocalAsr === true) {
-      Group() {
+      SettingsSection({ title: '本地回退' }) {
         SettingSwitch({ label: '本地转写回退', hint: '这是主听写设置，与系统语音试用无关。',
           checked: this.prefs.localAsrFallbackEnabled === true,
           onToggle: (value: boolean) => this.enableLocalFallback(value) })

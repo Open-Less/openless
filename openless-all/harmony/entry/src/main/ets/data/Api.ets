@@ -109,8 +109,9 @@ export class Api {
    * dynamic key, so the pointer and the already-serialized value are spliced into
    * the args document here; every caller passes a literal pointer.
    */
-  static async writeSetting(pointer: string, jsonValue: string): Promise<SettingsSnapshot> {
-    const args = '{"edits":{"' + pointer + '":' + jsonValue + '}}';
+  static async writeSetting(pointer: string, jsonValue: string, expectedRevision: number = -1): Promise<SettingsSnapshot> {
+    const revision: number = expectedRevision >= 0 ? expectedRevision : (await Api.settings()).revision;
+    const args = '{"expectedRevision":' + revision.toString() + ',"edits":{' + JSON.stringify(pointer) + ':' + jsonValue + '}}';
     return JSON.parse(await Api.value('update_setting_fields', args)) as SettingsSnapshot;
   }
 
@@ -124,22 +125,30 @@ export class Api {
     return JSON.parse(await Api.value('update_setting_fields', args)) as SettingsSnapshot;
   }
 
-  static async writeBool(pointer: string, value: boolean): Promise<SettingsSnapshot> {
-    return await Api.writeSetting(pointer, value ? 'true' : 'false');
+  /** The explicit flag must be committed atomically or prerelease builds ignore the user's choice. */
+  static async saveUpdateChannel(channel: string, revision: number): Promise<SettingsSnapshot> {
+    const args: string = '{"expectedRevision":' + revision.toString() +
+      ',"edits":{"/updateChannel":' + JSON.stringify(channel) + ',"/updateChannelExplicit":true}}';
+    return JSON.parse(await Api.value('update_setting_fields', args)) as SettingsSnapshot;
   }
 
-  static async writeString(pointer: string, value: string): Promise<SettingsSnapshot> {
-    return await Api.writeSetting(pointer, JSON.stringify(value));
+  static async writeBool(pointer: string, value: boolean, expectedRevision: number = -1): Promise<SettingsSnapshot> {
+    return await Api.writeSetting(pointer, value ? 'true' : 'false', expectedRevision);
   }
 
-  static async writeNumber(pointer: string, value: number): Promise<SettingsSnapshot> {
-    return await Api.writeSetting(pointer, value.toString());
+  static async writeString(pointer: string, value: string, expectedRevision: number = -1): Promise<SettingsSnapshot> {
+    return await Api.writeSetting(pointer, JSON.stringify(value), expectedRevision);
+  }
+
+  static async writeNumber(pointer: string, value: number, expectedRevision: number = -1): Promise<SettingsSnapshot> {
+    return await Api.writeSetting(pointer, value.toString(), expectedRevision);
   }
 
   /** Switches traditional/multimodal pipeline atomically so effective_pipeline_mode stays aligned. */
   static async writePipelineMode(mode: string): Promise<SettingsSnapshot> {
+    const revision: number = (await Api.settings()).revision;
     const multimodal: boolean = mode === 'multimodal';
-    const args = '{"edits":{"/pipelineMode":' + JSON.stringify(mode) +
+    const args = '{"expectedRevision":' + revision.toString() + ',"edits":{"/pipelineMode":' + JSON.stringify(mode) +
       ',"/multimodalPipelineEnabled":' + (multimodal ? 'true' : 'false') + '}}';
     return JSON.parse(await Api.value('update_setting_fields', args)) as SettingsSnapshot;
   }

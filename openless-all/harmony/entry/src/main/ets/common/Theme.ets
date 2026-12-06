@@ -174,6 +174,8 @@ export class Radius {
   static readonly icon: number = 10;
   static readonly card: number = 16;
   static readonly sheet: number = 32;
+  /** Mobile settings selectors and account surfaces use the prototype's 24vp tier. */
+  static readonly settingsSheet: number = 24;
   static readonly pill: number = 999;
 }
 

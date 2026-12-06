@@ -4,20 +4,14 @@ import { Group } from '../Kit';
 @Builder
 function emptySection() {}
 
-/**
- * One `Section` of an iOS inset-grouped list.
- *
- * iOS draws the group header as a 13pt secondary caption above the card (see
- * `AppDesign.SettingsCard`, which insets it by 6pt), and an optional 13pt
- * tertiary footer below it. The card itself keeps the kit `Group` (18pt radius,
- * hairline outline), so rows inside stay plain 44pt list rows.
- *
- * Presentational only: the caller owns preferences, filtering and callbacks.
+/** Prototype inset group: 13vp caption, flat 16vp card, optional quiet footer.
+ * Account hero opts into 24vp. The caller owns persistence and selection.
  */
 @Component
 export struct SettingsSection {
   @Prop title: string = '';
   @Prop footer: string = '';
+  @Prop radius: number = 16;
   @BuilderParam content: () => void = emptySection;
 
   build() {
@@ -31,7 +25,7 @@ export struct SettingsSection {
           .padding({ left: 4 })
       }
 
-      Group({ radius: 12 }) {
+      Group({ radius: this.radius, flat: true }) {
         this.content()
       }
 

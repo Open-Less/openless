@@ -1,10 +1,10 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { SettingsChoiceRow, SettingsNavRow } from '../components/settings/SettingsControls';
 import { SettingsSection } from '../components/settings/SettingsSection';
+import { SettingsEntryRow } from '../components/settings/SettingsEntryRow';
 import {
   SettingsActionRow,
   SettingsDangerRow,
-  SettingsFootnoteRow,
   SettingsMeterRow,
   SettingsProfileRow
 } from '../components/settings/SettingsRows';
@@ -21,7 +21,6 @@ import {
   PrimaryButton,
   RowItem,
   PinnedSearchBar,
-  Segmented,
   SettingSwitch,
   SheetTitle,
   TextButton,
@@ -43,9 +42,6 @@ const THEME_IDS: string[] = ['system', 'light', 'dark'];
 const THEME_LABELS: string[] = ['跟随系统', '浅色', '深色'];
 const UPDATE_CHANNELS: string[] = ['stable', 'beta'];
 const UPDATE_CHANNEL_LABELS: string[] = ['正式版', 'Beta'];
-/** Native names, as `translation_target_language` expects; empty = translation off. */
-const LANG_IDS: string[] = ['', '简体中文', 'English', '日本語', '한국어'];
-const LANG_LABELS: string[] = ['关闭翻译', '简体中文', 'English', '日本語', '한국어'];
 
 /**
  * One inset-grouped section, in iOS reading order.
@@ -64,9 +60,9 @@ interface SettingsGroupSpec {
 const GROUP_SPECS: SettingsGroupSpec[] = [
   {
     id: 'models',
-    title: '模型与语音',
-    symbol: 'sparkles',
-    keywords: '模型与语音 模型与服务配置 听写管线 语音 识别 转写 润色 全模态 凭据 密钥 渠道 引擎 ' +
+    title: '语音设置',
+    symbol: 'mic',
+    keywords: '模型与语音 模型与供应商 听写管线 语音 语音增强 音频处理 识别 转写 润色 全模态 凭据 密钥 渠道 引擎 ' +
       '当前听写管线 系统语音试用 端侧模型 麦克风电平 输入设备 测试 model speech credentials key channel engine microphone device level'
   },
   {
@@ -80,8 +76,14 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
     id: 'keyboard',
     title: '键盘与输入',
     symbol: 'square_grid_2x2',
-    keywords: '键盘与输入 键盘 键盘扩展 输入 输入法 输入法接入 打字 剪贴板 翻译输出语言 keyboard input ime typing clipboard translation language'
+    keywords: '键盘与输入 键盘 键盘扩展 输入 输入法 输入法接入 剪贴板 布局 反馈 keyboard input ime clipboard'
   },
+  { id: 'typing', title: '打字设置', symbol: 'edit',
+    keywords: '打字 翻译输出语言 词库学习 自动学习 纠错 typing translation vocabulary' },
+  { id: 'audio', title: '语音增强', symbol: 'mic',
+    keywords: '语音增强 音频处理 提示音 静音 audio enhancement mute cue' },
+  { id: 'guide', title: '帮助中心', symbol: 'help', keywords: '帮助 文档 授权 输入法 模型 help guide' },
+  { id: 'licenses', title: '开源许可', symbol: 'list', keywords: '开源 许可 协议 署名 license' },
   {
     id: 'shortcuts', title: '快捷键配置', symbol: 'square_grid_2x2',
     keywords: '快捷键配置 听写 开始 停止 切换 导航 标签页 ctrl meta keyboard shortcuts hotkey'
@@ -113,15 +115,6 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
   }
 ];
 
-/** Carries the preference document through the typed `UserPreferences` shape. */
-interface ThemeCarrierPreferences {
-  themeMode?: string;
-}
-
-interface ThemeCarrier {
-  preferences: ThemeCarrierPreferences;
-}
-
 /** Native settings L1 index and route-owned L2 pages (mobile P06 / P13–P16).
  * Keep one controller across L1/L2 and window reflow, while rendering only the
  * selected category's controls. All changes still use the typed Core Api façade.
@@ -137,6 +130,7 @@ export struct SettingsPage {
   @State private shortcutsSaving: boolean = false;
 
   @State private prefs: UserPreferences = {};
+  @State private settingsRevision: number = -1;
   @State private dictation: DictationRouting = { pipelineMode: '', speech: '读取中…' };
   @State private themeMode: string = 'system';
   @State private microphones: string[] = [];
@@ -149,6 +143,8 @@ export struct SettingsPage {
   @State private syncLast: string = '';
   @State private syncNote: string = '';
   @State private syncRevision: number = 0;
+  @State private syncStatusReady: boolean = false;
+  @State private syncDeleteRevision: number = 0;
   @State private loginBusy: boolean = false;
   @State private loginCode: string = '';
   @State private loginState: string = '';
@@ -157,7 +153,7 @@ export struct SettingsPage {
   @State private historyCount: number = 0;
   @State private error: string = '';
   @State private busy: boolean = false;
-  /** Root search survives L1/L2 push/pop; L2 search only filters its own category. */
+  /** Root search and scroll survive L1/L2 push/pop; category filtering remains scoped. */
   @State private query: string = '';
   @State private detailQuery: string = '';
   private rootScroller: Scroller = new Scroller();
@@ -165,8 +161,6 @@ export struct SettingsPage {
   @State private micOpen: boolean = false;
   @State private clearOpen: boolean = false;
   @State private syncDeleteOpen: boolean = false;
-  @State private infoOpen: boolean = false;
-  @State private infoMode: string = 'help';
   @State private updateChannel: string = 'stable';
   @State private updateChecking: boolean = false;
   @State private updateNote: string = '';
@@ -204,7 +198,6 @@ export struct SettingsPage {
     this.micOpen = false;
     this.clearOpen = false;
     this.syncDeleteOpen = false;
-    this.infoOpen = false;
     if (this.route !== 'settings-models') {
       this.micGeneration++;
       this.stopMicTest();
@@ -230,6 +223,7 @@ export struct SettingsPage {
     try {
       const snapshot: SettingsSnapshot = await Api.settings();
       this.prefs = snapshot.preferences;
+      this.settingsRevision = snapshot.revision;
       this.themeMode = this.readThemeMode(snapshot);
       const startup: StartupSnapshot = await Api.startupSnapshot();
       this.contract = startup.contractVersion ?? '';
@@ -266,18 +260,24 @@ export struct SettingsPage {
   }
 
   private async switchUpdateChannel(index: number): Promise<void> {
-    if (index < 0 || index >= UPDATE_CHANNELS.length || this.updateChecking) return;
+    if (index < 0 || index >= UPDATE_CHANNELS.length || this.updateChecking || this.busy || this.settingsRevision < 0) return;
     const next: string = UPDATE_CHANNELS[index];
     if (next === this.updateChannel) return;
+    this.busy = true;
     try {
-      const saved: string = await Api.setUpdateChannel(next);
-      this.updateChannel = saved === 'beta' ? 'beta' : 'stable';
+      const saved: SettingsSnapshot = await Api.saveUpdateChannel(next, this.settingsRevision);
+      this.prefs = saved.preferences;
+      this.settingsRevision = saved.revision;
+      this.updateChannel = this.prefs.updateChannel === 'beta' ? 'beta' : 'stable';
       this.updateNote = '';
       this.updateReleaseUrl = '';
       this.updateAvailable = false;
       notify('更新渠道已切换为' + (this.updateChannel === 'beta' ? ' Beta' : '正式版'));
     } catch (error) {
+      this.error = (error as Error).message;
       notify('切换更新渠道失败');
+    } finally {
+      this.busy = false;
     }
   }
 
@@ -319,12 +319,8 @@ export struct SettingsPage {
     }
   }
 
-  private openInfoSheet(mode: string): void {
-    this.infoMode = mode;
-    this.infoOpen = true;
-  }
-
   private async loadSyncStatus(): Promise<void> {
+    this.syncStatusReady = false;
     try {
       const auth = await Api.marketplaceAuthStatus();
       this.syncLoggedIn = auth.signedIn === true;
@@ -350,6 +346,7 @@ export struct SettingsPage {
         this.syncCountsText = '';
       }
       this.syncStatus = this.syncHasSnapshot ? '云端快照可用' : '已登录，尚无云端快照';
+      this.syncStatusReady = true;
     } catch (error) {
       this.syncHasSnapshot = false;
       this.syncCountsText = '';
@@ -359,20 +356,9 @@ export struct SettingsPage {
     }
   }
 
-  /**
-   * `UserPreferences` in `data/Types` does not declare the theme field yet, so the
-   * document is re-read through a local carrier instead of guessing the name:
-   * the preference is `themeMode` (`system | light | dark`).
-   */
   private readThemeMode(snapshot: SettingsSnapshot): string {
-    try {
-      const carrier: ThemeCarrier = JSON.parse(JSON.stringify(snapshot)) as ThemeCarrier;
-      const mode: string | undefined = carrier.preferences.themeMode;
-      if (mode === undefined || mode.length === 0) return 'system';
-      return mode;
-    } catch (error) {
-      return 'system';
-    }
+    const mode: string = snapshot.preferences.themeMode ?? 'system';
+    return THEME_IDS.indexOf(mode) >= 0 ? mode : 'system';
   }
 
   private async loadMicPermission(): Promise<void> {
@@ -392,10 +378,12 @@ export struct SettingsPage {
 
   /** Writes one boolean preference; the snapshot comes back so the UI never guesses. */
   private async writeBool(pointer: string, value: boolean): Promise<boolean> {
+    if (this.busy || this.settingsRevision < 0) return false;
     this.busy = true;
     try {
-      const snapshot: SettingsSnapshot = await Api.writeBool(pointer, value);
+      const snapshot: SettingsSnapshot = await Api.writeBool(pointer, value, this.settingsRevision);
       this.prefs = snapshot.preferences;
+      this.settingsRevision = snapshot.revision;
       this.error = '';
       return true;
     } catch (error) {
@@ -407,10 +395,12 @@ export struct SettingsPage {
   }
 
   private async writeString(pointer: string, value: string): Promise<boolean> {
+    if (this.busy || this.settingsRevision < 0) return false;
     this.busy = true;
     try {
-      const snapshot: SettingsSnapshot = await Api.writeString(pointer, value);
+      const snapshot: SettingsSnapshot = await Api.writeString(pointer, value, this.settingsRevision);
       this.prefs = snapshot.preferences;
+      this.settingsRevision = snapshot.revision;
       this.error = '';
       return true;
     } catch (error) {
@@ -467,26 +457,9 @@ export struct SettingsPage {
     return true;
   }
 
-  // ── Language ────────────────────────────────────────────────────────────────
-
-  /** `/translationTargetLanguage` takes the native language name; empty = off. */
-  private async applyLanguage(name: string): Promise<void> {
-    const saved: boolean = await this.writeString('/translationTargetLanguage', name);
-    if (!saved) {
-      notify('语言设置保存失败');
-      return;
-    }
-    notify(name.length === 0 ? '已关闭翻译输出' : '翻译输出语言已改为' + name);
-  }
-
   private applyThemeIndex(index: number): void {
     if (index < 0 || index >= THEME_IDS.length) return;
     this.applyTheme(THEME_IDS[index]);
-  }
-
-  private applyLanguageIndex(index: number): void {
-    if (index < 0 || index >= LANG_IDS.length) return;
-    this.applyLanguage(LANG_IDS[index]);
   }
 
   // ── Microphone and permissions ──────────────────────────────────────────────
@@ -543,6 +516,10 @@ export struct SettingsPage {
   }
 
   private async requestMic(): Promise<void> {
+    if (this.micPermission === 'denied') {
+      await this.openMicSettings();
+      return;
+    }
     try {
       const result: string = await Api.requestMicrophone();
       this.micPermission = result;
@@ -707,6 +684,7 @@ export struct SettingsPage {
       this.syncCountsText = '';
       this.syncLast = '';
       this.syncRevision = 0;
+      this.syncStatusReady = false;
       this.syncStatus = '未登录';
       this.syncNote = '已退出账户，本机词典、历史与设置已保留';
       notify('已退出 GitHub');
@@ -731,7 +709,7 @@ export struct SettingsPage {
   }
 
   private async syncUpload(): Promise<void> {
-    if (!this.syncLoggedIn || this.syncing) return;
+    if (!this.syncLoggedIn || !this.syncStatusReady || this.syncing) return;
     this.syncing = true;
     this.syncNote = '正在上传…';
     try {
@@ -748,7 +726,7 @@ export struct SettingsPage {
   }
 
   private async syncRestore(): Promise<void> {
-    if (!this.syncLoggedIn || this.syncing) return;
+    if (!this.syncLoggedIn || !this.syncStatusReady || !this.syncHasSnapshot || this.syncing) return;
     this.syncing = true;
     this.syncNote = '正在恢复…';
     try {
@@ -765,11 +743,11 @@ export struct SettingsPage {
   }
 
   private async syncDelete(): Promise<void> {
-    if (!this.syncLoggedIn || this.syncing) return;
+    if (!this.syncLoggedIn || !this.syncStatusReady || !this.syncHasSnapshot || this.syncing) return;
     this.syncing = true;
     this.syncNote = '正在删除…';
     try {
-      await Api.cloudSyncDelete(this.syncRevision);
+      await Api.cloudSyncDelete(this.syncDeleteRevision);
       await this.reload();
       this.syncNote = '云端快照已删除';
       notify('云端快照已删除');
@@ -803,14 +781,6 @@ export struct SettingsPage {
   private themeIndex(): number {
     for (let index = 0; index < THEME_IDS.length; index++) {
       if (THEME_IDS[index] === this.themeMode) return index;
-    }
-    return 0;
-  }
-
-  private langIndex(): number {
-    const current: string = this.prefs.translationTargetLanguage ?? '';
-    for (let index = 0; index < LANG_IDS.length; index++) {
-      if (LANG_IDS[index] === current) return index;
     }
     return 0;
   }
@@ -861,7 +831,7 @@ export struct SettingsPage {
 
   private syncFooter(): string {
     return '云端修订 ' + this.syncRevision.toString() +
-      ' · 口令与密钥留在系统密钥库，不上传；删除只移除云端加密快照，本机偏好与历史保留。';
+      ' · 手动上传与恢复快照，不表示后台同步或端到端加密已开启。密钥留在系统密钥库，不上传；删除只移除云端快照，本机偏好与历史保留。';
   }
 
   // ── Search and grouping (local only) ────────────────────────────────────────
@@ -888,7 +858,7 @@ export struct SettingsPage {
   private navEntries(): SettingsDestination[] {
     const entries: SettingsDestination[] = Nav.settingsItems();
     const needle: string = this.query.trim().toLowerCase();
-    return entries.filter((entry: SettingsDestination) => this.matchesDestination(entry, needle));
+    return entries.filter((entry: SettingsDestination) => entry.section.length > 0 && this.matchesDestination(entry, needle));
   }
 
   /** L2 search is strictly scoped to its route; it cannot leak other groups. */
@@ -920,7 +890,7 @@ export struct SettingsPage {
   }
 
   private versionVisible(): boolean {
-    if (this.route !== 'settings-general') return false;
+    if (this.route !== 'settings-about') return false;
     const needle: string = this.detailQuery.trim().toLowerCase();
     return needle.length === 0 || '版本 版本号 openless version'.indexOf(needle) >= 0;
   }
@@ -929,11 +899,61 @@ export struct SettingsPage {
     return this.isRoot() ? this.rootNothingMatched() : this.visibleIds().length === 0 && !this.versionVisible();
   }
 
+  private sectionEntries(section: string): SettingsDestination[] {
+    return this.navEntries().filter((entry: SettingsDestination) => entry.section === section);
+  }
+
+  private entryIcon(id: string): Resource | undefined {
+    if (id === 'settings-general') return $r('app.media.settings_appearance');
+    if (id === 'settings-account') return $r('app.media.settings_account');
+    if (id === 'settings-models') return $r('app.media.settings_voice');
+    if (id === 'settings-keyboard') return $r('app.media.settings_keyboard');
+    if (id === 'settings-typing') return $r('app.media.settings_typing');
+    if (id === 'settings-help') return $r('app.media.settings_help');
+    if (id === 'settings-about') return $r('app.media.settings_about');
+    if (id === 'settings-privacy') return $r('app.media.settings_privacy');
+    if (id === 'settings-license') return $r('app.media.settings_license');
+    if (id === 'settings-advanced') return $r('app.media.settings_advanced');
+    return undefined;
+  }
+
+  private entryValue(id: string): string {
+    if (id === 'settings-account') return this.syncLoggedIn ? '已登录' : '未登录';
+    if (id === 'settings-models') return this.dictation.speech;
+    if (id === 'settings-general') return this.themeLabel(this.themeMode);
+    if (id === 'settings-keyboard') return this.capabilities.supportsImeInput === true ? '已内置' : '未接入';
+    if (id === 'settings-typing') return this.prefs.translationTargetLanguage || '关闭翻译';
+    return '';
+  }
+
+  private async saveRetention(index: number): Promise<void> {
+    const days: number[] = [0, 7, 30, 90];
+    if (this.busy || this.settingsRevision < 0 || index < 0 || index >= days.length) return;
+    this.busy = true;
+    try {
+      const saved: SettingsSnapshot = await Api.writeNumber('/historyRetentionDays', days[index], this.settingsRevision);
+      this.prefs = saved.preferences;
+      this.settingsRevision = saved.revision;
+      this.error = '';
+    } catch (error) {
+      this.error = (error as Error).message;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private retentionIndex(): number {
+    const index: number = [0, 7, 30, 90].indexOf(this.prefs.historyRetentionDays ?? 0);
+    return index;
+  }
+
   // ── View ────────────────────────────────────────────────────────────────────
 
   build() {
     PageScaffold({
       title: this.pageTitle(),
+      actionLabel: '重新读取', actionSymbol: 'refresh',
+      onAction: () => { if (!this.busy && !this.syncing && !this.loginBusy) this.reload(); },
       scrollable: false,
       gap: Space.sm
     }) {
@@ -962,17 +982,7 @@ export struct SettingsPage {
             .visibility(this.isRoot() ? Visibility.Visible : Visibility.None)
 
             Column({ space: Space.sm }) {
-              if (this.isWide()) {
-                this.detailSearchBar()
-              }
               this.detailBody()
-              if (!this.isWide()) {
-                Column() {
-                  this.detailSearchBar()
-                }
-                .width('100%')
-                .padding({ bottom: 0 })
-              }
             }
             .width('100%').layoutWeight(1)
             .visibility(this.isRoot() ? Visibility.None : Visibility.Visible)
@@ -989,7 +999,7 @@ export struct SettingsPage {
     }
   }
 
-  /** iOS `PinnedSearchBar`: 搜索设置, pinned above the list, hairline underneath. */
+  /** L1 search filters stable entry points without starting services or writing preferences. */
   @Builder
   searchBar() {
     PinnedSearchBar({
@@ -1002,35 +1012,28 @@ export struct SettingsPage {
     })
   }
 
-  @Builder
-  detailSearchBar() {
-    PinnedSearchBar({
-      placeholder: '搜索' + this.pageTitle(),
-      value: this.detailQuery,
-      inset: false,
-      showHairline: false,
-      onInput: (value: string) => { this.detailQuery = value; }
-    })
-  }
-
   /** Same L1 tree on phone, tablet and PC; never render editable controls here. */
   @Builder
   rootBody() {
     Scroll(this.rootScroller) {
-      Column({ space: Space.md }) {
-        ForEach(this.navEntries(), (entry: SettingsDestination) => {
-          Group() {
-            RowItem({
-              symbol: entry.symbol,
-              title: entry.title,
-              subtitle: entry.id === 'settings-account' ? this.profileTitle() + ' · ' + this.profileStatus() : entry.summary,
-              showChevron: true,
-              showDivider: false,
-              onTap: () => Nav.go(entry.id)
-            })
-            .id('settings-entry-' + entry.id)
+      Column({ space: 24 }) {
+        ForEach(['账户', '输入与语音', '通用', '帮助与关于'], (section: string) => {
+          if (this.sectionEntries(section).length > 0) {
+            SettingsSection({ title: section === '账户' ? '' : section, radius: section === '账户' ? 24 : 16 }) {
+              ForEach(this.sectionEntries(section), (entry: SettingsDestination, index: number) => {
+                SettingsEntryRow({
+                  symbol: entry.symbol, color: entry.color, icon: this.entryIcon(entry.id),
+                  title: entry.id === 'settings-account' && this.syncLoggedIn ? this.profileTitle() : entry.title,
+                  subtitle: entry.id === 'settings-account' ? this.profileStatus() : '',
+                  value: this.entryValue(entry.id), featured: entry.id === 'settings-account',
+                  showDivider: index < this.sectionEntries(section).length - 1,
+                  onTap: () => Nav.go(entry.id)
+                })
+                .id('settings-entry-' + entry.id)
+              }, (entry: SettingsDestination) => 'settings-category-' + entry.id)
+            }
           }
-        }, (entry: SettingsDestination) => 'settings-category-' + entry.id)
+        }, (section: string) => section)
         if (this.rootVersionVisible()) {
           this.versionGroup()
         }
@@ -1072,7 +1075,7 @@ export struct SettingsPage {
             showDivider: false, onTap: () => Nav.go(Nav.SETTINGS) })
         }
         Group() {
-          ForEach(Nav.settingsItems(), (entry: SettingsDestination, index: number) => {
+          ForEach(this.navEntries(), (entry: SettingsDestination, index: number) => {
             SettingsNavRow({ title: entry.title, symbol: entry.symbol, selected: this.route === entry.id,
               showDivider: index < Nav.settingsItems().length - 1,
               onTap: () => Nav.go(entry.id) })
@@ -1107,6 +1110,18 @@ export struct SettingsPage {
     if (this.shows('keyboard')) {
       this.keyboardGroup()
     }
+    if (this.shows('typing')) {
+      this.typingGroup()
+    }
+    if (this.shows('audio')) {
+      this.audioGroup()
+    }
+    if (this.shows('guide')) {
+      this.guideGroup()
+    }
+    if (this.shows('licenses')) {
+      this.licensesGroup()
+    }
     if (this.shows('shortcuts')) {
       this.shortcutsGroup()
     }
@@ -1133,7 +1148,7 @@ export struct SettingsPage {
   /** iOS account section: the `AccountProfileHeader` row, then the cloud actions. */
   @Builder
   accountGroup() {
-    SettingsSection({ title: '账户与同步', footer: this.syncFooter() }) {
+    SettingsSection({ title: '账户与云同步', footer: this.syncFooter(), radius: 24 }) {
       SettingsProfileRow({
         title: this.profileTitle(),
         status: this.profileStatus(),
@@ -1187,7 +1202,7 @@ export struct SettingsPage {
       if (this.syncLoggedIn) {
         SettingsActionRow({
           label: this.syncing ? '处理中…' : '上传本机偏好',
-          usable: !this.syncing && !this.loginBusy,
+          usable: this.syncStatusReady && !this.syncing && !this.loginBusy,
           showDivider: true,
           onTap: () => {
             this.syncUpload();
@@ -1206,6 +1221,7 @@ export struct SettingsPage {
           usable: !this.syncing && !this.loginBusy && this.syncHasSnapshot,
           showDivider: true,
           onTap: () => {
+            this.syncDeleteRevision = this.syncRevision;
             this.syncDeleteOpen = true;
           }
         })
@@ -1223,36 +1239,45 @@ export struct SettingsPage {
 
   @Builder
   modelsGroup() {
-    SettingsSection({ title: '模型与语音' }) {
-      RowItem({ symbol: 'sparkles', title: '模型与服务配置', subtitle: '切换管线、管理服务渠道与密钥',
+    if (this.micPermission !== 'granted') {
+      SettingsSection({ footer: '仅在主动录音或测试时使用麦克风，不进行后台常驻监听。' }) {
+        RowItem({ symbol: 'mic', title: '未开启麦克风权限，无法进行语音转写',
+          value: '前往授权', valueAccent: true, showChevron: true, showDivider: false,
+          onTap: () => this.requestMic() })
+      }
+    }
+    SettingsSection({ title: '语音识别引擎' }) {
+      RowItem({ title: '自定义语音 API', value: this.dictation.speech,
+        subtitle: '使用已配置的语音服务商；在模型与供应商中切换',
         showChevron: true, onTap: () => Nav.go(Nav.CREDENTIALS) })
-      RowItem({ symbol: 'localasr', title: '当前听写管线', value: Labels.pipeline(this.dictation.pipelineMode),
-        subtitle: '语音服务：' + this.dictation.speech })
-      RowItem({
-        symbol: 'mic',
-        title: '输入设备',
-        value: this.microphoneValue(),
-        valueAccent: true,
-        subtitle: this.microphones.length.toString() + ' 个可用输入',
-        showChevron: true,
-        showDivider: true,
-        onTap: () => {
-          this.micOpen = true;
-        }
-      })
-      SettingsMeterRow({
-        title: '麦克风电平',
-        hint: this.micTesting ? '正在采集，说一句话看条形' : '测一下，确认设备真的在收音',
-        label: this.micChanging ? '处理中…' : (this.micTesting ? '停止' : '测试'),
-        level: this.micLevel,
-        testing: this.micTesting,
-        showDivider: true,
-        onTap: () => {
-          this.toggleMicTest();
-        }
-      })
-      RowItem({ symbol: 'square_grid_2x2', title: '系统语音试用', subtitle: '独立试用离线识别，不切换主听写服务',
+      RowItem({ title: '鸿蒙系统语音', value: '独立试用',
+        subtitle: '系统资源由设备提供，不替换当前主听写引擎', showDivider: false,
+        showChevron: true, onTap: () => Nav.go(Nav.LOCALASR) })
+    }
+    SettingsSection({ title: '模型与资源', footer: '配置保存在本机；密钥存入系统密钥库，不参与云备份。' }) {
+      RowItem({ title: '模型与供应商', value: Labels.pipeline(this.dictation.pipelineMode),
+        subtitle: '识别、润色与全模态渠道，支持连接测试与模型选择',
+        showChevron: true, onTap: () => Nav.go(Nav.CREDENTIALS) })
+      RowItem({ title: '系统语音资源', value: this.capabilities.supportsLocalAsr === true ? '可试用' : '设备决定',
+        subtitle: '进入系统语音试用页检查设备离线识别能力',
         showChevron: true, showDivider: false, onTap: () => Nav.go(Nav.LOCALASR) })
+    }
+    SettingsSection({ title: '采集与权限', footer: '鸿蒙当前仅支持按需开启；不提供键盘保活与常驻监听。' }) {
+      SettingsChoiceRow({ title: '语音采集方式', items: ['按需开启'], selected: 0 })
+      RowItem({ title: '麦克风权限', value: this.micPermissionLabel(), valueAccent: true,
+        subtitle: this.micPermissionHint(), showChevron: true,
+        onTap: () => { if (this.micPermission === 'granted') this.openMicSettings(); else this.requestMic(); } })
+      RowItem({ title: '输入设备', value: this.microphoneValue(), valueAccent: true,
+        showChevron: true, onTap: () => { this.micOpen = true; } })
+      SettingsMeterRow({ title: '麦克风电平',
+        hint: this.micTesting ? '正在采集，说一句话看条形' : '仅测试期间采集，离开页面自动停止',
+        label: this.micChanging ? '处理中…' : (this.micTesting ? '停止' : '测试'),
+        level: this.micLevel, testing: this.micTesting, showDivider: false,
+        onTap: () => this.toggleMicTest() })
+    }
+    SettingsSection({ title: '音频处理' }) {
+      RowItem({ title: '语音增强', subtitle: '音频处理、录音提示音与静音', showChevron: true,
+        showDivider: false, onTap: () => Nav.go('settings-audio') })
     }
   }
 
@@ -1284,14 +1309,70 @@ export struct SettingsPage {
         subtitle: '不默认申请后台读取剪贴板；主应用只写不读，输入法内可通过系统粘贴控件主动粘贴',
         showDivider: true
       })
-      SettingsChoiceRow({
-        title: '翻译输出语言',
-        hint: '翻译模式与划词翻译都会输出这个语种',
-        items: LANG_LABELS,
-        selected: this.langIndex(),
-        showDivider: false,
-        onSelect: (index: number) => { this.applyLanguageIndex(index); }
-      })
+      RowItem({ title: '布局与按键反馈', value: '键盘内调整',
+        subtitle: '在输入法工具栏的设置中调整布局、键盘高度、字号、按键音与震动。这里不重复保存另一套配置。',
+        showDivider: false })
+    }
+  }
+
+  @Builder
+  typingGroup() {
+    SettingsSection({ title: '翻译输出' }) {
+      RowItem({ title: '翻译输出语言', subtitle: '使用完整语言目录选择默认翻译目标',
+        value: this.prefs.translationTargetLanguage || '关闭翻译', showChevron: true, showDivider: false,
+        onTap: () => Nav.go(Nav.TRANSLATION) })
+    }
+    SettingsSection({ title: '词库与纠错', footer: this.busy ? '正在保存…' : '仅显示 Core 确认的结果；输入法中的 Rime 布局与学习选项在键盘内管理。' }) {
+      SettingSwitch({ label: '自动学习词库', hint: '从已确认的语音结果中学习词语',
+        checked: this.prefs.vocabularyLearning?.enabled === true,
+        onToggle: (value: boolean) => { this.writeBool('/vocabularyLearning/enabled', value); } }).enabled(!this.busy)
+      RowItem({ title: '纠错规则', subtitle: '管理转写结果的自定义替换规则',
+        showChevron: true, showDivider: false, onTap: () => Nav.go(Nav.CORRECTIONS) })
+    }
+  }
+
+  @Builder
+  audioGroup() {
+    SettingsSection({ title: '音频处理', footer: '与 Android 一致，未接入宿主的处理选项不提供可保存的假开关；这里不会修改其他平台的音频偏好。' }) {
+      RowItem({ title: '语音增强', value: '暂未接入',
+        subtitle: '当前鸿蒙宿主尚未开放独立降噪、自动增益、去混响与均衡器配置。', showDivider: false })
+    }
+    SettingsSection({ title: '录音行为' }) {
+      RowItem({ title: '录音提示音与媒体静音', value: '系统管理',
+        subtitle: '当前采集链路使用系统音频策略，不提供尚未在鸿蒙生效的偏好开关。', showDivider: false })
+    }
+  }
+
+  @Builder
+  guideGroup() {
+    SettingsSection({ title: '快速开始' }) {
+      RowItem({ title: '1. 开启输入法', subtitle: '在系统设置的语言和输入法中启用 OpenLess；键盘布局与反馈在输入法工具栏内调整。' })
+      RowItem({ title: '2. 配置语音与模型', subtitle: '选择识别、润色或全模态渠道，保存并测试连接后设为当前使用。',
+        showChevron: true, onTap: () => Nav.go(Nav.CREDENTIALS) })
+      RowItem({ title: '3. 授权麦克风', subtitle: '仅在主动录音时采集；权限被拒绝时可到系统设置修改。',
+        showChevron: true, onTap: () => this.requestMic() })
+      RowItem({ title: '4. 账户与云同步', subtitle: '登录后可手动上传和恢复云端快照；密钥不上传。',
+        showChevron: true, showDivider: false, onTap: () => Nav.go('settings-account') })
+    }
+    SettingsSection({ title: '文档与反馈' }) {
+      RowItem({ title: '使用文档', value: 'openless.top', showChevron: true,
+        onTap: () => { Api.openExternalUrl('https://openless.top/zh/docs/').catch(() => notify('无法打开浏览器')); } })
+      RowItem({ title: '问题反馈', value: 'GitHub', showChevron: true, showDivider: false,
+        onTap: () => { Api.openExternalUrl('https://github.com/Open-Less/openless/issues').catch(() => notify('无法打开浏览器')); } })
+    }
+  }
+
+  @Builder
+  licensesGroup() {
+    SettingsSection({ title: '开源许可与组件署名', footer: '完整许可证与源代码见项目仓库。' }) {
+      RowItem({ title: 'OpenLess 2.0', value: 'AGPL-3.0-only', subtitle: '原生界面与 Core 源代码' })
+      RowItem({ title: 'Rime 输入法引擎', value: 'BSD-3-Clause' })
+      RowItem({ title: 'Open Runde 字体', value: 'OFL-1.1' })
+      RowItem({ title: 'Rare UI 参考设计', subtitle: 'MIT + Commons Clause + Attribution', showDivider: false })
+    }
+    SettingsSection() {
+      RowItem({ title: '查看源代码与完整许可', value: 'GitHub', showChevron: true, showDivider: false,
+        onTap: () => { Api.openExternalUrl('https://github.com/Open-Less/openless').catch(() => notify('无法打开浏览器')); } })
     }
   }
 
@@ -1311,11 +1392,11 @@ export struct SettingsPage {
   @Builder
   appearanceGroup() {
     SettingsSection({
-      title: '外观与语言',
+      title: '外观模式',
       footer: '跟随系统时随浅色/深色模式自动切换；界面文案暂为中文。'
     }) {
       SettingsChoiceRow({
-        title: '颜色模式',
+        title: '外观模式',
         hint: '立即应用到主界面与输入法面板',
         items: THEME_LABELS,
         selected: this.themeIndex(),
@@ -1323,13 +1404,9 @@ export struct SettingsPage {
         onSelect: (index: number) => {
           this.applyThemeIndex(index);
         }
-      })
-      RowItem({
-        title: '界面语言',
-        value: '简体中文',
-        subtitle: '多语言资源与界面翻译会在后续版本接入',
-        showDivider: false
-      })
+      }).enabled(!this.busy)
+      SettingsChoiceRow({ title: '界面语言', hint: '当前鸿蒙版本仅提供简体中文',
+        items: ['简体中文'], selected: 0, showDivider: false })
     }
   }
 
@@ -1337,33 +1414,11 @@ export struct SettingsPage {
   @Builder
   privacyGroup() {
     SettingsSection({
-      title: '权限与数据',
+      title: '隐私与数据',
       footer: this.busy ? '正在保存…' : '历史与录音只留在本机；清空后不可恢复。'
     }) {
-      RowItem({
-        symbol: 'mic',
-        title: '麦克风权限',
-        value: this.micPermissionLabel(),
-        subtitle: this.micPermissionHint(),
-        showDivider: true,
-        onTap: () => {
-          this.requestMic();
-        }
-      })
-      SettingsActionRow({
-        label: '请求麦克风授权',
-        showDivider: true,
-        onTap: () => {
-          this.requestMic();
-        }
-      })
-      SettingsActionRow({
-        label: '打开系统麦克风设置',
-        showDivider: true,
-        onTap: () => {
-          this.openMicSettings();
-        }
-      })
+      SettingsChoiceRow({ title: '历史保留期限', items: ['永久保留', '7 天', '30 天', '90 天'],
+        selected: this.retentionIndex(), onSelect: (index: number) => { this.saveRetention(index); } }).enabled(!this.busy)
       SettingSwitch({
         label: '保留录音以便重新转写',
         hint: '开启后历史条目可以从设备上的录音重新识别',
@@ -1433,7 +1488,7 @@ export struct SettingsPage {
         showChevron: true,
         showDivider: true,
         onTap: () => {
-          this.openInfoSheet('help');
+          Nav.go('settings-help');
         }
       })
       RowItem({
@@ -1443,7 +1498,7 @@ export struct SettingsPage {
         showChevron: true,
         showDivider: true,
         onTap: () => {
-          this.openInfoSheet('licenses');
+          Nav.go('settings-license');
         }
       })
     }
@@ -1493,18 +1548,9 @@ export struct SettingsPage {
   /** iOS trailing version Section: one card, one centred footnote. */
   @Builder
   versionGroup() {
-    Column({ space: Space.xs }) {
-      Group({ radius: 12 }) {
-        SettingsFootnoteRow({ label: this.versionLabel() })
-      }
-      // iOS Settings carries no toolbar item, so the reload action lives here.
-      Row() {
-        TextButton({ label: '重新读取', tone: 'quiet', onTap: () => this.reload() })
-      }
-      .width('100%')
-      .justifyContent(FlexAlign.Center)
-    }
-    .width('100%')
+    Text(this.versionLabel())
+      .fontSize(Type.caption).fontColor(Palette.text3()).textAlign(TextAlign.Center)
+      .width('100%').padding({ top: 6, bottom: 12 })
   }
 
   // ── Sheets ──────────────────────────────────────────────────────────────────
@@ -1520,7 +1566,7 @@ export struct SettingsPage {
         width: this.isWide() ? 480 : '100%',
         height: this.isWide() ? SheetSize.LARGE : SheetSize.MEDIUM,
         dragBar: true,
-        radius: LengthMetrics.vp(Radius.sheet),
+        radius: LengthMetrics.vp(Radius.settingsSheet),
         showClose: true,
         onDisappear: () => {
           this.micOpen = false;
@@ -1533,10 +1579,11 @@ export struct SettingsPage {
       .bindSheet($$this.clearOpen, this.clearSheet, {
         preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM,
         width: this.isWide() ? 420 : '100%',
-        height: this.isWide() ? SheetSize.FIT_CONTENT : SheetSize.MEDIUM,
+        height: SheetSize.FIT_CONTENT,
         dragBar: true,
-        radius: LengthMetrics.vp(Radius.sheet),
+        radius: LengthMetrics.vp(Radius.settingsSheet),
         showClose: true,
+        onWillDismiss: () => { if (!this.clearing) this.clearOpen = false; },
         onDisappear: () => {
           this.clearOpen = false;
         }
@@ -1548,85 +1595,16 @@ export struct SettingsPage {
       .bindSheet($$this.syncDeleteOpen, this.syncDeleteSheet, {
         preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM,
         width: this.isWide() ? 420 : '100%',
-        height: this.isWide() ? SheetSize.FIT_CONTENT : SheetSize.MEDIUM,
+        height: SheetSize.FIT_CONTENT,
         dragBar: true,
-        radius: LengthMetrics.vp(Radius.sheet),
+        radius: LengthMetrics.vp(Radius.settingsSheet),
         showClose: true,
+        onWillDismiss: () => { if (!this.syncing) this.syncDeleteOpen = false; },
         onDisappear: () => {
           this.syncDeleteOpen = false;
         }
       })
 
-    Row()
-      .width(0)
-      .height(0)
-      .bindSheet($$this.infoOpen, this.infoSheet, {
-        preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM,
-        width: this.isWide() ? 520 : '100%',
-        height: this.isWide() ? SheetSize.LARGE : SheetSize.LARGE,
-        dragBar: true,
-        radius: LengthMetrics.vp(Radius.sheet),
-        showClose: true,
-        onDisappear: () => {
-          this.infoOpen = false;
-        }
-      })
-  }
-
-  @Builder
-  infoSheet() {
-    Column({ space: Space.sm }) {
-      SheetTitle({
-        title: this.infoMode === 'licenses' ? '开源许可与组件署名' : '帮助中心',
-        hint: this.infoMode === 'licenses' ? 'OpenLess 2.0 · AGPL-3.0-only' : 'OpenLess 鸿蒙原生版使用说明'
-      })
-      Scroll() {
-        Column({ space: Space.md }) {
-          if (this.infoMode === 'licenses') {
-            Group() {
-              RowItem({ title: 'OpenLess 2.0', subtitle: '依据 GNU AGPL-3.0-only 开源发布，零数据收集，直连自选模型服务商。', showDivider: true })
-              RowItem({ title: 'Rime 输入法引擎', subtitle: 'BSD-3-Clause · 提供本地中文拼音输入与用户词库学习。', showDivider: true })
-              RowItem({ title: 'Open Runde 字体', subtitle: 'SIL Open Font License 1.1', showDivider: true })
-              RowItem({ title: 'Rare UI 参考设计', subtitle: 'MIT + Commons Clause + Attribution', showDivider: false })
-            }
-            Row({ space: Space.sm }) {
-              TextButton({
-                label: '打开官网文档',
-                onTap: () => {
-                  Api.openExternalUrl('https://openless.top/zh/docs/').catch(() => {});
-                }
-              })
-              TextButton({
-                label: 'GitHub 仓库',
-                tone: 'quiet',
-                onTap: () => {
-                  Api.openExternalUrl('https://github.com/Open-Less/openless').catch(() => {});
-                }
-              })
-            }
-            .width('100%')
-          } else {
-            Group() {
-              RowItem({ title: '1. 配置模型与语音', subtitle: '进入「模型与服务配置」选择两段式或全模态。添加并保存渠道后，可测试连接并设为当前使用。', showDivider: true })
-              RowItem({ title: '2. 开启 OpenLess 输入法', subtitle: '在「系统设置 → 系统和更新 → 语言和输入法」启用 OpenLess 输入法，在其他应用输入框内长按空格或点工具栏麦克风即可语音上屏。', showDivider: true })
-              RowItem({ title: '3. 词典、纠错与风格市场', subtitle: '在「词典」维护专有名词，在「风格」管理自定义提示词或浏览风格市场，在「翻译目标」设置目标语言与默认润色模式。', showDivider: true })
-              RowItem({ title: '4. 历史回放与重新润色', subtitle: '开启「保留录音以便重新转写」后，可在历史详情里回放录音、切换风格重新润色或重新转写。', showDivider: true })
-              RowItem({ title: '5. 账户与云备份', subtitle: '在设置顶部登录 GitHub 后可手动上传/恢复词典、纠错规则与风格包；密钥仅保存在系统 Asset 密钥库，绝不上传。', showDivider: false })
-            }
-          }
-        }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start)
-      }
-      .layoutWeight(1)
-      .width('100%')
-      .align(Alignment.Top)
-      .scrollBar(BarState.Off)
-    }
-    .width('100%')
-    .height('100%')
-    .alignItems(HorizontalAlign.Start)
-    .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.lg })
   }
 
   @Builder
@@ -1638,13 +1616,11 @@ export struct SettingsPage {
       })
       Scroll() {
         Column({ space: Space.sm }) {
-          Segmented({
-            items: this.micOptions(),
-            selected: this.micIndex(),
-            onSelect: (index: number) => {
-              this.pickMicrophoneByIndex(index);
-            }
-          })
+          ForEach(this.micOptions(), (name: string, index: number) => {
+            SettingsNavRow({ title: name, selected: index === this.micIndex(),
+              showDivider: index < this.micOptions().length - 1,
+              onTap: () => { if (!this.busy) this.pickMicrophoneByIndex(index); } }).enabled(!this.busy)
+          }, (name: string, index: number) => index.toString() + '-' + name)
           if (this.microphones.length === 0) {
             Text('没有检测到独立的输入设备，系统默认即可')
               .fontSize(Type.caption)
@@ -1685,7 +1661,7 @@ export struct SettingsPage {
         title: '清空本机历史',
         hint: '将删除全部 ' + this.historyCount.toString() + ' 条记录、对应录音与统计'
       })
-      Text('这个操作不可撤销。云端加密快照不受影响；需要删除它请到「账户与云备份」组。')
+      Text('这个操作不可撤销。云端快照不受影响；需要删除它请到「账户与云同步」页。')
         .fontSize(Type.label)
         .lineHeight(Leading.label)
         .fontColor(Palette.text2())
@@ -1701,7 +1677,7 @@ export struct SettingsPage {
         })
         TextButton({
           label: '取消',
-          tone: 'quiet',
+          tone: 'quiet', usable: !this.clearing,
           onTap: () => {
             this.clearOpen = false;
           }
@@ -1714,13 +1690,13 @@ export struct SettingsPage {
     .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.lg })
   }
 
-  /** Destructive confirmation for the encrypted cloud snapshot. */
+  /** Destructive confirmation pins the cloud revision captured when opened. */
   @Builder
   syncDeleteSheet() {
     Column({ space: Space.sm }) {
       SheetTitle({
         title: '删除云端快照',
-        hint: '当前云端修订号 ' + this.syncRevision.toString()
+        hint: '待删除的云端修订号 ' + this.syncDeleteRevision.toString()
       })
       Text('删除后其他设备无法再从云端恢复偏好；本机偏好与历史不受影响。这个操作不可撤销。')
         .fontSize(Type.label)
@@ -1738,7 +1714,7 @@ export struct SettingsPage {
         })
         TextButton({
           label: '取消',
-          tone: 'quiet',
+          tone: 'quiet', usable: !this.syncing,
           onTap: () => {
             this.syncDeleteOpen = false;
           }

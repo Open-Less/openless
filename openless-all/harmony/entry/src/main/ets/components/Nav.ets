@@ -12,6 +12,8 @@ export interface SettingsDestination {
   symbol: string;
   summary: string;
   groups: string[];
+  section: string;
+  color: string;
 }
 
 /** Product destinations mirror iOS; presentation (dock/rail) is window-driven. */
@@ -52,7 +54,7 @@ export class Nav {
       { id: Nav.TRANSLATION, label: '翻译', group: '风格' },
       { id: Nav.CORRECTIONS, label: '纠错规则', group: '词典' },
       { id: Nav.QA, label: '问答', group: '内容与工具' },
-      { id: Nav.CREDENTIALS, label: '模型与服务配置', group: '模型与语音' },
+      { id: Nav.CREDENTIALS, label: '模型与供应商', group: '模型与语音' },
       { id: Nav.LOCALASR, label: '系统语音试用', group: '模型与语音' }
     ];
   }
@@ -60,18 +62,30 @@ export class Nav {
   /** One registry shared by compact L1, wide settings index and route ownership. */
   static settingsItems(): SettingsDestination[] {
     return [
-      { id: 'settings-models', title: '模型与语音', symbol: 'sparkles',
-        summary: '模型与服务、输入设备、麦克风测试', groups: ['models'] },
-      { id: 'settings-keyboard', title: '键盘与输入', symbol: 'square_grid_2x2',
-        summary: '输入法接入、剪贴板与翻译输出', groups: ['keyboard'] },
-      { id: 'settings-general', title: '外观与通用', symbol: 'style',
-        summary: '颜色模式、界面语言、更新与帮助', groups: ['appearance', 'help'] },
-      { id: 'settings-account', title: '账户与同步', symbol: 'person',
-        summary: 'GitHub 登录、云备份与恢复', groups: ['account'] },
-      { id: 'settings-desktop', title: '平板与 PC', symbol: 'mic',
-        summary: '主窗口听写与键盘导航快捷键', groups: ['shortcuts'] },
-      { id: 'settings-advanced', title: '高级设置', symbol: 'settings',
-        summary: '权限与数据、诊断日志、平台信息', groups: ['privacy', 'diagnostics'] }
+      { id: 'settings-account', title: '账户与云同步', symbol: 'person', section: '账户', color: '#007AFF',
+        summary: 'GitHub 登录与手动云备份', groups: ['account'] },
+      { id: 'settings-models', title: '语音设置', symbol: 'mic', section: '输入与语音', color: '#007AFF',
+        summary: '识别引擎、模型资源与采集权限', groups: ['models'] },
+      { id: 'settings-keyboard', title: '键盘设置', symbol: 'square_grid_2x2', section: '输入与语音', color: '#FF9500',
+        summary: '启用输入法、布局与按键反馈', groups: ['keyboard'] },
+      { id: 'settings-typing', title: '打字设置', symbol: 'edit', section: '输入与语音', color: '#34C759',
+        summary: '翻译输出、词库学习与纠错', groups: ['typing'] },
+      { id: 'settings-general', title: '界面语言与外观', symbol: 'style', section: '通用', color: '#5856D6',
+        summary: '跟随系统、浅色或深色', groups: ['appearance'] },
+      { id: 'settings-desktop', title: '平板与 PC', symbol: 'square_grid_2x2', section: '通用', color: '#5856D6',
+        summary: '主窗口听写与导航快捷键', groups: ['shortcuts'] },
+      { id: 'settings-help', title: '帮助中心', symbol: 'help', section: '帮助与关于', color: '#30B0C7',
+        summary: '授权、输入法与模型配置指南', groups: ['guide'] },
+      { id: 'settings-about', title: '关于 OpenLess', symbol: 'list', section: '帮助与关于', color: '#FF9500',
+        summary: '版本说明与检查更新', groups: ['help'] },
+      { id: 'settings-privacy', title: '隐私与数据', symbol: 'settings', section: '帮助与关于', color: '#34C759',
+        summary: '历史保留、录音与本机数据', groups: ['privacy'] },
+      { id: 'settings-license', title: '开源许可', symbol: 'list', section: '帮助与关于', color: '#8E8E93',
+        summary: '协议与组件署名', groups: ['licenses'] },
+      { id: 'settings-advanced', title: '高级设置', symbol: 'settings', section: '帮助与关于', color: '#5856D6',
+        summary: '诊断日志与平台信息', groups: ['diagnostics'] },
+      { id: 'settings-audio', title: '语音增强', symbol: 'mic', section: '', color: '#007AFF',
+        summary: '音频处理与录音行为', groups: ['audio'] }
     ];
   }
 
@@ -154,8 +168,10 @@ export class Nav {
     }
     if (id === Nav.HISTORY || id === Nav.MARKET || id === Nav.TRANSLATION) {
       const origin: string = AppStorage.get<string>('mobileReturn-' + id) ?? Nav.ownerOf(id);
+      if (id === Nav.TRANSLATION && Nav.isSettings(origin)) return origin;
       return Nav.DOCK_MAIN.indexOf(origin) >= 0 ? origin : Nav.ownerOf(id);
     }
+    if (id === 'settings-audio') return 'settings-models';
     return Nav.ownerOf(id);
   }
 
@@ -167,7 +183,9 @@ export class Nav {
     if (id === Nav.CREDENTIALS) Store.put<string>('credentialsReturn', current);
     if (id === Nav.LOCALASR) Store.put<string>('settingsSpeechReturn', Nav.isSettings(current) ? current : Nav.SETTINGS);
     if (id === Nav.HISTORY || id === Nav.MARKET || id === Nav.TRANSLATION) {
-      Store.put<string>('mobileReturn-' + id, Nav.DOCK_MAIN.indexOf(current) >= 0 ? current : Nav.rootOf(current));
+      Store.put<string>('mobileReturn-' + id,
+        id === Nav.TRANSLATION && Nav.isSettings(current) ? current :
+          (Nav.DOCK_MAIN.indexOf(current) >= 0 ? current : Nav.rootOf(current)));
     }
     if (id === Nav.MARKET) {
       Store.put<string>('marketView', 'list');

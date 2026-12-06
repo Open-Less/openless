@@ -1,9 +1,11 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { Labels } from '../common/Labels';
+import { SettingsSection } from '../components/settings/SettingsSection';
 import { Store } from '../common/Store';
-import { Layout, Leading, Palette, Radius, Space, Type, floatShadow } from '../common/Theme';
+import { Layout, Leading, Palette, Radius, Space, Type } from '../common/Theme';
 import {
   EmptyHint, ErrorNote, Group, IconButton, InputField, PageScaffold, PrimaryButton,
-  RowItem, SectionTitle, Segmented, SettingSwitch, Surface, Tag, TextButton, TonalButton, notify
+  RowItem, SectionTitle, Segmented, SettingSwitch, Tag, TextButton, TonalButton, notify
 } from '../components/Kit';
 import { Api, CredentialStatus } from '../data/Api';
 import { Channel, ChannelTest, EndpointPreset, ProviderDescriptor, SettingsSnapshot, UserPreferences } from '../data/Types';
@@ -624,7 +626,7 @@ export struct CredentialsPage {
   build() {
     Stack({ alignContent: Alignment.Center }) {
       Column() {
-        PageScaffold({ title: '模型与服务配置', subtitle: '密钥保存在系统密钥库', actionLabel: '刷新',
+        PageScaffold({ title: '模型与供应商', subtitle: '密钥保存在系统密钥库', actionLabel: '刷新',
           actionSymbol: 'refresh', onAction: () => {
             if (!this.pageBusy && !this.loading && !this.editorOpen) this.reload();
           } }) {
@@ -645,23 +647,21 @@ export struct CredentialsPage {
       .constraintSize({ maxWidth: Layout.contentMax(this.bp) })
       .enabled(!this.editorOpen)
 
-      if (this.editorOpen) {
-        Column()
-          .id('credentials-editor-scrim')
-          .width('100%')
-          .height('100%')
-          .backgroundColor(Palette.scrim())
-          .onClick(() => this.closeEditor())
-        this.editorCard()
-      }
     }
     .width('100%')
     .height('100%')
+    .bindSheet($$this.editorOpen, this.editorCard, {
+      preferType: Layout.isWide(this.bp) ? SheetType.CENTER : SheetType.BOTTOM,
+      width: Layout.isWide(this.bp) ? 560 : '100%', height: '90%',
+      radius: LengthMetrics.vp(Radius.settingsSheet), dragBar: true, showClose: false,
+      enableOutsideInteractive: false,
+      onWillDismiss: () => this.closeEditor()
+    })
   }
 
   @Builder
   statusCard() {
-    Surface({ inset: Space.md }) {
+    SettingsSection({ title: '处理方式' }) {
       Column({ space: Space.sm }) {
         SectionTitle({ title: '听写管线', hint: this.status.pipelineMode === 'deepseek'
           ? '当前为 DeepSeek 管线，请先选择两段式或全模态以切换。'
@@ -676,13 +676,13 @@ export struct CredentialsPage {
             .enabled(!this.pageBusy && !this.loading)
         }
       }
-      .width('100%')
+      .width('100%').padding(16)
     }
   }
 
   @Builder
   channelGroup(kind: string) {
-    Group() {
+    SettingsSection({ title: this.kindLabel(kind) }) {
       Column() {
         Row({ space: Space.sm }) {
           Column() {
@@ -781,14 +781,10 @@ export struct CredentialsPage {
       .padding({ top: Space.sm })
     }
     .id('credentials-editor')
-    .width('92%')
-    .height('88%')
-    .constraintSize({ maxWidth: 560 })
-    .padding(Space.md)
+    .width('100%')
+    .height('100%')
+    .padding({ left: 16, right: 16, top: 8, bottom: 24 })
     .backgroundColor(Palette.bgElevated())
-    .borderRadius(Radius.sheet)
-    .border({ width: 0.5, color: Palette.line() })
-    .shadow(floatShadow())
     .alignItems(HorizontalAlign.Start)
   }
 

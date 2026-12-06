@@ -50,12 +50,13 @@ function harness(Api = {}) {
   };
 }
 
-test('Settings L1 owns six explicit L2 routes, and each existing functional group has one owner', () => {
+test('Settings registry owns all prototype L2 routes, and each functional group has one owner', () => {
   const { Nav, page, go } = harness();
   const entries = Array.from(Nav.settingsItems());
   assert.deepEqual(entries.map((entry) => entry.id), [
-    'settings-models', 'settings-keyboard', 'settings-general',
-    'settings-account', 'settings-desktop', 'settings-advanced',
+    'settings-account', 'settings-models', 'settings-keyboard', 'settings-typing',
+    'settings-general', 'settings-desktop', 'settings-help', 'settings-about',
+    'settings-privacy', 'settings-license', 'settings-advanced', 'settings-audio',
   ]);
   assert.deepEqual(Array.from(page.visibleIds()), [], 'L1 must not render flat setting controls');
   const allGroups = [];
@@ -71,7 +72,7 @@ test('Settings L1 owns six explicit L2 routes, and each existing functional grou
   }
   assert.deepEqual(allGroups.sort(), [
     'models', 'keyboard', 'appearance', 'help', 'account',
-    'shortcuts', 'privacy', 'diagnostics',
+    'shortcuts', 'privacy', 'diagnostics', 'typing', 'guide', 'licenses', 'audio',
   ].sort());
   assert.equal(new Set(allGroups).size, allGroups.length, 'no duplicated group across unrelated pages');
   assert.equal(Nav.known('settings-unknown'), false);
@@ -80,15 +81,15 @@ test('Settings L1 owns six explicit L2 routes, and each existing functional grou
 test('root search matches visible titles and row keywords, L2 search stays in the selected category', () => {
   const { page, go } = harness();
   for (const [query, route] of [
-    ['外观与通用', 'settings-general'], ['麦克风电平', 'settings-models'],
-    ['翻译输出语言', 'settings-keyboard'], ['GitHub', 'settings-account'],
+    ['界面语言与外观', 'settings-general'], ['麦克风电平', 'settings-models'],
+    ['翻译输出语言', 'settings-typing'], ['GitHub', 'settings-account'],
     ['快捷键', 'settings-desktop'], ['导出诊断日志', 'settings-advanced'],
   ]) {
     page.query = query;
     assert.ok(page.navEntries().some((entry) => entry.id === route), query);
   }
   page.query = '翻译输出语言';
-  assert.deepEqual(Array.from(page.navEntries(), (entry) => entry.id), ['settings-keyboard']);
+  assert.deepEqual(Array.from(page.navEntries(), (entry) => entry.id), ['settings-typing']);
   page.query = 'xxxxxxxx';
   assert.equal(page.nothingMatched(), true);
   page.query = '版本';
@@ -96,9 +97,10 @@ test('root search matches visible titles and row keywords, L2 search stays in th
   assert.equal(page.nothingMatched(), false);
   go('settings-advanced');
   assert.equal(page.rootVersionVisible(), true, 'hidden L1 content must not shrink based on the L2 route');
-  assert.deepEqual(Array.from(page.visibleIds()), ['privacy', 'diagnostics'], 'root query never filters a pushed page');
+  assert.deepEqual(Array.from(page.visibleIds()), ['diagnostics'], 'root query never filters a pushed page');
   page.detailQuery = '诊断';
   assert.deepEqual(Array.from(page.visibleIds()), ['diagnostics']);
+  go('settings-privacy');
   page.detailQuery = '麦克风';
   assert.deepEqual(Array.from(page.visibleIds()), ['privacy'], 'permission keyword only, not the models group');
   page.detailQuery = '颜色模式';
@@ -162,7 +164,9 @@ test('phone/tablet/PC reflow does not reset category or root state; PC controls 
   assert.match(root, /bottom: Layout\.dockClearance\(this\.navBarBottomVp, this\.bp\)/);
   const detail = settings.slice(settings.indexOf('  detailBody()'), settings.indexOf('  settingsIndex()'));
   assert.doesNotMatch(detail, /dockClearance/);
-  assert.match(settings, /padding\(\{ bottom: 0 \}\)/, 'Index owns navigation inset once, not the L2 search');
+  assert.doesNotMatch(detail, /navBarBottomVp|systemBottomVp/, 'Index owns navigation inset once');
+  assert.doesNotMatch(settings.slice(settings.indexOf('  build()'), settings.indexOf('  searchBar()')), /this\.detailSearchBar\(\)/,
+    'L2 controls must not acquire an unrelated bottom search toolbar');
 });
 
 test('a delayed microphone start is stopped after leaving its L2, including a leave-and-return race', async () => {
@@ -212,11 +216,85 @@ test('category changes release microphone/login resources, while writes use conf
   assert.equal(page.micOpen, false);
   assert.equal(page.syncDeleteOpen, false);
   page.prefs = { recordAudioForDebug: false };
+  page.settingsRevision = 5;
   const saving = page.writeBool('/recordAudioForDebug', true);
   assert.equal(page.prefs.recordAudioForDebug, false, 'no optimistic persistence state');
   assert.equal(page.busy, true);
-  resolveWrite({ preferences: { recordAudioForDebug: true } });
+  resolveWrite({ preferences: { recordAudioForDebug: true }, revision: 6 });
   assert.equal(await saving, true);
   assert.equal(page.prefs.recordAudioForDebug, true);
   assert.equal(page.busy, false);
+  assert.equal(page.settingsRevision, 6);
+});
+
+test('preference save rejects duplicates, forwards revision, and retains confirmed state on conflict', async () => {
+  let finish;
+  const calls = [];
+  const { page } = harness({ writeString: (pointer, value, revision) => {
+    calls.push({ pointer, value, revision });
+    return new Promise((resolve, reject) => { finish = { resolve, reject }; });
+  } });
+  assert.equal(await page.writeString('/themeMode', 'dark'), false, 'unloaded settings cannot write');
+  page.settingsRevision = 12;
+  page.prefs = { themeMode: 'light' };
+  const pending = page.writeString('/themeMode', 'dark');
+  assert.equal(await page.writeString('/themeMode', 'system'), false, 'duplicate blocked');
+  assert.deepEqual(calls, [{ pointer: '/themeMode', value: 'dark', revision: 12 }]);
+  finish.reject(new Error('设置已在其他页面更新，请重新读取后重试'));
+  assert.equal(await pending, false);
+  assert.equal(page.settingsRevision, 12);
+  assert.equal(page.prefs.themeMode, 'light');
+  assert.match(page.error, /重新读取/);
+  assert.equal(page.busy, false);
+});
+
+test('L1 groups are filtered without orphan headers; audio is nested and restores voice on back', () => {
+  const { page, go, back, state } = harness();
+  assert.deepEqual(Array.from(page.sectionEntries('输入与语音'), (entry) => entry.title), ['语音设置', '键盘设置', '打字设置']);
+  assert.equal(page.navEntries().some((entry) => entry.id === 'settings-audio'), false);
+  page.query = '纠错';
+  assert.deepEqual(Array.from(page.sectionEntries('输入与语音'), (entry) => entry.id), ['settings-typing']);
+  assert.equal(page.sectionEntries('通用').length, 0);
+  go('settings-models'); go('settings-audio'); back();
+  assert.equal(state.get('route'), 'settings-models');
+  back(); assert.equal(state.get('route'), 'settings');
+});
+
+test('retention selector persists numeric days with revision and publishes only confirmed snapshots', async () => {
+  const calls = [];
+  const { page } = harness({ writeNumber: async (...args) => {
+    calls.push(args);
+    return { preferences: { historyRetentionDays: 30 }, revision: 4 };
+  } });
+  page.settingsRevision = 3;
+  await page.saveRetention(2);
+  assert.deepEqual(calls, [['/historyRetentionDays', 30, 3]]);
+  assert.equal(page.retentionIndex(), 2);
+  assert.equal(page.settingsRevision, 4);
+  await page.saveRetention(-1);
+  assert.equal(calls.length, 1);
+});
+
+test('cloud mutations fail closed until status is known; delete pins the confirmed revision', async () => {
+  const calls = [];
+  const { page } = harness({
+    cloudSyncUpload: async (...args) => { calls.push(['upload', ...args]); },
+    cloudSyncDelete: async (revision) => {
+      calls.push(['delete', revision]);
+      throw new Error('cloud revision conflict');
+    },
+  });
+  page.syncLoggedIn = true;
+  page.syncHasSnapshot = true;
+  await page.syncUpload(); await page.syncDelete();
+  assert.equal(calls.length, 0, 'unknown cloud state cannot upload or delete');
+  page.syncStatusReady = true;
+  page.syncDeleteOpen = true;
+  page.syncDeleteRevision = 7;
+  page.syncRevision = 8;
+  await page.syncDelete();
+  assert.deepEqual(calls, [['delete', 7]], 'never retarget an open destructive confirmation');
+  assert.match(page.syncNote, /revision conflict/);
+  assert.equal(page.syncing, false);
+  assert.equal(page.syncDeleteOpen, false);
 });

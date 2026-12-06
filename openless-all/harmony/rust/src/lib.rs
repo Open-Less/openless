@@ -672,7 +672,7 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             let revision = b.snapshot().preferences_revision;
             if let Some(expected) = args.get("expectedRevision") {
                 if expected.as_u64() != Some(revision) {
-                    return Err("翻译配置已在其他页面更新，请重新选择目标语言".into());
+                    return Err("设置已在其他页面更新，请重新读取后重试".into());
                 }
             }
             if let Some(target) = args["edits"].get("/translationTargetLanguage") {

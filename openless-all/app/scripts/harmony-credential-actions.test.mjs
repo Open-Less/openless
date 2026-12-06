@@ -385,7 +385,9 @@ console.log(
 );
 
 assert.match(shell, /barHeight\(this\.dockHidden\(\) \? 0 : Layout\.dockBarHeight\(this\.navBarBottomVp\)\)/);
-assert.match(credentials, /credentials-editor-scrim/);
+assert.match(credentials, /bindSheet\(\$\$this\.editorOpen, this\.editorCard/);
+assert.match(credentials, /onWillDismiss: \(\) => this\.closeEditor\(\)/,
+  'native mask/swipe/Back dismissal must share the existing busy-safe cancellation gate');
 assert.match(credentials, /maxWidth: Layout\.contentMax\(this\.bp\)/);
 
 // The catalogue stays in a native dropdown: no chip wall, no silent 16-item truncation.
