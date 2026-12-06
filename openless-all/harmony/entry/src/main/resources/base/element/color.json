@@ -1,6 +1,8 @@
 {
   "color": [
     { "name": "c_dock_selection", "value": "#24787880" },
+    { "name": "c_dock_surface_hi", "value": "#FFFFFF" },
+    { "name": "c_dock_surface_lo", "value": "#F2F2F7" },
     { "name": "c_card_shadow", "value": "#0C204480" },
     { "name": "c_float_shadow", "value": "#1F000000" },
     { "name": "c_home_hero_0", "value": "#7AB8FF" },

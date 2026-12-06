@@ -2,6 +2,7 @@ import { KeyCode } from '@kit.InputKit';
 import { promptAction } from '@kit.ArkUI';
 import { cardShadow, Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import { symbolOf } from './Icons';
+import { Nav } from './Nav';
 
 /**
  * v2 component kit.
@@ -973,10 +974,40 @@ export struct SlidingSelection {
   @Prop @Watch('onSelectedChange') selected: number = 0;
   @Prop heightVp: number = 44;
   @Prop accent: boolean = false;
+  @Prop @Watch('onSelectionKeyChange') selectionKey: string = '';
+  private previousSelectionKey: string = '';
+
+  aboutToAppear(): void {
+    this.previousSelectionKey = this.selectionKey;
+  }
+
+  private onSelectionKeyChange(): void {
+    const previous: string = this.previousSelectionKey;
+    this.previousSelectionKey = this.selectionKey;
+    // Route restoration is not a user tab switch. Derive the target directly
+    // from the key so @Prop watcher ordering cannot use a stale selected index.
+    const index: number = Nav.DOCK_MAIN.indexOf(this.selectionKey);
+    const target: number = this.slotWidth() * Math.max(0, index);
+    if (index < 0) return;
+    if (Nav.DOCK_MAIN.indexOf(previous) < 0 || !this.measured || this.reduceMotion) {
+      this.thumbX = target;
+      return;
+    }
+    this.getUIContext().animateTo({ duration: Motion.indicator, curve: Curve.Friction }, () => {
+      this.thumbX = target;
+    });
+  }
   @StorageLink('reduceMotion') reduceMotion: boolean = false;
   @State private trackWidth: number = 0;
   @State private thumbX: number = 0;
   private measured: boolean = false;
+
+  private measureTrack(width: number): void {
+    if (!Number.isFinite(width) || width < 0) return;
+    this.trackWidth = width;
+    this.thumbX = this.targetX();
+    this.measured = width > 0;
+  }
 
   private slotWidth(): number {
     return this.trackWidth / Math.max(1, this.count);
@@ -991,6 +1022,7 @@ export struct SlidingSelection {
    * parent re-render (the device bug this replaces).
    */
   private onSelectedChange(): void {
+    if (this.selectionKey.length > 0) return;
     if (!this.measured || this.trackWidth <= 0) {
       this.thumbX = this.targetX();
       return;
@@ -1018,11 +1050,7 @@ export struct SlidingSelection {
     }
     .width('100%').height(this.heightVp)
     .onAreaChange((_old: Area, area: Area) => {
-      const width: number = Number(area.width);
-      if (!Number.isFinite(width) || width < 0) return;
-      this.trackWidth = width;
-      this.thumbX = this.targetX();
-      this.measured = true;
+      this.measureTrack(Number(area.width));
     })
     .hitTestBehavior(HitTestMode.None)
     .accessibilityLevel('no-hide-descendants')

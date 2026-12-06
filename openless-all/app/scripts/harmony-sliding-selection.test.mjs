@@ -54,6 +54,50 @@ test('thumb geometry stays bounded for arbitrary window widths, rapid selection 
   }
 });
 
+test('secondary route return snaps, while only direct primary switches animate; zero-width layout resets measurement', () => {
+  const source = read('components/Kit.ets');
+  const start = source.indexOf('export struct SlidingSelection');
+  const head = source.slice(start, source.indexOf('  build()', start)).replace('export struct SlidingSelection', 'export class SlidingSelection') + '\n}';
+  const { SlidingSelection } = compile(head, {
+    Nav: { DOCK_MAIN: ['overview', 'vocab', 'style', 'settings'] },
+    Motion: { indicator: 240 }, Curve: { Friction: 1 },
+  });
+  const thumb = new SlidingSelection();
+  thumb.count = 4; thumb.selectionKey = 'overview'; thumb.aboutToAppear();
+  let animations = 0;
+  thumb.getUIContext = () => ({ animateTo(options, action) { animations++; action(); } });
+  thumb.measureTrack(400);
+  thumb.selectionKey = 'settings'; thumb.onSelectionKeyChange();
+  assert.equal(animations, 1); assert.equal(thumb.thumbX, 300);
+  for (const secondary of ['translation', 'market', 'history', 'credentials']) {
+    thumb.selectionKey = secondary; thumb.onSelectionKeyChange();
+    // Reproduce prop watcher ordering: route arrives before selected.
+    thumb.selected = 3;
+    thumb.selectionKey = 'overview'; thumb.onSelectionKeyChange();
+    assert.equal(thumb.thumbX, 0, 'return must never start at the secondary owner');
+    thumb.selected = 0; thumb.onSelectedChange();
+    assert.equal(animations, 1);
+  }
+  for (const [index, primary] of ['overview', 'vocab', 'style', 'settings'].entries()) {
+    for (const routeFirst of [true, false]) {
+      thumb.selectionKey = 'translation'; thumb.onSelectionKeyChange();
+      thumb.selected = (index + 1) % 4;
+      if (!routeFirst) { thumb.selected = index; thumb.onSelectedChange(); }
+      thumb.selectionKey = primary; thumb.onSelectionKeyChange();
+      if (routeFirst) { thumb.selected = index; thumb.onSelectedChange(); }
+      assert.equal(thumb.thumbX, index * 100);
+      assert.equal(animations, 1, 'every primary return snaps in either prop watcher order');
+    }
+  }
+  thumb.measureTrack(0); assert.equal(thumb.measured, false);
+  thumb.selectionKey = 'settings'; thumb.onSelectionKeyChange();
+  assert.equal(animations, 1);
+  thumb.selected = 3; thumb.measureTrack(320); assert.equal(thumb.thumbX, 240);
+  thumb.measureTrack(Number.NaN); assert.equal(thumb.trackWidth, 320);
+  thumb.reduceMotion = true; thumb.selectionKey = 'vocab'; thumb.onSelectionKeyChange();
+  assert.equal(thumb.thumbX, 80); assert.equal(animations, 1);
+});
+
 test('deletion retains stable IDs through fade, then collapses height before pruning and exiting task mode', async () => {
   const source = read('pages/LibraryPages.ets');
   const methods = source.slice(source.indexOf('  private finishRemoval('), source.indexOf('  private rowTransition('));

@@ -192,8 +192,12 @@ export struct TranslationPage {
         Text('翻译目标').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold)
           .fontColor(Palette.text1()).layoutWeight(1)
         Button({ type: ButtonType.Circle }) {
-          SymbolGlyph(symbolOf(this.editing ? 'check' : 'edit')).fontSize(Size.icon)
-            .fontColor([Palette.text1()])
+          if (this.editing) {
+            SymbolGlyph(symbolOf('check')).fontSize(Size.icon).fontColor([Palette.text1()])
+          } else {
+            Image($r('app.media.style_edit')).width(Size.icon).height(Size.icon)
+              .objectFit(ImageFit.Contain).accessibilityLevel('no')
+          }
         }.width(44).height(44).backgroundColor(Palette.card()).stateEffect(false)
           .attributeModifier(new CardPressModifier(1, false))
           .id('translation-edit').accessibilityText(this.editing ? '完成编辑' : '编辑目标语言')

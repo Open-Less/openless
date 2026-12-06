@@ -79,6 +79,9 @@ if [ ! -f "$OPENLESS_RIME_PREFIX/lib/librime.a" ] || [ ! -f "$CACHE_ROOT/mobile-
   python3 "$APP_ROOT/scripts/build-mobile-rime.py" harmony
 fi
 mkdir -p "$BUILD_PROJECT" "$HVIGOR_USER_HOME" "$CACHE_ROOT/npm"
+# Share the exact output directory with the backend subprocess AND staging.
+# A caller-provided CARGO_TARGET_DIR must never compile one library and ship an older one.
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$CACHE_ROOT/harmony/rust-target}"
 bash "$HARMONY_ROOT/scripts/build-harmony-backend.sh"
 
 # Build a disposable copy so every Hvigor intermediate stays in the shared cache.
@@ -130,7 +133,10 @@ shutil.copytree(mobile_ime, target / 'mobile-ime', dirs_exist_ok=True)
 shutil.copytree(target.parents[1] / 'mobile-rime/data', target / 'entry/src/main/resources/rawfile/rime', dirs_exist_ok=True)
 libs = target / 'entry/src/main/libs/arm64-v8a'
 libs.mkdir(parents=True, exist_ok=True)
-shutil.copy2(target.parent / 'rust-target/aarch64-unknown-linux-ohos/release/libopenless_harmony_host.so', libs)
+host_library = Path(os.environ['CARGO_TARGET_DIR']) / 'aarch64-unknown-linux-ohos/release/libopenless_harmony_host.so'
+shutil.copy2(host_library, libs)
+if (libs / host_library.name).read_bytes() != host_library.read_bytes():
+    raise SystemExit('staged Rust host differs from the freshly built library')
 
 PY
 cd "$BUILD_PROJECT"

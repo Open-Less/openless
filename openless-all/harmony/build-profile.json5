@@ -4,7 +4,6 @@
       {
         "name": "default",
         "compatibleSdkVersion": "6.1.0(23)",
-        "compileSdkVersion": "26.0.0",
         "targetSdkVersion": "26.0.0",
         "runtimeOS": "HarmonyOS"
       }

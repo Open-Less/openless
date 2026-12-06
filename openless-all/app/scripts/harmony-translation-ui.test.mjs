@@ -14,17 +14,19 @@ function compile(text, globals = {}) {
   return exports;
 }
 
-test('Dock indicator maps every secondary route to its owning root and uses 340ms spring timing', () => {
+test('Dock indicator maps secondary routes to their return tab and uses 340ms primary-switch timing', () => {
   const dock = read('components/ProductNavigation.ets');
   const start = dock.indexOf('  private activeIndex()');
   const method = dock.slice(start, dock.indexOf('  private primaryActive(', start));
   const { Dock } = compile('export class Dock { ' + method + ' }', {
     Nav: { DOCK_MAIN: ['overview', 'vocab', 'style', 'settings'],
+      isSecondary: (route) => ['settings-models', 'market', 'translation', 'history'].includes(route),
+      backTarget: (route) => ({ 'settings-models': 'settings', market: 'vocab', translation: 'overview', history: 'settings' }[route]),
       rootOf: (route) => ({ 'settings-models': 'settings', market: 'style', translation: 'style', history: 'overview' }[route] ?? route) },
   });
   const page = new Dock();
   for (const [route, index] of [['overview', 0], ['vocab', 1], ['style', 2], ['settings', 3],
-    ['settings-models', 3], ['market', 2], ['translation', 2], ['history', 0]]) {
+    ['settings-models', 3], ['market', 1], ['translation', 0], ['history', 3]]) {
     page.route = route;
     assert.equal(page.activeIndex(), index, route);
   }
@@ -72,7 +74,12 @@ test('translation page follows mobile target-language list, output config and bo
   assert.match(page, /symbolOf\('check'\)/);
   assert.match(page, /title: '翻译模型'/);
   assert.doesNotMatch(page, /当前翻译配置|启用翻译目标/);
-  assert.match(page, /symbolOf\(this.editing \? 'check' : 'edit'\)/);
+  assert.match(page, /Image\(\$r\('app.media.style_edit'\)\)/);
+  assert.doesNotMatch(page, /symbolOf\([^\n]*'edit'/, 'edit must not fall back to the circle glyph');
+  for (const mode of ['base', 'dark']) {
+    const svg = readFileSync(new URL('../../harmony/entry/src/main/resources/' + mode + '/media/style_edit.svg', import.meta.url), 'utf8');
+    assert.match(svg, /data-l="pencil"/); assert.match(svg, /<path/); assert.doesNotMatch(svg, /<circle/);
+  }
   assert.match(page, /id\('translation-edit'\)/);
   assert.match(page, /onClick\(\(\) => this.toggleEditing\(\)\)/);
   assert.doesNotMatch(page, /bindMenu|translation-more/);

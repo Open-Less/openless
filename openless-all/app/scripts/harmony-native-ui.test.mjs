@@ -126,7 +126,8 @@ assert.match(
   /Nav\.rootOf\(this\.route\)/,
   'navigation must highlight the owning destination',
 );
-assert.match(navigation, /backgroundBlurStyle/, 'the dock uses native Harmony blur');
+assert.match(navigation, /c_dock_surface_lo/, 'dock uses a stable opaque native surface');
+assert.doesNotMatch(navigation, /backgroundBlurStyle|systemMaterial/, 'no first-frame backdrop darkening');
 assert.match(
   navigation,
   /Nav\.DOCK_MAIN/,
@@ -145,7 +146,7 @@ for (const label of ['风格市场', '翻译', '历史']) {
 assert.match(nav, /DOCK_MAIN: string\[\] = \[Nav\.OVERVIEW, Nav\.VOCAB, Nav\.STYLE, Nav\.SETTINGS\]/);
 assert.match(navigation, /\.bindMenu\(this\.moreMenu/);
 assert.doesNotMatch(navigation, /this\.expanded\(\)/);
-assert.match(navigation, /Motion\.dock/, 'dock expansion uses the iOS 0.28s timing');
+assert.doesNotMatch(navigation, /animateDock|Motion\.dock/, 'route changes must not animate the entire dock surface');
 assert.doesNotMatch(shell, /DockScrim\(/, 'the dock material must not get an extra opaque scrim');
 assert.doesNotMatch(navigation, /icon2\(\)\)\]/g, 'unselected dock glyphs use the primary ink');
 

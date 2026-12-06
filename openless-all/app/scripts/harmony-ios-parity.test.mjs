@@ -115,8 +115,8 @@ assert.match(
 );
 assert.doesNotMatch(shell, /DockScrim\(/, 'the compact dock does not introduce a full-page scrim');
 assert.match(shell, /if \(this\.usesRail\(\)\) \{\s*ProductRail\(/, 'wide windows mount a native rail');
-assert.match(nav, /ImmersiveMaterial/, 'the dock paints the system immersive material');
-assert.match(nav, /pillGradient\(\)/, 'older devices keep the painted glass fallback');
+assert.doesNotMatch(nav, /ImmersiveMaterial|backgroundBlurStyle/, 'dock first frame must not depend on backdrop readiness');
+assert.match(nav, /pillGradient\(\)/, 'dock keeps a stable native painted gradient');
 
 // 9. Final mobile spec replaces the archived dual dock with a fixed 4+1 dock.
 assert.match(ets('common/Theme.ets'), /static readonly DOCK_HEIGHT: number = 56;/);

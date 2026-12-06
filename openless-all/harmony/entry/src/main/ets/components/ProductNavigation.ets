@@ -1,6 +1,4 @@
-import { deviceInfo } from '@kit.BasicServicesKit';
-import { uiMaterial } from '@kit.ArkUI';
-import { Layout, Leading, Motion, Palette, Radius, Size, Space, Type, floatShadow } from '../common/Theme';
+import { Layout, Leading, Palette, Radius, Size, Space, Type, floatShadow } from '../common/Theme';
 import { dockImageOf, hasDockImage, symbolOf } from './Icons';
 import { Nav, NavItem } from './Nav';
 import { CardPressModifier, SlidingSelection } from './Kit';
@@ -9,108 +7,29 @@ import { CardPressModifier, SlidingSelection } from './Kit';
 const DOCK_HEIGHT: number = Layout.DOCK_HEIGHT;
 const DOCK_GAP: number = 10;
 
-/** API 23 must never invoke an API 26 modifier, even with an undefined material.
- * AttributeModifier supports guarded attribute calls without duplicating the dock tree.
- * https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/arkts-user-defined-extension-attributemodifier
- */
-export class DockMaterialModifier implements AttributeModifier<CommonAttribute> {
-  private material: SystemUiMaterial | undefined;
-
-  constructor(material: SystemUiMaterial | undefined) {
-    this.material = material;
-  }
-
-  applyNormalAttribute(instance: CommonAttribute): void {
-    if (deviceInfo.sdkApiVersion >= 26 && this.material !== undefined) {
-      instance.systemMaterial(this.material);
-    }
-  }
-}
-
 /** Native Button gives touch, keyboard activation and focus one shared action.
  * Huawei multi-input guidance:
  * https://developer.huawei.com/consumer/cn/doc/best-practices-V14/bpta-multi-interaction-V14
  */
 /** Final mobile DESIGN_SPEC.navV2: 概览 / 词典 / 风格 / 设置 + native menu.
- * API 23 uses native blur; API 26 material is capability- and version-guarded.
+ * API 23 native painted surface, with no asynchronous backdrop handoff.
  */
 @Component
 export struct ProductDock {
   @Prop route: string = Nav.OVERVIEW;
   @Prop navBarBottomVp: number = 0;
   @StorageLink('styleSection') section: number = 0;
-  @StorageLink('reduceMotion') reduceMotion: boolean = false;
-  private mat: SystemUiMaterial | undefined = undefined;
-  private materialModifier: DockMaterialModifier = new DockMaterialModifier(undefined);
-
-  aboutToAppear(): void {
-    this.mat = this.dockMaterial();
-    this.materialModifier = new DockMaterialModifier(this.mat);
-  }
-
-  private hasMaterial(): boolean {
-    return this.mat !== undefined;
-  }
-
-  private pillFill(): ResourceColor {
-    return this.hasMaterial() ? Color.Transparent : Palette.glassLo();
-  }
-
-  /** Deep glass gradient when we paint it ourselves; transparent under material. */
+  /** Opaque stops are deterministic from the first composition frame. */
   private pillGradient(): LinearGradientOptions {
-    if (this.hasMaterial()) {
-      return { angle: 180, colors: [[Color.Transparent, 0], [Color.Transparent, 1]] };
-    }
-    return { angle: 180, colors: [[Palette.glassHi(), 0], [Palette.glassLo(), 1]] };
-  }
-
-  private pillBlur(): BlurStyle {
-    return this.hasMaterial() ? BlurStyle.NONE : BlurStyle.COMPONENT_ULTRA_THICK;
-  }
-
-  /**
-   * System immersive material for the floating dock (the「沉浸光感」look used by
-   * Melotopia and HarmonyOS first-party apps). It is an API 26 surface, so older
-   * devices keep the blur + gradient fallback painted below.
-   * https://developer.huawei.com/consumer/cn/doc/harmonyos-references/js-apis-uimaterial
-   */
-  private dockMaterial(): SystemUiMaterial | undefined {
-    try {
-      if (deviceInfo.sdkApiVersion >= 26 && uiMaterial.isImmersiveMaterialSupported()) {
-        const material = new uiMaterial.ImmersiveMaterial({
-          style: uiMaterial.ImmersiveStyle.THIN,
-          materialColor: Palette.dockTint(),
-          applyShadow: true,
-          interactive: false
-        });
-        console.info('[OpenLess Dock] immersive material active, api=' + deviceInfo.sdkApiVersion.toString());
-        return material;
-      }
-      console.info('[OpenLess Dock] immersive material needs API 26, api=' + deviceInfo.sdkApiVersion.toString());
-    } catch (error) {
-      console.warn('[OpenLess Dock] immersive material unavailable');
-    }
-    return undefined;
-  }
-
-  /** iOS swaps the whole dock with a spring, not a crossfade. */
-  private animateDock(action: () => void): void {
-    if (this.reduceMotion) {
-      animateTo({ duration: Motion.reduced, curve: Curve.EaseOut }, () => {
-        action();
-      });
-      return;
-    }
-    animateTo({ duration: Motion.dock, curve: Curve.Friction }, () => {
-      action();
-    });
+    return { angle: 180, colors: [[$r('app.color.c_dock_surface_hi'), 0],
+      [$r('app.color.c_dock_surface_lo'), 1]] };
   }
 
   /** Secondary routes must map to their owning root instead of index -1,
    * otherwise the single indicator hides/jumps when opening a settings child.
    */
   private activeIndex(): number {
-    const root: string = Nav.rootOf(this.route);
+    const root: string = Nav.rootOf(Nav.isSecondary(this.route) ? Nav.backTarget(this.route) : this.route);
     return Nav.DOCK_MAIN.indexOf(root);
   }
 
@@ -126,7 +45,7 @@ export struct ProductDock {
     Row({ space: DOCK_GAP }) {
       Stack({ alignContent: Alignment.Start }) {
         SlidingSelection({ count: Nav.DOCK_MAIN.length, selected: this.activeIndex(),
-          heightVp: 48, accent: true })
+          heightVp: 48, accent: true, selectionKey: this.route })
         Row() {
           ForEach(Nav.DOCK_MAIN, (id: string) => {
             this.item(id, Nav.label(id), id)
@@ -138,12 +57,10 @@ export struct ProductDock {
       .constraintSize({ minHeight: DOCK_HEIGHT })
       .padding(Space.xxs)
       .linearGradient(this.pillGradient())
-      .backgroundColor(this.pillFill())
-      .backgroundBlurStyle(this.pillBlur())
+      .backgroundColor($r('app.color.c_dock_surface_lo'))
       .borderRadius(Radius.pill)
       .border({ width: 0.5, color: Palette.glassEdge() })
       .shadow(floatShadow())
-      .attributeModifier(this.materialModifier)
 
       Button({ type: ButtonType.Circle }) {
         SymbolGlyph(symbolOf('add')).fontSize(Size.iconLarge).fontColor([Palette.text1()])
@@ -157,12 +74,10 @@ export struct ProductDock {
       .attributeModifier(new CardPressModifier(1, false, 0.92, 0.90))
       .bindMenu(this.moreMenu, { placement: Placement.TopRight })
       .linearGradient(this.pillGradient())
-      .backgroundColor(this.pillFill())
-      .backgroundBlurStyle(this.pillBlur())
+      .backgroundColor($r('app.color.c_dock_surface_lo'))
       .borderRadius(Radius.pill)
       .border({ width: 0.5, color: Palette.glassEdge() })
       .shadow(floatShadow())
-      .attributeModifier(this.materialModifier)
     }
     .width('100%')
     .padding({ left: Space.md, right: Space.md, top: 0, bottom: 0 })
