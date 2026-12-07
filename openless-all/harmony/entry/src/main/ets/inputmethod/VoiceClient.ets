@@ -3,11 +3,11 @@ import { audio } from '@kit.AudioKit';
 import nativeHost from 'libopenless_harmony.so';
 import { restoreHarmonyCredentials } from '../CredentialVault';
 import { restoreVoiceConfiguration } from '../VoiceConfiguration';
-import { ImeSpeechDraft, SpeechFrame } from '../imeactor/ImeSpeechDraft';
+import { ImeSpeechDraft, SpeechFrame, SpeechWord } from '../imeactor/ImeSpeechDraft';
 
 interface NativeReply { ok: boolean; error?: string; }
 interface StartReply extends NativeReply { value: string; }
-export interface VoiceResult { rawText: string; polishedText: string; }
+export interface VoiceResult { rawText: string; polishedText: string; wordAlternatives?:SpeechWord[]; }
 interface StopReply extends NativeReply { value: VoiceResult; }
 interface VoiceSettings { microphoneDeviceName: string; }
 interface SettingsReply extends NativeReply { value: VoiceSettings; }
@@ -38,6 +38,7 @@ export class VoiceClient {
   private run?: VoiceRun;
   private cleanup: Promise<void> = Promise.resolve();
   private retainedSpeech: ImeSpeechDraft | undefined = undefined;
+  chooseWord(revision:string,word:number,alternative:number):void{const speech=this.run?.speech||this.retainedSpeech;speech?.chooseWord(revision,word,alternative).catch(()=>{});}
   revokeDraft(): void { this.run?.speech?.revoke();this.retainedSpeech?.revoke(); }
 
   async setPolishMode(context: common.Context, mode: string): Promise<void> {
@@ -197,7 +198,7 @@ export class VoiceClient {
       this.check(run);
       if (!reply.ok) throw new Error(reply.error || '识别失败，请检查渠道设置');
       if (run.speech) {
-        const frame = await run.speech.finalText(reply.value.rawText);
+        const frame = await run.speech.finalText(reply.value.rawText,reply.value.wordAlternatives||[]);
         this.check(run);
         this.retainedSpeech = run.speech;
         return { rawText: reply.value.rawText, polishedText: frame.target };

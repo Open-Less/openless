@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * deterministic; full backend event/pipeline coverage is in Core tests. No fake JSON Core. */
 class ImeSpeechDraftTest {
     @Before fun load(){ val p=System.getenv("IME_LIVE_JNI_LIBRARY");assumeTrue(!p.isNullOrEmpty());System.load(requireNotNull(p)) }
-    private class Fixture(val gate:CountDownLatch?=null):AutoCloseable {
+    private class Fixture(val gate:CountDownLatch?=null,val polish:String?="最终润色。"):AutoCloseable {
         @Volatile var handle=""
         val ready=CountDownLatch(1)
         val requests=AtomicInteger()
@@ -27,7 +27,7 @@ class ImeSpeechDraftTest {
                 "ime_speech_polish"->{
                     val claim=call("speech_claim");check(claim.getBoolean("ok"));requests.incrementAndGet()
                     gate?.await(8,TimeUnit.SECONDS)
-                    call("speech_result",JSONObject().put("text","最终润色。"))
+                    call("speech_result",JSONObject().put("text",polish?:JSONObject.NULL))
                 }
                 else->error(op)
             }
@@ -76,6 +76,19 @@ class ImeSpeechDraftTest {
             val settled=f.await{it.settled};assertEquals("👩🏽‍💻草稿",settled.text)
             f.gate!!.countDown();val late=f.await{it.suggestion!=null}
             assertEquals(settled.text,late.text);assertEquals("最终润色。",late.suggestion);assertEquals(1,f.requests.get())
+        }
+    }
+    @Test fun realJniWordAlternativesUseOriginalOffsetsAndInvalidateOnRevoke(){
+        Fixture(polish=null).use { f->
+            val words=org.json.JSONArray().put(JSONObject().put("start",2).put("end",4).put("original","北京").put("alternatives",org.json.JSONArray().put("背景").put("北平市")))
+            f.model.finalText("北京北京",words)
+            val frame=f.await{it.words.isNotEmpty()};assertEquals(listOf("背景","北平市"),frame.words.single().alternatives)
+            f.model.chooseWord(frame.revision,0,2,null)
+            val chosen=f.await{it.text=="北京北平市"};assertTrue(chosen.revision>frame.revision)
+            f.model.chooseWord(frame.revision,0,1,null) // old revision is not replay authority
+            f.model.revoke()
+            val final=f.await{it.revoked&&it.words.isEmpty()}
+            assertFalse(f.call("speech_nbest_choose",JSONObject().put("revision",final.revision.toString()).put("word",0).put("alternative",1).put("preview_only",true)).getBoolean("ok"))
         }
     }
     @Test fun realJniCursorMoveRevokeAndCloseNeverReviveOwner(){

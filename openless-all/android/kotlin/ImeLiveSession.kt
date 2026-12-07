@@ -61,6 +61,7 @@ class ImeLiveSession(
     fun localCardSource(done:(String,ImeLiveSnapshot)->Unit) { if(blocked)return;enqueue {
         val snapshot=capture();val state=snapshot.state
         if(state.optString("field")!="normal"||!state.optBoolean("verified"))return@enqueue
+        if(raw.isNotEmpty()&&knownDocumentRevision!=state.getString("document_revision"))return@enqueue
         val doc=state.getString("document");val range=state.getJSONObject("selection")
         val start=doc.offsetByCodePoints(0,range.getInt("start"));val end=doc.offsetByCodePoints(0,range.getInt("end"))
         val selected=doc.substring(start,end)
@@ -497,6 +498,13 @@ class ImeLiveSession(
     }
     /** Called synchronously by the existing voice gesture. Never wait on UI: only succeeds
      * when no pending operation/draft/barrier exists; then native destroy is a bounded idle call. */
+    fun imageInsertionReady(source:String):Boolean = !blocked && !closed.get() && (raw.isEmpty()||raw==source) && pending.get()==0L && handle.isNotEmpty()
+    /** Explicit image confirmation consumes only the snapshotted local draft, never host text. */
+    fun handoffImage(source:String):Boolean {
+        if(!imageInsertionReady(source)||!closed.compareAndSet(false,true))return false
+        return try{translationTimer.shutdownNow();destroyNative();worker.shutdown();raw="";true}
+        catch(_:Throwable){blocked=true;worker.shutdown();false}
+    }
     fun handoffIdle(): Boolean {
         if (blocked || raw.isNotEmpty() || pending.get() != 0L || handle.isEmpty()) return false
         if (!closed.compareAndSet(false, true)) return false

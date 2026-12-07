@@ -9,7 +9,7 @@ test('Android experimental capture waits for native speech admission and forces 
   assert.match(android,/put\("raw", rawModeArmed \|\| speechDraft!=null\)/);
   assert.match(android,/if\(!beginSpeechDraft\(start\)\)start\(\)/);
   assert.match(android,/speechDraft\?\.bind\(identity\)/);
-  assert.match(android,/speechDraft\?\.finalText\(event.optString\("text"\)\)/);
+  assert.match(android,/speechDraft\?\.finalText\(event.optString\("text"\),event.optJSONArray\("wordAlternatives"\)\)/);
   assert.match(android,/p\.observeSelection\(newSelStart,newSelEnd,candidatesStart,candidatesEnd\)/);
   assert.match(android,/p\.observeExtracted\(token,text\)/);
   assert.match(android,/speechNativeAllowed=p\.acquire\(\)/);
@@ -24,7 +24,7 @@ test('Harmony feature snapshots default-off policy, only previews and explicitly
   const voice=read('openless-all/harmony/entry/src/main/ets/inputmethod/VoiceClient.ets');
   assert.match(voice,/await run.speech.start\(generation\)/);
   assert.match(voice,/streaming: run.speech !== undefined/);
-  assert.match(voice,/run.speech.finalText\(reply.value.rawText\)/);
+  assert.match(voice,/run.speech.finalText\(reply.value.rawText,reply.value.wordAlternatives\|\|\[\]\)/);
   assert.doesNotMatch(voice,/setPreviewText|finishTextPreview|deleteForward/);
 });
 test('native speech providers cannot be reached through Harmony Web IPC',()=>{

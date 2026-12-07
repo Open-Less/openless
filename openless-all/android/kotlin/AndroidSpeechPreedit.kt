@@ -58,6 +58,11 @@ class AndroidSpeechPreedit(
         if(core?.invoke("speech_lease_acquire",evidence(initial,Pair(initial.start,initial.end)),"",false)==false){revoke();return false}
         expected=initial;owned=Pair(initial.start,initial.end);return true
     }
+    fun choiceEvidence():JSONObject? {
+        val current=read()?:return null
+        if(current!=expected||current.composing==null||current.composing!=owned){revoke();return null}
+        return evidence(current,current.composing)
+    }
     fun apply(revision:Long,text:String,finish:Boolean=false):Boolean {
         staleFrame=false
         if(!active || revision<=this.revision || text.isEmpty() || text.length>4096 || text.any { it.isISOControl() && it!='\n' && it!='\t' } || text.codePoints().anyMatch { it in 0xD800..0xDFFF })return false

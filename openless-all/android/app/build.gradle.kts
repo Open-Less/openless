@@ -85,6 +85,7 @@ android {
         jniLibs.useLegacyPackaging = true
     }
     testOptions.unitTests.isReturnDefaultValues = true
+    testOptions.unitTests.isIncludeAndroidResources = true
 }
 
 kotlin { compilerOptions.jvmTarget.set(JvmTarget.JVM_1_8) }

@@ -1,5 +1,6 @@
 // Native-only mobile speech coordinator. Renderer receives text, never editor grants.
-export interface SpeechFrame { ok:boolean; frame?:string; revision:string; text:string; target:string; settled:boolean; revoked:boolean; suggestion?:string; handle?:string; }
+export interface SpeechWord { start:number; end:number; original:string; alternatives:string[]; }
+export interface SpeechFrame { words?:SpeechWord[]; ok:boolean; frame?:string; revision:string; text:string; target:string; settled:boolean; revoked:boolean; suggestion?:string; handle?:string; }
 interface SpeechOuter { ok:boolean; value:SpeechFrame; }
 export class ImeSpeechDraft {
   private handle:string='';
@@ -54,10 +55,11 @@ export class ImeSpeechDraft {
     catch(_){ /* Keep last keyboard preview; native stop/final still recovers nonstreaming ASR. */ }
     finally{this.polling=false;}
   }
-  async finalText(text:string):Promise<SpeechFrame> {
+  async chooseWord(revision:string,word:number,alternative:number):Promise<void>{if(this.closed)return;this.paint(await this.call('speech_nbest_choose',JSON.stringify({revision,word,alternative,preview_only:true})));}
+  async finalText(text:string,words:SpeechWord[]=[]):Promise<SpeechFrame> {
     if(this.closed||this.finalStarted)throw Error('speech already finalized');
     this.finalStarted=true;
-    const frame=await this.call('speech_final',JSON.stringify({text:text.length<=4096?text:''}));
+    const frame=await this.call('speech_final',JSON.stringify({text:text.length<=4096?text:'',words}));
     if(this.closed)throw Error('speech closed during final ASR');
     this.paint(frame);
     if(frame.settled)return frame;

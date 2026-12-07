@@ -28,6 +28,10 @@ struct Owner {
     frame_sequence: u64,
     lease: Option<PreeditLease>,
     pending_write: Option<PreeditWrite>,
+    nbest: Option<super::nbest::Nbest>,
+    nbest_started: Instant,
+    choice_revision: u64,
+    provider_words: Option<(String, Vec<super::nbest::Word>)>,
 }
 impl Owner {
     fn now(&self) -> u64 {
@@ -58,18 +62,41 @@ impl Owner {
         self.claimed = true;
         self.final_source.take().ok_or_else(|| "empty".into())
     }
+    fn nbest_text(&self) -> String {
+        self.nbest
+            .as_ref()
+            .map(|n| n.text())
+            .unwrap_or_else(|| self.presenter.shown().to_owned())
+    }
+    fn effective_settled(&self) -> bool {
+        self.speech.draft().settled
+            && !(self.lease.is_some() && self.nbest.as_ref().is_some_and(|n| n.active))
+    }
     fn snapshot(&mut self) -> Value {
         self.frame_sequence += 1;
         if let Some(draft) = self.speech.timeout(self.now()) {
             self.presenter.accept(&draft);
+        }
+        if self
+            .nbest
+            .as_ref()
+            .is_some_and(|n| n.raw() != self.speech.draft().text || self.revoked)
+        {
+            self.nbest = None;
+        }
+        if self.nbest_started.elapsed().as_secs() >= 30 {
+            if let Some(n) = &mut self.nbest {
+                n.active = false;
+            }
         }
         let draft = self.speech.draft();
         if self.last_advance.elapsed().as_millis() >= 24 {
             self.presenter.advance(draft.revision, 2);
             self.last_advance = Instant::now();
         }
-        json!({"ok":true,"revision":draft.revision.to_string(),"text":self.presenter.shown(),
-            "target":draft.text,"settled":draft.settled,"final_received":self.final_received,
+        json!({"ok":true,"revision":(draft.revision + self.choice_revision).to_string(),"text":self.nbest_text(),
+            "words":if draft.settled {self.nbest.as_ref().map(|n|n.words()).unwrap_or(&[])} else {&[]},
+            "target":self.nbest.as_ref().map(|n|n.text()).unwrap_or_else(||draft.text.clone()),"settled":self.effective_settled(),"final_received":self.final_received,
             "revoked":self.revoked,"suggestion":self.suggestion,"generation":self.generation.to_string(),"frame":self.frame_sequence.to_string()})
     }
 }
@@ -131,6 +158,10 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
                     frame_sequence: 0,
                     lease: None,
                     pending_write: None,
+                    nbest: None,
+                    nbest_started: Instant::now(),
+                    choice_revision: 0,
+                    provider_words: None,
                 },
             );
             return Ok(json!({"ok":true,"handle":id}));
@@ -165,6 +196,22 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
                         o.presenter.advance(d.revision, 32);
                     }
                     o.final_source = o.speech.release(o.now(), 2500);
+                    // No alignment heuristics: local smoothing/correction invalidates raw offsets.
+                    if o.speech.raw_text == o.speech.draft().text {
+                        let provider_words = o
+                            .provider_words
+                            .take()
+                            .filter(|(raw, _)| raw == &o.speech.raw_text)
+                            .map(|(_, words)| words);
+                        o.nbest = serde_json::from_value::<Vec<super::nbest::Word>>(
+                            args["words"].clone(),
+                        )
+                        .ok()
+                        .filter(|words| !words.is_empty())
+                        .or(provider_words)
+                        .and_then(|words| super::nbest::Nbest::new(&o.speech.raw_text, words));
+                        o.nbest_started = Instant::now();
+                    }
                 }
             }
             // Native local/provider adapters may execute work outside this mailbox, just like
@@ -193,6 +240,48 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
                     return Err("use_native_event_stream".into());
                 }
                 o.update(args["text"].as_str().ok_or("text")?)?;
+            }
+            "speech_nbest_choose" => {
+                if o.revoked
+                    || !o.speech.draft().settled
+                    || o.pending_write.is_some()
+                    || o.nbest_started.elapsed().as_secs() >= 30
+                    || args["revision"].as_str()
+                        != Some(&(o.speech.draft().revision + o.choice_revision).to_string())
+                {
+                    return Err("stale_nbest".into());
+                }
+                if let Some(lease) = &mut o.lease {
+                    let e: Evidence =
+                        serde_json::from_value(args["evidence"].clone()).map_err(|_| "evidence")?;
+                    if !lease.owns(&e) {
+                        lease.revoke();
+                        o.revoked = true;
+                        o.speech.revoke();
+                        return Err("owned_range".into());
+                    }
+                } else if args["preview_only"].as_bool() != Some(true) {
+                    return Err("owned_range".into());
+                }
+                let n = o
+                    .nbest
+                    .as_mut()
+                    .filter(|n| n.raw() == o.speech.draft().text)
+                    .ok_or("nbest")?;
+                let word =
+                    usize::try_from(args["word"].as_u64().ok_or("word")?).map_err(|_| "word")?;
+                let alternative =
+                    usize::try_from(args["alternative"].as_u64().ok_or("alternative")?)
+                        .map_err(|_| "alternative")?;
+                if !n.choose(word, alternative) {
+                    return Err("choice".into());
+                }
+                o.choice_revision += 1;
+            }
+            "speech_nbest_finish" => {
+                if let Some(n) = &mut o.nbest {
+                    n.active = false;
+                }
             }
             "speech_revoke" => {
                 o.revoked = true;
@@ -223,7 +312,7 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
                 let finish = args["finish"].as_bool().ok_or("finish")?;
                 // Only the latest Core-rendered draft can authorize a native write. Old
                 // queued UI frames or a suggestion are never replacement authority.
-                if text != o.presenter.shown() || (o.speech.draft().settled != finish) {
+                if text != o.nbest_text() || (o.effective_settled() != finish) {
                     return Err("stale_frame".into());
                 }
                 let write = o
@@ -249,6 +338,21 @@ pub fn call(operation: &str, handle: &str, payload: &str) -> String {
     })()
     .unwrap_or_else(|e| fail(&e));
     value.to_string()
+}
+/// Provider metadata side channel, scoped solely to an already-bound experimental mobile
+/// owner. No new retention, UI behavior or output changes for the legacy dictation path.
+pub fn publish_provider_words(session: SessionId, raw: &str, words: Vec<super::nbest::Word>) {
+    if super::nbest::Nbest::new(raw, words.clone()).is_none() {
+        return;
+    }
+    if let Ok(mut map) = owners().lock() {
+        for o in map
+            .values_mut()
+            .filter(|o| o.backend_session == Some(session) && !o.final_received && !o.revoked)
+        {
+            o.provider_words = Some((raw.into(), words.clone()));
+        }
+    }
 }
 /// Snapshot local user rules once at native recording admission; never send dictionary/editor
 /// contents to the final-polish model. Wildcard rules remain on the existing final ASR path.
@@ -356,6 +460,196 @@ mod tests {
     use super::*;
     fn call_json(op: &str, h: &str, p: Value) -> Value {
         serde_json::from_str(&call(op, h, &p.to_string())).unwrap()
+    }
+    #[test]
+    fn nbest_owned_range_revision_polish_and_no_provider_fabrication() {
+        let created = call_json("speech_create", "", json!({"enabled":true,"generation":57}));
+        let h = created["handle"].as_str().unwrap();
+        let initial = json!({"editor_generation":57,"speech_session":1,"document":"前后","selection":[1,1],"owned_range":[1,1],"native_owned":false});
+        assert_eq!(
+            call_json("speech_lease_acquire", h, json!({"evidence":initial}))["ok"],
+            true
+        );
+        let frame = call_json(
+            "speech_final",
+            h,
+            json!({"text":"北京北京","words":[{"start":2,"end":4,"original":"北京","alternatives":["背景","北平市"]}]}),
+        );
+        assert!(frame["words"].as_array().unwrap().is_empty());
+        call_json("speech_claim", h, json!({}));
+        let frame = call_json("speech_result", h, json!({"text":null}));
+        assert_eq!(frame["words"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            call_json(
+                "speech_lease_plan",
+                h,
+                json!({"evidence":initial,"text":"北京北京","finish":false})
+            )["ok"],
+            true
+        );
+        let owned = json!({"editor_generation":57,"speech_session":1,"document":"前北京北京后","selection":[5,5],"owned_range":[1,5],"native_owned":true});
+        assert_eq!(
+            call_json("speech_lease_ack", h, json!({"evidence":owned}))["ok"],
+            true
+        );
+        let revision = frame["revision"].clone();
+        assert_eq!(
+            call_json(
+                "speech_nbest_choose",
+                h,
+                json!({"revision":revision,"word":0,"alternative":2,"preview_only":true})
+            )["ok"],
+            false
+        );
+        let chosen = call_json(
+            "speech_nbest_choose",
+            h,
+            json!({"revision":revision,"word":0,"alternative":2,"evidence":owned}),
+        );
+        assert_eq!(chosen["text"], "北京北平市");
+        assert_eq!(
+            call_json(
+                "speech_nbest_choose",
+                h,
+                json!({"revision":revision,"word":0,"alternative":1,"evidence":owned})
+            )["ok"],
+            false
+        );
+        assert_eq!(
+            call_json(
+                "speech_lease_plan",
+                h,
+                json!({"evidence":owned,"text":"北京北平市","finish":false})
+            )["ok"],
+            true
+        );
+        let after = json!({"editor_generation":57,"speech_session":1,"document":"前北京北平市后","selection":[6,6],"owned_range":[1,6],"native_owned":true});
+        assert_eq!(
+            call_json("speech_lease_ack", h, json!({"evidence":after}))["ok"],
+            true
+        );
+        let changed = call_json("speech_revoke", h, json!({}));
+        assert!(changed["words"].as_array().unwrap().is_empty());
+        assert_eq!(
+            call_json(
+                "speech_nbest_choose",
+                h,
+                json!({"revision":changed["revision"],"word":0,"alternative":1,"evidence":after})
+            )["ok"],
+            false
+        );
+        call_json("speech_revoke", h, json!({}));
+        call_json("speech_destroy", h, json!({}));
+        let created = call_json("speech_create", "", json!({"enabled":true,"generation":58}));
+        let h = created["handle"].as_str().unwrap();
+        assert!(
+            call_json("speech_final", h, json!({"text":"没有provider词级数据"}))["words"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        call_json("speech_destroy", h, json!({}));
+    }
+    #[test]
+    fn nbest_preview_only_and_terminal_revoke_never_authorize_editor_writes() {
+        let created = call_json("speech_create", "", json!({"enabled":true,"generation":59}));
+        let h = created["handle"].as_str().unwrap();
+        let frame = call_json(
+            "speech_final",
+            h,
+            json!({"text":"你好","words":[{"start":0,"end":2,"original":"你好","alternatives":["您好"]}]}),
+        );
+        assert!(frame["words"].as_array().unwrap().is_empty());
+        call_json("speech_claim", h, json!({}));
+        let frame = call_json("speech_result", h, json!({"text":null}));
+        let frame = call_json(
+            "speech_nbest_choose",
+            h,
+            json!({"revision":frame["revision"],"word":0,"alternative":1,"preview_only":true}),
+        );
+        assert_eq!(frame["text"], "您好");
+        assert_eq!(
+            call_json(
+                "speech_lease_plan",
+                h,
+                json!({"text":"您好","finish":false})
+            )["ok"],
+            false
+        );
+        call_json("speech_revoke", h, json!({}));
+        assert_eq!(
+            call_json(
+                "speech_nbest_choose",
+                h,
+                json!({"revision":frame["revision"],"word":0,"alternative":0,"preview_only":true})
+            )["ok"],
+            false
+        );
+        call_json("speech_destroy", h, json!({}));
+    }
+    #[test]
+    fn provider_metadata_handoff_is_bound_to_exact_session_and_final_source() {
+        for (generation, right_session, source, want) in [
+            (62, false, "你好", 0),
+            (63, true, "您好", 0),
+            (64, true, "你好", 1),
+        ] {
+            let created = call_json(
+                "speech_create",
+                "",
+                json!({"enabled":true,"generation":generation}),
+            );
+            let h = created["handle"].as_str().unwrap();
+            let session = SessionId::new();
+            call_json("speech_bind", h, json!({"session":session}));
+            publish_provider_words(
+                if right_session {
+                    session
+                } else {
+                    SessionId::new()
+                },
+                source,
+                vec![super::super::nbest::Word {
+                    start: 0,
+                    end: 2,
+                    original: source.into(),
+                    alternatives: vec!["你号".into()],
+                }],
+            );
+            call_json("speech_final", h, json!({"text":"你好"}));
+            call_json("speech_claim", h, json!({}));
+            let frame = call_json("speech_result", h, json!({"text":null}));
+            assert_eq!(frame["words"].as_array().unwrap().len(), want);
+            call_json("speech_destroy", h, json!({}));
+        }
+    }
+    #[test]
+    fn nbest_polish_structure_changes_and_smoothing_drop_offsets() {
+        for (generation, text) in [(60, "你好"), (61, "你好,世界")] {
+            let created = call_json(
+                "speech_create",
+                "",
+                json!({"enabled":true,"generation":generation}),
+            );
+            let h = created["handle"].as_str().unwrap();
+            call_json(
+                "speech_final",
+                h,
+                json!({"text":text,"words":[{"start":0,"end":2,"original":"你好","alternatives":["您好"]}]}),
+            );
+            call_json("speech_claim", h, json!({}));
+            let changed = call_json("speech_result", h, json!({"text":"结构改变。"}));
+            assert!(changed["words"].as_array().unwrap().is_empty());
+            assert_eq!(
+                call_json(
+                    "speech_nbest_choose",
+                    h,
+                    json!({"revision":changed["revision"],"word":0,"alternative":1,"preview_only":true})
+                )["ok"],
+                false
+            );
+            call_json("speech_destroy", h, json!({}));
+        }
     }
     #[tokio::test]
     async fn actual_audio_pipeline_partials_raw_stop_then_exactly_one_auxiliary_polish() {

@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
+pub mod nbest;
 pub mod runtime;
 
 const MAX_TEXT: usize = 4096;
@@ -299,6 +300,9 @@ impl PreeditLease {
     }
     pub fn revoke(&mut self) {
         self.active = false;
+    }
+    pub fn owns(&self, current: &Evidence) -> bool {
+        self.active && self.pending.is_none() && current.native_owned && *current == self.expected
     }
     pub fn observe(&mut self, current: &Evidence) -> bool {
         if *current != self.expected {

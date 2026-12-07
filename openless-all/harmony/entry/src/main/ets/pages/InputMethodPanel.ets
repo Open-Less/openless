@@ -3,6 +3,7 @@ import { systemDateTime } from '@kit.BasicServicesKit';
 import { imeStorage, inputSession } from '../inputmethod/InputSession';
 import { panelLayout } from '../inputmethod/PanelLayout';
 import { LiveRow, LivePoint, LiveProConfig, LiveStudio, LiveSnippet } from '../imeactor/ImeLiveController';
+import { SpeechWord } from '../imeactor/ImeSpeechDraft';
 import { ImePhraseCatalog } from '../imeactor/ImePhraseCatalog';
 import { KAOMOJI, KaomojiCategory, kaomojiValues } from '../inputmethod/Kaomoji';
 import { SymbolGesture, letterSymbol, digitSymbol, symbolRows, localizedSymbol, liveSymbolHint } from '../inputmethod/SymbolGesture';
@@ -38,6 +39,7 @@ struct InputMethodPanel {
   private cancelLetterPointer():void{this.cancelSymbol(this.actorTouchId);this.resetActorTouch();this.letterConsumed=true;if(this.inkDrawing){this.inkStrokes.pop();this.inkDisplay.pop();}this.inkDrawing=false;this.drawInk();}
   @State private actorLeftHand:boolean=false;
   @State private actorFont:string='HarmonyOS Sans';
+  private localFonts():string[]{try{const installed=this.getUIContext().getFont().getSystemFontList();return ['HarmonyOS Sans'].concat(installed.filter((name:string)=>name!=='HarmonyOS Sans'&&/sans|serif|mono/i.test(name)&&!/emoji|symbol|music|math/i.test(name)).slice(0,3));}catch(_){return ['HarmonyOS Sans'];}}
   private presentationChanged():void{this.cancelLetterPointer();this.cancelSymbol(this.actorTouchId);this.glidePoints=[];this.glideOverflow=false;this.popupId='';this.popupText='';}
   @State private phraseQuery:string='';
   @State private phrasePrevious:string='';
@@ -138,12 +140,14 @@ struct InputMethodPanel {
   @LocalStorageLink('voiceHolding') voiceHolding: boolean = false;
   @LocalStorageLink('voiceText') voiceText: string = '';
   @LocalStorageLink('speechSuggestion') speechSuggestion: string = '';
+  @LocalStorageLink('speechWords') speechWords:SpeechWord[]=[];
+  @LocalStorageLink('speechWordRevision') speechWordRevision:string='';
   @LocalStorageLink('speechDraftEnabled') speechDraftEnabled: boolean = false;
   @LocalStorageLink('voiceLevel') voiceLevel: number = 0;
   @LocalStorageLink('pendingCommit') pendingCommit: boolean = false;
   @LocalStorageLink('writeInFlight') writeInFlight: boolean = false;
   @LocalStorageLink('commitNeedsConfirmation') commitNeedsConfirmation: boolean = false;
-  @LocalStorageLink('keyboardLayout') keyboardLayout: string = 'standard';
+  @LocalStorageLink('keyboardLayout') @Watch('presentationChanged') keyboardLayout: string = 'standard';
   @LocalStorageLink('keyHeight') keyHeight: number = 52;
   @LocalStorageLink('keyWidth') keyWidth: number = 52;
   @LocalStorageLink('keyboardWidth') @Watch('presentationChanged') keyboardWidth: number = 574;
@@ -297,7 +301,7 @@ struct InputMethodPanel {
     Stack({ alignContent: Alignment.Top }) {
       Button({ type: ButtonType.Normal }) {
         Stack({ alignContent: Alignment.Center }) {
-          Text(letter ? (this.chinese ? key.toUpperCase() : key) : localizedSymbol(key, this.chinese)).fontSize(letter ? this.keyFontSize : this.keyFontSize + 2)
+          Text(letter ? (this.chinese ? key.toUpperCase() : key) : localizedSymbol(key, this.chinese)).fontSize(letter ? this.keyFontSize : this.keyFontSize + 2).fontFamily(this.actorActive?this.actorFont:undefined)
             .fontColor(this.previewId === id && this.previewArmed ? '#FFFFFF' : INK)
           if (hint && this.secondaryPreview) {
             Column() {
@@ -824,10 +828,10 @@ struct InputMethodPanel {
   @Builder
   fontPanel() {
     Column({ space: 16 }) {
-      Text('中英文 Aa').fontSize(this.keyFontSize).fontFamily(this.actorActive?this.actorFont:'HarmonyOS Sans').fontColor(INK)
+      Text('中英文 Aa').fontSize(this.keyFontSize).fontFamily(this.actorActive?this.actorFont:undefined).fontColor(INK)
       if(this.actorActive){
-        Row(){ForEach(['HarmonyOS Sans','serif','monospace'],(family:string)=>{
-          Button(family==='HarmonyOS Sans'?'系统默认':family==='serif'?'衬线':'等宽').layoutWeight(1).height(42).fontFamily(family).onClick(()=>{this.presentationChanged();this.actorFont=family;})
+        Row(){ForEach(this.localFonts(),(family:string)=>{
+          Button(family==='HarmonyOS Sans'?'系统默认':family).layoutWeight(1).height(42).fontFamily(family).onClick(()=>{this.presentationChanged();this.actorFont=family;})
         })}.width('100%')
       }
       Row() {
@@ -886,7 +890,7 @@ struct InputMethodPanel {
           if(this.actorActive && this.preeditCandidates && this.preedit){ this.draftEditor() }
           if(this.actorActive){
             ForEach(this.actorRows,(row:LiveRow,index:number)=>{
-              Button(inputSession.actorCandidateLabel(row),{type:ButtonType.Normal}).height(32).fontSize(this.candidateFont()).fontColor(index===0?ACCENT:INK).backgroundColor(Color.Transparent)
+              Button(inputSession.actorCandidateLabel(row),{type:ButtonType.Normal}).height(32).fontSize(this.candidateFont()).fontFamily(this.actorFont).fontColor(index===0?ACCENT:INK).backgroundColor(Color.Transparent)
                 .padding({left:12,right:12}).pressMotion().focusable(false).enabled(this.connected&&!this.actorBlocked)
                 .onClick(()=>{inputSession.selectActorCandidate(row);this.expanded=false;this.utility=0;})
                 .gesture(LongPressGesture().onAction(()=>{this.actorCandidateActions(row);}))
@@ -923,7 +927,7 @@ struct InputMethodPanel {
       if (index === 1 && this.layer === 0 && this.keyboardLayout !== 'split') { Blank().layoutWeight(0.5) }
       if (index === 2) {
         Button(this.layer === 2 ? (this.symbolPage === 0 ? '更多' : '常用') : this.capsLock ? '⇪' : '⇧', { type: ButtonType.Normal })
-          .height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 1 : 1.5).fontSize(this.layer > 0 ? 15 : 25).fontFamily(this.actorActive?this.actorFont:'HarmonyOS Sans')
+          .height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 1 : 1.5).fontSize(this.layer > 0 ? 15 : 25).fontFamily(this.actorActive?this.actorFont:undefined)
           .fontColor(this.uppercase && this.layer === 0 ? ACCENT : INK)
           .backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false).enabled(this.connected)
           .accessibilityText(this.layer > 0 ? '切换符号页' : '切换大写')
@@ -1053,13 +1057,20 @@ struct InputMethodPanel {
     if (index === 0) { this.menuTile($r('app.media.ime_split'), '拇指模式', () => { this.selectLayout('split'); }) }
     else if (index === 1) { this.menuTile($r('app.media.ime_standard'), '普通模式', () => { this.selectLayout('standard'); }) }
     else if (index === 2) { this.menuTile($r('app.media.ime_floating'), '悬浮模式', () => { this.selectLayout('floating'); }) }
-    else { this.menuTile($r('app.media.ime_onehand'), '单手模式', () => { this.selectLayout('onehand'); }) }
+    else { this.menuTile($r('app.media.ime_onehand'), this.actorActive?'左/右单手':'单手模式', () => { this.selectOneHand(); }) }
   }
 
   private menuSplit(count: number): number {
     return count * (this.menuTileSize() + 24) <= this.keyboardWidth ? count : Math.ceil(count / 2);
   }
 
+  private selectOneHand():void {
+    if(!this.actorActive){this.selectLayout('onehand');return;}
+    ActionSheet.show({title:'单手键盘',message:'只调整实验键盘的位置，不改变上屏文字。',sheets:[
+      {title:'左单手',action:()=>{this.actorLeftHand=true;this.selectLayout('onehand');}},
+      {title:'右单手',action:()=>{this.actorLeftHand=false;this.selectLayout('onehand');}}
+    ]});
+  }
   private selectLayout(mode: string): void {
     this.presentationChanged();this.layer = 0; this.expanded = false; this.utility = 0; panelLayout.select(mode);
   }
@@ -1095,7 +1106,10 @@ struct InputMethodPanel {
     else if (index === 5) { this.menuTile($r('app.media.ime_tools'), '定制工具栏', () => { this.shortcutSlot = 0; this.utility = 3; }) }
     else if (index === 6) { this.menuTile($r('app.media.ime_phrase'), '常用语', () => { this.utility = 8; }) }
     else if (index === 7) { this.menuTile($r('app.media.ime_emoji'), '表情', () => { this.utility = 2; }) }
-    else if (index === 8) { this.menuTile($r('app.media.ime_camera'), '拍照输入', () => {}, false, '待接入') }
+    else if (index === 8) {
+      if(this.actorActive){this.menuTile($r('app.media.ime_camera'),'文字卡片',()=>{inputSession.actorTextCard();},!this.actorBlocked&&!this.privacyRestricted)}
+      else {this.menuTile($r('app.media.ime_camera'), '拍照输入', () => {}, false, '待接入')}
+    }
     else if (index === 9) { this.menuTile($r('app.media.ime_language'), '繁体输入', () => {}, false, '待接入') }
     else if (index === 10) { this.menuTile($r('app.media.ime_swipe'), '上滑输入', () => { inputSession.toggleKeyOption('swipeSymbols'); }, true, '状态') }
     else { this.menuTile($r('app.media.ime_language'), '英文联想', () => {}, false, '待接入') }
@@ -1197,7 +1211,7 @@ struct InputMethodPanel {
       Grid(this.expandedScroller) {
         if(this.actorActive){
           ForEach(this.actorRows,(row:LiveRow,index:number)=>{
-            GridItem(){Button(inputSession.actorCandidateLabel(row),{type:ButtonType.Normal}).height(54).width('100%').fontSize(this.candidateFont()).fontColor(index===0?ACCENT:INK).backgroundColor(KEY).keySurface().pressMotion().focusable(false)
+            GridItem(){Button(inputSession.actorCandidateLabel(row),{type:ButtonType.Normal}).height(54).width('100%').fontSize(this.candidateFont()).fontFamily(this.actorFont).fontColor(index===0?ACCENT:INK).backgroundColor(KEY).keySurface().pressMotion().focusable(false)
               .enabled(this.connected&&!this.actorBlocked).onClick(()=>{inputSession.selectActorCandidate(row);this.expanded=false;this.utility=0;})
               .gesture(LongPressGesture().onAction(()=>{this.actorCandidateActions(row);}))}
           },(row:LiveRow)=>row.revision+':'+row.id+':'+row.text)
@@ -1331,6 +1345,11 @@ struct InputMethodPanel {
   @Builder
   voicePanel() {
     Column({ space: 16 }) {
+      if(this.actorEnabled&&this.voicePhase==='review'&&this.speechWords.length){
+        Scroll(){Row(){ForEach(this.speechWords,(word:SpeechWord,index:number)=>{
+          Button(word.original).onClick(()=>{const revision=this.speechWordRevision;ActionSheet.show({title:'词级替代（仅键盘草稿）',message:'仅修改本次 ASR 草稿，不替换宿主已提交文字。',sheets:[word.original].concat(word.alternatives).map((value:string,choice:number):SheetInfo=>({title:value,action:()=>{if(this.speechWordRevision===revision)inputSession.voiceWord(revision,index,choice);}}))});})
+        })}}.height(40).scrollable(ScrollDirection.Horizontal)
+      }
       if (this.speechSuggestion) {
         Text('迟到润色建议（未采用）：' + this.speechSuggestion).fontSize(14).fontColor(MUTED).maxLines(3)
       }
@@ -1439,9 +1458,6 @@ struct InputMethodPanel {
   build() {
     Column({ space: 6 }) {
       if (this.keyboardLayout === 'floating') { this.floatingHandle() }
-      if(this.actorActive&&this.keyboardLayout==='onehand'){
-        Button(this.actorLeftHand?'切换右单手':'切换左单手').height(28).onClick(()=>{this.presentationChanged();this.actorLeftHand=!this.actorLeftHand;})
-      }
       Column({ space: 6 }) {
       Column({ space: 0 }) {
         if (this.previewId || this.symbolFeedback || this.preedit || this.pendingCommit ||

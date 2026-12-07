@@ -11,7 +11,8 @@ import java.util.concurrent.atomic.AtomicLong
  * nativeInvoke wraps {ok,value}; liveCall returns the Core mailbox object directly.
  */
 class ImeSpeechStaleFrame:RuntimeException()
-data class ImeSpeechFrame(val revision:Long,val text:String,val target:String,val settled:Boolean,val revoked:Boolean,val suggestion:String?)
+data class ImeSpeechWord(val original:String,val alternatives:List<String>)
+data class ImeSpeechFrame(val revision:Long,val text:String,val target:String,val settled:Boolean,val revoked:Boolean,val suggestion:String?,val words:List<ImeSpeechWord> = emptyList())
 class ImeSpeechDraft(
     generation:Long,
     private val liveCall:(String,String,String)->String,
@@ -52,18 +53,23 @@ class ImeSpeechDraft(
         val sequence=v.getString("frame").toLong()
         while(true){val old=rendered.get();if(sequence<=old)return;if(rendered.compareAndSet(old,sequence))break}
         if(v.getBoolean("settled"))pollTask?.cancel(false) // Late provider replies paint directly.
-        render(ImeSpeechFrame(v.getString("revision").toLong(),v.getString("text"),v.getString("target"),v.getBoolean("settled"),v.getBoolean("revoked"),v.optString("suggestion").takeUnless{it.isEmpty()||it=="null"}))
+        render(ImeSpeechFrame(v.getString("revision").toLong(),v.getString("text"),v.getString("target"),v.getBoolean("settled"),v.getBoolean("revoked"),v.optString("suggestion").takeUnless{it.isEmpty()||it=="null"},v.optJSONArray("words")?.let{words->(0 until words.length()).map{index->val w=words.getJSONObject(index);val a=w.getJSONArray("alternatives");ImeSpeechWord(w.getString("original"),(0 until a.length()).map{a.getString(it)})}}?:emptyList()))
     }
     fun bind(session:String) { if(!closed.get())worker.execute {
         if(closed.get())return@execute
         try {call("speech_bind",JSONObject().put("session",session));bound=true}catch(_:Exception){failed();close()}
     } }
-    fun finalText(text:String?) {
+    fun chooseWord(revision:Long,word:Int,alternative:Int,evidence:JSONObject?) {
+        if(closed.get())return
+        worker.execute {if(!closed.get())runCatching{paint(call("speech_nbest_choose",JSONObject().put("revision",revision.toString()).put("word",word).put("alternative",alternative).put("preview_only",evidence==null).put("evidence",evidence?:JSONObject.NULL)))}}
+    }
+    fun finishWords(){if(!closed.get())worker.execute{runCatching{paint(call("speech_nbest_finish"))}}}
+    fun finalText(text:String?,words:org.json.JSONArray?=null) {
         if(closed.get() || !finishing.compareAndSet(false,true))return
         worker.execute {
             if(closed.get())return@execute
             try {
-                val final=call("speech_final",JSONObject().put("text",text?.takeIf { it.length<=4096 }?:JSONObject.NULL))
+                val final=call("speech_final",JSONObject().put("text",text?.takeIf { it.length<=4096 }?:JSONObject.NULL).put("words",words?:JSONObject.NULL))
                 paint(final)
                 if(final.getString("target").isEmpty()) { failed();return@execute }
                 // Separate provider domain: the owner/timer keeps running during this single

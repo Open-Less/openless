@@ -125,10 +125,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         typingPanel?.submitCandidates(emptyList(),null,null)
         liveImeDecoder?.close(); liveImeDecoder = null
     }
-    private fun liveHandoff(): Boolean {
+    private fun liveHandoff(preservePresentation:Boolean=false): Boolean {
         val active = liveIme ?: return !liveQuarantined
         if (!active.handoffIdle()) { updateStatus("请先确认事务草稿或检查目标文本"); return false }
-        liveIme = null; liveImePort = null; typingPanel?.clearExperiment(); liveImeDecoder?.close(); liveImeDecoder = null;liveSuggestion=null
+        liveIme = null; liveImePort = null; typingPanel?.clearExperiment(preservePresentation&&getSharedPreferences("openless_ime_ui",MODE_PRIVATE).getBoolean("ime_speech_draft",false)); liveImeDecoder?.close(); liveImeDecoder = null;liveSuggestion=null
         typingPanel?.setLiveSuggestionChips(emptyList());typingPanel?.setClipboardSuggestion(null,{},{})
         return true
     }
@@ -183,14 +183,16 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         model.autoSpaceLetters=prefs.getBoolean("ime_auto_space_letters",false)
         model.autoSpaceDigits=prefs.getBoolean("ime_auto_space_digits",false)
         liveIme = model; liveImePort = port; liveImeDecoder = decoder
+        typingPanel?.onPresentationChanged={window?.window?.decorView?.requestLayout()}
         typingPanel?.onLocalCard={owner->if(liveIme===owner&&!owner.blocked)owner.localCardSource{text,snapshot->android.os.Handler(Looper.getMainLooper()).post {
             val anchor=typingPanel?:return@post
             val info=currentInputEditorInfo?:return@post
             val alive={liveIme===owner&&!owner.blocked&&currentInputConnection===connection&&contactsLease.valid()}
             if(!alive())return@post
-            val insert:((java.io.File)->String)?=if(ImeTextCard.accepts(info)&&owner.handoffIdle())({file->
+            val insert:((java.io.File)->String)?=if(ImeTextCard.accepts(info))({file->
                 val current=port.readNow()
-                if(!alive()||!owner.handoffIdle()||current?.state?.toString()!=snapshot.state.toString())"输入框已变化，请重新预览"
+                if(!alive()||!owner.imageInsertionReady(text)||current?.state?.toString()!=snapshot.state.toString())"输入框已变化，请重新预览"
+                else if(!owner.handoffImage(text))"事务尚未移交，未插入图片"
                 else {
                     // Image writes have no textual readback. Revoke the actor before dispatch;
                     // exception/false/Unknown never trigger legacy insertion or an automatic retry.
@@ -198,7 +200,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     runCatching{if(ImeTextCard.insert(this,connection,info,file))"已请求插入，请检查宿主" else "宿主拒绝图片；可保存或分享"}.getOrElse{"插入结果未知，请检查宿主；未重试"}
                 }
             })else null
-            ImeTextCard.preview(anchor,text,alive,insert)
+            ImeTextCard.preview(anchor,text,{currentInputConnection===connection&&liveImeSerial==serial&&contactsLease.valid()&&!isSensitiveField(currentInputEditorInfo)},insert)
         }}}
 
         val lexiconDir = java.io.File(filesDir, "ime-native-assets-v1")
@@ -238,6 +240,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var speechFrame: ImeSpeechFrame? = null
     private var speechPreview: TextView? = null
     private var speechConfirm: android.widget.Button? = null
+    private var speechWords:android.widget.LinearLayout?=null
     private var speechWriteRevision = 0L
     private var speechWritten = ""
     private var speechFinished = false
@@ -245,7 +248,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun closeSpeechDraft() {
         speechPreedit?.revoke();speechPreedit=null
         speechDraft?.close();speechDraft=null;speechFrame=null
-        speechPreview?.visibility=View.GONE;speechConfirm?.visibility=View.GONE
+        speechPreview?.visibility=View.GONE;speechConfirm?.visibility=View.GONE;speechWords?.removeAllViews()
     }
     private fun beginSpeechDraft(start:()->Unit): Boolean {
         closeSpeechDraft()
@@ -286,7 +289,20 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val f=speechFrame?:return
         speechPreview?.apply { text=if(f.suggestion!=null) "${f.text}\n迟到润色建议（未采用）：${f.suggestion}" else f.text
             visibility=if(text.isNotEmpty())View.VISIBLE else View.GONE }
+        speechWords?.apply {
+            removeAllViews()
+            if(!f.revoked)f.words.forEachIndexed{word,w->addView(android.widget.Button(this@OpenLessImeService).apply{text=w.original;setOnClickListener{
+                val owner=speechDraft?:return@setOnClickListener
+                val labels=(listOf(w.original)+w.alternatives).toTypedArray()
+                val dialog=android.app.AlertDialog.Builder(this@OpenLessImeService).setTitle("词级替代：${w.original}").setItems(labels){_,choice->
+                    if(speechDraft===owner&&speechFrame?.revision==f.revision){val evidence=if(speechNativeAllowed)speechPreedit?.choiceEvidence()else null;if(!speechNativeAllowed||evidence!=null)owner.chooseWord(f.revision,word,choice,evidence)}
+                }.create()
+                dialog.window?.setType(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG);dialog.window?.attributes=dialog.window?.attributes?.apply{token=windowToken};dialog.show()
+            }})}
+        }
         speechConfirm?.apply {
+            if(f.words.isNotEmpty()&&!f.settled){visibility=View.VISIBLE;isEnabled=true;text="完成词级选择";setOnClickListener{speechDraft?.finishWords()};return@apply}
+            setOnClickListener{confirmSpeechDraft()}
             visibility=if(f.settled && f.target.isNotEmpty() && !speechFinished)View.VISIBLE else View.GONE
             isEnabled=speechPreedit?.touched!=true
             text=if(isEnabled)"确认草稿上屏" else "仅预览：请检查编辑器，不重复写入"
@@ -456,7 +472,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 }
                 else if (event.optBoolean("quickNote")) setState("done", ui("笔记已记录", "Note saved"))
                 else if(speechDraft!=null) {
-                    speechDraft?.finalText(event.optString("text"))
+                    speechDraft?.finalText(event.optString("text"),event.optJSONArray("wordAlternatives"))
                     setState("done", "草稿已保留，正在最终润色")
                 } else commitImeText(event.optString("text"))
             }
@@ -1039,6 +1055,18 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         }
     }
 
+    override fun onComputeInsets(outInsets:Insets) {
+        super.onComputeInsets(outInsets)
+        val panel=typingPanel?:return
+        if(!panel.isFloatingForm)return
+        val location=IntArray(2);panel.getLocationInWindow(location)
+        val bounds=panel.floatingBounds().apply{offset(location[0],location[1])}
+        outInsets.contentTopInsets=surfaceHost?.height?:bounds.bottom
+        outInsets.visibleTopInsets=outInsets.contentTopInsets
+        outInsets.touchableInsets=Insets.TOUCHABLE_INSETS_REGION
+        outInsets.touchableRegion.set(bounds)
+        for(view in listOf(speechWords?.parent as? View,speechConfirm)){if(view!=null&&view.visibility==View.VISIBLE&&view.height>0){val p=IntArray(2);view.getLocationInWindow(p);outInsets.touchableRegion.op(android.graphics.Rect(p[0],p[1],p[0]+view.width,p[1]+view.height),android.graphics.Region.Op.UNION)}}
+    }
     override fun onCreateInputView(): View {
         val host = ImeSurfaceHost(this)
         surfaceHost = host
@@ -1078,10 +1106,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             val speechContainer=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL
                 speechPreview=TextView(this@OpenLessImeService).apply { textSize=18f;setPadding(dp(12),dp(4),dp(12),dp(4));maxLines=4;visibility=View.GONE }
                 speechConfirm=android.widget.Button(this@OpenLessImeService).apply { visibility=View.GONE;setOnClickListener {confirmSpeechDraft()} }
-                addView(speechPreview);addView(speechConfirm);addView(content)
+                speechWords=android.widget.LinearLayout(this@OpenLessImeService).apply{orientation=android.widget.LinearLayout.HORIZONTAL}
+                addView(speechPreview);addView(android.widget.HorizontalScrollView(this@OpenLessImeService).apply{addView(speechWords)});addView(speechConfirm);addView(content)
             }
             paintSpeechPreview();applyKeyboardRaise(speechContainer)
-        }else{speechPreview=null;speechConfirm=null;applyKeyboardRaise(content)}
+        }else{speechPreview=null;speechConfirm=null;speechWords=null;applyKeyboardRaise(content)}
         keyboardSurface = keyboard
         val draft = buildDraftBar()
         surfaceHost?.render(keyboard, draft, draftEdit)
@@ -1329,7 +1358,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             onAction = ::handleTypingAction,
             onFeedback = ::performKeyHaptic,
             onVoiceStart = {
-                if (!liveHandoff()) false
+                if (!liveHandoff(true)) false
                 else if (recording || processing) {
                     false
                 } else if (!rimePinyinController.isEmpty()) {
@@ -2509,7 +2538,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     internal fun toggleDictation(initialCloud: Boolean = false) {
-        if (!recording && !liveHandoff()) return
+        if (!recording && !liveHandoff(true)) return
         if (processing) return
         if (!recording) closeSpeechDraft()
         if (recording && quickNoteArmed) {

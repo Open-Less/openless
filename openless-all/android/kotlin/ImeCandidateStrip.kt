@@ -26,6 +26,12 @@ internal class ImeCandidateStrip(
     private val onExpansionChanged: (Boolean) -> Unit = {},
 ) : LinearLayout(context) {
 
+    private var displayFamily:String?=null
+    fun setDisplayFamily(family:String?) {
+        cancelInteractions();displayFamily=family
+        fun apply(view:View){if(view is TextView)view.typeface=Typeface.create(family,view.typeface?.style?:Typeface.NORMAL);if(view is android.view.ViewGroup)for(i in 0 until view.childCount)apply(view.getChildAt(i));view.requestLayout();view.invalidate()}
+        apply(this);apply(expandedView)
+    }
     data class Item(
         val label: String,
         val select: () -> Unit,
@@ -336,7 +342,7 @@ internal class ImeCandidateStrip(
             ellipsize = TextUtils.TruncateAt.END
             maxWidth = dp(220)
             setTextColor(palette.accent)
-            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            setTypeface(Typeface.create(displayFamily,Typeface.NORMAL), Typeface.BOLD)
             tag = "ime-cand-quick-chip"
             contentDescription = label
             isClickable = true
@@ -377,7 +383,7 @@ internal class ImeCandidateStrip(
         view.contentDescription = item.label
         val isPrimary = slot.index == 0 && !expanded
         view.setTextColor(if (isPrimary) palette.accent else palette.text)
-        view.setTypeface(Typeface.DEFAULT, if (isPrimary) Typeface.BOLD else Typeface.NORMAL)
+        view.setTypeface(Typeface.create(displayFamily,Typeface.NORMAL), if (isPrimary) Typeface.BOLD else Typeface.NORMAL)
         view.background = if (isPrimary) {
             GradientDrawable().apply {
                 cornerRadius = dp(8).toFloat()
@@ -514,7 +520,7 @@ internal class ImeCandidateStrip(
 
     private fun applyFilterTabVisual(tab: TextView, selected: Boolean) {
         tab.setTextColor(if (selected) Color.WHITE else palette.secondaryText)
-        tab.setTypeface(Typeface.DEFAULT, if (selected) Typeface.BOLD else Typeface.NORMAL)
+        tab.setTypeface(Typeface.create(displayFamily,Typeface.NORMAL), if (selected) Typeface.BOLD else Typeface.NORMAL)
         tab.background = GradientDrawable().apply {
             cornerRadius = dp(14).toFloat()
             setColor(if (selected) palette.accent else palette.auxiliary)

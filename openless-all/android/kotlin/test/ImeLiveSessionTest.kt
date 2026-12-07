@@ -261,6 +261,16 @@ class ImeLiveSessionTest {
             h.model.recognizeInk(emptyList());h.await{it.first.isEmpty()};assertEquals(2,h.editor.writes)
         }finally{h.model.close()}
     }
+    @Test fun twentyOneDoodleEmojiCommitsThroughRealJniAndUndoRestoresInk(){
+        val h=Harness(pro="{\"handwriting\":true}")
+        try {
+            val star=listOf(.5f to 0f,.8f to 1f,0f to .38f,1f to .38f,.2f to 1f,.5f to 0f)
+            h.model.recognizeInk(listOf(star))
+            val row=h.await{it.second.any{r->r.text=="⭐"&&r.id!="0"}}.second.first{it.text=="⭐"&&it.id!="0"}
+            assertEquals(0,h.editor.writes);h.model.choose(row);h.await{h.editor.writes==1};assertEquals("⭐",h.editor.text)
+            h.model.backspace();h.await{h.editor.writes==2};assertEquals("",h.editor.text);h.awaitStudio{it.ink.size==1}
+        }finally{h.model.close()}
+    }
     @Before fun load() {
         val library = System.getenv("IME_LIVE_JNI_LIBRARY")
         assumeTrue(!library.isNullOrEmpty())

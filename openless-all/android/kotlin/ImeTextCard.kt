@@ -56,16 +56,17 @@ internal object ImeTextCard {
         if(!alive())return
         val context=anchor.context
         val bitmap=runCatching{render(text)}.getOrElse{Toast.makeText(context,it.message,Toast.LENGTH_LONG).show();return}
-        val dir=File(context.cacheDir,"ime-cards").apply{mkdirs()}
-        // Keep shared files for receivers; bounded age cleanup only, never delete a just-granted URI.
-        dir.listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>7*24*60*60*1000L}?.forEach{it.delete()}
-        val file=File.createTempFile("card-",".png",dir)
-        file.outputStream().use{check(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}
+        val file=runCatching {
+            val dir=File(context.cacheDir,"ime-cards").apply{mkdirs()}
+            // Keep shared files for receivers; age cleanup never deletes a just-granted URI.
+            dir.listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>7*24*60*60*1000L}?.forEach{it.delete()}
+            File.createTempFile("card-",".png",dir).also{file->file.outputStream().use{check(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}}
+        }.getOrElse{bitmap.recycle();Toast.makeText(context,"本地图片保存失败；未插入宿主",Toast.LENGTH_LONG).show();return}
         val image=ImageView(context).apply{setImageBitmap(bitmap);adjustViewBounds=true;maxHeight=(resources.displayMetrics.heightPixels*0.55).toInt()}
-        val body=android.widget.LinearLayout(context).apply{orientation=android.widget.LinearLayout.VERTICAL;addView(image)}
+        val body=android.widget.LinearLayout(context).apply{orientation=android.widget.LinearLayout.VERTICAL;addView(image);addView(android.widget.TextView(context).apply{this.text="仅本地排版。插入将消费键盘草稿；宿主不支持时请保存或分享。"})}
         var attempted=false
         listOf("保存","插入","系统分享").forEach { action->
-            body.addView(android.widget.Button(context).apply{text=action;isEnabled=action!="插入"||insert!=null;setOnClickListener {
+            body.addView(android.widget.Button(context).apply{this.text=action;isEnabled=action!="插入"||insert!=null;setOnClickListener {
                 if(!alive())return@setOnClickListener
                 val result=runCatching { when(action) {
                     "保存"->{
@@ -85,6 +86,6 @@ internal object ImeTextCard {
         val dialog=AlertDialog.Builder(context).setTitle("本地文字卡片预览").setView(body).setNegativeButton("关闭",null).create()
         dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG)
         dialog.window?.attributes=dialog.window?.attributes?.apply{token=anchor.windowToken}
-        dialog.setOnDismissListener{image.setImageDrawable(null);bitmap.recycle()};dialog.show()
+        dialog.setOnDismissListener{image.setImageDrawable(null);bitmap.recycle()};runCatching{dialog.show()}.onFailure{image.setImageDrawable(null);if(!bitmap.isRecycled)bitmap.recycle();Toast.makeText(context,"无法打开预览；未插入宿主",Toast.LENGTH_LONG).show()}
     }
 }

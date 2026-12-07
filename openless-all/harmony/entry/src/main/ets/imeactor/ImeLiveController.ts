@@ -47,7 +47,7 @@ export class ImeLiveController {
   localCardSource(done:(text:string)=>void):void {
     if(this.blocked)return;const focused=this.focus;
     this.enqueue(async()=>{const snapshot=await this.capture();if(focused!==this.focus)return;
-      if(snapshot.state.field!=='normal'||!snapshot.state.verified)return;
+      if(snapshot.state.field!=='normal'||!snapshot.state.verified||(this.raw&&this.knownDocumentRevision!==snapshot.state.document_revision))return;
       const selected=Array.from(snapshot.state.document).slice(snapshot.state.selection.start,snapshot.state.selection.end).join('');
       if(this.raw&&selected)return;const text=selected||this.raw;
       if(text.trim()&&Array.from(text).length<=1024)done(text);

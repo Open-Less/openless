@@ -9,7 +9,7 @@ const pending=[];
 readline.createInterface({input:runner.stdout}).on('line',line=>pending.shift()?.resolve(line));
 runner.on('exit',()=>{while(pending.length)pending.shift().reject(Error('C ABI runner exited'))});
 function native(operation,handle,payload){return new Promise((resolve,reject)=>{pending.push({resolve,reject});runner.stdin.write(JSON.stringify({operation,handle,payload})+'\n')})}
-async function harness(delay=0,actualProvider=false){
+async function harness(delay=0,actualProvider=false,polish='最终润色。'){
  let handle='',requests=0;const frames=[],waiters=[];
  const live=async(op,h,p)=>native(op,h,p);
  const call=async(op,args={})=>JSON.parse(await native(op,handle,JSON.stringify(args)));
@@ -26,7 +26,7 @@ async function harness(delay=0,actualProvider=false){
   else if(op==='ime_speech_polish'){
    const claim=await call('speech_claim');assert(claim.ok);requests++;
    if(delay)await new Promise(r=>setTimeout(r,delay));
-   value=await call('speech_result',{text:'最终润色。'});
+   value=await call('speech_result',{text:polish});
   }else throw Error(op);
   return JSON.stringify({ok:true,value});
  };
@@ -43,6 +43,16 @@ async function harness(delay=0,actualProvider=false){
   await h.call('speech_partial',{text:'改写中文,🙂'});await h.wait(f=>f.target==='改写中文，🙂');
   const f=await h.model.finalText('改写中文,🙂');assert.equal(f.text,'最终润色。');assert(f.settled);assert.equal(h.requests,1);
   await assert.rejects(h.model.finalText('重复'));assert.equal((await h.call('speech_claim')).ok,false);
+ }finally{h.model.close()}
+ h=await harness(0,false,null);
+ try{
+  const done=h.model.finalText('北京北京',[{start:2,end:4,original:'北京',alternatives:['背景','北平市']}]);
+  const frame=await h.wait(f=>f.words?.length===1);
+  await h.model.chooseWord(frame.revision,0,2);
+  const chosen=await h.wait(f=>f.text==='北京北平市');assert.notEqual(chosen.revision,frame.revision);
+  assert.equal((await h.call('speech_nbest_choose',{revision:frame.revision,word:0,alternative:1,preview_only:true})).ok,false);
+  await done;h.model.revoke();const final=await h.wait(f=>f.revoked);assert.deepEqual(final.words,[]);
+  assert.equal((await h.call('speech_nbest_choose',{revision:final.revision,word:0,alternative:1,preview_only:true})).ok,false);
  }finally{h.model.close()}
  h=await harness(3000);
  try{

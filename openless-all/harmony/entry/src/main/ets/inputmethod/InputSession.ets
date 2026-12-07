@@ -3,7 +3,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { initializeRime, prepareNativeLexicon, rimeRequest, RimeState, cloudCandidates, refreshPublicDictionary, PublicDictionaryInfo } from './RimeClient';
 import { preferences } from '@kit.ArkData';
 import { VoiceClient } from './VoiceClient';
-import { SpeechFrame } from '../imeactor/ImeSpeechDraft';
+import { SpeechFrame, SpeechWord } from '../imeactor/ImeSpeechDraft';
 import { KeySound } from './KeySound';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
@@ -20,6 +20,8 @@ class InputPanelState {
   actorEnabled: boolean = false;
   speechDraftEnabled: boolean = false;
   speechSuggestion: string = '';
+  speechWords:SpeechWord[]=[];
+  speechWordRevision:string='';
   actorActive: boolean = false;
   actorBlocked: boolean = false;
   actorLearning: boolean = false;
@@ -191,6 +193,7 @@ class InputSession {
   }
   actorCandidateLabel(row:LiveRow):string{return /^[0-9]+$/.test(row.id)?(this.liveDecoder?.label(imeStorage.get<string>('preedit')||'',row.text)||row.text):row.text;}
   manageSystemData():void{if(!this.live?.canHandoff()&&this.live)return;this.stopLive();this.context?.startAbility({bundleName:'openless.hm.com',abilityName:'ImeSystemDataAbility'}).catch(()=>{imeStorage.setOrCreate('status','原生系统资料管理界面不可用');});}
+  voiceWord(revision:string,word:number,alternative:number):void{if(this.voiceStreaming&&!this.privacyRestricted()&&imeStorage.get<string>('voicePhase')==='review')this.voice.chooseWord(revision,word,alternative);}
   actorTextCard():void{const actor=this.live;const context=this.context;const generation=this.generation;if(!actor||!context||this.privacyRestricted())return;actor.localCardSource((text:string)=>{if(this.live!==actor||this.generation!==generation||this.privacyRestricted())return;context.startAbility({bundleName:'openless.hm.com',abilityName:'ImeTextCardAbility',parameters:{cardText:text}}).catch(()=>{imeStorage.setOrCreate('status','本地文字卡片界面不可用');});});}
   actorSystemCode():void{if(!this.live||this.privacyRestricted()||!this.context)return;imeStorage.setOrCreate('status',systemCodeStatus(this.context));}
   actorProConfig():LiveProConfig{try{return JSON.parse(imeStorage.get<string>('actorPro')||'{}') as LiveProConfig;}catch(_){return {};}}
@@ -1027,6 +1030,8 @@ class InputSession {
     imeStorage.setOrCreate('voicePhase', 'starting');
     imeStorage.setOrCreate('voiceText', '');
     imeStorage.setOrCreate('speechSuggestion', '');
+    imeStorage.setOrCreate('speechWords', []);
+    imeStorage.setOrCreate('speechWordRevision', '');
     imeStorage.setOrCreate('status', '正在准备麦克风');
     try {
       if(this.live){const controller=this.live;if(!controller.canHandoff())throw new Error('请先确认事务草稿/检查未知结果');if(!await controller.handoff())throw new Error('事务输入未移交');if(this.live===controller)this.stopLive();}
@@ -1047,6 +1052,8 @@ class InputSession {
         if (generation !== this.generation || voiceGeneration !== this.voiceGeneration || imeStorage.get<string>('voicePhase') === 'idle') return;
         imeStorage.setOrCreate('voiceText',frame.text);
         imeStorage.setOrCreate('speechSuggestion',frame.suggestion || '');
+        imeStorage.setOrCreate('speechWords',frame.revoked?[]:(frame.words||[]));
+        imeStorage.setOrCreate('speechWordRevision',frame.revision);
       } : undefined, generation);
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
       imeStorage.setOrCreate('voicePhase', 'recording');
@@ -1123,6 +1130,8 @@ class InputSession {
     imeStorage.setOrCreate('voicePhase', 'idle');
     imeStorage.setOrCreate('voiceHolding', false);
     imeStorage.setOrCreate('voiceText', '');
+    imeStorage.setOrCreate('speechWords', []);
+    imeStorage.setOrCreate('speechWordRevision', '');
     imeStorage.setOrCreate('voiceLevel', 0);
     if (phase !== 'idle') imeStorage.setOrCreate('status', '录音已取消');
   }
