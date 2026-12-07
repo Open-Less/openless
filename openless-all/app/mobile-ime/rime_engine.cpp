@@ -16,6 +16,9 @@
 #endif
 
 void rime_require_module_levers();
+#ifdef OPENLESS_OCTAGRAM
+void rime_require_module_octagram();
+#endif
 
 namespace {
 // Pinyin schemas; stroke and melt_eng are added when OPENLESS_PREDICT is defined.
@@ -116,6 +119,11 @@ std::string request(const std::string& op, const std::string& handle, const std:
         traits.shared_data_dir = shared_dir.c_str(); traits.user_data_dir = user_dir.c_str();
         traits.distribution_name = "OpenLess"; traits.distribution_code_name = "openless";
         traits.distribution_version = "1.17.0"; traits.app_name = "rime.openless";
+#ifdef OPENLESS_OCTAGRAM
+        rime_require_module_octagram();
+        static const char* modules[] = {"default", "octagram", nullptr};
+        traits.modules = modules;
+#endif
         candidate->setup(&traits);
         candidate->initialize(&traits);
         if (candidate->start_maintenance(True)) candidate->join_maintenance_thread();
@@ -193,7 +201,7 @@ std::string request(const std::string& op, const std::string& handle, const std:
             // Live-only schema: legacy private/learning schemas may carry user fuzzy patches.
             // Deploy lazily so default/legacy startup and public dictionary selection are unchanged.
             const auto path = user_dir + "/openless_pinyin_exact.schema.yaml";
-            const std::string schema = R"YAML(schema:
+            std::string schema = R"YAML(schema:
   schema_id: openless_pinyin_exact
   name: OpenLess live exact
   version: '1'
@@ -215,6 +223,14 @@ translator:
   enable_word_completion: false
   enable_correction: false
 )YAML";
+#ifdef OPENLESS_OCTAGRAM
+            // Only the actor's exact decoder opts into offline sentence scoring. Legacy
+            // schemas have no grammar section; the guarded plugin returns nullptr there.
+            if (std::filesystem::is_regular_file(shared_dir + "/wanxiang-lts-zh-hans.gram")) {
+                schema += "grammar:\n  language: wanxiang-lts-zh-hans\n"
+                          "  collocation_max_length: 5\n  collocation_min_length: 2\n";
+            }
+#endif
             std::ofstream out(path, std::ios::trunc); out << schema; out.close();
             if (!out || !api->deploy_schema(path.c_str())) throw std::runtime_error("Live exact schema unavailable");
             exact_ready = true;

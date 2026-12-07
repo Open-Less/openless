@@ -107,16 +107,20 @@ class Actor:
     def close(self):
         native('destroy', self.handle)
 
-for scheme, code in [('flypy','nihc'),('natural','nihk'),('microsoft','nihk'),('sogou','nihk')]:
+for scheme, code, national_code, thanks_code in [
+        ('flypy','nihc','vsgo','xpxp'), ('natural','nihk','vsgo','xxxx'),
+        ('microsoft','nihk','vsgo','xxxx'), ('sogou','nihk','vsgo','xxxx'),
+        ('abc','nihk','asgo','xxxx'), ('pyjj','nihd','vygo','xmxm'),
+        ('ziguang','nihd','aygo','xmxm')]:
     actor = Actor({'scheme':scheme,'emoji':True})
     try:
         snapshot = actor.candidates(code)
         labels = [c['text'] for c in snapshot['candidates']]
         assert labels[0]=='你好' and '👋' in labels, (scheme, labels)
         assert all(c['consume_end']==4 for c in snapshot['candidates'])
-        national=actor.candidates('vsgo')
+        national=actor.candidates(national_code)
         assert any(c['text']=='中国' and c['consume_end']==4 for c in national['candidates']), scheme
-        thanks=actor.candidates('xpxp' if scheme=='flypy' else 'xxxx')
+        thanks=actor.candidates(thanks_code)
         assert any(c['text']=='谢谢' and c['consume_end']==4 for c in thanks['candidates']), scheme
     finally:
         actor.close()
@@ -186,5 +190,35 @@ try:
     assert actual and actual[0] == real_predictions[0], (actual, real_predictions)
 finally:
     actor.close()
+# The OpenCC table expands far beyond the old twelve hand-written keywords.
+if (Path(os.environ['IME_PRO_RIME_DATA']) / 'emoji_word.txt').is_file():
+    actor = Actor({'emoji':True})
+    try:
+        snapshot = actor.candidates('konglong')
+        labels = [c['text'] for c in snapshot['candidates']]
+        assert labels[0] == '恐龙' and any(v in labels[1:] for v in ['🦕', '🦖']), labels
+        state = actor.refresh('konglong')
+        actor.send(command='enter_editor', editor='2', field='password', allow_learning=False, target='verified')
+        denied = native('dispatch', actor.handle, json.dumps({'version':1, 'request':'9999',
+            'command':{'command':'plan_pro', 'scope':state['scope'], 'input':'konglong', 'english':False}}))
+        assert 'rejected' in denied['response']
+    finally:
+        actor.close()
+if os.environ.get('IME_TEST_OCTAGRAM'):
+    import math
+    probe = rime.openless_rime_test_grammar_score
+    probe.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    probe.restype = ctypes.c_double
+    scores = [probe('中华人民'.encode(), word.encode()) for word in ['共和国', '咖啡']]
+    schema = (user/'openless_pinyin_exact.schema.yaml').read_text()
+    has_model = (Path(os.environ['IME_PRO_RIME_DATA'])/'wanxiang-lts-zh-hans.gram').is_file()
+    if has_model:
+        assert 'language: wanxiang-lts-zh-hans' in schema
+        assert all(math.isfinite(v) for v in scores) and scores[0] > scores[1], scores
+    else:
+        assert 'grammar:' not in schema and all(math.isnan(v) for v in scores), scores
+    labels = decode('wojin tianxiangqubeijing'.replace(' ', ''))
+    assert labels and any(len(label) >= 7 for label in labels), labels
+    print('Octagram actual DB:', 'loaded' if has_model else 'absent, frequency fallback', scores, labels[:3])
 r('destroy', exact)
-print('IME pro: real Rime + Core C ABI PASS (4 schemes, strict/fuzzy isolation, penalty, Emoji, dynamic snippet grant, T9 prefix, live script switch; phase17 10/10 native glide Top6 templates, 5/5 Chinese decode, actual predict.db -> Core ranking)')
+print('IME pro: real Rime + Core C ABI PASS (7 schemes, strict/fuzzy isolation, penalty, Emoji, dynamic snippet grant, T9 prefix, live script switch; phase17 10/10 native glide Top6 templates, 5/5 Chinese decode, actual predict.db -> Core ranking)')

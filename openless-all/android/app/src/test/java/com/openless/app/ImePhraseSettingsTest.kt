@@ -27,7 +27,7 @@ class ImePhraseSettingsTest {
         val content=LinearLayout(activity)
         ImeProSettings.add(activity,content,prefs)
         val spinner=views(content).filterIsInstance<android.widget.Spinner>().single()
-        for((position,scheme) in listOf(5 to "wubi86",6 to "wubi98",0 to "full")){
+        for((position,scheme) in listOf(5 to "wubi86",6 to "wubi98",7 to "abc",8 to "pyjj",9 to "ziguang",0 to "full")){
             spinner.setSelection(position)
             spinner.onItemSelectedListener!!.onItemSelected(spinner,null,position,position.toLong())
             assertEquals(scheme,JSONObject(prefs.getString("ime_actor_pro","{}")!!).getString("scheme"))

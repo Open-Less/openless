@@ -102,7 +102,7 @@ function harness(english=false,editor=new Editor(),pro={},cloud=undefined,ai=und
   h=harness(false,new Editor(),{scheme,fuzzy:1023,t9:true});await h.wait(f=>f.raw==='');h.model.input('wqiy');rows=await h.wait(f=>f.raw==='wqiy'&&f.rows.some(r=>r.text==='你'));assert.equal(h.editor.writes,0);assert.ok(h.decoded.includes('wqiy'));assert.ok(!h.decoded.includes('ni'));h.frames.length=0;h.model.choose(rows.rows.find(r=>r.text==='你'));await h.wait(()=>h.editor.writes===1);assert.equal(h.editor.text,'你');h.frames.length=0;h.model.backspace();await h.wait(f=>f.raw==='wqiy');assert.equal(h.editor.text,'');await h.model.closeAndWait();
  }
  console.log('Phase twenty C Wubi: 2 schemes, opaque table queries, preview with zero writes, explicit transaction commit/ack and Undo C ABI PASS');
- for(const [scheme,code]of [['flypy','nihc'],['natural','nihk'],['microsoft','nihk'],['sogou','nihk']]){
+ for(const [scheme,code]of [['flypy','nihc'],['natural','nihk'],['microsoft','nihk'],['sogou','nihk'],['abc','nihk'],['pyjj','nihd'],['ziguang','nihd']]){
   h=harness(false,new Editor(),{scheme});await h.wait(f=>f.raw==='');h.model.input(code);rows=await h.wait(f=>f.raw===code&&f.rows.some(r=>r.text==='你好'));h.frames.length=0;h.model.choose(rows.rows.find(r=>r.text==='你好'));await h.wait(()=>h.editor.writes===1);assert.equal(h.editor.text,'你好');h.frames.length=0;h.model.backspace();await h.wait(f=>f.raw===code&&f.rows.some(r=>r.text==='你好'));assert.equal(h.editor.text,'');await h.model.closeAndWait();
  }
  for(const [penalty,present]of [[800,true],[5000,false]]){

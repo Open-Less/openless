@@ -14,6 +14,9 @@ target_link_libraries(openless_rime_engine PUBLIC
   ${OPENLESS_RIME_PREFIX}/lib/libleveldb.a
   ${OPENLESS_RIME_PREFIX}/lib/libopencc.a
   ${OPENLESS_RIME_PREFIX}/lib/libmarisa.a)
+if(EXISTS "${OPENLESS_RIME_PREFIX}/openless-octagram.enabled")
+  target_compile_definitions(openless_rime_engine PRIVATE OPENLESS_OCTAGRAM=1)
+endif()
 if(ANDROID OR OPENLESS_PREDICTION_DB)
   target_sources(openless_rime_engine PRIVATE ${OPENLESS_PREDICT_SOURCE}/src/predict_db.cc)
   target_compile_definitions(openless_rime_engine PRIVATE OPENLESS_PREDICT_DB=1)

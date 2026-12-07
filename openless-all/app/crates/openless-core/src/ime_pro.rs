@@ -11,6 +11,9 @@ pub enum Scheme {
     Natural,
     Microsoft,
     Sogou,
+    Abc,
+    Pyjj,
+    Ziguang,
     Wubi86,
     Wubi98,
 }
@@ -242,6 +245,82 @@ fn final_key(scheme: Scheme, final_: &str) -> Option<char> {
         ("ui", 'v'),
         ("in", 'b'),
     ];
+    // Key facts aligned to the pinned official rime-double-pinyin schemas.
+    let extended: &[(&str, char)] = match scheme {
+        Scheme::Abc => &[
+            ("ei", 'q'),
+            ("ian", 'w'),
+            ("er", 'r'),
+            ("iu", 'r'),
+            ("iang", 't'),
+            ("uang", 't'),
+            ("ing", 'y'),
+            ("uo", 'o'),
+            ("uan", 'p'),
+            ("van", 'p'),
+            ("ong", 's'),
+            ("iong", 's'),
+            ("ia", 'd'),
+            ("ua", 'd'),
+            ("en", 'f'),
+            ("eng", 'g'),
+            ("ang", 'h'),
+            ("an", 'j'),
+            ("iao", 'z'),
+            ("ao", 'k'),
+            ("in", 'c'),
+            ("uai", 'c'),
+            ("ai", 'l'),
+            ("ie", 'x'),
+            ("ou", 'b'),
+            ("un", 'n'),
+            ("vn", 'n'),
+            ("ue", 'm'),
+            ("ve", 'm'),
+            ("ui", 'm'),
+        ],
+        Scheme::Pyjj | Scheme::Ziguang => &[
+            ("iu", 'n'),
+            ("ia", 'b'),
+            ("ua", 'b'),
+            ("er", 'q'),
+            ("uan", 'c'),
+            ("van", 'c'),
+            ("uo", 'o'),
+            ("un", 'z'),
+            ("vn", 'z'),
+            ("ong", 'y'),
+            ("iong", 'y'),
+            ("iang", 'h'),
+            ("uang", 'h'),
+            ("en", 'r'),
+            ("eng", 't'),
+            ("ang", 'g'),
+            ("ian", 'j'),
+            ("an", 'f'),
+            ("iao", 'k'),
+            ("ao", 'd'),
+            ("ai", 's'),
+            ("ei", 'w'),
+            ("ie", 'm'),
+            ("ou", 'p'),
+            ("in", 'l'),
+        ],
+        _ => &[],
+    };
+    if matches!(scheme, Scheme::Pyjj | Scheme::Ziguang) {
+        match final_ {
+            "ing" => return Some(if scheme == Scheme::Pyjj { 'q' } else { ';' }),
+            "uai" => return Some('x'),
+            "v" if scheme == Scheme::Ziguang => return Some('x'),
+            "ue" | "ve" => return Some(if scheme == Scheme::Pyjj { 'x' } else { 'v' }),
+            "ui" => return Some('v'),
+            _ => {}
+        }
+    }
+    if let Some((_, key)) = extended.iter().find(|(s, _)| *s == final_) {
+        return Some(*key);
+    }
     if matches!(scheme, Scheme::Microsoft | Scheme::Sogou) {
         if final_ == "ing" {
             return Some(';');
@@ -275,8 +354,13 @@ pub fn encode(scheme: Scheme, s: &str) -> Option<String> {
 fn encode_syllable(scheme: Scheme, s: &str) -> Option<String> {
     let (i, f) = split(s);
     if i.is_empty() {
-        return if matches!(scheme, Scheme::Microsoft | Scheme::Sogou) {
+        return if matches!(
+            scheme,
+            Scheme::Microsoft | Scheme::Sogou | Scheme::Abc | Scheme::Ziguang
+        ) {
             Some(format!("o{}", final_key(scheme, f)?))
+        } else if scheme == Scheme::Pyjj {
+            Some(format!("{}{}", s.chars().next()?, final_key(scheme, f)?))
         } else if s.len() == 1 {
             Some(s.repeat(2))
         } else if s.len() == 2 {
@@ -285,10 +369,15 @@ fn encode_syllable(scheme: Scheme, s: &str) -> Option<String> {
             Some(format!("{}{}", s.chars().next()?, final_key(scheme, f)?))
         };
     }
-    let initial = match i {
-        "zh" => 'v',
-        "ch" => 'i',
-        "sh" => 'u',
+    let initial = match (scheme, i) {
+        (Scheme::Abc, "zh") | (Scheme::Ziguang, "zh") => 'a',
+        (Scheme::Abc, "ch") => 'e',
+        (Scheme::Abc, "sh") => 'v',
+        (Scheme::Pyjj | Scheme::Ziguang, "ch") => 'u',
+        (Scheme::Pyjj | Scheme::Ziguang, "sh") => 'i',
+        (_, "zh") => 'v',
+        (_, "ch") => 'i',
+        (_, "sh") => 'u',
         _ => i.chars().next()?,
     };
     Some(format!("{initial}{}", final_key(scheme, f)?))
@@ -302,6 +391,15 @@ fn pair_options(scheme: Scheme, code: &str, all: &[&str]) -> Vec<String> {
             let (i, f) = split(s);
             // Rime-compatible alternate zero-initial and üe encodings, without inventing syllables.
             if i.is_empty() && scheme != Scheme::Sogou {
+                if matches!(scheme, Scheme::Microsoft | Scheme::Pyjj) && s.len() <= 2 && code == **s
+                {
+                    return true;
+                }
+                if scheme == Scheme::Pyjj
+                    && code == format!("o{}", final_key(scheme, f).unwrap_or('?'))
+                {
+                    return true;
+                }
                 let alias = format!(
                     "{}{}",
                     s.chars().next().unwrap(),
@@ -617,6 +715,9 @@ mod tests {
             (Scheme::Natural, "ni", "hk", "vs", "y"),
             (Scheme::Microsoft, "ni", "hk", "vs", ";"),
             (Scheme::Sogou, "ni", "hk", "vs", ";"),
+            (Scheme::Abc, "ni", "hk", "as", "y"),
+            (Scheme::Pyjj, "ni", "hd", "vy", "q"),
+            (Scheme::Ziguang, "ni", "hd", "ay", ";"),
         ] {
             for word in syllables() {
                 let code = encode(s, word).unwrap();
@@ -656,6 +757,36 @@ mod tests {
         assert_eq!(encode(Scheme::Natural, "ai").unwrap(), "ai");
         assert_eq!(encode(Scheme::Sogou, "ai").unwrap(), "ol");
         assert_eq!(encode(Scheme::Microsoft, "er").unwrap(), "or");
+    }
+    #[test]
+    #[ignore = "requires SHA-verified upstream schemas; run scripts/tests/test-ime-upstreams.py"]
+    fn official_double_pinyin_oracle() {
+        let source =
+            std::fs::read_to_string(std::env::var("IME_DOUBLE_PINYIN_ORACLE").unwrap()).unwrap();
+        let mut checked = 0;
+        let mut errors = Vec::new();
+        for line in source.lines() {
+            let row: Vec<_> = line.split('\t').collect();
+            let scheme: Scheme = serde_json::from_str(&format!("\"{}\"", row[0])).unwrap();
+            let code = encode(scheme, row[1]).unwrap();
+            if !row[2].split(',').any(|c| c == code) {
+                errors.push(format!("{} {}: {code} not in {}", row[0], row[1], row[2]));
+            }
+            for code in row[2].split(',').filter(|c| c.len() == 2) {
+                if !pair_options(scheme, code, syllables())
+                    .iter()
+                    .any(|s| s == row[1])
+                {
+                    errors.push(format!(
+                        "missing official alias {} {} {code}",
+                        row[0], row[1]
+                    ));
+                }
+            }
+            checked += 1;
+        }
+        assert!(checked > 2400);
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
     }
     #[test]
     fn t9_fuzzy_keeps_explicit_first_syllable_and_raw_budget() {

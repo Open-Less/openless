@@ -147,7 +147,7 @@ class ImeLiveSessionTest {
         }finally{h.model.close()}
     }
     @Test fun proDualSchemesConsumeOriginalCodeAndUndoRestoresCode(){
-        for((scheme,raw)in listOf("flypy" to "nihc","natural" to "nihk","microsoft" to "nihk","sogou" to "nihk")){
+        for((scheme,raw)in listOf("flypy" to "nihc","natural" to "nihk","microsoft" to "nihk","sogou" to "nihk","abc" to "nihk","pyjj" to "nihd","ziguang" to "nihd")){
             val h=Harness(pro="{\"scheme\":\"$scheme\"}");try{
                 h.model.input(raw);val row=h.await{it.first==raw&&it.second.any{r->r.text=="你好"}}.second.first{it.text=="你好"}
                 h.model.choose(row);h.await{h.editor.writes==1};assertEquals("你好",h.editor.text)

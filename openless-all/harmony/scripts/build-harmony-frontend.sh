@@ -30,7 +30,7 @@ esac
 BUILD_PROJECT="$CACHE_ROOT/harmony/openless-project"
 WEB_DIST="$CACHE_ROOT/harmony/web-dist"
 export OPENLESS_RIME_PREFIX="$CACHE_ROOT/mobile-rime/harmony/install"
-if [ ! -f "$OPENLESS_RIME_PREFIX/lib/librime.a" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/openless-data-version.txt" ] || [ ! -f "$OPENLESS_RIME_PREFIX/openless-predict.cmake" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/predict.db" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/zh.tsv" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/en.tsv" ]; then
+if [ ! -f "$OPENLESS_RIME_PREFIX/openless-octagram.enabled" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/emoji_word.txt" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/rime-double-pinyin-LICENSE" ] || [ ! -f "$OPENLESS_RIME_PREFIX/lib/librime.a" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/openless-data-version.txt" ] || [ ! -f "$OPENLESS_RIME_PREFIX/openless-predict.cmake" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/predict.db" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/zh.tsv" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/en.tsv" ]; then
   python3 "$APP_ROOT/scripts/build-mobile-rime.py" harmony
 fi
 mkdir -p "$BUILD_PROJECT" "$HVIGOR_USER_HOME" "$CACHE_ROOT/npm"
@@ -54,7 +54,10 @@ if os.environ['OPENLESS_HARMONY_CLIPBOARD_ACCESS'] == '1':
     flags = target / 'entry/src/main/resources/base/element/boolean.json'
     flags.write_text(json.dumps({'boolean': [{'name': 'ime_clipboard_auto_read', 'value': True}]}))
 shutil.copytree(mobile_ime, target / 'mobile-ime', dirs_exist_ok=True)
-shutil.copytree(target.parents[1] / 'mobile-rime/data', target / 'entry/src/main/resources/rawfile/rime', dirs_exist_ok=True)
+rime_assets = target / 'entry/src/main/resources/rawfile/rime'
+if rime_assets.exists():
+    shutil.rmtree(rime_assets)
+shutil.copytree(target.parents[1] / 'mobile-rime/data', rime_assets)
 resources = target / 'entry/src/main/resources/rawfile/web'
 if resources.exists():
     shutil.rmtree(resources)

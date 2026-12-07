@@ -53,7 +53,7 @@ struct InputMethodPanel {
   private savePhrase():void{if(inputSession.saveActorSnippet(this.phrasePrevious,{trigger:this.phraseTrigger,template:this.phraseBody,category:this.phraseCategory,pinned:this.phrasePinned}))this.resetPhrase();}
   @LocalStorageLink('actorPro') actorPro: string = '{}';
   private proConfig():LiveProConfig{try{return JSON.parse(this.actorPro) as LiveProConfig;}catch(_){return {};}}
-  private proScheme():string{const values:string[]=['full','flypy','natural','microsoft','sogou','wubi86','wubi98'];const names:string[]=['全拼','小鹤双拼','自然码','微软双拼（ing=;）','搜狗双拼（ing=;）','五笔86（四码后显式选择）','五笔98（四码后显式选择）'];return names[Math.max(0,values.indexOf(this.proConfig().scheme||'full'))];}
+  private proScheme():string{const values:string[]=['full','flypy','natural','microsoft','sogou','wubi86','wubi98','abc','pyjj','ziguang'];const names:string[]=['全拼','小鹤双拼','自然码','微软双拼（ing=;）','搜狗双拼（ing=;）','五笔86（四码后显式选择）','五笔98（四码后显式选择）','智能 ABC 双拼','拼音加加双拼','紫光双拼（ing=;）'];return names[Math.max(0,values.indexOf(this.proConfig().scheme||'full'))];}
   @LocalStorageLink('actorRows') actorRows: LiveRow[] = [];
   @LocalStorageLink('actorStudio') @Watch('studioChanged') actorStudio:LiveStudio={raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]};
   private inkContext:CanvasRenderingContext2D=new CanvasRenderingContext2D(new RenderingContextSettings(true));

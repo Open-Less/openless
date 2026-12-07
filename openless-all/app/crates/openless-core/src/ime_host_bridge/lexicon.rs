@@ -11,6 +11,7 @@ type InitialIndex = Vec<(Vec<String>, String, u64)>;
 pub(super) struct Lexicon {
     zh: Vec<Term>,
     en: Vec<Term>,
+    emoji: std::collections::BTreeMap<String, Vec<String>>,
     initials: OnceLock<InitialIndex>,
     words: OnceLock<std::collections::BTreeSet<String>>,
 }
@@ -63,11 +64,46 @@ impl Lexicon {
             String::from_utf8(bytes)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
         }
-        Ok(Self {
+        let mut data = Self {
             zh: Self::parse(&read(&dir.join("zh.tsv"))?, false)?,
             en: Self::parse(&read(&dir.join("en.tsv"))?, true)?,
             ..Self::default()
-        })
+        };
+        // Reuse the upstream OpenCC tables, not a vendored reduced emoji dictionary.
+        // Optional on old installations; malformed/oversized optional assets fail closed.
+        for name in ["emoji_word.txt", "emoji_category.txt"] {
+            if let Ok(source) = read(&dir.join(name)) {
+                data.add_emoji(&source);
+            }
+        }
+        Ok(data)
+    }
+    fn add_emoji(&mut self, source: &str) {
+        for line in source.lines().take(20_000) {
+            let Some((key, values)) = line.split_once('\t') else {
+                continue;
+            };
+            if key.is_empty() || key.chars().count() > 32 {
+                continue;
+            }
+            for key in [key.to_owned(), crate::ime_fourteen::script(key, false)] {
+                let entry = self.emoji.entry(key).or_default();
+                for value in values.split_whitespace().skip(1).take(8) {
+                    // OpenCC's first value is the unchanged keyword. Never inject it as
+                    // an emoji; keep each ZWJ/variation-selector sequence intact.
+                    if value.len() <= 128
+                        && value.chars().any(|c| c as u32 >= 0x2000)
+                        && !entry.iter().any(|v| v == value)
+                        && entry.len() < 8
+                    {
+                        entry.push(value.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    pub(super) fn emoji(&self, key: &str) -> Vec<String> {
+        self.emoji.get(key).cloned().unwrap_or_default()
     }
     pub(super) fn without_assets() -> Self {
         #[cfg(test)]
@@ -342,6 +378,17 @@ mod tests {
         }
     }
     #[test]
+    fn opencc_emoji_tables_keep_sequences_and_simplified_keywords() {
+        let mut data = Lexicon::default();
+        data.add_emoji("恐龍\t恐龍 🦕 🦖\n家庭\t家庭 👨‍👩‍👧‍👦\nmalformed\n");
+        assert_eq!(data.emoji("恐龙"), ["🦕", "🦖"]);
+        assert_eq!(data.emoji("恐龍"), ["🦕", "🦖"]);
+        assert_eq!(data.emoji("家庭"), ["👨‍👩‍👧‍👦"]);
+        assert!(data.emoji("unknown").is_empty());
+        data.add_emoji("恐龍\t恐龍 🦕 🦖\n");
+        assert_eq!(data.emoji("恐龙").len(), 2);
+    }
+    #[test]
     fn local_assets_are_owned_and_malformed_data_is_rejected() {
         let dir = std::env::temp_dir().join(format!("ime-assets-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
@@ -362,6 +409,10 @@ mod tests {
         };
         let data = Lexicon::load(Path::new(&dir)).unwrap();
         assert_eq!((data.zh.len(), data.en.len()), (24000, 16000));
+        if Path::new(&dir).join("emoji_word.txt").is_file() {
+            assert!(data.emoji.len() > 3000);
+            assert!(!data.emoji("恐龙").is_empty());
+        }
         assert_eq!(data.glide(&[center(b'c'), center(b'r')], true).len(), 1024);
         assert!(data.initial_queries("zg").iter().any(|s| s == "zhongguo"));
         assert!(!data.predictions("计算").is_empty());

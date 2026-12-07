@@ -260,7 +260,7 @@ impl Controller {
             })
             .collect();
         ranked.sort_by(|a, b| (a.1 != 0).cmp(&(b.1 != 0)).then(b.2.cmp(&a.2)));
-        let extra = features::extras(
+        let mut extra = features::extras(
             policy,
             &self.pro.config,
             &p.input,
@@ -268,6 +268,16 @@ impl Controller {
             clock,
         )
         .map_err(error)?;
+        // advanced() above enforces normal/verified fields before any asset lookup.
+        // Append only: emoji must never displace the raw or first ordinary candidate.
+        if self.pro.config.emoji {
+            let key = ranked.first().map_or(p.input.as_str(), |r| r.0.as_str());
+            for text in self.lexicon.emoji(key) {
+                if !extra.iter().any(|(s, _)| s == &text) {
+                    extra.push((text, false));
+                }
+            }
+        }
         let mut output: Vec<String> = extra
             .iter()
             .filter(|(_, snippet)| *snippet)

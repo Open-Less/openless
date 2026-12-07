@@ -17,6 +17,8 @@ APP = Path(__file__).resolve().parents[1]
 CACHE = Path(os.environ.get('OPENLESS_CACHE_ROOT', '/data-win/openless-cache')) / 'mobile-rime'
 SOURCES = {
     'rime': ('rime/librime', '1.17.0'),
+    # The octagram plugin lives under lotem, not the nonexistent rime/librime-octagram.
+    'octagram': ('lotem/librime-octagram', '57d18b9f58e5284bd891d559f6bdd16cf60341e9'),
     'predict': ('rime/librime-predict', '920bd41ebf6f9bf6855d14fbe80212e54e749791'),
     'yaml': ('jbeder/yaml-cpp', '0.8.0'),
     'leveldb': ('google/leveldb', '1.23'),
@@ -29,6 +31,7 @@ SOURCES = {
 
 REQUIRED_FILES = {
     'rime-1.17.0': ('CMakeLists.txt',),
+    'octagram-57d18b9f58e5284bd891d559f6bdd16cf60341e9': ('CMakeLists.txt', 'src/octagram.cc', 'src/grammar_module.cc', 'LICENSE'),
     'yaml-0.8.0': ('CMakeLists.txt',),
     'leveldb-1.23': ('CMakeLists.txt',),
     'opencc-ver.1.1.9': ('CMakeLists.txt',),
@@ -39,12 +42,43 @@ REQUIRED_FILES = {
     'boost-1.85.0': ('boost/core/detail/sp_thread_sleep.hpp',),
 }
 
+# Hash the complete archives, including data sources and transitive build inputs.
+ARCHIVE_SHA256 = {
+    'rime-1.17.0': 'a60274da5d8b8a7187e6c7e9ba5023334ed7bdd182535e93c4e96de8cf188377',
+    'octagram-57d18b9f58e5284bd891d559f6bdd16cf60341e9': '7b9c77bcf17566b64204791b72cdb1b4471e22efec5eef9b79ca764ab99a1576',
+    'predict-920bd41ebf6f9bf6855d14fbe80212e54e749791': '38b2f32254e1a35ac04dba376bc8999915c8fbdb35be489bffdf09079983400c',
+    'yaml-0.8.0': 'fbe74bbdcee21d656715688706da3c8becfd946d92cd44705cc6098bb23b3a16',
+    'leveldb-1.23': '9a37f8a6174f09bd622bc723b55881dc541cd50747cbd08831c2a82d620f6d76',
+    'opencc-ver.1.1.9': 'ad4bcd8d87219a240a236d4a55c9decd2132a9436697d2882ead85c8939b0a99',
+    'pinyin-0c6861ef7420ee780270ca6d993d18d4101049d0': '46f37114a7929ecc01003a236803c8b1e5198382e6a21f83fae036604a6b08bf',
+    'ice-da1fbe602e38f26db846fa10120ee64c2b0324c0': '6e6c0e8c00b969690dbc8b394b0a8f8cb0ed3ad348297ad631de1790c693eebb',
+    'essay-054920de4f54c9e5994276a96a4fc2a35cb51aa3': '3339b40aae91b0216d393aeccc6a8f7daad56a1f3a5e1ffcf464c80690d1b6ce',
+    'prelude-082425ea0684bca36474415d4a0e8db9b016487e': '66239ba4745d54471e5ce5540b45e86ec663ff5dba004cb23c95531a3bdec00f',
+    'boost-1.85.0': '7009fe1faa1697476bdc7027703a2badb84e849b7b0baad5086b087b971f8617',
+}
+
+
 def fetch(name, url):
+    # Android/Harmony may build concurrently against the same external source cache.
+    import fcntl
+    lock = CACHE / 'locks' / (name + '.lock')
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open('w') as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        return fetch_locked(name, url)
+
+
+def fetch_locked(name, url):
     dest = CACHE / 'sources' / name
     archive = CACHE / 'downloads' / (name + '.tar.gz')
     required = tuple(dest / path for path in REQUIRED_FILES.get(name, ()))
     complete = lambda: dest.exists() and all(path.is_file() for path in required)
-    if complete():
+    digest = ARCHIVE_SHA256[name]
+    if digest and archive.is_file():
+        with archive.open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
+                raise RuntimeError('Rime archive SHA-256 mismatch: ' + name)
+    if complete() and (not digest or archive.is_file()):
         return dest
     if dest.exists():
         print('Repair incomplete ' + name, flush=True)
@@ -56,6 +90,11 @@ def fetch(name, url):
         temporary = archive.with_suffix('.partial')
         with urllib.request.urlopen(url, timeout=120) as response, temporary.open('wb') as output:
             shutil.copyfileobj(response, output)
+        if digest:
+            with temporary.open('rb') as stream:
+                if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
+                    temporary.unlink()
+                    raise RuntimeError('Rime archive SHA-256 mismatch: ' + name)
         temporary.rename(archive)
     unpack = CACHE / 'sources' / (name + '-unpack')
     if unpack.exists():
@@ -82,7 +121,7 @@ def fetch(name, url):
         print('Repair incomplete ' + name, flush=True)
         shutil.rmtree(dest)
         archive.unlink(missing_ok=True)
-        return fetch(name, url)
+        raise RuntimeError('Incomplete Rime source archive: ' + name)
     return dest
 
 def run(*args):
@@ -142,7 +181,10 @@ def stage_android_rime(opts, root, library, data):
     if not stl:
         raise RuntimeError('Android libc++_shared.so missing')
     shutil.copy2(stl[0], libraries)
-    shutil.copytree(data, destination / 'assets/rime', dirs_exist_ok=True)
+    packaged = destination / 'assets/rime'
+    if packaged.exists():
+        shutil.rmtree(packaged)
+    shutil.copytree(data, packaged)
     deployer = shutil.which('rime_deployer')
     if deployer:
         pre_user = root / 'prebuilt-user'
@@ -168,8 +210,14 @@ def main():
     parser.add_argument('--ndk', default=os.environ.get('ANDROID_NDK_HOME'))
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--abi', choices=['arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'], default='arm64-v8a')
+    parser.add_argument('--wanxiang', action='store_true', help='Package the optional verified 382 MB LTS grammar model')
     parser.add_argument('--stage', action='store_true', help='Stage JNI and data into the generated Android app')
     opts = parser.parse_args()
+    cache_key = hashlib.sha256(Path(__file__).read_bytes() +
+        (APP / 'scripts/ime-assets.py').read_bytes() +
+        (APP / 'mobile-ime/rime_engine.cpp').read_bytes() +
+        (APP / 'mobile-ime/CMakeLists.txt').read_bytes() +
+        str(opts.wanxiang).encode()).hexdigest()
     root = CACHE / opts.platform
     stage_cache = None
     if opts.platform == 'android':
@@ -185,7 +233,9 @@ def main():
             wubi_files = ('openless_wubi86.schema.yaml', 'openless_wubi98.schema.yaml',
                           'wubi86.dict.yaml', 'wubi98.dict.yaml', 'wubi-GPL-3.0.txt',
                           'wubi-LGPL-3.0.txt', 'zh.tsv', 'en.tsv')
-            if (library.is_file() and (data / 'manifest.json').is_file()
+            marker = stage_cache / 'upstream-cache-key'
+            if (marker.is_file() and marker.read_text() == cache_key
+                    and library.is_file() and (data / 'manifest.json').is_file()
                     and all((data / name).is_file() for name in wubi_files)):
                 print('Reusing cached Android Rime JNI and data: ' + opts.abi, flush=True)
                 stage_android_rime(opts, root, library, data)
@@ -197,7 +247,8 @@ def main():
         cmake = Path(shutil.which('cmake') or 'cmake')
     if opts.platform == 'harmony':
         cross = ['-DCMAKE_TOOLCHAIN_FILE=' + str(toolchain / 'sdk/default/openharmony/native/build/cmake/ohos.toolchain.cmake'),
-                 '-DOHOS_ARCH=arm64-v8a', '-DOHOS_PLATFORM=OHOS', '-DOHOS_STL=c++_shared']
+                 '-DOHOS_ARCH=arm64-v8a', '-DOHOS_PLATFORM=OHOS', '-DOHOS_STL=c++_shared',
+                 '-DOHOS_COMPATIBLE_SDK_VERSION=23']
     else:
         cross = ['-DCMAKE_TOOLCHAIN_FILE=' + str(Path(opts.ndk) / 'build/cmake/android.toolchain.cmake'),
                  '-DANDROID_ABI=' + opts.abi, '-DANDROID_PLATFORM=android-24', '-DANDROID_STL=c++_shared']
@@ -225,7 +276,11 @@ def main():
 
     def build(name, extra, target=None, install=True):
         directory = root / ('build-' + name)
-        run(cmake, '-S', src[name], '-B', directory, *common, *extra)
+        configure = [cmake, '-S', src[name], '-B', directory, *common, *extra]
+        if name == 'rime':
+            # Ignore ambient RIME_PLUGINS; exactly the pinned static plugin is required.
+            configure = [cmake, '-E', 'env', 'RIME_PLUGINS=octagram', *configure]
+        run(*configure)
         command = [cmake, '--build', directory, '--parallel', opts.jobs]
         if target:
             command += ['--target', target]
@@ -250,7 +305,30 @@ def main():
         shutil.copy2(path, headers / path.name)
     marisa_headers = src['opencc'] / 'deps/marisa-0.2.6/include'
     shutil.copytree(marisa_headers, prefix / 'include', dirs_exist_ok=True)
-    directory = build('rime', ['-DBUILD_SHARED_LIBS=OFF', '-DBUILD_STATIC=ON', '-DBUILD_TEST=OFF',
+    # Keep legacy/no-model schemas on librime's original syllable-graph strategy.
+    # Upstream otherwise constructs a grammar even without grammar/language.
+    import fcntl
+    with (CACHE / 'locks/octagram-integration.lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        octagram_cc = src['octagram'] / 'src/octagram.cc'
+        original = octagram_cc.read_text()
+        if 'language.empty() || !GetDb(language)' not in original:
+            needle = '  return new Octagram(config, this);'
+            if original.count(needle) != 1:
+                raise RuntimeError('Unexpected pinned octagram source; cannot apply fallback guard')
+            guarded = original.replace(needle,
+                '  string language;\n'
+                '  if (!config || !config->GetString("grammar/language", &language) ||\n'
+                '      language.empty() || !GetDb(language)) return nullptr;\n' + needle)
+            octagram_cc.write_text(guarded)
+        plugin = src['rime'] / 'plugins/octagram'
+        if plugin.is_symlink() and plugin.resolve() != src['octagram'].resolve():
+            plugin.unlink()
+        if not plugin.exists():
+            plugin.symlink_to(src['octagram'], target_is_directory=True)
+        if plugin.resolve() != src['octagram'].resolve():
+            raise RuntimeError('Unexpected unpinned octagram plugin directory')
+    directory = build('rime', ['-DBUILD_TOOLS=OFF', '-DBUILD_MERGED_PLUGINS=ON', '-DBUILD_SHARED_LIBS=OFF', '-DBUILD_STATIC=ON', '-DBUILD_TEST=OFF',
                              '-DBUILD_DATA=OFF', '-DENABLE_LOGGING=OFF', '-DENABLE_EXTERNAL_PLUGINS=OFF',
                              '-DCMAKE_CXX_FLAGS=-D__OHOS__' if opts.platform == 'harmony' else '-DCMAKE_CXX_FLAGS=',
                              '-DBOOST_ROOT=' + str(boost), '-DBoost_INCLUDE_DIR=' + str(boost),
@@ -259,10 +337,17 @@ def main():
                              '-DMarisa_INCLUDE_PATH=' + str(prefix / 'include'), '-DMarisa_LIBRARY=' + str(prefix / 'lib/libmarisa.a'),
                              '-DOpencc_INCLUDE_PATH=' + str(prefix / 'include'), '-DOpencc_LIBRARY=' + str(prefix / 'lib/libopencc.a')], 'rime-static', False)
     shutil.copy2(directory / 'lib/librime.a', prefix / 'lib/librime.a')
+    (prefix / 'openless-octagram.enabled').write_text(SOURCES['octagram'][1] + '\n')
     shutil.copy2(src['rime'] / 'src/rime_api.h', prefix / 'include/rime_api.h')
     data = CACHE / ('data-android' if opts.platform == 'android' else 'data')
     data.mkdir(exist_ok=True)
     build_prediction_data(src, boost, directory, data)
+    shutil.copy2(src['octagram'] / 'LICENSE', data / 'librime-octagram-LICENSE')
+    (data / 'librime-octagram-NOTICE').write_text(
+        'Source: https://github.com/lotem/librime-octagram/tree/' + SOURCES['octagram'][1] + '\n'
+        'Archive SHA-256: ' + ARCHIVE_SHA256['octagram-' + SOURCES['octagram'][1]] + '\n'
+        'OpenLess modification: Create returns nullptr without a configured, loadable grammar.\n'
+        'This preserves librime frequency-only decoding for legacy/no-model schemas.\n', encoding='utf-8')
     # Native Harmony CMake consumes pinned dependency paths from the installed prefix;
     # do not rely on hard-coded cache layout or silently compile without predict.db.
     (prefix / 'openless-predict.cmake').write_text('\n'.join(
@@ -279,6 +364,7 @@ def main():
     spec = importlib.util.spec_from_file_location('ime_assets', APP / 'scripts/ime-assets.py')
     assets = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(assets)
+    assets.stage_upstreams(data, opts.wanxiang)
     assets.stage_wubi(data)
     assets.generate_lexicon(data)
     # Only small private schemas and attribution remain in the checkout.
@@ -336,6 +422,8 @@ def main():
     base_schema = base_schema.replace('  dictionary: pinyin_simp', '  dictionary: rime_ice')
     base_schema = base_schema.replace('\ntranslator:\n', '\ntranslator:\n  enable_word_completion: true\n')
     base_schema = base_schema.replace('  segmentors:', '  filters: [uniquifier]\n  segmentors:')
+    # Public dictionary selection validates this existing Ice identity; the independent
+    # upstream lock/notice files version the optional assets without changing that path.
     (data / 'openless-data-version.txt').write_text('ice-da1fbe60-v1\n')
     learning = base_schema.replace('schema_id: pinyin_simp', 'schema_id: openless_pinyin_learning')
     learning = learning.replace('\ntranslator:\n', '\ntranslator:\n  enable_user_dict: true\n  user_dict: pinyin_simp\n  enable_sentence: true\n  enable_completion: true\n')
@@ -374,8 +462,11 @@ def main():
         stage_android_rime(opts, root, library, data)
         if stage_cache:
             stage_cache.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(data, stage_cache / 'data', dirs_exist_ok=True)
+            if (stage_cache / 'data').exists():
+                shutil.rmtree(stage_cache / 'data')
+            shutil.copytree(data, stage_cache / 'data')
             shutil.copy2(library, stage_cache)
+            (stage_cache / 'upstream-cache-key').write_text(cache_key)
 
 if __name__ == '__main__':
     main()

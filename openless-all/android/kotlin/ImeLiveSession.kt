@@ -235,7 +235,7 @@ class ImeLiveSession(
         command(JSONObject().put("command", "enter_editor").put("editor", snapshot.state.getString("editor"))
             .put("field", "normal").put("allow_learning", learning).put("target", "verified"))
         refresh(snapshot)
-        val pro=JSONObject(proConfig);semicolonMode=!english&&pro.optString("scheme") in listOf("microsoft","sogou")
+        val pro=JSONObject(proConfig);semicolonMode=!english&&pro.optString("scheme") in listOf("microsoft","sogou","ziguang")
         command(JSONObject().put("command","configure_pro").put("config",pro))
         command(JSONObject().put("command","configure_ux").put("auto_space_letters",autoSpaceLetters).put("auto_space_digits",autoSpaceDigits))
         predict()
