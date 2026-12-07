@@ -421,7 +421,12 @@ class InputSession {
     imeStorage.setOrCreate('clipboardAutoRead', clipboardAutoRead);
     imeStorage.setOrCreate('clipboardStatus', clipboardAutoRead ? '' : '自动读取待权限开放；当前可主动粘贴并保存本地记录');
     imeStorage.setOrCreate('cloudEnabled', false);
-    preferences.getPreferences(context, { name: 'ime_cloud_candidates' }).then(async (settings: preferences.Preferences) => {
+    this.clipboardSaving.then(async (): Promise<preferences.Preferences> => {
+      // Main App and extension may live in different processes. Reopen persisted
+      // preferences only after the previous session's clipboard save has drained.
+      await preferences.removePreferencesFromCache(context, 'ime_cloud_candidates');
+      return preferences.getPreferences(context, { name: 'ime_cloud_candidates' });
+    }).then(async (settings: preferences.Preferences) => {
       if (generation !== this.generation) return;
       this.cloudSettings = settings;
       const enabled = await settings.get('enabled', false);

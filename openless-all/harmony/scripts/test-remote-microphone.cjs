@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require(process.argv[2] || 'typescript');
 const file = path.join(__dirname, '../entry/src/main/ets/imeactor/HarmonyRemoteMicrophone.ets');
-const manifest = JSON.parse(fs.readFileSync(path.join(__dirname,'../entry/src/main/module.json5'),'utf8'));
+const manifest = JSON.parse(fs.readFileSync(path.join(__dirname,'../entry/src/main/module.json5'),'utf8').replace(/^\s*\/\/.*$/gm, ''));
 const microphone = manifest.module.requestPermissions.find(permission=>permission.name==='ohos.permission.MICROPHONE');
 assert.ok(microphone.usedScene.abilities.includes('ImeSystemDataAbility'),'remote native page ability must be declared in microphone usedScene');
 assert.equal(microphone.usedScene.when,'inuse');

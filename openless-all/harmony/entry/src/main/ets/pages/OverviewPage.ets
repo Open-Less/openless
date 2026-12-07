@@ -23,7 +23,7 @@ const HOME_HEROES: HomeHero[] = [
 const HOME_SHORTCUTS: HomeShortcut[] = [
   { title: '语音设置', symbol: 'mic', route: 'settings-models' },
   { title: '键盘设置', symbol: 'keyboard', route: 'settings-keyboard' },
-  { title: '打字设置', symbol: 'edit', route: 'settings-keyboard' },
+  { title: '打字设置', symbol: 'edit', route: 'settings-typing' },
   { title: '添加键盘', symbol: 'add', route: 'settings-keyboard' }
 ];
 

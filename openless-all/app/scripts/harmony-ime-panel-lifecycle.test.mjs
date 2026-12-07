@@ -114,6 +114,9 @@ function host() {
     panelLayout: layout,
     imeStorage: { setOrCreate: (key, value) => values.set(key, value) },
     inputSession: {
+      resumeActor() {},
+      suspendActor() {},
+      privacyChanged() {},
       setSecurityMode() {},
       detach() { sessionState.client = undefined; sessionState.detaches++; },
       cancelVoice() { sessionState.voiceCancels++; },

@@ -580,8 +580,8 @@ assert.ok(
   'multi-finger/Move-out 必须立即取消',
 );
 assert.ok(
-  panelSource.includes('LongPressGesture({ duration: 450, repeat: false })'),
-  '空格语音 450ms 节奏不得改变',
+  panelSource.includes('LongPressGesture({ duration: this.actorActive ? this.holdDelay : 450, repeat: false })'),
+  '旧路径保持 450ms；实验路径使用持久化长按延迟',
 );
 assert.equal(
   (panelSource.match(/LongPressGesture\(\{ repeat: true \}\)/g) || []).length,

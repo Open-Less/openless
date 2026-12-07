@@ -76,7 +76,7 @@ test('compact Dock sits directly above the navigation inset without extra bottom
 test('voice subwindow code, preferences, page and setting entry points are absent', () => {
   assert.equal(existsSync(new URL('ets/common/FloatingCapsule.ets', root)), false);
   assert.equal(existsSync(new URL('ets/pages/FloatingCapsulePage.ets', root)), false);
-  assert.deepEqual(JSON.parse(read('resources/base/profile/main_pages.json')).src, ['pages/Index', 'pages/InputMethodPanel']);
+  assert.deepEqual(JSON.parse(read('resources/base/profile/main_pages.json')).src, ['pages/Index', 'pages/InputMethodPanel', 'pages/ImeSystemDataPage', 'pages/ImeTextCardPage', 'pages/RemoteMicrophonePage']);
   function scan(dir) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const file = new URL(entry.name + (entry.isDirectory() ? '/' : ''), dir);
@@ -88,7 +88,7 @@ test('voice subwindow code, preferences, page and setting entry points are absen
   scan(new URL('ets/', root));
   const { module } = JSON.parse(read('module.json5').replace(/^\s*\/\/.*$/gm, ''));
   assert.deepEqual(module.deviceTypes, ['phone', 'tablet', '2in1']);
-  assert.ok(module.abilities[0].supportWindowMode.includes('floating'), 'keep the OS main-window mode, not a voice subwindow');
+  assert.ok(module.abilities.find(ability => ability.name === 'EntryAbility').supportWindowMode.includes('floating'), 'keep the OS main-window mode, not a voice subwindow');
 });
 
 test('main-window shortcuts retain exact modifiers, persistence and one action per press', async () => {

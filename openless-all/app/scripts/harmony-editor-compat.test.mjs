@@ -131,6 +131,7 @@ function host(
       getSystemPasteboard: () => board,
     },
     preferences: {
+      removePreferencesFromCache: async () => {},
       getPreferences: async () => ({
         get: async (key) => (autoClipboard && key === 'clipboard_history' ? '[]' : false),
         put: async () => {},

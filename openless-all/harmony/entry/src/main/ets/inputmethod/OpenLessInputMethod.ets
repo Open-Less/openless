@@ -1,5 +1,6 @@
 import { InputMethodExtensionAbility, inputMethodEngine } from '@kit.IMEKit';
 import { display } from '@kit.ArkUI';
+import { preferences } from '@kit.ArkData';
 import { panelLayout } from './PanelLayout';
 import { imeStorage, inputSession } from './InputSession';
 import { initializeRime } from './RimeClient';
@@ -26,7 +27,6 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
   private onSelection = (_oldBegin: number, _oldEnd: number, begin: number, end: number): void => {
     inputSession.observeSelection(begin, end);
   };
-  private onSecurityMode = ():void=>{inputSession.privacyChanged();};
   private panel?: inputMethodEngine.Panel;
   private ready?: Promise<void>;
   private creation?: PanelCreation;
@@ -68,7 +68,7 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
       const creation = this.creation;
       if (this.active && this.visible && request === this.showGeneration &&
         generation === this.panelGeneration && panel && creation && this.ownsCreation(creation) && currentPanelCreation === creation) {
-        return panelLayout.refresh().then(() => {
+        return this.reloadAppLayout().then(() => panelLayout.refresh()).then(() => {
           if (this.active && this.visible && request === this.showGeneration &&
             generation === this.panelGeneration && this.panel === panel && this.ownsCreation(creation) && currentPanelCreation === creation) {
             return panel.show();
@@ -84,6 +84,19 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
       }
     });
   };
+  private async reloadAppLayout(): Promise<void> {
+    const panel = this.panel;
+    const creation = this.creation;
+    const request = this.showGeneration;
+    if (!panel || !creation || !this.ownsCreation(creation) || currentPanelCreation !== creation) return;
+    try {
+      await preferences.removePreferencesFromCache(this.context, 'ime_panel_layout');
+      if (!this.active || !this.visible || request !== this.showGeneration || this.panel !== panel ||
+        currentPanelCreation !== creation || !this.ownsCreation(creation)) return;
+      await panelLayout.attach(panel, this.context);
+    } catch (_) { console.warn('[OpenLess IME] app layout reload unavailable'); }
+  }
+
   private onHide = (): void => {
     inputSession.suspendActor();
     if (currentInputAbility === this) inputSession.cancelVoice();
@@ -106,6 +119,7 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     const onSecurityMode = (mode: number): void => {
       if (!this.active || securityGeneration !== this.securityGeneration) return;
       inputSession.setSecurityMode(mode);
+      inputSession.privacyChanged();
     };
     try {
       this.engine.on('securityModeChange', onSecurityMode);
@@ -120,7 +134,6 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     this.engine.on('inputStop', this.onStop);
     this.engine.on('keyboardShow', this.onShow);
     this.engine.on('keyboardHide', this.onHide);
-    this.engine.on('securityModeChange',this.onSecurityMode);
     display.on('change', this.onDisplayChange);
     initializeRime(this.context.filesDir, this.context.resourceManager, 'rime-user', this.context.cacheDir).catch(() => {
       console.warn('[OpenLess IME] dictionary prewarm failed; retry on input');
@@ -216,7 +229,6 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     this.delegate.off('textChange', this.onText);
     this.delegate.off('selectionChange', this.onSelection);
     this.visible = false;
-    this.engine.off('securityModeChange',this.onSecurityMode);
     this.engine.off('inputStart', this.onStart);
     this.engine.off('inputStop', this.onStop);
     this.engine.off('keyboardShow', this.onShow);

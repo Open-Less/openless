@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { ImeWriterOwner } from './harmony-ime-writer-fixture.mjs';
 
 const ets = (name) =>
   readFileSync(
@@ -191,6 +192,7 @@ function createHarness() {
     ImeSecurityPolicy: P,
     IME_SECURITY_UNKNOWN: policyExports.IME_SECURITY_UNKNOWN,
     VoiceClient: Voice,
+    ImeWriterOwner,
     KeySound,
     ClipboardHistory: class {
       load() {}
@@ -213,7 +215,7 @@ function createHarness() {
       createData: (_type, text) => text,
       MIMETYPE_TEXT_PLAIN: 'text/plain',
     },
-    preferences: { getPreferences: async () => settings },
+    preferences: { removePreferencesFromCache: async () => {}, getPreferences: async () => settings },
     cloudCandidates: async () => [],
     refreshPublicDictionary: async () => ({ pending: false, revision: 'test', checked: 1 }),
     initializeRime: async () => {},

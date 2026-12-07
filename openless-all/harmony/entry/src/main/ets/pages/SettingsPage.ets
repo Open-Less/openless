@@ -1,5 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { CredentialsPage } from './CredentialsPage';
+import { ImeSettings } from '../components/settings/ImeSettings';
 import { symbolOf } from '../components/Icons';
 import { EncryptedSync, EncryptedStatus, SyncPreview, SyncConflict, SyncChoice, SYNC_CONSENT } from '../data/EncryptedSync';
 import { LoginSession, LoginSnapshot } from '../data/LoginSession';
@@ -1487,6 +1488,7 @@ export struct SettingsPage {
   /** HarmonyOS ships its own native InputMethodExtensionAbility (`OpenLessInputMethod`). */
   @Builder
   keyboardGroup() {
+    ImeSettings({ typing: false })
     SettingsSection({
       title: '键盘与输入',
       footer: '在「系统设置 → 系统和更新 → 语言和输入法」中启用 OpenLess 输入法；键盘布局、按键音与字号可在输入法工具栏内随时调整。'
@@ -1512,20 +1514,21 @@ export struct SettingsPage {
         subtitle: '不默认申请后台读取剪贴板；主应用只写不读，输入法内可通过系统粘贴控件主动粘贴',
         showDivider: true
       })
-      RowItem({ title: '布局与按键反馈', value: '键盘内调整',
-        subtitle: '在输入法工具栏的设置中调整布局、键盘高度、字号、按键音与震动。这里不重复保存另一套配置。',
+      RowItem({ title: '布局与按键反馈', value: '共用本机配置',
+        subtitle: '本页与输入法工具栏共用偏好；保存后在下一次聚焦时加载，不改写当前编辑器。键盘高度仍可在键盘内调整。',
         showDivider: false })
     }
   }
 
   @Builder
   typingGroup() {
+    ImeSettings({ typing: true })
     SettingsSection({ title: '翻译输出' }) {
       RowItem({ title: '翻译输出语言', subtitle: '使用完整语言目录选择默认翻译目标',
         value: this.prefs.translationTargetLanguage || '关闭翻译', showChevron: true, showDivider: false,
         onTap: () => Nav.go(Nav.TRANSLATION) })
     }
-    SettingsSection({ title: '词库与纠错', footer: this.busy ? '正在保存…' : '仅显示 Core 确认的结果；输入法中的 Rime 布局与学习选项在键盘内管理。' }) {
+    SettingsSection({ title: '词库与纠错', footer: this.busy ? '正在保存…' : '语音词库学习由 Core 确认；上方输入法方案、常用语与本机学习配置和键盘共用。' }) {
       SettingSwitch({ label: '自动学习词库', hint: '从已确认的语音结果中学习词语',
         checked: this.prefs.vocabularyLearning?.enabled === true,
         onToggle: (value: boolean) => { this.writeBool('/vocabularyLearning/enabled', value); } }).enabled(!this.busy)

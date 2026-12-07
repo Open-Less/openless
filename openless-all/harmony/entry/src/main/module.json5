@@ -78,7 +78,7 @@
       {
         "name": "ohos.permission.READ_CONTACTS",
         "reason": "$string:ime_contacts_reason",
-        "usedScene": { "abilities": ["ImeSystemDataAbility"], "when": "inuse" }
+        "usedScene": { "abilities": ["EntryAbility", "ImeSystemDataAbility"], "when": "inuse" }
       },
       {
         "name": "ohos.permission.MICROPHONE",

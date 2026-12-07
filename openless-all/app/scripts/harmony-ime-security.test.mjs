@@ -20,6 +20,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { ImeWriterOwner } from './harmony-ime-writer-fixture.mjs';
 
 const ets = (name) =>
   readFileSync(
@@ -203,6 +204,7 @@ function createSessionHarness() {
   };
   const exports = loadModule(ets('InputSession.ets'), {
     LocalStorage,
+    ImeWriterOwner,
     ImeSecurityPolicy: P,
     IME_SECURITY_UNKNOWN: policyExports.IME_SECURITY_UNKNOWN,
     VoiceClient: Voice,
@@ -213,7 +215,7 @@ function createSessionHarness() {
       createData: (_type, text) => text,
       MIMETYPE_TEXT_PLAIN: 'text/plain',
     },
-    preferences: { getPreferences: async () => settings },
+    preferences: { removePreferencesFromCache: async () => {}, getPreferences: async () => settings },
     cloudCandidates: async () => {
       calls.cloud++;
       return cloudReply;
@@ -227,6 +229,8 @@ function createSessionHarness() {
     initializeRime: async () => {},
     testRime: async () => true,
     inputMethodEngine: {
+      getInputMethodAbility: () => ({ getSecurityMode: () => state.get('securityMode') }),
+      SecurityMode: { FULL: 1 },
       ENTER_KEY_TYPE_UNSPECIFIED: 0,
       ENTER_KEY_TYPE_SEND: 1,
       ENTER_KEY_TYPE_SEARCH: 2,
@@ -271,7 +275,8 @@ function createSessionHarness() {
     client,
   );
   const pump = async () => {
-    for (let i = 0; i < 30; i++) await Promise.resolve();
+    // Include PR #1544's additional asynchronous preference hydration.
+    for (let i = 0; i < 100; i++) await Promise.resolve();
   };
   return {
     session,
@@ -738,6 +743,7 @@ function createAbilityHarness() {
     IME_SECURITY_UNKNOWN: policyExports.IME_SECURITY_UNKNOWN,
     inputSession: {
       setSecurityMode: (mode) => setSecurityMode.push(mode),
+      privacyChanged() {},
       detach() {},
       cancelVoice() {},
     },

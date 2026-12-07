@@ -1034,7 +1034,12 @@ struct InputMethodPanel {
   @Builder
   keyboardSettings() {
     Scroll() {
-      Column({ space: 10 }) {
+      Column({ space: 8 }) {
+        Text(this.securityStatus).fontSize(12).fontColor(MUTED)
+        if (!this.fullAccess) {
+          Text('本地输入可用。语音、系统剪贴板、联网和按键音需在系统设置中选择完整体验模式；应用不会代你开启。')
+            .fontSize(12).fontColor(MUTED)
+        }
         Button(this.doubleSpace?'双击空格句号：开':'双击空格句号：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{inputSession.toggleUx('doubleSpace');})
         Button(this.shiftLock?'Shift 单击锁定：开':'Shift 单击锁定：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{inputSession.toggleUx('shiftLock');})
         Button(this.numberRowEnabled?'顶部数字行：开':'顶部数字行：关').width('100%').height(40).onClick(()=>{inputSession.toggleUx('numberRowEnabled');})
@@ -1050,14 +1055,16 @@ struct InputMethodPanel {
         Button(this.preeditCandidates?'拼音位置：候选栏':'拼音位置：输入框').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{inputSession.toggleUx('preeditCandidates');})
         Button('颜文字独立面板').width('100%').height(40).backgroundColor(KEY).fontColor(INK).focusable(false).onClick(()=>{this.utility=13;})
         Button('打开应用设置').width('100%').height(40).backgroundColor(KEY).fontColor(INK)
-          .pressMotion().focusable(false).onClick(() => { inputSession.settings(); })
+          .pressMotion().focusable(false).enabled(this.fullAccess).onClick(() => { inputSession.settings(); })
         Button(this.cloudEnabled ? '云候选：开（Google）' : '云候选：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK)
-          .pressMotion().focusable(false).onClick(() => { inputSession.toggleCloudCandidates(); })
+          .backgroundColor(this.cloudEnabled ? PANEL_SELECTED : PANEL_ELEVATED).accessibilitySelected(this.cloudEnabled)
+          .pressMotion().focusable(false).enabled(this.fullAccess).onClick(() => { inputSession.toggleCloudCandidates(); })
         Text('开启后将当前拼音发送给 Google，密码框不查询').fontSize(12).fontColor(MUTED)
         Button(this.dictionaryAuto ? '公共词库自动更新：开' : '公共词库自动更新：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK)
-          .pressMotion().focusable(false).onClick(() => { inputSession.togglePublicDictionaryUpdates(); })
+          .backgroundColor(this.dictionaryAuto ? PANEL_SELECTED : PANEL_ELEVATED).accessibilitySelected(this.dictionaryAuto)
+          .pressMotion().focusable(false).enabled(this.fullAccess).onClick(() => { inputSession.togglePublicDictionaryUpdates(); })
         Button(this.dictionaryStatus).width('100%').height(40).backgroundColor(KEY).fontColor(INK)
-          .pressMotion().focusable(false).onClick(() => { inputSession.checkPublicDictionary(); })
+          .pressMotion().focusable(false).enabled(this.fullAccess).onClick(() => { inputSession.checkPublicDictionary(); })
         Text('公共词库每周检查；学习词仅保存在本机。按键音跟随媒体音量。').fontSize(12).fontColor(MUTED)
         Text('事务输入实验（默认关闭）：空格/候选/回车确认草稿；空草稿回车执行编辑器动作。仅可验证普通字段启用。').fontSize(12).fontColor(MUTED)
         Text('为核验写入，实验模式临时读回普通短字段有界全文，不上传/记录；不支持的编辑器保持旧路径。').fontSize(12).fontColor(MUTED)
@@ -1119,7 +1126,7 @@ struct InputMethodPanel {
           .enabled(this.actorActive&&this.actorGlide&&!this.actorBlocked).onClick(()=>{this.utility=15;})
         Button('切换系统输入法').width('100%').height(40).backgroundColor(KEY).fontColor(INK)
           .pressMotion().focusable(false).onClick(() => { this.inputMethods(); })
-      }.width('100%').padding({ top: 4, bottom: 8 })
+      }.width('100%').panelCard().padding({ top: 4, bottom: 8 })
     }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
   }
 
@@ -1552,6 +1559,10 @@ struct InputMethodPanel {
                 .gesture(LongPressGesture().onAction(()=>{this.actorCandidateActions(row);}))
             },(row:LiveRow)=>row.revision+':'+row.id+':'+row.text)
           } else {
+          if (this.candidates.length === 0) {
+            Text(this.fullAccess && !this.password ? '按住空格说话' : '本地输入')
+              .fontSize(14).fontColor(MUTED).padding({ left: 12, right: 12 })
+          }
           ForEach(this.candidates, (candidate: string, index: number) => {
             Button(candidate, { type: ButtonType.Normal }).height(CANDIDATE_HEIGHT).fontSize(this.candidateFont())
               .fontWeight(index === 0 ? FontWeight.Medium : FontWeight.Regular)
@@ -1569,7 +1580,7 @@ struct InputMethodPanel {
         Image(this.expanded ? $r('app.media.ime_chevron_up') : $r('app.media.ime_chevron_down')).width(25).height(25)
       }.width(44).height(CANDIDATE_HEIGHT).padding(0).borderRadius(12)
         .backgroundColor(Color.Transparent).pressMotion().focusable(false)
-        .enabled(this.candidates.length > 0 && this.voicePhase === 'idle' && !this.voiceHolding)
+        .enabled((this.candidates.length > 0 || this.actorRows.length > 0) && this.voicePhase === 'idle' && !this.voiceHolding)
         .accessibilityText(this.expanded ? '收起候选词' : '展开候选词')
         .onClick(() => {
           this.expanded = !this.expanded; this.utility = 0;
@@ -1943,7 +1954,7 @@ struct InputMethodPanel {
         if(this.actorActive){
           ForEach(this.actorRows,(row:LiveRow,index:number)=>{
             GridItem(){Button(inputSession.actorCandidateLabel(row),{type:ButtonType.Normal}).height(54).width('100%').fontSize(this.candidateFont()).fontFamily(this.actorFont).fontColor(index===0?ACCENT:INK).backgroundColor(KEY).keySurface().pressMotion().focusable(false)
-              .enabled(this.connected&&!this.actorBlocked).onClick(()=>{inputSession.selectActorCandidate(row);this.expanded=false;this.utility=0;})
+              .enabled(this.connected && !this.actorBlocked && !this.pendingCommit && !this.candidatesLoading && this.voicePhase === 'idle' && !this.voiceHolding).onClick(()=>{inputSession.selectActorCandidate(row);this.expanded=false;this.utility=0;})
               .gesture(LongPressGesture().onAction(()=>{this.actorCandidateActions(row);}))}
           },(row:LiveRow)=>row.revision+':'+row.id+':'+row.text)
         }else{
@@ -2352,8 +2363,8 @@ struct InputMethodPanel {
   }
 
   aboutToDisappear(): void {
-    this.stopInk();
     this.invalidateKeyHold();
+    this.stopInk();
   }
 
   build() {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { ImeWriterOwner } from './harmony-ime-writer-fixture.mjs';
 
 // Execute production InputSession. The Rime fixture mirrors existing C++
 // external/clear/ack semantics, not schema-dependent Return-key behavior.
@@ -101,6 +102,7 @@ function host() {
     ...policy,
     LocalStorage: Storage,
     VoiceClient: class {},
+    ImeWriterOwner,
     inputMethodEngine: { ENTER_KEY_TYPE_UNSPECIFIED: 0 },
     rimeRequest: request,
     setTimeout: (callback) => setTimeout(callback, 1),

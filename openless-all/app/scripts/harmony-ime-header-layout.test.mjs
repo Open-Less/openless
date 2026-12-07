@@ -191,7 +191,7 @@ assert.ok(
 );
 assert.ok(
   source.includes(
-    'else if (this.expanded && this.candidates.length > 0) { this.expandedCandidates() }',
+    'else if (this.expanded && (this.candidates.length > 0 || this.actorRows.length > 0)) { this.expandedCandidates() }',
   ),
   '候选展开仍在 child body 分支内（不改总高）',
 );

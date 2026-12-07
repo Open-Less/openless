@@ -1,0 +1,249 @@
+import { common, abilityAccessCtrl } from '@kit.AbilityKit';
+import { preferences } from '@kit.ArkData';
+import { LengthMetrics } from '@kit.ArkUI';
+import { LiveProConfig, LiveSnippet } from '../../imeactor/ImeLiveController';
+import { ImePhraseCatalog } from '../../imeactor/ImePhraseCatalog';
+import { HarmonyContactNames } from '../../imeactor/HarmonyContactNames';
+import { Palette, Radius } from '../../common/Theme';
+import { RowItem, SettingSwitch, notify } from '../Kit';
+import { SettingsSection } from './SettingsSection';
+import { SettingsSheetHeader } from './SettingsOverlays';
+
+const SCHEMES: string[] = ['full', 'flypy', 'natural', 'microsoft', 'sogou', 'abc', 'pyjj', 'ziguang', 'wubi86', 'wubi98'];
+const SCHEME_NAMES: string[] = ['全拼', '小鹤双拼', '自然码双拼', '微软双拼', '搜狗双拼', '智能 ABC 双拼', '拼音加加双拼', '紫光双拼', '五笔 86', '五笔 98'];
+const FUZZY: string[] = ['z / zh', 'c / ch', 's / sh', 'l / n', 'f / h', 'an / ang', 'en / eng', 'in / ing', 'ian / iang', 'uan / uang'];
+
+/** Shared with InputSession, not Core's unrelated desktop preferences.
+ * Writes are acknowledged only after flush; an existing editor is never retargeted.
+ */
+@Component
+export struct ImeSettings {
+  @Prop typing: boolean = false;
+  @State private config: LiveProConfig = {};
+  @State private actorEnabled: boolean = false;
+  @State private ready: boolean = false;
+  @State private busy: boolean = false;
+  @State private values: Map<string, preferences.ValueType> = new Map();
+  @State private sheet: boolean = false;
+  @State private choice: string = '';
+  @State private title: string = '';
+  @State private options: string[] = [];
+  @State private phraseTrigger: string = '';
+  @State private phraseText: string = '';
+  @State private phraseCategory: string = '';
+  @State private phrasePinned: boolean = false;
+  @State private previous: string = '';
+  @State private status: string = '加载输入法本机设置…';
+  @State private model: string = '检查本机资产…';
+  private store?: preferences.Preferences;
+  private layout?: preferences.Preferences;
+  private epoch: number = 0;
+  private alive: boolean = false;
+  private context(): common.UIAbilityContext { return this.getUIContext().getHostContext() as common.UIAbilityContext; }
+  aboutToAppear(): void { this.alive = true; this.load(); }
+  aboutToDisappear(): void { this.alive = false; this.epoch++; this.sheet = false; }
+  private async load(): Promise<void> {
+    const epoch = ++this.epoch;
+    try {
+      await preferences.removePreferencesFromCache(this.context(), 'ime_cloud_candidates');
+      await preferences.removePreferencesFromCache(this.context(), 'ime_panel_layout');
+      const store = await preferences.getPreferences(this.context(), { name: 'ime_cloud_candidates' });
+      const layout = await preferences.getPreferences(this.context(), { name: 'ime_panel_layout' });
+      const all = await store.getAll() as Record<string, preferences.ValueType>;
+      const values: Map<string, preferences.ValueType> = new Map();
+      Object.keys(all).forEach((key: string) => { values.set(key, all[key]); });
+      values.set('mode', await layout.get('mode', 'standard'));
+      const raw = await store.get('actorPro', '{}');
+      const config = JSON.parse(typeof raw === 'string' ? raw : '{}') as LiveProConfig;
+      if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('invalid IME config');
+      if (config.snippets && !ImePhraseCatalog.validate(config.snippets)) throw new Error('invalid phrase catalog');
+      if (!this.alive || epoch !== this.epoch) return;
+      this.store = store; this.layout = layout; this.config = config; this.values = values;
+      this.actorEnabled = values.get('actorEnabled') === true; this.ready = true;
+      this.status = '设置保存在本机；下一次聚焦输入框时加载。BASIC / 密码框及未知写入状态仍受安全屏障限制；编辑器缺少原生语义证明时事务能力不可用。';
+      const files = this.context().resourceManager.getRawFileListSync('rime');
+      this.model = files.includes('wanxiang-lts-zh-hans.gram') ? '已随包安装 · 离线可用' : '未安装 · 按需构建资产';
+    } catch (_) { if (this.alive && epoch === this.epoch) { this.status = '无法加载输入法设置，请返回重试；不显示假保存状态。'; } }
+  }
+  private flag(key: string, fallback: boolean = false): boolean { return this.values.has(key) ? this.values.get(key) === true : fallback; }
+  private num(key: string, fallback: number): number { const value = this.values.get(key); return typeof value === 'number' ? value : fallback; }
+  private async save(key: string, value: preferences.ValueType): Promise<void> {
+    if (!this.ready || this.busy || !this.store || !this.layout) return;
+    this.busy = true; const epoch = this.epoch;
+    const target = key === 'mode' ? this.layout : this.store;
+    try {
+      await target.put(key, value); await target.flush();
+      if (!this.alive || epoch !== this.epoch) return;
+      const values = new Map(this.values); values.set(key, value); this.values = values;
+      if (key === 'actorEnabled') this.actorEnabled = value === true;
+      if (key === 'actorPro' && typeof value === 'string') this.config = JSON.parse(value) as LiveProConfig;
+      this.status = '已保存 · 下一次聚焦输入框时生效，不改写正在输入的文本。';
+    } catch (_) { if (this.alive && epoch === this.epoch) { this.status = '保存失败，请重试；未确认生效。'; } }
+    finally { if (this.alive && epoch === this.epoch) this.busy = false; }
+  }
+  private pro(flag: string, value: boolean): void {
+    const next = JSON.parse(JSON.stringify(this.config)) as LiveProConfig;
+    if (flag === 'traditional') next.traditional = value;
+    else if (flag === 'clipboard') next.clipboard = value;
+    else if (flag === 'clipboard_auto') next.clipboard_auto = value;
+    else if (flag === 'handwriting') next.handwriting = value;
+    else if (flag === 't9') next.t9 = value;
+    else if (flag === 'ai_panel') next.ai_panel = value;
+    else if (flag === 'translation') next.translation = value;
+    else if (flag === 'translation_cloud') next.translation_cloud = value;
+    else if (flag === 'emoji') next.emoji = value;
+    else if (flag === 'templates') next.templates = value;
+    else if (flag === 'snippet_prefix') next.snippet_prefix = value;
+    else return;
+    this.save('actorPro', JSON.stringify(next));
+  }
+  private open(key: string, title: string, options: string[]): void {
+    if (!this.ready || this.busy) return;
+    this.choice = key; this.title = title; this.options = options; this.sheet = true;
+  }
+  private choose(index: number): void {
+    if (!this.sheet || this.busy || index < 0 || index >= this.options.length) return;
+    this.sheet = false;
+    if (this.choice === 'scheme') {
+      const next = JSON.parse(JSON.stringify(this.config)) as LiveProConfig; next.scheme = SCHEMES[index];
+      this.save('actorPro', JSON.stringify(next));
+    } else if (this.choice === 'letterGestureMode') this.save(this.choice, ['NormalTap', 'Glide', 'OverlayHandwriting', 'SwipeCursor'][index]);
+    else if (this.choice === 'mode') this.save('mode', ['standard', 'split', 'floating', 'onehand'][index]);
+    else if (this.choice === 'holdDelay') this.save(this.choice, [250, 350, 500, 650, 800][index]);
+    else if (this.choice === 'swipeDistance') this.save(this.choice, [18, 26, 36, 48, 64][index]);
+    else if (this.choice === 'inkWidth') this.save(this.choice, [1, 3, 5, 8][index]);
+    else if (this.choice === 'candidateSize' || this.choice === 'inkColor') this.save(this.choice, index);
+    else if (this.choice === 'mainInputMode') this.save(this.choice, index === 0 ? 'text' : 'voice');
+  }
+  private fuzzy(bit: number, value: boolean): void {
+    const next = JSON.parse(JSON.stringify(this.config)) as LiveProConfig;
+    next.fuzzy = value ? (next.fuzzy || 0) | (1 << bit) : (next.fuzzy || 0) & ~(1 << bit);
+    this.save('actorPro', JSON.stringify(next));
+  }
+  private edit(row?: LiveSnippet): void {
+    this.previous = row?.trigger || ''; this.phraseTrigger = row?.trigger || '';
+    this.phraseText = row?.template || ''; this.phraseCategory = row?.category || ''; this.phrasePinned = row?.pinned === true;
+    this.open('phrase', row ? '编辑常用语' : '新增常用语', []);
+  }
+  private savePhrase(remove: boolean = false): void {
+    const next = JSON.parse(JSON.stringify(this.config)) as LiveProConfig;
+    const rows = (next.snippets || []).filter((row: LiveSnippet) => row.trigger !== this.previous);
+    if (!remove) rows.push({ trigger: this.phraseTrigger, template: this.phraseText, category: this.phraseCategory, pinned: this.phrasePinned });
+    if (!ImePhraseCatalog.validate(rows)) { notify('触发码须为 1–24 位小写字母/数字/下划线，内容不可为空、重复或超限'); return; }
+    next.snippets = rows; this.sheet = false; this.save('actorPro', JSON.stringify(next));
+  }
+  private async contacts(remove: boolean): Promise<void> {
+    if (this.busy) return;
+    this.busy = true; const epoch = this.epoch;
+    try {
+      const context = this.context();
+      if (remove) HarmonyContactNames.clear(context);
+      else {
+        const auth = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(context, ['ohos.permission.READ_CONTACTS']);
+        if (!this.alive || epoch !== this.epoch || auth.authResults.length !== 1 || auth.authResults[0] !== 0) return;
+        const names = await HarmonyContactNames.queryNames(context);
+        if (!this.alive || epoch !== this.epoch || !HarmonyContactNames.permitted(context)) return;
+        HarmonyContactNames.save(context, names);
+      }
+      if (this.alive && epoch === this.epoch) this.status = remove ? '已删除联系人整个本地来源组' : '已导入本机姓名；不含号码/邮箱，不上传云端。';
+    } catch (_) { if (this.alive && epoch === this.epoch) this.status = '联系人操作失败，未确认更改'; }
+    finally { if (this.alive && epoch === this.epoch) this.busy = false; }
+  }
+  @Builder
+  private editor() {
+    Column({ space: 12 }) {
+      SettingsSheetHeader({ title: this.title, onClose: () => { this.sheet = false; } })
+      Scroll() {
+        Column({ space: 8 }) {
+          if (this.choice === 'phrase') {
+            TextInput({ text: this.phraseTrigger, placeholder: '触发码，如 hello' }).maxLength(24).onChange((value: string) => { this.phraseTrigger = value; })
+            TextInput({ text: this.phraseCategory, placeholder: '分类' }).maxLength(32).onChange((value: string) => { this.phraseCategory = value; })
+            TextArea({ text: this.phraseText, placeholder: '常用语；支持 {date} / {time}' }).height(160).maxLength(512).onChange((value: string) => { this.phraseText = value; })
+            SettingSwitch({ label: '置顶常用语', checked: this.phrasePinned, onToggle: (value: boolean) => { this.phrasePinned = value; } })
+            RowItem({ title: '保存常用语', onTap: () => { this.savePhrase(); } })
+            if (this.previous) { RowItem({ title: '删除此常用语', onTap: () => { this.savePhrase(true); } }) }
+          } else {
+            ForEach(this.options, (label: string, index: number) => {
+              RowItem({ title: label, onTap: () => { this.choose(index); } })
+            }, (label: string) => label)
+          }
+        }.width('100%')
+      }.layoutWeight(1).width('100%')
+    }.padding(16).width('100%').height('100%').backgroundColor(Palette.bg())
+  }
+  build() {
+    Column({ space: 20 }) {
+      if (!this.typing) {
+        SettingsSection({ title: '实验输入与安全', footer: this.status }) {
+          SettingSwitch({ label: '实验灰度总开关', hint: '默认关闭；不绕过 FULL / 密码框 / 写入所有权屏障', checked: this.actorEnabled, onToggle: (value: boolean) => { this.save('actorEnabled', value); } })
+          SettingSwitch({ label: '实验语音草稿', hint: '词级替代仅修改本次识别草稿', checked: this.flag('speechDraftEnabled'), onToggle: (value: boolean) => { this.save('speechDraftEnabled', value); } })
+          RowItem({ title: '主输入模式', value: this.values.get('mainInputMode') === 'voice' ? '语音' : '文字', showChevron: true, onTap: () => this.open('mainInputMode', '主输入模式', ['文字', '语音']) })
+        }
+        SettingsSection({ title: '键盘布局与手势', footer: '主字母手势互斥；实验功能仅在支持安全事务的编辑器可用。' }) {
+          RowItem({ title: '键盘形态', value: String(this.values.get('mode') || 'standard'), showChevron: true, onTap: () => this.open('mode', '键盘形态', ['自动适配', '拇指分离', '悬浮', '单手']) })
+          SettingSwitch({ label: '单手键盘靠左', hint: '关闭为右单手；仅在单手形态生效', checked: this.flag('actorLeftHand'), onToggle: (value: boolean) => { this.save('actorLeftHand', value); } })
+          RowItem({ title: '主手势模式', value: String(this.values.get('letterGestureMode') || 'NormalTap'), showChevron: true, onTap: () => this.open('letterGestureMode', '互斥主手势', ['普通点按', '滑行输入', '叠加手写', '滑动光标']) })
+          SettingSwitch({ label: '手写识别', checked: this.config.handwriting === true, onToggle: (value: boolean) => this.pro('handwriting', value) })
+          SettingSwitch({ label: '上滑输入副符号', checked: this.flag('swipe_symbols', true), onToggle: (value: boolean) => { this.save('swipe_symbols', value); } })
+          SettingSwitch({ label: '显示数字行', checked: this.flag('numberRowEnabled', true), onToggle: (value: boolean) => { this.save('numberRowEnabled', value); } })
+          RowItem({ title: '长按延迟', value: this.num('holdDelay', 350) + ' ms', onTap: () => this.open('holdDelay', '长按延迟', ['250 ms', '350 ms', '500 ms', '650 ms', '800 ms']) })
+          RowItem({ title: '上滑距离', value: this.num('swipeDistance', 26) + ' vp', onTap: () => this.open('swipeDistance', '上滑触发距离', ['18 vp', '26 vp', '36 vp', '48 vp', '64 vp']) })
+        }
+        SettingsSection({ title: '显示与反馈' }) {
+          SettingSwitch({ label: '按键气泡', checked: this.flag('keyPopup', true), onToggle: (value: boolean) => { this.save('keyPopup', value); } })
+          SettingSwitch({ label: '按键提示音', checked: this.flag('key_sound'), onToggle: (value: boolean) => { this.save('key_sound', value); } })
+          SettingSwitch({ label: '副符号预览', checked: this.flag('secondaryPreview', true), onToggle: (value: boolean) => { this.save('secondaryPreview', value); } })
+          SettingSwitch({ label: '拼音显示在候选栏', checked: this.flag('preeditCandidates'), onToggle: (value: boolean) => { this.save('preeditCandidates', value); } })
+          RowItem({ title: '候选字号', value: ['小', '标准', '大'][this.num('candidateSize', 1)], onTap: () => this.open('candidateSize', '候选字号', ['小 · 17', '标准 · 21', '大 · 25']) })
+          RowItem({ title: '手写笔锋粗细', value: String(this.num('inkWidth', 3)), onTap: () => this.open('inkWidth', '手写笔锋', ['纤细 · 1', '标准 · 3', '粗 · 5', '特粗 · 8']) })
+          RowItem({ title: '手写颜色', value: ['蓝', '黑', '红'][this.num('inkColor', 0)], onTap: () => this.open('inkColor', '手写颜色', ['蓝', '黑', '红']) })
+          SettingSwitch({ label: '笔迹渐隐', checked: this.flag('inkFade', true), onToggle: (value: boolean) => { this.save('inkFade', value); } })
+        }
+      } else {
+        SettingsSection({ title: '方案与本地资产', footer: this.status }) {
+          RowItem({ title: '中文输入方案', value: SCHEME_NAMES[Math.max(0, SCHEMES.indexOf(this.config.scheme || 'full'))], showChevron: true, onTap: () => this.open('scheme', '输入方案', SCHEME_NAMES) })
+          SettingSwitch({ label: '繁体输出', checked: this.config.traditional === true, onToggle: (value: boolean) => this.pro('traditional', value) })
+          SettingSwitch({ label: '九宫格 T9', hint: '五笔方案不使用 T9', checked: this.config.t9 === true, onToggle: (value: boolean) => this.pro('t9', value) })
+          RowItem({ title: '万象 LTS 模型', value: this.model, subtitle: '可选 382 MB 已验证资产；未随包安装时不假装下载成功，继续使用本地基础词库。' })
+          RowItem({ title: '公式计算器', value: '实验输入内可用', subtitle: '输入数字与 + - * / ()，以 = 请求本地结果；选择候选才写入。' })
+        }
+        SettingsSection({ title: '模糊音 · 10 组' }) {
+          ForEach(FUZZY, (name: string, bit: number) => {
+            SettingSwitch({ label: name, checked: ((this.config.fuzzy || 0) & (1 << bit)) !== 0, onToggle: (value: boolean) => this.fuzzy(bit, value) })
+          }, (name: string) => name)
+        }
+        SettingsSection({ title: '推荐与学习', footer: '剪贴板来源、联系人来源和云端均保持独立授权；不读取密码框。' }) {
+          SettingSwitch({ label: '统一剪贴板推荐', checked: this.config.clipboard === true, onToggle: (value: boolean) => this.pro('clipboard', value) })
+          SettingSwitch({ label: '自动推荐剪贴板', hint: '仅已保存的本机历史；不自动读取系统剪贴板', checked: this.config.clipboard_auto === true, onToggle: (value: boolean) => this.pro('clipboard_auto', value) })
+          SettingSwitch({ label: '本机候选学习', hint: '存在联系人来源组时停用实验学习', checked: this.flag('actorLearning'), onToggle: (value: boolean) => { this.save('actorLearning', value); } })
+          SettingSwitch({ label: 'Emoji 联想', checked: this.config.emoji === true, onToggle: (value: boolean) => this.pro('emoji', value) })
+          SettingSwitch({ label: '日期 / 时间模板', checked: this.config.templates === true, onToggle: (value: boolean) => this.pro('templates', value) })
+          SettingSwitch({ label: '常用语前缀匹配', checked: this.config.snippet_prefix === true, onToggle: (value: boolean) => this.pro('snippet_prefix', value) })
+          SettingSwitch({ label: '统一 AI 面板', hint: '生成与写入分别确认，不发送字段全文', checked: this.config.ai_panel === true, onToggle: (value: boolean) => this.pro('ai_panel', value) })
+          SettingSwitch({ label: '翻译输入', checked: this.config.translation === true, onToggle: (value: boolean) => this.pro('translation', value) })
+          SettingSwitch({ label: '翻译使用已配置 LLM', hint: '显式发送源文，失败保留原文', checked: this.config.translation_cloud === true, onToggle: (value: boolean) => this.pro('translation_cloud', value) })
+          SettingSwitch({ label: '原文确认触控校准', checked: this.flag('actorCalibration'), onToggle: (value: boolean) => { this.save('actorCalibration', value); } })
+          SettingSwitch({ label: '双空格句号', checked: this.flag('doubleSpace'), onToggle: (value: boolean) => { this.save('doubleSpace', value); } })
+          SettingSwitch({ label: '字母间自动空格', checked: this.flag('autoSpaceLetters'), onToggle: (value: boolean) => { this.save('autoSpaceLetters', value); } })
+          SettingSwitch({ label: '数字间自动空格', checked: this.flag('autoSpaceDigits'), onToggle: (value: boolean) => { this.save('autoSpaceDigits', value); } })
+        }
+        SettingsSection({ title: '常用语管理', footer: '仅本机，最多 64 条；触发码唯一，保留事务确认。' }) {
+          ForEach(this.config.snippets || [], (row: LiveSnippet) => {
+            RowItem({ title: row.trigger, subtitle: row.template, value: row.category || '', showChevron: true, onTap: () => this.edit(row) })
+          }, (row: LiveSnippet) => row.trigger)
+          RowItem({ title: '新增常用语', showChevron: true, onTap: () => this.edit() })
+        }
+        SettingsSection({ title: '联系人本地词库', footer: '仅显式授权后读取最多 256 个姓名，不读号码/邮箱，不上传；删除整组可撤销本地来源。' }) {
+          RowItem({ title: '授权并整组导入姓名', showChevron: true, onTap: () => { this.contacts(false); } })
+          RowItem({ title: '删除联系人来源组', onTap: () => { this.contacts(true); } })
+          RowItem({ title: 'LAN 远程麦克风配对', subtitle: '原生 TLS 配对，必须校验对端，不自动连接', showChevron: true, onTap: () => { this.getUIContext().getRouter().pushUrl({ url: 'pages/RemoteMicrophonePage' }).catch(() => notify('配对页面不可用')); } })
+        }
+      }
+    }.width('100%').enabled(this.ready && !this.busy)
+      .bindSheet($$this.sheet, this.editor(), {
+        preferType: SheetType.BOTTOM, height: '75%', showClose: false, dragBar: false,
+        radius: LengthMetrics.vp(Radius.settingsSheet), backgroundColor: Palette.bg(),
+        onDisappear: () => { this.sheet = false; }
+      })
+  }
+}

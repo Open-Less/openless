@@ -225,7 +225,10 @@ test('font, polish, phrases and shortcut configuration retain their real actions
 
 test('cloud/dictionary settings preserve FULL gating and visible real toggle state', () => {
   const settings = member('keyboardSettings');
-  const guards = expressions(settings);
+  // The four legacy cloud/settings actions retain FULL gates; actor controls
+  // below this boundary have their own editor/transaction capability guards.
+  const legacy = settings.slice(settings.indexOf("Button('打开应用设置')"), settings.indexOf("Text('事务输入实验"));
+  const guards = expressions(legacy);
   assert.equal(guards.length, 4);
   for (const guard of guards) {
     assert.equal(evaluate(guard, ready), true);
@@ -341,7 +344,14 @@ test('expanded candidate cards preserve selection/loading/voice safety and pagin
   assert.ok(expanded.includes('inputSession.selectCandidate(index, candidate)'));
   assert.ok(expanded.includes('.onReachEnd(() => { inputSession.loadMoreCandidates(); })'));
   assert.ok(expanded.includes('this.expandedScroller.isAtEnd()'));
-  const gate = expressions(expanded)[0];
+  const gates = expressions(expanded);
+  assert.equal(gates.length, 2, 'actor and legacy candidates both have dispatch guards');
+  const actorGate = gates[0];
+  assert.equal(evaluate(actorGate, { ...ready, actorBlocked: false }), true);
+  for (const patch of [{ actorBlocked: true }, { connected: false }, { pendingCommit: true }, { candidatesLoading: true }, { voicePhase: 'recording' }, { voiceHolding: true }]) {
+    assert.equal(evaluate(actorGate, { ...ready, actorBlocked: false, ...patch }), false);
+  }
+  const gate = gates[1];
   assert.equal(evaluate(gate, ready), true);
   assert.equal(evaluate(gate, { ...ready, fullAccess: false }), true);
   for (const patch of [{ connected: false }, { pendingCommit: true }, { candidatesLoading: true },
@@ -352,7 +362,7 @@ test('expanded candidate cards preserve selection/loading/voice safety and pagin
 
 test('first expanded candidate uses INK on selected surface with WCAG AA contrast in both themes', t => {
   const expanded = member('expandedCandidates');
-  assert.ok(expanded.includes('Text(candidate).fontSize(20).fontColor(INK)'));
+  assert.ok(expanded.includes('Text(candidate).fontSize(this.candidateFont()).fontColor(INK)'));
   assert.ok(expanded.includes('.fontWeight(index === 0 ? FontWeight.Medium : FontWeight.Regular)'));
   assert.ok(expanded.includes('.backgroundColor(index === 0 ? PANEL_SELECTED : PANEL_ELEVATED)'));
   const resourceName = symbol => {

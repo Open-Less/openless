@@ -17,8 +17,10 @@ function fixture(){
  };
  function load(file){const exports={};const source=fs.readFileSync(path.join(root,file),'utf8');const wire=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
  vm.runInNewContext(wire,{exports,require:id=>mocks[id]||{},LocalStorage:Storage,console:{info(){},warn(){},error(){}},setTimeout:cb=>{timer=cb;return 1;},clearTimeout(){},Array,Promise,JSON,Error});return exports;}
+ mocks['./ImeSecurityPolicy']=load('inputmethod/ImeSecurityPolicy.ets');
  mocks['../imeactor/ImeWriterOwner']=load('imeactor/ImeWriterOwner.ts');
  const {inputSession:s,imeStorage:store}=load('inputmethod/InputSession.ets');
+ s.setSecurityMode(1);
  s.client={insertText:()=>{writes++;doc+='voice';cursor=doc.length;if(lose)return new Promise(()=>{});return Promise.resolve(true);}};
  s.context={};s.generation=1;s.selectionBegin=4;s.selectionEnd=4;s.observedText='base';
  store.setOrCreate('editorVerified',true);store.setOrCreate('voicePhase','review');store.setOrCreate('voiceText','voice');

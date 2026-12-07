@@ -44,7 +44,7 @@ esac
 # an uninstall, which wipes the device's app data). The revision file lives with
 # the platform directories, not under app/.
 APP_JSON="$HARMONY_ROOT/AppScope/app.json5"
-VERSION_CODE="${OPENLESS_HARMONY_VERSION_CODE:-$(< "$ALL_ROOT/linux/egui/package-revision")}"
+VERSION_CODE="${OPENLESS_HARMONY_VERSION_CODE:-$(< "$ALL_ROOT/linux/host/package-revision")}"
 VERSION_NAME="${OPENLESS_HARMONY_VERSION:-$(node -p "require('$APP_ROOT/package.json').version" | sed 's/[-+].*//')}"
 case "$VERSION_CODE" in
   '' | *[!0-9]*)
@@ -75,7 +75,7 @@ PY
 
 BUILD_PROJECT="$CACHE_ROOT/harmony/openless-project"
 export OPENLESS_RIME_PREFIX="$CACHE_ROOT/mobile-rime/harmony/install"
-if [ ! -f "$OPENLESS_RIME_PREFIX/lib/librime.a" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/openless-data-version.txt" ]; then
+if [ ! -f "$OPENLESS_RIME_PREFIX/openless-octagram.enabled" ] || [ ! -f "$OPENLESS_RIME_PREFIX/openless-predict.cmake" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/predict.db" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/emoji_word.txt" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/rime-double-pinyin-LICENSE" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/zh.tsv" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/en.tsv" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/openless_wubi98.schema.yaml" ] || [ ! -f "$OPENLESS_RIME_PREFIX/lib/librime.a" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/openless-data-version.txt" ]; then
   python3 "$APP_ROOT/scripts/build-mobile-rime.py" harmony
 fi
 mkdir -p "$BUILD_PROJECT" "$HVIGOR_USER_HOME" "$CACHE_ROOT/npm"
@@ -130,7 +130,10 @@ if not desktop_profile or clipboard:
 # mobile-ime is an app/ source tree; with the platform split the ArkTS project no
 # longer sits beside it, so the path arrives through the environment.
 shutil.copytree(mobile_ime, target / 'mobile-ime', dirs_exist_ok=True)
-shutil.copytree(target.parents[1] / 'mobile-rime/data', target / 'entry/src/main/resources/rawfile/rime', dirs_exist_ok=True)
+rime_assets = target / 'entry/src/main/resources/rawfile/rime'
+if rime_assets.exists():
+    shutil.rmtree(rime_assets)
+shutil.copytree(target.parents[1] / 'mobile-rime/data', rime_assets)
 libs = target / 'entry/src/main/libs/arm64-v8a'
 libs.mkdir(parents=True, exist_ok=True)
 host_library = Path(os.environ['CARGO_TARGET_DIR']) / 'aarch64-unknown-linux-ohos/release/libopenless_harmony_host.so'
