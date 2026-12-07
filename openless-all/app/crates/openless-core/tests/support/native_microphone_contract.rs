@@ -251,6 +251,64 @@ async fn native_real_tls_reconnect_preserves_pairing_but_never_recording_or_sequ
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn explicit_reconnect_of_live_socket_cancels_without_finalize() {
+    let runtime = Arc::new(FixtureRemoteRuntime::default());
+    let (backend, dir) = backend(runtime.clone());
+    let remote = backend.services().remote_input.clone();
+    remote
+        .configure(RemoteInputConfig {
+            enabled: true,
+            port: 8443,
+        })
+        .await
+        .unwrap();
+    let fixture = tls::NativeTlsFixture::new(remote.clone()).await;
+    let sender = NativeMicrophone::default();
+    let bound = sender.call(json!({"action":"pair","endpoint":fixture.endpoint,"pair_code":remote.read_pairing_pin().await.unwrap().expose_secret(),"cert_sha256":fixture.cert_sha256})).await.unwrap();
+    let epoch = bound["epoch"].as_u64().unwrap();
+    let first = sender
+        .call(json!({"action":"start","epoch":epoch}))
+        .await
+        .unwrap();
+    sender
+        .call(json!({"action":"pcm","epoch":epoch,"pcm":"AQACAA=="}))
+        .await
+        .unwrap();
+    let cancelled = sender
+        .call(json!({"action":"disconnect","epoch":epoch}))
+        .await
+        .unwrap();
+    let next = cancelled["epoch"].as_u64().unwrap();
+    assert_ne!(epoch, next);
+    sender.call(json!({"action":"connect"})).await.unwrap();
+    assert_eq!(
+        sender.call(json!({"action":"status"})).await.unwrap()["recording"],
+        false
+    );
+    assert_eq!(runtime.audio_stop_count.load(Ordering::Acquire), 0);
+    assert_eq!(runtime.audio_start_count.load(Ordering::Acquire), 1);
+    assert!(sender
+        .call(json!({"action":"pcm","epoch":epoch,"pcm":"AQACAA=="}))
+        .await
+        .is_err());
+    let second = sender
+        .call(json!({"action":"start","epoch":next}))
+        .await
+        .unwrap();
+    assert_ne!(first["session_id"], second["session_id"]);
+    sender.call(json!({"action":"unbind"})).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while runtime.audio_cancel_count.load(Ordering::Acquire) != 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(runtime.audio_stop_count.load(Ordering::Acquire), 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_unbind_interrupts_inflight_desktop_finalization() {
     let stop_started = Arc::new(tokio::sync::Notify::new());
     let runtime = Arc::new(FixtureRemoteRuntime {
@@ -336,10 +394,10 @@ async fn native_microphone_bridge_fixture() {
     .unwrap();
     assert_eq!(runtime.frames.lock().unwrap().len(), 8);
     assert_eq!(runtime.audio_stop_count.load(Ordering::Acquire), 2);
-    assert_eq!(runtime.audio_cancel_count.load(Ordering::Acquire), 2);
+    assert_eq!(runtime.audio_cancel_count.load(Ordering::Acquire), 3);
     std::fs::write(
         path.with_extension("stats"),
-        b"8 frames, 2 explicit stops, 2 active-unbind cancels, 0 connections",
+        b"8 frames, 2 explicit stops, 3 cancels (including live reconnect), 0 connections",
     )
     .unwrap();
     let _ = std::fs::remove_dir_all(dir);

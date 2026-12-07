@@ -5,6 +5,7 @@ use std::{
     sync::OnceLock,
 };
 fn actors() -> &'static NativeImeActors {
+    crate::filesystem::install();
     static ACTORS: OnceLock<NativeImeActors> = OnceLock::new();
     ACTORS.get_or_init(|| NativeImeActors::new(16).expect("fixed bounded registry"))
 }
@@ -73,6 +74,9 @@ pub unsafe extern "C" fn openless_ime_actor_live_call(
     handle: *const c_char,
     payload: *const c_char,
 ) -> *mut c_char {
+    // Standalone IME entry can precede backend init and must install its own
+    // real host filesystem, including in production (non-test) cdylibs.
+    crate::filesystem::install();
     if operation.is_null() || handle.is_null() || payload.is_null() {
         return output("{\"ok\":false,\"error\":\"invalid_string\"}".into());
     }

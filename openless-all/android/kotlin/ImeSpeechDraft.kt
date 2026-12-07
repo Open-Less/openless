@@ -19,7 +19,8 @@ class ImeSpeechDraft(
     private val invoke:(String,String)->String,
     private val render:(ImeSpeechFrame)->Unit,
     private val failed:()->Unit = {},
-    private val ready:()->Unit = {}
+    private val ready:()->Unit = {},
+    private val allowed:()->Boolean = { true }
 ):AutoCloseable {
     private val closed=AtomicBoolean(false)
     private val finishing=AtomicBoolean(false)
@@ -45,6 +46,7 @@ class ImeSpeechDraft(
         },40,40,TimeUnit.MILLISECONDS)
     }
     private fun outer(op:String,args:JSONObject):JSONObject {
+        check(!closed.get() && allowed()) { "speech permission revoked" }
         val reply=JSONObject(invoke(op,args.toString()));check(reply.optBoolean("ok"));return reply.getJSONObject("value").also { check(it.optBoolean("ok")) }
     }
     private fun call(op:String,args:JSONObject=JSONObject()):JSONObject = JSONObject(liveCall(op,handle,args.toString())).also{check(it.optBoolean("ok"))}
@@ -65,9 +67,9 @@ class ImeSpeechDraft(
     }
     fun finishWords(){if(!closed.get())worker.execute{runCatching{paint(call("speech_nbest_finish"))}}}
     fun finalText(text:String?,words:org.json.JSONArray?=null) {
-        if(closed.get() || !finishing.compareAndSet(false,true))return
+        if(closed.get() || !allowed() || !finishing.compareAndSet(false,true))return
         worker.execute {
-            if(closed.get())return@execute
+            if(closed.get() || !allowed())return@execute
             try {
                 val final=call("speech_final",JSONObject().put("text",text?.takeIf { it.length<=4096 }?:JSONObject.NULL).put("words",words?:JSONObject.NULL))
                 paint(final)

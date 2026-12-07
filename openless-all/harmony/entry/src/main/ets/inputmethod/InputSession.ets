@@ -143,7 +143,8 @@ class InputSession {
     if(!actor||actor.blocked||actor.hasDraft()||!this.actorProConfig().clipboard||!this.livePort?.readNow()||imeStorage.get<boolean>('password')||!imeStorage.get<boolean>('editorVerified'))return;
     pasteboard.getSystemPasteboard().getData().then((data:pasteboard.PasteData)=>{
       if(this.live!==actor||generation!==this.generation||actor.blocked||!this.livePort?.readNow())return;
-      const text=data.getPrimaryText();if(text)actor.showClipboard(text,/sensitive|private|secret|password|credential/i.test(data.getTag()));
+      if(this.privacyRestricted()||/sensitive|private|secret|password|credential/i.test(data.getTag()))return;
+      const text=data.getPrimaryText();if(text)actor.showClipboard(text,false);
     }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
   }
   actorCandidateAction(row:LiveRow,action:string):void{this.live?.candidateAction(row,action);}
@@ -1115,6 +1116,7 @@ class InputSession {
     // Consume before queuing, not after acknowledgement. Unknown is never retryable.
     this.voiceWriteConsumed = true;
     const text = imeStorage.get<string>('voiceText') || '';
+    if(!text||text.length>4096){imeStorage.setOrCreate('voicePhase','idle');return;}
     this.voice.revokeDraft();
     const generation = this.generation;
     const voiceGeneration = this.voiceGeneration;
@@ -1131,6 +1133,8 @@ class InputSession {
         // bounded; its late completion cannot reopen this consumed delivery.
         const sent=Promise.resolve().then(()=>{
           if(!this.voiceAllowed()||voiceGeneration!==this.voiceGeneration)return false;
+          const current=port.readNow();
+          if(!current||current.state.document!==before.state.document||current.state.selection.start!==before.state.selection.start||current.state.selection.end!==before.state.selection.end)return false;
           return client.insertText(text);
         });
         await Promise.race([sent.catch(()=>false),new Promise<boolean>((resolve)=>{timer=setTimeout(()=>resolve(false),800);})]);
@@ -1143,7 +1147,7 @@ class InputSession {
       } finally {
         clearTimeout(timer);
         if (generation === this.generation && voiceGeneration === this.voiceGeneration) {
-          if(!ok){this.liveQuarantined=true;imeStorage.setOrCreate('actorBlocked',true);}
+          if(!ok){this.liveQuarantined=true;this.queueEpoch++;imeStorage.setOrCreate('actorBlocked',true);imeStorage.setOrCreate('status','语音写入结果未知，请检查文本并重新聚焦；不会再次提交');}
           imeStorage.setOrCreate('voicePhase', ok ? 'idle' : 'outcome_unknown');
           imeStorage.setOrCreate('voiceText', '');this.voice.cancel().catch(()=>{});
         }

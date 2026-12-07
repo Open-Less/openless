@@ -230,8 +230,18 @@ class ImeLiveInputConnectionTest {
                 override fun draw(canvas:android.graphics.Canvas,text:CharSequence,start:Int,end:Int,x:Float,top:Int,y:Int,bottom:Int,paint:android.graphics.Paint){}
             })){
                 val rich=android.text.SpannableString("@Alice 对象").apply{setSpan(span,0,6,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)}
-                val connection=object:InputConnectionWrapper(actual,false){override fun getExtractedText(request:ExtractedTextRequest?,flags:Int):ExtractedText? = super.getExtractedText(request,flags)?.apply{text=rich}}
-                assertNull(AndroidImeLivePort(connection,"10",{true},{true}).readNow())
+                var exposed:CharSequence=android.text.SpannableString("@Alice 对象")
+                val connection=object:InputConnectionWrapper(actual,false){
+                    override fun getExtractedText(request:ExtractedTextRequest?,flags:Int):ExtractedText? = super.getExtractedText(request,flags)?.apply{text=exposed}
+                    override fun commitText(text:CharSequence?,newCursorPosition:Int):Boolean{writes++;return super.commitText(text,newCursorPosition)}
+                }
+                val port=AndroidImeLivePort(connection,"10",{true},{true})
+                val plain=requireNotNull(port.readNow())
+                exposed=rich
+                assertNull(port.readNow())
+                var claims=0
+                assertEquals("not_applied",done(port.execute(grant(plain,"AI rewrite")){claims++;true}).outcome)
+                assertEquals(0,claims)
             }
             assertEquals(0,writes);assertEquals("@Alice 对象",edit.text.toString())
         }finally{activity.pause().stop().destroy()}

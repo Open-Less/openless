@@ -59,15 +59,24 @@ with tempfile.TemporaryDirectory(prefix="openless-native-mic-") as temp:
                 return dict(action=name, epoch=epoch, **values)
             call(action("connect"))
             call(action("heartbeat"))
-            call(action("start"))
+            first = call(action("start"))
             assert call(action("pcm", pcm="AQACAA=="))["sequence"] == 0
             assert call(action("pcm", pcm="AwAEAA=="))["sequence"] == 1
             if not qr:
                 call(action("stop"))
+            else:
+                old_epoch = epoch
+                epoch = call(action("disconnect"))["epoch"]
+                assert epoch != old_epoch
+                call(action("connect"))
+                assert not call({"action": "status"})["recording"]
+                assert not invoke(dict(action="pcm", epoch=old_epoch, pcm="AQACAA=="))["ok"]
+                second = call(action("start"))
+                assert second["session_id"] != first["session_id"]
             call(action("unbind"))
             assert not invoke(action("pcm", pcm="AQACAA=="))["ok"]
             assert call({"action": "status"})["state"] == "UNBOUND"
-            print("real C ABI:", "QR pin + active unbind" if qr else "manual PAKE + explicit stop", "passed", flush=True)
+            print("real C ABI:", "QR pin + live reconnect cancels (new UUID) + active unbind" if qr else "manual PAKE + explicit stop", "passed", flush=True)
         pairing.with_suffix(".done").touch()
         assert process.wait(timeout=15) == 0
         print(pairing.with_suffix(".stats").read_text())

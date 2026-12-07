@@ -14,7 +14,7 @@ test('AI provider is native-only on Harmony and requires Core-issued claim, not 
 test('Harmony fail-closes BASIC/unknown security mode and revokes experimental owner on change',()=>{
   const session=read('openless-all/harmony/entry/src/main/ets/inputmethod/InputSession.ets');
   assert.match(session,/getSecurityMode\(\)!==inputMethodEngine.SecurityMode.FULL/);
-  assert.match(session,/privacyRestricted\(\)\)this.stopLive\(\)/);
+  assert.match(session,/privacyRestricted\(\)\)\{this.stopLive\(\);this.cancelVoice\(\);\}/);
   const ability=read('openless-all/harmony/entry/src/main/ets/inputmethod/OpenLessInputMethod.ets');
   assert.match(ability,/on\('securityModeChange'/);assert.match(ability,/off\('securityModeChange'/);
 });

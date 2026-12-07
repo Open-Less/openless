@@ -21,6 +21,9 @@ class ImePrivacyBypassTest {
     @Test fun oldListenerRejectsPrivateUnknownSensitiveSourcesWithActorOnAndOff() {
         val service=Robolectric.buildService(OpenLessImeService::class.java).get()
         val editorField=InputMethodService::class.java.getDeclaredField("mInputEditorInfo").apply{isAccessible=true}
+        for(name in listOf("mIsInputViewShown","mDecorViewVisible"))InputMethodService::class.java.getDeclaredField(name).apply{isAccessible=true}.setBoolean(service,true)
+        InputMethodService::class.java.getDeclaredField("mStartedInputConnection").apply{isAccessible=true}.set(service,android.view.inputmethod.BaseInputConnection(android.view.View(service),true))
+        assertTrue(service.isInputViewShown);assertNotNull(service.currentInputConnection)
         val listener=OpenLessImeService::class.java.getDeclaredField("clipboardHistoryListener").apply{isAccessible=true}.get(service) as ClipboardManager.OnPrimaryClipChangedListener
         val manager=service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val prefs=service.getSharedPreferences("openless_ime_ui",0)
@@ -41,6 +44,12 @@ class ImePrivacyBypassTest {
             manager.setPrimaryClip(sensitive);listener.onPrimaryClipChanged()
             assertEquals(before,OpenLessClipboardHistory.load(service))
         }
+        manager.setPrimaryClip(ClipData.newPlainText("actor","actor-must-not-auto-read"));listener.onPrimaryClipChanged()
+        assertEquals(before,OpenLessClipboardHistory.load(service))
+        prefs.edit().putBoolean("ime_actor_enabled",false).commit()
+        manager.setPrimaryClip(ClipData.newPlainText("normal","permitted-public-copy"));listener.onPrimaryClipChanged()
+        assertTrue(OpenLessClipboardHistory.load(service).any{it.text=="permitted-public-copy"})
+        OpenLessClipboardHistory.clearNonFavorites(service)
         prefs.edit().clear().commit()
     }
 }

@@ -92,6 +92,17 @@ function host(
     console,
     LocalStorage: Storage,
     VoiceClient: Voice,
+    // Dedicated speech delivery requires independent complete-document readback.
+    // This OS fixture exposes the host-applied document, not insertText's receipt.
+    HarmonyImeLivePort: class {
+      constructor(client, editor, alive, normal) { this.alive = alive; this.normal = normal; }
+      readNow() {
+        if (!this.alive() || !this.normal()) return undefined;
+        const document = inserted.join('');
+        const caret = Array.from(document).length;
+        return { state: { document, selection: { start: caret, end: caret } } };
+      }
+    },
     ClipboardHistory: clipboardExports.ClipboardHistory,
     pasteboard: {
       getSystemPasteboard: () => board,
@@ -121,6 +132,8 @@ function host(
     initializeRime: async () => {},
     testRime: async () => {},
     inputMethodEngine: {
+      SecurityMode: { FULL: 1 },
+      getInputMethodAbility: () => ({ getSecurityMode: () => 1 }),
       ENTER_KEY_TYPE_UNSPECIFIED: 0,
       ENTER_KEY_TYPE_SEND: 1,
       ENTER_KEY_TYPE_SEARCH: 2,

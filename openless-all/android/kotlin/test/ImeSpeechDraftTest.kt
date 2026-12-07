@@ -18,6 +18,7 @@ class ImeSpeechDraftTest {
         @Volatile var handle=""
         val ready=CountDownLatch(1)
         val requests=AtomicInteger()
+        val allowed=java.util.concurrent.atomic.AtomicBoolean(true)
         val frames=LinkedBlockingQueue<ImeSpeechFrame>()
         fun call(op:String,p:JSONObject=JSONObject()):JSONObject=JSONObject(OpenLessNative.nativeImeActorLiveCall(op,handle,p.toString()))
         val model=ImeSpeechDraft(11,OpenLessNative::nativeImeActorLiveCall,{op,payload->
@@ -32,7 +33,7 @@ class ImeSpeechDraftTest {
                 else->error(op)
             }
             JSONObject().put("ok",true).put("value",v).toString()
-        },{frames.offer(it)})
+        },{frames.offer(it)},allowed={allowed.get()})
         init {check(ready.await(10,TimeUnit.SECONDS))}
         fun await(predicate:(ImeSpeechFrame)->Boolean):ImeSpeechFrame {
             val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(12)
@@ -40,6 +41,16 @@ class ImeSpeechDraftTest {
             error("speech render timeout")
         }
         override fun close(){gate?.countDown();model.close()}
+    }
+    @Test fun privateFieldChangeRevokesFinalProviderAdmission(){
+        Fixture().use {f->
+            f.call("speech_partial",JSONObject().put("text","私密草稿"));f.await{it.target=="私密草稿"}
+            f.allowed.set(false)
+            f.model.finalText("不得上传")
+            assertEquals(0,f.requests.get())
+            assertFalse(f.call("speech_claim").getBoolean("ok"))
+            f.model.close()
+        }
     }
     @Test fun realJniPartialsRewritesAndSingleFinalPolish(){
         Fixture().use {f->

@@ -277,12 +277,14 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 }
                 paintSpeechPreview()
             }}, {handler.post { if(speechDraft===owner){
+                if(isSensitiveField(currentInputEditorInfo)){cancelImeSession();return@post}
                 if(imeSessionId==null && speechFrame==null){cancelImeSession();setState("error","实时草稿需独立 ASR 渠道，请检查设置")}
                 else updateStatus("语音草稿保留，润色不可用")
             } }}, {handler.post {if(speechDraft===owner && sessionEpoch==epoch){
+                if(isSensitiveField(currentInputEditorInfo)||currentInputConnection!==connection){cancelImeSession();return@post}
                 speechNativeAllowed=speechNativeAllowed && p.bindCore(owner::lease)
                 start()
-            }}})
+            }}}, allowed={sessionEpoch==epoch && currentInputConnection===connection && !isSensitiveField(currentInputEditorInfo)})
         speechDraft=owner
         return true
     }
@@ -402,6 +404,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun stopImeSession() {
+        if(isSensitiveField(currentInputEditorInfo)){cancelImeSession();return}
         imeStopRequested = true
         imeCaptureEnded = true
         if (imeSessionId == null) pendingImeStop = true
@@ -480,7 +483,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 } else commitImeText(event.optString("text"))
             }
             "error" -> {
-                speechDraft?.finalText(null)
+                if(isSensitiveField(currentInputEditorInfo))closeSpeechDraft() else speechDraft?.finalText(null)
                 typingVoiceOwner = null
                 imeFrameGate.finish(activeImeOwner)
                 activeImeOwner = null
@@ -959,11 +962,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private val clipboardHistoryListener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
         // Do not even read clipboard payloads in private/unknown fields, or while
         // the experimental owner is enabled (including its quarantined state).
-        if (isSensitiveField(currentInputEditorInfo) || liveIme != null || liveQuarantined ||
+        if (!isInputViewShown || currentInputConnection == null || isSensitiveField(currentInputEditorInfo) || liveIme != null || liveQuarantined ||
             getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getBoolean("ime_actor_enabled", false)) return@OnPrimaryClipChangedListener
         if (clipboardSourceSensitive()) return@OnPrimaryClipChangedListener
-        val text = clipboardManager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
-            ?.text?.toString()
+        val clip=clipboardManager.primaryClip ?: return@OnPrimaryClipChangedListener
+        if(android.os.Build.VERSION.SDK_INT>=24&&clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE",false)==true)return@OnPrimaryClipChangedListener
+        val text = clip.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
         if (!text.isNullOrBlank()) {
             OpenLessClipboardHistory.recordCopy(this, text)
             offerClipboardQuickChip(text)

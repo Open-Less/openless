@@ -47,7 +47,8 @@ class AndroidImeLivePort(private val connection: InputConnection, private val ed
         if (chars !is android.text.Spanned) return null
         if (chars.getSpans(0,chars.length,Any::class.java).any {
             chars.getSpanFlags(it) and android.text.Spanned.SPAN_COMPOSING != 0 ||
-                (it !== android.text.Selection.SELECTION_START && it !== android.text.Selection.SELECTION_END)
+                (it !== android.text.Selection.SELECTION_START && it !== android.text.Selection.SELECTION_END &&
+                    it.javaClass != android.text.method.SingleLineTransformationMethod::class.java)
         }) return null
         if (BaseInputConnection.getComposingSpanStart(SpannableString(chars)) >= 0) return null
         val stamp = "$a:$b:$text"

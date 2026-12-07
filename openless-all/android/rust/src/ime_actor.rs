@@ -7,6 +7,7 @@ use jni::{
 use openless_core::ime_actor_registry::NativeImeActors;
 use std::sync::OnceLock;
 fn actors() -> &'static NativeImeActors {
+    crate::filesystem::install();
     static ACTORS: OnceLock<NativeImeActors> = OnceLock::new();
     ACTORS.get_or_init(|| NativeImeActors::new(16).expect("fixed bounded registry"))
 }
@@ -78,6 +79,9 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeImeActorLiveCa
     handle: JString,
     payload: JString,
 ) -> jstring {
+    // The IME actor may start before the general backend. Install the real host
+    // filesystem here too; never rely on dev-dependency feature unification.
+    crate::filesystem::install();
     let (Some(operation), Some(handle), Some(payload)) = (
         input(&mut env, &operation),
         input(&mut env, &handle),
