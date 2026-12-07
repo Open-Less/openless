@@ -288,6 +288,7 @@ impl Default for DictationContext {
             Vec::new(),
             Vec::new(),
             &DictationStartOptions::default(),
+            &PlatformProfile::portable(),
         )
     }
 }
@@ -310,6 +311,7 @@ impl DictationContext {
         hotwords: Vec<String>,
         recent_history: Vec<DictationSession>,
         options: &DictationStartOptions,
+        profile: &PlatformProfile,
     ) -> Self {
         Self::capture_with_policy(
             preferences,
@@ -318,10 +320,7 @@ impl DictationContext {
             hotwords,
             recent_history,
             options,
-            DictationCapturePolicy::without_inserter(
-                &PlatformProfile::current_host_transitional(),
-                preferences,
-            ),
+            DictationCapturePolicy::without_inserter(profile, preferences),
         )
     }
 
@@ -980,6 +979,7 @@ fn non_blank_owned(value: String) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
     use crate::style_packs::builtin_style_pack_for_mode;
 
@@ -1119,6 +1119,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 &DictationStartOptions::default(),
+                &crate::PlatformProfile::portable(),
             );
             assert_eq!(context.recording.transcribe_after_stop, buffered);
         }
@@ -1146,6 +1147,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 &DictationStartOptions::default(),
+                &crate::PlatformProfile::portable(),
             );
             assert_eq!(context.pipeline_mode, pipeline_mode);
             assert!(!context.insertion.composition_input);
@@ -1188,6 +1190,7 @@ mod tests {
                 style_pack_id: None,
                 ..DictationStartOptions::default()
             },
+            &crate::PlatformProfile::portable(),
         );
 
         preferences.microphone_device_name = "changed".to_string();
@@ -1261,6 +1264,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 &DictationStartOptions::default(),
+                &crate::PlatformProfile::portable(),
             );
             (
                 context.recording.archive_successful_recording,
@@ -1298,6 +1302,7 @@ mod tests {
                 output_target: DictationOutputTarget::QuickNote,
                 ..DictationStartOptions::default()
             },
+            &crate::PlatformProfile::portable(),
         );
         assert!(context.recording.archive_processed);
         assert!(!context.recording.archive_raw);
@@ -1322,6 +1327,7 @@ mod tests {
                 output_target: DictationOutputTarget::QuickNote,
                 ..DictationStartOptions::default()
             },
+            &crate::PlatformProfile::portable(),
         );
 
         assert_eq!(context.output_target, DictationOutputTarget::QuickNote);
@@ -1349,6 +1355,7 @@ mod tests {
                 output_target: DictationOutputTarget::Undecided,
                 ..DictationStartOptions::default()
             },
+            &crate::PlatformProfile::portable(),
         );
         let quick_note = context.with_output_target(DictationOutputTarget::QuickNote);
         let ordinary = context.with_output_target(DictationOutputTarget::ForegroundApp);

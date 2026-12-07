@@ -1,6 +1,6 @@
 //! Framework-independent user preferences persistence.
 
-use std::fs::{self, OpenOptions};
+use crate::fs_ops::{self as fs, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -324,8 +324,8 @@ impl Drop for PreferencesAccess<'_> {
 
 impl PreferencesStore {
     /// Opens a preferences document at a host-selected path.
-    pub fn open(path: impl Into<PathBuf>) -> Result<Self, BackendError> {
-        Self::open_with_profile(path, &PlatformProfile::current_host_transitional())
+    pub fn open(path: impl Into<PathBuf>, profile: &PlatformProfile) -> Result<Self, BackendError> {
+        Self::open_with_profile(path, profile)
     }
 
     pub fn open_with_profile_defaults(
@@ -362,8 +362,8 @@ impl PreferencesStore {
 
     /// Creates an in-memory fallback. Mutating calls deliberately fail instead
     /// of writing to an implicit temporary or platform directory.
-    pub fn in_memory() -> Self {
-        Self::in_memory_with_profile(&PlatformProfile::current_host_transitional())
+    pub fn in_memory(profile: &PlatformProfile) -> Self {
+        Self::in_memory_with_profile(profile)
     }
 
     pub fn in_memory_with_profile(profile: &PlatformProfile) -> Self {
@@ -372,8 +372,8 @@ impl PreferencesStore {
 
     /// Creates a default-valued fallback at a path selected by the host.
     /// An empty path retains the memory-only, fail-on-write behavior.
-    pub fn fallback(path: impl Into<PathBuf>) -> Self {
-        Self::fallback_with_profile(path, &PlatformProfile::current_host_transitional())
+    pub fn fallback(path: impl Into<PathBuf>, profile: &PlatformProfile) -> Self {
+        Self::fallback_with_profile(path, profile)
     }
 
     pub fn fallback_with_profile(path: impl Into<PathBuf>, profile: &PlatformProfile) -> Self {
@@ -627,6 +627,7 @@ impl PreferencesStore {
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
     use crate::shared_types::{builtin_style_pack_id, PolishMode};
 
@@ -697,7 +698,8 @@ mod tests {
     #[test]
     fn store_preserves_style_fields_during_settings_updates() {
         let (directory, path) = temporary_preferences_path();
-        let store = PreferencesStore::open(&path).expect("open preferences");
+        let store = PreferencesStore::open(&path, &crate::PlatformProfile::portable())
+            .expect("open preferences");
         store
             .set(UserPreferences {
                 default_mode: PolishMode::Light,
@@ -834,7 +836,7 @@ mod tests {
 
     #[test]
     fn in_memory_store_refuses_implicit_persistence() {
-        let store = PreferencesStore::in_memory();
+        let store = PreferencesStore::in_memory(&crate::PlatformProfile::portable());
         let error = store.set(UserPreferences::default()).unwrap_err();
         assert_eq!(error.code, BackendErrorCode::Persistence);
     }
@@ -848,7 +850,11 @@ mod sync_origin_tests {
     fn stale_preference_documents_cannot_reroute_a_saved_sync_token() {
         let dir =
             std::env::temp_dir().join(format!("openless-sync-origin-{}", uuid::Uuid::new_v4()));
-        let store = PreferencesStore::open(dir.join("preferences.json")).unwrap();
+        let store = PreferencesStore::open(
+            dir.join("preferences.json"),
+            &crate::PlatformProfile::portable(),
+        )
+        .unwrap();
         let stale = store.get();
         store
             .update(|prefs| prefs.sync_custom_server_origin = Some("https://sync.example".into()))
@@ -865,6 +871,6 @@ mod sync_origin_tests {
             store.get().sync_custom_server_origin.as_deref(),
             Some("https://sync.example")
         );
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 }

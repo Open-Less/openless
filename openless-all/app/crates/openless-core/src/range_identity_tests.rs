@@ -229,7 +229,7 @@ mod range_identity_regressions {
             },
             |edit| sink.publish(edit),
         ));
-        let saved = std::fs::read_to_string(path).unwrap();
+        let saved = crate::fs_ops::read_to_string(path).unwrap();
         assert!(
             !saved.contains(original),
             "only expression counts may persist"

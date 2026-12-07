@@ -1,3 +1,6 @@
+#[path = "../../../app/hosts/profiles/mod.rs"]
+mod host_profiles;
+use host_profiles::HostProfileFactories as _;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -18,6 +21,9 @@ use crate::{
     Fcitx5TextInserter, LinuxCapabilitySnapshot, LinuxCpalRecorder, LinuxCredentialStore,
     LinuxHostActions, LinuxPlatformApi, LinuxSelectionRuntime, LinuxSettingsRuntime,
 };
+
+#[path = "../../../app/hosts/filesystem.rs"]
+mod filesystem;
 
 /// Keep Linux preference, shortcut, ASR and activity rules independent of the
 /// build target and of temporary desktop/Fcitx5 availability. Only capabilities
@@ -104,6 +110,7 @@ impl LinuxBackendBuilder {
     ) -> Result<Self, BackendError> {
         let task_spawner: Arc<dyn openless_core::TaskSpawner> =
             Arc::new(LinuxTaskSpawner::capture_current()?);
+        filesystem::install();
         config.platform_profile.capabilities.supports_local_asr = crate::local_asr::AVAILABLE;
         config.platform_profile.capabilities.supports_local_qwen3_mlx = false;
         let usage_recorder = match openless_core::usage_ledger::UsageLedger::open(
@@ -288,6 +295,7 @@ impl LinuxBackendBuilder {
     }
 
     pub fn build(self) -> Result<LinuxBackendRuntime, BackendError> {
+        filesystem::install();
         let task_spawner = match self.task_spawner {
             Some(spawner) => spawner,
             None => Arc::new(LinuxTaskSpawner::capture_current()?),
@@ -491,8 +499,8 @@ mod tests {
                     let expected = baseline.shortcut_rules.as_ref();
                     assert_eq!(rules.cmd_maps_to_ctrl(), expected.cmd_maps_to_ctrl());
                     assert_eq!(
-                        rules.supports_mac_dictation_key(),
-                        expected.supports_mac_dictation_key()
+                        rules.supports_trigger("MacDictationKey"),
+                        expected.supports_trigger("MacDictationKey")
                     );
                     assert_eq!(
                         rules.rejects_single_modifier_skip_auto_style(),

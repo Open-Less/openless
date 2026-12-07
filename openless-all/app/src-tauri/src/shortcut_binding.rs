@@ -7,13 +7,17 @@ use crate::types::HotkeyTrigger;
 use crate::types::ShortcutBinding;
 
 pub use openless_core::{
-    binding_requires_mouse_hook, binding_requires_side_aware_hook, bindings_overlap,
-    is_side_specific_modifier_tag, legacy_modifier_trigger, normalize_side_modifier_tag,
-    reject_side_specific_non_dictation, ShortcutBindingError, SIDE_SPECIFIC_NON_DICTATION_MSG,
+    binding_requires_mouse_hook, binding_requires_side_aware_hook, is_side_specific_modifier_tag,
+    legacy_modifier_trigger, normalize_side_modifier_tag, reject_side_specific_non_dictation,
+    ShortcutBindingError, SIDE_SPECIFIC_NON_DICTATION_MSG,
 };
 
+pub fn bindings_overlap(left: &ShortcutBinding, right: &ShortcutBinding) -> bool {
+    openless_core::bindings_overlap(left, right, &crate::build_identity::platform_profile())
+}
+
 pub fn validate_binding(binding: &ShortcutBinding) -> Result<(), ShortcutBindingError> {
-    openless_core::validate_shortcut_binding(binding)?;
+    openless_core::validate_shortcut_binding(binding, &crate::build_identity::platform_profile())?;
     if binding_requires_mouse_hook(binding) {
         return if cfg!(target_os = "windows") {
             Ok(())

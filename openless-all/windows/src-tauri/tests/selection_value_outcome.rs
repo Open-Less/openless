@@ -1,4 +1,7 @@
 #![allow(dead_code)]
+#[path = "../../../app/hosts/profiles/mod.rs"]
+mod host_profiles;
+use host_profiles::HostProfileFactories as _;
 mod types {
     pub use openless_core::shared_types::InsertStatus;
 }
@@ -320,7 +323,9 @@ async fn fixture_for(
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: directory.path().to_path_buf(),
-            ..BackendConfig::default()
+            ..BackendConfig::for_profile(
+                openless_core::PlatformProfile::windows().with_capabilities(Default::default()),
+            )
         },
         dependencies,
     )

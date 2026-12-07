@@ -205,8 +205,9 @@ mod tests {
     }
 
     #[test]
-    fn each_action_hotkey_collides_with_less_computer() {
-        let lc = key("LeftControl");
+    fn retired_less_computer_only_reserves_keys_on_supported_hosts() {
+        let lc = key("F8");
+        let reserves = crate::build_identity::platform_profile().shortcut_rules.supports_less_computer_hotkeys();
         let mut prefs = UserPreferences {
             dictation_hotkey: key("A"),
             translation_hotkey: key("B"),
@@ -214,33 +215,49 @@ mod tests {
             switch_style_hotkey: Some(key("D")),
             open_app_hotkey: Some(key("E")),
             coding_agent_voice_hotkey: Some(lc.clone()),
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
         // Baseline: all distinct → passes.
-        assert!(reject_hotkey_collisions(&prefs).is_ok());
+        assert!(
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_ok()
+        );
 
         prefs.dictation_hotkey = lc.clone();
-        assert!(reject_hotkey_collisions(&prefs).is_err());
+        assert!(
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err() == reserves
+        );
         prefs.dictation_hotkey = key("A");
 
         prefs.translation_hotkey = lc.clone();
-        assert!(reject_hotkey_collisions(&prefs).is_err());
+        assert!(
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err() == reserves
+        );
         prefs.translation_hotkey = key("B");
 
         prefs.qa_hotkey = Some(lc.clone());
-        assert!(reject_hotkey_collisions(&prefs).is_err());
+        assert!(
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err() == reserves
+        );
         prefs.qa_hotkey = Some(key("C"));
 
         prefs.switch_style_hotkey = Some(lc.clone());
-        assert!(reject_hotkey_collisions(&prefs).is_err());
+        assert!(
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err() == reserves
+        );
         prefs.switch_style_hotkey = Some(key("D"));
 
         prefs.open_app_hotkey = Some(lc.clone());
-        assert!(reject_hotkey_collisions(&prefs).is_err());
+        assert!(
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err() == reserves
+        );
         prefs.open_app_hotkey = Some(key("E"));
 
         // After resetting, all distinct again → passes.
-        assert!(reject_hotkey_collisions(&prefs).is_ok());
+        assert!(
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_ok()
+        );
     }
 
     fn style_hotkey(pack_id: &str, primary: &str) -> StylePackHotkey {
@@ -257,7 +274,9 @@ mod tests {
     fn style_pack_hotkeys_reject_duplicates_and_overlaps() {
         let prefs = UserPreferences {
             dictation_hotkey: key("A"),
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
         // Baseline: two different packs, different keys → passes.
         assert!(reject_style_pack_hotkey_conflicts(
@@ -266,6 +285,7 @@ mod tests {
                 style_hotkey("imported.x", "2")
             ],
             &prefs,
+            &crate::build_identity::platform_profile()
         )
         .is_ok());
         // Same pack bound twice → rejected.
@@ -275,6 +295,7 @@ mod tests {
                 style_hotkey("builtin.raw", "2")
             ],
             &prefs,
+            &crate::build_identity::platform_profile()
         )
         .is_err());
         // Two entries bound to the same key → rejected.
@@ -284,16 +305,27 @@ mod tests {
                 style_hotkey("imported.x", "1")
             ],
             &prefs,
+            &crate::build_identity::platform_profile()
         )
         .is_err());
         // Empty pack_id → rejected.
-        assert!(reject_style_pack_hotkey_conflicts(&[style_hotkey("", "1")], &prefs).is_err());
+        assert!(reject_style_pack_hotkey_conflicts(
+            &[style_hotkey("", "1")],
+            &prefs,
+            &crate::build_identity::platform_profile()
+        )
+        .is_err());
         // Overlaps the dictation key → rejected.
         let clash = StylePackHotkey {
             pack_id: "builtin.raw".into(),
             binding: key("A"),
         };
-        assert!(reject_style_pack_hotkey_conflicts(&[clash], &prefs).is_err());
+        assert!(reject_style_pack_hotkey_conflicts(
+            &[clash],
+            &prefs,
+            &crate::build_identity::platform_profile()
+        )
+        .is_err());
     }
 
     #[test]
@@ -311,36 +343,55 @@ mod tests {
                 pack_id: "builtin.raw".into(),
                 binding: style_binding.clone(),
             }],
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
-        assert!(reject_hotkey_collisions(&prefs).is_ok());
+        assert!(
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_ok()
+        );
 
         prefs.dictation_hotkey = style_binding.clone();
-        assert!(reject_hotkey_collisions(&prefs).is_err());
+        assert!(
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err()
+        );
         prefs.dictation_hotkey = key("A");
 
         prefs.translation_hotkey = style_binding.clone();
-        assert!(reject_hotkey_collisions(&prefs).is_err());
+        assert!(
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err()
+        );
         prefs.translation_hotkey = key("B");
 
         prefs.qa_hotkey = Some(style_binding.clone());
-        assert!(reject_hotkey_collisions(&prefs).is_err());
+        assert!(
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err()
+        );
         prefs.qa_hotkey = Some(key("C"));
 
         prefs.switch_style_hotkey = Some(style_binding.clone());
-        assert!(reject_hotkey_collisions(&prefs).is_err());
+        assert!(
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err()
+        );
         prefs.switch_style_hotkey = Some(key("D"));
 
         prefs.open_app_hotkey = Some(style_binding.clone());
-        assert!(reject_hotkey_collisions(&prefs).is_err());
+        assert!(
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err()
+        );
         prefs.open_app_hotkey = Some(key("E"));
 
         prefs.coding_agent_voice_hotkey = Some(style_binding.clone());
-        assert!(reject_hotkey_collisions(&prefs).is_err());
+        assert!(
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err()
+                == crate::build_identity::platform_profile().shortcut_rules.supports_less_computer_hotkeys()
+        );
         prefs.coding_agent_voice_hotkey = Some(key("F"));
 
         prefs.selection_polish_hotkey = Some(style_binding);
-        assert!(reject_hotkey_collisions(&prefs).is_err());
+        assert!(
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err()
+        );
     }
 
     #[test]
@@ -349,9 +400,13 @@ mod tests {
         let prefs = UserPreferences {
             dictation_hotkey: binding.clone(),
             selection_polish_hotkey: Some(binding),
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
-        assert!(reject_hotkey_collisions(&prefs).is_err());
+        assert!(
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err()
+        );
     }
 
     #[test]
@@ -365,17 +420,24 @@ mod tests {
                 primary: "D".into(),
                 modifiers: vec!["cmd".into()],
             }),
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
 
         {
-            assert!(reject_hotkey_collisions(&prefs).is_err());
+            assert!(
+                reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile())
+                    .is_err()
+            );
         }
         prefs.qa_hotkey = Some(ShortcutBinding {
             primary: "D".into(),
             modifiers: vec!["cmd".into(), "shift".into()],
         });
-        assert!(reject_hotkey_collisions(&prefs).is_ok());
+        assert!(
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_ok()
+        );
     }
 
     #[test]
@@ -385,9 +447,15 @@ mod tests {
                 primary: "D".into(),
                 modifiers: vec!["cmd-left".into()],
             }),
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
-        assert!(reject_non_dictation_side_specific_shortcuts(&prefs).is_err());
+        assert!(reject_non_dictation_side_specific_shortcuts(
+            &prefs,
+            &crate::build_identity::platform_profile()
+        )
+        .is_err());
     }
 
     #[test]
@@ -397,9 +465,15 @@ mod tests {
                 primary: "D".into(),
                 modifiers: vec!["cmd-right".into()],
             }),
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
-        assert!(reject_non_dictation_side_specific_shortcuts(&prefs).is_err());
+        assert!(reject_non_dictation_side_specific_shortcuts(
+            &prefs,
+            &crate::build_identity::platform_profile()
+        )
+        .is_err());
     }
 
     #[test]
@@ -409,8 +483,14 @@ mod tests {
                 primary: "D".into(),
                 modifiers: vec!["cmd-left".into()],
             },
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
-        assert!(reject_non_dictation_side_specific_shortcuts(&prefs).is_ok());
+        assert!(reject_non_dictation_side_specific_shortcuts(
+            &prefs,
+            &crate::build_identity::platform_profile()
+        )
+        .is_ok());
     }
 }

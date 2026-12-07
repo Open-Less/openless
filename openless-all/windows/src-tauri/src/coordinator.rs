@@ -718,7 +718,9 @@ impl Coordinator {
         );
 
         let app = crate::core_adapters::app_handle_slot();
-        let hotkey_status = Arc::new(Mutex::new(HotkeyStatus::default()));
+        let hotkey_status = Arc::new(Mutex::new(HotkeyStatus::for_profile(
+            &crate::build_identity::platform_profile(),
+        )));
         let selection_voice_host = Arc::new(Mutex::new(
             selection_voice_session::SelectionVoiceHostState::default(),
         ));
@@ -748,7 +750,10 @@ impl Coordinator {
         qa_context.bind_voice_surface_owner(Arc::new(move |active| {
             voice_surface_host.set_qa_voice_active(active)
         }));
-        let hotkey_runtime_target = (&backend.get_preferences()).into();
+        let hotkey_runtime_target = openless_core::HotkeyRuntimeTarget::from_preferences(
+            &backend.get_preferences(),
+            &crate::build_identity::platform_profile(),
+        );
         let inner = Arc::new(Inner {
             host,
             backend,
@@ -1648,7 +1653,9 @@ mod startup_restore_tests {
         );
         assert_eq!(second, 9);
         let backend = openless_core::OpenLessBackend::blocked_startup(
-            openless_core::BackendConfig::default(),
+            openless_core::BackendConfig::for_profile(
+                crate::build_identity::platform_profile().with_capabilities(Default::default()),
+            ),
             failure.unwrap(),
         );
         assert!(backend.startup_error().is_some());

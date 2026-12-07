@@ -12,6 +12,9 @@ publish = false
 name = "openless_lib"
 crate-type = ["cdylib", "rlib"]
 
+[dev-dependencies]
+openless-core = { path = "../../app/crates/openless-core", features = ["test-filesystem"] }
+
 [dependencies]
 openless-core = { path = "../../app/crates/openless-core" }
 serde = { version = "1", features = ["derive"] }

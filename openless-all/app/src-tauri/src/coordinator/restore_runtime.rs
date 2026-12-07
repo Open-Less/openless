@@ -22,9 +22,9 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
             let inner = weak
                 .upgrade()
                 .ok_or_else(|| failure("restore_host_unavailable"))?;
-            openless_core::reject_hotkey_collisions_with_rules(
+            openless_core::reject_hotkey_collisions(
                 &target,
-                inner.backend.platform_profile().shortcut_rules.as_ref(),
+                &crate::build_identity::platform_profile(),
             )
             .map_err(|_| failure("restore_hotkey_conflict"))?;
             if crate::shortcut_binding::binding_requires_mouse_hook(&target.dictation_hotkey) {
@@ -48,7 +48,13 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
                     )
                     .map_err(|_| failure("restore_windows_keyboard_failed"))?;
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
-                    reconcile_hotkeys(&coord, (&work_target).into())?;
+                    reconcile_hotkeys(
+                        &coord,
+                        openless_core::HotkeyRuntimeTarget::from_preferences(
+                            &work_target,
+                            &crate::build_identity::platform_profile(),
+                        ),
+                    )?;
                     #[cfg(not(any(
                         target_os = "macos",
                         target_os = "windows",
@@ -301,7 +307,9 @@ mod tests {
         let runtime = Arc::new(openless_core::testing::RecordingRemoteInputRuntime::default());
         let service = openless_core::RemoteInputService::new(runtime.clone(), 8443, "en").unwrap();
         let publisher_owner = openless_core::OpenLessBackend::blocked_startup(
-            openless_core::BackendConfig::default(),
+            openless_core::BackendConfig::for_profile(
+                crate::build_identity::platform_profile().with_capabilities(Default::default()),
+            ),
             failure("fixture has no external adapters"),
         );
         service.bind_event_publisher(publisher_owner.event_publisher());

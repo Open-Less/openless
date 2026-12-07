@@ -289,6 +289,7 @@ impl HotkeyInterpreter {
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
 
     #[test]

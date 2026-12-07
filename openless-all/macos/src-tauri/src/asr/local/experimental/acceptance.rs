@@ -96,8 +96,8 @@ fn scoped_retirement(store: &ModelStore, root: &Path) -> Result<()> {
     std::fs::write(old.join("model.safetensors"), b"legacy fixture")?;
     std::fs::write(partial.join("part"), b"interrupted fixture")?;
     std::fs::write(&preserved, b"keep")?;
-    store.retire_macos_local_models(root)?;
-    store.retire_macos_local_models(root)?;
+    store.retire_generic_local_models(root)?;
+    store.retire_generic_local_models(root)?;
     ensure!(
         !old.exists() && !partial.exists() && preserved.is_file(),
         "upgrade cleanup scope violated"
@@ -194,7 +194,9 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
     let backend = openless_core::OpenLessBackend::new(
         openless_core::BackendConfig {
             data_dir: root.join("backend"),
-            ..openless_core::BackendConfig::default()
+            ..openless_core::BackendConfig::for_profile(
+                crate::build_identity::platform_profile().with_capabilities(Default::default()),
+            )
         },
         deps,
     )?;
