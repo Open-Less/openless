@@ -20,7 +20,7 @@ export interface LivePort {
 interface Candidate { id: string; text: string; consume_end?: number; }
 interface RenderSnapshot { revision: string; raw: Candidate; candidates: Candidate[]; preferred: string; }
 interface WireEvent { event: string; scope?: LiveScope; phase?: string; snapshot?: RenderSnapshot;
-  delay_ms?:number; syllables?:string[]; rows?:LiveClip[]; queries?: string[]; preferred?: string; pages?: number; offer?: string; suggestions?: SuggestionLabel[]; ticket?: string; ranked?: Candidate[]; candidates?: Candidate[]; result?: GlideResult; }
+  delay_ms?:number; symbols?:string[]; syllables?:string[]; rows?:LiveClip[]; queries?: string[]; preferred?: string; pages?: number; offer?: string; suggestions?: SuggestionLabel[]; ticket?: string; ranked?: Candidate[]; candidates?: Candidate[]; result?: GlideResult; }
 interface SuggestionLabel { label: string; }
 interface GlideResult { candidates: GlideWord[]; }
 interface GlideWord { word: string; }
@@ -62,6 +62,25 @@ export class ImeLiveController {
   private literalDraft: boolean = false;
   private committedLiteral: boolean = false;
   private undoArmed: boolean = false;
+  private clearFieldWriting:boolean=false;
+  private clearFieldRestoring:boolean=false;
+  private clearDraftCursor:number=-1;
+  private clearDraftLiteral:boolean=false;
+  clearField(restore:boolean=false):void {
+    if(this.blocked)return;const sequence=++this.sequence;this.enqueue(async()=>{
+      this.lastSpaceAt=0;
+      if(!restore)await this.refresh(await this.capture());
+      else await this.call('state',JSON.stringify((await this.capture()).state));
+      const hadDraft=this.raw.length>0;
+      if(hadDraft&&!restore){this.clearDraftCursor=this.draftCursor;this.clearDraftLiteral=this.literalDraft;}
+      const result=await this.command({command:restore?'restore_clear_field':'clear_field'},true,false);
+      if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,[],'清空/恢复凭据不可用');return;}
+      if(restore&&this.raw){this.draftCursor=this.clearDraftCursor;this.literalDraft=this.clearDraftLiteral;await this.query(sequence,false);this.paintStudio();return;}
+      if(hadDraft&&!restore){this.raw='';this.ink=[];this.samples=[];this.literalDraft=false;this.draftCursor=-1;this.rows=[{id:'clear_recall',text:'撤销清空草稿（15秒）',revision:this.revision}];this.render(this.raw,this.rows,'已清除拼音草稿，未修改宿主');this.paintStudio();return;}
+      this.clearFieldWriting=true;this.clearFieldRestoring=restore;
+      try{await this.drain(this.focus);}finally{this.clearFieldWriting=false;this.clearFieldRestoring=false;}
+    });
+  }
   private deleteGestureActive: boolean = false;
   private deleteGestureWriting: boolean = false;
   private deleteGestureEnded: boolean = false;
@@ -143,10 +162,12 @@ export class ImeLiveController {
       await this.refresh(snapshot);await this.command({command:'move_cursor',delta:Math.max(-16,Math.min(16,Math.trunc(delta)))});await this.drain(this.focus);
     });
   }
-  private async punctuationNow(symbol:string):Promise<void>{
+  symbolLayout(channel:string,done:(symbols:string[])=>void):void{this.enqueue(async()=>{await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'symbol_layout',channel},true,false);const layout=result.events.find(e=>e.event==='symbol_layout');if(layout?.symbols)done(layout.symbols);});}
+  symbolInput(channel:string,symbol:string):void{if(this.blocked)return;this.sequence++;this.enqueue(async()=>{await this.punctuationNow(symbol,channel);});}
+  private async punctuationNow(symbol:string,channel?:string):Promise<void>{
     this.lastSpaceAt=0;
     if(this.raw){const row=this.rows[0];if(!row)return;await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:null},true);if(result.events.some(e=>e.event==='rejected'))return;await this.drain(this.focus);if(this.blocked||this.raw)return;}
-    await this.refresh(await this.capture());await this.command({command:'punctuation',symbol,language:this.english?'english':'chinese'});await this.drain(this.focus);
+    await this.refresh(await this.capture());if(channel)await this.command({command:'symbol_input',channel,symbol,language:this.english?'english':'chinese'});else await this.command({command:'punctuation',symbol,language:this.english?'english':'chinese'});await this.drain(this.focus);
   }
   observe(): void {if(this.blocked)return;this.sequence++;this.focus++;
     if(this.handle)this.native('revoke',this.handle,'').catch(()=>{});
@@ -164,7 +185,7 @@ export class ImeLiveController {
     for(const c of event?.result?.candidates||[]){const decoded=this.english?[c.word]:await this.decoder(c.word);for(const text of decoded.filter((text:string)=>this.english||/[\u3400-\u9fff]/.test(text)).slice(0,3)){if(!rows.some(r=>r.text===text))rows.push({id:'glide',text,revision:this.revision});}}
     this.rows=rows.slice(0,16);this.render(this.raw,this.rows,'滑行建议（选择上屏）');
   });}
-  clearPersonal(): void {this.enqueue(async()=>{await this.command({command:'clear_touch_calibration'});await this.command({command:'clear_rejections'});await this.command({command:'delete_all_learning'});this.samples=[];this.render(this.raw,this.rows,'已清除本地实验会话学习与校准');});}
+  clearPersonal(): void {this.enqueue(async()=>{await this.command({command:'clear_touch_calibration'});await this.command({command:'clear_rejections'});await this.command({command:'delete_all_learning'});await this.command({command:'reset_symbol_frequency'});this.samples=[];this.render(this.raw,this.rows,'已清除本地实验会话学习与校准');});}
   confirm(): void {const row=this.rows[0];if(row)this.choose(row);}
   hasDraft(): boolean {return this.raw.length>0;}
   canHandoff(): boolean {return !this.closed&&!this.blocked&&!this.raw&&this.pending===0;}
@@ -252,6 +273,11 @@ export class ImeLiveController {
     if(receipt.outcome==='outcome_unknown'){this.blocked=true;this.render(this.raw,[],'无法确认是否已写入，请检查文本后重新聚焦；不会重试');return;}
     if(receipt.outcome!=='applied'||focus!==this.focus||!receipt.snapshot){if(this.deleteGestureWriting)this.deleteGestureActive=false;return;}
     const snapshot=receipt.snapshot;
+    if(this.clearFieldWriting){
+      if(this.clearFieldRestoring){await this.refresh(snapshot);this.render(this.raw,[],'已精确恢复文本与选区');return;}
+      const armed=await this.command({command:'arm_clear_field'},true,false);
+      if(!armed.events.some(e=>e.event==='rejected')){this.rows=[{id:'clear_recall',text:'撤销清空（15秒）',revision:this.revision}];this.render(this.raw,this.rows,'已清空；新输入/切框后恢复失效');}return;
+    }
     if(this.deleteGestureWriting){const armed=await this.command({command:'arm_delete_gesture'},true,false);if(armed.events.some(e=>e.event==='rejected')){this.deleteGestureActive=false;this.render(this.raw,[],'恢复凭据校验失败');}return;}
     if(grant.kind==='commit'){this.committedInk=this.ink;this.ink=[];}else if(grant.kind==='undo')this.ink=this.committedInk;this.translationPreview='';this.translationTicket='';
     if(grant.kind==='punctuation'||grant.kind==='cursor'||grant.kind==='suggestion'){this.raw='';this.rows=[];await this.refresh(snapshot);await this.predict();}

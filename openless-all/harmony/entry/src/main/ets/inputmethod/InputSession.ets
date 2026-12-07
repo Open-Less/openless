@@ -114,7 +114,7 @@ class InputSession {
       controller.start(JSON.stringify({dataset:'11',replica:'auto'}));
     }).catch(()=>{});
   }
-  selectActorCandidate(row:LiveRow):void{if(this.liveQuarantined||!this.live)return;if(row.id==='delete_recall'){this.live.deleteGesture(0,true,true);return;}if(row.id.startsWith('t9:')){this.live.selectT9(row);return;}if(row.id.startsWith('clip')){this.live.clipboardAction(row);return;}if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
+  selectActorCandidate(row:LiveRow):void{if(this.liveQuarantined||!this.live)return;if(row.id==='clear_recall'){this.live.clearField(true);return;}if(row.id==='delete_recall'){this.live.deleteGesture(0,true,true);return;}if(row.id.startsWith('t9:')){this.live.selectT9(row);return;}if(row.id.startsWith('clip')){this.live.clipboardAction(row);return;}if(row.id.startsWith('suggestion:')){this.live.chooseSuggestion(row);return;}if(row.id.startsWith('page:')){this.live.showPage(Number(row.id.split(':')[1]));return;}if(row.id==='glide')this.live.adopt(row);else if(row.id==='prediction')this.live.adopt(row,true);else this.live.choose(row);}
   actorTranslationLanguage(source:boolean):void{this.live?.cycleTranslationLanguage(source);}
   actorTranslationSource():void{this.live?.adoptTranslationSource();}
   actorTranslationCancel():void{this.live?.cancelTranslation();}
@@ -139,8 +139,12 @@ class InputSession {
     imeStorage.setOrCreate('kaomojiRecent',recent);this.cloudSettings?.put('kaomojiRecent',recent.join('\n')).then(()=>this.cloudSettings?.flush()).catch(()=>{});
   }
   toggleUx(option:string):void {
-    if(!['keyPopup','doubleSpace','shiftLock','autoSpaceLetters','autoSpaceDigits','preeditCandidates','candidateSize'].includes(option))return;
-    if(option==='candidateSize') {
+    if(!['inkWidth','inkColor','inkFade','numberRowEnabled','secondaryPreview','holdDelay','swipeDistance','keyPopup','doubleSpace','shiftLock','autoSpaceLetters','autoSpaceDigits','preeditCandidates','candidateSize'].includes(option))return;
+    if(['inkWidth','inkColor','holdDelay','swipeDistance'].includes(option)) {
+      const values:number[]=option==='inkWidth'?[1,3,5,8]:option==='inkColor'?[0,1,2]:option==='holdDelay'?[250,350,500,650,800]:[18,26,36,48,64];
+      const current=imeStorage.get<number>(option)??(option==='inkWidth'?3:option==='inkColor'?0:option==='holdDelay'?350:26);
+      const next=values[(values.indexOf(current)+1)%values.length];imeStorage.setOrCreate(option,next);this.cloudSettings?.put(option,next).then(()=>this.cloudSettings?.flush()).catch(()=>{});
+    } else if(option==='candidateSize') {
       const next=((imeStorage.get<number>('candidateSize') ?? 1)+1)%3;imeStorage.setOrCreate(option,next);this.cloudSettings?.put(option,next).then(()=>this.cloudSettings?.flush()).catch(()=>{});
     } else {
       const next=imeStorage.get<boolean>(option)!==true;imeStorage.setOrCreate(option,next);this.cloudSettings?.put(option,next).then(()=>this.cloudSettings?.flush()).catch(()=>{});
@@ -156,11 +160,17 @@ class InputSession {
       const text=data.getPrimaryText();if(text)actor.offerSuggestions(text);
     }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
   }
+  setMainInputMode(mode:string):void{if(!['text','voice'].includes(mode))return;this.cancelVoice();imeStorage.setOrCreate('mainInputMode',mode);this.cloudSettings?.put('mainInputMode',mode).then(()=>this.cloudSettings?.flush()).catch(()=>{});}
+  cycleLetterGestureMode():void{const modes:string[]=['NormalTap','Glide','OverlayHandwriting','SwipeCursor'];const current=imeStorage.get<string>('letterGestureMode')||'NormalTap';const next=modes[(modes.indexOf(current)+1)%modes.length];if(next==='OverlayHandwriting'&&!this.actorProConfig().handwriting){const config=this.actorProConfig();config.handwriting=true;if(!this.saveActorPro(config))return;}imeStorage.setOrCreate('letterGestureMode',next);imeStorage.setOrCreate('actorGlide',next==='Glide');this.cloudSettings?.put('letterGestureMode',next).then(()=>this.cloudSettings?.flush()).catch(()=>{});}
+  actorSymbolLayout(channel:string,done:(symbols:string[])=>void):void{const owner=this.live;if(!this.liveQuarantined&&owner)owner.symbolLayout(channel,(symbols:string[])=>{if(this.live===owner&&!this.liveQuarantined)done(symbols);});}
+  actorSymbolInput(channel:string,symbol:string,done:(symbols:string[])=>void):void{const owner=this.live;if(!this.liveQuarantined&&owner){owner.symbolInput(channel,symbol);owner.symbolLayout(channel,(symbols:string[])=>{if(this.live===owner&&!this.liveQuarantined)done(symbols);});}}
+  actorClearField():void{if(!this.liveQuarantined)this.live?.clearField();}
   actorDeleteGesture(steps:number,finished:boolean,recall:boolean):boolean{if(!this.live)return false;if(!this.liveQuarantined)this.live.deleteGesture(steps,finished,recall);return true;}
   reportActorTouch(key:string,point:LivePoint):void{this.live?.touch(key.toLowerCase(),point);}
-  submitActorGlide(points:LivePoint[]):void{if(!this.liveQuarantined&&imeStorage.get<boolean>('actorGlide'))this.live?.glide(points);}
+  submitActorGlide(points:LivePoint[]):void{if(!this.liveQuarantined&&imeStorage.get<string>('letterGestureMode')==='Glide')this.live?.glide(points);}
   toggleActorOption(key:string):void{
-    if(!['actorEnabled','actorLearning','actorCalibration','actorGlide','speechDraftEnabled'].includes(key))return;
+    if(key==='actorGlide'){this.cycleLetterGestureMode();return;}
+    if(!['actorEnabled','actorLearning','actorCalibration','speechDraftEnabled'].includes(key))return;
     if(key==='actorEnabled'&&imeStorage.get<boolean>(key)===true&&this.liveQuarantined){imeStorage.setOrCreate(key,false);const settings=this.cloudSettings;if(settings)settings.put(key,false).then(()=>settings.flush()).catch(()=>{});imeStorage.setOrCreate('status','已为后续会话关闭实验输入；当前结果仍需检查并重新聚焦');return;}
     if(this.live&&!this.live.canHandoff()){imeStorage.setOrCreate('status','请先确认草稿；结果未知时请检查文本并重新聚焦');return;}
     this.stopLive();const value=imeStorage.get<boolean>(key)!==true;imeStorage.setOrCreate(key,value);
@@ -194,7 +204,7 @@ class InputSession {
       const config=this.actorProConfig();config.snippets=snippets;if(this.saveActorPro(config))imeStorage.setOrCreate('status','已保存实验短语；不写入当前编辑器');
     }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
   }
-  clearActorPersonal():void{this.live?.clearPersonal();imeStorage.setOrCreate('status','清除仅作用于本地实验会话，不影响旧词库');}
+  clearActorPersonal():void{this.live?.clearPersonal();imeStorage.setOrCreate('symbolResetRevision',(imeStorage.get<number>('symbolResetRevision')||0)+1);imeStorage.setOrCreate('status','清除仅作用于本地实验会话，不影响旧词库');}
   private keyboard?: inputMethodEngine.KeyboardController;
   private context?: InputMethodExtensionContext;
   private action: number = inputMethodEngine.ENTER_KEY_TYPE_UNSPECIFIED;
@@ -258,8 +268,12 @@ class InputSession {
       const font = Number(await settings.get('key_font_size', 22));
       const swipe = await settings.get('swipe_symbols', true);
       const sound = await settings.get('key_sound', false);
-      for(const option of ['keyPopup','doubleSpace','shiftLock','autoSpaceLetters','autoSpaceDigits','preeditCandidates']) {
-        const value=await settings.get(option,option==='keyPopup');
+      const mainInputMode=await settings.get('mainInputMode','text');imeStorage.setOrCreate('mainInputMode',mainInputMode==='voice'?'voice':'text');
+      const letterMode=await settings.get('letterGestureMode','');
+      for(const option of ['inkWidth','inkColor']) {const value=await settings.get(option,option==='inkWidth'?3:0);imeStorage.setOrCreate(option,typeof value==='number'?value:(option==='inkWidth'?3:0));}
+      for(const option of ['holdDelay','swipeDistance']) {const value=await settings.get(option,option==='holdDelay'?350:26);imeStorage.setOrCreate(option,typeof value==='number'?value:(option==='holdDelay'?350:26));}
+      for(const option of ['inkFade','numberRowEnabled','secondaryPreview','keyPopup','doubleSpace','shiftLock','autoSpaceLetters','autoSpaceDigits','preeditCandidates']) {
+        const value=await settings.get(option,['inkFade','numberRowEnabled','secondaryPreview','keyPopup'].includes(option));
         if(generation===this.generation)imeStorage.setOrCreate(option,value===true);
       }
       const size=Number(await settings.get('candidateSize',1));
@@ -294,7 +308,8 @@ class InputSession {
         imeStorage.setOrCreate('actorLearning',actorLearning===true);
         imeStorage.setOrCreate('actorPro',typeof actorPro==='string'?actorPro:'{}');
         imeStorage.setOrCreate('actorCalibration',actorCalibration===true);
-        imeStorage.setOrCreate('actorGlide',actorGlide===true);
+        const mode=typeof letterMode==='string'&&['NormalTap','Glide','OverlayHandwriting','SwipeCursor'].includes(letterMode)?letterMode:(actorGlide===true?'Glide':'NormalTap');
+        imeStorage.setOrCreate('letterGestureMode',mode);imeStorage.setOrCreate('actorGlide',mode==='Glide');
         imeStorage.setOrCreate('cloudEnabled', enabled === true);
         this.maybeStartLive();
         imeStorage.setOrCreate('dictionaryAuto', publicUpdates === true);
@@ -678,9 +693,10 @@ class InputSession {
   }
 
   private toolbarActionAllowed(action: string): boolean {
-    return ['layout', 'emoji', 'voice', 'settings', 'symbols', 'numbers', 'language', 'inputMethods'].includes(action);
+    return ['hidden','layout', 'emoji', 'voice', 'settings', 'symbols', 'numbers', 'language', 'inputMethods'].includes(action);
   }
 
+  moveToolbarAction(slot:number,delta:number):void{const actions=(imeStorage.get<string[]>('toolbarActions')||['layout','emoji','voice','settings']).slice();const to=slot+delta;if(to<0||to>=4)return;const value=actions[slot];actions[slot]=actions[to];actions[to]=value;imeStorage.setOrCreate('toolbarActions',actions);this.cloudSettings?.put('toolbar_actions',actions.join(',')).then(()=>this.cloudSettings?.flush()).catch(()=>{});}
   setToolbarAction(slot: number, action: string): void {
     const settings = this.cloudSettings;
     if (!settings || slot < 0 || slot > 3 || !Number.isInteger(slot) || !this.toolbarActionAllowed(action)) return;

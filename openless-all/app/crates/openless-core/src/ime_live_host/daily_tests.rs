@@ -1,5 +1,7 @@
 use super::*;
 use serde_json::{json, Value};
+#[path = "gestures_modes_tests.rs"]
+mod gestures_modes_tests;
 #[path = "ux_parity_tests.rs"]
 mod ux_parity_tests;
 struct Fixture {
@@ -57,7 +59,7 @@ fn event<'a>(r: &'a Value, name: &str) -> &'a Value {
         .unwrap()
         .iter()
         .find(|e| e["event"] == name)
-        .unwrap()
+        .unwrap_or_else(|| panic!("missing {name}: {r}"))
 }
 #[test]
 fn punctuation_and_grapheme_cursor_share_mailbox_and_caret_is_immutable() {

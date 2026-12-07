@@ -38,6 +38,107 @@ fn english() -> &'static [Term] {
             .collect()
     })
 }
+// Match dictionary-backed syllables, not a Cartesian product of all possible finals.
+// A bounded segmentation is cached once; matching preserves a full-query first lane.
+pub(super) fn initial_queries(input: &str) -> Vec<String> {
+    if input.len() < 2 || input.len() > 32 || !input.bytes().all(|b| b.is_ascii_lowercase()) {
+        return vec![];
+    }
+    static INDEX: OnceLock<Vec<(Vec<&'static str>, &'static str, u64)>> = OnceLock::new();
+    fn split_key(
+        key: &'static str,
+        count: usize,
+        parts: &mut Vec<&'static str>,
+        out: &mut Vec<Vec<&'static str>>,
+        budget: &mut usize,
+    ) {
+        if *budget == 0 || out.len() >= 4 {
+            return;
+        }
+        *budget -= 1;
+        if count == 0 {
+            if key.is_empty() {
+                out.push(parts.clone());
+            }
+            return;
+        }
+        if key.is_empty() || key.len() < count {
+            return;
+        }
+        for n in (1..=6.min(key.len())).rev() {
+            let s = &key[..n];
+            static SYLLABLES: OnceLock<std::collections::BTreeSet<&'static str>> = OnceLock::new();
+            if SYLLABLES
+                .get_or_init(|| crate::ime_pro::syllables().iter().copied().collect())
+                .contains(s)
+            {
+                parts.push(s);
+                split_key(&key[n..], count - 1, parts, out, budget);
+                parts.pop();
+            }
+        }
+    }
+    fn matches(parts: &[&str], input: &str, abbreviated: bool, budget: &mut usize) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let Some((s, rest)) = parts.split_first() else {
+            return input.is_empty() && abbreviated;
+        };
+        if let Some(tail) = input.strip_prefix(s) {
+            if matches(rest, tail, abbreviated, budget) {
+                return true;
+            }
+        }
+        let first = &s[..1];
+        if !"bpmfdtnlgkhjqxrzcsyw".contains(first) {
+            return false;
+        }
+        if let Some(tail) = input.strip_prefix(first) {
+            if matches(rest, tail, true, budget) {
+                return true;
+            }
+        }
+        if s.starts_with("zh") || s.starts_with("ch") || s.starts_with("sh") {
+            if let Some(tail) = input.strip_prefix(&s[..2]) {
+                if matches(rest, tail, true, budget) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    let index = INDEX.get_or_init(|| {
+        let mut rows = vec![];
+        for t in chinese() {
+            let count = t.text.chars().count();
+            if !(2..=8).contains(&count) {
+                continue;
+            }
+            let mut variants = vec![];
+            split_key(t.key, count, &mut vec![], &mut variants, &mut 128);
+            for parts in variants {
+                rows.push((parts, t.key, t.frequency));
+            }
+        }
+        rows.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.cmp(b.1)));
+        rows
+    });
+    let mut result = vec![];
+    for (parts, key, _) in index {
+        if key.starts_with(&input[..1])
+            && matches(parts, input, false, &mut 128)
+            && !result.iter().any(|s| s == key)
+        {
+            result.push((*key).to_owned());
+            if result.len() == 7 {
+                break;
+            }
+        }
+    }
+    result
+}
 fn center(c: u8) -> spatial::Point {
     spatial::center(c).expect("resource is validated by generator")
 }
@@ -123,6 +224,27 @@ pub(super) fn predictions(before: &str) -> Vec<prediction::NextWord> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn initials_are_dictionary_backed_bounded_and_mix_full_syllables() {
+        for (input, expected) in [
+            ("zg", "zhongguo"),
+            ("nh", "nihao"),
+            ("zhg", "zhongguo"),
+            ("zhongg", "zhongguo"),
+            ("nhao", "nihao"),
+            ("nih", "nihao"),
+        ] {
+            let queries = initial_queries(input);
+            assert!(queries.len() <= 7);
+            assert!(
+                queries.iter().any(|q| q == expected),
+                "{input}: {queries:?}"
+            );
+        }
+        for input in ["HTTP", "https://x", "a", "", &"z".repeat(33)] {
+            assert!(initial_queries(input).is_empty());
+        }
+    }
     #[test]
     fn frequency_resources_recall_daily_words_and_pinyin_in_native_top_six() {
         let policy = tx::PrivacyPolicy {

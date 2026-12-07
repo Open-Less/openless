@@ -290,6 +290,15 @@ pub enum Command {
     DoubleSpace {
         language: crate::ime_ux::InputLanguage,
     },
+    SymbolLayout {
+        channel: symbols::Channel,
+    },
+    SymbolInput {
+        channel: symbols::Channel,
+        symbol: String,
+        language: crate::ime_ux::InputLanguage,
+    },
+    ResetSymbolFrequency,
     ConfigureUx {
         auto_space_letters: bool,
         auto_space_digits: bool,
@@ -401,6 +410,10 @@ pub enum Command {
         words: bool,
     },
     ArmDeleteGesture,
+    /// Clear local composition, otherwise selected text or the complete verified field.
+    ClearField,
+    RestoreClearField,
+    ArmClearField,
     RestoreUndoEditing {
         document_revision: Id,
         selection: Span,
@@ -637,6 +650,10 @@ pub enum Event {
     RejectionForgotten {
         removed: bool,
     },
+    SymbolLayout {
+        channel: symbols::Channel,
+        symbols: Vec<String>,
+    },
     RejectionsCleared,
     RejectionStats {
         pairs: u32,
@@ -772,6 +789,7 @@ struct Controller {
     pending_rejection: Option<rerank::RejectionCapture>,
     daily: daily::DailyState,
     delete_journal: Option<delete_gesture::Journal>,
+    clear_journal: Option<delete_gesture::ClearJournal>,
     pro: pro::ProState,
     fifteen: fifteen::FifteenState,
     rerank_tickets: BTreeMap<Id, RerankTicket>,
@@ -854,6 +872,7 @@ impl Controller {
             pending_rejection: None,
             daily: daily::DailyState::default(),
             delete_journal: None,
+            clear_journal: None,
             pro: pro::ProState::default(),
             fifteen: fifteen::FifteenState::default(),
             rerank_tickets: BTreeMap::new(),
@@ -948,6 +967,7 @@ impl Controller {
     }
     fn malformed(&mut self, host: &mut impl HostExecutor) {
         self.delete_journal = None;
+        self.clear_journal = None;
         self.expire(host);
         self.composition.clear();
         // Event payload cannot be trusted: revoke local authorization, preserving write barriers.
@@ -964,11 +984,26 @@ impl Controller {
             &command,
             Command::DeleteGesture { .. }
                 | Command::ArmDeleteGesture
+                | Command::RestoreClearField
+                | Command::ArmClearField
                 | Command::AckHostWrite { .. }
         ) {
             self.delete_journal = None;
+            self.clear_journal = None;
+        }
+        if !matches!(&command, Command::AckHostWrite { .. }) {
+            self.daily.symbols.pending = None;
         }
         match command {
+            Command::SymbolLayout { channel } => self.symbol_layout(channel, host, events)?,
+            Command::SymbolInput {
+                channel,
+                symbol,
+                language,
+            } => self.symbol_input(channel, symbol, language, host, events)?,
+            Command::ResetSymbolFrequency => {
+                self.daily.symbols = Default::default();
+            }
             Command::EnterEditor {
                 editor,
                 field,
@@ -1798,6 +1833,9 @@ impl Controller {
                 self.delete_gesture(steps, words, host, events)?
             }
             Command::ArmDeleteGesture => self.arm_delete_gesture(host)?,
+            Command::ClearField => self.clear_field(host, events)?,
+            Command::RestoreClearField => self.restore_clear_field(host, events)?,
+            Command::ArmClearField => self.arm_clear_field(host)?,
             Command::DeleteBackward => {
                 self.advanced(self.transaction.scope().into())?;
                 let current = self.inspect(host)?;
@@ -2232,6 +2270,11 @@ impl Controller {
                 return Err(error.into());
             }
         };
+        self.daily.symbols.ack(
+            token,
+            outcome == tx::WriteResult::Applied && same_editor,
+            self.transaction.policy().permits(tx::DataUse::Learning),
+        );
         if outcome != tx::WriteResult::OutcomeUnknown {
             self.active_write = None;
         }
@@ -2308,5 +2351,6 @@ mod delete_gesture;
 mod fifteen;
 mod lexicon;
 mod pro;
+mod symbols;
 #[cfg(test)]
 mod tests;

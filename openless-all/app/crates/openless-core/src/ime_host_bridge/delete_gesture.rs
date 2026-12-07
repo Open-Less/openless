@@ -13,6 +13,20 @@ pub(super) struct Journal {
     pending: bool,
     words: bool,
 }
+/// Session-only, bounded plaintext. Never created for private/password fields.
+pub(super) struct ClearJournal {
+    draft: Option<(String, String, String)>,
+    removed: String,
+    original_selection: Span,
+    start: usize,
+    evidence: HostState,
+    expected_document: String,
+    created: std::time::Instant,
+    pending: bool,
+}
+fn clear_fresh(created: std::time::Instant) -> bool {
+    created.elapsed() < std::time::Duration::from_secs(15)
+}
 fn prefix(doc: &str, count: usize) -> String {
     doc.chars().take(count).collect()
 }
@@ -67,6 +81,162 @@ fn boundaries(doc: &str, caret: usize, words: bool) -> Vec<usize> {
     result
 }
 impl Controller {
+    pub(super) fn clear_field(
+        &mut self,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        self.advanced(self.transaction.scope().into())?;
+        self.undo_host_state(self.inspect(host)?)?;
+        if !self.composition.is_empty() {
+            let current = self.inspect(host)?;
+            let (before, after) = self.transaction.context().unwrap_or_default();
+            let draft = Some((
+                self.composition.clone(),
+                before.to_owned(),
+                after.to_owned(),
+            ));
+            self.composition.clear();
+            self.expire(host);
+            self.transaction.refresh(
+                current.selection.start as usize..current.selection.end as usize,
+                "",
+                "",
+                "",
+            )?;
+            self.clear_journal = Some(ClearJournal {
+                draft,
+                removed: String::new(),
+                original_selection: current.selection,
+                start: current.selection.start as usize,
+                evidence: current,
+                expected_document: String::new(),
+                created: std::time::Instant::now(),
+                pending: false,
+            });
+            return Ok(());
+        }
+        if !self.transaction.policy().permits(tx::DataUse::Context) {
+            return Err(Error::PrivacyDenied);
+        }
+        let current = self.inspect(host)?;
+        let doc = host.daily_document(current)?;
+        let len = doc.chars().count();
+        if !short_text(&doc, 4096) || current.selection.end as usize > len {
+            return Err(Error::Limit);
+        }
+        let range = if current.selection.start != current.selection.end {
+            current.selection.start as usize..current.selection.end as usize
+        } else {
+            0..len
+        };
+        if range.is_empty() {
+            return Ok(());
+        }
+        let removed: String = doc.chars().skip(range.start).take(range.len()).collect();
+        let expected_document = prefix(&doc, range.start) + suffix(&doc, range.end).as_str();
+        self.transaction.refresh(
+            current.selection.start as usize..current.selection.end as usize,
+            "",
+            "",
+            "",
+        )?;
+        self.document_revision = current.document_revision;
+        self.transaction
+            .prepare_delete(range.clone(), removed.clone())?;
+        self.clear_journal = Some(ClearJournal {
+            draft: None,
+            removed,
+            original_selection: current.selection,
+            start: range.start,
+            evidence: current,
+            expected_document,
+            created: std::time::Instant::now(),
+            pending: true,
+        });
+        self.dispatch_clear(current, host, events)
+    }
+    fn dispatch_clear(
+        &mut self,
+        current: HostState,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        self.expire(host);
+        let tx::Dispatch::Write(write) = self.transaction.host_write(
+            self.transaction.scope(),
+            self.transaction.replace_anchor(),
+            tx::Target::Verified,
+        )?
+        else {
+            return Err(Error::InvalidState);
+        };
+        let token = write.token;
+        self.active_write = Some((write.scope, write.candidate_id, write.kind));
+        host.bind_scope(Some(write.scope.into()));
+        events.push(Event::WriteDispatched {
+            token: token.into(),
+        });
+        if let HostOutcome::Immediate(outcome) = host.write_once(current, write) {
+            self.ack(token, outcome, host, events)?;
+        }
+        Ok(())
+    }
+    pub(super) fn arm_clear_field(&mut self, host: &mut impl HostExecutor) -> Result<(), Error> {
+        let current = host.inspect()?;
+        self.undo_host_state(current)?;
+        let doc = host.daily_document(current)?;
+        let j = self.clear_journal.as_mut().ok_or(Error::InvalidState)?;
+        if !j.pending
+            || self.transaction.phase() != tx::Phase::Acked
+            || !clear_fresh(j.created)
+            || current.editor != j.evidence.editor
+            || current.document_revision <= j.evidence.document_revision
+            || current.selection.start as usize != j.start
+            || current.selection.end != current.selection.start
+            || doc != j.expected_document
+        {
+            self.clear_journal = None;
+            return Err(Error::StaleScope);
+        }
+        j.evidence = current;
+        j.pending = false;
+        Ok(())
+    }
+    pub(super) fn restore_clear_field(
+        &mut self,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        let j = self.clear_journal.take().ok_or(Error::StaleScope)?;
+        let current = host.inspect()?;
+        self.undo_host_state(current)?;
+        if j.pending || !clear_fresh(j.created) || current != j.evidence {
+            return Err(Error::StaleScope);
+        }
+        if let Some((draft, before, after)) = j.draft {
+            self.transaction.refresh(
+                current.selection.start as usize..current.selection.end as usize,
+                &draft,
+                &before,
+                &after,
+            )?;
+            self.composition = draft;
+            return Ok(());
+        }
+        if self.transaction.phase() != tx::Phase::Acked
+            || host.daily_document(current)? != j.expected_document
+        {
+            return Err(Error::StaleScope);
+        }
+        self.transaction.refresh(j.start..j.start, "", "", "")?;
+        self.transaction.prepare_daily_selection(
+            j.removed,
+            String::new(),
+            j.original_selection.start as usize..j.original_selection.end as usize,
+        )?;
+        self.dispatch_clear(current, host, events)
+    }
     pub(super) fn delete_gesture(
         &mut self,
         steps: u16,
@@ -205,6 +375,13 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clear_receipt_has_a_hard_monotonic_expiry() {
+        let now = std::time::Instant::now();
+        assert!(clear_fresh(now));
+        assert!(!clear_fresh(now - std::time::Duration::from_secs(15)));
+        assert!(!clear_fresh(now - std::time::Duration::from_secs(60)));
+    }
     #[test]
     fn boundaries_never_split_graphemes_and_word_mode_uses_lexicon() {
         assert_eq!(boundaries("a👩🏽‍💻e\u{301}", 7, false), vec![7, 5, 1, 0]);

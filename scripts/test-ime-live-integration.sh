@@ -14,6 +14,8 @@ OUT=$(mktemp -d "${TMPDIR:-/tmp}/ime-live-integration.XXXXXX")
 trap 'rm -rf "$OUT"' EXIT
 cd "$ROOT"
 node --test scripts/ime-speech-wiring-contract.test.mjs
+TSC_ENTRY=$(readlink -f "$(command -v "$TSC")")
+node openless-all/harmony/scripts/test-ime-native-port.cjs "$(dirname "$(dirname "$TSC_ENTRY")")/lib/typescript.js"
 STDLIB=$(find "$KOTLIN_LIB_DIR" -maxdepth 1 -name 'kotlin-stdlib-[0-9]*.jar' -print -quit)
 ANNOTATIONS=$(find "$KOTLIN_LIB_DIR" -maxdepth 1 -name 'annotations-[0-9]*.jar' -print -quit)
 java --enable-native-access=ALL-UNNAMED -cp "$KOTLIN_LIB_DIR/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \

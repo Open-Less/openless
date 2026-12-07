@@ -112,8 +112,21 @@ impl Controller {
             })
             .map(|(_, s, _)| s.as_str())
             .unwrap_or("");
-        let queries = features::plan_prefix(policy, &self.pro.config, &input, english, prefix)
+        let mut queries = features::plan_prefix(policy, &self.pro.config, &input, english, prefix)
             .map_err(error)?;
+        if !english && self.pro.config.scheme == features::Scheme::Full && !self.pro.config.t9 {
+            for text in lexicon::initial_queries(&input) {
+                if queries.len() == 8 {
+                    break;
+                }
+                if !queries.iter().any(|q| q.text == text) {
+                    queries.push(Query {
+                        text,
+                        cost: self.pro.config.penalty,
+                    });
+                }
+            }
+        }
         let syllables = if self.pro.config.t9
             && input.len() <= 32
             && !english
@@ -220,7 +233,18 @@ impl Controller {
             .find(|c| c.id == 0)
             .map(|c| c.score)
             .unwrap_or(0);
-        let prefer_raw = result.ranked.first().is_some_and(|c| c.id == 0);
+        // Common technical abbreviations remain a raw-first escape in Chinese mode unless
+        // the exact decoder already provides an ASCII spelling (e.g. CPU). Full pinyin's
+        // zero-cost candidates still outrank every initial-recall lane below.
+        let abbreviation = [
+            "cpu", "gpu", "http", "https", "url", "sdk", "usb", "pdf", "tcp", "udp", "dns", "sql",
+            "html", "css", "xml", "json",
+        ]
+        .contains(&p.input.as_str())
+            && !texts
+                .iter()
+                .any(|(text, cost)| *cost == 0 && text.is_ascii());
+        let prefer_raw = abbreviation || result.ranked.first().is_some_and(|c| c.id == 0);
         let mut ranked: Vec<_> = result
             .ranked
             .into_iter()

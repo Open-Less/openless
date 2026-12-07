@@ -67,6 +67,23 @@ class ImeLiveInputConnectionTest {
             assertEquals("applied",undone.outcome);assertEquals("甲🙂旧乙",edit.text.toString())
         }finally{activity.pause().stop().destroy()}
     }
+    @Test fun fieldClearIncludesSuffixAndNativeRestorePreservesNoncollapsedSelection(){
+        val activity=Robolectric.buildActivity(Activity::class.java).setup()
+        try{
+            for(selected in listOf(false,true)){
+                val edit=EditText(activity.get()).apply{inputType=InputType.TYPE_CLASS_TEXT;setText("甲🙂旧乙");if(selected)setSelection(1,4)else setSelection(1)}
+                activity.get().setContentView(edit);edit.requestFocus()
+                val port=AndroidImeLivePort(requireNotNull(edit.onCreateInputConnection(EditorInfo())),"10",{true},{true});val before=requireNotNull(port.readNow())
+                val range=if(selected)JSONObject().put("start",1).put("end",3)else JSONObject().put("start",0).put("end",4)
+                val removed=if(selected)"🙂旧" else "甲🙂旧乙"
+                val clear=grant(before,"",undo=true).put("kind","delete").put("replace",range).put("expected_inserted",removed)
+                val cleared=done(port.execute(clear){true});assertEquals("applied",cleared.outcome);assertEquals(if(selected)"甲乙" else "",edit.text.toString())
+                val after=requireNotNull(cleared.snapshot)
+                val restore=grant(after,removed,"2").put("kind","suggestion").put("consume_end",0).put("expected_inserted","").put("replace",after.state.getJSONObject("selection")).put("selection_after",JSONObject().put("start",1).put("end",if(selected)3 else 1))
+                val restored=done(port.execute(restore){true});assertEquals("applied",restored.outcome);assertEquals("甲🙂旧乙",edit.text.toString());assertEquals(1,edit.selectionStart);assertEquals(if(selected)4 else 1,edit.selectionEnd)
+            }
+        }finally{activity.pause().stop().destroy()}
+    }
     @Test fun ordinaryGraphemeDeletionUsesExactRegionWithoutBreakingEmoji(){
         val activity=Robolectric.buildActivity(Activity::class.java).setup()
         try{

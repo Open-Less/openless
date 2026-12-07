@@ -22,6 +22,7 @@ import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import org.json.JSONObject
 
 /** Native settings window for keyboard-only preferences. */
 class OpenLessKeyboardSettingsActivity : Activity() {
@@ -243,20 +244,22 @@ class OpenLessKeyboardSettingsActivity : Activity() {
             Triple("ime_actor_enabled", "启用事务候选与智能退格（确认上屏）", "Transactional compose / Undo (confirm to commit)"),
             Triple("ime_speech_draft", "语音实时草稿（原生宿主；仅一次最终润色）", "Streaming speech draft (native host; one final polish)"),
             Triple("ime_actor_learning", "实验会话个性化（仅普通字段）", "Session personalization (normal fields only)"),
-            Triple("ime_actor_calibration", "原文确认时校准触控偏移", "Calibrate touches on explicit raw confirmation"),
-            Triple("ime_actor_glide", "滑行建议（实验；字母上滑改用滑行，符号可长按）", "Glide (letter swipes prefer glide; hold for symbols)")
+            Triple("ime_actor_calibration", "原文确认时校准触控偏移", "Calibrate touches on explicit raw confirmation")
         ).forEach { (key, zh, en) -> content.addView(Switch(this).apply {
             text = ui(zh, en); textSize = 14f; setTextColor(tone(Color.rgb(220,220,220),Color.rgb(40,40,44))); isChecked = prefs.getBoolean(key, false)
             setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean(key, checked).apply() }
         }) }
         content.addView(TextView(this).apply { textSize = 12f; setTextColor(tone(Color.rgb(180,180,184),Color.rgb(80,80,86))); text = ui("实验模式使用本地草稿：空格/候选/回车确认；空草稿回车才执行编辑器动作。仅普通短文本，为核验写入会临时读回有界全文（不上传/记录）；无法验证时保持旧路径。", "Experimental word composition: Space/candidate/Enter confirms. Normal short documents only; bounded full readback verifies edits (not uploaded/logged). Unverifiable editors stay on legacy.") })
         content.addView(Button(this).apply {
-            text = ui("清除实验学习、拒绝与触控校准", "Clear experimental learning / rejection / calibration")
+            text = ui("清除实验学习、拒绝、触控校准与两套符号频率", "Clear experimental learning / rejection / calibration / symbol frequency")
             setOnClickListener { prefs.edit().putBoolean("ime_actor_clear_requested", true).apply()
                 android.widget.Toast.makeText(this@OpenLessKeyboardSettingsActivity, ui("返回键盘后清除；不影响旧词库", "Clears on return; legacy dictionary unchanged"), android.widget.Toast.LENGTH_SHORT).show() }
         })
         content.addView(sectionLabel(ui("打字体验", "Typing experience")))
         listOf(
+            Triple("ime_ink_fade","手写笔迹柔和淡化（保留识别笔画）",true),
+            Triple("ime_number_row","顶部独立数字行",false),
+            Triple("ime_secondary_preview","显示按键副字符（不影响长按/上滑）",true),
             Triple("ime_double_space","双击空格插入句号（事务模式）",false),
             Triple("ime_shift_lock","Shift 单击锁定大写",false),
             Triple("ime_swipe_symbols","上滑输入数字/符号",true),
@@ -273,6 +276,39 @@ class OpenLessKeyboardSettingsActivity : Activity() {
             fun title()="候选字大小："+listOf("小","中","大")[prefs.getInt("ime_candidate_size",1).coerceIn(0,2)]
             text=title();setOnClickListener { prefs.edit().putInt("ime_candidate_size",(prefs.getInt("ime_candidate_size",1)+1)%3).apply();text=title() }
         })
+        listOf(Triple("ime_hold_delay","长按触发延迟（毫秒）",listOf(250,350,500,650,800)),Triple("ime_swipe_distance","上滑触发位移（dp）",listOf(18,26,36,48,64))).forEach { (key,title,values) ->
+            content.addView(Button(this).apply {
+                val fallback=if(key=="ime_hold_delay")500 else 26
+                fun label()="$title：${prefs.getInt(key,fallback)}"
+                text=label();setOnClickListener { val index=values.indexOf(prefs.getInt(key,fallback));prefs.edit().putInt(key,values[(index+1)%values.size]).apply();text=label() }
+            })
+        }
+        content.addView(Button(this).apply {
+            fun title()="手写笔宽：${prefs.getInt("ime_ink_width",3)}dp"
+            text=title()
+            setOnClickListener { val values=listOf(1,3,5,8);prefs.edit().putInt("ime_ink_width",values[(values.indexOf(prefs.getInt("ime_ink_width",3))+1)%values.size]).apply();text=title() }
+        })
+        content.addView(Button(this).apply {
+            val colors=listOf(0xff2865ba.toInt(),0xff252525.toInt(),0xffa33b36.toInt())
+            fun title()="手写笔色：${listOf("蓝","黑","红")[colors.indexOf(prefs.getInt("ime_ink_color",colors[0])).coerceAtLeast(0)]}"
+            text=title()
+            setOnClickListener { prefs.edit().putInt("ime_ink_color",colors[(colors.indexOf(prefs.getInt("ime_ink_color",colors[0]))+1)%colors.size]).apply();text=title() }
+        })
+        content.addView(Button(this).apply {
+            fun title()="字母区主手势：${ImeLetterGestureMode.read(prefs).name}"
+            text=title()
+            setOnClickListener { val values=ImeLetterGestureMode.entries;val next=values[(ImeLetterGestureMode.read(prefs).ordinal+1)%values.size];if(next==ImeLetterGestureMode.OverlayHandwriting){val config=runCatching{JSONObject(prefs.getString("ime_actor_pro","{}")?:"{}")}.getOrElse{JSONObject()};config.put("handwriting",true);prefs.edit().putString("ime_actor_pro",config.toString()).apply()};prefs.edit().putString("ime_letter_gesture_mode",next.name).apply();text=title() }
+        })
+        content.addView(TextView(this).apply{text="自定义工具栏（显隐 / 顺序；返回键盘生效）"})
+        val toolbarEditor=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};content.addView(toolbarEditor)
+        fun renderToolbar(){
+            toolbarEditor.removeAllViews();val order=ImeToolbarConfig.order(prefs);val visible=ImeToolbarConfig.visible(prefs)
+            order.forEachIndexed{index,id->val row=LinearLayout(this)
+                row.addView(Switch(this).apply{text=ImeToolbarConfig.labels.getValue(id);isChecked=id in visible;setOnCheckedChangeListener{_,on->val hidden=(ImeToolbarConfig.labels.keys-ImeToolbarConfig.visible(prefs).toSet()).toMutableSet();if(on)hidden.remove(id)else hidden.add(id);prefs.edit().putString("ime_toolbar_hidden",hidden.joinToString(",")).apply()}},LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f))
+                listOf(-1 to "↑",1 to "↓").forEach{(delta,label)->row.addView(Button(this).apply{text=label;isEnabled=index+delta in order.indices;setOnClickListener{val updated=order.toMutableList();java.util.Collections.swap(updated,index,index+delta);prefs.edit().putString("ime_toolbar_order",updated.joinToString(",")).apply();renderToolbar()}})}
+                toolbarEditor.addView(row)
+            }
+        };renderToolbar()
         ImeProSettings.add(this,content,prefs)
         content.addView(sectionLabel(ui("英文键盘", "English keyboard")))
         val englishSuggestionsRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }

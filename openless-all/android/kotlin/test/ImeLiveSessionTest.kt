@@ -232,7 +232,8 @@ class ImeLiveSessionTest {
                     val a=text.offsetByCodePoints(0,start);val b=text.offsetByCodePoints(0,end)
                     val replaced=text.substring(a,b);val value=grant.getString("text")
                     if(grant.getString("kind")!="cursor")text=text.substring(0,a)+value+text.substring(b)
-                    caret=grant.optJSONObject("selection_after")?.getInt("start")?:start+value.codePointCount(0,value.length);selectionEnd=null;version++;writes++
+                    caret=grant.optJSONObject("selection_after")?.getInt("start")?:start+value.codePointCount(0,value.length)
+                    selectionEnd=grant.optJSONObject("selection_after")?.getInt("end")?.takeIf{it!=caret};version++;writes++
                     ImeLiveReceipt(if(unknown)"outcome_unknown" else "applied",snapshot(),replaced)
                 }
             }
@@ -302,6 +303,48 @@ class ImeLiveSessionTest {
             assertTrue(h.decoded.contains("nihao"));assertFalse(rows.second.any{it.text=="nihao"})
             h.model.chooseGlide(rows.second.first{it.text=="你好"});h.await{h.editor.writes==1};assertEquals("你好",h.editor.text)
         } finally{h.model.close()}
+    }
+    @Test fun initialsMixFullSyllablesAndPreserveExactAndEnglishLanes(){
+        for(raw in listOf("nh","nhao","nih")){
+            val h=Harness();try{h.model.input(raw);val rows=h.await{it.second.any{r->r.text=="你好"}};assertTrue(h.decoded.contains("nihao"));h.model.choose(rows.second.first{it.text=="你好"});h.await{h.editor.writes==1};assertEquals("你好",h.editor.text)}finally{h.model.close()}
+        }
+        val english=Harness(english=true);try{english.model.input("nh");english.await{it.first=="nh"};assertFalse(english.decoded.contains("nihao"));assertEquals(0,english.editor.writes)}finally{english.model.close()}
+    }
+    @Test fun independentSymbolFrequencyRequiresConfirmedAppliedAndSupportsReset(){
+        val h=Harness(english=true);try{
+            h.model.symbolInput("page","@")
+            fun layout(channel:String):List<String>{val future=CompletableFuture<List<String>>();h.model.symbolLayout(channel){future.complete(it)};return future.get(10,TimeUnit.SECONDS)}
+            assertEquals("@",layout("page")[4]);assertEquals("、",layout("sidebar")[4]);assertEquals("@",h.editor.text)
+            h.model.resetSymbolFrequency();assertEquals("、",layout("page")[4])
+            h.model.symbolInput("page","……");assertEquals("……",layout("page")[4]);assertEquals("@……",h.editor.text);assertEquals(2,h.editor.writes)
+        }finally{h.model.close()}
+    }
+    @Test fun clearUnknownNeverOffersUndoOrWritesAgain(){
+        val h=Harness(FakeEditor().apply{text="before suffix";caret=3;unknown=true});try{
+            h.model.clearField();h.await{h.model.blocked};h.model.clearField(true);h.model.backspace();assertEquals(1,h.editor.writes)
+        }finally{h.model.close()}
+    }
+    @Test fun clearFieldIncludesSuffixAndRestoresOriginalCaretAndSelection(){
+        for(selected in listOf(false,true)){
+            val editor=FakeEditor().apply{text="甲🙂旧乙";caret=1;selectionEnd=if(selected)3 else 1}
+            val h=Harness(editor);try{
+                h.model.clearField();h.await{it.second.any{r->r.id=="clear_recall"}}
+                assertEquals(if(selected)"甲乙" else "",editor.text);assertEquals(1,editor.writes)
+                h.model.clearField(true);h.await{editor.writes==2};assertEquals("甲🙂旧乙",editor.text)
+                assertEquals(1,editor.caret);assertEquals(if(selected)3 else null,editor.selectionEnd)
+            }finally{h.model.close()}
+        }
+    }
+    @Test fun clearDraftNeverDeletesHostAndExternalEditInvalidatesClearRecall(){
+        val h=Harness(FakeEditor().apply{text="host suffix";caret=4});try{
+            h.model.input("nihao");h.await{it.first=="nihao"};h.model.clearField();h.await{it.first.isEmpty()}
+            assertEquals("host suffix",h.editor.text);assertEquals(0,h.editor.writes)
+            h.model.clearField(true);h.await{it.first=="nihao"&&it.second.any{r->r.text=="你好"}};assertEquals(0,h.editor.writes)
+            h.model.clearField();h.await{it.first.isEmpty()}
+            h.model.clearField();h.await{it.second.any{r->r.id=="clear_recall"}}
+            h.editor.text="external";h.editor.caret=8;h.editor.selectionEnd=8;h.editor.version++;h.model.observeExternalChange();h.model.clearField(true)
+            h.model.input("z");h.await{it.first=="z"};assertEquals("external",h.editor.text);assertEquals(1,h.editor.writes)
+        }finally{h.model.close()}
     }
     @Test fun continuousDeleteRightPullAndReleasedRecallUseNativeTransactions(){
         val h=Harness(FakeEditor().apply{text="hello world!";caret=11});try{

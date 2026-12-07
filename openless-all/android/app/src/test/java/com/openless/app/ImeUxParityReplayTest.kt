@@ -57,7 +57,7 @@ class ImeUxParityReplayTest {
             activity.get().setContentView(panel)
             descendants(panel).filterIsInstance<TextView>().first{it.text=="🌐 系统输入法"}.performClick()
             assertEquals(1,picker);assertTrue(actions.isEmpty())
-            descendants(panel).filterIsInstance<TextView>().first{it.text=="颜文字"}.performClick()
+            panel.findViewWithTag<View>("ime-toolbar-kaomoji").performClick()
             assertNotNull(panel.findViewWithTag<View>("ime-kaomoji-panel"))
             descendants(panel).filterIsInstance<TextView>().first{it.text=="(＾▽＾)"}.performClick()
             assertEquals(listOf("(＾▽＾)"),inserted)

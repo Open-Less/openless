@@ -31,7 +31,7 @@ class AndroidImeLivePort(private val connection: InputConnection, private val ed
         override fun deleteSurroundingText(beforeUtf16: Int, afterUtf16: Int): Boolean = false
         override fun recoveryReady(token: ImeBackendToken) = false
         override fun commitText(expected: ImeBackendState, text: String, stillAuthorized: () -> Boolean) = mutate(expected,expected.start,expected.end,text,null,stillAuthorized)
-        override fun dailyEdit(write: ImeBackendWrite, stillAuthorized: () -> Boolean) = mutate(write.expected,write.expected.start,write.expected.end,write.text,write.expectedInserted,stillAuthorized,write.selectionAfter?.toInt(),write.kind=="cursor")
+        override fun dailyEdit(write: ImeBackendWrite, stillAuthorized: () -> Boolean) = mutate(write.expected,write.expected.start,write.expected.end,write.text,write.expectedInserted,stillAuthorized,write.selectionAfter?.toInt(),write.kind=="cursor",write.selectionEndAfter?.toInt())
         override fun undoCommit(expected: ImeBackendState,start:Long,end:Long,text:String,expectedInserted:String,stillAuthorized:()->Boolean) = mutate(expected,start,end,text,expectedInserted,stillAuthorized)
     }, enabled = true)
     fun readNow(): ImeLiveSnapshot? {
@@ -76,13 +76,13 @@ class AndroidImeLivePort(private val connection: InputConnection, private val ed
         val deadline=android.os.SystemClock.elapsedRealtime()+800
         try {
             val action=ImeBackendWrite(coreScope,ImeBackendToken(token.getString("session"),token.getString("transaction"),token.getString("attempt")),expected,grant.getString("text"),grant.getInt("consume_end"),kind,
-                if(kind!="commit")range.getLong("start")else null,if(kind!="commit")range.getLong("end")else null,if(kind!="commit")grant.getString("expected_inserted")else null,grant.optJSONObject("selection_after")?.getLong("start"))
+                if(kind!="commit")range.getLong("start")else null,if(kind!="commit")range.getLong("end")else null,if(kind!="commit")grant.getString("expected_inserted")else null,grant.optJSONObject("selection_after")?.getLong("start"),grant.optJSONObject("selection_after")?.getLong("end"))
             val result=backend.execute(action){android.os.SystemClock.elapsedRealtime()>deadline}
             val outcome=when(result){ImeBackendResult.APPLIED->"applied";ImeBackendResult.NOT_APPLIED->"not_applied";else->"outcome_unknown"}
             ImeLiveReceipt(outcome,readNow(),receipt.replaced)
         } finally { this.claim=null;writing=false }
     }
-    private fun mutate(expected:ImeBackendState,start:Long,end:Long,text:String,inserted:String?,stillAuthorized:()->Boolean,selectionAfter:Int?=null,cursorOnly:Boolean=false):ImeBackendResult {
+    private fun mutate(expected:ImeBackendState,start:Long,end:Long,text:String,inserted:String?,stillAuthorized:()->Boolean,selectionAfter:Int?=null,cursorOnly:Boolean=false,selectionEndAfter:Int?=null):ImeBackendResult {
         val before=readNow()?:return ImeBackendResult.NOT_APPLIED
         if(backendState(before.state)!=expected||!stillAuthorized())return ImeBackendResult.NOT_APPLIED
         val doc=before.state.getString("document");val a=doc.offsetByCodePoints(0,start.toInt());val b=doc.offsetByCodePoints(0,end.toInt())
@@ -103,13 +103,15 @@ class AndroidImeLivePort(private val connection: InputConnection, private val ed
         val sent=connection.commitText(text,1)
         val expectedText=doc.substring(0,a)+text+doc.substring(b)
         val caret=selectionAfter?:expectedText.codePointCount(0,a+text.length)
+        val selectionEnd=selectionEndAfter?:caret
         if(selectionAfter!=null){
-            if(caret !in 0..expectedText.codePointCount(0,expectedText.length)||!alive()||!normalField()||!stillAuthorized())return ImeBackendResult.OUTCOME_UNKNOWN
+            if(caret !in 0..expectedText.codePointCount(0,expectedText.length)||selectionEnd !in caret..expectedText.codePointCount(0,expectedText.length)||!alive()||!normalField()||!stillAuthorized())return ImeBackendResult.OUTCOME_UNKNOWN
             val offset=expectedText.offsetByCodePoints(0,caret)
-            if(!connection.setSelection(offset,offset))return ImeBackendResult.OUTCOME_UNKNOWN
+            val endOffset=expectedText.offsetByCodePoints(0,selectionEnd)
+            if(!connection.setSelection(offset,endOffset))return ImeBackendResult.OUTCOME_UNKNOWN
         }
         val after=readNow()
-        return if(sent&&after!=null&&after.state.getString("document")==expectedText&&after.state.getJSONObject("selection").getInt("start")==caret&&after.state.getJSONObject("selection").getInt("end")==caret)ImeBackendResult.APPLIED else ImeBackendResult.OUTCOME_UNKNOWN
+        return if(sent&&after!=null&&after.state.getString("document")==expectedText&&after.state.getJSONObject("selection").getInt("start")==caret&&after.state.getJSONObject("selection").getInt("end")==selectionEnd)ImeBackendResult.APPLIED else ImeBackendResult.OUTCOME_UNKNOWN
     }
     override fun legacyBackspace(): CompletableFuture<Unit> = onMain {
         if(readNow()!=null){if(!connection.getSelectedText(0).isNullOrEmpty())connection.commitText("",1)else connection.deleteSurroundingTextInCodePoints(1,0)}

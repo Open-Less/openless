@@ -251,6 +251,23 @@ impl ImeTransaction {
         self.phase = Phase::PendingCommit;
         Ok(())
     }
+    /// Restore a verified native selection along with a daily edit, never a second host write.
+    pub fn prepare_daily_selection(
+        &mut self,
+        text: String,
+        expected: String,
+        selection: Range<usize>,
+    ) -> Result<(), Error> {
+        if selection.start > selection.end || selection.end > 4096 {
+            return Err(Error::InvalidRange);
+        }
+        self.prepare_daily(WriteKind::Suggestion, text, expected, selection.start)?;
+        self.transaction
+            .as_mut()
+            .ok_or(Error::InvalidState)?
+            .selection_after = Some(selection);
+        Ok(())
+    }
     /// After Undo Applied, perform a fresh native readback. Restore local composition/list only
     /// if it is STILL the same scope and exact restored caret. Any intervening event cancels it.
     pub fn restore_undo(

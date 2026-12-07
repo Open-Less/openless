@@ -139,6 +139,25 @@ class ImeLiveSession(
     private var semicolonMode = false
     private var literalDraft = false
     private var committedLiteral = false
+    private var clearFieldWriting = false
+    private var clearFieldRestoring = false
+    private var clearDraftCursor=-1
+    private var clearDraftLiteral=false
+    fun clearField(restore: Boolean = false) {
+        val event=invalidate()
+        enqueue {
+            if (blocked) return@enqueue
+            if (!restore) refresh(capture()) else call("state",capture().state.toString())
+            val hadDraft=raw.isNotEmpty()
+            if(hadDraft&&!restore){clearDraftCursor=draftCursor;clearDraftLiteral=literalDraft}
+            val result=command(JSONObject().put("command",if(restore)"restore_clear_field" else "clear_field"),tolerate=true,paint=false)
+            if(events(result).any{it.optString("event")=="rejected"}){render(raw,emptyList(),"清空/恢复凭据不可用");return@enqueue}
+            if(restore&&raw.isNotEmpty()){draftCursor=clearDraftCursor;literalDraft=clearDraftLiteral;query(event,false);paintStudio();return@enqueue}
+            if(hadDraft && !restore){raw="";samples.clear();ink=emptyList();literalDraft=false;draftCursor=-1;lastRows=listOf(ImeLiveRow("clear_recall","撤销清空草稿（15秒）",revision));render(raw,lastRows,"已清除拼音草稿，未修改宿主");paintStudio();return@enqueue}
+            clearFieldWriting=true;clearFieldRestoring=restore
+            try { drain(focus.get()) } finally { clearFieldWriting=false;clearFieldRestoring=false }
+        }
+    }
     private var undoArmed = false
     private var deleteGestureActive = false
     private var deleteGestureWriting = false
@@ -350,7 +369,10 @@ class ImeLiveSession(
             refresh(snapshot);command(JSONObject().put("command","move_cursor").put("delta",delta.coerceIn(-16,16)));drain(focus.get())
         }
     }
-    private fun punctuationNow(symbol:String) {
+    fun symbolLayout(channel:String,done:(List<String>)->Unit){enqueue{call("state",capture().state.toString());val result=command(JSONObject().put("command","symbol_layout").put("channel",channel),tolerate=true,paint=false);events(result).firstOrNull{it.optString("event")=="symbol_layout"}?.optJSONArray("symbols")?.let{rows->done((0 until rows.length()).map{rows.getString(it)})}}}
+    fun resetSymbolFrequency(){enqueue{command(JSONObject().put("command","reset_symbol_frequency"),paint=false)}}
+    fun symbolInput(channel:String,symbol:String,done:(List<String>)->Unit={}){if(blocked)return;invalidate();enqueue{punctuationNow(symbol,channel);if(!blocked)symbolLayout(channel,done)}}
+    private fun punctuationNow(symbol:String,channel:String?=null) {
         lastSpaceAt=0
         if(raw.isNotEmpty()){
             val row=lastRows.firstOrNull()?:return
@@ -359,7 +381,7 @@ class ImeLiveSession(
             if(events(result).any{it.optString("event")=="rejected"})return
             drain(focus.get());if(blocked||raw.isNotEmpty())return
         }
-        refresh(capture());command(JSONObject().put("command","punctuation").put("symbol",symbol).put("language",if(english)"english" else "chinese"));drain(focus.get())
+        refresh(capture());val action=JSONObject().put("command",if(channel==null)"punctuation" else "symbol_input").put("symbol",symbol).put("language",if(english)"english" else "chinese");if(channel!=null)action.put("channel",channel);command(action);drain(focus.get())
     }
     fun observeExternalChange() {
         if (blocked) return
@@ -415,6 +437,7 @@ class ImeLiveSession(
         command(JSONObject().put("command", "clear_touch_calibration"))
         command(JSONObject().put("command", "clear_rejections"))
         command(JSONObject().put("command", "delete_all_learning"))
+        command(JSONObject().put("command", "reset_symbol_frequency"))
         samples.clear(); render(raw, lastRows, "已清除本地实验会话学习与校准"); done()
     }
     /** Called synchronously by the existing voice gesture. Never wait on UI: only succeeds
@@ -495,6 +518,12 @@ class ImeLiveSession(
         if (outcome == "outcome_unknown") { blocked = true; render(raw, emptyList(), "无法确认是否已写入，请检查文本并重新聚焦；不会自动重试"); return }
         if (outcome != "applied" || event != focus.get()) { if(deleteGestureWriting)deleteGestureActive=false; render(raw, emptyList(), "输入目标已变化，请重新聚焦"); return }
         val snapshot = receipt?.snapshot ?: run { if(deleteGestureWriting)deleteGestureActive=false; return }
+        if (clearFieldWriting) {
+            if(clearFieldRestoring){refresh(snapshot);render(raw,emptyList(),"已精确恢复文本与选区");return}
+            val armed=command(JSONObject().put("command","arm_clear_field"),tolerate=true,paint=false)
+            if(events(armed).none{it.optString("event")=="rejected"}){lastRows=listOf(ImeLiveRow("clear_recall","撤销清空（15秒）",revision));render(raw,lastRows,"已清空；新输入/切框后恢复失效")}
+            return
+        }
         if (deleteGestureWriting) {
             val armed=command(JSONObject().put("command","arm_delete_gesture"),tolerate=true,paint=false)
             if(events(armed).any { it.optString("event")=="rejected" }) { deleteGestureActive=false;render(raw,emptyList(),"恢复凭据校验失败") }

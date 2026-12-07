@@ -12,7 +12,7 @@ data class ImeBackendState(val editor: String, val documentRevision: String, val
 data class ImeBackendWrite(val scope: ImeBackendScope, val token: ImeBackendToken,
     val expected: ImeBackendState, val text: String, val consumeEnd: Int,
     val kind: String = "commit", val replaceStart: Long? = null, val replaceEnd: Long? = null,
-    val expectedInserted: String? = null, val selectionAfter: Long? = null)
+    val expectedInserted: String? = null, val selectionAfter: Long? = null, val selectionEndAfter: Long? = null)
 enum class ImeBackendResult { APPLIED, NOT_APPLIED, OUTCOME_UNKNOWN, BUSY, DUPLICATE, DISABLED, LIMIT, INVALID_GRANT }
 
 /** InputConnection abstraction. All edit methods run on the actual editor execution thread.
@@ -110,13 +110,14 @@ class ImeBackendExecutor(private val port: ImeInputConnectionPort, private val e
         w.expected.end <= 0xffffffffL && w.text.length <= 8192 &&
         w.text.codePointCount(0, w.text.length) <= 4096 && when (w.kind) {
             "punctuation", "cursor", "suggestion" -> w.consumeEnd == 0 && w.selectionAfter != null && w.selectionAfter in 0..4096 &&
+                (w.selectionEndAfter == null || w.selectionEndAfter in w.selectionAfter..4096) &&
                 w.replaceStart == w.expected.start && w.replaceEnd == w.expected.end && w.expectedInserted != null &&
                 w.expectedInserted.codePointCount(0,w.expectedInserted.length).toLong() == w.expected.end-w.expected.start &&
-                (if(w.kind=="cursor") w.text.isEmpty() else w.text.isNotEmpty())
-            "commit" -> w.selectionAfter == null && w.consumeEnd in 1..4096 && w.text.isNotEmpty() && w.replaceStart == null && w.replaceEnd == null && w.expectedInserted == null
+                (if(w.kind=="cursor") w.text.isEmpty() && (w.selectionEndAfter == null || w.selectionEndAfter == w.selectionAfter) else w.text.isNotEmpty())
+            "commit" -> w.selectionAfter == null && w.selectionEndAfter == null && w.consumeEnd in 1..4096 && w.text.isNotEmpty() && w.replaceStart == null && w.replaceEnd == null && w.expectedInserted == null
             "undo", "delete" -> (w.kind != "delete" || w.text.isEmpty()) && w.consumeEnd == 0 && w.replaceStart != null && w.replaceEnd != null && w.expectedInserted != null &&
                 w.replaceStart >= 0 && w.replaceEnd > w.replaceStart && w.replaceEnd <= 0xffffffffL &&
-                ((w.expected.start == w.expected.end && w.expected.end == w.replaceEnd) || (w.kind == "delete" && w.expected.start == w.replaceStart && w.expected.end == w.replaceEnd)) &&
+                ((w.kind == "undo" && w.expected.start == w.expected.end && w.expected.end == w.replaceEnd) || (w.kind == "delete" && w.expected.start >= w.replaceStart && w.expected.end <= w.replaceEnd && (w.replaceStart == 0L || w.expected.end == w.replaceEnd))) &&
                 w.expectedInserted.length <= 8192 && w.expectedInserted.codePointCount(0, w.expectedInserted.length).toLong() == w.replaceEnd - w.replaceStart
             else -> false
         }

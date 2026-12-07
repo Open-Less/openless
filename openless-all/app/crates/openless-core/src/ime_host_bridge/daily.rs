@@ -4,6 +4,7 @@ use crate::ime_ux::{self as ux, CandidateAction, InputLanguage};
 use sha2::{Digest, Sha256};
 #[derive(Default)]
 pub(super) struct DailyState {
+    pub symbols: symbols::State,
     pub auto_space_letters: bool,
     pub auto_space_digits: bool,
     pub preferences: BTreeMap<[u8; 32], CandidateAction>,
@@ -357,6 +358,11 @@ impl Controller {
             return Err(Error::InvalidState);
         };
         let token = write.token;
+        if let Some((channel, symbol)) = self.daily.symbols.intent.take() {
+            if write.kind != tx::WriteKind::Cursor {
+                self.daily.symbols.pending = Some((token, channel, symbol));
+            }
+        }
         self.active_write = Some((write.scope, write.candidate_id, write.kind));
         host.bind_scope(Some(write.scope.into()));
         events.push(Event::WriteDispatched {
@@ -455,6 +461,24 @@ impl Controller {
             tx::WriteKind::Punctuation,
             text.into(),
             start + text.chars().count(),
+            host,
+            events,
+        )
+    }
+    pub(super) fn daily_symbol_literal(
+        &mut self,
+        text: String,
+        host: &mut impl HostExecutor,
+        events: &mut Vec<Event>,
+    ) -> Result<(), Error> {
+        let (current, doc) = self.daily_document(host)?;
+        let caret = current.selection.start as usize + text.chars().count();
+        self.daily_write(
+            current,
+            &doc,
+            tx::WriteKind::Suggestion,
+            text,
+            caret,
             host,
             events,
         )

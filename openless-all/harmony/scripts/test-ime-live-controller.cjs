@@ -16,7 +16,7 @@ class Editor{
  constructor(){this.text='';this.caret=0;this.selectionEnd=undefined;this.version=1;this.editor='10';this.writes=0;this.deletes=0;this.unknown=false;this.gate=undefined;this.entered=deferred();}
  async capture(){const chars=Array.from(this.text);return {state:{editor:this.editor,document_revision:String(this.version),selection:{start:this.caret,end:this.selectionEnd===undefined?this.caret:this.selectionEnd},field:'normal',verified:true,composing_region:false,document:this.text},before:chars.slice(0,this.caret).join(''),after:chars.slice(this.selectionEnd===undefined?this.caret:this.selectionEnd).join('')};}
  async execute(grant,claim){this.entered.resolve();if(this.gate)await this.gate.promise;const before=await this.capture();if(!await claim(before))return {outcome:'not_applied',snapshot:before,replaced:''};
-  const chars=Array.from(this.text),a=grant.replace.start,b=grant.replace.end;const replaced=chars.slice(a,b).join('');if(grant.kind!=='cursor')this.text=chars.slice(0,a).join('')+grant.text+chars.slice(b).join('');this.caret=grant.selection_after?.start??a+Array.from(grant.text).length;this.selectionEnd=undefined;this.version++;this.writes++;
+  const chars=Array.from(this.text),a=grant.replace.start,b=grant.replace.end;const replaced=chars.slice(a,b).join('');if(grant.kind!=='cursor')this.text=chars.slice(0,a).join('')+grant.text+chars.slice(b).join('');this.caret=grant.selection_after?.start??a+Array.from(grant.text).length;this.selectionEnd=grant.selection_after&&grant.selection_after.end!==grant.selection_after.start?grant.selection_after.end:undefined;this.version++;this.writes++;
   return {outcome:this.unknown?'outcome_unknown':'applied',snapshot:await this.capture(),replaced};}
  async backspace(){this.deletes++;}
 }
@@ -69,6 +69,23 @@ function harness(english=false,editor=new Editor(),pro={},cloud=undefined){ cons
  h.frames.length=0;h.model.backspace();await h.wait(f=>f.raw==='hello');assert.equal(h.editor.text,'');assert.equal(h.decoded.includes('hello'),false);await h.model.closeAndWait();
  h=harness();await h.wait(f=>f.raw==='');h.frames.length=0;h.model.glide([{x:.70,y:.83},{x:.75,y:.17},{x:.60,y:.50},{x:.10,y:.50},{x:.85,y:.17}]);
  rows=await h.wait(f=>f.rows.some(r=>r.id==='glide'&&r.text==='你好'));assert.ok(h.decoded.includes('nihao'));assert.ok(!rows.rows.some(r=>r.text==='nihao'));h.model.adopt(rows.rows.find(r=>r.text==='你好'));await h.wait(()=>h.editor.writes===1);assert.equal(h.editor.text,'你好');await h.model.closeAndWait();
+ for(const raw of ['nh','nhao','nih']){h=harness();await h.wait(f=>f.raw==='');h.model.input(raw);rows=await h.wait(f=>f.rows.some(r=>r.text==='你好'));assert.ok(h.decoded.includes('nihao'));h.model.choose(rows.rows.find(r=>r.text==='你好'));await h.wait(()=>h.editor.writes===1);assert.equal(h.editor.text,'你好');await h.model.closeAndWait();}
+ h=harness();await h.wait(f=>f.raw==='');h.model.input('nihao');await h.wait(f=>f.rows.some(r=>r.text==='你好'));h.frames.length=0;h.model.clearField();await h.wait(f=>f.rows.some(r=>r.id==='clear_recall'));assert.equal(h.editor.writes,0);h.frames.length=0;h.model.clearField(true);await h.wait(f=>f.raw==='nihao'&&f.rows.some(r=>r.text==='你好'));assert.equal(h.editor.writes,0);await h.model.closeAndWait();
+ for(const selected of [false,true]){
+  const editor=new Editor();editor.text='甲🙂旧乙';editor.caret=1;editor.selectionEnd=selected?3:undefined;
+  h=harness(false,editor);await h.wait(f=>f.raw==='');h.frames.length=0;
+  h.model.clearField();await h.wait(f=>f.rows.some(r=>r.id==='clear_recall'));assert.equal(editor.text,selected?'甲乙':'');assert.equal(editor.writes,1);
+  h.frames.length=0;h.model.clearField(true);await h.wait(()=>editor.writes===2);assert.equal(editor.text,'甲🙂旧乙');assert.equal(editor.caret,1);assert.equal(editor.selectionEnd,selected?3:undefined);await h.model.closeAndWait();
+ }
+ for(const unknown of [false,true]){
+  const editor=new Editor();editor.text='before suffix';editor.caret=3;editor.unknown=unknown;h=harness(false,editor);await h.wait(f=>f.raw==='');h.frames.length=0;
+  h.model.clearField();await h.wait(f=>unknown?h.model.blocked:f.rows.some(r=>r.id==='clear_recall'));
+  if(!unknown){editor.text='external';editor.caret=8;editor.version++;h.model.observe();}
+  h.model.clearField(true);h.model.input('z');if(!unknown)await h.wait(f=>f.raw==='z');assert.equal(editor.writes,1);await h.model.closeAndWait();
+ }
+ h=harness(true);await h.wait(f=>f.raw==='');h.model.symbolInput('page','@');
+ let symbolPage=await bounded(new Promise(resolve=>h.model.symbolLayout('page',resolve)));assert.equal(symbolPage[4],'@');
+ let symbolSidebar=await bounded(new Promise(resolve=>h.model.symbolLayout('sidebar',resolve)));assert.equal(symbolSidebar[4],'、');assert.equal(h.editor.text,'@');h.model.symbolInput('page','……');await bounded(new Promise(resolve=>h.model.symbolLayout('page',resolve)));assert.equal(h.editor.text,'@……');assert.equal(h.editor.writes,2);await h.model.closeAndWait();
  const gestureEditor=new Editor();gestureEditor.text='hello world!';gestureEditor.caret=11;h=harness(false,gestureEditor);await h.wait(f=>f.raw==='');
  for(const [steps,text,writes] of [[1,'hello !',1],[2,'!',2],[1,'hello !',3]]){h.frames.length=0;h.model.deleteGesture(steps);await h.wait(f=>f.rows.some(r=>r.id==='delete_recall')&&h.editor.writes===writes);assert.equal(h.editor.text,text);}
  h.frames.length=0;h.model.deleteGesture(1,true);await h.wait(f=>f.rows.some(r=>r.id==='delete_recall'));h.frames.length=0;h.model.deleteGesture(0,true,true);await h.wait(()=>h.editor.writes===4);assert.equal(h.editor.text,'hello world!');
@@ -115,6 +132,7 @@ function harness(english=false,editor=new Editor(),pro={},cloud=undefined){ cons
  h=harness();await h.wait(f=>f.raw==='');h.model.configureUx(true,false,false);h.model.input('nihao');await h.wait(f=>f.rows.some(r=>r.text==='你好'));h.frames.length=0;h.model.space();h.model.space();await h.wait(()=>h.editor.writes===2);assert.equal(h.editor.text,'你好。');await h.model.closeAndWait();
  h=harness();await h.wait(f=>f.raw==='');h.editor.unknown=true;h.frames.length=0;h.model.insertLiteral('(＾▽＾)');await h.wait(()=>h.model.blocked);h.model.insertLiteral('(＾▽＾)');h.model.backspace();assert.equal(h.editor.writes,1);await h.model.closeAndWait();
  let formulaProviderCalls=0;h=harness(false,new Editor(),{translation:true,translation_cloud:true},async()=>{formulaProviderCalls++;return '{}';});await h.wait(f=>f.raw==='');h.frames.length=0;h.model.input('125*8=');rows=await h.wait(f=>f.rows.some(r=>r.text==='1000'));await new Promise(resolve=>setTimeout(resolve,600));assert.equal(formulaProviderCalls,0);assert.equal(h.editor.writes,0);await h.model.closeAndWait();
+ console.log('Phase nineteen: 9 native C ABI coordinator scenarios PASS (mixed initials, clear selection/suffix, Unknown/external edit, isolated symbol lanes)');
  console.log('Phase eighteen: 12 native C ABI coordinator scenarios PASS');
  console.log('IME live TS + Rust C ABI: PASS (13 original + 9 pro + 3 phase fourteen + 7 phase fifteen + 2 phase seventeen scenarios); original coverage: PASS (rapid typing, candidates/rerank, prediction, real grant claim, commit/Undo, Unicode, focus cancel, Unknown no fallback)');
  runner.stdin.end();

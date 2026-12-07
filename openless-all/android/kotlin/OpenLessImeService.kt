@@ -161,7 +161,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 typingPanel?.setExperimentalHistory(rows.filter{it.id.startsWith("clip")}.map{row->ImeTypingPanel.Candidate(row.text,{model.clipboardAction(row)})})
                 typingPanel?.setExperimentalT9(model.t9Enabled,rows.filter{it.id.startsWith("t9:")}.map{row->ImeTypingPanel.Candidate(row.text,{model.selectT9(row)})})
                 typingPanel?.submitCandidates(rows.filterNot { it.id.startsWith("suggestion:") || it.id.startsWith("t9:") || it.id.startsWith("clip") }.map { row -> ImeTypingPanel.Candidate(row.text, {
-                    when { row.id=="delete_recall" -> model.deleteGesture(0,true,true); row.id.startsWith("clip") -> model.clipboardAction(row); row.id.startsWith("t9:") -> model.selectT9(row); row.id.startsWith("suggestion:") -> model.chooseSuggestion(row); row.id.startsWith("page:") -> model.showPage(row.id.substringAfter(":").toInt()); row.id=="glide" -> model.chooseGlide(row); row.id=="prediction" -> model.choosePrediction(row); else -> model.choose(row) }
+                    when { row.id=="clear_recall" -> model.clearField(true); row.id=="delete_recall" -> model.deleteGesture(0,true,true); row.id.startsWith("clip") -> model.clipboardAction(row); row.id.startsWith("t9:") -> model.selectT9(row); row.id.startsWith("suggestion:") -> model.chooseSuggestion(row); row.id.startsWith("page:") -> model.showPage(row.id.substringAfter(":").toInt()); row.id=="glide" -> model.chooseGlide(row); row.id=="prediction" -> model.choosePrediction(row); else -> model.choose(row) }
                 }, if(row.id.toLongOrNull()?.let{it>0}==true) ({ showLiveCandidateActions(model,row) }) else null) } + if(draft.isEmpty()&&rows.any{!it.id.startsWith("suggestion:")})listOf(ImeTypingPanel.Candidate("剪贴板建议",{requestLiveSuggestions(model)}))else emptyList(), draft.takeIf { it.isNotEmpty() }, hint)
                 typingPanel?.submitExperimentActions(model, draft.isEmpty(), {requestLiveHistory(model)})
                 typingPanel?.setLiveSuggestionChips(rows.filter{it.id.startsWith("suggestion:")}.map{row->ImeTypingPanel.Candidate(row.text,{if(liveIme===model)model.chooseSuggestion(row)})})
@@ -181,6 +181,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         model.start("{\"dataset\":\"11\",\"replica\":\"auto\"}")
         if (prefs.getBoolean("ime_actor_clear_requested", false)) model.clearPersonal {
             prefs.edit().putBoolean("ime_actor_clear_requested", false).apply()
+            android.os.Handler(Looper.getMainLooper()).post { if(liveIme===model)typingPanel?.refreshSymbolLayouts(model) }
         }
     }
 
@@ -1333,6 +1334,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             interfaceEnglish = englishUi,
             interactionPolicy = interactionPolicy(),
             onClearPreedit = ::clearPinyinEncoding,
+            onClearField = { if(!dictationEditingLocked()) liveIme?.clearField() },
             onCommitRawPreedit = ::commitRawPinyinInput,
             onCursorMove = ::handleTypingCursorMove,
             onDeleteWord = ::handleTypingDeleteWord,
@@ -1344,7 +1346,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 }
             },
             collectLetterTrace = { liveIme?.blocked == false && !liveQuarantined && !recording && !processing },
-            preferGlide = { liveIme?.blocked == false && getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getBoolean("ime_actor_glide",false) },
+            preferGlide = { liveIme?.blocked == false && (ImeLetterGestureMode.read(getSharedPreferences("openless_ime_ui", MODE_PRIVATE))==ImeLetterGestureMode.Glide) },
+            onToolbarVoice = { if(!dictationEditingLocked()) selectInputMode(InputMode.VOICE) },
+            onToolbarSettings = ::openKeyboardSettings,
             onSystemInputMethod = { if(!dictationEditingLocked()) (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).showInputMethodPicker() },
             onLiteral = { value -> val actor=liveIme
                 if(actor!=null && !actor.blocked && !actor.hasDraft()){actor.insertLiteral(value);true}
@@ -1355,7 +1359,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 val actor = liveIme
                 if (actor == null) false else if (dictationEditingLocked()) true else {
                     val prefs = getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
-                    if (prefs.getBoolean("ime_actor_glide", false) && trace.size >= 4 &&
+                    if (ImeLetterGestureMode.read(prefs)==ImeLetterGestureMode.Glide && trace.size >= 4 &&
                         trace.zipWithNext().sumOf { (a,b) -> kotlin.math.hypot((a.first-b.first).toDouble(), (a.second-b.second).toDouble()) } > 0.3) actor.glide(trace)
                     else { actor.input(key); actor.touch(key.lowercase(), x, y); consumeShiftOnce() }
                     true
