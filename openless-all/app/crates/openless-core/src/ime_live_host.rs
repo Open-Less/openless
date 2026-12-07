@@ -267,8 +267,10 @@ impl LiveActors {
             struct Config {
                 dataset: String,
                 replica: String,
+                #[serde(default)]
+                asset_dir: Option<std::path::PathBuf>,
             }
-            if payload.len() > 256 {
+            if payload.len() > 4096 {
                 return error("limit");
             }
             let Ok(config) = serde_json::from_str::<Config>(payload) else {
@@ -290,7 +292,7 @@ impl LiveActors {
             let port = Arc::new(Mutex::new(Port::default()));
             let Ok(id) =
                 self.registry
-                    .create(dataset, replica, LiveExecutor { port: port.clone() })
+                    .create_with_assets(dataset, replica, LiveExecutor { port: port.clone() }, config.asset_dir.as_deref())
             else {
                 return error("registry");
             };

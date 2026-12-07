@@ -1,229 +1,287 @@
-//! Versioned, attributed native resources. Parsed once, never sent through JNI/N-API.
+//! Build-generated, attributed assets, owned by each actor. No runtime downloads.
 use super::*;
-use std::sync::OnceLock;
+use std::{path::Path, sync::OnceLock};
 struct Term {
-    key: &'static str,
-    text: &'static str,
+    key: String,
+    text: String,
     frequency: u64,
 }
-fn chinese() -> &'static [Term] {
-    static DATA: OnceLock<Vec<Term>> = OnceLock::new();
-    DATA.get_or_init(|| {
-        include_str!("data/zh.tsv")
+type InitialIndex = Vec<(Vec<String>, String, u64)>;
+#[derive(Default)]
+pub(super) struct Lexicon {
+    zh: Vec<Term>,
+    en: Vec<Term>,
+    initials: OnceLock<InitialIndex>,
+    words: OnceLock<std::collections::BTreeSet<String>>,
+}
+impl Lexicon {
+    fn parse(source: &str, en: bool) -> std::io::Result<Vec<Term>> {
+        let invalid =
+            || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid IME lexicon");
+        source
             .lines()
             .map(|line| {
-                let mut fields = line.split('\t');
-                Term {
-                    key: fields.next().unwrap(),
-                    text: fields.next().unwrap(),
-                    frequency: fields.next().unwrap().parse().unwrap(),
+                let fields: Vec<_> = line.split('\t').collect();
+                if fields.len() != if en { 2 } else { 3 } {
+                    return Err(invalid());
                 }
+                let key = fields[0];
+                let text = if en { key } else { fields[1] };
+                let frequency = fields[fields.len() - 1]
+                    .parse::<u64>()
+                    .map_err(|_| invalid())?;
+                if !(2..=32).contains(&key.len())
+                    || !key.bytes().all(|b| b.is_ascii_lowercase())
+                    || frequency == 0
+                    || (!en
+                        && (!(2..=12).contains(&text.chars().count())
+                            || !text.chars().all(|c| ('\u{3400}'..='\u{9fff}').contains(&c))))
+                {
+                    return Err(invalid());
+                }
+                Ok(Term {
+                    key: key.to_owned(),
+                    text: text.to_owned(),
+                    frequency,
+                })
             })
             .collect()
-    })
-}
-fn english() -> &'static [Term] {
-    static DATA: OnceLock<Vec<Term>> = OnceLock::new();
-    DATA.get_or_init(|| {
-        include_str!("data/en.tsv")
-            .lines()
-            .map(|line| {
-                let (word, count) = line.split_once('\t').unwrap();
-                Term {
-                    key: word,
-                    text: word,
-                    frequency: count.parse().unwrap(),
+    }
+    pub(super) fn load(dir: &Path) -> std::io::Result<Self> {
+        fn read(path: &Path) -> std::io::Result<String> {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)?
+                .take(8 * 1024 * 1024 + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > 8 * 1024 * 1024 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "IME asset too large",
+                ));
+            }
+            String::from_utf8(bytes)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        }
+        Ok(Self {
+            zh: Self::parse(&read(&dir.join("zh.tsv"))?, false)?,
+            en: Self::parse(&read(&dir.join("en.tsv"))?, true)?,
+            ..Self::default()
+        })
+    }
+    pub(super) fn without_assets() -> Self {
+        #[cfg(test)]
+        {
+            return Self::fixture();
+        }
+        #[cfg(not(test))]
+        Self::default()
+    }
+    #[cfg(test)]
+    fn fixture() -> Self {
+        // Deliberately tiny synthetic test vocabulary, NOT a production fallback dictionary.
+        Self { zh: Self::parse("nihao\t你好\t100\nzhongguo\t中国\t90\njisuanji\t计算机\t80\nshurufa\t输入法\t70\ngongzuo\t工作\t60\n", false).unwrap(),
+            en: Self::parse("hello\t100\ncomputer\t90\nkeyboard\t80\ntomorrow\t70\nmeeting\t60\n", true).unwrap(), ..Self::default() }
+    }
+    // Match dictionary-backed syllables, not a Cartesian product of all possible finals.
+    // A bounded segmentation is cached once; matching preserves a full-query first lane.
+    pub(super) fn initial_queries(&self, input: &str) -> Vec<String> {
+        if input.len() < 2 || input.len() > 32 || !input.bytes().all(|b| b.is_ascii_lowercase()) {
+            return vec![];
+        }
+        fn split_key<'a>(
+            key: &'a str,
+            count: usize,
+            parts: &mut Vec<&'a str>,
+            out: &mut Vec<Vec<&'a str>>,
+            budget: &mut usize,
+        ) {
+            if *budget == 0 || out.len() >= 4 {
+                return;
+            }
+            *budget -= 1;
+            if count == 0 {
+                if key.is_empty() {
+                    out.push(parts.clone());
                 }
-            })
-            .collect()
-    })
-}
-// Match dictionary-backed syllables, not a Cartesian product of all possible finals.
-// A bounded segmentation is cached once; matching preserves a full-query first lane.
-pub(super) fn initial_queries(input: &str) -> Vec<String> {
-    if input.len() < 2 || input.len() > 32 || !input.bytes().all(|b| b.is_ascii_lowercase()) {
-        return vec![];
-    }
-    static INDEX: OnceLock<Vec<(Vec<&'static str>, &'static str, u64)>> = OnceLock::new();
-    fn split_key(
-        key: &'static str,
-        count: usize,
-        parts: &mut Vec<&'static str>,
-        out: &mut Vec<Vec<&'static str>>,
-        budget: &mut usize,
-    ) {
-        if *budget == 0 || out.len() >= 4 {
-            return;
-        }
-        *budget -= 1;
-        if count == 0 {
-            if key.is_empty() {
-                out.push(parts.clone());
+                return;
             }
-            return;
-        }
-        if key.is_empty() || key.len() < count {
-            return;
-        }
-        for n in (1..=6.min(key.len())).rev() {
-            let s = &key[..n];
-            static SYLLABLES: OnceLock<std::collections::BTreeSet<&'static str>> = OnceLock::new();
-            if SYLLABLES
-                .get_or_init(|| crate::ime_pro::syllables().iter().copied().collect())
-                .contains(s)
-            {
-                parts.push(s);
-                split_key(&key[n..], count - 1, parts, out, budget);
-                parts.pop();
+            if key.is_empty() || key.len() < count {
+                return;
+            }
+            for n in (1..=6.min(key.len())).rev() {
+                let s = &key[..n];
+                static SYLLABLES: OnceLock<std::collections::BTreeSet<&'static str>> =
+                    OnceLock::new();
+                if SYLLABLES
+                    .get_or_init(|| crate::ime_pro::syllables().iter().copied().collect())
+                    .contains(s)
+                {
+                    parts.push(s);
+                    split_key(&key[n..], count - 1, parts, out, budget);
+                    parts.pop();
+                }
             }
         }
-    }
-    fn matches(parts: &[&str], input: &str, abbreviated: bool, budget: &mut usize) -> bool {
-        if *budget == 0 {
-            return false;
-        }
-        *budget -= 1;
-        let Some((s, rest)) = parts.split_first() else {
-            return input.is_empty() && abbreviated;
-        };
-        if let Some(tail) = input.strip_prefix(s) {
-            if matches(rest, tail, abbreviated, budget) {
-                return true;
+        fn matches(parts: &[String], input: &str, abbreviated: bool, budget: &mut usize) -> bool {
+            if *budget == 0 {
+                return false;
             }
-        }
-        let first = &s[..1];
-        if !"bpmfdtnlgkhjqxrzcsyw".contains(first) {
-            return false;
-        }
-        if let Some(tail) = input.strip_prefix(first) {
-            if matches(rest, tail, true, budget) {
-                return true;
+            *budget -= 1;
+            let Some((s, rest)) = parts.split_first() else {
+                return input.is_empty() && abbreviated;
+            };
+            if let Some(tail) = input.strip_prefix(s.as_str()) {
+                if matches(rest, tail, abbreviated, budget) {
+                    return true;
+                }
             }
-        }
-        if s.starts_with("zh") || s.starts_with("ch") || s.starts_with("sh") {
-            if let Some(tail) = input.strip_prefix(&s[..2]) {
+            let first = &s[..1];
+            if !"bpmfdtnlgkhjqxrzcsyw".contains(first) {
+                return false;
+            }
+            if let Some(tail) = input.strip_prefix(first) {
                 if matches(rest, tail, true, budget) {
                     return true;
                 }
             }
-        }
-        false
-    }
-    let index = INDEX.get_or_init(|| {
-        let mut rows = vec![];
-        for t in chinese() {
-            let count = t.text.chars().count();
-            if !(2..=8).contains(&count) {
-                continue;
+            if s.starts_with("zh") || s.starts_with("ch") || s.starts_with("sh") {
+                if let Some(tail) = input.strip_prefix(&s[..2]) {
+                    if matches(rest, tail, true, budget) {
+                        return true;
+                    }
+                }
             }
-            let mut variants = vec![];
-            split_key(t.key, count, &mut vec![], &mut variants, &mut 128);
-            for parts in variants {
-                rows.push((parts, t.key, t.frequency));
+            false
+        }
+        let index = self.initials.get_or_init(|| {
+            let mut rows = vec![];
+            for t in &self.zh {
+                let count = t.text.chars().count();
+                if !(2..=8).contains(&count) {
+                    continue;
+                }
+                let mut variants = vec![];
+                split_key(&t.key, count, &mut vec![], &mut variants, &mut 128);
+                for parts in variants {
+                    rows.push((
+                        parts.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+                        t.key.clone(),
+                        t.frequency,
+                    ));
+                }
             }
-        }
-        rows.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.cmp(b.1)));
-        rows
-    });
-    let mut result = vec![];
-    for (parts, key, _) in index {
-        if key.starts_with(&input[..1])
-            && matches(parts, input, false, &mut 128)
-            && !result.iter().any(|s| s == key)
-        {
-            result.push((*key).to_owned());
-            if result.len() == 7 {
-                break;
-            }
-        }
-    }
-    result
-}
-fn center(c: u8) -> spatial::Point {
-    spatial::center(c).expect("resource is validated by generator")
-}
-pub(super) fn glide(points: &[spatial::Point], en: bool) -> Vec<spatial::WordPrior> {
-    let (Some(first), Some(last)) = (points.first(), points.last()) else {
-        return Vec::new();
-    };
-    let mut unique = BTreeMap::<&str, u64>::new();
-    for term in if en { english() } else { chinese() } {
-        *unique.entry(term.key).or_default() += term.frequency;
-    }
-    // Endpoint shortlist bounds template work without restricting vocabulary to the most
-    // frequent 1024 words. All 40k entries remain reachable through their geometry.
-    let mut ranked: Vec<_> = unique.into_iter().collect();
-    let cost = |word: &str| {
-        let a = center(word.as_bytes()[0]);
-        let b = center(*word.as_bytes().last().unwrap());
-        (a.x - first.x).powi(2)
-            + (a.y - first.y).powi(2)
-            + (b.x - last.x).powi(2)
-            + (b.y - last.y).powi(2)
-    };
-    ranked.sort_by(|a, b| {
-        cost(a.0)
-            .total_cmp(&cost(b.0))
-            .then(b.1.cmp(&a.1))
-            .then(a.0.cmp(b.0))
-    });
-    ranked.truncate(1024);
-    let total = ranked.iter().map(|(_, n)| *n as f64).sum::<f64>().max(1.0);
-    ranked
-        .into_iter()
-        .map(|(word, n)| spatial::WordPrior {
-            word: word.to_owned(),
-            probability: n as f64 / total,
-        })
-        .collect()
-}
-pub(super) fn word_suffix(before: &str) -> usize {
-    static WORDS: OnceLock<std::collections::BTreeSet<&'static str>> = OnceLock::new();
-    let words = WORDS.get_or_init(|| chinese().iter().map(|term| term.text).collect());
-    let mut longest = 0;
-    // Generator bounds every Chinese term to 12 scalars; no full-dictionary scan per unit.
-    for (index, (offset, _)) in before.char_indices().rev().take(12).enumerate() {
-        if words.contains(&before[offset..]) {
-            longest = index + 1;
-        }
-    }
-    longest
-}
-pub(super) fn predictions(before: &str) -> Vec<prediction::NextWord> {
-    let mut rows = Vec::new();
-    // No fabricated English bigrams: when no Rime prediction is available, expose a
-    // frequency-ranked unigram backoff only at an explicit word boundary.
-    if before.ends_with(' ') && before.is_ascii() && !before.trim().is_empty() {
-        for term in english().iter().take(32) {
-            rows.push(prediction::NextWord {
-                left: before.to_owned(),
-                next: term.text.to_owned(),
-                weight: (term.frequency.ilog2() + 1) as u16,
-            });
-        }
-    }
-    // Real Rime phrase frequencies provide conservative phrase continuations, not invented
-    // bigram counts. The existing decoder remains the authority for pinyin -> Chinese.
-    for term in chinese() {
-        for (offset, _) in term.text.char_indices().skip(1) {
-            let (left, next) = term.text.split_at(offset);
-            if before.ends_with(left) {
-                rows.push(prediction::NextWord {
-                    left: left.to_owned(),
-                    next: next.to_owned(),
-                    weight: (term.frequency.ilog2() + 1).min(u16::MAX as u32) as u16,
-                });
-                if rows.len() == 1024 {
-                    return rows;
+            rows.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.cmp(&b.1)));
+            rows
+        });
+        let mut result = vec![];
+        for (parts, key, _) in index {
+            if key.starts_with(&input[..1])
+                && matches(parts, input, false, &mut 128)
+                && !result.iter().any(|s| s == key)
+            {
+                result.push(key.clone());
+                if result.len() == 7 {
+                    break;
                 }
             }
         }
+        result
     }
-    rows
+    pub(super) fn glide(&self, points: &[spatial::Point], en: bool) -> Vec<spatial::WordPrior> {
+        let (Some(first), Some(last)) = (points.first(), points.last()) else {
+            return Vec::new();
+        };
+        let mut unique = BTreeMap::<&str, u64>::new();
+        for term in if en { &self.en } else { &self.zh } {
+            let count = unique.entry(&term.key).or_default();
+            *count = count.saturating_add(term.frequency);
+        }
+        // Endpoint shortlist bounds template work without restricting vocabulary to the most
+        // frequent 1024 words. All 40k entries remain reachable through their geometry.
+        let mut ranked: Vec<_> = unique.into_iter().collect();
+        let cost = |word: &str| {
+            let a = center(word.as_bytes()[0]);
+            let b = center(*word.as_bytes().last().unwrap());
+            (a.x - first.x).powi(2)
+                + (a.y - first.y).powi(2)
+                + (b.x - last.x).powi(2)
+                + (b.y - last.y).powi(2)
+        };
+        ranked.sort_by(|a, b| {
+            cost(a.0)
+                .total_cmp(&cost(b.0))
+                .then(b.1.cmp(&a.1))
+                .then(a.0.cmp(b.0))
+        });
+        ranked.truncate(1024);
+        let total = ranked.iter().map(|(_, n)| *n as f64).sum::<f64>().max(1.0);
+        ranked
+            .into_iter()
+            .map(|(word, n)| spatial::WordPrior {
+                word: word.to_owned(),
+                probability: n as f64 / total,
+            })
+            .collect()
+    }
+    pub(super) fn word_suffix(&self, before: &str) -> usize {
+        let words = self
+            .words
+            .get_or_init(|| self.zh.iter().map(|term| term.text.clone()).collect());
+        let mut longest = 0;
+        // Generator bounds every Chinese term to 12 scalars; no full-dictionary scan per unit.
+        for (index, (offset, _)) in before.char_indices().rev().take(12).enumerate() {
+            if words.contains(&before[offset..]) {
+                longest = index + 1;
+            }
+        }
+        longest
+    }
+    pub(super) fn predictions(&self, before: &str) -> Vec<prediction::NextWord> {
+        let mut rows = Vec::new();
+        // No fabricated English bigrams: when no Rime prediction is available, expose a
+        // frequency-ranked unigram backoff only at an explicit word boundary.
+        if before.ends_with(' ') && before.is_ascii() && !before.trim().is_empty() {
+            for term in self.en.iter().take(32) {
+                rows.push(prediction::NextWord {
+                    left: before.to_owned(),
+                    next: term.text.to_owned(),
+                    weight: (term.frequency.ilog2() + 1) as u16,
+                });
+            }
+        }
+        // Real Rime phrase frequencies provide conservative phrase continuations, not invented
+        // bigram counts. The existing decoder remains the authority for pinyin -> Chinese.
+        for term in &self.zh {
+            for (offset, _) in term.text.char_indices().skip(1) {
+                let (left, next) = term.text.split_at(offset);
+                if before.ends_with(left) {
+                    rows.push(prediction::NextWord {
+                        left: left.to_owned(),
+                        next: next.to_owned(),
+                        weight: (term.frequency.ilog2() + 1).min(u16::MAX as u32) as u16,
+                    });
+                    if rows.len() == 1024 {
+                        return rows;
+                    }
+                }
+            }
+        }
+        rows
+    }
+}
+fn center(c: u8) -> spatial::Point {
+    spatial::center(c).expect("resource is validated by loader")
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn initial_queries(input: &str) -> Vec<String> {
+        Lexicon::fixture().initial_queries(input)
+    }
+    fn glide(points: &[spatial::Point], en: bool) -> Vec<spatial::WordPrior> {
+        Lexicon::fixture().glide(points, en)
+    }
     #[test]
     fn initials_are_dictionary_backed_bounded_and_mix_full_syllables() {
         for (input, expected) in [
@@ -284,15 +342,66 @@ mod tests {
         }
     }
     #[test]
-    fn resources_are_large_frequency_weighted_and_not_demo_pairs() {
-        assert_eq!(chinese().len(), 24000);
-        assert_eq!(english().len(), 16000);
-        assert!(chinese().iter().all(|t| t.frequency > 0));
-        let words = glide(&[center(b'c'), center(b'r')], true);
-        assert_eq!(words.len(), 1024);
+    fn local_assets_are_owned_and_malformed_data_is_rejected() {
+        let dir = std::env::temp_dir().join(format!("ime-assets-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("zh.tsv"), "ceshi\t测试\t42\n").unwrap();
+        std::fs::write(dir.join("en.tsv"), "test\t42\n").unwrap();
+        let data = Lexicon::load(&dir).unwrap();
+        assert_eq!(data.zh[0].text, "测试");
+        assert_eq!(data.en[0].key, "test");
+        std::fs::write(dir.join("en.tsv"), "BAD\t0\n").unwrap();
+        assert!(Lexicon::load(&dir).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(data.en[0].frequency, 42); // No borrowed source, runtime I/O or global mutation.
+    }
+    #[test]
+    fn generated_external_assets_when_requested() {
+        let Some(dir) = std::env::var_os("OPENLESS_IME_TEST_ASSET_DIR") else {
+            return;
+        };
+        let data = Lexicon::load(Path::new(&dir)).unwrap();
+        assert_eq!((data.zh.len(), data.en.len()), (24000, 16000));
+        assert_eq!(data.glide(&[center(b'c'), center(b'r')], true).len(), 1024);
+        assert!(data.initial_queries("zg").iter().any(|s| s == "zhongguo"));
+        assert!(!data.predictions("计算").is_empty());
+        let config = serde_json::json!({"dataset":"1", "replica":"2", "asset_dir":Path::new(&dir)});
+        let actors = crate::ime_actor_registry::NativeImeActors::new(1).unwrap();
+        let response: serde_json::Value =
+            serde_json::from_str(&actors.create(&config.to_string())).unwrap();
+        assert_eq!(response["ok"], true);
+        assert!(actors
+            .destroy(response["handle"].as_str().unwrap())
+            .contains("true"));
+        let live = crate::ime_live_host::LiveActors::new();
+        let response: serde_json::Value =
+            serde_json::from_str(&live.call("create", "", &config.to_string())).unwrap();
+        assert_eq!(response["ok"], true);
+        assert!(live
+            .call("destroy", response["handle"].as_str().unwrap(), "")
+            .contains("true"));
+    }
+    #[test]
+    fn small_fixture_is_frequency_weighted_and_assets_are_validated() {
+        let data = Lexicon::fixture();
+        assert_eq!((data.zh.len(), data.en.len()), (5, 5));
+        let words = data.glide(&[center(b'c'), center(b'r')], true);
+        assert_eq!(words.len(), 5);
         assert!(words.iter().any(|t| t.word == "computer"));
-        assert_ne!(words[0].probability, words[1000].probability);
-        assert!(!predictions("计算").is_empty());
-        assert!(predictions("").is_empty());
+        assert_ne!(words[0].probability, words[4].probability);
+        assert!(!data.predictions("计算").is_empty());
+        assert!(data.predictions("").is_empty());
+        for source in [
+            "bad",
+            "A\t1",
+            "a\t0",
+            "hello\t0",
+            "hello\tNaN",
+            "hello\t1\textra",
+        ] {
+            assert!(Lexicon::parse(source, true).is_err());
+        }
+        assert!(Lexicon::load(Path::new("/nonexistent/ime-assets")).is_err());
+        assert!(Lexicon::default().glide(&[center(b'a')], true).is_empty());
     }
 }

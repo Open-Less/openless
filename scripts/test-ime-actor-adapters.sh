@@ -9,6 +9,7 @@ TSC=${TSC:-tsc}
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/ime-actor-adapters.XXXXXX")
 trap 'rm -rf "$OUT"' EXIT
 cd "$ROOT"
+python3 scripts/tests/test-ime-assets.py
 node --test scripts/ime-actor-adapters-contract.test.mjs
 STDLIB=$(find "$KOTLIN_LIB_DIR" -maxdepth 1 -name 'kotlin-stdlib-[0-9]*.jar' -print -quit)
 ANNOTATIONS=$(find "$KOTLIN_LIB_DIR" -maxdepth 1 -name 'annotations-[0-9]*.jar' -print -quit)

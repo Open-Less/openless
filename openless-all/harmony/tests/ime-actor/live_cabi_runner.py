@@ -5,9 +5,15 @@ import json
 import os
 import sys
 import tempfile
+from pathlib import Path
 
 # Dedicated empty native backend for the real provider-route negative test. No user profile.
 profile = tempfile.TemporaryDirectory(prefix='ime15-provider-')
+# Tiny inline fixtures keep native ABI integration offline; production has no fallback data.
+assets = Path(profile.name) / 'lexicon'
+assets.mkdir()
+(assets / 'zh.tsv').write_text('nihao\t你好\t100\nzhongguo\t中国\t90\njisuanji\t计算机\t80\nshurufa\t输入法\t70\ngongzuo\t工作\t60\n', encoding='utf-8')
+(assets / 'en.tsv').write_text('hello\t100\ncomputer\t90\nkeyboard\t80\ntomorrow\t70\nmeeting\t60\n', encoding='utf-8')
 
 library = ctypes.CDLL(os.environ['IME_HARMONY_LIVE_LIBRARY'])
 call = library.openless_ime_actor_live_call
@@ -22,6 +28,10 @@ invoke.restype = ctypes.c_void_p
 speech_initialized = False
 for line in sys.stdin:
     request = json.loads(line)
+    if request.get('operation') == 'create':
+        config = json.loads(request['payload'])
+        config['asset_dir'] = str(assets)
+        request['payload'] = json.dumps(config)
     if request.get('operation') == 'ime_speech_invoke':
         if not speech_initialized:
             init = library.openless_init

@@ -115,7 +115,7 @@ impl Controller {
         let mut queries = features::plan_prefix(policy, &self.pro.config, &input, english, prefix)
             .map_err(error)?;
         if !english && self.pro.config.scheme == features::Scheme::Full && !self.pro.config.t9 {
-            for text in lexicon::initial_queries(&input) {
+            for text in self.lexicon.initial_queries(&input) {
                 if queries.len() == 8 {
                     break;
                 }

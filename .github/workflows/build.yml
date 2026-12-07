@@ -628,7 +628,7 @@ jobs:
           path: |
             openless-all/app/target/harmony-cache/mobile-rime/harmony/install
             openless-all/app/target/harmony-cache/mobile-rime/data
-          key: harmony-rime-v1-${{ hashFiles('openless-all/app/scripts/build-mobile-rime.py', 'openless-all/app/mobile-ime/**') }}
+          key: harmony-rime-v1-${{ hashFiles('openless-all/app/scripts/build-mobile-rime.py', 'openless-all/app/scripts/ime-assets.py', 'openless-all/app/crates/openless-core/src/ime_host_bridge/data/**', 'openless-all/app/mobile-ime/**') }}
 
       - name: Build, verify & optionally upload HarmonyOS package
         env:

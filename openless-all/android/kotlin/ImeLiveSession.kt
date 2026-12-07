@@ -215,7 +215,8 @@ class ImeLiveSession(
     private var knownDocumentRevision = ""
     @Volatile private var lastRows: List<ImeLiveRow> = emptyList()
     private val samples = mutableListOf<Triple<String, Float, Float>>()
-    fun start(config: String) = enqueue {
+    fun start(config: String, prepareAssets: () -> Unit = {}) = enqueue {
+        prepareAssets()
         handle = call("create", config).getString("handle")
         val snapshot = capture()
         call("state", snapshot.state.toString())

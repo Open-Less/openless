@@ -77,7 +77,8 @@ assert patch.read_text() == 'patch:\n  speller/algebra:\n    - derive/^zh/z/\n'
 
 class Actor:
     def __init__(self, config):
-        self.handle = native('create', payload='{"dataset":"101","replica":"auto"}')['handle']
+        self.handle = native('create', payload=json.dumps({'dataset':'101', 'replica':'auto',
+            'asset_dir':os.environ['IME_PRO_RIME_DATA']}))['handle']
         self.request = 0
         native('state', self.handle, json.dumps({'editor':'1','document_revision':'1',
             'selection':{'start':0,'end':0},'field':'normal','verified':True,

@@ -33,7 +33,7 @@ fn prefix(doc: &str, count: usize) -> String {
 fn suffix(doc: &str, start: usize) -> String {
     doc.chars().skip(start).collect()
 }
-fn boundaries(doc: &str, caret: usize, words: bool) -> Vec<usize> {
+fn boundaries(doc: &str, caret: usize, words: bool, lexicon: &lexicon::Lexicon) -> Vec<usize> {
     let mut result = vec![caret];
     let mut before = prefix(doc, caret);
     while !before.is_empty() && result.len() <= 128 {
@@ -48,7 +48,7 @@ fn boundaries(doc: &str, caret: usize, words: bool) -> Vec<usize> {
             let word = if ascii > 0 {
                 ascii
             } else {
-                lexicon::word_suffix(trimmed)
+                lexicon.word_suffix(trimmed)
             };
             spaces
                 + if word > 0 {
@@ -277,7 +277,12 @@ impl Controller {
             self.inspect(host)?;
             self.delete_journal = Some(Journal {
                 original: doc.clone(),
-                boundaries: boundaries(&doc, current.selection.start as usize, words),
+                boundaries: boundaries(
+                    &doc,
+                    current.selection.start as usize,
+                    words,
+                    &self.lexicon,
+                ),
                 current_start: current.selection.start as usize,
                 caret: current.selection.start as usize,
                 evidence: current,
@@ -384,6 +389,9 @@ mod tests {
     }
     #[test]
     fn boundaries_never_split_graphemes_and_word_mode_uses_lexicon() {
+        fn boundaries(doc: &str, caret: usize, words: bool) -> Vec<usize> {
+            super::boundaries(doc, caret, words, &lexicon::Lexicon::without_assets())
+        }
         assert_eq!(boundaries("a👩🏽‍💻e\u{301}", 7, false), vec![7, 5, 1, 0]);
         assert_eq!(boundaries("hello world ", 12, true), vec![12, 6, 0]);
         assert_eq!(boundaries("\u{600}hello", 6, true), vec![6, 0]);

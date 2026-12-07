@@ -30,7 +30,7 @@ esac
 BUILD_PROJECT="$CACHE_ROOT/harmony/openless-project"
 WEB_DIST="$CACHE_ROOT/harmony/web-dist"
 export OPENLESS_RIME_PREFIX="$CACHE_ROOT/mobile-rime/harmony/install"
-if [ ! -f "$OPENLESS_RIME_PREFIX/lib/librime.a" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/openless-data-version.txt" ] || [ ! -f "$OPENLESS_RIME_PREFIX/openless-predict.cmake" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/predict.db" ]; then
+if [ ! -f "$OPENLESS_RIME_PREFIX/lib/librime.a" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/openless-data-version.txt" ] || [ ! -f "$OPENLESS_RIME_PREFIX/openless-predict.cmake" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/predict.db" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/zh.tsv" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/en.tsv" ]; then
   python3 "$APP_ROOT/scripts/build-mobile-rime.py" harmony
 fi
 mkdir -p "$BUILD_PROJECT" "$HVIGOR_USER_HOME" "$CACHE_ROOT/npm"

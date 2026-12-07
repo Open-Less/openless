@@ -183,7 +183,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         model.autoSpaceLetters=prefs.getBoolean("ime_auto_space_letters",false)
         model.autoSpaceDigits=prefs.getBoolean("ime_auto_space_digits",false)
         liveIme = model; liveImePort = port; liveImeDecoder = decoder
-        model.start("{\"dataset\":\"11\",\"replica\":\"auto\"}")
+        val lexiconDir = java.io.File(filesDir, "ime-native-assets-v1")
+        model.start(org.json.JSONObject().put("dataset", "11").put("replica", "auto")
+            .put("asset_dir", lexiconDir.absolutePath).toString()) {
+            // Runs on the actor worker, not the UI thread. No runtime network access.
+            OpenLessRime.prepareNativeLexicon(this)
+        }
         if (prefs.getBoolean("ime_actor_clear_requested", false)) model.clearPersonal {
             prefs.edit().putBoolean("ime_actor_clear_requested", false).apply()
             android.os.Handler(Looper.getMainLooper()).post { if(liveIme===model)typingPanel?.refreshSymbolLayouts(model) }

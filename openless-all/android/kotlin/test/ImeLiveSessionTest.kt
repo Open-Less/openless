@@ -314,7 +314,11 @@ class ImeLiveSessionTest {
             override fun predict(before:String)=CompletableFuture.completedFuture(when(before){"你好"->listOf("世界");"hello "->listOf("world");else->emptyList()})
             override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);return CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="hanyu")listOf("汉语")else if(raw=="ning")listOf("宁")else if(raw=="wqiy")listOf("你")else if(raw=="zhang")listOf("张","张三")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
         },{raw,rows,_->views.offer(Pair(raw,rows))},{},learning=personalization,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history)
-        init {model.start("{\"dataset\":\"100\",\"replica\":\"auto\"}");await {it.first==""}}
+        private val lexicon = java.nio.file.Files.createTempDirectory("ime-live-lexicon").toFile().apply {
+            resolve("zh.tsv").writeText("nihao\t你好\t100\nzhongguo\t中国\t90\njisuanji\t计算机\t80\nshurufa\t输入法\t70\ngongzuo\t工作\t60\n")
+            resolve("en.tsv").writeText("hello\t100\ncomputer\t90\nkeyboard\t80\ntomorrow\t70\nmeeting\t60\n")
+        }
+        init {model.start(JSONObject().put("dataset","100").put("replica","auto").put("asset_dir",lexicon.absolutePath).toString());await {it.first==""};lexicon.deleteRecursively()}
         fun await(predicate:(Pair<String,List<ImeLiveRow>>)->Boolean):Pair<String,List<ImeLiveRow>>{
             val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5)
             while(System.nanoTime()<until){val value=views.poll(100,TimeUnit.MILLISECONDS)?:continue;if(predicate(value))return value}

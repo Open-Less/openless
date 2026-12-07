@@ -3,6 +3,7 @@
 import argparse
 import concurrent.futures
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -183,7 +184,7 @@ def main():
             data = stage_cache / 'data'
             wubi_files = ('openless_wubi86.schema.yaml', 'openless_wubi98.schema.yaml',
                           'wubi86.dict.yaml', 'wubi98.dict.yaml', 'wubi-GPL-3.0.txt',
-                          'wubi-LGPL-3.0.txt')
+                          'wubi-LGPL-3.0.txt', 'zh.tsv', 'en.tsv')
             if (library.is_file() and (data / 'manifest.json').is_file()
                     and all((data / name).is_file() for name in wubi_files)):
                 print('Reusing cached Android Rime JNI and data: ' + opts.abi, flush=True)
@@ -275,7 +276,12 @@ def main():
         for filename in ['LICENSE', 'LICENSE.txt', 'COPYING']:
             if (src[name] / filename).exists():
                 shutil.copy2(src[name] / filename, data / (name + '-' + filename))
-    # Vendored, revision-pinned tables; include attribution/licenses in each mobile bundle.
+    spec = importlib.util.spec_from_file_location('ime_assets', APP / 'scripts/ime-assets.py')
+    assets = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(assets)
+    assets.stage_wubi(data)
+    assets.generate_lexicon(data)
+    # Only small private schemas and attribution remain in the checkout.
     for path in (APP / 'mobile-ime/wubi').iterdir():
         if path.is_file():
             name = path.name if path.suffix == '.yaml' else 'wubi-' + path.name

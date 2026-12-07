@@ -314,7 +314,9 @@ val verifyNativePayload by tasks.registering {
             }
         }
         listOf("manifest.json", "openless_pinyin_learning.schema.yaml", "openless_pinyin_private.schema.yaml",
-            "pinyin_simp.schema.yaml", "openless-data-version.txt", "librime-LICENSE").forEach { name ->
+            "pinyin_simp.schema.yaml", "openless-data-version.txt", "librime-LICENSE",
+            "zh.tsv", "en.tsv", "wubi86.dict.yaml", "wubi98.dict.yaml",
+            "wubi-GPL-3.0.txt", "wubi-LGPL-3.0.txt").forEach { name ->
             val asset = stage.resolve("generatedAssets/rime/$name")
             if (!asset.isFile || asset.length() == 0L) failures += "missing Rime resource: $name"
         }

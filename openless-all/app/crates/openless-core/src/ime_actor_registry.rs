@@ -40,14 +40,28 @@ impl<E: HostExecutor + Send> ImeActorRegistry<E> {
     /// IDs/session IDs never reused during this registry's lifetime. Native wrappers keep
     /// their registry process-global; do not replace a live registry with a fresh counter.
     pub fn create(&self, dataset: u128, replica: u128, executor: E) -> Result<Id, Error> {
+        self.create_with_assets(dataset, replica, executor, None)
+    }
+    pub(crate) fn create_with_assets(
+        &self,
+        dataset: u128,
+        replica: u128,
+        executor: E,
+        assets: Option<&std::path::Path>,
+    ) -> Result<Id, Error> {
         let mut state = self.state.lock().map_err(|_| Error::Poisoned)?;
         if state.slots.len() == self.capacity {
             return Err(Error::Limit);
         }
         let id = state.next.checked_add(1).ok_or(Error::Exhausted)?;
         state.next = id;
-        let bridge = HostBridge::new(Id(id), dataset, replica, executor)
+        let mut bridge = HostBridge::new(Id(id), dataset, replica, executor)
             .map_err(|_| Error::InvalidConfig)?;
+        if let Some(dir) = assets {
+            bridge
+                .load_lexicon_assets(dir)
+                .map_err(|_| Error::InvalidConfig)?;
+        }
         state.slots.insert(id, Arc::new(Mutex::new(Some(bridge))));
         Ok(Id(id))
     }
@@ -174,9 +188,11 @@ impl NativeImeActors {
         struct Config {
             dataset: String,
             replica: String,
+            #[serde(default)]
+            asset_dir: Option<std::path::PathBuf>,
         }
         let result = (|| {
-            if config.len() > 256 {
+            if config.len() > 4096 {
                 return Err(Error::InvalidConfig);
             }
             let c: Config = serde_json::from_str(config).map_err(|_| Error::InvalidConfig)?;
@@ -187,8 +203,12 @@ impl NativeImeActors {
                 }
                 Ok(n)
             };
-            self.registry
-                .create(parse(&c.dataset)?, parse(&c.replica)?, PreviewExecutor)
+            self.registry.create_with_assets(
+                parse(&c.dataset)?,
+                parse(&c.replica)?,
+                PreviewExecutor,
+                c.asset_dir.as_deref(),
+            )
         })();
         match result {
             Ok(handle) => serde_json::json!({"ok":true,"handle":handle}).to_string(),

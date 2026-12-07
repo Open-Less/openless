@@ -806,6 +806,7 @@ struct RerankTicket {
 /// hatches, no runtime, locks or host tasks. JNI/N-API must queue all calls on ONE actor/thread.
 /// request IDs must increase across all producers; the actor-facing transport assigns them.
 struct Controller {
+    lexicon: lexicon::Lexicon,
     transaction: tx::ImeTransaction,
     learning: learning::LearningStore,
     editor: Option<Id>,
@@ -848,6 +849,11 @@ impl<E: HostExecutor> HostBridge<E> {
             executor,
         })
     }
+    /// Load build-generated local assets once, before exposing this actor to dispatch.
+    pub fn load_lexicon_assets(&mut self, dir: &std::path::Path) -> std::io::Result<()> {
+        self.controller.lexicon = lexicon::Lexicon::load(dir)?;
+        Ok(())
+    }
     pub fn handle(&mut self, envelope: Envelope) -> Response {
         let response = self.controller.handle(envelope, &mut self.executor);
         self.bind_executor_scope();
@@ -889,6 +895,7 @@ impl Controller {
             return Err(Error::InvalidInput);
         }
         Ok(Self {
+            lexicon: lexicon::Lexicon::without_assets(),
             transaction: tx::ImeTransaction::new(tx::SessionId(session.0)),
             learning: learning::LearningStore::new(dataset, replica)
                 .map_err(|_| Error::Learning)?,
@@ -1587,7 +1594,7 @@ impl Controller {
                 {
                     return Err(Error::InvalidInput);
                 }
-                let dictionary = lexicon::glide(&points, english);
+                let dictionary = self.lexicon.glide(&points, english);
                 let result = spatial::decode_glide(
                     policy,
                     &self.calibration,
@@ -1645,7 +1652,7 @@ impl Controller {
                     &before_owned
                 };
                 let dictionary = if dictionary.is_empty() {
-                    lexicon::predictions(before)
+                    self.lexicon.predictions(before)
                 } else {
                     dictionary
                 };

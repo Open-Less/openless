@@ -58,6 +58,31 @@ export async function cloudCandidates(filesDir: string, cacheDir: string, pinyin
   return reply.ok ? reply.value || [] : [];
 }
 
+// Local packaged build assets only; independent of public dictionary selection/network.
+let nativeLexicon: Promise<string> | undefined = undefined;
+export function prepareNativeLexicon(filesDir: string, resources: resourceManager.ResourceManager): Promise<string> {
+  if (!nativeLexicon) nativeLexicon = copyNativeLexicon(filesDir, resources).catch((error: Error) => { nativeLexicon = undefined; throw error; });
+  return nativeLexicon;
+}
+async function copyNativeLexicon(filesDir: string, resources: resourceManager.ResourceManager): Promise<string> {
+  const dir = filesDir + '/ime-native-assets-v1';
+  if (!fs.accessSync(dir)) fs.mkdirSync(dir);
+  for (const name of ['zh.tsv', 'en.tsv']) {
+    const bytes = await resources.getRawFileContent('rime/' + name);
+    const file = await fs.open(dir + '/' + name + '.tmp', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+    try {
+      let offset = 0;
+      while (offset < bytes.byteLength) {
+        const written = await fs.write(file.fd, bytes.buffer.slice(bytes.byteOffset + offset, bytes.byteOffset + bytes.byteLength));
+        if (written <= 0 || written > bytes.byteLength - offset) throw new Error('IME asset write failed');
+        offset += written;
+      }
+    } finally { await fs.close(file); }
+    await fs.rename(dir + '/' + name + '.tmp', dir + '/' + name);
+  }
+  return dir;
+}
+
 export function initializeRime(filesDir: string, resources: resourceManager.ResourceManager, profile: string = 'rime-user', cacheDir: string = ''): Promise<void> {
   if (initialization) return initialization;
   initialization = (async (): Promise<void> => {

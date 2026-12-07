@@ -22,8 +22,22 @@ Do not treat this as a trained contextual language model.
   Source SHA256: `5351ff405b1126ef555791dd4d9798a48e3e9a501a9fc481a9da957752cfb458`.
   The derived English data retains CC BY-SA 4.0.
 
-Generate with `python3 scripts/build-ime-native-lexicon.py SOURCE_DIRECTORY` where source
-contains the two exact source files as `base.yaml` and `en-frequency.txt`.
+The TSVs are **not tracked or embedded in Rust**. Generate with
+`python3 scripts/build-ime-native-lexicon.py [--output ASSET_DIRECTORY]`.
+`openless-all/app/scripts/ime-assets.py` locks the exact raw upstream URLs and SHA-256
+hashes, verifies fresh downloads AND cached bytes, then deterministically generates the
+24,000/16,000 rows. Default cache/output: `$OPENLESS_CACHE_ROOT/ime-assets`
+(`/data-win/openless-cache/ime-assets` when unset), outside the checkout.
+`build-mobile-rime.py` also generates these into the packaged Rime asset directory.
+Licenses and this attribution travel with the generated resources.
+
+Android/Harmony copy the packaged `zh.tsv` and `en.tsv` to a local asset directory and
+pass `asset_dir` in the actor creation config. The actor parses and owns its assets once;
+no filesystem access on keystrokes, global vocabulary mutation, or runtime downloads.
+Explicit missing/malformed assets reject actor creation. Without `asset_dir`, production
+uses an empty lexicon (Rime remains authoritative); Core unit tests use only ten tiny
+inline synthetic entries. Cargo builds/tests need no dictionary download.
+For the full generated-data test, set `OPENLESS_IME_TEST_ASSET_DIR` to the output directory.
 
 Native glide considers all entries, shortlists at most 1024 distinct spelling templates
 using trace endpoints, and weights the template scorer by summed frequencies. Chinese

@@ -29,6 +29,19 @@ internal object OpenLessRime {
         }
     }
 
+    /** Copy only packaged native lexicons, without initializing Rime or fetching updates. */
+    @Synchronized fun prepareNativeLexicon(context: Context) {
+        val directory = File(context.filesDir, "ime-native-assets-v1")
+        check(directory.mkdirs() || directory.isDirectory)
+        for (name in listOf("zh.tsv", "en.tsv")) {
+            val target = File(directory, name)
+            if (target.isFile && target.length() > 0) continue
+            val temporary = File(directory, "$name.tmp")
+            context.assets.open("rime/$name").use { input -> temporary.outputStream().use { input.copyTo(it) } }
+            check(temporary.renameTo(target)) { "Failed to stage native IME asset: $name" }
+        }
+    }
+
     @Synchronized fun initialize(context: Context) {
         if (initialized) { refreshPublicDictionary(context); return }
         for (name in listOf("openless_pinyin_frequency", "openless_pinyin_learned_phrases")) context.deleteSharedPreferences(name)
