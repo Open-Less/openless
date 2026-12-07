@@ -77,7 +77,7 @@ export struct AppShell {
                     .constraintSize({ maxWidth: '65%' })
                 }
                 Row() {
-                  PageBackBar({ label: this.backLabel(), circular: true, onTap: () => Nav.back() })
+                  PageBackBar({ label: this.backLabel(), onTap: () => Nav.back(), circular: true })
                   Blank()
                   if (this.route === 'settings-account') {
                     IconButton({ symbol: 'refresh', onTap: () => { this.settingsRefreshRequest++; } })

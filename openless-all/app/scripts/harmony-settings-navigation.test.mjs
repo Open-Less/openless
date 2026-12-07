@@ -93,10 +93,10 @@ test('root search matches visible titles and row keywords, L2 search stays in th
   page.query = 'xxxxxxxx';
   assert.equal(page.nothingMatched(), true);
   page.query = '版本';
-  assert.equal(page.rootVersionVisible(), true);
+  assert.equal(page.rootVersionVisible(), false, 'HTML hides the version footer for every nonempty search');
   assert.equal(page.nothingMatched(), false);
   go('settings-advanced');
-  assert.equal(page.rootVersionVisible(), true, 'hidden L1 content must not shrink based on the L2 route');
+  assert.equal(page.rootVersionVisible(), false, 'footer visibility depends on the root query, not the L2 route');
   assert.deepEqual(Array.from(page.visibleIds()), ['diagnostics'], 'root query never filters a pushed page');
   page.detailQuery = '诊断';
   assert.deepEqual(Array.from(page.visibleIds()), ['diagnostics']);

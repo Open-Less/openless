@@ -1,5 +1,5 @@
 import { Palette, Type } from '../../common/Theme';
-import { activateOnKey } from '../Kit';
+import { activateOnKey, Group } from '../Kit';
 import { symbolOf } from '../Icons';
 
 /** renderNav2SearchableBody: two genuinely different L1 account states. */
@@ -22,6 +22,8 @@ export struct SettingsAccountEntry {
       }.width('100%').constraintSize({ minHeight: 88 })
         .padding({ left: 16, right: 16, top: 14, bottom: 14 })
         .backgroundColor(Palette.card()).borderRadius(24)
+        .border({ width: 1, color: Palette.line() })
+        .shadow({ radius: 10, color: $r('app.color.c_card_shadow'), offsetY: 2 })
         .focusable(true).accessibilityText(this.name + '，账户与云同步，' + this.syncLabel)
         .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onTap()))
         .onClick(() => this.onTap())
@@ -41,6 +43,27 @@ export struct SettingsAccountEntry {
         .border({ width: 1, color: $r('app.color.c_account_empty_border') })
         .shadow({ radius: 16, color: $r('app.color.c_card_shadow'), offsetY: 4 })
     }
+  }
+}
+
+/** renderAccountScreen inset-group: 8vp header gap, 16vp label inset, 24vp group radius. */
+@Component
+export struct AccountSection {
+  @Prop title: string = '';
+  @Prop footer: string = '';
+  @BuilderParam content: () => void;
+
+  build() {
+    Column({ space: 8 }) {
+      if (this.title.length > 0) {
+        Text(this.title).fontSize(Type.caption).fontWeight(500).fontColor(Palette.text2())
+          .width('100%').padding({ left: 16 })
+      }
+      Group({ radius: 24 }) { this.content() }
+      if (this.footer.length > 0) {
+        Text(this.footer).fontSize(Type.caption).fontColor(Palette.text3()).width('100%').padding({ left: 16 })
+      }
+    }.width('100%')
   }
 }
 
@@ -104,5 +127,7 @@ export struct AccountHero {
         .fontSize(Type.label).fontColor(Palette.text2()).textAlign(TextAlign.Center).margin({ top: 4 })
     }.width('100%').padding({ left: 16, right: 16, top: 24, bottom: 24 }).borderRadius(24)
       .linearGradient({ angle: 135, colors: [[Palette.accentSoft(), 0], [Palette.card(), 1]] })
+      .border({ width: 1, color: Palette.line() })
+      .shadow({ radius: 10, color: $r('app.color.c_card_shadow'), offsetY: 2 })
   }
 }

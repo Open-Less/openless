@@ -3,12 +3,11 @@ import { SettingsActionSheet, SettingsSheetHeader } from '../components/settings
 import { SettingsChoiceRow, SettingsNavRow } from '../components/settings/SettingsControls';
 import { SettingsSection } from '../components/settings/SettingsSection';
 import { SettingsEntryRow } from '../components/settings/SettingsEntryRow';
-import { AccountHero, AccountSettingRow, SettingsAccountEntry } from '../components/settings/AccountPresentation';
+import { AccountHero, AccountSection, AccountSettingRow, SettingsAccountEntry } from '../components/settings/AccountPresentation';
 import {
   SettingsActionRow,
   SettingsDangerRow,
-  SettingsMeterRow,
-  SettingsProfileRow
+  SettingsMeterRow
 } from '../components/settings/SettingsRows';
 import { common } from '@kit.AbilityKit';
 import { Appearance } from '../common/Appearance';
@@ -26,7 +25,6 @@ import {
   Segmented,
   PinnedSearchBar,
   SettingSwitch,
-  SheetTitle,
   TextButton,
   notify
 } from '../components/Kit';
@@ -74,7 +72,7 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
     title: '账户与同步',
     symbol: 'person',
     keywords: '账户与云备份 账户 账号 登录 云备份 云端 同步 上传 恢复 删除 快照 网络 ' +
-      'account profile cloud sync backup login'
+      'account profile cloud sync backup login github e2ee'
   },
   {
     id: 'keyboard',
@@ -724,6 +722,8 @@ export struct SettingsPage {
         const flowId: string = this.loginFlowId;
         this.loginFlowId = '';
         this.loginBusy = false;
+        this.loginVerificationUri = '';
+        this.loginRemainingSecs = 0;
         if (flowId.length > 0) Api.githubDeviceFlowCancel(flowId).catch(() => {});
       }
     }
@@ -950,7 +950,7 @@ export struct SettingsPage {
 
   private rootVersionVisible(): boolean {
     const needle: string = this.query.trim().toLowerCase();
-    return needle.length === 0 || '版本 版本号 openless version'.indexOf(needle) >= 0;
+    return needle.length === 0;
   }
 
   private rootNothingMatched(): boolean {
@@ -1148,11 +1148,11 @@ export struct SettingsPage {
   @Builder
   detailBody() {
     Scroll(this.detailScroller) {
-      Column({ space: Space.lg }) {
+      Column({ space: this.route === 'settings-account' ? 20 : Space.lg }) {
         this.groups()
       }
       .width('100%')
-      .padding({ bottom: Space.lg })
+      .padding({ top: this.route === 'settings-account' ? 4 : 0, bottom: Space.lg })
       .alignItems(HorizontalAlign.Start)
     }
     .id('settings-detail-list')
@@ -1246,7 +1246,7 @@ export struct SettingsPage {
   @Builder
   accountGroup() {
     AccountHero({ loggedIn: this.syncLoggedIn, name: this.profileTitle() })
-    SettingsSection({ title: 'GitHub', footer: this.syncNote }) {
+    AccountSection({ title: 'GitHub', footer: this.syncNote }) {
       if (this.syncLoggedIn) {
         AccountSettingRow({ title: '已登录 · ' + this.profileTitle(), value: '已验证',
           icon: $r('app.media.account_verified'), showDivider: false })
@@ -1262,7 +1262,7 @@ export struct SettingsPage {
     if (this.syncLoggedIn) {
       // The current Harmony bridge exposes snapshots, not E2EE. Preserve the
       // prototype's OFF-state order, but never present working encryption controls.
-      SettingsSection({ title: '端到端加密云同步 (E2EE)', footer: '当前鸿蒙版本暂未接入端到端加密云同步。' }) {
+      AccountSection({ title: '端到端加密云同步 (E2EE)', footer: '当前鸿蒙版本暂未接入端到端加密云同步。' }) {
         AccountSettingRow({ title: '加密云同步', value: '未开启', icon: $r('app.media.account_cloud') })
         SettingSwitch({ label: '自动加密同步', checked: false }).enabled(false)
         AccountSettingRow({ title: '设置同步密码并开启', accent: true, chevron: true,
@@ -1270,7 +1270,7 @@ export struct SettingsPage {
         AccountSettingRow({ title: '同步服务器', icon: $r('app.media.account_server'),
           chevron: true, showDivider: false }).enabled(false)
       }
-      SettingsSection() {
+      AccountSection() {
         SettingsDangerRow({ label: '退出账户', usable: !this.syncing && !this.loginBusy,
           showDivider: false, onTap: () => { this.logoutOpen = true; } })
       }
@@ -1283,7 +1283,7 @@ export struct SettingsPage {
       Row() {
         Text(this.loginCode).fontSize(Type.section).fontWeight(700).fontFamily('monospace')
           .letterSpacing(1.2).fontColor(Palette.text1()).layoutWeight(1)
-        IconButton({ symbol: 'copy', onTap: () => this.copyLoginCode() }).accessibilityText('复制授权码')
+        TextButton({ label: '', symbol: 'copy', onTap: () => this.copyLoginCode() }).accessibilityText('复制授权码')
       }.width('100%')
       Text('请在 GitHub 输入此代码 · ' + this.loginRemainingSecs.toString() + ' 秒后过期')
         .fontSize(Type.caption2).fontColor(Palette.text2()).width('100%')

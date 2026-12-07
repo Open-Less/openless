@@ -2,7 +2,7 @@
   "color": [
     { "name": "c_account_empty_surface", "value": "#E0FFFFFF" },
     { "name": "c_account_empty_border", "value": "#D6FFFFFF" },
-    { "name": "c_account_empty_tile", "value": "#ECEDF1" },
+    { "name": "c_account_empty_tile", "value": "#ECEEF1" },
     { "name": "c_dock_selection", "value": "#24787880" },
     { "name": "c_dock_surface_hi", "value": "#FFFFFF" },
     { "name": "c_dock_surface_lo", "value": "#F2F2F7" },
