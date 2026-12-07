@@ -38,15 +38,6 @@ internal class NativePrototypeSettingsView(private val activity: Activity, priva
     init {
         orientation = VERTICAL
         when (page) {
-            Page.AUDIO_ENHANCEMENT -> {
-                val audio = group()
-                toggle(audio, t("语音增强", "Voice enhancement"), false)
-                toggle(audio, t("背景降噪", "Background noise reduction"), false)
-                row(audio, t("音量均衡", "Volume leveling"), t("未开放", "Unavailable"))
-                row(audio, t("去混响", "Dereverb"), t("未开放", "Unavailable"))
-                audio.footer(t("原型中的处理开关在当前 Android 宿主尚无配置接口；未模拟保存或改变实际音频处理。", "Audio processing controls have no configuration API on this host. No simulated saves or audio changes."))
-                row(group(), t("恢复默认", "Restore defaults"), tap = ::unsupported)
-            }
             Page.KEYBOARD, Page.TYPING -> addView(NativeImeSettingsView(activity, theme, page, open))
             Page.IME_APPEARANCE -> {
                 keyboardPreview()

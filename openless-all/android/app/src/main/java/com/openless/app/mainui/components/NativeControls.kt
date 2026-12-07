@@ -165,11 +165,11 @@ class NativeOptionPicker(context: Context, title: String, labels: List<String>, 
         setOnClickListener {
             if (!isEnabled || sheet?.isShowing == true) return@setOnClickListener
             var candidate = index
-            val chinese = java.util.Locale.getDefault().language == "zh"
+            val copy = com.openless.app.mainui.screens.MainUiCopy()
             sheet = NativeSheetDialog.Builder(context, theme).setTitle(title)
                 .setSingleChoiceItems(labels.toTypedArray(), index) { _, item -> candidate = item }
-                .setNegativeButton(if (chinese) "取消" else "Cancel", null)
-                .setPositiveButton(if (chinese) "完成" else "Done") { _, _ ->
+                .setNegativeButton(copy.text("取消", "Cancel"), null)
+                .setPositiveButton(copy.text("完成", "Done")) { _, _ ->
                     if (isAttachedToWindow && isEnabled && candidate != index) { index = candidate; update(); selected(index) }
                 }.show()
         }

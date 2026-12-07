@@ -99,6 +99,7 @@ class UiFixtureGateway : NativeUiGateway {
     var deletedVocabulary = mutableSetOf<String>()
     var preferences = JSONObject().put("themeMode", "system").put("historyRetentionDays", 30)
         .put("recordAudioForDebug", false).put("androidOverlayTrigger", "background").put("translationTargetLanguage", "English")
+        .put("audioEnhancementEnabled", false).put("audioDsp", JSONObject().put("noiseReduction", "rnnoise").put("agcEnabled", true).put("dereverbLevel", 0))
     private var revision = 7L
     var pagedHistorySupported = false
     var emptyHistory = false
@@ -165,7 +166,11 @@ class UiFixtureGateway : NativeUiGateway {
                 mutationArguments.add(args)
                 check(args.getLong("expectedRevision") == revision)
                 val edits = args.getJSONObject("edits")
-                for (key in edits.keys()) preferences.put(key.removePrefix("/"), edits.get(key))
+                for (key in edits.keys()) {
+                    val path = key.removePrefix("/").split('/')
+                    if (path.size == 2) preferences.getJSONObject(path[0]).put(path[1], edits.get(key))
+                    else preferences.put(path[0], edits.get(key))
+                }
                 revision++
                 if (failSettingMutation) error("fixture settings acknowledgement lost")
                 JSONObject().put("revision", revision).put("preferences", preferences)
@@ -350,7 +355,7 @@ class NativeMainActivityTest {
     private fun tapSettingsRow(activity: MainActivity, label: String) {
         if (label == "Appearance") { tapSettingsRow(activity, "Language and appearance"); return }
         if (label == "Keyboard and floating overlay" && all(root(activity)).any { it is NativeSettingsHomeView }) {
-            tapSettingsRow(activity, "Add OpenLess keyboard"); tapSettingsRow(activity, label); return
+            tapSettingsRow(activity, "Developer mode"); tapSettingsRow(activity, label); return
         }
         if (label == "Advanced settings") { tapSettingsRow(activity, "Developer mode"); tapSettingsRow(activity, "Status checks"); return }
         if (label == "Translation" && all(root(activity)).any { it is NativeSettingsHomeView }) { tapDock(activity, "Translate"); return }
@@ -1546,7 +1551,7 @@ class NativeMainActivityTest {
         assertEquals("Speech", all(root(recreated)).filterIsInstance<EditText>().single().text.toString())
         all(root(recreated)).single { it.contentDescription == "Close search" }.performClick(); settle()
         assertTrue(all(root(recreated)).none { it is EditText })
-        assertEquals(11, all(root(recreated)).filterIsInstance<NativeSettingsHomeView>().flatMap(::all).filterIsInstance<MainSettingsRow>().count { it.isShown })
+        assertEquals(9, all(root(recreated)).filterIsInstance<NativeSettingsHomeView>().flatMap(::all).filterIsInstance<MainSettingsRow>().count { it.isShown })
         assertTrue(host.mutationArguments.isEmpty())
     }
     @Test fun nestedSettingsReturnToTheirActualSourceAfterRecreation() {

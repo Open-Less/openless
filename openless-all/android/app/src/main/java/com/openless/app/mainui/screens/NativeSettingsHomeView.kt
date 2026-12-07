@@ -37,7 +37,7 @@ internal class NativeSettingsHomeView(context: Context, private val theme: MainU
                 glyph = glyph, glyphColor = color, featured = featured,
                 onClick = { open(NativeSettingsRoute(page, ancestors = emptyList())) })
             group.addRow(row)
-            items += Item(row, group, "$zh $en $subtitle $keywords")
+            items += Item(row, group, "$zh $en ${t(zh, en)} $subtitle $keywords")
             return row
         }
         accountRow = link(group("账户", "Account"), Page.ACCOUNT, "账户与云同步", "Account and cloud sync",
@@ -48,12 +48,8 @@ internal class NativeSettingsHomeView(context: Context, private val theme: MainU
             t("识别引擎、模型与采集权限", "Recognition engine, models and microphone access"), SettingsGlyph.WAVE,
             keywords = "asr llm omni provider api 语音 识别 模型 提供商")
         link(voice, Page.KEYBOARD, "键盘设置", "Keyboard settings", "", SettingsGlyph.SLIDERS,
-            color = 0xffff9500.toInt(), keywords = "keyboard height haptic sound popup gesture glide ink handwriting toolbar candidate font floating split 键盘 高度 按键震动 按键声音 语音按钮位置 气泡 字号 拼音显示 上滑 长按 延迟 手势 手写 笔锋 工具栏 单手 悬浮 分体")
-        link(voice, Page.TYPING, "打字设置", "Typing settings", "", SettingsGlyph.KEYBOARD,
-            color = 0xff34c759.toInt(), keywords = "typing layout sync shuangpin wubi wanxiang fuzzy clipboard phrases contacts calculator LAN microphone experimental AI translation 打字 全拼 英文 自动学习 词库同步 双拼 小鹤 自然码 微软 搜狗 智能ABC 拼音加加 紫光 五笔 万象 模糊音 简繁 繁体 常用语 剪贴板 公式 计算器 联系人 远程麦克风 配对 实验 灰度 翻译")
+            color = 0xffff9500.toInt(), keywords = "typing layout sync shuangpin wubi wanxiang fuzzy clipboard phrases contacts calculator LAN microphone experimental AI translation 打字 全拼 自动学习 词库同步 双拼 五笔 万象 模糊音 剪贴板 公式 联系人 配对 实验 翻译 keyboard height haptic sound popup gesture glide ink handwriting toolbar candidate font floating split 键盘 高度 按键震动 按键声音 语音按钮位置 气泡 字号 拼音显示 上滑 长按 延迟 手势 手写 笔锋 工具栏 单手 悬浮 分体")
         val general = group("通用", "General")
-        link(general, Page.INSTALLATION, "添加 OpenLess 键盘", "Add OpenLess keyboard", "", SettingsGlyph.KEYBOARD,
-            keywords = "installation enable 添加 安装 启用")
         link(general, Page.APPEARANCE, "界面语言与外观", "Language and appearance",
             t("浅色、深色或跟随系统", "Light, dark or follow system"), SettingsGlyph.APPEARANCE, 0xff5757d6.toInt(),
             keywords = "theme dark light 主题 外观 深色 浅色")

@@ -348,6 +348,9 @@ object NativeScreenData {
 }
 
 class MainUiCopy {
-    private val chinese = java.util.Locale.getDefault().language.startsWith("zh")
-    fun text(zh: String, en: String): String = if (chinese) zh else en
+    fun text(zh: String, en: String): String = when (java.util.Locale.getDefault().language) {
+        "zh" -> zh
+        "ja" -> NativeJapaneseCopy.text(en)
+        else -> en
+    }
 }

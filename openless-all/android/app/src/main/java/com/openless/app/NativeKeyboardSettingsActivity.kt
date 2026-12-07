@@ -40,9 +40,18 @@ class NativeKeyboardSettingsActivity : Activity() {
         val parent = route.parent
         if (parent == null) finish() else { route = parent; render() }
     }
+    override fun attachBaseContext(newBase: android.content.Context) {
+        val tag = newBase.getSharedPreferences("openless_main_appearance", MODE_PRIVATE).getString("locale", null)
+        if (tag == null) super.attachBaseContext(newBase) else {
+            val locale = java.util.Locale.forLanguageTag(tag)
+            java.util.Locale.setDefault(locale)
+            val config = android.content.res.Configuration(newBase.resources.configuration).apply { setLocale(locale) }
+            super.attachBaseContext(newBase.createConfigurationContext(config))
+        }
+    }
     private fun render() {
         val theme = MainUiTheme.appearance(this, getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getString("theme_mode", "system") ?: "system")
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(theme.canvas) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = theme.canvasDrawable(this@NativeKeyboardSettingsActivity) }
         val bar = FrameLayout(this)
         val names = when (route.page) {
             Page.IME_SCHEMES -> "输入方案与词库" to "Input schemes and dictionaries"

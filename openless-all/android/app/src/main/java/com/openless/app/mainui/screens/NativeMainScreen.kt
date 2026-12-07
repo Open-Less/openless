@@ -62,6 +62,7 @@ class NativeMainScreen(
     private var historyView: NativeHistoryListView? = null
     fun removeHistoryConfirmed(id: String) { historyView?.removeConfirmed(id) { historyItemsShown = (historyItemsShown - 1).coerceAtLeast(0) } }
     private var vocabularyView: NativeVocabularyView? = null
+    private var audioEnhancementView: NativeAudioEnhancementView? = null
     private var styleLibraryView: NativeStyleLibraryView? = null
     private var installedDetailWasOpen = styleLibraryState.detailId != null
     val hasInstalledStyleDetail get() = styleLibraryView?.showingDetail == true
@@ -238,8 +239,8 @@ class NativeMainScreen(
     }
     var historyItemsShown: Int = 0
         private set
-    val hasModal: Boolean get() = speechView?.hasModal == true || translationView?.hasModal == true || dialog != null || styleLibraryView?.hasModal == true || vocabularyView?.hasModal == true || accountView?.hasModal == true || channelForm?.hasModal == true || localModelsView?.hasModal == true || shizukuView?.hasModal == true
-    val isBusy: Boolean get() = appearanceView?.busy == true || translationView?.busy == true || mutationBusy || marketView?.busy == true || styleLibraryView?.busy == true || vocabularyView?.busy == true || accountView?.busy == true || channelForm?.busy == true || localModelsView?.busy == true || shizukuView?.busy == true || speechView?.busy == true
+    val hasModal: Boolean get() = appearanceView?.hasModal == true || speechView?.hasModal == true || translationView?.hasModal == true || dialog != null || styleLibraryView?.hasModal == true || vocabularyView?.hasModal == true || accountView?.hasModal == true || channelForm?.hasModal == true || localModelsView?.hasModal == true || shizukuView?.hasModal == true
+    val isBusy: Boolean get() = audioEnhancementView?.busy == true || appearanceView?.busy == true || translationView?.busy == true || mutationBusy || marketView?.busy == true || styleLibraryView?.busy == true || vocabularyView?.busy == true || accountView?.busy == true || channelForm?.busy == true || localModelsView?.busy == true || shizukuView?.busy == true || speechView?.busy == true
     val hasLiveRecording: Boolean get() = recordingCard?.hasLiveRecording == true
     fun bindRecordingPermission(granted: Boolean, pending: Boolean = false, message: String = "") {
         recordingCard?.bindPermission(granted, pending, message)
@@ -298,6 +299,7 @@ class NativeMainScreen(
         inputView?.close(); inputView = null
         shizukuView?.close(); shizukuView = null
         scope.close()
+        audioEnhancementView?.close(); audioEnhancementView = null
         appearanceView?.close(); appearanceView = null
         accountView?.close(); accountView = null
         channelForm?.close(); channelForm = null
@@ -367,6 +369,7 @@ class NativeMainScreen(
         inputView?.close(); inputView = null
         shizukuView?.close(); shizukuView = null
         overlayStatus = null
+        audioEnhancementView?.close(); audioEnhancementView = null
         appearanceView?.close(); appearanceView = null
         accountView?.close(); accountView = null
         channelForm?.close(); channelForm = null
@@ -856,13 +859,17 @@ class NativeMainScreen(
             }
             return
         }
+        if (page == Page.AUDIO_ENHANCEMENT) {
+            audioEnhancementView = NativeAudioEnhancementView(activity, gateway, theme).also { content.addView(it) }
+            return
+        }
         if (page == Page.RECORDING) { recordingPage(); return }
         if (page == Page.TRANSLATION) { translation(); return }
         if (page == Page.SHIZUKU) {
             shizukuView = NativeShizukuSettingsView(activity, theme).also { content.addView(it, LinearLayout.LayoutParams(-1, -2)) }
             return
         }
-        if (page in setOf(Page.KEYBOARD, Page.TYPING, Page.IME_SCHEMES, Page.IME_APPEARANCE, Page.IME_FEEDBACK, Page.IME_SMART, Page.IME_EXPERIMENTS, Page.IME_FUZZY, Page.INSTALLATION, Page.AUDIO_ENHANCEMENT, Page.PRIVACY, Page.HELP, Page.RELEASE_NOTES, Page.LICENSE)) {
+        if (page in setOf(Page.KEYBOARD, Page.TYPING, Page.IME_SCHEMES, Page.IME_APPEARANCE, Page.IME_FEEDBACK, Page.IME_SMART, Page.IME_EXPERIMENTS, Page.IME_FUZZY, Page.INSTALLATION, Page.PRIVACY, Page.HELP, Page.RELEASE_NOTES, Page.LICENSE)) {
             content.addView(NativePrototypeSettingsView(activity, theme, page, { target -> openSettingsPage(requireNotNull(settingsRoute).child(target)) }, { navigate(MainDestination.VOCABULARY) }))
             return
         }

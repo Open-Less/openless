@@ -1,5 +1,7 @@
 # Android 设置深层交互核查（HTML 为唯一交互结构依据）
 
+> 历史轮次记录。后续真机反馈已覆盖这里的采集方式、L1 键盘/打字重复入口、DSP 禁用、纯底色和语言循环等限制；当前实现与验证见 [SETTINGS_POLISH.md](SETTINGS_POLISH.md)。
+
 权威原型：`docs/design/mobile-ui-wireframe.html`，重点是运行中的 Nav2 renderer **和事件绑定**，不是仅看静态画板。核查中同时读取 CSS、renderers、click handlers；HTML 中的模拟账号、条目数、同步成功与系统权限不能当作真实 Android 后端结果。
 
 ## 完整交互清单

@@ -21,6 +21,19 @@ data class MainUiTheme(
     val outline: Int,
     val danger: Int
 ) {
+    /** A real multi-stop sky, tinted by the selected accent in both light and dark modes. */
+    fun canvasDrawable(context: Context): android.graphics.drawable.Drawable {
+        val plain = context.getSharedPreferences("openless_main_appearance", Context.MODE_PRIVATE)
+            .getString("canvas", "sky") == "plain"
+        if (plain) return android.graphics.drawable.ColorDrawable(canvas)
+        fun blend(amount: Float): Int = Color.rgb(
+            (Color.red(canvas) * (1 - amount) + Color.red(accent) * amount).roundToInt(),
+            (Color.green(canvas) * (1 - amount) + Color.green(accent) * amount).roundToInt(),
+            (Color.blue(canvas) * (1 - amount) + Color.blue(accent) * amount).roundToInt())
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            intArrayOf(blend(0.25f), blend(0.07f), canvas, blend(0.13f)))
+    }
+
     companion object {
         fun light() = MainUiTheme(
             Color.rgb(236, 238, 242), Color.rgb(248, 249, 251), Color.rgb(24, 24, 27),

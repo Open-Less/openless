@@ -10,7 +10,7 @@ import androidx.core.widget.doAfterTextChanged
 internal class NativeMarketSearchBar(context: Context, initial: String, private val theme: MainUiTheme,
     placeholder: String?, input: (String) -> Unit) : LinearLayout(context) {
     constructor(context: Context, initial: String, theme: MainUiTheme, input: (String) -> Unit) : this(context, initial, theme, null, input)
-    private fun t(zh: String, en: String) = if (java.util.Locale.getDefault().language == "zh") zh else en
+    private fun t(zh: String, en: String) = com.openless.app.mainui.screens.MainUiCopy().text(zh, en)
     val field = NativeTextField(context, theme).apply {
         hint = placeholder ?: t("搜索风格", "Search styles")
         contentDescription = hint

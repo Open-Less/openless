@@ -57,7 +57,7 @@ class NativeImeSettingsViewTest {
     @Test fun mainSettingsSearchStillFindsKeyboardCapabilities() = fixture { a ->
         val opened = mutableListOf<Page>()
         val home = NativeSettingsHomeView(a, MainUiTheme.light()) { opened += it.page }
-        for ((query, expected) in listOf("万象" to Page.TYPING, "clipboard" to Page.TYPING, "配对" to Page.TYPING,
+        for ((query, expected) in listOf("万象" to Page.KEYBOARD, "clipboard" to Page.KEYBOARD, "配对" to Page.KEYBOARD,
             "笔锋" to Page.KEYBOARD, "气泡" to Page.KEYBOARD, "toolbar" to Page.KEYBOARD)) {
             home.filter(query)
             val matches = all(home).filterIsInstance<MainSettingsRow>().filter { it.visibility == View.VISIBLE }

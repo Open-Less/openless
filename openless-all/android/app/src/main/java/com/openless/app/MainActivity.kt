@@ -161,7 +161,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         }
         if (savedInstanceState == null) readEntryIntent(intent)
         val theme = currentTheme
-        root = FrameLayout(this).apply { setBackgroundColor(theme.canvas) }
+        root = FrameLayout(this).apply { background = theme.canvasDrawable(this@MainActivity) }
         body = FrameLayout(this)
         edgeBack = com.openless.app.mainui.navigation.NativeEdgeBackGesture(body, allowed = {
             active && capabilities != null && !keyboardVisible && !modalVisible && noticeDialog == null &&
@@ -367,7 +367,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         if (mode !in setOf("system", "light", "dark")) return
         themeMode = mode
         val theme = currentTheme
-        root.setBackgroundColor(theme.canvas)
+        root.background = theme.canvasDrawable(this)
         dockScrim.updateTheme(theme)
         dock.updateTheme(theme)
         syncStatusBarAppearance()

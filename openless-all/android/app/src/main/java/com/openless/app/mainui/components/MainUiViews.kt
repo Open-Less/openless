@@ -44,7 +44,7 @@ object MainUiViews {
             marginStart = context.dp(56); marginEnd = context.dp(56)
         })
         addView(action(context, "‹", theme, false, onBack).apply {
-            contentDescription = if (java.util.Locale.getDefault().language == "zh") "返回" else "Back"
+            contentDescription = com.openless.app.mainui.screens.MainUiCopy().text("返回", "Back")
             background = dockGlass(context, theme)
             setPadding(0, 0, 0, 0)
             textSize = 28f
@@ -178,7 +178,7 @@ class MainSettingsRow(context: Context, title: CharSequence, value: CharSequence
         bindValue(if (selected) "✓" else "")
         valueView.setTextColor(choiceTint)
         contentDescription = listOf(accessibleTitle, accessibleSubtitle,
-            if (selected) { if (java.util.Locale.getDefault().language == "zh") "已选中" else "Selected" } else "")
+            if (selected) { com.openless.app.mainui.screens.MainUiCopy().text("已选中", "Selected") } else "")
             .filter { it.isNotEmpty() }.joinToString(", ")
     }
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {

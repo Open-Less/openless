@@ -16,6 +16,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import com.openless.app.mainui.screens.MainUiCopy
 
 /** Fixed 4+1 geometry. A constant-size capsule translates on one timeline; there is no group morph or icon squash. */
 class FloatingMainDock(context: Context, labels: DockLabels, onDestination: (MainDestination) -> Unit,
@@ -169,7 +170,7 @@ class FloatingMainDock(context: Context, labels: DockLabels, onDestination: (Mai
     }
     private fun updateButtons() {
         items.forEachIndexed { index, item ->
-            val label = if (index == 4) (if (java.util.Locale.getDefault().language == "zh") "更多功能" else "More actions") else MainDockModel.label(item.entry, copy)
+            val label = if (index == 4) MainUiCopy().text("更多功能", "More actions") else MainDockModel.label(item.entry, copy)
             item.button.text = label; item.button.contentDescription = label
             val selected = index < 4 && MainDockModel.selected(item.entry, destination, section)
             item.button.isSelected = selected
@@ -250,13 +251,13 @@ class FloatingMainDock(context: Context, labels: DockLabels, onDestination: (Mai
         // HTML P07: ONE 202dp liquid flyer, 8dp inset, transparent 48dp rows, 2dp gaps.
         // Mount below the real dock: the four tabs never shift, blur or get covered by the scrim.
         val host = parent as? FrameLayout ?: return
-        val zh = java.util.Locale.getDefault().language == "zh"
+        val uiCopy = MainUiCopy()
         val overlay = FrameLayout(context).apply { clipChildren = false; clipToPadding = false; tag = "fab-overlay" }
         val backdrop = View(context).apply {
             tag = "fab-backdrop"
             setBackgroundColor(if (Color.red(theme.canvas) < 64) 0x5c000000 else 0x240f172a)
             setOnClickListener { closeMenu() }
-            contentDescription = if (zh) "关闭菜单" else "Close menu"
+            contentDescription = uiCopy.text("关闭菜单", "Close menu")
         }
         if (android.os.Build.VERSION.SDK_INT < 31 && host.width > 0 && host.height > 0) {
             // RenderEffect is unavailable on the acceptance phone (Android 10). Blur a
@@ -291,7 +292,7 @@ class FloatingMainDock(context: Context, labels: DockLabels, onDestination: (Mai
         }
         if (destination == MainDestination.VOCABULARY || destination == MainDestination.STYLE) {
             val vocab = destination == MainDestination.VOCABULARY
-            item(if (vocab) (if (zh) "添加新词" else "Add word") else (if (zh) "导入风格包" else "Import style pack"), if (vocab) SettingsGlyph.PLUS else SettingsGlyph.BADGE_PLUS, true) { onContextAction(destination) }
+            item(if (vocab) uiCopy.text("添加新词", "Add word") else uiCopy.text("导入风格包", "Import style pack"), if (vocab) SettingsGlyph.PLUS else SettingsGlyph.BADGE_PLUS, true) { onContextAction(destination) }
             content.addView(View(context).apply { setBackgroundColor(theme.outline); alpha = 0.65f }, LinearLayout.LayoutParams(-1, context.dp(1)).apply {
                 setMargins(context.dp(12), context.dp(4), context.dp(12), context.dp(4))
             })

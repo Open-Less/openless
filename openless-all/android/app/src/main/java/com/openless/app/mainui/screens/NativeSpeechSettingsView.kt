@@ -28,9 +28,8 @@ internal class NativeSpeechSettingsView(private val activity: Activity, private 
         private set
     private var snapshot: NativeSettingsSnapshot? = null
     private var dialog: NativeSheetDialog? = null
-    private val captureMenu = NativeSettingsMenu(activity, theme)
     private var editor: NativeChannelEditorView? = null
-    val hasModal get() = dialog?.isShowing == true || captureMenu.isShowing
+    val hasModal get() = dialog?.isShowing == true
     private var localModels = emptyList<NativeLocalModel>()
     private var activeModel: String? = null
     private var localRead = false
@@ -131,16 +130,6 @@ internal class NativeSpeechSettingsView(private val activity: Activity, private 
         renderResources()
         val capture = MainSettingsGroup(activity, t("采集与权限", "Capture and permissions"), theme, plain = true)
         addGroup(capture)
-        lateinit var captureRow: MainSettingsRow
-        captureRow = MainSettingsRow(activity, t("语音采集方式", "Voice capture mode"), t("按需开启 ⌄", "On demand ⌄"),
-            theme = theme, plain = true, disclosure = false, valueColor = theme.accent, onClick = {
-                if (canAct()) captureMenu.show(captureRow, listOf(
-                    NativeSettingsMenu.Option(t("按需开启", "On demand"), t("说话时启动采集", "Start capture when speaking")),
-                    NativeSettingsMenu.Option(t("键盘保活", "Keyboard keepalive"), t("键盘展开时待命 · Android 暂不支持", "Stand by with keyboard · Unsupported on Android"), false),
-                    NativeSettingsMenu.Option(t("常驻监听", "Always listening"), t("持续就绪零延迟 · Android 暂不支持", "Always ready · Unsupported on Android"), false)
-                ), 0) { }
-            })
-        capture.addRow(captureRow)
         permissionRow = MainSettingsRow(activity, t("麦克风权限", "Microphone permission"), theme = theme,
             plain = true, valueColor = theme.accent, onClick = { if (canAct()) openMicrophoneSettings() }).also(capture::addRow)
         val audio = MainSettingsGroup(activity, t("音频处理", "Audio processing"), theme, plain = true)
@@ -148,7 +137,7 @@ internal class NativeSpeechSettingsView(private val activity: Activity, private 
         row(audio, t("语音增强", "Voice enhancement"), detail = t("降噪 · AGC · 去混响 · 均衡器", "Noise reduction · AGC · Dereverb · Equalizer")) {
             open(Page.AUDIO_ENHANCEMENT, null)
         }
-        audio.footer(t("音频处理配置暂不支持在此修改。", "Audio processing settings are not editable on this host."))
+        audio.footer(t("增强设置在下一次录音开始时生效。", "Enhancement settings apply to the next recording."))
     }
     private fun canAct() = !closed && !busy && !hasModal
     private fun show(next: NativeSheetDialog) {
@@ -468,7 +457,7 @@ internal class NativeSpeechSettingsView(private val activity: Activity, private 
         }
     }
     fun close() {
-        closed = true; captureMenu.dismiss(); editor?.close(); editor = null; dialog?.dismiss(); dialog = null
+        closed = true; editor?.close(); editor = null; dialog?.dismiss(); dialog = null
         scope.close(); android.transition.TransitionManager.endTransitions(this)
     }
 }

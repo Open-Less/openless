@@ -17,6 +17,7 @@ internal class NativeAppearanceSettingsView(private val activity: Activity, priv
     private val scope = gateway.openScope()
     private var closed = false
     var busy = false; private set
+    val hasModal get() = languageDialog?.isShowing == true
     private var snapshot: NativeSettingsSnapshot? = null
     private var uncertain = false
     private val prefs = activity.getSharedPreferences("openless_main_appearance", Context.MODE_PRIVATE)
@@ -50,31 +51,54 @@ internal class NativeAppearanceSettingsView(private val activity: Activity, priv
             if (!closed) result.fold({ snapshot = it; selector.select(modes.indexOf(it.preferences.theme).coerceAtLeast(0), false); selector.setControlsEnabled("update_setting_fields" in caps.commands) }, { status.text = t("无法读取外观设置", "Could not read appearance settings") })
         }
         val colors = group(t("主题颜色", "Theme colors"))
-        val swatches = listOf("OpenLess 蓝" to "#2B5EED", "天空蓝" to "#0A84FF", "青碧" to "#0EA5E9", "靛紫" to "#5856D6", "翡翠" to "#10B981")
+        val swatches = listOf(t("OpenLess 蓝", "OpenLess blue") to "#2B5EED", t("天空蓝", "Sky blue") to "#0A84FF", t("青碧", "Cyan") to "#0EA5E9", t("靛紫", "Indigo") to "#5856D6", t("翡翠", "Emerald") to "#10B981")
         val selected = prefs.getString("accent", "#2B5EED")
-        colors.addControl(MainUiViews.text(activity, t("强调色", "Accent color") + "          " + swatches.firstOrNull { it.second == selected }?.first.orEmpty(), 15f, theme.text, true))
-        val palette = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+        colors.addControl(MainUiViews.text(activity, t("强调色", "Accent color"), 15f, theme.text, true).apply {
+            setPadding(activity.dp(16), activity.dp(14), activity.dp(16), activity.dp(10))
+        })
+        val palette = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(activity.dp(10), activity.dp(6), activity.dp(10), activity.dp(14))
+            clipChildren = false
+        }
         swatches.forEach { (name, hex) ->
             palette.addView(MainUiViews.action(activity, if (hex == selected) "✓" else "", theme, false) {
                 if (!busy && OpenLessMigrationState.settings { prefs.edit().putString("accent", hex).apply() }) changed(snapshot?.preferences?.theme ?: "system")
             }.apply {
                 contentDescription = name; setPadding(0, 0, 0, 0); setTextColor(Color.WHITE)
                 minWidth = 0; minimumWidth = 0; background = ripple(Color.parseColor(hex), activity.dp(24f), null, Color.WHITE)
-                if (hex == selected) { scaleX = 1.1f; scaleY = 1.1f }
-            }, LayoutParams(activity.dp(36), activity.dp(36)).apply { marginEnd = if (hex == swatches.last().second) 0 else activity.dp(10) })
+                minimumHeight = activity.dp(48)
+                isSelected = hex == selected
+            }, LayoutParams(0, activity.dp(48), 1f).apply {
+                marginStart = activity.dp(4); marginEnd = activity.dp(4)
+            })
         }
         colors.addControl(palette)
-        colors.addControl(MainUiViews.text(activity, t("浅色背景底布", "Light canvas"), 15f, theme.text, true))
+        colors.addControl(MainUiViews.text(activity, t("浅色背景底布", "Light canvas"), 15f, theme.text, true).apply {
+            setPadding(activity.dp(16), activity.dp(14), activity.dp(16), activity.dp(10))
+        })
         colors.addControl(NativeSegmentedControl(activity, listOf(t("天蓝渐变", "Sky gradient"), t("纯净灰白", "Plain gray")), theme) { index ->
             if (!busy && OpenLessMigrationState.settings { prefs.edit().putString("canvas", if (index == 0) "sky" else "plain").apply() }) changed(snapshot?.preferences?.theme ?: "system")
         }.apply { select(if (prefs.getString("canvas", "sky") == "plain") 1 else 0, false) })
         val languages = group(t("语言", "Language"))
-        languages.addRow(MainSettingsRow(activity, t("界面语言", "Interface language"), if (java.util.Locale.getDefault().language == "zh") "简体中文" else "English", theme = theme, plain = true, onClick = {
-            val locale = if (java.util.Locale.getDefault().language == "zh") "en" else "zh-CN"
-            if (!busy && OpenLessMigrationState.settings { prefs.edit().putString("locale", locale).apply() }) activity.recreate()
+        val tags = listOf("zh-CN", "en", "ja")
+        val names = arrayOf("简体中文", "English", "日本語")
+        val currentLanguage = java.util.Locale.getDefault().language
+        val selectedLanguage = tags.indexOfFirst { java.util.Locale.forLanguageTag(it).language == currentLanguage }.let { if (it < 0) 1 else it }
+        languages.addRow(MainSettingsRow(activity, t("界面语言", "Interface language"), names[selectedLanguage], theme = theme, plain = true, onClick = {
+            if (!busy && !closed) {
+                languageDialog?.dismiss()
+                languageDialog = NativeSheetDialog.Builder(activity, theme).asSettingsPicker()
+                    .setTitle(t("界面语言", "Interface language"))
+                    .setSingleChoiceItems(names, selectedLanguage) { dialog, index ->
+                        if (!busy && !closed && OpenLessMigrationState.settings { prefs.edit().putString("locale", tags[index]).apply() }) {
+                            dialog.dismiss(); activity.recreate()
+                        }
+                    }.setNegativeButton(t("取消", "Cancel"), null).create().also { it.show() }
+            }
         }))
-        languages.footer(t("当前 Android 翻译资源支持简体中文与 English；未伪造日语翻译。", "Android currently supports Simplified Chinese and English; Japanese translation is not simulated."))
         addView(status)
     }
-    fun close() { closed = true; scope.close() }
+    private var languageDialog: NativeSheetDialog? = null
+    fun close() { closed = true; languageDialog?.dismiss(); languageDialog = null; scope.close() }
 }

@@ -39,7 +39,7 @@ class NativeSettingsHomeViewTest {
                 home.filter("unknown-setting-query")
                 assertTrue(rows.none { it.visibility == View.VISIBLE })
                 home.filter("")
-                assertEquals(11, rows.count { it.visibility == View.VISIBLE })
+                assertEquals(9, rows.count { it.visibility == View.VISIBLE })
                 assertEquals(rows, all(home).filterIsInstance<MainSettingsRow>())
                 assertFalse(all(home).filterIsInstance<TextView>().any { it.text.contains("Apple 系统语音") || it.text.contains("完全访问") })
             }

@@ -583,6 +583,7 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                         key.as_str(),
                         "/themeMode" | "/historyRetentionDays" | "/recordAudioForDebug" | "/androidOverlayTrigger" | "/androidOverlayActivationMode" | "/androidOverlaySizeDp" | "/translationTargetLanguage"
                             | "/pipelineMode" | "/multimodalPipelineEnabled" | "/localAsrFallbackEnabled"
+                            | "/audioEnhancementEnabled" | "/audioDsp/noiseReduction" | "/audioDsp/agcEnabled" | "/audioDsp/dereverbLevel"
                     )
                 })
             {
@@ -602,7 +603,13 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             if edits.get("/pipelineMode").is_some_and(|mode| !matches!(mode.as_str(), Some("traditional" | "multimodal"))) {
                 return Err("Unsupported Android pipeline mode".into());
             }
-            for key in ["/multimodalPipelineEnabled", "/localAsrFallbackEnabled"] {
+            if edits.get("/audioDsp/noiseReduction").is_some_and(|v| !matches!(v.as_str(), Some("off" | "rnnoise"))) {
+                return Err("Invalid Android noise reduction mode".into());
+            }
+            if edits.get("/audioDsp/dereverbLevel").is_some_and(|v| !v.as_u64().is_some_and(|n| n <= 100)) {
+                return Err("Dereverb level must be an integer from 0 to 100".into());
+            }
+            for key in ["/multimodalPipelineEnabled", "/localAsrFallbackEnabled", "/audioEnhancementEnabled", "/audioDsp/agcEnabled"] {
                 if edits.get(key).is_some_and(|value| !value.is_boolean()) { return Err("Expected a boolean setting".into()); }
             }
             let revision = args["expectedRevision"]
@@ -1697,6 +1704,56 @@ mod tests {
         assert_eq!(reply["recordingFilesRemoved"], true);
         assert!(!archive.exists());
         assert!(neighbor.exists());
+        close_preferences_fixture(host);
+    }
+
+    #[test]
+    fn android_audio_controls_persist_validate_and_drive_core_dsp() {
+        let host = preferences_fixture("audio-enhancement");
+        let initial = dispatch(&host, "get_settings_snapshot", json!({})).unwrap();
+        let revision = initial["revision"].as_u64().unwrap();
+        let edits = json!({"/audioEnhancementEnabled":true,"/audioDsp/noiseReduction":"off",
+            "/audioDsp/agcEnabled":false,"/audioDsp/dereverbLevel":35});
+        let saved = dispatch(&host, "update_setting_fields", json!({"expectedRevision":revision,"edits":edits})).unwrap();
+        assert_eq!(saved["preferences"]["audioDsp"]["dereverbLevel"], 35);
+        assert!(dispatch(&host, "update_setting_fields", json!({"expectedRevision":revision,"edits":{"/audioEnhancementEnabled":false}})).is_err());
+        let revision = saved["revision"].as_u64().unwrap();
+        for invalid in [json!({"/audioEnhancementEnabled":"true"}), json!({"/audioDsp/agcEnabled":1}),
+            json!({"/audioDsp/dereverbLevel":101}), json!({"/audioDsp/dereverbLevel":-1}),
+            json!({"/audioDsp/dereverbLevel":1.5}), json!({"/audioDsp/noiseReduction":"unknown"})] {
+            assert!(dispatch(&host, "update_setting_fields", json!({"expectedRevision":revision,"edits":invalid})).is_err());
+        }
+        let path = host.data.clone();
+        host.runtime.block_on(host.backend.shutdown()).unwrap();
+        drop(host);
+        let host = build(path).unwrap();
+        let prefs = host.backend.get_preferences();
+        assert!(prefs.audio_enhancement_enabled);
+        assert_eq!(prefs.audio_dsp.noise_reduction, openless_core::NoiseReduction::Off);
+        assert!(!prefs.audio_dsp.agc_enabled);
+        assert_eq!(prefs.audio_dsp.dereverb_level, 35);
+        let input: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.073).sin() * 0.02).collect();
+        let render = |enhancement, dsp| {
+            let mut processor = openless_core::AudioProcessor::new(openless_core::AudioProcessingConfig {
+                enhancement_enabled: enhancement, echo_cancellation_enabled: false, dsp,
+            });
+            let mut output = Vec::new();
+            for block in input.chunks(480) {
+                if let Some(chunk) = processor.process(block, 1, 48_000) { output.extend(chunk.pcm_i16_le); }
+            }
+            if let Some(chunk) = processor.finish() { output.extend(chunk.pcm_i16_le); }
+            output
+        };
+        let dereverb = render(true, prefs.audio_dsp);
+        let mut plain = prefs.audio_dsp; plain.dereverb_level = 0;
+        let dry = render(true, plain);
+        assert_eq!(dereverb.len(), dry.len());
+        assert_ne!(dereverb, dry, "dereverb must change actual PCM");
+        let mut agc = plain; agc.agc_enabled = true;
+        assert_ne!(render(true, agc), dry, "volume leveling must change actual PCM");
+        assert_eq!(render(false, prefs.audio_dsp), render(false, agc), "master off bypasses all DSP");
+        let mut noise = plain; noise.noise_reduction = openless_core::NoiseReduction::Rnnoise;
+        assert_ne!(render(true, noise), dry, "noise reduction must change actual PCM");
         close_preferences_fixture(host);
     }
 

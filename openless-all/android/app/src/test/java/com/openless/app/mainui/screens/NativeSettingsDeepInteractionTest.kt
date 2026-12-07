@@ -36,19 +36,23 @@ class NativeSettingsDeepInteractionTest {
             val routes = mutableListOf<NativeSettingsRoute>()
             val home = NativeSettingsHomeView(owner.get(), MainUiTheme.light(), routes::add)
             all(home).filterIsInstance<MainSettingsRow>().forEach { it.performClick() }
-            assertEquals(listOf(Page.ACCOUNT, Page.CHANNELS, Page.KEYBOARD, Page.TYPING, Page.INSTALLATION, Page.APPEARANCE, Page.HELP, Page.RELEASE_NOTES, Page.PRIVACY, Page.LICENSE, Page.DEVELOPER), routes.map { it.page })
+            assertEquals(listOf(Page.ACCOUNT, Page.CHANNELS, Page.KEYBOARD, Page.APPEARANCE, Page.HELP, Page.RELEASE_NOTES, Page.PRIVACY, Page.LICENSE, Page.DEVELOPER), routes.map { it.page })
             assertTrue(routes.all { it.parent == null })
         }
     }
-    @Test fun audioIsAChildPageAndStaticHtmlValuesHaveNoImaginedPicker() = english {
+    @Test fun audioIsAChildPageWithRealRevisionBoundControls() = english {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
-            val page = NativePrototypeSettingsView(owner.get(), MainUiTheme.light(), Page.AUDIO_ENHANCEMENT, {}, {})
-            owner.get().setContentView(page)
-            assertTrue(texts(page).containsAll(listOf("Voice enhancement", "Background noise reduction", "Volume leveling", "Dereverb", "Restore defaults")))
-            assertEquals(2, all(page).filterIsInstance<NativeSwitch>().size)
-            assertTrue(all(page).filterIsInstance<NativeSwitch>().none { it.isEnabled })
-            assertTrue(all(page).filterIsInstance<MainSettingsRow>().filter { it.contentDescription.toString().startsWith("Volume leveling") || it.contentDescription.toString().startsWith("Dereverb") }.none { it.isClickable })
+            val host = UiFixtureGateway()
+            val page = NativeAudioEnhancementView(owner.get(), host, MainUiTheme.light())
+            owner.get().setContentView(page); pump(host)
+            assertTrue(texts(page).containsAll(listOf("Voice enhancement", "Background noise reduction", "Volume leveling", "Echo / reverb reduction", "Restore defaults")))
+            assertEquals(4, all(page).filterIsInstance<NativeSwitch>().size)
+            assertTrue(all(page).filterIsInstance<NativeSwitch>().all { it.isEnabled })
+            all(page).filterIsInstance<NativeSwitch>().single { it.text == "Voice enhancement" }.performClick(); pump(host)
+            assertTrue(host.preferences.getBoolean("audioEnhancementEnabled"))
+            assertEquals(1, host.mutationArguments.size)
             assertFalse(ShadowDialog.getLatestDialog()?.isShowing == true)
+            page.close()
         }
     }
     @Test fun helpPrivacyReleaseAndLicenseStayInAppWithNoUnboundExternalNavigation() = english {

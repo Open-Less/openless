@@ -17,7 +17,7 @@ internal class NativeSearchBar(context: Context, placeholder: String, initial: S
             filters = arrayOf(android.text.InputFilter.LengthFilter(160))
         }
         val clear = MainUiViews.action(context, "×", theme, false) { field.text.clear() }.apply {
-            contentDescription = if (java.util.Locale.getDefault().language == "zh") "清除搜索" else "Clear search"
+            contentDescription = com.openless.app.mainui.screens.MainUiCopy().text("清除搜索", "Clear search")
             setPadding(0, 0, 0, 0)
             background = dockGlass(context, theme)
             visibility = if (initial.isEmpty()) GONE else VISIBLE

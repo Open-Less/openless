@@ -147,14 +147,10 @@ class NativeSpeechSettingsViewTest {
         assertEquals("package:${owner.get().packageName}", intent.data.toString())
         assertTrue(host.mutationArguments.isEmpty())
     }
-    @Test fun captureUsesAnchoredThreeOptionMenuAndAudioPushesARealChildPage() {
-        start(); row("Voice capture mode").performClick()
-        val menu = org.robolectric.util.ReflectionHelpers.getField<NativeSettingsMenu>(view, "captureMenu")
-        assertTrue(menu.isShowing)
-        val popup = org.robolectric.util.ReflectionHelpers.getField<android.widget.PopupWindow>(menu, "popup")
-        assertTrue(texts(popup.contentView).containsAll(listOf("On demand", "Keyboard keepalive", "Always listening")))
-        assertTrue(all(popup.contentView).filterIsInstance<TextView>().single { it.text == "Keyboard keepalive" }.parent.let { !(it.parent as View).isEnabled })
-        menu.dismiss(); assertFalse(view!!.hasModal)
+    @Test fun captureModeIsRemovedAndAudioPushesARealChildPage() {
+        val v = start()
+        assertFalse(texts(v).contains("Voice capture mode"))
+        assertFalse(texts(v).contains("Keyboard keepalive"))
         row("Voice enhancement").performClick()
         assertEquals(Page.AUDIO_ENHANCEMENT, routes.single().first)
         assertFalse(view!!.hasModal)
@@ -219,7 +215,8 @@ class NativeSpeechSettingsViewTest {
         @Suppress("DEPRECATION") owner.get().resources.updateConfiguration(config, owner.get().resources.displayMetrics)
         val v = start(theme = MainUiTheme.dark())
         assertTrue(texts(v).contains("语音识别引擎")); assertTrue(texts(v).contains("采集与权限"))
-        val mode = row("语音采集方式")
+        assertFalse(texts(v).contains("语音采集方式"))
+        val mode = row("麦克风权限")
         v.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.AT_MOST))
         v.layout(0, 0, 320, v.measuredHeight)
         assertTrue(mode.measuredHeight >= owner.get().dp(52))
