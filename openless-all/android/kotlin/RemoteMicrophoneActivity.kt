@@ -75,8 +75,14 @@ open class RemoteMicrophoneActivity : Activity() {
         }
         button("说完了 / 电脑上屏") { stopCapture(false) }
         button("断线重连（不自动恢复录音）") {
-            stopCapture(false)
-            worker.execute { try { epoch = call(JSONObject().put("action", "status")).getLong("epoch"); call(action("connect")); report("CONNECTED · 请重新点击开始") } catch (_: Exception) { report("DISCONNECTED · 重连失败") } }
+            // Stop OS input immediately. Cancel the remote UUID before opening a
+            // fresh authenticated connection; only “说完了” may send normal stop.
+            sending.set(false); runCatching { recorder?.stop() }
+            worker.execute { try {
+                epoch = call(action("disconnect")).getLong("epoch")
+                epoch = call(action("connect")).getLong("epoch")
+                report("CONNECTED · 请重新点击开始")
+            } catch (_: Exception) { report("DISCONNECTED · 重连失败") } }
         }
         button("解绑并撤销本次采音凭据") { stopCapture(true) }
         setContentView(layout)

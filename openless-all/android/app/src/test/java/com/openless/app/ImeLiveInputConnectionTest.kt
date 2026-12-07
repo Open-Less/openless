@@ -209,6 +209,33 @@ class ImeLiveInputConnectionTest {
             val config=JSONObject(prefs.getString("ime_actor_pro","{}")!!);assertTrue(config.getBoolean("translation"));assertTrue(config.getBoolean("translation_cloud"));assertTrue(config.getBoolean("handwriting"));assertFalse(prefs.getBoolean("ime_actor_enabled",false));prefs.edit().clear().commit()
         }finally{activity.pause().stop().destroy()}
     }
+    @Test fun strippedComposingEvidenceAndRichEntitiesAreNeverAdmitted(){
+        val activity=Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val edit=EditText(activity.get()).apply{inputType=InputType.TYPE_CLASS_TEXT;setText("@Alice 对象");setSelection(0,6)}
+            activity.get().setContentView(edit);edit.requestFocus()
+            val actual=requireNotNull(edit.onCreateInputConnection(EditorInfo()))
+            assertTrue(actual.setComposingRegion(0,6))
+            var writes=0
+            val stripped=object:InputConnectionWrapper(actual,false){
+                override fun getExtractedText(request:ExtractedTextRequest?,flags:Int):ExtractedText? = super.getExtractedText(request,flags)?.apply{text=text.toString()}
+                override fun commitText(text:CharSequence?,newCursorPosition:Int):Boolean{writes++;return super.commitText(text,newCursorPosition)}
+            }
+            assertNull(AndroidImeLivePort(stripped,"10",{true},{true}).readNow())
+            actual.finishComposingText()
+            // Unknown entity/mention spans and embedded ReplacementSpan objects
+            // must not become plain-text AI replace or Undo authorization.
+            for(span in listOf<Any>(android.text.Annotation("mention","user:42"),object:android.text.style.ReplacementSpan(){
+                override fun getSize(paint:android.graphics.Paint,text:CharSequence,start:Int,end:Int,fm:android.graphics.Paint.FontMetricsInt?)=20
+                override fun draw(canvas:android.graphics.Canvas,text:CharSequence,start:Int,end:Int,x:Float,top:Int,y:Int,bottom:Int,paint:android.graphics.Paint){}
+            })){
+                val rich=android.text.SpannableString("@Alice 对象").apply{setSpan(span,0,6,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)}
+                val connection=object:InputConnectionWrapper(actual,false){override fun getExtractedText(request:ExtractedTextRequest?,flags:Int):ExtractedText? = super.getExtractedText(request,flags)?.apply{text=rich}}
+                assertNull(AndroidImeLivePort(connection,"10",{true},{true}).readNow())
+            }
+            assertEquals(0,writes);assertEquals("@Alice 对象",edit.text.toString())
+        }finally{activity.pause().stop().destroy()}
+    }
     @Test fun systemComposingRegionIsNotAdmitted(){
         val activity=Robolectric.buildActivity(Activity::class.java).setup()
         try {

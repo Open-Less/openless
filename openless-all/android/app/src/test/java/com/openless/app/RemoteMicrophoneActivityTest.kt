@@ -54,6 +54,19 @@ class RemoteMicrophoneActivityTest {
         assertFalse(FixtureActivity.calls.any { it.optString("action") in listOf("start","pcm") })
         controller.stop().destroy()
     }
+    @Test fun reconnectCancelsActiveRecordingWithoutFinalizingOrRestarting() {
+        val controller = Robolectric.buildActivity(FixtureActivity::class.java).setup()
+        try {
+            val activity=controller.get()
+            val sending=RemoteMicrophoneActivity::class.java.getDeclaredField("sending").apply{isAccessible=true}.get(activity) as java.util.concurrent.atomic.AtomicBoolean
+            sending.set(true) // OS fixture: an active recorder/UUID, not a disconnected idle page.
+            views(activity.window.decorView).filterIsInstance<Button>().first{it.text.toString().startsWith("断线重连")}.performClick()
+            assertFalse(sending.get())
+            assertTrue(FixtureActivity.connected.await(3,TimeUnit.SECONDS))
+            assertEquals(listOf("disconnect","connect"),FixtureActivity.calls.map{it.getString("action")})
+            assertFalse(FixtureActivity.calls.any{it.optString("action") in listOf("stop","start","pcm")})
+        }finally{controller.pause().stop().destroy()}
+    }
     @Test fun recordingRequiresExplicitMicrophonePermission() {
         val controller = Robolectric.buildActivity(FixtureActivity::class.java).setup()
         val activity = controller.get()

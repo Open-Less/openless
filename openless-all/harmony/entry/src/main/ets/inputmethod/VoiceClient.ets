@@ -1,5 +1,6 @@
 import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 import { audio } from '@kit.AudioKit';
+import { inputMethodEngine } from '@kit.IMEKit';
 import nativeHost from 'libopenless_harmony.so';
 import { restoreHarmonyCredentials } from '../CredentialVault';
 import { restoreVoiceConfiguration } from '../VoiceConfiguration';
@@ -16,6 +17,7 @@ interface CredentialReply extends NativeReply { value: CredentialStatus; }
 
 class VoiceRun {
   session: string = '';
+  allowed: () => boolean = ():boolean => true;
   capturer?: audio.AudioCapturer;
   cancelled: boolean = false;
   accepting: boolean = false;
@@ -49,13 +51,16 @@ export class VoiceClient {
 
   async start(context: common.Context, level: (value: number) => void,
     failed: (message: string) => void, preview?: (frame: SpeechFrame) => void,
-    generation: number = 1): Promise<void> {
+    generation: number = 1, allowed: () => boolean = ():boolean => true): Promise<void> {
     if (this.run) throw new Error('录音尚未结束');
     this.retainedSpeech?.close();this.retainedSpeech=undefined;
     const run = new VoiceRun();
+    run.allowed=allowed;
+    this.admit(run);
     if (preview) run.speech = new ImeSpeechDraft(
       (op: string, handle: string, payload: string): Promise<string> => nativeHost.imeActorLiveCall(op,handle,payload),
-      (op: string, payload: string): Promise<string> => nativeHost.invokeAsync(op,payload), preview);
+      (op: string, payload: string): Promise<string> => {this.admit(run);return nativeHost.invokeAsync(op,payload);},
+      (frame:SpeechFrame):void => {if(run.allowed())preview(frame);});
     this.run = run;
     run.startup = this.begin(run, context, level, failed, generation);
     try { await run.startup; } catch (error) {
@@ -65,7 +70,15 @@ export class VoiceClient {
     }
   }
 
+  private admit(run:VoiceRun):void {
+    if(!run.allowed())throw new Error('当前字段不允许语音');
+    if(this.fromKeyboard){
+      try{if(inputMethodEngine.getInputMethodAbility().getSecurityMode()!==inputMethodEngine.SecurityMode.FULL)throw new Error('私密模式');}
+      catch(_){throw new Error('当前安全模式不允许语音');}
+    }
+  }
   private check(run: VoiceRun): void {
+    this.admit(run);
     if (run.cancelled || this.run !== run) throw new Error('录音已取消');
   }
 
@@ -131,6 +144,7 @@ export class VoiceClient {
     run.accepting = true;
     capturer.on('readData', (buffer: ArrayBuffer) => {
       if (!run.accepting || run.cancelled) return;
+      try{this.check(run);}catch(_){this.cancel().catch(()=>{});return;}
       if (buffer.byteLength % 2 !== 0 || run.pendingBytes + buffer.byteLength > 65536) {
         run.failure = '音频传输未能及时完成，请重新录音';
         run.accepting = false;
@@ -146,7 +160,7 @@ export class VoiceClient {
         const frame = buffer.slice(offset, Math.min(offset + 32768, buffer.byteLength));
         run.pendingBytes += frame.byteLength;
         run.delivery = run.delivery.then(async (): Promise<void> => {
-          if (!run.cancelled && !run.failure) requireSuccess(await nativeHost.feedPcm(run.session, frame));
+          if (!run.cancelled && !run.failure) {this.check(run);requireSuccess(await nativeHost.feedPcm(run.session, frame));}
         }).catch(() => {
           if (!run.cancelled && !run.failure) {
             run.failure = '音频传输失败，请重新录音';
@@ -208,6 +222,7 @@ export class VoiceClient {
       if (run.speech && !run.cancelled && this.run === run) {
         try {
           await this.dispose(run, true, true);
+          this.check(run);
           const frame = await run.speech.finalText(''); // Preserve last valid partial on ASR failure.
           this.check(run);
           this.retainedSpeech = run.speech;

@@ -42,7 +42,13 @@ class AndroidImeLivePort(private val connection: InputConnection, private val ed
         if (extracted.startOffset != 0 || extracted.partialStartOffset >= 0 || extracted.partialEndOffset >= 0 || chars.length > 4096) return null
         val text = chars.toString(); val a = minOf(extracted.selectionStart,extracted.selectionEnd); val b = maxOf(extracted.selectionStart,extracted.selectionEnd)
         if (a < 0 || b < a || b > text.length || (a > 0 && a < text.length && Character.isLowSurrogate(text[a])) || (b > 0 && b < text.length && Character.isLowSurrogate(text[b]))) return null
-        if (chars is android.text.Spanned && chars.getSpans(0,chars.length,Any::class.java).any { chars.getSpanFlags(it) and android.text.Spanned.SPAN_COMPOSING != 0 }) return null
+        // Styles are evidence, not decoration: a stripped String cannot prove absence
+        // of composing or embedded entities. Fail closed for unknown/semantic spans.
+        if (chars !is android.text.Spanned) return null
+        if (chars.getSpans(0,chars.length,Any::class.java).any {
+            chars.getSpanFlags(it) and android.text.Spanned.SPAN_COMPOSING != 0 ||
+                (it !== android.text.Selection.SELECTION_START && it !== android.text.Selection.SELECTION_END)
+        }) return null
         if (BaseInputConnection.getComposingSpanStart(SpannableString(chars)) >= 0) return null
         val stamp = "$a:$b:$text"
         if (fingerprint.isNotEmpty() && fingerprint != stamp) version++

@@ -77,6 +77,7 @@ export const imeStorage: LocalStorage = new LocalStorage(new InputPanelState());
 
 class InputSession {
   private voiceStreaming: boolean = false;
+  private voiceWriteConsumed: boolean = false;
   private client?: inputMethodEngine.InputClient;
   private live?: ImeLiveController;
   private livePort?: HarmonyImeLivePort;
@@ -94,7 +95,8 @@ class InputSession {
   suspendActor():void{if(this.live)this.stopLive();}
   resumeActor():void{this.maybeStartLive();}
   privacyRestricted():boolean{try{return inputMethodEngine.getInputMethodAbility().getSecurityMode()!==inputMethodEngine.SecurityMode.FULL;}catch(_){return true;}}
-  privacyChanged():void{imeStorage.setOrCreate('privacyRestricted',this.privacyRestricted());if(this.privacyRestricted())this.stopLive();else this.maybeStartLive();}
+  privacyChanged():void{imeStorage.setOrCreate('privacyRestricted',this.privacyRestricted());if(this.privacyRestricted()){this.stopLive();this.cancelVoice();}else this.maybeStartLive();}
+  private voiceAllowed():boolean{return !this.privacyRestricted()&&imeStorage.get<boolean>('editorVerified')===true&&!imeStorage.get<boolean>('password')&&!this.liveQuarantined;}
   actorAiGenerate(operation:string):void{if(this.liveQuarantined||this.privacyRestricted())return;this.live?.generateAi(operation);}
   actorAiApply(replace:boolean):void{if(!this.liveQuarantined&&!this.privacyRestricted())this.live?.applyAi(replace);}
   actorAiCancel():void{this.live?.cancelAi();}
@@ -171,6 +173,7 @@ class InputSession {
     if(!actor||actor.blocked||actor.hasDraft()||!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password')||!this.livePort?.readNow())return;
     pasteboard.getSystemPasteboard().getData().then((data:pasteboard.PasteData)=>{
       if(this.live!==actor||generation!==this.generation||actor.blocked||!this.livePort?.readNow())return;
+      if(this.privacyRestricted()||/sensitive|private|secret|password|credential/i.test(data.getTag()))return;
       const text=data.getPrimaryText();if(text)actor.offerSuggestions(text);
     }).catch(()=>{imeStorage.setOrCreate('status','剪贴板读取未授权或不可用');});
   }
@@ -1016,7 +1019,8 @@ class InputSession {
   async startVoice(holdToTalk: boolean = false): Promise<void> {
     const context = this.context;
     const client = this.client;
-    if (!context || !client || imeStorage.get<boolean>('password') || imeStorage.get<string>('voicePhase') !== 'idle') return;
+    if (!context || !client || !this.voiceAllowed() || imeStorage.get<string>('voicePhase') !== 'idle') return;
+    this.voiceWriteConsumed = false;
     if (!imeStorage.get<boolean>('editorVerified')) {
       imeStorage.setOrCreate('status', '当前输入框不支持语音，请在系统原生应用中使用');
       return;
@@ -1054,7 +1058,7 @@ class InputSession {
         imeStorage.setOrCreate('speechSuggestion',frame.suggestion || '');
         imeStorage.setOrCreate('speechWords',frame.revoked?[]:(frame.words||[]));
         imeStorage.setOrCreate('speechWordRevision',frame.revision);
-      } : undefined, generation);
+      } : undefined, generation, ():boolean => this.voiceAllowed()&&generation===this.generation&&voiceGeneration===this.voiceGeneration);
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
       imeStorage.setOrCreate('voicePhase', 'recording');
       imeStorage.setOrCreate('status', holdToTalk ? '正在录音，松开空格识别并输入' : '正在录音，点结束识别并输入');
@@ -1080,6 +1084,7 @@ class InputSession {
   }
 
   async stopVoice(): Promise<void> {
+    if(!this.voiceAllowed()){this.cancelVoice();return;}
     if (imeStorage.get<string>('voicePhase') !== 'recording') return;
     const generation = this.generation;
     const voiceGeneration = this.voiceGeneration;
@@ -1089,6 +1094,7 @@ class InputSession {
     try {
       const result = await this.voice.stop();
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
+      if(!this.voiceAllowed()){this.cancelVoice();return;}
       const text = result.polishedText || result.rawText;
       imeStorage.setOrCreate('voiceText', text);
       imeStorage.setOrCreate('voicePhase', text ? 'review' : 'idle');
@@ -1104,19 +1110,42 @@ class InputSession {
   }
 
   confirmVoice(): void {
-    if (imeStorage.get<string>('voicePhase') !== 'review') return;
+    if(!this.voiceAllowed()){this.cancelVoice();return;}
+    if (this.voiceWriteConsumed || imeStorage.get<string>('voicePhase') !== 'review') return;
+    // Consume before queuing, not after acknowledgement. Unknown is never retryable.
+    this.voiceWriteConsumed = true;
     const text = imeStorage.get<string>('voiceText') || '';
     this.voice.revokeDraft();
     const generation = this.generation;
     const voiceGeneration = this.voiceGeneration;
     imeStorage.setOrCreate('voicePhase', 'inserting');
     this.perform('voice insert', async (client: inputMethodEngine.InputClient): Promise<boolean> => {
-      if (voiceGeneration !== this.voiceGeneration || imeStorage.get<string>('voicePhase') !== 'inserting') return false;
+      if (!this.voiceAllowed() || voiceGeneration !== this.voiceGeneration || imeStorage.get<string>('voicePhase') !== 'inserting') return false;
+      const port=new HarmonyImeLivePort(client,String(generation),()=>this.client===client&&generation===this.generation&&voiceGeneration===this.voiceGeneration,()=>this.voiceAllowed(),()=>({begin:this.selectionBegin,end:this.selectionEnd,text:this.observedText}));
+      const before=port.readNow();
+      if(!before){imeStorage.setOrCreate('voicePhase','idle');return false;}
       let ok = false;
-      try { ok = await this.writeText(client, text); return ok; } finally {
+      let timer:number=-1;
+      try {
+        // A transport true is not an independent readback. Even a lost Promise is
+        // bounded; its late completion cannot reopen this consumed delivery.
+        const sent=Promise.resolve().then(()=>{
+          if(!this.voiceAllowed()||voiceGeneration!==this.voiceGeneration)return false;
+          return client.insertText(text);
+        });
+        await Promise.race([sent.catch(()=>false),new Promise<boolean>((resolve)=>{timer=setTimeout(()=>resolve(false),800);})]);
+        const after=port.readNow();
+        const doc=before.state.document;const range=before.state.selection;
+        const points=Array.from(doc);const expected=points.slice(0,range.start).join('')+text+points.slice(range.end).join('');
+        const caret=range.start+Array.from(text).length;
+        ok=after!==undefined&&after.state.document===expected&&after.state.selection.start===caret&&after.state.selection.end===caret;
+        return ok;
+      } finally {
+        clearTimeout(timer);
         if (generation === this.generation && voiceGeneration === this.voiceGeneration) {
-          imeStorage.setOrCreate('voicePhase', ok ? 'idle' : 'review');
-          if (ok) { imeStorage.setOrCreate('voiceText', '');this.voice.cancel().catch(()=>{}); }
+          if(!ok){this.liveQuarantined=true;imeStorage.setOrCreate('actorBlocked',true);}
+          imeStorage.setOrCreate('voicePhase', ok ? 'idle' : 'outcome_unknown');
+          imeStorage.setOrCreate('voiceText', '');this.voice.cancel().catch(()=>{});
         }
       }
     });

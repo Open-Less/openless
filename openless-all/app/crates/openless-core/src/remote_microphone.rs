@@ -295,6 +295,18 @@ impl NativeMicrophone {
             state.phase = MicrophoneDeviceState::BOUND;
             return Ok(json!({"state":state.phase, "epoch":state.epoch}));
         }
+        if action == "disconnect" {
+            // Cancellation, never finalization. Retain pairing only for a fresh
+            // authenticated connection; revoke every callback from this recording.
+            state.epoch = state.epoch.wrapping_add(1);
+            state.session = None;
+            state.phase = MicrophoneDeviceState::DISCONNECTED;
+            if let Some(mut socket) = state.socket.take() {
+                let _ = send(&mut socket, br#"{"type":"unbind"}"#.to_vec()).await;
+                let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
+            }
+            return Ok(json!({"state":state.phase, "epoch":state.epoch}));
+        }
         if action == "connect" {
             if state.socket.is_none() {
                 let pairing = state.pairing.as_ref().ok_or("no paired computer")?;

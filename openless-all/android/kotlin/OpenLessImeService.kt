@@ -267,6 +267,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         owner=ImeSpeechDraft(epoch.coerceAtLeast(1),OpenLessNative::nativeImeActorLiveCall,OpenLessNative::nativeInvoke,
             {frame->handler.post {
                 if(speechDraft!==owner || sessionEpoch!=epoch)return@post
+                if(isSensitiveField(currentInputEditorInfo)){cancelImeSession();closeSpeechDraft();return@post}
                 speechFrame=frame
                 if(speechNativeAllowed && !frame.revoked && !speechFinished && frame.text.isNotEmpty() &&
                     (frame.text!=speechWritten || frame.settled)) {
@@ -310,6 +311,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
     private fun confirmSpeechDraft() {
         val f=speechFrame?:return
+        if(isSensitiveField(currentInputEditorInfo)){cancelImeSession();closeSpeechDraft();return}
         if(!f.settled || f.target.isEmpty() || speechPreedit?.touched==true)return
         // Explicit tap only. No late result may auto-write after this point.
         val text=f.target
@@ -472,7 +474,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 }
                 else if (event.optBoolean("quickNote")) setState("done", ui("笔记已记录", "Note saved"))
                 else if(speechDraft!=null) {
-                    speechDraft?.finalText(event.optString("text"),event.optJSONArray("wordAlternatives"))
+                    if(isSensitiveField(currentInputEditorInfo)){cancelImeSession();closeSpeechDraft()}
+                    else speechDraft?.finalText(event.optString("text"),event.optJSONArray("wordAlternatives"))
                     setState("done", "草稿已保留，正在最终润色")
                 } else commitImeText(event.optString("text"))
             }
@@ -954,8 +957,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
 
     private val clipboardManager by lazy { getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager }
     private val clipboardHistoryListener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
+        // Do not even read clipboard payloads in private/unknown fields, or while
+        // the experimental owner is enabled (including its quarantined state).
+        if (isSensitiveField(currentInputEditorInfo) || liveIme != null || liveQuarantined ||
+            getSharedPreferences("openless_ime_ui", MODE_PRIVATE).getBoolean("ime_actor_enabled", false)) return@OnPrimaryClipChangedListener
+        if (clipboardSourceSensitive()) return@OnPrimaryClipChangedListener
         val text = clipboardManager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
-            ?.coerceToText(this)?.toString()
+            ?.text?.toString()
         if (!text.isNullOrBlank()) {
             OpenLessClipboardHistory.recordCopy(this, text)
             offerClipboardQuickChip(text)
@@ -1788,9 +1796,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         dialog.window?.attributes=dialog.window?.attributes?.apply{token=window?.window?.decorView?.windowToken}
         dialog.show()
     }
+    private fun clipboardSourceSensitive(): Boolean =
+        android.os.Build.VERSION.SDK_INT >= 24 && clipboardManager.primaryClipDescription?.extras
+            ?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true
     private fun requestLiveHistory(model:ImeLiveSession) {
         if(liveIme!==model||model.blocked||liveImePort?.readNow()==null||!model.clipboardEnabled)return
         model.showClipboard()
+        if(isSensitiveField(currentInputEditorInfo)||clipboardSourceSensitive())return
         val clip=clipboardManager.primaryClip?:return
         if(android.os.Build.VERSION.SDK_INT>=24&&clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE",false)==true)return
         val text=clip.takeIf{it.itemCount>0}?.getItemAt(0)?.text?:return
@@ -1804,7 +1816,10 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
     private fun requestLiveSuggestions(model:ImeLiveSession) {
         if(liveIme!==model||model.blocked||liveImePort?.readNow()==null)return
-        val text=clipboardManager.primaryClip?.takeIf{it.itemCount>0}?.getItemAt(0)?.text?:return
+        if(isSensitiveField(currentInputEditorInfo)||clipboardSourceSensitive())return
+        val clip=clipboardManager.primaryClip?:return
+        if(android.os.Build.VERSION.SDK_INT>=24&&clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE",false)==true)return
+        val text=clip.takeIf{it.itemCount>0}?.getItemAt(0)?.text?:return
         if(text.length<=4096)model.offerSuggestions(text.toString())
     }
     private fun renderClipboardQuickChip() {
@@ -2933,12 +2948,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     internal fun isSensitiveField(attribute: EditorInfo?): Boolean {
-        val inputType = attribute?.inputType ?: return false
-        val variation = inputType and InputType.TYPE_MASK_VARIATION
-        return (inputType and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_NUMBER ||
-            variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
-            variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
-            variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        val editor = attribute ?: return true
+        return (editor.inputType and InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT ||
+            !ImeLearningPolicy.allowsLearning(editor.inputType, editor.imeOptions)
     }
 
     private fun updateStatus(message: String) {
