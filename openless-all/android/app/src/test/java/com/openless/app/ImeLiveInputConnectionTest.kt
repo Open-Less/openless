@@ -67,6 +67,20 @@ class ImeLiveInputConnectionTest {
             assertEquals("applied",undone.outcome);assertEquals("甲🙂旧乙",edit.text.toString())
         }finally{activity.pause().stop().destroy()}
     }
+    @Test fun aiSelectionInsertAndReplaceUseActualInputConnectionSuggestionGrant(){
+        val activity=Robolectric.buildActivity(Activity::class.java).setup()
+        try{
+            for(replace in listOf(false,true)){
+                val edit=EditText(activity.get()).apply{inputType=InputType.TYPE_CLASS_TEXT;setText("前😀源文后");setSelection(3,5)}
+                activity.get().setContentView(edit);edit.requestFocus()
+                val port=AndroidImeLivePort(requireNotNull(edit.onCreateInputConnection(EditorInfo())),"10",{true},{true})
+                val before=requireNotNull(port.readNow());val text=if(replace)"结果" else "源文结果"
+                val write=grant(before,text).put("kind","suggestion").put("consume_end",0).put("replace",JSONObject().put("start",2).put("end",4)).put("expected_inserted","源文").put("selection_after",JSONObject().put("start",2+text.codePointCount(0,text.length)).put("end",2+text.codePointCount(0,text.length)))
+                val receipt=done(port.execute(write){true});assertEquals("applied",receipt.outcome);assertEquals("源文",receipt.replaced);assertEquals("前😀${text}后",edit.text.toString())
+                assertNotEquals("applied",done(port.execute(write){true}).outcome)
+            }
+        }finally{activity.pause().stop().destroy()}
+    }
     @Test fun fieldClearIncludesSuffixAndNativeRestorePreservesNoncollapsedSelection(){
         val activity=Robolectric.buildActivity(Activity::class.java).setup()
         try{

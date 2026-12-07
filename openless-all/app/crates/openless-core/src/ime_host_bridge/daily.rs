@@ -329,7 +329,7 @@ impl Controller {
         }
         Ok((current, doc))
     }
-    fn daily_write(
+    pub(super) fn daily_write(
         &mut self,
         current: HostState,
         doc: &str,

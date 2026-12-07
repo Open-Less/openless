@@ -178,6 +178,25 @@ pub struct Envelope {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    PlanAi {
+        scope: Scope,
+        operation: crate::ime_twenty::AiOperation,
+    },
+    ClaimAi {
+        ticket: Id,
+    },
+    PublishAi {
+        ticket: Id,
+        text: Option<String>,
+    },
+    ApplyAi {
+        ticket: Id,
+        action: crate::ime_twenty::AiApply,
+    },
+    CancelAi,
+    RecommendClipboard {
+        persistent: Vec<crate::ime_twenty::ClipboardRecommendation>,
+    },
     PlanTranslation {
         scope: Scope,
         source: crate::ime_fifteen::Language,
@@ -545,6 +564,19 @@ pub enum Event {
         #[serde(default)]
         syllables: Vec<String>,
     },
+    AiQueued {
+        ticket: Id,
+        source: String,
+        selection: bool,
+    },
+    AiWork {
+        ticket: Id,
+        request: crate::ime_twenty::AiRequest,
+    },
+    AiPreview {
+        ticket: Id,
+        text: Option<String>,
+    },
     TranslationQueued {
         ticket: Id,
         delay_ms: u32,
@@ -792,6 +824,7 @@ struct Controller {
     clear_journal: Option<delete_gesture::ClearJournal>,
     pro: pro::ProState,
     fifteen: fifteen::FifteenState,
+    twenty: twenty::TwentyState,
     rerank_tickets: BTreeMap<Id, RerankTicket>,
     rerank_weights: rerank::Weights,
     next_handle: u64,
@@ -875,6 +908,7 @@ impl Controller {
             clear_journal: None,
             pro: pro::ProState::default(),
             fifteen: fifteen::FifteenState::default(),
+            twenty: twenty::TwentyState::default(),
             rerank_tickets: BTreeMap::new(),
             rerank_weights: rerank::Weights::default(),
             next_handle: 0,
@@ -957,6 +991,7 @@ impl Controller {
         self.daily.offer = None;
         self.pro.pending = None;
         self.fifteen.translation = None;
+        self.twenty.ai = None;
         self.fifteen.ink_pending = None;
         self.tickets.clear();
         self.presses.clear();
@@ -1724,6 +1759,14 @@ impl Controller {
                     self.ack(token, outcome, host, events)?;
                 }
             }
+            Command::PlanAi { scope, operation } => self.plan_ai(scope, operation, host, events)?,
+            Command::ClaimAi { ticket } => self.claim_ai(ticket, host, events)?,
+            Command::PublishAi { ticket, text } => self.publish_ai(ticket, text, host, events)?,
+            Command::ApplyAi { ticket, action } => self.apply_ai(ticket, action, host, events)?,
+            Command::CancelAi => self.twenty.ai = None,
+            Command::RecommendClipboard { persistent } => {
+                self.recommend_clipboard(persistent, host, events)?
+            }
             Command::PlanTranslation {
                 scope,
                 source,
@@ -2354,3 +2397,4 @@ mod pro;
 mod symbols;
 #[cfg(test)]
 mod tests;
+mod twenty;

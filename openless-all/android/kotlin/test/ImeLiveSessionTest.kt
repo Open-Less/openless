@@ -253,7 +253,7 @@ class ImeLiveSessionTest {
         }
         override fun legacyBackspace():CompletableFuture<Unit>{deletes++;return CompletableFuture.completedFuture(Unit)}
     }
-    private class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}",cloud:((String,String)->String)?=null, calibration:Boolean=false) {
+    private class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}",cloud:((String,String)->String)?=null, calibration:Boolean=false,ai:((String,String)->String)?=null,history:()->org.json.JSONArray={org.json.JSONArray()}) {
         val studioViews=LinkedBlockingQueue<ImeStudioState>()
         fun awaitStudio(predicate:(ImeStudioState)->Boolean):ImeStudioState{val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<until){val state=studioViews.poll(100,TimeUnit.MILLISECONDS)?:continue;if(predicate(state))return state};error("studio timeout")}
         val views=LinkedBlockingQueue<Pair<String,List<ImeLiveRow>>>()
@@ -273,13 +273,45 @@ class ImeLiveSessionTest {
             // Deterministic native predictor fixture, NOT a production dictionary.
             override fun predict(before:String)=CompletableFuture.completedFuture(when(before){"你好"->listOf("世界");"hello "->listOf("world");else->emptyList()})
             override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);return CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="hanyu")listOf("汉语")else if(raw=="ning")listOf("宁")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
-        },{raw,rows,_->views.offer(Pair(raw,rows))},{},learning=true,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud)
+        },{raw,rows,_->views.offer(Pair(raw,rows))},{},learning=true,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history)
         init {model.start("{\"dataset\":\"100\",\"replica\":\"auto\"}");await {it.first==""}}
         fun await(predicate:(Pair<String,List<ImeLiveRow>>)->Boolean):Pair<String,List<ImeLiveRow>>{
             val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5)
             while(System.nanoTime()<until){val value=views.poll(100,TimeUnit.MILLISECONDS)?:continue;if(predicate(value))return value}
             error("render timeout")
         }
+    }
+    private fun aiProvider(handle:String,frame:String):String{
+        val outer=JSONObject(OpenLessNative.nativeImeActorLiveCall("dispatch",handle,frame));val response=JSONObject(outer.getString("response"));val events=response.getJSONArray("events")
+        val work=(0 until events.length()).map{events.getJSONObject(it)}.single{it.optString("event")=="ai_work"}
+        assertTrue(work.getJSONObject("request").getString("text").isNotEmpty());return "{\"ok\":true,\"value\":\"AI结果\"}"
+    }
+    @Test fun aiFourOperationsPreviewOnlyThenExplicitDraftInsertAndUndo(){
+        for(operation in listOf("ask","polish","expand","outline")){
+            val h=Harness(pro="{\"ai_panel\":true}",ai=::aiProvider);try{
+                h.model.input("草稿");h.await{it.first=="草稿"};h.model.generateAi(operation)
+                val preview=h.awaitStudio{it.aiPreview=="AI结果"};assertEquals("草稿",preview.aiSource);assertFalse(preview.aiSelection);assertEquals(0,h.editor.writes)
+                h.model.applyAi(true);h.model.applyAi(false);h.await{h.editor.writes==1&&it.first.isEmpty()};assertEquals("AI结果",h.editor.text)
+                h.model.applyAi(false);h.model.backspace();h.await{it.first=="草稿"};assertEquals("",h.editor.text);assertEquals(2,h.editor.writes)
+            }finally{h.model.close()}
+        }
+    }
+    @Test fun aiSelectionInsertPreservesSourceAndReplaceOverwritesExactSpan(){
+        for(replace in listOf(false,true)){
+            val editor=FakeEditor().apply{text="前😀源文后";caret=2;selectionEnd=4}
+            val h=Harness(editor,pro="{\"ai_panel\":true}",ai=::aiProvider);try{
+                h.model.generateAi("polish");val preview=h.awaitStudio{it.aiPreview=="AI结果"};assertTrue(preview.aiSelection);assertEquals("源文",preview.aiSource);assertEquals(0,editor.writes)
+                h.model.applyAi(replace);h.await{editor.writes==1};assertEquals(if(replace)"前😀AI结果后" else "前😀源文AI结果后",editor.text)
+            }finally{h.model.close()}
+        }
+    }
+    @Test fun autoClipboardUsesPersistentHistoryOneTimeAndDoesNotWriteBeforeClick(){
+        val history={org.json.JSONArray("[{\"text\":\"本地历史内容\",\"age_ms\":1,\"pinned\":false}]")}
+        val h=Harness(pro="{\"clipboard\":true,\"clipboard_auto\":true}",history=history);try{
+            val row=h.await{it.second.any{r->r.id.startsWith("suggestion:")}}.second.first{it.id.startsWith("suggestion:")};assertEquals(0,h.editor.writes)
+            h.model.chooseSuggestion(row);h.await{h.editor.writes==1};assertEquals("本地历史内容",h.editor.text)
+            h.model.chooseSuggestion(row);h.model.input("x");h.await{it.first=="x"};assertEquals(1,h.editor.writes)
+        }finally{h.model.close()}
     }
     @Test fun realCoreCandidatesCommitPredictionAndSmartBackspaceRoundtrip(){
         val h=Harness();try {

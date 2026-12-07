@@ -13,7 +13,7 @@ TSC=${TSC:-tsc}
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/ime-live-integration.XXXXXX")
 trap 'rm -rf "$OUT"' EXIT
 cd "$ROOT"
-node --test scripts/ime-speech-wiring-contract.test.mjs
+node --test scripts/ime-speech-wiring-contract.test.mjs scripts/ime-twenty-wiring-contract.test.mjs
 TSC_ENTRY=$(readlink -f "$(command -v "$TSC")")
 node openless-all/harmony/scripts/test-ime-native-port.cjs "$(dirname "$(dirname "$TSC_ENTRY")")/lib/typescript.js"
 STDLIB=$(find "$KOTLIN_LIB_DIR" -maxdepth 1 -name 'kotlin-stdlib-[0-9]*.jar' -print -quit)

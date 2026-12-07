@@ -481,6 +481,28 @@ impl LiveActors {
     }
 }
 impl LiveActors {
+    pub fn ai_work(&self, h: &str, frame: &str) -> Result<crate::ime_twenty::AiRequest, String> {
+        if frame.len() > 4096 {
+            return Err("ai_frame".into());
+        }
+        let parsed: bridge::Envelope = serde_json::from_str(frame).map_err(|_| "ai_frame")?;
+        if !matches!(parsed.command, bridge::Command::ClaimAi { .. }) {
+            return Err("ai_command".into());
+        }
+        let outer: serde_json::Value =
+            serde_json::from_str(&self.call("dispatch", h, frame)).map_err(|_| "ai_reply")?;
+        let response: bridge::Response =
+            serde_json::from_str(outer["response"].as_str().ok_or("ai_denied")?)
+                .map_err(|_| "ai_reply")?;
+        response
+            .events
+            .into_iter()
+            .find_map(|e| match e {
+                bridge::Event::AiWork { request, .. } => Some(request),
+                _ => None,
+            })
+            .ok_or("ai_denied".into())
+    }
     /// Native provider admission: claim only this command, never a UI-supplied free-text request.
     pub fn translation_work(
         &self,
@@ -524,6 +546,9 @@ pub fn native_live_call(operation: &str, handle: &str, payload: &str) -> String 
         return crate::ime_sixteen::runtime::call(operation, handle, payload);
     }
     native_actors().call(operation, handle, payload)
+}
+pub fn native_ai_work(handle: &str, frame: &str) -> Result<crate::ime_twenty::AiRequest, String> {
+    native_actors().ai_work(handle, frame)
 }
 pub fn native_translation_work(
     handle: &str,

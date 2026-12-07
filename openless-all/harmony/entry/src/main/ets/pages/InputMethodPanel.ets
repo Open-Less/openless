@@ -24,6 +24,8 @@ const KEY_SHADOW: Resource = $r('app.color.ime_key_shadow');
 struct InputMethodPanel {
   @LocalStorageLink('actorActive') @Watch('resetActorTouch') actorActive: boolean = false;
   @LocalStorageLink('actorBlocked') actorBlocked: boolean = false;
+  @LocalStorageLink('privacyRestricted') privacyRestricted:boolean=true;
+  private confirmAi(operation:string):void{if(this.privacyRestricted||!this.actorActive||this.actorBlocked)return;AlertDialog.show({title:'发送至已配置 AI provider？',message:'仅发送当前选区或键盘草稿（最多1024字），不发送字段全文。生成只预览，须另行插入或替换。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'生成预览',action:()=>{inputSession.actorAiGenerate(operation);}}});}
   @LocalStorageLink('actorEnabled') actorEnabled: boolean = false;
   @LocalStorageLink('actorLearning') actorLearning: boolean = false;
   @LocalStorageLink('actorCalibration') actorCalibration: boolean = false;
@@ -198,7 +200,7 @@ struct InputMethodPanel {
   private candidateScroller: Scroller = new Scroller();
   private expandedScroller: Scroller = new Scroller();
 
-  private resetActorTouch():void{this.refreshSymbolLayouts();this.popupId='';this.popupText='';this.actorTouch=undefined;this.actorTouchId='';this.glidePoints=[];this.glideOverflow=false;if(!this.actorActive){this.sidebarSymbols=['，','。','？','！','、','；','：','…'];this.pageSymbols=this.sidebarSymbols.slice();this.pendingSidebar=[];this.pendingPage=[];this.symbolHolding=false;this.inkDrawing=false;this.inkStrokes=[];this.inkDisplay=[];this.drawInk();if(this.utility===11||this.utility===12||this.utility===13)this.utility=0;}}
+  private resetActorTouch():void{this.refreshSymbolLayouts();this.popupId='';this.popupText='';this.actorTouch=undefined;this.actorTouchId='';this.glidePoints=[];this.glideOverflow=false;if(!this.actorActive){this.sidebarSymbols=['，','。','？','！','、','；','：','…'];this.pageSymbols=this.sidebarSymbols.slice();this.pendingSidebar=[];this.pendingPage=[];this.symbolHolding=false;this.inkDrawing=false;this.inkStrokes=[];this.inkDisplay=[];this.drawInk();if(this.utility===11||this.utility===12||this.utility===13||this.utility===14)this.utility=0;}}
   private resetCandidateScroll(): void {
     this.candidateScroller.scrollTo({ xOffset: 0, yOffset: 0 });
     this.expandedScroller.scrollTo({ xOffset: 0, yOffset: 0 });
@@ -520,6 +522,7 @@ struct InputMethodPanel {
       case 9: return '滑行输入（实验小词表）';
       case 8: return '常用语';
       case 13: return '颜文字';
+      case 14: return '统一 AI 面板';
       default: return '编辑快捷入口';
     }
   }
@@ -565,6 +568,11 @@ struct InputMethodPanel {
         Button('字母区主手势：'+this.letterMode).width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
           .onClick(()=>{inputSession.cycleLetterGestureMode();})
         Text('中文专业功能：仅实验路径；改动要求草稿为空，所有新增开关默认关闭。').fontSize(12).fontColor(MUTED)
+        Button(this.proConfig().ai_panel?'统一 AI 面板：开':'统一 AI 面板：关（默认）').width('100%').height(40).onClick(()=>{inputSession.toggleActorProFlag('ai_panel');})
+        Button('打开 AI 面板（Ask / 润色 / 扩写 / 要点）').width('100%').height(40).enabled(this.actorActive&&!this.actorBlocked&&!this.privacyRestricted&&this.proConfig().ai_panel===true).onClick(()=>{this.utility=14;})
+        Text('系统基础/私密模式禁止 AI 与自动历史推荐；生成和写入分别授权。无选区时先在键盘输入草稿。').fontSize(12).fontColor(MUTED)
+        Button(this.proConfig().clipboard_auto?'本机历史自动推荐：开':'本机历史自动推荐：关（默认）').width('100%').height(40).onClick(()=>{inputSession.toggleActorProFlag('clipboard_auto');})
+        Text('须同时开启实验剪贴板；自动推荐只读取已保存本机历史，不自动读取系统剪贴板。').fontSize(12).fontColor(MUTED)
         Button(this.proConfig().translation?'翻译输入：开':'翻译输入：关').width('100%').height(40).onClick(()=>{inputSession.toggleActorProFlag('translation');})
         Button(this.proConfig().translation_cloud?'翻译使用已配置LLM：开':'翻译使用已配置LLM：关').width('100%').height(40).onClick(()=>{inputSession.toggleActorProFlag('translation_cloud');})
         Text('离线仅有限短语；开启LLM会发送源文，不发送宿主上下文。失败保留原文。').fontSize(12).fontColor(MUTED)
@@ -635,6 +643,31 @@ struct InputMethodPanel {
         Button('取消编辑 / 新建').layoutWeight(1).onClick(()=>{this.resetPhrase();})
       }.height(36).width('100%')
     }.width('100%').enabled(this.editorVerified&&!this.password&&!this.actorBlocked)
+  }
+
+  @Builder
+  aiPanel(){
+    Column({space:4}){
+      if(this.actorActive&&!this.actorBlocked&&!this.password&&!this.privacyRestricted&&this.proConfig().ai_panel===true){
+        Row({space:3}){
+          Button('Ask').layoutWeight(1).onClick(()=>{this.confirmAi('ask');})
+          Button('轻润色').layoutWeight(1).onClick(()=>{this.confirmAi('polish');})
+          Button('扩写').layoutWeight(1).onClick(()=>{this.confirmAi('expand');})
+          Button('要点整理').layoutWeight(1).onClick(()=>{this.confirmAi('outline');})
+        }.height(40).width('100%').enabled(this.actorStudio.aiBusy!==true)
+        Scroll(){Column({space:6}){
+          Text('源文：'+(this.actorStudio.aiSource||'请选择文字或先输入草稿')).fontSize(14).fontColor(INK).width('100%')
+          Text('结果预览：'+(this.actorStudio.aiPreview||'—')).fontSize(14).fontColor(INK).width('100%')
+          Text(this.actorStudio.aiStatus||'生成不会自动写入；插入保留选区原文，替换覆盖选区。无选区时插入会确认并消费原草稿。').fontSize(12).fontColor(MUTED).width('100%')
+        }.width('100%')}.layoutWeight(1).width('100%')
+        Row({space:3}){
+          Button('采用首选词').layoutWeight(1).onClick(()=>{inputSession.actorTranslationSource();})
+          Button('插入').layoutWeight(1).enabled(!!this.actorStudio.aiPreview&&this.actorStudio.aiBusy!==true).onClick(()=>{inputSession.actorAiApply(false);})
+          Button('替换选区').layoutWeight(1).enabled(!!this.actorStudio.aiPreview&&this.actorStudio.aiSelection===true&&this.actorStudio.aiBusy!==true).onClick(()=>{inputSession.actorAiApply(true);})
+          Button('取消').layoutWeight(1).onClick(()=>{inputSession.actorAiCancel();})
+        }.height(40).width('100%')
+      }else{Text('当前字段、私密模式或实验配置禁止使用 AI').fontSize(14).fontColor(MUTED)}
+    }.width('100%').layoutWeight(1)
   }
 
   @Builder
@@ -1429,6 +1462,7 @@ struct InputMethodPanel {
       else if (this.utility === 11) { this.translationInput() }
       else if (this.utility === 12) { this.handwritingInput() }
       else if (this.utility === 13) { this.kaomojiPanel() }
+      else if (this.utility === 14) { this.aiPanel() }
       else if (this.utility === 1) { this.tools() }
       else if (this.utility === 2) { this.emoji() }
       else if (this.expanded && (this.candidates.length > 0 || this.actorRows.length > 0)) { this.expandedCandidates() }

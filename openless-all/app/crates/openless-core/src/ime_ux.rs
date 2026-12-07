@@ -19,11 +19,12 @@ pub enum CandidateAction {
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SuggestionKind {
+    Clipboard,
     Code,
     Email,
     Url,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ParsedSuggestion {
     pub kind: SuggestionKind,
     pub text: String,

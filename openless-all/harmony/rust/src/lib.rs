@@ -923,6 +923,33 @@ pub unsafe extern "C" fn openless_invoke(
         std::panic::catch_unwind(|| {
             let command = text(command)?;
             let args: Value = serde_json::from_str(&text(args)?).map_err(|e| e.to_string())?;
+            if command == "ime_ai" {
+                let request = openless_core::ime_live_host::native_ai_work(
+                    required(&args, "handle")?,
+                    required(&args, "frame")?,
+                )?;
+                let _gate = VOICE_CONTROL
+                    .lock()
+                    .map_err(|_| "IME initialization lock")?;
+                if HOST.get().is_none() {
+                    initialize_backend(
+                        PathBuf::from(required(&args, "dataDir")?),
+                        PathBuf::from(required(&args, "cacheDir")?),
+                    )?;
+                }
+                let host = HOST
+                    .get()
+                    .ok_or("backend unavailable")?
+                    .lock()
+                    .map_err(|_| "backend lock")?
+                    .clone();
+                drop(_gate);
+                return host
+                    .runtime
+                    .block_on(host.backend.services().auxiliary.ime_ai(request))
+                    .map(|s| json!(s))
+                    .map_err(|_| "IME AI failed".into());
+            }
             if command == "ime_translate" {
                 let request = openless_core::ime_live_host::native_translation_work(
                     required(&args, "handle")?,

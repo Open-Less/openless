@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicLong
 data class ImeLiveSnapshot(val state: JSONObject, val before: String, val after: String)
 data class ImeLiveReceipt(val outcome: String, val snapshot: ImeLiveSnapshot?, val replaced: String)
 data class ImeLiveRow(val id: String, val text: String, val revision: String)
-data class ImeStudioState(val raw:String,val source:String,val target:String,val preview:String?,val status:String,val ink:List<List<Pair<Float,Float>>>)
+data class ImeStudioState(val raw:String,val source:String,val target:String,val preview:String?,val status:String,val ink:List<List<Pair<Float,Float>>>,val aiSource:String="",val aiPreview:String="",val aiStatus:String="",val aiSelection:Boolean=false,val aiBusy:Boolean=false)
 interface ImeLivePort {
     fun capture(): CompletableFuture<ImeLiveSnapshot?>
     fun execute(grant: JSONObject, claim: (ImeLiveSnapshot) -> Boolean): CompletableFuture<ImeLiveReceipt>
@@ -34,7 +34,9 @@ class ImeLiveSession(
     private val english: Boolean = false,
     private val proConfig: String = "{}",
     private val studio: (ImeStudioState)->Unit = {},
-    private val cloudTranslate: ((String,String)->String)? = null
+    private val cloudTranslate: ((String,String)->String)? = null,
+    private val cloudAi: ((String,String)->String)? = null,
+    private val clipboardHistory: ()->JSONArray = {JSONArray()}
 ) {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "OpenLessImeLive").apply { isDaemon = true } }
     private val budget = Semaphore(32)
@@ -85,6 +87,38 @@ class ImeLiveSession(
     private var traditional = initialPro.optBoolean("traditional",false)
     val t9Enabled: Boolean get() = !english && initialPro.optBoolean("t9",false)
     val clipboardEnabled: Boolean get() = initialPro.optBoolean("clipboard",false)
+    val aiEnabled:Boolean get()=initialPro.optBoolean("ai_panel",false)
+    private val aiGeneration=AtomicLong(0)
+    private var aiTicket=""
+    private var aiSource=""
+    private var aiPreview=""
+    private var aiStatus=""
+    private var aiSelection=false
+    private var aiBusy=false
+    private var aiExpiry:java.util.concurrent.ScheduledFuture<*>?=null
+    private fun resetAi(){aiExpiry?.cancel(false);aiExpiry=null;aiGeneration.incrementAndGet();aiTicket="";aiSource="";aiPreview="";aiStatus="";aiSelection=false;aiBusy=false}
+    fun cancelAi(){enqueue{resetAi();command(JSONObject().put("command","cancel_ai"),paint=false,tolerate=true);paintStudio()}}
+    fun generateAi(operation:String){if(blocked||!aiEnabled||operation !in listOf("ask","polish","expand","outline"))return;enqueue{
+        if(aiBusy)return@enqueue
+        refresh(capture());val generation=aiGeneration.get();val focused=focus.get()
+        val result=command(JSONObject().put("command","plan_ai").put("scope",scope).put("operation",operation),paint=false,tolerate=true)
+        val queued=events(result).firstOrNull{it.optString("event")=="ai_queued"}
+        if(queued==null){aiStatus="请选择文字或先输入草稿（最多1024字）";paintStudio();return@enqueue}
+        val ticket=queued.getString("ticket");aiExpiry=translationTimer.schedule({enqueue{if(generation==aiGeneration.get()){resetAi();aiStatus="预览已过期；原文保留";command(JSONObject().put("command","cancel_ai"),paint=false,tolerate=true);paintStudio()}}},60,TimeUnit.SECONDS);aiSource=queued.getString("source");aiSelection=queued.getBoolean("selection");aiBusy=true;aiStatus="生成中；不会自动写入";paintStudio()
+        val frame=JSONObject().put("version",1).put("request",(++request).toString()).put("command",JSONObject().put("command","claim_ai").put("ticket",ticket)).toString()
+        CompletableFuture.supplyAsync{val reply=JSONObject(cloudAi?.invoke(handle,frame)?:error("provider_unavailable"));if(reply.optBoolean("ok"))reply.optString("value").takeIf{it.isNotEmpty()}else null}.whenComplete{value,error->enqueue{
+            if(generation!=aiGeneration.get()||focused!=focus.get())return@enqueue
+            aiBusy=false;call("state",capture().state.toString())
+            val response=command(JSONObject().put("command","publish_ai").put("ticket",ticket).put("text",if(error==null&&value!=null)value else JSONObject.NULL),paint=false,tolerate=true)
+            if(events(response).any{it.optString("event")=="ai_preview"}&&value!=null&&error==null){aiTicket=ticket;aiPreview=value;aiStatus="仅预览（含生成60秒有效）；插入保留选区原文，替换覆盖选区"}else{aiExpiry?.cancel(false);aiExpiry=null;aiTicket="";aiPreview="";aiStatus="生成失败或已过期；原文保留"};paintStudio()
+        }}
+    }}
+    fun applyAi(replace:Boolean){if(blocked||!aiEnabled)return;enqueue{
+        if(aiTicket.isEmpty()||aiPreview.isEmpty()||replace&&!aiSelection)return@enqueue
+        call("state",capture().state.toString());val ticket=aiTicket;aiExpiry?.cancel(false);aiExpiry=null;aiTicket="";aiPreview=""
+        val response=command(JSONObject().put("command","apply_ai").put("ticket",ticket).put("action",if(replace)"replace" else "insert"),paint=false,tolerate=true)
+        aiStatus=if(events(response).any{it.optString("event")=="rejected"})"结果已过期，未写入" else "已请求一次事务写入";paintStudio();drain(focus.get())
+    }}
     val translationEnabled:Boolean get()=initialPro.optBoolean("translation",false)
     val handwritingEnabled:Boolean get()=initialPro.optBoolean("handwriting",false)
     private val translationTimer=Executors.newSingleThreadScheduledExecutor { r->Thread(r,"ImeTranslationTimer").apply{isDaemon=true} }
@@ -99,7 +133,7 @@ class ImeLiveSession(
     private var targetLanguage="en"
     private var ink:List<List<Pair<Float,Float>> > = emptyList()
     private var committedInk:List<List<Pair<Float,Float>> > = emptyList()
-    private fun paintStudio(){studio(ImeStudioState(raw,sourceLanguage,targetLanguage,translationPreview,translationStatus,ink))}
+    private fun paintStudio(){studio(ImeStudioState(raw,sourceLanguage,targetLanguage,translationPreview,translationStatus,ink,aiSource,aiPreview,aiStatus,aiSelection,aiBusy))}
     fun adoptTranslationSource(){if(blocked)return;val event=invalidate();enqueue{val row=lastRows.firstOrNull{!it.id.contains(":")&&it.id!="prediction"&&it.id!="glide"}?:return@enqueue;if(row.revision!=revision)return@enqueue;raw=row.text;literalDraft=true;refresh(capture());query(event)}}
     fun cycleTranslationLanguage(source:Boolean){if(blocked)return;enqueue{val values=listOf("zh","en","ja","ko");if(source)sourceLanguage=values[(values.indexOf(sourceLanguage)+1)%4]else targetLanguage=values[(values.indexOf(targetLanguage)+1)%4];queueTranslation()}}
     fun cancelTranslation(){translationPaused=true;translationGeneration.incrementAndGet();translationJob?.cancel(false);translationPreview=null;translationTicket="";translationStatus="已取消，原文保留";paintStudio();enqueue{command(JSONObject().put("command","cancel_translation"),paint=false)}}
@@ -338,6 +372,15 @@ class ImeLiveSession(
         val response=command(body,paint=false,tolerate=true)
         if(parts[0]=="clip")drain(focus.get())else paintClipboard(response)
     } }
+    private fun recommendClipboard(){
+        if(blocked||raw.isNotEmpty())return
+        call("state",capture().state.toString())
+        val response=command(JSONObject().put("command","recommend_clipboard").put("persistent",clipboardHistory()),paint=false,tolerate=true)
+        val event=events(response).firstOrNull{it.optString("event")=="suggestions"}?:return
+        val values=event.getJSONArray("suggestions");val offer=event.getString("offer")
+        lastRows=(0 until values.length()).map{ImeLiveRow("suggestion:$offer:$it",values.getJSONObject(it).getString("label"),revision)}
+        render(raw,lastRows,"本机历史建议（自动推荐已开启；本会话不重复推荐同一内容）")
+    }
     fun offerSuggestions(text:String) { if(blocked||text.length>4096)return;enqueue {
         if(raw.isNotEmpty())return@enqueue
         refresh(capture())
@@ -463,6 +506,7 @@ class ImeLiveSession(
     }
     private fun capture(): ImeLiveSnapshot = port.capture().get(2, TimeUnit.SECONDS) ?: error("editor_unverifiable")
     private fun refresh(snapshot: ImeLiveSnapshot) {
+        resetAi()
         translationGeneration.incrementAndGet();translationJob?.cancel(false);translationPreview=null;translationTicket=""
         undoArmed = false
         deleteGestureActive = false
@@ -557,6 +601,7 @@ class ImeLiveSession(
     }
     private fun predict() {
         paintStudio()
+        if(initialPro.optBoolean("clipboard_auto",false)&&clipboardEnabled){recommendClipboard();return}
         val snapshot=capture()
         val dictionary=JSONArray()
         if(snapshot.before.isNotEmpty()) decoder.predict(snapshot.before).get(3,TimeUnit.SECONDS).take(16).forEachIndexed { index,text ->

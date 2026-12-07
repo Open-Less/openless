@@ -173,7 +173,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             calibration = prefs.getBoolean("ime_actor_calibration", false), english = latinInputMode == LatinInputMode.ENGLISH,
             proConfig = prefs.getString("ime_actor_pro", "{}")?:"{}",
             studio = {state->android.os.Handler(Looper.getMainLooper()).post{if(liveIme===model){typingPanel?.setStudioOwner(model);typingPanel?.renderStudio(state)}}},
-            cloudTranslate = {handle,frame->OpenLessNative.nativeInvoke("ime_translate",org.json.JSONObject().put("handle",handle).put("frame",frame).toString())})
+            cloudTranslate = {handle,frame->OpenLessNative.nativeInvoke("ime_translate",org.json.JSONObject().put("handle",handle).put("frame",frame).toString())},
+            cloudAi = {handle,frame->OpenLessNative.nativeInvoke("ime_ai",org.json.JSONObject().put("handle",handle).put("frame",frame).toString())},
+            clipboardHistory = {val now=System.currentTimeMillis();org.json.JSONArray().also{array->OpenLessClipboardHistory.load(this).filter{it.timestamp in 1..now}.sortedWith(compareByDescending<ClipboardEntry>{it.favorite}.thenByDescending{it.timestamp}).take(20).forEach{array.put(org.json.JSONObject().put("text",it.text).put("age_ms",now-it.timestamp).put("pinned",it.favorite))}}})
         model.doubleSpaceEnabled=prefs.getBoolean("ime_double_space",false)
         model.autoSpaceLetters=prefs.getBoolean("ime_auto_space_letters",false)
         model.autoSpaceDigits=prefs.getBoolean("ime_auto_space_digits",false)

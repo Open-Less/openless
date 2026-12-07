@@ -198,6 +198,7 @@ fn startup(host: &Host) -> Result<Value, String> {
 }
 const SUPPORTED: &[&str] = &[
     "ime_translate",
+    "ime_ai",
     "ime_speech_create",
     "ime_speech_poll",
     "ime_speech_polish",
@@ -283,6 +284,17 @@ fn credential_key(args: &Value) -> Result<openless_core::CredentialKey, String> 
         .map_err(|e| e.to_string())
 }
 fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
+    if command == "ime_ai" {
+        let request = openless_core::ime_live_host::native_ai_work(
+            required(&args, "handle")?,
+            required(&args, "frame")?,
+        )?;
+        return host
+            .runtime
+            .block_on(host.backend.services().auxiliary.ime_ai(request))
+            .map(|s| json!(s))
+            .map_err(|_| "IME AI failed".into());
+    }
     if command == "ime_translate" {
         let request = openless_core::ime_live_host::native_translation_work(
             args["handle"].as_str().ok_or("IME handle")?,

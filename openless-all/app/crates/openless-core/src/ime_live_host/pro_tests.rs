@@ -462,6 +462,148 @@ fn snippets_and_dates_are_real_candidates_and_emoji_does_not_displace_raw() {
     assert_eq!(s["preferred"], "0");
     assert_eq!(s["candidates"][0]["text"], "👋");
 }
+fn ai_plan(f: &mut Fixture, raw: &str, operation: &str) -> Value {
+    let state = f.refresh(raw, 0, 1);
+    let scope = event(&state, "state")["scope"].clone();
+    let r = f.send(json!({"command":"plan_ai","scope":scope,"operation":operation}));
+    assert!(!rejected(&r));
+    event(&r, "ai_queued")["ticket"].clone()
+}
+#[test]
+fn ai_generation_is_not_write_authority_and_draft_replace_is_denied() {
+    for operation in ["ask", "polish", "expand", "outline"] {
+        let mut f = Fixture::new(json!({"ai_panel":true}));
+        let ticket = ai_plan(&mut f, "本机草稿", operation);
+        assert!(f.grant().is_null());
+        assert!(rejected(&f.send(
+            json!({"command":"apply_ai","ticket":ticket,"action":"insert"})
+        )));
+        let claim = f.send(json!({"command":"claim_ai","ticket":ticket}));
+        assert_eq!(event(&claim, "ai_work")["request"]["text"], "本机草稿");
+        assert!(rejected(
+            &f.send(json!({"command":"claim_ai","ticket":ticket}))
+        ));
+        assert!(!rejected(&f.send(
+            json!({"command":"publish_ai","ticket":ticket,"text":"生成结果"})
+        )));
+        assert!(f.grant().is_null());
+        assert!(rejected(&f.send(
+            json!({"command":"apply_ai","ticket":ticket,"action":"replace"})
+        )));
+        assert!(!rejected(&f.send(
+            json!({"command":"apply_ai","ticket":ticket,"action":"insert"})
+        )));
+        assert_eq!(f.grant()["text"], "生成结果");
+        assert!(rejected(&f.send(
+            json!({"command":"apply_ai","ticket":ticket,"action":"insert"})
+        )));
+    }
+}
+#[test]
+fn ai_selection_insert_preserves_source_replace_overwrites_exact_unicode_span() {
+    for (action, text) in [("insert", "源文结果"), ("replace", "结果")] {
+        let mut f = Fixture::new(json!({"ai_panel":true}));
+        let native = json!({"editor":"1","document_revision":"1","selection":{"start":2,"end":4},"field":"normal","verified":true,"composing_region":false,"document":"前😀源文后"});
+        f.live.call("state", &f.h, &native.to_string());
+        let state=f.send(json!({"command":"refresh_context","document_revision":"1","selection":{"start":2,"end":4},"composition":"","before":"前😀","after":"后"}));
+        let r=f.send(json!({"command":"plan_ai","scope":event(&state,"state")["scope"],"operation":"polish"}));
+        let ticket = event(&r, "ai_queued")["ticket"].clone();
+        assert_eq!(event(&r, "ai_queued")["source"], "源文");
+        f.send(json!({"command":"claim_ai","ticket":ticket}));
+        f.send(json!({"command":"publish_ai","ticket":ticket,"text":"结果"}));
+        assert!(f.grant().is_null());
+        assert!(!rejected(&f.send(
+            json!({"command":"apply_ai","ticket":ticket,"action":action})
+        )));
+        let grant = f.grant();
+        assert_eq!(grant["text"], text);
+        assert_eq!(grant["replace"], json!({"start":2,"end":4}));
+        assert_eq!(
+            f.live.call(
+                "claim",
+                &f.h,
+                &json!({"token":grant["token"],"state":native,"grant":grant}).to_string()
+            ),
+            ok()
+        );
+        f.state(&format!("前😀{text}后"), 2 + text.chars().count() as u32, 2);
+        assert!(!rejected(&f.send(
+            json!({"command":"ack_host_write","token":grant["token"],"outcome":"applied"})
+        )));
+        f.send(json!({"command":"smart_backspace"}));
+        assert_eq!(f.grant()["text"], "源文");
+    }
+}
+#[test]
+fn ai_disabled_private_stale_cancel_failure_and_provider_route_replay_are_denied() {
+    let mut disabled = Fixture::new(json!({}));
+    let state = disabled.refresh("draft", 0, 1);
+    assert!(rejected(&disabled.send(
+        json!({"command":"plan_ai","scope":event(&state,"state")["scope"],"operation":"ask"})
+    )));
+    for mode in ["revision", "cancel", "failure", "private", "edited"] {
+        let mut f = Fixture::new(json!({"ai_panel":true}));
+        let ticket = ai_plan(&mut f, "draft", "ask");
+        f.r += 1;
+        let frame=json!({"version":1,"request":f.r.to_string(),"command":{"command":"claim_ai","ticket":ticket}}).to_string();
+        assert_eq!(f.live.ai_work(&f.h, &frame).unwrap().text, "draft");
+        assert!(f.live.ai_work(&f.h, &frame).is_err());
+        match mode {
+            "revision" => f.state("", 0, 2),
+            "cancel" => {
+                f.send(json!({"command":"cancel_ai"}));
+            }
+            "failure" => {
+                f.send(json!({"command":"publish_ai","ticket":ticket,"text":null}));
+            }
+            "private" => {
+                let state = json!({"editor":"1","document_revision":"2","selection":{"start":0,"end":0},"field":"password","verified":true,"composing_region":false,"document":"secret"});
+                f.live.call("state", &f.h, &state.to_string());
+            }
+            _ => {
+                f.refresh("edited", 0, 1);
+            }
+        }
+        assert!(rejected(&f.send(
+            json!({"command":"publish_ai","ticket":ticket,"text":"late"})
+        )));
+        assert!(rejected(&f.send(
+            json!({"command":"apply_ai","ticket":ticket,"action":"insert"})
+        )));
+        assert!(f.grant().is_null());
+    }
+}
+#[test]
+fn clipboard_auto_merges_session_and_persistent_with_default_off_ttl_and_no_repeat() {
+    let mut f = Fixture::new(json!({"clipboard":true,"clipboard_auto":true}));
+    f.send(json!({"command":"clipboard_add","text":"会话条目","sensitive":false}));
+    let response=f.send(json!({"command":"recommend_clipboard","persistent":[
+        {"text":"会话条目","pinned":false,"age_ms":1},{"text":"持久条目","pinned":true,"age_ms":4_000_000},
+        {"text":"过期条目","pinned":false,"age_ms":3_600_000},{"text":"password secret","pinned":true,"age_ms":1}]}));
+    let suggestions = &event(&response, "suggestions")["suggestions"];
+    assert_eq!(suggestions.as_array().unwrap().len(), 2);
+    assert_eq!(suggestions[0]["text"], "持久条目");
+    assert_eq!(suggestions[1]["text"], "会话条目");
+    assert!(f.grant().is_null());
+    let offer = event(&response, "suggestions")["offer"].clone();
+    f.send(json!({"command":"consume_suggestion","offer":offer,"index":0}));
+    assert_eq!(f.grant()["text"], "持久条目");
+    assert!(rejected(&f.send(
+        json!({"command":"consume_suggestion","offer":offer,"index":0})
+    )));
+    let mut off = Fixture::new(json!({"clipboard":true}));
+    assert!(rejected(
+        &off.send(json!({"command":"recommend_clipboard","persistent":[]}))
+    ));
+    let mut repeat = Fixture::new(json!({"clipboard":true,"clipboard_auto":true}));
+    let rows = json!([{"text":"推荐一次","pinned":false,"age_ms":1}]);
+    repeat.send(json!({"command":"recommend_clipboard","persistent":rows}));
+    let r = repeat.send(json!({"command":"recommend_clipboard","persistent":rows}));
+    assert!(event(&r, "suggestions")["suggestions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
 #[test]
 fn stale_plan_does_not_consume_new_plan_and_private_native_state_blocks_every_pro_operation() {
     let mut f = Fixture::new(json!({}));
