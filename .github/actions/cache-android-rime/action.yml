@@ -22,7 +22,7 @@ runs:
       shell: bash
       env:
         ABI: ${{ inputs.abi }}
-        INPUTS_HASH: ${{ hashFiles('openless-all/app/scripts/build-mobile-rime.py', 'openless-all/app/mobile-ime/**', 'openless-all/app/third_party/rime-stroke/**') }}
+        INPUTS_HASH: ${{ hashFiles('openless-all/app/scripts/build-mobile-rime.py', 'openless-all/app/scripts/ime-assets.py', 'openless-all/app/crates/openless-core/src/ime_host_bridge/data/**', 'openless-all/app/mobile-ime/**', 'openless-all/app/third_party/rime-stroke/**') }}
       run: |
         set -euo pipefail
         stage_cache="$RUNNER_TEMP/openless-cache/android-rime-stage"

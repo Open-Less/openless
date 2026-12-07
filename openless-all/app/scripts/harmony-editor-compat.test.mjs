@@ -13,6 +13,12 @@ const compiled = ts.transpileModule(stripImports(source), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 
+const ownerExports = {};
+vm.runInNewContext(ts.transpileModule(readFileSync(
+  new URL('../../harmony/entry/src/main/ets/imeactor/ImeWriterOwner.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText, { exports: ownerExports });
+
 const clipboardExports = {};
 vm.runInNewContext(
   ts.transpileModule(
@@ -84,6 +90,7 @@ function host(
       return voiceResult;
     }
     async cancel() {}
+    revokeDraft() {}
   }
   const exports = {};
   vm.runInNewContext(compiled, {
@@ -91,6 +98,18 @@ function host(
     console,
     LocalStorage: Storage,
     VoiceClient: Voice,
+    ImeWriterOwner: ownerExports.ImeWriterOwner,
+    // Dedicated speech delivery requires independent complete-document readback.
+    // This OS fixture exposes the host-applied document, not insertText's receipt.
+    HarmonyImeLivePort: class {
+      constructor(client, editor, alive, normal) { this.alive = alive; this.normal = normal; }
+      readNow() {
+        if (!this.alive() || !this.normal()) return undefined;
+        const document = inserted.join('');
+        const caret = Array.from(document).length;
+        return { state: { document, selection: { start: caret, end: caret } } };
+      }
+    },
     ClipboardHistory: clipboardExports.ClipboardHistory,
     pasteboard: {
       getSystemPasteboard: () => board,
@@ -120,6 +139,8 @@ function host(
     initializeRime: async () => {},
     testRime: async () => {},
     inputMethodEngine: {
+      SecurityMode: { FULL: 1 },
+      getInputMethodAbility: () => ({ getSecurityMode: () => 1 }),
       ENTER_KEY_TYPE_UNSPECIFIED: 0,
       ENTER_KEY_TYPE_SEND: 1,
       ENTER_KEY_TYPE_SEARCH: 2,
@@ -198,7 +219,9 @@ function host(
     client,
   );
   const pump = async () => {
-    for (let i = 0; i < 20; i++) await Promise.resolve();
+    // Preferences are loaded serially before clipboard setup. Allow the full
+    // settings chain to settle without firing unrelated candidate-page timers.
+    for (let i = 0; i < 128; i++) await Promise.resolve();
   };
   const drain = async () => {
     await pump();

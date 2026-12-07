@@ -363,14 +363,14 @@ impl SelectionCaptureAuthorization {
     }
 
     pub fn allows(&self, session_id: SessionId) -> bool {
-        self.session_id == session_id
-            && !self.revoked.load(std::sync::atomic::Ordering::Acquire)
+        self.session_id == session_id && !self.revoked.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Only Core revokes this marker, before publishing a terminal state or a
     /// successor. No host code, callbacks, I/O or host locks run at this boundary.
     pub(crate) fn revoke(&self) {
-        self.revoked.store(true, std::sync::atomic::Ordering::Release);
+        self.revoked
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -393,17 +393,26 @@ pub trait SelectionRuntimeAdapter: Send + Sync {
     ) -> BoxFuture<'static, Result<SelectionCapture, BackendError>> {
         if !authorization.allows(session_id) {
             return Box::pin(async {
-                Err(BackendError::new(BackendErrorCode::Cancelled, "selection capture revoked"))
+                Err(BackendError::new(
+                    BackendErrorCode::Cancelled,
+                    "selection capture revoked",
+                ))
             });
         }
         let capture = self.capture(session_id, supplied_text);
         Box::pin(async move {
             if !authorization.allows(session_id) {
-                return Err(BackendError::new(BackendErrorCode::Cancelled, "selection capture revoked"));
+                return Err(BackendError::new(
+                    BackendErrorCode::Cancelled,
+                    "selection capture revoked",
+                ));
             }
             let result = capture.await;
             if !authorization.allows(session_id) {
-                return Err(BackendError::new(BackendErrorCode::Cancelled, "selection capture revoked"));
+                return Err(BackendError::new(
+                    BackendErrorCode::Cancelled,
+                    "selection capture revoked",
+                ));
             }
             result
         })
@@ -945,7 +954,12 @@ pub struct QaMessage {
 /// Status reported by a real provider/tool execution, never inferred from answer text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum QaActivityKind { Thinking, SearchingWeb, ReadingWeb, UsingTool }
+pub enum QaActivityKind {
+    Thinking,
+    SearchingWeb,
+    ReadingWeb,
+    UsingTool,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1368,6 +1382,11 @@ pub trait RemoteInputApi: Send + Sync {
         _config: RemoteInputConfig,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         unsupported("remote input")
+    }
+    /// Reserve one native PAKE attempt before curve work or server proof. This
+    /// independent budget cannot be reset by a successful legacy PIN login.
+    fn begin_native_pairing(&self, _peer: String) -> BoxFuture<'static, Result<(), BackendError>> {
+        unsupported("native remote pairing")
     }
     fn authenticate(
         &self,

@@ -108,6 +108,7 @@ android {
         jniLibs.useLegacyPackaging = true
     }
     testOptions.unitTests.isReturnDefaultValues = true
+    testOptions.unitTests.isIncludeAndroidResources = true
 }
 
 kotlin { compilerOptions.jvmTarget.set(JvmTarget.JVM_1_8) }
@@ -116,6 +117,8 @@ dependencies {
     implementation("androidx.core:core:1.13.1")
     implementation("androidx.activity:activity:1.10.1")
     implementation("androidx.annotation:annotation:1.9.1")
+    implementation("com.google.android.gms:play-services-auth-api-phone:18.2.0")
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
@@ -351,7 +354,9 @@ fun verifyNativePayloadContents(localDebug: Boolean) {
             }
         }
         listOf("manifest.json", "openless_pinyin_learning.schema.yaml", "openless_pinyin_private.schema.yaml",
-            "pinyin_simp.schema.yaml", "openless-data-version.txt", "librime-LICENSE").forEach { name ->
+            "pinyin_simp.schema.yaml", "openless-data-version.txt", "librime-LICENSE",
+            "zh.tsv", "en.tsv", "wubi86.dict.yaml", "wubi98.dict.yaml",
+            "wubi-GPL-3.0.txt", "wubi-LGPL-3.0.txt").forEach { name ->
             val asset = stage.resolve("generatedAssets/rime/$name")
             if (!asset.isFile || asset.length() == 0L) failures += "missing Rime resource: $name"
         }

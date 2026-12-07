@@ -399,7 +399,12 @@ pub enum EngineProgress {
 
 pub trait EngineProgressSink: Send + Sync {
     /// Snapshot after recorder stop has frozen the last clipboard revision.
-    fn dictation_references(&self, _session_id: SessionId) -> Vec<crate::dictation_references::Reference> { Vec::new() }
+    fn dictation_references(
+        &self,
+        _session_id: SessionId,
+    ) -> Vec<crate::dictation_references::Reference> {
+        Vec::new()
+    }
     fn publish(&self, session_id: SessionId, progress: EngineProgress) -> Result<(), BackendError>;
 }
 
@@ -412,9 +417,7 @@ pub trait EngineProgressSink: Send + Sync {
 /// prepares deferred text insertion, and returns `Some(context)` only when the
 /// session context actually changed (or `None` when unchanged).
 pub type BeforePolishHook = Box<
-    dyn FnOnce(
-            SessionId,
-        ) -> BoxFuture<'static, Result<Option<Arc<DictationContext>>, BackendError>>
+    dyn FnOnce(SessionId) -> BoxFuture<'static, Result<Option<Arc<DictationContext>>, BackendError>>
         + Send,
 >;
 
@@ -881,6 +884,9 @@ pub struct TranscriptMetadata {
     pub language: Option<String>,
     /// Provider confidence in the final transcript, when available.
     pub confidence: Option<f32>,
+    /// Exact provider raw transcript plus scalar-aligned word alternatives, if supported.
+    /// Consumed only by an explicitly bound experimental mobile speech owner.
+    pub word_alternatives: Option<(String, Vec<crate::ime_sixteen::nbest::Word>)>,
 }
 
 /// One provider transcription session that receives PCM while recording.
@@ -1006,10 +1012,22 @@ pub trait TextInserter: Send + Sync {
         InsertionSessionPolicy::default()
     }
 
-    fn dictation_references(&self, _session_id: SessionId) -> Vec<crate::dictation_references::Reference> { Vec::new() }
+    fn dictation_references(
+        &self,
+        _session_id: SessionId,
+    ) -> Vec<crate::dictation_references::Reference> {
+        Vec::new()
+    }
     /// Optional desktop reference enrichment after all text processing, before history/delivery.
     /// Other hosts retain exact legacy behavior without implementing this hook.
-    fn enrich_dictation_text(&self, _session_id: SessionId, text: String, _duration_ms: u64) -> String { text }
+    fn enrich_dictation_text(
+        &self,
+        _session_id: SessionId,
+        text: String,
+        _duration_ms: u64,
+    ) -> String {
+        text
+    }
     /// Desktop keyboard/input-source preparation must run in the serialized
     /// processing lane, so a recording never owns another segment's native state.
     fn defer_preparation_until_stop(&self) -> bool {

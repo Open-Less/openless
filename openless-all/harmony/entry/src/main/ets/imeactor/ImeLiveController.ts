@@ -1,0 +1,373 @@
+// Platform-independent live integration coordinator. Native grants stay between this model and
+// editor port, never in candidate UI events. All calls/decoder work are async, finite FIFO.
+export interface LiveScope { session: string; generation: string; revision: string; }
+export interface LiveToken { session: string; transaction: string; attempt: string; }
+export interface LiveSpan { start: number; end: number; }
+export interface LiveState { editor: string; document_revision: string; selection: LiveSpan; field: string; verified: boolean; composing_region: boolean; document: string; }
+export interface LiveSnapshot { state: LiveState; before: string; after: string; }
+export interface LiveGrant { token: LiveToken; scope: LiveScope; kind: string; expected: LiveState; replace: LiveSpan; text: string; consume_end: number; expected_inserted?: string; selection_after?: LiveSpan; }
+export interface LiveReceipt { outcome: string; snapshot?: LiveSnapshot; replaced: string; }
+export interface LiveSnippet { trigger: string; template: string; category?: string; pinned?: boolean; }
+export interface LiveProConfig { ai_panel?:boolean; clipboard_auto?:boolean; translation?:boolean; translation_cloud?:boolean; handwriting?:boolean; t9?:boolean; traditional?:boolean; clipboard?:boolean; scheme?: string; fuzzy?: number; penalty?: number; emoji?: boolean; templates?: boolean; snippet_prefix?: boolean; snippets?: LiveSnippet[]; }
+export interface LiveHistory { text:string; age_ms:number; pinned:boolean; }
+export interface LiveStudio { aiSource?:string; aiPreview?:string; aiStatus?:string; aiSelection?:boolean; aiBusy?:boolean; raw:string; source:string; target:string; preview:string; status:string; ink:LivePoint[][]; }
+interface TranslationReply { ok:boolean; text?:string; value?:string; }
+export interface LiveRow { id: string; text: string; revision: string; }
+export interface LivePort {
+  capture(): Promise<LiveSnapshot | undefined>;
+  execute(grant: LiveGrant, claim: (snapshot: LiveSnapshot) => Promise<boolean>): Promise<LiveReceipt>;
+  backspace(): Promise<void>;
+}
+interface Candidate { id: string; text: string; consume_end?: number; }
+interface RenderSnapshot { revision: string; raw: Candidate; candidates: Candidate[]; preferred: string; }
+interface WireEvent { source?:string; selection?:boolean; event: string; scope?: LiveScope; phase?: string; snapshot?: RenderSnapshot;
+  delay_ms?:number; symbols?:string[]; syllables?:string[]; rows?:LiveClip[]; queries?: string[]; preferred?: string; pages?: number; offer?: string; suggestions?: SuggestionLabel[]; ticket?: string; ranked?: Candidate[]; candidates?: Candidate[]; result?: GlideResult; }
+interface SuggestionLabel { label: string; }
+interface GlideResult { candidates: GlideWord[]; }
+interface GlideWord { word: string; }
+interface LiveClip { id:number; text:string; pinned:boolean; }
+interface WireResponse { events: WireEvent[]; }
+interface Outer { ok: boolean; error?: string; handle?: string; response?: string; write?: LiveGrant; }
+export interface LivePoint { x: number; y: number; }
+export class ImeLiveController {
+  private tail: Promise<void> = Promise.resolve();
+  private pending: number = 0;
+  private closed: boolean = false;
+  private handle: string = '';
+  private sequence: number = 0;
+  private focus: number = 0;
+  draftCursor: number = -1;
+  doubleSpaceEnabled: boolean = false;
+  autoSpaceLetters: boolean = false;
+  autoSpaceDigits: boolean = false;
+  configureUx(doubleSpace:boolean,letters:boolean,digits:boolean):void {
+    this.doubleSpaceEnabled=doubleSpace;this.autoSpaceLetters=letters;this.autoSpaceDigits=digits;
+    this.enqueue(async()=>{await this.command({command:'configure_ux',auto_space_letters:letters,auto_space_digits:digits},false,false);});
+  }
+  localCardSource(done:(text:string)=>void):void {
+    if(this.blocked)return;const focused=this.focus;
+    this.enqueue(async()=>{const snapshot=await this.capture();if(focused!==this.focus)return;
+      if(snapshot.state.field!=='normal'||!snapshot.state.verified||(this.raw&&this.knownDocumentRevision!==snapshot.state.document_revision))return;
+      const selected=Array.from(snapshot.state.document).slice(snapshot.state.selection.start,snapshot.state.selection.end).join('');
+      if(this.raw&&selected)return;const text=selected||this.raw;
+      if(text.trim()&&Array.from(text).length<=1024)done(text);
+    });
+  }
+  private lastSpaceAt: number = 0;
+  setDraftCursor(position:number):void {
+    if(this.blocked)return;this.lastSpaceAt=0;const sequence=++this.sequence;
+    this.enqueue(async()=>{this.lastSpaceAt=0;const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];this.draftCursor=-1;await this.refresh(snapshot);}else this.draftCursor=Math.max(0,Math.min(Array.from(this.raw).length,position));this.render(this.raw,this.rows,'草稿光标已移动');await this.query(sequence,false);});
+  }
+  private async editDraft(snapshot:LiveSnapshot,text:string,remove:boolean=false):Promise<void>{
+    const count=Array.from(this.raw).length;const pos=this.draftCursor<0?count:Math.min(count,this.draftCursor);const deleted=remove&&pos>0?1:0;
+    await this.refresh(snapshot);this.draftCursor=pos===count?-1:pos-deleted+Array.from(text).length;
+    await this.command({command:'edit_composition',position:pos,delete_before:deleted,text});
+  }
+  private formulaDraft(value:string):boolean{return /[0-9]/.test(value)&&/^[0-9.+*/()=\-]+$/.test(value);}
+  insertLiteral(text:string):void{if(this.blocked||!text||Array.from(text).length>4096)return;const focused=this.focus;this.sequence++;this.enqueue(async()=>{this.lastSpaceAt=0;if(focused!==this.focus)return;if(this.raw){this.render(this.raw,this.rows,'请先确认草稿');return;}this.literalDraft=true;this.raw=text;this.draftCursor=-1;await this.refresh(await this.capture());await this.command({command:'lock_and_commit',revision:this.revision,candidate:'0',learning:null},true);await this.drain(focused);});}
+  private request: number = 0;
+  private raw: string = '';
+  private revision: string = '0';
+  private scope: LiveScope = {session:'0',generation:'0',revision:'0'};
+  private literalDraft: boolean = false;
+  private committedLiteral: boolean = false;
+  private undoArmed: boolean = false;
+  private clearFieldWriting:boolean=false;
+  private clearFieldRestoring:boolean=false;
+  private clearDraftCursor:number=-1;
+  private clearDraftLiteral:boolean=false;
+  clearField(restore:boolean=false):void {
+    if(this.blocked)return;const sequence=++this.sequence;this.enqueue(async()=>{
+      this.lastSpaceAt=0;
+      if(!restore)await this.refresh(await this.capture());
+      else await this.call('state',JSON.stringify((await this.capture()).state));
+      const hadDraft=this.raw.length>0;
+      if(hadDraft&&!restore){this.clearDraftCursor=this.draftCursor;this.clearDraftLiteral=this.literalDraft;}
+      const result=await this.command({command:restore?'restore_clear_field':'clear_field'},true,false);
+      if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,[],'清空/恢复凭据不可用');return;}
+      if(restore&&this.raw){this.draftCursor=this.clearDraftCursor;this.literalDraft=this.clearDraftLiteral;await this.query(sequence,false);this.paintStudio();return;}
+      if(hadDraft&&!restore){this.raw='';this.ink=[];this.samples=[];this.literalDraft=false;this.draftCursor=-1;this.rows=[{id:'clear_recall',text:'撤销清空草稿（15秒）',revision:this.revision}];this.render(this.raw,this.rows,'已清除拼音草稿，未修改宿主');this.paintStudio();return;}
+      this.clearFieldWriting=true;this.clearFieldRestoring=restore;
+      try{await this.drain(this.focus);}finally{this.clearFieldWriting=false;this.clearFieldRestoring=false;}
+    });
+  }
+  private deleteGestureActive: boolean = false;
+  private deleteGestureWriting: boolean = false;
+  private deleteGestureEnded: boolean = false;
+  deleteGesture(steps:number,finished:boolean=false,recall:boolean=false):void {
+    if(this.blocked)return;this.sequence++;
+    this.enqueue(async()=>{
+      if(this.raw){this.render(this.raw,this.rows,'请先确认草稿再选删');return;}
+      if(recall&&!this.deleteGestureActive){this.render(this.raw,[],'恢复凭据已失效');return;}
+      if(!this.deleteGestureActive||(this.deleteGestureEnded&&!recall)){await this.refresh(await this.capture());this.deleteGestureActive=true;this.deleteGestureEnded=false;}
+      else await this.call('state',JSON.stringify((await this.capture()).state));
+      const result=await this.command({command:'delete_gesture',steps:recall?0:Math.max(0,Math.min(128,Math.trunc(steps))),words:true},true,false);
+      if(result.events.some(e=>e.event==='rejected')){this.deleteGestureActive=false;this.render(this.raw,[],'选删锚点已失效');return;}
+      this.deleteGestureWriting=true;try{await this.drain(this.focus);}finally{this.deleteGestureWriting=false;}
+      this.deleteGestureEnded=finished;
+      if(!this.blocked&&this.deleteGestureActive){this.rows=[{id:'delete_recall',text:'恢复选删',revision:this.revision}];this.render(this.raw,this.rows,finished?'选删已完成；新输入后恢复失效':'左滑扩大 · 右拉恢复 · 下滑全恢复');}
+    });
+  }
+  private knownDocumentRevision: string = '';
+  private rows: LiveRow[] = [];
+  private samples: LiveSample[] = [];
+  private isolated: boolean = false;
+  get blocked(): boolean { return this.isolated; }
+  set blocked(value: boolean) { this.isolated=value;if(value)this.isolateOwner(); }
+  constructor(private native: (operation: string, handle: string, payload: string) => Promise<string>,
+    private port: LivePort, private decoder: (raw: string) => Promise<string[]>,
+    private render: (raw: string, rows: LiveRow[], hint: string) => void,
+    private exited: () => void, private learning: boolean = false, private calibration: boolean = false, private english: boolean = false, private proConfig:LiveProConfig = {}, private studio:(state:LiveStudio)=>void = ()=>{}, private cloudTranslate?: (handle:string,frame:string)=>Promise<string>, private predictor: (before:string)=>Promise<string[]> = async()=>[], private cloudAi?: (handle:string,frame:string)=>Promise<string>, private clipboardHistory:()=>LiveHistory[]=()=>[], private isolateOwner:()=>void=()=>{}) {}
+  start(config: string): void { this.enqueue(async () => {
+    const created=await this.call('create',config); this.handle=created.handle || '';
+    const snapshot=await this.capture(); await this.call('state',JSON.stringify(snapshot.state));
+    await this.command({command:'enter_editor',editor:snapshot.state.editor,field:'normal',allow_learning:this.learning,target:'verified'});
+    await this.refresh(snapshot);await this.command({command:'configure_pro',config:this.proConfig});await this.command({command:'configure_ux',auto_space_letters:this.autoSpaceLetters,auto_space_digits:this.autoSpaceDigits});await this.predict();
+  }); }
+  input(value: string): void { if(this.blocked||!value)return;
+    const sequence=++this.sequence;
+    this.enqueue(async()=>{const snapshot=await this.capture();if(this.knownDocumentRevision&&this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}
+      const dual=!this.english&&!this.literalDraft&&/^[a-z;]+$/.test(this.raw)&&(this.proConfig.scheme==='microsoft'||this.proConfig.scheme==='sogou'||this.proConfig.scheme==='ziguang')&&this.raw.length%2===1&&(value===';'||value==='；');const text=dual?';':this.formulaDraft(this.raw)?value.replace(/。/g,'.').replace(/（/g,'(').replace(/）/g,')').replace(/×/g,'*').replace(/÷/g,'/').replace(/—/g,'-'):value;
+      if(!this.proConfig.translation&&!dual&&!this.formulaDraft(this.raw+text)&&Array.from(text).length===1&&',.。，:;?!？！：；()[]{}（）【】\"\''.includes(text)){await this.punctuationNow(text);return;}
+      if(!this.raw)this.literalDraft=false;const last=this.raw||snapshot.before;const literal=!this.english&&text==='。'&&/[0-9]$/.test(last)?'.':text;this.ink=[];this.lastSpaceAt=0;await this.editDraft(snapshot,literal);await this.query(sequence);});
+  }
+  backspace(): void { if(this.blocked)return;this.lastSpaceAt=0;const sequence=++this.sequence;
+    this.enqueue(async()=>{
+      this.lastSpaceAt=0;
+      if(this.raw){this.ink=[];this.samples=[];const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.draftCursor=-1;await this.refresh(snapshot);}else await this.editDraft(snapshot,'',true);await this.query(sequence);}
+      else if(this.undoArmed){const snapshot=await this.capture();await this.call('state',JSON.stringify(snapshot.state));const response=await this.command({command:'smart_backspace'},true);if(response.events.some(e=>e.event==='rejected')){this.undoArmed=false;await this.deleteNow(snapshot);return;}await this.drain(this.focus);this.undoArmed=false;if(!this.blocked)await this.query(sequence);}
+      else{await this.deleteNow(await this.capture());}
+    });
+  }
+  choose(row: LiveRow): void {if(this.blocked)return;this.lastSpaceAt=0;const focus=this.focus;this.enqueue(async()=>{
+    this.lastSpaceAt=0;
+    if(row.revision!==this.revision){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}
+    await this.call('state',JSON.stringify((await this.capture()).state));
+    if(row.id==='0'&&this.learning&&this.calibration&&!this.ink.length){for(const s of this.samples){await this.command({command:'calibrate_touch',scope:this.scope,intended_key:s.key,point:s.point},true);}this.samples=[];}
+    if(this.closed||focus!==this.focus)return;
+    if(row.id==='0'&&this.learning&&!this.ink.length)await this.command({command:'capture_rejection',revision:row.revision,chosen:'0'},true);
+    const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:this.learning?{kind:'frequent_word'}:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(focus);
+  });}
+  space(): void {if(this.proConfig.translation){this.input(' ');return;}if(this.blocked)return;const now=Date.now();this.enqueue(async()=>{const before=await this.capture();if(this.doubleSpaceEnabled&&!this.raw&&this.lastSpaceAt>0&&now-this.lastSpaceAt>=0&&now-this.lastSpaceAt<=400&&this.knownDocumentRevision===before.state.document_revision){this.lastSpaceAt=0;await this.refresh(before);const result=await this.command({command:'double_space',language:this.english?'english':'chinese'},true);if(!result.events.some(e=>e.event==='rejected')){await this.drain(this.focus);return;}}let row=this.rows[0];if(this.english){const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];}this.raw+=' ';await this.refresh(snapshot);row=this.rows.find(r=>r.id==='0')||this.rows[0];}else if(!this.raw){this.raw=' ';await this.refresh(await this.capture());row=this.rows[0];}if(!row)return;
+    await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:null},true);if(result.events.some(e=>e.event==='rejected')){this.render(this.raw,this.rows,'候选已更新，请重新选择');return;}await this.drain(this.focus);if(!this.blocked&&!this.raw)this.lastSpaceAt=now;
+  });}
+  adopt(row: LiveRow, prediction: boolean = false): void {if(this.blocked)return;const focus=this.focus;this.enqueue(async()=>{
+    if(row.revision!==this.revision||(prediction&&this.raw))return;const snapshot=await this.capture();if(this.knownDocumentRevision&&this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.samples=[];await this.refresh(snapshot);await this.predict();return;}this.samples=[];this.literalDraft=true;this.raw=row.text;await this.refresh(snapshot);await this.command({command:'lock_and_commit',revision:this.revision,candidate:'0',learning:null});await this.drain(focus);
+  });}
+  showPage(page:number):void{if(this.blocked)return;this.enqueue(async()=>{const response=await this.command({command:'candidate_page',revision:this.revision,page},false,false);const event=response.events.find(e=>e.event==='candidate_page');if(!event)return;const rows:LiveRow[]=(event.candidates||[]).map(c=>({id:c.id,text:c.text,revision:this.revision}));if(event.preferred==='0')rows.unshift({id:'0',text:this.raw,revision:this.revision});else rows.push({id:'0',text:this.raw,revision:this.revision});this.rows=this.pageRows(rows,page,event.pages||1);this.render(this.raw,this.rows,`候选第 ${page+1} 页`);});}
+  private pageRows(rows:LiveRow[],page:number,pages:number):LiveRow[]{if(page>0)rows.push({id:`page:${page-1}`,text:'‹ 上一页',revision:this.revision});if(page+1<pages)rows.push({id:`page:${page+1}`,text:'下一页 ›',revision:this.revision});return rows;}
+  candidateAction(row:LiveRow,action:string):void{if(this.blocked||row.id==='0'||row.id.includes(':'))return;this.sequence++;this.enqueue(async()=>{if(row.revision!==this.revision)return;await this.call('state',JSON.stringify((await this.capture()).state));await this.command({command:'candidate_action',revision:row.revision,candidate:row.id,action},true);});}
+  offerSuggestions(text:string):void{if(this.blocked||text.length>4096)return;this.enqueue(async()=>{
+    if(this.raw)return;await this.refresh(await this.capture());const response=await this.command({command:'offer_suggestions',text});const event=response.events.find(e=>e.event==='suggestions');if(!event)return;
+    this.rows=(event.suggestions||[]).map((s:SuggestionLabel,index:number)=>({id:`suggestion:${event.offer}:${index}`,text:s.label,revision:this.revision}));this.render(this.raw,this.rows,'一次性建议（仅本次输入）');
+  });}
+  chooseSuggestion(row:LiveRow):void{if(this.blocked)return;this.enqueue(async()=>{if(row.revision!==this.revision)return;const parts=row.id.split(':');if(parts.length!==3)return;this.rows=[];this.render(this.raw,[],'建议已消费');await this.call('state',JSON.stringify((await this.capture()).state));await this.command({command:'consume_suggestion',offer:parts[1],index:Number(parts[2])},true);await this.drain(this.focus);});}
+  moveCursor(delta:number):void {
+    if(this.blocked||!delta)return;this.lastSpaceAt=0;const sequence=++this.sequence;
+    this.enqueue(async()=>{
+      this.lastSpaceAt=0;const snapshot=await this.capture();
+      if(this.raw){
+        if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.draftCursor=-1;this.samples=[];await this.refresh(snapshot);}
+        else{const length=Array.from(this.raw).length;this.draftCursor=Math.max(0,Math.min(length,(this.draftCursor<0?length:this.draftCursor)+Math.max(-16,Math.min(16,Math.trunc(delta)))));}
+        this.render(this.raw,this.rows,'草稿光标已移动');await this.query(sequence,false);return;
+      }
+      await this.refresh(snapshot);await this.command({command:'move_cursor',delta:Math.max(-16,Math.min(16,Math.trunc(delta)))});await this.drain(this.focus);
+    });
+  }
+  symbolLayout(channel:string,done:(symbols:string[])=>void):void{this.enqueue(async()=>{await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'symbol_layout',channel},true,false);const layout=result.events.find(e=>e.event==='symbol_layout');if(layout?.symbols)done(layout.symbols);});}
+  symbolInput(channel:string,symbol:string):void{if(this.blocked)return;this.sequence++;this.enqueue(async()=>{await this.punctuationNow(symbol,channel);});}
+  private async punctuationNow(symbol:string,channel?:string):Promise<void>{
+    this.lastSpaceAt=0;
+    if(this.raw){const row=this.rows[0];if(!row)return;await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'lock_and_commit',revision:row.revision,candidate:row.id,learning:null},true);if(result.events.some(e=>e.event==='rejected'))return;await this.drain(this.focus);if(this.blocked||this.raw)return;}
+    await this.refresh(await this.capture());if(channel)await this.command({command:'symbol_input',channel,symbol,language:this.english?'english':'chinese'});else await this.command({command:'punctuation',symbol,language:this.english?'english':'chinese'});await this.drain(this.focus);
+  }
+  observe(): void {if(this.blocked)return;this.sequence++;this.focus++;
+    if(this.handle)this.native('revoke',this.handle,'').catch(()=>{});
+    this.enqueue(async()=>{this.raw='';this.draftCursor=-1;this.lastSpaceAt=0;this.ink=[];this.literalDraft=false;this.samples=[];await this.refresh(await this.capture());this.paintStudio();});
+  }
+  touch(key: string,point: LivePoint): void {if(this.blocked||!/^[a-z]$/.test(key))return;this.enqueue(async()=>{
+    if(!this.raw)return;if(this.samples.length<256)this.samples.push({key,point});
+    const priors: LivePrior[]=[];for(let i=0;i<26;i++)priors.push({key:String.fromCharCode(97+i),probability:1/26});
+    await this.command({command:'spatial_decode',scope:this.scope,point,priors,limit:6},true);
+  });}
+  glide(points: LivePoint[]): void {if(this.blocked||points.length<2||points.length>256)return;this.enqueue(async()=>{
+    const response=await this.command({command:'native_glide_decode',scope:this.scope,points,english:this.english,limit:6});
+    const event=response.events.find(e=>e.event==='glide_decoded');
+    const rows:LiveRow[]=[];
+    for(const c of event?.result?.candidates||[]){const decoded=this.english?[c.word]:await this.decoder(c.word);for(const text of decoded.filter((text:string)=>this.english||/[\u3400-\u9fff]/.test(text)).slice(0,3)){if(!rows.some(r=>r.text===text))rows.push({id:'glide',text,revision:this.revision});}}
+    this.rows=rows.slice(0,16);this.render(this.raw,this.rows,'滑行建议（选择上屏）');
+  });}
+  clearPersonal(): void {this.enqueue(async()=>{await this.command({command:'clear_touch_calibration'});await this.command({command:'clear_rejections'});await this.command({command:'delete_all_learning'});await this.command({command:'reset_symbol_frequency'});this.samples=[];this.render(this.raw,this.rows,'已清除本地实验会话学习与校准');});}
+  confirm(): void {const row=this.rows[0];if(row)this.choose(row);}
+  hasDraft(): boolean {return this.raw.length>0;}
+  canHandoff(): boolean {return !this.closed&&!this.blocked&&!this.raw&&this.pending===0;}
+  async handoff(): Promise<boolean> {if(!this.canHandoff())return false;this.closed=true;try{await this.destroyNative();return true;}catch(_){this.blocked=true;this.render(this.raw,[],'原生清理未确认，请重启输入法');return false;}}
+  close(): void {if(this.closed)return;this.resetAi();this.closed=true;this.focus++;this.sequence++;this.raw='';this.ink=[];this.committedInk=[];this.translationPreview='';this.rows=[];this.samples=[];
+    if(this.handle)this.native('revoke',this.handle,'').catch(()=>{});
+    this.tail=this.tail.then(()=>this.destroyNative()).then(()=>{this.raw='';this.rows=[];this.samples=[];},()=>{this.blocked=true;this.raw='';this.rows=[];this.samples=[];this.render('',[],'原生清理未确认，请重新启动输入法');});
+  }
+  closeAndWait(): Promise<void> { this.close(); return this.tail; }
+  private async capture(): Promise<LiveSnapshot> {const snapshot=await this.port.capture();if(!snapshot)throw Error('editor_unverifiable');return snapshot;}
+  private async refresh(snapshot:LiveSnapshot):Promise<void>{this.resetAi();this.translationGeneration++;clearTimeout(this.translationTimer);this.translationPreview='';this.translationTicket='';this.undoArmed=false;this.deleteGestureActive=false;this.knownDocumentRevision=snapshot.state.document_revision;await this.call('state',JSON.stringify(snapshot.state));await this.command({command:'refresh_context',document_revision:snapshot.state.document_revision,selection:snapshot.state.selection,composition:this.raw,before:snapshot.before,after:snapshot.after});}
+  toggleScript():void{if(this.blocked)return;const sequence=++this.sequence;this.enqueue(async()=>{await this.call('state',JSON.stringify((await this.capture()).state));this.proConfig.traditional=!this.proConfig.traditional;await this.command({command:'set_script',traditional:this.proConfig.traditional},false,false);await this.refresh(await this.capture());await this.query(sequence);});}
+  selectT9(row:LiveRow):void{if(this.blocked)return;const sequence=++this.sequence;this.enqueue(async()=>{if(row.revision!==this.revision||this.raw!==this.t9Source)return;await this.call('state',JSON.stringify((await this.capture()).state));await this.command({command:'select_t9',scope:this.scope,input:this.raw,prefix:row.id.slice(3)},false,false);await this.query(sequence);});}
+  showClipboard(text?:string,sensitive:boolean=true):void{if(this.blocked||!this.proConfig.clipboard)return;this.enqueue(async()=>{if(this.raw)return;await this.refresh(await this.capture());const response=await this.command(text===undefined?{command:'clipboard_list'}:{command:'clipboard_add',text,sensitive},false,false);this.paintClipboard(response);});}
+  private paintClipboard(response:WireResponse):void{const values=response.events.find(e=>e.event==='clipboard_history')?.rows;if(!values)return;const rows:LiveRow[]=[];for(const c of values){rows.push({id:'clip:'+String(c.id),text:(c.pinned?'★ ':'')+c.text,revision:this.revision});rows.push({id:'clip_pin:'+String(c.id)+':'+String(!c.pinned),text:c.pinned?'取消置顶':'置顶',revision:this.revision});rows.push({id:'clip_delete:'+String(c.id),text:'删除',revision:this.revision});}rows.push({id:'clip_clear',text:'清空全部历史',revision:this.revision});this.rows=rows;this.render(this.raw,rows,'本会话剪贴板：20条，非置顶1小时过期');}
+  clipboardAction(row:LiveRow):void{if(this.blocked)return;this.enqueue(async()=>{if(row.revision!==this.revision||this.raw)return;await this.call('state',JSON.stringify((await this.capture()).state));const parts=row.id.split(':');let response:WireResponse;
+    if(parts[0]==='clip')response=await this.command({command:'clipboard_paste',id:parts[1]},true,false);
+    else if(parts[0]==='clip_pin')response=await this.command({command:'clipboard_pin',id:parts[1],pinned:parts[2]==='true'},true,false);
+    else if(parts[0]==='clip_delete')response=await this.command({command:'clipboard_delete',id:parts[1]},true,false);
+    else response=await this.command({command:'clipboard_clear'},true,false);
+    if(parts[0]==='clip')await this.drain(this.focus);else this.paintClipboard(response);
+  });}
+  private translationTimer:number=-1;
+  private translationGeneration:number=0;
+  private translating:boolean=false;
+  private translationPaused:boolean=false;
+  private translationTicket:string='';
+  private translationPreview:string='';
+  private translationStatus:string='';
+  private sourceLanguage:string='zh';private targetLanguage:string='en';
+  private ink:LivePoint[][]=[];private committedInk:LivePoint[][]=[];
+  private aiGeneration:number=0;
+  private aiExpiry:number=-1;
+  private aiTicket:string='';private aiSource:string='';private aiPreview:string='';private aiStatus:string='';private aiSelection:boolean=false;private aiBusy:boolean=false;
+  private resetAi():void{clearTimeout(this.aiExpiry);this.aiExpiry=-1;this.aiGeneration++;this.aiTicket='';this.aiSource='';this.aiPreview='';this.aiStatus='';this.aiSelection=false;this.aiBusy=false;}
+  cancelAi():void{this.enqueue(async()=>{this.resetAi();await this.command({command:'cancel_ai'},false,false);this.paintStudio();});}
+  generateAi(operation:string):void{if(this.blocked||!this.proConfig.ai_panel||!['ask','polish','expand','outline'].includes(operation))return;this.enqueue(async()=>{
+    if(this.aiBusy)return;await this.refresh(await this.capture());const generation=this.aiGeneration;const focus=this.focus;
+    const planned=await this.command({command:'plan_ai',scope:this.scope,operation},true,false);const queued=planned.events.find(e=>e.event==='ai_queued');
+    if(!queued?.ticket){this.aiStatus='请选择文字或先输入草稿（最多1024字）';this.paintStudio();return;}
+    const ticket=queued.ticket;this.aiExpiry=setTimeout(()=>{this.enqueue(async()=>{if(generation===this.aiGeneration){this.resetAi();this.aiStatus='预览已过期；原文保留';await this.command({command:'cancel_ai'},true,false);this.paintStudio();}});},60000);this.aiSource=queued.source||'';this.aiSelection=queued.selection===true;this.aiBusy=true;this.aiStatus='生成中；不会自动写入';this.paintStudio();
+    const frame=JSON.stringify({version:1,request:String(++this.request),command:{command:'claim_ai',ticket}});
+    Promise.resolve().then(async()=>{if(!this.cloudAi)return '';const reply=JSON.parse(await this.cloudAi(this.handle,frame)) as TranslationReply;return reply.ok?reply.value||'':'';}).catch(()=> '').then((value:string)=>{this.enqueue(async()=>{
+      if(generation!==this.aiGeneration||focus!==this.focus)return;this.aiBusy=false;await this.call('state',JSON.stringify((await this.capture()).state));
+      const response=await this.command({command:'publish_ai',ticket,text:value||null},true,false);
+      if(value&&response.events.some(e=>e.event==='ai_preview')){this.aiTicket=ticket;this.aiPreview=value;this.aiStatus='仅预览（含生成60秒有效）；插入保留选区原文，替换覆盖选区';}else{clearTimeout(this.aiExpiry);this.aiExpiry=-1;this.aiTicket='';this.aiPreview='';this.aiStatus='生成失败或已过期；原文保留';}this.paintStudio();
+    });});
+  });}
+  applyAi(replace:boolean):void{if(this.blocked||!this.proConfig.ai_panel)return;this.enqueue(async()=>{
+    if(!this.aiTicket||!this.aiPreview||(replace&&!this.aiSelection))return;await this.call('state',JSON.stringify((await this.capture()).state));const ticket=this.aiTicket;clearTimeout(this.aiExpiry);this.aiExpiry=-1;this.aiTicket='';this.aiPreview='';
+    const response=await this.command({command:'apply_ai',ticket,action:replace?'replace':'insert'},true,false);this.aiStatus=response.events.some(e=>e.event==='rejected')?'结果已过期，未写入':'已请求一次事务写入';this.paintStudio();await this.drain(this.focus);
+  });}
+  private async recommendClipboard():Promise<void>{
+    if(this.blocked||this.raw)return;await this.call('state',JSON.stringify((await this.capture()).state));
+    const response=await this.command({command:'recommend_clipboard',persistent:this.clipboardHistory()},true,false);const event=response.events.find(e=>e.event==='suggestions');if(!event?.offer)return;
+    this.rows=(event.suggestions||[]).map((r:SuggestionLabel,index:number):LiveRow=>({id:'suggestion:'+event.offer+':'+index,text:r.label,revision:this.revision}));this.render(this.raw,this.rows,'本机历史建议（本会话不重复推荐同一内容）');
+  }
+  private paintStudio():void{this.studio({aiSource:this.aiSource,aiPreview:this.aiPreview,aiStatus:this.aiStatus,aiSelection:this.aiSelection,aiBusy:this.aiBusy,raw:this.raw,source:this.sourceLanguage,target:this.targetLanguage,preview:this.translationPreview,status:this.translationStatus,ink:this.ink});}
+  cycleTranslationLanguage(source:boolean):void{if(this.blocked)return;this.enqueue(async()=>{const languages:string[]=['zh','en','ja','ko'];if(source)this.sourceLanguage=languages[(languages.indexOf(this.sourceLanguage)+1)%4];else this.targetLanguage=languages[(languages.indexOf(this.targetLanguage)+1)%4];await this.queueTranslation();});}
+  adoptTranslationSource():void{if(this.blocked)return;const sequence=++this.sequence;this.enqueue(async()=>{const row=this.rows.find(r=>!r.id.includes(':')&&r.id!=='prediction'&&r.id!=='glide');if(!row||row.revision!==this.revision)return;this.raw=row.text;this.literalDraft=true;await this.refresh(await this.capture());await this.query(sequence);});}
+  cancelTranslation():void{this.translationPaused=true;this.translationGeneration++;clearTimeout(this.translationTimer);this.translationPreview='';this.translationTicket='';this.translationStatus='已取消，原文保留';this.paintStudio();this.enqueue(async()=>{await this.command({command:'cancel_translation'},false,false);});}
+  commitTranslation():void{if(this.blocked)return;this.enqueue(async()=>{if(!this.translationPreview)return;await this.call('state',JSON.stringify((await this.capture()).state));const result=await this.command({command:'commit_translation',ticket:this.translationTicket},true);if(!result.events.some(e=>e.event==='rejected'))await this.drain(this.focus);});}
+  recognizeInk(value:LivePoint[][]):void{if(this.blocked||!this.proConfig.handwriting||value.length>32||value.some(s=>s.length>256)||value.reduce((n,s)=>n+s.length,0)>4096)return;const copied:LivePoint[][]=value.map(s=>s.map((p:LivePoint):LivePoint=>({x:p.x,y:p.y})));this.sequence++;this.enqueue(async()=>{
+    const snapshot=await this.capture();if(this.knownDocumentRevision!==snapshot.state.document_revision){this.raw='';this.ink=[];}await this.refresh(snapshot);
+    const result=await this.command(copied.length?{command:'recognize_handwriting',scope:this.scope,ink:{strokes:copied},external:false}:{command:'clear_handwriting'},true);
+    if(!result.events.some(e=>e.event==='rejected'))this.ink=copied;this.paintStudio();
+  });}
+  private async queueTranslation():Promise<void>{
+    this.translationPaused=false;if(this.proConfig.translation)await this.command({command:'cancel_translation'},true,false);
+    clearTimeout(this.translationTimer);const generation=++this.translationGeneration;this.translationPreview='';this.translationTicket='';
+    if(!this.proConfig.translation||!this.raw||Array.from(this.raw).length>1024||this.sourceLanguage===this.targetLanguage){this.translationStatus=this.sourceLanguage===this.targetLanguage?'请选择不同语言':'';this.paintStudio();return;}
+    const result=await this.command({command:'plan_translation',scope:this.scope,source:this.sourceLanguage,target:this.targetLanguage},true,false);const queued=result.events.find(e=>e.event==='translation_queued');if(!queued?.ticket)return;
+    const ticket=queued.ticket;const source=this.raw;const focus=this.focus;this.translationStatus='等待翻译（350ms防抖）';this.paintStudio();
+    this.translationTimer=setTimeout(()=>{this.enqueue(async()=>{
+      if(generation!==this.translationGeneration||source!==this.raw||focus!==this.focus||this.translating)return;
+      await this.call('state',JSON.stringify((await this.capture()).state));const frame=JSON.stringify({version:1,request:String(++this.request),command:{command:'claim_translation',ticket}});this.translating=true;this.translationStatus='翻译中';this.paintStudio();
+      const work=this.proConfig.translation_cloud?(this.cloudTranslate?this.cloudTranslate(this.handle,frame):Promise.reject(Error('provider_unavailable'))):this.native('translate_local',this.handle,frame);
+      work.then((wire:string)=>{const r:TranslationReply=JSON.parse(wire) as TranslationReply;return r.ok?(this.proConfig.translation_cloud?r.value:r.text):undefined;}).catch(()=>undefined).then((value:string|undefined)=>{this.translating=false;this.enqueue(async()=>{if(generation!==this.translationGeneration||source!==this.raw||focus!==this.focus){if(this.raw&&!this.translationPaused)await this.queueTranslation();return;}
+        await this.call('state',JSON.stringify((await this.capture()).state));const published=await this.command({command:'publish_translation',ticket,text:value||null},true,false);
+        if(published.events.some(e=>e.event==='translation_preview')){this.translationTicket=ticket;this.translationPreview=value||'';this.translationStatus=value?'译文仅预览，点击上屏':'翻译不可用，原文保留';}else this.translationStatus='译文已过期，原文保留';this.paintStudio();
+      });});
+    });},(queued.delay_ms||350)+30);
+  }
+  private t9Source:string='';
+  private async query(sequence:number,translate:boolean=true):Promise<void>{
+    if(this.formulaDraft(this.raw)&&(!this.proConfig.t9||/[^0-9]/.test(this.raw))){if(this.raw.endsWith('='))await this.command({command:'calculate'},true);return;}
+    if(!this.raw)this.draftCursor=-1;
+    if(translate)await this.queueTranslation();if(!this.raw){await this.predict();return;}const source=this.raw;
+    const response=await this.command({command:'plan_pro',scope:this.scope,input:source,english:this.english||this.literalDraft},false,false);const plan=response.events.find(e=>e.event==='pro_planned');if(!plan?.ticket)return;const ticket=plan.ticket;this.t9Source=source;const syllables=plan.syllables||[];
+    const decode=async():Promise<void>=>{
+      const results:string[][]=[];
+      for(const query of plan.queries||[]){if(this.closed||sequence!==this.sequence)return;try{results.push((await this.decoder(query)).slice(0,16));}catch(_){results.push([]);}}
+      if(this.closed||sequence!==this.sequence)return;
+      this.enqueue(async()=>{if(sequence!==this.sequence||source!==this.raw)return;
+        await this.call('state',JSON.stringify((await this.capture()).state));const now=new Date();
+        await this.command({command:'publish_pro',ticket,results,clock:{year:now.getFullYear(),month:now.getMonth()+1,day:now.getDate(),hour:now.getHours(),minute:now.getMinutes()}},true);
+        if(this.raw===source){this.rows=this.rows.concat(syllables.length?[{id:'t9:',text:'全部',revision:this.revision}].concat(syllables.map((s:string):LiveRow=>({id:'t9:'+s,text:s,revision:this.revision}))):[]);this.render(this.raw,this.rows,'事务候选 · 音节筛选');}
+      });
+    };decode().catch(()=>{});
+  }
+  private async drain(focus:number):Promise<void>{
+    const grant=(await this.call('take','')).write;if(!grant)return;
+    let receipt:LiveReceipt;
+    try{receipt=await this.port.execute(grant,async snapshot=>{
+      if(this.closed||focus!==this.focus)return false;
+      const reply:Outer=JSON.parse(await this.native('claim',this.handle,JSON.stringify({token:grant.token,state:snapshot.state,grant}))) as Outer;
+      return !this.closed&&focus===this.focus&&reply.ok;
+    });}catch(_){receipt={outcome:'outcome_unknown',replaced:''};}
+    // Persist Unknown before *any* native state/ack call or renderer can fail.
+    if(receipt.outcome==='outcome_unknown')this.blocked=true;
+    try {
+      if(receipt.snapshot){this.knownDocumentRevision=receipt.snapshot.state.document_revision;await this.call('state',JSON.stringify(receipt.snapshot.state));}
+      await this.command({command:'ack_host_write',token:grant.token,outcome:receipt.outcome},true,true,this.closed||focus!==this.focus);
+    }catch(_){this.blocked=true;throw Error('receipt_ack_unconfirmed');}
+    if(receipt.outcome==='outcome_unknown'){this.blocked=true;this.render(this.raw,[],'无法确认是否已写入，请检查文本后重新聚焦；不会重试');return;}
+    if(receipt.outcome!=='applied'||focus!==this.focus||!receipt.snapshot){if(this.deleteGestureWriting)this.deleteGestureActive=false;return;}
+    const snapshot=receipt.snapshot;
+    if(this.clearFieldWriting){
+      if(this.clearFieldRestoring){await this.refresh(snapshot);this.render(this.raw,[],'已精确恢复文本与选区');return;}
+      const armed=await this.command({command:'arm_clear_field'},true,false);
+      if(!armed.events.some(e=>e.event==='rejected')){this.rows=[{id:'clear_recall',text:'撤销清空（15秒）',revision:this.revision}];this.render(this.raw,this.rows,'已清空；新输入/切框后恢复失效');}return;
+    }
+    if(this.deleteGestureWriting){const armed=await this.command({command:'arm_delete_gesture'},true,false);if(armed.events.some(e=>e.event==='rejected')){this.deleteGestureActive=false;this.render(this.raw,[],'恢复凭据校验失败');}return;}
+    if(grant.kind==='commit'){this.committedInk=this.ink;this.ink=[];}else if(grant.kind==='undo')this.ink=this.committedInk;this.translationPreview='';this.translationTicket='';
+    if(grant.kind==='punctuation'||grant.kind==='cursor'||grant.kind==='suggestion'){this.raw='';this.rows=[];await this.refresh(snapshot);await this.predict();}
+    else if(grant.kind==='delete'){this.raw='';await this.refresh(snapshot);await this.predict();}
+    else if(grant.kind==='undo'){this.literalDraft=this.committedLiteral;await this.command({command:'restore_undo_editing',document_revision:snapshot.state.document_revision,selection:snapshot.state.selection,before:snapshot.before,after:snapshot.after});}
+    else{this.committedLiteral=this.literalDraft||this.english;this.raw=Array.from(this.raw).slice(grant.consume_end).join('');if(!this.raw)this.samples=[];
+      const armed=await this.command({command:'arm_undo_commit',token:grant.token,document_revision:snapshot.state.document_revision,selection:snapshot.state.selection,replaced_text:receipt.replaced},true);
+      this.undoArmed=armed.events.some(e=>e.event==='undo_armed');this.rows=[];this.render(this.raw,[],'已上屏；紧接退格可恢复编辑');if(!this.raw&&this.undoArmed)await this.predict();
+    }
+    this.paintStudio();
+  }
+  private async deleteNow(snapshot:LiveSnapshot):Promise<void>{this.raw='';this.samples=[];await this.refresh(snapshot);await this.command({command:'delete_backward'});await this.drain(this.focus);}
+  private async predict():Promise<void>{
+    this.paintStudio();
+    if(this.proConfig.clipboard_auto&&this.proConfig.clipboard){await this.recommendClipboard();return;}
+    const snapshot=await this.capture();const values=snapshot.before?await this.predictor(snapshot.before):[];
+    const dictionary:LiveNext[]=values.slice(0,16).map((text:string,index:number)=>({left:snapshot.before,next:text,weight:1000-index}));
+    const response=await this.command({command:'predict_next',scope:this.scope,dictionary,limit:6},true);
+    this.rows=(response.events.find(e=>e.event==='predicted')?.candidates||[]).map(c=>({id:'prediction',text:c.text,revision:this.revision}));this.render(this.raw,this.rows,this.rows.length?'下一词建议':'事务输入就绪');
+  }
+  private async command(body:object,tolerate:boolean=false,paint:boolean=true,revoked:boolean=false):Promise<WireResponse>{
+    if(this.closed&&!revoked)throw Error('closed');
+    if(this.request>=Number.MAX_SAFE_INTEGER)throw Error('counter_exhausted');
+    const outer=await this.call(revoked?'dispatch_revoked':'dispatch',JSON.stringify({version:1,request:String(++this.request),command:body}));
+    const response:WireResponse=JSON.parse(outer.response||'{}') as WireResponse;
+    for(const event of response.events){if(event.event==='state'){
+      if(event.scope)this.scope=event.scope;if(event.phase==='outcome_unknown')this.blocked=true;
+      if(event.snapshot){const s=event.snapshot;this.revision=s.revision;this.raw=s.raw.text;if(!this.raw)this.draftCursor=-1;
+        const original:LiveRow={id:'0',text:this.raw,revision:this.revision};const rows=s.candidates.map(c=>({id:c.id,text:c.text,revision:this.revision}));
+        if(s.preferred==='0')rows.unshift(original);else rows.push(original);if(paint){this.rows=(!this.raw&&s.candidates.length===0)?[]:s.candidates.length>6?this.pageRows(s.preferred==='0'?[original].concat(rows.filter(r=>r.id!=='0').slice(0,6)):rows.filter(r=>r.id!=='0').slice(0,6).concat([original]),0,Math.ceil(s.candidates.length/6)):rows;if(!this.blocked)this.render(this.raw,this.rows,'事务候选');}
+      }
+    }}
+    if(!tolerate&&response.events.some(e=>e.event==='rejected'))throw Error('core_rejected');return response;
+  }
+  private async call(op:string,payload:string):Promise<Outer>{const reply:Outer=JSON.parse(await this.native(op,this.handle,payload)) as Outer;if(!reply.ok)throw Error('native_rejected');return reply;}
+  private async destroyNative():Promise<void>{
+    this.resetAi();clearTimeout(this.translationTimer);this.translationGeneration++;
+    if(!this.handle)return;
+    for(let attempt=0;attempt<3;attempt++){
+      try{const response:Outer=JSON.parse(await this.native('destroy',this.handle,'')) as Outer;if(response.ok||response.error==='destroyed'){this.handle='';return;}}catch(_){}
+    }
+    throw Error('cleanup_unconfirmed');
+  }
+  private enqueue(action:()=>Promise<void>):void{if(this.closed)return;if(this.pending>=32){this.render(this.raw,this.rows,'输入队列繁忙，本次事件未接收，请稍后重试');return;}this.pending++;
+    this.tail=this.tail.then(async()=>{if(!this.closed)await action();}).catch(()=>{this.render(this.raw,[],this.blocked?'结果未知，请重新聚焦':'实验输入暂不可用，请关闭实验模式或重新聚焦');}).then(()=>{this.pending--;});
+  }
+}
+interface LiveSample { key:string; point:LivePoint; }
+interface LivePrior { key:string; probability:number; }
+interface LiveRankCandidate { id:string; text:string; origin:string; lexicon_hit:boolean; }
+interface LiveNext { left:string; next:string; weight:number; }

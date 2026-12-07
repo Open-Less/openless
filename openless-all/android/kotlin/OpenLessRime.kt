@@ -29,6 +29,21 @@ internal object OpenLessRime {
         }
     }
 
+    /** Copy only packaged native lexicons, without initializing Rime or fetching updates. */
+    @Synchronized fun prepareNativeLexicon(context: Context) {
+        val directory = File(context.filesDir, "ime-native-assets-v1")
+        check(directory.mkdirs() || directory.isDirectory)
+        val optional = listOf("emoji_word.txt", "emoji_category.txt", "rime-emoji-LICENSE", "rime-emoji-AUTHORS")
+        val packaged = context.assets.list("rime")?.toSet() ?: emptySet()
+        for (name in listOf("zh.tsv", "en.tsv") + optional.filter { it in packaged }) {
+            val target = File(directory, name)
+            if (target.isFile && target.length() > 0) continue
+            val temporary = File(directory, "$name.tmp")
+            context.assets.open("rime/$name").use { input -> temporary.outputStream().use { input.copyTo(it) } }
+            check(temporary.renameTo(target)) { "Failed to stage native IME asset: $name" }
+        }
+    }
+
     @Synchronized fun initialize(context: Context) {
         if (initialized) { refreshPublicDictionary(context); return }
         for (name in listOf("openless_pinyin_frequency", "openless_pinyin_learned_phrases")) context.deleteSharedPreferences(name)
@@ -41,6 +56,8 @@ internal object OpenLessRime {
             check(shared.deleteRecursively()) { "Failed to reset stale Rime assets" }
             check(shared.mkdirs() || shared.isDirectory) { "Failed to recreate Rime assets" }
         }
+        // An app built without the opt-in model must not reuse a prior opt-in copy.
+        if ("wanxiang-lts-zh-hans.gram" !in files) File(shared, "wanxiang-lts-zh-hans.gram").delete()
         var maxSourceMtime = 0L
         for (name in files.sortedBy { it == assetMarker }) {
             require(!name.contains('/') && !name.contains(".."))
@@ -69,6 +86,19 @@ internal object OpenLessRime {
                     if (selected == shared.absolutePath) {
                         seedPrebuiltArtifacts(context, profileDir, bundledAssetsVersion, maxSourceMtime)
                     }
+                    // Public Ice snapshots from older app versions lack the private table assets.
+                    // Copy only bundled Wubi resources; never alter the public pinyin tables.
+                    runCatching {
+                        if (selected != shared.absolutePath) for (name in files.filter { it.startsWith("wubi") || it.startsWith("openless_wubi") || it.startsWith("wanxiang") }) {
+                            val target = File(selected, name)
+                            if (!target.exists()) {
+                                val temporary = File(selected, "$name.wubi-tmp")
+                                File(shared, name).copyTo(temporary, overwrite = true)
+                                check(temporary.renameTo(target))
+                            }
+                        }
+                    }.onFailure { android.util.Log.w("OpenLessRime", "Private Wubi resources unavailable") }
+                    if ("wanxiang-lts-zh-hans.gram" !in files) File(selected, "wanxiang-lts-zh-hans.gram").delete()
                     try { request("initialize", selected, profile); ready = true }
                     catch (error: Exception) {
                         if (selected == shared.absolutePath) throw error
