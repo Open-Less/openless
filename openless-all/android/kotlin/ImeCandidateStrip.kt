@@ -76,6 +76,7 @@ internal class ImeCandidateStrip(
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
+        background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(palette.surface, palette.candidateEnd))
         setPadding(dp(6), 0, dp(2), 0)
         minimumHeight = dp(40)
         clipChildren = false
@@ -378,18 +379,21 @@ internal class ImeCandidateStrip(
         val view = slot.view ?: return
         val item = slot.item ?: return
         view.text = item.label
-        view.textSize = when(context.getSharedPreferences("openless_ime_ui",Context.MODE_PRIVATE).getInt("ime_candidate_size",1)){0->15f;2->22f;else->18f} - if(expanded)1f else 0f
+        val gear = context.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE).getInt("ime_candidate_size", 1)
+        val scale = (width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels) / 1080f
+        view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, (when (gear) { 0 -> 48f; 2 -> 64f; else -> 56f }) * scale)
         view.tag = if (expanded) "ime-cand-expanded-${slot.index}" else "ime-cand-${slot.index}"
         view.contentDescription = item.label
         val isPrimary = slot.index == 0 && !expanded
         view.setTextColor(if (isPrimary) palette.accent else palette.text)
-        view.setTypeface(Typeface.create(displayFamily,Typeface.NORMAL), if (isPrimary) Typeface.BOLD else Typeface.NORMAL)
-        view.background = if (isPrimary) {
-            GradientDrawable().apply {
-                cornerRadius = dp(8).toFloat()
-                setColor(Color.argb(30, Color.red(palette.accent), Color.green(palette.accent), Color.blue(palette.accent)))
-            }
-        } else null
+        view.typeface = Typeface.create(displayFamily, Typeface.NORMAL)
+        view.background = android.graphics.drawable.StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), GradientDrawable().apply {
+                cornerRadius = 18f * scale
+                setColor(palette.key)
+            })
+            addState(intArrayOf(), android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        }
         applyCandidateInteractive(view, slot, expanded)
     }
 

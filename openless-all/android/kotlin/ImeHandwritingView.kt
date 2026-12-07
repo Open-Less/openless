@@ -55,7 +55,7 @@ internal class ImeHandwritingView(context:Context, private val overlay:Boolean=f
         val range=e.device?.getMotionRange(MotionEvent.AXIS_PRESSURE,e.source)
         val hardware=stylus&&range!=null&&range.range>0f&&pressure.isFinite()&&pressure>range.min&&pressure<=range.max
         val normalized=if(hardware&&range!=null)((pressure-range.min)/range.range).coerceIn(0f,1f)else 0f
-        val factor=if(hardware)0.45f+normalized*1.1f else (1.2f/(1f+speed*0.55f)).coerceIn(0.45f,1.2f)
+        val factor=if(!prefs.getBoolean("ime_ink_dynamic",true))1f else if(hardware)0.45f+normalized*1.1f else (1.2f/(1f+speed*0.55f)).coerceIn(0.45f,1.2f)
         val target=baseWidth()*factor;val w=last?.let{it.width*0.65f+target*0.35f}?:target
         s.add(x to y);d.add(Ink(x,y,e.eventTime,w));invalidate()
     }

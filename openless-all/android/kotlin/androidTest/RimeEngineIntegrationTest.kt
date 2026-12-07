@@ -345,6 +345,7 @@ class RimeEngineIntegrationTest {
         val selected = setOf(KeyboardDataFile.Section.SETTINGS, KeyboardDataFile.Section.STROKE)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val intent = android.content.Intent(context, OpenLessKeyboardSettingsActivity::class.java)
+            .putExtra("legacy_keyboard_maintenance", true)
         assertNotNull("Keyboard settings must be registered in the target app", context.packageManager.resolveActivity(intent, 0))
         try {
             ActivityScenario.launch<OpenLessKeyboardSettingsActivity>(intent).use { scenario ->

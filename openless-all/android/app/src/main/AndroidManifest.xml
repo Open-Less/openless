@@ -38,6 +38,8 @@
         <activity android:name=".OpenLessBackendWarmupActivity"
             android:exported="false" android:excludeFromRecents="true"
             android:launchMode="singleTask" />
+        <activity android:name=".NativeKeyboardSettingsActivity"
+            android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".OpenLessKeyboardSettingsActivity"
             android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".OpenLessLocalMigrationActivity"

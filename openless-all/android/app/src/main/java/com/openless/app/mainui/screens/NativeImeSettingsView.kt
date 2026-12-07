@@ -6,12 +6,13 @@ import android.content.Intent
 import android.widget.LinearLayout
 import com.openless.app.*
 import com.openless.app.mainui.components.*
+import com.openless.app.mainui.navigation.NativeSettingsRoute.Page
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** Main-App surface for the same preferences consumed by the IME. No editor writes or engine starts. */
 internal class NativeImeSettingsView(private val activity: Activity, private val theme: MainUiTheme,
-    private val typing: Boolean
+    private val page: Page, private val open: (Page) -> Unit = {}
 ) : LinearLayout(activity) {
     private val prefs = activity.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
     private val copy = MainUiCopy()
@@ -26,11 +27,11 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
         val current = config().put(key, value)
         prefs.edit().putString("ime_actor_pro", current.toString()).apply()
     }
-    private fun group(zh: String, en: String) = MainSettingsGroup(activity, t(zh, en), theme, plain = true).also {
-        addView(it, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(16) })
+    private fun group(zh: String, en: String) = MainSettingsGroup(activity, t(zh, en), theme).also {
+        addView(it, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(24) })
     }
     private fun row(group: MainSettingsGroup, title: String, value: String = "", action: (() -> Unit)? = null) =
-        MainSettingsRow(activity, title, value, theme = theme, plain = true, onClick = action).also(group::addRow)
+        MainSettingsRow(activity, title, value, theme = theme, onClick = action).also(group::addRow)
     private fun show(builder: NativeSheetDialog.Builder) {
         dialog?.dismiss(); dialog = builder.create().also { it.show() }
     }
@@ -67,17 +68,58 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
         }
     init {
         orientation = VERTICAL
-        if (typing) typing() else keyboard()
+        when (page) {
+            Page.KEYBOARD, Page.TYPING -> directory()
+            Page.IME_SCHEMES -> schemes()
+            Page.IME_APPEARANCE -> appearance()
+            Page.IME_FEEDBACK -> feedback()
+            Page.IME_SMART -> smart()
+            Page.IME_EXPERIMENTS -> experiments()
+            Page.IME_FUZZY -> fuzzy()
+            else -> Unit
+        }
     }
-    private fun keyboard() {
-        val feedback = group("按键显示与反馈", "Key display and feedback")
-        toggle(feedback, "ime_key_popup", "按键气泡", "Key popups", true)
-        toggle(feedback, "ime_key_sound", "按键提示音（遵循系统声音）", "Key sounds (respects system sound)")
+    private fun directory() {
+        val current = config()
+        fun entry(target: Page, zh: String, en: String, summary: String) {
+            row(group("", ""), t(zh, en), summary) { open(target) }
+        }
+        val scheme = current.optString("scheme", "full")
+        val schemeLabel = mapOf("full" to "全拼", "flypy" to "小鹤双拼", "natural" to "自然码双拼", "microsoft" to "微软双拼", "sogou" to "搜狗双拼", "abc" to "智能 ABC", "pyjj" to "拼音加加", "ziguang" to "紫光双拼", "wubi86" to "五笔 86", "wubi98" to "五笔 98")
+        entry(Page.IME_SCHEMES, "输入方案与词库", "Input schemes and dictionaries",
+            t(schemeLabel[scheme] ?: "未知方案", scheme) + t(if (current.optBoolean("traditional")) " · 繁体" else " · 简体", if (current.optBoolean("traditional")) " · Traditional" else " · Simplified"))
+        entry(Page.IME_APPEARANCE, "外观与布局", "Appearance and layout",
+            (ImeKeyboardForm.entries.firstOrNull { it.name == prefs.getString("ime_keyboard_form", "Normal") } ?: ImeKeyboardForm.Normal).let { t(it.title, it.name) } + " · ${prefs.getInt("keyboard_height_dp", 300) / 3}%")
+        entry(Page.IME_FEEDBACK, "按键反馈与手势", "Key feedback and gestures",
+            t(if (prefs.getBoolean("key_haptic_enabled", true)) "震动开启" else "震动关闭", if (prefs.getBoolean("key_haptic_enabled", true)) "Haptics on" else "Haptics off") + " · " + ImeLetterGestureMode.read(prefs).let { mode -> t(when(mode) {
+                ImeLetterGestureMode.NormalTap -> "普通点按"
+                ImeLetterGestureMode.Glide -> "滑行输入"
+                ImeLetterGestureMode.OverlayHandwriting -> "叠加手写"
+                ImeLetterGestureMode.SwipeCursor -> "滑动光标"
+            }, mode.name) })
+        entry(Page.IME_SMART, "智能辅助与快捷", "Smart assistance and shortcuts", t("常用语 · 剪贴板 · AI", "Phrases · Clipboard · AI"))
+        entry(Page.IME_EXPERIMENTS, "跨端与实验能力", "Cross-device and experiments",
+            t("LAN 麦克风", "LAN microphone") + " · " + t(if (prefs.getBoolean("ime_actor_enabled", false)) "实验开启" else "实验关闭", if (prefs.getBoolean("ime_actor_enabled", false)) "Experiments on" else "Experiments off"))
+    }
+    private fun appearance() {
+        val feedback = group("显示与排版", "Display and typography")
         toggle(feedback, "ime_secondary_preview", "显示按键副字符", "Secondary key labels", true)
         toggle(feedback, "ime_number_row", "顶部独立数字行", "Dedicated number row")
         intChoice(feedback, "ime_candidate_size", "候选字号", "Candidate size", listOf(0, 1, 2), 1,
             listOf(t("小", "Small"), t("中", "Medium"), t("大", "Large")))
-        toggle(feedback, "ime_preedit_candidates", "拼音显示在候选栏（关：输入框）", "Pinyin in candidate bar (off: preedit row)")
+        toggle(feedback, "ime_preedit_candidates", "拼音显示在候选栏（关：独立编码栏）", "Pinyin in candidate bar (off: preedit row)")
+        val form = group("键盘形态与字体", "Keyboard form and font")
+        presentation(form)
+    }
+    private fun feedback() {
+        val feedback = group("按键反馈", "Key feedback")
+        toggle(feedback, "ime_key_popup", "按键气泡", "Key popups", true)
+        toggle(feedback, "ime_key_sound", "按键提示音（遵循系统声音）", "Key sounds (respects system sound)")
+        toggle(feedback, "key_haptic_enabled", "按键震动", "Key vibration", true)
+        intChoice(feedback, "key_haptic_amplitude", "震动强度", "Vibration intensity", listOf(25, 55, 120, 255), 55,
+            listOf(t("轻", "Light"), t("中", "Medium"), t("强", "Strong"), t("最大", "Maximum")))
+        choice(feedback, t("震动时长（毫秒）", "Vibration duration (ms)"), listOf("6", "12", "20", "35", "50"), listOf("6", "12", "20", "35", "50"),
+            { prefs.getLong("key_haptic_duration_ms", 12L).toString() }) { save { prefs.edit().putLong("key_haptic_duration_ms", it.toLong()).apply() } }
         val gestures = group("手势与触发", "Gestures and triggers")
         choice(gestures, t("字母区主手势（互斥）", "Primary letter gesture (exclusive)"), ImeLetterGestureMode.entries.map { it.name },
             listOf(t("普通点按", "Tap"), t("滑行输入", "Glide"), t("叠加手写", "Overlay handwriting"), t("滑动光标", "Swipe cursor")),
@@ -88,9 +130,12 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
             } }
         toggle(gestures, "ime_swipe_symbols", "普通点按时上滑输入数字 / 符号", "Swipe up for symbols in tap mode", true)
         intChoice(gestures, "ime_hold_delay", "长按延迟（毫秒）", "Long-press delay (ms)", listOf(250, 350, 500, 650, 800), 500)
+        intChoice(gestures, "ime_swipe_delay", "上滑最短延迟（毫秒）", "Minimum swipe-up delay (ms)", listOf(0, 50, 100, 150, 200, 300), 0)
         intChoice(gestures, "ime_swipe_distance", "上滑触发位移（dp）", "Swipe-up distance (dp)", listOf(18, 26, 36, 48, 64), 26)
-        gestures.footer(t("上滑按位移触发，不是计时触发。滑行 / 叠加手写 / 光标模式需启用事务实验；空格光标与退格手势独立。", "Swipe-up uses distance, not a timer. Glide, ink and cursor modes require transactional IME; space-cursor and delete gestures are independent."))
-        val form = group("键盘形态与字体", "Keyboard form and font")
+        gestures.footer(t("上滑须同时满足位移和最短延迟；默认不额外等待。滑行 / 叠加手写 / 光标模式需启用事务实验；空格光标与退格手势独立。", "Swipe-up requires both distance and minimum delay; no added wait by default. Glide, ink and cursor modes require transactional IME; space-cursor and delete gestures are independent."))
+        ink()
+    }
+    private fun presentation(form: MainSettingsGroup) {
         choice(form, t("键盘形态", "Keyboard form"), ImeKeyboardForm.entries.map { it.name },
             listOf(t("普通", "Normal"), t("左单手", "Left-handed"), t("右单手", "Right-handed"), t("悬浮", "Floating"), t("拇指分体", "Split")),
             { prefs.getString("ime_keyboard_form", "Normal") ?: "Normal" }) { save { prefs.edit().putString("ime_keyboard_form", it).apply() } }
@@ -99,20 +144,35 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
             { prefs.getString("ime_local_font", "System") ?: "System" }) { save { prefs.edit().putString("ime_local_font", it).apply() } }
         form.footer(t("形态与字体在事务键盘重新聚焦后应用；隐私或不可验证编辑器仍使用安全的普通键盘。", "Form and font apply when refocusing the transactional keyboard; private or unverifiable editors retain the safe normal keyboard."))
         row(form, t("自定义工具栏", "Customize toolbar"), t("显隐与顺序", "Visibility and order")) { toolbar() }
+    }
+    private fun ink() {
         val ink = group("手写笔迹", "Handwriting ink")
         toggle(ink, "handwriting", "启用轻量手写识别（事务模式）", "Lightweight handwriting (transactional)", professional = true)
+        toggle(ink, "ime_ink_dynamic", "动态笔锋（压感 / 速度）", "Dynamic ink (pressure / speed)", true)
         intChoice(ink, "ime_ink_width", "笔锋宽度（dp）", "Stroke width (dp)", listOf(1, 3, 5, 8), 3)
         intChoice(ink, "ime_ink_color", "笔锋颜色", "Stroke color", listOf(0xff2865ba.toInt(), 0xff252525.toInt(), 0xffa33b36.toInt()), 0xff2865ba.toInt(),
             listOf(t("蓝", "Blue"), t("黑", "Black"), t("红", "Red")))
         toggle(ink, "ime_ink_fade", "笔迹柔和淡化（保留识别笔画）", "Fade ink (retain recognition strokes)", true)
     }
-    private fun typing() {
+    private fun experiments() {
         val experiments = group("事务输入实验", "Transactional IME experiments")
         toggle(experiments, "ime_actor_enabled", "实验灰度总开关（默认关闭）", "Experimental rollout master switch (off by default)")
         toggle(experiments, "ime_speech_draft", "语音实时草稿（一次最终润色）", "Streaming speech draft (one final polish)")
         toggle(experiments, "ime_actor_learning", "会话个性化（仅普通字段）", "Session personalization (normal fields only)")
         toggle(experiments, "ime_actor_calibration", "原文确认时校准触控", "Calibrate touch on raw confirmation")
         experiments.footer(t("下面专业方案、智能候选与手势仅在总开关开启并重新聚焦普通短文本框后生效。密码 / 隐私字段禁用；无法验证的编辑器保持旧路径。空格 / 候选 / 回车确认上屏，AI 结果不会自动写入。", "Professional schemes and smart gestures require the master switch and refocusing a normal short text field. Disabled in private/password fields; unverifiable editors retain the legacy path. Space/candidate/Enter confirms; AI results never insert automatically."))
+        val remote = group("跨端连接", "Cross-device connection")
+        row(remote, t("LAN 远程麦克风配对", "Pair LAN remote microphone"), t("扫码配对电脑，配对页确认后采集", "Scan computer pairing code; confirm before capture")) { launch(RemoteMicrophoneActivity::class.java) }
+        clearData()
+    }
+    private fun schemes() {
+        val defaults = group("默认输入", "Default input")
+        choice(defaults, t("默认打字布局", "Default typing layout"), listOf("pinyin", "english"), listOf(t("中文方案", "Chinese scheme"), t("英文", "English")),
+            { prefs.getString("latin_input_mode", "pinyin") ?: "pinyin" }) { save { prefs.edit().putString("latin_input_mode", it).apply() } }
+        toggle(defaults, "traditional", "繁体输出（关：简体）", "Traditional output (off: simplified)", professional = true)
+        toggle(defaults, "t9", "九宫格 T9（五笔不支持）", "T9 (not supported by Wubi)", professional = true)
+        row(defaults, t("模糊音 · 10 组", "Fuzzy Pinyin · 10 groups"), t("已开启", "Enabled") + " ${Integer.bitCount(config().optInt("fuzzy", 0) and 1023)} / 10") { open(Page.IME_FUZZY) }
+        row(defaults, t("联系人本地词库管理", "Local contact dictionary"), t("授权导入 · 不上传", "Explicit import · local only")) { launch(ImeContactsActivity::class.java) }
         val schemes = group("输入方案与词库资产", "Input schemes and dictionary assets")
         choice(schemes, t("中文方案", "Chinese scheme"), listOf("full", "flypy", "natural", "microsoft", "sogou", "abc", "pyjj", "ziguang", "wubi86", "wubi98"),
             listOf(t("全拼", "Full Pinyin"), t("小鹤双拼", "Flypy"), t("自然码双拼", "Natural"), t("微软双拼", "Microsoft"), t("搜狗双拼", "Sogou"), t("智能 ABC 双拼", "ABC"), t("拼音加加双拼", "Pinyin Jiajia"), t("紫光双拼", "Ziguang"), t("五笔 86", "Wubi 86"), t("五笔 98", "Wubi 98")),
@@ -128,6 +188,8 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
         toggle(public, "public_dictionary_updates", "每周更新公共词库（学习词留在本机）", "Weekly public dictionary updates (learning stays local)", true)
         toggle(public, "cloud_pinyin_enabled", "Google 云候选（发送当前拼音）", "Google cloud candidates (sends current Pinyin)")
         public.footer(t("云候选默认为关，密码和隐私输入禁用；不上传本机学习词。实验专业方案与基础 Rime 词库设置相互独立。", "Cloud candidates default off and are disabled in private/password fields; learned terms are not uploaded. Experimental professional schemes are independent of base Rime settings."))
+    }
+    private fun fuzzy() {
         val fuzzy = group("模糊音 · 10 组", "Fuzzy Pinyin · 10 groups")
         listOf("z / zh", "c / ch", "s / sh", "l / n", "f / h", "an / ang", "en / eng", "in / ing", "ian / iang", "uan / uang").forEachIndexed { bit, name ->
             fuzzy.addControl(NativeSwitch(activity, theme).apply {
@@ -144,9 +206,9 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
         }
         choice(fuzzy, t("模糊惩罚（越高越保守）", "Fuzzy penalty (higher is conservative)"), listOf("100", "400", "800", "1600", "3200", "5000"), listOf("100", "400", "800", "1600", "3200", "5000"),
             { config().optInt("penalty", 800).toString() }) { pro("penalty", it.toInt()) }
+    }
+    private fun smart() {
         val smart = group("候选与打字体验", "Candidates and typing")
-        toggle(smart, "traditional", "繁体输出（关：简体）", "Traditional output (off: simplified)", professional = true)
-        toggle(smart, "t9", "九宫格 T9（五笔不支持）", "T9 (not supported by Wubi)", professional = true)
         toggle(smart, "ime_double_space", "双击空格插入句号", "Double-space period")
         toggle(smart, "ime_shift_lock", "Shift 单击锁定大写", "Single-tap Shift locks capitals")
         toggle(smart, "ime_auto_space_letters", "中英自动空格", "Chinese/English auto-spacing")
@@ -161,13 +223,13 @@ internal class NativeImeSettingsView(private val activity: Activity, private val
         val phrases = group("本地常用语与联系人", "Local phrases and contacts")
         toggle(phrases, "snippet_prefix", "按正文前缀召回常用语", "Recall phrases by body prefix", professional = true)
         row(phrases, t("管理常用语", "Manage phrases"), t("分类、搜索、置顶、日期 / 时间模板", "Categories, search, pinning, date/time templates")) { phrases() }
-        row(phrases, t("联系人本地词库管理", "Local contact dictionary"), t("显式授权导入 / 整组删除，不上传 ASR", "Explicit permission/import; delete group; not uploaded to ASR")) { launch(ImeContactsActivity::class.java) }
-        val ai = group("AI、翻译与远程麦克风", "AI, translation and remote microphone")
+        val ai = group("AI 与翻译", "AI and translation")
         toggle(ai, "ai_panel", "统一 AI 面板（逐次确认发送）", "Unified AI panel (confirm each send)", professional = true)
         toggle(ai, "translation", "翻译输入（默认离线短语）", "Translation input (offline phrases by default)", professional = true)
         toggle(ai, "translation_cloud", "翻译使用已配置 LLM（发送源文）", "Translate via configured LLM (sends source)", professional = true)
-        row(ai, t("LAN 远程麦克风配对", "Pair LAN remote microphone"), t("扫码配对电脑，配对页确认后采集", "Scan computer pairing code; confirm before capture")) { launch(RemoteMicrophoneActivity::class.java) }
         ai.footer(t("AI / 云翻译仅发送已确认选区或草稿，不发送字段全文；结果只预览，需再确认插入或替换。远程麦克风由独立配对页管理。", "AI/cloud translation sends confirmed selection or draft, not the full field. Results are previews requiring explicit insertion/replacement. Remote capture is managed by its pairing page."))
+    }
+    private fun clearData() {
         row(group("实验数据", "Experimental data"), t("清除实验学习、拒绝、校准与符号频率", "Clear learning, rejection, calibration and symbol frequency")) {
             show(NativeSheetDialog.Builder(activity, theme).asSettingsPicker().setTitle(t("清除实验数据？", "Clear experimental data?"))
                 .setMessage(t("返回键盘后执行，不影响旧词库或个人词典。", "Clears on return to keyboard; legacy and personal dictionaries stay intact."))

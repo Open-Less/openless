@@ -798,6 +798,12 @@ class NativeMainScreen(
         Page.PRIVACY -> t("隐私", "Privacy")
         Page.KEYBOARD -> t("键盘设置", "Keyboard settings")
         Page.TYPING -> t("打字设置", "Typing settings")
+        Page.IME_SCHEMES -> t("输入方案与词库", "Input schemes and dictionaries")
+        Page.IME_APPEARANCE -> t("外观与布局", "Appearance and layout")
+        Page.IME_FEEDBACK -> t("按键反馈与手势", "Key feedback and gestures")
+        Page.IME_SMART -> t("智能辅助与快捷", "Smart assistance and shortcuts")
+        Page.IME_EXPERIMENTS -> t("跨端与实验能力", "Cross-device and experiments")
+        Page.IME_FUZZY -> t("模糊音", "Fuzzy Pinyin")
         Page.INSTALLATION -> t("添加键盘", "Add keyboard")
         Page.AUDIO_ENHANCEMENT -> t("语音增强", "Voice enhancement")
         Page.DEVELOPER -> t("开发者模式", "Developer mode")
@@ -856,7 +862,7 @@ class NativeMainScreen(
             shizukuView = NativeShizukuSettingsView(activity, theme).also { content.addView(it, LinearLayout.LayoutParams(-1, -2)) }
             return
         }
-        if (page in setOf(Page.KEYBOARD, Page.TYPING, Page.INSTALLATION, Page.AUDIO_ENHANCEMENT, Page.PRIVACY, Page.HELP, Page.RELEASE_NOTES, Page.LICENSE)) {
+        if (page in setOf(Page.KEYBOARD, Page.TYPING, Page.IME_SCHEMES, Page.IME_APPEARANCE, Page.IME_FEEDBACK, Page.IME_SMART, Page.IME_EXPERIMENTS, Page.IME_FUZZY, Page.INSTALLATION, Page.AUDIO_ENHANCEMENT, Page.PRIVACY, Page.HELP, Page.RELEASE_NOTES, Page.LICENSE)) {
             content.addView(NativePrototypeSettingsView(activity, theme, page, { target -> openSettingsPage(requireNotNull(settingsRoute).child(target)) }, { navigate(MainDestination.VOCABULARY) }))
             return
         }

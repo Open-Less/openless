@@ -169,8 +169,8 @@ class ImeLiveSessionTest {
         }finally{h.model.close()}
         val s=Harness(english=true,pro="{\"templates\":true,\"snippets\":[{\"trigger\":\"addr\",\"template\":\"地址 {date} {time}\"}]}");try{
             s.model.input("addr");val row=s.await{it.second.any{r->r.text.startsWith("地址 ")}}.second.first();assertTrue(Regex("地址 \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}").matches(row.text))
-            s.model.choose(row);s.await{s.editor.writes==1};assertEquals(row.text,s.editor.text)
-            s.model.backspace();s.await{it.first=="addr"};assertEquals("",s.editor.text)
+            s.model.choose(row);s.await{s.editor.writes==1 && it.first.isEmpty()};assertEquals(row.text,s.editor.text)
+            s.model.backspace();s.await{s.editor.writes==2 && it.first=="addr"};assertEquals("",s.editor.text)
         }finally{s.model.close()}
     }
     @Test fun phraseBodyPrefixIsOptInNonPreferredAndCommitsOnlyOnExplicitChoice(){
@@ -383,6 +383,16 @@ class ImeLiveSessionTest {
             resolve("en.tsv").writeText("hello\t100\ncomputer\t90\nkeyboard\t80\ntomorrow\t70\nmeeting\t60\n")
         }
         init {model.start(JSONObject().put("dataset","100").put("replica","auto").put("asset_dir",lexicon.absolutePath).toString());await {it.first==""};lexicon.deleteRecursively()}
+        fun settledView(predicate:(Pair<String,List<ImeLiveRow>>)->Boolean):Pair<String,List<ImeLiveRow>> {
+            // Fixture decoders complete synchronously, but publication is queued after
+            // refresh_context. Two FIFO barriers drain both input and its publication;
+            // do not click a deliberately stale pre-publication candidate revision.
+            val field = ImeLiveSession::class.java.getDeclaredField("worker").apply { isAccessible = true }
+            val worker = field.get(model) as java.util.concurrent.ExecutorService
+            repeat(2) { worker.submit {}.get(5, TimeUnit.SECONDS) }
+            views.clear(); model.repaint()
+            return await(predicate)
+        }
         fun await(predicate:(Pair<String,List<ImeLiveRow>>)->Boolean):Pair<String,List<ImeLiveRow>>{
             val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5)
             while(System.nanoTime()<until){val value=views.poll(100,TimeUnit.MILLISECONDS)?:continue;if(predicate(value))return value}
@@ -577,9 +587,9 @@ class ImeLiveSessionTest {
     @Test fun unicodeGraphemeCommitAndUndoPreserveScalarBoundaries(){
         val h=Harness();try{
             val emoji="👩🏽‍💻";h.model.input(emoji)
-            val rows=h.await{it.first==emoji&&it.second.any{r->r.id=="0"}}
+            val rows=h.settledView{it.first==emoji&&it.second.any{r->r.id=="0"}}
             h.model.choose(rows.second.first{it.id=="0"});h.await{h.editor.writes==1&&it.first.isEmpty()}
-            assertEquals(emoji,h.editor.text);h.model.backspace();h.await{it.first==emoji}
+            assertEquals(emoji,h.editor.text);h.model.backspace();h.await{h.editor.writes==2 && it.first==emoji}
             assertEquals("",h.editor.text);assertEquals(2,h.editor.writes)
         }finally{h.model.close()}
     }

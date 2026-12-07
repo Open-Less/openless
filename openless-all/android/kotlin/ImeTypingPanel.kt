@@ -76,6 +76,8 @@ internal class ImeTypingPanel(
         }
         liveSuggestionStrip.addView(row,ViewGroup.LayoutParams(LayoutParams.WRAP_CONTENT,LayoutParams.MATCH_PARENT))
     }
+    private var toolsExpanded = false
+    private fun keyboardBackground() = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(palette.surface, palette.gradientEnd))
     private val studioControls=LinearLayout(context).apply{orientation=VERTICAL;visibility=GONE}
     private val aiPanelFrame=FrameLayout(context).apply{visibility=GONE;isClickable=true;setBackgroundColor(palette.surface)}
     private val aiText=label("",13f).apply{maxLines=Int.MAX_VALUE;gravity=Gravity.START;setPadding(dp(8),0,dp(8),0)}
@@ -94,7 +96,7 @@ internal class ImeTypingPanel(
         setLocalFont(ImeLocalFont.entries.firstOrNull { it.name == uxPrefs.getString("ime_local_font", null) } ?: ImeLocalFont.System)
         refreshSymbolLayouts(model)
         studioCanvas?.reset();studioCanvas=null;studioControls.removeAllViews();studioInkFrame.removeAllViews();studioInkFrame.visibility=GONE;aiPanelFrame.removeAllViews();aiPanelFrame.visibility=GONE
-        studioControls.visibility=if(model.aiEnabled||model.translationEnabled||model.handwritingEnabled)VISIBLE else GONE
+        studioControls.visibility=if(toolsExpanded && (model.aiEnabled||model.translationEnabled||model.handwritingEnabled))VISIBLE else GONE
         aiGenerate.clear();aiInsert=null;aiReplace=null
         if(model.aiEnabled){
             (aiText.parent as? android.view.ViewGroup)?.removeView(aiText)
@@ -132,7 +134,7 @@ internal class ImeTypingPanel(
         keyboardForm=form
         val (left,right)=form.insets(width,floatingOffset)
         setPadding(left,if(form==ImeKeyboardForm.Floating)floatingTop else 0,right,paddingBottom)
-        setBackgroundColor(if(isFloatingForm)Color.TRANSPARENT else palette.surface)
+        background = if (isFloatingForm) android.graphics.drawable.ColorDrawable(Color.TRANSPARENT) else keyboardBackground()
         grid.requestLayout();requestLayout();invalidate();onPresentationChanged?.invoke()
     }
     internal fun setLocalFont(font:ImeLocalFont) {
@@ -156,7 +158,7 @@ internal class ImeTypingPanel(
     }
     fun clearExperiment(preservePresentation:Boolean=false) { if(!preservePresentation){setKeyboardForm(ImeKeyboardForm.Normal);setLocalFont(ImeLocalFont.System)};grid.cancelTouch();inkPointer=false;symbolHeld=false;pendingT9=null;studioOwner=null;sidebarSymbols=listOf("，","。","？","！","、","；","：","…");pageSymbols=sidebarSymbols;symbolQuickRow.removeAllViews();symbolQuickRow.visibility=GONE;t9Panel.removeAllViews();letterInk.reset();studioControls.visibility=GONE;studioInkFrame.visibility=GONE;studioCanvas?.reset();studioCanvas=null;aiText.text="";aiInsert=null;aiReplace=null;aiGenerate.clear();aiPanelFrame.visibility=GONE;aiPanelFrame.removeAllViews();studioText.text="";studioInkFrame.removeAllViews();studioControls.removeAllViews();experimentActions.visibility=GONE;t9Panel.visibility=GONE;experimentHistory.visibility=GONE }
     fun submitExperimentActions(model:ImeLiveSession, empty:Boolean, history:()->Unit, systemCode:(()->Unit)?=null) {
-        experimentActions.removeAllViews();experimentActions.visibility=VISIBLE
+        experimentActions.removeAllViews();experimentActions.visibility=if(toolsExpanded)VISIBLE else GONE
         experimentActions.addView(label(keyboardForm.title,12f).apply{tag="ime-form";gravity=Gravity.CENTER;setOnClickListener{if(!model.blocked&&!listening&&!processing){setKeyboardForm(keyboardForm.next());text=keyboardForm.title}};var down=0f;var downY=0f;var origin=0.5f;var originTop=0;setOnTouchListener{_,e->if(keyboardForm!=ImeKeyboardForm.Floating)false else {when(e.actionMasked){MotionEvent.ACTION_DOWN->{down=e.rawX;downY=e.rawY;origin=floatingOffset;originTop=floatingTop};MotionEvent.ACTION_MOVE->{floatingTop=(originTop+e.rawY-downY).toInt().coerceIn(0,dp(80));floatingOffset=(origin+(e.rawX-down)/(this@ImeTypingPanel.width*0.20f).coerceAtLeast(1f)).coerceIn(0f,1f);setKeyboardForm(keyboardForm)};MotionEvent.ACTION_UP->{if(abs(e.rawX-down)+abs(e.rawY-downY)<dp(8))performClick()}};true}}},LayoutParams(0,LayoutParams.MATCH_PARENT,1f))
         experimentActions.addView(label(localFont.title,12f).apply{tag="ime-font";gravity=Gravity.CENTER;setOnClickListener{if(!model.blocked&&!listening&&!processing){setLocalFont(localFont.next());text=localFont.title}}},LayoutParams(0,LayoutParams.MATCH_PARENT,1f))
         listOf(Candidate("文字卡片",{if(!model.blocked)onLocalCard?.invoke(model)}),Candidate("简 / 繁",{model.toggleScript()})).plus(if(empty&&model.clipboardEnabled)listOf(Candidate("导入 / 剪贴板历史",history))else emptyList()).plus(if(empty&&systemCode!=null)listOf(Candidate("系统验证码",systemCode))else emptyList()).forEach{item->experimentActions.addView(label(item.label,13f).apply{gravity=Gravity.CENTER;setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}},LayoutParams(0,LayoutParams.MATCH_PARENT,1f))}
@@ -203,7 +205,18 @@ internal class ImeTypingPanel(
         val keys=LinearLayout(context).apply{orientation=VERTICAL}
         listOf(listOf("1 ·","2 abc","3 def"),listOf("4 ghi","5 jkl","6 mno"),listOf("7 pqrs","8 tuv","9 wxyz"),listOf("空格","⌫")).forEach{values->
             val row=LinearLayout(context)
-            values.forEach{value->row.addView(label(value,20f).apply{gravity=Gravity.CENTER;if(value=="⌫")bindT9Delete(this);setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)onAction(when(value){"⌫"->ImeKeyAction.Backspace;"空格"->ImeKeyAction.Space;"1 ·"->ImeKeyAction.Text("，");else->ImeKeyAction.Text(value.take(1))})}},LayoutParams(0,LayoutParams.MATCH_PARENT,1f))}
+            values.forEach { value ->
+                val action = when (value) { "⌫" -> ImeKeyAction.Backspace; "空格" -> ImeKeyAction.Space; "1 ·" -> ImeKeyAction.Text("，"); else -> ImeKeyAction.Text(value.take(1)) }
+                val spec = ImeKeySpec("t9-$value", if (value.contains(' ')) value.substringAfter(' ') else value, action,
+                    secondary = value.firstOrNull()?.takeIf { it.isDigit() }?.toString(), auxiliary = value == "⌫")
+                row.addView(KeyCapView(context, spec).apply {
+                    if (value == "⌫") bindT9Delete(this)
+                    setOnClickListener { if (isAttachedToWindow && !listening && !processing) onAction(action) }
+                }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+                    val gap = (resources.displayMetrics.widthPixels * 8f / 1080f).toInt()
+                    setMargins(gap, gap, gap, gap)
+                })
+            }
             keys.addView(row,LayoutParams(LayoutParams.MATCH_PARENT,0,1f))
         }
         t9Panel.addView(keys,LayoutParams(0,LayoutParams.MATCH_PARENT,1f))
@@ -271,7 +284,7 @@ internal class ImeTypingPanel(
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(palette.surface)
+        background = keyboardBackground()
         clipChildren = false
         clipToPadding = false
 
@@ -332,10 +345,21 @@ internal class ImeTypingPanel(
             val panel=ImeKaomojiPanel(context,palette,onLiteral) { body.findViewWithTag<View>("ime-kaomoji-panel")?.let { body.removeView(it) } }.apply { tag="ime-kaomoji-panel" }
             body.addView(panel,FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT))
         })
-        ImeToolbarConfig.visible(uxPrefs).forEach { id -> val title=ImeToolbarConfig.labels.getValue(id);val action=toolbarActions.getValue(id);utilities.addView(label(title,12f).apply {
+        ImeToolbarConfig.visible(uxPrefs).forEach { id -> val title=ImeToolbarConfig.labels.getValue(id);val action=toolbarActions.getValue(id);val shortTitle = mapOf("system" to "切换", "kaomoji" to "表情", "voice" to "语音", "settings" to "设置", "numbers" to "123", "language" to "中/EN").getValue(id);utilities.addView(label(shortTitle,13f).apply {
             tag="ime-toolbar-$id";gravity=Gravity.CENTER;isClickable=true;isFocusable=true;contentDescription=title
             setOnClickListener { if(!listening&&!processing)action() }
         },LayoutParams(0,dp(30),1f)) }
+        utilities.addView(label("⋯", 22f).apply {
+            tag = "ime-toolbar-more"; contentDescription = if (english) "More keyboard tools" else "更多键盘工具"
+            isClickable = true; isFocusable = true
+            setOnClickListener {
+                if (!listening && !processing) {
+                    toolsExpanded = !toolsExpanded
+                    experimentActions.visibility = if (toolsExpanded && studioOwner != null) VISIBLE else GONE
+                    studioControls.visibility = if (toolsExpanded && studioOwner != null) VISIBLE else GONE
+                }
+            }
+        }, LayoutParams(dp(44), dp(36)))
         addView(utilities)
         addView(candidateStrip, LayoutParams(LayoutParams.MATCH_PARENT, dp(42)))
         addView(symbolQuickRow,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT))
@@ -495,11 +519,12 @@ internal class ImeTypingPanel(
             typeface = Typeface.DEFAULT_BOLD
         }
         private val rect = RectF()
+        private val outline = Path()
 
         init {
             isClickable = false
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-            elevation = dpf(8f)
+            elevation = 20f
         }
 
         fun show(value: String, accented: Boolean) {
@@ -509,20 +534,43 @@ internal class ImeTypingPanel(
         }
 
         override fun onDraw(canvas: Canvas) {
-            val radius = dpf(10f)
-            val pad = dpf(1f)
-            rect.set(pad, pad, width - pad, height - pad)
-            bgPaint.color = if (accentHighlight) palette.accent else palette.key
-            canvas.drawRoundRect(rect, radius, radius, bgPaint)
+            val scale = (this@ImeTypingPanel.width / 1080f).coerceAtLeast(0.1f)
+            val radius = kotlin.math.round(24f * scale)
+            val pad = 0.5f
+            val topHeight = minOf(98f * scale, height * 0.72f)
+            rect.set(pad, pad, width - pad, topHeight)
+            outline.reset()
+            // One continuous outline: no stroked seam across the bubble/neck join.
+            val neck = (width - 36f * scale).coerceAtLeast(width * 0.4f) / 2f
+            outline.moveTo(radius, pad)
+            outline.lineTo(width - radius, pad)
+            outline.quadTo(width - pad, pad, width - pad, radius)
+            outline.lineTo(width - pad, topHeight - radius)
+            outline.quadTo(width - pad, topHeight, width - radius, topHeight)
+            outline.cubicTo(width - neck, topHeight, width - neck, topHeight + 12f * scale, width - neck, height - pad)
+            outline.lineTo(neck, height - pad)
+            outline.cubicTo(neck, topHeight + 12f * scale, neck, topHeight, radius, topHeight)
+            outline.quadTo(pad, topHeight, pad, topHeight - radius)
+            outline.lineTo(pad, radius)
+            outline.quadTo(pad, pad, radius, pad)
+            outline.close()
+            bgPaint.color = if (accentHighlight) { if (palette.dark) 0xFF2C2C2C.toInt() else 0xFF4C4C4C.toInt() }
+                else if (palette.dark) 0xFF535353.toInt() else palette.key
+            canvas.drawPath(outline, bgPaint)
             borderPaint.color = palette.separator
-            borderPaint.strokeWidth = dpf(1f)
-            canvas.drawRoundRect(rect, radius, radius, borderPaint)
+            borderPaint.strokeWidth = 1f
+            canvas.drawPath(outline, borderPaint)
 
-            textPaint.typeface=displayTypeface(true)
+            textPaint.typeface=displayTypeface()
             textPaint.color = if (accentHighlight) Color.WHITE else palette.text
-            textPaint.textSize = if (glyph.length > 1) dpf(20f) else dpf(30f)
+            textPaint.textSize = when {
+                glyph.length > 1 -> 44f
+                glyph.firstOrNull()?.isLowerCase() == true -> 86f
+                glyph.firstOrNull()?.isDigit() == true -> 72f
+                else -> 82f
+            } * scale
             val fm = textPaint.fontMetrics
-            val baseline = height / 2f - (fm.ascent + fm.descent) / 2f
+            val baseline = topHeight / 2f - (fm.ascent + fm.descent) / 2f
             canvas.drawText(glyph, width / 2f, baseline, textPaint)
         }
     }
@@ -546,6 +594,7 @@ internal class ImeTypingPanel(
 
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1f }
         private val primaryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
         }
@@ -596,28 +645,33 @@ internal class ImeTypingPanel(
             val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
 
-            val isEnter = spec.action == ImeKeyAction.Enter
+            val isEnter = spec.action == ImeKeyAction.Enter && spec.label.lowercase() !in setOf("换行", "回车", "return", "enter", "↵")
+            val isFunction = spec.auxiliary || spec.action == ImeKeyAction.Enter
             val isShiftActive = spec.action == ImeKeyAction.Shift && currentLetterCase != ImeLetterCase.LOWER
-            val radius = dpf(6f)
-            val shadowHeight = dpf(1.2f)
+            val designScale = minOf(grid.width / 1080f, grid.height / 628f).coerceAtLeast(0.1f)
+            val radius = palette.keyRadius(grid.width.toFloat(), grid.height.toFloat())
+            val shadowHeight = 3f
 
-            shadowPaint.color = palette.separator
+            shadowPaint.color = palette.shadow(isFunction, isEnter)
             rect.set(0f, shadowHeight, w, h)
             canvas.drawRoundRect(rect, radius, radius, shadowPaint)
 
             val normalColor = when {
                 isEnter -> palette.accent
                 isShiftActive -> palette.key
-                spec.auxiliary -> palette.auxiliary
+                isFunction -> palette.auxiliary
                 else -> palette.key
             }
             fillPaint.color = when {
-                isPressed && isEnter -> blendPressed(palette.accent)
+                isPressed && (isEnter || isFunction) -> palette.key
                 isPressed -> palette.pressed
                 else -> normalColor
             }
             rect.set(0f, 0f, w, (h - shadowHeight).coerceAtLeast(1f))
             canvas.drawRoundRect(rect, radius, radius, fillPaint)
+            borderPaint.color = palette.border(isFunction && !isEnter)
+            rect.inset(0.5f, 0.5f)
+            canvas.drawRoundRect(rect, radius, radius, borderPaint)
 
             val cx = w / 2f
             val cy = rect.centerY()
@@ -647,25 +701,23 @@ internal class ImeTypingPanel(
 
             val secondary = if (activeOverride == null && uxPrefs.getBoolean("ime_secondary_preview",true)) spec.secondary else null
             if (secondary != null && h >= dpf(28f)) {
-                secondaryPaint.color = palette.secondaryText
-                secondaryPaint.alpha = 185
-                secondaryPaint.textSize = minOf(dpf(9.5f), h * 0.21f).coerceAtLeast(dpf(7.5f))
+                secondaryPaint.color = palette.secondaryLabel
+                secondaryPaint.textSize = 28f * designScale
                 val sfm = secondaryPaint.fontMetrics
                 canvas.drawText(secondary, w - dpf(4.5f), dpf(2.8f) - sfm.ascent, secondaryPaint)
             }
 
             primaryPaint.color = when {
-                isEnter -> Color.WHITE
+                isEnter && !isPressed -> if (palette.dark) Color.BLACK else Color.WHITE
                 cursorSlideActive && spec.action == ImeKeyAction.Space -> palette.accent
                 else -> palette.text
             }
-            primaryPaint.typeface = displayTypeface(isEnter || spec.action == ImeKeyAction.Space)
+            primaryPaint.typeface = displayTypeface()
             secondaryPaint.typeface = displayTypeface()
             val isSingleChar = displayText.length == 1 && !spec.auxiliary && spec.action !is ImeKeyAction.Space
             val baseSize = when {
-                isSingleChar -> minOf(dpf(21f), h * 0.46f)
-                displayText.length <= 2 -> minOf(dpf(16f), h * 0.36f)
-                else -> minOf(dpf(14f), h * 0.32f)
+                isSingleChar -> 60f * designScale
+                else -> 44f * designScale
             }.coerceAtLeast(dpf(10.5f))
             primaryPaint.textSize = baseSize
 
@@ -894,18 +946,20 @@ internal class ImeTypingPanel(
             }
         }
 
+        private fun rowDesignHeights(): List<Int> = if (rows.size == 4) listOf(156, 158, 158, 156) else List(rows.size) { 156 }
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val width = MeasureSpec.getSize(widthMeasureSpec)
             val height = MeasureSpec.getSize(heightMeasureSpec)
-            val rowHeight = height.toFloat() / rows.size.coerceAtLeast(1)
+            val heights = rowDesignHeights()
+            val verticalScale = height.toFloat() / heights.sum().coerceAtLeast(1)
             val usableWidth = width - if(keyboardForm==ImeKeyboardForm.Split)width/7 else 0
             var index = 0
             rows.forEachIndexed { rowIndex, row ->
                 val unit = usableWidth.toFloat() / (row.sumOf { it.weight.toDouble() }.toFloat() + if (insetSecondRow && rowIndex == 1) 1f else 0f)
                 row.forEach { spec ->
                     val key = getChildAt(index++)
-                    val keyWidth = (unit * spec.weight - dp(5)).toInt().coerceAtLeast(1)
-                    val keyHeight = (rowHeight - dp(7)).toInt().coerceAtLeast(1)
+                    val keyWidth = (unit * spec.weight - 15f * usableWidth / 1080f).toInt().coerceAtLeast(1)
+                    val keyHeight = ((heights[rowIndex] - 28f) * verticalScale).toInt().coerceAtLeast(1)
                     key.measure(
                         MeasureSpec.makeMeasureSpec(keyWidth, MeasureSpec.EXACTLY),
                         MeasureSpec.makeMeasureSpec(keyHeight, MeasureSpec.EXACTLY),
@@ -917,7 +971,8 @@ internal class ImeTypingPanel(
 
         override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
             if(changed)cancelTouch()
-            val rowHeight = height.toFloat() / rows.size.coerceAtLeast(1)
+            val heights = rowDesignHeights()
+            val verticalScale = height.toFloat() / heights.sum().coerceAtLeast(1)
             val splitGap=if(keyboardForm==ImeKeyboardForm.Split)width/7 else 0
             val usableWidth=width-splitGap
             var index = 0
@@ -928,8 +983,8 @@ internal class ImeTypingPanel(
                 row.forEachIndexed { column,spec ->
                     if(column==row.size/2)x+=splitGap
                     val key = getChildAt(index++)
-                    val keyLeft = (x + dp(2)).toInt()
-                    val keyTop = (rowIndex * rowHeight + dp(3)).toInt()
+                    val keyLeft = (x + 7f * usableWidth / 1080f).toInt()
+                    val keyTop = ((heights.take(rowIndex).sum() + if (rowIndex == 0) 12 else 14) * verticalScale).toInt()
                     key.layout(keyLeft, keyTop, keyLeft + key.measuredWidth, keyTop + key.measuredHeight)
                     x += unit * spec.weight
                 }
@@ -1035,7 +1090,7 @@ internal class ImeTypingPanel(
                     } else if (!longPressed && !repeating) {
                         val dx = x - downX
                         val dy = y - downY
-                        if (uxPrefs.getBoolean("ime_swipe_symbols",true) && mode==ImeLetterGestureMode.NormalTap && !preferGlide() && spec?.secondary != null && -dy > maxOf(dpf(uxPrefs.getInt("ime_swipe_distance",26).coerceIn(16,64).toFloat()), touchSlop * 1.8f) && abs(dy) > abs(dx) * 1.15f) {
+                        if (event.eventTime - event.downTime >= uxPrefs.getInt("ime_swipe_delay", 0).coerceIn(0, 300) && uxPrefs.getBoolean("ime_swipe_symbols",true) && mode==ImeLetterGestureMode.NormalTap && !preferGlide() && spec?.secondary != null && -dy > maxOf(dpf(uxPrefs.getInt("ime_swipe_distance",26).coerceIn(16,64).toFloat()), touchSlop * 1.8f) && abs(dy) > abs(dx) * 1.15f) {
                             if (!swipeUpSecondary) {
                                 handler.removeCallbacks(hold)
                                 swipeUpSecondary = true
@@ -1152,9 +1207,13 @@ internal class ImeTypingPanel(
             }
             val text = override ?: spec.label
             preview.tag="ime-key-popup"
+            val scale = (width / 1080f).coerceAtLeast(0.1f)
+            val popupWidth = (key.width + 72f * scale).toInt().coerceAtMost(width)
+            val popupHeight = (146f * scale).toInt()
+            preview.layoutParams = FrameLayout.LayoutParams(popupWidth, popupHeight)
             preview.show(text, accented)
-            preview.x = (key.left + key.width / 2f - dp(27)).coerceIn(0f, (width - dp(54)).coerceAtLeast(0).toFloat())
-            preview.y = (key.top - dp(58)).toFloat()
+            preview.x = (key.left + key.width / 2f - popupWidth / 2f).coerceIn(0f, (width - popupWidth).coerceAtLeast(0).toFloat())
+            preview.y = key.top - popupHeight + 16f * scale
             preview.visibility = VISIBLE
             preview.bringToFront()
         }

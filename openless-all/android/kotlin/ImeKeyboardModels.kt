@@ -248,29 +248,45 @@ internal data class ImePalette(
     val pressed: Int,
     val error: Int,
 ) {
+    val dark: Boolean get() = surface == 0xFF202020.toInt()
+    val gradientEnd: Int get() = if (dark) surface else 0xFFD5D7DD.toInt()
+    val candidateEnd: Int get() = if (dark) surface else 0xFFE1E3E8.toInt()
+    val secondaryLabel: Int get() = if (dark) 0x4DFFFFFF else 0x4D000000
+    fun shadow(auxiliary: Boolean, highlighted: Boolean = false): Int = when {
+        highlighted && dark -> 0x3FFFFFFF
+        dark -> 0x8C000000.toInt()
+        auxiliary || highlighted -> 0x3F000000
+        else -> 0x26000000
+    }
+    fun border(auxiliary: Boolean): Int = if (dark) {
+        if (auxiliary) 0x0DFFFFFF else 0x1AFFFFFF
+    } else if (auxiliary) 0x0D000000 else 0x1A000000
+    // Design-space values use independent width/height channels, never fixed dp.
+    fun keyRadius(widthPx: Float, heightPx: Float): Float = kotlin.math.round(16f * minOf(widthPx / 1080f, heightPx / 628f))
+
     companion object {
         fun resolve(dark: Boolean): ImePalette = if (dark) {
             ImePalette(
-                surface = 0xFF1C1C1EL.toInt(),
-                key = 0xFF41454CL.toInt(),
-                auxiliary = 0xFF2F333BL.toInt(),
-                accent = 0xFF709EFFL.toInt(),
-                text = 0xFFFFFFFFL.toInt(),
-                secondaryText = 0xFF9FA5AEL.toInt(),
-                separator = 0xFF3A3A3CL.toInt(),
-                pressed = 0xFF5A6069L.toInt(),
+                surface = 0xFF202020L.toInt(),
+                key = 0xFF5F5F5FL.toInt(),
+                auxiliary = 0xFF414141L.toInt(),
+                accent = 0xFF23C891L.toInt(),
+                text = 0xE6FFFFFFL.toInt(),
+                secondaryText = 0x66FFFFFFL.toInt(),
+                separator = 0x1AFFFFFFL.toInt(),
+                pressed = 0xFF414141L.toInt(),
                 error = 0xFFFF453AL.toInt(),
             )
         } else {
             ImePalette(
-                surface = 0xFFD5D8DEL.toInt(),
-                key = 0xFFFFFFFFL.toInt(),
-                auxiliary = 0xFFD1D9E3L.toInt(),
-                accent = 0xFF2B5EEDL.toInt(),
-                text = 0xFF000000L.toInt(),
-                secondaryText = 0xFF6B7280L.toInt(),
-                separator = 0xFFB9BEC7L.toInt(),
-                pressed = 0xFFE5E7EBL.toInt(),
+                surface = 0xFFE5E6EBL.toInt(),
+                key = 0xFFFCFCFCL.toInt(),
+                auxiliary = 0xFFB7BCC4L.toInt(),
+                accent = 0xFF23C891L.toInt(),
+                text = 0xE6000000L.toInt(),
+                secondaryText = 0x66000000L.toInt(),
+                separator = 0x1A000000L.toInt(),
+                pressed = 0xFFB7BCC4L.toInt(),
                 error = 0xFFD70015L.toInt(),
             )
         }

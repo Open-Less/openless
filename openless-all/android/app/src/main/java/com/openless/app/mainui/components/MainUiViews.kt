@@ -87,6 +87,7 @@ class MainSettingsGroup(context: Context, title: CharSequence,
     init {
         orientation = VERTICAL
         addView(MainUiViews.text(context, title, 13f, theme.secondaryText).apply {
+            visibility = if (title.isEmpty()) GONE else VISIBLE
             setPadding(context.dp(16), 0, context.dp(16), context.dp(8))
             if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
         })

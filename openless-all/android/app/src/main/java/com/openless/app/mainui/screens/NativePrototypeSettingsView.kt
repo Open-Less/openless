@@ -19,8 +19,8 @@ internal class NativePrototypeSettingsView(private val activity: Activity, priva
     private val copy = MainUiCopy()
     private fun t(zh: String, en: String) = copy.text(zh, en)
     private val prefs = activity.getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE)
-    private fun group(title: String = "") = MainSettingsGroup(activity, title, theme, plain = true).also {
-        addView(it, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(16) })
+    private fun group(title: String = "") = MainSettingsGroup(activity, title, theme).also {
+        addView(it, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(24) })
     }
     private fun row(group: MainSettingsGroup, title: String, value: String = "", tap: (() -> Unit)? = null) =
         MainSettingsRow(activity, title, value, theme = theme, plain = true, onClick = tap).also(group::addRow)
@@ -47,8 +47,17 @@ internal class NativePrototypeSettingsView(private val activity: Activity, priva
                 audio.footer(t("原型中的处理开关在当前 Android 宿主尚无配置接口；未模拟保存或改变实际音频处理。", "Audio processing controls have no configuration API on this host. No simulated saves or audio changes."))
                 row(group(), t("恢复默认", "Restore defaults"), tap = ::unsupported)
             }
-            Page.KEYBOARD -> keyboard()
-            Page.TYPING -> typing()
+            Page.KEYBOARD, Page.TYPING -> addView(NativeImeSettingsView(activity, theme, page, open))
+            Page.IME_APPEARANCE -> {
+                keyboardPreview()
+                addView(NativeImeSettingsView(activity, theme, page, open))
+            }
+            Page.IME_SCHEMES -> {
+                addView(NativeImeSettingsView(activity, theme, page, open))
+                row(group(), t("管理个人词典", "Manage personal dictionary"), tap = vocabulary)
+            }
+            Page.IME_FEEDBACK, Page.IME_SMART, Page.IME_EXPERIMENTS, Page.IME_FUZZY ->
+                addView(NativeImeSettingsView(activity, theme, page, open))
             Page.INSTALLATION -> installation()
             Page.PRIVACY -> {
                 val privacy = group()
@@ -82,35 +91,14 @@ internal class NativePrototypeSettingsView(private val activity: Activity, priva
             else -> Unit
         }
     }
-    private fun keyboard() {
+    private fun keyboardPreview() {
         val preview = group(t("键盘预览", "Keyboard preview"))
-        val keys = MainUiViews.column(activity, 10).apply {
-            background = rounded(theme.canvas, activity.dp(16f))
-        }
-        keys.addView(MainUiViews.text(activity, t("✦ 口语精简 ⌄", "✦ Concise ⌄") + "                 ◉", 14f, theme.text))
-        val keyViews = mutableListOf<View>()
-        val rows = listOf("q w e r t y u i o p", "a s d f g h j k l", "⇧ z x c v b n m ⌫", "123 ◎ 中 空格 换行")
-        rows.forEachIndexed { index, letters ->
-            val keyRow = LinearLayout(activity).apply {
-                orientation = HORIZONTAL
-                if (index == 1) setPadding(activity.dp(14), 0, activity.dp(14), 0)
-            }
-            letters.split(' ').forEach { letter ->
-                val key = MainUiViews.text(activity, if (letter == "空格") t("空格", "space") else if (letter == "换行") t("换行", "return") else letter, if (index == 3) 13f else 18f, theme.text).apply {
-                    gravity = Gravity.CENTER; background = rounded(if (letter == "换行") theme.accentSoft else theme.surface, activity.dp(9f))
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }
-                val weight = if (index != 3) { if (letter in listOf("⇧", "⌫")) 1.45f else 1f } else when (letter) { "空格" -> 4.45f; "换行" -> 2.2f; "123" -> 1.18f; else -> 1.05f }
-                keyRow.addView(key, LayoutParams(0, activity.dp(34), weight).apply { marginEnd = activity.dp(4) })
-                keyViews += key
-            }
-            keys.addView(keyRow, LayoutParams(-1, -2).apply { topMargin = activity.dp(5) })
-        }
-        preview.addControl(keys)
+        val keys = com.openless.app.ImeKeyboardPreview(activity,
+            com.openless.app.ImePalette.resolve(theme.text == MainUiTheme.dark().text), t("中", "en") == "en")
+        val previewFrame = android.widget.FrameLayout(activity)
+        previewFrame.addView(keys, android.widget.FrameLayout.LayoutParams(-1, activity.dp(prefs.getInt("keyboard_height_dp", 300))))
+        preview.addControl(previewFrame)
         val layout = group(t("布局与尺寸", "Layout and size"))
-        layout.addControl(MainUiViews.text(activity, t("语音按钮位置", "Voice button position"), 16f, theme.text, true))
-        layout.addControl(NativeSegmentedControl(activity, listOf(t("顶栏右侧", "Top right"), t("键盘右下角", "Bottom right")), theme) {}.apply { setControlsEnabled(false) })
-        layout.footer(t("语音按钮位置在 Android 键盘中固定，暂不支持调整。", "Voice button position is fixed on Android."))
         val height = MainUiViews.text(activity, "", 15f, theme.secondaryText)
         val reset = MainUiViews.action(activity, t("重置", "Reset"), theme, false) {}
         val bar = NativeSlider(activity, theme).apply {
@@ -121,7 +109,7 @@ internal class NativePrototypeSettingsView(private val activity: Activity, priva
             val percent = 90 + bar.progress * 5
             height.text = t("键盘高度", "Keyboard height") + "   $percent%"
             reset.visibility = if (percent == 100) View.GONE else View.VISIBLE
-            keyViews.forEach { key -> key.layoutParams = key.layoutParams.apply { this.height = activity.dp(34 * percent / 100) } }
+            keys.layoutParams = keys.layoutParams.apply { this.height = activity.dp(percent * 3) }
         }
         bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(b: SeekBar?, p: Int, user: Boolean) { bind() }
@@ -132,40 +120,6 @@ internal class NativePrototypeSettingsView(private val activity: Activity, priva
         layout.addControl(height); layout.addControl(reset); layout.addControl(bar)
         layout.addControl(MainUiViews.text(activity, "90%                         100%                         120%", 12f, theme.secondaryText))
         bind()
-        val feedback = group(t("按键反馈", "Key feedback"))
-        val levels = listOf(t("关", "Off"), t("轻", "Light"), t("中", "Medium"), t("强", "Strong"))
-        val badge = MainUiViews.text(activity, "", 13f, theme.accent, true)
-        val caption = LinearLayout(activity).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        caption.addView(MainUiViews.text(activity, t("按键震动", "Key vibration"), 16f, theme.text, true), LayoutParams(0, -2, 1f)); caption.addView(badge)
-        feedback.addControl(caption)
-        val haptic = NativeSlider(activity, theme).apply {
-            max = 3; snapSteps = 3; contentDescription = t("按键震动强度", "Key vibration intensity")
-            progress = if (!prefs.getBoolean("key_haptic_enabled", true)) 0 else when (prefs.getInt("key_haptic_amplitude", 55)) { in 1..35 -> 1; in 36..85 -> 2; else -> 3 }
-        }
-        badge.text = levels[haptic.progress]
-        fun saveHaptic() { save { prefs.edit().putBoolean("key_haptic_enabled", haptic.progress != 0).putInt("key_haptic_amplitude", listOf(1, 25, 55, 120)[haptic.progress]).apply() } }
-        haptic.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: SeekBar?, progress: Int, user: Boolean) { badge.text = levels[progress] }
-            override fun onStartTrackingTouch(bar: SeekBar?) = Unit
-            override fun onStopTrackingTouch(bar: SeekBar?) { saveHaptic() }
-        })
-        feedback.addControl(haptic)
-        val ticks = LinearLayout(activity).apply { orientation = HORIZONTAL }
-        levels.forEachIndexed { index, level -> ticks.addView(MainUiViews.action(activity, level, theme, false) { haptic.progress = index; saveHaptic() }.apply { textSize = 12f; minWidth = 0; minimumWidth = 0; background = null; setPadding(0, 0, 0, 0) }, LayoutParams(0, -2, 1f)) }
-        feedback.addControl(ticks)
-        addView(NativeImeSettingsView(activity, theme, typing = false))
-    }
-    private fun typing() {
-        val layout = group(t("默认布局", "Default layout"))
-        layout.addControl(MainUiViews.text(activity, t("默认打字布局", "Default typing layout"), 16f, theme.text, true))
-        layout.addControl(NativeSegmentedControl(activity, listOf(t("中文方案", "Chinese scheme"), t("英文", "English")), theme) { index ->
-            save { prefs.edit().putString("latin_input_mode", if (index == 0) "pinyin" else "english").apply() }
-        }.apply { select(if (prefs.getString("latin_input_mode", "pinyin") == "english") 1 else 0, false) })
-        val dictionary = group(t("词典与云同步", "Dictionary and cloud sync"))
-        dictionary.footer(t("事务会话学习由下面的个性化开关管理；旧 Rime 学习仍受独立隐私策略保护。", "Transactional learning is controlled below; legacy Rime learning retains its separate privacy policy."))
-        row(dictionary, t("同步本机与云端词库", "Sync local and cloud dictionaries"), t("当前宿主未开放", "Unavailable on this host"), ::unsupported)
-        row(dictionary, t("管理个人词典", "Manage personal dictionary"), tap = vocabulary)
-        addView(NativeImeSettingsView(activity, theme, typing = true))
     }
     private fun installation() {
         addView(MainUiViews.text(activity, t("启用 OpenLess 键盘", "Enable OpenLess keyboard"), 24f, theme.text, true).apply { gravity = Gravity.CENTER }, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(24) })

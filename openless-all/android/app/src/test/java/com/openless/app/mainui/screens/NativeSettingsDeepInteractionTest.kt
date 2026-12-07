@@ -65,7 +65,7 @@ class NativeSettingsDeepInteractionTest {
     @Test fun typingDictionaryJumpUsesTheRealDestinationWithoutOpeningAConfigDialog() = english {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
             var jumps = 0
-            val page = NativePrototypeSettingsView(owner.get(), MainUiTheme.light(), Page.TYPING, {}, { jumps++ })
+            val page = NativePrototypeSettingsView(owner.get(), MainUiTheme.light(), Page.IME_SCHEMES, {}, { jumps++ })
             owner.get().setContentView(page)
             all(page).filterIsInstance<MainSettingsRow>().single { it.contentDescription == "Manage personal dictionary" }.performClick()
             assertEquals(1, jumps)
@@ -74,8 +74,11 @@ class NativeSettingsDeepInteractionTest {
     }
     @Test fun typingDefaultLayoutWritesTheActualImePreferenceAndNoCloudCalls() = english {
         Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
-            val page = NativePrototypeSettingsView(owner.get(), MainUiTheme.light(), Page.TYPING, {}, {})
-            all(page).filterIsInstance<Button>().single { it.text == "English" }.performClick()
+            val page = NativePrototypeSettingsView(owner.get(), MainUiTheme.light(), Page.IME_SCHEMES, {}, {})
+            owner.get().setContentView(page)
+            all(page).filterIsInstance<MainSettingsRow>().single { it.contentDescription.toString().startsWith("Default typing layout") }.performClick()
+            val picker = ShadowDialog.getLatestDialog() as NativeSheetDialog
+            picker.listView.performItemClick(picker.listView.adapter.getView(1, null, picker.listView), 1, 1)
             assertEquals("english", owner.get().getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE).getString("latin_input_mode", null))
         }
     }

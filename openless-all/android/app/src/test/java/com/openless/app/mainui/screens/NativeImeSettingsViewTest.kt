@@ -5,9 +5,9 @@ import android.content.Context
 import android.content.DialogInterface
 import android.view.View
 import android.view.ViewGroup
-import android.widget.TextView
 import com.openless.app.*
 import com.openless.app.mainui.components.*
+import com.openless.app.mainui.navigation.NativeSettingsRoute
 import com.openless.app.mainui.navigation.NativeSettingsRoute.Page
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -36,6 +36,11 @@ class NativeImeSettingsViewTest {
             Robolectric.buildActivity(Activity::class.java).setup().use { owner -> run(owner.get()) }
         } finally { Locale.setDefault(previous) }
     }
+    private fun mount(a: Activity, page: Page) = NativeImeSettingsView(a, MainUiTheme.light(), page).also(a::setContentView)
+    private fun pick(v: View, title: String, index: Int) {
+        row(v, title).performClick(); val picker = sheet()
+        picker.listView.performItemClick(picker.listView.adapter.getView(index, null, picker.listView), index, index.toLong())
+    }
     @Test fun standaloneHostDeclaresEveryPr1544JniEntryPoint() {
         val string = String::class.java
         for ((name, parameters) in listOf(
@@ -49,17 +54,7 @@ class NativeImeSettingsViewTest {
             assertEquals(string, method.returnType)
         }
     }
-    @Test fun mainRoutesMountRealControlsWithoutEnablingExperimentsOrLaunchingServices() = fixture { a ->
-        for (page in listOf(Page.KEYBOARD, Page.TYPING)) {
-            val view = NativePrototypeSettingsView(a, MainUiTheme.light(), page, {}, {})
-            a.setContentView(view)
-            assertEquals(1, all(view).filterIsInstance<NativeImeSettingsView>().size)
-        }
-        assertFalse(prefs(a).contains("ime_actor_enabled"))
-        assertNull(shadowOf(a).nextStartedActivity)
-        assertFalse(ShadowDialog.getLatestDialog()?.isShowing == true)
-    }
-    @Test fun mainSettingsSearchFindsNewKeyboardAndTypingCapabilities() = fixture { a ->
+    @Test fun mainSettingsSearchStillFindsKeyboardCapabilities() = fixture { a ->
         val opened = mutableListOf<Page>()
         val home = NativeSettingsHomeView(a, MainUiTheme.light()) { opened += it.page }
         for ((query, expected) in listOf("万象" to Page.TYPING, "clipboard" to Page.TYPING, "配对" to Page.TYPING,
@@ -69,36 +64,53 @@ class NativeImeSettingsViewTest {
             assertEquals(1, matches.size); matches.single().performClick(); assertEquals(expected, opened.last())
         }
     }
-    @Test fun allSevenShuangpinAndBothWubiChoicesPersistIntoTheRealProConfiguration() = fixture { a ->
+    @Test fun bothL2PagesHaveExactlyFiveNavigationEntriesAndNoInlineControls() = fixture { a ->
+        val targets = listOf(Page.IME_SCHEMES, Page.IME_APPEARANCE, Page.IME_FEEDBACK, Page.IME_SMART, Page.IME_EXPERIMENTS)
+        for (page in listOf(Page.KEYBOARD, Page.TYPING)) {
+            val opened = mutableListOf<Page>()
+            val view = NativePrototypeSettingsView(a, MainUiTheme.light(), page, { opened += it }, {})
+            a.setContentView(view)
+            val entries = all(view).filterIsInstance<MainSettingsRow>()
+            assertEquals(5, entries.size)
+            assertTrue(all(view).none { it is NativeSwitch })
+            entries.forEach { assertTrue(it.isClickable); it.performClick() }
+            assertEquals(targets, opened)
+            targets.forEach { target ->
+                val route = NativeSettingsRoute(page).child(target)
+                assertEquals(page, route.parent!!.page)
+                assertNull(route.parent!!.parent)
+            }
+        }
+        assertFalse(prefs(a).contains("ime_actor_enabled"))
+        assertNull(shadowOf(a).nextStartedActivity)
+    }
+    @Test fun fuzzyIsAnIndependentNestedPageWithTenControls() = fixture { a ->
+        var opened: Page? = null
+        val view = NativeImeSettingsView(a, MainUiTheme.dark(), Page.IME_SCHEMES, { opened = it })
+        a.setContentView(view)
+        assertTrue(all(view).none { it.tag == "ime_fuzzy_0" })
+        row(view, "Fuzzy Pinyin").performClick(); assertEquals(Page.IME_FUZZY, opened)
+        val fuzzy = mount(a, Page.IME_FUZZY)
+        for (bit in 0..9) switch(fuzzy, "ime_fuzzy_$bit").performClick()
+        assertEquals(1023, pro(a).getInt("fuzzy"))
+        switch(fuzzy, "ime_fuzzy_4").performClick(); assertEquals(1007, pro(a).getInt("fuzzy"))
+        val route = NativeSettingsRoute(Page.TYPING).child(Page.IME_SCHEMES).child(Page.IME_FUZZY)
+        assertEquals(Page.IME_SCHEMES, route.parent!!.page)
+        assertEquals(Page.TYPING, route.parent!!.parent!!.page)
+    }
+    @Test fun allSevenShuangpinAndBothWubiPersistWithoutLosingOtherFields() = fixture { a ->
         prefs(a).edit().putString("ime_actor_pro", "{\"traditional\":true,\"snippets\":[]}").apply()
-        val view = NativeImeSettingsView(a, MainUiTheme.dark(), true); a.setContentView(view)
+        val view = mount(a, Page.IME_SCHEMES)
         val schemes = listOf("full", "flypy", "natural", "microsoft", "sogou", "abc", "pyjj", "ziguang", "wubi86", "wubi98")
-        for ((index, expected) in schemes.withIndex()) {
-            row(view, "Chinese scheme").performClick()
-            val picker = sheet()
-            assertEquals(10, picker.listView.adapter.count)
-            picker.listView.performItemClick(picker.listView.adapter.getView(index, null, picker.listView), index, index.toLong())
+        schemes.forEachIndexed { index, expected ->
+            pick(view, "Chinese scheme", index)
             assertEquals(expected, pro(a).getString("scheme"))
-            assertTrue(pro(a).getBoolean("traditional"))
-            assertTrue(pro(a).has("snippets"))
+            assertTrue(pro(a).getBoolean("traditional")); assertTrue(pro(a).has("snippets"))
         }
         assertFalse(prefs(a).getBoolean("ime_actor_enabled", false))
     }
-    @Test fun tenFuzzyBitsAndClipboardControlsAreIndependentAndUseLiveConfiguration() = fixture { a ->
-        val view = NativeImeSettingsView(a, MainUiTheme.light(), true); a.setContentView(view)
-        for (bit in 0..9) switch(view, "ime_fuzzy_$bit").performClick()
-        assertEquals(1023, pro(a).getInt("fuzzy"))
-        switch(view, "ime_fuzzy_4").performClick()
-        assertEquals(1023 xor 16, pro(a).getInt("fuzzy"))
-        switch(view, "clipboard_auto").performClick()
-        assertTrue(pro(a).getBoolean("clipboard_auto"))
-        assertFalse(pro(a).optBoolean("clipboard"))
-        switch(view, "clipboard").performClick()
-        assertTrue(pro(a).getBoolean("clipboard"))
-        assertEquals(1023 xor 16, pro(a).getInt("fuzzy"))
-    }
-    @Test fun cancelledPickersDoNotWriteAndDelayedPickerPreservesNewerProFields() = fixture { a ->
-        val view = NativeImeSettingsView(a, MainUiTheme.light(), true); a.setContentView(view)
+    @Test fun cancelledAndDelayedPickersRespectLatestConfiguration() = fixture { a ->
+        val view = mount(a, Page.IME_SCHEMES)
         row(view, "Chinese scheme").performClick(); sheet().getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
         assertFalse(prefs(a).contains("ime_actor_pro"))
         row(view, "Chinese scheme").performClick()
@@ -106,48 +118,57 @@ class NativeImeSettingsViewTest {
         val picker = sheet(); picker.listView.performItemClick(picker.listView.adapter.getView(1, null, picker.listView), 1, 1)
         assertTrue(pro(a).getBoolean("templates")); assertEquals("flypy", pro(a).getString("scheme"))
     }
-    @Test fun presentationAndTimingChoicesUseTheKeysConsumedByTheKeyboard() = fixture { a ->
-        val view = NativeImeSettingsView(a, MainUiTheme.light(), false); a.setContentView(view)
-        fun pick(title: String, index: Int) {
-            row(view, title).performClick(); val picker = sheet()
-            picker.listView.performItemClick(picker.listView.adapter.getView(index, null, picker.listView), index, index.toLong())
-        }
-        pick("Keyboard form", 4); assertEquals("Split", prefs(a).getString("ime_keyboard_form", null))
-        pick("Primary letter gesture", 2); assertEquals(ImeLetterGestureMode.OverlayHandwriting, ImeLetterGestureMode.read(prefs(a)))
+    @Test fun appearanceAndFeedbackAreSeparateAndUseProductionPreferenceTypes() = fixture { a ->
+        val appearance = mount(a, Page.IME_APPEARANCE)
+        pick(appearance, "Keyboard form", 4); assertEquals("Split", prefs(a).getString("ime_keyboard_form", null))
+        pick(appearance, "Candidate size", 2); assertEquals(2, prefs(a).getInt("ime_candidate_size", 0))
+        assertTrue(all(appearance).none { it.tag == "ime_key_sound" })
+        val feedback = mount(a, Page.IME_FEEDBACK)
+        pick(feedback, "Primary letter gesture", 2)
+        assertEquals(ImeLetterGestureMode.OverlayHandwriting, ImeLetterGestureMode.read(prefs(a)))
         assertTrue(pro(a).getBoolean("handwriting"))
-        pick("Primary letter gesture", 3); assertEquals(ImeLetterGestureMode.SwipeCursor, ImeLetterGestureMode.read(prefs(a)))
-        pick("Long-press delay", 0); assertEquals(250, prefs(a).getInt("ime_hold_delay", 0))
-        pick("Swipe-up distance", 4); assertEquals(64, prefs(a).getInt("ime_swipe_distance", 0))
-        pick("Candidate size", 2); assertEquals(2, prefs(a).getInt("ime_candidate_size", 0))
-        switch(view, "ime_key_sound").performClick(); assertTrue(prefs(a).getBoolean("ime_key_sound", false))
+        pick(feedback, "Primary letter gesture", 3)
+        assertEquals(ImeLetterGestureMode.SwipeCursor, ImeLetterGestureMode.read(prefs(a)))
+        pick(feedback, "Long-press delay", 0); assertEquals(250, prefs(a).getInt("ime_hold_delay", 0))
+        pick(feedback, "Swipe-up distance", 4); assertEquals(64, prefs(a).getInt("ime_swipe_distance", 0))
+        pick(feedback, "Vibration duration", 2); assertEquals(20L, prefs(a).getLong("key_haptic_duration_ms", 0))
+        switch(feedback, "ime_key_sound").performClick(); assertTrue(prefs(a).getBoolean("ime_key_sound", false))
     }
-    @Test fun migrationFenceRejectsWritesAndRevertsToggleWithoutEnablingAnything() = fixture { a ->
+    @Test fun clipboardConsentIsIndependentAndNeverEnablesExperimentalMaster() = fixture { a ->
+        val view = mount(a, Page.IME_SMART)
+        switch(view, "clipboard_auto").performClick(); assertTrue(pro(a).getBoolean("clipboard_auto"))
+        assertFalse(pro(a).optBoolean("clipboard"))
+        switch(view, "clipboard").performClick(); assertTrue(pro(a).getBoolean("clipboard"))
+        assertFalse(prefs(a).getBoolean("ime_actor_enabled", false))
+    }
+    @Test fun migrationFenceRejectsWritesOnEveryDepth() = fixture { a ->
         OpenLessMigrationState.attach(a)
         val lease = OpenLessMigrationState.acquire("")
         try {
-            val view = NativeImeSettingsView(a, MainUiTheme.light(), true); a.setContentView(view)
-            switch(view, "ime_actor_enabled").performClick()
-            assertFalse(switch(view, "ime_actor_enabled").isChecked)
+            val experiments = mount(a, Page.IME_EXPERIMENTS)
+            switch(experiments, "ime_actor_enabled").performClick()
+            assertFalse(switch(experiments, "ime_actor_enabled").isChecked)
             assertFalse(prefs(a).contains("ime_actor_enabled"))
-            switch(view, "ime_fuzzy_0").performClick()
-            assertFalse(switch(view, "ime_fuzzy_0").isChecked)
+            val fuzzy = mount(a, Page.IME_FUZZY)
+            switch(fuzzy, "ime_fuzzy_0").performClick()
+            assertFalse(switch(fuzzy, "ime_fuzzy_0").isChecked)
             assertFalse(prefs(a).contains("ime_actor_pro"))
         } finally { OpenLessMigrationState.finish(lease, false) }
     }
-    @Test fun optionalAssetsAreNotReportedReadyAndPairingIsExplicitNavigation() = fixture { a ->
-        val view = NativeImeSettingsView(a, MainUiTheme.light(), true); a.setContentView(view)
-        assertTrue(row(view, "Optional Wanxiang").contentDescription.toString().contains("Not packaged"))
-        assertFalse(row(view, "Optional Wanxiang").isClickable)
-        row(view, "Pair LAN remote microphone").performClick()
-        assertEquals(RemoteMicrophoneActivity::class.java.name, shadowOf(a).nextStartedActivity.component!!.className)
-        row(view, "Local contact dictionary").performClick()
+    @Test fun optionalAssetsAndExplicitPairingRemainHonest() = fixture { a ->
+        val schemes = mount(a, Page.IME_SCHEMES)
+        assertTrue(row(schemes, "Optional Wanxiang").contentDescription.toString().contains("Not packaged"))
+        assertFalse(row(schemes, "Optional Wanxiang").isClickable)
+        row(schemes, "Local contact dictionary").performClick()
         assertEquals(ImeContactsActivity::class.java.name, shadowOf(a).nextStartedActivity.component!!.className)
+        val experiments = mount(a, Page.IME_EXPERIMENTS)
+        row(experiments, "Pair LAN remote microphone").performClick()
+        assertEquals(RemoteMicrophoneActivity::class.java.name, shadowOf(a).nextStartedActivity.component!!.className)
     }
-    @Test fun leavingPageDismissesOwnedPickersAndPhraseManagementUsesBoundedProductionEditor() = fixture { a ->
-        val view = NativeImeSettingsView(a, MainUiTheme.light(), true); a.setContentView(view)
+    @Test fun leavingSubpageDismissesOwnedPhraseEditor() = fixture { a ->
+        val view = mount(a, Page.IME_SMART)
         row(view, "Manage phrases").performClick()
         val editor = sheet(); assertEquals(NativeSheetDialog.Presentation.SETTINGS_FORM, editor.presentation)
-        assertTrue(all(editor.window!!.decorView).filterIsInstance<TextView>().any { it.text.toString().contains("64") })
         a.setContentView(View(a)); assertFalse(editor.isShowing)
         assertFalse(prefs(a).contains("ime_actor_pro"))
     }

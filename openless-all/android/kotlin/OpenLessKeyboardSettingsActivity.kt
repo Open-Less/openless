@@ -47,6 +47,16 @@ class OpenLessKeyboardSettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Standalone native host supplies the shared L2/L3 surface. Legacy/Tauri hosts
+        // retain their settings and backup implementation; maintenance remains explicit.
+        if (!intent.getBooleanExtra("legacy_keyboard_maintenance", false)) {
+            val nativePage = runCatching { Class.forName("com.openless.app.NativeKeyboardSettingsActivity") }.getOrNull()
+            if (nativePage != null) {
+                startActivity(android.content.Intent(this, nativePage))
+                finish()
+                return
+            }
+        }
         val exportKeys = savedInstanceState?.getStringArrayList(STATE_EXPORT_SECTIONS).orEmpty()
         pendingExport = KeyboardDataFile.Section.entries.filter { it.key in exportKeys }.toSet()
         WindowCompat.setDecorFitsSystemWindows(window, false)

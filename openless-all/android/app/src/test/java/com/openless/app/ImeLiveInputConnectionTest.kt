@@ -189,7 +189,7 @@ class ImeLiveInputConnectionTest {
             context.setContentView(panel);var selected=0
             panel.setExperimentalT9(true,listOf(ImeTypingPanel.Candidate("ni",{selected++})))
             fun texts(view:android.view.View):List<android.widget.TextView> = if(view is android.view.ViewGroup)(0 until view.childCount).flatMap{texts(view.getChildAt(it))}else if(view is android.widget.TextView)listOf(view)else emptyList()
-            texts(panel).first{it.text=="6 mno"}.performClick();assertEquals(ImeKeyAction.Text("6"),actions.single())
+            panel.findViewWithTag<android.view.View>("ime-key-t9-6 mno").performClick();assertEquals(ImeKeyAction.Text("6"),actions.single())
             val ni=texts(panel).first{it.text=="ni"};ni.performClick();assertEquals(1,selected)
             panel.setExperimentalT9(true,emptyList());ni.performClick();assertEquals(1,selected)
             panel.clearExperiment();prefs.edit().clear().commit()
