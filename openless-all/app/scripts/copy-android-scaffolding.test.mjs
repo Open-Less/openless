@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -133,8 +134,32 @@ try {
     assert.equal(result.status, 0, result.stderr);
     return readFileSync(manifestPath, 'utf8');
   };
+  const gradlePath = join(app, 'build.gradle.kts');
+  const originalGradle = readFileSync(gradlePath, 'utf8');
   assert.equal(run(['--dry-run']), original);
+  assert.equal(readFileSync(gradlePath, 'utf8'), originalGradle);
   const first = run();
+  const firstGradle = readFileSync(gradlePath, 'utf8');
+  for (const dependency of [
+    'com.google.android.gms:play-services-auth-api-phone:18.2.0',
+    'com.google.android.gms:play-services-code-scanner:16.1.0',
+  ]) {
+    assert.ok(firstGradle.includes(`implementation("${dependency}")`));
+  }
+  // Fresh CI scaffolding must contain every checked-in source, not just files
+  // that happened to exist in a developer's previously generated project.
+  for (const [sourceSet, destination] of [
+    ['', 'main'], ['test', 'test'], ['androidTest', 'androidTest'],
+  ]) {
+    const source = join(fixture, '../android/kotlin', sourceSet);
+    for (const file of readdirSync(source).filter((name) => name.endsWith('.kt'))) {
+      assert.equal(
+        readFileSync(join(app, `src/${destination}/java/com/openless/app`, file), 'utf8'),
+        readFileSync(join(source, file), 'utf8'),
+        `${sourceSet || 'main'}/${file} must reach the generated Android project`,
+      );
+    }
+  }
   assert.match(first, /android:name="com\.openless\.app\.OpenLessKeyboardSettingsActivity"/);
   assert.match(first, /android:name="com\.openless\.app\.OpenLessRuntimeService"/);
   assert.equal(
@@ -173,6 +198,7 @@ try {
   }
   assert.match(first, /android:usesCleartextTraffic="true"/);
   assert.equal(run(), first, 'repeated scaffolding copies must preserve the debug manifest');
+  assert.equal(readFileSync(gradlePath, 'utf8'), firstGradle, 'dependency injection must be idempotent');
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

@@ -328,6 +328,9 @@ jobs:
     if: needs.plan.outputs.harmony == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      # Generated IME assets must remain outside the Git checkout.
+      OPENLESS_CACHE_ROOT: ${{ runner.temp }}/openless-harmony-cache
     steps:
       - uses: actions/checkout@v6
         with:
@@ -348,15 +351,15 @@ jobs:
           targets: aarch64-unknown-linux-ohos
           cache-key: harmony-host
           profile: release
-          workspaces: openless-all/app -> target/harmony-cache/harmony/rust-target
+          workspaces: openless-all/app -> ${{ runner.temp }}/openless-harmony-cache/harmony/rust-target
 
       - name: Restore HarmonyOS Rime native build cache
         id: harmony_rime_cache
         uses: actions/cache/restore@v5
         with:
           path: |
-            openless-all/app/target/harmony-cache/mobile-rime/harmony/install
-            openless-all/app/target/harmony-cache/mobile-rime/data
+            ${{ runner.temp }}/openless-harmony-cache/mobile-rime/harmony/install
+            ${{ runner.temp }}/openless-harmony-cache/mobile-rime/data
           key: harmony-rime-v1-${{ hashFiles('openless-all/app/scripts/build-mobile-rime.py', 'openless-all/app/scripts/ime-assets.py', 'openless-all/app/crates/openless-core/src/ime_host_bridge/data/**', 'openless-all/app/mobile-ime/**') }}
 
       - name: Run HarmonyOS IPC audit, ArkTS contracts & unsigned HAP verification
@@ -373,8 +376,8 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: |
-            openless-all/app/target/harmony-cache/mobile-rime/harmony/install
-            openless-all/app/target/harmony-cache/mobile-rime/data
+            ${{ runner.temp }}/openless-harmony-cache/mobile-rime/harmony/install
+            ${{ runner.temp }}/openless-harmony-cache/mobile-rime/data
           key: ${{ steps.harmony_rime_cache.outputs.cache-primary-key }}
 
   linux:
