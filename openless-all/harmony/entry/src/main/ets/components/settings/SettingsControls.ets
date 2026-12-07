@@ -1,6 +1,7 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { Leading, Palette, Radius, Size, Space, Type } from '../../common/Theme';
-import { activateOnKey, RowItem, SheetTitle } from '../Kit';
+import { activateOnKey, RowItem } from '../Kit';
+import { SettingsSheetHeader } from './SettingsOverlays';
 import { symbolOf } from '../Icons';
 
 /** Compact value row; choices live in a native sheet, never an overflowing segment strip. */
@@ -12,8 +13,31 @@ export struct SettingsChoiceRow {
   @Prop items: string[] = [];
   @Prop selected: number = 0;
   @Prop showDivider: boolean = true;
-  @State private open: boolean = false;
+  @State @Watch('onOpenChange') private open: boolean = false;
+  @StorageLink('overlayOpen') overlayFlag: boolean = false;
+  @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
   onSelect: (index: number) => void = (index: number) => {};
+
+  private onOpenChange(): void {
+    this.overlayFlag = this.open;
+  }
+
+  private choose(index: number): void {
+    if (!this.open || index < 0 || index >= this.items.length) return;
+    this.open = false;
+    if (index !== this.selected) this.onSelect(index);
+  }
+
+  private onOverlayBack(): void {
+    if (this.open) this.open = false;
+  }
+
+  aboutToDisappear(): void {
+    if (this.open) {
+      this.open = false;
+      this.overlayFlag = false;
+    }
+  }
 
   build() {
     Column() {
@@ -27,7 +51,9 @@ export struct SettingsChoiceRow {
       preferType: this.bp === 'lg' || this.bp === 'xl' ? SheetType.CENTER : SheetType.BOTTOM,
       width: this.bp === 'lg' || this.bp === 'xl' ? 480 : '100%',
       height: SheetSize.FIT_CONTENT,
-      radius: LengthMetrics.vp(Radius.settingsSheet), dragBar: true, showClose: true,
+      radius: LengthMetrics.vp(Radius.settingsSheet), dragBar: false, showClose: false,
+      backgroundColor: Palette.bgElevated(), maskColor: Palette.scrim(),
+      onWillDismiss: () => { this.open = false; },
       onDisappear: () => { this.open = false; }
     })
   }
@@ -35,21 +61,22 @@ export struct SettingsChoiceRow {
   @Builder
   choices() {
     Column({ space: Space.sm }) {
-      SheetTitle({ title: this.title, hint: this.hint })
+      SettingsSheetHeader({ title: this.title, onClose: () => { this.open = false; } })
+      if (this.hint.length > 0) {
+        Text(this.hint).fontSize(Type.caption).fontColor(Palette.text2()).width('100%')
+          .padding({ left: 12, right: 12, bottom: 8 })
+      }
       Scroll() {
         Column() {
           ForEach(this.items, (item: string, index: number) => {
             SettingsNavRow({ title: item, selected: index === this.selected,
               showDivider: index < this.items.length - 1,
-              onTap: () => {
-                this.open = false;
-                if (index !== this.selected) this.onSelect(index);
-              } })
+              onTap: () => this.choose(index) })
           }, (item: string, index: number) => index.toString() + '-' + item)
         }
         .width('100%')
       }
-      .width('100%').constraintSize({ maxHeight: 400 }).scrollBar(BarState.Auto)
+      .width('100%').constraintSize({ maxHeight: 400 }).scrollBar(BarState.Off)
     }
     .width('100%').padding({ left: 16, right: 16, top: 8, bottom: 24 })
   }
@@ -82,8 +109,8 @@ export struct SettingsNavRow {
       }
       .width('100%').constraintSize({ minHeight: 52 })
       .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-      .backgroundColor(this.selected ? Palette.accentSoft() : Color.Transparent)
-      .borderRadius(Radius.control).hoverEffect(HoverEffect.Highlight)
+      .backgroundColor(Color.Transparent)
+      .borderRadius(Radius.control).hoverEffect(HoverEffect.None)
       .stateStyles({ pressed: { .opacity(0.65) }, normal: { .opacity(1) } })
       .focusable(true).accessibilityText(this.title).accessibilitySelected(this.selected)
       .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onTap()))

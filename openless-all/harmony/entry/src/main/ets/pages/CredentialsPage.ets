@@ -1,4 +1,5 @@
 import { LengthMetrics } from '@kit.ArkUI';
+import { AppearanceSegment } from '../components/settings/AppearanceSegment';
 import { SettingsActionSheet, SettingsSheetHeader } from '../components/settings/SettingsOverlays';
 import { Labels } from '../common/Labels';
 import { SettingsSection } from '../components/settings/SettingsSection';
@@ -59,6 +60,7 @@ struct CredentialInput {
 
 @Component
 export struct CredentialsPage {
+  @StorageLink('route') route: string = 'credentials';
   @StorageLink('bp') bp: string = 'md';
   @State private prefs: UserPreferences = {};
   @State private status: CredentialStatus = {};
@@ -648,7 +650,8 @@ export struct CredentialsPage {
   build() {
     Stack({ alignContent: Alignment.Center }) {
       Column() {
-        PageScaffold({ title: '模型与供应商', subtitle: '密钥保存在系统密钥库', actionLabel: '刷新',
+        PageScaffold({ title: '模型与供应商', showHeader: this.route !== 'settings-advanced',
+          subtitle: '密钥保存在系统密钥库', actionLabel: '刷新',
           actionSymbol: 'refresh', onAction: () => {
             if (!this.pageBusy && !this.loading && !this.editorOpen) this.reload();
           } }) {
@@ -675,7 +678,7 @@ export struct CredentialsPage {
     .bindSheet($$this.editorOpen, this.editorCard, {
       preferType: Layout.isWide(this.bp) ? SheetType.CENTER : SheetType.BOTTOM,
       width: Layout.isWide(this.bp) ? 560 : '100%', height: '90%',
-      radius: LengthMetrics.vp(Radius.settingsSheet), dragBar: true, showClose: false,
+      radius: LengthMetrics.vp(Radius.settingsSheet), dragBar: false, showClose: false,
       enableOutsideInteractive: false,
       onWillDismiss: () => this.closeEditor()
     })
@@ -684,22 +687,33 @@ export struct CredentialsPage {
 
   @Builder
   statusCard() {
-    SettingsSection({ title: '处理方式' }) {
-      Column({ space: Space.sm }) {
-        SectionTitle({ title: '听写管线', hint: this.status.pipelineMode === 'deepseek'
-          ? '当前为 DeepSeek 管线，请先选择两段式或全模态以切换。'
-          : '两段式先转写再按需润色；全模态由一个模型处理音频。' })
-        Segmented({ items: ['两段式', '全模态'], selected: this.isMultimodal() ? 1 :
+    SettingsSection({ title: '处理管线' }) {
+      Column({ space: 14 }) {
+        if (this.status.pipelineMode === 'deepseek') {
+          Text('当前为 DeepSeek 管线，请先选择传统模式或多模态模型以切换。')
+            .fontSize(Type.caption).fontColor(Palette.text2())
+        }
+        AppearanceSegment({ items: ['传统模式', '多模态模型'], selected: this.isMultimodal() ? 1 :
           (this.status.pipelineMode === 'traditional' ? 0 : -1), onSelect: (index: number) => this.switchPipeline(index === 1) })
           .enabled(!this.pageBusy && !this.loading)
           .id('credentials-pipeline-mode')
         if (this.status.pipelineMode === 'traditional') {
-          SettingSwitch({ label: '自动润色', hint: '关闭时默认输出转写原文；开启后使用轻度润色。',
+          SettingSwitch({ label: '自动润色', hint: '语音转写后自动优化表达',
             checked: this.autoPolish(), showDivider: false, onToggle: (value: boolean) => this.toggleAutoPolish(value) })
             .enabled(!this.pageBusy && !this.loading)
         }
       }
       .width('100%').padding(16)
+    }
+    if (this.isMultimodal()) {
+      SettingsSection({ title: '多模态音频直出' }) {
+        Column({ space: 6 }) {
+          Text('端到端音频理解与润色').fontSize(Type.label).fontWeight(600).fontColor(Palette.text1())
+            .width('100%')
+          Text('音频直接输入下方多模态模型完成转写与风格润色，无需独立语音识别阶段。')
+            .fontSize(Type.caption).fontColor(Palette.text2()).width('100%')
+        }.padding(16).width('100%')
+      }
     }
   }
 

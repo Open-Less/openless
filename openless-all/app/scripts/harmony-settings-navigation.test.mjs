@@ -57,7 +57,7 @@ test('Settings registry owns all prototype L2 routes, and each functional group 
   assert.deepEqual(entries.map((entry) => entry.id), [
     'settings-account', 'settings-models', 'settings-keyboard', 'settings-typing',
     'settings-general', 'settings-desktop', 'settings-help', 'settings-about',
-    'settings-privacy', 'settings-license', 'settings-advanced', 'settings-audio',
+    'settings-privacy', 'settings-license', 'settings-advanced', 'settings-diagnostics', 'settings-audio',
   ]);
   assert.deepEqual(Array.from(page.visibleIds()), [], 'L1 must not render flat setting controls');
   const allGroups = [];
@@ -84,7 +84,7 @@ test('root search matches visible titles and row keywords, L2 search stays in th
   for (const [query, route] of [
     ['界面语言与外观', 'settings-general'], ['麦克风电平', 'settings-models'],
     ['翻译输出语言', 'settings-typing'], ['GitHub', 'settings-account'],
-    ['快捷键', 'settings-desktop'], ['导出诊断日志', 'settings-advanced'],
+    ['快捷键', 'settings-desktop'], ['导出诊断日志', 'settings-help'],
   ]) {
     page.query = query;
     assert.ok(page.navEntries().some((entry) => entry.id === route), query);
@@ -96,7 +96,7 @@ test('root search matches visible titles and row keywords, L2 search stays in th
   page.query = '版本';
   assert.equal(page.rootVersionVisible(), false, 'HTML hides the version footer for every nonempty search');
   assert.equal(page.nothingMatched(), false);
-  go('settings-advanced');
+  go('settings-diagnostics');
   assert.equal(page.rootVersionVisible(), false, 'footer visibility depends on the root query, not the L2 route');
   assert.deepEqual(Array.from(page.visibleIds()), ['diagnostics'], 'root query never filters a pushed page');
   page.detailQuery = '诊断';

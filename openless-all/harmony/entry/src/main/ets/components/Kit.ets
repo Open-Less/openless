@@ -733,12 +733,23 @@ export struct SettingSwitch {
   @StorageLink('accentIndex') accentIndex: number = 0;
   @Prop label: string;
   @Prop hint: string = '';
-  @Prop checked: boolean = false;
+  @Prop @Watch('onChecked') checked: boolean = false;
+  @State private thumbX: number = 0;
   /** Password/consent flows must not visually turn on before Core confirms. */
   @Prop requestOnly: boolean = false;
   @Prop showDivider: boolean = true;
   onToggle: (value: boolean) => void = (value: boolean) => {
   };
+
+  aboutToAppear(): void {
+    this.thumbX = this.checked ? 20 : 0;
+  }
+
+  private onChecked(): void {
+    this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseOut }, () => {
+      this.thumbX = this.checked ? 20 : 0;
+    });
+  }
 
   build() {
     Column() {
@@ -758,11 +769,23 @@ export struct SettingSwitch {
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
 
-        Toggle({ type: ToggleType.Switch, isOn: this.checked })
-          .selectedColor(Palette.accent())
+        // HTML .nav2-switch: 51 × 31 track, 27 thumb, 20 travel.
+        // Controlled by the committed prop; pressing never toggles optimistically.
+        Button({ type: ButtonType.Normal }) {
+          Stack({ alignContent: Alignment.Start }) {
+            Circle().width(27).height(27).fill(Color.White)
+              .shadow({ radius: 5, offsetY: 2, color: $r('app.color.c_settings_switch_thumb_shadow') })
+              .translate({ x: this.thumbX })
+          }.width(51).height(31).padding(2).borderRadius(999)
+            .backgroundColor(this.checked ? (this.requestOnly ? Palette.success() : $r('app.color.c_settings_switch_on')) : $r('app.color.c_settings_switch_off'))
+        }
+          .width(51).height(44).padding(0).backgroundColor(Color.Transparent)
+          .stateEffect(false).hoverEffect(HoverEffect.None)
+          .accessibilityText(this.label).accessibilityRole(AccessibilityRoleType.SWITCH)
+          .accessibilityChecked(this.checked)
           .hitTestBehavior(this.requestOnly ? HitTestMode.None : HitTestMode.Default)
           .focusable(!this.requestOnly)
-          .onChange((value: boolean) => { if (!this.requestOnly) this.onToggle(value); })
+          .onClick(() => { if (!this.requestOnly) this.onToggle(!this.checked); })
       }
       .width('100%')
       .padding({ left: Space.md, right: Space.md, top: Space.sm, bottom: Space.sm })

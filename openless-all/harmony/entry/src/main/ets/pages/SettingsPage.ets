@@ -1,4 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
+import { CredentialsPage } from './CredentialsPage';
+import { symbolOf } from '../components/Icons';
 import { EncryptedSync, EncryptedStatus, SyncPreview, SyncConflict, SyncChoice, SYNC_CONSENT } from '../data/EncryptedSync';
 import { LoginSession, LoginSnapshot } from '../data/LoginSession';
 import { SettingsActionSheet, SettingsSheetHeader } from '../components/settings/SettingsOverlays';
@@ -87,7 +89,7 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
     keywords: '打字 翻译输出语言 词库学习 自动学习 纠错 typing translation vocabulary' },
   { id: 'audio', title: '语音增强', symbol: 'mic',
     keywords: '语音增强 音频处理 提示音 静音 audio enhancement mute cue' },
-  { id: 'guide', title: '帮助中心', symbol: 'help', keywords: '帮助 文档 授权 输入法 模型 help guide' },
+  { id: 'guide', title: '帮助中心', symbol: 'help', keywords: '帮助 文档 授权 输入法 模型 诊断 平台 导出诊断日志 help guide diagnostics log' },
   { id: 'licenses', title: '开源许可', symbol: 'list', keywords: '开源 许可 协议 署名 license' },
   {
     id: 'shortcuts', title: '快捷键配置', symbol: 'square_grid_2x2',
@@ -1148,7 +1150,11 @@ export struct SettingsPage {
             .visibility(this.isRoot() ? Visibility.Visible : Visibility.None)
 
             Column({ space: Space.sm }) {
-              this.detailBody()
+              if (this.route === 'settings-advanced') {
+                CredentialsPage()
+              } else {
+                this.detailBody()
+              }
             }
             .width('100%').layoutWeight(1)
             .visibility(this.isRoot() ? Visibility.None : Visibility.Visible)
@@ -1212,7 +1218,7 @@ export struct SettingsPage {
         }
         ForEach(['输入与语音', '通用', '帮助与关于'], (section: string) => {
           if (this.sectionEntries(section).length > 0) {
-            SettingsSection({ title: section === '账户' ? '' : section, radius: section === '账户' ? 24 : 16 }) {
+            SettingsSection({ title: section === '账户' ? '' : section }) {
               ForEach(this.sectionEntries(section), (entry: SettingsDestination, index: number) => {
                 SettingsEntryRow({
                   symbol: entry.symbol, color: entry.color, icon: this.entryIcon(entry.id),
@@ -1542,6 +1548,10 @@ export struct SettingsPage {
 
   @Builder
   guideGroup() {
+    // renderHelpScreen: three independent cards, never a system dialog/list substitute.
+    this.helpCard('square_grid_2x2', '开启键盘', '在系统设置中启用 OpenLess 输入法。布局与反馈可在键盘工具栏调整。')
+    this.helpCard('sparkles', '风格与翻译', '在风格页切换润色或目标语言。')
+    this.helpCard('list', '历史与词典', '自动保留转写记录与常用词条。')
     SettingsSection({ title: '快速开始' }) {
       RowItem({ title: '1. 开启输入法', subtitle: '在系统设置的语言和输入法中启用 OpenLess；键盘布局与反馈在输入法工具栏内调整。' })
       RowItem({ title: '2. 配置语音与模型', subtitle: '选择识别、润色或全模态渠道，保存并测试连接后设为当前使用。',
@@ -1554,23 +1564,50 @@ export struct SettingsPage {
     SettingsSection({ title: '文档与反馈' }) {
       RowItem({ title: '使用文档', value: 'openless.top', showChevron: true,
         onTap: () => { Api.openExternalUrl('https://openless.top/zh/docs/').catch(() => notify('无法打开浏览器')); } })
-      RowItem({ title: '问题反馈', value: 'GitHub', showChevron: true, showDivider: false,
+      RowItem({ title: '问题反馈', value: 'GitHub', showChevron: true,
         onTap: () => { Api.openExternalUrl('https://github.com/Open-Less/openless/issues').catch(() => notify('无法打开浏览器')); } })
+      RowItem({ title: '诊断与平台信息', showChevron: true, showDivider: false,
+        onTap: () => Nav.go('settings-diagnostics') })
+    }
+  }
+
+  @Builder
+  helpCard(symbol: string, title: string, body: string) {
+    SettingsSection() {
+      Column({ space: 6 }) {
+        Row({ space: 10 }) {
+          Stack() {
+            SymbolGlyph(symbolOf(symbol)).fontSize(Type.label).fontColor([Palette.accent()])
+          }.width(29).height(29).backgroundColor(Palette.accentSoft()).borderRadius(8)
+          Text(title).fontSize(Type.label).fontWeight(600).fontColor(Palette.text1()).layoutWeight(1)
+        }.width('100%')
+        Text(body).fontSize(Type.label).fontColor(Palette.text2()).width('100%')
+      }.width('100%').padding(16)
     }
   }
 
   @Builder
   licensesGroup() {
-    SettingsSection({ title: '开源许可与组件署名', footer: '完整许可证与源代码见项目仓库。' }) {
-      RowItem({ title: 'OpenLess 2.0', value: 'AGPL-3.0-only', subtitle: '原生界面与 Core 源代码' })
-      RowItem({ title: 'Rime 输入法引擎', value: 'BSD-3-Clause' })
-      RowItem({ title: 'Open Runde 字体', value: 'OFL-1.1' })
-      RowItem({ title: 'Rare UI 参考设计', subtitle: 'MIT + Commons Clause + Attribution', showDivider: false })
+    // renderLicenseScreen: plain rows, separate acknowledgements/components.
+    // Only shipped/used dependencies are attributed; the HTML sample is iOS-specific.
+    SettingsSection({ title: '特别鸣谢' }) {
+      RowItem({ title: 'Rare UI 参考设计', subtitle: 'MIT + Commons Clause + Attribution', showChevron: true, showDivider: false,
+        onTap: () => this.openLicenseSource('https://github.com/swamimalode07/rare-ui/blob/main/LICENSE') })
     }
-    SettingsSection() {
-      RowItem({ title: '查看源代码与完整许可', value: 'GitHub', showChevron: true, showDivider: false,
-        onTap: () => { Api.openExternalUrl('https://github.com/Open-Less/openless').catch(() => notify('无法打开浏览器')); } })
+    SettingsSection({ title: '第三方组件' }) {
+      RowItem({ title: 'librime', value: 'BSD-3-Clause', showChevron: true,
+        onTap: () => this.openLicenseSource('https://github.com/rime/librime/blob/master/LICENSE') })
+      RowItem({ title: 'Open Runde', value: 'OFL-1.1', showChevron: true, showDivider: false,
+        onTap: () => this.openLicenseSource('https://github.com/lauridskern/open-runde/blob/main/OFL.txt') })
     }
+    SettingsSection({ title: '源代码', footer: '许可原文在浏览器打开，返回后仍停留在本页。完整依赖与许可请以项目源代码为准。' }) {
+      RowItem({ title: 'OpenLess', value: 'AGPL-3.0-only', showChevron: true, showDivider: false,
+        onTap: () => this.openLicenseSource('https://github.com/Open-Less/openless') })
+    }
+  }
+
+  private openLicenseSource(url: string): void {
+    Api.openExternalUrl(url).catch(() => notify('无法打开浏览器'));
   }
 
   @Builder
@@ -1615,20 +1652,26 @@ export struct SettingsPage {
     SettingsSection() {
       Column({ space: 10 }) {
         Text('浅色背景底布').fontSize(Type.label).fontWeight(500).fontColor(Palette.text1()).width('100%')
-        AppearanceSegment({ items: ['天空渐变', '纯净黑白'], selected: this.canvasStyle === 'plain' ? 1 : 0,
+        AppearanceSegment({ items: ['天蓝渐变', '纯净灰白'], selected: this.canvasStyle === 'plain' ? 1 : 0,
           onSelect: (index: number) => this.saveAppearance(this.accentIndex, index === 1 ? 'plain' : 'sky') })
       }.padding(16).width('100%')
     }
     SettingsSection({ title: '语言' }) {
-      SettingsChoiceRow({ title: '界面语言', items: ['简体中文'], selected: 0, showDivider: false })
+      RowItem({ title: '界面语言', value: '简体中文', showDivider: false })
     }
   }
 
   /** iOS 隐私与数据 + 系统录音: permissions first, then the local data controls. */
   @Builder
   privacyGroup() {
+    // renderPrivacyScreen: the three declarations precede platform data controls.
+    SettingsSection() {
+      RowItem({ symbol: 'mic', title: '仅主动录音时采集' })
+      RowItem({ symbol: 'copy', title: '不主动读取剪贴板' })
+      RowItem({ symbol: 'square_grid_2x2', title: '不上传日常打字内容', showDivider: false })
+    }
     SettingsSection({
-      title: '隐私与数据',
+      title: '本机数据',
       footer: this.busy ? '正在保存…' : '历史与录音只留在本机；清空后不可恢复。'
     }) {
       SettingsChoiceRow({ title: '历史保留期限', items: ['永久保留', '7 天', '30 天', '90 天'],
@@ -1665,8 +1708,14 @@ export struct SettingsPage {
   /** iOS 帮助与关于, including update checks, usage help and open-source attributions. */
   @Builder
   helpGroup() {
+    // renderReleaseNotesScreen: version heading and three feature rows.
+    SettingsSection({ title: this.versionLabel() }) {
+      RowItem({ symbol: 'mic', title: '语音输入与全拼键盘' })
+      RowItem({ symbol: 'sparkles', title: '风格润色与实时翻译' })
+      RowItem({ symbol: 'list', title: '个人词典与加密同步', showDivider: false })
+    }
     SettingsSection({
-      title: '帮助与关于',
+      title: '更新',
       footer: 'OpenLess 2.0 依据 AGPL-3.0-only 开源。'
     }) {
       SettingsChoiceRow({
@@ -1780,7 +1829,7 @@ export struct SettingsPage {
         preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM,
         width: this.isWide() ? 480 : '100%',
         height: this.isWide() ? SheetSize.LARGE : SheetSize.MEDIUM,
-        dragBar: true,
+        dragBar: false,
         radius: LengthMetrics.vp(Radius.settingsSheet),
         showClose: false,
         onDisappear: () => {
@@ -1851,7 +1900,7 @@ export struct SettingsPage {
       .bindSheet($$this.restoreOpen, this.restoreSheet, {
         preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM,
         width: this.isWide() ? 480 : '100%', height: SheetSize.FIT_CONTENT,
-        dragBar: true, showClose: false, radius: LengthMetrics.vp(Radius.settingsSheet),
+        dragBar: false, showClose: false, radius: LengthMetrics.vp(Radius.settingsSheet),
         onWillDismiss: () => { if (!this.syncing) this.restoreOpen = false; },
         onDisappear: () => { this.restoreOpen = false; }
       })
