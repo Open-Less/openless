@@ -1,10 +1,4 @@
-// Aggregation for the overview page's "last 7 days / last 30 days" period metrics.
-//
-// The data source is the activity store (date → {count, chars, durationMs}), **not**
-// listHistory(): history is capped at 200 entries, so a user with hundreds of sessions a
-// day pushes last week out within days; computing from history would draw the days without
-// data as 0 (even though the yearly heatmap lights up). Activity is kept for two years and
-// stores only aggregate numbers.
+// Aggregates 7/30-day period metrics from the activity store (not capped history).
 
 import type { ActivityDay } from './types';
 
@@ -24,14 +18,10 @@ export interface PeriodSeries {
   /** Length always equals days, ascending by date, last one is today. Days without data are filled with 0. */
   buckets: ActivityBucket[];
   total: number;
-  /** Daily average over the period. The denominator is the whole period (including silent
-      days), not "days with records". */
   dailyAverage: number;
 }
 
-/** Local date key. Must be built from local year/month/day, not toISOString() — the latter
- *  slices days by UTC, so a session just after midnight in UTC+8 would land on the previous
- *  day and mismatch the backend's chrono::Local keys. */
+/** Formats a local YYYY-MM-DD date key matching backend chrono::Local. */
 export function localDateKey(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
@@ -48,14 +38,7 @@ function readMetric(day: ActivityDay, metric: ActivityMetric): number {
   }
 }
 
-/**
- * Trims the activity snapshot into a continuous series of the last `days` days ending today.
- *
- * Old data (bare numbers written before the upgrade) lacks chars / durationMs and reads
- * back as 0: showing 0 for those days in the chars/duration metrics is honest — nothing was
- * recorded then, and it must not be fabricated from history, which is capped at 200
- * entries. The count metric is unaffected and works for the full range.
- */
+/** Builds a continuous `days`-length series ending today, filling gaps with 0. */
 export function buildPeriodSeries(
   activity: readonly ActivityDay[],
   days: number,

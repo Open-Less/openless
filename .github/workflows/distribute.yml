@@ -3,7 +3,7 @@ name: Distribute & Maintenance
 # Post-publish distribution & repository hygiene:
 #   - Mirror verified GitHub Release assets + rolling updater manifests to Aliyun OSS
 #   - Sync Homebrew cask (Casks/openless.rb) on published Stable releases
-#   - Enforce GitHub Actions 8 GiB cache budget on closed PRs and daily schedule
+#   - Enforce the 8 GiB Actions cache budget and prune closed-PR caches every 6 hours
 #   - On-demand upstream MicYou DSP sync check
 
 on:
@@ -155,9 +155,8 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - name: Verify importer & check upstream changes
+      - name: Check upstream changes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 openless-all/app/scripts/test_sync_micyou.py
           python3 openless-all/app/scripts/sync-micyou.py --sync

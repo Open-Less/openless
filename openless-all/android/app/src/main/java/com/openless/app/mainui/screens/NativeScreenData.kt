@@ -4,7 +4,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
 
-/** Immutable screen DTOs decoded by NativeRuntime workers, never View construction. */
 data class NativeMainCapabilities(val commands: Set<String>, val voice: Boolean, val overlay: Boolean,
                                   val readyForDistribution: Boolean)
 data class NativeHistoryRecord(val id: String, val createdAt: String, val raw: String, val finalText: String,
@@ -267,8 +266,6 @@ object NativeScreenData {
         return when(action){
             NativeChannelAction.PREFER->{
                 check(channel.enabled){"Enable a channel before selecting it"}
-                // Core reorders this known ID first and appends ALL other current
-                // IDs. Never replace the list from a bounded/stale screen preview.
                 NativeChannelCommand("reorder_channels",JSONObject().put("kind",kind).put("ids",JSONArray().put(channel.id)))
             }
             NativeChannelAction.TOGGLE_ENABLED->NativeChannelCommand("set_channel_enabled",args.put("enabled",!channel.enabled))

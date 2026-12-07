@@ -565,9 +565,6 @@ mod tests {
         std::fs::write(&target, "123456").unwrap();
         match symlink_file(&target, &path) {
             Ok(()) => {}
-            // Creating Windows symlinks requires SeCreateSymbolicLinkPrivilege unless
-            // Developer Mode is enabled. Keep the security assertion, but do not turn
-            // a missing test-environment privilege into a product-test failure.
             Err(error) if error.raw_os_error() == Some(1314) => {
                 eprintln!("skipping Windows symlink test: symbolic-link privilege is unavailable");
                 return;

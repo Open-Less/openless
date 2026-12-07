@@ -117,7 +117,6 @@ impl OpenLessBackend {
         })
     }
 
-    /// Only ASR/Omni transcription uses this context; no editor, chat, or model history is input.
     pub async fn start_ask_voice(
         &self,
         reservation: &Reservation,
@@ -132,6 +131,8 @@ impl OpenLessBackend {
             &options,
             DictationContextPurpose::AuxiliaryVoice,
             &NoopHostContextAdapter,
+            self.deps.text_inserter.as_ref(),
+            None,
         );
         let mut context = tokio::select! {
             biased;

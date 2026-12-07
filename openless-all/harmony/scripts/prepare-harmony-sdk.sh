@@ -1,39 +1,7 @@
 #!/usr/bin/env bash
-#
-# Prepare a local HarmonyOS SDK.
-#
-#   ../harmony/scripts/prepare-harmony-sdk.sh
-#
-# Why this exists: `hvigor` refuses the public OpenHarmony SDK. The two trees are
-# not interchangeable - verified against `@ohos/hos-sdkmanager-common` (the loader
-# hvigor 6 uses for `runtimeOS: HarmonyOS`):
-#
-#   * component metadata is `sdk-pkg.json` with the payload under a `data` key
-#     (the OpenHarmony SDK ships `oh-uni-package.json` with the payload inline);
-#   * component directories are named `<path>-<os version build>`, e.g.
-#     `ets-HarmonyOS-NEXT2` (`HOS_CONFIG.sdkSufNameMapper`), and each component
-#     carries `hosSdkVersion`/`stage` that map to an API level through
-#     `HOS_CONFIG.osVersionMapper`;
-#   * `HosLocalComponentLoader` accepts a component only when its location matches
-#     `<sdkRoot>/<generated name>` (or sits in a directory called `default`).
-#
-# So the SDK has to be produced by DevEco / the HarmonyOS SDK Manager, which is
-# account-gated. This script downloads a verified toolchain archive with a
-# pinned SHA-256 and skips download when already present locally.
-#
-# A public mirror of the official command-line tools is the default source.
-# Override the URL/checksum when a newer tools release is needed; the checksum
-# is what makes the download trustworthy either way.
-#
-# Environment:
-#   HARMONY_SDK_URL     https URL of the tools archive (default below)
-#   HARMONY_SDK_SHA256  expected SHA-256 (default below)
-#   OPENLESS_HARMONY_TOOLCHAIN  install root (default: $HOME/.local/share/harmony/current)
-#   HARMONY_HVIGOR_VERSION      @ohos/hvigor version to install (default: 6.26.8)
-#   HARMONY_NPM_REGISTRY        Huawei npm registry (default: https://repo.harmonyos.com/npm/)
+# Download and verify a local HarmonyOS SDK into $OPENLESS_HARMONY_TOOLCHAIN.
 set -euo pipefail
 
-# commandline-tools-linux-x64-6.0.1.251.zip, 2,108,510,902 bytes.
 DEFAULT_URL=https://huggingface.co/csukuangfj/harmonyos-commandline-tools/resolve/main/commandline-tools-linux-x64-6.0.1.251.zip
 DEFAULT_SHA256=e971348eabe959b41b1d07fae037b3cc53ab2c0a8306f0895357dd45f98ad421
 url=${HARMONY_SDK_URL:-$DEFAULT_URL}
@@ -48,8 +16,6 @@ die() {
   exit 1
 }
 
-# Fail with the loader's own rule instead of letting hvigor report
-# "Cannot find the corresponding SDK version under the specified SDK path".
 validate_sdk_tree() {
   local dir=$1
   [ -d "$dir" ] || die "SDK root $dir does not exist"
@@ -61,8 +27,6 @@ validate_sdk_tree() {
   if ! xargs -r grep -l '"apiVersion"' <<< "$packages" > /dev/null; then
     die "sdk-pkg.json under $dir carries no apiVersion; the tarball is not a usable HarmonyOS SDK"
   fi
-  # Two shapes exist: one sdk-pkg.json in `default/` describing the whole SDK
-  # (what the official command-line tools ship), or one per component directory.
   if [ ! -d "$dir/default/openharmony/ets" ] \
     && [ -z "$(find "$dir" -maxdepth 3 -type d -name 'ets*' | head -1)" ]; then
     die "SDK has no ArkTS component under $dir"
@@ -76,8 +40,6 @@ validate_sdk_tree() {
   echo "SDK ready at $dir (API ${api:-unknown})"
 }
 
-# A cache restore can be partial (SDK without `bin/hvigorw`, or the other way
-# round), so require both halves before skipping the download.
 if [ -n "$(find "$sdk_root" -maxdepth 3 -name sdk-pkg.json 2> /dev/null | head -1)" ] \
   && [ -x "$root/bin/hvigorw" ]; then
   echo "HarmonyOS toolchain already present at $root"
@@ -86,7 +48,6 @@ else
   [ -n "$sha" ] || die "HARMONY_SDK_SHA256 is required to install the SDK"
 
   archive=$(mktemp)
-  # Keep the original name so the extractor can tell zip from tar by extension.
   record=$archive.${url##*.}
   echo "downloading $url"
   curl --fail --location --retry 3 --output "$record" "$url"
@@ -108,9 +69,6 @@ else
   esac
   rm -f "$record"
 
-  # Accept three tarball shapes: a bare SDK tree, a whole command-line-tools
-  # install (`sdk/` + `bin/` + `hvigor/` + `tool/`), or either wrapped in one
-  # top-level directory.
   source_root=$staging
   if [ ! -d "$staging/sdk" ] && [ -z "$(find "$staging" -maxdepth 3 -name sdk-pkg.json | head -1)" ]; then
     inner=$(find "$staging" -maxdepth 3 -type d -name sdk | head -1)
@@ -120,8 +78,6 @@ else
 
   mkdir -p "$root"
   if [ -d "$source_root/sdk" ]; then
-    # Whole toolchain: keep hvigorw and the bundled node, they are what
-    # `package-harmony-hap.sh` drives.
     for part in sdk bin hvigor ohpm tool lib; do
       [ -d "$source_root/$part" ] || continue
       rm -rf "${root:?}/$part"
@@ -138,12 +94,6 @@ fi
 
 validate_sdk_tree "$sdk_root"
 
-# hvigor comes from two places: the HarmonyOS command-line tools ship it
-# (`$root/bin/hvigorw`), and a bare SDK tarball needs it from the Huawei npm
-# registry. Never install into the toolchain's own `hvigor/` directory: a second
-# `@ohos/hvigor` copy there shadows the bundled one, so `hvigorfile.ts` loads a
-# different `hvigor` singleton and every build dies with
-# "The root node is not yet available for build".
 standalone=$root/standalone-hvigor
 if [ -x "$root/bin/hvigorw" ]; then
   echo "hvigor ships with the toolchain at $root/bin/hvigorw"

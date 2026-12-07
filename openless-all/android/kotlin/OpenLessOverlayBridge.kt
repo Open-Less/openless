@@ -22,7 +22,6 @@ object OpenLessOverlayBridge {
     interface OverlayStateListener {
         fun onCapsuleStateChanged(state: String, message: String?, level: Float)
 
-        /** Legacy observers can keep implementing only the original callback. */
         fun onCapsuleStateChangedWithSession(state: String, message: String?, level: Float, sessionId: String?) {
             onCapsuleStateChanged(state, message, level)
         }

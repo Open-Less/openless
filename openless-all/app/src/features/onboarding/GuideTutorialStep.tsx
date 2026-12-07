@@ -23,7 +23,6 @@ const ICONS: Record<TutorialIcon, LucideIcon> = {
   repeat: Repeat2,
 };
 
-/** Renders one tutorial page's points from the JSON manifest. */
 export function GuideTutorialPoints({
   page,
   labels,
@@ -54,7 +53,6 @@ export function GuideTutorialVideo({ page, label }: { page: TutorialPage; label:
   return <GuideVideo videoKey={page.video} label={label} />;
 }
 
-/** Progress for the presentation pages; setup steps use no indicator. */
 export function GuideProgressDots({ steps, current }: { steps: string[]; current: string }) {
   return (
     <div className="ol-guide-dots" aria-hidden="true">

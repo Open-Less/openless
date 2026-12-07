@@ -32,7 +32,6 @@ export function useLocalModelTrial(
       return next;
     });
     try {
-      // Activation must commit before the backend can transcribe using this model.
       await activateLocalAsr('generic', modelId, provider);
       if (!current()) return;
       await refresh();

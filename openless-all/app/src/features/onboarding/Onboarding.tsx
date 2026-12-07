@@ -1,5 +1,3 @@
-// Onboarding.tsx — first-run permission and service setup.
-
 import { AndroidPermissionsPanel } from '@android/components/AndroidPermissionsPanel';
 import {
   checkAndroidMicrophoneAccess,
@@ -253,8 +251,6 @@ function AndroidMicrophoneStep() {
 
   useEffect(() => {
     void refresh();
-    // issue #470: purely event-driven, no high-frequency polling. Refresh on window
-    // refocus / re-visible (granting always goes through System Settings and back).
     const onFocus = () => {
       void refresh();
     };
@@ -337,7 +333,6 @@ function OnboardingSurface({ children }: { children: ReactNode }) {
     <div
       style={{
         flex: 1,
-        // App's absolute onboarding layer is a block, so flex alone cannot bound scrolling.
         height: '100%',
         minHeight: 0,
         overflow: 'auto',

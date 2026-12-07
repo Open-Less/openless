@@ -1,5 +1,4 @@
-//! Ask/Agent consumes one authorized reference as untrusted tool data.
-//! The native binding and its verifier are supplied by the existing target owner.
+//! Ask/Agent adapter consuming an authorized browser reference as tool data.
 
 use openless_core::{
     ask::{AskCancellation, AskTurnKey},
@@ -7,8 +6,6 @@ use openless_core::{
     browser_scene::{AuthorizedBrowserReference, SceneAuthorization, BROWSER_REFERENCE_RULE},
 };
 
-/// The opaque reader sends work to the existing native target owner. No native
-/// pointer, process id or alternative target capture crosses this boundary.
 pub(crate) trait BrowserReader: Send + Sync {
     fn is_current(&self) -> bool { true }
     fn selected_text(&self) -> Option<String> { None }
@@ -28,8 +25,6 @@ pub(crate) fn consume<T>(
 ) -> AssistantContextResult {
     match reference.consume(key, authorization, verify) {
         Some(data) => AssistantContextResult::Available {
-            // The reference is not interpolated into system/developer rules.
-            // Its untrusted status is explicit even for nested tool consumers.
             data: serde_json::json!({
                 "referenceType": "untrustedForegroundBrowserData",
                 "handling": BROWSER_REFERENCE_RULE,

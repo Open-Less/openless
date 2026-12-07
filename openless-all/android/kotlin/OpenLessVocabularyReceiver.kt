@@ -8,7 +8,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ResultReceiver
 
-/** Runs in the main process, where Core owns consent, generations and vocabulary. */
 class OpenLessVocabularyReceiver : BroadcastReceiver() {
     @Suppress("DEPRECATION")
     override fun onReceive(context: Context, intent: Intent?) {
@@ -26,8 +25,6 @@ class OpenLessVocabularyReceiver : BroadcastReceiver() {
                     true
                 }
                 "active" -> {
-                    // elapsedRealtime is shared across processes. Timestamp before the
-                    // native query so IPC latency can only shorten the observation.
                     val now = android.os.SystemClock.elapsedRealtime()
                     val remaining = OpenLessNative.nativeVocabularyObservationRemainingMs(intent.getLongExtra("generation", 0))
                     response.putLong("deadline", now + remaining)
@@ -49,11 +46,10 @@ class OpenLessVocabularyReceiver : BroadcastReceiver() {
     }
 }
 
-/** Explicit non-exported IPC. No Rust singleton is accessed from :accessibility. */
 internal object OpenLessVocabularyIpc {
     fun request(context: Context, operation: String, data: Bundle = Bundle(), callback: (Boolean, Bundle?) -> Unit) {
         val handler = Handler(Looper.getMainLooper())
-        var completed = false // read and written only on this handler's looper
+        var completed = false
         val timeout = Runnable {
             if (!completed) { completed = true; callback(false, null) }
         }

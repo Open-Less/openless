@@ -17,7 +17,6 @@ export const emptyValues: ProtocolValues = {
   'ark.service_tier': '',
 };
 
-/** Immediate UI hint; Core still validates the same rules for what is stored and sent. */
 export function protocolValidationError(
   values: ProtocolValues,
   defaultFormat: LlmRequestFormat,

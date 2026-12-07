@@ -86,7 +86,7 @@ import { Card } from '../../ui/layout/Card';
 import { Collapsible } from '../../ui/controls/Collapsible';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { Pill } from '../../ui/controls/Pill';
-import { getRuntimeOS, isTauriHost } from '../../runtime/environment';
+import { getRuntimeOS, isLinuxHost, isTauriHost } from '../../runtime/environment';
 import { getPlatformCapabilities } from '../../runtime/platform';
 import {
   DownloadDialog,
@@ -121,7 +121,7 @@ const IS_WINDOWS = OS === 'win';
 const IS_QWEN_PLATFORM = OS === 'mac';
 // sherpa-onnx models: Windows and arm64 Android (this page only shows where
 // the backend reports local ASR support). Foundry stays Windows-only.
-const IS_SHERPA_PLATFORM = IS_WINDOWS || OS === 'android';
+const IS_SHERPA_PLATFORM = IS_WINDOWS || OS === 'android' || isLinuxHost();
 
 function effectiveModelMirror(modelId: string, mirror: string): LocalAsrMirror {
   if (mirror === 'modelscope' && !modelId.startsWith('qwen3-asr-')) return 'huggingface';
@@ -713,7 +713,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
   }, []);
 
   useEffect(() => {
-    if (!isTauriHost() || !IS_SHERPA_PLATFORM) return;
+    if (!(isTauriHost() || isLinuxHost()) || !IS_SHERPA_PLATFORM) return;
     let unlisten: undefined | (() => void);
     let cancelled = false;
     (async () => {
@@ -743,7 +743,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
   }, []);
 
   useEffect(() => {
-    if (!isTauriHost() || !IS_SHERPA_PLATFORM) return;
+    if (!(isTauriHost() || isLinuxHost()) || !IS_SHERPA_PLATFORM) return;
     let unlisten: undefined | (() => void);
     let cancelled = false;
     (async () => {
@@ -1623,7 +1623,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
         isActive:
           sherpaStatus?.activeModel === c.alias && activeAsrProvider === 'sherpa-onnx-local',
         engine: 'sherpa',
-        runtimeLabel: OS === 'android' ? 'Android · sherpa-onnx' : 'Windows · sherpa-onnx',
+        runtimeLabel: `${OS === 'android' ? 'Android' : isLinuxHost() ? 'Linux' : 'Windows'} · sherpa-onnx`,
         downloadError:
           sherpaDownloadProgress[c.alias]?.phase === 'failed'
             ? sherpaDownloadProgress[c.alias]?.error || t('localAsr.failed')

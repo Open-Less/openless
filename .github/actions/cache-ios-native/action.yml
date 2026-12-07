@@ -1,0 +1,40 @@
+name: Cache iOS native dependencies
+description: Share native device dependencies across CI and IPA workflows for the same Xcode and inputs.
+inputs:
+  xcode-version:
+    description: Xcode version and build identifier
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Resolve native cache paths and key
+      id: cache
+      shell: bash
+      env:
+        XCODE_VERSION: ${{ inputs.xcode-version }}
+        INPUTS_HASH: ${{ hashFiles('openless-all/ios/scripts/bootstrap.sh', 'openless-all/ios/scripts/bootstrap-local-speech.sh', 'openless-all/ios/scripts/build-rime.sh', 'openless-all/ios/scripts/build-predictions.py', 'openless-all/ios/Resources/Rime/*.yaml') }}
+      run: |
+        echo "key=ios-native-v5-$RUNNER_ARCH-$XCODE_VERSION-$INPUTS_HASH" >> "$GITHUB_OUTPUT"
+        cat <<'PATHS' >> "$GITHUB_OUTPUT"
+        paths<<END_PATHS
+        openless-all/ios/.build-tools/XcodeGen/.build/release/xcodegen
+        openless-all/ios/.build-tools/XcodeGen/SettingPresets
+        openless-all/ios/.vendor/librime/src
+        openless-all/ios/.vendor/local-speech
+        openless-all/ios/.vendor/prediction-sources
+        openless-all/ios/Frameworks/device/libOpenLessRime.a
+        openless-all/ios/Resources/Rime/build
+        END_PATHS
+        PATHS
+
+    - uses: actions/cache/restore@v5
+      if: github.event_name == 'pull_request' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/beta')
+      with:
+        path: ${{ steps.cache.outputs.paths }}
+        key: ${{ steps.cache.outputs.key }}
+
+    - uses: actions/cache@v5
+      if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')
+      with:
+        path: ${{ steps.cache.outputs.paths }}
+        key: ${{ steps.cache.outputs.key }}

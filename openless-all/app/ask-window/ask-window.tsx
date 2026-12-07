@@ -255,7 +255,6 @@ function AskScreen({ client }: { client: AskClient }) {
             setManualReference(undefined);
             setSnapshot(null);
             setReferenceRecovery(true);
-            // Fetch a fresh native snapshot before showing the reference again.
             feed.current?.disconnect();
             feed.current = undefined;
           }

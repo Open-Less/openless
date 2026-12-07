@@ -12,7 +12,6 @@ export async function installListedPack(packId: string): Promise<void> {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const clientFailureLog = `[marketplace-install] stage=ipc-failed pack_id=${packId} error=${message}`;
-    // Logging is best effort and must never keep the package's install state busy.
     void logClientError(clientFailureLog);
     throw error;
   }

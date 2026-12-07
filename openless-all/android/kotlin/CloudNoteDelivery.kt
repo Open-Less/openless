@@ -1,12 +1,6 @@
 package com.openless.app
 
-/**
- * What to do with a cloud-note transcript the webhook did not accept.
- *
- * The backend deletes the recording and history before the IME learns whether
- * the webhook succeeded. A failed submit therefore has to keep the text the
- * completion event already delivered, or the dictation is gone.
- */
+/** Disposition for a cloud-note transcript rejected by the webhook. */
 internal enum class CloudNoteFailure {
     MissingDestination,
     Http,

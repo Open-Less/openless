@@ -96,7 +96,6 @@ export interface CapsuleTranscriptRailProps {
   fontSize?: number;
 }
 
-/** Transcript is deliberately a sibling rail: the capsule body remains responsible for audio feedback and controls. */
 export function CapsuleTranscriptRail({
   text,
   tone = 'frost',
@@ -121,11 +120,6 @@ export function CapsuleTranscriptRail({
   );
 }
 
-/**
- * Windows renders the transcript in a separate, permanently click-through HWND.
- * The capsule HWND can therefore keep a small, reliable native hit region for
- * its controls while this rail never participates in cross-process hit testing.
- */
 export function CapsuleTranscriptOverlay() {
   const { t } = useTranslation();
   const [state, setState] = useState<CapsuleState>('idle');
@@ -359,8 +353,6 @@ export function LiveTranscriptPill({
     [widths, maxWidth, padX],
   );
   const positions = useMemo(() => rightAnchoredPositions(widths), [widths]);
-  // Start appended glyphs beyond the old tail, so they never appear on top of
-  // retained text while the displacement spring is still gathering speed.
   const birthAdvance = appendedBirthAdvance(renderUnits, widths);
   const originIndex = firstBornIndex(renderUnits);
   const starts = useMemo(() => prefixWidths(widths), [widths]);
@@ -385,8 +377,6 @@ export function LiveTranscriptPill({
 
   const widthMv = useMotionValue(pillMinWidth);
   const rightEdgeMv = useMotionValue(stageWidth / 2 + pillMinWidth / 2);
-  // Delayed recentering may otherwise push a large batch beyond the native
-  // WebView's left edge. Constrain the rendered frame, not spring momentum.
   const visibleRightMv = useTransform([rightEdgeMv, widthMv], ([right, width]) =>
     Math.max(Number(width), Math.min(stageWidth, Number(right))),
   );
@@ -517,7 +507,6 @@ export function LiveTranscriptPill({
   );
 }
 
-/** Birth timing belongs to this keyed glyph, not to later recognition revisions. */
 function TranscriptGlyph({
   text,
   delay,

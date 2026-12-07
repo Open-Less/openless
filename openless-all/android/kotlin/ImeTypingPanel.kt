@@ -21,7 +21,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
 
-/** Presentation-only input surface: no service, engine, JNI or preferences. */
 internal class ImeTypingPanel(
     context: Context,
     private val palette: ImePalette,
@@ -79,7 +78,6 @@ internal class ImeTypingPanel(
         clipChildren = false
         clipToPadding = false
 
-        // Child 0 stays anchored during mode-switch slide animations.
         topSlot.addView(header, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         preeditLabel.apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
@@ -158,7 +156,6 @@ internal class ImeTypingPanel(
         addView(body, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
     }
 
-    /** 下发统一互动策略：值变化时先中止旧触摸/计时器；相同值不影响进行中的交互。 */
     fun applyInteractionPolicy(policy: ImeInteractionPolicy) {
         if (policy == this.policy) return
         grid.cancelTouch()
@@ -257,7 +254,6 @@ internal class ImeTypingPanel(
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun dpf(value: Float) = value * resources.displayMetrics.density
 
-    /** Floating popup preview rendered with exact FontMetrics centering. */
     private inner class PreviewBubble(context: Context) : View(context) {
         private var glyph: String = ""
         private var accentHighlight: Boolean = false
@@ -301,11 +297,7 @@ internal class ImeTypingPanel(
         }
     }
 
-    /**
-     * Custom Canvas-drawn keycap extending TextView so existing tests/accessibility
-     * can read `.text`, while rendering stays mathematically centered regardless of
-     * OEM fonts or system font scale.
-     */
+    /** Canvas-drawn keycap extending TextView for accessibility and exact glyph centering. */
     private inner class KeyCapView(context: Context, var spec: ImeKeySpec) : TextView(context) {
         var cursorSlideActive = false
             set(value) {
@@ -379,7 +371,6 @@ internal class ImeTypingPanel(
             val radius = dpf(6f)
             val shadowHeight = dpf(1.2f)
 
-            // Subtle bottom keycap rim for crisp visual separation.
             shadowPaint.color = palette.separator
             rect.set(0f, shadowHeight, w, h)
             canvas.drawRoundRect(rect, radius, radius, shadowPaint)
@@ -424,7 +415,6 @@ internal class ImeTypingPanel(
                 else -> spec.label
             }
 
-            // Secondary hint drawn independently in upper-right corner (never pushes main glyph off-center).
             val secondary = if (activeOverride == null) spec.secondary else null
             if (secondary != null && h >= dpf(28f)) {
                 secondaryPaint.color = palette.secondaryText
@@ -448,7 +438,6 @@ internal class ImeTypingPanel(
             }.coerceAtLeast(dpf(10.5f))
             primaryPaint.textSize = baseSize
 
-            // Shrink horizontally if needed so wide labels ("123", "Return", "下一项") never clip.
             val maxTextWidth = (w - dpf(8f)).coerceAtLeast(dpf(10f))
             val measured = primaryPaint.measureText(displayText)
             if (measured > maxTextWidth && measured > 0f) {
@@ -533,7 +522,6 @@ internal class ImeTypingPanel(
             canvas.drawText(main, startX, baseline, primaryPaint)
             canvas.drawText(sub, startX + mainW, baseline, secondaryPaint)
 
-            // Restore alignments for subsequent uses.
             primaryPaint.textAlign = Paint.Align.CENTER
             secondaryPaint.textAlign = Paint.Align.RIGHT
         }
@@ -556,7 +544,7 @@ internal class ImeTypingPanel(
         else -> spec.label
     }
 
-    /** Owns key hit testing, multi-touch rollover, swipe gestures, timers; children remain accessible buttons. */
+    /** Owns key hit testing, multi-touch rollover, swipe gestures, and repeat timers. */
     private inner class KeyGrid(context: Context) : ViewGroup(context) {
         private val handler = Handler(Looper.getMainLooper())
         private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
@@ -590,7 +578,6 @@ internal class ImeTypingPanel(
             val spec = specOf(pressed)
             if (pointerActive && spec?.action == ImeKeyAction.Space && !cursorSliding && isAttachedToWindow) {
                 longPressed = true
-                // Set before invoking the host, whose callbacks may render synchronously.
                 holdingVoice = true
                 voiceRejected = !onVoiceStart()
                 if (voiceRejected) {
@@ -703,7 +690,6 @@ internal class ImeTypingPanel(
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
                     if (listening || processing || holdingVoice) return true
-                    // Multi-touch rollover: commit the held text key immediately and track the new finger.
                     val newIndex = event.actionIndex
                     val newPointerId = event.getPointerId(newIndex)
                     val newX = event.getX(newIndex)
@@ -789,7 +775,6 @@ internal class ImeTypingPanel(
                                 handler.removeCallbacks(repeat)
                                 pressed?.isPressed = false
                                 pressed?.activeOverride = null
-                                // Only letter-to-letter drags retarget; functional-key drags cancel.
                                 pressed = if (specOf(pressed)?.action is ImeKeyAction.Text && specOf(target)?.action is ImeKeyAction.Text) target else null
                                 pressed?.isPressed = true
                                 showPreview(pressed)
@@ -871,7 +856,6 @@ internal class ImeTypingPanel(
             val text = override ?: spec.label
             preview.show(text, accented)
             preview.x = (key.left + key.width / 2f - dp(27)).coerceIn(0f, (width - dp(54)).coerceAtLeast(0).toFloat())
-            // Float above Row 1 into the candidate strip area instead of covering the key.
             preview.y = (key.top - dp(58)).toFloat()
             preview.visibility = VISIBLE
             preview.bringToFront()
@@ -879,7 +863,6 @@ internal class ImeTypingPanel(
 
         private fun hit(x: Float, y: Float): KeyCapView? {
             if (x < 0 || y < 0 || x >= width || y >= height) return null
-            // Include the visual gaps in the nearest key's target without overlapping rows.
             val rowIndex = (y * rows.size / height.coerceAtLeast(1)).toInt().coerceIn(0, rows.lastIndex.coerceAtLeast(0))
             val row = rows.getOrNull(rowIndex) ?: return null
             val offset = rows.take(rowIndex).sumOf { it.size }
@@ -919,7 +902,6 @@ internal class ImeTypingPanel(
         }
     }
 
-    /** Real sample history, not a time-driven synthetic sine wave. */
     private inner class LevelView(context: Context) : View(context) {
         private val samples = FloatArray(25)
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.accent; strokeCap = Paint.Cap.ROUND }

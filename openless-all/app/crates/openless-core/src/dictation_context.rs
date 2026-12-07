@@ -5,14 +5,32 @@
 
 use crate::audio::AudioProcessingConfig;
 use crate::shared_types::{
-    AndroidInsertStrategy, ChineseScriptPreference, MacosNewlineMode, OutputLanguagePreference,
-    PasteShortcut, PipelineMode, UserPreferences, WindowsInsertionMode,
-    WindowsSendInputNewlineMode,
+    ChineseScriptPreference, OutputLanguagePreference, PipelineMode, UserPreferences,
 };
 use crate::style_packs::{translation_effective, StylePack};
 use crate::types::{DictationSession, PolishMode};
+use crate::{InsertionSessionPolicy, PlatformProfile};
 
 pub const ASR_PROMPT_CHAR_BUDGET: usize = 240;
+
+pub(crate) struct DictationCapturePolicy<'a> {
+    pub profile: &'a PlatformProfile,
+    pub insertion: InsertionSessionPolicy,
+    pub insertion_preferences: &'a UserPreferences,
+}
+
+impl<'a> DictationCapturePolicy<'a> {
+    pub(crate) fn without_inserter(
+        profile: &'a PlatformProfile,
+        preferences: &'a UserPreferences,
+    ) -> Self {
+        Self {
+            profile,
+            insertion: InsertionSessionPolicy::default(),
+            insertion_preferences: preferences,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DictationAudioSource {
@@ -163,23 +181,7 @@ pub struct PolishHistoryTurn {
     pub polished_text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DictationInsertionContext {
-    pub enabled: bool,
-    pub observe_edits: bool,
-    pub streaming: bool,
-    pub save_streamed_text_to_clipboard: bool,
-    /// Show the live transcript as an underlined composition in the target (Windows TSF).
-    pub composition_input: bool,
-    pub insert_at_current_cursor: bool,
-    pub restore_clipboard_after_paste: bool,
-    pub paste_shortcut: PasteShortcut,
-    pub windows_insertion_mode: WindowsInsertionMode,
-    pub windows_sendinput_newline_mode: WindowsSendInputNewlineMode,
-    pub macos_newline_mode: MacosNewlineMode,
-    pub allow_non_tsf_fallback: bool,
-    pub android_insert_strategy: AndroidInsertStrategy,
-}
+pub use crate::settings::DictationInsertionContext;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingPlan {
@@ -219,6 +221,7 @@ pub struct DictationContext {
     pub(crate) style_choices: DictationStyleChoices,
     pub(crate) document_permission: Option<crate::host_document::permission::DocumentPermit>,
     pub(crate) input_app: Option<crate::app_style_routing::InputApp>,
+    pub(crate) front_app: crate::shared_types::FrontApp,
     /// Annotated built-in Raw prompt, captured before any later prompt changes.
     pub(crate) raw_passthrough_prompt: Option<String>,
     /// Frozen guidance applied only to the final ordinary dictation mode.
@@ -285,6 +288,7 @@ impl Default for DictationContext {
             Vec::new(),
             Vec::new(),
             &DictationStartOptions::default(),
+            &PlatformProfile::portable(),
         )
     }
 }
@@ -297,7 +301,7 @@ impl DictationContext {
                 bundle_id: app.macos_bundle_id().map(str::to_owned),
             };
         }
-        crate::shared_types::split_front_app_opt(self.polish.front_app.as_deref())
+        self.front_app.clone()
     }
 
     pub(crate) fn capture(
@@ -307,7 +311,33 @@ impl DictationContext {
         hotwords: Vec<String>,
         recent_history: Vec<DictationSession>,
         options: &DictationStartOptions,
+        profile: &PlatformProfile,
     ) -> Self {
+        Self::capture_with_policy(
+            preferences,
+            style_pack,
+            providers,
+            hotwords,
+            recent_history,
+            options,
+            DictationCapturePolicy::without_inserter(profile, preferences),
+        )
+    }
+
+    pub(crate) fn capture_with_policy(
+        preferences: &UserPreferences,
+        style_pack: &StylePack,
+        providers: DictationProviderInvocations,
+        hotwords: Vec<String>,
+        recent_history: Vec<DictationSession>,
+        options: &DictationStartOptions,
+        policy: DictationCapturePolicy<'_>,
+    ) -> Self {
+        let DictationCapturePolicy {
+            profile,
+            insertion,
+            insertion_preferences,
+        } = policy;
         let DictationProviderInvocations {
             mut asr,
             mut llm,
@@ -362,11 +392,8 @@ impl DictationContext {
         }
         let prior_turns =
             eligible_polish_context_turns(recent_history, &style_pack.id, translation_active);
-        let asr_fallback = local_asr_fallback(
-            preferences,
-            &asr,
-            crate::shared_types::PlatformCapabilities::current().supports_local_asr,
-        );
+        let asr_fallback =
+            local_asr_fallback(preferences, &asr, profile.supports_sherpa_fallback);
         // 老版本只有总开关 `recordAudioForDebug`，两个子开关是后加的。升级后这两个
         // 字段都是 false，如果直接按「两个都没开就不落盘」处理，已经打开调试录音的
         // 用户会突然一段都录不到。所以两个子开关都没开时按「保存处理后」算。
@@ -385,6 +412,10 @@ impl DictationContext {
                 selection: DictationStyleSelection::Automatic,
             },
             input_app: None,
+            front_app: crate::shared_types::split_front_app_opt_with_profile(
+                options.front_app.as_deref(),
+                profile,
+            ),
             audio_source: options.audio_source,
             output_target: options.output_target,
             dictation_references_enabled: preferences.dictation_references_enabled,
@@ -471,46 +502,12 @@ impl DictationContext {
                 cursor_context: options.cursor_context.clone().and_then(non_blank_owned),
                 prior_turns,
             },
-            insertion: DictationInsertionContext {
-                enabled: options.insert_text
-                    && !matches!(
-                        options.output_target,
-                        DictationOutputTarget::QuickNote
-                            | DictationOutputTarget::Qa
-                            | DictationOutputTarget::VoiceEdit
-                            | DictationOutputTarget::AskComposer
-                    ),
-                observe_edits: preferences.vocabulary_learning_enabled
-                    || preferences.expression_learning_enabled,
-                // An undecided Android capture must not stream text into the
-                // foreground app before the terminal gesture classifies it.
-                streaming: !matches!(
-                    options.output_target,
-                    DictationOutputTarget::Undecided
-                        | DictationOutputTarget::QuickNote
-                        | DictationOutputTarget::Qa
-                        | DictationOutputTarget::VoiceEdit
-                        | DictationOutputTarget::AskComposer
-                ) && preferences.streaming_insert,
-                save_streamed_text_to_clipboard: preferences.streaming_insert_save_clipboard,
-                // macOS AX composition is retired. Ignore legacy enabled values so saved
-                // settings cannot bypass the regular final/streaming insertion protocol.
-                composition_input: cfg!(target_os = "windows")
-                    && preferences.windows_composition_input
-                    && preferences.windows_insertion_mode == WindowsInsertionMode::Tsf
-                    && !preferences.insert_at_current_cursor,
-                insert_at_current_cursor: preferences.insert_at_current_cursor,
-                restore_clipboard_after_paste: preferences.restore_clipboard_after_paste,
-                paste_shortcut: preferences.paste_shortcut,
-                windows_insertion_mode: preferences.windows_insertion_mode,
-                windows_sendinput_newline_mode: preferences.windows_sendinput_newline_mode,
-                macos_newline_mode: crate::streaming_insert::resolve_macos_newline_mode(
-                    preferences.macos_newline_mode,
-                    options.front_app.as_deref(),
-                ),
-                allow_non_tsf_fallback: preferences.allow_non_tsf_insertion_fallback,
-                android_insert_strategy: preferences.android_insert_strategy,
-            },
+            insertion: DictationInsertionContext::from_preferences(
+                preferences,
+                insertion_preferences,
+                options,
+                insertion,
+            ),
         }
     }
 
@@ -910,7 +907,7 @@ pub(crate) fn is_local_asr_provider(provider: &str) -> bool {
 }
 
 /// The sherpa-onnx model a failed cloud ASR call falls back to: only when the
-/// user enabled it, this platform has local ASR, the session uses one of the
+/// user enabled it, this host supports Sherpa, the session uses one of the
 /// shared cloud providers (a local provider has nothing to fall back to) and a
 /// model is selected. Built from the same preferences a manual switch to the
 /// local model would use; whether the model is actually installed is left to
@@ -918,11 +915,11 @@ pub(crate) fn is_local_asr_provider(provider: &str) -> bool {
 pub(crate) fn local_asr_fallback(
     preferences: &UserPreferences,
     asr: &ProviderInvocation,
-    local_asr_supported: bool,
+    supports_sherpa_fallback: bool,
 ) -> Option<ProviderInvocation> {
     if preferences.pipeline_mode == PipelineMode::Deepseek
         || !preferences.local_asr_fallback_enabled
-        || !local_asr_supported
+        || !supports_sherpa_fallback
         || !crate::cloud_providers::SHARED_CLOUD_ASR_PROVIDER_TYPES
             .contains(&asr.provider_type.as_str())
     {
@@ -982,6 +979,7 @@ fn non_blank_owned(value: String) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
     use crate::style_packs::builtin_style_pack_for_mode;
 
@@ -1029,6 +1027,40 @@ mod tests {
         assert_eq!(fallback.keep_loaded_secs, Some(300));
         // Hotwords carry over from the session's ASR prompt.
         assert_eq!(fallback.prompt.as_deref(), Some("OpenLess."));
+    }
+
+    #[test]
+    fn mobile_cloud_standby_depends_on_sherpa_availability() {
+        let standalone = crate::PlatformCapabilities {
+            platform: "android".into(),
+            supports_in_app_dictation: true,
+            ..Default::default()
+        };
+        let prefs = fallback_preferences();
+        for (profile, advertised_local, sherpa) in [
+            (PlatformProfile::android(true).with_capabilities(standalone.clone()), false, true),
+            (PlatformProfile::android(false).with_capabilities(standalone), false, false),
+            (PlatformProfile::ios(), true, false),
+        ] {
+            assert_eq!(profile.capabilities.supports_local_asr, advertised_local);
+            let context = DictationContext::capture_with_policy(
+                &prefs,
+                &builtin_style_pack_for_mode(PolishMode::Raw),
+                DictationProviderInvocations::new(
+                    cloud_asr(),
+                    ProviderInvocation::for_provider("ark"),
+                    ProviderInvocation::for_provider("custom"),
+                ),
+                Vec::new(),
+                Vec::new(),
+                &DictationStartOptions::default(),
+                DictationCapturePolicy::without_inserter(&profile, &prefs),
+            );
+            assert_eq!(
+                context.asr_fallback.as_ref().map(|asr| asr.provider_type.as_str()),
+                sherpa.then_some("sherpa-onnx-local"),
+            );
+        }
     }
 
     #[test]
@@ -1087,6 +1119,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 &DictationStartOptions::default(),
+                &crate::PlatformProfile::portable(),
             );
             assert_eq!(context.recording.transcribe_after_stop, buffered);
         }
@@ -1114,6 +1147,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 &DictationStartOptions::default(),
+                &crate::PlatformProfile::portable(),
             );
             assert_eq!(context.pipeline_mode, pipeline_mode);
             assert!(!context.insertion.composition_input);
@@ -1156,6 +1190,7 @@ mod tests {
                 style_pack_id: None,
                 ..DictationStartOptions::default()
             },
+            &crate::PlatformProfile::portable(),
         );
 
         preferences.microphone_device_name = "changed".to_string();
@@ -1229,6 +1264,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 &DictationStartOptions::default(),
+                &crate::PlatformProfile::portable(),
             );
             (
                 context.recording.archive_successful_recording,
@@ -1266,6 +1302,7 @@ mod tests {
                 output_target: DictationOutputTarget::QuickNote,
                 ..DictationStartOptions::default()
             },
+            &crate::PlatformProfile::portable(),
         );
         assert!(context.recording.archive_processed);
         assert!(!context.recording.archive_raw);
@@ -1290,6 +1327,7 @@ mod tests {
                 output_target: DictationOutputTarget::QuickNote,
                 ..DictationStartOptions::default()
             },
+            &crate::PlatformProfile::portable(),
         );
 
         assert_eq!(context.output_target, DictationOutputTarget::QuickNote);
@@ -1317,6 +1355,7 @@ mod tests {
                 output_target: DictationOutputTarget::Undecided,
                 ..DictationStartOptions::default()
             },
+            &crate::PlatformProfile::portable(),
         );
         let quick_note = context.with_output_target(DictationOutputTarget::QuickNote);
         let ordinary = context.with_output_target(DictationOutputTarget::ForegroundApp);

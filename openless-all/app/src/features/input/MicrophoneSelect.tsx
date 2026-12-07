@@ -1,14 +1,11 @@
-// Microphone select — reuses the SelectLite "official box" dropdown: opening pops a microphone list where
-// the selected item gets a check on the far right with a live level meter to its left. While the dropdown is
-// open, the level of the selected device is monitored.
-
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { isPreviewHost } from '../../runtime/environment';
+import { isPreviewHost, isLinuxHost } from '../../runtime/environment';
 import {
   listenMicrophoneLevelChanges,
   startMicrophoneLevelMonitor,
   stopMicrophoneLevelMonitor,
+  renewLinuxMicrophoneLevelMonitor,
 } from '../../api/input';
 import type { MicrophoneDevice } from '../../api/contracts';
 import { SelectLite, type SelectOption } from '../../components/ui/SelectLite';
@@ -19,7 +16,6 @@ interface MicrophoneSelectProps {
   /** Currently effective device name; '' = system default. */
   selectedName: string;
   onSelect: (name: string) => void;
-  /** Callback when the dropdown opens — used to refresh the device list. */
   onOpen?: () => void;
 }
 
@@ -33,7 +29,6 @@ export function MicrophoneSelect({
   const mobile = useMobileLayout();
   const [open, setOpen] = useState(false);
   const [level, setLevel] = useState(0);
-  // Serialize start/stop — prevents listener / Rust-side state mismatch on rapid open-close.
   const monitorQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const enqueueMonitorTask = useCallback((task: () => Promise<void>) => {
@@ -42,7 +37,6 @@ export function MicrophoneSelect({
     return next;
   }, []);
 
-  // Monitor the selected device's level while the dropdown is open; stop and reset on close.
   useEffect(() => {
     if (!open) {
       setLevel(0);
@@ -51,6 +45,13 @@ export function MicrophoneSelect({
     let unlisten: (() => void) | undefined;
     let cancelled = false;
     let timer: number | undefined;
+    let renew: number | undefined;
+    const dismiss = () => setOpen(false);
+    const visibility = () => {
+      if (document.visibilityState === 'hidden') dismiss();
+    };
+    window.addEventListener('blur', dismiss);
+    document.addEventListener('visibilitychange', visibility);
 
     async function start() {
       await enqueueMonitorTask(async () => {
@@ -66,6 +67,14 @@ export function MicrophoneSelect({
             }
             unlisten = stopListening;
             await startMicrophoneLevelMonitor(selectedName);
+            if (!cancelled && isLinuxHost())
+              renew = window.setInterval(() => {
+                void renewLinuxMicrophoneLevelMonitor()
+                  .then((alive) => {
+                    if (!alive) dismiss();
+                  })
+                  .catch(dismiss);
+              }, 1000);
             if (cancelled) {
               unlisten?.();
               unlisten = undefined;
@@ -92,6 +101,9 @@ export function MicrophoneSelect({
     }, 140);
     return () => {
       cancelled = true;
+      if (renew !== undefined) window.clearInterval(renew);
+      window.removeEventListener('blur', dismiss);
+      document.removeEventListener('visibilitychange', visibility);
       if (timer !== undefined) window.clearTimeout(timer);
       void enqueueMonitorTask(async () => {
         unlisten?.();
@@ -101,7 +113,6 @@ export function MicrophoneSelect({
     };
   }, [enqueueMonitorTask, open, selectedName]);
 
-  // The selected entry (default mic or a device row) carries the level meter on its right; SelectLite appends the check after it.
   const options = useMemo<SelectOption[]>(() => {
     const meter = <LevelMeter level={level} />;
     return [

@@ -16,7 +16,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Only fake editor connections; no service onCreate, Native, microphone or user text. */
 @RunWith(AndroidJUnit4::class)
 class ImeEditingSafetyInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -128,8 +127,6 @@ class ImeEditingSafetyInstrumentedTest {
         assertTrue(selections.isEmpty())
     }
 
-    // ---- PR1508 P1: pinyin composing span ownership across text targets ----
-
     private fun bareService(): OpenLessImeService {
         val service = OpenLessImeService()
         ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
@@ -137,7 +134,6 @@ class ImeEditingSafetyInstrumentedTest {
         return service
     }
 
-    /** Injects the host field's connection into the service's InputMethodService connection fields. */
     private fun attachHostConnection(service: OpenLessImeService, connection: InputConnection) {
         var attached = 0
         var cls: Class<*>? = service.javaClass
@@ -163,7 +159,6 @@ class ImeEditingSafetyInstrumentedTest {
     private fun composingSpanStart(edit: EditText): Int =
         BaseInputConnection.getComposingSpanStart(edit.text)
 
-    /** Counts empty composing writes so a regression fails loudly, not silently. */
     private class CountingConnection(base: InputConnection) : InputConnectionWrapper(base, false) {
         var emptyComposingWrites = 0
         override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
@@ -184,8 +179,6 @@ class ImeEditingSafetyInstrumentedTest {
             draft.setComposingText("ni", 1)
             set(service, "pinyinComposingActive", true)
             set(service, "pinyinComposingConnection", draft)
-            // Target already flipped back to the host while the old code still
-            // believed the draft composition was live (PR1508 review path).
             set(service, "draftEdit", null)
             set(service, "draftConnection", null)
             clearPinyinComposing(service)
@@ -215,10 +208,8 @@ class ImeEditingSafetyInstrumentedTest {
             set(service, "draftConnection", draft)
             set(service, "pinyinComposingActive", true)
             set(service, "pinyinComposingConnection", draft)
-            // First step of closeDraft(): clear while the draft is still current.
             clearPinyinComposing(service)
             spanAfterCleanup = composingSpanStart(draftEdit)
-            // Then the target flips back to the host; the later reset must be a no-op.
             set(service, "draftEdit", null)
             set(service, "draftConnection", null)
             clearPinyinComposing(service)

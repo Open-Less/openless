@@ -1,4 +1,3 @@
-/** Official destinations follow the selected interface language. */
 export function officialLinks(locale: string) {
   const language = locale === 'zh-CN' ? 'zh' : 'en';
   return {

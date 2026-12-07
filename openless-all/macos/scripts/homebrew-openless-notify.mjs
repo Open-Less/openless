@@ -30,7 +30,6 @@ export function compareVersions(left, right) {
     if (an !== bn) return an ? -1 : 1;
     return ap[i] > bp[i] ? 1 : -1;
   }
-  // A dated repack may keep SemVer precedence; only a strictly newer date is an update.
   const ad = /^build\.(\d{8})(?:[.-]|$)/.exec(a[5] ?? '')?.[1];
   const bd = /^build\.(\d{8})(?:[.-]|$)/.exec(b[5] ?? '')?.[1];
   return ad && bd && ad !== bd ? (ad > bd ? 1 : -1) : 0;

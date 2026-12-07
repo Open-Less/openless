@@ -5,17 +5,12 @@ import './back-button.css';
 
 export interface BackButtonProps
   extends Omit<ButtonProps, 'children' | 'icon' | 'iconOnly' | 'variant'> {
-  /** Accessible label (also used as tooltip title in icon-only circular mode, or visible text when showLabel is true). */
   label: string;
-  /** Render a pill-shaped back button with visible text beside the chevron. Defaults to false (circular icon-only). */
   showLabel?: boolean;
-  /** Override button surface variant. Defaults to 'tertiary' for circular icon-only and 'ghost' when showing a label. */
   variant?: ButtonProps['variant'];
-  /** Chevron icon pixel size. Defaults to 19 in circular mode and 16 with label. */
   iconSize?: number;
 }
 
-/** Unified back navigation button with a circular base and iOS-style left chevron. */
 export const BackButton = forwardRef<HTMLButtonElement, BackButtonProps>(function BackButton(
   {
     label,

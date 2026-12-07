@@ -101,7 +101,6 @@ pub fn decode_image(kind: FileKind, bytes: Vec<u8>) -> Result<VerifiedImage, Att
             COMPACT_EDGE,
             image::imageops::FilterType::Triangle,
         );
-        // Preserve transparency and the legibility of PNG screenshots where possible.
         let mut png = Cursor::new(Vec::new());
         if mime == ImageMime::Png {
             image

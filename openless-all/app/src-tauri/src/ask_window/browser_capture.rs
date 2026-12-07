@@ -1,5 +1,4 @@
 //! Invocation-scoped webpage authorization shared by Capture and BrowserBind.
-//! This is an in-memory grant, never a native target, IPC token or model input.
 
 use openless_core::browser_scene::SceneAuthorization;
 use std::sync::Arc;
@@ -28,8 +27,6 @@ impl CaptureAuthorization {
         self.0.grant.app_metadata && self.0.grant.browser_metadata && (self.0.live)()
     }
 
-    /// Used at the production native freeze boundary. A queued old capture
-    /// never starts freezing after revocation; an in-flight result is dropped.
     pub(crate) fn freeze<T>(
         &self,
         freeze: impl FnOnce(&dyn Fn() -> bool) -> Option<T>,
@@ -51,14 +48,10 @@ pub(crate) struct CapturedAuthorization<T> {
 }
 
 impl<T> CapturedAuthorization<T> {
-    /// Recheck after the ordinary capture/awaiting work, before publishing the
-    /// page capability. Failure does not invalidate ordinary selection capture.
     pub(crate) fn finish(self) -> Option<Self> {
         self.authorization.is_current().then_some(self)
     }
 
-    /// Only this invocation's original grant can bind its captured page
-    /// capability. A new live epoch or another invocation cannot repair it.
     pub(crate) fn bind<R>(
         &self,
         requested: &CaptureAuthorization,

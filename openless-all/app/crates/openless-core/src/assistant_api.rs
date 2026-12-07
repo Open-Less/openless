@@ -91,7 +91,6 @@ pub enum AssistantContextResult {
     Denied,
 }
 
-/// Read-only, authorized data. Implementations retain native identities locally.
 pub trait AssistantContextProvider: Send + Sync {
     /// Optional one-turn quotation, never persisted as conversation history.
     fn turn_reference(&self, _key: AskTurnKey, _cancellation: AskCancellation)
@@ -140,7 +139,6 @@ pub enum AssistantEvent {
     Usage(AskCallUsage),
 }
 
-/// The sink is bound to request.key by the caller; it must reject late events.
 pub type AssistantEventSink = Arc<dyn Fn(AssistantEvent) + Send + Sync>;
 
 pub struct AssistantResponse {
@@ -148,8 +146,7 @@ pub struct AssistantResponse {
     pub text: String,
 }
 
-/// Exactly one request: the implementation may call tools before returning a final answer.
-/// Cancellation returns BackendErrorCode::Cancelled, never an answer containing "Esc".
+/// Run one assistant request with tool calls and return the final answer.
 pub trait AssistantRuntime: Send + Sync {
     fn run(
         &self,

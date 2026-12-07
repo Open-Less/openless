@@ -13,8 +13,6 @@ impl Coordinator {
         )
     }
 
-    /// Keep the previous listener until replacement registration succeeds. The
-    /// caller is a worker thread; Carbon ownership changes run on the UI thread.
     #[cfg(not(mobile))]
     pub(crate) fn try_update_native_dictation_binding(&self) -> Result<(), String> {
         let target = hotkey_runtime_target(&self.inner);
@@ -30,9 +28,6 @@ impl Coordinator {
         })?;
         let inner = Arc::clone(&self.inner);
         let (done_tx, done_rx) = mpsc::sync_channel(1);
-        // Cancel queued work on timeout. Once a callback has started, wait for
-        // its acknowledgement before Core can roll back the runtime target.
-        // This gate never nests with the target mutex on the calling thread.
         let cancelled = Arc::new(Mutex::new(false));
         let callback_cancelled = Arc::clone(&cancelled);
         self.inner.host.run_on_main_thread(move || {
@@ -57,9 +52,6 @@ impl Coordinator {
                 } else if crate::shortcut_binding::binding_requires_side_aware_hook(&binding) {
                     let mut slot = inner.side_aware_combo.lock();
                     if let Some(monitor) = slot.as_ref() {
-                        // A failed native registration leaves this route alive.
-                        // Reuse its sender: dropping an old side-aware handle
-                        // after creating another would clear the singleton route.
                         monitor
                             .update_binding(binding)
                             .map_err(|error| error.to_string())?;
@@ -115,8 +107,6 @@ impl Coordinator {
             Ok(result) => result,
             Err(_) => {
                 let mut cancelled = cancelled.lock();
-                // A running callback may have finished while we acquired the
-                // gate. Its real result takes precedence over the timeout.
                 match done_rx.try_recv() {
                     Ok(result) => result,
                     Err(_) => {
@@ -134,7 +124,6 @@ impl Coordinator {
     }
 }
 
-/// Publish only after both the native hook and its event consumer are ready.
 pub(super) fn try_install_mouse_dictation(
     inner: &Arc<Inner>,
     binding: crate::types::ShortcutBinding,

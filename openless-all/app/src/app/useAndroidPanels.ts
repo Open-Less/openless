@@ -51,7 +51,6 @@ export function useAndroidPanels(enabled: boolean) {
         releasingHistory = false;
         if (current.kind) armBack();
       } else if (current.kind && !hasEntry()) {
-        // Preserve a close affordance even if IPC rejects or a new panel wins.
         armBack();
         void route.close(current);
       }
@@ -91,7 +90,6 @@ export function useAndroidPanels(enabled: boolean) {
         subscribe(listenEmbeddedVoiceEditDismissed, () => route.nativeDismiss('voice-edit')),
       ]);
       if (disposed || observed !== route.generation()) return;
-      // Recreated WebViews may have missed their initial show event.
       const [voice] = await Promise.allSettled([getVoiceEditState()]);
       if (disposed || observed !== route.generation()) return;
       const phase = voice.status === 'fulfilled' ? voice.value?.phase : undefined;

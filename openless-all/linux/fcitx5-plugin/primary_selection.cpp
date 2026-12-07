@@ -33,12 +33,10 @@ namespace openless_selection {
 
 namespace {
 
-/// KDE/密码管理器约定：带这个 mime 的选区说明来源应用认为内容是密码。
-/// 值为 "secret" 时不读（与 fcitx5 clipboard 模块的默认行为一致）。
+/// KDE password-manager MIME type marking secret selections.
 constexpr char kPasswordMimeType[] = "x-kde-passwordManagerHint";
 constexpr char kUtf8MimeType[] = "text/plain;charset=utf-8";
 constexpr char kTextMimeType[] = "text/plain";
-/// 读密码提示本身是个额外的小传输，给它一个更短的预算，别把总时延拉长。
 constexpr int kPasswordHintReadTimeoutMs = 50;
 
 /// 一次探针用到的全部 Wayland 对象；析构即清理干净。
@@ -48,15 +46,11 @@ struct ProbeConnection {
     ext_data_control_manager_v1 *manager = nullptr;
     wl_seat *seat = nullptr;
     ext_data_control_device_v1 *device = nullptr;
-    /// 合成器发过 finished：data device 已失效，这次拿不到任何结论。
     bool deviceFinished = false;
-    /// 是否收到过 primary_selection 事件。协议规定绑定 device 时若合成器支持
-    /// primary selection 就会立刻补发一次，所以没收到 = 这个合成器不支持。
     bool primaryEventSeen = false;
     bool hasPrimaryOffer = false;
     ext_data_control_offer_v1 *primaryOffer = nullptr;
     const std::vector<std::string> *primaryMimes = nullptr;
-    /// data_offer 事件发来的 offer 及其实例，按到达顺序记录（primary offer 靠它查 mime）。
     std::vector<std::pair<ext_data_control_offer_v1 *, std::vector<std::string> *>>
         offers;
 
@@ -123,14 +117,12 @@ void handleDeviceDataOffer(void *data, ext_data_control_device_v1 *,
     probe->offers.emplace_back(offer, mimes);
 }
 
-/// 剪贴板（CLIPBOARD）选区：本插件只关心 PRIMARY，忽略但要收下事件。
 void handleDeviceSelection(void *, ext_data_control_device_v1 *,
                            ext_data_control_offer_v1 *) {}
 
 void handleDeviceFinished(void *data, ext_data_control_device_v1 *device) {
     auto *probe = static_cast<ProbeConnection *>(data);
     probe->deviceFinished = true;
-    // 协议要求客户端销毁它；这里同步销毁，避免析构时二次 destroy。
     ext_data_control_device_v1_destroy(device);
     probe->device = nullptr;
 }
@@ -214,7 +206,6 @@ bool readPipe(int readFd, int timeoutMs, std::string &out) {
     return true;
 }
 
-/// 让来源应用把某个 mime 的数据写进管道并读出来。失败（超时/IO）返回 false。
 bool readOfferData(ext_data_control_offer_v1 *offer, wl_display *display,
                    const char *mime, int timeoutMs, std::string &out) {
     int fds[2];
@@ -232,27 +223,17 @@ bool readOfferData(ext_data_control_offer_v1 *offer, wl_display *display,
     return ok;
 }
 
-} // namespace
+}
 
 SelectionSource chooseSelectionSource(
     const PrimarySelectionSnapshot &primary,
     const std::string &surroundingSelectedText) {
-    // 1. 探针读到了文本：这是此刻的合成器真值，直接用。
-    //    surrounding 即便非空也不参与取值（③）：它是客户端自己报的本地缓存
-    //    （fcitx5 的头文件原话是 "Local cache for surrounding text"），
-    //    可能没跟上用户刚刚的选区变化，甚至可能只覆盖 4000 字节以内的一段。
     if (primary.status == PrimarySelectionStatus::Text && !primary.text.empty()) {
         return {primary.text, "primary"};
     }
-    // 2. 探针明确说"有选区但没有 text mime"（图片/文件/密码）→ 判失效。
-    //    这里**故意**不回退 fcitx5 缓存，也不回退 surrounding：前者是上一次的
-    //    文本（② 要修的就是它），后者会让"选中图片"这类情况重新冒出一段文本选区。
     if (primary.status == PrimarySelectionStatus::NoText) {
         return {std::string(), "no-text-selection"};
     }
-    // 3. 探针没能给出结论（没有 Wayland / 合成器不提供 ext-data-control /
-    //    合成器不支持 primary selection / 没读完）：用应用自己报的选中文本。
-    //    很多应用从不导出 PRIMARY（XIM、部分工具包），这条路径就是给它们的。
     if (!surroundingSelectedText.empty()) {
         return {surroundingSelectedText,
                 primary.status == PrimarySelectionStatus::Unsupported
@@ -349,4 +330,4 @@ PrimarySelectionSnapshot readPrimarySelection() {
     return snapshot;
 }
 
-} // namespace openless_selection
+}

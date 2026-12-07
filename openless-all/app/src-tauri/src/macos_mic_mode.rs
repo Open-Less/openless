@@ -1,7 +1,4 @@
-//! Queries macOS Control Center microphone processing mode (`AVCaptureDevice`).
-//! Apple exposes `activeMicrophoneMode` and `preferredMicrophoneMode` read-only
-//! per-app (`0=Standard`, `1=WideSpectrum`, `2=VoiceIsolation`) and allows
-//! opening the system picker via `showSystemUserInterface(.microphoneModes)`.
+//! Queries macOS Control Center microphone mode (`AVCaptureDevice`) and opens its system picker.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]

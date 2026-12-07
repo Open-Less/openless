@@ -41,7 +41,6 @@ async function refresh() {
   try {
     const models = await getExperimentalAsrStatus();
     if (request !== sequence) return;
-    // An overlapping poll may have read the previous job before the host handled a switch.
     const current = snapshot.models;
     update({
       ...snapshot,
@@ -57,8 +56,6 @@ async function refresh() {
   }
 }
 
-// Settings and the global download indicator share one polling job and one
-// authoritative snapshot. Closing/reopening settings cannot lose a cancellation.
 function subscribe(listener: () => void) {
   listeners.add(listener);
   if (listeners.size === 1) {
@@ -94,12 +91,9 @@ async function mutate(
   update({ ...snapshot, pending: [...requests], error: null });
   try {
     await action();
-    // Discard reads initiated before the acknowledgement, even if they return later.
     ++sequence;
     awaitingHost.delete(model);
     if (transition !== 'delete') {
-      // The host acknowledged the switch even if the following status read fails.
-      // A successfully cancelled job must not linger as a downloading card.
       update({
         ...snapshot,
         models: snapshot.models.map((status) =>
@@ -126,7 +120,6 @@ async function mutate(
     await refresh();
   } catch (error) {
     update({ ...snapshot, error: String(error) });
-    // Propagate failure to the cancel button instead of silently pretending it worked.
     throw error;
   } finally {
     awaitingHost.delete(model);

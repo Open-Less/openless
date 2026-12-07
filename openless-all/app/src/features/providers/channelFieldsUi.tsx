@@ -53,7 +53,6 @@ export function ChannelSectionHeading({
   );
 }
 
-/** Sentinel value for the "Custom model…" entry in the model preset dropdown; selecting it switches back to a manual input. */
 export const CUSTOM_MODEL_OPTION_VALUE = '__custom_model__';
 
 export function matchesEndpointPreset(value: string, endpoint: string): boolean {

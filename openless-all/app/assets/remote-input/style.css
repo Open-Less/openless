@@ -1,23 +1,15 @@
-/* ===== OpenLess 远程输入 — 移动端样式 =====
- * 配色 / 圆角 / 阴影 / 字体对齐 PC 端 design tokens(src/styles/tokens.css):
- * 黑 + 白 + 电光蓝,浅色 glassy 风格(与桌面端保持一致)。
- */
-
 :root {
-  /* 中性色 */
   --bg: #f7f7f8;
   --surface: #ffffff;
   --surface-2: #fafafa;
   --line: rgba(0, 0, 0, 0.08);
   --line-strong: rgba(0, 0, 0, 0.14);
 
-  /* 墨色文字 */
   --ink: #0a0a0b;
   --ink-2: #2a2a2d;
   --ink-3: rgba(10, 10, 11, 0.62);
   --ink-4: rgba(10, 10, 11, 0.58);
 
-  /* 蓝色强调 */
   --blue: #2563eb;
   --blue-hover: #1d4ed8;
   --blue-soft: #eff4ff;
@@ -27,13 +19,11 @@
   --accent-solid-bg-hover: var(--blue-hover);
   --accent-solid-ink: var(--on-accent);
 
-  /* 状态色 */
   --ok: #16a34a;
   --ok-soft: #ecfdf5;
   --warn: #d97706;
   --danger: #dc2626;
 
-  /* 阴影 */
   --shadow-sm: 0 1px 2px rgba(15, 17, 22, 0.04), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
   --shadow-md:
     0 1px 2px rgba(15, 17, 22, 0.05), 0 6px 24px -12px rgba(15, 17, 22, 0.1),
@@ -42,7 +32,6 @@
     0 20px 60px -20px rgba(15, 17, 22, 0.18), 0 8px 32px -16px rgba(15, 17, 22, 0.1),
     0 0 0 0.5px rgba(0, 0, 0, 0.06);
 
-  /* 圆角 */
   --inset: 4px;
   --card-inset: 20px;
   --control-radius: 8px;
@@ -55,7 +44,6 @@
   --r-2xl: 32px;
   --r-pill: 999px;
 
-  /* 字体 */
   --font-sans:
     system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', Roboto, Helvetica, Arial, sans-serif;
 
@@ -116,8 +104,6 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-/* 关键:很多元素用 hidden 属性控制显隐,但元素自带 display(flex/inline-flex)会覆盖浏览器
-   默认的 [hidden]{display:none},导致空框照常显示。这条强制 hidden 优先(结果框/三点/图标都靠它)。 */
 [hidden] {
   display: none !important;
 }
@@ -152,7 +138,6 @@ body {
   padding-bottom: calc(24px + var(--safe-bottom));
 }
 
-/* ===== 屏幕切换 ===== */
 .screen {
   display: none;
   flex: 1;
@@ -175,7 +160,6 @@ body {
   }
 }
 
-/* ===== 品牌头 ===== */
 .brand {
   text-align: center;
   margin: 28px 0 22px;
@@ -200,7 +184,6 @@ body {
   font-size: 14px;
 }
 
-/* ===== 卡片 ===== */
 .card {
   --card-inner-radius: max(var(--inset), calc(var(--r-2xl) - var(--card-inset)));
   background: var(--surface);
@@ -220,7 +203,6 @@ body {
   margin-bottom: 10px;
 }
 
-/* ===== PIN 输入 ===== */
 .pin-input {
   width: 100%;
   font-size: 30px;
@@ -246,7 +228,6 @@ body {
   box-shadow: 0 0 0 3px var(--blue-ring);
 }
 
-/* ===== 按钮 ===== */
 .btn {
   -webkit-appearance: none;
   appearance: none;
@@ -288,7 +269,6 @@ body {
   min-height: 1em;
 }
 
-/* ===== 连接帮助(配对屏) ===== */
 .help {
   margin-top: 18px;
   padding: 16px;
@@ -352,7 +332,6 @@ body {
   background: var(--blue-soft);
 }
 
-/* ===== 录音屏头部 ===== */
 .rec-header {
   display: flex;
   align-items: center;
@@ -401,7 +380,6 @@ body {
   color: var(--accent-solid-ink);
 }
 
-/* ===== 录音主区 ===== */
 .rec-main {
   flex: 1;
   display: flex;
@@ -411,7 +389,6 @@ body {
   gap: 26px;
 }
 
-/* 录音大按钮 —— 默认蓝色实心(对齐 PC 主操作蓝),录音中转红 */
 .record-btn {
   position: relative;
   width: 168px;
@@ -462,7 +439,6 @@ body {
   letter-spacing: 0.3px;
 }
 
-/* 录音中:红色 + 呼吸脉冲动画 */
 .record-btn.recording {
   background: linear-gradient(180deg, #f87171 0%, #dc2626 100%);
   box-shadow: 0 16px 36px -10px rgba(220, 38, 38, 0.5);
@@ -501,14 +477,12 @@ body {
   }
 }
 
-/* 忙/禁用态 */
 .record-btn.busy {
   opacity: 0.5;
   cursor: default;
   animation: none;
 }
 
-/* ===== 音量条 ===== */
 .level-wrap {
   width: 78%;
   max-width: 320px;
@@ -517,7 +491,6 @@ body {
   background: #e9ebf0;
   box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.07);
   overflow: hidden;
-  /* 平时淡化成一个浅凹槽;录音时才高亮(下方规则),避免像一根无意义的白条 */
   opacity: 0.45;
   transition: opacity var(--duration-sm) var(--ease-out);
 }
@@ -532,7 +505,6 @@ body {
   transition: width 80ms var(--ease-in-out);
 }
 
-/* ===== 状态条 ===== */
 .status-bar {
   min-height: 28px;
   padding: 8px 18px;
@@ -559,7 +531,6 @@ body {
   border-color: var(--blue-ring);
 }
 
-/* 状态图标(如完成对勾) */
 .status-icon {
   width: 18px;
   height: 18px;
@@ -568,7 +539,6 @@ body {
   margin-right: 3px;
 }
 
-/* 识别中三点加载动效(替代旋转 emoji) */
 .dots {
   display: inline-flex;
   align-items: center;
@@ -604,7 +574,6 @@ body {
   }
 }
 
-/* ===== 识别结果文字(电脑回传) ===== */
 .result-wrap {
   max-width: 90%;
   margin-top: 2px;
@@ -625,7 +594,6 @@ body {
   text-align: left;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  /* 结果文字允许选中复制(其余 UI 默认禁选) */
   user-select: text;
   -webkit-user-select: text;
 }
@@ -656,7 +624,6 @@ body {
   color: var(--ok);
 }
 
-/* ===== 提示文字 ===== */
 .rec-tip {
   text-align: center;
   color: var(--ink-4);
@@ -664,7 +631,6 @@ body {
   margin: 18px 0 0;
 }
 
-/* ===== 电脑落字开关 ===== */
 .insert-toggle {
   display: flex;
   align-items: center;
@@ -729,7 +695,6 @@ body {
   text-align: center;
 }
 
-/* ===== 断线屏 ===== */
 .offline-icon {
   font-size: 48px;
 }
@@ -744,7 +709,6 @@ body {
   margin: 0 0 8px;
 }
 
-/* ===== 底部证书提示(固定) ===== */
 .cert-tip {
   position: fixed;
   left: 0;
@@ -761,7 +725,6 @@ body {
   text-align: center;
 }
 
-/* 小屏微调 */
 @media (max-height: 640px) {
   .brand {
     margin: 14px 0;

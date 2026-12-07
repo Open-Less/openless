@@ -1,6 +1,7 @@
 //! Session-owned reference collection and deterministic, platform-independent placement.
 use serde::{Deserialize, Serialize};
-use std::{collections::{BTreeMap, HashSet}, fs, io::{self, Read, Write}, path::{Path, PathBuf}, sync::Arc};
+use crate::fs_ops as fs;
+use std::{collections::{BTreeMap, HashSet}, io::{self, Read, Write}, path::{Path, PathBuf}, sync::Arc};
 
 pub const RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub const MAX_BYTES: u64 = 20 * 1024 * 1024;
@@ -85,8 +86,7 @@ pub struct Reference {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterResult { Accept, Baseline, SelfWrite, Duplicate, TooLarge }
 
-/// Revisions identify ownership; hashes identify consecutive duplicate content.
-/// A later identical *user* copy is not mistaken for an OpenLess write.
+/// Clipboard ownership and duplicate-hash filter.
 pub struct ClipboardFilter { baseline: u64, last_hash: Option<u64>, last_revision: u64 }
 impl ClipboardFilter {
     pub fn revision_seen(&self, revision: u64) -> bool { revision == self.baseline || revision == self.last_revision }
@@ -123,11 +123,9 @@ impl ClipboardContent {
     }
 }
 impl Collector {
-    /// Host-only IO after revision/ownership checks.
     pub fn capture(&mut self, dir: &Path, elapsed_ms: u64, content: ClipboardContent) -> Option<String> {
         self.capture_at(dir, elapsed_ms, content, None)
     }
-    /// Freeze the speech coordinate before clipboard decoding or file IO.
     pub fn capture_at(&mut self, dir: &Path, elapsed_ms: u64, content: ClipboardContent, transcript_chars: Option<usize>) -> Option<String> {
         if self.references.len() >= MAX_REFERENCES || matches!(content, ClipboardContent::TooLarge) { return Some("tooLarge".into()); }
         let mut notice = None;
@@ -249,7 +247,6 @@ fn clear_flat_owned_files(dir: &Path, manifest: &CopyManifest) -> io::Result<usi
     Ok(removed)
 }
 
-/// Root is supplied by the host, never by clipboard data. User paths are read-only.
 #[derive(Debug, Clone)]
 pub struct ReferenceStore { root: PathBuf, flat: bool, _lease: Option<Arc<fs::File>> }
 impl ReferenceStore {
@@ -257,22 +254,13 @@ impl ReferenceStore {
         fs::create_dir_all(&root)?;
         Ok(Self { root: fs::canonicalize(root)?, flat: false, _lease: None })
     }
-    /// Call once after the host's single-instance gate. Uses a short flat copy
-    /// directory (`copy1.<ext>`, `copy2.<ext>`, ...) protected by per-process OS
-    /// leases. On the next App restart (when no other live process holds a
-    /// lease) or after `RETENTION_MS` (7 days), owned files are cleared and
-    /// numbering restarts from `copy1`. Crashes release the lease; foreign user
-    /// files and live concurrent processes are never swept.
+    /// Open a process-leased flat copy store that cleans expired or unowned files.
     pub fn for_process(root: PathBuf) -> io::Result<Self> {
         let parent = Self::new(root)?;
-        #[cfg(unix)] {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&parent.root, fs::Permissions::from_mode(0o700));
-        }
+        let _ = crate::fs_ops::set_private_directory_permissions(&parent.root);
         let startup = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
             .open(parent.root.join(".startup.lock"))?;
         startup.lock()?;
-        // Sweep any legacy `run-*` directories created by older builds once unlocked.
         for entry in fs::read_dir(&parent.root)? {
             let entry = entry?;
             if !entry.file_type()?.is_dir() { continue; }
@@ -337,10 +325,7 @@ impl ReferenceStore {
         }
         let dir = self.root.join(id);
         fs::create_dir(&dir)?;
-        #[cfg(unix)] {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-        }
+        crate::fs_ops::set_private_directory_permissions(&dir)?;
         let data = serde_json::to_vec(&Manifest { owner: OWNER.into(), created_ms: now_ms })?;
         fs::write(dir.join(MARKER), data)?;
         Ok(dir)
@@ -349,7 +334,7 @@ impl ReferenceStore {
         if bytes.len() as u64 > MAX_BYTES || !extension.bytes().all(|c| c.is_ascii_alphanumeric()) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "reference too large or invalid extension"));
         }
-        if dir.join(COPY_MANIFEST).exists() {
+        if crate::fs_ops::exists(dir.join(COPY_MANIFEST)).unwrap_or(false) {
             let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
                 .open(dir.join(".startup.lock"))?;
             lock.lock()?;
@@ -380,18 +365,17 @@ impl ReferenceStore {
         Ok(path)
     }
     pub fn copy_file(dir: &Path, sequence: u32, source: &Path) -> io::Result<PathBuf> {
-        // Reject symlinks/special files rather than following arbitrary directory trees.
         let meta = fs::symlink_metadata(source)?;
         if !meta.is_file() || meta.len() > MAX_BYTES {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "reference too large or not a regular file"));
         }
         let mut bytes = Vec::new();
-        fs::File::open(source)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        fs::open_file(source)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
         let ext = source.extension().and_then(|v| v.to_str()).filter(|v| v.bytes().all(|c| c.is_ascii_alphanumeric())).unwrap_or("bin");
         Self::write_bytes(dir, sequence, ext, &bytes)
     }
     pub fn save_references(dir: &Path, references: &[Reference]) -> io::Result<()> {
-        if dir.join(COPY_MANIFEST).exists() {
+        if crate::fs_ops::exists(dir.join(COPY_MANIFEST)).unwrap_or(false) {
             if read_copy_manifest(dir).is_none() {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not an OpenLess copy directory"));
             }
@@ -436,7 +420,6 @@ impl ReferenceStore {
             if fs::symlink_metadata(&marker).map(|m| !m.is_file() || m.file_type().is_symlink()).unwrap_or(true) { continue; }
             let manifest = fs::read(&marker).ok().filter(|b| b.len() < 4096).and_then(|b| serde_json::from_slice::<Manifest>(&b).ok());
             if manifest.is_some_and(|m| m.owner == OWNER && now_ms.saturating_sub(m.created_ms) >= retention_ms) {
-                // remove_dir_all does not follow directory symlinks. Only owned copies live here.
                 fs::remove_dir_all(entry.path())?;
                 removed += 1;
             }
@@ -445,7 +428,7 @@ impl ReferenceStore {
     }
 }
 
-pub fn expired(reference: &Reference) -> bool { reference.original_url.is_none() && !reference.original_only && !reference.path.exists() }
+pub fn expired(reference: &Reference) -> bool { reference.original_url.is_none() && !reference.original_only && !crate::fs_ops::exists(&reference.path).unwrap_or(false) }
 fn escaped(value: &str) -> String {
     value.replace('\\', "\\\\").replace('[', "\\[").replace(']', "\\]").replace(['\n', '\r'], " ")
 }
@@ -515,10 +498,7 @@ pub enum DeliveryPart {
     Image { path: PathBuf, fallback: String },
 }
 
-/// Split the final, already-polished text at owned image references.
-/// Native delivery omits the local-path fallback text once an image paste
-/// succeeds, and only inserts `fallback` when native image paste is skipped or
-/// definitely not dispatched.
+/// Split polished text into delivery parts around owned image references.
 pub fn delivery_plan(text: &str, references: &[Reference]) -> Vec<DeliveryPart> {
     let mut images = references.iter().filter(|r| !expired(r) && (r.kind == ReferenceKind::ClipboardImage
         || r.kind == ReferenceKind::File && !r.original_only && r.path.extension().and_then(|e| e.to_str())
@@ -550,8 +530,7 @@ pub fn delivery_plan(text: &str, references: &[Reference]) -> Vec<DeliveryPart> 
     out
 }
 
-/// Every reference is emitted exactly once. No references means byte-for-byte identity.
-/// Positions are monotonic: cue matching can never swap the spoken collection order.
+/// Place each reference monotonically into `text` using duration and cue words.
 pub fn place(text: &str, references: &[Reference], duration_ms: u64, cues: &[&str]) -> String {
     if references.is_empty() { return text.into(); }
     let mut boundaries: Vec<usize> = text.char_indices().filter_map(|(i, c)| matches!(c, '。' | '！' | '？' | '.' | '!' | '?' | '\n').then_some(i + c.len_utf8())).collect();
@@ -661,15 +640,12 @@ pub fn enrich(text: &str, references: &[Reference], duration_ms: u64) -> String 
     if let Some(resolved) = resolve_materials(text, references) { return resolved; }
     let marker_refs: Vec<Reference> = references.iter().filter(|r| requires_marker(r)).cloned().collect();
     if marker_refs.is_empty() {
-        // Copied text/link materials were already understood and optimized in-context by the model;
-        // Raw/fallback paths always emit markers and are handled by `resolve_materials` above.
         return text.to_owned();
     }
     resolve_materials(text, &marker_refs).unwrap_or_else(|| place(text, &marker_refs, duration_ms, CUES))
 }
 
-/// Post-polish corrections/script conversion apply to speech, never to opaque
-/// markers (or to copied content, which is restored afterwards).
+/// Map speech segments in `text` while skipping opaque reference markers.
 pub fn map_speech(text: &str, references: &[Reference], mut map: impl FnMut(&str) -> String) -> String {
     let mut positions = references.iter().filter_map(|reference| {
         let marker = material_marker(reference);
@@ -689,9 +665,7 @@ pub fn map_speech(text: &str, references: &[Reference], mut map: impl FnMut(&str
 
 pub const MATERIAL_POLISH_INSTRUCTIONS: &str = include_str!("material-placement-system.md");
 
-/// Model-only data includes copied text for semantic understanding & optimization;
-/// image/binary bytes and local paths are never sent. Images/files keep opaque
-/// markers so native delivery inserts them at the model-chosen position.
+/// Prepared text and material markers for model input and native delivery.
 pub struct PreparedMaterials {
     pub marked_text: String,
     pub model_input: String,
@@ -722,7 +696,7 @@ impl PreparedMaterials {
                 if reference.kind != ReferenceKind::File || reference.original_only { return None; }
                 let ext = reference.path.extension()?.to_str()?.to_ascii_lowercase();
                 if !["txt", "log", "md", "json", "yaml", "yml", "toml", "csv", "tsv", "xml", "rs", "js", "ts", "py", "sh"].contains(&ext.as_str()) { return None; }
-                let file = fs::File::open(&reference.path).ok()?;
+                let file = fs::open_file(&reference.path).ok()?;
                 let mut bytes = Vec::new();
                 file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
                 if bytes.len() as u64 > MAX_BYTES { return None; }
@@ -806,18 +780,13 @@ impl PreparedMaterials {
         if self.accepts(&text) { text }
         else { self.raw_fallback.clone() }
     }
-    /// Preserve valid LLM-polished output even when the model omits, duplicates,
-    /// or slightly corrupts one or more opaque `[OPENLESS_MATERIAL_...]` markers
-    /// (common on long multi-minute recordings with multiple attachments).
-    /// Returns `(final_text_with_markers, ok)`. Falls back to `raw_fallback` only
-    /// when the model returned empty output or erased all real speech.
+    /// Reconcile material markers in polished output, falling back to `raw_fallback` only if empty.
     pub fn reconcile_output(&self, text: String, duration_ms: u64) -> (String, bool) {
         let (out, ok) = self.reconcile_markers(text, duration_ms);
         if !ok { return (out, ok); }
         (self.restore_missing_links(out), ok)
     }
-    /// Last-resort guard: the prompt asks the model to keep every copied link verbatim;
-    /// if a short copied link is still missing from the polished output, append it.
+    /// Append any short copied links missing from polished output.
     fn restore_missing_links(&self, mut text: String) -> String {
         let mut missing = Vec::new();
         for reference in self.references.iter().filter(|r| is_model_optimized_text(r)) {
@@ -837,8 +806,6 @@ impl PreparedMaterials {
         if self.references.is_empty() || self.accepts(&text) {
             return (text, true);
         }
-        // Echoing the prompt envelope means the model broke protocol rather than merely
-        // dropping/duplicating an attachment marker; fall back strictly to raw_fallback.
         if text.contains("<openless_copied_materials>") {
             return (self.raw_fallback.clone(), false);
         }
@@ -855,16 +822,13 @@ impl PreparedMaterials {
             return (cleaned, true);
         }
         let expected_markers: Vec<String> = marker_refs.iter().map(material_marker).collect();
-        // Remove unknown/corrupted `[OPENLESS_MATERIAL_...]` fragments while keeping exact expected ones.
         cleaned = strip_stray_material_markers(&cleaned, &expected_markers);
-        // Deduplicate any marker emitted more than once (keep first occurrence) and collect missing ones.
         let mut missing = Vec::new();
         for (reference, marker) in marker_refs.iter().zip(expected_markers.iter()) {
             let matches: Vec<usize> = cleaned.match_indices(marker).map(|(at, _)| at).collect();
             if matches.is_empty() {
                 missing.push(reference.clone());
             } else if matches.len() > 1 {
-                // Keep the first occurrence; strip subsequent duplicates right-to-left.
                 for &at in matches[1..].iter().rev() {
                     cleaned.replace_range(at..at + marker.len(), "");
                 }
@@ -880,9 +844,6 @@ impl PreparedMaterials {
                 .into_iter()
                 .map(|mut reference| {
                     let marker = material_marker(&reference);
-                    // Scale raw ASR char offset proportionally onto sentence boundaries so
-                    // missing attachments stay near the intended sentence and never split
-                    // polished words or an already-preserved `[OPENLESS_MATERIAL_...]` marker.
                     if let Some(raw_pos) = reference.transcript_chars {
                         reference.elapsed_ms = ((raw_pos as u128 * effective_duration as u128)
                             / raw_speech_chars as u128)
@@ -972,8 +933,6 @@ mod tests {
             vec![first.clone(), second.clone()],
             1000,
         );
-        // Model keeps first marker, drops second marker, duplicates first marker once,
-        // and emits a corrupted marker.
         let m1 = material_marker(&first);
         let m2 = material_marker(&second);
         let model_out = format!(
@@ -989,7 +948,6 @@ mod tests {
         let resolved = prepared.display(&reconciled);
         assert!(resolved.contains("copy1.png") && resolved.contains("copy2.png"));
 
-        // Leaking `<openless_copied_materials>` protocol envelope or returning empty falls back safely.
         let (leaked_fallback, ok_leaked) = prepared.reconcile_output(
             "leaked <openless_copied_materials>[{\"kind\":\"image\"}]</openless_copied_materials>"
                 .to_string(),
@@ -1043,8 +1001,6 @@ mod tests {
         let mut f = ClipboardFilter::new(7);
         assert_eq!(f.observe(7, 1, 1, false), FilterResult::Baseline);
         assert_eq!(f.observe(8, 2, 1, true), FilterResult::SelfWrite);
-        // There is deliberately no keyboard-intent input: menu, context menu,
-        // screenshot-to-clipboard and programmatic writes have identical eligibility.
         for (revision, hash) in [(9, 3), (10, 4), (11, 5), (12, 6)] {
             assert_eq!(f.observe(revision, hash, 1, false), FilterResult::Accept);
         }
@@ -1108,14 +1064,12 @@ mod tests {
         let third = ReferenceStore::for_process(root.clone()).unwrap();
         assert!(copy1.exists(), "all process store clones retain the lease");
         drop((clone, concurrent, third));
-        // App restart with no live processes clears owned copies and restarts numbering at copy1.
         let next_launch = ReferenceStore::for_process(root.clone()).unwrap();
         assert!(!copy1.exists(), "restart clears prior owned copies");
         assert!(!copy2.exists(), "restart clears prior owned copies");
         let restarted = next_launch.begin("restarted", 0).unwrap();
         let fresh = ReferenceStore::write_bytes(&restarted, 1, "png", b"fresh").unwrap();
         assert_eq!(fresh.file_name().and_then(|v| v.to_str()), Some("copy1.png"));
-        // 7-day retention cleanup clears owned files and restarts at copy1 as well.
         assert_eq!(next_launch.cleanup(now_epoch_ms().saturating_add(RETENTION_MS), RETENTION_MS, &HashSet::new()).unwrap(), 1);
         assert!(!fresh.exists());
         let after_expiry = ReferenceStore::write_bytes(&restarted, 1, "png", b"after expiry").unwrap();
@@ -1165,8 +1119,13 @@ mod tests {
             let mut p: crate::shared_types::UserPreferences = serde_json::from_value(old.clone()).unwrap();
             assert!(p.dictation_references_enabled);
             p.dictation_references_enabled = false;
-            assert!(crate::reject_hotkey_collisions(&p).is_ok());
-            assert!(serde_json::to_value(p).unwrap().get("dictationReferenceKey").is_none());
+            assert!(
+                crate::reject_hotkey_collisions(&p, &crate::PlatformProfile::portable()).is_ok()
+            );
+            assert!(serde_json::to_value(p)
+                .unwrap()
+                .get("dictationReferenceKey")
+                .is_none());
         }
     }
     #[test]
@@ -1209,14 +1168,12 @@ mod tests {
         assert_eq!(prepared.validated_output(optimized.clone()), optimized);
         assert_eq!(prepared.display(&optimized), optimized);
         assert_eq!(enrich(&optimized, &[error.clone()], 1000), optimized);
-        // Leaking protocol tags or returning empty falls back to raw_fallback_text with full copied text.
         for damaged in [String::new(), prepared.model_input.clone()] {
             let fallback = prepared.validated_output(damaged);
             assert_eq!(fallback, prepared.raw_fallback_text());
             assert!(prepared.display(&fallback).contains(error.inline.as_deref().unwrap()));
         }
 
-        // Image attachments still enforce exact markers and reject lost/duplicated markers.
         let mut image = reference(1, 200);
         image.kind = ReferenceKind::ClipboardImage;
         image.path = PathBuf::from("/openless/copy/copy1.png");
@@ -1352,7 +1309,6 @@ mod tests {
         assert!(ok);
         assert!(prepared.display(&reconciled).contains(&long_body));
 
-        // Short copied links stay readable to the model (optimize_in_context); a missing URL is only restored as a fallback.
         let mut link_ref = reference(3, 700);
         link_ref.kind = ReferenceKind::Link;
         link_ref.inline = Some("https://icons.kubai.design/zh/".into());

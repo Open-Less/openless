@@ -28,7 +28,7 @@ import { Toggle } from '../../ui/controls/SettingRow';
 import { useHotkeySettings } from '../../data/preferences';
 import { marketplaceAuthStatus } from '../../api/marketplace';
 import { readCredential } from '../../api/providers';
-import { isTauriHost } from '../../runtime/environment';
+import { isNativeDesktopHost } from '../../runtime/environment';
 import { getCloudSyncPreviewScenario } from '../../preview/cloud-sync';
 import {
   CLOUD_SYNC_E2EE_CONSENT_VERSION as CONSENT_VERSION,
@@ -177,7 +177,6 @@ export async function prepareEncryptedSync(scope?: string): Promise<EnablePrepar
   );
 }
 
-/** Advanced-only configuration; the normal sync flow never loads the server token. */
 export function CustomSyncServerSection() {
   const { t } = useTranslation();
   const { notify } = useInteraction('custom-sync-server');
@@ -492,7 +491,6 @@ export function CloudSyncSection() {
         !matchesEncryptedSyncEvent(snapshot, event, watermark.current, false) ||
         encryptedSyncScope(snapshot) !== encryptedSyncScope(event.status)
       ) {
-        // Never take a different account/vault from an unsolicited event.
         void loadRef.current();
         return;
       }
@@ -515,11 +513,8 @@ export function CloudSyncSection() {
         !matchesEncryptedSyncEvent(snapshot, event, watermark.current)
       )
         return;
-      // A requested preview is validated together with its terminal status before presentation.
       if (requestingPreview.current) return;
       watermark.current = event.sequence;
-      // Core emits the review while the task still owns the runtime. Do not show a
-      // confirmation that would race that lock, or switch the toast twice.
       if (event.taskId) pendingReview.current = event;
       else if (matchesRestorePreview(event.preview, snapshot, encryptedSyncScope(snapshot)))
         presentReview(event.preview, false, encryptedSyncScope(snapshot));
@@ -534,8 +529,6 @@ export function CloudSyncSection() {
         return;
       watermark.current = event.sequence;
       setDialog(null);
-      // Restoring local data can precede a final upload; only the command result announces success.
-      // UI-only preferences are applied by the central native restore bridge.
       void refresh().catch(showError);
       void loadRef.current();
     },
@@ -547,15 +540,13 @@ export function CloudSyncSection() {
     const unlisten: Array<() => void> = [];
     const uiPersistenceFailed = (event: Event) => {
       if (disposed) return;
-      // Render only allow-listed stable codes; preserve a denied-vault or busy
-      // cause instead of replacing every failure with a generic storage error.
       showError((event as CustomEvent<unknown>).detail ?? localError('local_storage_unavailable'));
       void loadRef.current();
     };
     window.addEventListener('openless:sync-ui-persistence-failed', uiPersistenceFailed);
     void (async () => {
       try {
-        if (isTauriHost()) {
+        if (isNativeDesktopHost()) {
           const subscriptions = [
             () =>
               listenEncryptedSyncStateChanges((event) => {
@@ -598,7 +589,6 @@ export function CloudSyncSection() {
     };
   }, []);
   useEffect(() => {
-    // The first usable status must not race the subscription for the native task ID.
     if (subscriptionsReady.current) void loadRef.current();
   }, [loginHint]);
 
@@ -813,13 +803,11 @@ export function CloudSyncSection() {
     requestedCancellation.current = task;
     setCancelRequestedTask(task);
     try {
-      // This only acknowledges the request. The running command/event owns the outcome.
       await cloudSyncE2eeCancel(task);
     } catch (error) {
       if (requestedCancellation.current === task) requestedCancellation.current = null;
       if (alive.current && current.current?.taskId === task) {
         setCancelRequestedTask((value) => (value === task ? null : value));
-        // A task can finish before a click reaches Core. Refresh rather than replacing its result.
         if (encryptedSyncErrorKey(error) === 'changed') void loadRef.current();
         else showError(error);
       }
@@ -997,7 +985,7 @@ export function CloudSyncSection() {
             title={t('emptyStates.noAccess.cloudSyncSignedOutTitle')}
             primaryAction={{
               label: t('emptyStates.noAccess.cloudSyncSignIn'),
-              disabled: !isTauriHost() || !available || working,
+              disabled: !isNativeDesktopHost() || !available || working,
               onClick: () => setShowLogin(true),
             }}
           />

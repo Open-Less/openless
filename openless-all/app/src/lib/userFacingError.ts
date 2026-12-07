@@ -35,10 +35,7 @@ export function rawErrorMessage(err: unknown): string {
   return err == null ? '' : String(err);
 }
 
-/**
- * Converts a raw transport / IPC / runtime error into localized, reassuring UI copy
- * while logging the raw message for troubleshooting and preserving it for a Details toggle.
- */
+/** Convert a raw error into localized UI copy while logging the underlying message. */
 export function toUserFacingError(err: unknown, scope: ErrorScope = 'generic'): UserFacingError {
   const details = rawErrorMessage(err).trim() || null;
   if (details) {

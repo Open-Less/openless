@@ -2,7 +2,6 @@ package com.openless.app
 
 import android.view.View
 
-/** Stroke engine/session adapter. UI components do not own input or learning. */
 internal class StrokeInputController(private val service: OpenLessImeService) {
     private val strokeRepository by lazy { StrokeInputRepository(service) }
 
@@ -15,9 +14,6 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
     private var candidateEntries = emptyList<CandidateSpec>()
     private var inputGeneration = 0L
 
-    // Read by OpenLessImeService's own panel dispatcher (onCreateInputView())
-    // to choose between buildStrokeView()/buildStrokeNumberView() — the only
-    // piece of stroke state anything outside this class still touches.
     var strokeNumberMode = false
     private var numberSymbolMode = false
     private var symbolPageIndex = 0
@@ -39,7 +35,6 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
 
     fun shutdown() = strokeRepository.shutdown()
 
-    /** Explicit mode switches discard pending composition, never carrying segments into a later mode. */
     fun resetForModeSwitch() {
         ++inputGeneration
         panel?.cancelInteractions()
@@ -55,7 +50,6 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         confirmedText = ""
     }
 
-    /** Matches onStartInput()'s own old inline reset exactly — a fresh input session also drops any in-progress word segments/candidates, but leaves the punctuation rail's page alone. */
     fun resetForNewInputSession() {
         ++inputGeneration
         panel?.cancelInteractions()
@@ -71,11 +65,6 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         refreshPanel()
     }
 
-    /**
-     * The host emptied the field (e.g. a chat app's send button): start over
-     * — no association context, no half-typed code or 分词 segments, and an
-     * empty code row and candidate row.
-     */
     fun clearAfterFieldEmptied() {
         confirmedText = ""
         if (service.inputMode == OpenLessImeService.InputMode.STROKE) abandonComposition()
@@ -175,7 +164,6 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         refreshStrokeCandidates(strokeCode)
     }
 
-    /** Marks the current character as a word segment without committing it yet. */
     private fun segmentStroke() {
         if (strokeCode.isEmpty()) return
         val candidate = lastStrokeCandidates.firstOrNull() ?: return
@@ -206,11 +194,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         }
     }
 
-    /**
-     * Renders the stroke candidate row: a leading "commit the whole word"
-     * button for any segments marked via 分词 (if present), followed by the
-     * single-character candidates for the character currently being typed.
-     */
+    /** Renders the word-segment commit button followed by single-character candidates. */
     private fun renderCandidateRow(strokeMatches: List<String>) {
         val entries = mutableListOf<CandidateSpec>()
         if (wordSegments.isNotEmpty()) {
@@ -230,7 +214,6 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         refreshPanel()
     }
 
-    /** Commits the current character together with any segments already marked via 分词. */
     private fun commitStrokeCandidate(candidate: String) {
         val code = strokeCode
         val wasTop = candidate == lastStrokeCandidates.firstOrNull()
@@ -280,13 +263,7 @@ internal class StrokeInputController(private val service: OpenLessImeService) {
         refreshPanel()
     }
 
-    /**
-     * Something other than a candidate is about to reach the field (a mark,
-     * digit, space, Return): drop the half-typed code, its segments and the
-     * association context with them — what's on screen next no longer
-     * follows the last committed word, and a stale code row would sit there
-     * meaning nothing. Same as pinyin abandoning its encoding on punctuation.
-     */
+    /** Clears pending stroke code, segments, and association context before direct field input. */
     private fun abandonComposition() {
         clearStrokes()
         confirmedText = ""

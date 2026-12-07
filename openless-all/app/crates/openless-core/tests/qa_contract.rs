@@ -320,9 +320,6 @@ async fn synchronous_dismiss_cannot_reset_or_hide_a_concurrent_reopen() {
             .poll(&mut std::task::Context::from_waker(&waker))
             .is_pending());
 
-        // Pause delivery at the public event boundary: the OS can preempt the
-        // dismiss thread here even though the async method has not reached await.
-        // No private state hook or physical device is involved.
         let executor = tokio::runtime::Handle::current();
         let dismiss = std::thread::spawn({
             let qa = qa.clone();
@@ -342,8 +339,6 @@ async fn synchronous_dismiss_cannot_reset_or_hide_a_concurrent_reopen() {
                 })
             }
         });
-        // A correctly serialized implementation may keep B queued. Otherwise let
-        // B reach its Show before resuming A, exposing the old second state reset.
         let _ = tokio::time::timeout(std::time::Duration::from_millis(100), async {
             while host.actions().len() == shown_before {
                 tokio::task::yield_now().await;
@@ -399,9 +394,6 @@ async fn dismiss_cleanup_cannot_clear_a_reopened_qa_conversation() {
     let qa = &backend.services().qa;
     qa.toggle_recording().await.unwrap();
 
-    // Native capture cleanup can wait for ASR/recorder shutdown. Reopening the
-    // panel during that wait must create a new owner, not be erased by the old
-    // dismiss future when its platform cancellation eventually completes.
     let mut dismiss = std::pin::pin!(qa.dismiss());
     assert!(futures_util::poll!(dismiss.as_mut()).is_pending());
     qa.submit_text("new question".into()).await.unwrap();
@@ -645,8 +637,6 @@ async fn qa_deferred_stop_cannot_start_or_stop_another_recording_generation() {
     assert_eq!(qa.snapshot().await.unwrap().phase, QaPhase::Recording);
     assert_eq!(qa.snapshot().await.unwrap().session_id, Some(second));
     assert_eq!(runtime.requests.lock().unwrap().len(), 1);
-    // Follow-ups keep the conversation owner but must stop using their own
-    // per-turn token; testing only the first turn would hide this distinction.
     assert_eq!(qa.snapshot().await.unwrap().conversation_id, Some(first));
     qa.stop_recording(second).await.unwrap();
     assert_eq!(qa.snapshot().await.unwrap().phase, QaPhase::Completed);
@@ -1221,8 +1211,6 @@ async fn qa_edit_routing_is_core_owned_and_runtime_only_binds_the_host_target() 
 #[tokio::test]
 async fn selection_voice_to_qa_preserves_the_pre_focus_capture() {
     let runtime = Arc::new(FixtureQaRuntime::responding("runtime must not answer"));
-    // If the QA window recaptured selection, this hostile value would replace
-    // the original Selection Voice capture and the test would fail.
     *runtime.selection.lock().unwrap() = Some("selection after QA focus".to_string());
     let (backend, data_dir) = backend_with_selection_voice(Arc::clone(&runtime));
     let mut preferences = backend.repositories().preferences.get();
@@ -1262,9 +1250,6 @@ async fn selection_voice_to_qa_preserves_the_pre_focus_capture() {
     ));
 
     {
-        // Keep the synchronous fixture guard out of the later await; the real
-        // runtime has the same rule because native target locks must never be
-        // held while Core advances another async domain.
         let prepared = runtime.prepared_selection_edits.lock().unwrap();
         assert_eq!(prepared.len(), 1);
         assert_eq!(prepared[0].0, selection_voice_session_id);

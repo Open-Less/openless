@@ -20,7 +20,6 @@ import com.openless.app.mainui.navigation.NativeSettingsRoute.Page
 import org.json.JSONObject
 import java.time.LocalDate
 
-/** One visible route's Views/requests. dispose closes only its scope, never the process host. */
 class NativeMainScreen(
     private val activity: Activity,
     private val gateway: NativeUiGateway,
@@ -571,7 +570,6 @@ class NativeMainScreen(
             }, onFailure = {
                 mutationUncertain = true
                 owner.setCancelable(true); owner.setCanceledOnTouchOutside(true)
-                // Never replay an uncertain dispatched mutation from this dialog.
                 owner.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = false
                 owner.getButton(DialogInterface.BUTTON_NEGATIVE).apply {
                     isEnabled = true

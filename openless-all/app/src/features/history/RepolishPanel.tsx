@@ -19,8 +19,6 @@ import {
 import { errorMessage, isTimeout, TRUNCATED_PILL_STYLE, useModeLabel } from './presentation';
 
 interface RepolishResult {
-  /** Key of the result card. Repeated applies of the same style overwrite the previous one
-   *  instead of stacking cards forever. */
   key: string;
   tabLabel: string;
   title: string;
@@ -33,25 +31,7 @@ export interface ActiveRepolishSummary {
   text: string;
 }
 
-/**
- * Repolish panel: run the LLM again on this history entry's **raw text**.
- *
- * Both entries share one backend channel (`repolish`, stylePackId optional):
- * - "Retry with original style" → prefer the id of the pack that produced this entry (falling
- *   back to the currently active style when the pack is deleted / old history / not loaded).
- *   Rerunning with the same style is the control experiment that tells whether the previous
- *   result was model jitter or stable behavior — what the user really wants when they say
- *   "the AI recognized it wrong".
- * - "Apply" → pass the selected pack id, to see the same text in a different style.
- *
- * Results are shown only for this viewing session and are not written back to the history entry:
- * the entry's finalText is "what was actually inserted at the time", a factual record that a
- * later trial must not overwrite. The hint at the top of the panel says so directly.
- *
- * Note this reruns polish only, not recognition — history without an archived recording can only
- * use the raw text. The "retranscribe" entry point is open to all legacy ASR entries that still
- * have a recording.
- */
+/** Repolish panel: transiently re-runs LLM polish on a history entry's raw text. */
 export function RepolishPanel({
   session,
   mobile,
@@ -77,8 +57,6 @@ export function RepolishPanel({
   const [results, setResults] = useState<RepolishResult[]>([]);
   const canRun = session.rawTranscript.trim().length > 0;
 
-  // List enabled packs only: disabled packs do not participate in polish elsewhere either;
-  // listing them here would let "Apply" use a style the user believes is turned off.
   const packs = useMemo(() => (allPacks ? allPacks.filter((p) => p.enabled) : null), [allPacks]);
 
   useEffect(() => {
@@ -101,10 +79,6 @@ export function RepolishPanel({
   }, [results, onActiveResultChange]);
 
   const run = async (kind: 'retry' | 'apply') => {
-    // Retry prefers the original pack that produced this entry; if deleted / old history / not
-    // loaded, fall back explicitly to the active pack (then the first available one) — keeping
-    // the frontend label consistent with actual execution instead of letting the backend walk
-    // its None fallback chain.
     const packId =
       kind === 'apply'
         ? selectedPackId
@@ -114,8 +88,6 @@ export function RepolishPanel({
     setError(null);
     try {
       const text = await repolish(session.rawTranscript, session.mode, packId);
-      // Use allPacks rather than packs to look up the name: retrying with a disabled original
-      // pack still shows its real name in the title.
       const pack = packId ? allPacks?.find((p) => p.id === packId) : undefined;
       const tabLabel = pack
         ? packDisplayName(pack, MODE_LABEL)
@@ -128,16 +100,10 @@ export function RepolishPanel({
           : t('history.repolish.retryResultTitle'),
         text,
       };
-      // The same key overwrites the old result; a new key is prepended — the latest trial stays
-      // closest to the action area.
       setResults((prev) => [result, ...prev.filter((r) => r.key !== result.key)]);
     } catch (err) {
       console.error('[history] repolish failed', err);
       const msg = errorMessage(err);
-      // The backend passes LLMError::Timeout through as the bare string "timeout"; showing it
-      // directly tells the user nothing — "Repolish failed: timeout" reads like the feature is
-      // broken when the actual cause is the current LLM provider not responding within 30s
-      // (especially common in the free model pool). Use a message the user can act on.
       setError(
         isTimeout(msg) ? t('history.repolish.timeout') : t('history.repolish.failed', { err: msg }),
       );
@@ -288,9 +254,6 @@ export function HistoryResultCard({
   };
 
   return (
-    // minWidth: 0 — grid children default to min-width: auto; a non-wrapping title Pill would
-    // push the card outside the result grid (same class of problem as the detail page's two
-    // column text cards).
     <div
       style={{
         minWidth: 0,

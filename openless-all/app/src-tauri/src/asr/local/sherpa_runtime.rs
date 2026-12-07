@@ -1,13 +1,5 @@
 #![allow(dead_code, unused_imports, unused_variables)]
-//! sherpa-onnx local ASR runtime (Windows offline batch + online streaming).
-//!
-//! Designed like `foundry_runtime.rs`: the runtime is the single owner of models, sessions and
-//! lifecycle, unaware of `Coordinator` / `Recorder` / UI / Tauri events. Failures propagate as
-//! `anyhow::Error` for the upper layer to translate into user-visible text.
-//!
-//! The Windows path currently wires in sherpa-onnx's `OfflineRecognizer` and
-//! `OnlineRecognizer`, supporting model loading, caching, whole-PCM transcription, online
-//! chunked decoding and release. Non-Windows keeps only a compilable status facade.
+//! sherpa-onnx local ASR runtime owning models, sessions, and lifecycle.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,8 +36,6 @@ use sherpa_onnx::{
     OnlineRecognizer, OnlineRecognizerConfig, OnlineStream,
 };
 
-/// Offline model load state. Windows holds the native `OfflineRecognizer`; other platforms keep
-/// only the alias to preserve cross-platform compilation and the status-query shape.
 #[derive(Clone)]
 struct LoadedOfflineModel {
     alias: String,
@@ -55,13 +45,9 @@ struct LoadedOfflineModel {
     decode_gate: Arc<tokio::sync::Semaphore>,
 }
 
-/// Each segment owns its stream, while native calls on the shared recognizer
-/// are serialized. Do not hold this executor for an entire session: a later
-/// live segment may start before an earlier buffered segment enters finish().
 #[derive(Clone)]
 struct LoadedOnlineModel {
     execution: Arc<Mutex<()>>,
-    // Streams own their text state; native calls share the recognizer executor.
     #[cfg(local_asr_sherpa)]
     diagnostic_active: Arc<std::sync::atomic::AtomicUsize>,
     alias: String,
@@ -84,8 +70,6 @@ struct RuntimeDiagnostics {
     last_error: Option<String>,
 }
 
-/// Cross-session singleton. The lifecycle is serialized by an `AsyncMutex` so ensure_loaded /
-/// release never run concurrently.
 pub struct SherpaOnnxRuntime {
     lifecycle: AsyncMutex<()>,
     cancel_prepare: AtomicBool,
@@ -107,8 +91,6 @@ impl SherpaOnnxRuntime {
         }
     }
 
-    /// Whether the runtime actually has inference capability today: the targets that link
-    /// `sherpa-onnx` (Windows, arm64 Android — the `local_asr_sherpa` cfg from build.rs).
     #[allow(dead_code)]
     pub fn is_available(&self) -> bool {
         cfg!(local_asr_sherpa)
@@ -240,9 +222,6 @@ impl SherpaOnnxRuntime {
         Ok(alias.to_string())
     }
 
-    /// On Windows, whole-PCM batch transcription via the loaded `OfflineRecognizer`; non-Windows
-    /// keeps an empty implementation so the sherpa provider never appears as an available
-    /// inference capability.
     #[allow(dead_code)]
     pub async fn transcribe_pcm(
         &self,
@@ -330,8 +309,6 @@ impl SherpaOnnxRuntime {
             .clone()
             .filter(|loaded| loaded.alias == loaded_alias)
             .context("sherpa-onnx online model not loaded")?;
-        // A previous stream may still be draining native decode. Waiting for
-        // its executor belongs on a worker, never on Core's async control lane.
         tokio::task::spawn_blocking(move || create_online_session_from_loaded(loaded))
             .await
             .context("sherpa-onnx online stream creation worker failed")?
@@ -361,9 +338,6 @@ impl SherpaOnnxRuntime {
         Ok(())
     }
 
-    /// Auto teardown releases only instances still belonging to this use. The generation is
-    /// re-checked inside the lifecycle lock so a timer waiting for old inference to finish can't
-    /// clear a model the user just switched to or a new session just loaded.
     pub(crate) async fn release_if_generation(
         &self,
         generation: &std::sync::atomic::AtomicU64,
@@ -790,7 +764,6 @@ pub struct SherpaOnlineSession {
     pending_new_segment: bool,
 }
 
-// [DEBUG-VOICE-1003] P3 / H2,H4,H6: native entry/return and per-recognizer overlap.
 #[cfg(local_asr_sherpa)]
 struct VoiceNativeProbe<'a> {
     active: &'a std::sync::atomic::AtomicUsize,
@@ -826,13 +799,10 @@ impl Drop for VoiceNativeProbe<'_> {
     }
 }
 
-// [DEBUG-VOICE-1003] P5 / H4: observe ownership before existing field destruction.
-// No fields are moved, reordered or manually dropped here.
 #[cfg(local_asr_sherpa)]
 impl Drop for SherpaOnlineSession {
     fn drop(&mut self) {
         let _execution = self.execution.lock();
-        // Destroy the stream while this recognizer is still exclusively held.
         self.stream.take();
         crate::recorder::voice_diagnostic("P5", &["H4"], "session_owner", "dropping",
             serde_json::json!({"count": Arc::strong_count(&self.recognizer),
@@ -957,7 +927,6 @@ impl SherpaOnlineSession {
         self.last_emitted_text.clear();
         self.pending_new_segment = true;
         {
-            // EOF also closes feature extraction; recognizer reset only resets decoding.
             let _probe = VoiceNativeProbe::enter(&self.diagnostic_active, "new_stream");
             self.stream = Some(create_online_stream(&self.recognizer)?);
         }
@@ -1071,9 +1040,6 @@ impl SherpaOnlineSession {
     }
 }
 
-// Sherpa 1.13.2's online-decode-files.py supplies 0.66 s of zero samples before
-// input_finished(): marking EOF alone does not provide the model's trailing context.
-// This is bounded model input, not a wall-clock wait or continuous idle inference.
 fn finish_online_segment_input(accept_tail: impl FnOnce(&[f32]), input_finished: impl FnOnce()) {
     const TAIL: [f32; 16_000 * 66 / 100] = [0.0; 16_000 * 66 / 100];
     accept_tail(&TAIL);
@@ -1158,8 +1124,6 @@ mod tests {
             alias: "zipformer-bilingual-zh-en-streaming".into(),
         };
         let mut first = create_online_session_from_loaded(loaded.clone()).unwrap();
-        // A second stream can exist before the first finishes (stable/live
-        // and cloud fallback ordering must not deadlock on session ownership).
         let second = create_online_session_from_loaded(loaded.clone()).unwrap();
         assert!(Arc::ptr_eq(&first.execution, &second.execution));
         for operation in ["pcm", "flush", "finish"] {

@@ -18,6 +18,17 @@ use super::registry::{
 };
 use super::types::*;
 
+pub(super) fn excluded_preference_document(kind: DocumentKind, id: &str) -> bool {
+    match kind {
+        DocumentKind::Preferences => preference_field(id).map_or_else(
+            || excluded_extension_key(id),
+            |field| field.class != PreferenceClass::Portable,
+        ),
+        DocumentKind::UiPreferences => excluded_extension_key(id),
+        _ => false,
+    }
+}
+
 /// Input must come from the protocol's duplicate-key/UTF-8/depth checked AEAD decoder.
 pub fn validate_sync_documents(
     mut set: DocumentSet,
@@ -47,6 +58,9 @@ pub fn validate_sync_documents(
     }
     for tombstone in &set.tombstones {
         identifier(&tombstone.id)?;
+        if excluded_preference_document(tombstone.kind, &tombstone.id) {
+            return Err(DocumentError::ExcludedField);
+        }
         timestamp(&tombstone.deleted_at)?;
         if tombstone.base_revision > observed_revision {
             return Err(DocumentError::InvalidDocument);

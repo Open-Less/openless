@@ -45,7 +45,6 @@ export function RecentHistory({
         display: 'flex',
         flexDirection: 'column',
         minWidth: 0,
-        // Keep the inner list's full wheel hit area in WebKit.
         overflow: 'visible',
       }}
     >
@@ -161,8 +160,6 @@ const RecentRow = memo(function RecentRow({
 
   const onCopy = async () => {
     try {
-      // Same as History: when polish failed / produced nothing, finalText is empty and the copy falls back to
-      // the raw transcript, avoiding copying an empty string.
       await copyTextToClipboard(
         session.finalText.trim() ? session.finalText : session.rawTranscript,
       );

@@ -34,7 +34,7 @@ async function main() {
   }
   const editing = deferred();
   const pending = catalog.load(version, () => editing.promise, current);
-  version += 1; // endpoint/key/protocol edit invalidates immediately, before saving.
+  version += 1;
   editing.resolve({ models: ['stale-config'] });
   await pending;
   assert(

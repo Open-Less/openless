@@ -17,7 +17,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** Shared chrome. Navigation gestures are confined to the header, never letter keys. */
 internal class ImeKeyboardHeader(
     context: Context,
     private val palette: ImePalette,
@@ -74,7 +73,6 @@ internal class ImeKeyboardHeader(
         ready = healthy
         (indicator.background as GradientDrawable).apply {
             setColor(color)
-            // The local/raw white status dot needs contrast on the light canvas.
             setStroke(if (Color.luminance(color) > 0.75 && Color.luminance(palette.surface) > 0.5) dp(1) else 0, palette.separator)
         }
         pulse?.duration = if (ready) 1800L else 900L
@@ -124,8 +122,6 @@ internal class ImeKeyboardHeader(
             MotionEvent.ACTION_UP -> {
                 val direction = gesture.release(event.x, event.y, maxOf(width / 3f, touchSlop), dp(100).toFloat())
                 val generation = dispatchGeneration
-                // Finish Android dispatch before changing panels; a hidden, detached
-                // or target-invalidated header cannot run a queued navigation action.
                 post {
                     if (generation == dispatchGeneration && isAttachedToWindow && isShown) {
                         when (direction) {
@@ -163,7 +159,6 @@ internal class ImeKeyboardHeader(
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        // Android may call this during the View constructor; animation state is nullable.
         if (visibility != VISIBLE) { pulse?.cancel(); pulse = null }
         else if (isAttachedToWindow) ensurePulse()
     }

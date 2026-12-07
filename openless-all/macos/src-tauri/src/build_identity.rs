@@ -1,0 +1,74 @@
+//! Installation namespaces are fixed in the binary, independent of launch environment.
+#[path = "../../../app/hosts/profiles/mod.rs"]
+mod host_profiles;
+use host_profiles::HostProfileFactories as _;
+pub(crate) const DIRECTORY: &str = "OpenLess";
+pub(crate) const BUNDLE_ID: &str = "com.openless.app";
+pub(crate) const SIWC_SERVICE: &str = "com.openless.app.siwc";
+
+/// Legacy engines remain in the user's channels file, disabled by macOS host policy.
+pub(crate) const RETIRED_ASR_PROVIDERS: &[&str] = &[
+    "local-qwen3",
+    "local-qwen3-mlx",
+    "local-qwen3-c",
+    "local-whisper",
+    "apple-whisper",
+];
+
+pub(crate) fn is_retired_asr_provider(provider: &str) -> bool {
+    openless_core::credentials::is_retired_asr_provider(provider, RETIRED_ASR_PROVIDERS)
+}
+
+// Temporary product hold. Keep native window, shortcut and request gates aligned.
+pub(crate) fn ask_anything_available() -> bool {
+    ask_anything_available_for_version(
+        env!("CARGO_PKG_VERSION_PRE"),
+        env!("CARGO_PKG_VERSION")
+            .split_once('+')
+            .map_or("", |(_, build)| build),
+    )
+}
+
+pub(crate) fn ask_anything_available_for_version(_prerelease: &str, _build: &str) -> bool {
+    false
+}
+
+pub(crate) fn platform_capabilities() -> openless_core::PlatformCapabilities {
+    platform_profile().capabilities
+}
+
+pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
+    openless_core::PlatformProfile::macos(false)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shipped_profile_can_use_left_control_without_clearing_retired_bindings() {
+        let profile = super::platform_profile();
+        let mut prefs = openless_core::UserPreferences::default_for_profile(&profile);
+        let left = openless_core::binding_from_legacy_trigger(openless_core::shared_types::HotkeyTrigger::LeftControl);
+        prefs.dictation_hotkey = left.clone();
+        assert_eq!(prefs.coding_agent_voice_hotkey.as_ref(), Some(&left));
+        assert_eq!(openless_core::reject_hotkey_collisions(&prefs, &profile), Ok(()));
+        let previous = prefs.clone();
+        assert_eq!(openless_core::reconcile_hotkey_collisions(&mut prefs, &previous, &profile), 0);
+        assert_eq!(prefs.coding_agent_voice_hotkey.as_ref(), Some(&left));
+    }
+
+    #[test]
+    fn ask_anything_is_temporarily_disabled_in_every_channel() {
+        for (prerelease, build) in [
+            ("dev.noask.1", ""),
+            ("Beta.2", "build.noask.20261123"),
+            ("", ""),
+            ("Dev.1", ""),
+            ("dev.1", ""),
+            ("Beta.2", "build.20261123"),
+        ] {
+            assert!(!super::ask_anything_available_for_version(
+                prerelease, build
+            ));
+        }
+    }
+}

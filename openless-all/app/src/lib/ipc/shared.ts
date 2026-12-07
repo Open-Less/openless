@@ -13,7 +13,6 @@ export {
   getPlatformCapabilities as platformCapabilities,
 } from '../../runtime/platform';
 
-// Compatibility for older screens; the runtime checks native host signals on each call.
 export const isTauri = isTauriHost();
 export const isTauriNow = isTauriHost;
 

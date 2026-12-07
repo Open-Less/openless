@@ -106,12 +106,10 @@ internal fun credentialStatusForKeyLoadFailure(error: GeneralSecurityException):
 internal fun credentialStatusForCipherKeyFailure(error: InvalidKeyException): Byte {
     return when (error) {
         is UserNotAuthenticatedException -> CREDENTIAL_STATUS_TEMPORARILY_UNAVAILABLE
-        // Cipher cannot use this key, so the envelope cannot be recovered.
         else -> CREDENTIAL_STATUS_KEY_MISSING
     }
 }
 
-/** AndroidKeyStore owner with fixed, secret-free status responses for JNI. */
 internal class AndroidKeystoreCredentialVault(private val alias: String) {
     @Synchronized
     fun seal(plaintext: ByteArray, aad: ByteArray): ByteArray {
@@ -123,9 +121,6 @@ internal class AndroidKeystoreCredentialVault(private val alias: String) {
         } catch (error: KeyPermanentlyInvalidatedException) {
             diagnosticResponse(credentialStatusForKeyLoadFailure(error), error)
         } catch (error: UnrecoverableKeyException) {
-            // Keystore2 wraps backend-busy and other provider failures in this
-            // broad JCA exception too. Only an absent alias or the explicit
-            // permanent-invalidated exception is safe to treat as data loss.
             diagnosticResponse(credentialStatusForKeyLoadFailure(error), error)
         } catch (error: InvalidKeyException) {
             diagnosticResponse(credentialStatusForCipherKeyFailure(error), error)
@@ -264,11 +259,7 @@ internal class AndroidKeystoreCredentialVault(private val alias: String) {
     }
 }
 
-/**
- * App-private AES-GCM wrapping key used when AndroidKeyStore/KeyMint rejects
- * AES-GCM (observed as KeyStoreException numeric 10 on some HyperOS devices).
- * The raw key is UID-scoped, same as the envelope file; it is not hardware-backed.
- */
+/** App-private AES-GCM key fallback when AndroidKeyStore rejects AES-GCM. */
 internal class SoftwareAesCredentialStore(private val directory: File) {
     fun keyExists(): Boolean {
         val file = keyFile()
@@ -410,8 +401,6 @@ internal class SoftwareAesCredentialStore(private val directory: File) {
 
 @Keep
 object OpenLessCredentialVault {
-    // v2 alias on this HyperOS device became unusable (InvalidKeyException /
-    // ProviderException). v3 is a fresh Keystore2 slot after envelope wipe.
     private const val KEY_ALIAS = "com.openless.app.credentials.v3"
     private const val MIGRATION_MARKER_ALIAS = "com.openless.app.credentials.v3.migrated"
     private const val LEGACY_KEY_ALIAS = "com.openless.app.credentials.v2"

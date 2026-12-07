@@ -1,4 +1,3 @@
-/** Display formatters always receive the selected UI locale, not the host default. */
 const decimalFormats = new Map<string, Intl.NumberFormat>();
 const historyTimeFormats = new Map<string, Intl.DateTimeFormat>();
 
@@ -25,8 +24,6 @@ export function formatLocaleDecimal(value: number, locale: string, digits = 1): 
 
 function displayDate(value: string): Date {
   const calendar = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  // Activity keys are local calendar dates, not UTC timestamps. Parsing them as
-  // UTC shifts the displayed day in time zones west of Greenwich.
   return calendar
     ? new Date(Number(calendar[1]), Number(calendar[2]) - 1, Number(calendar[3]))
     : new Date(value);

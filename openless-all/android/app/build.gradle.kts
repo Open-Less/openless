@@ -33,8 +33,6 @@ tasks.matching { it.name.startsWith("compile") && it.name.contains("Kotlin") }.c
     dependsOn(verifyNativeSourceIsolation)
 }
 
-// Both targets are explicit: a missing native payload may permit compilation of
-// UI/host tests, never an apparently successful installable application package.
 val nativeStagePath = providers.gradleProperty("openlessNativeStage")
 val nativeStage = nativeStagePath.map { raw ->
     val path = File(raw)
@@ -50,7 +48,7 @@ val nativeAbis = providers.gradleProperty("openlessAbis").orElse("arm64-v8a").ma
 // Explicit local-only APK acceptance; never used by release/bundle or the production validator.
 val localDebugAcknowledgement = providers.gradleProperty("openlessLocalDebugAcceptance").orElse("")
 val localDebugAcceptance = localDebugAcknowledgement.get().isNotEmpty()
-val packageRevision = rootProject.file("../linux/egui/package-revision").readText().trim().toInt()
+val packageRevision = rootProject.file("../linux/host/package-revision").readText().trim().toInt()
 val packageVersion = Regex("\\\"version\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"")
     .find(rootProject.file("../app/package.json").readText())?.groupValues?.get(1)
     ?: error("Cannot resolve shared package version")
@@ -107,8 +105,6 @@ android {
         }
     }
     packaging {
-        // Match the compact baseline policy; stripping occurs only in isolated
-        // staging, never by editing a shared native cache or source symlink.
         jniLibs.useLegacyPackaging = true
     }
     testOptions.unitTests.isReturnDefaultValues = true
@@ -124,13 +120,11 @@ dependencies {
     implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.18.1")
-    testRuntimeOnly("org.json:json:20250517") // JVM wire-contract tests only, never packaged in APK
+    testRuntimeOnly("org.json:json:20250517")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
 }
 
-// The Application/MainActivity/native warmup compatibility class are authored
-// under app/src/main/java; no generated Tauri activity is copied into this target.
 tasks.named("preBuild").configure { dependsOn(stageSharedKotlin) }
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     dependsOn(stageSharedKotlin)
@@ -143,10 +137,6 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     systemProperty("maven.repo.local", File(gradle.gradleUserHomeDir, "robolectric-m2").absolutePath)
 }
 
-// BEGIN OPENLESS_NATIVE_HOST_METADATA_VALIDATOR
-// This marker is a build-integrity declaration, not proof of complete functionality.
-// The current repository bootstrap host declares readyForDistribution=false.
-// Never relax this gate to ship a repository-only slice as a complete application.
 data class NativeHostMetadata(val schemaVersion: Int, val phase: String, val readyForDistribution: Boolean)
 
 class NativeHostMetadataJson(private val text: String) {
@@ -401,19 +391,12 @@ val verifyLocalDebugPayload by tasks.registering {
 }
 
 tasks.configureEach {
-    // Covers direct packaging/bundling invocations as well as assemble lifecycle
-    // tasks; UI compilation and unit tests do not require Rust compilation.
-    // Do not match packageDebugResources/bundleDebugClassesToCompileJar: those
-    // are compile/test prerequisites, not installable application packaging.
     if (name.matches(Regex("(assemble|bundle|package)(Debug|Release)(Bundle)?"))) {
         if (localDebugAcceptance && name in listOf("assembleDebug", "packageDebug")) dependsOn(verifyLocalDebugPayload)
         else dependsOn(verifyNativePayload)
     }
 }
 
-// Optional release signing never places passwords in checked-in/configured DSL.
-// All four variables must exist together. Debug remains the platform debug key;
-// it must not be offered as an upgrade over a different release certificate.
 val signingNames = listOf("ANDROID_KEYSTORE_PATH", "ANDROID_KEYSTORE_PASSWORD", "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD")
 val suppliedSigning = signingNames.map { providers.environmentVariable(it).orNull }
 check(suppliedSigning.all { it == null } || suppliedSigning.all { !it.isNullOrBlank() }) {

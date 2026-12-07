@@ -62,7 +62,6 @@ export function useDownloadJobs(onResult: (item: ProgressItem, outcome: Outcome)
     };
     const finish = (key: string, outcome: Outcome | 'cancelled') => {
       const job = jobs.get(key);
-      // Retire before publishing a receipt: the previous card may still be clickable.
       jobs.delete(key);
       if (job && !job.cancelling && outcome !== 'cancelled') reportResult.current(job, outcome);
     };
@@ -149,7 +148,6 @@ export function useDownloadJobs(onResult: (item: ProgressItem, outcome: Outcome)
             foundry = undefined;
             finish(key, p.phase);
           } else {
-            // The host serializes Foundry work and its cancel command has no model argument.
             if (foundry && foundry !== key) finish(foundry, 'cancelled');
             foundry = key;
             track({

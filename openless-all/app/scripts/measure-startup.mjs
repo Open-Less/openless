@@ -1,4 +1,3 @@
-// Production-browser instrumentation only; never label this native app launch time.
 import { preview } from 'vite';
 import { chromium } from '@playwright/test';
 const runs = Number(process.argv[2] ?? 5);

@@ -257,7 +257,7 @@ def main() -> None:
     )
 
     repo_root = Path(__file__).resolve().parents[4]
-    tauri_conf = repo_root / "openless-all" / "app" / "src-tauri" / "tauri.conf.json"
+    tauri_conf = repo_root / "openless-all" / "macos" / "src-tauri" / "tauri.conf.json"
     pubkey_b64 = json.loads(tauri_conf.read_text(encoding="utf-8"))["plugins"]["updater"]["pubkey"]
 
     work_root = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / f"openless-oss-mirror-{os.getpid()}"

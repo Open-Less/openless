@@ -1,4 +1,3 @@
-// Offline report rendering. Network requests live only in the explicitly ignored Rust test.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';

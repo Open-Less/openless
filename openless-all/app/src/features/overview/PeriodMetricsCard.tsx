@@ -12,12 +12,7 @@ import { Segmented } from '../../ui/controls/Segmented';
 import { Card } from '../../ui/layout/Card';
 import { Tooltip, TooltipGroup } from '../../ui/overlays/Tooltip';
 
-/**
- * Period metrics card: last 7 / 30 days × count / chars / duration.
- *
- * The card top shows the period total (large) + daily average, chart below — the user's question
- * "how many characters did I dictate this month" is one number, not summing 30 bars by eye.
- */
+/** Period metrics card displaying 7/30-day totals, daily average, and bar chart. */
 export function PeriodMetricsCard({
   series,
   period,
@@ -131,8 +126,6 @@ export function PeriodMetricsCard({
   );
 }
 
-/** Bar chart. With 7 days each bar is labeled; at 30 days bars are a few pixels wide and labels would blur,
- *  so values move to hover titles and dates are labeled only at the ends and middle. */
 function PeriodChart({
   series,
   metric,
@@ -148,8 +141,6 @@ function PeriodChart({
   const lastIndex = buckets.length - 1;
   const midIndex = Math.floor(lastIndex / 2);
 
-  // The chart area stretches with the card's remaining height (single-screen fixed page): bar heights scale
-  // as a percentage of the container instead of a fixed 100px.
   return (
     <div className="ol-overview-period-chart">
       <TooltipGroup
@@ -249,7 +240,6 @@ function weekDayLabel(dateKey: string, names: string[]): string {
   return names[new Date(year, month - 1, day).getDay()];
 }
 
-/** Counts/chars display with thousands separators; duration converts to human-readable h/m/s. */
 function formatMetricValue(
   value: number,
   metric: ActivityMetric,
@@ -260,7 +250,6 @@ function formatMetricValue(
   return formatLocaleNumber(Math.round(value), locale);
 }
 
-/** A period total can be tens of hours; formatDuration (seconds/minutes only) doesn't apply. */
 function formatLongDuration(
   ms: number,
   t: ReturnType<typeof useTranslation>['t'],

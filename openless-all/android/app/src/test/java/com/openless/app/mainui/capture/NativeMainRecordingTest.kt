@@ -16,9 +16,6 @@ import org.robolectric.annotation.Config
 import java.util.ArrayDeque
 import java.util.concurrent.Executor
 
-/** Production process controller + both real gateways/queue, effects injected.
- * No NativeApplication, JNI, permission prompts, FGS, microphone or device.
- */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], application = Application::class, manifest = Config.NONE)
 class NativeMainRecordingTest {

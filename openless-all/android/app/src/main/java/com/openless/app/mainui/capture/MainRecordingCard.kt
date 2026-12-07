@@ -12,7 +12,6 @@ import android.widget.LinearLayout
 import com.openless.app.mainui.components.*
 import com.openless.app.mainui.screens.MainUiCopy
 
-/** Native card; displays only actual port frames. No microphone, JNI, fake waveform or external insertion. */
 class MainRecordingCard(
     context: Context,
     private val port: MainRecordingPort?,
@@ -75,7 +74,6 @@ class MainRecordingCard(
     init {
         orientation = VERTICAL
         setPadding(context.dp(16), context.dp(16), context.dp(16), context.dp(16))
-        // Use the shared card surface without reaching into internal drawable helpers.
         background = MainUiViews.card(context, theme).background
         for (view in listOf(title, status, permission, level, startStop, cancel, rawTitle, raw, finalTitle, result, copyResult, shareResult)) {
             addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = context.dp(10) })

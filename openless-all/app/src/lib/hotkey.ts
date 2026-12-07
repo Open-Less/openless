@@ -18,7 +18,6 @@ export function defaultQaShortcut(): ShortcutBinding {
   };
 }
 
-/** Default trigger for selection polish, kept in sync with the backend default. */
 export function defaultSelectionPolishShortcut(): ShortcutBinding {
   return { primary: 'RightAlt', modifiers: [] };
 }
@@ -27,8 +26,6 @@ export function defaultAppShortcutModifiers(): string[] {
   return currentPlatform().isMac ? ['cmd', 'shift'] : ['ctrl', 'shift'];
 }
 
-// Defaults restored when re-"enabling" after "disable", matching the backend
-// default_switch_style_hotkey / default_open_app_hotkey (issue #576).
 export function defaultSwitchStyleShortcut(): ShortcutBinding {
   return { primary: 'S', modifiers: defaultAppShortcutModifiers() };
 }
@@ -41,7 +38,6 @@ export function defaultLessComputerShortcut(): ShortcutBinding {
   return { primary: 'LeftControl', modifiers: [] };
 }
 
-// Default recording hotkey: Fn on macOS, RightControl on Windows/other platforms.
 export function defaultDictationHotkey(): ShortcutBinding {
   return currentPlatform().isMac
     ? { primary: 'Fn', modifiers: [] }
@@ -54,8 +50,6 @@ export function getHotkeyTriggerLabel(trigger: HotkeyTrigger | null | undefined)
   return i18n.t(`hotkey.triggers.${trigger}`);
 }
 
-/** Returns the semantic suffix appended to the trigger label for a recording mode (e.g. the
- *  "hold to talk" suffix). */
 export function hotkeyModeSuffix(mode: HotkeyMode | null | undefined): string {
   switch (mode) {
     case 'hold':
@@ -69,7 +63,6 @@ export function hotkeyModeSuffix(mode: HotkeyMode | null | undefined): string {
   }
 }
 
-/** Returns usage instructions for a recording mode (with the trigger placeholder `trigger`). */
 function hotkeyModeUsage(mode: HotkeyMode | null | undefined, trigger: string): string {
   switch (mode) {
     case 'hold':
@@ -131,7 +124,6 @@ export function getHotkeyBindingLabel(binding: HotkeyBinding | null | undefined)
 export function getHotkeyCodeLabel(code: string): string {
   const zh = i18n.language.toLowerCase().startsWith('zh');
   const isMac = currentPlatform().isMac;
-  // macOS uses the Option/Command symbols, consistent with the combo label in formatPrimary.
   const labels: Record<string, string> = {
     ControlLeft: zh ? '左Ctrl' : 'Left Ctrl',
     ControlRight: zh ? '右Ctrl' : 'Right Ctrl',
@@ -242,9 +234,6 @@ export function shortcutFromLegacyTrigger(trigger: HotkeyTrigger): ShortcutBindi
   };
 }
 
-/** Formats a ComboBinding or QaHotkeyBinding into a readable label, like "⌘⇧D" / "Ctrl+Shift+D". */
-/** Per-key display segments of a combo (modifiers in fixed order + primary key), for rendering
- *  key caps (Kbd) one key at a time. */
 export function formatComboParts(
   binding: ComboBinding | QaHotkeyBinding | ShortcutBinding,
 ): string[] {
@@ -291,7 +280,6 @@ export function currentPlatform() {
   return getShortcutPlatform();
 }
 
-/** Build side-specific modifier tags from Web KeyboardEvent.code values. */
 export function sideModifiersFromPressedCodes(codes: Iterable<string>): string[] {
   const set = codes instanceof Set ? codes : new Set(codes);
   const modifiers: string[] = [];
@@ -306,7 +294,6 @@ export function sideModifiersFromPressedCodes(codes: Iterable<string>): string[]
   return modifiers;
 }
 
-/** A modifier-only chord preserves every physical side, including Ctrl+Ctrl. */
 export function chordModifiersFromPressedCodes(codes: Iterable<string>): string[] {
   const set = codes instanceof Set ? codes : new Set(codes);
   const pairs = [
@@ -322,7 +309,6 @@ export function chordModifiersFromPressedCodes(codes: Iterable<string>): string[
   return pairs.filter(([code]) => set.has(code)).map(([, modifier]) => modifier);
 }
 
-/** Build generic modifier tags (cmd/super/ctrl/alt/shift) from pressed key codes. */
 export function genericModifiersFromPressedCodes(codes: Iterable<string>): string[] {
   const set = codes instanceof Set ? codes : new Set(codes);
   const modifiers: string[] = [];
@@ -410,11 +396,9 @@ function sideModifierDisplayName(
 function formatPrimary(primary: string): string {
   const trimmed = primary.trim();
   if (!trimmed) return '?';
-  // Uppercase single letters
   if (trimmed.length === 1 && /[a-zA-Z]/.test(trimmed)) {
     return trimmed.toUpperCase();
   }
-  // macOS symbols for common named keys
   const isMac = currentPlatform().isMac;
   if (isMac) {
     switch (trimmed.toLowerCase()) {

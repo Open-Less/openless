@@ -1,7 +1,6 @@
 export const STARTUP_CREDENTIAL_TIMEOUT_MS = 1500;
 
-/** Bound optional startup reads without weakening the backend contract handshake.
- * The race also observes late rejections after a timeout or effect cancellation. */
+/** Race a startup probe against a timeout while observing late rejections. */
 export async function withStartupDeadline<T>(
   probe: Promise<T>,
   signal: AbortSignal,

@@ -1263,7 +1263,6 @@ async fn standalone_binds_only_the_admitted_retry_before_model_work_and_never_on
 
     let owner = Arc::downgrade(&f.service.0);
     *context.hook.lock() = Some(Arc::new(move |key| {
-        // Reentry would deadlock if begin_turn were inside the Core state lock.
         let service = StandaloneQaService(owner.upgrade().unwrap());
         assert!(service.0.state.try_lock().is_some(), "host hook must be outside Core state lock");
         assert_eq!(service.turn(key).unwrap().turn_id, key.turn_id);
@@ -1339,7 +1338,6 @@ async fn admitted_hook_can_cancel_or_close_without_a_core_lock_or_starting_model
 
 #[tokio::test]
 async fn legacy_standalone_context_keeps_ordinary_facts_with_the_default_turn_hook() {
-    // Context implements only the old context() contract, with no begin_turn.
     let provider: Arc<dyn ContextProvider> = Arc::new(Context::default());
     let key = AskTurnKey { conversation_id: Uuid::new_v4(), turn_id: Uuid::new_v4() };
     provider.begin_turn(key);
@@ -1386,7 +1384,6 @@ async fn tools_usage_and_authoritative_response_survive_truncated_replay() {
     sink(AssistantEvent::Usage(usage(first_call, 120)));
     sink(AssistantEvent::Usage(usage(second_call, 80)));
     call.complete("authoritative final answer without a marker");
-    // The event queue intentionally overflowed; replay/snapshot are the recovery path.
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             match events.recv().await {
@@ -1573,7 +1570,7 @@ fn composer_budget_does_not_start_compaction_or_exceed_total_cap() {
 async fn routing_and_composition_record_separate_calls_and_merge_partial_usage() {
     let mut f = Fixture::new(32_000);
     let root = std::env::temp_dir().join(format!("openless-entry-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    crate::fs_ops::create_dir_all(&root).unwrap();
     let notifications = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let changed = notifications.clone();
     let recorder = Arc::new(
@@ -1592,7 +1589,6 @@ async fn routing_and_composition_record_separate_calls_and_merge_partial_usage()
     let id = f.service.open();
     let mut events = f.service.subscribe();
     let key = prepared(&f.service, id, "write a memo", AskPreparation::default()).await;
-    // No reported quantities still represents a real, distinct routing call.
     f.route(AskRoute::Write).await;
     let call = f.next().await;
     (call.progress)(AskModelProgress::Usage(ReportedTokens {
@@ -1625,7 +1621,7 @@ async fn routing_and_composition_record_separate_calls_and_merge_partial_usage()
     assert_eq!(view.usage[0].output, Some(7));
     drop(f);
     drop(recorder);
-    std::fs::remove_dir_all(root).unwrap();
+    crate::fs_ops::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -1781,8 +1777,6 @@ async fn p2_terminal_sources_finish_in_snapshot_and_replay_before_terminal() {
     }
 }
 
-// Use the production Standalone -> PersonalAssistant -> WebSearchTool chain.
-// Only the model and host context are fixtures; live variants use real public sources.
 async fn selected_search_chain(
     provider: crate::web_search::SearchProvider,
     endpoint: String,
@@ -2196,7 +2190,7 @@ async fn host_factory_selected_search(provider: crate::web_search::SearchProvide
     server.await.unwrap();
     service.end_all();
     drop(backend);
-    std::fs::remove_dir_all(dir).unwrap();
+    crate::fs_ops::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(feature = "ask-attachments")]

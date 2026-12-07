@@ -6,9 +6,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 
-/** User-facing adapters may call this only for an already registered admission.
- * Permission completion never calls it implicitly and no Activity is opened.
- */
 object CapturePromotionLauncher {
     sealed class Result {
         /** Android accepted scheduling, NOT foreground promotion/audio success. */
@@ -37,8 +34,6 @@ object CapturePromotionLauncher {
             else app.startService(intent)
             Result.Scheduled
         } catch (_: RuntimeException) {
-            // Includes SecurityException and API31+ ForegroundServiceStartNotAllowedException.
-            // Both must become explicit rejection; scheduling is never guessed.
             reject(CapturePromotionFailure.BACKGROUND_START_REJECTED)
         }
     }

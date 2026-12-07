@@ -73,7 +73,6 @@ fn merge_channel<T: Serialize + serde::de::DeserializeOwned + Default + HasChann
             .as_ref()
             .context("credential configuration is missing")?;
         anyhow::ensure!(imported.is_object(), "invalid credential configuration");
-        // Decode to the actual entry type first; metadata comes only from the explicit identity.
         let _: T = serde_json::from_value(imported.clone()).context("invalid credential fields")?;
         for (key, field) in imported.as_object().unwrap() {
             anyhow::ensure!(
@@ -162,7 +161,6 @@ fn merge_channels(
             }
         }
     }
-    // Reuse the existing provider/account validation without exposing sync secrets.
     export_sync_credentials_root(&next)?;
     Ok(next)
 }

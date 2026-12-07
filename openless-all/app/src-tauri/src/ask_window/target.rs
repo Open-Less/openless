@@ -313,8 +313,6 @@ impl<Key: Copy + Eq, Identity> Latest<Key, Identity> {
     }
 }
 
-// A focus transition discovers B; it does not invalidate A's independently bound lease.
-// Delivery validates the actual control/document again and rejects a replaced invocation.
 type TargetLease = (Weak<()>, native::Identity, Baseline, Instant, Option<u64>);
 
 struct CapturedScope {
@@ -347,8 +345,6 @@ impl BrowserReader {
 #[cfg(target_os = "macos")]
 impl super::browser_context::BrowserReader for BrowserReader {
     fn is_current(&self) -> bool {
-        // Owner callbacks already perform the native checks; never queue a
-        // synchronous request back to that same owner from cancellation checks.
         IN_BROWSER_OWNER.with(|owner| owner.get()) || self.inspect().is_some()
     }
     fn selected_text(&self) -> Option<String> { self.inspect().flatten() }

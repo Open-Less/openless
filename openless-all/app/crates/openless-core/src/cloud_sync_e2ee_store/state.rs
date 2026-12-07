@@ -44,7 +44,6 @@ impl ScopeState {
     }
 }
 
-/// Cloud key rotation changes encryption, not the account/vault's local logical baseline.
 pub fn scope_id(scope: &SyncScope) -> DocumentResult<String> {
     let bytes = serde_json::to_vec(&(
         "openless-local-documents-v1",

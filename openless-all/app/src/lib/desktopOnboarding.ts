@@ -14,11 +14,9 @@ export const ONBOARDING_SESSION_KEY = 'ol.onboardingFinishedThisSession';
 
 export interface DesktopOnboardingState {
   finished: boolean;
-  /** Tutorials already shown on this device, from the native desktop-onboarding.json. */
   tutorials: TutorialRecords;
 }
 
-// Browser preview has no native file; it keeps the same shape in localStorage.
 const PREVIEW_TUTORIALS_KEY = 'ol.previewTutorialRecords';
 
 function previewTutorials(): TutorialRecords {
@@ -43,7 +41,6 @@ export function setDesktopOnboardingFinished(finished: boolean): Promise<void> {
   return invokeOrMock('set_desktop_onboarding_finished', { finished }, () => undefined);
 }
 
-/** Records that a tutorial was shown; the native file keeps it across WebView resets. */
 export function markTutorialSeen(
   gate: Pick<TutorialGate, 'id' | 'revision'>,
   appVersion: string,
@@ -83,7 +80,6 @@ export const GUIDE_STEPS = [
   'finish',
 ] as const;
 export type GuideStep = (typeof GUIDE_STEPS)[number];
-/** Presentation-only pages after configuration; they never gate completion. */
 export const GUIDE_TUTORIAL_STEPS = [
   'tutorialShortcut',
   'tutorialAdvanced',
@@ -93,7 +89,6 @@ export type GuideTutorialStep = (typeof GUIDE_TUTORIAL_STEPS)[number];
 export function isTutorialStep(step: GuideStep): step is GuideTutorialStep {
   return (GUIDE_TUTORIAL_STEPS as readonly GuideStep[]).includes(step);
 }
-/** Step ids saved by earlier builds, mapped to where the same position now lives. */
 const LEGACY_STEPS: Record<string, GuideStep> = { features: 'tutorialShortcut' };
 export type GuideAnswer = 'done' | 'later';
 export interface GuideProgress {
@@ -107,7 +102,6 @@ export function newGuideProgress(): GuideProgress {
   return { version: 1, step: 'welcome', name: '', answers: {}, finished: false };
 }
 
-/** This device-local record contains UI progress only, never provider credentials. */
 export function parseGuideProgress(raw: string | null): GuideProgress | null {
   if (!raw) return null;
   try {
@@ -154,10 +148,6 @@ export function guideSteps(mac: boolean, multimodal: boolean): GuideStep[] {
 export type PermissionGate =
   { gate: 'ready' } | { gate: 'onboarding'; step: 'microphone' | 'accessibility' };
 
-// A finished install must not reopen the microphone prompt when the status
-// read is still undetermined. Closing the main window destroys the WebView,
-// and the next open can observe NotDetermined even though TCC already granted
-// the microphone. Denied and restricted still return to onboarding.
 export function permissionGate(input: {
   os: string;
   persistedFinished: boolean;
@@ -186,8 +176,6 @@ export function needsDesktopGuide(
   persistedFinished = false,
 ): boolean {
   if (persistedFinished) return false;
-  // Existing configured installations retain their normal startup. An unfinished
-  // guide resumes even when credentials were configured during an earlier step.
   return progress ? !progress.finished : !areProvidersConfigured(credentials);
 }
 export function deferPostGuidePrompts() {

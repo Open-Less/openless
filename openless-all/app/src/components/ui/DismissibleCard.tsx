@@ -15,7 +15,6 @@ export const DismissibleCard = forwardRef<
     dismissible: boolean;
     onDismiss: () => void;
     resetOnDismiss?: boolean;
-    /** Keep the owner's ref out of AnimatePresence's child props on React 18. */
     elementRef?: Ref<HTMLDivElement>;
   }
 >(function DismissibleCard(

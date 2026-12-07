@@ -6,7 +6,6 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Listener compatibility independent of microphone, backend and app-private data. */
 @RunWith(AndroidJUnit4::class)
 class ImeBridgeCompatibilityInstrumentedTest {
     @Test fun legacyListenerReceivesOneNotificationFromMetadataCallback() {

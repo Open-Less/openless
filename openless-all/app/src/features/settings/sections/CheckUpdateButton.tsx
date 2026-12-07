@@ -1,5 +1,3 @@
-// Callers select a release channel explicitly; transport selection stays within that channel.
-
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
@@ -82,9 +80,6 @@ export function CheckUpdateButton({
             name={iconName}
             size={12}
             style={{
-              // Color transition when the status icon (check ↔ refresh ↔ error) switches;
-              // spin while checking (ol-spin) with the pivot at the icon container's center
-              // (width locked to 14).
               transition: 'color 0.18s var(--ol-motion-quick)',
               animation: checking ? 'ol-spin 0.8s linear infinite' : undefined,
             }}

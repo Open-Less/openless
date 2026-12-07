@@ -43,7 +43,6 @@ export function VocabularyWordMenu({
       onOpenChangeComplete={(isOpen) => {
         if (isOpen || !removalRequested.current) return;
         removalRequested.current = false;
-        // The confirmation restores focus to the card if the user cancels.
         focusTarget.current?.focus({ preventScroll: true });
         onRemove();
       }}

@@ -116,7 +116,6 @@ impl AnchorRegistry {
     }
 }
 
-/// Capacity-bounded handoff, deliberately independent of recording/inference duration.
 pub(crate) struct TargetHandoff<K, T>(Vec<(K, T)>);
 
 impl<K, T> Default for TargetHandoff<K, T> {
@@ -140,7 +139,6 @@ impl<K: PartialEq, T> TargetHandoff<K, T> {
     }
 }
 
-/// Only vocabulary-card work uses this epoch; ordinary capsule events keep their own ownership.
 #[derive(Default)]
 pub(crate) struct PresentationEpoch(AtomicU64);
 
@@ -151,8 +149,6 @@ impl PresentationEpoch {
 
     pub fn request_hide(&self, visible: &AtomicBool) -> Option<u64> {
         let epoch = self.next();
-        // Keep ownership until the main-thread cleanup actually runs. A second
-        // hide must replace an obsolete cleanup, not cancel it and return early.
         visible.load(Ordering::SeqCst).then_some(epoch)
     }
 
@@ -402,7 +398,6 @@ mod tests {
     fn target_handoff_is_consumed_by_session_not_by_elapsed_time() {
         let mut targets = TargetHandoff::default();
         targets.remember(1, "original target");
-        // No wall-clock expiry: long recording/polishing cannot evict the active session.
         assert_eq!(targets.take(1), Some("original target"));
         assert_eq!(targets.take(1), None);
         let mut targets = TargetHandoff::default();

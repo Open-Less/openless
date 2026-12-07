@@ -18,7 +18,6 @@ import android.widget.TextView
 import android.widget.Toast
 import java.lang.ref.WeakReference
 
-/** Notices belong to the current Activity window; other contexts use the system fallback. */
 object OpenLessNativeNotice {
     private val main = Handler(Looper.getMainLooper())
     private const val HOST_TAG = "openless.native.notice.host"

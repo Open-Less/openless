@@ -57,7 +57,6 @@ class OpenLessOverlayStateTest {
         assertFalse(ownership.owned)
         ownership.markStarted()
         assertTrue(ownership.owned)
-        // 终态/失败/手动手势都走同一个 release，后续外部帧只会镜像。
         ownership.release()
         assertFalse(ownership.owned)
     }

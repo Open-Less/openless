@@ -1,5 +1,4 @@
-//! The IME has its own sandbox. Exchange only voice settings through the
-//! app-scoped secure vault; never assume identical sandbox paths share files.
+//! Sandbox-isolated voice configuration exchange via the app-scoped secure vault.
 use super::*;
 
 const FIELDS: &[&str] = &[
@@ -81,8 +80,6 @@ pub(super) fn import(host: &Host, snapshot: Value) -> Result<Value, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.to_string()),
     }
-    // Each file is atomically replaced; the marker is committed last so an
-    // interrupted import is retried before any recording can start.
     let temporary = directory.join("ime-voice-channels.tmp");
     std::fs::write(
         &temporary,
@@ -194,8 +191,6 @@ mod tests {
             .is_none());
         assert_eq!(import(&ime, snapshot.clone()).unwrap(), true);
         assert_eq!(import(&ime, snapshot.clone()).unwrap(), false);
-        // Reload just like VoiceClient, then restore legacy vault aliases. The
-        // main app's provider metadata must already be present at this point.
         let restored = build_host(root.join("ime"), root.join("ime-cache"), runtime).unwrap();
         dispatch(
             &restored,

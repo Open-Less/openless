@@ -20,8 +20,6 @@ use crate::{PreferencesStore, StylePack, StylePackStore};
 
 pub const MARKETPLACE_GITHUB_TOKEN_ACCOUNT: &str = "github.oauth_token";
 pub const MARKETPLACE_BASE_URL: &str = "https://apic.openless.top";
-/// Cloud sync shares the marketplace host but runs on its own listener port;
-/// the sync service owner deploys TLS on this port.
 pub const CLOUD_SYNC_BASE_URL: &str = "https://apic.openless.top:9443";
 
 #[derive(Debug, Clone)]
@@ -36,9 +34,6 @@ pub struct MarketplaceConfig {
 }
 
 impl MarketplaceConfig {
-    /// The cloud sync endpoint defaults to the given base URL so contract tests
-    /// can point both services at one local mock; production pairs the
-    /// marketplace host with the dedicated [`CLOUD_SYNC_BASE_URL`].
     pub fn new(base_url: impl AsRef<str>) -> Result<Self, BackendError> {
         Self::with_cloud_sync_base_url(base_url, None)
     }
@@ -84,7 +79,6 @@ impl MarketplaceConfig {
             .expect("built-in Marketplace URLs are valid")
     }
 
-    /// Opt in after the host provides the controlled credential and UI bridges.
     pub fn with_encrypted_sync(
         mut self,
         config: crate::cloud_sync_e2ee::EncryptedSyncConfig,
@@ -351,9 +345,6 @@ impl MarketplaceService {
         url: reqwest::Url,
         timeout: Duration,
     ) -> Result<reqwest::Response, BackendError> {
-        // Resolve the cached client for every request so a saved or live proxy
-        // opt-out takes effect. Anonymous requests add no auth to this client;
-        // the shared no-redirect policy also protects OAuth/bearer requests.
         let response = self
             .send_with_retry(|| {
                 crate::net::credential_http_for_url(url.as_str())
@@ -479,8 +470,7 @@ impl MarketplaceService {
             .ok_or_else(Self::authentication_required)
     }
 
-    /// Establish the numeric identity used to bind encrypted snapshots. The
-    /// stored display login is never an authorization or account-isolation key.
+    /// Resolves the numeric GitHub account ID used to bind encrypted sync snapshots.
     pub(crate) async fn sync_identity(
         &self,
     ) -> Result<(SecretValue, crate::cloud_sync_e2ee_protocol::types::Account), BackendError> {

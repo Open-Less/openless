@@ -1,6 +1,5 @@
 package com.openless.app.mainui.core
 
-/** Pure policy used by the real Application lifecycle, not a duplicate test model. */
 object NativeOverlayPolicy {
     enum class Action { NONE, SHOW, HIDE }
 

@@ -2,7 +2,6 @@ import { useTranslation } from 'react-i18next';
 import { PercentLoader } from '../ui/feedback/PercentLoader';
 import { Button } from '../ui/controls/Button';
 
-/** The loader remains indeterminate until the host or route is ready. */
 export function CoreStartupScreen({
   error,
   compact = false,

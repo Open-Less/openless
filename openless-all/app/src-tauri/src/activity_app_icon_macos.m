@@ -11,7 +11,6 @@ void openless_macos_activity_app_icon(const char *name, const char *bundleId,
         NSURL *url = bundle.length ? [workspace URLForApplicationWithBundleIdentifier:bundle] : nil;
         NSImage *icon = nil;
         if (bundle.length) {
-            // Running copies can have an icon before Launch Services registers their path.
             for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle]) {
                 if ((icon = app.icon)) break;
             }
@@ -19,7 +18,6 @@ void openless_macos_activity_app_icon(const char *name, const char *bundleId,
         if (!icon && url) icon = [workspace iconForFile:url.path];
         if (!icon && !bundle.length && name) {
             NSString *label = [NSString stringWithUTF8String:name];
-            // Older rankings only have a name. Resolve it only when the running app is unambiguous.
             NSRunningApplication *match = nil;
             for (NSRunningApplication *app in workspace.runningApplications) {
                 if (![app.localizedName isEqualToString:label]) continue;

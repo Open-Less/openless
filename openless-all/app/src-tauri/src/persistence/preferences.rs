@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use std::sync::Arc;
 
-use super::{data_dir, ensure_dir, fallback_store_path, PREFERENCES_FILE};
+use super::{data_dir, ensure_dir};
 use crate::types::UserPreferences;
 
 pub struct PreferencesStore {
@@ -14,8 +14,11 @@ impl PreferencesStore {
     pub fn new() -> Result<Self> {
         let directory = data_dir()?;
         ensure_dir(&directory)?;
-        let inner = openless_core::PreferencesStore::open(directory.join(PREFERENCES_FILE))
-            .context("open preferences store")?;
+        let inner = openless_core::PreferencesStore::at_data_dir_with_profile(
+            &directory,
+            &crate::build_identity::platform_profile(),
+        )
+        .context("open preferences store")?;
         Ok(Self {
             inner: Arc::new(inner),
         })
@@ -23,8 +26,8 @@ impl PreferencesStore {
 
     pub(crate) fn new_fallback() -> Self {
         Self {
-            inner: Arc::new(openless_core::PreferencesStore::fallback(
-                fallback_store_path("openless_prefs_fallback.json"),
+            inner: Arc::new(openless_core::PreferencesStore::in_memory_with_profile(
+                &crate::build_identity::platform_profile(),
             )),
         }
     }
@@ -61,14 +64,21 @@ mod tests {
             "openless-shared-preferences-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        let repositories = openless_core::BackendRepositories::open(&data_dir).unwrap();
+        let platform_profile =
+            crate::build_identity::platform_profile().with_capabilities(Default::default());
+        let repositories =
+            openless_core::BackendRepositories::open_with_profile(&data_dir, &platform_profile)
+                .unwrap();
         let wrapper = PreferencesStore {
             inner: Arc::clone(&repositories.preferences),
         };
         let backend = openless_core::OpenLessBackend::new_with_repositories(
             openless_core::BackendConfig {
                 data_dir: data_dir.clone(),
-                ..openless_core::BackendConfig::default()
+                platform_profile,
+                ..openless_core::BackendConfig::for_profile(
+                    crate::build_identity::platform_profile().with_capabilities(Default::default()),
+                )
             },
             openless_core::BackendDependencies::unsupported(),
             repositories,

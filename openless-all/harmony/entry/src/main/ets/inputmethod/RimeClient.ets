@@ -101,8 +101,6 @@ export function initializeRime(filesDir: string, resources: resourceManager.Reso
 
 export async function testRime(filesDir: string, resources: resourceManager.ResourceManager, cacheDir: string = ''): Promise<boolean> {
   if (validated) return true;
-  // The private schema used below cannot learn. Keep initialization on the
-  // real profile so a main-window probe cannot redirect future IME sessions.
   await initializeRime(filesDir, resources, 'rime-user', cacheDir);
   let state = await rimeRequest('create', '', 'private');
   const id = state.session;

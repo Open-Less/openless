@@ -1,9 +1,7 @@
-/** Which tutorials the user has already seen; persisted by the native app in desktop-onboarding.json. */
 export interface TutorialRecord {
   revision: number;
   completedAt: string;
   appVersion: string;
-  /** The user dismissed the tutorial before the last page. */
   skipped?: boolean;
 }
 
@@ -12,7 +10,6 @@ export type TutorialRecords = Record<string, TutorialRecord>;
 export interface TutorialGate {
   id: string;
   revision: number;
-  /** Highest app version that still shows this tutorial to users who have no record. */
   maxAppVersion?: string;
 }
 

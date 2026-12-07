@@ -31,7 +31,6 @@ unsafe fn bytes(format: u32) -> Result<Vec<u8>, &'static str> {
     GlobalUnlock(handle);
     Ok(copied)
 }
-// CF_HDROP may be ANSI. Convert its native ACP payload before using the shared UTF-16 parser.
 fn wide_hdrop(mut bytes: Vec<u8>) -> Result<Vec<u8>, &'static str> {
     if bytes.len() < 20 { return Err("captureFailed"); }
     if u32::from_le_bytes(bytes[16..20].try_into().unwrap()) != 0 { return Ok(bytes); }

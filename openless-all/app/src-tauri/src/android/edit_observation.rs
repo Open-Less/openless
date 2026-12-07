@@ -54,8 +54,6 @@ pub fn arm(
         disarm(generation);
         return None;
     }
-    // A disconnected accessibility process may never answer. Release retained
-    // text even when no callback arrives to enforce the deadline for us.
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let unanchored = OBSERVATION.lock().ok().is_some_and(|slot| {

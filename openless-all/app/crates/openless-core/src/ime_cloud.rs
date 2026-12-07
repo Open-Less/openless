@@ -1,5 +1,4 @@
-//! Optional cloud candidates, using the GoogleCN protocol used by Fcitx5.
-//! Callers enforce editor privacy and discard replies for obsolete compositions.
+//! Optional cloud IME candidates via the Fcitx5 GoogleCN protocol.
 use serde_json::Value;
 use std::{sync::OnceLock, time::Duration};
 
@@ -45,7 +44,6 @@ pub async fn query(query: &str) -> Vec<String> {
     }) else {
         return vec![];
     };
-    // Never include URLs, queries or server response text in diagnostics.
     let Ok(mut response) = client
         .get("https://www.google.cn/inputtools/request")
         .query(&[("ime", "pinyin"), ("text", query)])

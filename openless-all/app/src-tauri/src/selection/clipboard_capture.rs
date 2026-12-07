@@ -2,18 +2,14 @@
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ClipboardPollOutcome {
-    /// The clipboard changed and its text was read successfully.
     Captured(String),
-    /// The clipboard sequence never moved: the target app did not copy anything.
     Unchanged,
-    /// The clipboard changed, but its text could not be read before the deadline.
     Unreadable,
 }
 
 pub(super) trait ClipboardCapture {
     type Error;
 
-    /// `None` means the text format is absent; access failures must return `Err`.
     fn backup_text(&mut self) -> Result<Option<String>, Self::Error>;
     fn copy_selection(&mut self) -> (bool, ClipboardPollOutcome, u64);
     fn sequence(&self) -> u64;
@@ -27,14 +23,9 @@ pub(super) trait ClipboardCapture {
 pub(super) fn capture_with_restore<C: ClipboardCapture>(
     clipboard: &mut C,
 ) -> Result<(bool, ClipboardPollOutcome), C::Error> {
-    // An unreadable backup must never be treated as an empty clipboard: copying now could
-    // destroy text that we cannot restore after the target app's Ctrl+C eventually succeeds.
     let original = clipboard.backup_text()?;
     let (post_ok, outcome, copied_sequence) = clipboard.copy_selection();
 
-    // Equal text does not imply an unchanged clipboard: a browser or Word may also have
-    // added HTML/RTF. Restore an observed change only while the same copy still owns the
-    // clipboard; a newer external copy takes priority over this temporary borrow.
     if !matches!(&outcome, ClipboardPollOutcome::Unchanged)
         && clipboard.sequence() == copied_sequence
     {

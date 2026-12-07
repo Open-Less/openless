@@ -355,8 +355,6 @@
   }
 }
 
-/* The active reading area moves to the center; the primary action never moves. */
-
 .ol-guide-welcome-form {
   margin-top: 32px;
 }
@@ -502,7 +500,6 @@
   justify-content: flex-end;
 }
 
-/* Presentation pages: copy on the left, a 16:9 slot on the right. */
 .ol-guide-center[data-layout='split'] {
   width: min(960px, calc(100% - 64px));
 }
@@ -542,7 +539,6 @@
   align-items: center;
   justify-content: center;
   inline-size: 100%;
-  /* Matches the website's recorded tutorials (3420 x 2224). */
   aspect-ratio: 3420 / 2224;
   overflow: hidden;
   border-radius: var(--ol-card-radius);

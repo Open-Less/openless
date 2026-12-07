@@ -1,4 +1,3 @@
-// Shared interface icons use one 24px grid and a consistent rounded stroke.
 import type { CSSProperties } from 'react';
 import {
   Archive,

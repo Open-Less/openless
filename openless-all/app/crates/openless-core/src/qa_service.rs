@@ -44,11 +44,7 @@ pub struct QaService {
     host_actions: Arc<dyn HostActions>,
     events: Arc<Mutex<Option<BackendEventPublisher>>>,
     state: Arc<Mutex<QaState>>,
-    // Serialize synchronous open/close transitions across native/UI threads.
-    // Hosts may inspect snapshot() during a window action, so this is distinct
-    // from the state mutex and is always released before native async cleanup.
     presentation: Arc<Mutex<()>>,
-    // The UI can stop immediately after it sees Recording, before native startup returns.
     recording_start: Arc<tokio::sync::Mutex<()>>,
     persistence: Option<Arc<QaPersistence>>,
     selection_voice: Option<Arc<dyn SelectionVoiceApi>>,
@@ -57,6 +53,7 @@ pub struct QaService {
 }
 
 pub(crate) struct QaPersistence {
+    config: Arc<crate::BackendConfig>,
     preferences: Arc<PreferencesStore>,
     history: Arc<HistoryStore>,
     history_revision: Arc<AtomicU64>,
@@ -72,12 +69,14 @@ struct CancelContext {
 
 impl QaPersistence {
     pub(crate) fn new(
+        config: Arc<crate::BackendConfig>,
         preferences: Arc<PreferencesStore>,
         history: Arc<HistoryStore>,
         history_revision: Arc<AtomicU64>,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
+            config,
             preferences,
             history,
             history_revision,
@@ -179,9 +178,6 @@ impl QaService {
                 return;
             }
         }
-        // Keep the owner check and event publication together. Reading B after
-        // an old A transition must not label B's snapshot with A's event kind.
-        // Unscoped show/dismiss calls hold the presentation guard instead.
         publish_qa_snapshot(&self.event_publisher(), &state.snapshot, kind, None, None);
     }
 
@@ -284,9 +280,6 @@ impl QaService {
         let startup = self.recording_start.lock().await;
         let _runtime = {
             let mut state = self.state.lock().expect("QA state lock poisoned");
-            // Validate the callback's generation and claim the finish under
-            // one lock. A delayed silence event cannot toggle a completed turn
-            // back on, stop its successor, or compete with a manual stop.
             ensure_current_phase(&state.snapshot, session_id, QaPhase::Recording)?;
             state.snapshot.phase = QaPhase::Thinking;
             state.snapshot.activity = Some(crate::domains::QaActivity { kind: crate::domains::QaActivityKind::Thinking, tool_name: None });
@@ -425,9 +418,6 @@ impl QaService {
         session_id: SessionId,
         mut input: QaInput,
     ) -> Result<(), BackendError> {
-        // A platform context/capture may finish preparing after cancellation.
-        // Reject the stale generation and explicitly sweep the runtime again;
-        // adapters make release idempotent, including a late resource install.
         let current = {
             let state = self.state.lock().expect("QA state lock poisoned");
             ensure_current_phase(&state.snapshot, session_id, QaPhase::Thinking)
@@ -600,11 +590,11 @@ impl QaService {
         if !preferences.qa_save_history {
             return;
         }
-        let front = crate::shared_types::split_front_app_opt(completion.front_app.as_deref());
+        let front = crate::shared_types::split_front_app_opt_with_profile(
+            completion.front_app.as_deref(),
+            &persistence.config.platform_profile,
+        );
         let session = DictationSession {
-            // One panel conversation can contain several history entries; each
-            // entry therefore needs its own identifier even though the edit
-            // preview owner remains stable across successful turns.
             id: SessionId::new().to_string(),
             created_at: persistence.clock.now_utc().to_rfc3339(),
             source,
@@ -726,10 +716,6 @@ impl QaService {
         if publish_cancelled {
             self.publish_snapshot(QaStateKind::Cancelled, None);
         }
-        // Closing state, events and Hide form one synchronous presentation
-        // transition. "Before await" alone is insufficient: another OS thread
-        // could otherwise open B between these locks and have A erase/hide it.
-        // Host actions remain outside the state lock so hosts can inspect QA.
         let host_result = if clear {
             {
                 let mut state = self.state.lock().expect("QA state lock poisoned");
@@ -755,7 +741,6 @@ impl QaService {
             Ok(())
         };
         if context.clear {
-            // Only the captured conversation owner may lose its preview.
             self.clear_edit_preview_best_effort(context.conversation_id)
                 .await;
         }
@@ -990,9 +975,6 @@ impl QaApi for QaService {
                 ));
             }
             state.snapshot.edit_instruction_mode = enabled;
-            // An edit-apply/revert completion can replace the last answer from
-            // another thread. Do not emit a previously cloned messages array
-            // after that newer answer event.
             publish_qa_snapshot_impl(
                 &service.event_publisher(),
                 &state.snapshot,
@@ -1013,9 +995,6 @@ impl QaApi for QaService {
         Box::pin(async move {
             {
                 let mut state = service.state.lock().expect("QA state lock poisoned");
-                // Lock order is QA state -> Selection Voice state. Selection
-                // routing releases its own state before calling QA; the local
-                // revert below performs no await or native callback.
                 ensure_current_phase(&state.snapshot, session_id, QaPhase::Completed)?;
                 let owner = state.snapshot.conversation_id.ok_or_else(|| {
                     BackendError::new(
@@ -1117,8 +1096,6 @@ struct QaServiceProgress {
 
 impl QaProgressSink for QaServiceProgress {
     fn publish(&self, session_id: SessionId, progress: QaProgress) -> Result<(), BackendError> {
-        // Linearize native progress with state changes, but do not take the
-        // presentation mutex: a Host window action must not block audio levels.
         match progress {
             QaProgress::Activity(activity) => {
                 let mut state = self.state.lock().expect("QA state lock poisoned");

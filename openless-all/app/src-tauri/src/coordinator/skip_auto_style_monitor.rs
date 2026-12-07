@@ -8,8 +8,6 @@ pub(super) fn replace<M, E>(
     install: impl FnOnce(ShortcutBinding) -> Result<M, E>,
 ) -> Result<(), E> {
     let mut slot = slot.lock();
-    // Drop before registration, including an installation that fails. The
-    // restore journal can then apply its old target through this same function.
     slot.take();
     if !binding.is_unassigned() && openless_core::legacy_modifier_trigger(&binding).is_none() {
         *slot = Some(install(binding)?);
@@ -53,8 +51,6 @@ mod tests {
         apply(&slot, ShortcutBinding::unassigned(), &active).unwrap();
         assert!(active.lock().is_empty());
         apply(&slot, combo("A"), &active).unwrap();
-        // Another action already owns B; failed restore must release A,
-        // followed by the journal's absolute rollback to A.
         active.lock().insert("B".into());
         assert!(apply(&slot, combo("B"), &active).is_err());
         assert!(slot.lock().is_none());

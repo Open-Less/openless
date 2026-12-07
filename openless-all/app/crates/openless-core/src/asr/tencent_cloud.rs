@@ -1,15 +1,4 @@
-//! Tencent Cloud realtime speech recognition WebSocket client.
-//!
-//! Official docs: https://cloud.tencent.com/document/api/1093/48982
-//!
-//! Protocol highlights:
-//! - Endpoint: `wss://asr.cloud.tencent.com/asr/v2/<appid>`;
-//! - Auth: query parameters sorted and concatenated, HMAC-SHA1 with the
-//!   SecretKey, then Base64;
-//! - Audio: 16 kHz / 16-bit / mono PCM, 6400 bytes every 200ms;
-//! - Finish: send the text message `{"type":"end"}` and wait for `final=1`;
-//! - Default model: `Hy-ASR-3.0-preview` (Tencent Cloud's latest Hunyuan ASR
-//!   Preview at the time of writing).
+//! Tencent Cloud realtime speech recognition WebSocket client (wss://asr.cloud.tencent.com/asr/v2).
 
 mod segmented;
 pub use segmented::TencentCloudStreamingASR;
@@ -456,8 +445,6 @@ impl TencentCloudSession {
             let _ = sender.send(Err(TencentCloudASRError::ConnectionFailed));
             return;
         }
-        // A partial transcript does not prove all queued audio was recognized.
-        // Require final=1, especially when assembling several long-audio segments.
         self.finish_error(TencentCloudASRError::NoFinalResult);
     }
 

@@ -23,7 +23,6 @@ export function useMicrophoneAccess(enabled: boolean) {
     setError(null);
     setStatus('loading');
     try {
-      // A cold settings entry can mount before the native capability handshake finishes.
       const caps = await getPlatformCapabilities();
       if (current !== revision.current) return;
       const android = caps.platform === 'android';

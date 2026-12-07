@@ -42,7 +42,6 @@ fn cache(name: &str, bytes: &[u8]) -> Option<()> {
 
 unsafe extern "C" fn receive_png(output: *mut c_void, bytes: *const u8, len: usize) {
     if !bytes.is_null() && (PNG_HEADER.len()..=MAX_PNG_BYTES).contains(&len) {
-        // The native callback is synchronous, and the caller owns the output Vec.
         let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
         if bytes.starts_with(PNG_HEADER) {
             unsafe { &mut *output.cast::<Vec<u8>>() }.extend_from_slice(bytes);
@@ -124,7 +123,6 @@ fn macos_requests(
         .into_iter()
         .filter_map(|name| {
             let bundle = match bundles.remove(&name) {
-                // Ambiguous names must not use a cached icon or a running-app guess.
                 Some(None) => return None,
                 found => found.flatten(),
             };
@@ -177,7 +175,6 @@ async fn macos_icons_for_requests(
     };
     if !missing.is_empty() {
         let (send, receive) = tokio::sync::oneshot::channel();
-        // AppKit drawing remains on its owning thread. Disk I/O never runs here.
         if app
             .run_on_main_thread(move || {
                 let rows: Vec<_> = missing
@@ -284,8 +281,6 @@ mod windows {
 
     pub(crate) fn app_for_pid(pid: u32) -> Option<openless_core::app_style_routing::InputApp> {
         let path = process_path(pid)?;
-        // The executable stem is for display and classification. Assignments use
-        // a distinct key for each executable without persisting the path itself.
         let name = path.file_stem()?.to_str()?.to_string();
         let id = format!("windows:{:x}", Sha256::digest(path.to_string_lossy().to_lowercase().as_bytes()));
         if let Ok(mut sources) = sources().lock() {

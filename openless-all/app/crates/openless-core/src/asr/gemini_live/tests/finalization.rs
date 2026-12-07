@@ -42,7 +42,6 @@ async fn completion_before_multiple_finals_restarts_the_quiet_window() {
             .is_err());
         release.send(()).unwrap();
         wait_for_snapshots(&mut published, 1).await;
-        // This crosses the first segment's deadline, but not the second segment's deadline.
         assert!(timeout(Duration::from_millis(300), &mut finishing)
             .await
             .is_err());
@@ -264,7 +263,6 @@ async fn new_transcripts_cannot_extend_the_total_finish_timeout() {
     server.await.unwrap();
 }
 
-/// Keep the worker unpolled until both the inbound frame and quiet timer are ready.
 async fn assert_pending_frame_wins_quiet_deadline(server_error: bool) {
     struct QueuedSpawner(mpsc::UnboundedSender<futures_util::future::BoxFuture<'static, ()>>);
     impl crate::TaskSpawner for QueuedSpawner {

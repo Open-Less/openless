@@ -8,8 +8,8 @@ param(
 $ErrorActionPreference = "Stop"
 
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
-  $appRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\app")).Path
-  $ExePath = Join-Path $appRoot "src-tauri\target\x86_64-pc-windows-gnu\release\openless.exe"
+  $windowsRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+  $ExePath = Join-Path $windowsRoot "src-tauri\target\x86_64-pc-windows-gnu\release\openless.exe"
 }
 
 if (-not $env:SystemDrive) {
@@ -152,8 +152,6 @@ function Send-KeyEdge($Vk, $KeyUp, [ValidateSet("keybd_event", "SendInput")] [st
 
 function Release-AllModifiers() {
   foreach ($vk in @(0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C)) {
-    # keybd_event 的 key-up 可清理由两种注入 API 设置的系统修饰键状态；
-    # 重复 key-up 是幂等的，适合在失败路径兜底。
     Send-KeyEdge $vk $true "keybd_event"
   }
 }

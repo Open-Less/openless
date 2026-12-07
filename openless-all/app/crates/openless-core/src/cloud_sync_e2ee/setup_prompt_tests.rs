@@ -1,5 +1,4 @@
 #![cfg(test)]
-// Seam scanner looks for #[cfg(test)] (inner attr alone is not enough).
 #[cfg(test)]
 mod __runtime_seam_test_marker {}
 
@@ -70,7 +69,9 @@ fn eligible(
     move || Ok(Some((prefs.clone(), (Revision::new(1), 0))))
 }
 fn reopened_service(fixture: &Fixture, server: &Server) -> EncryptedSyncService {
-    let repos = crate::BackendRepositories::open(&fixture.root).unwrap();
+    let repos =
+        crate::BackendRepositories::open(&fixture.root, &crate::PlatformProfile::portable())
+            .unwrap();
     let config = crate::MarketplaceConfig::new(&server.origin).unwrap();
     let events =
         crate::events::BackendEventPublisher::new(Arc::new(crate::events::EventBus::new(32)));

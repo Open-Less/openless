@@ -76,7 +76,6 @@ export function VocabularyWordCard({
       delete viewport.dataset.scrolling;
     };
     const measure = () => {
-      // Measure in local CSS pixels so interface zoom never shortens the reveal.
       const width = value.offsetWidth;
       if (width <= viewport.clientWidth + 1 || viewport.clientWidth === 0) {
         lastWidth = -1;
@@ -89,7 +88,6 @@ export function VocabularyWordCard({
       viewport.dataset.scrolling = '';
       const gap = parseFloat(getComputedStyle(track).columnGap) || 0;
       const sign = getComputedStyle(viewport).direction === 'rtl' ? 1 : -1;
-      // Half the track plus half the gap lines up the second copy exactly with the first.
       const end = `translateX(calc(${sign * 50}% + ${(sign * gap) / 2}px))`;
       animation = track.animate([{ transform: 'translateX(0px)' }, { transform: end }], {
         duration: ((width + gap) / 55) * 1000,

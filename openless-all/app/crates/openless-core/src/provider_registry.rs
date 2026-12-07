@@ -1,8 +1,4 @@
 //! Session-pinned provider routing shared by every host.
-//!
-//! Provider/channel settings may change while a dictation is running. Routers
-//! therefore resolve an adapter exactly once at session start and keep that
-//! adapter alive until the session reaches a terminal state.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -210,8 +206,6 @@ impl Drop for ActivePolisherRegistration {
     }
 }
 
-/// Routes traditional sessions to the shared ASR + polish pipeline and
-/// multimodal sessions to the selected Omni implementation.
 pub struct DictationEngineRouter {
     traditional: Arc<dyn DictationEngine>,
     omni: RwLock<HashMap<String, Arc<dyn DictationEngine>>>,

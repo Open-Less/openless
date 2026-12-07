@@ -38,7 +38,6 @@ static void OLRevealHeatmapDetails(WKWebView *webView) {
         context.duration = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 0 : 0.14;
         self.animator.alphaValue = 0;
     } completionHandler:^{
-        // A delayed animation must not affect a window closed during the handoff.
         if (!self.superview) return;
         [self removeFromSuperview];
         if (webView.window) OLRevealHeatmapDetails(webView);
@@ -46,8 +45,6 @@ static void OLRevealHeatmapDetails(WKWebView *webView) {
 }
 
 - (void)begin {
-    // Keep the solid surface opaque from installation so first-frame reveal never
-    // transitions translucent -> white -> content.
     self.solid.alphaValue = 1;
     self.solidReady = YES;
 }

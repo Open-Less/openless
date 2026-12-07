@@ -1,8 +1,6 @@
 use super::{minimal_edit, EditPair};
 
-/// A bounded document snapshot anchored to one unambiguous insertion.
-/// Native observers must additionally retain and verify the editor identity.
-/// Offsets here are Unicode scalar offsets, never platform UTF-16 offsets.
+/// Bounded document snapshot anchored to one insertion using Unicode scalar offsets.
 pub struct ObservedInsertion {
     baseline: String,
     start: usize,
@@ -13,8 +11,7 @@ pub struct ObservedInsertion {
 impl ObservedInsertion {
     pub const MAX_DOCUMENT_UTF16: usize = 20_000;
 
-    /// Prove that a new, unique insertion replaced one contiguous region. Merely
-    /// finding the same text in an unchanged document is not a delivery receipt.
+    /// Returns whether a unique insertion replaced one contiguous region.
     pub fn delivered(before: &str, after: &str, inserted: &str) -> bool {
         if before == after || before.encode_utf16().count() > Self::MAX_DOCUMENT_UTF16 {
             return false;
@@ -35,7 +32,6 @@ impl ObservedInsertion {
         {
             return None;
         }
-        // Include overlapping occurrences: "aaa" contains "aa" twice.
         let mut matches = document
             .char_indices()
             .filter_map(|(i, _)| document[i..].starts_with(inserted).then_some(i));
@@ -52,9 +48,7 @@ impl ObservedInsertion {
         })
     }
 
-    /// Call after the editor settles. A rejected deletion retains the baseline
-    /// so delete-then-type remains a replacement. An out-of-span change ends
-    /// this observation rather than guessing how the insertion moved.
+    /// Checks settled document changes and publishes a minimal edit pair if contiguous.
     pub fn observe(&mut self, current: &str, publish: impl FnOnce(EditPair) -> bool) -> bool {
         if !self.valid {
             return false;
@@ -78,8 +72,6 @@ impl ObservedInsertion {
             self.valid = false;
             return false;
         }
-        // Supply only insertion-local context. Single-character vocabulary
-        // expansion must not pull unrelated neighboring document text in.
         let old_span: String = old[self.start..self.end].iter().collect();
         let new_end = self.end - (old_end - prefix) + (new.len() - suffix - prefix);
         let new_span: String = new[self.start..new_end].iter().collect();

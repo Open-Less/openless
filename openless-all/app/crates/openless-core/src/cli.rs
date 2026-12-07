@@ -50,10 +50,7 @@ pub fn decode_launch_intent(message: &[u8]) -> Option<LaunchIntent> {
     }
 }
 
-/// Return the first recognised intent and ignore all unrelated launcher args.
-///
-/// `args[0]` is always treated as the executable path, even if it happens to
-/// look like a supported flag.
+/// Return the first recognized CLI intent, skipping `args[0]`.
 pub fn parse_cli_intent<S: AsRef<str>>(args: &[S]) -> Option<CliIntent> {
     for arg in args.iter().skip(1) {
         match arg.as_ref() {

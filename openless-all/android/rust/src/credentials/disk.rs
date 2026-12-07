@@ -173,7 +173,6 @@ impl Disk {
             return Ok(());
         }
         let bytes = fs::read(&pending).map_err(|_| error())?;
-        // Validation of the decrypted root happens in Storage before this promotion.
         let _ = self.decrypt(&bytes)?;
         *changed = true;
         self.crypto.mark_migration_complete()?;
@@ -206,8 +205,6 @@ impl Disk {
         if present_regular(&self.pending())? {
             return Err(error());
         }
-        // Unverified .json.tmp is never an authority. Replace only this exact
-        // regular sibling file, never follow a symlink or erase the main vault.
         let temporary = self.temporary();
         if present_regular(&temporary)? {
             fs::remove_file(&temporary).map_err(|_| error())?;

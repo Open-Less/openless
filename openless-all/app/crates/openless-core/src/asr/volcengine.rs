@@ -1,9 +1,4 @@
-#![cfg_attr(target_os = "linux", allow(dead_code, unused_variables))]
 //! Volcengine SAUC bigmodel streaming ASR client.
-//!
-//! Sends PCM frames, combines recognition updates and waits for the protocol's
-//! final response. A `definite=true` utterance commits that segment only; it does
-//! not end the stream or prevent later audio from being sent.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,45 +20,24 @@ use super::stream_send::{send_ws_message_with_timeout, PacedSendClock, SharedWri
 use super::{AudioConsumer, DictionaryHotword, RawTranscript};
 use crate::ports::{TextStreamChunk, TextStreamSink};
 
-/// Official "bigmodel streaming ASR API" (bidirectional streaming, optimized)
-/// endpoint: https://www.volcengine.com/docs/6561/1354869
-/// Both auth modes share this endpoint; only the handshake auth headers differ.
+/// Volcengine bigmodel streaming ASR endpoint shared by both auth modes.
 const ENDPOINT_APP_ID_TOKEN: &str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
 const ENDPOINT_API_KEY: &str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
-/// Agent Plan uses a dedicated subscription endpoint with API-key authentication.
-/// https://docs.volcengine.com/docs/82379/2516286
+/// Agent Plan dedicated subscription endpoint (API-key auth).
 const ENDPOINT_AGENT_PLAN: &str = "wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_async";
 /// 200 ms of 16 kHz / 16-bit / mono PCM.
 pub const TARGET_AUDIO_CHUNK_BYTES: usize = 6_400;
-/// 16 kHz · 16-bit · mono = 32 000 bytes/sec → 32 bytes/ms.
 const BYTES_PER_MS: f64 = 32.0;
 const BYTES_PER_MS_U64: u64 = 32;
 const FRAME_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const HOTWORD_CAP: usize = 80;
 const FINAL_RESULT_TIMEOUT: Duration = Duration::from_secs(12);
 
-/// On a poor network the TLS/WebSocket handshake can hang until the OS-level TCP
-/// timeout (tens of seconds), leaving the user stuck on "Starting" with no voice
-/// input. The coordinator's global timeout covers only `await_final_result`, not
-/// `open_session`, so the handshake needs its own cap here: fail fast and retry on
-/// timeout instead of freezing.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// A single network blip (connection reset / transient DNS failure) used to fail the
-/// whole dictation; a few retries make blips recoverable. `AuthRejected` (bad
-/// credentials) is excluded — retrying never helps, it only delays the error.
 const CONNECT_MAX_ATTEMPTS: usize = 3;
 const CONNECT_RETRY_BACKOFF: Duration = Duration::from_millis(250);
 
-/// Volcengine ASR authentication mode.
-///
-/// - `AppIdToken`: legacy voice-console apps, authenticated with the
-///   `X-Api-App-Key` + `X-Api-Access-Key` header pair.
-/// - `ApiKey`: normal service API key or the Agent Plan-specific API key,
-///   authenticated with a single `X-Api-Key` header.
-///
-/// On the normal service, both modes share the WebSocket endpoint and binary frame
-/// protocol; only the handshake auth headers differ. Agent Plan selects its dedicated
-/// endpoint per service and always uses ApiKey auth.
+/// Volcengine ASR authentication mode (legacy AppId/Token pair or single X-Api-Key).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VolcengineAuthMode {
     AppIdToken,
@@ -85,16 +59,7 @@ impl VolcengineAuthMode {
         }
     }
 
-    /// Whether the credentials required by the current mode are complete (uniform
-    /// trim semantics).
-    ///
-    /// `secret` semantics depend on the mode: AppIdToken = Access Token (legacy voice
-    /// console), ApiKey = normal service or Agent Plan ASR API key. `app_id` is only
-    /// required non-empty in AppIdToken mode.
-    ///
-    /// Every entry point that judges credential completeness per mode (`open_session`,
-    /// `volcengine_configured`, `ensure_asr_credentials`) should reuse this method so
-    /// the three rules cannot drift.
+    /// Whether the credentials required by the current mode are complete.
     pub fn auth_ok(&self, app_id: &str, secret: &str) -> bool {
         let app_id_ok = match self {
             Self::AppIdToken => !app_id.trim().is_empty(),
@@ -104,7 +69,6 @@ impl VolcengineAuthMode {
     }
 }
 
-/// Service selection is separate from the standard service's authentication mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VolcengineService {
     #[default]
@@ -145,16 +109,12 @@ impl VolcengineCredentials {
         "volc.seedasr.sauc.duration"
     }
 
-    /// Uses the default Resource ID when unconfigured or whitespace-only; keeps the
-    /// original value of a non-empty configuration.
     pub fn resolve_resource_id(configured: Option<String>) -> String {
         configured
             .filter(|resource_id| !resource_id.trim().is_empty())
             .unwrap_or_else(|| Self::default_resource_id().to_string())
     }
 
-    /// Whether the credentials satisfy the current auth mode (uniform trim semantics,
-    /// see [`VolcengineAuthMode::auth_ok`]).
     pub fn auth_ok(&self) -> bool {
         self.service
             .auth_mode(self.auth_mode.clone())
@@ -168,22 +128,8 @@ pub enum VolcengineASRError {
     CredentialsMissing,
     #[error("connection failed: {0}")]
     ConnectionFailed(String),
-    /// WebSocket handshake returned 401 / 403: credentials rejected. Distinguished
-    /// from `ConnectionFailed` (DNS/TLS/network-layer failure) — the former usually
-    /// means a wrong App ID / Access Token / Resource ID or bigmodel not enabled for
-    /// the account; the latter means network down / firewall / DNS. The message is
-    /// short; the reasons are documented rather than piling long guidance into the
-    /// capsule.
-    // Keep an explicit HTTP marker so provider validation can retain the status
-    // when it removes untrusted provider response details.
     #[error("凭据被拒（HTTP {0}）")]
     AuthRejected(u16),
-    /// WebSocket handshake returned 429: too many requests / account throttled.
-    /// Classified separately instead of falling into `ConnectionFailed` — the latter
-    /// would be retried immediately 3 times by `connect_with_retry` as a network blip,
-    /// worsening the throttle and showing a vague "network failure" message. Like
-    /// `AuthRejected`, this short-circuits without retry and returns a clear message
-    /// so the user knows it is throttling, not a disconnect.
     #[error("请求过多，账号被限流（HTTP {0}）")]
     RateLimited(u16),
     #[error("no final result")]
@@ -205,8 +151,6 @@ enum SendItem {
     },
 }
 
-/// Sync state shared across the receive loop, the public API, and the
-/// audio-consumer fast path.
 #[derive(Default)]
 struct SyncState {
     pending_audio: Vec<u8>,
@@ -223,10 +167,7 @@ struct SyncState {
     cancel_tx: Option<watch::Sender<bool>>,
     final_tx: Option<oneshot::Sender<Result<RawTranscript, VolcengineASRError>>>,
     start: Option<Instant>,
-    /// Accumulated transcript of the latest partial (non-final). Returned to the
-    /// caller as a fallback when the server closes the connection or the network
-    /// drops before the final frame, so recognized text is not lost just because no
-    /// final arrived.
+    /// Latest partial transcript used as fallback if the connection closes before final.
     last_partial_text: String,
 }
 
@@ -238,9 +179,6 @@ pub struct VolcengineStreamingASR {
     task_spawner: Arc<dyn TaskSpawner>,
     hotwords: Vec<DictionaryHotword>,
     state: ParkingMutex<SyncState>,
-    /// Guards the WebSocket write half so concurrent `send` calls serialize.
-    /// Stored as Arc so spawned send tasks can hold their own clone — independent
-    /// of the lifetime of any particular `&self` borrow.
     writer: SharedWriter,
     final_rx: ParkingMutex<Option<oneshot::Receiver<Result<RawTranscript, VolcengineASRError>>>>,
     partial_sink: ParkingMutex<Option<Arc<dyn TextStreamSink>>>,
@@ -298,9 +236,6 @@ impl VolcengineStreamingASR {
 
     pub async fn open_session(self: &Arc<Self>) -> Result<(), VolcengineASRError> {
         let creds = &self.credentials;
-        // Route through VolcengineCredentials::auth_ok (trim semantics) so this stays
-        // the same rule as the overview-page credential status check and the dictation
-        // preflight.
         if !creds.auth_ok() || creds.resource_id.trim().is_empty() {
             return Err(VolcengineASRError::CredentialsMissing);
         }
@@ -313,7 +248,6 @@ impl VolcengineStreamingASR {
         let (send_tx, mut send_rx) = mpsc::unbounded_channel::<SendItem>();
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
 
-        // Reset sync state for the new session.
         {
             let mut st = self.state.lock();
             *st = SyncState::default();
@@ -327,8 +261,6 @@ impl VolcengineStreamingASR {
         *self.final_rx.lock() = Some(rx);
         *self.writer.lock().await = Some(write);
 
-        // Spawn the single FIFO audio worker: drains queued audio with 2x realtime
-        // pacing before sending the NegativeSequence terminal frame.
         let writer_for_worker = Arc::clone(&self.writer);
         let weak_self_for_worker = Arc::downgrade(self);
         let frame_send_timeout = self.frame_send_timeout;
@@ -425,7 +357,6 @@ impl VolcengineStreamingASR {
             }
         }));
 
-        // Send the first frame: full client request with seq=1.
         let payload_json = self.build_first_frame_payload(&connect_id);
         let payload_bytes = serde_json::to_vec(&payload_json)
             .map_err(|e| VolcengineASRError::DecodeFailed(e.to_string()))?;
@@ -442,8 +373,6 @@ impl VolcengineStreamingASR {
             return Err(err);
         }
 
-        // Spawn the receive loop. Holds a Weak<Self> so it doesn't keep
-        // the struct alive forever if callers drop their Arcs.
         let weak_self = Arc::downgrade(self);
         let task_spawner = Arc::clone(&self.task_spawner);
         task_spawner.spawn(Box::pin(async move {
@@ -459,16 +388,12 @@ impl VolcengineStreamingASR {
                         }
                     }
                     Ok(Message::Close(_)) => {
-                        // Server closed without sending final -> fall back to the
-                        // latest partial so recognized text is not lost.
                         this.fallback_to_partial_or_error(VolcengineASRError::NoFinalResult);
                         break;
                     }
-                    Ok(_) => { /* ignore text/ping/pong */ }
+                    Ok(_) => {  }
                     Err(e) => {
                         log::error!("[asr] receive loop error: {}", e);
-                        // On network interruption, also fall back to the partial so
-                        // the user at least keeps the recognized portion.
                         this.fallback_to_partial_or_error(VolcengineASRError::ConnectionFailed(
                             e.to_string(),
                         ));
@@ -484,9 +409,7 @@ impl VolcengineStreamingASR {
         Ok(())
     }
 
-    /// Build the WebSocket handshake request (endpoint + auth headers). Rebuilt
-    /// per connect attempt because `connect_async` consumes the request and
-    /// `http::Request` is not `Clone`.
+    /// Builds the WebSocket handshake request with endpoint and auth headers.
     fn build_connect_request(
         &self,
         connect_id: &str,
@@ -525,9 +448,6 @@ impl VolcengineStreamingASR {
             .map_err(|e| VolcengineASRError::ConnectionFailed(e.to_string()))?;
         let headers = request.headers_mut();
 
-        // Headers per auth mode:
-        // - AppIdToken: X-Api-App-Key + X-Api-Access-Key (legacy voice console)
-        // - ApiKey: X-Api-Key (normal service or Agent Plan ASR API key, single header)
         match auth_mode {
             VolcengineAuthMode::AppIdToken => {
                 headers.insert(
@@ -560,10 +480,6 @@ impl VolcengineStreamingASR {
             HeaderValue::from_str(connect_id)
                 .map_err(|e| VolcengineASRError::ConnectionFailed(e.to_string()))?,
         );
-        // The official auth table (docs/6561/1354869) requires two more headers:
-        // X-Api-Request-Id (task ID; officially a random UUID is recommended, generated
-        // independently per connect attempt) and X-Api-Sequence (send sequence, fixed
-        // at -1).
         headers.insert(
             "X-Api-Request-Id",
             HeaderValue::from_str(request_id)
@@ -573,10 +489,7 @@ impl VolcengineStreamingASR {
         Ok(request)
     }
 
-    /// Connect with a per-attempt timeout and bounded retries so a poor network
-    /// (hung handshake or a transient blip) doesn't kill the whole dictation.
-    /// `AuthRejected` / `RateLimited` short-circuit — bad credentials never heal on
-    /// retry, and hammering a rate-limited account only makes the throttle worse.
+    /// Connects with bounded retries, short-circuiting on AuthRejected and RateLimited.
     async fn connect_with_retry(&self, connect_id: &str) -> Result<WsStream, VolcengineASRError> {
         let mut attempt = 0usize;
         loop {
@@ -604,8 +517,6 @@ impl VolcengineStreamingASR {
                 }
                 Ok(Err(e)) => {
                     if let tokio_tungstenite::tungstenite::Error::Http(response) = &e {
-                        // Failed handshakes also carry a provider trace ID. Log
-                        // only status and trace IDs, never auth headers or bodies.
                         log::warn!(
                             "[asr] Volcengine handshake rejected status={} connect_id={} request_id={} log_id={}",
                             response.status().as_u16(),
@@ -771,8 +682,6 @@ impl VolcengineStreamingASR {
                 let _ = tx.send(true);
             }
         }
-        // Close the writer asynchronously so the receive loop sees EOF. The
-        // host-provided spawner also handles synchronous teardown callers.
         let writer = Arc::clone(&self.writer);
         self.task_spawner.spawn(Box::pin(async move {
             if let Some(mut w) = writer.lock().await.take() {
@@ -785,8 +694,6 @@ impl VolcengineStreamingASR {
     fn record_send_failure(&self, err: VolcengineASRError) {
         self.resolve_with_partial_or_error(err, true);
     }
-
-    // ---- internals ----
 
     fn build_first_frame_payload(&self, connect_id: &str) -> Value {
         let mut request = json!({
@@ -824,10 +731,7 @@ impl VolcengineStreamingASR {
     /// Returns `false` once the session has terminated (caller should stop reading).
     fn handle_frame(&self, data: &[u8]) -> bool {
         let Some(parsed) = frame::parse(data) else {
-            // Volcengine occasionally emits an event-flagged FullServerResponse (0x94)
-            // with event 152 (SessionFinished) on long recordings after silence. Handle
-            // it as a clean protocol termination signal separate from `send_error` so
-            // in-flight final frames and stream-completeness checks stay independent.
+            // Event-flagged FullServerResponse (0x94) with event 152 signals SessionFinished.
             if data.len() >= 8
                 && data[1] == 0x94
                 && u32::from_be_bytes([data[4], data[5], data[6], data[7]]) == 152
@@ -869,11 +773,6 @@ impl VolcengineStreamingASR {
             return true;
         };
 
-        // Trust only the frame-header flags (lastPacket / negativeSequence) for the
-        // stream-end signal. utterance.definite=true was previously mistaken for end
-        // of stream — but it only means "this segment's audio is settled"; the user
-        // may still be talking. Closing the receive loop on the first definite=true
-        // lost everything said afterwards (measured: 9 seconds lost).
         let has_final = parsed.is_final();
         let mut full_text = result
             .get("text")
@@ -882,8 +781,6 @@ impl VolcengineStreamingASR {
             .to_string();
 
         if let Some(utterances) = result.get("utterances").and_then(|v| v.as_array()) {
-            // --- Speaker filtering: keep only the primary speaker (longest talk time) ---
-            // 1. Tally each speaker's total talk time.
             let mut speaker_durations: std::collections::HashMap<String, u64> =
                 std::collections::HashMap::new();
             for u in utterances.iter() {
@@ -897,14 +794,11 @@ impl VolcengineStreamingASR {
                 }
             }
 
-            // 2. Pick the speaker with the longest talk time (the primary speaker).
             let primary_speaker: Option<String> = speaker_durations
                 .iter()
                 .max_by_key(|(_, &dur)| dur)
                 .map(|(s, _)| s.clone());
 
-            // 3. Join only the primary speaker's text; with no speaker tags at all,
-            // fall back to joining everything.
             let pieces: Vec<&str> = if let Some(ref primary) = primary_speaker {
                 utterances
                     .iter()
@@ -912,7 +806,7 @@ impl VolcengineStreamingASR {
                         u.get("speaker")
                             .and_then(|s| s.as_str())
                             .map(|s| s == primary.as_str())
-                            .unwrap_or(true) // utterances without a speaker field are kept
+                            .unwrap_or(true)
                     })
                     .filter_map(|u| u.get("text").and_then(|t| t.as_str()))
                     .collect()
@@ -939,8 +833,6 @@ impl VolcengineStreamingASR {
             }
         }
 
-        // Offset zero replaces the current transcript, so publish the full snapshot,
-        // including recognition corrections rather than only an appended suffix.
         if !full_text.is_empty() {
             if !has_final {
                 self.state.lock().last_partial_text = full_text.clone();
@@ -1065,10 +957,7 @@ impl VolcengineStreamingASR {
         }
     }
 
-    /// Called on server close / network interruption: returns cached partial text as
-    /// a fallback transcript if available, errors otherwise. Works with
-    /// `last_partial_text` to guarantee "at least no loss of already-recognized
-    /// speech".
+    /// Resolves with cached partial text if available, otherwise returns err.
     fn fallback_to_partial_or_error(&self, err: VolcengineASRError) {
         self.resolve_with_partial_or_error(err, false);
     }
@@ -1185,12 +1074,7 @@ fn normalized_result(json: &Value) -> Option<&Value> {
     None
 }
 
-/// Classifies tokio-tungstenite connect errors: HTTP 401 / 403 during the handshake
-/// -> `AuthRejected` (credentials rejected; user should check App ID / Access Token /
-/// account resource enablement); 429 -> `RateLimited` (too many requests; retrying
-/// only adds fuel, so short-circuit with a clear message); anything else -> generic
-/// `ConnectionFailed` (DNS / TLS / network layer). Lets the capsule message be
-/// distinguished from a generic HTTP error.
+/// Maps WebSocket handshake HTTP 401/403, 429, and transport errors to VolcengineASRError.
 fn classify_connect_error(err: tokio_tungstenite::tungstenite::Error) -> VolcengineASRError {
     use tokio_tungstenite::tungstenite::Error as WsError;
     if let WsError::Http(resp) = &err {
@@ -1205,10 +1089,6 @@ fn classify_connect_error(err: tokio_tungstenite::tungstenite::Error) -> Volceng
     VolcengineASRError::ConnectionFailed(err.to_string())
 }
 
-/// Whether a handshake error is pointless to retry; `connect_with_retry` short-circuits
-/// on these. Rejected credentials (401/403) and throttling (429) both qualify: the
-/// former never becomes correct on retry, the latter only gets worse. Network-layer
-/// errors are the ones worth retrying on a blip.
 fn is_non_retryable(err: &VolcengineASRError) -> bool {
     matches!(
         err,
@@ -1406,7 +1286,7 @@ mod tests {
         assert_eq!(
             VolcengineAuthMode::parse(""),
             VolcengineAuthMode::AppIdToken
-        ); // default fallback
+        );
         assert_eq!(VolcengineAuthMode::ApiKey.as_str(), "api_key");
         assert_eq!(VolcengineAuthMode::AppIdToken.as_str(), "app_id_token");
     }
@@ -1415,14 +1295,10 @@ mod tests {
     fn auth_ok_matches_mode_requirements() {
         let app_id_token = VolcengineAuthMode::AppIdToken;
         let api_key = VolcengineAuthMode::ApiKey;
-        // AppIdToken: both app_id and secret must be non-empty.
         assert!(app_id_token.auth_ok("app", "token"));
         assert!(!app_id_token.auth_ok("", "token"));
         assert!(!app_id_token.auth_ok("app", ""));
-        // Whitespace-only counts as unconfigured (uniform trim semantics, matching
-        // volcengine_configured / preflight).
         assert!(!app_id_token.auth_ok("   ", "   "));
-        // ApiKey: only the API key is required; app_id may be empty.
         assert!(api_key.auth_ok("", "key"));
         assert!(api_key.auth_ok("app", "key"));
         assert!(!api_key.auth_ok("app", ""));
@@ -1436,15 +1312,15 @@ mod tests {
                 VolcengineService::Standard,
                 VolcengineAuthMode::AppIdToken,
                 ENDPOINT_APP_ID_TOKEN,
-                true,  // both headers (X-Api-App-Key / X-Api-Access-Key)
-                false, // must not carry X-Api-Key
+                true,
+                false,
             ),
             (
                 VolcengineService::Standard,
                 VolcengineAuthMode::ApiKey,
                 ENDPOINT_API_KEY,
-                false, // must not carry the header pair
-                true,  // single header X-Api-Key
+                false,
+                true,
             ),
             (
                 VolcengineService::AgentPlan,
@@ -1496,11 +1372,8 @@ mod tests {
                 expects_api_key,
                 "mode={mode:?} X-Api-Key"
             );
-            // Both modes must carry the resource and connect-id headers.
             assert!(headers.contains_key("X-Api-Resource-Id"));
             assert_eq!(headers.get("X-Api-Connect-Id").unwrap(), "connect-id");
-            // The remaining headers required by the official auth table
-            // (docs/6561/1354869).
             assert_eq!(headers.get("X-Api-Request-Id").unwrap(), "request-id");
             assert_ne!(
                 headers.get("X-Api-Request-Id"),
@@ -1509,9 +1382,6 @@ mod tests {
             );
             assert_eq!(headers.get("X-Api-Sequence").unwrap(), "-1");
         }
-        // Regression: both auth modes share the same official endpoint
-        // (docs/6561/1354869); ApiKey mode previously used the /api/v3/plan/... path,
-        // causing 45000010 AuthenticationError.
         assert_eq!(ENDPOINT_API_KEY, ENDPOINT_APP_ID_TOKEN);
         assert_eq!(
             ENDPOINT_API_KEY,
@@ -1519,8 +1389,6 @@ mod tests {
         );
     }
 
-    /// Builds a tungstenite error whose handshake phase returns the given HTTP status,
-    /// for classification tests.
     fn http_ws_error(status: u16) -> tokio_tungstenite::tungstenite::Error {
         use tokio_tungstenite::tungstenite::http::Response;
         let resp = Response::builder()
@@ -1553,8 +1421,6 @@ mod tests {
 
     #[test]
     fn network_errors_stay_retryable() {
-        // Generic network failures must stay retryable (blips recover) — they must not
-        // be misjudged as short-circuit.
         assert!(!is_non_retryable(&VolcengineASRError::ConnectionFailed(
             "dns fail".into()
         )));
@@ -1563,8 +1429,6 @@ mod tests {
 
     #[test]
     fn classify_401_403_still_auth_rejected() {
-        // Regression: adding the 429 classification does not affect the existing
-        // 401 / 403 -> AuthRejected.
         assert!(matches!(
             classify_connect_error(http_ws_error(401)),
             VolcengineASRError::AuthRejected(401)
@@ -1577,8 +1441,6 @@ mod tests {
 
     #[test]
     fn rate_limited_message_mentions_throttling_not_network() {
-        // The message must clearly point to throttling / too many requests, not a
-        // vague "network failure".
         let msg = VolcengineASRError::RateLimited(429).to_string();
         assert!(
             msg.contains("限流") || msg.contains("请求过多"),
@@ -1786,7 +1648,6 @@ mod tests {
         server_handle.await.unwrap();
 
         let recorded = frames.lock();
-        // FullClientRequest + 3 chunks + 1 leftover + 1 NegativeSequence = 6 frames.
         assert_eq!(recorded.len(), 6);
         assert_eq!(
             recorded[0].1.message_type,
@@ -1800,7 +1661,6 @@ mod tests {
             assert!(!recorded[i].1.is_final());
         }
         assert!(recorded[5].1.is_final());
-        // 3 full chunks = 3 * 100ms intervals at 2x realtime -> total span across frames 1..=4 >= 220ms.
         let pacing_span = recorded[4].0.saturating_duration_since(recorded[1].0);
         assert!(
             pacing_span >= Duration::from_millis(220),
@@ -1971,7 +1831,6 @@ mod tests {
         );
         assert!(!asr.is_stream_complete());
 
-        // Once the in-flight final frame finishes sending, stream is complete and transcript settles.
         asr.mark_final_frame_sent();
         assert!(asr.is_stream_complete());
         let transcript = asr

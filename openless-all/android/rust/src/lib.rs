@@ -2,6 +2,9 @@
 //! Incremental native ports: repositories/v2 credentials are implemented; unported runtime effects return Unsupported.
 mod account_sync;
 mod login;
+#[path = "../../../app/hosts/profiles/mod.rs"]
+pub mod host_profiles;
+use host_profiles::HostProfileFactories as _;
 pub mod asr;
 pub mod audio;
 pub mod capture_host;
@@ -28,10 +31,6 @@ struct Host {
     runtime: Arc<tokio::runtime::Runtime>,
     backend: Arc<OpenLessBackend>,
     data: PathBuf,
-    // Serializes only host-owned preference snapshots and patch/CAS responses.
-    // Never hold across JNI/Vault calls or arbitrary command dispatch. Every
-    // future preference-writing host command must join this gate (or use a
-    // future Core API that returns an atomic preference/revision pair).
     preferences_command_gate: Mutex<()>,
     capture: Arc<capture_host::CaptureHost>,
     models: Arc<openless_core::ModelStore>,
@@ -41,8 +40,6 @@ struct Host {
 static HOST: OnceLock<Arc<Host>> = OnceLock::new();
 static INITIALIZING: Mutex<()> = Mutex::new(());
 
-// One declaration is the source of truth for both the embedded package gate
-// and runtime metadata. Never hand-maintain a second ready/phase value.
 macro_rules! declare_host_metadata {
     ($phase:literal, $ready:literal) => {
         #[used]
@@ -64,9 +61,7 @@ fn host_metadata() -> Value {
     serde_json::from_slice(bytes).expect("compile-time host metadata must be valid JSON")
 }
 
-/// Stable exported getter keeps the marker reachable under LTO and stripping.
-/// The pointer references a process-lifetime, NUL-terminated immutable ASCII
-/// record, including the OPENLESS_ANDROID_HOST_META_V1: prefix.
+/// Exports the NUL-terminated `OPENLESS_ANDROID_HOST_META_V1:` metadata string.
 #[no_mangle]
 pub extern "C" fn openless_android_host_metadata() -> *const std::ffi::c_char {
     HOST_BINARY_METADATA.as_ptr().cast()
@@ -95,13 +90,17 @@ fn unavailable(feature: &str) -> String {
     )
 }
 fn capabilities() -> openless_core::PlatformCapabilities {
-    // Report the implemented slice, not the legacy app's complete capabilities.
     let mut caps = openless_core::PlatformCapabilities::default();
     caps.platform = "android".into();
     caps.supports_in_app_dictation = true;
     caps.supports_overlay = cfg!(target_os = "android");
     caps.supports_local_asr = cfg!(all(target_os = "android", target_arch = "aarch64"));
     caps
+}
+/// Android owns architecture detection and configuration defaults before Core opens files.
+fn platform_profile() -> openless_core::PlatformProfile {
+    openless_core::PlatformProfile::android(cfg!(target_arch = "aarch64"))
+        .with_capabilities(capabilities())
 }
 fn build(data: PathBuf) -> Result<Arc<Host>, String> {
     let credentials = Arc::new(credentials::AndroidCredentials::new(&data));
@@ -127,9 +126,8 @@ fn build_with_credentials_and_models(
             BackendConfig {
                 data_dir: data.clone(),
                 cache_dir: data.join("cache"),
-                platform: capabilities(),
                 locale: "zh-CN".into(),
-                ..BackendConfig::default()
+                ..BackendConfig::for_profile(platform_profile())
             },
             credentials,
             Arc::new(Spawner(runtime.clone())),
@@ -155,7 +153,11 @@ fn build_with_credentials_and_models(
         preferences_command_gate: Mutex::new(()),
     }))
 }
+#[path = "../../../app/hosts/filesystem.rs"]
+mod filesystem;
+
 fn initialize(files: PathBuf) -> Result<Value, String> {
+    filesystem::install();
     let _lock = INITIALIZING
         .lock()
         .map_err(|_| "Core initialization lock poisoned")?;
@@ -167,7 +169,6 @@ fn initialize(files: PathBuf) -> Result<Value, String> {
         return startup(host);
     }
     let host = build(data)?;
-    // Subscribe only after one host is built and before publishing it to JNI.
     let mut events = host.backend.subscribe();
     HOST.set(host.clone())
         .map_err(|_| "Core singleton publication failed")?;
@@ -218,8 +219,6 @@ fn initialize(files: PathBuf) -> Result<Value, String> {
     startup(&host)
 }
 fn startup(host: &Host) -> Result<Value, String> {
-    // Startup exposes prefs beside backend.preferencesRevision too. Only this
-    // short read is gated, not bootstrap, event delivery or platform setup.
     let _preferences = host
         .preferences_command_gate
         .lock()
@@ -342,8 +341,6 @@ fn credential_key(args: &Value) -> Result<openless_core::CredentialKey, String> 
     } else {
         return Err(unavailable("requested credential namespace"));
     };
-    // UI writes always bind an explicit editor/channel. Never target whatever
-    // happens to be active after an asynchronous provider selection change.
     openless_core::CredentialKey::new(namespace, Some(required(args, "provider")?.into()), account)
         .map_err(|e| e.to_string())
 }
@@ -382,8 +379,6 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 }
             }
             let mut options = openless_core::DictationStartOptions::default();
-            // Only a registered OVERLAY producer can request captured external
-            // insertion. MAIN and IME never write a foreground editor in Rust.
             let overlay = host
                 .capture
                 .origin_for(admission)
@@ -559,9 +554,6 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             let revision = args["expectedRevision"]
                 .as_u64()
                 .ok_or("expectedRevision is required")?;
-            // Patch-on-current, strict CAS commit and the result/revision pair
-            // form one host preference transaction. Otherwise a second worker
-            // can advance revision after result.preferences was captured.
             let _preferences = host
                 .preferences_command_gate
                 .lock()
@@ -582,7 +574,7 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 }
             }
             let prefs =
-                openless_core::preference_patch::patch_preferences(&current, &edits)
+                openless_core::preference_patch::patch_preferences_with_profile(&current, &edits, b.platform_profile())
                     .map_err(|e| e.to_string())?;
             let _entered = host.runtime.enter();
             let result = b
@@ -932,7 +924,6 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeInvoke(
     });
     export(&mut env, &value)
 }
-/// Fast registry-only path. Never await Core startup or call a vault/provider here.
 #[no_mangle]
 pub extern "system" fn Java_com_openless_app_mainui_capture_CaptureNative_nativeControl(
     mut env: JNIEnv,
@@ -984,7 +975,7 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeUnregisterActi
     _env: JNIEnv,
     _class: JClass,
     _ctx: JObject,
-) { /* registry owns only Application; Activity/Service teardown cannot clear it */
+) {
 }
 #[no_mangle]
 pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeHasRegisteredActivityContext(
@@ -1012,7 +1003,7 @@ unavailable_boolarg!(
 pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeNotifyOverlayDestroyed(
     _env: JNIEnv,
     _class: JClass,
-) { /* no overlay is started/owned by this incomplete host */
+) {
 }
 #[no_mangle]
 pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeImeCommand(
@@ -1052,8 +1043,6 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativePublicDictiona
     std::ptr::null_mut()
 }
 
-// Exact old JNI entry points remain present while each unported operation throws.
-// No default empty success or backend-status "ready" is substituted for a port.
 macro_rules! unavailable_string0 {($($name:ident),+)=>{$(#[no_mangle]pub extern "system" fn $name(mut env:JNIEnv,_class:JClass)->jstring{throw(&mut env,stringify!($name));std::ptr::null_mut()})+};}
 unavailable_string0!(
     Java_com_openless_app_OpenLessNative_nativeAsrRoute,
@@ -1215,7 +1204,6 @@ mod tests {
         assert_eq!(HOST_BINARY_METADATA.last(), Some(&0));
         assert!(!HOST_BINARY_METADATA[..HOST_BINARY_METADATA.len() - 1].contains(&0));
         assert!(HOST_BINARY_METADATA.starts_with(b"OPENLESS_ANDROID_HOST_META_V1:"));
-        // Exported getter references the exact record, not a second copy.
         let exported = unsafe { std::ffi::CStr::from_ptr(openless_android_host_metadata()) };
         assert_eq!(exported.to_bytes_with_nul(), HOST_BINARY_METADATA);
         let meta = host_metadata();
@@ -1432,8 +1420,6 @@ mod tests {
                                 committed += 1;
                             }
                             Err(_) => {
-                                // The other writer may win strict CAS. Do not replay the old
-                                // document; start again with the current dispatcher snapshot.
                                 let latest =
                                     dispatch(&host, "get_settings_snapshot", json!({})).unwrap();
                                 assert!(latest["revision"].as_u64().unwrap() > revision);
@@ -1713,7 +1699,6 @@ mod tests {
             .is_array());
         host.runtime.block_on(host.backend.shutdown()).unwrap();
         drop(host);
-        // Test-owned exact absolute directory only; never a device/user root.
         assert!(path
             .file_name()
             .unwrap()

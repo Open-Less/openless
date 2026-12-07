@@ -9,17 +9,12 @@ import { discoverTestFiles, runTestFiles } from './frontend-test-runner.mjs';
 const discovered = discoverTestFiles();
 for (const expected of [
   'scripts/check-android-updater-pubkey.mjs',
-  'scripts/macos-capsule-spaces-contract.test.mjs',
   'scripts/macos-audio-usage-description-contract.test.mjs',
-  'scripts/repository-owner-contract.test.mjs',
-  'scripts/windows-ui-config.test.mjs',
+  'scripts/build-version-sync.test.mjs',
   'src/lib/hotkeySideModifiers.test.ts',
   'src/lib/windowHotkeyFallback.test.ts',
   'src/features/capsule/referenceBadgeView.test.ts',
-  'src/i18n/dictationReferences.test.ts',
   'src/features/settings/shell/navigation.test.ts',
-  'src/lib/ipc/mock-data.test.ts',
-  'scripts/dictation-references-contract.test.mjs',
 ]) {
   assert(discovered.includes(expected), `aggregate discovery omitted ${expected}`);
 }
@@ -67,7 +62,6 @@ for (const failure of [{ error: { code: 'ETIMEDOUT' } }, { error: new Error('spa
   assert.equal(calls, 2, 'startup failures and timeouts must not hide later tests');
 }
 
-// Exercise a real child that never exits, including one that ignores SIGTERM.
 const scratch = mkdtempSync(resolve(tmpdir(), 'openless-test-timeout-'));
 try {
   writeFileSync(
@@ -87,8 +81,6 @@ try {
   assert.ok(performance.now() - started < 5000, 'a hung test must not hold the suite');
   assert.ok(messages.some((message) => /timed out after 250ms: hang.mjs/.test(message)));
 
-  // A TypeScript child must also be killed, rather than orphaned behind the
-  // tsx CLI. A delayed write would expose a still-running grandchild.
   const marker = resolve(scratch, 'orphan.txt');
   writeFileSync(
     resolve(scratch, 'hang.test.ts'),

@@ -136,7 +136,6 @@ export function Modal({
   );
 }
 
-/** Retain the last render closure (including its data) until exit completes. */
 export function ExitPresence({
   open,
   render,
@@ -155,7 +154,6 @@ export function ExitPresence({
   return <>{content(presence.closing)}</>;
 }
 
-/** Preserve the last visible content while its non-interactive exit finishes. */
 export function PresenceModal({
   open,
   render,

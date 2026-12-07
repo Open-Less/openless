@@ -4,23 +4,13 @@ import android.content.Context
 import kotlin.math.exp
 import kotlin.math.ln
 
-/**
- * Local-only candidate preference store, shared globally across target apps
- * — which characters/phrases you mean for a given context or stroke code is
- * a personal typing habit, not something that differs by app. Two separate
- * stores, each with its own cap: [strokeCodes] (stroke code -> picked
- * character) and [associations] (text before -> picked association), so
- * heavy use of one never evicts the other.
- */
+/** Local-only preference store tracking per-code and per-context candidate picks. */
 internal class StrokeUserFrequency private constructor(context: Context, store: String, private val maxEntries: Int) {
     private val preferences = context.applicationContext.getSharedPreferences(store, Context.MODE_PRIVATE)
     private val cache = FrequencyStampCache.of(context, store) { key ->
         key.indexOf(SEPARATOR).takeIf { it >= 0 }?.let { key.substring(0, it) }
     }
 
-    // Tracks entry count without paying preferences.all's full-map-copy cost
-    // on every record() — see trimIfNeeded(). -1 means "not yet known",
-    // resolved (once) the first time it's actually needed.
     @Volatile
     private var approxSize = -1
 
@@ -30,7 +20,6 @@ internal class StrokeUserFrequency private constructor(context: Context, store: 
         return ln(1.0 + stamp.count) * COUNT_WEIGHT + exp(-ageDays / RECENCY_HALF_LIFE_DAYS) * RECENCY_WEIGHT
     }
 
-    /** Every candidate recorded for exactly [context], with its score — read from memory, no store scan. */
     fun picksFor(context: String, now: Long = System.currentTimeMillis()): List<Pair<String, Double>> =
         cache.keysInGroup(context).map { key ->
             val candidate = key.substring(context.length + SEPARATOR.length)
@@ -46,10 +35,6 @@ internal class StrokeUserFrequency private constructor(context: Context, store: 
             val now = System.currentTimeMillis()
             preferences.edit().putString(entryKey, "$count,$now").apply()
             cache.put(entryKey, FrequencyStampCache.Stamp(count, now))
-            // Re-recording an existing entry (by far the common case — the same
-            // handful of characters/phrases typed over and over) never touches
-            // preferences.all at all now. Only a genuinely new key can push the
-            // count past the cap, so that's the only case worth checking.
             if (isNewEntry) {
                 val size = resolvedSize() + 1
                 approxSize = size
@@ -66,18 +51,15 @@ internal class StrokeUserFrequency private constructor(context: Context, store: 
         }) { "migration_android_busy" }
     }
 
-    /** Current entry count, for showing usage against [capacity] in settings. */
     fun size(): Int = resolvedSize()
 
     fun capacity(): Int = maxEntries
 
-    /** Every stored entry as a plain "context<sep>candidate"->"count,lastUsedMs" map, for the settings page's export/import feature — see OpenLessSettingsExport. */
     fun exportAll(): Map<String, String> {
         @Suppress("UNCHECKED_CAST")
         return preferences.all as Map<String, String>
     }
 
-    /** Replaces the entire store with [entries] — an import wholesale-restores a backup rather than merging with whatever's already on this device. */
     fun importAll(entries: Map<String, String>) {
         check(OpenLessMigrationState.settings {
             check(preferences.edit().clear().apply { entries.forEach { (key, value) -> putString(key, value) } }.commit()) { "Stroke learning save failed" }
@@ -108,9 +90,6 @@ internal class StrokeUserFrequency private constructor(context: Context, store: 
         return size
     }
 
-    // Past the cap, drops the least recently used down to TRIM_TO of it in one
-    // pass, so the full copy and sort run once per batch rather than for every
-    // new entry once the store is full.
     private fun trimIfNeeded() {
         val all = preferences.all
         approxSize = all.size
@@ -129,9 +108,6 @@ internal class StrokeUserFrequency private constructor(context: Context, store: 
         private const val STROKE_STORE = "openless_stroke_frequency"
         private const val ASSOCIATION_STORE = "openless_association_frequency"
         private const val SEPARATOR = ""
-        // Each entry is well under 100 bytes, so even the larger cap is under a
-        // megabyte to parse on first use. Together they stay within the
-        // migration bundle's 20,000-entry limit for "strokeFrequency".
         private const val MAX_STROKE_ENTRIES = 5000
         private const val MAX_ASSOCIATION_ENTRIES = 10_000
         private const val TRIM_TO = 0.9
@@ -145,7 +121,6 @@ internal class StrokeUserFrequency private constructor(context: Context, store: 
 
         fun associations(context: Context) = StrokeUserFrequency(context, ASSOCIATION_STORE, MAX_ASSOCIATION_ENTRIES).also { splitSharedStore(context) }
 
-        /** How many entries a store over [cap] keeps after trimming. */
         fun trimTarget(cap: Int): Int = (cap * TRIM_TO).toInt()
 
         /** A "context<sep>candidate" -> "count,lastUsedMs" entry as record() writes it. */
@@ -155,32 +130,26 @@ internal class StrokeUserFrequency private constructor(context: Context, store: 
                 FrequencyStampCache.parseStamp(value)?.let { it.count > 0 && it.lastUsedMs >= 0 } == true
         }
 
-        /** Two records of one entry as one: the higher count and the later use. Both must be valid stamps. */
         fun mergeStamps(a: String, b: String): String {
             val first = checkNotNull(FrequencyStampCache.parseStamp(a))
             val second = checkNotNull(FrequencyStampCache.parseStamp(b))
             return "${maxOf(first.count, second.count)},${maxOf(first.lastUsedMs, second.lastUsedMs)}"
         }
 
-        /** Stroke-code contexts are spelled with stroke keys only; association contexts are committed text. */
         fun isStrokeCodeKey(key: String): Boolean {
             val separator = key.indexOf(SEPARATOR)
             return separator > 0 && key.substring(0, separator).all { it in "hspnz*" }
         }
 
-        /** Both stores as one map — the shape backups and the migration bundle's "strokeFrequency" have always had. */
         fun exportCombined(context: Context): Map<String, String> =
             strokeCodes(context).exportAll() + associations(context).exportAll()
 
-        /** Replaces both stores from a combined map, each entry going to the store its key belongs to. */
         fun importCombined(context: Context, entries: Map<String, String>) {
             val (codes, phrases) = entries.entries.partition { isStrokeCodeKey(it.key) }
             strokeCodes(context).importAll(codes.associate { it.toPair() })
             associations(context).importAll(phrases.associate { it.toPair() })
         }
 
-        // Until both kinds got their own store they shared the stroke one;
-        // move the association entries out once.
         private fun splitSharedStore(context: Context) {
             if (split) return
             synchronized(this) {

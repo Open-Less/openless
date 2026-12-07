@@ -3,8 +3,8 @@ import { dirname, join, resolve } from 'node:path';
 import {
   APP_ROOT,
   REPO_ROOT,
-  TAURI_ROOT,
   WINDOWS_ROOT,
+  WINDOWS_TAURI_ROOT,
   gitSha,
   resolvePythonCommand,
   resolveTauriCliInvocation,
@@ -15,6 +15,9 @@ import { parseVersion } from '../version.mjs';
 import { ensureFrontendDist, ensureNodeModules, runFrontendChecks } from './frontend.mjs';
 
 const PROTOCOL_REVISION = '0x4F4C0009';
+const WINDOWS_CAPSULE_RESOURCE = {
+  '../native-capsule/target/release/openless-native-capsule.exe': 'openless-native-capsule.exe',
+};
 
 function escapeXml(value) {
   return String(value)
@@ -42,12 +45,13 @@ function findTauriWixTool(toolName, env = process.env) {
 }
 
 export function prepareWixOverlay({
-  tauriRoot = TAURI_ROOT,
+  tauriRoot = WINDOWS_TAURI_ROOT,
   windowsRoot = WINDOWS_ROOT,
   imeDllX64,
   imeDllX86,
   createUpdaterArtifacts = false,
   skipBeforeBuild = false,
+  includeCapsuleResource = true,
 } = {}) {
   const confPath = join(tauriRoot, 'tauri.conf.json');
   const conf = JSON.parse(readFileSync(confPath, 'utf8'));
@@ -55,6 +59,7 @@ export function prepareWixOverlay({
 
   const overlay = {
     bundle: {
+      ...(includeCapsuleResource ? { resources: { ...WINDOWS_CAPSULE_RESOURCE } } : {}),
       windows: {
         wix: {
           version: parsed.wixVersion,
@@ -103,7 +108,7 @@ export function prepareWixOverlay({
 
 function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) {
   const imeScript = join(WINDOWS_ROOT, 'scripts', 'windows-ime-build.ps1');
-  const imeRoot = join(TAURI_ROOT, 'target', 'windows-ime-msvc');
+  const imeRoot = join(WINDOWS_TAURI_ROOT, 'target', 'windows-ime-msvc');
   const targets = [
     { platform: 'x64', folder: 'x64', key: 'OPENLESS_IME_DLL_X64' },
     { platform: 'Win32', folder: 'x86', key: 'OPENLESS_IME_DLL_X86' },
@@ -145,8 +150,29 @@ function buildWindowsImeDlls({ dryRun = false, env = process.env } = {}) {
   return outputs;
 }
 
+function buildWindowsNativeCapsule({ dryRun = false, env = process.env } = {}) {
+  runCommand(
+    'cargo',
+    [
+      'build',
+      '--locked',
+      '--release',
+      '--manifest-path',
+      'native-capsule/Cargo.toml',
+      '--target-dir',
+      'native-capsule/target',
+    ],
+    {
+      cwd: WINDOWS_ROOT,
+      env,
+      dryRun,
+      title: 'Build Windows native capsule helper',
+    },
+  );
+}
+
 function repairMsiWithLight({ version, env, dryRun }) {
-  const releaseRoot = join(TAURI_ROOT, 'target', 'release');
+  const releaseRoot = join(WINDOWS_TAURI_ROOT, 'target', 'release');
   const wixRoot = join(releaseRoot, 'wix', 'x64');
   const mainObj = join(wixRoot, 'main.wixobj');
   const imeObj = join(wixRoot, 'openless-ime.wixobj');
@@ -163,8 +189,8 @@ function repairMsiWithLight({ version, env, dryRun }) {
 
   if (!existsSync(imeObj)) {
     const candle = findTauriWixTool('candle.exe', env);
-    const wxsCandidate = existsSync(join(TAURI_ROOT, 'target', 'openless-ime.wxs'))
-      ? join(TAURI_ROOT, 'target', 'openless-ime.wxs')
+    const wxsCandidate = existsSync(join(WINDOWS_TAURI_ROOT, 'target', 'openless-ime.wxs'))
+      ? join(WINDOWS_TAURI_ROOT, 'target', 'openless-ime.wxs')
       : join(WINDOWS_ROOT, 'wix', 'openless-ime.wxs');
     const renderedWxs = join(wixRoot, 'openless-ime.rendered.wxs');
     const content = readFileSync(wxsCandidate, 'utf8').replaceAll('{{version}}', version);
@@ -172,7 +198,7 @@ function repairMsiWithLight({ version, env, dryRun }) {
     runCommand(
       candle,
       ['-nologo', '-arch', 'x64', '-ext', 'WixUIExtension', '-ext', 'WixUtilExtension', '-out', imeObj, renderedWxs],
-      { cwd: APP_ROOT, env, title: 'Compile WiX IME fragment (candle.exe)' },
+      { cwd: WINDOWS_ROOT, env, title: 'Compile WiX IME fragment (candle.exe)' },
     );
   }
 
@@ -194,7 +220,7 @@ function repairMsiWithLight({ version, env, dryRun }) {
       mainObj,
       imeObj,
     ],
-    { cwd: APP_ROOT, env, title: 'Link Windows MSI with ICE80 suppression (light.exe)' },
+    { cwd: WINDOWS_ROOT, env, title: 'Link Windows MSI with ICE80 suppression (light.exe)' },
   );
 
   if (!existsSync(msiPath)) {
@@ -205,7 +231,7 @@ function repairMsiWithLight({ version, env, dryRun }) {
 
 function writeWindowsProvenanceAndSymbols({ version, diagnostics, dryRun, env }) {
   if (dryRun) return;
-  const bundleRoot = join(TAURI_ROOT, 'target', 'release', 'bundle');
+  const bundleRoot = join(WINDOWS_TAURI_ROOT, 'target', 'release', 'bundle');
   const provDir = join(bundleRoot, 'provenance');
   mkdirSync(provDir, { recursive: true });
 
@@ -227,8 +253,8 @@ function writeWindowsProvenanceAndSymbols({ version, diagnostics, dryRun, env })
     'utf8',
   );
 
-  const exePath = join(TAURI_ROOT, 'target', 'release', 'openless.exe');
-  const pdbPath = join(TAURI_ROOT, 'target', 'release', 'openless.pdb');
+  const exePath = join(WINDOWS_TAURI_ROOT, 'target', 'release', 'openless.exe');
+  const pdbPath = join(WINDOWS_TAURI_ROOT, 'target', 'release', 'openless.pdb');
   if (existsSync(exePath) && existsSync(pdbPath)) {
     const py = resolvePythonCommand(env);
     const symbolScript = join(
@@ -292,7 +318,7 @@ try {
 }
 `;
   runCommand('pwsh', ['-NoProfile', '-Command', pwshCmd], {
-    cwd: APP_ROOT,
+    cwd: WINDOWS_ROOT,
     env,
     dryRun,
     title: 'Verify Windows NSIS/MSI installers & TSF IME registration',
@@ -323,7 +349,7 @@ export function buildWindows({
         '-File',
         join(WINDOWS_ROOT, 'scripts', 'windows-build-gnu.ps1'),
       ],
-      { cwd: APP_ROOT, env, dryRun, title: 'Build Windows package (GNU toolchain)' },
+      { cwd: WINDOWS_ROOT, env, dryRun, title: 'Build Windows package (GNU toolchain)' },
     );
     return;
   }
@@ -332,22 +358,26 @@ export function buildWindows({
   const distState = ensureFrontendDist({ appRoot: APP_ROOT, prebuiltDist, dryRun, env });
 
   const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'windows', mode });
+  buildWindowsNativeCapsule({ dryRun, env: cargoEnv });
   const imeEnv = buildWindowsImeDlls({ dryRun, env: cargoEnv });
   const buildEnv = { ...cargoEnv, ...imeEnv };
 
   const hasSigningKey = Boolean(buildEnv.TAURI_SIGNING_PRIVATE_KEY);
   const { overlayPath, parsed } = dryRun
     ? {
-        overlayPath: join(TAURI_ROOT, 'tauri.msi-version.json'),
+        overlayPath: join(WINDOWS_TAURI_ROOT, 'tauri.msi-version.json'),
         parsed: parseVersion(
-          JSON.parse(readFileSync(join(TAURI_ROOT, 'tauri.conf.json'), 'utf8')).version,
+          JSON.parse(readFileSync(join(WINDOWS_TAURI_ROOT, 'tauri.conf.json'), 'utf8')).version,
         ),
       }
     : prepareWixOverlay({
+        tauriRoot: WINDOWS_TAURI_ROOT,
+        windowsRoot: WINDOWS_ROOT,
         imeDllX64: imeEnv.OPENLESS_IME_DLL_X64,
         imeDllX86: imeEnv.OPENLESS_IME_DLL_X86,
         createUpdaterArtifacts: hasSigningKey,
         skipBeforeBuild: true,
+        includeCapsuleResource: true,
       });
 
   const tauriCli = resolveTauriCliInvocation(APP_ROOT);
@@ -359,10 +389,13 @@ export function buildWindows({
     parsed.channel !== 'beta';
 
   if (wantNsis) {
-    const nsisOverlayPath = join(TAURI_ROOT, 'target', 'tauri.nsis-override.json');
+    const nsisOverlayPath = join(WINDOWS_TAURI_ROOT, 'target', 'tauri.nsis-override.json');
     const nsisOverlay = {
       ...(distState.distDir ? { build: { beforeBuildCommand: '' } } : {}),
-      ...(hasSigningKey ? { bundle: { createUpdaterArtifacts: true } } : {}),
+      bundle: {
+        resources: { ...WINDOWS_CAPSULE_RESOURCE },
+        ...(hasSigningKey ? { createUpdaterArtifacts: true } : {}),
+      },
     };
     if (!dryRun) {
       mkdirSync(dirname(nsisOverlayPath), { recursive: true });
@@ -384,7 +417,7 @@ export function buildWindows({
         '--timings',
       ],
       {
-        cwd: APP_ROOT,
+        cwd: WINDOWS_ROOT,
         env: buildEnv,
         dryRun,
         title: `Build Windows NSIS installer (mode=${mode})`,
@@ -410,7 +443,7 @@ export function buildWindows({
           '--timings',
         ],
         {
-          cwd: APP_ROOT,
+          cwd: WINDOWS_ROOT,
           env: buildEnv,
           dryRun,
           allowFailure: true,
@@ -422,7 +455,7 @@ export function buildWindows({
         tauriCli.command,
         [...tauriCli.prefixArgs, 'bundle', ...featureArgs, '--bundles', 'msi', '--config', overlayPath],
         {
-          cwd: APP_ROOT,
+          cwd: WINDOWS_ROOT,
           env: buildEnv,
           dryRun,
           allowFailure: true,
@@ -456,7 +489,7 @@ export function checkWindows({
   }
 
   const cargoEnv = buildCargoEnv({ baseEnv: env, platform: 'windows', mode: 'test' });
-  const targetDir = join(TAURI_ROOT, 'target');
+  const targetDir = join(WINDOWS_TAURI_ROOT, 'target');
 
   runCommand(
     'pwsh',
@@ -490,9 +523,10 @@ export function checkWindows({
       'test',
       '--locked',
       '--manifest-path',
-      'src-tauri/Cargo.toml',
+      '../windows/src-tauri/Cargo.toml',
       '--lib',
       '--bins',
+      '--tests',
       '--no-run',
       '--timings',
     ],
@@ -500,7 +534,7 @@ export function checkWindows({
       cwd: APP_ROOT,
       env: cargoEnv,
       dryRun,
-      title: 'Compile Windows Tauri backend unit tests',
+      title: 'Compile Windows Tauri backend unit & host integration tests',
     },
   );
 
@@ -510,7 +544,7 @@ export function checkWindows({
       'build',
       '--locked',
       '--manifest-path',
-      'src-tauri/Cargo.toml',
+      '../windows/src-tauri/Cargo.toml',
       '--profile',
       'test',
       '--lib',
@@ -533,16 +567,16 @@ export function checkWindows({
       'test',
       '--locked',
       '--manifest-path',
-      'src-tauri/backend-tests/Cargo.toml',
+      'crates/openless-tauri-shared/Cargo.toml',
       '--target-dir',
-      'src-tauri/target',
+      '../windows/src-tauri/target',
       '--timings',
     ],
     {
       cwd: APP_ROOT,
       env: cargoEnv,
       dryRun,
-      title: 'Run Windows Rust backend contract tests',
+      title: 'Run shared Windows Tauri backend contract tests',
     },
   );
 
@@ -571,9 +605,9 @@ export function checkWindows({
       'test',
       '--locked',
       '--manifest-path',
-      'src-tauri/vendor/cpal/Cargo.toml',
+      'vendor/cpal/Cargo.toml',
       '--target-dir',
-      'src-tauri/target',
+      '../windows/src-tauri/target',
       '--lib',
       '--test',
       'windows_lifecycle',

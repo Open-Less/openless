@@ -29,7 +29,6 @@ function createOwners() {
     },
     register(model: ExperimentalAsrModel, anchor: HTMLElement) {
       anchors.set(model, anchor);
-      // Settings keeps incoming and outgoing pages mounted but inert during navigation.
       let available = interactive(anchor);
       const observer = new MutationObserver(() => {
         const next = interactive(anchor);
@@ -79,6 +78,5 @@ export function useExperimentalDownloadOwnerRefs() {
 export function useExperimentalDownloadOwners() {
   const store = useOwners();
   useSyncExternalStore(store.subscribe, store.getSnapshot);
-  // Read live on click as well as on render; the owner's row may have just unmounted.
   return store.find;
 }

@@ -1,10 +1,4 @@
 //! Core-owned provider management operations.
-//!
-//! The runtime engines in [`crate::cloud_providers`] already own the actual
-//! ASR/LLM/Omni protocols.  This module is the management seam around those
-//! engines: it resolves a channel, reads its credentials through the typed
-//! [`CredentialStore`] port, validates connectivity, and lists models.  Hosts
-//! must not duplicate these rules.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -47,8 +41,6 @@ pub struct ProviderService {
     credentials: Arc<dyn CredentialStore>,
     task_spawner: Arc<dyn TaskSpawner>,
     transport: Arc<dyn ProviderTransport>,
-    /// Host-owned native engines (e.g. Apple Speech). Only consulted by the
-    /// [`ValidationProbe::AsrNativeSilence`] probe; cloud probes ignore it.
     native_transcription: Option<Arc<dyn TranscriptionEngine>>,
 }
 
@@ -61,11 +53,6 @@ impl ProviderService {
         )
     }
 
-    /// Construct the service with an explicit model-list transport.
-    ///
-    /// Production hosts should normally use [`Self::new`].  Tests and hosts
-    /// with a different networking policy can inject a transport without
-    /// changing provider resolution or response parsing semantics.
     pub fn new_with_transport(
         credentials: Arc<dyn CredentialStore>,
         task_spawner: Arc<dyn TaskSpawner>,
@@ -79,10 +66,6 @@ impl ProviderService {
         }
     }
 
-    /// Inject the host's native transcription engine so local providers whose
-    /// descriptor probes [`ValidationProbe::AsrNativeSilence`] (Apple Speech)
-    /// validate through the real engine — exercising authorization and
-    /// recognizer availability — instead of reporting unavailable.
     pub fn with_native_transcription(
         mut self,
         native_transcription: Arc<dyn TranscriptionEngine>,
@@ -253,10 +236,6 @@ impl ProviderService {
         let session_id = SessionId::new();
         match resolved.kind {
             ProviderKind::Asr => {
-                // Native probes run through the host-registered engine so the
-                // check exercises the same engine dictation uses (Apple Speech
-                // authorization + recognizer availability); silence probes for
-                // cloud providers keep using the shared cloud engine.
                 let engine: Arc<dyn TranscriptionEngine> = match probe {
                     ValidationProbe::AsrNativeSilence => {
                         self.native_transcription.clone().ok_or_else(|| {
@@ -277,8 +256,6 @@ impl ProviderService {
                         result.map_err(sanitize_validation_error)?
                     }
                 };
-                // A 500 ms 16 kHz mono silence probe exercises the same
-                // request/handshake path without storing user audio.
                 let pcm = vec![0_u8; 16_000];
                 let wav = encode_dictation_wav(&pcm)?;
                 session.consume_pcm_chunk(&wav[44..]);
@@ -360,9 +337,6 @@ impl ProviderService {
         Ok(ProviderModelsResult { models })
     }
 
-    /// Cancelable variant used by hosts that expose an explicit in-flight
-    /// provider management cancellation action.  The legacy [`ProviderApi`]
-    /// method uses a fresh token and remains source-compatible.
     pub fn list_models_with_cancellation(
         &self,
         request: ProviderRequest,
@@ -714,7 +688,6 @@ fn sanitize_validation_error(error: BackendError) -> BackendError {
         "llmProtocolHeaderConflict",
         "llmThinkingRequired",
     ] {
-        // Polish failures arrive as "LLM provider failed: parse error: {code}".
         if message == code || message.ends_with(&format!("parse error: {code}")) {
             return provider_error(code);
         }
@@ -1156,7 +1129,6 @@ mod tests {
             );
         }
 
-        // Listing skips only the model requirement, not endpoint or authentication checks.
         for (preset, endpoint, expected) in [
             ("lmstudio", "file:///models", "provider endpoint is invalid"),
             (
@@ -1216,7 +1188,6 @@ mod tests {
                     })
                     .await
                     .unwrap();
-                // Even a stale format written after the switch must not override the fixed protocol.
                 credentials
                     .write(
                         CredentialKey::new(
@@ -1513,8 +1484,6 @@ mod tests {
             (VolcengineASRError::AuthRejected(403), 403),
             (VolcengineASRError::RateLimited(429), 429),
         ] {
-            // Cloud transcription wraps the provider error before validation
-            // sanitizes it. Keep the status while discarding untrusted details.
             let error = sanitize_validation_error(provider_error(format!(
                 "ASR provider failed: {failure}; response-secret"
             )));

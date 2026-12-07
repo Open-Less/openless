@@ -4,7 +4,6 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Pure DTO/patch tests: no Application, JNI, preference file, permissions or editor. */
 class NativeSettingsEditTest {
     private fun snapshot(revision:Any=7)=JSONObject().put("revision",revision)
         .put("preferences",JSONObject().put("themeMode","system").put("historyRetentionDays",30).put("recordAudioForDebug",false))

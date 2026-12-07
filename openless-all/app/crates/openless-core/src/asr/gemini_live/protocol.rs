@@ -8,7 +8,6 @@ use tokio_tungstenite::tungstenite::Message;
 use super::GeminiLiveConfig;
 use crate::asr::gemini::TranscriptionMode;
 
-/// One recording is one manual activity, so pauses cannot finish dictation early.
 pub(super) fn setup(config: &GeminiLiveConfig) -> Message {
     let languages = config
         .languages
@@ -39,7 +38,6 @@ pub(super) fn setup(config: &GeminiLiveConfig) -> Message {
     )
 }
 
-/// Send raw canonical PCM; WAV headers are never part of the audio stream.
 pub(super) fn audio(pcm: &[u8]) -> Message {
     Message::text(
         json!({"realtimeInput": {"audio": {
@@ -50,7 +48,6 @@ pub(super) fn audio(pcm: &[u8]) -> Message {
     )
 }
 
-/// Manual VAD uses activity markers instead of audioStreamEnd.
 pub(super) fn activity(start: bool) -> Message {
     let field = if start {
         "activityStart"
@@ -70,7 +67,6 @@ pub(super) fn decode(message: Message) -> Result<Option<Value>> {
     }
     .map_err(|_| anyhow::anyhow!("invalid Gemini Live server message"))?;
     if value.get("error").is_some() {
-        // Server messages may contain credentials or signed URLs; expose only the code.
         let code = value["error"]["code"].as_u64().unwrap_or_default();
         bail!("Gemini Live rejected the transcription request (code {code})");
     }
@@ -80,7 +76,6 @@ pub(super) fn decode(message: Message) -> Result<Option<Value>> {
     Ok(Some(value))
 }
 
-/// Finalized segments and the current speculative hypothesis have separate lifetimes.
 #[derive(Default)]
 pub(super) struct Transcript {
     completed: Vec<String>,
@@ -127,14 +122,12 @@ impl Transcript {
         crate::asr::qwen_realtime::join_segments(&segments)
     }
 
-    /// Completion markers permit draining, but unresolved speculative text must still be finalized.
     pub(super) fn can_finish(&self, silence: bool) -> bool {
         self.interim.is_empty()
             && ((self.final_received && (self.generation_complete || self.activity_ended))
                 || (silence && self.activity_ended))
     }
 
-    /// Speculative text is never promoted to a successful final result.
     pub(super) fn final_text(&self) -> String {
         crate::asr::qwen_realtime::join_segments(&self.completed)
     }

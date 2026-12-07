@@ -139,12 +139,7 @@ pub struct AskMissingFact {
 }
 
 pub trait ContextProvider: Send + Sync {
-    /// Explicit ephemeral reference mode answers in chat, without native writes.
     fn has_turn_reference(&self, _turn: AskTurnKey) -> bool { false }
-    /// Called once after a new turn is admitted and registered, before model
-    /// work starts and outside the Core state lock. Rejected attempts and
-    /// idempotent replays do not bind private invocation references. Older
-    /// providers without such references retain ordinary context behavior.
     fn begin_turn(&self, _turn: AskTurnKey) {}
 
     fn context(
@@ -1233,10 +1228,6 @@ impl StandaloneQaService {
             service: service.clone(),
             key,
         };
-        // Preparation, model/material validation and final admission have all
-        // succeeded, and Submitted is visible. Keep admission serialization
-        // through this synchronous hook, but never hold the state lock while
-        // calling a host that may reenter the service (including cancel/close).
         if !lifetime.is_cancelled() && !cancellation.is_cancelled() {
             self.0.deps.context.begin_turn(key);
         }
@@ -1650,7 +1641,6 @@ impl StandaloneQaService {
                         source,
                     })
                 }
-                // The runtime records each real call; the entry only mirrors public usage.
                 AssistantEvent::Usage(usage) => {
                     if let Some(saved) = turn
                         .snapshot
@@ -1742,7 +1732,6 @@ impl StandaloneQaService {
                 .flatten();
             let text = material.question().to_owned();
             let attachments = material.into_attachments();
-            // Retain only submitted text, never ambient App/browser metadata.
             let mut references = Vec::new();
             if let Some(selection) = &selection {
                 references.push(AssistantReference::Selection {

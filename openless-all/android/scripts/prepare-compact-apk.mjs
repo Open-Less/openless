@@ -1,23 +1,5 @@
 #!/usr/bin/env node
-/**
- * PR1508 瘦身辅助：可重复的「打包时压缩 JNI + 隔离 staging 后 strip」步骤。
- *
- * 只做两件事，均不触碰现有 build/copy/Cargo 脚本：
- * 1. patchCompactPackaging(buildGradleContent)：在生成工程的 debug/release
- *    buildType 的 packaging 范围内幂等设置 jniLibs.useLegacyPackaging = true；
- * 2. stageStrippedNativeLibs(sourceRoot, targetRoot, stripPath)：先把 native
- *    libs **复制**到独立 staging 目录，再对 staging 内 .so 运行 strip。
- *
- * 安全约束：
- * - 绝不 strip 源路径（含 symlink / hardlink 指向的共享 Cargo/Deps 原件），
- *   源文件字节与哈希在结束时重新校验；
- * - staging 必须是独立目录；拒绝 source === stage、互为父子、symlink alias；
- * - 只替换带本 helper 标记（.prepare-compact-apk.json）的既有 staging，
- *   不 rmtree 任何共享 cache；失败时回滚，不留“假完整”目录；
- * - CLI 所有路径必须显式传入（没有默认 Release/cache 路径），不安装/不签名/不 adb。
- *
- * 无 NDK、无 Gradle 调用；Node 仅用于文件操作与调用外部 strip 可执行文件。
- */
+/** Patches Gradle legacy JNI packaging and stages stripped .so libraries safely. */
 
 import {
   copyFileSync,
@@ -38,10 +20,6 @@ import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
 const MARKER_FILE = '.prepare-compact-apk.json';
-
-// ---------------------------------------------------------------------------
-// Gradle patch（纯函数）
-// ---------------------------------------------------------------------------
 
 /** 跳过字符串/注释，返回下一个可扫描位置（未跳过时返回 i）。 */
 function skipNonCode(content, index) {
@@ -207,17 +185,11 @@ function ensureLegacyPackaging(content, variantBlock, variant) {
   };
 }
 
-/**
- * 在 debug/release 两个 buildType 的 packaging 范围内幂等启用
- * `jniLibs.useLegacyPackaging = true`。纯函数：只返回新内容。
- *
- * 不修改权限、applicationId、minSdk、依赖声明或其它 Gradle 配置。
- */
+/** Idempotently sets jniLibs.useLegacyPackaging = true on debug and release buildTypes. */
 export function patchCompactPackaging(buildGradleContent) {
   return patchCompactPackagingDetailed(buildGradleContent).content;
 }
 
-/** 与 patchCompactPackaging 相同的纯函数，额外返回逐 variant 变更详情（供 CLI/metadata）。 */
 export function patchCompactPackagingDetailed(buildGradleContent) {
   if (typeof buildGradleContent !== 'string' || buildGradleContent.trim() === '') {
     throw new Error('patchCompactPackaging: buildGradleContent must be a non-empty string');
@@ -242,10 +214,6 @@ export function patchCompactPackagingDetailed(buildGradleContent) {
 
   return { content, changes };
 }
-
-// ---------------------------------------------------------------------------
-// Staging + strip
-// ---------------------------------------------------------------------------
 
 function sha256(buffer) {
   return createHash('sha256').update(buffer).digest('hex');
@@ -350,10 +318,7 @@ function verifySourceUnchanged(files) {
   }
 }
 
-/**
- * 复制 sourceRoot 到隔离 staging（targetRoot），仅对 staging 内 `.so` 执行 strip。
- * 返回 metadata（含逐文件 sha256/字节数、汇总与标记文件位置）。
- */
+/** Copies sourceRoot to targetRoot and strips .so files inside the staging copy. */
 export async function stageStrippedNativeLibs(sourceRoot, targetRoot, stripPath) {
   const { sourceReal, stripReal, targetAbs } = assertPathArguments(sourceRoot, targetRoot, stripPath);
   const tempRoot = `${targetAbs}.tmp-${process.pid}-${Date.now()}`;
@@ -368,7 +333,6 @@ export async function stageStrippedNativeLibs(sourceRoot, targetRoot, stripPath)
     for (const file of files) {
       const destination = join(tempRoot, file.relative);
       mkdirSync(dirname(destination), { recursive: true });
-      // 先复制为 staging 新文件（symlink/hardlink 都只复制内容），再 strip 该副本。
       copyFileSync(file.readFrom, destination);
       staged.push({ ...file, destination, stagedBytes: statSync(destination).size });
     }
@@ -435,10 +399,6 @@ export async function stageStrippedNativeLibs(sourceRoot, targetRoot, stripPath)
     throw error;
   }
 }
-
-// ---------------------------------------------------------------------------
-// CLI
-// ---------------------------------------------------------------------------
 
 const USAGE = [
   'usage: node prepare-compact-apk.mjs --gradle <build.gradle.kts> --source <native-libs-dir>',

@@ -1,20 +1,6 @@
 package com.openless.app
 
-// 纯 Kotlin 键盘布局与主题模型：不依赖 Android，不持有 Service/View 引用，
-// 仅供 IME 展示层消费，可在 JVM 单测中直接断言。
-//
-// 约定（未经真机验证，接线时需按实际交互确认）：
-// - `rows()` 只返回真实按键；字母第二行两侧各 0.5 键宽的留白由 View 侧加 inset，
-//   模型不生成虚假 spacer key。
-// - 层切换动作按"相对当前层"解释，由状态机保证结果唯一：
-//   ToggleNumbers: LETTERS→NUMBERS、NUMBERS/SYMBOLS→LETTERS（底行 ABC）
-//   ToggleSymbols: NUMBERS→SYMBOLS、SYMBOLS→NUMBERS（仅数字/符号层）
-//   底行键在 LETTERS 显示 "123"，其余层显示 "ABC"；第三行切换键在 NUMBERS
-//   显示 "#+="、在 SYMBOLS 显示 "123"（与现有键盘一致）。
-// - 语言键为显式按钮，标签表示**当前**输入语言（拼音 "中" / 英文 "EN"），
-//   点击切换；不再依赖空格长按。
-// - `auxiliary` 标记功能键（Shift/Backspace/层切换/语言），供 View 选择辅助色。
-// - 字母键 `action.value` 已按 `letterCase` 应用大小写；`label` 与之一致。
+// Pure keyboard layout and theme models for the IME presentation layer.
 
 internal enum class ImeKeyboardLayer { LETTERS, NUMBERS, SYMBOLS }
 
@@ -60,7 +46,6 @@ internal object ImeKeyboardLayouts {
     private val LETTER_ROW_3 = listOf("z", "x", "c", "v", "b", "n", "m")
     private val LETTER_ROW_3_SECONDARY = listOf("'", "/", "-", "_", ":", ";", "?")
 
-    // 数字/符号层沿用现有键盘排布。
     private val NUMBER_ROW_1 = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
     private val NUMBER_ROW_2 = listOf("-", "/", ":", ";", "(", ")", "$", "&", "@", "\"")
     private val NUMBER_ROW_3 = listOf(".", ",", "?", "!", "'")
@@ -154,7 +139,6 @@ internal object ImeKeyboardLayouts {
         return listOf(row1, row2, row3)
     }
 
-    /** 数字/符号层第三行的 `. , ? ! '`，两层共用同一排布。 */
     private fun numberActionKeys(): List<ImeKeySpec> = NUMBER_ROW_3.mapIndexed { index, value ->
         ImeKeySpec(
             id = "punct_r3_c${index + 1}",
@@ -171,7 +155,6 @@ internal object ImeKeyboardLayouts {
         add(
             ImeKeySpec(
                 id = "mode_numbers",
-                // 底行在 LETTERS 显示 123；数字/符号层显示 ABC 以回到字母层。
                 label = if (layer == ImeKeyboardLayer.LETTERS) "123" else "ABC",
                 action = ImeKeyAction.ToggleNumbers,
                 weight = BOTTOM_MODE_WEIGHT,
@@ -181,7 +164,6 @@ internal object ImeKeyboardLayouts {
         add(
             ImeKeySpec(
                 id = "language",
-                // 标签表示当前输入语言；点击切换（显式按钮，不依赖空格长按）。
                 label = if (language == ImeTypingLanguage.PINYIN) "中" else "EN",
                 action = ImeKeyAction.Language,
                 weight = LANGUAGE_WEIGHT,
@@ -254,10 +236,7 @@ internal object ImeKeyboardLayouts {
     )
 }
 
-/**
- * 键盘语义色（ARGB）。参照 iOS 键盘的语义分层，accent 为蓝色强调而非整片红色；
- * error 仅用于错误态。所有值不透明。
- */
+/** Opaque ARGB semantic palette for the keyboard UI. */
 internal data class ImePalette(
     val surface: Int,
     val key: Int,

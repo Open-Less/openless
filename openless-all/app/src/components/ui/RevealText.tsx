@@ -4,8 +4,6 @@ import { useReducedMotion } from '../../lib/motion';
 import { chineseHeadingParts } from '../../lib/chineseHeading';
 import { HeadingText } from '../../ui/layout/HeadingText';
 
-/** Keep the complete text in layout and accessibility from the first frame;
- * only the painted glyphs reveal, so typing never pushes following controls. */
 export function RevealText({
   text,
   active = true,

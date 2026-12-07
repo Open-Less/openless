@@ -1,17 +1,11 @@
-//! Easing and spring integration for capsule transitions. Interrupted animations
-//! continue from their current values instead of restarting at their initial state.
-
 /// `cubic-bezier(x1, y1, x2, y2)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ease(pub f32, pub f32, pub f32, pub f32);
 
 pub const LINEAR: Ease = Ease(0.0, 0.0, 1.0, 1.0);
-/// CSS `ease`.
 pub const EASE: Ease = Ease(0.25, 0.1, 0.25, 1.0);
-/// Symmetric acceleration and deceleration for property transitions.
 #[cfg(test)]
 pub const EASE_IN_OUT: Ease = Ease(0.42, 0.0, 0.58, 1.0);
-/// `MORPH` in OpenLessCapsule.tsx.
 pub const MORPH: Ease = Ease(0.22, 1.0, 0.36, 1.0);
 
 impl Ease {
@@ -25,7 +19,6 @@ impl Ease {
             let u = 1.0 - s;
             3.0 * u * u * s * a + 3.0 * u * s * s * b + s * s * s
         };
-        // x(s) is monotonic for valid CSS curves: bisect for the parameter.
         let (mut low, mut high) = (0.0_f32, 1.0_f32);
         for _ in 0..24 {
             let mid = (low + high) * 0.5;
@@ -97,7 +90,6 @@ impl Tween {
     }
 }
 
-/// A damped mass-spring system integrated in bounded time steps.
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {
     pub value: f32,
@@ -157,7 +149,6 @@ mod tests {
             assert_eq!(ease.at(1.0), 1.0);
         }
         assert!((EASE_IN_OUT.at(0.5) - 0.5).abs() < 1e-3);
-        // 50% of the 220ms morph has covered most of the distance.
         assert!(MORPH.at(0.5) > 0.85);
     }
 

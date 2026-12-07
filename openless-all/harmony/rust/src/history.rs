@@ -4,7 +4,6 @@ use openless_core::{DictationSession, HistorySource, SessionId};
 use serde_json::{json, Value};
 
 fn recording(host: &Host, args: &Value) -> Result<(DictationSession, Vec<u8>), String> {
-    // Canonicalize the UUID before constructing a sandbox path.
     let id: SessionId = serde_json::from_value(json!(required(args, "sessionId")?))
         .map_err(|_| "invalid session id")?;
     let entry = host
@@ -38,8 +37,6 @@ fn recording(host: &Host, args: &Value) -> Result<(DictationSession, Vec<u8>), S
 }
 
 fn validate_wav(wav: &[u8]) -> Result<(), String> {
-    // ExternalAudioRecorder writes this canonical PCM header. Reject altered
-    // formats rather than sending arbitrary file bytes to the ASR provider.
     if wav.len() <= 44
         || &wav[..4] != b"RIFF"
         || &wav[8..12] != b"WAVE"
@@ -52,7 +49,7 @@ fn validate_wav(wav: &[u8]) -> Result<(), String> {
         || wav[32..34] != 2u16.to_le_bytes()
         || wav[34..36] != 16u16.to_le_bytes()
         || &wav[36..40] != b"data"
-        || (wav.len() - 44) % 2 != 0
+        || !(wav.len() - 44).is_multiple_of(2)
         || u32::from_le_bytes(wav[4..8].try_into().unwrap()) as usize != wav.len() - 8
         || u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize != wav.len() - 44
     {

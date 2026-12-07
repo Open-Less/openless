@@ -1,5 +1,3 @@
-//! Mobile stub — unicode keystroke streaming is unavailable on mobile.
-
 use tauri::{AppHandle, Runtime};
 
 #[derive(Debug, thiserror::Error)]

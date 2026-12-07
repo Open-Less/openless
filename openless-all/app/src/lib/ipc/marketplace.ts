@@ -57,8 +57,6 @@ export function uploadMarketplacePack(
   }));
 }
 
-// Preview sessions have no credential vault. A toggle that always reported
-// alreadyLiked: false snapped the heart back off on the server response.
 const previewLikes = new Set<string>();
 
 export function likeMarketplacePack(

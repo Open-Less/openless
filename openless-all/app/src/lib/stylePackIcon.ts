@@ -29,8 +29,6 @@ export function sanitizeStyleSvg(source: string): string {
   });
   const svg = new DOMParser().parseFromString(clean, 'image/svg+xml').documentElement;
   if (svg.localName !== 'svg') throw new Error('invalidSvg');
-  // Only references to elements within the same SVG are allowed, so decoding the icon never
-  // requests the network or local files.
   for (const element of [svg, ...Array.from(svg.querySelectorAll('*'))]) {
     for (const attribute of Array.from(element.attributes)) {
       if (attribute.localName === 'href' && !attribute.value.trim().startsWith('#')) {

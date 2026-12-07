@@ -11,12 +11,6 @@ import android.widget.ImageView
 import android.widget.FrameLayout
 import android.widget.TextView
 
-/**
- * Small, resource-free building blocks. Callers supply all copy, data and actions.
- * Native compound controls and >=48dp targets follow Android guidance:
- * https://developer.android.com/develop/ui/views/layout/custom-views/custom-components
- * https://developer.android.com/guide/topics/ui/accessibility/apps
- */
 object MainUiViews {
     fun column(context: Context, padding: Int = 0): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -30,7 +24,6 @@ object MainUiViews {
             textSize = sizeSp
             setTextColor(color)
             typeface = if (strong) mediumTypeface else Typeface.create("sans-serif", Typeface.NORMAL)
-            // Keep font padding and sp scaling; do not silently cap accessibility font scale.
             setLineSpacing(context.dp(2f), 1f)
         }
 

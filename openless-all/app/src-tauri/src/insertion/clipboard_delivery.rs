@@ -2,15 +2,12 @@
 
 use crate::types::InsertStatus;
 
-// Lock order: delivery gate, then any clipboard/target metadata. Native target validation
-// must not acquire this gate again; it reads AX/UIA without simulated copy.
 static CLIPBOARD_DELIVERY: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 pub(crate) fn lock() -> parking_lot::MutexGuard<'static, ()> {
     CLIPBOARD_DELIVERY.lock()
 }
 
-// Hotkey-edge selection capture cannot wait behind another app's paste consumption window.
 pub(crate) fn try_lock() -> Option<parking_lot::MutexGuard<'static, ()>> {
     CLIPBOARD_DELIVERY.try_lock()
 }
@@ -23,8 +20,6 @@ pub(crate) trait ClipboardDelivery {
         self.set_text(text)?; Ok(true)
     }
     fn sequence(&self) -> Option<u64>;
-    /// The native write returns this receipt under its own write authority.
-    /// Controlled fixtures issue a receipt as part of their simulated write.
     fn owned_sequence(&self) -> Option<u64> { self.sequence() }
     fn owns_write(&mut self, receipt: Option<u64>) -> bool { revision_matches(receipt, self.sequence()) }
     fn paste(&mut self) -> Result<(), DispatchError>;
@@ -129,7 +124,6 @@ pub(crate) fn insert_with_confirmation(
         return InsertStatus::CopiedFallback;
     }
     let _delivery = lock();
-    // A workflow cancelled or moved while waiting must not even borrow the clipboard.
     if !still_current() {
         return InsertStatus::NotRequested;
     }
@@ -143,7 +137,6 @@ pub(crate) fn insert_with_confirmation(
             return InsertStatus::Failed;
         }
     };
-    // Reading the backup may take time. Do not borrow a newer external copy.
     if expected.is_some() && !revision_matches(expected, clipboard.sequence()) {
         return InsertStatus::NotRequested;
     }
@@ -163,7 +156,6 @@ pub(crate) fn insert_with_confirmation(
         }
         return InsertStatus::NotRequested;
     }
-    // AX/UIA validation can cross a newer external copy. Never dispatch that content.
     if !owns(clipboard, &plan) {
         return InsertStatus::NotRequested;
     }
@@ -178,8 +170,6 @@ pub(crate) fn insert_with_confirmation(
         }
     };
     clipboard.wait_for_consumption();
-    // An unconfirmed ordinary paste must retain the result for manual pasting.
-    // Run the native receipt before restore, under the same delivery lease.
     let confirmed = confirm.map(|confirm| confirm());
     if restore_after_paste && confirmed != Some(false) {
         restore(clipboard, &plan);

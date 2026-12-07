@@ -78,7 +78,6 @@
 .ol-tooltip-bubble p + p {
   margin-top: 8px;
 }
-/* 2f: Tooltip starts 4px toward trigger and scale(0.97), no bounce. */
 .ol-tooltip-bubble[data-starting-style],
 .ol-tooltip-bubble[data-ending-style] {
   opacity: 0;
@@ -107,7 +106,6 @@
     opacity var(--ol-m-tooltip-exit, 100ms) var(--ease-in),
     transform var(--ol-m-tooltip-exit, 100ms) var(--ease-in);
 }
-/* 2a: Anchored hint popover follows trigger direction with gentle bounce. */
 .ol-hint-popover {
   transition:
     opacity var(--ol-m-menu-opacity, 170ms) ease,

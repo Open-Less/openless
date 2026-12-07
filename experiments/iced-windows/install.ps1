@@ -44,7 +44,6 @@ foreach ($file in $files) {
 @{product=$product; directory=$InstallDir; source=(Get-Content (Join-Path $sourceDir 'source-sha.txt') -Raw).Trim()} |
     ConvertTo-Json | Set-Content -LiteralPath $markerPath -Encoding UTF8
 
-# WScript.Shell uses the system ANSI code page and rejects some Unicode paths.
 $shell = New-Object -ComObject Shell.Application
 function New-ProbeShortcut([string]$path, [string]$target, [string]$arguments = '') {
     if (!(Test-Path -LiteralPath $path)) { New-Item -ItemType File -Path $path | Out-Null }
