@@ -89,6 +89,9 @@ internal class ImeTypingPanel(
     fun setStudioOwner(model:ImeLiveSession){
         studioCanvas?.isEnabled=!model.blocked
         if(studioOwner===model){if(model.blocked){aiInsert?.isEnabled=false;aiReplace?.isEnabled=false;aiGenerate.forEach{it.isEnabled=false}};return};grid.cancelTouch();inkPointer=false;letterInk.reset();studioOwner=model;
+        // Presentation preferences never bypass the experimental editor/privacy gate.
+        setKeyboardForm(ImeKeyboardForm.entries.firstOrNull { it.name == uxPrefs.getString("ime_keyboard_form", null) } ?: ImeKeyboardForm.Normal)
+        setLocalFont(ImeLocalFont.entries.firstOrNull { it.name == uxPrefs.getString("ime_local_font", null) } ?: ImeLocalFont.System)
         refreshSymbolLayouts(model)
         studioCanvas?.reset();studioCanvas=null;studioControls.removeAllViews();studioInkFrame.removeAllViews();studioInkFrame.visibility=GONE;aiPanelFrame.removeAllViews();aiPanelFrame.visibility=GONE
         studioControls.visibility=if(model.aiEnabled||model.translationEnabled||model.handwritingEnabled)VISIBLE else GONE

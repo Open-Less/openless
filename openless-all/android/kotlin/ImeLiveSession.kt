@@ -133,6 +133,10 @@ class ImeLiveSession(
     fun cancelAi(){enqueue{resetAi();command(JSONObject().put("command","cancel_ai"),paint=false,tolerate=true);paintStudio()}}
     fun generateAi(operation:String){if(blocked||!aiEnabled||operation !in listOf("ask","polish","expand","outline"))return;enqueue{
         if(aiBusy)return@enqueue
+        // Retire pre-AI decoder publications before reserving the provider claim's
+        // request number. A late publish_pro must not overtake that async claim.
+        // This is candidate cancellation only: focus/write grants remain unchanged.
+        epoch.incrementAndGet()
         refresh(capture());val generation=aiGeneration.get();val focused=focus.get()
         val result=command(JSONObject().put("command","plan_ai").put("scope",scope).put("operation",operation),paint=false,tolerate=true)
         val queued=events(result).firstOrNull{it.optString("event")=="ai_queued"}

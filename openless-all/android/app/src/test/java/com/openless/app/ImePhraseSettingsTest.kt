@@ -61,6 +61,21 @@ class ImePhraseSettingsTest {
         field("缩写").setText("new");field("正文").setText("冲突正文");button("保存常用语").performClick()
         assertEquals(4,saves);assertEquals("新常用语",config.getJSONArray("snippets").getJSONObject(0).getString("template"))
     }
+    @Test fun rejectedPersistenceRollsBackPhraseModelAndDoesNotReportSuccess(){
+        val activity=Robolectric.buildActivity(Activity::class.java).setup().get()
+        val content=LinearLayout(activity)
+        val config=JSONObject("""{"snippets":[{"trigger":"a","template":"original"}]}""")
+        ImePhraseSettings.add(activity,content,config,saveAccepted={false}){fail("Rejected commit must not invoke legacy save")}
+        fun button(label:String)=views(content).filterIsInstance<Button>().first{it.text.toString()==label}
+        button("编辑").performClick()
+        views(content).filterIsInstance<EditText>().first{it.hint.toString().startsWith("正文")}.setText("changed")
+        button("保存常用语").performClick()
+        assertEquals("original",config.getJSONArray("snippets").getJSONObject(0).getString("template"))
+        assertFalse(org.robolectric.shadows.ShadowToast.getTextOfLatestToast().toString().startsWith("已保存"))
+        button("删除").performClick()
+        assertEquals(1,config.getJSONArray("snippets").length())
+        assertTrue(views(content).filterIsInstance<Button>().any{it.text.toString()=="编辑"})
+    }
     @Test fun localCatalogValidatesLegacyAndMetadataWithUnicodeScalarLimits(){
         val old=ImePhraseCatalog.read(JSONArray("""[{"trigger":"a","template":"旧格式"}]"""))[0]
         assertEquals("",old.category);assertFalse(old.pinned)

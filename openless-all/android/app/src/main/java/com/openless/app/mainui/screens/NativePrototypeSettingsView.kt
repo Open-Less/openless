@@ -153,20 +153,19 @@ internal class NativePrototypeSettingsView(private val activity: Activity, priva
         val ticks = LinearLayout(activity).apply { orientation = HORIZONTAL }
         levels.forEachIndexed { index, level -> ticks.addView(MainUiViews.action(activity, level, theme, false) { haptic.progress = index; saveHaptic() }.apply { textSize = 12f; minWidth = 0; minimumWidth = 0; background = null; setPadding(0, 0, 0, 0) }, LayoutParams(0, -2, 1f)) }
         feedback.addControl(ticks)
-        toggle(feedback, t("按键声音", "Key sounds"), false)
-        feedback.footer(t("当前 Android 键盘未接入按键声音，音量控件不会虚假启用。", "Key sounds are not implemented in this Android keyboard; volume controls are not falsely enabled."))
+        addView(NativeImeSettingsView(activity, theme, typing = false))
     }
     private fun typing() {
         val layout = group(t("默认布局", "Default layout"))
         layout.addControl(MainUiViews.text(activity, t("默认打字布局", "Default typing layout"), 16f, theme.text, true))
-        layout.addControl(NativeSegmentedControl(activity, listOf(t("中文全拼", "Pinyin"), t("英文", "English")), theme) { index ->
+        layout.addControl(NativeSegmentedControl(activity, listOf(t("中文方案", "Chinese scheme"), t("英文", "English")), theme) { index ->
             save { prefs.edit().putString("latin_input_mode", if (index == 0) "pinyin" else "english").apply() }
         }.apply { select(if (prefs.getString("latin_input_mode", "pinyin") == "english") 1 else 0, false) })
         val dictionary = group(t("词典与云同步", "Dictionary and cloud sync"))
-        toggle(dictionary, t("自动学习词条", "Learn terms automatically"), false)
-        dictionary.footer(t("Android 自动学习受独立隐私策略管理，此开关暂不支持修改。", "Automatic learning is governed by Android's separate privacy policy and is not editable here."))
+        dictionary.footer(t("事务会话学习由下面的个性化开关管理；旧 Rime 学习仍受独立隐私策略保护。", "Transactional learning is controlled below; legacy Rime learning retains its separate privacy policy."))
         row(dictionary, t("同步本机与云端词库", "Sync local and cloud dictionaries"), t("当前宿主未开放", "Unavailable on this host"), ::unsupported)
         row(dictionary, t("管理个人词典", "Manage personal dictionary"), tap = vocabulary)
+        addView(NativeImeSettingsView(activity, theme, typing = true))
     }
     private fun installation() {
         addView(MainUiViews.text(activity, t("启用 OpenLess 键盘", "Enable OpenLess keyboard"), 24f, theme.text, true).apply { gravity = Gravity.CENTER }, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(24) })

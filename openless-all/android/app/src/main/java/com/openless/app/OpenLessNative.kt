@@ -18,6 +18,14 @@ object OpenLessNative {
     /** Core command envelope (ok/value/error); must run off the UI thread. */
     @JvmStatic external fun nativeInvoke(command: String, argsJson: String): String
 
+    /** Isolated LAN sender and transactional IME entry points. Worker threads only. */
+    @JvmStatic external fun nativeRemoteMicrophoneCall(argsJson: String): String
+    @JvmStatic external fun nativeImeActorCreate(configJson: String): String
+    @JvmStatic external fun nativeImeActorDispatchJson(handle: String, frame: String): String
+    @JvmStatic external fun nativeImeActorDestroy(handle: String): String
+    /** Live owner only; preserves the one-shot write-grant mailbox contract. */
+    @JvmStatic external fun nativeImeActorLiveCall(operation: String, handle: String, payload: String): String
+
     @JvmStatic external fun nativeStartDictation()
 
 

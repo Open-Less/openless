@@ -10,7 +10,7 @@ import org.json.JSONObject
 
 /** Native settings editor; editing a phrase never inserts it into the foreground application. */
 internal object ImePhraseSettings {
-    fun add(context:Context,content:LinearLayout,config:JSONObject,save:()->Unit) {
+    fun add(context:Context,content:LinearLayout,config:JSONObject,saveAccepted:(()->Boolean)?=null,save:()->Unit) {
         val rows=runCatching{ImePhraseCatalog.read(config.optJSONArray("snippets")?:JSONArray()).toMutableList()}.getOrElse{mutableListOf()}
         var editing:String?=null
         content.addView(TextView(context).apply{text="本机常用语（最多64条）：分类、搜索与置顶不上传；正文前缀召回需独立开启。"})
@@ -23,7 +23,17 @@ internal object ImePhraseSettings {
         val pinned=CheckBox(context).apply{text="置顶"}
         for(field in listOf(trigger,category,body)){field.imeOptions=field.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;content.addView(field)}
         content.addView(pinned)
-        fun persist(){config.put("snippets",ImePhraseCatalog.array(rows));save()}
+        fun persist():Boolean {
+            val previous=config.optJSONArray("snippets")?:JSONArray()
+            config.put("snippets",ImePhraseCatalog.array(rows))
+            val accepted=saveAccepted?.invoke()?:run{save();true}
+            if(!accepted){
+                config.put("snippets",previous)
+                rows.clear();rows.addAll(runCatching{ImePhraseCatalog.read(previous)}.getOrDefault(emptyList()))
+                Toast.makeText(context,"正在恢复配置，未保存常用语；请稍后重试",Toast.LENGTH_LONG).show()
+            }
+            return accepted
+        }
         fun clear(){editing=null;trigger.setText("");category.setText("");body.setText("");pinned.isChecked=false}
         fun render(){
             list.removeAllViews()
@@ -43,7 +53,7 @@ internal object ImePhraseSettings {
                 Toast.makeText(context,"格式无效、缩写重复或已达64条",Toast.LENGTH_LONG).show()
             }else{
                 val at=rows.indexOfFirst{it.trigger==editing};if(at>=0)rows[at]=row else rows.add(row)
-                persist();clear();render();Toast.makeText(context,"已保存；重新聚焦普通输入框生效",Toast.LENGTH_SHORT).show()
+                if(persist()){clear();Toast.makeText(context,"已保存；重新聚焦普通输入框生效",Toast.LENGTH_SHORT).show()};render()
             }
         }})
         content.addView(Button(context).apply{text="取消编辑 / 新建";setOnClickListener{clear()}})
