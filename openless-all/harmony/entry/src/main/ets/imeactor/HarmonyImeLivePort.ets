@@ -5,6 +5,12 @@ import { LivePort, LiveGrant, LiveSnapshot, LiveReceipt, LiveState } from './Ime
 import { ImeBackendExecutor, InputSessionPort, BackendState, BackendToken, BackendResult, BackendScope, BackendWrite } from './ImeBackendExecutor';
 
 export interface LiveObservation { begin: number; end: number; text?: string; }
+// Must come from an editor-native semantic snapshot, never from string readback.
+// API 23 InputClient has no such API: production deliberately supplies no provider.
+export interface EditorSemanticEvidence {
+  editor: string; document: string; begin: number; end: number;
+  plainText: boolean; composingRegion: boolean; revision: string;
+}
 // API-23-compatible sync client primitives execute only the bounded editor operation. Network,
 // Rime/model work stays asynchronous elsewhere. Never uses AttributeModifier animations.
 export class HarmonyImeLivePort implements LivePort, InputSessionPort {
@@ -33,14 +39,17 @@ export class HarmonyImeLivePort implements LivePort, InputSessionPort {
   private observation: () => LiveObservation;
   private bundle: string;
   private window: number | undefined;
+  private semanticEvidence: (() => EditorSemanticEvidence | undefined) | undefined;
   constructor(client: inputMethodEngine.InputClient, editor: string,
-    alive: () => boolean, normal: () => boolean, observation: () => LiveObservation) {
+    alive: () => boolean, normal: () => boolean, observation: () => LiveObservation,
+    semanticEvidence: (() => EditorSemanticEvidence | undefined) | undefined = undefined) {
+    this.semanticEvidence=semanticEvidence;
     this.client=client;this.editor=editor;this.alive=alive;this.normal=normal;this.observation=observation;
     const attribute=client.getEditorAttributeSync();this.bundle=attribute.bundleName||'';this.window=attribute.windowId;
     this.executor = new ImeBackendExecutor(this, true);
   }
   readNow(): LiveSnapshot | undefined {
-    if (!this.alive() || !this.normal()) return undefined;
+    if (!this.semanticEvidence || !this.alive() || !this.normal()) return undefined;
     const attribute = this.client.getEditorAttributeSync();
     if(!this.bundle||this.window===undefined||attribute.bundleName!==this.bundle||attribute.windowId!==this.window)return undefined;
     if ([inputMethodEngine.PATTERN_PASSWORD,inputMethodEngine.PATTERN_PASSWORD_NUMBER,inputMethodEngine.PATTERN_PASSWORD_SCREEN_LOCK,inputMethodEngine.PATTERN_NEW_PASSWORD].includes(attribute.inputPattern)) return undefined;
@@ -61,10 +70,14 @@ export class HarmonyImeLivePort implements LivePort, InputSessionPort {
     if (!this.writing && !own && hint.text !== undefined && hint.text !== document) return undefined;
     if (begin !== end && hint.text === undefined) return undefined;
     if ((begin > 0 && begin < document.length && this.low(document.charCodeAt(begin))) || (end > 0 && end < document.length && this.low(document.charCodeAt(end)))) return undefined;
-    const stamp=String(begin)+':'+String(end)+':'+document;
+    const evidence=this.semanticEvidence?.();
+    if(!evidence || evidence.editor!==this.editor || evidence.document!==document ||
+      evidence.begin!==begin || evidence.end!==end || !evidence.plainText ||
+      evidence.composingRegion || !evidence.revision)return undefined;
+    const stamp=evidence.revision+':'+String(begin)+':'+String(end)+':'+document;
     if(this.fingerprint && this.fingerprint!==stamp)this.version++;
     this.fingerprint=stamp;
-    const snapshot:LiveSnapshot={state:{editor:this.editor,document_revision:String(this.version),selection:{start:Array.from(document.slice(0,begin)).length,end:Array.from(document.slice(0,end)).length},field:'normal',verified:true,composing_region:false,document},before:Array.from(document.slice(0,begin)).slice(-128).join(''),after:Array.from(document.slice(end)).slice(0,128).join('')};
+    const snapshot:LiveSnapshot={state:{editor:this.editor,document_revision:String(this.version),selection:{start:Array.from(document.slice(0,begin)).length,end:Array.from(document.slice(0,end)).length},field:'normal',verified:evidence.plainText,composing_region:evidence.composingRegion,document},before:Array.from(document.slice(0,begin)).slice(-128).join(''),after:Array.from(document.slice(end)).slice(0,128).join('')};
     this.last=snapshot; return snapshot;
   }
   observeMetadata(begin:number,end:number,text?:string):boolean {

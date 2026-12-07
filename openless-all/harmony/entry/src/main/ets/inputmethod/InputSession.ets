@@ -11,6 +11,7 @@ import nativeHost from 'libopenless_harmony.so';
 import { ImeLiveController, LiveRow, LivePoint, LiveProConfig, LiveSnippet, LiveStudio, LiveHistory } from '../imeactor/ImeLiveController';
 import { ImePhraseCatalog } from '../imeactor/ImePhraseCatalog';
 import { HarmonyImeLivePort } from '../imeactor/HarmonyImeLivePort';
+import { ImeWriterOwner } from '../imeactor/ImeWriterOwner';
 import { HarmonyImeLiveDecoder } from '../imeactor/HarmonyImeLiveDecoder';
 import { HarmonyContactNames } from '../imeactor/HarmonyContactNames';
 import { systemCodeStatus } from '../imeactor/HarmonySystemCode';
@@ -82,18 +83,28 @@ class InputSession {
   private live?: ImeLiveController;
   private livePort?: HarmonyImeLivePort;
   private liveDecoder?: HarmonyImeLiveDecoder;
-  private liveQuarantined: boolean = false;
+  private writerOwner: ImeWriterOwner = new ImeWriterOwner();
+  private actorSuspended: boolean = false;
+  private get liveQuarantined(): boolean { return this.writerOwner.blocked; }
+  private set liveQuarantined(value: boolean) { if(value)this.writerOwner.quarantine();else this.writerOwner.newEditor(); }
   private liveCapable: boolean = false;
   private liveChecking: boolean = false;
   private stopLive(): void {
     const wasLive=this.live!==undefined;
-    this.liveQuarantined = this.liveQuarantined || (this.live?.blocked === true);
-    this.live?.close(); this.live=undefined;this.livePort=undefined;this.liveDecoder?.close();this.liveDecoder=undefined;
+    if(this.live?.blocked === true)this.writerOwner.quarantine();
+    const controller=this.live;const decoder=this.liveDecoder;
+    this.live=undefined;this.livePort=undefined;this.liveDecoder=undefined;
+    if(controller){
+      this.writerOwner.retire(()=>controller.closeAndWait(),()=>controller.blocked).then(()=>{
+        decoder?.close();imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);
+        this.maybeStartLive();
+      });
+    }else decoder?.close();
     imeStorage.setOrCreate('actorActive',false);imeStorage.setOrCreate('actorRows',[] as LiveRow[]);imeStorage.setOrCreate('actorStudio',{raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]} as LiveStudio);if(wasLive){imeStorage.setOrCreate('preedit','');imeStorage.setOrCreate('candidates',[] as string[]);}
     imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);
   }
-  suspendActor():void{if(this.live)this.stopLive();}
-  resumeActor():void{this.maybeStartLive();}
+  suspendActor():void{this.actorSuspended=true;if(this.live)this.stopLive();}
+  resumeActor():void{this.actorSuspended=false;this.maybeStartLive();}
   privacyRestricted():boolean{try{return inputMethodEngine.getInputMethodAbility().getSecurityMode()!==inputMethodEngine.SecurityMode.FULL;}catch(_){return true;}}
   privacyChanged():void{imeStorage.setOrCreate('privacyRestricted',this.privacyRestricted());if(this.privacyRestricted()){this.stopLive();this.cancelVoice();}else this.maybeStartLive();}
   private voiceAllowed():boolean{return !this.privacyRestricted()&&imeStorage.get<boolean>('editorVerified')===true&&!imeStorage.get<boolean>('password')&&!this.liveQuarantined;}
@@ -102,17 +113,19 @@ class InputSession {
   actorAiCancel():void{this.live?.cancelAi();}
   private maybeStartLive(): void {
     imeStorage.setOrCreate('privacyRestricted',this.privacyRestricted());
-    if(this.privacyRestricted()||this.live||this.liveQuarantined||!this.client||!this.context||this.encoding||!imeStorage.get<boolean>('actorEnabled')||!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password')||this.compatibilityEditor||imeStorage.get<string>('voicePhase')!=='idle'||(imeStorage.get<boolean>('pendingCommit')||imeStorage.get<boolean>('writeInFlight')))return;
+    if(this.actorSuspended||this.privacyRestricted()||this.live||this.liveQuarantined||!this.client||!this.context||this.encoding||!imeStorage.get<boolean>('actorEnabled')||!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password')||this.compatibilityEditor||imeStorage.get<string>('voicePhase')!=='idle'||(imeStorage.get<boolean>('pendingCommit')||imeStorage.get<boolean>('writeInFlight')))return;
     if(!this.liveCapable){if(this.liveChecking)return;this.liveChecking=true;const generation=this.generation;
       try{nativeHost.imeActorLiveCall('capabilities','','').then((text:string)=>{const reply=JSON.parse(text) as LiveCapability;if(generation===this.generation){this.liveCapable=reply.ok&&reply.protocol===1;this.liveChecking=!this.liveCapable;if(this.liveCapable)this.maybeStartLive();}}).catch(()=>{if(generation===this.generation){this.liveChecking=true;imeStorage.setOrCreate('status','当前原生后端不可用，保持旧键盘路径');}});}catch(_){this.liveChecking=true;imeStorage.setOrCreate('status','当前原生后端未升级，保持旧键盘路径');}return;
     }
     const predecessor=this.queue;const generation=this.generation;const client=this.client;const context=this.context;
     predecessor.then(async ()=>{
       const assetDir = await prepareNativeLexicon(context.filesDir, context.resourceManager);
-      if(this.queue!==predecessor||generation!==this.generation||client!==this.client||this.live||this.encoding||!imeStorage.get<boolean>('actorEnabled')||imeStorage.get<string>('voicePhase')!=='idle')return;
+      if(this.actorSuspended||this.liveQuarantined||this.privacyRestricted()||this.queue!==predecessor||generation!==this.generation||client!==this.client||this.live||this.encoding||!imeStorage.get<boolean>('actorEnabled')||imeStorage.get<string>('voicePhase')!=='idle')return;
       const contactsLease=HarmonyContactNames.lease(context);
       const port=new HarmonyImeLivePort(client,String(generation),()=>this.client===client&&this.generation===generation&&contactsLease.valid(),()=>imeStorage.get<boolean>('editorVerified')===true&&!imeStorage.get<boolean>('password')&&!this.privacyRestricted(),()=>({begin:this.selectionBegin,end:this.selectionEnd,text:this.observedText}));
-      try{if(!port.readNow())return;}catch(_){return;}
+      // API 23 strings cannot prove absence of entities/spans/composing. No semantic
+      // evidence provider is installed; refuse transaction replacement, not fabricated proof.
+      try{if(!port.readNow()){imeStorage.setOrCreate('status','编辑器未提供富文本/组合区证明，事务替换不可用');return;}}catch(_){return;}
       this.cloudEpoch++;clearTimeout(this.cloudTimer);this.cloudChoices=[];this.queueEpoch++;
       const decoder=new HarmonyImeLiveDecoder(context,imeStorage.get<boolean>('chinese')===true,this.actorProConfig().scheme||'full');
       const controller=new ImeLiveController((op:string,h:string,p:string)=>nativeHost.imeActorLiveCall(op,h,p),port,(raw:string)=>decoder.decode(raw),
@@ -122,7 +135,7 @@ class InputSession {
           this.liveQuarantined=this.liveQuarantined||controller.blocked;
           imeStorage.setOrCreate('draftCursor',controller.draftCursor);
           imeStorage.setOrCreate('actorBlocked',this.liveQuarantined);imeStorage.setOrCreate('actorRows',rows);imeStorage.setOrCreate('preedit',raw);imeStorage.setOrCreate('candidates',[] as string[]);imeStorage.setOrCreate('status',hint);
-        },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true&&HarmonyContactNames.names(context).length===0,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true,this.actorProConfig(),(state:LiveStudio)=>{if(this.live===controller)imeStorage.setOrCreate('actorStudio',state);},(handle:string,frame:string):Promise<string>=>{const context=this.context;if(!context)return Promise.reject(new Error('IME context unavailable'));return nativeHost.invokeAsync('ime_translate',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'}));},(before:string):Promise<string[]>=>decoder.predict(before),(handle:string,frame:string):Promise<string>=>nativeHost.invokeAsync('ime_ai',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'})),():LiveHistory[]=>{const now=Date.now();return (this.clipboard?.list()||[]).filter((r:ClipboardEntry)=>r.usedAt>0&&r.usedAt<=now).slice(0,20).map((r:ClipboardEntry):LiveHistory=>({text:r.text,age_ms:now-r.usedAt,pinned:r.pinned}));});
+        },()=>{if(this.live===controller){this.stopLive();this.resetCandidates();}},imeStorage.get<boolean>('actorLearning')===true&&HarmonyContactNames.names(context).length===0,imeStorage.get<boolean>('actorCalibration')===true,imeStorage.get<boolean>('chinese')!==true,this.actorProConfig(),(state:LiveStudio)=>{if(this.live===controller)imeStorage.setOrCreate('actorStudio',state);},(handle:string,frame:string):Promise<string>=>{const context=this.context;if(!context)return Promise.reject(new Error('IME context unavailable'));return nativeHost.invokeAsync('ime_translate',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'}));},(before:string):Promise<string[]>=>decoder.predict(before),(handle:string,frame:string):Promise<string>=>nativeHost.invokeAsync('ime_ai',JSON.stringify({handle,frame,dataDir:context.filesDir+'/openless',cacheDir:context.cacheDir+'/openless'})),():LiveHistory[]=>{const now=Date.now();return (this.clipboard?.list()||[]).filter((r:ClipboardEntry)=>r.usedAt>0&&r.usedAt<=now).slice(0,20).map((r:ClipboardEntry):LiveHistory=>({text:r.text,age_ms:now-r.usedAt,pinned:r.pinned}));},()=>{this.writerOwner.quarantine();imeStorage.setOrCreate('actorBlocked',true);});
       this.live=controller;this.livePort=port;this.liveDecoder=decoder;imeStorage.setOrCreate('actorActive',true);
       controller.doubleSpaceEnabled=imeStorage.get<boolean>('doubleSpace')===true;
       controller.autoSpaceLetters=imeStorage.get<boolean>('autoSpaceLetters')===true;
@@ -458,7 +471,7 @@ class InputSession {
     const epoch = this.queueEpoch;
     if (!client) return;
     const task = this.queue.then(async (): Promise<void> => {
-      if (this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
+      if (this.live || this.liveQuarantined || this.client !== client || this.generation !== generation || epoch !== this.queueEpoch) return;
       try {
         const ok = await operation(client);
         console.info('[OpenLess IME] ' + kind + ' result=' + ok);
@@ -553,6 +566,7 @@ class InputSession {
   }
 
   private async deleteText(client: inputMethodEngine.InputClient): Promise<boolean> {
+    if(this.live||this.liveQuarantined)return false;
     if (this.compatibilityEditor && imeStorage.get<boolean>('editorVerified') &&
       !imeStorage.get<boolean>('password')) {
       this.observeDispatched(client, client.deleteForward(1), 'delete');
@@ -580,6 +594,7 @@ class InputSession {
   }
 
   private async sendAction(client: inputMethodEngine.InputClient, action: number): Promise<boolean> {
+    if(this.live||this.liveQuarantined)return false;
     if (this.compatibilityEditor && imeStorage.get<boolean>('editorVerified') &&
       !imeStorage.get<boolean>('password')) {
       this.observeDispatched(client, client.sendKeyFunction(action), 'action');
@@ -1125,7 +1140,7 @@ class InputSession {
       if (!this.voiceAllowed() || voiceGeneration !== this.voiceGeneration || imeStorage.get<string>('voicePhase') !== 'inserting') return false;
       const port=new HarmonyImeLivePort(client,String(generation),()=>this.client===client&&generation===this.generation&&voiceGeneration===this.voiceGeneration,()=>this.voiceAllowed(),()=>({begin:this.selectionBegin,end:this.selectionEnd,text:this.observedText}));
       const before=port.readNow();
-      if(!before){imeStorage.setOrCreate('voicePhase','idle');return false;}
+      if(!before){imeStorage.setOrCreate('voicePhase','review');imeStorage.setOrCreate('status','仅预览：编辑器未提供富文本/组合区证明，未写入');return false;}
       let ok = false;
       let timer:number=-1;
       try {

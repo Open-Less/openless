@@ -18,6 +18,32 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[29], application=Application::class, manifest=Config.NONE)
 class ImePrivacyBypassTest {
+    @Test fun rejectedSpeechLeaseConfirmationCopiesWithoutAnyEditorWrite() {
+        val service=Robolectric.buildService(OpenLessImeService::class.java).get()
+        InputMethodService::class.java.getDeclaredField("mInputEditorInfo").apply{isAccessible=true}.set(service,EditorInfo().apply{inputType=InputType.TYPE_CLASS_TEXT})
+        var writes=0
+        val connection=object:android.view.inputmethod.BaseInputConnection(android.view.View(service),true){
+            override fun commitText(text:CharSequence?,newCursorPosition:Int):Boolean {writes++;return true}
+            override fun setComposingText(text:CharSequence?,newCursorPosition:Int):Boolean {writes++;return true}
+            override fun deleteSurroundingText(beforeLength:Int,afterLength:Int):Boolean {writes++;return true}
+        }
+        InputMethodService::class.java.getDeclaredField("mStartedInputConnection").apply{isAccessible=true}.set(service,connection)
+        OpenLessImeService::class.java.getDeclaredField("speechFrame").apply{isAccessible=true}.set(service,ImeSpeechFrame(1,"草稿","草稿",true,false,null))
+        OpenLessImeService::class.java.getDeclaredField("speechNativeAllowed").apply{isAccessible=true}.setBoolean(service,false)
+        val confirm=OpenLessImeService::class.java.getDeclaredMethod("confirmSpeechDraft").apply{isAccessible=true}
+        val clip=service.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clip.setPrimaryClip(ClipData.newPlainText("existing","do-not-export"))
+        confirm.invoke(service);confirm.invoke(service)
+        assertEquals(0,writes)
+        assertEquals("do-not-export",clip.primaryClip!!.getItemAt(0).text.toString())
+        OpenLessImeService::class.java.getDeclaredMethod("copySpeechDraft").apply{isAccessible=true}.invoke(service)
+        assertEquals(0,writes)
+        assertEquals("草稿",clip.primaryClip!!.getItemAt(0).text.toString())
+        assertNull(OpenLessImeService::class.java.getDeclaredField("speechFrame").apply{isAccessible=true}.get(service))
+        OpenLessImeService::class.java.getDeclaredField("liveQuarantined").apply{isAccessible=true}.setBoolean(service,true)
+        OpenLessImeService::class.java.getDeclaredMethod("commitImeText",String::class.java).apply{isAccessible=true}.invoke(service,"迟到的旧语音")
+        assertEquals(0,writes)
+    }
     @Test fun oldListenerRejectsPrivateUnknownSensitiveSourcesWithActorOnAndOff() {
         val service=Robolectric.buildService(OpenLessImeService::class.java).get()
         val editorField=InputMethodService::class.java.getDeclaredField("mInputEditorInfo").apply{isAccessible=true}

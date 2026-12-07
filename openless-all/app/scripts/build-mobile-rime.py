@@ -68,6 +68,39 @@ def fetch(name, url):
         return fetch_locked(name, url)
 
 
+def source_matches_archive(dest, archive):
+    """Bind every reused byte/path to the verified archive, not a cached manifest."""
+    if not dest.is_dir() or dest.is_symlink():
+        return False
+    expected = {}
+    with tarfile.open(archive) as tar:
+        for member in tar.getmembers():
+            parts = Path(member.name).parts
+            if not parts or Path(member.name).is_absolute() or '..' in parts:
+                raise RuntimeError('Unsafe archive path: ' + member.name)
+            if not (member.isfile() or member.isdir()):
+                raise RuntimeError('Unsafe archive member: ' + member.name)
+            if member.isfile():
+                relative = Path(*parts[1:])
+                if not relative.parts or relative in expected:
+                    raise RuntimeError('Invalid archive entry: ' + member.name)
+                with tar.extractfile(member) as stream:
+                    expected[relative] = hashlib.file_digest(stream, 'sha256').hexdigest()
+    actual = set()
+    for path in dest.rglob('*'):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            return False
+        if path.is_file():
+            relative = path.relative_to(dest)
+            actual.add(relative)
+            if relative not in expected:
+                return False
+            with path.open('rb') as stream:
+                if hashlib.file_digest(stream, 'sha256').hexdigest() != expected[relative]:
+                    return False
+    return actual == set(expected)
+
+
 def fetch_locked(name, url):
     dest = CACHE / 'sources' / name
     archive = CACHE / 'downloads' / (name + '.tar.gz')
@@ -78,12 +111,6 @@ def fetch_locked(name, url):
         with archive.open('rb') as stream:
             if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
                 raise RuntimeError('Rime archive SHA-256 mismatch: ' + name)
-    if complete() and (not digest or archive.is_file()):
-        return dest
-    if dest.exists():
-        print('Repair incomplete ' + name, flush=True)
-        shutil.rmtree(dest)
-        archive.unlink(missing_ok=True)
     archive.parent.mkdir(parents=True, exist_ok=True)
     if not archive.exists():
         print('Download ' + name, flush=True)
@@ -96,33 +123,56 @@ def fetch_locked(name, url):
                     temporary.unlink()
                     raise RuntimeError('Rime archive SHA-256 mismatch: ' + name)
         temporary.rename(archive)
+    if complete() and source_matches_archive(dest, archive):
+        return dest
+    if dest.is_symlink():
+        dest.unlink()
+    elif dest.exists():
+        print('Repair unverified source tree ' + name, flush=True)
+        shutil.rmtree(dest)
     unpack = CACHE / 'sources' / (name + '-unpack')
     if unpack.exists():
         shutil.rmtree(unpack)
     unpack.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive) as tar:
+        root = os.path.realpath(unpack)
+        for member in tar.getmembers():
+            target = os.path.realpath(os.path.join(root, member.name))
+            if (Path(member.name).is_absolute() or '..' in Path(member.name).parts or
+                    os.path.commonpath((root, target)) != root):
+                raise RuntimeError('Unsafe archive path: ' + member.name)
+            if not (member.isfile() or member.isdir()):
+                raise RuntimeError('Unsafe archive member: ' + member.name)
         if sys.version_info >= (3, 12):
             tar.extractall(unpack, filter='data')
         else:
-            root = os.path.realpath(unpack)
-            for member in tar.getmembers():
-                target = os.path.realpath(os.path.join(root, member.name))
-                if os.path.commonpath((root, target)) != root:
-                    raise RuntimeError('Unsafe archive path: ' + member.name)
-                if member.issym() or member.islnk():
-                    raise RuntimeError('Unsafe archive link: ' + member.name)
             tar.extractall(unpack)
     roots = list(unpack.iterdir())
     if len(roots) != 1:
         raise RuntimeError('Unexpected archive structure: ' + name)
     roots[0].rename(dest)
     unpack.rmdir()
-    if not complete():
+    if not complete() or not source_matches_archive(dest, archive):
         print('Repair incomplete ' + name, flush=True)
         shutil.rmtree(dest)
         archive.unlink(missing_ok=True)
         raise RuntimeError('Incomplete Rime source archive: ' + name)
     return dest
+
+def patch_octagram(source):
+    """Trusted deterministic compatibility patch, applied only to a build-local copy."""
+    octagram_cc = source / 'src/octagram.cc'
+    original = octagram_cc.read_text()
+    if 'language.empty() || !GetDb(language)' not in original:
+        needle = '  return new Octagram(config, this);'
+        if original.count(needle) != 1:
+            raise RuntimeError('Unexpected pinned octagram source; cannot apply fallback guard')
+        guarded = original.replace(needle,
+            '  string language;\n'
+            '  if (!config || !config->GetString("grammar/language", &language) ||\n'
+            '      language.empty() || !GetDb(language)) return nullptr;\n' + needle)
+        octagram_cc.write_text(guarded)
+
 
 def run(*args):
     subprocess.run([str(x) for x in args], check=True)
@@ -259,6 +309,22 @@ def main():
         boost_future = pool.submit(fetch, 'boost-1.85.0', 'https://archives.boost.io/release/1.85.0/source/boost_1_85_0.tar.bz2')
         src = {name: future.result() for name, future in futures.items()}
         boost = boost_future.result()
+    # Never patch the shared, archive-verified source cache. Per-platform/ABI
+    # working trees are recreated, including removal of added files from old builds.
+    # Otherwise the next verifier could repair a tree while another build uses it.
+    work_sources = root / 'verified-work-sources'
+    for name in ('rime', 'octagram', 'boost'):
+        original = boost if name == 'boost' else src[name]
+        working = work_sources / name
+        if working.is_symlink():
+            working.unlink()
+        elif working.exists():
+            shutil.rmtree(working)
+        shutil.copytree(original, working)
+        if name == 'boost':
+            boost = working
+        else:
+            src[name] = working
     compatibility = boost / 'boost/core/detail/sp_thread_sleep.hpp'
     code = compatibility.read_text()
     if '&& !defined(__OHOS__)' not in code:
@@ -310,17 +376,7 @@ def main():
     import fcntl
     with (CACHE / 'locks/octagram-integration.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        octagram_cc = src['octagram'] / 'src/octagram.cc'
-        original = octagram_cc.read_text()
-        if 'language.empty() || !GetDb(language)' not in original:
-            needle = '  return new Octagram(config, this);'
-            if original.count(needle) != 1:
-                raise RuntimeError('Unexpected pinned octagram source; cannot apply fallback guard')
-            guarded = original.replace(needle,
-                '  string language;\n'
-                '  if (!config || !config->GetString("grammar/language", &language) ||\n'
-                '      language.empty() || !GetDb(language)) return nullptr;\n' + needle)
-            octagram_cc.write_text(guarded)
+        patch_octagram(src['octagram'])
         plugin = src['rime'] / 'plugins/octagram'
         if plugin.is_symlink() and plugin.resolve() != src['octagram'].resolve():
             plugin.unlink()

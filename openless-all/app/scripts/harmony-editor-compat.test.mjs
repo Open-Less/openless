@@ -13,6 +13,12 @@ const compiled = ts.transpileModule(stripImports(source), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 
+const ownerExports = {};
+vm.runInNewContext(ts.transpileModule(readFileSync(
+  new URL('../../harmony/entry/src/main/ets/imeactor/ImeWriterOwner.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText, { exports: ownerExports });
+
 const clipboardExports = {};
 vm.runInNewContext(
   ts.transpileModule(
@@ -92,6 +98,7 @@ function host(
     console,
     LocalStorage: Storage,
     VoiceClient: Voice,
+    ImeWriterOwner: ownerExports.ImeWriterOwner,
     // Dedicated speech delivery requires independent complete-document readback.
     // This OS fixture exposes the host-applied document, not insertText's receipt.
     HarmonyImeLivePort: class {

@@ -111,11 +111,13 @@ export class ImeLiveController {
   private knownDocumentRevision: string = '';
   private rows: LiveRow[] = [];
   private samples: LiveSample[] = [];
-  blocked: boolean = false;
+  private isolated: boolean = false;
+  get blocked(): boolean { return this.isolated; }
+  set blocked(value: boolean) { this.isolated=value;if(value)this.isolateOwner(); }
   constructor(private native: (operation: string, handle: string, payload: string) => Promise<string>,
     private port: LivePort, private decoder: (raw: string) => Promise<string[]>,
     private render: (raw: string, rows: LiveRow[], hint: string) => void,
-    private exited: () => void, private learning: boolean = false, private calibration: boolean = false, private english: boolean = false, private proConfig:LiveProConfig = {}, private studio:(state:LiveStudio)=>void = ()=>{}, private cloudTranslate?: (handle:string,frame:string)=>Promise<string>, private predictor: (before:string)=>Promise<string[]> = async()=>[], private cloudAi?: (handle:string,frame:string)=>Promise<string>, private clipboardHistory:()=>LiveHistory[]=()=>[]) {}
+    private exited: () => void, private learning: boolean = false, private calibration: boolean = false, private english: boolean = false, private proConfig:LiveProConfig = {}, private studio:(state:LiveStudio)=>void = ()=>{}, private cloudTranslate?: (handle:string,frame:string)=>Promise<string>, private predictor: (before:string)=>Promise<string[]> = async()=>[], private cloudAi?: (handle:string,frame:string)=>Promise<string>, private clipboardHistory:()=>LiveHistory[]=()=>[], private isolateOwner:()=>void=()=>{}) {}
   start(config: string): void { this.enqueue(async () => {
     const created=await this.call('create',config); this.handle=created.handle || '';
     const snapshot=await this.capture(); await this.call('state',JSON.stringify(snapshot.state));
@@ -202,7 +204,7 @@ export class ImeLiveController {
   async handoff(): Promise<boolean> {if(!this.canHandoff())return false;this.closed=true;try{await this.destroyNative();return true;}catch(_){this.blocked=true;this.render(this.raw,[],'原生清理未确认，请重启输入法');return false;}}
   close(): void {if(this.closed)return;this.resetAi();this.closed=true;this.focus++;this.sequence++;this.raw='';this.ink=[];this.committedInk=[];this.translationPreview='';this.rows=[];this.samples=[];
     if(this.handle)this.native('revoke',this.handle,'').catch(()=>{});
-    this.tail=this.tail.then(()=>this.destroyNative()).then(()=>{this.raw='';this.rows=[];this.samples=[];},()=>{this.raw='';this.rows=[];this.samples=[];this.render('',[],'原生清理未确认，请重新启动输入法');});
+    this.tail=this.tail.then(()=>this.destroyNative()).then(()=>{this.raw='';this.rows=[];this.samples=[];},()=>{this.blocked=true;this.raw='';this.rows=[];this.samples=[];this.render('',[],'原生清理未确认，请重新启动输入法');});
   }
   closeAndWait(): Promise<void> { this.close(); return this.tail; }
   private async capture(): Promise<LiveSnapshot> {const snapshot=await this.port.capture();if(!snapshot)throw Error('editor_unverifiable');return snapshot;}
@@ -304,8 +306,12 @@ export class ImeLiveController {
       const reply:Outer=JSON.parse(await this.native('claim',this.handle,JSON.stringify({token:grant.token,state:snapshot.state,grant}))) as Outer;
       return !this.closed&&focus===this.focus&&reply.ok;
     });}catch(_){receipt={outcome:'outcome_unknown',replaced:''};}
-    if(receipt.snapshot){this.knownDocumentRevision=receipt.snapshot.state.document_revision;await this.call('state',JSON.stringify(receipt.snapshot.state));}
-    await this.command({command:'ack_host_write',token:grant.token,outcome:receipt.outcome},true,true,this.closed||focus!==this.focus);
+    // Persist Unknown before *any* native state/ack call or renderer can fail.
+    if(receipt.outcome==='outcome_unknown')this.blocked=true;
+    try {
+      if(receipt.snapshot){this.knownDocumentRevision=receipt.snapshot.state.document_revision;await this.call('state',JSON.stringify(receipt.snapshot.state));}
+      await this.command({command:'ack_host_write',token:grant.token,outcome:receipt.outcome},true,true,this.closed||focus!==this.focus);
+    }catch(_){this.blocked=true;throw Error('receipt_ack_unconfirmed');}
     if(receipt.outcome==='outcome_unknown'){this.blocked=true;this.render(this.raw,[],'无法确认是否已写入，请检查文本后重新聚焦；不会重试');return;}
     if(receipt.outcome!=='applied'||focus!==this.focus||!receipt.snapshot){if(this.deleteGestureWriting)this.deleteGestureActive=false;return;}
     const snapshot=receipt.snapshot;

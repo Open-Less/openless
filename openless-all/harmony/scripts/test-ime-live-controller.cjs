@@ -4,6 +4,7 @@ const {spawn}=require('node:child_process');
 const readline=require('node:readline');
 const path=require('node:path');
 const {ImeLiveController}=require(process.argv[2]);
+const {ImeWriterOwner}=require(path.join(path.dirname(process.argv[2]),'ImeWriterOwner.js'));
 const runner=spawn('python3',[path.resolve(__dirname,'../tests/ime-actor/live_cabi_runner.py')],{env:process.env,stdio:['pipe','pipe','inherit']});
 const waiting=[];
 readline.createInterface({input:runner.stdout}).on('line',line=>{if(process.env.IME_LIVE_TRACE)console.error('FIXTURE_NATIVE',line);const next=waiting.shift();if(next)next.resolve(line);});
@@ -17,18 +18,38 @@ class Editor{
  async capture(){const chars=Array.from(this.text);return {state:{editor:this.editor,document_revision:String(this.version),selection:{start:this.caret,end:this.selectionEnd===undefined?this.caret:this.selectionEnd},field:'normal',verified:true,composing_region:false,document:this.text},before:chars.slice(0,this.caret).join(''),after:chars.slice(this.selectionEnd===undefined?this.caret:this.selectionEnd).join('')};}
  async execute(grant,claim){this.entered.resolve();if(this.gate)await this.gate.promise;const before=await this.capture();if(!await claim(before))return {outcome:'not_applied',snapshot:before,replaced:''};
   const chars=Array.from(this.text),a=grant.replace.start,b=grant.replace.end;const replaced=chars.slice(a,b).join('');if(grant.kind!=='cursor')this.text=chars.slice(0,a).join('')+grant.text+chars.slice(b).join('');this.caret=grant.selection_after?.start??a+Array.from(grant.text).length;this.selectionEnd=grant.selection_after&&grant.selection_after.end!==grant.selection_after.start?grant.selection_after.end:undefined;this.version++;this.writes++;
+  if(this.receiptGate){this.receiptReady.resolve();await this.receiptGate.promise;}
   return {outcome:this.unknown?'outcome_unknown':'applied',snapshot:await this.capture(),replaced};}
  async backspace(){this.deletes++;}
 }
-function harness(english=false,editor=new Editor(),pro={},cloud=undefined,ai=undefined,history=()=>[],personalization=true){ const decoded=[]; const frames=[];const awaiting=[];const studios=[];const studioAwaiting=[];
+function harness(english=false,editor=new Editor(),pro={},cloud=undefined,ai=undefined,history=()=>[],personalization=true){ const owner=new ImeWriterOwner();const decoded=[]; const frames=[];const awaiting=[];const studios=[];const studioAwaiting=[];
  const model=new ImeLiveController(native,editor,async raw=>{decoded.push(raw);return !english&&['nihao',"ni'hao"].includes(raw)?['你好']:raw==='zong'?['总']:raw==='zhong'?['中']:raw==='hanyu'?['汉语']:raw==='ning'?['宁']:raw==='wqiy'?['你']:raw==='zhang'?['张','张三']:!english&&raw==='hello'?['喝咯']:raw==='page'?Array.from({length:12},(_,i)=>`候选${i+1}`):[];},(raw,rows,hint)=>{
   const frame={raw,rows,hint};if(process.env.IME_LIVE_TRACE)console.error('FIXTURE_RENDER',frame);frames.push(frame);for(let i=awaiting.length-1;i>=0;i--)if(awaiting[i].predicate(frame)){const [entry]=awaiting.splice(i,1);clearTimeout(entry.timer);entry.resolve(frame);}
- },()=>{},personalization,false,english,pro,state=>{studios.push(state);for(let i=studioAwaiting.length-1;i>=0;i--)if(studioAwaiting[i].predicate(state)){const [e]=studioAwaiting.splice(i,1);clearTimeout(e.timer);e.resolve(state);}},cloud,async before=>before==='你好'?['世界']:before==='hello '?['world']:[],ai,history);
+ },()=>{},personalization,false,english,pro,state=>{studios.push(state);for(let i=studioAwaiting.length-1;i>=0;i--)if(studioAwaiting[i].predicate(state)){const [e]=studioAwaiting.splice(i,1);clearTimeout(e.timer);e.resolve(state);}},cloud,async before=>before==='你好'?['世界']:before==='hello '?['world']:[],ai,history,()=>owner.quarantine());
  const wait=predicate=>{const old=frames.find(predicate);if(old)return Promise.resolve(old);return new Promise((resolve,reject)=>{const entry={predicate,resolve,timer:setTimeout(()=>reject(Error('render timeout')),10000)};awaiting.push(entry);});};
  const waitStudio=predicate=>{const old=studios.find(predicate);if(old)return Promise.resolve(old);return new Promise((resolve,reject)=>{const e={predicate,resolve,timer:setTimeout(()=>reject(Error('studio timeout')),10000)};studioAwaiting.push(e);});};
- model.start('{"dataset":"101","replica":"auto"}');return {editor,model,wait,frames,decoded,studios,waitStudio};
+ model.start('{"dataset":"101","replica":"auto"}');return {editor,model,owner,wait,frames,decoded,studios,waitStudio};
 }
 (async()=>{
+ // Actual C ABI transaction: write dispatched, hide closes actor, then late Unknown.
+ // No renderer delivery is needed to persist owner-level quarantine.
+ for(const failure of ['discard-render','state','ack']){
+  const delayed=new Editor();delayed.unknown=true;delayed.receiptGate=deferred();delayed.receiptReady=deferred();
+  const closing=harness(false,delayed);await closing.wait(f=>f.raw==='');
+  closing.model.insertLiteral('迟到');await bounded(delayed.receiptReady.promise);
+  closing.model.native=(op,handle,payload)=>{
+   if(failure==='state'&&op==='state')return Promise.reject(Error('lost state receipt'));
+   if(failure==='ack'&&op==='dispatch_revoked'&&JSON.parse(payload).command.command==='ack_host_write')return Promise.reject(Error('lost ack'));
+   return native(op,handle,payload);
+  };
+  const drain=closing.owner.retire(()=>closing.model.closeAndWait(),()=>closing.model.blocked);
+  assert.equal(closing.owner.blocked,true);closing.owner.newEditor();assert.equal(closing.owner.blocked,true);
+  closing.model.render=()=>{}; // Old UI discards every callback, as InputSession does.
+  delayed.receiptGate.resolve();await bounded(drain);
+  assert.equal(closing.owner.blocked,true);assert.equal(delayed.writes,1);
+  closing.model.insertLiteral('重复');assert.equal(delayed.writes,1);
+ }
+ console.log('Late Unknown after close: production controller/C ABI persists session-owner barrier without renderer PASS');
  let local=harness(false,new Editor(),{},undefined,undefined,()=>[],false);await local.wait(f=>f.raw==='');local.model.input('zhang');let named=await local.wait(f=>f.rows.some(r=>r.text==='张三'));assert.equal(local.editor.writes,0);local.frames.length=0;local.model.choose(named.rows.find(r=>r.text==='张三'));await local.wait(()=>local.editor.writes===1);assert.equal(local.editor.text,'张三');local.frames.length=0;local.model.backspace();await local.wait(f=>f.raw==='zhang'&&local.editor.writes===2&&local.editor.text==='');await local.model.closeAndWait();
  console.log('Phase twenty D local contact name: zero-write preview, explicit candidate transaction/ack and Undo with learning disabled C ABI PASS');
  let h=harness();await h.wait(f=>f.raw==='');

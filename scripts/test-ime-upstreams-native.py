@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'openless-all/app'
@@ -36,9 +37,17 @@ if __name__ == '__main__':
     assert assets.sha256(data / 'wanxiang-lts-zh-hans.gram') == assets.SOURCES['wanxiang-lts-zh-hans.gram'][1]
     out.mkdir(parents=True, exist_ok=True)
     src = {name: builder.CACHE / 'sources' / (name + '-' + ref) for name, (_, ref) in builder.SOURCES.items()}
-    # Verify the pinned archive even when the mobile builder has cached/patched its source.
+    # Verify all reused octagram bytes, then patch a build-local copy just like the
+    # mobile builder. The shared archive-bound cache must remain immutable.
     repo, ref = builder.SOURCES['octagram']
-    builder.fetch('octagram-' + ref, f'https://codeload.github.com/{repo}/tar.gz/{ref}')
+    verified = builder.fetch('octagram-' + ref, f'https://codeload.github.com/{repo}/tar.gz/{ref}')
+    working = out / 'octagram-source'
+    if working.exists():
+        shutil.rmtree(working)
+    shutil.copytree(verified, working)
+    src['octagram'] = working
+    builder.patch_octagram(working)
+    assert builder.source_matches_archive(verified, builder.CACHE / 'downloads' / ('octagram-' + ref + '.tar.gz'))
     assert 'language.empty() || !GetDb(language)' in (src['octagram'] / 'src/octagram.cc').read_text()
     jdk = Path(os.environ['JAVA_HOME'])
     json_jar = os.environ['JSON_JAR']

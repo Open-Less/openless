@@ -78,13 +78,23 @@ pub unsafe extern "C" fn openless_init(data: *const c_char, cache: *const c_char
         .unwrap_or_else(|_| Err("native initialization failed".into())),
     )
 }
+// Every publishing path (C init and lazy AI/translation) uses this lock. VOICE_CONTROL
+// also serializes voice/settings work, but is not the initialization authority.
+static BACKEND_INIT: Mutex<()> = Mutex::new(());
+#[cfg(test)]
+static BACKEND_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 fn initialize_backend(data: PathBuf, cache: PathBuf) -> Result<Value, String> {
+    let _initialization = BACKEND_INIT
+        .lock()
+        .map_err(|_| "backend initialization lock")?;
     if HOST.get().is_some() {
         return Ok(json!(true));
     }
     std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
     let runtime = Arc::new(tokio::runtime::Runtime::new().map_err(|e| e.to_string())?);
+    #[cfg(test)]
+    BACKEND_BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let host = build_host(data, cache, runtime)?;
     let snapshot = serde_json::to_value(host.backend.snapshot()).map_err(|e| e.to_string())?;
     HOST.set(Mutex::new(host))
@@ -1085,6 +1095,53 @@ pub unsafe extern "C" fn openless_free(ptr: *mut c_char) {
 
 #[cfg(test)]
 mod web_search_config_tests {
+    #[test]
+    fn concurrent_c_and_lazy_initialization_builds_only_once() {
+        use std::sync::{atomic::Ordering, Arc, Barrier};
+        // Isolate global HOST from unrelated tests and real provider fixtures.
+        const CHILD: &str = "OPENLESS_INIT_RACE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "web_search_config_tests::concurrent_c_and_lazy_initialization_builds_only_once", "--nocapture"])
+                .env(CHILD, "1").status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        super::filesystem::install();
+        let root = std::env::temp_dir().join(format!("openless-init-race-{}", std::process::id()));
+        let barrier = Arc::new(Barrier::new(8));
+        std::thread::scope(|scope| {
+            for index in 0..8 {
+                let barrier = barrier.clone();
+                let root = &root;
+                scope.spawn(move || {
+                    let data = root.join("data");
+                    let cache = root.join("cache");
+                    barrier.wait();
+                    if index % 2 == 0 {
+                        let data = std::ffi::CString::new(data.to_str().unwrap()).unwrap();
+                        let cache = std::ffi::CString::new(cache.to_str().unwrap()).unwrap();
+                        unsafe {
+                            let reply = super::openless_init(data.as_ptr(), cache.as_ptr());
+                            let text = std::ffi::CStr::from_ptr(reply).to_str().unwrap().to_owned();
+                            super::openless_free(reply);
+                            assert!(
+                                serde_json::from_str::<serde_json::Value>(&text).unwrap()["ok"]
+                                    .as_bool()
+                                    .unwrap(),
+                                "{text}"
+                            );
+                        }
+                    } else {
+                        let _voice = super::VOICE_CONTROL.lock().unwrap();
+                        super::initialize_backend(data, cache).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(super::BACKEND_BUILDS.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
     #[test]
     fn search_settings_share_the_core_application_namespace() {
         let key = super::credential_key(&serde_json::json!({

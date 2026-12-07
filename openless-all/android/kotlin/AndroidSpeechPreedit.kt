@@ -46,7 +46,11 @@ class AndroidSpeechPreedit(
         if(a<0 || a!=b || b>text.length || (a>0 && a<text.length && Character.isLowSurrogate(text[a])))return null
         // A plain String cannot prove absence or ownership of composing: fail closed.
         if(text !is Spanned)return null
-        val ranges=text.getSpans(0,text.length,Any::class.java).filter { text.getSpanFlags(it) and Spanned.SPAN_COMPOSING!=0 }
+        val spans=text.getSpans(0,text.length,Any::class.java)
+        if(spans.any { text.getSpanFlags(it) and Spanned.SPAN_COMPOSING==0 &&
+            it !== android.text.Selection.SELECTION_START && it !== android.text.Selection.SELECTION_END &&
+            it.javaClass != android.text.method.SingleLineTransformationMethod::class.java })return null
+        val ranges=spans.filter { text.getSpanFlags(it) and Spanned.SPAN_COMPOSING!=0 }
             .map { Pair(text.getSpanStart(it),text.getSpanEnd(it)) }.distinct()
         if(ranges.size>1)return null
         return Snapshot(text.toString(),a,b,ranges.singleOrNull())
@@ -57,6 +61,15 @@ class AndroidSpeechPreedit(
         if(initial.composing!=null || (expected!=null && expected!=initial)){revoke();return false}
         if(core?.invoke("speech_lease_acquire",evidence(initial,Pair(initial.start,initial.end)),"",false)==false){revoke();return false}
         expected=initial;owned=Pair(initial.start,initial.end);return true
+    }
+    private var confirmationConsumed = false
+    /** One explicit final write, never a fallback commitText or a retry after uncertainty. */
+    fun confirmOnce(revision:Long,text:String):Boolean {
+        if(confirmationConsumed || touched || !active || core==null)return false
+        confirmationConsumed=true
+        // The Core lease is single-acquisition. apply re-reads the original anchor
+        // and asks Core for a fresh one-shot plan; acquiring again is lease_terminal.
+        return apply(revision,text,true)
     }
     fun choiceEvidence():JSONObject? {
         val current=read()?:return null

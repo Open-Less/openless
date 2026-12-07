@@ -253,7 +253,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private fun beginSpeechDraft(start:()->Unit): Boolean {
         closeSpeechDraft()
         val prefs=getSharedPreferences("openless_ime_ui", MODE_PRIVATE)
-        if(nativeProducerBridge==null || !prefs.getBoolean("ime_actor_enabled",false) ||
+        if(liveQuarantined || nativeProducerBridge==null || !prefs.getBoolean("ime_actor_enabled",false) ||
             !prefs.getBoolean("ime_speech_draft",false) || draftEdit!=null || cloudNoteArmed || quickNoteArmed || isSensitiveField(currentInputEditorInfo))return false
         val connection=currentInputConnection?:return false
         val epoch=sessionEpoch
@@ -273,7 +273,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                     (frame.text!=speechWritten || frame.settled)) {
                     if(p.apply(++speechWriteRevision,frame.text,frame.settled)) {
                         speechWritten=frame.text;if(frame.settled)speechFinished=true
-                    }else if(!p.staleFrame){ p.revoke();speechNativeAllowed=false;if(p.touched)owner.revoke() }
+                    }else if(!p.staleFrame){ p.revoke();speechNativeAllowed=false;if(p.touched){liveQuarantined=true;owner.revoke()} }
                 }
                 paintSpeechPreview()
             }}, {handler.post { if(speechDraft===owner){
@@ -308,17 +308,37 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             setOnClickListener{confirmSpeechDraft()}
             visibility=if(f.settled && f.target.isNotEmpty() && !speechFinished)View.VISIBLE else View.GONE
             isEnabled=speechPreedit?.touched!=true
-            text=if(isEnabled)"确认草稿上屏" else "仅预览：请检查编辑器，不重复写入"
+            val canConfirm=!liveQuarantined&&speechNativeAllowed&&speechPreedit?.valid==true
+            text=if(!isEnabled)"仅预览：请检查编辑器，不重复写入" else if(canConfirm)"确认草稿上屏" else "复制草稿（不写入编辑器）"
+            if(!canConfirm)setOnClickListener{copySpeechDraft()}
         }
     }
     private fun confirmSpeechDraft() {
         val f=speechFrame?:return
         if(isSensitiveField(currentInputEditorInfo)){cancelImeSession();closeSpeechDraft();return}
         if(!f.settled || f.target.isEmpty() || speechPreedit?.touched==true)return
-        // Explicit tap only. No late result may auto-write after this point.
-        val text=f.target
-        speechDraft?.revoke();speechPreedit?.revoke()
-        commitImeText(text)
+        val p=speechPreedit
+        if(liveQuarantined || !speechNativeAllowed || p?.valid!=true){
+            // Revocation after painting a confirm button is preview-only. Never silently
+            // change that tap into clipboard export; a separately labelled tap is required.
+            speechNativeAllowed=false;paintSpeechPreview();return
+        }
+        // Re-read the original anchor and consume a one-shot native/Core lease plan.
+        if(p.confirmOnce(++speechWriteRevision,f.target)){
+            speechFinished=true;closeSpeechDraft()
+        }else{
+            speechNativeAllowed=false
+            if(p.touched){liveQuarantined=true;speechDraft?.revoke()}
+            paintSpeechPreview()
+        }
+    }
+
+    private fun copySpeechDraft() {
+        val f=speechFrame?:return
+        if(isSensitiveField(currentInputEditorInfo)){cancelImeSession();closeSpeechDraft();return}
+        if(!f.settled || f.target.isEmpty() || speechPreedit?.touched==true)return
+        getSystemService(android.content.ClipboardManager::class.java)
+            ?.setPrimaryClip(android.content.ClipData.newPlainText("语音草稿",f.target))
         closeSpeechDraft()
     }
 
@@ -3465,6 +3485,11 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     }
 
     private fun commitImeText(text: String) {
+        if(liveQuarantined || liveIme!=null){
+            recording=false;processing=false
+            setState("error","事务输入尚未移交或结果未知，请检查文本并重新聚焦")
+            return
+        }
         if (text.isBlank()) {
             recording = false
             processing = false

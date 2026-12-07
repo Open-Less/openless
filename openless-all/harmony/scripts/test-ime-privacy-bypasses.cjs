@@ -17,6 +17,7 @@ function fixture(){
  };
  function load(file){const exports={};const source=fs.readFileSync(path.join(root,file),'utf8');const wire=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
  vm.runInNewContext(wire,{exports,require:id=>mocks[id]||{},LocalStorage:Storage,console:{info(){},warn(){},error(){}},setTimeout:cb=>{timer=cb;return 1;},clearTimeout(){},Array,Promise,JSON,Error});return exports;}
+ mocks['../imeactor/ImeWriterOwner']=load('imeactor/ImeWriterOwner.ts');
  const {inputSession:s,imeStorage:store}=load('inputmethod/InputSession.ets');
  s.client={insertText:()=>{writes++;doc+='voice';cursor=doc.length;if(lose)return new Promise(()=>{});return Promise.resolve(true);}};
  s.context={};s.generation=1;s.selectionBegin=4;s.selectionEnd=4;s.observedText='base';
@@ -24,8 +25,28 @@ function fixture(){
  return {s,store,load,lose:()=>{lose=true;},missing:()=>{readbackMissing=true;},restrict:()=>{security=0;},timeout:()=>timer?.(),counts:()=>({reads,writes,network,clipReads}),doc:()=>doc};
 }
 (async()=>{
+ // Hide/show cannot admit either writer until old actor has drained. Late Unknown
+ // persists without its renderer, even if attachment changes while closing.
+ for(const unknown of [false,true]){
+  const f=fixture();let release;let closed=0;let starts=0;let decoderClosed=0;
+  const old={blocked:false,closeAndWait:()=>{closed++;return new Promise(r=>{release=r;});}};
+  f.s.live=old;f.s.liveDecoder={close:()=>decoderClosed++};
+  // Preserve admission predicate while avoiding native setup in this injected lifecycle.
+  f.s.maybeStartLive=()=>{if(!f.s.actorSuspended&&!f.s.liveQuarantined)starts++;};
+  f.s.suspendActor();assert.equal(closed,1);assert.equal(f.s.liveQuarantined,true);
+  f.s.resumeActor();assert.equal(starts,0);assert.equal(decoderClosed,0);
+  await assert.rejects(f.s.writeText(f.s.client,'legacy'),/事务/);
+  f.s.liveQuarantined=false;assert.equal(f.s.liveQuarantined,true,'new attachment cannot erase closing');
+  if(unknown){old.blocked=true;f.s.writerOwner.quarantine();}
+  release();await flush();assert.equal(decoderClosed,1);
+  assert.equal(f.s.liveQuarantined,unknown);assert.equal(starts,unknown?0:1);
+  if(unknown){f.s.resumeActor();assert.equal(starts,0);f.s.liveQuarantined=false;assert.equal(f.s.liveQuarantined,false);}
+ }
+ // Missing semantic capability is preview-only, including voice confirmation.
+ let f=fixture();f.missing();f.s.confirmVoice();await flush();
+ assert.equal(f.counts().writes,0);assert.equal(f.store.get('voicePhase'),'review');assert.equal(f.store.get('voiceText'),'voice');assert.equal(f.s.liveQuarantined,false);
  // Host has applied the insert but never resolves the Promise / sends a notice.
- let f=fixture();f.lose();f.s.confirmVoice();f.s.confirmVoice();await flush();assert.equal(f.counts().writes,1);f.timeout();await flush();
+ f=fixture();f.lose();f.s.confirmVoice();f.s.confirmVoice();await flush();assert.equal(f.counts().writes,1);f.timeout();await flush();
  assert.equal(f.doc(),'basevoice'); // complete independent readback can establish success
  assert.equal(f.store.get('voicePhase'),'idle');
  f.store.setOrCreate('voicePhase','review');f.store.setOrCreate('voiceText','voice');f.s.confirmVoice();await flush();assert.equal(f.counts().writes,1,'same result never reauthorized');
