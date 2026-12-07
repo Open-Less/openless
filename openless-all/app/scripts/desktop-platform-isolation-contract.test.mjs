@@ -51,6 +51,9 @@ for (const [host, entry] of [
   const adapter = source.match(/#\[path = "([^"]*hosts\/filesystem\.rs)"\]\s*mod filesystem;/);
   assert.ok(adapter, `${host}: missing explicit native filesystem adapter`);
   assert.ok(existsSync(join(all, host, 'src', adapter[1])), host);
+}
+// linux-web tests also open Core directly, without running the host entry point.
+for (const host of ['macos/src-tauri', 'windows/src-tauri', 'app/src-tauri', 'android/rust', 'harmony/rust', 'linux/host', 'linux/web']) {
   const manifest = read(join(all, host, 'Cargo.toml'));
   const dev = manifest.split('[dev-dependencies]')[1]?.split(/\n\[/)[0];
   assert.match(dev ?? '', /features = \["test-filesystem"\]/, host);
