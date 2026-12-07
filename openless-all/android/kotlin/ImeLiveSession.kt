@@ -23,6 +23,24 @@ interface ImeLiveDecoder {
     fun decode(raw: String): CompletableFuture<List<String>>
     fun predict(before: String): CompletableFuture<List<String>> = CompletableFuture.completedFuture(emptyList())
 }
+/** Session barrier, independent of renderer lifetime. Never wait for the UI thread. */
+class ImeWriterOwner {
+    private var closing = 0
+    private var inFlight = 0
+    private var unknown = false
+    val blocked: Boolean @Synchronized get() = closing > 0 || inFlight > 0 || unknown
+    @Synchronized fun quarantine() { unknown = true }
+    @Synchronized fun newEditor() { if (closing == 0 && inFlight == 0) unknown = false }
+    @Synchronized fun beginWrite() { inFlight++ }
+    @Synchronized fun endWrite() { inFlight-- }
+    fun retire(session: ImeLiveSession): CompletableFuture<Unit> {
+        synchronized(this) { closing++ }
+        return session.close().whenComplete { _, error -> synchronized(this) {
+            if (error != null || session.blocked) unknown = true
+            closing--
+        } }
+    }
+}
 class ImeLiveSession(
     private val native: (String, String, String) -> String,
     private val port: ImeLivePort,
@@ -36,11 +54,14 @@ class ImeLiveSession(
     private val studio: (ImeStudioState)->Unit = {},
     private val cloudTranslate: ((String,String)->String)? = null,
     private val cloudAi: ((String,String)->String)? = null,
-    private val clipboardHistory: ()->JSONArray = {JSONArray()}
+    private val clipboardHistory: ()->JSONArray = {JSONArray()},
+    private val writerOwner: ImeWriterOwner = ImeWriterOwner()
 ) {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "OpenLessImeLive").apply { isDaemon = true } }
     private val budget = Semaphore(32)
     private val closed = AtomicBoolean(false)
+    private val drained = CompletableFuture<Unit>()
+    private fun quarantine() { blocked = true; writerOwner.quarantine() }
     private val epoch = AtomicLong(0) // candidate-request sequence, not a write revocation
     private val focus = AtomicLong(0) // native editor/cursor revocation only
     private val pending = AtomicLong(0)
@@ -502,21 +523,26 @@ class ImeLiveSession(
     /** Explicit image confirmation consumes only the snapshotted local draft, never host text. */
     fun handoffImage(source:String):Boolean {
         if(!imageInsertionReady(source)||!closed.compareAndSet(false,true))return false
-        return try{translationTimer.shutdownNow();destroyNative();worker.shutdown();raw="";true}
-        catch(_:Throwable){blocked=true;worker.shutdown();false}
+        return try{translationTimer.shutdownNow();destroyNative();worker.shutdown();raw="";drained.complete(Unit);true}
+        catch(error:Throwable){quarantine();drained.completeExceptionally(error);worker.shutdown();false}
     }
     fun handoffIdle(): Boolean {
         if (blocked || raw.isNotEmpty() || pending.get() != 0L || handle.isEmpty()) return false
         if (!closed.compareAndSet(false, true)) return false
-        return try { translationTimer.shutdownNow();destroyNative(); worker.shutdown(); true }
-        catch (_: Throwable) { blocked=true;render(raw,emptyList(),"原生清理未确认，请重启输入法");worker.shutdown();false }
+        return try { translationTimer.shutdownNow();destroyNative(); worker.shutdown(); drained.complete(Unit); true }
+        catch (error: Throwable) { quarantine();drained.completeExceptionally(error);render(raw,emptyList(),"原生清理未确认，请重启输入法");worker.shutdown();false }
     }
-    fun close() {
-        if (!closed.compareAndSet(false, true)) return
+    fun close(): CompletableFuture<Unit> {
+        if (!closed.compareAndSet(false, true)) return drained
         translationTimer.shutdownNow();translationGeneration.incrementAndGet()
         epoch.incrementAndGet(); focus.incrementAndGet(); raw = ""; ink=emptyList();committedInk=emptyList();translationPreview=null;lastRows = emptyList()
         if (handle.isNotEmpty()) runCatching { call("revoke", "") }
-        worker.execute { runCatching { destroyNative() }; raw="";lastRows=emptyList();samples.clear(); worker.shutdown() }
+        worker.execute {
+            try { destroyNative(); raw="";lastRows=emptyList();samples.clear(); drained.complete(Unit) }
+            catch (error: Throwable) { quarantine(); drained.completeExceptionally(error) }
+            finally { worker.shutdown() }
+        }
+        return drained
     }
     private fun invalidate(revoke: Boolean = false): Long {
         lastSpaceAt=0
@@ -572,13 +598,30 @@ class ImeLiveSession(
         val grant = call("take", "").optJSONObject("write") ?: return
         var receipt: ImeLiveReceipt? = null
         try {
-            receipt = port.execute(grant) { snapshot ->
+            writerOwner.beginWrite()
+            val execution = try { port.execute(grant) { snapshot ->
                 !closed.get() && event == focus.get() && JSONObject(native("claim", handle, JSONObject().put("token", grant.getJSONObject("token")).put("state", snapshot.state).put("grant",grant).toString())).optBoolean("ok", false)
+            } } catch (error: Throwable) { writerOwner.endWrite(); throw error }
+            receipt = execution.whenComplete { value, error ->
+                // Also observes receipts arriving after timeout/close; no renderer is involved.
+                if (error != null || value == null || value.outcome == "outcome_unknown") quarantine()
+                writerOwner.endWrite()
             }.get(2, TimeUnit.SECONDS)
-        } catch (_: Exception) { blocked = true }
+        } catch (_: Exception) { quarantine() }
         val outcome = receipt?.outcome ?: "outcome_unknown"
-        receipt?.snapshot?.let { knownDocumentRevision = it.state.getString("document_revision"); call("state", it.state.toString()) }
-        command(JSONObject().put("command", "ack_host_write").put("token", grant.getJSONObject("token")).put("outcome", outcome), tolerate = true, revoked = closed.get() || event != focus.get())
+        if (outcome == "outcome_unknown") quarantine()
+        try {
+            check(outcome != "applied" || receipt?.snapshot != null) { "state_unconfirmed" }
+            receipt?.snapshot?.let { knownDocumentRevision = it.state.getString("document_revision"); call("state", it.state.toString()) }
+            val ack = command(JSONObject().put("command", "ack_host_write").put("token", grant.getJSONObject("token")).put("outcome", outcome), tolerate = true, paint = false, revoked = closed.get() || event != focus.get())
+            check(events(ack).none { it.optString("event") == "rejected" } && events(ack).any {
+                val token = it.optJSONObject("token")
+                val expected = grant.getJSONObject("token")
+                it.optString("event") == "acked" && it.optString("outcome") == outcome &&
+                    token != null && token.length() == expected.length() &&
+                    expected.keys().asSequence().all { key -> token.opt(key) == expected.get(key) }
+            }) { "ack_unconfirmed" }
+        } catch (error: Throwable) { quarantine(); throw error }
         if (outcome == "outcome_unknown") { blocked = true; render(raw, emptyList(), "无法确认是否已写入，请检查文本并重新聚焦；不会自动重试"); return }
         if (outcome != "applied" || event != focus.get()) { if(deleteGestureWriting)deleteGestureActive=false; render(raw, emptyList(), "输入目标已变化，请重新聚焦"); return }
         val snapshot = receipt?.snapshot ?: run { if(deleteGestureWriting)deleteGestureActive=false; return }
@@ -642,10 +685,11 @@ class ImeLiveSession(
         check(request < Long.MAX_VALUE)
         val frame = JSONObject().put("version", 1).put("request", (++request).toString()).put("command", command)
         val response = JSONObject(call(if (revoked) "dispatch_revoked" else "dispatch", frame.toString()).getString("response"))
-        for (event in events(response)) {
+        val responseEvents = events(response)
+        if (responseEvents.any { it.optString("event") == "state" && it.optString("phase") == "outcome_unknown" }) quarantine()
+        for (event in responseEvents) {
             if (event.optString("event") == "state") {
                 scope = event.getJSONObject("scope")
-                if (event.optString("phase") == "outcome_unknown") blocked = true
                 val snapshot = event.optJSONObject("snapshot")
                 if (snapshot != null) {
                     revision = snapshot.getString("revision"); raw = snapshot.getJSONObject("raw").getString("text")
@@ -674,7 +718,7 @@ class ImeLiveSession(
         if (!budget.tryAcquire()) { render(raw,lastRows,"输入队列繁忙，本次事件未接收，请稍后重试"); return }
         pending.incrementAndGet()
         try { worker.execute {
-            try { if (!closed.get()) action() }
+            try { if (!closed.get() && !blocked) action() }
             catch (_: Throwable) { render(raw, emptyList(), if (blocked) "结果未知，请重新聚焦" else "实验输入暂不可用，请关闭实验模式或重新聚焦") }
             finally { pending.decrementAndGet(); budget.release() }
         } } catch (_: java.util.concurrent.RejectedExecutionException) { pending.decrementAndGet(); budget.release() }

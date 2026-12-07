@@ -16,6 +16,7 @@ cd "$ROOT"
 node --test scripts/ime-speech-wiring-contract.test.mjs scripts/ime-twenty-wiring-contract.test.mjs scripts/ime-system-data-wiring-contract.test.mjs
 TSC_ENTRY=$(readlink -f "$(command -v "$TSC")")
 python3 scripts/tests/test-mobile-rime-source-integrity.py
+python3 scripts/tests/test-mobile-rime-stage-cache.py
 node openless-all/harmony/scripts/test-ime-native-port.cjs "$(dirname "$(dirname "$TSC_ENTRY")")/lib/typescript.js"
 node openless-all/harmony/scripts/test-ime-system-data.cjs "$(dirname "$(dirname "$TSC_ENTRY")")/lib/typescript.js"
 node openless-all/harmony/scripts/test-ime-privacy-bypasses.cjs "$(dirname "$(dirname "$TSC_ENTRY")")/lib/typescript.js"

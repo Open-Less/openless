@@ -114,19 +114,25 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
     private var liveImePort: AndroidImeLivePort? = null
     private var liveImeDecoder: ImeLiveRimeDecoder? = null
     private var liveImeSerial = 0L
-    private var liveQuarantined = false
+    private val liveWriterOwner = ImeWriterOwner()
+    @Volatile private var liveQuarantined = false
+        get() = field || liveWriterOwner.blocked
+        set(value) { field = value; if (value) liveWriterOwner.quarantine() else liveWriterOwner.newEditor() }
 
     private fun stopLiveIme() {
+        // Establish closing synchronously, before detaching the old renderer. Completion
+        // drains off the UI thread; all writer admission stays barred meanwhile.
+        liveIme?.let { liveWriterOwner.retire(it) }
         typingPanel?.clearExperiment()
-        liveQuarantined = liveQuarantined || liveIme?.blocked == true
-        liveIme?.close(); liveIme = null; liveImePort = null; liveSuggestion=null
+        liveIme = null; liveImePort = null; liveSuggestion=null
         typingPanel?.setClipboardSuggestion(null,{},{})
         typingPanel?.setLiveSuggestionChips(emptyList())
         typingPanel?.submitCandidates(emptyList(),null,null)
         liveImeDecoder?.close(); liveImeDecoder = null
     }
     private fun liveHandoff(preservePresentation:Boolean=false): Boolean {
-        val active = liveIme ?: return !liveQuarantined
+        if (liveQuarantined) return false
+        val active = liveIme ?: return true
         if (!active.handoffIdle()) { updateStatus("请先确认事务草稿或检查目标文本"); return false }
         liveIme = null; liveImePort = null; typingPanel?.clearExperiment(preservePresentation&&getSharedPreferences("openless_ime_ui",MODE_PRIVATE).getBoolean("ime_speech_draft",false)); liveImeDecoder?.close(); liveImeDecoder = null;liveSuggestion=null
         typingPanel?.setLiveSuggestionChips(emptyList());typingPanel?.setClipboardSuggestion(null,{},{})
@@ -159,7 +165,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 if(!contactsLease.valid()){liveQuarantined=true;stopLiveIme();updateStatus("联系人来源或授权已变更，请重新聚焦");return@post}
                 typingPanel?.setStudioOwner(model)
                 typingPanel?.setDraftCursor(model.draftCursor)
-                liveQuarantined = liveQuarantined || model.blocked
+                if (model.blocked) liveQuarantined = true
                 liveSuggestion=rows.firstOrNull { it.id.startsWith("suggestion:") }
                 typingPanel?.setExperimentalHistory(rows.filter{it.id.startsWith("clip")}.map{row->ImeTypingPanel.Candidate(row.text,{model.clipboardAction(row)})})
                 typingPanel?.setExperimentalT9(model.t9Enabled,rows.filter{it.id.startsWith("t9:")}.map{row->ImeTypingPanel.Candidate(row.text,{model.selectT9(row)})})
@@ -175,6 +181,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             learning = prefs.getBoolean("ime_actor_learning", false) && personalizedLearningAllowed() && ImeContactNames.names(this).isEmpty(),
             calibration = prefs.getBoolean("ime_actor_calibration", false), english = latinInputMode == LatinInputMode.ENGLISH,
             proConfig = prefs.getString("ime_actor_pro", "{}")?:"{}",
+            writerOwner = liveWriterOwner,
             studio = {state->android.os.Handler(Looper.getMainLooper()).post{if(liveIme===model){typingPanel?.setStudioOwner(model);typingPanel?.renderStudio(state)}}},
             cloudTranslate = {handle,frame->OpenLessNative.nativeInvoke("ime_translate",org.json.JSONObject().put("handle",handle).put("frame",frame).toString())},
             cloudAi = {handle,frame->OpenLessNative.nativeInvoke("ime_ai",org.json.JSONObject().put("handle",handle).put("frame",frame).toString())},

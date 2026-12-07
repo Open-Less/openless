@@ -276,11 +276,56 @@ class ImeLiveSessionTest {
         assumeTrue(!library.isNullOrEmpty())
         System.load(requireNotNull(library))
     }
+    @Test fun receiptFaultsQuarantineOwnerBeforeStateAckOrRender() {
+        for (unknown in listOf(true, false)) for (fault in listOf("state", "ack_throw", "ack_reject", "ack_empty")) {
+            val owner = ImeWriterOwner()
+            val h = Harness(FakeEditor().apply { this.unknown = unknown }, owner=owner, fault=fault)
+            try {
+                h.model.insertLiteral("once")
+                h.await { h.model.blocked }
+                assertTrue(owner.blocked)
+                h.model.insertLiteral("twice"); h.model.backspace()
+                assertEquals(1, h.editor.writes)
+                assertFalse(h.model.handoffIdle())
+            } finally { h.model.close().get(5, TimeUnit.SECONDS) }
+        }
+    }
+    @Test fun closingAndLateUnknownBarEveryWriterUntilExplicitNewEditor() {
+        val owner = ImeWriterOwner()
+        val editor = FakeEditor().apply { unknown=true; receiptGate=CompletableFuture() }
+        val h = Harness(editor, owner=owner)
+        h.model.insertLiteral("once")
+        assertTrue(editor.receiptReady.poll(3,TimeUnit.SECONDS) == true)
+        val retired = owner.retire(h.model)
+        // The common owner admission gate covers actor, legacy, and voice, even
+        // after the old renderer is detached. A new attachment cannot clear closing.
+        repeat(3) { assertTrue(owner.blocked) }
+        owner.newEditor(); assertTrue(owner.blocked)
+        editor.receiptGate!!.complete(Unit)
+        retired.get(5,TimeUnit.SECONDS)
+        assertTrue(h.model.blocked); assertTrue(owner.blocked)
+        owner.newEditor(); assertFalse(owner.blocked)
+    }
+    @Test fun timedOutReceiptKeepsOwnerBarredAfterNativeDrainUntilLateCompletion() {
+        val owner = ImeWriterOwner()
+        val editor = FakeEditor().apply { unknown=true; receiptGate=CompletableFuture() }
+        val h = Harness(editor, owner=owner)
+        h.model.insertLiteral("once")
+        assertTrue(editor.receiptReady.poll(3,TimeUnit.SECONDS) == true)
+        h.await { h.model.blocked } // receipt timeout is never treated as cancellation
+        owner.retire(h.model).get(5,TimeUnit.SECONDS)
+        owner.newEditor(); assertTrue(owner.blocked) // outstanding execution survives destroy
+        editor.receiptGate!!.complete(Unit)
+        assertTrue(owner.blocked); assertTrue(h.model.blocked)
+        owner.newEditor(); assertFalse(owner.blocked)
+    }
     private class FakeEditor : ImeLivePort {
         var text = ""; var caret = 0; var selectionEnd: Int? = null; var version = 1L; var editor = "10"
         var writes = 0; var deletes = 0; var unknown = false
         var gate: CompletableFuture<Unit>? = null
+        var receiptGate: CompletableFuture<Unit>? = null
         val entered = LinkedBlockingQueue<Boolean>()
+        val receiptReady = LinkedBlockingQueue<Boolean>()
         private fun snapshot(): ImeLiveSnapshot = ImeLiveSnapshot(JSONObject()
             .put("editor",editor).put("document_revision",version.toString()).put("selection",JSONObject().put("start",caret).put("end",selectionEnd ?: caret))
             .put("field","normal").put("verified",true).put("composing_region",false).put("document",text),text.substring(0,text.offsetByCodePoints(0,caret)),text.substring(text.offsetByCodePoints(0,selectionEnd ?: caret)))
@@ -299,11 +344,11 @@ class ImeLiveSessionTest {
                     selectionEnd=grant.optJSONObject("selection_after")?.getInt("end")?.takeIf{it!=caret};version++;writes++
                     ImeLiveReceipt(if(unknown)"outcome_unknown" else "applied",snapshot(),replaced)
                 }
-            }
+            }.thenCompose { receipt -> receiptReady.offer(true); (receiptGate ?: CompletableFuture.completedFuture(Unit)).thenApply { receipt } }
         }
         override fun legacyBackspace():CompletableFuture<Unit>{deletes++;return CompletableFuture.completedFuture(Unit)}
     }
-    private class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}",cloud:((String,String)->String)?=null, calibration:Boolean=false,ai:((String,String)->String)?=null,history:()->org.json.JSONArray={org.json.JSONArray()},personalization:Boolean=true) {
+    private class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}",cloud:((String,String)->String)?=null, calibration:Boolean=false,ai:((String,String)->String)?=null,history:()->org.json.JSONArray={org.json.JSONArray()},personalization:Boolean=true, owner:ImeWriterOwner=ImeWriterOwner(), fault:String="") {
         val studioViews=LinkedBlockingQueue<ImeStudioState>()
         fun awaitStudio(predicate:(ImeStudioState)->Boolean):ImeStudioState{val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<until){val state=studioViews.poll(100,TimeUnit.MILLISECONDS)?:continue;if(predicate(state))return state};error("studio timeout")}
         val views=LinkedBlockingQueue<Pair<String,List<ImeLiveRow>>>()
@@ -311,6 +356,15 @@ class ImeLiveSessionTest {
         val calibrated=java.util.Collections.synchronizedList(mutableListOf<String>())
         val spatialSamples=java.util.Collections.synchronizedList(mutableListOf<String>())
         val model=ImeLiveSession({op,handle,payload ->
+            if (editor.writes > 0) {
+                if (fault=="state" && op=="state") { if(editor.unknown)assertTrue(owner.blocked); error("injected state failure") }
+                if (op in listOf("dispatch","dispatch_revoked") && JSONObject(payload).getJSONObject("command").optString("command")=="ack_host_write") {
+                    if(editor.unknown)assertTrue(owner.blocked)
+                    if(fault=="ack_throw")error("injected ack failure")
+                    if(fault=="ack_empty")return@ImeLiveSession "{\"ok\":true,\"response\":\"{\\\"events\\\":[]}\"}"
+                    if(fault=="ack_reject")return@ImeLiveSession JSONObject().put("ok",true).put("response",JSONObject().put("events",org.json.JSONArray().put(JSONObject().put("event","rejected"))).toString()).toString()
+                }
+            }
             if(op=="dispatch") {
                 val body=JSONObject(payload).getJSONObject("command")
                 if(body.optString("command")=="native_glide_decode") assertFalse(body.has("dictionary"))
@@ -323,7 +377,7 @@ class ImeLiveSessionTest {
             // Deterministic native predictor fixture, NOT a production dictionary.
             override fun predict(before:String)=CompletableFuture.completedFuture(when(before){"你好"->listOf("世界");"hello "->listOf("world");else->emptyList()})
             override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);return CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="hanyu")listOf("汉语")else if(raw=="ning")listOf("宁")else if(raw=="wqiy")listOf("你")else if(raw=="zhang")listOf("张","张三")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
-        },{raw,rows,_->views.offer(Pair(raw,rows))},{},learning=personalization,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history)
+        },{raw,rows,_->views.offer(Pair(raw,rows))},{},learning=personalization,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history,writerOwner=owner)
         private val lexicon = java.nio.file.Files.createTempDirectory("ime-live-lexicon").toFile().apply {
             resolve("zh.tsv").writeText("nihao\t你好\t100\nzhongguo\t中国\t90\njisuanji\t计算机\t80\nshurufa\t输入法\t70\ngongzuo\t工作\t60\n")
             resolve("en.tsv").writeText("hello\t100\ncomputer\t90\nkeyboard\t80\ntomorrow\t70\nmeeting\t60\n")

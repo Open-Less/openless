@@ -219,6 +219,43 @@ def build_prediction_data(src, boost, rime_build, data):
     shutil.copy2(predict / 'LICENSE', data / 'librime-predict-LICENSE')
 
 
+def stage_cache_inventory(cache):
+    """Hash every artifact; reject links and non-file entries rather than follow them."""
+    inventory = {}
+    for path in sorted(cache.rglob('*')):
+        relative = path.relative_to(cache).as_posix()
+        if path.is_symlink():
+            raise ValueError('symlink in stage cache: ' + relative)
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            raise ValueError('non-file in stage cache: ' + relative)
+        if relative == 'artifact-sha256.json':
+            continue
+        digest = hashlib.sha256()
+        with path.open('rb') as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                digest.update(chunk)
+        inventory[relative] = digest.hexdigest()
+    return inventory
+
+
+def write_stage_cache_inventory(cache):
+    (cache / 'artifact-sha256.json').write_text(
+        json.dumps(stage_cache_inventory(cache), sort_keys=True), encoding='utf-8')
+
+
+def valid_stage_cache(cache):
+    try:
+        manifest = cache / 'artifact-sha256.json'
+        if manifest.is_symlink():
+            return False
+        expected = json.loads(manifest.read_text(encoding='utf-8'))
+        return bool(expected) and expected == stage_cache_inventory(cache)
+    except (OSError, ValueError):
+        return False
+
+
 def stage_android_rime(opts, root, library, data):
     destination = APP / 'src-tauri/gen/android/app/src/main'
     if not destination.exists():
@@ -284,7 +321,8 @@ def main():
                           'wubi86.dict.yaml', 'wubi98.dict.yaml', 'wubi-GPL-3.0.txt',
                           'wubi-LGPL-3.0.txt', 'zh.tsv', 'en.tsv')
             marker = stage_cache / 'upstream-cache-key'
-            if (marker.is_file() and marker.read_text() == cache_key
+            if (valid_stage_cache(stage_cache)
+                    and marker.is_file() and marker.read_text() == cache_key
                     and library.is_file() and (data / 'manifest.json').is_file()
                     and all((data / name).is_file() for name in wubi_files)):
                 print('Reusing cached Android Rime JNI and data: ' + opts.abi, flush=True)
@@ -517,12 +555,13 @@ def main():
         library = bridge / 'libopenless_rime.so'
         stage_android_rime(opts, root, library, data)
         if stage_cache:
+            if stage_cache.exists():
+                shutil.rmtree(stage_cache)
             stage_cache.mkdir(parents=True, exist_ok=True)
-            if (stage_cache / 'data').exists():
-                shutil.rmtree(stage_cache / 'data')
             shutil.copytree(data, stage_cache / 'data')
             shutil.copy2(library, stage_cache)
             (stage_cache / 'upstream-cache-key').write_text(cache_key)
+            write_stage_cache_inventory(stage_cache)
 
 if __name__ == '__main__':
     main()
