@@ -3,6 +3,7 @@ import { SettingsActionSheet, SettingsSheetHeader } from '../components/settings
 import { SettingsChoiceRow, SettingsNavRow } from '../components/settings/SettingsControls';
 import { SettingsSection } from '../components/settings/SettingsSection';
 import { SettingsEntryRow } from '../components/settings/SettingsEntryRow';
+import { AccountHero, AccountSettingRow, SettingsAccountEntry } from '../components/settings/AccountPresentation';
 import {
   SettingsActionRow,
   SettingsDangerRow,
@@ -18,6 +19,7 @@ import {
   EmptyHint,
   ErrorNote,
   Group,
+  IconButton,
   PageScaffold,
   PrimaryButton,
   RowItem,
@@ -150,6 +152,8 @@ export struct SettingsPage {
   @State private loginBusy: boolean = false;
   @State private loginCode: string = '';
   @State private loginState: string = '';
+  @State private loginVerificationUri: string = '';
+  @State private loginRemainingSecs: number = 0;
   @State private capabilities: PlatformCapabilities = { platform: 'harmony' };
   @State private contract: string = '';
   @State private historyCount: number = 0;
@@ -157,6 +161,9 @@ export struct SettingsPage {
   @State private busy: boolean = false;
   /** Root search and scroll survive L1/L2 push/pop; category filtering remains scoped. */
   @State private query: string = '';
+  @State private settingsSearchOpen: boolean = false;
+  @StorageLink('settingsRefreshRequest') @Watch('onAccountRefreshRequest') settingsRefreshRequest: number = 0;
+  @StorageLink('settingsAccountBusy') settingsAccountBusy: boolean = false;
   @State private detailQuery: string = '';
   private rootScroller: Scroller = new Scroller();
   private detailScroller: Scroller = new Scroller();
@@ -197,6 +204,25 @@ export struct SettingsPage {
     this.micGeneration++;
     this.cancelLogin();
     this.stopMicTest();
+  }
+
+  private onAccountRefreshRequest(): void {
+    if (this.route === 'settings-account') this.refreshAccount();
+  }
+
+  private async refreshAccount(): Promise<void> {
+    if (this.settingsAccountBusy || this.syncing || this.loginBusy) return;
+    this.settingsAccountBusy = true;
+    try {
+      await this.loadSyncStatus();
+    } finally {
+      this.settingsAccountBusy = false;
+    }
+  }
+
+  private toggleSettingsSearch(): void {
+    this.settingsSearchOpen = !this.settingsSearchOpen;
+    if (!this.settingsSearchOpen) this.query = '';
   }
 
   private onSettingsOverlay(): void {
@@ -634,6 +660,8 @@ export struct SettingsPage {
     this.loginBusy = false;
     this.loginCode = '';
     this.loginState = '';
+    this.loginVerificationUri = '';
+    this.loginRemainingSecs = 0;
     if (flowId.length > 0) Api.githubDeviceFlowCancel(flowId).catch(() => {});
   }
 
@@ -650,18 +678,22 @@ export struct SettingsPage {
       }
       this.loginFlowId = flow.flowId;
       this.loginCode = flow.userCode;
+      this.loginVerificationUri = flow.verificationUri;
+      const expiresSecs: number = flow.expiresInSecs ?? flow.expiresIn ?? 900;
+      const expiresAt: number = Date.now() + Math.max(1, expiresSecs) * 1000;
+      this.loginRemainingSecs = Math.max(1, expiresSecs);
       this.loginState = '等待浏览器确认授权…';
       try { await Api.copyText(flow.userCode); } catch (error) { notify('请手动复制配对码'); }
       if (!this.viewActive || generation !== this.loginGeneration) return;
       await Api.openExternalUrl(flow.verificationUri);
       if (!this.viewActive || generation !== this.loginGeneration) return;
-      const expiresSecs: number = flow.expiresInSecs ?? flow.expiresIn ?? 900;
       const intervalSecs: number = flow.intervalSecs ?? flow.interval ?? 5;
-      const expiresAt: number = Date.now() + Math.max(1, expiresSecs) * 1000;
       let intervalMs: number = Math.max(2, intervalSecs) * 1000;
       while (Date.now() < expiresAt) {
+        this.loginRemainingSecs = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
         await this.waitLogin(Math.min(intervalMs, Math.max(1, expiresAt - Date.now())));
         if (!this.viewActive || generation !== this.loginGeneration) return;
+        this.loginRemainingSecs = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
         if (Date.now() >= expiresAt) break;
         const poll = await Api.githubDeviceFlowPoll(flow.flowId);
         if (!this.viewActive || generation !== this.loginGeneration) return;
@@ -721,6 +753,15 @@ export struct SettingsPage {
       }
     } finally {
       this.loginBusy = false;
+    }
+  }
+
+  private async openLoginPage(): Promise<void> {
+    if (this.loginVerificationUri.length === 0) return;
+    try {
+      await Api.openExternalUrl(this.loginVerificationUri);
+    } catch (error) {
+      notify('无法打开 GitHub 授权网页');
     }
   }
 
@@ -979,12 +1020,14 @@ export struct SettingsPage {
   build() {
     PageScaffold({
       title: this.pageTitle(),
-      actionLabel: '重新读取', actionSymbol: 'refresh',
-      onAction: () => { if (!this.busy && !this.syncing && !this.loginBusy) this.reload(); },
+      showHeader: false,
       scrollable: false,
       gap: Space.sm
     }) {
       Column({ space: Space.sm }) {
+        if (this.isRoot()) {
+          this.rootToolbar()
+        }
         if (this.error.length > 0) {
           ErrorNote({
             message: this.error,
@@ -1002,7 +1045,6 @@ export struct SettingsPage {
             // Visibility keeps L1 mounted: popping L2 restores its query and
             // scroll without reconstruction. Reflow never changes the route.
             Column({ space: Space.sm }) {
-              this.searchBar()
               this.rootBody()
             }
             .width('100%').layoutWeight(1)
@@ -1026,11 +1068,30 @@ export struct SettingsPage {
     }
   }
 
+  /** HTML renderNav2SettingsRootBody: one trailing search button; input replaces the top toolbar. */
+  @Builder
+  rootToolbar() {
+    Row({ space: Space.sm }) {
+      if (this.settingsSearchOpen) {
+        Column() { this.searchBar() }.layoutWeight(1)
+        IconButton({ symbol: 'close', onTap: () => this.toggleSettingsSearch() })
+          .accessibilityText('关闭搜索').id('settings-search-close')
+      } else {
+        Blank().width(44)
+        Text('设置').fontSize(Type.navTitle).fontWeight(600).fontColor(Palette.text1())
+          .textAlign(TextAlign.Center).layoutWeight(1)
+        IconButton({ symbol: 'search', onTap: () => this.toggleSettingsSearch() })
+          .accessibilityText('搜索设置').id('settings-search-open')
+      }
+    }.width('100%').height(44).alignItems(VerticalAlign.Center)
+      .id('settings-root-toolbar')
+  }
+
   /** L1 search filters stable entry points without starting services or writing preferences. */
   @Builder
   searchBar() {
     PinnedSearchBar({
-      placeholder: '搜索设置',
+      placeholder: '搜索设置项…',
       value: this.query,
       inset: false,
       onInput: (value: string) => {
@@ -1043,16 +1104,23 @@ export struct SettingsPage {
   @Builder
   rootBody() {
     Scroll(this.rootScroller) {
-      Column({ space: 24 }) {
-        ForEach(['账户', '输入与语音', '通用', '帮助与关于'], (section: string) => {
+      Column({ space: 14 }) {
+        if (!this.settingsSearchOpen) {
+          Text('设置').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold).fontColor(Palette.text1()).width('100%')
+        }
+        if (this.sectionEntries('账户').length > 0) {
+          SettingsAccountEntry({ loggedIn: this.syncLoggedIn, name: this.profileTitle(),
+            syncLabel: '未开启', onTap: () => Nav.go('settings-account') })
+            .id('settings-entry-settings-account')
+        }
+        ForEach(['输入与语音', '通用', '帮助与关于'], (section: string) => {
           if (this.sectionEntries(section).length > 0) {
             SettingsSection({ title: section === '账户' ? '' : section, radius: section === '账户' ? 24 : 16 }) {
               ForEach(this.sectionEntries(section), (entry: SettingsDestination, index: number) => {
                 SettingsEntryRow({
                   symbol: entry.symbol, color: entry.color, icon: this.entryIcon(entry.id),
-                  title: entry.id === 'settings-account' && this.syncLoggedIn ? this.profileTitle() : entry.title,
-                  subtitle: entry.id === 'settings-account' ? this.profileStatus() : '',
-                  value: this.entryValue(entry.id), featured: entry.id === 'settings-account',
+                  title: entry.title,
+                  value: this.entryValue(entry.id),
                   showDivider: index < this.sectionEntries(section).length - 1,
                   onTap: () => Nav.go(entry.id)
                 })
@@ -1121,7 +1189,9 @@ export struct SettingsPage {
   @Builder
   emptySearch() {
     Group() {
-      EmptyHint({ symbol: 'search', title: '没有匹配的设置', hint: '换个关键词，或清除搜索后重试' })
+      EmptyHint({ symbol: 'search', title: '未找到「' + this.query.trim() + '」相关设置',
+        hint: '试试搜索「历史」「语音」「震动」或「同步」。' })
+      TextButton({ label: '清空搜索', onTap: () => { this.query = ''; } })
     }
   }
 
@@ -1172,94 +1242,74 @@ export struct SettingsPage {
     }
   }
 
-  /** iOS account section: the `AccountProfileHeader` row, then the cloud actions. */
+  /** HTML renderAccountScreen: hero → GitHub → conditional E2EE → separate danger group. */
   @Builder
   accountGroup() {
-    SettingsSection({ title: '账户与云同步', footer: this.syncFooter(), radius: 24 }) {
-      SettingsProfileRow({
-        title: this.profileTitle(),
-        status: this.profileStatus(),
-        showDivider: true,
-        onTap: () => {
-          if (!this.syncLoggedIn && !this.loginBusy) {
-            this.startLogin();
-          }
-        }
-      })
-
-      if (this.loginCode.length > 0) {
-        RowItem({
-          symbol: 'copy',
-          title: '登录代码 · ' + this.loginCode,
-          subtitle: '在浏览器中输入该代码完成授权，点按可再次复制',
-          value: '复制',
-          valueAccent: true,
-          showDivider: true,
-          onTap: () => {
-            this.copyLoginCode();
-          }
-        })
-      }
-
-      if (!this.syncLoggedIn) {
-        SettingsActionRow({
-          label: this.loginBusy ? '取消登录' : '使用 GitHub 登录',
-          tone: this.loginBusy ? 'quiet' : 'accent',
-          usable: !this.syncing,
-          showDivider: true,
-          onTap: () => {
-            if (this.loginBusy) this.cancelLogin();
-            else this.startLogin();
-          }
-        })
-      }
-
-      RowItem({
-        title: '网络',
-        value: this.network,
-        showDivider: true
-      })
-      RowItem({
-        title: '上次同步',
-        value: this.lastSyncValue(),
-        subtitle: this.syncNote,
-        showDivider: this.syncLoggedIn
-      })
-
+    AccountHero({ loggedIn: this.syncLoggedIn, name: this.profileTitle() })
+    SettingsSection({ title: 'GitHub', footer: this.syncNote }) {
       if (this.syncLoggedIn) {
-        SettingsActionRow({
-          label: this.syncing ? '处理中…' : '上传本机偏好',
-          usable: this.syncStatusReady && !this.syncing && !this.loginBusy,
-          showDivider: true,
-          onTap: () => {
-            this.syncUpload();
-          }
-        })
-        SettingsActionRow({
-          label: '从云端恢复',
-          usable: !this.syncing && !this.loginBusy && this.syncHasSnapshot,
-          showDivider: true,
-          onTap: () => {
-            this.restoreOpen = true;
-          }
-        })
-        SettingsDangerRow({
-          label: '删除云端快照',
-          usable: !this.syncing && !this.loginBusy && this.syncHasSnapshot,
-          showDivider: true,
-          onTap: () => {
+        AccountSettingRow({ title: '已登录 · ' + this.profileTitle(), value: '已验证',
+          icon: $r('app.media.account_verified'), showDivider: false })
+      } else {
+        AccountSettingRow({ title: '未登录', icon: $r('app.media.account_user') })
+        AccountSettingRow({ title: '使用 GitHub 登录', accent: true, interactive: !this.loginBusy && !this.syncing,
+          showDivider: this.loginCode.length > 0, onTap: () => this.startLogin() })
+        if (this.loginCode.length > 0) {
+          this.accountAuthorization()
+        }
+      }
+    }
+    if (this.syncLoggedIn) {
+      // The current Harmony bridge exposes snapshots, not E2EE. Preserve the
+      // prototype's OFF-state order, but never present working encryption controls.
+      SettingsSection({ title: '端到端加密云同步 (E2EE)', footer: '当前鸿蒙版本暂未接入端到端加密云同步。' }) {
+        AccountSettingRow({ title: '加密云同步', value: '未开启', icon: $r('app.media.account_cloud') })
+        SettingSwitch({ label: '自动加密同步', checked: false }).enabled(false)
+        AccountSettingRow({ title: '设置同步密码并开启', accent: true, chevron: true,
+          icon: $r('app.media.account_key') }).enabled(false)
+        AccountSettingRow({ title: '同步服务器', icon: $r('app.media.account_server'),
+          chevron: true, showDivider: false }).enabled(false)
+      }
+      SettingsSection() {
+        SettingsDangerRow({ label: '退出账户', usable: !this.syncing && !this.loginBusy,
+          showDivider: false, onTap: () => { this.logoutOpen = true; } })
+      }
+    }
+  }
+
+  @Builder
+  accountAuthorization() {
+    Column({ space: 8 }) {
+      Row() {
+        Text(this.loginCode).fontSize(Type.section).fontWeight(700).fontFamily('monospace')
+          .letterSpacing(1.2).fontColor(Palette.text1()).layoutWeight(1)
+        IconButton({ symbol: 'copy', onTap: () => this.copyLoginCode() }).accessibilityText('复制授权码')
+      }.width('100%')
+      Text('请在 GitHub 输入此代码 · ' + this.loginRemainingSecs.toString() + ' 秒后过期')
+        .fontSize(Type.caption2).fontColor(Palette.text2()).width('100%')
+      Row() {
+        TextButton({ label: '打开 GitHub 授权网页', onTap: () => this.openLoginPage() })
+        Blank()
+        TextButton({ label: '取消登录', tone: 'quiet', onTap: () => this.cancelLogin() })
+      }.width('100%')
+    }.width('100%').padding({ left: 16, right: 16, top: 14, bottom: 14 }).backgroundColor(Palette.cardAlt())
+  }
+
+  /** Legacy snapshot controls are not E2EE; keep them out of the prototype account stack. */
+  @Builder
+  legacySnapshotGroup() {
+    if (this.syncLoggedIn) {
+      SettingsSection({ title: '兼容云端快照', footer: this.syncFooter() }) {
+        RowItem({ title: '上次同步', value: this.lastSyncValue(), subtitle: this.syncNote })
+        SettingsActionRow({ label: this.syncing ? '处理中…' : '上传本机偏好',
+          usable: this.syncStatusReady && !this.syncing && !this.loginBusy, onTap: () => this.syncUpload() })
+        SettingsActionRow({ label: '从云端恢复', usable: this.syncStatusReady && !this.syncing && !this.loginBusy && this.syncHasSnapshot,
+          onTap: () => { this.restoreOpen = true; } })
+        SettingsDangerRow({ label: '删除云端快照', usable: this.syncStatusReady && !this.syncing && !this.loginBusy && this.syncHasSnapshot,
+          showDivider: false, onTap: () => {
             this.syncDeleteRevision = this.syncRevision;
             this.syncDeleteOpen = true;
-          }
-        })
-        SettingsDangerRow({
-          label: '退出 GitHub 账户',
-          usable: !this.syncing && !this.loginBusy,
-          showDivider: false,
-          onTap: () => {
-            this.logoutOpen = true;
-          }
-        })
+          } })
       }
     }
   }
@@ -1543,6 +1593,7 @@ export struct SettingsPage {
 
   @Builder
   diagnosticsGroup() {
+    this.legacySnapshotGroup()
     SettingsSection({ title: '诊断与平台信息', footer: '诊断日志只写入本机，不会自动上传。' }) {
       RowItem({
         symbol: 'list',

@@ -731,27 +731,24 @@ export struct SettingSwitch {
 @Component
 export struct PageBackBar {
   @Prop label: string;
-  onTap: () => void = () => {
-  };
+  @Prop circular: boolean = false;
+  onTap: () => void = () => {};
 
   build() {
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: Space.xxs }) {
-        SymbolGlyph(symbolOf('chevron_left'))
-          .fontSize(Size.icon)
-          .fontColor([Palette.accent()])
-        Text(this.label)
-          .fontSize(Type.label)
-          .lineHeight(Leading.label)
-          .fontColor(Palette.accent())
+    if (this.circular) {
+      IconButton({ symbol: 'chevron_left', onTap: () => this.onTap() })
+        .accessibilityText('返回' + this.label)
+    } else {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: Space.xxs }) {
+          SymbolGlyph(symbolOf('chevron_left')).fontSize(Size.icon).fontColor([Palette.accent()])
+          Text(this.label).fontSize(Type.label).lineHeight(Leading.label).fontColor(Palette.accent())
+        }
       }
+      .constraintSize({ minHeight: Size.touch }).padding({ right: Space.sm })
+      .backgroundColor(Color.Transparent).hoverEffect(HoverEffect.Highlight)
+      .accessibilityText('返回' + this.label).onClick(() => this.onTap())
     }
-    .constraintSize({ minHeight: Size.touch })
-    .padding({ right: Space.sm })
-    .backgroundColor(Color.Transparent)
-    .hoverEffect(HoverEffect.Highlight)
-    .accessibilityText('返回' + this.label)
-    .onClick(() => this.onTap())
   }
 }
 
@@ -762,6 +759,8 @@ export struct PageBackBar {
 @Component
 export struct PageScaffold {
   @Prop title: string;
+  /** AppShell can own one inline toolbar without a duplicate title row. */
+  @Prop showHeader: boolean = true;
   @Prop subtitle: string = '';
   /** iOS largeTitle pages (Dictionary, Styles) keep a 34pt left title. */
   @Prop largeTitle: boolean = false;
@@ -781,7 +780,7 @@ export struct PageScaffold {
       // iOS inline navigation bar: 44pt row, centred 17pt semibold title and a
       // 44pt trailing toolbar button. An optional subtitle renders as a
       // caption2 line rather than a second large title.
-      if (this.largeTitle) {
+      if (this.largeTitle && this.showHeader) {
         Row({ space: Space.sm }) {
           Column({ space: Space.xxs }) {
             Text(this.title)
@@ -861,7 +860,7 @@ export struct PageScaffold {
         .width('100%')
       }
       .width('100%')
-      .visibility(this.largeTitle ? Visibility.None : Visibility.Visible)
+      .visibility(this.largeTitle || !this.showHeader ? Visibility.None : Visibility.Visible)
       .constraintSize({ minHeight: this.subtitle.length > 0 && !this.shortWindow ? 60 : Size.touch })
 
       if (this.scrollable) {

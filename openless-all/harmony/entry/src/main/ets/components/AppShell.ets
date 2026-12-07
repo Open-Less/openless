@@ -1,7 +1,7 @@
 import { PcActions } from '../common/PcActions';
 import { PcShortcuts } from '../common/PcShortcuts';
-import { Layout, Palette } from '../common/Theme';
-import { PageBackBar, notify } from './Kit';
+import { Layout, Palette, Size, Type } from '../common/Theme';
+import { IconButton, PageBackBar, notify } from './Kit';
 import { Nav } from './Nav';
 import { ProductDock, ProductRail } from './ProductNavigation';
 import { CredentialsPage } from '../pages/CredentialsPage';
@@ -26,6 +26,8 @@ export struct AppShell {
   @StorageLink('detailId') detailId: string = '';
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @StorageLink('overlayOpen') overlayOpen: boolean = false;
+  @StorageLink('settingsRefreshRequest') settingsRefreshRequest: number = 0;
+  @StorageLink('settingsAccountBusy') settingsAccountBusy: boolean = false;
   @StorageLink('keyboardVisible') keyboardVisible: boolean = false;
   @StorageLink('vocabSelecting') vocabSelecting: boolean = false;
   @StorageLink('appForeground') @Watch('onForegroundChange') appForeground: boolean = true;
@@ -68,9 +70,23 @@ export struct AppShell {
         TabContent() {
           Column() {
             if (Nav.isSecondary(this.route) && this.route !== Nav.MARKET) {
-              Row() {
-                PageBackBar({ label: this.backLabel(), onTap: () => Nav.back() })
+              Stack({ alignContent: Alignment.Center }) {
+                if (Nav.isSettings(this.route)) {
+                  Text(Nav.label(this.route)).fontSize(Type.navTitle).fontWeight(600)
+                    .fontColor(Palette.text1()).maxLines(1)
+                    .constraintSize({ maxWidth: '65%' })
+                }
+                Row() {
+                  PageBackBar({ label: this.backLabel(), circular: true, onTap: () => Nav.back() })
+                  Blank()
+                  if (this.route === 'settings-account') {
+                    IconButton({ symbol: 'refresh', onTap: () => { this.settingsRefreshRequest++; } })
+                      .accessibilityText('刷新账户状态').enabled(!this.settingsAccountBusy)
+                      .id('settings-account-refresh')
+                  }
+                }.width('100%').alignItems(VerticalAlign.Center)
               }
+              .height(Size.touch)
               .width('100%')
               .constraintSize({ maxWidth: this.bodyMax() })
               .enabled(!this.overlayOpen)
