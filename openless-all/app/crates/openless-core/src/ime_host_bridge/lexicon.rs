@@ -52,7 +52,7 @@ impl Lexicon {
         fn read(path: &Path) -> std::io::Result<String> {
             use std::io::Read;
             let mut bytes = Vec::new();
-            std::fs::File::open(path)?
+            crate::fs_ops::open_file(path)?
                 .take(8 * 1024 * 1024 + 1)
                 .read_to_end(&mut bytes)?;
             if bytes.len() > 8 * 1024 * 1024 {
@@ -108,7 +108,7 @@ impl Lexicon {
     pub(super) fn without_assets() -> Self {
         #[cfg(test)]
         {
-            return Self::fixture();
+            Self::fixture()
         }
         #[cfg(not(test))]
         Self::default()
@@ -391,15 +391,15 @@ mod tests {
     #[test]
     fn local_assets_are_owned_and_malformed_data_is_rejected() {
         let dir = std::env::temp_dir().join(format!("ime-assets-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::write(dir.join("zh.tsv"), "ceshi\t测试\t42\n").unwrap();
-        std::fs::write(dir.join("en.tsv"), "test\t42\n").unwrap();
+        crate::fs_ops::create_dir(&dir).unwrap();
+        crate::fs_ops::write(dir.join("zh.tsv"), "ceshi\t测试\t42\n").unwrap();
+        crate::fs_ops::write(dir.join("en.tsv"), "test\t42\n").unwrap();
         let data = Lexicon::load(&dir).unwrap();
         assert_eq!(data.zh[0].text, "测试");
         assert_eq!(data.en[0].key, "test");
-        std::fs::write(dir.join("en.tsv"), "BAD\t0\n").unwrap();
+        crate::fs_ops::write(dir.join("en.tsv"), "BAD\t0\n").unwrap();
         assert!(Lexicon::load(&dir).is_err());
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
         assert_eq!(data.en[0].frequency, 42); // No borrowed source, runtime I/O or global mutation.
     }
     #[test]

@@ -743,7 +743,7 @@ mod tests {
         assert_eq!(asr.pcm().len(), 32000);
         call_json("speech_destroy", h, json!({}));
         drop(backend);
-        let _ = std::fs::remove_dir_all(root);
+        let _ = crate::fs_ops::remove_dir_all(root);
     }
     #[tokio::test]
     async fn actual_backend_deltas_are_session_scoped_and_offset_rewrites_are_local() {
@@ -819,7 +819,7 @@ mod tests {
         );
         call_json("speech_destroy", h, json!({}));
         drop(backend);
-        let _ = std::fs::remove_dir_all(root);
+        let _ = crate::fs_ops::remove_dir_all(root);
     }
     #[test]
     fn timeout_and_reordered_frames_do_not_replace_or_retry() {

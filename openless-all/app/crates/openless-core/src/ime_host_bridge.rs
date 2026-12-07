@@ -1013,7 +1013,8 @@ impl Controller {
         self.expire(host);
         self.composition.clear();
         // Event payload cannot be trusted: revoke local authorization, preserving write barriers.
-        let _ = self.transaction.refresh(1..0, "", "", "");
+        // Deliberately invalid bounds make refresh revoke without authorizing a new context.
+        let _ = self.transaction.refresh(std::ops::Range { start: 1, end: 0 }, "", "", "");
     }
     fn apply(
         &mut self,
@@ -1192,7 +1193,7 @@ impl Controller {
                 self.expire(host);
                 self.composition.clear();
                 if let Err(error) = self.transaction.cancel() {
-                    let _ = self.transaction.refresh(1..0, "", "", "");
+                    let _ = self.transaction.refresh(std::ops::Range { start: 1, end: 0 }, "", "", "");
                     return Err(error.into());
                 }
             }

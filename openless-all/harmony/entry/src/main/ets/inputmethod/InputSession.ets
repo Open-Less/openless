@@ -482,7 +482,7 @@ class InputSession {
   }
 
   observeSelection(begin: number, end: number): void {
-    if (!this.client) return;
+    if (!this.client || imeStorage.get<boolean>('password')) return;
     // Position metadata may arrive before attributes; retain it but never read text or admit
     // a live actor until the Normal-field verification below has completed.
     if (this.selectionBegin !== Math.min(begin,end) || this.selectionEnd !== Math.max(begin,end)) this.voice.revokeDraft();

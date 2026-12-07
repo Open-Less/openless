@@ -329,6 +329,8 @@ impl Controller {
         }
         Ok((current, doc))
     }
+    // Keep the verified document snapshot, write intent and host/event sinks explicit.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn daily_write(
         &mut self,
         current: HostState,

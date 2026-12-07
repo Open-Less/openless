@@ -84,6 +84,7 @@ function host(
       return voiceResult;
     }
     async cancel() {}
+    revokeDraft() {}
   }
   const exports = {};
   vm.runInNewContext(compiled, {
@@ -198,7 +199,9 @@ function host(
     client,
   );
   const pump = async () => {
-    for (let i = 0; i < 20; i++) await Promise.resolve();
+    // Preferences are loaded serially before clipboard setup. Allow the full
+    // settings chain to settle without firing unrelated candidate-page timers.
+    for (let i = 0; i < 128; i++) await Promise.resolve();
   };
   const drain = async () => {
     await pump();

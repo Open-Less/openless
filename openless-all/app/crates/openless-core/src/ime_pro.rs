@@ -423,12 +423,12 @@ fn shuangpin(scheme: Scheme, input: &str, all: &[&str]) -> Vec<String> {
     if input.is_empty()
         || input.len() > 64
         || !input.bytes().all(|b| b.is_ascii_lowercase() || b == b';')
-        || input.len() % 2 != 0
+        || !input.len().is_multiple_of(2)
     {
         return vec![];
     }
     let mut paths = vec![String::new()];
-    for pair in input.as_bytes().chunks_exact(2) {
+    for pair in input.as_bytes().as_chunks::<2>().0 {
         let code = std::str::from_utf8(pair).unwrap();
         let options = pair_options(scheme, code, all);
         if options.is_empty() {
@@ -543,7 +543,7 @@ pub(crate) fn plan_prefix(
             vec![]
         }
     } else {
-        shuangpin(c.scheme, input, &all)
+        shuangpin(c.scheme, input, all)
     };
     let mut result: Vec<Query> = exact
         .iter()
@@ -557,7 +557,7 @@ pub(crate) fn plan_prefix(
         return Ok(result);
     }
     for text in exact {
-        let Some(parts) = segment(p, &text, &all) else {
+        let Some(parts) = segment(p, &text, all) else {
             continue;
         };
         for (pos, s) in parts.iter().enumerate() {
@@ -748,7 +748,7 @@ mod tests {
             ] {
                 let code = encode(s, word).unwrap();
                 assert!(
-                    pair_options(s, &code, &syllables()).contains(&word.into()),
+                    pair_options(s, &code, syllables()).contains(&word.into()),
                     "roundtrip {word}"
                 );
             }
@@ -762,7 +762,7 @@ mod tests {
     #[ignore = "requires SHA-verified upstream schemas; run scripts/tests/test-ime-upstreams.py"]
     fn official_double_pinyin_oracle() {
         let source =
-            std::fs::read_to_string(std::env::var("IME_DOUBLE_PINYIN_ORACLE").unwrap()).unwrap();
+            crate::fs_ops::read_to_string(std::env::var("IME_DOUBLE_PINYIN_ORACLE").unwrap()).unwrap();
         let mut checked = 0;
         let mut errors = Vec::new();
         for line in source.lines() {
@@ -865,15 +865,17 @@ mod tests {
     }
     #[test]
     fn phrase_prefix_is_opt_in_bounded_stable_nonpreferred_and_private() {
-        let mut c = Config::default();
-        c.snippets = (0..12)
-            .map(|n| Snippet {
-                trigger: format!("p{n}"),
-                template: format!("你好 {n}"),
-                pinned: n == 11,
-                category: "问候".into(),
-            })
-            .collect();
+        let mut c = Config {
+            snippets: (0..12)
+                .map(|n| Snippet {
+                    trigger: format!("p{n}"),
+                    template: format!("你好 {n}"),
+                    pinned: n == 11,
+                    category: "问候".into(),
+                })
+                .collect(),
+            ..Config::default()
+        };
         let clock = Clock {
             year: 2026,
             month: 1,

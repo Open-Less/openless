@@ -515,7 +515,7 @@ mod tests {
                     ime.refresh(4..8, "", "", "").unwrap();
                 }
                 _ => {
-                    assert!(ime.refresh(9..1, "", "", "").is_err());
+                    assert!(ime.refresh(std::ops::Range { start: 9, end: 1 }, "", "", "").is_err());
                 }
             }
             assert!(matches!(

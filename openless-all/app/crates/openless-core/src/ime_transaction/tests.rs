@@ -1,3 +1,6 @@
+// Reversed ranges below deliberately exercise fail-closed input validation.
+#![allow(clippy::reversed_empty_ranges)]
+
 use super::*;
 
 fn normal() -> PrivacyPolicy {

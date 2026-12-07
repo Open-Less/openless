@@ -22,7 +22,7 @@ pub async fn serve(
         }
     });
     let sink = sink
-        .with(|bytes: Vec<u8>| async { Ok::<_, axum::Error>(Message::Binary(bytes.into())) })
+        .with(|bytes: Vec<u8>| async { Ok::<_, axum::Error>(Message::Binary(bytes)) })
         .sink_map_err(|_| ());
     futures_util::pin_mut!(stream, sink);
     // Dropping the protocol future must still cancel its Core connection. Use a
