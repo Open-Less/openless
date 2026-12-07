@@ -240,6 +240,16 @@ class OpenLessKeyboardSettingsActivity : Activity() {
         }
         content.addView(View(this), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(14)))
         content.addView(sectionLabel(ui("事务输入实验（默认关闭）", "Transactional IME (opt-in)")))
+        content.addView(Button(this).apply {
+            text = ui("手机说话、电脑上屏（原生 LAN 麦克风）", "Phone microphone → paired LAN computer")
+            setOnClickListener {
+                // The legacy Tauri scaffolding intentionally does not ship this
+                // standalone native-host page or its scanner dependency.
+                val remotePage = runCatching { Class.forName("com.openless.app.RemoteMicrophoneActivity") }.getOrNull()
+                if (remotePage != null) startActivity(android.content.Intent(this@OpenLessKeyboardSettingsActivity, remotePage))
+                else Toast.makeText(this@OpenLessKeyboardSettingsActivity, ui("请使用原生 Android 宿主的远程麦克风页面", "Remote microphone requires the native Android host"), Toast.LENGTH_LONG).show()
+            }
+        })
         listOf(
             Triple("ime_actor_enabled", "启用事务候选与智能退格（确认上屏）", "Transactional compose / Undo (confirm to commit)"),
             Triple("ime_speech_draft", "语音实时草稿（原生宿主；仅一次最终润色）", "Streaming speech draft (native host; one final polish)"),

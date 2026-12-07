@@ -1,6 +1,8 @@
 mod credentials;
 mod history;
 pub mod ime_actor;
+#[path = "../../../app/shared/remote_tls/mobile_host.rs"]
+mod remote_microphone;
 mod self_test;
 mod siwc;
 mod voice_configuration;
@@ -923,6 +925,9 @@ pub unsafe extern "C" fn openless_invoke(
         std::panic::catch_unwind(|| {
             let command = text(command)?;
             let args: Value = serde_json::from_str(&text(args)?).map_err(|e| e.to_string())?;
+            if command == "remote_microphone" {
+                return remote_microphone::call(args);
+            }
             if command == "ime_ai" {
                 let request = openless_core::ime_live_host::native_ai_work(
                     required(&args, "handle")?,

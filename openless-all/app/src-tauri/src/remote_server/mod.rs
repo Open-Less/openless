@@ -150,6 +150,8 @@ pub fn access_urls(port: u16) -> Vec<String> {
         .collect()
 }
 
+#[path = "../../../shared/remote_tls/native_ws.rs"]
+mod native_ws;
 mod tls_identity;
 
 struct WsState {
@@ -228,6 +230,7 @@ fn build_router(state: Arc<WsState>) -> Router {
         )
         .route("/cert.mobileconfig", get(mobileconfig_handler))
         .route("/ws", get(ws_upgrade))
+        .route("/native/v1", get(native_upgrade))
         .with_state(state)
 }
 
@@ -326,6 +329,8 @@ pub async fn start(cfg: RemoteServerConfig) -> Result<RemoteServerHandle, String
                                 return;
                             }
                         };
+                        let Ok(binding) = tls.get_ref().1.export_keying_material([0u8; 32], openless_core::remote_native::NATIVE_TLS_EXPORTER, None) else { return; };
+                        let router = router.layer(axum::Extension(native_ws::NativeTlsBinding(binding)));
                         let io = TokioIo::new(tls);
                         let svc = hyper_util::service::TowerToHyperService::new(router);
                         let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
@@ -344,6 +349,25 @@ pub async fn start(cfg: RemoteServerConfig) -> Result<RemoteServerHandle, String
         bound_port,
         ca_fingerprint_sha256,
     })
+}
+
+async fn native_upgrade(
+    State(state): State<Arc<WsState>>,
+    axum::Extension(PeerIp(peer)): axum::Extension<PeerIp>,
+    axum::Extension(binding): axum::Extension<native_ws::NativeTlsBinding>,
+    ws: WebSocketUpgrade,
+) -> impl IntoResponse {
+    ws.max_message_size(65564)
+        .max_frame_size(65564)
+        .on_upgrade(move |socket| {
+            native_ws::serve(
+                socket,
+                state.backend.services().remote_input.clone(),
+                peer.to_string(),
+                binding,
+                state.conn_shutdown_rx.clone(),
+            )
+        })
 }
 
 async fn ws_upgrade(

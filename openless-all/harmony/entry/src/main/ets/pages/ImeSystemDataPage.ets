@@ -34,6 +34,7 @@ struct ImeSystemDataPage {
         this.getUIContext().showAlertDialog({title:'仅本机联系人姓名',message:'读取最小姓名字段，整组替换旧导入。不读取号码/邮箱/照片，不上传云 ASR；可随时整组删除。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'确认授权导入',action:()=>{this.importNames();}}});
       })
       Button('删除联系人来源组 / 取消在途导入').onClick(()=>{this.clear();})
+      Button('手机说话、电脑上屏（原生 LAN 麦克风）').onClick(()=>{this.getUIContext().getRouter().pushUrl({url:'pages/RemoteMicrophonePage'});})
       Button('检查系统短信验证码通道').onClick(()=>{this.status=systemCodeStatus(this.context());})
       Text('系统验证码不可用时不申请系统专属权限、不监听通知、不后台读取剪贴板。联系人组存在时关闭实验会话学习，避免复制到不能整组删除的学习库。').fontSize(14)
       Button('完成').onClick(()=>{this.context().terminateSelf();})

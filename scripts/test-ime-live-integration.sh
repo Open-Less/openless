@@ -17,6 +17,8 @@ node --test scripts/ime-speech-wiring-contract.test.mjs scripts/ime-twenty-wirin
 TSC_ENTRY=$(readlink -f "$(command -v "$TSC")")
 node openless-all/harmony/scripts/test-ime-native-port.cjs "$(dirname "$(dirname "$TSC_ENTRY")")/lib/typescript.js"
 node openless-all/harmony/scripts/test-ime-system-data.cjs "$(dirname "$(dirname "$TSC_ENTRY")")/lib/typescript.js"
+node openless-all/harmony/scripts/test-remote-microphone.cjs "$(dirname "$(dirname "$TSC_ENTRY")")/lib/typescript.js"
+bash scripts/test-remote-microphone-native.sh
 STDLIB=$(find "$KOTLIN_LIB_DIR" -maxdepth 1 -name 'kotlin-stdlib-[0-9]*.jar' -print -quit)
 ANNOTATIONS=$(find "$KOTLIN_LIB_DIR" -maxdepth 1 -name 'annotations-[0-9]*.jar' -print -quit)
 java --enable-native-access=ALL-UNNAMED -cp "$KOTLIN_LIB_DIR/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \

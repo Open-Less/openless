@@ -42,6 +42,7 @@
             android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".OpenLessLocalMigrationActivity"
             android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".RemoteMicrophoneActivity" android:exported="false" />
         <activity android:name=".ImeContactsActivity" android:exported="false" android:launchMode="singleTask" />
         <activity android:name=".ImeSmsConsentActivity" android:exported="false" android:launchMode="singleTask" />
         <activity android:name=".MicrophonePermissionActivity" android:exported="false"

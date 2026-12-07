@@ -1,20 +1,23 @@
 # IME 第二十批：AI / LAN 采音 / 五笔 / 本机资料能力
 
 基线 `d7254c03`，分支 `feat/ime-tx-foundation`，沿用 PR #1544，不创建新 PR。
-只向 `fork` 推送，不向 `origin` 推送。范围仅 Android、鸿蒙及移动端共享 Core。
+只向 `fork` 推送，不向 `origin` 推送。移动端范围仅 Android、鸿蒙及共享 Core；E 批按授权扩展
+Windows/macOS/Linux 的独立原生连接端点，不涉及 iOS。
 
 > **第二十批仍未收官。** A 批（`62308bb2`）交付常用语子项；B 批在此基础上新增
 > 原生 AI 面板和统一历史主动推荐，详见本文末尾。B 批的 LAN 远程采音 **未交付**：
 > 手动 IP + 配对码首次信任的服务端认证缺口不能用跳过 TLS 校验来冒充解决。
 > C 批已实现五笔 86/98；D 批接入 Android 系统短信 User Consent 与双端联系人本地来源组，
-> 鸿蒙短信按普通签名权限边界安全降级。LAN 仍未交付，**不能标记收官**，详见本文末尾。
+> 鸿蒙短信按普通签名权限边界安全降级。E 批补齐 LAN 原生认证、双端前台采音发送与撤销，
+> 验证和使用边界见文末；此前 B/C/D 的“未交付”是历史记录，不代替当前 E 批状态。
+> **未进行 Android/鸿蒙实体设备的权限、扫码、真实麦克风及跨机器上屏验收，不标记整批真机收官。**
 
 ## 交付范围与欠项
 
 | 能力 | 本次状态 |
 | --- | --- |
 | Ask / 轻润色 / 扩写 / 要点整理统一 AI 面板 | **B 批实现**；独立生成授权、结果预览与显式事务写入，见下文 |
-| LAN 手机麦克风：扫码/PIN、设备管理、授权撤销、音频发送 | **未交付**；手动首次认证与范围约束待确认，网页版证书/协议未改动，见 B 批安全说明 |
+| LAN 手机麦克风：扫码/PIN、设备管理、授权撤销、音频发送 | **E 批实现**；独立原生双向认证、扫码 CA 指纹 Pinning、双端前台 PCM 发送/重连/解绑；浏览器证书与 `/ws` 不变，验证边界见文末 |
 | 五笔 86/98 schema、合法资源、切换、编码提示、四码事务 ack | **C 批实现**；双端实验入口、真实 Rime + Core C ABI 与真实 JNI 验证，未作实体设备验收 |
 | 持久剪贴板与 actor 会话剪贴板统一主动推荐 | **B 批实现**；显式默认关闭；统一策略、不复制成第二份持久库，不自动读取系统剪贴板 |
 | 常用语分类、搜索、置顶、正文前缀召回 | **已实现**；验证范围见下表，不代替真机验收 |
@@ -451,3 +454,145 @@ Robolectric `RuntimeEnvironment`；`gradle-final.log` 测试直接访问 protect
 
 **D 批仍没有 LAN 原生远程麦克风交付，三项请求未全部完成。没有 Android/鸿蒙实体设备的
 系统短信、联系人权限焦点往返或 LAN 端到端验收通过结论。**
+
+## 第二十批-E：原生 LAN 远程麦克风
+
+基线 `bcd4d47a`，继续同一分支及 PR #1544，仅推送 `fork`。本批只做 Android/鸿蒙手机到
+电脑的远程采音；不增加 iOS 客户端，不改变旧 IME 主路径、默认关闭的实验开关或桌面
+`remoteInputEnabled` 默认值。不改 `PanelLayout.ets`、`KeyHoldGesture.ets`、
+`SymbolGesture.ets`，不引入 AttributeModifier 动画调用。
+
+### 入口、使用和生命周期
+
+- 电脑开启原有 LAN 远程输入后，每个地址新增独立的“Android / 鸿蒙 · 原生远程麦克风配对”
+  二维码。原浏览器链接、安装证书按钮和网页 `/ws` 保留原样；二维码由本机生成，不请求外部
+  二维码服务。Windows/macOS、Linux 及兼容 Tauri 宿主接入同一原生 axum 适配器。
+- Android standalone 原生宿主：键盘设置的实验区 → 手机说话、电脑上屏。旧 Tauri scaffolding
+  未分发此页面时只提示使用原生宿主，不静态引用新 Activity/扫码依赖，不破坏旧 IME 构建。
+  使用 Google 系统原生 Code Scanner
+  （不具备该服务时明确提示并保留手动认证），不加载采音网页。鸿蒙：实验键盘的原生系统
+  资料页 → 手机说话、电脑上屏，使用 ScanKit 和 AudioKit；页面、授权和采音全为原生 API。
+  麦克风 `usedScene` 明确包含该页面所属的 `ImeSystemDataAbility`，仅 `inuse`，不扩展后台录音。
+- 手动只填 IP 和六位配对码，缺省端口 **8443**；自定义电脑端口时填 `IP:端口`。
+  扫码携带 `endpoint`（`ip:port`）、`pair_code`、`cert_sha256`。二维码和配对码属于秘密，
+  不应分享或写日志。扫码指纹验证失败不自动降级，只有用户明确切换“手动模式”才移除指纹。
+- 状态为 `WAIT_PEER → BOUND → CONNECTED`；`BOUND` 必须已完成双向认证，输入地址不算绑定。
+  网络失败进入 `DISCONNECTED`，前台五秒心跳/重连；重连**不重启录音**，需重新点击开始。
+  `UNBOUND` 清除连接和内存配对码并拒绝旧生产者 epoch，不允许凭旧会话直接恢复。
+- 这是**显式前台采音**：先经系统麦克风授权，再请求电脑开始会话；仅发送 16kHz、单声道、
+  S16LE PCM。不调用手机 ASR、AI、润色、草稿写入或本机编辑器。电脑沿原有 external-audio
+  seam 完成一次识别、润色和插入；应先在电脑聚焦目标编辑器再开始说话。
+- 仅显式“说完了”可以 finalize。解绑、离开页面、异常 PCM/队列溢出或连接关闭取消未完成
+  会话，不把断线当作再次润色/提交。双端先撤销 OS 录音生产权，再释放麦克风；原生撤销信号
+  独立于普通命令队列，可中断正在等待的网络/停止响应。服务端停止 future 与接收并行，解绑
+  不被云 ASR/润色的慢 finalization 阻塞。断网时手机立即停止；桌面收到解绑/关闭即取消，
+  收不到关闭的网络分区由 15 秒接收超时取消，不允许重连后续传旧录音。
+- 不持久化手机配对码，不签发可复用 bearer/recovery token。授权属于已确认的 TLS 连接；
+  解绑撤销 Core connection、取消 session、清空手机内存凭据，旧 epoch/UUID 不能继续发帧。
+  离开页面后需重新配对；重新手工输入电脑当前配对码属于新的显式配对。电脑重新生成配对码
+  仍通过原有停服/取消全部会话机制撤销已有连接。
+
+### 原生协议与首次信任
+
+新增独立 `wss://IP:port/native/v1`，浏览器 `/ws` 与既有自签 CA/叶证书生成、存储、轮换、
+证书下载内容完全不改。原生只使用受限 binary 消息，拒绝 raw PIN hello 和版本降级：
+
+1. 手机为 SPAKE2 A、电脑为 B（RustCrypto `spake2` / Ed25519Group），身份字符串包含 v1
+   和双方角色。每次连接使用新随机数，只允许一次握手。电脑在曲线运算前通过 Core 独立预算
+   预留尝试：每 IP 每分钟 5 次、全局每分钟 20 次，至多保存 20 条；成功的旧版 PIN 登录也
+   不能重置该 PAKE 预算。错误码不携带秘密。
+2. 双方交换 33-byte SPAKE2 消息，电脑先发方向化 HMAC-SHA256 密钥确认，手机核验后再发
+   手机方向确认。HMAC 密钥是 PAKE 派生密钥，**不是六位码**；被动录制握手不能离线猜码。
+   密钥确认绑定同一 TLS 连接的 32-byte exporter，label 为
+   `EXPORTER-OpenLess-native-microphone-v1`；终止两条不同 TLS 再转发 PAKE 的局域网
+   中间人不能通过确认，方向分离拒绝 reflection。未完成确认不创建 Core connection、不采音。
+3. 扫码 `cert_sha256` 是电脑既有安装级 CA 的 DER SHA-256，和已有状态指纹一致，不是证书
+   profile 名称或短期叶证书。原 TLS 不发送 CA 链，因此客户端先限长获取公开 `/cert.cer`，
+   **直接比较二维码中的完整指纹**，再把匹配的 CA 仅作为该连接的内存 trust anchor，验证
+   实际 TLS 叶证书的链、IP 和有效期；不安装系统证书。CA 引导禁用代理/重定向且最多 64KiB，
+   未通过 hash 的引导响应不产生信任；扫码还必须通过同样的 PAKE 双向认证。
+4. 手动没有预置 CA，TLS 仅是引导通道（仍核验 TLS 握手签名）；**PAKE + exporter 双向
+   确认前绝不称其为已认证、绝不发送麦克风**。因此不需要用户装证书，也不使用 TOFU 或
+   “先发明文配对码、收到 ok 就信任”的替代实现。
+5. 认证后 `start` 返回电脑分配的 session UUID。音频复用 Core `OL20` codec：magic、
+   16-byte UUID、big-endian u64 sequence、PCM；sequence 从 0 严格递增，最大 PCM 帧
+   64KiB。Core 校验 UUID、顺序、PCM 对齐及所属 connection；失败关闭连接并取消录音。
+   重连新建认证和 UUID，不重放旧音频。控制消息限 1KiB，双方 WS message/frame 均限
+   65564 bytes，不先接收任意大帧再检查内容；二维码指纹字段存在但为数组/null/非字符串时
+   直接拒绝，不能把坏字段静默转换成手动认证。
+
+### E 批验证与可复现入口
+
+日志目录 `/data-win/openless-cache/agent/scratch/ime20e-validation/`。沿用外层设置的
+`CARGO_TARGET_DIR` 与 sccache，**没有覆写 target 目录、没有禁用缓存**。原生回放是 host
+动态库 + 真实 loopback TLS + 生产 Core/共享桌面 WS 适配器；OS 麦克风、桌面 ASR/编辑器是
+明确 fixture，不冒充实体手机、跨机 LAN 或真实桌面自动输入验收。
+
+```bash
+cd openless-all/app
+cargo test -p openless-core --locked -j 2
+cargo test -p openless-harmony-host --locked -j 2
+cargo build -p openless-harmony-host --locked -j 2
+cargo check -p openless-linux-host --no-default-features --locked -j 2
+cd ../android/rust
+cargo test --locked -j 2
+cargo build --locked -j 2
+# 设置和此前真实 JNI/C ABI 回放相同的 KOTLIN_LIB_DIR/JSON_JAR/JUNIT_JAR/HAMCREST_JAR/TSC，
+# 并将 IME_LIVE_JNI_LIBRARY、IME_HARMONY_LIVE_LIBRARY 指向本轮 host cdylib：
+cd ../../..
+bash scripts/test-ime-live-integration.sh
+# 也可单独执行新增真实远程采音回放：
+bash scripts/test-remote-microphone-native.sh
+# Android：JDK21、ANDROID_HOME 指向现有 SDK，首轮解析新增系统扫码依赖后可 offline：
+cd openless-all/android
+./gradlew :app:testDebugUnitTest --offline
+# 鸿蒙：生产 .ets/pages/profile 同步 SDK staging 后执行：
+cd /data-win/openless-cache/agent/scratch/ime11-harmony-sdk
+hvigorw --mode module -p product=default -p module=entry@default -p buildMode=debug default@CompileArkTS --no-daemon
+```
+
+新增 `native_microphone_contract` 覆盖 PAKE 错码、TLS exporter 中间人、方向反射、畸形握手、
+独立限流、真实 TLS 手动认证/二维码 Pinning、错误指纹拒绝、UUID/sequence PCM、实际断链后
+保留配对并重新认证、重连不自动录音且换 UUID/归零 sequence、显式停止、
+活跃解绑、旧 epoch 拒绝，以及**电脑 finalization 永久阻塞时仍可解绑取消**。真实 JNI 和 C ABI
+分别发送手动/扫码两种会话，服务端断言共 8 帧、2 次正常 stop、2 次活跃取消和 0 遗留连接。
+新增 Android 原生页面测试核验默认不配对/不录音、手动参数、后台解绑清码和录音权限门禁；
+鸿蒙运行生产 ArkTS 控制器（显式 SDK port fixture），核验 PCM/epoch、权限拒绝、异常释放、
+断线重连不重启录音、解绑后旧回调拒绝和心跳清理。
+
+最终检查结果（不把 skip、源码检查或 host 回放记作实体设备验收）：
+
+| 检查 | 结果 / 日志 |
+| --- | --- |
+| Core 全量 | **2340 通过、0 失败、13 忽略，31 套**；`core-release-final.log`。新增 1 个 ignored 是供外部 JNI/C ABI 驱动启动的 TLS fixture，已在下列真实回放中单独执行；其余 12 个既有 ignore 不计为通过 |
+| 原生协议最终复核 | **5 通过、0 失败、1 外部 fixture ignore**；Core 全量中的 `native_microphone_contract`，含双向 PAKE/exporter、独立限流、真实 TLS 手动/扫码、实际断链重连及慢 finalization 解绑 |
+| Android Rust / cdylib | **142 通过、0 失败**，host cdylib 构建通过；`android-rust-verified.log` / `android-build-verified.log` |
+| 鸿蒙 Rust / cdylib | **9 通过、0 失败**，host cdylib 构建通过；`harmony-rust-verified.log` / `harmony-build-verified.log` |
+| 真实 JNI + C ABI 远程采音 | **双端手动/扫码 4 条通路通过**；`live-final.log` / `live-confirm.log`；每轮断言 8 帧、2 次 stop、2 次活跃取消、0 遗留连接，不是仅检查导出符号 |
+| 既有真实 IME JNI / C ABI | **JNI 51/51、C ABI + TS 完整矩阵，两轮通过**；同上两份日志，含原有语音、AI、五笔、联系人、撤销与故障回放 |
+| Android Gradle / Robolectric | **533 项：482 通过、51 JNI 专用 skip、0 失败**；`gradle-confirm.log`。新增 3 项原生页面/权限/生命周期测试；51 项由真实 JNI 两轮执行，不把 skip 算通过 |
+| 鸿蒙原生采音控制器 | **通过**；`harmony-native-confirm.log` 及两轮 live 日志；运行生产 ArkTS 控制器，覆盖授权、PCM、解绑旧帧、重连不恢复录音、心跳清理、队列溢出/畸形 PCM 取消而非 finalize，SDK 端口为明确 fixture |
+| 鸿蒙 API 23 SDK | **通过**；`arkts-release.log`；compatible `6.1.0(23)`、compile `26.0.1`，保留既有 deprecated/syscap 等告警，不宣称零告警 |
+| Linux 原生宿主 | **`cargo check --no-default-features` 通过**；`linux-check-final.log`，实编译 axum 0.8 原生路由。Windows/macOS 使用同一适配器，axum 0.7 版本由真实 TLS fixture 实编译运行；没有将此称为两系统的整包构建/运行验收 |
+| 前端二维码与类型 | **通过**；`desktop-release.log`；二维码字段（含 HTTPS 默认 443 端口保留）/错误材料拒绝、既有远程状态测试、`tsc --noEmit` 和 Vite 打包；沿用项目 tsx 测试方式 |
+| actor/backend/N-API | **通过**；`adapters-final.log`，原有 JNI/C ABI actor 适配器矩阵继续运行 |
+| 源码与动态库一致性 | **通过**；`source-integrity.log` 对照 3 个 Android Kotlin staging、5 个鸿蒙 SDK 生产文件（含原生采音 ability 的麦克风权限场景）及两份本轮 ABI 动态库，`native-libraries.sha256` 固定回放库 |
+| rustfmt / diff | **通过**；`rustfmt-final.log` 检查全部本批 Rust 修改/新增文件；`git diff --check`，网页证书实现和三个禁改组件均无 diff |
+
+保留初轮失败记录：`native-core-initial.log` 的新 TLS fixture 误用 rcgen 旧签名，改为新 `Issuer`
+API（没有改网页证书）；`arkts-initial.log` 的构造参数属性不符合 ArkTS，改为显式字段；
+`gradle-final.log` 的测试误拼 `lastRequestedPermissions`，改为实际 Robolectric API
+`lastRequestedPermission`。`desktop-ui-verified.log` 使用了项目并未采用的 Vitest runner，
+改回本项目的 tsx + 显式断言，不新增 Vitest 或 Node 类型依赖。`live.log` 在执行期间调整脚本引发读取偏移
+而以 127 退出；冻结脚本后 `live-final.log` / `live-confirm.log` 两轮完整执行，没有跳过原有矩阵。
+
+额外执行完整 `npm run build` 的 prebuild 时，既有
+`harmony-editor-compat.test.mjs:300` 的自动剪贴板 fixture 访问空条目失败
+（`frontend-build.log`）。从 `bcd4d47a` 导出原始脚本及 `InputSession.ets` /
+`ClipboardHistory.ets`、使用同一依赖环境单独执行，**复现完全相同的基线失败**
+（`prebuild-baseline.log`）。本批不修改无关剪贴板策略或降低该测试断言；上述前端类型、二维码
+和 Vite gate 单独通过，不将完整 prebuild 声称为全绿。
+
+**本批交付原生软件路径及上述 host/SDK 验证，不声称完成实体 Android/鸿蒙设备的扫码、麦克风、
+权限焦点往返、手机锁屏/路由切换或跨机器 LAN 自动上屏验收；Windows/macOS 整包原生构建与
+实际桌面输入也不由 Linux host fixture 替代。**

@@ -7,6 +7,8 @@ mod credentials;
 mod host_graph;
 pub mod ime_actor;
 pub mod insertion;
+#[path = "../../../app/shared/remote_tls/mobile_host.rs"]
+mod remote_microphone;
 use futures_util::future::BoxFuture;
 use jni::{
     objects::{JClass, JObject, JString},
@@ -645,7 +647,24 @@ pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeInvoke(
         let command = text(&mut env, &command)?;
         let args: Value =
             serde_json::from_str(&text(&mut env, &args)?).map_err(|_| "invalid command JSON")?;
+        if command == "remote_microphone" {
+            return remote_microphone::call(args);
+        }
         dispatch(HOST.get().ok_or("Core not initialized")?, &command, args)
+    });
+    export(&mut env, &value)
+}
+/// Isolated native sender entry also usable by host JNI contract tests.
+#[no_mangle]
+pub extern "system" fn Java_com_openless_app_OpenLessNative_nativeRemoteMicrophoneCall(
+    mut env: JNIEnv,
+    _class: JClass,
+    args: JString,
+) -> jstring {
+    let value = guarded(|| {
+        let args = serde_json::from_str(&text(&mut env, &args)?)
+            .map_err(|_| "invalid remote microphone JSON")?;
+        remote_microphone::call(args)
     });
     export(&mut env, &value)
 }

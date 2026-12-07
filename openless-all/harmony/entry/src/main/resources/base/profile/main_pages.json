@@ -2,6 +2,7 @@
   "src": [
     "pages/Index",
     "pages/InputMethodPanel",
-    "pages/ImeSystemDataPage"
+    "pages/ImeSystemDataPage",
+    "pages/RemoteMicrophonePage"
   ]
 }

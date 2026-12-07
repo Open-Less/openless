@@ -106,6 +106,8 @@ pub mod provider_transport;
 pub mod providers;
 mod qa_service;
 mod remote_input_service;
+pub mod remote_microphone;
+pub mod remote_native;
 mod selection_service;
 pub mod selection_voice_intent;
 mod selection_voice_service;

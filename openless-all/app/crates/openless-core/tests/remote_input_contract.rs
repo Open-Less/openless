@@ -1,3 +1,6 @@
+#[path = "support/native_microphone_contract.rs"]
+mod native_microphone_contract;
+
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 

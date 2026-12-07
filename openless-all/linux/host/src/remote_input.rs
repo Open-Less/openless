@@ -298,6 +298,30 @@ fn access_urls(port: u16) -> Vec<String> {
 mod tls_identity;
 
 #[cfg(target_os = "linux")]
+#[path = "../../../app/shared/remote_tls/native_ws.rs"]
+mod native_ws;
+
+#[cfg(target_os = "linux")]
+async fn native_upgrade(
+    State(state): State<Arc<WebState>>,
+    axum::Extension(PeerIp(peer)): axum::Extension<PeerIp>,
+    axum::Extension(binding): axum::Extension<native_ws::NativeTlsBinding>,
+    ws: WebSocketUpgrade,
+) -> impl IntoResponse {
+    ws.max_message_size(65564)
+        .max_frame_size(65564)
+        .on_upgrade(move |socket| {
+            native_ws::serve(
+                socket,
+                state.backend.services().remote_input.clone(),
+                peer.to_string(),
+                binding,
+                state.connections_shutdown.clone(),
+            )
+        })
+}
+
+#[cfg(target_os = "linux")]
 fn router(state: Arc<WebState>) -> Router {
     Router::new()
         .route("/", get(index))
@@ -356,6 +380,7 @@ fn router(state: Arc<WebState>) -> Router {
             }),
         )
         .route("/ws", get(websocket_upgrade))
+        .route("/native/v1", get(native_upgrade))
         .with_state(state)
 }
 
@@ -432,6 +457,8 @@ async fn start_server(
                     let service = app.clone().layer(axum::Extension(PeerIp(peer.ip())));
                     tokio::spawn(async move {
                         let Ok(tls) = acceptor.accept(tcp).await else { return };
+                        let Ok(binding) = tls.get_ref().1.export_keying_material([0u8; 32], openless_core::remote_native::NATIVE_TLS_EXPORTER, None) else { return; };
+                        let service = service.layer(axum::Extension(native_ws::NativeTlsBinding(binding)));
                         let io = TokioIo::new(tls);
                         let service = hyper_util::service::TowerToHyperService::new(service);
                         let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())

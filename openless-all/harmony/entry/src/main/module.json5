@@ -68,7 +68,8 @@
         "usedScene": {
           "abilities": [
             "EntryAbility",
-            "OpenLessInputMethod"
+            "OpenLessInputMethod",
+            "ImeSystemDataAbility"
           ],
           "when": "inuse"
         }
