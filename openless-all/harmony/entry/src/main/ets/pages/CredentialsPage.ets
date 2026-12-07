@@ -1,4 +1,5 @@
 import { LengthMetrics } from '@kit.ArkUI';
+import { SettingsActionSheet, SettingsSheetHeader } from '../components/settings/SettingsOverlays';
 import { Labels } from '../common/Labels';
 import { SettingsSection } from '../components/settings/SettingsSection';
 import { Store } from '../common/Store';
@@ -93,6 +94,7 @@ export struct CredentialsPage {
   @State private editorService: string = '';
   @State private editorAuthMode: string = '';
   @State private editorConfirmDelete: boolean = false;
+  @State private providerPickerOpen: boolean = false;
   @State private editorError: string = '';
 
   private editorOriginalName: string = '';
@@ -288,6 +290,7 @@ export struct CredentialsPage {
     this.editorService = '';
     this.editorAuthMode = '';
     this.editorConfirmDelete = false;
+    this.providerPickerOpen = false;
     this.editorError = '';
     this.drafts.clear();
     this.savedFields.clear();
@@ -307,7 +310,11 @@ export struct CredentialsPage {
   private openCreate(kind: string): void {
     if (kind === 'omni' ? !this.isMultimodal() :
       (this.status.pipelineMode !== 'traditional' || (kind !== 'asr' && kind !== 'llm'))) return;
-    if (this.beginEditor(kind)) this.editorStep = 'pick';
+    if (this.beginEditor(kind)) {
+      this.editorStep = 'pick';
+      const options: ProviderDescriptor[] = this.providerOptions(kind);
+      if (options.length > 0) this.chooseProvider(options[0].providerType);
+    }
   }
 
   private async openEdit(kind: string, channel: Channel): Promise<void> {
@@ -359,6 +366,8 @@ export struct CredentialsPage {
 
   private closeEditor(): void {
     if (this.editorSaving || this.editorTesting) return;
+    if (this.providerPickerOpen) { this.providerPickerOpen = false; return; }
+    if (this.editorConfirmDelete) { this.editorConfirmDelete = false; return; }
     const savedChannel: boolean = this.editorChannelId.length > 0;
     this.finishClose();
     if (savedChannel && this.pageActive) this.reload();
@@ -373,8 +382,21 @@ export struct CredentialsPage {
 
   // Picking only updates the local form. A new channel has no ID until Save.
   private chooseProvider(providerType: string): void {
-    if (!this.editorOpen || this.editorStep !== 'pick' || this.editorBusy()) return;
+    if (!this.editorOpen || this.editorChannelId.length > 0 || this.editorBusy()) return;
+    this.providerPickerOpen = false;
+    if (this.editorProviderType !== providerType) {
+      this.drafts.clear();
+      this.editorModels = [];
+      this.editorEndpointSeed = '';
+      this.editorModelSeed = '';
+    }
     this.editorProviderType = providerType;
+    const descriptor: ProviderDescriptor | undefined = this.providerOptions(this.editorKind)
+      .find((item: ProviderDescriptor) => item.providerType === providerType);
+    if (descriptor !== undefined) {
+      this.updateDraft(this.endpointAccountOf(this.editorKind), descriptor.defaultEndpoint ?? '');
+      this.updateDraft(this.modelAccountOf(this.editorKind), descriptor.defaultModel ?? '');
+    }
     this.editorName = Labels.provider(providerType);
     this.editorFieldsReady = true;
     this.editorStep = 'edit';
@@ -657,6 +679,7 @@ export struct CredentialsPage {
       enableOutsideInteractive: false,
       onWillDismiss: () => this.closeEditor()
     })
+
   }
 
   @Builder
@@ -705,14 +728,16 @@ export struct CredentialsPage {
               Column() {
                 RowItem({ symbol: kind === 'asr' ? 'localasr' : (kind === 'omni' ? 'sparkles' : 'style'),
                   title: channel.name.length > 0 ? channel.name : Labels.provider(channel.providerType),
-                  subtitle: this.channelSubtitle(channel), showChevron: true, showDivider: false,
-                  onTap: () => this.openEdit(kind, channel) })
+                  subtitle: this.channelSubtitle(channel),
+                  value: channel.id === this.activeOf(kind) && channel.enabled ? '✓' : '', valueAccent: true,
+                  showChevron: false, showDivider: false,
+                  onTap: () => { if (channel.enabled && !this.pageBusy && !this.loading) this.activateChannel(kind, channel); } })
               }
               .layoutWeight(1)
-              TextButton({ label: channel.id === this.activeOf(kind) && channel.enabled ? '已选用' : '设为当前使用',
-                usable: channel.enabled && channel.id !== this.activeOf(kind) && !this.pageBusy && !this.loading,
-                onTap: () => this.activateChannel(kind, channel) })
-                .id('credentials-activate-' + kind + '-' + channel.id)
+              IconButton({ symbol: 'edit', onTap: () => this.openEdit(kind, channel) })
+                .enabled(!this.pageBusy && !this.loading)
+                .accessibilityText('配置' + channel.name)
+                .id('credentials-edit-' + kind + '-' + channel.id)
             }
             .width('100%')
             .padding({ right: Space.sm })
@@ -730,17 +755,10 @@ export struct CredentialsPage {
   @Builder
   editorCard() {
     Column() {
-      Row({ space: Space.sm }) {
-        Column() {
-          SectionTitle({ title: this.editorStep === 'pick' ? '添加渠道' : this.editorProviderType.length > 0
-            ? Labels.provider(this.editorProviderType) : '渠道配置', hint: this.kindLabel(this.editorKind) })
-        }
-        .layoutWeight(1)
-        IconButton({ symbol: 'close', onTap: () => this.closeEditor() })
-          .enabled(!this.editorSaving && !this.editorTesting)
-          .id('credentials-editor-close')
-      }
-      .width('100%')
+      SettingsSheetHeader({ title: this.editorChannelId.length > 0 ? '配置提供商' :
+        (this.editorKind === 'asr' ? '添加语音识别提供商' : '添加文字处理提供商'),
+        confirm: this.editorStep === 'edit', usable: !this.editorBusy(), confirmUsable: this.editorFieldsReady,
+        onClose: () => this.closeEditor(), onConfirm: () => this.saveEditor() })
 
       Scroll() {
         Column({ space: Space.md }) {
@@ -767,18 +785,7 @@ export struct CredentialsPage {
       if (this.editorFieldsReady && this.editorError.length > 0) {
         Text(this.editorError).fontSize(Type.label).lineHeight(Leading.label).fontColor(Palette.danger()).width('100%')
       }
-      Row({ space: Space.sm }) {
-        if (this.editorStep === 'edit') {
-          PrimaryButton({ label: this.editorSaving ? '保存中…' : '保存', usable: this.editorFieldsReady && !this.editorBusy(),
-            onTap: () => this.saveEditor() })
-            .id('credentials-save')
-        }
-        TextButton({ label: '取消', tone: 'quiet', usable: !this.editorSaving && !this.editorTesting,
-          onTap: () => this.closeEditor() })
-      }
-      .width('100%')
-      .justifyContent(FlexAlign.End)
-      .padding({ top: Space.sm })
+      // Confirmation stays in the symmetric × / ✓ header, as in devAddProvider.
     }
     .id('credentials-editor')
     .width('100%')
@@ -786,6 +793,32 @@ export struct CredentialsPage {
     .padding({ left: 16, right: 16, top: 8, bottom: 24 })
     .backgroundColor(Palette.bgElevated())
     .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  deleteSheet() {
+    SettingsActionSheet({ title: '删除提供商？', message: '将删除这个渠道及其本机凭据，此操作不可撤销。',
+      label: this.editorSaving ? '正在删除…' : '删除', busy: this.editorBusy(),
+      onConfirm: () => this.deleteEditorChannel(), onCancel: () => { this.editorConfirmDelete = false; } })
+  }
+
+  @Builder
+  providerPicker() {
+    Column() {
+      Text('选择' + this.kindLabel(this.editorKind) + '提供商')
+        .fontSize(Type.actionMessage).fontWeight(600).fontColor(Palette.text2())
+        .width('100%').padding({ left: 10, top: 4, bottom: 8 })
+      Scroll() {
+        Column() {
+          ForEach(this.providerOptions(this.editorKind), (descriptor: ProviderDescriptor) => {
+            RowItem({ title: Labels.provider(descriptor.providerType),
+              subtitle: (descriptor.defaultModel ?? '') + ' · ' + (descriptor.defaultEndpoint ?? ''),
+              value: descriptor.providerType === this.editorProviderType ? '✓' : '', valueAccent: true,
+              showDivider: false, onTap: () => this.chooseProvider(descriptor.providerType) })
+          }, (descriptor: ProviderDescriptor) => descriptor.providerType)
+        }.width('100%')
+      }.width('100%').constraintSize({ maxHeight: 360 }).scrollBar(BarState.Auto)
+    }.width('100%').padding(8)
   }
 
   @Builder
@@ -838,6 +871,23 @@ export struct CredentialsPage {
   @Builder
   editStep() {
     Column({ space: Space.md }) {
+      Column({ space: 6 }) {
+        Text('提供商').fontSize(Type.caption).fontColor(Palette.text2()).width('100%')
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 8 }) {
+            Text(Labels.provider(this.editorProviderType)).fontSize(Type.formValue).fontWeight(600)
+              .fontColor(Palette.text1()).layoutWeight(1)
+            Text(this.editorChannelId.length > 0 ? '已配置' : '选择 ﹀').fontSize(Type.formHint).fontColor(Palette.accent())
+          }.width('100%').padding(14)
+        }.width('100%').borderRadius(14).backgroundColor(Palette.bgElevated())
+          .enabled(this.editorChannelId.length === 0 && !this.editorBusy())
+          .onClick(() => { this.providerPickerOpen = true; })
+          .bindPopup(this.providerPickerOpen, {
+            builder: this.providerPicker, placement: Placement.Bottom, width: 320,
+            popupColor: Palette.bgElevated(), radius: 18, enableArrow: false,
+            onStateChange: (event: PopupStateChangeParam) => { this.providerPickerOpen = event.isVisible; }
+          })
+      }.width('100%')
       InputField({ label: '名称', placeholder: '给这个渠道起个名字', value: this.editorName,
         onInput: (value: string) => { this.editorName = value; } })
       if (this.editorChannelId.length > 0) {
@@ -845,7 +895,7 @@ export struct CredentialsPage {
           showDivider: false, onToggle: (value: boolean) => this.toggleEditorEnabled(value) })
       }
 
-      SectionTitle({ title: '凭据与接入点', hint: '已保存的密钥不会回显。' })
+      SectionTitle({ title: '凭据与接入点', hint: '密钥仅保存在本机，已保存的密钥不会回显。' })
       ForEach(this.fieldSpecs(this.editorKind, this.editorProviderType), (spec: FieldSpec) => {
         if (spec.account === 'volcengine.service') {
           SectionTitle({ title: spec.label, hint: 'Agent Plan 仅使用 API Key。' })
@@ -893,17 +943,15 @@ export struct CredentialsPage {
         }
         Text('测试使用当前连接字段，并保存已修改的字段。')
           .fontSize(Type.caption).lineHeight(Leading.caption).fontColor(Palette.text3())
-        if (this.editorConfirmDelete) {
-          Tag({ text: '确认删除这个渠道及其凭据？', tone: 'danger' })
-          Row({ space: Space.sm }) {
-            PrimaryButton({ label: '删除', destructive: true, onTap: () => this.deleteEditorChannel() })
-              .id('credentials-delete')
-            TextButton({ label: '取消', tone: 'quiet', onTap: () => { this.editorConfirmDelete = false; } })
-          }
-        } else {
-          TextButton({ label: '删除这个渠道', symbol: 'trash', tone: 'danger',
-            onTap: () => { this.editorConfirmDelete = true; } })
-        }
+        TextButton({ label: '删除这个渠道', symbol: 'trash', tone: 'danger',
+          onTap: () => { this.editorConfirmDelete = true; } })
+          .bindSheet($$this.editorConfirmDelete, this.deleteSheet, {
+            preferType: Layout.isWide(this.bp) ? SheetType.CENTER : SheetType.BOTTOM,
+            width: Layout.isWide(this.bp) ? 420 : '100%', height: SheetSize.FIT_CONTENT,
+            backgroundColor: Color.Transparent, maskColor: Palette.scrim(),
+            radius: LengthMetrics.vp(0), dragBar: false, showClose: false,
+            onWillDismiss: () => { if (!this.editorBusy()) this.editorConfirmDelete = false; }
+          })
       }
     }
     .width('100%')

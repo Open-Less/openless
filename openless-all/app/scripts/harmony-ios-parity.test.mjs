@@ -151,7 +151,7 @@ for (const [label, source] of [
   ['settings', settings],
 ]) {
   assert.equal(
-    (source.match(/radius: LengthMetrics\.vp\(Radius\.(?:sheet|settingsSheet)\)/g) ?? []).length,
+    (source.match(/radius: LengthMetrics\.vp\((?:Radius\.(?:sheet|settingsSheet)|0)\)/g) ?? []).length,
     (source.match(/\.bindSheet\(/g) ?? []).length,
     `${label} must type every sheet radius`,
   );

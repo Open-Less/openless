@@ -185,6 +185,11 @@ export class Radius {
  * caption2 11, title3 20, title2 22, largeTitle 34.
  */
 export class Type {
+  /** HTML dev provider picker / confirmation sheet typography. */
+  static readonly formValue: number = 16;
+  static readonly formHint: number = 13.5;
+  static readonly actionMessage: number = 12.5;
+  static readonly actionButton: number = 18;
   /** Exact nav2-sheet-tile typography in mobile-ui-wireframe / Android. */
   static readonly languageTile: number = 14.5;
   /** Navigation bar title (iOS inline title, 17 semibold). */

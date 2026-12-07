@@ -1,4 +1,5 @@
 import { LengthMetrics } from '@kit.ArkUI';
+import { SettingsActionSheet, SettingsSheetHeader } from '../components/settings/SettingsOverlays';
 import { SettingsChoiceRow, SettingsNavRow } from '../components/settings/SettingsControls';
 import { SettingsSection } from '../components/settings/SettingsSection';
 import { SettingsEntryRow } from '../components/settings/SettingsEntryRow';
@@ -20,6 +21,7 @@ import {
   PageScaffold,
   PrimaryButton,
   RowItem,
+  Segmented,
   PinnedSearchBar,
   SettingSwitch,
   SheetTitle,
@@ -158,9 +160,14 @@ export struct SettingsPage {
   @State private detailQuery: string = '';
   private rootScroller: Scroller = new Scroller();
   private detailScroller: Scroller = new Scroller();
-  @State private micOpen: boolean = false;
-  @State private clearOpen: boolean = false;
-  @State private syncDeleteOpen: boolean = false;
+  @StorageLink('overlayOpen') overlayFlag: boolean = false;
+  @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
+  @State @Watch('onSettingsOverlay') private micOpen: boolean = false;
+  @State @Watch('onSettingsOverlay') private captureOpen: boolean = false;
+  @State @Watch('onSettingsOverlay') private clearOpen: boolean = false;
+  @State @Watch('onSettingsOverlay') private syncDeleteOpen: boolean = false;
+  @State @Watch('onSettingsOverlay') private logoutOpen: boolean = false;
+  @State @Watch('onSettingsOverlay') private restoreOpen: boolean = false;
   @State private updateChannel: string = 'stable';
   @State private updateChecking: boolean = false;
   @State private updateNote: string = '';
@@ -186,18 +193,36 @@ export struct SettingsPage {
 
   aboutToDisappear(): void {
     this.viewActive = false;
+    this.overlayFlag = false;
     this.micGeneration++;
     this.cancelLogin();
     this.stopMicTest();
+  }
+
+  private onSettingsOverlay(): void {
+    this.overlayFlag = this.micOpen || this.captureOpen || this.clearOpen || this.syncDeleteOpen || this.logoutOpen || this.restoreOpen;
+  }
+
+  private onOverlayBack(): void {
+    if (this.syncing || this.clearing || this.loginBusy) return;
+    this.micOpen = false;
+    this.captureOpen = false;
+    this.clearOpen = false;
+    this.syncDeleteOpen = false;
+    this.logoutOpen = false;
+    this.restoreOpen = false;
   }
 
   private onSettingsRoute(): void {
     // Category changes do not remount this component. Release active services
     // explicitly; resizing alone must not cancel login or reset navigation.
     this.detailQuery = '';
+    this.captureOpen = false;
     this.micOpen = false;
     this.clearOpen = false;
     this.syncDeleteOpen = false;
+    this.logoutOpen = false;
+    this.restoreOpen = false;
     if (this.route !== 'settings-models') {
       this.micGeneration++;
       this.stopMicTest();
@@ -687,6 +712,7 @@ export struct SettingsPage {
       this.syncStatusReady = false;
       this.syncStatus = '未登录';
       this.syncNote = '已退出账户，本机词典、历史与设置已保留';
+      this.logoutOpen = false;
       notify('已退出 GitHub');
     } catch (error) {
       if (this.viewActive) {
@@ -734,6 +760,7 @@ export struct SettingsPage {
       await this.reload();
       this.applyCurrentAppearance();
       this.syncNote = '已从云端恢复偏好';
+      this.restoreOpen = false;
       notify('已从云端恢复偏好');
     } catch (error) {
       this.syncNote = '恢复失败：' + (error as Error).message;
@@ -1213,7 +1240,7 @@ export struct SettingsPage {
           usable: !this.syncing && !this.loginBusy && this.syncHasSnapshot,
           showDivider: true,
           onTap: () => {
-            this.syncRestore();
+            this.restoreOpen = true;
           }
         })
         SettingsDangerRow({
@@ -1230,7 +1257,7 @@ export struct SettingsPage {
           usable: !this.syncing && !this.loginBusy,
           showDivider: false,
           onTap: () => {
-            this.logoutAccount();
+            this.logoutOpen = true;
           }
         })
       }
@@ -1263,7 +1290,13 @@ export struct SettingsPage {
         showChevron: true, showDivider: false, onTap: () => Nav.go(Nav.LOCALASR) })
     }
     SettingsSection({ title: '采集与权限', footer: '鸿蒙当前仅支持按需开启；不提供键盘保活与常驻监听。' }) {
-      SettingsChoiceRow({ title: '语音采集方式', items: ['按需开启'], selected: 0 })
+      RowItem({ title: '语音采集方式', value: '按需开启 ﹀', valueAccent: true,
+        onTap: () => { this.captureOpen = true; } })
+        .bindPopup(this.captureOpen, {
+          builder: this.captureMenu, placement: Placement.BottomRight, width: 280,
+          popupColor: Palette.bgElevated(), radius: 18, enableArrow: false,
+          onStateChange: (event: PopupStateChangeParam) => { this.captureOpen = event.isVisible; }
+        })
       RowItem({ title: '麦克风权限', value: this.micPermissionLabel(), valueAccent: true,
         subtitle: this.micPermissionHint(), showChevron: true,
         onTap: () => { if (this.micPermission === 'granted') this.openMicSettings(); else this.requestMic(); } })
@@ -1279,6 +1312,16 @@ export struct SettingsPage {
       RowItem({ title: '语音增强', subtitle: '音频处理、录音提示音与静音', showChevron: true,
         showDivider: false, onTap: () => Nav.go('settings-audio') })
     }
+  }
+
+  @Builder
+  captureMenu() {
+    Column() {
+      RowItem({ title: '按需开启', subtitle: '说话时启动采集', value: '✓', valueAccent: true,
+        showDivider: false, onTap: () => { this.captureOpen = false; } })
+      RowItem({ title: '键盘保活', subtitle: '键盘展开时待命 · 鸿蒙暂不支持', showDivider: false }).enabled(false)
+      RowItem({ title: '常驻监听', subtitle: '持续就绪零延迟 · 鸿蒙暂不支持', showDivider: false }).enabled(false)
+    }.width('100%').padding(8)
   }
 
   /** HarmonyOS ships its own native InputMethodExtensionAbility (`OpenLessInputMethod`). */
@@ -1395,16 +1438,10 @@ export struct SettingsPage {
       title: '外观模式',
       footer: '跟随系统时随浅色/深色模式自动切换；界面文案暂为中文。'
     }) {
-      SettingsChoiceRow({
-        title: '外观模式',
-        hint: '立即应用到主界面与输入法面板',
-        items: THEME_LABELS,
-        selected: this.themeIndex(),
-        showDivider: true,
-        onSelect: (index: number) => {
-          this.applyThemeIndex(index);
-        }
-      }).enabled(!this.busy)
+      Column() {
+        Segmented({ items: THEME_LABELS, selected: this.themeIndex(),
+          onSelect: (index: number) => { this.applyThemeIndex(index); } }).enabled(!this.busy)
+      }.width('100%').padding(16)
       SettingsChoiceRow({ title: '界面语言', hint: '当前鸿蒙版本仅提供简体中文',
         items: ['简体中文'], selected: 0, showDivider: false })
     }
@@ -1567,7 +1604,7 @@ export struct SettingsPage {
         height: this.isWide() ? SheetSize.LARGE : SheetSize.MEDIUM,
         dragBar: true,
         radius: LengthMetrics.vp(Radius.settingsSheet),
-        showClose: true,
+        showClose: false,
         onDisappear: () => {
           this.micOpen = false;
         }
@@ -1580,9 +1617,11 @@ export struct SettingsPage {
         preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM,
         width: this.isWide() ? 420 : '100%',
         height: SheetSize.FIT_CONTENT,
-        dragBar: true,
-        radius: LengthMetrics.vp(Radius.settingsSheet),
-        showClose: true,
+        dragBar: false,
+        backgroundColor: Color.Transparent,
+        maskColor: Palette.scrim(),
+        radius: LengthMetrics.vp(0),
+        showClose: false,
         onWillDismiss: () => { if (!this.clearing) this.clearOpen = false; },
         onDisappear: () => {
           this.clearOpen = false;
@@ -1596,24 +1635,65 @@ export struct SettingsPage {
         preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM,
         width: this.isWide() ? 420 : '100%',
         height: SheetSize.FIT_CONTENT,
-        dragBar: true,
-        radius: LengthMetrics.vp(Radius.settingsSheet),
-        showClose: true,
+        dragBar: false,
+        backgroundColor: Color.Transparent,
+        maskColor: Palette.scrim(),
+        radius: LengthMetrics.vp(0),
+        showClose: false,
         onWillDismiss: () => { if (!this.syncing) this.syncDeleteOpen = false; },
         onDisappear: () => {
           this.syncDeleteOpen = false;
         }
       })
 
+    Row().width(0).height(0)
+      .bindSheet($$this.logoutOpen, this.logoutSheet, {
+        preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM,
+        width: this.isWide() ? 420 : '100%', height: SheetSize.FIT_CONTENT,
+        dragBar: false, showClose: false, backgroundColor: Color.Transparent,
+        maskColor: Palette.scrim(), radius: LengthMetrics.vp(0),
+        onWillDismiss: () => { if (!this.loginBusy) this.logoutOpen = false; },
+        onDisappear: () => { this.logoutOpen = false; }
+      })
+    Row().width(0).height(0)
+      .bindSheet($$this.restoreOpen, this.restoreSheet, {
+        preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM,
+        width: this.isWide() ? 480 : '100%', height: SheetSize.FIT_CONTENT,
+        dragBar: true, showClose: false, radius: LengthMetrics.vp(Radius.settingsSheet),
+        onWillDismiss: () => { if (!this.syncing) this.restoreOpen = false; },
+        onDisappear: () => { this.restoreOpen = false; }
+      })
+  }
+
+  @Builder
+  logoutSheet() {
+    SettingsActionSheet({ title: '退出 GitHub 账户？', message: '退出后将停止跨设备云同步，可随时重新登录。',
+      label: this.loginBusy ? '正在退出…' : '退出账户', busy: this.loginBusy,
+      onConfirm: () => this.logoutAccount(), onCancel: () => { this.logoutOpen = false; } })
+  }
+
+  @Builder
+  restoreSheet() {
+    Column({ space: 14 }) {
+      SettingsSheetHeader({ title: '恢复与冲突合并', usable: !this.syncing,
+        onClose: () => { this.restoreOpen = false; } })
+      Text(this.syncCountsText.length > 0 ? this.syncCountsText : '云端快照已就绪')
+        .fontSize(Type.label).fontColor(Palette.text2()).width('100%')
+      Text('将恢复云端快照中的偏好。当前版本暂不支持冲突预览与合并，请确认后继续。')
+        .fontSize(Type.caption).fontColor(Palette.text3()).width('100%')
+      if (this.syncNote.length > 0) {
+        Text(this.syncNote).fontSize(Type.caption).fontColor(Palette.text2()).width('100%')
+      }
+      PrimaryButton({ label: this.syncing ? '正在恢复…' : '恢复云端快照',
+        usable: this.syncStatusReady && this.syncHasSnapshot && !this.syncing,
+        onTap: () => this.syncRestore() })
+    }.width('100%').padding({ left: 16, right: 16, top: 8, bottom: 24 })
   }
 
   @Builder
   micSheet() {
     Column({ space: Space.sm }) {
-      SheetTitle({
-        title: '选择输入设备',
-        hint: this.microphones.length.toString() + ' 个可用输入'
-      })
+      SettingsSheetHeader({ title: '选择输入设备', onClose: () => { this.micOpen = false; } })
       Scroll() {
         Column({ space: Space.sm }) {
           ForEach(this.micOptions(), (name: string, index: number) => {
@@ -1656,74 +1736,18 @@ export struct SettingsPage {
   /** Destructive confirmation: clearing history is a separate, explicit step. */
   @Builder
   clearSheet() {
-    Column({ space: Space.sm }) {
-      SheetTitle({
-        title: '清空本机历史',
-        hint: '将删除全部 ' + this.historyCount.toString() + ' 条记录、对应录音与统计'
-      })
-      Text('这个操作不可撤销。云端快照不受影响；需要删除它请到「账户与云同步」页。')
-        .fontSize(Type.label)
-        .lineHeight(Leading.label)
-        .fontColor(Palette.text2())
-        .width('100%')
-      Row({ space: Space.sm }) {
-        PrimaryButton({
-          label: this.clearing ? '正在清空…' : '确认清空',
-          destructive: true,
-          usable: !this.clearing,
-          onTap: () => {
-            this.clearAllHistory();
-          }
-        })
-        TextButton({
-          label: '取消',
-          tone: 'quiet', usable: !this.clearing,
-          onTap: () => {
-            this.clearOpen = false;
-          }
-        })
-      }
-      .width('100%')
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-    .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.lg })
+    SettingsActionSheet({ title: '清空本机历史',
+      message: '将删除全部 ' + this.historyCount.toString() + ' 条记录、对应录音与统计。这个操作不可撤销，云端快照不受影响。',
+      label: this.clearing ? '正在清空…' : '确认清空', busy: this.clearing,
+      onConfirm: () => this.clearAllHistory(), onCancel: () => { this.clearOpen = false; } })
   }
 
   /** Destructive confirmation pins the cloud revision captured when opened. */
   @Builder
   syncDeleteSheet() {
-    Column({ space: Space.sm }) {
-      SheetTitle({
-        title: '删除云端快照',
-        hint: '待删除的云端修订号 ' + this.syncDeleteRevision.toString()
-      })
-      Text('删除后其他设备无法再从云端恢复偏好；本机偏好与历史不受影响。这个操作不可撤销。')
-        .fontSize(Type.label)
-        .lineHeight(Leading.label)
-        .fontColor(Palette.text2())
-        .width('100%')
-      Row({ space: Space.sm }) {
-        PrimaryButton({
-          label: this.syncing ? '正在删除…' : '确认删除',
-          destructive: true,
-          usable: !this.syncing,
-          onTap: () => {
-            this.syncDelete();
-          }
-        })
-        TextButton({
-          label: '取消',
-          tone: 'quiet', usable: !this.syncing,
-          onTap: () => {
-            this.syncDeleteOpen = false;
-          }
-        })
-      }
-      .width('100%')
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-    .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.lg })
+    SettingsActionSheet({ title: '删除云端快照',
+      message: '待删除的云端修订号 ' + this.syncDeleteRevision.toString() + '。删除后其他设备无法再从云端恢复偏好；本机偏好与历史不受影响。这个操作不可撤销。',
+      label: this.syncing ? '正在删除…' : '确认删除', busy: this.syncing,
+      onConfirm: () => this.syncDelete(), onCancel: () => { this.syncDeleteOpen = false; } })
   }
 }

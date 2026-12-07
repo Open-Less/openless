@@ -142,7 +142,8 @@ export class Nav {
   }
 
   static isSecondary(id: string): boolean {
-    return Nav.ownerOf(id) !== id;
+    return Nav.ownerOf(id) !== id ||
+      (id === AppStorage.get<string>('route') && Nav.settingsTrail.length > 0);
   }
 
   /** A custom modal blocks every navigation entry, including deep links. */
@@ -157,7 +158,14 @@ export class Nav {
     return true;
   }
 
+  // A settings task can visit another L2 or even a primary library page. Keep
+  // actual callers, not a guessed owner, and never push a return as a new visit.
+  private static settingsTrail: string[] = [];
+
   static backTarget(id: string): string {
+    if (id === AppStorage.get<string>('route') && Nav.settingsTrail.length > 0) {
+      return Nav.settingsTrail[Nav.settingsTrail.length - 1];
+    }
     if (id === Nav.CREDENTIALS) {
       const origin: string = AppStorage.get<string>('credentialsReturn') ?? Nav.SETTINGS;
       return Nav.known(origin) && origin !== Nav.CREDENTIALS ? origin : Nav.SETTINGS;
@@ -176,10 +184,17 @@ export class Nav {
   }
 
   /** Preserve each destination's selected detail when changing tabs or layout. */
-  static go(id: string): void {
+  static go(id: string, returning: boolean = false): void {
     if (Nav.blocked() || !Nav.known(id)) return;
     const current: string = AppStorage.get<string>('route') ?? Nav.OVERVIEW;
     if (id === current) return;
+    if (!returning) {
+      if (id === Nav.SETTINGS) {
+        Nav.settingsTrail = [];
+      } else if (Nav.isSettings(current) || Nav.settingsTrail.length > 0) {
+        Nav.settingsTrail.push(current);
+      }
+    }
     if (id === Nav.CREDENTIALS) Store.put<string>('credentialsReturn', current);
     if (id === Nav.LOCALASR) Store.put<string>('settingsSpeechReturn', Nav.isSettings(current) ? current : Nav.SETTINGS);
     if (id === Nav.HISTORY || id === Nav.MARKET || id === Nav.TRANSLATION) {
@@ -203,12 +218,13 @@ export class Nav {
 
   static openPrimary(id: string): void {
     if (Nav.blocked()) return;
+    Nav.settingsTrail = [];
     if (id === Nav.OVERVIEW || id === Nav.STYLE) {
-      Nav.go(id);
+      Nav.go(id, true);
       return;
     }
     const saved: string = AppStorage.get<string>('navPath-' + id) ?? id;
-    Nav.go(saved !== Nav.CREDENTIALS && Nav.rootOf(saved) === id ? saved : id);
+    Nav.go(saved !== Nav.CREDENTIALS && Nav.rootOf(saved) === id ? saved : id, true);
   }
 
   /** System back and the page back affordance agree on the owning destination. */
@@ -232,8 +248,13 @@ export class Nav {
       return true;
     }
     const current: string = AppStorage.get<string>('route') ?? Nav.OVERVIEW;
+    if (Nav.settingsTrail.length > 0) {
+      const caller: string = Nav.settingsTrail.pop() ?? Nav.SETTINGS;
+      Nav.go(caller, true);
+      return true;
+    }
     if (Nav.isSecondary(current)) {
-      Nav.go(Nav.backTarget(current));
+      Nav.go(Nav.backTarget(current), true);
       return true;
     }
     if (current !== Nav.OVERVIEW) {
