@@ -72,6 +72,34 @@ Preference document identity: `get_settings_snapshot` and `update_setting_fields
 
 Core type definitions are authoritative: `app/crates/openless-core/src/api.rs` (`BackendSnapshot`), `types.rs` (`DictationSession`, `DictionaryEntry`), `activity.rs` (`ActivityDay`), `shared_types.rs` (`UserPreferences`), `credentials.rs` (`ChannelSummary`). No Kotlin heuristic fallback between these shapes is intended.
 
+## Android account and encrypted cloud sync
+
+The JNI host exports Core's existing protocol rather than implementing a second sync engine. `account_sync.rs::COMMANDS` is included in `get_native_capabilities.supportedCommands` and dispatched on the host executor. Existing GitHub device authorization, OAuth status/logout, custom HTTPS server/token configuration and legacy metadata-only checking remain available.
+
+| Command | Arguments | Value |
+|---|---|---|
+| `cloud_sync_e2ee_status` | `{}` | Core `EncryptedSyncStatus` plus legacy metadata eligibility |
+| `cloud_sync_e2ee_prepare_enable` | `{consentVersion,expectedScope?:{serviceOrigin,accountId,vaultId}}` | `{nextStep,status}` after explicit full-snapshot consent |
+| `cloud_sync_e2ee_create` | `{password,passwordConfirmation,rememberKey,consentVersion,observedRevision}` | Core status |
+| `cloud_sync_e2ee_unlock` | `{password,rememberKey}` | Core status |
+| `cloud_sync_e2ee_change_password` | `{currentPassword,newPassword,confirmation,rememberKey}` | Core status |
+| `cloud_sync_e2ee_lock` / `cloud_sync_e2ee_sync_now` | `{}` | Core status |
+| `cloud_sync_e2ee_set_enabled` | `{enabled:boolean}` | Core status |
+| `cloud_sync_e2ee_cancel` | `{taskId}` | Core status |
+| `cloud_sync_e2ee_preview_restore` | `{observedRevision}` | Actual Core counts, conflicts and opaque `previewId` |
+| `cloud_sync_e2ee_apply_restore` | `{previewId,mode:"merge"\|"replace"\|"keep_local",conflictChoices:[{id,side:"local"\|"cloud"}]}` | Core status |
+| `cloud_sync_e2ee_delete_remote` | `{expectedVaultId,observedRevision,confirmed:boolean}` | Core status |
+
+Use `encrypted-full-snapshot-v2` only after the user reviews full snapshot contents (including provider credentials/history). Preparation decides create/unlock/restore/ready; never create over an existing vault. Revision and preview proofs are server/Core-issued, never synthetic. The legacy metadata route cannot accept full-snapshot consent.
+
+GitHub OAuth now survives process restart in the private `native-account.enc.json` v2 Keystore envelope, with independent `openless-native-account\\0v1\\0github.oauth_token\\0` AAD and a version-1 bound record. It is not a provider sync document. Explicit logout removes only that local envelope (and its pending/temp siblings), including when provider recovery is fenced; it never resets the Keystore key. Unrecognized/corrupt data cannot be overwritten during login.
+
+`credentials/sync.rs` captures one coherent provider image, projects only Core's allowed accounts, and restores under the exact bound exclusive permit. The blocking worker retains that permit through cancellation. OAuth, custom server tokens, local wrapping keys and unrelated root fields are not exported or overwritten. Core owns restore journaling/generation/recovery; host restore does not acquire an ordinary mutation permit beneath the exclusive lease.
+
+App-owned wrapping/remembered keys use the existing `sync-secrets/<account>.json` encrypted v2 envelope and account-bound `openless-e2ee-local-keystore\\0v1\\0` AAD. Records remain version 1, 32-byte base64url keys. They use the shared Java Keystore crypto without changing its provider migration marker or deleting its master key. Reads and writes serialize on the vault operation lock; differing existing key bindings are not replaced. Passwords and keys never cross status/error IPC. Kotlin intentionally uses `rememberKey=false`, clears password fields on dismissal, and disables saved state/autofill for them.
+
+The account screen re-reads status after each mutation, on explicit navigation-bar refresh and while attached (silent 5-second reads). Failed/unknown writes are not automatically replayed. Restore presents real counts and explicit per-conflict choices (default keep local), then applies the exact preview once. Device-only settings are listed for review. Local Rust tests use fake crypto only at the Java boundary; Robolectric tests use a fake gateway and do not prove production-server authorization.
+
 ## Events
 
 Actual receiver implemented by Kotlin parent:
@@ -101,7 +129,7 @@ The Kotlin native settings screen reports current IME, microphone, notification,
 - Core `CredentialDirectory` owns metadata policy and revision CAS. An additional owned mutation lease spans complete Directory load/has-secrets/save and all secret writes/removals; the blocking worker keeps it even if the async caller is cancelled. This prevents blank-channel cleanup from erasing a concurrent successful secret write. Reads stay independent, and no credential operation holds `preferences_command_gate` while waiting for Java/Vault.
 - `get_credentials` is now real Core `CredentialsStatus` built with shared provider rules (including actual providerType and multifield auth), not a network test. An unported local ASR runtime is not marked ready. Startup's `backend.credentials` is Core's cached boot status; a locked/unsupported vault must be presented from the separate failing `get_credentials` command, not treated as empty just because Core boot uses a fallback status.
 - UI credential writes require an explicit provider/channel editor identity. `read_credential` is never exposed. Unsupported account/namespace, malformed known fields, protocol/header/temperature violations, legacy/plaintext, legacy recovery, non-empty legacy Marketplace state and unsupported versions fail without clearing the vault. New/written SIWC auth and mutations targeting existing SIWC channels remain unsupported rather than skipping authorization cleanup.
-- Explicit provider activation, provider network tests/model fetching, SIWC, legacy migration, secure sync secrets and local/E2EE restore exports are still NOT ported. Channel CRUD follows Core's normal metadata ordering/selection policy, but it does not pretend a local runtime was loaded or write a full Core preferences document. Explicit activation remains a rejected command until runtime ownership and any preference effects can be coordinated safely without holding the preferences snapshot gate across Java calls.
+- SIWC, legacy migration and local migration bundle UI remain unported. E2EE provider capture/restore and app-owned sync secrets are implemented as described above. Channel CRUD follows Core's normal metadata ordering/selection policy, but it does not pretend a local runtime was loaded or write a full Core preferences document. Explicit activation remains a rejected command until runtime ownership and any preference effects can be coordinated safely without holding the preferences snapshot gate across Java calls.
 
 ## Port matrix / do not ship until completed
 

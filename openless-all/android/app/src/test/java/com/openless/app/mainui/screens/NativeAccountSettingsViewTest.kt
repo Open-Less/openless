@@ -35,16 +35,24 @@ class NativeAccountSettingsViewTest {
     private class Host:NativeUiGateway {
         val commands=setOf("get_native_account_status","sign_out_native_account","cloud_sync_e2ee_status",
             "cloud_sync_e2ee_begin_sign_in","cloud_sync_e2ee_poll_sign_in","cloud_sync_e2ee_sign_out",
-            "cloud_sync_e2ee_sign_in_with_token","cloud_sync_e2ee_refresh_backup_metadata")
+            "cloud_sync_e2ee_sign_in_with_token","cloud_sync_e2ee_refresh_backup_metadata", "cloud_sync_e2ee_configure_server",
+            "cloud_sync_e2ee_prepare_enable", "cloud_sync_e2ee_create", "cloud_sync_e2ee_unlock", "cloud_sync_e2ee_change_password",
+            "cloud_sync_e2ee_set_enabled", "cloud_sync_e2ee_sync_now", "cloud_sync_e2ee_lock", "cloud_sync_e2ee_preview_restore",
+            "cloud_sync_e2ee_apply_restore", "cloud_sync_e2ee_delete_remote")
         val calls=mutableListOf<String>()
+        val arguments=mutableListOf<Pair<String, JSONObject>>()
+        var fail: String? = null
+        var nextStep = "create"
         private val worker=ArrayDeque<Runnable>()
         var github=false;var custom=false;var syncSignedIn=false;var consent=false
         var syncState = "disabled"
         private fun status()=JSONObject().put("authState",if(syncSignedIn)"signed_in" else "signed_out")
-            .put("syncState",syncState).put("serviceOrigin",if(custom)"https://custom.example" else "https://apic.openless.top:9443")
+            .put("syncState",syncState).put("enabled", syncState != "disabled").put("keyState", if(syncState == "ready") "unlocked" else "locked")
+            .put("remoteRevision", "revision-proof").put("vaultId", "vault-proof").put("serviceOrigin",if(custom)"https://custom.example" else "https://apic.openless.top:9443")
             .put("canCheckBackupMetadata",consent).put("account",JSONObject().put("login","not-the-github-account"))
-        private val queue=NativeCommandQueue(Executor{worker.addLast(it)},Executor{it.run()}){cmd,_->
-            calls+=cmd
+        private val queue=NativeCommandQueue(Executor{worker.addLast(it)},Executor{it.run()}){cmd,raw->
+            calls+=cmd; arguments += cmd to JSONObject(raw)
+            if (fail == cmd) error("fixture failure")
             val value:Any=when(cmd){
                 "get_native_account_status"->JSONObject().put("signedIn",github).put("login",if(github)"actual-github-user" else "")
                 "cloud_sync_e2ee_status"->status()
@@ -54,6 +62,15 @@ class NativeAccountSettingsViewTest {
                 "cloud_sync_e2ee_sign_in_with_token"->{syncSignedIn=true;status()}
                 "cloud_sync_e2ee_sign_out"->{syncSignedIn=false;status()}
                 "cloud_sync_e2ee_refresh_backup_metadata"->{check(consent);status()}
+                "cloud_sync_e2ee_prepare_enable" -> JSONObject().put("nextStep", nextStep).put("status", status())
+                "cloud_sync_e2ee_create", "cloud_sync_e2ee_unlock", "cloud_sync_e2ee_apply_restore" -> { syncState="ready"; nextStep="ready"; status() }
+                "cloud_sync_e2ee_change_password", "cloud_sync_e2ee_sync_now", "cloud_sync_e2ee_configure_server" -> status()
+                "cloud_sync_e2ee_set_enabled" -> { syncState=if(JSONObject(raw).getBoolean("enabled")) "ready" else "disabled"; status() }
+                "cloud_sync_e2ee_delete_remote" -> { syncState="disabled"; status() }
+                "cloud_sync_e2ee_lock" -> { syncState="unlock_required"; status() }
+                "cloud_sync_e2ee_preview_restore" -> JSONObject().put("previewId", "preview-proof").put("counts", JSONObject().put("dictionary", 42))
+                    .put("conflicts", org.json.JSONArray().put(JSONObject().put("id", "conflict-proof").put("kind", "style")))
+                    .put("deviceSettingsToReview", org.json.JSONArray())
                 else->error("Unexpected operation: $cmd")
             }
             JSONObject().put("value",value).toString()
@@ -66,7 +83,7 @@ class NativeAccountSettingsViewTest {
     }
     private fun all(v:View):List<View> = listOf(v)+if(v is ViewGroup)(0 until v.childCount).flatMap{all(v.getChildAt(it))}else emptyList()
     private fun text(v:View)=all(v).filterIsInstance<TextView>().map{it.text.toString()}
-    private fun row(v:View,label:String)=all(v).filterIsInstance<MainSettingsRow>().single{it.contentDescription==label}
+    private fun row(v:View,label:String)=all(v).filterIsInstance<MainSettingsRow>().single{it.contentDescription.toString().substringBefore(", ")==label}
     private fun view(a:Activity,h:Host,flow:NativeAccountFlow=NativeAccountFlow())=
         NativeAccountSettingsView(a,h,NativeMainCapabilities(h.commands,false,false,false),flow,MainUiTheme.light())
     @Test fun passwordModesAndRestoreUseDedicatedSheetsWithoutFabricatingBackendSuccess() {
@@ -75,28 +92,124 @@ class NativeAccountSettingsViewTest {
                 for ((state, label, fields) in listOf(Triple("disabled", "Set password and enable sync", 2), Triple("unlock_required", "Unlock cloud sync with password", 1), Triple("ready", "Change sync password", 3))) {
                     val h = Host().apply { github = true; syncState = state }
                     val v = view(owner.get(), h); owner.get().setContentView(v); h.pump()
-                    val before = h.calls.toList()
                     row(v, label).performClick()
+                    if (state == "disabled") {
+                        (ShadowDialog.getLatestDialog() as NativeSheetDialog).getButton(DialogInterface.BUTTON_POSITIVE).performClick(); h.pump()
+                    }
+                    val before = h.calls.toList()
                     val sheet = ShadowDialog.getLatestDialog() as NativeSheetDialog
                     assertEquals(NativeSheetDialog.Presentation.SETTINGS_FORM, sheet.presentation)
                     val inputs = all(sheet.window!!.decorView).filterIsInstance<android.widget.EditText>()
                     assertEquals(fields, inputs.size)
                     assertTrue(inputs.none { it.isSaveEnabled })
-                    assertFalse(sheet.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled)
+                    assertTrue(sheet.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled)
                     inputs.forEach { it.setText("test-only-password") }
                     sheet.onBackPressed(); h.pump()
                     assertTrue(inputs.all { it.text.isEmpty() }); assertEquals(before, h.calls)
                     if (state == "ready") {
-                        row(v, "Restore and merge conflicts").performClick()
+                        row(v, "Restore and merge conflicts").performClick(); h.pump()
                         val restore = ShadowDialog.getLatestDialog() as NativeSheetDialog
                         assertEquals(NativeSheetDialog.Presentation.SETTINGS_FORM, restore.presentation)
-                        assertTrue(text(restore.window!!.decorView).contains("Not loaded"))
+                        assertTrue(text(restore.window!!.decorView).contains("42"))
                         assertFalse(text(restore.window!!.decorView).contains("0 conflicts"))
                         restore.dismiss()
                     }
                     v.close()
                 }
             }
+        }
+    }
+    @Test fun setupConsentPasswordValidationAndCreateCarryExactRevisionWithoutRememberingKey() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val h = Host().apply { github = true }; val v = view(owner.get(), h); h.pump()
+            row(v, "Set password and enable sync").performClick()
+            assertFalse(h.calls.contains("cloud_sync_e2ee_prepare_enable"))
+            (ShadowDialog.getLatestDialog() as NativeSheetDialog).getButton(DialogInterface.BUTTON_POSITIVE).performClick(); h.pump()
+            val sheet = ShadowDialog.getLatestDialog() as NativeSheetDialog
+            val inputs = all(sheet.window!!.decorView).filterIsInstance<android.widget.EditText>()
+            inputs[0].setText("123456"); inputs[1].setText("different")
+            sheet.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); h.pump()
+            assertFalse(h.calls.contains("cloud_sync_e2ee_create")); assertNotNull(inputs[1].error)
+            inputs[1].setText("123456"); sheet.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); h.pump()
+            val args = h.arguments.single { it.first == "cloud_sync_e2ee_create" }.second
+            assertEquals("revision-proof", args.getString("observedRevision"))
+            assertEquals("encrypted-full-snapshot-v2", args.getString("consentVersion"))
+            assertFalse(args.getBoolean("rememberKey")); assertTrue(inputs.all { it.text.isEmpty() })
+            assertTrue(all(v).filterIsInstance<MainSettingsRow>().any { it.contentDescription == "Sync now" })
+            v.close()
+        }
+    }
+    @Test fun syncLockUnlockChangeRestoreAndDeleteUseRealCommandsAndProofs() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val h = Host().apply { github = true; syncState = "ready" }; val v = view(owner.get(), h); h.pump()
+            row(v, "Sync now").performClick(); row(v, "Sync now").performClick(); h.pump()
+            assertEquals(1, h.calls.count { it == "cloud_sync_e2ee_sync_now" })
+            row(v, "Lock sync key").performClick(); h.pump()
+            row(v, "Unlock cloud sync with password").performClick()
+            var sheet = ShadowDialog.getLatestDialog() as NativeSheetDialog
+            all(sheet.window!!.decorView).filterIsInstance<android.widget.EditText>().single().setText("password")
+            sheet.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); h.pump()
+            assertEquals(1, h.calls.count { it == "cloud_sync_e2ee_unlock" })
+            row(v, "Change sync password").performClick(); sheet = ShadowDialog.getLatestDialog() as NativeSheetDialog
+            val fields = all(sheet.window!!.decorView).filterIsInstance<android.widget.EditText>()
+            fields[0].setText("old-password"); fields[1].setText("new-password"); fields[2].setText("new-password")
+            sheet.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); h.pump()
+            assertEquals("old-password", h.arguments.single { it.first == "cloud_sync_e2ee_change_password" }.second.getString("currentPassword"))
+            row(v, "Restore and merge conflicts").performClick(); h.pump()
+            sheet = ShadowDialog.getLatestDialog() as NativeSheetDialog
+            assertTrue(text(sheet.window!!.decorView).contains("42"))
+            all(sheet.window!!.decorView).filterIsInstance<TextView>().single { it.text.toString() == "Merge cloud and local data" }.performClick(); h.pump()
+            val restore = h.arguments.single { it.first == "cloud_sync_e2ee_apply_restore" }.second
+            assertEquals("preview-proof", restore.getString("previewId")); assertEquals("merge", restore.getString("mode"))
+            assertEquals("local", restore.getJSONArray("conflictChoices").getJSONObject(0).getString("side"))
+            row(v, "Delete encrypted cloud backup").performClick()
+            (ShadowDialog.getLatestDialog() as NativeSheetDialog).getButton(DialogInterface.BUTTON_POSITIVE).performClick(); h.pump()
+            val deletion = h.arguments.single { it.first == "cloud_sync_e2ee_delete_remote" }.second
+            assertEquals("vault-proof", deletion.getString("expectedVaultId")); assertEquals("revision-proof", deletion.getString("observedRevision"))
+            assertTrue(deletion.getBoolean("confirmed")); v.close()
+        }
+    }
+    @Test fun serverSheetAndAutomaticSyncSwitchSendValidatedArguments() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val h = Host().apply { github = true; syncState = "ready" }; val v = view(owner.get(), h); h.pump()
+            row(v, "Sync server").performClick()
+            val sheet = ShadowDialog.getLatestDialog() as NativeSheetDialog
+            val fields = all(sheet.window!!.decorView).filterIsInstance<android.widget.EditText>()
+            fields[0].setText("http://not-secure.example")
+            sheet.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); h.pump()
+            assertFalse(h.calls.contains("cloud_sync_e2ee_configure_server"))
+            fields[0].setText("https://custom.example/"); fields[1].setText("private-token")
+            sheet.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); h.pump()
+            val config = h.arguments.single { it.first == "cloud_sync_e2ee_configure_server" }.second
+            assertEquals("https://custom.example", config.getString("origin")); assertEquals("private-token", config.getString("token"))
+            assertEquals("", fields[1].text.toString())
+            all(v).filterIsInstance<NativeSwitch>().single().isChecked = false; h.pump()
+            assertFalse(h.arguments.single { it.first == "cloud_sync_e2ee_set_enabled" }.second.getBoolean("enabled"))
+            v.close()
+        }
+    }
+    @Test fun preparationForExistingVaultUnlocksInsteadOfCreatingAndCancellationDoesNothing() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val h = Host().apply { github = true; nextStep = "unlock" }; val v = view(owner.get(), h); h.pump()
+            row(v, "Set password and enable sync").performClick()
+            (ShadowDialog.getLatestDialog() as NativeSheetDialog).getButton(DialogInterface.BUTTON_NEGATIVE).performClick(); h.pump()
+            assertFalse(h.calls.contains("cloud_sync_e2ee_prepare_enable"))
+            row(v, "Set password and enable sync").performClick()
+            (ShadowDialog.getLatestDialog() as NativeSheetDialog).getButton(DialogInterface.BUTTON_POSITIVE).performClick(); h.pump()
+            val sheet = ShadowDialog.getLatestDialog() as NativeSheetDialog
+            assertEquals(1, all(sheet.window!!.decorView).filterIsInstance<android.widget.EditText>().size)
+            assertFalse(h.calls.contains("cloud_sync_e2ee_create")); sheet.dismiss(); v.close()
+        }
+    }
+    @Test fun failedSyncReadsStatusWithoutAutomaticRetryAndClosedViewCannotMutate() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val h = Host().apply { github = true; syncState = "ready"; fail = "cloud_sync_e2ee_sync_now" }
+            val v = view(owner.get(), h); h.pump(); val reads = h.calls.count { it == "cloud_sync_e2ee_status" }
+            row(v, "Sync now").performClick(); h.pump()
+            assertEquals(1, h.calls.count { it == "cloud_sync_e2ee_sync_now" })
+            assertEquals(reads + 1, h.calls.count { it == "cloud_sync_e2ee_status" })
+            assertTrue(text(v).any { it.contains("Could not complete") })
+            val before = h.calls.size; v.close(); v.refresh(); h.pump(); assertEquals(before, h.calls.size)
         }
     }
     @Test fun githubPollRefreshReentryAndLogoutUseOAuthAuthorityNotE2eeAuth(){
@@ -115,7 +228,7 @@ class NativeAccountSettingsViewTest {
             assertTrue(text(v).contains("actual-github-user"));assertNull(flow.ticket)
             assertFalse(text(v).contains("not-the-github-account"))
             assertFalse(all(v).filterIsInstance<MainSettingsRow>().any{it.contentDescription=="Sign in with GitHub"})
-            row(v,"Refresh account status").performClick();h.pump()
+            v.refresh();h.pump()
             assertTrue(text(v).contains("actual-github-user"))
             v.close();v=view(a,h);a.setContentView(v);h.pump() // New UI state still reads real process credential authority.
             assertTrue(text(v).contains("actual-github-user"))
@@ -138,7 +251,7 @@ class NativeAccountSettingsViewTest {
             assertTrue(text(v).contains("Connected to custom sync server"))
             assertTrue(text(v).contains("Signed out of GitHub"))
             assertFalse(all(v).filterIsInstance<MainSettingsRow>().any{it.contentDescription=="Check cloud backup status"})
-            assertTrue(text(v).any{it.contains("required protocol consent")})
+            assertTrue(all(v).filterIsInstance<MainSettingsRow>().any{it.contentDescription=="Set password and enable sync"})
             assertFalse(h.calls.contains("cloud_sync_e2ee_refresh_backup_metadata"))
             assertTrue(h.calls.all{it in h.commands})
             row(v,"Disconnect sync").performClick()
@@ -150,8 +263,7 @@ class NativeAccountSettingsViewTest {
         Robolectric.buildActivity(Activity::class.java).setup().use{owner->
             val h=Host().apply{github=true;custom=true;syncSignedIn=true;consent=true}
             val v=view(owner.get(),h);h.pump()
-            row(v,"Check cloud backup status").performClick();h.pump()
-            assertEquals(1,h.calls.count{it=="cloud_sync_e2ee_refresh_backup_metadata"})
+            assertFalse(h.calls.contains("cloud_sync_e2ee_refresh_backup_metadata"))
             row(v,"Sign out").performClick()
             (ShadowDialog.getLatestDialog() as NativeSheetDialog).getButton(DialogInterface.BUTTON_POSITIVE).performClick();h.pump()
             assertFalse(h.github);assertTrue(h.syncSignedIn)

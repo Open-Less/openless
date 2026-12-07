@@ -111,6 +111,14 @@ class NativeMainScreen(
         }, android.widget.FrameLayout.LayoutParams(activity.dp(48), activity.dp(48), android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL).apply {
             marginStart = activity.dp(16)
         })
+        if (route?.page == Page.ACCOUNT) {
+            navigationBar.addView(MainUiViews.action(activity, "↻", theme, false) {
+                if (!isBusy && !hasModal) accountView?.refresh()
+            }.apply {
+                contentDescription = t("刷新账户状态", "Refresh account status")
+                textSize = 24f; background = dockGlass(activity, theme); setPadding(0, 0, 0, 0)
+            }, android.widget.FrameLayout.LayoutParams(activity.dp(48), activity.dp(48), android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL).apply { marginEnd = activity.dp(16) })
+        }
         if (destination == MainDestination.VOCABULARY) {
             fun button(label: String, description: String, end: Int, enabled: Boolean = true, action: () -> Unit) {
                 navigationBar.addView(MainUiViews.action(activity, label, theme, false) {
@@ -834,6 +842,9 @@ class NativeMainScreen(
             accountFlow?.account?.let(home::bindAccount)
             if ("get_native_account_status" in capabilities.commands) gateway.invoke(scope, "get_native_account_status", decode = { (it as JSONObject).also { account -> check(account.opt("signedIn") is Boolean) } }) { reply ->
                 if (!disposed && settingsHomeView === home) home.bindAccount(reply.getOrNull())
+            }
+            if ("cloud_sync_e2ee_status" in capabilities.commands) gateway.invoke(scope, "cloud_sync_e2ee_status", decode = { it as JSONObject }) { reply ->
+                if (!disposed && settingsHomeView === home) home.bindSync(reply.getOrNull())
             }
             return
         }

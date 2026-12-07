@@ -1,5 +1,6 @@
 //! Android-only standalone Core/JNI host. No Tauri/Wry/embedded browser.
 //! Incremental native ports: repositories/v2 credentials are implemented; unported runtime effects return Unsupported.
+mod account_sync;
 pub mod asr;
 pub mod audio;
 pub mod capture_host;
@@ -78,7 +79,7 @@ impl openless_core::TaskSpawner for Spawner {
 }
 fn account_sync_status(status: openless_core::cloud_sync_e2ee::EncryptedSyncStatus) -> Value {
     // Match Core's metadata-only protocol gate. Full-snapshot consent does not
-    // authorize this legacy metadata route, and this host offers no consent flow.
+    // authorize this legacy metadata route. Full sync uses prepare_enable instead.
     let allowed = status.auth_state == openless_core::cloud_sync_e2ee::AuthState::SignedIn
         && status.consent_version.as_deref().is_some_and(|version| {
             !version.is_empty() && version != openless_core::cloud_sync_e2ee::CONSENT_VERSION
@@ -293,7 +294,7 @@ const SUPPORTED: &[&str] = &[
 ];
 fn port_status() -> Value {
     let mut status = host_metadata();
-    let ports = json!({"repositories":"native-core-existing-format","credentials":"v2-status-and-verified-mutations; activation/legacy/restore unavailable","recorder":"native-audio-adapter-and-session-identity-implemented; device-untested","localAsr":"native-provider-graph-partial; readiness-and-device-untested","textInsertion":"strict-captured-insertion-implemented; device-untested","overlayControl":"native-owner-and-gesture-path-implemented; distribution-or-local-acceptance-gated; device-untested","voiceEdit":"unsupported","providerNetwork":"saved-channel-validation; device-untested","migration":"partial-native-main-ui; legacy-UI-resources-retained"});
+    let ports = json!({"repositories":"native-core-existing-format","credentials":"v2-status-verified-mutations-and-core-e2ee-restore; legacy-migration-unavailable","accountSync":"core-oauth-persistent-keystore-and-full-snapshot-e2ee; server-acceptance-untested","recorder":"native-audio-adapter-and-session-identity-implemented; device-untested","localAsr":"native-provider-graph-partial; readiness-and-device-untested","textInsertion":"strict-captured-insertion-implemented; device-untested","overlayControl":"native-owner-and-gesture-path-implemented; distribution-or-local-acceptance-gated; device-untested","voiceEdit":"unsupported","providerNetwork":"saved-channel-validation; device-untested","migration":"partial-native-main-ui; legacy-UI-resources-retained"});
     status
         .as_object_mut()
         .expect("metadata object")
@@ -304,6 +305,7 @@ fn native_capabilities() -> Value {
     let mut status = host_metadata();
     let platform = capabilities();
     let mut commands = SUPPORTED.to_vec();
+    commands.extend_from_slice(account_sync::COMMANDS);
     if platform.supports_local_asr { commands.extend_from_slice(local_models::COMMANDS); }
     let capabilities = json!({"contractVersion":openless_core::BACKEND_CONTRACT_VERSION,"platform":platform,"supportedCommands":commands,"writableSettingFields":["/themeMode","/historyRetentionDays","/recordAudioForDebug","/androidOverlayTrigger","/androidOverlayActivationMode","/androidOverlaySizeDp","/translationTargetLanguage","/pipelineMode","/multimodalPipelineEnabled","/localAsrFallbackEnabled"],"portStatus":port_status()});
     status.as_object_mut().expect("metadata object").extend(
@@ -348,6 +350,9 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         return Err("command arguments must be a JSON object".into());
     }
     let b = &host.backend;
+    if account_sync::COMMANDS.contains(&command) {
+        return host.runtime.block_on(account_sync::dispatch(b, command, args));
+    }
     Ok(match command {
         "get_startup_snapshot" | "startup" => startup(host)?,
         "capture_finish" => host
@@ -793,9 +798,15 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         }
         "cloud_sync_e2ee_sign_out" => account_sync_status(host.runtime.block_on(b.cloud_sync_e2ee_sign_out()).map_err(|e| e.to_string())?),
         "cloud_sync_e2ee_refresh_backup_metadata" => account_sync_status(host.runtime.block_on(b.cloud_sync_e2ee_refresh_backup_metadata()).map_err(|e| e.to_string())?),
-        "cloud_sync_e2ee_configure_server" => account_sync_status(host.runtime.block_on(b.cloud_sync_e2ee_configure_server(
-            args["origin"].as_str().map(str::to_owned), args["token"].as_str().unwrap_or_default().into()
-        )).map_err(|e| e.to_string())?),
+        "cloud_sync_e2ee_configure_server" => {
+            let origin = match args.get("origin") {
+                Some(Value::Null) => None,
+                Some(Value::String(origin)) => Some(origin.clone()),
+                _ => return Err("origin must be an explicit HTTPS address or null".into()),
+            };
+            let token = args["token"].as_str().ok_or("token must be a string")?.to_owned();
+            account_sync_status(host.runtime.block_on(b.cloud_sync_e2ee_configure_server(origin, token)).map_err(|e| e.to_string())?)
+        },
         "cloud_sync_e2ee_sign_in_with_token" => account_sync_status(host.runtime.block_on(b.cloud_sync_e2ee_sign_in_with_token()).map_err(|e| e.to_string())?),
         "list_native_marketplace" => {
             let request: openless_core::domains::MarketplaceQuery = serde_json::from_value(args).map_err(|_| "Invalid marketplace query")?;
@@ -1313,6 +1324,40 @@ mod tests {
             .to_string_lossy()
             .starts_with("android-host-pref-test-"));
         std::fs::remove_dir_all(path).unwrap();
+    }
+    #[test]
+    fn account_sync_exports_reject_missing_proofs_without_mutating_preferences() {
+        let host = preferences_fixture("account-sync-exports");
+        let before = host.backend.get_preferences();
+        let ports = native_capabilities().to_string();
+        for command in account_sync::COMMANDS {
+            assert!(ports.contains(command), "missing capability {command}");
+        }
+        for (command, args) in [
+            ("cloud_sync_e2ee_create", json!({"password":"never-echo-this"})),
+            ("cloud_sync_e2ee_unlock", json!({"password":"never-echo-this"})),
+            ("cloud_sync_e2ee_change_password", json!({})),
+            ("cloud_sync_e2ee_apply_restore", json!({"mode":"merge"})),
+            ("cloud_sync_e2ee_preview_restore", json!({})),
+            ("cloud_sync_e2ee_delete_remote", json!({"confirmed":true})),
+            ("cloud_sync_e2ee_set_enabled", json!({"enabled":"true"})),
+            ("cloud_sync_e2ee_cancel", json!({})),
+            ("cloud_sync_e2ee_prepare_enable", json!({})),
+            ("cloud_sync_e2ee_configure_server", json!({"origin":false,"token":""})),
+            ("cloud_sync_e2ee_configure_server", json!({"origin":null,"token":false})),
+        ] {
+            let error = dispatch(&host, command, args).unwrap_err();
+            assert!(!error.contains("never-echo-this"));
+            assert!(!error.contains("has not been ported"));
+        }
+        assert_eq!(serde_json::to_value(before).unwrap(), serde_json::to_value(host.backend.get_preferences()).unwrap());
+        // Desktop host tests have no Java Keystore; reaching Core must fail closed,
+        // not claim this is an unported command or invent a locked success.
+        if let Err(error) = dispatch(&host, "cloud_sync_e2ee_lock", json!({})) {
+            assert!(!error.contains("has not been ported"));
+        }
+        assert!(!host.backend.cloud_sync_e2ee_status().unwrap().enabled);
+        close_preferences_fixture(host);
     }
     #[test]
     fn backup_metadata_capability_respects_cores_explicit_protocol_consent_gate() {

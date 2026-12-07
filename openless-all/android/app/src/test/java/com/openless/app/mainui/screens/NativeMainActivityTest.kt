@@ -724,10 +724,13 @@ class NativeMainActivityTest {
         assertEquals("never", patch.getJSONObject("edits").getString("/androidOverlayTrigger"))
         assertNull(shadowOf(activity).nextStartedActivity)
         activity.onBackPressedDispatcher.onBackPressed(); settle()
+        val statusReads = host.commands.count { it == "cloud_sync_e2ee_status" }
         tapSettingsRow(activity, "Account and cloud sync")
         assertTrue(texts(root(activity)).contains("fixture-user"))
-        assertTrue(texts(root(activity)).contains("Encrypted sync: Unlock required"))
-        assertEquals(1, host.commands.count { it == "cloud_sync_e2ee_status" })
+        assertTrue(texts(root(activity)).contains("Locked (password required)"))
+        // L1 card and the attached L2 view both read status; lifecycle polling is read-only too.
+        assertTrue(host.commands.count { it == "cloud_sync_e2ee_status" } > statusReads)
+        assertTrue(all(root(activity)).any { it.contentDescription == "Refresh account status" })
         assertEquals(1, host.mutationArguments.size)
     }
     @Test fun marketLoadsIndependentDetailAndUpdatesInstalledThenActivatedIdentity() {

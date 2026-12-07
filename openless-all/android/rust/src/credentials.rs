@@ -1,6 +1,7 @@
 //! Existing Android v2 vault + Core-owned channel policy. Never a new plaintext
-//! store. Legacy migration/SIWC/E2EE restore stay unsupported, not silently reset.
+//! store. Legacy migration/SIWC remain fail-closed; Core owns E2EE restore.
 mod disk;
+mod sync;
 #[cfg(test)]
 mod tests;
 use disk::{Crypto, Disk, JavaCrypto};
@@ -179,8 +180,6 @@ pub struct AndroidCredentials {
     // permits delete-if-blank to race a still-running secret persistence step.
     mutations: Arc<tokio::sync::Mutex<()>>,
     models: Arc<Mutex<Option<LocalModels>>>,
-    // Match the legacy Android OAuth boundary: the GitHub token stays in memory.
-    github_token: Arc<Mutex<Option<SecretValue>>>,
 }
 impl AndroidCredentials {
     pub fn bind_local_models(
@@ -209,7 +208,6 @@ impl AndroidCredentials {
             storage,
             mutations: Arc::new(tokio::sync::Mutex::new(())),
             models: Arc::new(Mutex::new(None)),
-            github_token: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -329,6 +327,26 @@ impl CredentialStore for AndroidCredentials {
     fn bind_sync_gate(&self, gate: Arc<SyncWriteGate>) -> Result<(), BackendError> {
         self.storage.bind(gate)
     }
+    fn export_sync_credentials_readonly(&self) -> BoxFuture<'static, Result<SyncCredentials, BackendError>> {
+        sync::export_readonly(self.storage.clone())
+    }
+    fn export_sync_credentials(&self, permit: &ExclusivePermit) -> BoxFuture<'static, Result<SyncCredentials, BackendError>> {
+        sync::export_exclusive(self.storage.clone(), permit.clone())
+    }
+    fn replace_sync_credentials(&self, snapshot: SyncCredentials, permit: &ExclusivePermit) -> BoxFuture<'static, Result<(), BackendError>> {
+        sync::replace_exclusive(self.storage.clone(), snapshot, permit.clone())
+    }
+    fn read_sync_secret(&self, account: SyncSecretAccount) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+        sync::secret(self.storage.clone(), account, None)
+    }
+    fn write_sync_secret(&self, account: SyncSecretAccount, value: SecretValue) -> BoxFuture<'static, Result<(), BackendError>> {
+        let future = sync::secret(self.storage.clone(), account, Some(Some(value)));
+        Box::pin(async move { future.await.map(|_| ()) })
+    }
+    fn remove_sync_secret(&self, account: SyncSecretAccount) -> BoxFuture<'static, Result<(), BackendError>> {
+        let future = sync::secret(self.storage.clone(), account, Some(None));
+        Box::pin(async move { future.await.map(|_| ()) })
+    }
     fn status(
         &self,
         prefs: UserPreferences,
@@ -348,10 +366,7 @@ impl CredentialStore for AndroidCredentials {
         &self,
         key: CredentialKey,
     ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
-        if is_github_key(&key) {
-            let token = self.github_token.lock().map(|v| v.clone()).map_err(|_| failure());
-            return Box::pin(async move { token });
-        }
+        if is_github_key(&key) { return sync::oauth(self.storage.clone(), None); }
         let storage = self.storage.clone();
         run(move || storage.inspect(|root| read_key(root, &key)))
     }
@@ -361,8 +376,8 @@ impl CredentialStore for AndroidCredentials {
         value: SecretValue,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         if is_github_key(&key) {
-            let result = self.github_token.lock().map(|mut token| *token = Some(value)).map_err(|_| failure());
-            return Box::pin(async move { result });
+            let future = sync::oauth(self.storage.clone(), Some(Some(value)));
+            return Box::pin(async move { future.await.map(|_| ()) });
         }
         let storage = self.storage.clone();
         self.mutation(move || {
@@ -371,8 +386,8 @@ impl CredentialStore for AndroidCredentials {
     }
     fn remove(&self, key: CredentialKey) -> BoxFuture<'static, Result<(), BackendError>> {
         if is_github_key(&key) {
-            let result = self.github_token.lock().map(|mut token| *token = None).map_err(|_| failure());
-            return Box::pin(async move { result });
+            let future = sync::oauth(self.storage.clone(), Some(None));
+            return Box::pin(async move { future.await.map(|_| ()) });
         }
         let storage = self.storage.clone();
         self.mutation(move || storage.mutate(|root| write_key(root, &key, None)))

@@ -69,12 +69,25 @@ internal class NativeSettingsHomeView(context: Context, private val theme: MainU
             gravity = android.view.Gravity.CENTER
         }, LayoutParams(-1, -2))
     }
+    private var account: JSONObject? = null
+    private var sync: JSONObject? = null
+    fun bindSync(status: JSONObject?) { sync = status; bindAccount(account) }
     fun bindAccount(account: JSONObject?) {
-        accountRow.bindValue(when {
+        this.account = account
+        val identity = when {
             account == null -> t("状态暂不可用", "Status unavailable")
             account.optBoolean("signedIn") -> account.optString("login").ifBlank { t("已登录", "Signed in") }
             else -> t("未登录", "Signed out")
-        })
+        }
+        val syncLabel = when (sync?.optString("syncState")) {
+            "ready" -> t("同步就绪", "Sync ready")
+            "pending", "syncing" -> t("同步中", "Syncing")
+            "unlock_required" -> t("同步已锁定", "Sync locked")
+            "conflict", "failed", "outcome_unknown", "recovery_required" -> t("同步需处理", "Sync needs attention")
+            "disabled" -> t("同步未开启", "Sync off")
+            else -> ""
+        }
+        accountRow.bindValue(listOf(identity, syncLabel).filter { it.isNotEmpty() }.joinToString(" · "))
     }
     fun filter(query: String) {
         val tokens = query.trim().split(Regex("\\s+")).filter(String::isNotEmpty)

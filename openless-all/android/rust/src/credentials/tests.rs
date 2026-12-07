@@ -21,7 +21,7 @@ struct FakeCrypto {
 }
 impl Crypto for FakeCrypto {
     fn seal(&self, plaintext: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, BackendError> {
-        assert_eq!(aad, AAD);
+        assert!(aad == AAD || ((aad.starts_with(b"openless-e2ee-local-keystore\0v1\0cloud-sync.e2ee.") || aad.starts_with(b"openless-native-account\0v1\0github.oauth_token\0")) && aad.ends_with(AAD)));
         if self.fail_seal.swap(false, Ordering::SeqCst) {
             return Err(failure());
         }
@@ -42,7 +42,7 @@ impl Crypto for FakeCrypto {
         Ok(Zeroizing::new(packet))
     }
     fn open(&self, packet: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, BackendError> {
-        assert_eq!(aad, AAD);
+        assert!(aad == AAD || ((aad.starts_with(b"openless-e2ee-local-keystore\0v1\0cloud-sync.e2ee.") || aad.starts_with(b"openless-native-account\0v1\0github.oauth_token\0")) && aad.ends_with(AAD)));
         if self.fail_open.swap(false, Ordering::SeqCst) {
             return Err(failure());
         }
@@ -218,7 +218,7 @@ fn native_account_status_and_logout_use_oauth_credential_without_authenticating_
 }
 
 #[test]
-fn github_auth_stays_in_process_and_custom_sync_token_is_encrypted_and_not_generic_ipc() {
+fn github_and_custom_sync_tokens_survive_adapter_reopen_encrypted_and_not_generic_ipc() {
     let f = Fixture::new("account-secrets");
     let github = CredentialKey::new(CredentialNamespace::Marketplace, None, "github.oauth_token").unwrap();
     let custom = CredentialKey::new(CredentialNamespace::Application, None,
@@ -227,14 +227,59 @@ fn github_auth_stays_in_process_and_custom_sync_token_is_encrypted_and_not_gener
     assert_eq!(f.host.runtime.block_on(f.store.read(github.clone())).unwrap().unwrap().expose_secret(), "fixture-github-token");
     f.host.runtime.block_on(f.store.write(custom.clone(), SecretValue::new("fixture-custom-token"))).unwrap();
     let other = AndroidCredentials::with_crypto(&f.root, f.crypto.clone());
-    assert!(f.host.runtime.block_on(other.read(github)).unwrap().is_none());
+    assert_eq!(f.host.runtime.block_on(other.read(github)).unwrap().unwrap().expose_secret(), "fixture-github-token");
+    assert!(!f.bytes().windows(b"fixture-github-token".len()).any(|bytes| bytes == b"fixture-github-token"));
     assert_eq!(f.host.runtime.block_on(other.read(custom)).unwrap().unwrap().expose_secret(), "fixture-custom-token");
     assert!(!f.bytes().windows(b"fixture-custom-token".len()).any(|bytes| bytes == b"fixture-custom-token"));
     assert!(f.call("set_credential", json!({"account":"cloud_sync.custom_token","provider":"x", "value":"forbidden"})).is_err());
+    assert!(f.call("set_credential", json!({"account":"github.oauth_token","provider":"x", "value":"forbidden"})).is_err());
     let status = f.call("cloud_sync_e2ee_status", json!({})).unwrap();
     assert!(!status.to_string().contains("fixture-custom-token"));
 }
 
+#[test]
+fn e2ee_keystore_bindings_are_persistent_bound_private_and_not_in_provider_exports() {
+    use base64::Engine;
+    let f = Fixture::new("sync-secrets");
+    let account = SyncSecretAccount::new(format!("cloud-sync.e2ee.local.{}", "a".repeat(64))).unwrap();
+    let other = SyncSecretAccount::new(format!("cloud-sync.e2ee.local.{}", "b".repeat(64))).unwrap();
+    let value = SecretValue::new(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7u8; 32]));
+    macro_rules! run { ($future:expr) => { f.host.runtime.block_on($future) }; }
+    run!(f.store.write_sync_secret(account.clone(), value.clone())).unwrap();
+    assert_eq!(run!(f.store.read_sync_secret(account.clone())).unwrap(), Some(value.clone()));
+    assert!(run!(f.store.write_sync_secret(account.clone(), SecretValue::new("invalid"))).is_err());
+    let changed = SecretValue::new(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([9u8; 32]));
+    assert!(run!(f.store.write_sync_secret(account.clone(), changed)).is_err());
+    let path = f.root.join("sync-secrets").join(format!("{}.json", account.as_str()));
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(!bytes.windows(value.expose_secret().len()).any(|b| b == value.expose_secret().as_bytes()));
+    std::fs::copy(&path, path.with_file_name(format!("{}.json", other.as_str()))).unwrap();
+    assert!(run!(f.store.read_sync_secret(other.clone())).is_err());
+    // The same backing encrypted store survives a new adapter (process-cache independence).
+    let reopened = AndroidCredentials::with_crypto(&f.root, f.crypto.clone());
+    assert_eq!(run!(reopened.read_sync_secret(account.clone())).unwrap(), Some(value));
+    run!(reopened.remove_sync_secret(account.clone())).unwrap();
+    assert!(run!(reopened.read_sync_secret(account)).unwrap().is_none());
+    assert!(f.crypto.marks.load(Ordering::SeqCst) == 0); // Never changes provider migration marker.
+}
+#[test]
+fn sync_credential_restore_requires_exact_gate_and_preserves_unrelated_local_state() {
+    let f = Fixture::new("sync-restore");
+    let id = f.create("llm", "custom"); f.put(&id, "ark.api_key", "private-sync-key").unwrap();
+    let snapshot = f.host.runtime.block_on(f.store.export_sync_credentials_readonly()).unwrap();
+    assert!(snapshot.credentials.iter().any(|r| r.accounts.get("ark.api_key").is_some_and(|v| v == "private-sync-key")));
+    let gate = f.store.storage.gate.lock().unwrap().clone().unwrap();
+    let permit = gate.try_exclusive().unwrap();
+    assert!(f.put(&id, "ark.api_key", "racing-write").is_err());
+    f.host.runtime.block_on(f.store.replace_sync_credentials(snapshot.clone(), &permit)).unwrap();
+    assert_eq!(f.host.runtime.block_on(f.store.export_sync_credentials(&permit)).unwrap(), snapshot);
+    drop(permit);
+    let other = Fixture::new("wrong-sync-gate");
+    let other_gate = other.store.storage.gate.lock().unwrap().clone().unwrap();
+    let wrong = other_gate.try_exclusive().unwrap();
+    assert!(f.host.runtime.block_on(f.store.replace_sync_credentials(snapshot, &wrong)).is_err());
+    drop(wrong);
+}
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = self.host.runtime.block_on(self.host.backend.shutdown());
