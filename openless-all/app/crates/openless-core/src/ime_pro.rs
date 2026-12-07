@@ -17,6 +17,10 @@ pub enum Scheme {
 pub struct Snippet {
     pub trigger: String,
     pub template: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub pinned: bool,
 }
 fn penalty() -> u16 {
     800
@@ -37,6 +41,8 @@ pub struct Config {
     pub emoji: bool,
     pub templates: bool,
     pub snippets: Vec<Snippet>,
+    /// Explicit opt-in: body-prefix recall never silently changes existing exact triggers.
+    pub snippet_prefix: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -53,6 +59,7 @@ impl Default for Config {
             emoji: false,
             templates: false,
             snippets: vec![],
+            snippet_prefix: false,
         }
     }
 }
@@ -97,6 +104,8 @@ impl Config {
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
                 || !seen.insert(&s.trigger)
+                || s.category.chars().count() > 32
+                || s.category.chars().any(char::is_control)
                 || s.template.is_empty()
                 || s.template.chars().count() > 512
                 || s.template
@@ -473,6 +482,29 @@ pub(crate) fn plan_prefix(
     }
     Ok(result)
 }
+/// Stable, bounded recall: exact trigger first, then pinned, then stored order.
+/// Braced template expansions are not evaluated during matching. No substring/fuzzy scan.
+fn recalled_snippets<'a>(c: &'a Config, input: &str, top: Option<&str>) -> Vec<&'a Snippet> {
+    if input.is_empty() || input.chars().count() > 512 {
+        return vec![];
+    }
+    let mut rows: Vec<_> = c
+        .snippets
+        .iter()
+        .filter(|s| {
+            s.trigger == input
+                || (c.snippet_prefix
+                    && (s.template.starts_with(input)
+                        || top.is_some_and(|t| {
+                            !t.is_empty() && t.chars().count() <= 512 && s.template.starts_with(t)
+                        })))
+        })
+        .collect();
+    rows.sort_by_key(|s| (s.trigger != input, !s.pinned));
+    rows.truncate(8);
+    rows
+}
+
 pub fn extras(
     p: PrivacyPolicy,
     c: &Config,
@@ -483,10 +515,11 @@ pub fn extras(
     allowed(p)?;
     c.validate()?;
     let mut values = vec![];
-    let snippet = c.snippets.iter().find(|s| s.trigger == input);
-    let needs_clock = snippet
-        .map(|s| s.template.contains("{date}") || s.template.contains("{time}"))
-        .unwrap_or(c.templates && matches!(input, "rq" | "sj"));
+    let snippets = recalled_snippets(c, input, top);
+    let needs_clock = snippets
+        .iter()
+        .any(|s| s.template.contains("{date}") || s.template.contains("{time}"))
+        || (snippets.is_empty() && c.templates && matches!(input, "rq" | "sj"));
     let (day, time) = if needs_clock {
         let date = chrono::NaiveDate::from_ymd_opt(clock.year, clock.month, clock.day)
             .ok_or(Error::Invalid)?;
@@ -500,12 +533,14 @@ pub fn extras(
     } else {
         (String::new(), String::new())
     };
-    if let Some(s) = snippet {
-        values.push((
-            s.template.replace("{date}", &day).replace("{time}", &time),
-            true,
-        ))
-    } else if c.templates {
+    for s in &snippets {
+        let expanded = s.template.replace("{date}", &day).replace("{time}", &time);
+        if !values.iter().any(|(text, _)| text == &expanded) {
+            // Only an exact explicit trigger may displace the ordinary first candidate.
+            values.push((expanded, s.trigger == input));
+        }
+    }
+    if snippets.is_empty() && c.templates {
         match input {
             "rq" => values.push((day, true)),
             "sj" => values.push((time, true)),
@@ -652,6 +687,96 @@ mod tests {
             .is_empty());
     }
     #[test]
+    fn phrase_metadata_defaults_and_validation() {
+        let old: Config =
+            serde_json::from_str(r#"{"snippets":[{"trigger":"a","template":"旧常用语"}]}"#)
+                .unwrap();
+        assert!(!old.snippet_prefix);
+        assert!(!old.snippets[0].pinned);
+        assert!(old.snippets[0].category.is_empty());
+        old.validate().unwrap();
+        for category in ["x".repeat(33), "分类\n".into(), "\u{0085}".into()] {
+            let mut c = old.clone();
+            c.snippets[0].category = category;
+            assert_eq!(c.validate(), Err(Error::Invalid));
+        }
+        let mut c = old;
+        c.snippets[0].category = "😀".repeat(32);
+        c.snippets[0].pinned = true;
+        c.validate().unwrap();
+        let roundtrip: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert!(roundtrip.snippets[0].pinned);
+        assert_eq!(roundtrip.snippets[0].category, c.snippets[0].category);
+    }
+    #[test]
+    fn phrase_prefix_is_opt_in_bounded_stable_nonpreferred_and_private() {
+        let mut c = Config::default();
+        c.snippets = (0..12)
+            .map(|n| Snippet {
+                trigger: format!("p{n}"),
+                template: format!("你好 {n}"),
+                pinned: n == 11,
+                category: "问候".into(),
+            })
+            .collect();
+        let clock = Clock {
+            year: 2026,
+            month: 1,
+            day: 2,
+            hour: 3,
+            minute: 4,
+        };
+        assert!(extras(p(), &c, "nihao", Some("你好"), clock)
+            .unwrap()
+            .is_empty());
+        c.snippet_prefix = true;
+        let values = extras(p(), &c, "nihao", Some("你好"), clock).unwrap();
+        assert_eq!(values.len(), 8);
+        assert_eq!(values[0], ("你好 11".into(), false));
+        assert_eq!(values[1], ("你好 0".into(), false));
+        assert!(extras(p(), &c, "", Some("你好"), clock).unwrap().is_empty());
+        assert!(extras(p(), &c, "other", Some("好"), clock)
+            .unwrap()
+            .is_empty());
+        assert_eq!(extras(p(), &c, "你好", None, clock).unwrap(), values);
+        // A pinned prefix must not displace an explicitly typed exact abbreviation.
+        let exact = extras(p(), &c, "p4", Some("你好"), clock).unwrap();
+        assert_eq!(exact[0], ("你好 4".into(), true));
+        for field in [FieldKind::Password, FieldKind::Unknown] {
+            assert_eq!(
+                extras(
+                    PrivacyPolicy {
+                        field,
+                        allow_personalization: true
+                    },
+                    &c,
+                    "nihao",
+                    Some("你好"),
+                    clock
+                )
+                .err(),
+                Some(Error::Privacy)
+            );
+        }
+        // Clock placeholders are expanded only after recall; duplicate final bodies collapse.
+        c.snippets = vec![
+            Snippet {
+                trigger: "p1".into(),
+                template: "日期 {date}".into(),
+                ..Snippet::default()
+            },
+            Snippet {
+                trigger: "p2".into(),
+                template: "日期 2026-01-02".into(),
+                ..Snippet::default()
+            },
+        ];
+        assert_eq!(
+            extras(p(), &c, "日期", None, clock).unwrap(),
+            vec![("日期 2026-01-02".into(), false)]
+        );
+    }
+    #[test]
     fn templates_emoji_privacy_and_validation() {
         let clock = Clock {
             year: 2026,
@@ -666,6 +791,7 @@ mod tests {
             snippets: vec![Snippet {
                 trigger: "addr".into(),
                 template: "日期 {date}\n时间 {time}".into(),
+                ..Snippet::default()
             }],
             ..Config::default()
         };
@@ -692,7 +818,8 @@ mod tests {
             assert!(Config {
                 snippets: vec![Snippet {
                     trigger: "a".into(),
-                    template
+                    template,
+                    ..Snippet::default()
                 }],
                 ..Config::default()
             }
@@ -702,6 +829,7 @@ mod tests {
         let entry = Snippet {
             trigger: "a".into(),
             template: "text".into(),
+            ..Snippet::default()
         };
         assert!(Config {
             snippets: vec![entry.clone(), entry],
@@ -713,7 +841,8 @@ mod tests {
             snippets: (0..65)
                 .map(|n| Snippet {
                     trigger: format!("a{n}"),
-                    template: "x".into()
+                    template: "x".into(),
+                    ..Snippet::default()
                 })
                 .collect(),
             ..Config::default()
@@ -737,7 +866,8 @@ mod tests {
         assert!(Config {
             snippets: vec![Snippet {
                 trigger: "a".into(),
-                template: "{unknown}".into()
+                template: "{unknown}".into(),
+                ..Snippet::default()
             }],
             ..Config::default()
         }

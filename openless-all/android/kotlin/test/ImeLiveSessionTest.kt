@@ -133,6 +133,19 @@ class ImeLiveSessionTest {
             s.model.backspace();s.await{it.first=="addr"};assertEquals("",s.editor.text)
         }finally{s.model.close()}
     }
+    @Test fun phraseBodyPrefixIsOptInNonPreferredAndCommitsOnlyOnExplicitChoice(){
+        val snippets="\"snippets\":[{\"trigger\":\"a\",\"template\":\"你好，普通问候\",\"category\":\"问候\"},{\"trigger\":\"b\",\"template\":\"你好，置顶问候\",\"category\":\"问候\",\"pinned\":true}]"
+        val old=Harness(pro="{$snippets}");try{
+            old.model.input("nihao");val rows=old.await{it.second.any{r->r.text=="你好"}}.second
+            assertFalse(rows.any{it.text.contains("问候")});assertEquals(0,old.editor.writes)
+        }finally{old.model.close()}
+        val h=Harness(pro="{\"snippet_prefix\":true,$snippets}");try{
+            h.model.input("nihao");val rows=h.await{it.second.any{r->r.text=="你好，置顶问候"}}.second
+            assertEquals("你好",rows.first().text);assertTrue(rows.indexOfFirst{it.text=="你好，置顶问候"}<rows.indexOfFirst{it.text=="你好，普通问候"})
+            assertEquals(0,h.editor.writes);h.model.choose(rows.first{it.text=="你好，置顶问候"});h.await{h.editor.writes==1}
+            assertEquals("你好，置顶问候",h.editor.text);h.model.backspace();h.await{it.first=="nihao"};assertEquals("",h.editor.text)
+        }finally{h.model.close()}
+    }
     @Test fun proMicrosoftSemicolonIsSecondCodeKeyNotPunctuation(){
         val h=Harness(pro="{\"scheme\":\"microsoft\"}");try{
             h.model.input("n");h.model.input(";");val row=h.await{it.first=="n;"&&it.second.any{r->r.text=="宁"}}.second.first{it.text=="宁"}

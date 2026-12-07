@@ -9,6 +9,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { ClipboardEntry, ClipboardHistory } from './ClipboardHistory';
 import nativeHost from 'libopenless_harmony.so';
 import { ImeLiveController, LiveRow, LivePoint, LiveProConfig, LiveSnippet, LiveStudio } from '../imeactor/ImeLiveController';
+import { ImePhraseCatalog } from '../imeactor/ImePhraseCatalog';
 import { HarmonyImeLivePort } from '../imeactor/HarmonyImeLivePort';
 import { HarmonyImeLiveDecoder } from '../imeactor/HarmonyImeLiveDecoder';
 interface LiveCapability { ok: boolean; protocol?: number; }
@@ -187,14 +188,34 @@ class InputSession {
   cycleActorScheme():void{const config=this.actorProConfig();const values:string[]=['full','flypy','natural','microsoft','sogou'];config.scheme=values[(values.indexOf(config.scheme||'full')+1)%values.length];this.saveActorPro(config);}
   toggleActorFuzzy(bit:number):void{if(bit<0||bit>9)return;const config=this.actorProConfig();config.fuzzy=(config.fuzzy||0)^(1<<bit);this.saveActorPro(config);}
   cycleActorPenalty():void{const config=this.actorProConfig();const values:number[]=[100,800,2000,5000];config.penalty=values[(values.indexOf(config.penalty||800)+1)%values.length];this.saveActorPro(config);}
-  toggleActorProFlag(flag:string):void{const config=this.actorProConfig();if(flag==='emoji')config.emoji=!config.emoji;else if(flag==='templates')config.templates=!config.templates;else if(flag==='t9')config.t9=!config.t9;else if(flag==='clipboard')config.clipboard=!config.clipboard;else if(flag==='traditional')config.traditional=!config.traditional;else if(flag==='translation')config.translation=!config.translation;else if(flag==='translation_cloud')config.translation_cloud=!config.translation_cloud;else if(flag==='handwriting')config.handwriting=!config.handwriting;else return;this.saveActorPro(config);}
+  toggleActorProFlag(flag:string):void{const config=this.actorProConfig();if(flag==='emoji')config.emoji=!config.emoji;else if(flag==='templates')config.templates=!config.templates;else if(flag==='snippet_prefix')config.snippet_prefix=!config.snippet_prefix;else if(flag==='t9')config.t9=!config.t9;else if(flag==='clipboard')config.clipboard=!config.clipboard;else if(flag==='traditional')config.traditional=!config.traditional;else if(flag==='translation')config.translation=!config.translation;else if(flag==='translation_cloud')config.translation_cloud=!config.translation_cloud;else if(flag==='handwriting')config.handwriting=!config.handwriting;else return;this.saveActorPro(config);}
+  saveActorSnippet(previous:string,row:LiveSnippet):boolean{
+    if(!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password'))return false;
+    const config=this.actorProConfig();const rows=(config.snippets||[]).slice();const at=rows.findIndex((s:LiveSnippet)=>s.trigger===previous);
+    if(previous&&at<0)return false;
+    if(rows.some((s:LiveSnippet,index:number)=>index!==at&&s.trigger===row.trigger))return false;
+    if(at>=0)rows[at]=row;else rows.push(row);
+    if(!ImePhraseCatalog.validate(rows)){imeStorage.setOrCreate('status','短语格式无效、重复或超限');return false;}
+    config.snippets=rows;return this.saveActorPro(config);
+  }
+  removeActorSnippet(trigger:string):boolean{
+    if(!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password'))return false;
+    const config=this.actorProConfig();config.snippets=(config.snippets||[]).filter((s:LiveSnippet)=>s.trigger!==trigger);return this.saveActorPro(config);
+  }
   clearActorSnippets():void{const config=this.actorProConfig();config.snippets=[];this.saveActorPro(config);}
   importActorSnippets():void{
     const generation=this.generation;
     if(!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password')||this.liveQuarantined||(this.live&&!this.live.canHandoff()))return;
     pasteboard.getSystemPasteboard().getData().then((data:pasteboard.PasteData)=>{
       if(generation!==this.generation||!imeStorage.get<boolean>('editorVerified')||imeStorage.get<boolean>('password'))return;
+      if(this.liveQuarantined||(this.live&&!this.live.canHandoff()))return;
       const source=data.getPrimaryText();if(!source||source.length>65536){imeStorage.setOrCreate('status','短语为空或超限');return;}
+      if(source.trim().startsWith('[')){
+        try{const rows=JSON.parse(source) as LiveSnippet[];if(!Array.isArray(rows)||!ImePhraseCatalog.validate(rows))throw new Error('invalid');
+          const config=this.actorProConfig();config.snippets=rows.map((row:LiveSnippet):LiveSnippet=>({trigger:row.trigger,template:row.template,category:row.category||'',pinned:row.pinned===true}));
+          if(this.saveActorPro(config))imeStorage.setOrCreate('status','已保存本机分类常用语');
+        }catch(_){imeStorage.setOrCreate('status','短语 JSON 无效；保留原配置');}return;
+      }
       const snippets:LiveSnippet[]=[];const seen:string[]=[];
       for(const line of source.split(/\r?\n/)){if(!line.trim())continue;const at=line.indexOf('=');const trigger=line.slice(0,at);const template=line.slice(at+1).replace(/\\n/g,'\n');
         const control=template.split('').some((char:string)=>{const n=char.charCodeAt(0);return (n<32&&char!=='\n'&&char!=='\t')||(n>=127&&n<=159);});

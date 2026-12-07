@@ -7,8 +7,8 @@ export interface LiveState { editor: string; document_revision: string; selectio
 export interface LiveSnapshot { state: LiveState; before: string; after: string; }
 export interface LiveGrant { token: LiveToken; scope: LiveScope; kind: string; expected: LiveState; replace: LiveSpan; text: string; consume_end: number; expected_inserted?: string; selection_after?: LiveSpan; }
 export interface LiveReceipt { outcome: string; snapshot?: LiveSnapshot; replaced: string; }
-export interface LiveSnippet { trigger: string; template: string; }
-export interface LiveProConfig { translation?:boolean; translation_cloud?:boolean; handwriting?:boolean; t9?:boolean; traditional?:boolean; clipboard?:boolean; scheme?: string; fuzzy?: number; penalty?: number; emoji?: boolean; templates?: boolean; snippets?: LiveSnippet[]; }
+export interface LiveSnippet { trigger: string; template: string; category?: string; pinned?: boolean; }
+export interface LiveProConfig { translation?:boolean; translation_cloud?:boolean; handwriting?:boolean; t9?:boolean; traditional?:boolean; clipboard?:boolean; scheme?: string; fuzzy?: number; penalty?: number; emoji?: boolean; templates?: boolean; snippet_prefix?: boolean; snippets?: LiveSnippet[]; }
 export interface LiveStudio { raw:string; source:string; target:string; preview:string; status:string; ink:LivePoint[][]; }
 interface TranslationReply { ok:boolean; text?:string; value?:string; }
 export interface LiveRow { id: string; text: string; revision: string; }

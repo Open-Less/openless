@@ -2,7 +2,8 @@ import { inputMethod } from '@kit.IMEKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { imeStorage, inputSession } from '../inputmethod/InputSession';
 import { panelLayout } from '../inputmethod/PanelLayout';
-import { LiveRow, LivePoint, LiveProConfig, LiveStudio } from '../imeactor/ImeLiveController';
+import { LiveRow, LivePoint, LiveProConfig, LiveStudio, LiveSnippet } from '../imeactor/ImeLiveController';
+import { ImePhraseCatalog } from '../imeactor/ImePhraseCatalog';
 import { KAOMOJI, KaomojiCategory, kaomojiValues } from '../inputmethod/Kaomoji';
 import { SymbolGesture, letterSymbol, digitSymbol, symbolRows, localizedSymbol, liveSymbolHint } from '../inputmethod/SymbolGesture';
 import { LetterGestureMode } from '../inputmethod/LetterGestureMode';
@@ -33,6 +34,16 @@ struct InputMethodPanel {
   private letterStartY:number=0;
   private letterCursor:number=0;
   private cancelLetterPointer():void{this.cancelSymbol(this.actorTouchId);this.resetActorTouch();this.letterConsumed=true;if(this.inkDrawing){this.inkStrokes.pop();this.inkDisplay.pop();}this.inkDrawing=false;this.drawInk();}
+  @State private phraseQuery:string='';
+  @State private phrasePrevious:string='';
+  @State private phraseTrigger:string='';
+  @State private phraseCategory:string='';
+  @State private phraseBody:string='';
+  @State private phrasePinned:boolean=false;
+  private phraseRows():LiveSnippet[]{return ImePhraseCatalog.filter(this.proConfig().snippets||[],this.phraseQuery);}
+  private resetPhrase():void{this.phrasePrevious='';this.phraseTrigger='';this.phraseCategory='';this.phraseBody='';this.phrasePinned=false;}
+  private editPhrase(row:LiveSnippet):void{this.phrasePrevious=row.trigger;this.phraseTrigger=row.trigger;this.phraseCategory=row.category||'';this.phraseBody=row.template;this.phrasePinned=row.pinned===true;}
+  private savePhrase():void{if(inputSession.saveActorSnippet(this.phrasePrevious,{trigger:this.phraseTrigger,template:this.phraseBody,category:this.phraseCategory,pinned:this.phrasePinned}))this.resetPhrase();}
   @LocalStorageLink('actorPro') actorPro: string = '{}';
   private proConfig():LiveProConfig{try{return JSON.parse(this.actorPro) as LiveProConfig;}catch(_){return {};}}
   private proScheme():string{const values:string[]=['full','flypy','natural','microsoft','sogou'];const names:string[]=['全拼','小鹤双拼','自然码','微软双拼（ing=;）','搜狗双拼（ing=;）'];return names[Math.max(0,values.indexOf(this.proConfig().scheme||'full'))];}
@@ -580,7 +591,8 @@ struct InputMethodPanel {
           .onClick(()=>{inputSession.toggleActorProFlag('emoji');})
         Button(this.proConfig().templates?'rq 日期 / sj 时间：开':'rq 日期 / sj 时间：关').width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
           .onClick(()=>{inputSession.toggleActorProFlag('templates');})
-        Text('自定义短语：在普通编辑器编写每行 缩写=展开文本，支持 {date}、{time}、\\n；点击导入整份替换，最多64条。本机保存，不写入当前字段。').fontSize(12).fontColor(MUTED)
+        if(this.editorVerified&&!this.password){this.phraseManager()}
+        Text('整份导入：每行 缩写=正文，或 JSON 数组（trigger/template/category/pinned）。本机保存；保留旧短语格式。').fontSize(12).fontColor(MUTED)
         PasteButton({icon:PasteIconStyle.LINES,text:PasteDescription.PASTE}).width(180).height(40)
           .enabled(this.connected&&this.editorVerified&&!this.password&&!this.actorBlocked)
           .onClick((_event:ClickEvent,result:PasteButtonOnClickResult)=>{if(result===PasteButtonOnClickResult.SUCCESS)inputSession.importActorSnippets();})
@@ -595,6 +607,34 @@ struct InputMethodPanel {
           .pressMotion().focusable(false).onClick(() => { this.inputMethods(); })
       }.width('100%').padding({ top: 6, bottom: 8 })
     }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+  }
+
+  @Builder
+  phraseManager(){
+    Column({space:4}){
+      Text('本机常用语：最多64条；编辑不写入宿主，支持 {date}、{time}。').fontSize(12).fontColor(MUTED)
+      Button(this.proConfig().snippet_prefix?'正文前缀召回：开':'正文前缀召回：关（默认）').width('100%').height(40)
+        .onClick(()=>{inputSession.toggleActorProFlag('snippet_prefix');})
+      TextInput({text:this.phraseQuery,placeholder:'搜索缩写、分类或正文'}).onChange((value:string)=>{this.phraseQuery=value;})
+      ForEach(this.phraseRows(),(row:LiveSnippet)=>{
+        Column({space:2}){
+          Text((row.pinned?'★ ':'')+'['+(row.category||'未分类')+'] '+row.trigger+' = '+row.template).fontSize(13).fontColor(INK).maxLines(3).width('100%')
+          Row({space:3}){
+            Button('编辑').layoutWeight(1).onClick(()=>{this.editPhrase(row);})
+            Button(row.pinned?'取消置顶':'置顶').layoutWeight(1).onClick(()=>{if(inputSession.saveActorSnippet(row.trigger,{trigger:row.trigger,template:row.template,category:row.category||'',pinned:!row.pinned})&&this.phrasePrevious===row.trigger)this.phrasePinned=!row.pinned;})
+            Button('删除').layoutWeight(1).onClick(()=>{if(inputSession.removeActorSnippet(row.trigger)&&this.phrasePrevious===row.trigger)this.resetPhrase();})
+          }.height(36).width('100%')
+        }.width('100%')
+      },(row:LiveSnippet)=>row.trigger+String(row.pinned)+row.template+(row.category||''))
+      TextInput({text:this.phraseTrigger,placeholder:'缩写：a-z/0-9/_，最多24位'}).onChange((value:string)=>{this.phraseTrigger=value;})
+      TextInput({text:this.phraseCategory,placeholder:'分类（可空，最多32字）'}).onChange((value:string)=>{this.phraseCategory=value;})
+      TextArea({text:this.phraseBody,placeholder:'正文（最多512字）'}).height(80).onChange((value:string)=>{this.phraseBody=value;})
+      Button(this.phrasePinned?'新正文：置顶':'新正文：不置顶').height(36).onClick(()=>{this.phrasePinned=!this.phrasePinned;})
+      Row({space:3}){
+        Button('保存常用语').layoutWeight(1).onClick(()=>{this.savePhrase();})
+        Button('取消编辑 / 新建').layoutWeight(1).onClick(()=>{this.resetPhrase();})
+      }.height(36).width('100%')
+    }.width('100%').enabled(this.editorVerified&&!this.password&&!this.actorBlocked)
   }
 
   @Builder

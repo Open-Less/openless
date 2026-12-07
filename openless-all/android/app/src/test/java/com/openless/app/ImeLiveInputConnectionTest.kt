@@ -152,12 +152,14 @@ class ImeLiveInputConnectionTest {
             val spinner=children.filterIsInstance<android.widget.Spinner>().single();spinner.setSelection(1)
             spinner.onItemSelectedListener!!.onItemSelected(spinner,null,1,0)
             val fuzzy=children.filterIsInstance<android.widget.Switch>().first{it.text=="实验模糊音 z/zh"};fuzzy.isChecked=true
-            val editor=children.filterIsInstance<EditText>().single();val save=children.filterIsInstance<android.widget.Button>().single{it.text=="保存实验短语"}
-            assertTrue(editor.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0)
-            editor.setText("addr=地址 {date}");save.performClick()
-            val config=JSONObject(prefs.getString("ime_actor_pro","{}")!!);assertEquals("flypy",config.getString("scheme"));assertEquals(1,config.getInt("fuzzy"));assertFalse(config.optBoolean("emoji",false));assertEquals("addr",config.getJSONArray("snippets").getJSONObject(0).getString("trigger"))
-            editor.setText("addr=x\naddr=y");save.performClick();assertEquals(1,JSONObject(prefs.getString("ime_actor_pro","{}")!!).getJSONArray("snippets").length())
-            editor.setText("");save.performClick();assertEquals(0,JSONObject(prefs.getString("ime_actor_pro","{}")!!).getJSONArray("snippets").length())
+            val editors=children.filterIsInstance<EditText>();val trigger=editors.single{it.hint.toString().startsWith("缩写")};val editor=editors.single{it.hint.toString().startsWith("正文")};val save=children.filterIsInstance<android.widget.Button>().single{it.text=="保存常用语"}
+            assertTrue(editors.all{it.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0})
+            trigger.setText("addr");editor.setText("地址 {date}");save.performClick()
+            val config=JSONObject(prefs.getString("ime_actor_pro","{}")!!);assertEquals("flypy",config.getString("scheme"));assertEquals(1,config.getInt("fuzzy"));assertFalse(config.optBoolean("emoji",false));assertFalse(config.optBoolean("snippet_prefix",false));assertEquals("addr",config.getJSONArray("snippets").getJSONObject(0).getString("trigger"))
+            trigger.setText("addr");editor.setText("冲突正文");save.performClick();assertEquals(1,JSONObject(prefs.getString("ime_actor_pro","{}")!!).getJSONArray("snippets").length());assertEquals("地址 {date}",JSONObject(prefs.getString("ime_actor_pro","{}")!!).getJSONArray("snippets").getJSONObject(0).getString("template"))
+            trigger.setText("");editor.setText("");save.performClick();assertEquals(1,JSONObject(prefs.getString("ime_actor_pro","{}")!!).getJSONArray("snippets").length())
+            fun buttons(view:android.view.View):List<android.widget.Button> = (if(view is android.widget.Button)listOf(view)else emptyList())+(if(view is android.view.ViewGroup)(0 until view.childCount).flatMap{buttons(view.getChildAt(it))}else emptyList())
+            buttons(content).single{it.text=="删除"}.performClick();assertEquals(0,JSONObject(prefs.getString("ime_actor_pro","{}")!!).getJSONArray("snippets").length())
             assertFalse(prefs.contains("rime_fuzzy_groups"));prefs.edit().clear().commit()
         }finally{activity.pause().stop().destroy()}
     }
