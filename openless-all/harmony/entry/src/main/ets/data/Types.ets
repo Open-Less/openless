@@ -141,6 +141,17 @@ export interface SettingsSnapshot {
 }
 
 /** Only the preference fields the native settings pages read or write. */
+export interface AudioDspConfig {
+  noiseReduction?: string;
+  noiseStrength?: number;
+  gainDb?: number;
+  agcEnabled?: boolean;
+  agcTarget?: number;
+  vadEnabled?: boolean;
+  vadThresholdDb?: number;
+  dereverbLevel?: number;
+}
+
 export interface UserPreferences {
   defaultMode?: string;
   enabledModes?: string[];
@@ -157,6 +168,7 @@ export interface UserPreferences {
   silenceAutoStopSeconds?: number;
   muteDuringRecording?: boolean;
   audioEnhancementEnabled?: boolean;
+  audioDsp?: AudioDspConfig;
   stableTranscriptionEnabled?: boolean;
   lowLatencyDictationEnabled?: boolean;
   restoreClipboardAfterPaste?: boolean;
@@ -175,6 +187,7 @@ export interface UserPreferences {
   vocabularyLearning?: VocabularyLearning;
   correctionRulesEnabled?: boolean;
   localAsrEnabled?: boolean;
+  harmonySystemSpeechEnabled?: boolean;
   localAsrFallbackEnabled?: boolean;
   localAsrModel?: string;
   polishMode?: string;

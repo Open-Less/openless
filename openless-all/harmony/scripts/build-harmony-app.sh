@@ -76,7 +76,7 @@ PY
 BUILD_PROJECT="${OPENLESS_HARMONY_BUILD_PROJECT:-$CACHE_ROOT/harmony/openless-project}"
 export OPENLESS_RIME_PREFIX="${OPENLESS_RIME_PREFIX:-$CACHE_ROOT/mobile-rime/harmony/install}"
 export OPENLESS_HARMONY_RIME_DATA="${OPENLESS_HARMONY_RIME_DATA:-$CACHE_ROOT/mobile-rime/data}"
-if [ ! -f "$OPENLESS_RIME_PREFIX/openless-octagram.enabled" ] || [ ! -f "$OPENLESS_RIME_PREFIX/openless-predict.cmake" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/predict.db" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/emoji_word.txt" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/rime-double-pinyin-LICENSE" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/zh.tsv" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/en.tsv" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/openless_wubi98.schema.yaml" ] || [ ! -f "$OPENLESS_RIME_PREFIX/lib/librime.a" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/openless-data-version.txt" ]; then
+if [ ! -f "$OPENLESS_RIME_PREFIX/openless-octagram.enabled" ] || [ ! -f "$OPENLESS_RIME_PREFIX/openless-predict.cmake" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/predict.db" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/emoji_word.txt" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/rime-double-pinyin-LICENSE" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/zh.tsv" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/en.tsv" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/openless_wubi98.schema.yaml" ] || [ ! -f "$OPENLESS_RIME_PREFIX/lib/librime.a" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/openless-data-version.txt" ] || ! grep -q 'verified-work-sources/boost' "$OPENLESS_RIME_PREFIX/openless-predict.cmake"; then
   python3 "$APP_ROOT/scripts/build-mobile-rime.py" harmony
 fi
 mkdir -p "$BUILD_PROJECT" "$HVIGOR_USER_HOME" "$CACHE_ROOT/npm"

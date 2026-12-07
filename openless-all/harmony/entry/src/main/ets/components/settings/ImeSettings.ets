@@ -1,4 +1,4 @@
-import { common, abilityAccessCtrl } from '@kit.AbilityKit';
+import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { LengthMetrics } from '@kit.ArkUI';
 import { LiveProConfig, LiveSnippet } from '../../imeactor/ImeLiveController';
@@ -139,8 +139,6 @@ export struct ImeSettings {
       const context = this.context();
       if (remove) HarmonyContactNames.clear(context);
       else {
-        const auth = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(context, ['ohos.permission.READ_CONTACTS']);
-        if (!this.alive || epoch !== this.epoch || auth.authResults.length !== 1 || auth.authResults[0] !== 0) return;
         const names = await HarmonyContactNames.queryNames(context);
         if (!this.alive || epoch !== this.epoch || !HarmonyContactNames.permitted(context)) return;
         HarmonyContactNames.save(context, names);

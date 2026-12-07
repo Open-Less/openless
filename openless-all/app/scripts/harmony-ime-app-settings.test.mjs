@@ -45,7 +45,9 @@ test('main App mounts real native IME settings in both destinations using the ex
   assert.ok(read('inputmethod/OpenLessInputMethod.ets').includes('this.reloadAppLayout().then(() => panelLayout.refresh())'));
   assert.ok(read('pages/OverviewPage.ets').includes("{ title: '打字设置', symbol: 'edit', route: 'settings-typing' }"));
   const manifest = JSON.parse(read('../module.json5').replace(/^\s*\/\/.*$/gm, ''));
-  assert.ok(manifest.module.requestPermissions.find(permission => permission.name === 'ohos.permission.READ_CONTACTS').usedScene.abilities.includes('EntryAbility'));
+  assert.ok(!manifest.module.requestPermissions.some(permission => permission.name === 'ohos.permission.READ_CONTACTS'));
+  assert.match(read('imeactor/HarmonyContactNames.ets'), /await contact\.selectContacts\(\)/);
+  assert.doesNotMatch(source, /READ_CONTACTS|queryContacts|requestPermissionsFromUser/);
 });
 test('scheme sheet maps 7 double-pinyin schemes and Wubi86/98 without changing the current editor', async () => {
   const { p, writes, settle } = harness();

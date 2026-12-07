@@ -201,6 +201,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         reason: "local_only_microphone_capture",
     },
     PreferenceField {
+        rust_name: "harmony_system_speech_enabled",
+        key: "harmonySystemSpeechEnabled",
+        class: PreferenceClass::Excluded,
+        shape: PreferenceShape::Boolean,
+        reason: "device_bound",
+    },
+    PreferenceField {
         rust_name: "audio_dsp",
         key: "audioDsp",
         class: PreferenceClass::Excluded,

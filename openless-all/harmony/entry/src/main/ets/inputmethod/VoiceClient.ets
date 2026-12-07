@@ -5,12 +5,13 @@ import nativeHost from 'libopenless_harmony.so';
 import { restoreHarmonyCredentials } from '../CredentialVault';
 import { restoreVoiceConfiguration } from '../VoiceConfiguration';
 import { ImeSpeechDraft, SpeechFrame, SpeechWord } from '../imeactor/ImeSpeechDraft';
+import { SystemSpeech, SystemSpeechSnapshot } from '../common/SystemSpeech';
 
 interface NativeReply { ok: boolean; error?: string; }
 interface StartReply extends NativeReply { value: string; }
 export interface VoiceResult { rawText: string; polishedText: string; wordAlternatives?:SpeechWord[]; }
 interface StopReply extends NativeReply { value: VoiceResult; }
-interface VoiceSettings { microphoneDeviceName: string; }
+interface VoiceSettings { microphoneDeviceName: string; harmonySystemSpeechEnabled?: boolean; }
 interface SettingsReply extends NativeReply { value: VoiceSettings; }
 interface CredentialStatus { pipelineMode: string; asrConfigured: boolean; omniConfigured: boolean; }
 interface CredentialReply extends NativeReply { value: CredentialStatus; }
@@ -27,6 +28,10 @@ class VoiceRun {
   failure: string = '';
   stage: string = 'permission';
   speech: ImeSpeechDraft | undefined = undefined;
+  systemSpeech?: SystemSpeech;
+  systemResult: Promise<VoiceResult> = Promise.resolve<VoiceResult>({ rawText: '', polishedText: '' });
+  resolveSystem?: (result: VoiceResult) => void;
+  rejectSystem?: (error: Error) => void;
 }
 
 function requireSuccess(wire: string): void {
@@ -112,17 +117,25 @@ export class VoiceClient {
     run.stage = 'settings';
     const settings: SettingsReply = JSON.parse(await nativeHost.invokeAsync('get_settings', '{}'));
     if (!settings.ok) throw new Error(settings.error || '麦克风设置读取失败');
-    const name = settings.value.microphoneDeviceName;
-    if (name) {
-      const routing = audio.getAudioManager().getRoutingManager();
-      const selected = routing.getDevicesSync(audio.DeviceFlag.INPUT_DEVICES_FLAG)
-        .filter((device: audio.AudioDeviceDescriptor) => (device.displayName || device.name || ('麦克风 ' + device.id)) === name);
-      if (!selected.length) throw new Error('选中的麦克风已断开，请在设置中选择系统默认');
-      const preferred = routing.getPreferredInputDeviceForCapturerInfoSync({source: audio.SourceType.SOURCE_TYPE_MIC, capturerFlags: 0});
-      if (!preferred.some((device: audio.AudioDeviceDescriptor) => device.id === selected[0].id)) {
-        throw new Error('当前系统使用其他麦克风，请切换系统输入设备或选择系统默认');
-      }
+    if (settings.value.harmonySystemSpeechEnabled !== false) {
+      // The system recognizer owns audio. Never start a Core/cloud ASR session.
+      run.speech?.close(); run.speech = undefined;
+      run.systemResult = new Promise<VoiceResult>((resolve, reject) => { run.resolveSystem = resolve; run.rejectSystem = reject; });
+      run.systemResult.catch(() => {});
+      run.systemSpeech = new SystemSpeech((snapshot: SystemSpeechSnapshot) => {
+        try { this.check(run); } catch (_) { run.systemSpeech?.dispose(); run.rejectSystem?.(new Error('录音已取消')); return; }
+        if (snapshot.phase === 'done') run.resolveSystem?.({ rawText: snapshot.text, polishedText: snapshot.text });
+        if (snapshot.phase === 'error') {
+          run.failure = snapshot.error; run.rejectSystem?.(new Error(snapshot.error)); failed(snapshot.error);
+        }
+      }, true, this.fromKeyboard);
+      await run.systemSpeech.start(context);
+      this.check(run);
+      if (run.failure) throw new Error(run.failure);
+      return;
     }
+    // Harmony AudioCapturer follows the system default route. Ignore legacy
+    // per-app device names: a disconnected saved device must not block recording.
     this.check(run);
     run.stage = 'session_start';
     if (run.speech) await run.speech.start(generation);
@@ -190,6 +203,9 @@ export class VoiceClient {
   }
 
   private async dispose(run: VoiceRun, cancel: boolean, keepSpeech: boolean = false): Promise<void> {
+    if (run.systemSpeech !== undefined && cancel) {
+      run.systemSpeech.dispose(); run.rejectSystem?.(new Error('录音已取消'));
+    }
     try { await this.release(run); } finally {
       await run.delivery;
       if (cancel && !keepSpeech) run.speech?.close();
@@ -205,6 +221,13 @@ export class VoiceClient {
     try {
       await run.startup;
       this.check(run);
+      if (run.systemSpeech !== undefined) {
+        run.systemSpeech.finish();
+        const result = await run.systemResult;
+        this.check(run);
+        run.systemSpeech.dispose();
+        return result;
+      }
       await this.dispose(run, false);
       this.check(run);
       if (run.failure) throw new Error(run.failure);

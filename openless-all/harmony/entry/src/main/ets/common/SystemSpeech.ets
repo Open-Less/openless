@@ -9,10 +9,11 @@ export interface SystemSpeechSnapshot {
   error: string;
 }
 
-/** Independent, offline-only trial, NOT the core dictation provider.
+/** Native offline recognizer shared by dictation and the independent trial.
+ * This is an OS service, not a downloadable Rust ASR model.
  * Official contract (online: 1 means offline; recognitionMode: 0 captures audio):
  * https://developer.huawei.com/consumer/cn/doc/doccenter-references/api/hms-ai-speechrecognizer
- * No transcript is logged, uploaded, polished, inserted or persisted here.
+ * No transcript is logged or uploaded here; the caller owns final-text delivery.
  */
 export class SystemSpeech {
   private engine: speechRecognizer.SpeechRecognitionEngine | undefined = undefined;
@@ -26,9 +27,13 @@ export class SystemSpeech {
   private error: string = '';
   private supported: boolean = SystemSpeech.available();
   private onChange: (snapshot: SystemSpeechSnapshot) => void;
+  private dictation: boolean = false;
+  private keyboard: boolean = false;
 
-  constructor(onChange: (snapshot: SystemSpeechSnapshot) => void) {
+  constructor(onChange: (snapshot: SystemSpeechSnapshot) => void, dictation: boolean = false, keyboard: boolean = false) {
     this.onChange = onChange;
+    this.dictation = dictation;
+    this.keyboard = keyboard;
   }
 
   static available(): boolean {
@@ -54,11 +59,11 @@ export class SystemSpeech {
   private mainBusy(): boolean {
     const phase: string = AppStorage.get<string>('dictPhase') ?? 'idle';
     return AppStorage.get<boolean>('microphoneMonitorBusy') === true ||
-      phase === 'starting' || phase === 'recording' || phase === 'processing' || phase === 'cancelling';
+      (!this.dictation && (phase === 'starting' || phase === 'recording' || phase === 'processing' || phase === 'cancelling'));
   }
 
   private foreground(): boolean {
-    return AppStorage.get<boolean>('appForeground') !== false;
+    return this.keyboard || AppStorage.get<boolean>('appForeground') !== false;
   }
 
   private clearDeadline(): void {
@@ -115,7 +120,7 @@ export class SystemSpeech {
       onStart: (id: string, message: string): void => {
         if (!this.current(generation, id) || id !== sessionId || this.phase !== 'starting') return;
         this.phase = 'listening';
-        this.arm(generation, id, 25000, '本次试用已超时，麦克风已释放，请重新开始。');
+        this.arm(generation, id, 25000, '本次识别已超时，麦克风已释放，请重新开始。');
         this.publish();
       },
       onEvent: (id: string, code: number, message: string): void => {
@@ -135,7 +140,7 @@ export class SystemSpeech {
         if (!this.current(generation, id) || id !== sessionId) return;
         this.release(false);
         this.phase = 'done';
-        this.error = this.text.length > 0 ? '' : '没有识别到文字，可重新试用。';
+        this.error = this.text.length > 0 ? '' : '没有识别到文字，请重新录音。';
         this.publish();
       },
       onError: (id: string, code: number, message: string): void => {
@@ -146,7 +151,7 @@ export class SystemSpeech {
   }
 
   /** The only permission entry point: invoked explicitly by the trial start button. */
-  async start(context: common.UIAbilityContext): Promise<void> {
+  async start(context: common.Context): Promise<void> {
     if (this.disposed || this.ownsMicrophone) return;
     if (!this.supported) {
       this.fail('这台设备未提供系统离线中文识别能力，不会切换到云端。');
@@ -171,8 +176,8 @@ export class SystemSpeech {
       const token: number = context.applicationInfo.accessTokenId;
       let granted: boolean = manager.checkAccessTokenSync(token, 'ohos.permission.MICROPHONE') ===
         abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
-      if (!granted) {
-        const response = await manager.requestPermissionsFromUser(context, ['ohos.permission.MICROPHONE']);
+      if (!granted && !this.keyboard) {
+        const response = await manager.requestPermissionsFromUser(context as common.UIAbilityContext, ['ohos.permission.MICROPHONE']);
         granted = response.authResults.length > 0 &&
           response.authResults[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
       }

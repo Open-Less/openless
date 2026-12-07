@@ -1,4 +1,4 @@
-import { common, abilityAccessCtrl } from '@kit.AbilityKit';
+import { common } from '@kit.AbilityKit';
 import { HarmonyContactNames } from '../imeactor/HarmonyContactNames';
 import { systemCodeStatus } from '../imeactor/HarmonySystemCode';
 
@@ -15,10 +15,7 @@ struct ImeSystemDataPage {
   private async importNames():Promise<void>{
     if(!this.alive||this.busy)return;this.busy=true;const epoch=++this.epoch;const context=this.context();
     try{
-      const response=await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(context,['ohos.permission.READ_CONTACTS']);
-      if(!this.alive||epoch!==this.epoch)return;
-      if(response.authResults.length!==1||response.authResults[0]!==abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED)throw new Error('permission_denied');
-      // Attribute projection excludes phone/email/notes/avatar; API still returns its mandatory id/key metadata.
+      // The system Picker owns authorization; retain only selected names.
       const names=await HarmonyContactNames.queryNames(context);
       if(!this.alive||epoch!==this.epoch||!HarmonyContactNames.permitted(context))return;
       HarmonyContactNames.save(context,names);this.status='已导入 '+String(names.length)+' 个本机姓名。新聚焦后用于候选补全；不会自动更新。';
@@ -30,8 +27,8 @@ struct ImeSystemDataPage {
     Column({space:16}){
       Text('输入法 · 系统资料（仅本机）').fontSize(22)
       Text(this.status).fontSize(16)
-      Button('授权并导入联系人姓名').enabled(!this.busy).onClick(()=>{
-        this.getUIContext().showAlertDialog({title:'仅本机联系人姓名',message:'读取最小姓名字段，整组替换旧导入。不读取号码/邮箱/照片，不上传云 ASR；可随时整组删除。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'确认授权导入',action:()=>{this.importNames();}}});
+      Button('选择并导入联系人姓名').enabled(!this.busy).onClick(()=>{
+        this.getUIContext().showAlertDialog({title:'仅本机联系人姓名',message:'通过系统联系人选择器选择要导入的人，仅保存姓名，整组替换旧导入。不保存号码/邮箱/照片，不上传云 ASR；可随时整组删除。',primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'确认授权导入',action:()=>{this.importNames();}}});
       })
       Button('删除联系人来源组 / 取消在途导入').onClick(()=>{this.clear();})
       Button('手机说话、电脑上屏（原生 LAN 麦克风）').onClick(()=>{this.getUIContext().getRouter().pushUrl({url:'pages/RemoteMicrophonePage'});})

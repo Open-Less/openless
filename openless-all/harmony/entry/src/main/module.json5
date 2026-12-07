@@ -76,11 +76,6 @@
         "name": "ohos.permission.INTERNET"
       },
       {
-        "name": "ohos.permission.READ_CONTACTS",
-        "reason": "$string:ime_contacts_reason",
-        "usedScene": { "abilities": ["EntryAbility", "ImeSystemDataAbility"], "when": "inuse" }
-      },
-      {
         "name": "ohos.permission.MICROPHONE",
         "reason": "$string:microphone_reason",
         "usedScene": {

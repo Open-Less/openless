@@ -12,7 +12,7 @@ const source = readFileSync(
 const compiled = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
-function host(granted = true) {
+function host(granted = true, systemSpeech = false) {
   // The native UI has no DOM: the capability layer publishes dictation state into
   // AppStorage, and pages observe it with @StorageLink.
   const store = new Map();
@@ -46,6 +46,12 @@ function host(granted = true) {
     console,
     AppStorage,
     VoiceClient,
+    SystemSpeech: class {
+      constructor(change) { this.change = change; }
+      async start() { this.change({ phase: 'listening', text: '', error: '' }); }
+      finish() { this.change({ phase: 'done', text: '本机识别', error: '' }); }
+      dispose() {}
+    },
     abilityAccessCtrl: {
       GrantStatus: { PERMISSION_GRANTED: 0 },
       createAtManager: () => ({
@@ -56,6 +62,10 @@ function host(granted = true) {
   });
   const api = new exports.HarmonyApi();
   api.configure({ applicationInfo: { accessTokenId: 1 } });
+  api.native = async (command) => {
+    assert.equal(command, 'get_settings_snapshot');
+    return JSON.stringify({ ok: true, value: { preferences: { harmonySystemSpeechEnabled: systemSpeech }, revision: 1 } });
+  };
   return {
     api,
     realtime: () => ({
@@ -82,6 +92,14 @@ function host(granted = true) {
     }),
   };
 }
+const local = host(true, true);
+assert.equal((await local.invoke('start_dictation')).ok, true);
+assert.equal(local.last().phase, 'recording');
+assert.equal(local.starts(), 0, 'system speech must never call the cloud VoiceClient');
+const localResult = await local.invoke('stop_dictation');
+assert.deepEqual(localResult.value, { rawText: '本机识别', polishedText: '本机识别' });
+assert.equal(local.last().phase, 'idle');
+
 const normal = host();
 assert.equal((await normal.invoke('start_dictation')).ok, true);
 assert.equal(normal.last().phase, 'recording');

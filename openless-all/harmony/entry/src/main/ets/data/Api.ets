@@ -115,6 +115,16 @@ export class Api {
     return JSON.parse(await Api.value('update_setting_fields', args)) as SettingsSnapshot;
   }
 
+  static async saveAudioLeveler(enabled: boolean, target: number, revision: number): Promise<SettingsSnapshot> {
+    const args = '{"expectedRevision":' + revision.toString() + ',"edits":{"/audioDsp/agcEnabled":' + enabled.toString() + ',"/audioDsp/agcTarget":' + target.toString() + '}}';
+    return JSON.parse(await Api.value('update_setting_fields', args)) as SettingsSnapshot;
+  }
+
+  static async resetAudioEnhancement(revision: number): Promise<SettingsSnapshot> {
+    const args = '{"expectedRevision":' + revision.toString() + ',"edits":{"/audioDsp":{},"/audioEnhancementEnabled":false}}';
+    return JSON.parse(await Api.value('update_setting_fields', args)) as SettingsSnapshot;
+  }
+
   static async translationConfig(): Promise<TranslationConfig> {
     return JSON.parse(await Api.value('get_native_translation_config', '{}')) as TranslationConfig;
   }

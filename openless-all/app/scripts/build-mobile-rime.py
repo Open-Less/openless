@@ -380,6 +380,14 @@ def main():
 
     def build(name, extra, target=None, install=True):
         directory = root / ('build-' + name)
+        cache = directory / 'CMakeCache.txt'
+        if cache.is_file():
+            home = next((line.split('=', 1)[1] for line in cache.read_text().splitlines()
+                         if line.startswith('CMAKE_HOME_DIRECTORY:INTERNAL=')), None)
+            if home is not None and Path(home).resolve() != src[name].resolve():
+                # Old caches referenced the shared source tree; isolated verified
+                # work sources must never reuse that generated build graph.
+                shutil.rmtree(directory)
         configure = [cmake, '-S', src[name], '-B', directory, *common, *extra]
         if name == 'rime':
             # Ignore ambient RIME_PLUGINS; exactly the pinned static plugin is required.

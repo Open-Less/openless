@@ -1087,7 +1087,7 @@ export struct SettingsPage {
 
   private entryValue(id: string): string {
     if (id === 'settings-account') return this.syncLoggedIn ? '已登录' : '未登录';
-    if (id === 'settings-models') return this.dictation.speech;
+    if (id === 'settings-models') return this.prefs.harmonySystemSpeechEnabled !== false ? '本机语音输入' : this.dictation.speech;
     if (id === 'settings-general') return this.themeLabel(this.themeMode);
     if (id === 'settings-keyboard') return this.capabilities.supportsImeInput === true ? '已内置' : '未接入';
     if (id === 'settings-typing') return this.prefs.translationTargetLanguage || '关闭翻译';
@@ -1371,6 +1371,9 @@ export struct SettingsPage {
         AccountSettingRow({ title: '加密云同步',
           value: this.encrypted?.enabled === true ? (this.encrypted?.keyState === 'locked' ? '已锁定（需输入密码）' : '已解锁 · 自动同步') : '未开启',
           icon: $r('app.media.account_cloud') })
+        if (this.encrypted?.lastError !== null && this.encrypted?.lastError !== undefined) {
+          AccountSettingRow({ title: '同步状态', value: EncryptedSync.failure(this.encrypted?.lastError?.code ?? '').message })
+        }
         SettingSwitch({ label: '自动加密同步', checked: this.encrypted?.enabled === true, requestOnly: true,
           onToggle: (enabled: boolean) => this.toggleEncrypted(enabled) })
         AccountSettingRow({ title: this.encrypted?.hasCloudSnapshot === true ? '修改同步密码' : '设置同步密码并开启', accent: true, chevron: true,
@@ -1434,40 +1437,26 @@ export struct SettingsPage {
           onTap: () => this.requestMic() })
       }
     }
-    SettingsSection({ title: '语音识别引擎' }) {
-      RowItem({ title: '自定义语音 API', value: this.dictation.speech,
-        subtitle: '使用已配置的语音服务商；在模型与供应商中切换',
-        showChevron: true, onTap: () => Nav.go(Nav.CREDENTIALS) })
-      RowItem({ title: '鸿蒙系统语音', value: '独立试用',
-        subtitle: '系统资源由设备提供，不替换当前主听写引擎', showDivider: false,
-        showChevron: true, onTap: () => Nav.go(Nav.LOCALASR) })
-    }
-    SettingsSection({ title: '模型与资源', footer: '配置保存在本机；密钥存入系统密钥库，不参与云备份。' }) {
-      RowItem({ title: '模型与供应商', value: Labels.pipeline(this.dictation.pipelineMode),
-        subtitle: '识别、润色与全模态渠道，支持连接测试与模型选择',
-        showChevron: true, onTap: () => Nav.go(Nav.CREDENTIALS) })
-      RowItem({ title: '系统语音资源', value: this.capabilities.supportsLocalAsr === true ? '可试用' : '设备决定',
-        subtitle: '进入系统语音试用页检查设备离线识别能力',
-        showChevron: true, showDivider: false, onTap: () => Nav.go(Nav.LOCALASR) })
+    SettingsSection({ title: '语音识别引擎', footer: '默认优先使用鸿蒙本机语音；自定义 API 在开发者模式配置。' }) {
+      SettingSwitch({ label: '本机语音输入', hint: '使用系统离线中文识别，不需要下载应用本地模型',
+        checked: this.prefs.harmonySystemSpeechEnabled !== false,
+        onToggle: (value: boolean) => { this.writeBool('/harmonySystemSpeechEnabled', value); } }).enabled(!this.busy)
+      RowItem({ title: '本机语音输入', value: '系统提供', showChevron: true,
+        onTap: () => Nav.go(Nav.LOCALASR) })
+      RowItem({ title: '自定义 API', value: this.dictation.speech,
+        showDivider: false, showChevron: true, onTap: () => Nav.go('settings-advanced') })
     }
     SettingsSection({ title: '采集与权限', footer: '鸿蒙当前仅支持按需开启；不提供键盘保活与常驻监听。' }) {
       RowItem({ title: '语音采集方式', value: '按需开启 ﹀', valueAccent: true,
         onTap: () => { this.captureOpen = true; } })
         .bindPopup(this.captureOpen, {
-          builder: this.captureMenu, placement: Placement.BottomRight, width: 280,
-          popupColor: Palette.bgElevated(), radius: 18, enableArrow: false,
+          builder: this.captureMenu, placement: Placement.BottomRight, width: 300,
+          popupColor: Palette.bgElevated(), radius: 16, enableArrow: false,
           onStateChange: (event: PopupStateChangeParam) => { this.captureOpen = event.isVisible; }
         })
       RowItem({ title: '麦克风权限', value: this.micPermissionLabel(), valueAccent: true,
-        subtitle: this.micPermissionHint(), showChevron: true,
+        subtitle: this.micPermissionHint(), showChevron: true, showDivider: false,
         onTap: () => { if (this.micPermission === 'granted') this.openMicSettings(); else this.requestMic(); } })
-      RowItem({ title: '输入设备', value: this.microphoneValue(), valueAccent: true,
-        showChevron: true, onTap: () => { this.micOpen = true; } })
-      SettingsMeterRow({ title: '麦克风电平',
-        hint: this.micTesting ? '正在采集，说一句话看条形' : '仅测试期间采集，离开页面自动停止',
-        label: this.micChanging ? '处理中…' : (this.micTesting ? '停止' : '测试'),
-        level: this.micLevel, testing: this.micTesting, showDivider: false,
-        onTap: () => this.toggleMicTest() })
     }
     SettingsSection({ title: '音频处理' }) {
       RowItem({ title: '语音增强', subtitle: '音频处理、录音提示音与静音', showChevron: true,
@@ -1477,12 +1466,25 @@ export struct SettingsPage {
 
   @Builder
   captureMenu() {
-    Column() {
-      RowItem({ title: '按需开启', subtitle: '说话时启动采集', value: '✓', valueAccent: true,
-        showDivider: false, onTap: () => { this.captureOpen = false; } })
-      RowItem({ title: '键盘保活', subtitle: '键盘展开时待命 · 鸿蒙暂不支持', showDivider: false }).enabled(false)
-      RowItem({ title: '常驻监听', subtitle: '持续就绪零延迟 · 鸿蒙暂不支持', showDivider: false }).enabled(false)
+    Column({ space: 4 }) {
+      this.captureOption('按需开启', '说话时启动采集', true)
+      this.captureOption('键盘保活', '键盘展开时待命 · 鸿蒙暂不支持', false)
+      this.captureOption('常驻监听', '持续就绪零延迟 · 鸿蒙暂不支持', false)
     }.width('100%').padding(8)
+  }
+
+  @Builder
+  captureOption(title: string, hint: string, selected: boolean) {
+    Row({ space: 12 }) {
+      Column({ space: 3 }) {
+        Text(title).fontSize(Type.body).fontWeight(500).fontColor(selected ? Palette.accent() : Palette.text2())
+        Text(hint).fontSize(Type.caption2).fontColor(Palette.text2())
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      Text(selected ? '✓' : '').fontSize(Type.section).fontColor(Palette.accent()).width(20)
+    }.width('100%').padding({ left: 12, right: 12, top: 12, bottom: 12 })
+      .borderRadius(10).backgroundColor(selected ? Palette.accentSoft() : Color.Transparent)
+      .accessibilityText(title + '，' + hint + (selected ? '，已选择' : '，不可用'))
+      .onClick(() => { if (selected) this.captureOpen = false; })
   }
 
   /** HarmonyOS ships its own native InputMethodExtensionAbility (`OpenLessInputMethod`). */
@@ -1537,15 +1539,63 @@ export struct SettingsPage {
     }
   }
 
+  private async writeAudioNumber(pointer: string, value: number): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      const snapshot = await Api.writeNumber(pointer, value, this.settingsRevision);
+      this.prefs = snapshot.preferences; this.settingsRevision = snapshot.revision;
+    } catch (error) { notify((error as Error).message); }
+    finally { this.busy = false; }
+  }
+
+  private audioLevelerLabel(): string {
+    if (this.prefs.audioDsp?.agcEnabled === false) return '关闭';
+    const target = this.prefs.audioDsp?.agcTarget ?? 35;
+    return target <= 20 ? '轻度' : target <= 35 ? '中等' : '强';
+  }
+
+  private async cycleAudioLeveler(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      const label = this.audioLevelerLabel();
+      const snapshot = await Api.saveAudioLeveler(label !== '强', label === '关闭' ? 20 : label === '轻度' ? 35 : 50, this.settingsRevision);
+      this.prefs = snapshot.preferences; this.settingsRevision = snapshot.revision;
+    } catch (error) { notify((error as Error).message); }
+    finally { this.busy = false; }
+  }
+
+  private async resetAudio(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      const snapshot = await Api.resetAudioEnhancement(this.settingsRevision);
+      this.prefs = snapshot.preferences; this.settingsRevision = snapshot.revision;
+    } catch (error) { notify((error as Error).message); }
+    finally { this.busy = false; }
+  }
+
   @Builder
   audioGroup() {
-    SettingsSection({ title: '音频处理', footer: '与 Android 一致，未接入宿主的处理选项不提供可保存的假开关；这里不会修改其他平台的音频偏好。' }) {
-      RowItem({ title: '语音增强', value: '暂未接入',
-        subtitle: '当前鸿蒙宿主尚未开放独立降噪、自动增益、去混响与均衡器配置。', showDivider: false })
+    SettingsSection({ footer: '修改后自动保存，下一次 Core 音频采集生效。系统语音由系统管理音频处理。' }) {
+      SettingSwitch({ label: '语音增强', checked: this.prefs.audioEnhancementEnabled === true,
+        onToggle: (value: boolean) => { this.writeBool('/audioEnhancementEnabled', value); } }).enabled(!this.busy)
+      SettingSwitch({ label: '背景降噪', checked: (this.prefs.audioDsp?.noiseReduction ?? 'rnnoise') !== 'off',
+        onToggle: (value: boolean) => { this.writeString('/audioDsp/noiseReduction', value ? 'rnnoise' : 'off'); } }).enabled(!this.busy)
+      RowItem({ title: '音量均衡', value: this.audioLevelerLabel(), subtitle: '点按切换：关闭、轻度、中等、强',
+        onTap: () => { this.cycleAudioLeveler(); } }).enabled(!this.busy)
+      RowItem({ title: '去混响', value: (this.prefs.audioDsp?.dereverbLevel ?? 0) > 0 ? '轻度' : '关闭',
+        onTap: () => { this.writeAudioNumber('/audioDsp/dereverbLevel', (this.prefs.audioDsp?.dereverbLevel ?? 0) > 0 ? 0 : 30); } }).enabled(!this.busy)
+      RowItem({ title: '增益', value: (this.prefs.audioDsp?.gainDb ?? 0).toString() + ' dB',
+        onTap: () => { this.writeAudioNumber('/audioDsp/gainDb', (this.prefs.audioDsp?.gainDb ?? 0) >= 12 ? 0 : (this.prefs.audioDsp?.gainDb ?? 0) + 3); } }).enabled(!this.busy)
+      SettingSwitch({ label: '语音活动检测（VAD）', hint: '抑制非语音的低电平片段', checked: this.prefs.audioDsp?.vadEnabled === true,
+        onToggle: (value: boolean) => { this.writeBool('/audioDsp/vadEnabled', value); } }).enabled(!this.busy)
+      RowItem({ title: 'VAD 阈值', value: (this.prefs.audioDsp?.vadThresholdDb ?? -50).toString() + ' dB', showDivider: false,
+        onTap: () => { this.writeAudioNumber('/audioDsp/vadThresholdDb', (this.prefs.audioDsp?.vadThresholdDb ?? -50) >= -20 ? -70 : (this.prefs.audioDsp?.vadThresholdDb ?? -50) + 10); } }).enabled(!this.busy)
     }
-    SettingsSection({ title: '录音行为' }) {
-      RowItem({ title: '录音提示音与媒体静音', value: '系统管理',
-        subtitle: '当前采集链路使用系统音频策略，不提供尚未在鸿蒙生效的偏好开关。', showDivider: false })
+    SettingsSection() {
+      SettingsActionRow({ label: '恢复默认', usable: !this.busy, showDivider: false, onTap: () => this.resetAudio() })
     }
   }
 

@@ -10,6 +10,10 @@ import { restoreHarmonyCredentials } from './CredentialVault';
 import { testRime } from './inputmethod/RimeClient';
 import { VoiceClient, VoiceResult } from './inputmethod/VoiceClient';
 import { publishVoiceConfiguration } from './VoiceConfiguration';
+import { SystemSpeech, SystemSpeechSnapshot } from './common/SystemSpeech';
+import { SettingsSnapshot } from './data/Types';
+
+interface SettingsReply { ok: boolean; value: SettingsSnapshot; error?: string; }
 
 interface Revisions { preferencesRevision: number; stylePackRevision: number; historyRevision: number; vocabularyRevision: number; }
 interface SiwcLaunch { attemptId: string; url: string; }
@@ -136,27 +140,38 @@ export class HarmonyApi {
     return wire;
   }
 
+  private async flushCredentialWrites(): Promise<void> {
+    const changes: CredentialChangesReply = JSON.parse(await nativeHost.invokeAsync('__credential_writes', '{}'));
+    if (!changes.ok) throw new Error('凭据持久化队列读取失败');
+    // Persist newly acquired tokens before deleting their pending session.
+    // A kill between Asset operations then leaves either a resumable session
+    // or a saved token, never neither. Do not log this secret-bearing queue.
+    changes.value.sort((left: CredentialChange, right: CredentialChange): number => {
+      const leftCleanup = left.account === 'github_pending_device_flow' && !left.value;
+      const rightCleanup = right.account === 'github_pending_device_flow' && !right.value;
+      return Number(leftCleanup) - Number(rightCleanup);
+    });
+    for (const record of changes.value) {
+      const entry = new CommandArgs();
+      entry.account = record.account;
+      entry.provider = record.provider || undefined;
+      entry.value = record.value || '';
+      try { await this.persistCredential(entry); }
+      catch (_) { throw new Error('e2ee:secure_storage_denied'); }
+    }
+    if (changes.value.length) {
+      const ack = JSON.parse(await nativeHost.invokeAsync('__ack_credential_writes', JSON.stringify({ records: changes.value }))) as Reply;
+      if (!ack.ok) throw new Error('e2ee:secure_storage_denied');
+    }
+  }
+
   private async native(command: string, args: string): Promise<string> {
     const task = this.nativeQueue.then(async (): Promise<string> => {
+      // Retry pending durable key writes BEFORE repeating a remote mutation.
+      // A failed Asset write must not make a successful create execute twice.
+      await this.flushCredentialWrites();
       const wire = await nativeHost.invokeAsync(command, args);
-      const changes: CredentialChangesReply = JSON.parse(await nativeHost.invokeAsync('__credential_writes', '{}'));
-      if (!changes.ok) throw new Error('凭据持久化队列读取失败');
-      // Persist newly acquired tokens before deleting their pending session.
-      // A kill between Asset operations then leaves either a resumable session
-      // or a saved token, never neither. Do not log this secret-bearing queue.
-      changes.value.sort((left: CredentialChange, right: CredentialChange): number => {
-        const leftCleanup = left.account === 'github_pending_device_flow' && !left.value;
-        const rightCleanup = right.account === 'github_pending_device_flow' && !right.value;
-        return Number(leftCleanup) - Number(rightCleanup);
-      });
-      for (const record of changes.value) {
-        const entry = new CommandArgs();
-        entry.account = record.account;
-        entry.provider = record.provider || undefined;
-        entry.value = record.value || '';
-        await this.persistCredential(entry);
-      }
-      if (changes.value.length) await nativeHost.invokeAsync('__ack_credential_writes', JSON.stringify({ records: changes.value }));
+      await this.flushCredentialWrites();
       await this.notifyBackendChange();
       // Login has no voice configuration mutation. An unrelated voice snapshot
       // must not turn an already-durable authorization into a reported failure.
@@ -226,6 +241,32 @@ export class HarmonyApi {
   private capturer?: audio.AudioCapturer;
   private lastLevelEvent: number = 0;
   private voice: VoiceClient = new VoiceClient();
+  private systemVoice?: SystemSpeech;
+  private systemResult: Promise<VoiceResult> = Promise.resolve<VoiceResult>({ rawText: '', polishedText: '' });
+  private finishSystem?: (result: VoiceResult) => void;
+  private failSystem?: (error: Error) => void;
+
+  private async startSystemVoice(epoch: number): Promise<void> {
+    this.systemVoice?.dispose();
+    this.systemResult = new Promise<VoiceResult>((resolve, reject) => { this.finishSystem = resolve; this.failSystem = reject; });
+    // A service error before the user presses stop must not be an unhandled rejection.
+    this.systemResult.catch(() => {});
+    this.systemVoice = new SystemSpeech((snapshot: SystemSpeechSnapshot) => {
+      if (epoch !== this.voiceEpoch) return;
+      if (snapshot.phase === 'listening') this.publishVoice('recording');
+      if (snapshot.phase === 'finishing') this.publishVoice('processing');
+      if (snapshot.phase === 'done') {
+        AppStorage.setOrCreate<string>('dictTranscript', snapshot.text);
+        this.finishSystem?.({ rawText: snapshot.text, polishedText: snapshot.text });
+        this.publishVoice('idle', 0, snapshot.error);
+      }
+      if (snapshot.phase === 'error') {
+        this.failSystem?.(new Error(snapshot.error));
+        this.publishVoice('idle', 0, snapshot.error);
+      }
+    }, true);
+    await this.systemVoice.start(this.context!);
+  }
   private voiceEpoch: number = 0;
   private monitorEpoch: number = 0;
   private voicePhase: string = 'idle';
@@ -252,6 +293,14 @@ export class HarmonyApi {
         throw new Error('未获得麦克风权限，请在权限页面授权');
       }
       if (epoch !== this.voiceEpoch) throw new Error('录音已取消');
+      const settings = JSON.parse(await this.native('get_settings_snapshot', '{}')) as SettingsReply;
+      if (epoch !== this.voiceEpoch) throw new Error('录音已取消');
+      if (!settings.ok) throw new Error(settings.error || '无法读取语音设置');
+      if (settings.value.preferences.harmonySystemSpeechEnabled !== false) {
+        await this.startSystemVoice(epoch);
+        return;
+      }
+      this.systemVoice?.dispose(); this.systemVoice = undefined;
       await this.voice.start(this.context, (level: number) => {
         if (epoch !== this.voiceEpoch || !['starting', 'recording'].includes(this.voicePhase) ||
           Date.now() - this.voiceLevelAt < 100) return;
@@ -273,7 +322,14 @@ export class HarmonyApi {
     const epoch = this.voiceEpoch;
     this.publishVoice('processing');
     try {
-      const result = await this.voice.stop();
+      let result: VoiceResult;
+      if (this.systemVoice !== undefined) {
+        this.systemVoice.finish();
+        result = await this.systemResult;
+        this.systemVoice.dispose(); this.systemVoice = undefined;
+      } else {
+        result = await this.voice.stop();
+      }
       if (epoch !== this.voiceEpoch) throw new Error('录音已取消');
       this.voiceEpoch++;
       AppStorage.setOrCreate<string>('dictTranscript', result.polishedText || result.rawText);
@@ -288,6 +344,8 @@ export class HarmonyApi {
 
   private async cancelDictation(): Promise<void> {
     const epoch = ++this.voiceEpoch;
+    this.systemVoice?.dispose(); this.systemVoice = undefined;
+    this.failSystem?.(new Error('录音已取消')); this.finishSystem = undefined; this.failSystem = undefined;
     AppStorage.setOrCreate<string>('dictTranscript', '');
     this.publishVoice('cancelling');
     try { await this.voice.cancel(); } finally { if (epoch === this.voiceEpoch) this.publishVoice('idle'); }

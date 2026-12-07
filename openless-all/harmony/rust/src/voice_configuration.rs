@@ -8,6 +8,7 @@ const FIELDS: &[&str] = &[
     "activeLlmProvider",
     "activeOmniProvider",
     "microphoneDeviceName",
+    "harmonySystemSpeechEnabled",
     "defaultMode",
     "activeStylePackId",
     "workingLanguages",

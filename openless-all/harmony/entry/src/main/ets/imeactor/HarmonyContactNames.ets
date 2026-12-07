@@ -1,4 +1,4 @@
-import { common, abilityAccessCtrl } from '@kit.AbilityKit';
+import { common } from '@kit.AbilityKit';
 import fs from '@ohos.file.fs';
 import util from '@ohos.util';
 import contact from '@ohos.contact';
@@ -13,9 +13,9 @@ export class ContactNameLease {
 }
 export class HarmonyContactNames {
   static lease(context:common.Context):ContactNameLease{return new ContactNameLease(context);}
-  static permitted(context:common.Context):boolean{
-    try{return abilityAccessCtrl.createAtManager().checkAccessTokenSync(context.applicationInfo.accessTokenId,'ohos.permission.READ_CONTACTS')===abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;}catch(_){return false;}
-  }
+  // Picker grants access only to the user-selected records. A saved source group
+  // remains usable until explicitly deleted; there is no address-book permission.
+  static permitted(context:common.Context):boolean{return fs.accessSync(context.filesDir);}
   private static path(context:common.Context):string{return context.filesDir+'/ime-contact-names-v1.json';}
   private static group(context:common.Context):ContactNameGroup|undefined{
     if(!HarmonyContactNames.permitted(context))return undefined;
@@ -30,7 +30,8 @@ export class HarmonyContactNames {
   static names(context:common.Context):string[]{return normalizeContactNames(HarmonyContactNames.group(context)?.names||[]);}
   static async queryNames(context:common.Context):Promise<string[]>{
     if(!HarmonyContactNames.permitted(context))throw new Error('contact_permission_denied');
-    const rows=await contact.queryContacts(context,undefined,{attributes:[contact.Attribute.ATTR_NAME]});
+    const rows=await contact.selectContacts();
+    if(rows.length===0)throw new Error('contact_picker_cancelled');
     if(!HarmonyContactNames.permitted(context))throw new Error('contact_permission_revoked');
     return normalizeContactNames(rows.slice(0,2048).map((row:contact.Contact):string=>row.name?.fullName||''));
   }

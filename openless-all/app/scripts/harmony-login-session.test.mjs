@@ -133,6 +133,7 @@ test('actual Harmony bridge awaits vault persistence and saves token before pend
   vm.runInNewContext(bridgeCode, { exports, console, VoiceClient: class {},
     nativeHost: { invokeAsync: async command => {
       if (command === '__credential_writes') return JSON.stringify({ ok: true, value: changes });
+      if (command === '__ack_credential_writes') { changes = []; return JSON.stringify({ ok: true }); }
       if (command === '__revision_snapshot') return JSON.stringify({ ok: true, value: {} });
       return JSON.stringify({ ok: true, value: flow() });
     } },

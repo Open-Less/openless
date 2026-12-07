@@ -21,7 +21,7 @@ pub(super) fn dispatch(host: &Host, command: &str, args: &Value) -> Result<Value
                     )
                     .await
                     .map(|v| json!(v))
-                    .map_err(|e| e.to_string())
+                    .map_err(sync_error)
             }
             "cloud_sync_e2ee_create" => {
                 b.cloud_sync_e2ee_create(
@@ -42,7 +42,7 @@ pub(super) fn dispatch(host: &Host, command: &str, args: &Value) -> Result<Value
                     .cloud_sync_e2ee_preview_restore(required(args, "observedRevision")?.into())
                     .await
                     .map(|v| json!(v))
-                    .map_err(|e| e.to_string())
+                    .map_err(sync_error)
             }
             "cloud_sync_e2ee_apply_restore" => {
                 b.cloud_sync_e2ee_apply_restore(
@@ -79,13 +79,44 @@ pub(super) fn dispatch(host: &Host, command: &str, args: &Value) -> Result<Value
             }
             _ => return Err("unsupported encrypted sync command".into()),
         };
-        result.map(|v| json!(v)).map_err(|e| e.to_string())
+        result.map(|v| json!(v)).map_err(sync_error)
     })
+}
+
+// Preserve the value-free reason, never Core details, tokens or passwords.
+fn sync_error(error: openless_core::BackendError) -> String {
+    let reason = error
+        .details
+        .as_ref()
+        .and_then(|v| v.get("reason"))
+        .and_then(Value::as_str)
+        .unwrap_or("sync_failed");
+    if !reason.is_empty()
+        && reason.len() <= 80
+        && reason.bytes().all(|v| v.is_ascii_lowercase() || v == b'_')
+    {
+        format!("e2ee:{reason}")
+    } else {
+        "e2ee:sync_failed".into()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sync_errors_preserve_safe_reasons_without_secret_details() {
+        let mut error = openless_core::BackendError::new(
+            openless_core::BackendErrorCode::InvalidArgument,
+            "secret-password-canary",
+        );
+        error.details =
+            Some(json!({"reason":"weak_password", "password":"secret-password-canary"}));
+        assert_eq!(sync_error(error.clone()), "e2ee:weak_password");
+        error.details = Some(json!({"reason":"Secret token canary"}));
+        assert_eq!(sync_error(error), "e2ee:sync_failed");
+    }
+
     #[test]
     fn asset_hydration_precedes_local_journal_recovery_on_cold_boot() {
         let root = std::env::temp_dir().join(format!(
@@ -112,6 +143,25 @@ mod tests {
             &json!({"origin":null,"token":""}),
         )
         .unwrap();
+        let settings = crate::dispatch(&host, "get_settings_snapshot", json!({})).unwrap();
+        let saved = crate::dispatch(
+            &host,
+            "update_setting_fields",
+            json!({
+                "expectedRevision": settings["revision"],
+                "edits": {
+                    "/harmonySystemSpeechEnabled": false,
+                    "/audioEnhancementEnabled": true,
+                    "/audioDsp/noiseReduction": "spectral",
+                    "/audioDsp/gainDb": 6,
+                    "/audioDsp/agcEnabled": true,
+                    "/audioDsp/vadEnabled": true,
+                    "/audioDsp/vadThresholdDb": -40
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved["preferences"]["audioDsp"]["gainDb"], 6);
         let writes = host.credentials.dirty_records().unwrap();
         assert!(
             !writes.as_array().unwrap().is_empty(),
@@ -139,6 +189,19 @@ mod tests {
             json!([]),
             "restored wrapping key must never be regenerated"
         );
+        let persisted = crate::dispatch(&cold, "get_settings_snapshot", json!({})).unwrap();
+        assert_eq!(
+            persisted["preferences"]["harmonySystemSpeechEnabled"],
+            false
+        );
+        assert_eq!(persisted["preferences"]["audioEnhancementEnabled"], true);
+        assert_eq!(
+            persisted["preferences"]["audioDsp"]["noiseReduction"],
+            "spectral"
+        );
+        assert_eq!(persisted["preferences"]["audioDsp"]["gainDb"], 6);
+        assert_eq!(persisted["preferences"]["audioDsp"]["vadEnabled"], true);
+        assert_eq!(persisted["preferences"]["audioDsp"]["vadThresholdDb"], -40);
         cold.runtime.block_on(cold.backend.shutdown()).unwrap();
         drop(cold);
         let _ = std::fs::remove_dir_all(root);

@@ -29,7 +29,7 @@ test('catalogue reads bypass blocked writes and never depend on credential/Asset
     assert.equal(reply.ok, true);
     assert.equal(reply.value[0].id, 'real-core-result');
   }
-  assert.deepEqual(calls, ['slow_write', 'marketplace_list', 'marketplace_detail', 'marketplace_auth_status']);
+  assert.deepEqual(calls, ['__credential_writes', 'slow_write', 'marketplace_list', 'marketplace_detail', 'marketplace_auth_status']);
   release(JSON.stringify({ ok: true, value: true }));
   assert.match((await slow), /AssetStore unavailable/);
   assert.equal(JSON.parse(await api.invokeAsync('marketplace_list', '{}')).ok, true);

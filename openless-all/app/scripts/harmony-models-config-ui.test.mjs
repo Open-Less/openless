@@ -64,7 +64,7 @@ async function harness(mode = 'traditional') {
 
 test('settings and the speech trial both link to native model configuration', () => {
   const settings = read('pages/SettingsPage.ets');
-  const sections = ['语音识别引擎', '模型与资源', '采集与权限', '音频处理'];
+  const sections = ['语音识别引擎', '采集与权限', '音频处理'];
   let previous = -1;
   for (const title of sections) {
     const position = settings.indexOf(`SettingsSection({ title: '${title}'`);
@@ -72,9 +72,12 @@ test('settings and the speech trial both link to native model configuration', ()
     previous = position;
   }
   assert.doesNotMatch(settings, /id: 'voice'|title: '语音与模型'|title: '大模型与凭据'/);
-  for (const title of ['模型与供应商', '自定义语音 API', '输入设备', '麦克风电平', '系统语音试用']) {
+  for (const title of ['本机语音输入', '自定义 API', '系统语音试用']) {
     assert.ok(settings.includes(title), title);
   }
+  const voice = settings.slice(settings.indexOf('  modelsGroup() {'), settings.indexOf('  captureMenu() {'));
+  assert.doesNotMatch(voice, /模型与资源|输入设备|麦克风电平/);
+  assert.match(voice, /Nav\.go\('settings-advanced'\)/);
   const trial = read('pages/ModelsPage.ets');
   assert.match(trial, /SystemSpeechCard\(/);
   assert.match(trial, /不改变主听写配置/);
