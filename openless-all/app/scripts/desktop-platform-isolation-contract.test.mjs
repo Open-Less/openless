@@ -46,7 +46,7 @@ for (const [host, entry] of [
   const source = read(join(all, host, 'src', entry));
   assert.match(source, /filesystem::install\(\)/, host);
   if (host === 'linux/host') {
-    assert.ok(source.indexOf('filesystem::install()') < source.indexOf('UsageLedger::open'), 'Linux must install before the shared-provider factory opens stores');
+    assert.ok(source.indexOf('filesystem::install()') < source.indexOf('UsageLedger::at_data_dir'), 'Linux must install before the shared-provider factory opens stores');
   }
   const adapter = source.match(/#\[path = "([^"]*hosts\/filesystem\.rs)"\]\s*mod filesystem;/);
   assert.ok(adapter, `${host}: missing explicit native filesystem adapter`);

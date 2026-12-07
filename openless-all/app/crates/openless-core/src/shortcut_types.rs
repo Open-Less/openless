@@ -603,6 +603,17 @@ pub fn reject_non_dictation_side_specific_shortcuts(
     )
 }
 
+fn less_computer_binding_with_rules<'a>(
+    binding: &'a Option<ShortcutBinding>,
+    rules: &dyn ShortcutPlatformRules,
+) -> Option<&'a ShortcutBinding> {
+    if rules.supports_less_computer_hotkeys() {
+        binding.as_ref()
+    } else {
+        None
+    }
+}
+
 pub fn reject_non_dictation_side_specific_shortcuts_with_rules(
     preferences: &UserPreferences,
     rules: &dyn ShortcutPlatformRules,
@@ -612,7 +623,7 @@ pub fn reject_non_dictation_side_specific_shortcuts_with_rules(
         preferences.qa_hotkey.as_ref(),
         preferences.switch_style_hotkey.as_ref(),
         preferences.open_app_hotkey.as_ref(),
-        preferences.coding_agent_voice_hotkey.as_ref(),
+        less_computer_binding_with_rules(&preferences.coding_agent_voice_hotkey, rules),
         preferences.quick_note_hotkey.as_ref(),
     ]
     .into_iter()
@@ -681,7 +692,7 @@ pub fn reject_selection_polish_hotkey_collisions_with_rules(
             rules,
         )?;
     }
-    if let Some(binding) = preferences.coding_agent_voice_hotkey.as_ref() {
+    if let Some(binding) = less_computer_binding_with_rules(&preferences.coding_agent_voice_hotkey, rules) {
         reject_overlap_with_rules(
             selection_polish,
             binding,
@@ -737,7 +748,7 @@ fn reject_style_pack_hotkey_overlap_with_others_with_rules(
             "风格快捷键不能和打开应用快捷键相同",
         ),
         (
-            preferences.coding_agent_voice_hotkey.as_ref(),
+            less_computer_binding_with_rules(&preferences.coding_agent_voice_hotkey, rules),
             "风格快捷键不能和 Less Computer 快捷键相同",
         ),
         (
@@ -894,13 +905,16 @@ pub fn reconcile_hotkey_collisions_with_rules(
     let mut higher = vec![preferences.dictation_hotkey.clone()];
     let mut adjusted = 0;
     for key in ORDER {
+        if key == NonCoreHotkey::LessComputer && !rules.supports_less_computer_hotkeys() {
+            continue;
+        }
         let Some(current) = key.get(preferences) else {
             continue;
         };
         let reserved = if key == NonCoreHotkey::SkipAutoStyle {
             vec![
-                preferences.coding_agent_panel_hotkey.as_ref(),
-                preferences.coding_agent_quick_hotkey.as_ref(),
+                less_computer_binding_with_rules(&preferences.coding_agent_panel_hotkey, rules),
+                less_computer_binding_with_rules(&preferences.coding_agent_quick_hotkey, rules),
             ]
         } else {
             Vec::new()
@@ -985,9 +999,9 @@ pub fn reject_hotkey_collisions_with_rules(
         preferences.qa_hotkey.as_ref(),
         preferences.switch_style_hotkey.as_ref(),
         preferences.open_app_hotkey.as_ref(),
-        preferences.coding_agent_voice_hotkey.as_ref(),
-        preferences.coding_agent_panel_hotkey.as_ref(),
-        preferences.coding_agent_quick_hotkey.as_ref(),
+        less_computer_binding_with_rules(&preferences.coding_agent_voice_hotkey, rules),
+        less_computer_binding_with_rules(&preferences.coding_agent_panel_hotkey, rules),
+        less_computer_binding_with_rules(&preferences.coding_agent_quick_hotkey, rules),
         preferences.quick_note_hotkey.as_ref(),
         preferences.selection_polish_hotkey.as_ref(),
     ].into_iter().flatten() {
@@ -996,7 +1010,7 @@ pub fn reject_hotkey_collisions_with_rules(
     reject_non_dictation_side_specific_shortcuts_with_rules(preferences, rules)?;
     let switch_style = preferences.switch_style_hotkey.as_ref();
     let open_app = preferences.open_app_hotkey.as_ref();
-    let less_computer = preferences.coding_agent_voice_hotkey.as_ref();
+    let less_computer = less_computer_binding_with_rules(&preferences.coding_agent_voice_hotkey, rules);
     let quick_note = preferences.quick_note_hotkey.as_ref();
     if let Some(binding) = quick_note {
         reject_overlap_with_rules(
@@ -1227,6 +1241,42 @@ mod tests {
             primary: primary.to_string(),
             modifiers: modifiers.iter().map(|value| (*value).to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn retired_less_computer_does_not_reserve_keys_or_discard_saved_bindings() {
+        let profile = PlatformProfile::linux();
+        let retired = PlatformProfile::macos(false);
+        let left_control = binding_from_legacy_trigger(HotkeyTrigger::LeftControl);
+        let fresh = UserPreferences {
+            dictation_hotkey: left_control.clone(),
+            ..UserPreferences::default()
+        };
+        assert_eq!(fresh.coding_agent_voice_hotkey, Some(left_control.clone()));
+        assert_eq!(
+            reject_hotkey_collisions_with_rules(&fresh, retired.shortcut_rules.as_ref()),
+            Ok(())
+        );
+        let mut prefs = UserPreferences {
+            dictation_hotkey: left_control.clone(),
+            coding_agent_enabled: true,
+            testing_features_enabled: true,
+            coding_agent_voice_hotkey: Some(left_control.clone()),
+            ..UserPreferences::default()
+        };
+        assert_eq!(
+            reject_hotkey_collisions_with_rules(&prefs, profile.shortcut_rules.as_ref()),
+            Err("Less Computer 快捷键不能和听写快捷键相同".into())
+        );
+        let rules = retired.shortcut_rules.as_ref();
+        assert_eq!(reject_hotkey_collisions_with_rules(&prefs, rules), Ok(()));
+        let previous = prefs.clone();
+        assert_eq!(reconcile_hotkey_collisions_with_rules(&mut prefs, &previous, rules), 0);
+        assert_eq!(prefs.coding_agent_voice_hotkey, Some(left_control));
+
+        prefs.dictation_hotkey = combo("F8", &[]);
+        prefs.open_app_hotkey = Some(prefs.dictation_hotkey.clone());
+        assert!(reject_hotkey_collisions_with_rules(&prefs, rules).is_err());
     }
 
     #[test]

@@ -113,9 +113,7 @@ impl LinuxBackendBuilder {
         filesystem::install();
         config.platform_profile.capabilities.supports_local_asr = crate::local_asr::AVAILABLE;
         config.platform_profile.capabilities.supports_local_qwen3_mlx = false;
-        let usage_recorder = match openless_core::usage_ledger::UsageLedger::open(
-            config.data_dir.join("service-usage.json"),
-        ).and_then(|ledger| openless_core::usage_ledger::UsageRecorder::start_with_change_listener(
+        let usage_recorder = match openless_core::usage_ledger::UsageLedger::at_data_dir(&config.data_dir).and_then(|ledger| openless_core::usage_ledger::UsageRecorder::start_with_change_listener(
             Arc::new(ledger), on_usage_changed,
         )) {
             Ok(recorder) => Some(Arc::new(recorder)),
@@ -130,8 +128,10 @@ impl LinuxBackendBuilder {
         // Only a host that supplies a home directory opts into reading legacy
         // credentials. Data-only builders and integration tests leave it unset;
         // their isolation must also hold when linked against a production lib.
-        if let Some(home_dir) = config.home_dir.as_deref() {
-            if let Err(error) = store.migrate_legacy(home_dir) {
+        if let Some(home_dir) = config.home_dir.clone() {
+            let migration_store = store.clone();
+            std::thread::Builder::new().name("openless-legacy-migration".into()).spawn(move || {
+            if let Err(error) = migration_store.migrate_legacy(&home_dir) {
                 // A locked/unavailable Secret Service is not a reason to block
                 // construction: the migration marker remains unset, so unlocking
                 // and restarting retries the original sources. Log only the
@@ -142,6 +142,7 @@ impl LinuxBackendBuilder {
                     error.code
                 );
             }
+            }).map_err(|_| BackendError::new(openless_core::BackendErrorCode::Internal, "Cannot start credential migration worker"))?;
         }
         let credential_store: Arc<dyn CredentialStore> = Arc::new(store.clone());
 
@@ -470,7 +471,9 @@ mod tests {
                     );
                     assert!(!profile.capabilities.supports_local_qwen3_mlx);
                     assert!(!profile.capabilities.supports_auto_update);
-                    assert!(!profile.capabilities.supports_voice_edit);
+                    // The Linux web/Qt coordinator is present on desktop;
+                    // AT-SPI target availability remains a separate runtime gate.
+                    assert_eq!(profile.capabilities.supports_voice_edit, desktop);
                     assert_eq!(profile.hotkeys, baseline.hotkeys);
                     assert!(profile.hotkeys.supports_qa_hotkey);
                     assert_eq!(profile.default_asr_provider, baseline.default_asr_provider);
@@ -560,11 +563,10 @@ mod tests {
                 );
                 saved.qa_hotkey = Some(binding.clone());
                 preferences.set(saved).unwrap();
-                let reopened = PreferencesStore::open_with_profile(
-                    data_dir.join("preferences.json"),
-                    &profile,
-                )
-                .unwrap();
+                // Reopen the same data-directory store as BackendRepositories,
+                // not the separate database owned by the standalone file API.
+                let reopened =
+                    PreferencesStore::at_data_dir_with_profile(&data_dir, &profile).unwrap();
                 let loaded = reopened.get();
                 assert_eq!(loaded.qa_hotkey, Some(binding.clone()));
                 let backend = OpenLessBackend::new_with_repositories(
@@ -703,7 +705,7 @@ mod tests {
         assert!(recorder.snapshot().unwrap().0.is_empty());
         recorder.clear().unwrap();
         receive.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-        assert!(data_dir.join("service-usage.json").is_file());
+        assert!(openless_core::store::database_path(&data_dir).is_file());
         drop(builder);
         drop(recorder);
         std::fs::remove_dir_all(data_dir).unwrap();

@@ -1,7 +1,7 @@
 //! Device-local style assignments and the applications seen in successful dictation.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crate::app_catalog::{AppCatalog, AppCatalogStore};
@@ -9,7 +9,7 @@ use crate::app_catalog::{AppCatalog, AppCatalogStore};
 use serde::{Deserialize, Serialize};
 
 use crate::errors::{BackendError, BackendErrorCode};
-use crate::persistence::{atomic_write, persistence_error, read_or_default};
+use crate::store::{DocHandle, Scope};
 
 pub type AppCategory = String;
 
@@ -146,7 +146,11 @@ pub(crate) fn input_scene_prefix(
     let name = known(app.map(|app| app.name.as_str()));
     let id = known(app.map(|app| app.id.as_str()));
     let category = known(category.or_else(|| recognized.map(|rule| rule.category.label())));
-    let purpose = known(purpose.filter(|value| !value.trim().is_empty()).or_else(|| recognized.map(|rule| rule.purpose)));
+    let purpose = known(
+        purpose
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| recognized.map(|rule| rule.purpose)),
+    );
     let location = location
         .filter(|text| !text.trim().is_empty())
         .unwrap_or("应用内输入，无法正确确定");
@@ -154,14 +158,16 @@ pub(crate) fn input_scene_prefix(
         .filter(|text| !text.trim().is_empty())
         .map(|text| format!("分类用途参考：{text}。"))
         .unwrap_or_default();
-    let policy = recognized.and_then(|rule| rule.output_policy.guidance())
-        .map(|guidance| format!("\n{guidance}")).unwrap_or_default();
+    let policy = recognized
+        .and_then(|rule| rule.output_policy.guidance())
+        .map(|guidance| format!("\n{guidance}"))
+        .unwrap_or_default();
     format!("当前应用：{name}\n应用标识：{id}\n应用分类：{category}\n应用主要用途：{purpose}\n当前输入位置：{location}\n本次输入场景：在上述目标应用内输入。{reference}具体输入用途以本次语音为准，仅按已知信息理解术语与对象，按用户所选风格组织内容；不据此增加开发任务、技术方案或回答问题。\n请结合上述信息理解用户的输入场景，再按照后续提供的用户风格要求处理本次语音内容。保持用户的原意，不自行增加需求或推断无法确定的信息。{policy}")
 }
 
 pub(crate) struct AppStyleStore {
     pub(crate) catalog: Arc<AppCatalogStore>,
-    path: PathBuf,
+    doc: DocHandle,
     state: Mutex<Result<RoutingState, BackendError>>,
 }
 
@@ -184,15 +190,19 @@ impl AppStyleStore {
         base_url: Option<reqwest::Url>,
         enricher: Option<Arc<dyn crate::app_catalog::AppCatalogEnricher>>,
     ) -> Self {
-        let path = data_dir.join("app-style-routing.json");
+        let doc = DocHandle::open(
+            &Scope::data_dir(data_dir.to_path_buf()),
+            "app-style-routing.json",
+        );
+        let state = doc.load_object::<RoutingState>();
         Self {
             catalog: Arc::new(AppCatalogStore::open_with_enricher(
                 data_dir,
                 base_url,
                 enricher,
             )),
-            state: Mutex::new(read_or_default(&path)),
-            path,
+            state: Mutex::new(state),
+            doc,
         }
     }
 
@@ -208,7 +218,7 @@ impl AppStyleStore {
     fn in_memory_with_enricher(enricher: Option<Arc<dyn crate::app_catalog::AppCatalogEnricher>>) -> Self {
         Self {
             catalog: Arc::new(AppCatalogStore::in_memory_with_enricher(enricher)),
-            path: PathBuf::new(),
+            doc: DocHandle::memory("app-style-routing.json"),
             state: Mutex::new(Ok(RoutingState::default())),
         }
     }
@@ -375,19 +385,58 @@ impl AppStyleStore {
         change: impl FnOnce(&mut RoutingState) -> Result<bool, BackendError>,
     ) -> Result<(), BackendError> {
         let mut state = self.state.lock().unwrap();
-        let mut next = state.as_ref().map_err(Clone::clone)?.clone();
-        if change(&mut next)? {
-            if !self.path.as_os_str().is_empty() {
-                let bytes = serde_json::to_vec(&next)
-                    .map_err(|_| persistence_error("encode app style routing"))?;
-                if let Err(error) = atomic_write(&self.path, &bytes) {
+        let current = state.as_ref().map_err(Clone::clone)?;
+        if self.doc.is_persistent() {
+            let result = crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+                self.doc.path(),
+                crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+                || {
+                    self.doc.update_document(|text| {
+                        let mut next: RoutingState = match text.filter(|text| !text.is_empty()) {
+                            Some(text) => {
+                                let raw: serde_json::Value =
+                                    serde_json::from_str(text).map_err(|_| {
+                                        crate::persistence::persistence_error("decode app routing")
+                                    })?;
+                                let parsed = serde_json::from_value(raw.clone()).map_err(|_| {
+                                    crate::persistence::persistence_error("decode app routing")
+                                })?;
+                                crate::persistence::ensure_lossless_value(
+                                    &raw,
+                                    &serde_json::to_value(&parsed).map_err(|_| {
+                                        crate::persistence::persistence_error("encode app routing")
+                                    })?,
+                                    &[],
+                                )?;
+                                parsed
+                            }
+                            None => current.clone(),
+                        };
+                        let changed = change(&mut next)?;
+                        let payload = match text {
+                            Some(text) if !changed => text.to_string(),
+                            _ => serde_json::to_string_pretty(&next).map_err(|_| {
+                                crate::persistence::persistence_error("encode app routing")
+                            })?,
+                        };
+                        Ok((payload, next))
+                    })
+                },
+            );
+            match result {
+                Ok(next) => *state = Ok(next),
+                Err(error) => {
                     if error.code == BackendErrorCode::OutcomeUnknown {
-                        *state = read_or_default(&self.path);
+                        *state = self.doc.load_object::<RoutingState>();
                     }
                     return Err(error);
                 }
             }
-            *state = Ok(next);
+        } else {
+            let mut next = current.clone();
+            if change(&mut next)? {
+                *state = Ok(next);
+            }
         }
         Ok(())
     }
@@ -503,7 +552,10 @@ mod tests {
             )));
         }
         let unknown = InputApp::macos("example.unknown", Some("Cursor")).unwrap();
-        assert!(!store.selection(&unknown, None).1.contains("本次输入将交给编程 Agent"));
+        assert!(!store
+            .selection(&unknown, None)
+            .1
+            .contains("本次输入将交给编程 Agent"));
     }
 
     #[test]
@@ -515,7 +567,10 @@ mod tests {
             ("", "未知"),
             (" \t", "未知"),
         ] {
-            let app = InputApp { id: "macos:com.microsoft.VSCode".into(), name: name.into() };
+            let app = InputApp {
+                id: "macos:com.microsoft.VSCode".into(),
+                name: name.into(),
+            };
             let (assigned, prefix) = store.selection(&app, None);
             assert!(assigned.is_empty());
             assert!(prefix.starts_with(&format!(
@@ -600,13 +655,31 @@ mod tests {
     #[test]
     fn offline_linux_categories_select_styles_and_preserve_manual_overrides() {
         let store = AppStyleStore::in_memory_with_profile(&crate::PlatformProfile::linux());
-        let app = InputApp { id: "linux:code".into(), name: "code".into() };
-        store.set(AppStyleAssignment::Category { category: "coding".into(), style_pack_id: Some("code-style".into()) }).unwrap();
+        let app = InputApp {
+            id: "linux:code".into(),
+            name: "code".into(),
+        };
+        store
+            .set(AppStyleAssignment::Category {
+                category: "coding".into(),
+                style_pack_id: Some("code-style".into()),
+            })
+            .unwrap();
         assert_eq!(store.candidates(&app), ["code-style"]);
         store.observe(&app).unwrap();
-        store.set(AppStyleAssignment::App { app_id: app.id.clone(), style_pack_id: Some("explicit-style".into()) }).unwrap();
+        store
+            .set(AppStyleAssignment::App {
+                app_id: app.id.clone(),
+                style_pack_id: Some("explicit-style".into()),
+            })
+            .unwrap();
         assert_eq!(store.candidates(&app), ["explicit-style", "code-style"]);
-        store.set(AppStyleAssignment::Membership { member_id: "catalog:vscode".into(), category: None }).unwrap();
+        store
+            .set(AppStyleAssignment::Membership {
+                member_id: "catalog:vscode".into(),
+                category: None,
+            })
+            .unwrap();
         assert_eq!(store.candidates(&app), ["explicit-style"]);
     }
 
@@ -700,12 +773,30 @@ mod tests {
         .unwrap();
         let store = AppStyleStore::open(&dir, None);
         let snapshot = store.snapshot().unwrap();
-        assert_eq!(snapshot.categories["coding"], crate::style_packs::BUILTIN_INTENT_ID);
-        assert_eq!(snapshot.categories["chat"], crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID);
-        assert_eq!(snapshot.categories["email"], crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID);
-        assert_eq!(snapshot.categories["writing"], crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID);
-        assert_eq!(snapshot.categories["office"], crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID);
-        assert_eq!(snapshot.categories["browser"], crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID);
+        assert_eq!(
+            snapshot.categories["coding"],
+            crate::style_packs::BUILTIN_INTENT_ID
+        );
+        assert_eq!(
+            snapshot.categories["chat"],
+            crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID
+        );
+        assert_eq!(
+            snapshot.categories["email"],
+            crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID
+        );
+        assert_eq!(
+            snapshot.categories["writing"],
+            crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID
+        );
+        assert_eq!(
+            snapshot.categories["office"],
+            crate::style_packs::BUILTIN_STYLE_PACK_FORMAL_ID
+        );
+        assert_eq!(
+            snapshot.categories["browser"],
+            crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID
+        );
 
         store
             .set(AppStyleAssignment::Category {
@@ -725,7 +816,10 @@ mod tests {
         let restored = reopened.snapshot().unwrap();
         assert_eq!(restored.categories["coding"], "builtin.structured");
         assert!(!restored.categories.contains_key("browser"));
-        assert_eq!(restored.categories["chat"], crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID);
+        assert_eq!(
+            restored.categories["chat"],
+            crate::style_packs::BUILTIN_STYLE_PACK_LIGHT_ID
+        );
         crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 }

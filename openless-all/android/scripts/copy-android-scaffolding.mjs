@@ -172,6 +172,7 @@ const KOTLIN_ANDROID_TEST_FILES = [
   'ImePanelInteractionEdgeCasesInstrumentedTest.kt',
   'OpenLessRuntimeServiceInstrumentedTest.kt',
   'OpenLessClipboardHistoryInstrumentedTest.kt',
+  'OpenLessMigratedPreferencesTest.kt',
   'OpenLessCredentialVaultInstrumentedTest.kt',
   'ImeLearningMigrationTest.kt',
   'OpenLessMigrationBundleInstrumentedTest.kt',

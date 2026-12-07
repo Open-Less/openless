@@ -4998,7 +4998,9 @@ mod tests {
             records[0].purpose,
             crate::usage_ledger::ServicePurpose::DictationPostprocess
         );
-        let stored = crate::fs_ops::read_to_string(directory.join("usage.json")).unwrap();
+        let stored =
+            crate::store::debug_file_document_text(&directory.join("usage.json"), "service-usage.json")
+                .unwrap();
         assert!(!stored.contains("private text"));
         assert!(!stored.contains("fixture-key"));
         server.join().unwrap();

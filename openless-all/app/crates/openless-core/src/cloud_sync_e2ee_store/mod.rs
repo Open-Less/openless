@@ -109,7 +109,7 @@ impl CoreSyncStore {
         self.inner.device.clone()
     }
 
-    /// Latest modification timestamp across synced local files (excluding history).
+    /// Latest modification timestamp across the synced documents (excluding history).
     pub fn local_modified_at(&self) -> Option<String> {
         const SYNCED_FILES: &[&str] = &[
             "preferences.json",
@@ -120,12 +120,16 @@ impl CoreSyncStore {
             "activity.json",
             "app-style-routing.json",
         ];
-        SYNCED_FILES
-            .iter()
-            .filter_map(|name| crate::fs_ops::metadata(self.inner.data_dir.join(name)).ok())
-            .filter_map(|meta| meta.modified().ok())
-            .max()
-            .map(|time| chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339())
+        // The documents live in the SQLite store; fall back to file timestamps for
+        // a directory that still holds un-migrated JSON.
+        crate::store::documents_modified_at(&self.inner.data_dir, SYNCED_FILES).or_else(|| {
+            SYNCED_FILES
+                .iter()
+                .filter_map(|name| crate::fs_ops::metadata(self.inner.data_dir.join(name)).ok())
+                .filter_map(|meta| meta.modified().ok())
+                .max()
+                .map(|time| chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339())
+        })
     }
     pub fn custom_server_origin(&self) -> Option<String> {
         self.inner

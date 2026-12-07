@@ -205,8 +205,9 @@ mod tests {
     }
 
     #[test]
-    fn each_action_hotkey_collides_with_less_computer() {
-        let lc = key("LeftControl");
+    fn retired_less_computer_only_reserves_keys_on_supported_hosts() {
+        let lc = key("F8");
+        let reserves = crate::build_identity::platform_profile().shortcut_rules.supports_less_computer_hotkeys();
         let mut prefs = UserPreferences {
             dictation_hotkey: key("A"),
             translation_hotkey: key("B"),
@@ -225,31 +226,31 @@ mod tests {
 
         prefs.dictation_hotkey = lc.clone();
         assert!(
-            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err()
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err() == reserves
         );
         prefs.dictation_hotkey = key("A");
 
         prefs.translation_hotkey = lc.clone();
         assert!(
-            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err()
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err() == reserves
         );
         prefs.translation_hotkey = key("B");
 
         prefs.qa_hotkey = Some(lc.clone());
         assert!(
-            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err()
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err() == reserves
         );
         prefs.qa_hotkey = Some(key("C"));
 
         prefs.switch_style_hotkey = Some(lc.clone());
         assert!(
-            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err()
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err() == reserves
         );
         prefs.switch_style_hotkey = Some(key("D"));
 
         prefs.open_app_hotkey = Some(lc.clone());
         assert!(
-            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err()
+            reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err() == reserves
         );
         prefs.open_app_hotkey = Some(key("E"));
 
@@ -383,6 +384,7 @@ mod tests {
         prefs.coding_agent_voice_hotkey = Some(style_binding.clone());
         assert!(
             reject_hotkey_collisions(&prefs, &crate::build_identity::platform_profile()).is_err()
+                == crate::build_identity::platform_profile().shortcut_rules.supports_less_computer_hotkeys()
         );
         prefs.coding_agent_voice_hotkey = Some(key("F"));
 

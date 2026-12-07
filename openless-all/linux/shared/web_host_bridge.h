@@ -32,6 +32,16 @@ inline constexpr char kOpenlessWebHostScript[] = R"OPENLESS(
   const markEngine = () => {
     document.documentElement.dataset.olEngine = window.__openlessEngine;
   };
+  // Native desktop readiness is separate from startup snapshots/CLI requests.
+  // Fire-and-forget: a locked keyring must never hold page rendering hostage.
+  const desktopReady = () => fetch('/api/invoke', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-OpenLess-Token': window.__openlessToken || '' },
+    body: JSON.stringify({ command: 'desktop_ready', args: {} })
+  }).catch(() => {});
+  if (document.readyState === 'loading')
+    document.addEventListener('DOMContentLoaded', desktopReady, { once: true });
+  else setTimeout(desktopReady, 0);
   if (document.documentElement) markEngine();
   else document.addEventListener('DOMContentLoaded', markEngine, { once: true });
 })();

@@ -31,11 +31,24 @@ impl Directory {
     }
 
     fn write(&self, value: &Value) {
-        std::fs::write(self.preferences(), serde_json::to_vec(value).unwrap()).unwrap();
+        self.write_bytes(&serde_json::to_vec(value).unwrap());
+    }
+
+    fn write_bytes(&self, bytes: &[u8]) {
+        if self.preferences().exists() {
+            std::fs::write(self.preferences(), bytes).unwrap();
+            return;
+        }
+        openless_core::store::write_document_payload(&self.0, "preferences.json", bytes).unwrap()
+    }
+
+    fn read_bytes(&self) -> Vec<u8> {
+        openless_core::store::debug_document_bytes(&self.0, "preferences.json")
+            .unwrap_or_else(|| std::fs::read(self.preferences()).unwrap_or_default())
     }
 
     fn read(&self) -> Value {
-        serde_json::from_slice(&std::fs::read(self.preferences()).unwrap()).unwrap()
+        serde_json::from_slice(&self.read_bytes()).unwrap()
     }
 
     fn corrupt_backups(&self) -> Vec<PathBuf> {
@@ -209,7 +222,7 @@ fn legacy_windows_aliases_are_canonicalized_on_save_on_every_host() {
             "windowsSendinputInsertionOnly":true,"streamingInsertDefaultMigrated":true});
         let strict = decode(input.clone(), &profile);
         directory.write(&input);
-        let store = PreferencesStore::open_with_profile(directory.preferences(), &profile).unwrap();
+        let store = PreferencesStore::at_data_dir_with_profile(&directory.0, &profile).unwrap();
         store.set(strict).unwrap();
         let saved = directory.read();
         assert_eq!(saved["windowsSendInputNewlineMode"], "shiftEnter");
@@ -239,7 +252,7 @@ fn duplicate_aliases_fail_strict_decode_and_salvage_prefers_valid_canonical_valu
             assert_eq!(wire["windowsSendInputInsertionOnly"], expected_bool);
             let directory = Directory::new();
             directory.write(&input);
-            let store = PreferencesStore::open_with_profile(directory.preferences(), &profile).unwrap();
+            let store = PreferencesStore::at_data_dir_with_profile(&directory.0, &profile).unwrap();
             store.set(salvaged).unwrap();
             let saved = directory.read();
             assert!(saved.get("windowsSendinputNewlineMode").is_none());
@@ -343,9 +356,9 @@ fn missing_empty_valid_memory_and_fallback_stores_use_injected_profile_defaults(
     for mut profile in profiles() {
         profile.default_asr_provider = "injected-profile-provider".into();
         let directory = Directory::new();
-        let missing = PreferencesStore::open_with_profile(directory.preferences(), &profile).unwrap();
-        std::fs::write(directory.preferences(), b"").unwrap();
-        let empty = PreferencesStore::open_with_profile_defaults(directory.preferences(), &profile).unwrap();
+        let missing = PreferencesStore::at_data_dir_with_profile(&directory.0, &profile).unwrap();
+        directory.write_bytes(b"");
+        let empty = PreferencesStore::at_data_dir_with_profile(&directory.0, &profile).unwrap();
         let memory = PreferencesStore::in_memory_with_profile(&profile);
         assert_eq!(memory.set(memory.get()).unwrap_err().code, BackendErrorCode::Persistence);
         let fallback = PreferencesStore::fallback_with_profile(directory.preferences(), &profile);
@@ -355,7 +368,7 @@ fn missing_empty_valid_memory_and_fallback_stores_use_injected_profile_defaults(
             assert_eq!(store.platform_profile().default_asr_provider, "injected-profile-provider");
         }
         directory.write(&json!({"hotkey":{"mode":"hold"},"streamingInsertDefaultMigrated":true}));
-        let valid = PreferencesStore::open_with_profile(directory.preferences(), &profile).unwrap();
+        let valid = PreferencesStore::at_data_dir_with_profile(&directory.0, &profile).unwrap();
         assert_eq!(valid.get().active_asr_provider, "injected-profile-provider");
         assert_eq!(valid.get().hotkey.trigger, profile.hotkeys.default_legacy_trigger);
     }
@@ -369,8 +382,8 @@ fn corrupt_store_backs_up_original_bytes_and_preserves_tier_one_arrays_when_salv
         let input = json!({"defaultMode":"removed", "hotkey":{"mode":"hold"},
             "diskOnly":[{"nested":1},{"nested":2}]});
         directory.write(&input);
-        let original = std::fs::read(directory.preferences()).unwrap();
-        let store = PreferencesStore::open_with_profile(directory.preferences(), &profile).unwrap();
+        let original = directory.read_bytes();
+        let store = PreferencesStore::at_data_dir_with_profile(&directory.0, &profile).unwrap();
         assert_eq!(store.get().active_asr_provider, "injected-salvage-provider");
         assert_eq!(store.get().hotkey.trigger, profile.hotkeys.default_legacy_trigger);
         let backups = directory.corrupt_backups();
@@ -387,7 +400,7 @@ fn salvage_and_explicit_clearing_remove_omitted_optional_fields_from_disk() {
     let profile = PlatformProfile::linux();
     let disk_only = json!([{"a": 1}]);
     directory.write(&json!({"translationShiftTapCount": 0, "diskOnly": disk_only}));
-    let store = PreferencesStore::open_with_profile(directory.preferences(), &profile).unwrap();
+    let store = PreferencesStore::at_data_dir_with_profile(&directory.0, &profile).unwrap();
     assert!(store.get().translation_shift_tap_count.is_none());
     assert!(directory.read().get("translationShiftTapCount").is_none());
     assert_eq!(directory.read()["diskOnly"], disk_only);
@@ -395,9 +408,9 @@ fn salvage_and_explicit_clearing_remove_omitted_optional_fields_from_disk() {
     assert_eq!(backups.len(), 1);
     drop(store);
 
-    let bytes = std::fs::read(directory.preferences()).unwrap();
+    let bytes = directory.read_bytes();
     UserPreferences::decode_with_profile(&bytes, &profile).unwrap();
-    let reopened = PreferencesStore::open_with_profile(directory.preferences(), &profile).unwrap();
+    let reopened = PreferencesStore::at_data_dir_with_profile(&directory.0, &profile).unwrap();
     let mut next = reopened.get();
     next.translation_shift_tap_count = std::num::NonZeroU8::new(2);
     reopened.set(next).unwrap();
@@ -418,8 +431,8 @@ fn duplicate_extension_keys_require_salvage_before_a_strict_reopen() {
         let error = UserPreferences::decode_with_profile(&bytes, &profile).unwrap_err();
         assert!(error.to_string().contains(&format!("duplicate preference key: {key}")));
         let directory = Directory::new();
-        std::fs::write(directory.preferences(), &bytes).unwrap();
-        let store = PreferencesStore::open_with_profile(directory.preferences(), &profile).unwrap();
+        directory.write_bytes(&bytes);
+        let store = PreferencesStore::at_data_dir_with_profile(&directory.0, &profile).unwrap();
         let backups = directory.corrupt_backups();
         assert_eq!(backups.len(), 1);
         assert_eq!(std::fs::read(&backups[0]).unwrap(), bytes);
@@ -428,7 +441,7 @@ fn duplicate_extension_keys_require_salvage_before_a_strict_reopen() {
         let expected = (key == "localRules").then(|| json!(2));
         assert_eq!(store.get().host_extensions.get(key), expected.as_ref());
         let from_value = UserPreferences::decode_value_with_profile(saved, &profile).unwrap();
-        let strict = UserPreferences::decode_with_profile(&std::fs::read(directory.preferences()).unwrap(), &profile).unwrap();
+        let strict = UserPreferences::decode_with_profile(&directory.read_bytes(), &profile).unwrap();
         assert_eq!(strict.host_extensions, from_value.host_extensions);
         store.set(from_value).unwrap();
         assert_eq!(directory.corrupt_backups(), backups);
@@ -467,10 +480,10 @@ fn whole_document_json_saves_use_the_repositorys_extension_policy() {
     submit(document.clone()).unwrap(); // Unchanged read-only echo accompanies the edit.
     assert_eq!(core.get_preferences().host_extensions["localRules"], document["localRules"]);
     assert_eq!(directory.read()["localRules"], document["localRules"]);
-    let original = std::fs::read(directory.preferences()).unwrap();
+    let original = directory.read_bytes();
     document["visible"] = json!("changed");
     assert_eq!(submit(document.clone()).unwrap_err().code, BackendErrorCode::InvalidArgument);
-    assert_eq!(std::fs::read(directory.preferences()).unwrap(), original);
+    assert_eq!(directory.read_bytes(), original);
     assert_eq!(core.get_preferences().host_extensions["visible"], "receiver");
 
     let expected = core.get_preferences().host_extensions;
@@ -533,17 +546,17 @@ fn public_whole_document_setters_enforce_read_only_and_preserve_omitted_extensio
         let directory = Directory::new();
         let profile = extension_profile(PlatformProfile::linux());
         directory.write(&json!({"visible": "receiver", "localRules": 1}));
-        let store = PreferencesStore::open_with_profile(directory.preferences(), &profile).unwrap();
+        let store = PreferencesStore::at_data_dir_with_profile(&directory.0, &profile).unwrap();
         let mut edit = store.get();
         edit.host_extensions.insert("localRules".into(), json!(2));
         set(&store, edit).unwrap();
-        let bytes = std::fs::read(directory.preferences()).unwrap();
+        let bytes = directory.read_bytes();
         let expected = store.get().host_extensions;
         for key in ["visible", "undeclared"] {
             let mut invalid = store.get();
             invalid.host_extensions.insert(key.into(), json!("replacement"));
             assert_eq!(set(&store, invalid).unwrap_err().code, BackendErrorCode::InvalidArgument);
-            assert_eq!(std::fs::read(directory.preferences()).unwrap(), bytes);
+            assert_eq!(directory.read_bytes(), bytes);
             assert_eq!(store.get().host_extensions, expected);
         }
         let mut legacy = store.get();
@@ -575,7 +588,7 @@ fn disk_only_and_read_only_extensions_obey_ipc_event_and_whole_document_contract
             .unwrap_err().code, BackendErrorCode::InvalidArgument);
     }
     // Public store::set invokes the strict read/update/disk encoder path.
-    let store = PreferencesStore::open_with_profile(directory.preferences(), &profile).unwrap();
+    let store = PreferencesStore::at_data_dir_with_profile(&directory.0, &profile).unwrap();
     store.set(store.get()).unwrap();
     assert_eq!(directory.read()["diskOnly"], disk_only);
     save_fields(&core, &profile, &edit("/showCapsule", json!(false))).unwrap();
@@ -642,7 +655,7 @@ fn anonymous_extension_arrays_preserve_builtin_row_identity_reordering_and_delet
         ],
         "localRules":[{"anonymous":1},{"anonymous":2}]
     }));
-    let store = PreferencesStore::open_with_profile(directory.preferences(), &profile).unwrap();
+    let store = PreferencesStore::at_data_dir_with_profile(&directory.0, &profile).unwrap();
     let mut next = store.get();
     next.style_pack_hotkeys.reverse();
     next.host_extensions.insert("localRules".into(), json!([{"replacement":true}]));
@@ -661,9 +674,9 @@ fn anonymous_extension_arrays_preserve_builtin_row_identity_reordering_and_delet
     let duplicate = ambiguous["stylePackHotkeys"][0].clone();
     ambiguous["stylePackHotkeys"].as_array_mut().unwrap().push(duplicate);
     directory.write(&ambiguous);
-    let before = std::fs::read(directory.preferences()).unwrap();
+    let before = directory.read_bytes();
     assert_eq!(store.set(store.get()).unwrap_err().code, BackendErrorCode::Unsupported);
-    assert_eq!(std::fs::read(directory.preferences()).unwrap(), before);
+    assert_eq!(directory.read_bytes(), before);
 }
 
 #[test]
@@ -704,7 +717,7 @@ fn invalid_extension_edits_leave_live_state_revision_disk_and_events_untouched()
     let mut events = core.subscribe();
     let state = serde_json::to_value(core.get_preferences()).unwrap();
     let revision = core.snapshot().preferences_revision;
-    let bytes = std::fs::read(directory.preferences()).unwrap();
+    let bytes = directory.read_bytes();
     for (pointer, value) in [
         ("/diskOnly", json!([])), ("/visible/nested", json!(2)),
         ("/localRules/nested/missing", json!(2)), ("/remoteInputPort", json!(100000)),
@@ -714,7 +727,7 @@ fn invalid_extension_edits_leave_live_state_revision_disk_and_events_untouched()
         assert_eq!(save_fields(&core, &profile, &edits).unwrap_err().code, BackendErrorCode::InvalidArgument);
         assert_eq!(serde_json::to_value(core.get_preferences()).unwrap(), state);
         assert_eq!(core.snapshot().preferences_revision, revision);
-        assert_eq!(std::fs::read(directory.preferences()).unwrap(), bytes);
+        assert_eq!(directory.read_bytes(), bytes);
         assert!(events.try_recv().is_err());
     }
 }

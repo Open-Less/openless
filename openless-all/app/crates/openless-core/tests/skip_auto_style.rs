@@ -115,10 +115,8 @@ fn skip_auto_style_defaults_and_conflicts_cover_every_owner() {
                 8 => prefs.coding_agent_panel_hotkey = Some(key),
                 _ => prefs.coding_agent_quick_hotkey = Some(key),
             }
-            assert!(
-                reject_hotkey_collisions(&prefs, &profile).is_err(),
-                "owner {owner}"
-            );
+            let retired = expected == "LeftOption" && matches!(owner, 5 | 8 | 9);
+            assert_eq!(reject_hotkey_collisions(&prefs, &profile).is_ok(), retired, "owner {owner}");
         }
         let mut conflicting = defaults.clone();
         conflicting.skip_auto_style_hotkey = defaults.dictation_hotkey.clone();

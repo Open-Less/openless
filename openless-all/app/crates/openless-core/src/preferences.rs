@@ -1,6 +1,6 @@
 //! Framework-independent user preferences persistence.
 
-use crate::fs_ops::{self as fs, OpenOptions};
+use crate::fs_ops::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 
 use crate::cloud_sync_e2ee_documents::registry::preference_field;
 use crate::errors::{BackendError, BackendErrorCode};
-use crate::persistence::atomic_write;
 use crate::shared_types::UserPreferences;
+use crate::store::{DocHandle, Scope};
 use crate::PlatformProfile;
 
 fn persistence_error(operation: impl Into<String>) -> BackendError {
@@ -18,16 +18,15 @@ fn persistence_error(operation: impl Into<String>) -> BackendError {
 }
 
 fn read_preferences(
-    path: &Path,
+    doc: &DocHandle,
     profile: &PlatformProfile,
 ) -> Result<UserPreferences, BackendError> {
-    let read_only = crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(path);
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(UserPreferences::default_for_profile(profile));
-        }
-        Err(_) => return Err(persistence_error("read preferences")),
+    let path = doc.path();
+    let read_only = doc.is_readonly_json()
+        || crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(path);
+    let bytes = match doc.document_bytes()? {
+        Some(bytes) => bytes,
+        None => return Ok(UserPreferences::default_for_profile(profile)),
     };
     if bytes.is_empty() {
         return Ok(UserPreferences::default_for_profile(profile));
@@ -53,13 +52,14 @@ fn read_preferences(
                 backup.display()
             );
             let salvaged = UserPreferences::salvage_from_json_bytes_with_profile(&bytes, profile);
-            match preferences_json_preserving_unknown(path, &salvaged, profile)
+            match preferences_json_preserving_unknown(doc, &salvaged, profile)
                 .and_then(|value| {
-                    serde_json::to_vec_pretty(&value)
+                    serde_json::to_string_pretty(&value)
                         .map_err(|_| persistence_error("encode salvaged preferences"))
                 })
-                .and_then(|json| atomic_write(path, &json))
-            {
+                .and_then(|json| {
+                    crate::store::automatic_mutation(|| doc.write_document_text(&json))
+                }) {
                 Ok(()) => log::info!(
                     "[prefs] salvaged preferences written back to {}",
                     path.display()
@@ -82,12 +82,12 @@ fn read_preferences(
         })
         .unwrap_or(false);
     if !streaming_default_migrated && !read_only {
-        match preferences_json_preserving_unknown(path, &preferences, profile)
+        match preferences_json_preserving_unknown(doc, &preferences, profile)
             .and_then(|value| {
-                serde_json::to_vec_pretty(&value)
+                serde_json::to_string_pretty(&value)
                     .map_err(|_| persistence_error("encode migrated preferences"))
             })
-            .and_then(|json| atomic_write(path, &json))
+            .and_then(|json| crate::store::automatic_mutation(|| doc.write_document_text(&json)))
         {
             Ok(()) => log::info!("[prefs] migrated streamingInsert default marker"),
             Err(error) => log::warn!(
@@ -101,22 +101,37 @@ fn read_preferences(
 }
 
 fn preferences_json_preserving_unknown(
-    path: &Path,
+    doc: &DocHandle,
     preferences: &UserPreferences,
     profile: &PlatformProfile,
 ) -> Result<serde_json::Value, BackendError> {
     let mut value =
         serde_json::to_value(preferences).map_err(|_| persistence_error("encode preferences"))?;
-    merge_unknown_disk_fields(path, &mut value, profile)?;
+    merge_unknown_disk_fields(doc, &mut value, profile)?;
     Ok(value)
 }
 
-fn read_preference_bytes(path: &Path) -> Result<Option<Vec<u8>>, BackendError> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(persistence_error("read preference fields")),
-    }
+fn preferences_json_preserving_bytes(
+    bytes: Option<&[u8]>,
+    preferences: &UserPreferences,
+    profile: &PlatformProfile,
+) -> Result<Value, BackendError> {
+    let mut value =
+        serde_json::to_value(preferences).map_err(|_| persistence_error("encode preferences"))?;
+    let mut old = bytes.map(disk_fields).unwrap_or_default();
+    old.retain(|key, _| {
+        !crate::compat_v1_wire::is_preference_alias(key)
+            && !crate::compat_v1_wire::is_retired_preference_key(key)
+            && !profile.deprecated_preference_keys.contains(key)
+            && profile.preference_extension(key).is_none()
+    });
+    merge_unknown_nested_builtin_fields(&mut value, &old)?;
+    merge_unknown_top_level_disk_fields(&mut value, old)?;
+    Ok(value)
+}
+
+fn read_preference_bytes(doc: &DocHandle) -> Result<Option<Vec<u8>>, BackendError> {
+    doc.document_bytes()
 }
 
 fn disk_fields(bytes: &[u8]) -> Map<String, Value> {
@@ -124,10 +139,10 @@ fn disk_fields(bytes: &[u8]) -> Map<String, Value> {
 }
 
 fn preserved_disk_fields(
-    path: &Path,
+    doc: &DocHandle,
     profile: &PlatformProfile,
 ) -> Result<Map<String, Value>, BackendError> {
-    let mut old = read_preference_bytes(path)?
+    let mut old = read_preference_bytes(doc)?
         .as_deref()
         .map(disk_fields)
         .unwrap_or_default();
@@ -141,11 +156,11 @@ fn preserved_disk_fields(
 }
 
 fn merge_unknown_disk_fields(
-    path: &Path,
+    doc: &DocHandle,
     value: &mut Value,
     profile: &PlatformProfile,
 ) -> Result<(), BackendError> {
-    let old = preserved_disk_fields(path, profile)?;
+    let old = preserved_disk_fields(doc, profile)?;
     merge_unknown_nested_builtin_fields(value, &old)?;
     merge_unknown_top_level_disk_fields(value, old)
 }
@@ -183,9 +198,10 @@ pub(crate) fn validate_whole_document_host_extensions(
     profile: &PlatformProfile,
 ) -> Result<(), BackendError> {
     for (key, value) in &incoming.host_extensions {
-        if !profile.preference_extension(key).is_some_and(|spec| {
-            spec.editable || previous.host_extensions.get(key) == Some(value)
-        }) {
+        if !profile
+            .preference_extension(key)
+            .is_some_and(|spec| spec.editable || previous.host_extensions.get(key) == Some(value))
+        {
             return Err(BackendError::new(
                 BackendErrorCode::InvalidArgument,
                 format!("unknown or read-only preference: {key}"),
@@ -297,6 +313,7 @@ fn backup_unparseable_preferences(path: &Path, bytes: &[u8]) -> Result<PathBuf, 
 
 pub struct PreferencesStore {
     path: PathBuf,
+    doc: Option<DocHandle>,
     profile: PlatformProfile,
     state: Mutex<UserPreferences>,
     document_authority: std::sync::Arc<crate::host_document::permission::DocumentAuthority>,
@@ -309,10 +326,14 @@ pub(crate) struct PreferencesAccess<'a> {
 }
 impl std::ops::Deref for PreferencesAccess<'_> {
     type Target = UserPreferences;
-    fn deref(&self) -> &Self::Target { &self.state }
+    fn deref(&self) -> &Self::Target {
+        &self.state
+    }
 }
 impl std::ops::DerefMut for PreferencesAccess<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.state }
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.state
+    }
 }
 impl Drop for PreferencesAccess<'_> {
     fn drop(&mut self) {
@@ -340,20 +361,37 @@ impl PreferencesStore {
         profile: &PlatformProfile,
     ) -> Result<Self, BackendError> {
         let path = path.into();
+        Self::open_declared(Scope::file(path), profile)
+    }
+
+    /// Opens the preferences document owned by a data directory.
+    pub fn at_data_dir_with_profile(
+        data_dir: impl AsRef<Path>,
+        profile: &PlatformProfile,
+    ) -> Result<Self, BackendError> {
+        Self::open_declared(Scope::data_dir(data_dir.as_ref().to_path_buf()), profile)
+    }
+
+    fn open_declared(scope: Scope, profile: &PlatformProfile) -> Result<Self, BackendError> {
+        let path = scope.document_path("preferences.json");
         if path.as_os_str().is_empty() {
             return Err(persistence_error("preferences path is empty"));
         }
-        let preferences = if crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(&path) {
-            read_preferences(&path, profile)?
+        let doc = DocHandle::open(&scope, "preferences.json");
+        let preferences = if doc.is_readonly_json()
+            || crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(&path)
+        {
+            read_preferences(&doc, profile)?
         } else {
             crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
                 &path,
                 crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
-                || read_preferences(&path, profile),
+                || read_preferences(&doc, profile),
             )?
         };
         Ok(Self {
             path,
+            doc: Some(doc),
             profile: profile.clone(),
             state: Mutex::new(preferences),
             document_authority: Default::default(),
@@ -377,8 +415,12 @@ impl PreferencesStore {
     }
 
     pub fn fallback_with_profile(path: impl Into<PathBuf>, profile: &PlatformProfile) -> Self {
+        let path = path.into();
+        let doc = (!path.as_os_str().is_empty())
+            .then(|| DocHandle::open(&Scope::file(path.clone()), "preferences.json"));
         Self {
-            path: path.into(),
+            path,
+            doc,
             profile: profile.clone(),
             state: Mutex::new(UserPreferences::default_for_profile(profile)),
             document_authority: Default::default(),
@@ -389,12 +431,52 @@ impl PreferencesStore {
         &self.profile
     }
 
+    /// Reads the persisted payload bytes, if any.
+    fn read_bytes(&self) -> Result<Option<Vec<u8>>, BackendError> {
+        match &self.doc {
+            Some(doc) => doc.document_bytes(),
+            None => Ok(None),
+        }
+    }
+
+    /// Canonical disk value that preserves fields this build does not know.
+    fn preserved_document(
+        &self,
+        preferences: &UserPreferences,
+    ) -> Result<serde_json::Value, BackendError> {
+        match &self.doc {
+            Some(doc) => preferences_json_preserving_unknown(doc, preferences, &self.profile),
+            None => serde_json::to_value(preferences)
+                .map_err(|_| persistence_error("encode preferences")),
+        }
+    }
+
+    fn preserved_fields(&self) -> Result<Map<String, Value>, BackendError> {
+        match &self.doc {
+            Some(doc) => preserved_disk_fields(doc, &self.profile),
+            None => Ok(Map::new()),
+        }
+    }
+
+    fn write_text_for_sync(
+        &self,
+        text: &str,
+        permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+    ) -> Result<(), BackendError> {
+        match &self.doc {
+            Some(doc) => crate::persistence::guarded_write_for_sync(doc.path(), permit, || {
+                doc.store_document(text).map(|_| ())
+            }),
+            None => Err(persistence_error("preferences store is memory only")),
+        }
+    }
+
     /// Disk representation for coordinated writes while the store is locked.
     pub(crate) fn disk_value(
         &self,
         preferences: &UserPreferences,
     ) -> Result<serde_json::Value, BackendError> {
-        preferences_json_preserving_unknown(&self.path, preferences, &self.profile)
+        self.preserved_document(preferences)
     }
 
     pub fn get(&self) -> UserPreferences {
@@ -404,11 +486,19 @@ impl PreferencesStore {
             .clone()
     }
 
-    pub(crate) fn capture_document_permission(&self) -> (
-        UserPreferences, Option<crate::host_document::permission::DocumentPermit>,
+    pub(crate) fn capture_document_permission(
+        &self,
+    ) -> (
+        UserPreferences,
+        Option<crate::host_document::permission::DocumentPermit>,
     ) {
-        let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let permit = state.cursor_context_enabled.then(|| self.document_authority.permit());
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let permit = state
+            .cursor_context_enabled
+            .then(|| self.document_authority.permit());
         (state.clone(), permit)
     }
 
@@ -423,11 +513,20 @@ impl PreferencesStore {
         &self.path
     }
 
-    /// Keep the live value locked until a coordinated restore has committed all of its files.
     pub(crate) fn cloud_sync_access(&self) -> (PreferencesAccess<'_>, &Path) {
-        let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let enabled = state.cursor_context_enabled;
-        (PreferencesAccess { state, enabled, authority: &self.document_authority }, &self.path)
+        (
+            PreferencesAccess {
+                state,
+                enabled,
+                authority: &self.document_authority,
+            },
+            &self.path,
+        )
     }
 
     pub fn set(&self, preferences: UserPreferences) -> Result<(), BackendError> {
@@ -472,7 +571,7 @@ impl PreferencesStore {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let old = if let Some(bytes) = read_preference_bytes(&self.path)? {
+        let old = if let Some(bytes) = self.read_bytes()? {
             let next = match UserPreferences::decode_with_profile(&bytes, &self.profile) {
                 Ok(next) => next,
                 Err(_) if allow_salvage => {
@@ -503,7 +602,7 @@ impl PreferencesStore {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut old = preserved_disk_fields(&self.path, &self.profile)?;
+        let mut old = self.preserved_fields()?;
         if let serde_json::Value::Object(object) = &mut value {
             for spec in self
                 .profile
@@ -537,9 +636,9 @@ impl PreferencesStore {
         let parsed = UserPreferences::decode_value_with_profile(value.clone(), &self.profile)
             .map_err(|_| persistence_error("validate restored preferences"))?;
         merge_unknown_top_level_disk_fields(&mut value, old)?;
-        let bytes = serde_json::to_vec_pretty(&value)
+        let bytes = serde_json::to_string_pretty(&value)
             .map_err(|_| persistence_error("encode restored preferences"))?;
-        crate::persistence::atomic_write_for_sync(&self.path, &bytes, permit)?;
+        self.write_text_for_sync(&bytes, permit)?;
         self.document_transition(&state, &parsed);
         *state = parsed;
         Ok(())
@@ -565,46 +664,53 @@ impl PreferencesStore {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut next = match fs::read(&self.path) {
-                Ok(bytes) if !bytes.is_empty() => {
-                    UserPreferences::decode_with_profile(&bytes, &self.profile)
-                        .map_err(|_| persistence_error("decode preferences before save"))?
+            let doc = self
+                .doc
+                .as_ref()
+                .ok_or_else(|| persistence_error("preferences store is memory only"))?;
+            let (result, origin, next) = doc.update_document(|previous_payload| {
+                let previous_bytes = previous_payload.map(str::as_bytes);
+                let mut next = match previous_bytes {
+                    Some(bytes) if !bytes.is_empty() => {
+                        UserPreferences::decode_with_profile(bytes, &self.profile)
+                            .map_err(|_| persistence_error("decode preferences before save"))?
+                    }
+                    _ => state.clone(),
+                };
+                let previous =
+                    preferences_json_preserving_bytes(previous_bytes, &next, &self.profile)?;
+                let result = update(&mut next)?;
+                if next
+                    .host_extensions
+                    .keys()
+                    .any(|key| self.profile.preference_extension(key).is_none())
+                {
+                    return Err(BackendError::new(
+                        BackendErrorCode::InvalidArgument,
+                        "undeclared preference extension",
+                    ));
                 }
-                Ok(_) => state.clone(),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => state.clone(),
-                Err(_) => return Err(persistence_error("read preferences before save")),
-            };
-            let previous = self.disk_value(&next)?;
-            let result = update(&mut next)?;
-            if next
-                .host_extensions
-                .keys()
-                .any(|key| self.profile.preference_extension(key).is_none())
-            {
-                return Err(BackendError::new(
-                    BackendErrorCode::InvalidArgument,
-                    "undeclared preference extension",
-                ));
-            }
-            let value = self.disk_value(&next)?;
-            let changed = crate::cloud_sync_e2ee_documents::registry::PREFERENCE_FIELDS
-                .iter()
-                .any(|field| {
-                    field.class
-                        != crate::cloud_sync_e2ee_documents::registry::PreferenceClass::Excluded
-                        && previous.get(field.key) != value.get(field.key)
-                })
-                || self.profile.declared_extensions().any(|spec| {
-                    spec.permits_sync() && previous.get(&spec.key) != value.get(&spec.key)
-                });
-            let origin = if changed {
-                crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User
-            } else {
-                crate::cloud_sync_e2ee_store::gate::ChangeOrigin::LocalOnly
-            };
-            let json = serde_json::to_vec_pretty(&value)
-                .map_err(|_| persistence_error("encode preferences"))?;
-            atomic_write(&self.path, &json)?;
+                let value =
+                    preferences_json_preserving_bytes(previous_bytes, &next, &self.profile)?;
+                let changed = crate::cloud_sync_e2ee_documents::registry::PREFERENCE_FIELDS
+                    .iter()
+                    .any(|field| {
+                        field.class
+                            != crate::cloud_sync_e2ee_documents::registry::PreferenceClass::Excluded
+                            && previous.get(field.key) != value.get(field.key)
+                    })
+                    || self.profile.declared_extensions().any(|spec| {
+                        spec.permits_sync() && previous.get(&spec.key) != value.get(&spec.key)
+                    });
+                let origin = if changed {
+                    crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User
+                } else {
+                    crate::cloud_sync_e2ee_store::gate::ChangeOrigin::LocalOnly
+                };
+                let json = serde_json::to_string_pretty(&value)
+                    .map_err(|_| persistence_error("encode preferences"))?;
+                Ok((json, (result, origin, next)))
+            })?;
             self.document_transition(&state, &next);
             *state = next;
             Ok((result, origin))
@@ -630,6 +736,7 @@ mod tests {
     use crate::host_profiles::HostProfileFactories as _;
     use super::*;
     use crate::shared_types::{builtin_style_pack_id, PolishMode};
+    use crate::fs_ops as fs;
 
     fn temporary_preferences_path() -> (PathBuf, PathBuf) {
         let directory =
@@ -651,13 +758,22 @@ mod tests {
         )
         .expect("write legacy preferences");
 
-        let preferences = read_preferences(&path, &crate::PlatformProfile::windows()).expect("read preferences");
+        let preferences = read_preferences(
+            &crate::store::DocHandle::open(
+                &crate::store::Scope::file(path.clone()),
+                "preferences.json",
+            ),
+            &crate::PlatformProfile::windows(),
+        )
+        .expect("read preferences");
         assert!(preferences.streaming_insert);
         assert!(preferences.streaming_insert_default_migrated);
 
-        let saved: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).expect("read saved preferences"))
-                .expect("decode saved preferences");
+        let saved: serde_json::Value = serde_json::from_slice(
+            &crate::store::debug_file_document_bytes(&path, "preferences.json")
+                .expect("read saved preferences"),
+        )
+        .expect("decode saved preferences");
         assert_eq!(saved["streamingInsert"], true);
         assert_eq!(saved["streamingInsertDefaultMigrated"], true);
 
@@ -673,7 +789,14 @@ mod tests {
         }"#;
         fs::write(&path, original).expect("write corrupt preferences");
 
-        let preferences = read_preferences(&path, &crate::PlatformProfile::windows()).expect("salvage preferences");
+        let preferences = read_preferences(
+            &crate::store::DocHandle::open(
+                &crate::store::Scope::file(path.clone()),
+                "preferences.json",
+            ),
+            &crate::PlatformProfile::windows(),
+        )
+        .expect("salvage preferences");
         assert_eq!(preferences.active_asr_provider, "preserved-provider");
 
         let backups = fs::read_dir(&directory)
@@ -688,7 +811,8 @@ mod tests {
         assert_eq!(backups.len(), 1);
         assert_eq!(fs::read(&backups[0]).expect("read backup"), original);
         assert!(serde_json::from_slice::<UserPreferences>(
-            &fs::read(&path).expect("read salvaged preferences")
+            &crate::store::debug_file_document_bytes(&path, "preferences.json")
+                .expect("read salvaged preferences")
         )
         .is_ok());
 
@@ -827,8 +951,10 @@ mod tests {
         assert_eq!(live.host_extensions["rules"], json!([{"restore":true}]));
         assert_eq!(live.host_extensions["localOnly"], "local");
         assert_eq!(live.host_extensions["privateKey"], "local secret");
-        let persisted: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let persisted: serde_json::Value = serde_json::from_slice(
+            &crate::store::debug_file_document_bytes(&path, "preferences.json").unwrap(),
+        )
+        .unwrap();
         assert_eq!(persisted["localOnly"], "local");
         assert_eq!(persisted["diskOnly"], json!([{"nested":1}]));
         fs::remove_dir_all(directory).unwrap();

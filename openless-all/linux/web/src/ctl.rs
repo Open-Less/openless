@@ -11,8 +11,6 @@ use std::sync::atomic::AtomicUsize;
 mod terminal_capture;
 #[path = "ctl_transport.rs"]
 pub(super) mod transport;
-#[path = "tty_ui.rs"]
-mod tty_ui;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -313,7 +311,9 @@ pub(super) fn handle_request(host: &crate::Host, request: &Value) -> Value {
                 return json!({"ok": false, "error": "configuration command is missing"});
             };
             // Same-user administrative escape hatch, not a second implementation
-            // of providers/styles/sync settings. Core still validates every edit.
+            // of local provider/style settings. Credentials use the same local
+            // store as GUI; cloud backup is never a CLI credential fallback.
+            // Core still validates every edit.
             let arguments = request
                 .get("arguments")
                 .cloned()
@@ -919,7 +919,10 @@ pub fn run_cli(args: &[String]) -> i32 {
                 Err(error) => { eprintln!("Event stream failed: {error}"); 1 }
             }
         }
-        "tui" => tty_ui::run(&args[1..]),
+        "tui" => {
+            eprintln!("Built-in terminal recording UI is not provided; use openless ctl events --json with an external hook.");
+            2
+        },
         "wallet" => {
             let command = match args.get(1).map(String::as_str) {
                 Some("status") if args.len() == 2 => "keyring_state",
@@ -940,7 +943,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                     } else if reply["result"]["keyring"] == "Ready" {
                         eprintln!("Wallet is available for credential operations.");
                     } else {
-                        eprintln!("Wallet is unavailable or locked. Use 'openless ctl wallet unlock' to request unlock explicitly. Cloud-password fallback is not implemented yet; no keys were exported or changed.");
+                        eprintln!("Wallet is unavailable or locked. Use 'openless ctl wallet unlock' to request unlock explicitly. Without a Secret Service, local credentials require systemd-creds host-key encryption or systemd LoadCredentialEncrypted=; there is no password, environment-key or plaintext fallback.");
                     }
                     0
                 }
@@ -1025,7 +1028,6 @@ pub fn run_cli(args: &[String]) -> i32 {
                  \x20 openless ctl daemon <start|stop|status>  Manage background headless daemon\n\
                  \x20 openless ctl status [--json]             Show backend, keyring and adapter status\n\
                  \x20 openless ctl events --json               Stream privacy-safe recording hooks (NDJSON)\n\
-                 \x20 openless ctl tui                         Low-memory interactive terminal dashboard\n\
                  \x20 openless ctl config get|set|call         Preferences/config APIs; set/call read JSON stdin\n\
                  \x20 openless ctl wallet status|unlock        Passive status or explicit system unlock request\n\
                  \x20 openless ctl dictate [options]           Record & print text to stdout\n\
@@ -1444,21 +1446,15 @@ pub fn run_cli(args: &[String]) -> i32 {
                 eprintln!("Backend did not return a sessionId");
                 return 1;
             };
-            eprint!("\r[OpenLess] Recording... Press Enter/Space to finish, Esc/Ctrl+C to cancel ");
-            let _ = std::io::stderr().flush();
+            // Recording presentation belongs to `ctl events --json` consumers.
+            // This command owns input/control only, not a terminal indicator.
             let should_finish = wait_for_terminal_finish();
-            eprint!("\r\x1b[2K");
-            let _ = std::io::stderr().flush();
             if !should_finish {
                 let _ = send_ctl(json!({ "cmd": "cancel", "sessionId": session_id }));
                 return 130;
             }
-            eprint!("[OpenLess] Transcribing...");
-            let _ = std::io::stderr().flush();
             let reply =
                 send_ctl(json!({ "cmd": "dictate_finish", "sessionId": session_id, "copy": copy }));
-            eprint!("\r\x1b[2K");
-            let _ = std::io::stderr().flush();
             match reply {
                 Ok(value) if value["ok"] == true => {
                     if as_json {
@@ -1516,6 +1512,11 @@ fn history_entry_text(entry: &Value) -> &str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recording_indicators_are_external_event_consumers_not_a_builtin_tui(){
+        assert_eq!(super::run_cli(&["tui".into()]),2);
+        assert_eq!(super::run_cli(&["events".into()]),2);
+    }
     #[test]
     fn event_cli_preserves_ndjson_and_flushes_every_line() {
         #[derive(Default)]

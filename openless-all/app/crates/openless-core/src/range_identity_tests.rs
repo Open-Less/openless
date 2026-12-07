@@ -229,7 +229,10 @@ mod range_identity_regressions {
             },
             |edit| sink.publish(edit),
         ));
-        let saved = crate::fs_ops::read_to_string(path).unwrap();
+        let saved = String::from_utf8(
+            crate::store::debug_file_document_bytes(&path, "expression-profile.json").unwrap(),
+        )
+        .unwrap();
         assert!(
             !saved.contains(original),
             "only expression counts may persist"

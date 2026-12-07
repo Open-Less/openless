@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Check, Mic, RotateCcw, Square, X } from 'lucide-react';
 import {
   captureVoiceEditField,
+  revertVoiceEditField,
   cancelVoiceEditSession,
   cancelAndCloseVoiceEditSession,
   commitVoiceEditSession,
@@ -46,6 +47,7 @@ export function VoiceEditPanel({
   const modalActive = useModalActive();
   const linux = isLinuxHost();
   const [fullField, setFullField] = useState(false);
+  const [reverted, setReverted] = useState(false);
   const selectionOnly = linux && !fullField;
   const [snapshot, setSnapshot] = useState<VoiceEditSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
@@ -81,6 +83,8 @@ export function VoiceEditPanel({
     const unlisten = linux ? listenHostEvent('voice-edit:show', () => { refreshCapabilities(); void refresh(); }) : undefined;
     refreshCapabilities();
     void refresh();
+    const unlistenState = linux ? listenHostEvent('voice-edit:state', () => void refresh()) : undefined;
+    const unlistenSession = linux ? listenHostEvent('system:session-state', () => { refreshCapabilities(); void refresh(); }) : undefined;
     const timer = linux ? undefined : window.setInterval(() => void refresh(), 500);
     return () => {
       generation.current += 1;
@@ -88,8 +92,12 @@ export function VoiceEditPanel({
       closingRef.current = false;
       if (timer !== undefined) window.clearInterval(timer);
       unlisten?.();
+      unlistenState?.();
+      unlistenSession?.();
     };
   }, [active, refresh, linux]);
+
+  useEffect(() => { setReverted(false); }, [snapshot?.sessionId]);
 
   useEffect(() => {
     if (closeError) setError(closeError);
@@ -305,6 +313,16 @@ export function VoiceEditPanel({
           <div className="ol-tool-error" role="alert">
             {t(`voiceEdit.errors.${error.split(':')[0]}`, { defaultValue: error })}
           </div>
+        ) : null}
+        {linux && fullField && snapshot?.phase === 'completed' && !reverted ? (
+          <Button variant="secondary" disabled={busy || closing} onClick={() => void runSession(async (sessionId) => {
+            const next = await revertVoiceEditField(sessionId);
+            setReverted(true);
+            return next;
+          })}>
+            <RotateCcw size={16} />
+            {t('voiceEdit.undoField', { defaultValue: 'Undo field replacement' })}
+          </Button>
         ) : null}
         {!embedded && !selectionOnly && snapshot && isTerminal(snapshot.phase) ? (
           <Button
