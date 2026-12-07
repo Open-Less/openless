@@ -142,7 +142,8 @@ SDK 编译与 host fixture 不代替双端实体设备交互验收。
 
 ### 1. AI 的两种独立授权
 
-Android 原生键盘 studio、鸿蒙原生 ArkUI AI 页均有 Ask / 轻润色 / 扩写 / 要点整理。
+Android 原生键盘 studio 内的“AI 面板 / 返回键盘”切换原生 body 面板，不把完整预览永久
+挤在字母键上方；鸿蒙为原生 ArkUI AI 页。两端均有 Ask / 轻润色 / 扩写 / 要点整理。
 先开启实验配置，每次点击操作仍需确认“发送至已配置 provider”；结果为可滚动的完整预览，
 不是截断到前 100 字。生成成功不提交编辑器、不自动替换、不沿用语音润色的自动写入路径。
 
@@ -158,7 +159,8 @@ Android 原生键盘 studio、鸿蒙原生 ArkUI AI 页均有 Ask / 轻润色 / 
 5. 有选区：**插入**通过一个 Suggestion 事务将该选区写为“原选区 + 结果”，逻辑上保留原文，
    在选区末尾追加结果；**替换选区**只写结果。都核对原选区精确内容，光标落在结果末尾。
    没有选区时：仅支持 **插入**，确认/消费原草稿，通过普通候选 Commit 写入结果；没有宿主
-   替换目标，所以“替换选区”不可用，不把两个按钮伪装为相同操作。
+   替换目标，所以“替换选区”不可用，不把两个按钮伪装为相同操作。草稿 Commit 保留既有
+   立即撤销/恢复草稿；选区 Suggestion 不提供新增的专用撤销凭据，不宣称普通退格会还原选区。
 6. 沿用 sole arbiter 的 `prepare → take/claim → native execute → ack`，一次性消费写入授权。
    stale/ABA、切框、取消、新输入、密码、Unknown 和失去所有权均不补偿、不重试、不走 legacy。
    失败或晚到的 provider 结果不恢复旧票据。本文不把取消等同于已经撤回发往 provider 的请求；
@@ -202,9 +204,11 @@ Android 继续使用现有 `ImeLearningPolicy` 的密码/无个性化学习字�
 - 首次手动只填 IP + 配对码，且既不装证书也不确认指纹，客户端无法鉴别自签证书来自电脑
   还是中间人。“先信任该证书，再发送 PIN；认证成功后保存指纹”会先泄露 PIN，不能算安全
   配对。允许所有证书/关闭 hostname 校验并不能解决该身份缺口。
-- 要保持手动两字段直连，需要允许扩展**电脑端认证协议**（例如有防离线猜测设计的 PAKE，
-  再绑定 TLS 身份），或改变交互为**首次带外核对完整指纹**。后者不再是只填 IP + 配对码，
-  前者超出本次“严格仅 Android + 鸿蒙、现有 LAN 协议不动”的实现边界，需用户确认范围。
+- 若要在**不降低首次服务端认证保证**的前提下保持手动两字段直连，需要允许扩展
+  **电脑端认证握手**（例如有防离线猜测设计的 PAKE，再绑定 TLS 身份），或改变交互为
+  **首次带外核对完整指纹**。后者不再是只填 IP + 配对码；前者可以保留网页版的自签证书，
+  但需要改动电脑接入端，不宜未经确认突破“严格仅 Android + 鸿蒙”的范围。这里并非说用户
+  禁止一切协议扩展，而是本批尚未实现/验证所需的兼容认证扩展。
 
 此项阻塞不能以 TOFU 冒充证书 Pinning，也不能把已存在的桌面服务端测试当作手机采音闭环。
 
@@ -214,12 +218,40 @@ Android 继续使用现有 `ImeLearningPolicy` 的密码/无个性化学习字�
 `rustfmt --check` 范围为本批新增/修改 Rust 文件（包括 Core、Android Rust、鸿蒙 Rust）。
 
 新增 Core 测试覆盖四操作固定 provider、无隐藏上下文/偏好修改、只生成不写入、preview
-之前禁止 apply、重复 claim/apply、选区 Unicode 插入/替换/撤销、草稿替换拒绝、默认关闭、
+之前禁止 apply、重复 claim/apply、选区 Unicode 插入/替换、草稿替换拒绝、默认关闭、
 取消/失败/ABA/私密/编辑后晚到结果拒绝，以及历史合并、默认关闭、TTL、置顶、去重、凭据
 排除和不重复推荐。双端真实 JNI / C ABI 运行生产协调器，分别回放四操作与选区写入、草稿
 Undo、持久历史自动建议和显式单次点击；provider 和编辑器为可控 fixture，不冒充联网真机。
 Android 另以真实 Editable/InputConnection 回放选区 Suggestion grant，并检查原生 UI 的
 生成确认、预览完整滚动、插入/替换分别启用、默认开关和跨 owner 重新绑定。
 
-最终结果待测试完成后追加。没有 Android/鸿蒙实体设备、真实云 provider 或 LAN 真机验收
-通过结论；LAN 本批未交付。
+### B 批最终结果
+
+| 检查 | 结果 / 日志 |
+| --- | --- |
+| Core 全量 | **2334 通过、0 失败、12 忽略，31 套**；`core-final.log`；新增 6 项测试方法，其中包含多操作/故障场景 |
+| Android Rust / cdylib | **142 通过、0 失败**，动态库构建通过；`android-rust.log` / `android-build.log` |
+| 鸿蒙 Rust / cdylib | **9 通过、0 失败**，动态库构建通过；`harmony-rust.log` / `harmony-build.log` |
+| 真实 JNI + Kotlin 协调器 | **48/48 连续两轮通过**；`live.log` / `live-confirm.log`，新增 3 项测试方法回放四操作、选区与自动历史 |
+| 真实 C ABI + TS 协调器 | **完整矩阵连续两轮通过**；相同两份日志，新增四操作、选区插入/替换、草稿 Undo、取消/晚到结果、Unknown 不重试及自动历史场景；既有语音矩阵一并执行 |
+| 生产鸿蒙 InputClient 端口 | **3/3 通过**；`live.log` / `live-confirm.log` |
+| Android Gradle / Robolectric | **522 项：474 通过、48 JNI 专用 skip、0 失败**；`gradle-shipping.log`。48 项由上述真实 JNI 两轮补齐；新增 UI 和实际 InputConnection 检查均执行，不跳过 |
+| 鸿蒙 API 23 SDK 编译 | **通过**；`arkts-final.log`，compatible SDK `6.1.0(23)`、compile SDK `26.0.1`；保留既有 deprecated/syscap 告警 |
+| actor/backend/N-API 既有合同 | **通过**；`adapters.log`，含 Kotlin 13 项、20 项共享故障矩阵及 C++ N-API 合同 |
+| 新增接线/隐私合同 | **3/3 通过**，和既有语音接线合同合计 6 项；`wiring.log` / `live.log` |
+| 最终源码一致性 | **通过**；`source-integrity.log`，4 个 Android Kotlin、5 个鸿蒙 `.ets/.ts` 文件与实际编译 staging 逐字节一致；`native-libraries.sha256` 固定真实 ABI 使用的两份库 |
+| rustfmt / diff | **通过**；13 个新增/修改 Rust 文件使用 `rustfmt --edition 2021 --config skip_children=true --check`；`rustfmt-final.log` 及 `git diff --check` |
+
+保留首轮失败记录：`core.log` 的 1 项失败源于新测试错误地把既有 Suggestion 事务当成提供
+专用 Undo。修正测试为核验选区原文保留/替换、Applied ack 及写入授权不可重放，明确了本文
+上述选区契约；没有给生产链路加入绕过事务的补偿写入。草稿 Commit 的 Undo 仍由真实 JNI /
+C ABI 检查。完整 Core 随后全部重跑通过。`lib.rs` 新增模块声明后同时按默认 rustfmt 整理了
+该文件原有模块/导入排序，以满足全部改动文件的格式检查；没有借此修改其他模块实现。
+
+断连期间 harness 生成的 `9af7e2f3 [pi] Work in progress` 检查点保留，后续提交记录最终
+布局、历史年龄策略、契约修正及验证结果，不覆盖或丢弃已有进度。
+
+**没有 Android/鸿蒙实体设备、真实联网云 provider 或 LAN 真机验收通过结论；LAN 本批
+未交付，第二十批-B 的三项请求未全部完成。** 需要用户确认是否允许仅为原生连接扩展电脑端
+兼容认证握手，或是否接受手动首次核对指纹；不能把现有桌面服务端或 host fixture 结果替代
+移动端扫码、证书 Pinning、采音、断线/解绑撤权的端到端验收。

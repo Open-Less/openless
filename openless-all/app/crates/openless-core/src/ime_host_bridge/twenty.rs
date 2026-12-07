@@ -208,11 +208,11 @@ impl Controller {
         let mut rows: Vec<_> = self
             .pro
             .clipboard
-            .list()
+            .recommendations()
             .into_iter()
-            .map(|r| ClipboardRecommendation {
+            .map(|(r, age_ms)| ClipboardRecommendation {
                 text: r.text,
-                age_ms: 0,
+                age_ms,
                 pinned: r.pinned,
             })
             .collect();

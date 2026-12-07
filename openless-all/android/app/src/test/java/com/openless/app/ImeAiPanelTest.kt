@@ -39,11 +39,16 @@ class ImeAiPanelTest {
             activity.get().setContentView(panel);panel.setStudioOwner(model)
             fun button(text:String)=views(panel).filterIsInstance<Button>().single{it.text.toString()==text}
             assertFalse(button("插入").isEnabled);assertFalse(button("替换选区").isEnabled)
+            button("AI 面板 / 返回键盘").performClick()
+            panel.measure(View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(360,View.MeasureSpec.EXACTLY));panel.layout(0,0,400,360)
+            assertTrue(button("Ask").isShown)
             button("Ask").performClick();val consent=ShadowAlertDialog.getLatestAlertDialog();assertNotNull(consent);consent.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();assertEquals(0,writes.get())
             val full="结果".repeat(512)
             panel.renderStudio(ImeStudioState("","zh","en",null,"",emptyList(),aiSource="草稿",aiPreview=full,aiSelection=false))
             val preview=views(panel).filterIsInstance<TextView>().single{it.text.toString().contains(full)}
             assertEquals(Int.MAX_VALUE,preview.maxLines);assertTrue(preview.parent is android.widget.ScrollView)
+            assertTrue((preview.parent as View).height>0)
+            assertEquals(360,panel.height)
             assertTrue(button("插入").isEnabled);assertFalse(button("替换选区").isEnabled)
             panel.renderStudio(ImeStudioState("","zh","en",null,"",emptyList(),aiPreview="结果",aiSelection=true))
             assertTrue(button("替换选区").isEnabled);assertEquals(0,writes.get())

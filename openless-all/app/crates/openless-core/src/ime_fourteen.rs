@@ -134,6 +134,19 @@ impl Clipboard {
         self.rows
             .retain(|c| c.row.pinned || c.created.elapsed() < Duration::from_secs(3600));
     }
+    /// Monotonic ages for the unified recommendation policy; never re-import/refresh timestamps.
+    pub fn recommendations(&mut self) -> Vec<(ClipRow, u64)> {
+        self.prune();
+        self.rows
+            .iter()
+            .map(|c| {
+                (
+                    c.row.clone(),
+                    u64::try_from(c.created.elapsed().as_millis()).unwrap_or(u64::MAX),
+                )
+            })
+            .collect()
+    }
     pub fn list(&mut self) -> Vec<ClipRow> {
         self.prune();
         let mut rows: Vec<_> = self.rows.iter().map(|c| c.row.clone()).collect();
@@ -270,6 +283,34 @@ mod tests {
             script("漢語頭髮乾淨皇后🙂ABC", false),
             "汉语头发干净皇后🙂ABC"
         );
+    }
+    #[test]
+    fn recommendation_ages_remain_monotonic_without_refreshing_ttl() {
+        let mut c = Clipboard::default();
+        c.add("older item".into(), false).unwrap();
+        c.add("expired item".into(), false).unwrap();
+        for row in &mut c.rows {
+            row.created = Instant::now()
+                - Duration::from_secs(if row.row.text == "expired item" {
+                    3601
+                } else {
+                    5
+                });
+        }
+        let created = c
+            .rows
+            .iter()
+            .find(|r| r.row.text == "older item")
+            .unwrap()
+            .created;
+        let rows = c.recommendations();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0.text, "older item");
+        assert!(rows[0].1 >= 5000);
+        assert_eq!(c.rows[0].created, created);
+        c.rows[0].row.pinned = true;
+        c.rows[0].created = Instant::now() - Duration::from_secs(3601);
+        assert!(c.recommendations()[0].1 >= 3_601_000);
     }
     #[test]
     fn history() {

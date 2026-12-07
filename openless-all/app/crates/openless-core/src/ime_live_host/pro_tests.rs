@@ -530,8 +530,10 @@ fn ai_selection_insert_preserves_source_replace_overwrites_exact_unicode_span() 
         assert!(!rejected(&f.send(
             json!({"command":"ack_host_write","token":grant["token"],"outcome":"applied"})
         )));
-        f.send(json!({"command":"smart_backspace"}));
-        assert_eq!(f.grant()["text"], "源文");
+        assert!(rejected(&f.send(
+            json!({"command":"apply_ai","ticket":ticket,"action":action})
+        )));
+        assert!(f.grant().is_null());
     }
 }
 #[test]
