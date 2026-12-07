@@ -594,7 +594,7 @@ async fn materialized_preference_receipt_invalidates_ui_once() {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        let _ = crate::fs_ops::remove_dir_all(&self.root);
     }
 }
 impl Fixture {
@@ -1445,30 +1445,30 @@ async fn cancelled_local_write_cannot_overwrite_a_later_lock_record() {
     );
     let value: Value = store.read("device", "client").await.unwrap().unwrap();
     assert_eq!(value, json!({"enabled":false,"rememberKey":false}));
-    std::fs::remove_dir_all(root).unwrap();
+    crate::fs_ops::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn device_identity_is_create_only_and_never_replaced_over_existing_ciphertext() {
     let root =
         std::env::temp_dir().join(format!("openless-e2ee-device-id-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    crate::fs_ops::create_dir_all(&root).unwrap();
     let first = super::adapter::load_device_id(&root).unwrap();
     assert_eq!(first, super::adapter::load_device_id(&root).unwrap());
     assert!(!super::local::durable_create(&root.join("device-id"), b"replacement").unwrap());
     assert_eq!(
         first,
-        std::fs::read_to_string(root.join("device-id")).unwrap()
+        crate::fs_ops::read_to_string(root.join("device-id")).unwrap()
     );
-    std::fs::create_dir_all(root.join("protected")).unwrap();
-    std::fs::write(root.join("protected/state.enc"), b"existing ciphertext").unwrap();
-    std::fs::remove_file(root.join("device-id")).unwrap();
+    crate::fs_ops::create_dir_all(root.join("protected")).unwrap();
+    crate::fs_ops::write(root.join("protected/state.enc"), b"existing ciphertext").unwrap();
+    crate::fs_ops::remove_file(root.join("device-id")).unwrap();
     assert_eq!(
         super::adapter::load_device_id(&root).unwrap_err().message,
         "recovery_required"
     );
     assert!(!root.join("device-id").exists());
-    std::fs::remove_dir_all(root).unwrap();
+    crate::fs_ops::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]

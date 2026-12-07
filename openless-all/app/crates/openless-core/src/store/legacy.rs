@@ -16,7 +16,7 @@
 //! completes the rename without importing again. The backup files are evidence
 //! and are never deleted automatically.
 
-use std::fs::{self, File, OpenOptions};
+use crate::fs_ops::{self as fs, File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -38,9 +38,6 @@ pub(crate) enum Outcome {
     Migrated,
     /// The file exists but cannot be imported losslessly; it stays authoritative.
     Unsupported(BackendError),
-    /// A crash-recovery journal owns the document right now, so the legacy file
-    /// must stay in place until the recovery completes.
-    Deferred,
 }
 
 /// Migration lock guard; the file lock is released when dropped.
@@ -96,11 +93,11 @@ fn ledger_lookup(db: &Db, name: &str) -> Result<Option<String>, BackendError> {
 
 /// Renames an already-imported legacy file to its `.migrated.bak` evidence.
 fn finish_rename(path: &Path, data_dir: &Path) -> Result<(), BackendError> {
-    if !path.exists() {
+    if !super::path_exists(path)? {
         return Ok(());
     }
     let backup = backup_path(path);
-    if backup.exists() {
+    if super::path_exists(&backup)? {
         // A previous run was interrupted between the two renames; the database is
         // authoritative, so retire the duplicate copy under a unique name
         // instead of overwriting the existing evidence.
@@ -131,20 +128,24 @@ pub(crate) fn migrate(
         return Ok(Outcome::Absent);
     }
     if let Some(digest) = ledger_lookup(db, name)? {
-        if path.exists() && sha256(&read_limited(path)?) != digest {
+        if super::path_exists(path)? && sha256(&read_limited(path)?) != digest {
             return Err(persistence_error(
                 "legacy source changed after import; preserve both copies",
             ));
         }
         let backup = backup_path(path);
-        if backup.exists() && sha256(&read_limited(&backup)?) != digest {
+        if super::path_exists(&backup)? && sha256(&read_limited(&backup)?) != digest {
             return Err(persistence_error("migrated backup hash mismatch"));
         }
         if rows::is_row_document(name) {
             // v1 retained only typed rows. Rehydrate the original source from
             // hash-verified evidence without replacing any newer SQL values.
-            let source = if backup.exists() { &backup } else { path };
-            if source.exists() {
+            let source = if super::path_exists(&backup)? {
+                &backup
+            } else {
+                path
+            };
+            if super::path_exists(source)? {
                 let bytes = read_limited(source)?;
                 let prepared = rows::prepare(name, &bytes)?;
                 super::automatic_mutation(|| {
@@ -173,12 +174,12 @@ pub(crate) fn migrate(
     }
     let backup = backup_path(path);
     let recovered = super::recovery::recovered(db.path());
-    let backup_source = !path.exists() && recovered && backup.exists();
-    if !path.exists() && !backup_source {
+    let backup_source = !super::path_exists(path)? && recovered && super::path_exists(&backup)?;
+    if !super::path_exists(path)? && !backup_source {
         // `*.migrated.bak` left behind while the ledger has no record means the
         // database was rebuilt or restored while the JSON file was already
         // retired. Refuse to guess which copy is authoritative.
-        if backup_path(path).exists() {
+        if super::path_exists(backup_path(path))? {
             return Err(BackendError::new(
                 BackendErrorCode::Persistence,
                 "legacy store backup present without migration record",
@@ -186,12 +187,10 @@ pub(crate) fn migrate(
         }
         return Ok(Outcome::Absent);
     }
-    // `encrypted-sync/` owns the not-yet-migrated files while a restore is
-    // pending; migrating now would defeat the journal's before/after images.
-    if crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(path) {
-        return Ok(Outcome::Deferred);
-    }
-    if backup.exists() && !backup_source {
+    // Import a verified copy even when an encrypted journal exists: recovery
+    // needs a writable database. Preserve the original bytes until the journal
+    // completes; a later open retires them against the original ledger hash.
+    if super::path_exists(&backup)? && !backup_source {
         // Both the live file and the backup exist while the ledger is empty: a
         // stale writer recreated the file. Never import twice.
         return Err(BackendError::new(
@@ -201,10 +200,12 @@ pub(crate) fn migrate(
     }
     let _lock = MigrationLock::acquire(data_dir)?;
     if ledger_lookup(db, name)?.is_some() {
-        finish_rename(path, data_dir)?;
+        if !crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(path) {
+            finish_rename(path, data_dir)?;
+        }
         return Ok(Outcome::AlreadyMigrated);
     }
-    if !path.exists() && !backup_source {
+    if !super::path_exists(path)? && !backup_source {
         return Ok(Outcome::Absent);
     }
     let bytes = match read_limited(if backup_source { &backup } else { path }) {
@@ -265,7 +266,7 @@ pub(crate) fn migrate(
         }
         Ok(())
     })?;
-    if !backup_source {
+    if !backup_source && !crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(path) {
         finish_rename(path, data_dir)?;
     }
     log::info!("[store] migrated {} into the SQLite store", name);
@@ -278,7 +279,7 @@ pub(super) const LOCAL_MIGRATION_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 fn read_limited(path: &Path) -> Result<Vec<u8>, BackendError> {
     let limit = LOCAL_MIGRATION_MAX_BYTES;
-    if std::fs::metadata(path)
+    if crate::fs_ops::metadata(path)
         .map_err(|_| persistence_error("inspect legacy store"))?
         .len()
         > limit
@@ -289,7 +290,7 @@ fn read_limited(path: &Path) -> Result<Vec<u8>, BackendError> {
         ));
     }
     let mut bytes = Vec::new();
-    File::open(path)
+    fs::open_file(path)
         .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
         .map_err(|_| persistence_error("read legacy store"))?;
     if bytes.len() as u64 > limit {

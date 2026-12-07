@@ -1,6 +1,6 @@
 //! Store migration, round-trip and rollback coverage.
 
-use std::fs;
+use crate::fs_ops as fs;
 use std::path::{Path, PathBuf};
 
 use super::rows;

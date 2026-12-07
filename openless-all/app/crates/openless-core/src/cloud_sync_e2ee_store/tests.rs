@@ -7,6 +7,7 @@ mod __runtime_seam_test_marker {}
 mod v1_compat;
 
 use super::*;
+use crate::host_profiles::HostProfileFactories as _;
 use crate::cloud_sync_e2ee_documents::*;
 use crate::cloud_sync_e2ee_protocol::{
     crypto::DerivedKey,
@@ -49,7 +50,7 @@ fn disk_document(path: &std::path::Path) -> Vec<u8> {
         Some(name) if !path.exists() => {
             crate::store::debug_document_bytes(path.parent().unwrap(), &name).unwrap_or_default()
         }
-        _ => std::fs::read(path).unwrap(),
+        _ => crate::fs_ops::read(path).unwrap(),
     }
 }
 
@@ -59,7 +60,7 @@ fn write_document(path: &std::path::Path, bytes: &[u8]) {
         Some(name) => {
             crate::store::debug_write_document(path.parent().unwrap(), &name, bytes).unwrap()
         }
-        None => std::fs::write(path, bytes).unwrap(),
+        None => crate::fs_ops::write(path, bytes).unwrap(),
     }
 }
 
@@ -68,13 +69,13 @@ impl Temp {
     fn new() -> Self {
         let path =
             std::env::temp_dir().join(format!("openless-sync-store-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&path).unwrap();
+        crate::fs_ops::create_dir_all(&path).unwrap();
         Self(path)
     }
 }
 impl Drop for Temp {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = crate::fs_ops::remove_dir_all(&self.0);
     }
 }
 
@@ -323,7 +324,7 @@ struct Fixture {
 async fn sqlite_recovery_guard_blocks_readonly_and_locked_exports_before_tombstones() {
     let fixture = Fixture::new();
     let before = fixture.extensions.values.lock().unwrap().clone();
-    std::fs::write(
+    crate::fs_ops::write(
         fixture._temp.0.join("openless.sqlite3.recovered"),
         "injected-lossy-recovery",
     )
@@ -861,12 +862,12 @@ async fn real_files_roll_back_after_credential_failure_and_recover_if_rollback_a
         );
         if failures.len() == 3 {
             assert!(fixture.store.is_recovering());
-            let journal = std::fs::read_dir(fixture._temp.0.join("encrypted-sync"))
+            let journal = crate::fs_ops::read_dir(fixture._temp.0.join("encrypted-sync"))
                 .unwrap()
                 .filter_map(Result::ok)
                 .find(|entry| entry.file_name().to_string_lossy().starts_with("restore-"))
                 .unwrap();
-            let bytes = std::fs::read(journal.path()).unwrap();
+            let bytes = crate::fs_ops::read(journal.path()).unwrap();
             assert!(!String::from_utf8_lossy(&bytes).contains("themeMode"));
             fixture.store.recover_registered().await.unwrap();
         }
@@ -1445,6 +1446,41 @@ fn preference_array_extensions_follow_stable_identity_across_ordinary_updates() 
 }
 
 #[test]
+fn first_sqlite_open_preserves_legacy_evidence_and_can_replay_registered_journal() {
+    let temp = Temp::new();
+    let path = temp.0.join("dictionary.json");
+    let original = br#"[{"id":"before","phrase":"before"}]"#;
+    crate::fs_ops::write(&path, original).unwrap();
+    let gate = gate::open_for_data_dir(&temp.0).unwrap();
+    let scope = SyncScope { service_origin: "https://sync.example.test".into(), owner_github_id: "42".into(), vault_id: uuid::Uuid::new_v4().to_string(), key_id: uuid::Uuid::new_v4().to_string(), device_id: "fixture-device".into() };
+    let id = state::scope_id(&scope).unwrap();
+    let op = uuid::Uuid::new_v4().to_string();
+    let permit = gate.try_exclusive().unwrap();
+    permit.mark_restore_pending(&op, &id, &scope).unwrap();
+    permit.mark_journal_ready(&op, &id).unwrap();
+    drop(permit);
+    let dictionary = crate::DictionaryStore::at_data_dir(&temp.0);
+    let recovery = gate.try_exclusive_recovery().unwrap();
+    assert_eq!(dictionary.sync_snapshot(&recovery).unwrap().len(), 1);
+    dictionary.sync_replace_all(&[], &recovery).unwrap();
+    assert!(dictionary.sync_snapshot(&recovery).unwrap().is_empty());
+    assert_eq!(crate::fs_ops::read(&path).unwrap(), original);
+}
+
+#[test]
+fn nonmatching_dictation_does_not_advance_cloud_generation() {
+    let temp = Temp::new();
+    let gate = gate::open_for_data_dir(&temp.0).unwrap();
+    let dictionary = crate::DictionaryStore::at_data_dir(&temp.0);
+    dictionary.add("example".into(), None).unwrap();
+    let before = gate.generation().unwrap();
+    assert_eq!(dictionary.record_hits("nonmatching sentence").unwrap(), 0);
+    assert_eq!(gate.generation().unwrap(), before);
+    assert_eq!(dictionary.record_hits("example").unwrap(), 1);
+    assert_eq!(gate.generation().unwrap(), before.checked_next().unwrap());
+}
+
+#[test]
 fn pending_restore_constructors_never_salvage_or_normalize_original_files() {
     let temp = Temp::new();
     let gate = gate::open_for_data_dir(&temp.0).unwrap();
@@ -1480,7 +1516,7 @@ fn pending_restore_constructors_never_salvage_or_normalize_original_files() {
     assert!(style_store.list().unwrap().is_empty());
     assert_eq!(disk_document(&preferences), before);
     assert_eq!(disk_document(&styles), b"[]");
-    let names: Vec<String> = std::fs::read_dir(&temp.0)
+    let names: Vec<String> = crate::fs_ops::read_dir(&temp.0)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
@@ -1648,7 +1684,7 @@ async fn deleted_history_rollback_restores_all_local_audio_markers_and_keeps_wav
     for restart_recovery in [false, true] {
         let mut fixture = Fixture::new();
         let recording_dir = fixture._temp.0.join("recordings");
-        std::fs::create_dir_all(&recording_dir).unwrap();
+        crate::fs_ops::create_dir_all(&recording_dir).unwrap();
         let mut expected = std::collections::BTreeMap::new();
         let mut recording = None;
         for marker in [Some(true), Some(false), None] {
@@ -1729,7 +1765,7 @@ async fn deleted_history_rollback_restores_all_local_audio_markers_and_keeps_wav
             .collect();
         assert_eq!(actual,expected,"rollback must preserve true, false and unknown receiver-only markers after rows were removed");
         assert_eq!(
-            std::fs::read(recording.unwrap()).unwrap(),
+            crate::fs_ops::read(recording.unwrap()).unwrap(),
             b"fixture local recording remains untouched"
         );
         let exported = fixture
@@ -1987,14 +2023,14 @@ async fn pending_recovery_without_effects_never_reads_key_or_changes_its_durable
         DocumentError::RecoveryRequired
     );
     let directory = fixture._temp.0.join("encrypted-sync");
-    let journal = std::fs::read_dir(&directory)
+    let journal = crate::fs_ops::read_dir(&directory)
         .unwrap()
         .filter_map(Result::ok)
         .find(|entry| entry.file_name().to_string_lossy().starts_with("restore-"))
         .unwrap()
         .path();
-    let generation = std::fs::read(directory.join("generation.json")).unwrap();
-    let sealed = std::fs::read(&journal).unwrap();
+    let generation = crate::fs_ops::read(directory.join("generation.json")).unwrap();
+    let sealed = crate::fs_ops::read(&journal).unwrap();
     let effects_calls = fixture.effects.targets.lock().unwrap().len();
     *fixture.store.inner.runtime_effects.lock().unwrap() = None;
     fixture
@@ -2007,10 +2043,10 @@ async fn pending_recovery_without_effects_never_reads_key_or_changes_its_durable
     );
     assert!(!fixture.extensions.key_requested.load(Ordering::Acquire));
     assert_eq!(
-        std::fs::read(directory.join("generation.json")).unwrap(),
+        crate::fs_ops::read(directory.join("generation.json")).unwrap(),
         generation
     );
-    assert_eq!(std::fs::read(journal).unwrap(), sealed);
+    assert_eq!(crate::fs_ops::read(journal).unwrap(), sealed);
     assert_eq!(fixture.effects.targets.lock().unwrap().len(), effects_calls);
     assert!(fixture.store.is_recovering());
 }
@@ -2216,13 +2252,13 @@ fn pending_recovery_salvages_with_the_injected_profile_without_backup_or_disk_wr
         let bytes = br#"{"defaultMode":"corrupt","hotkey":{"mode":"hold"},"diskOnly":[{"nested":1},{"nested":2}]}"#;
         write_document(&path, bytes);
         assert!(gate::recovery_pending_for_path(&path));
-        let names_before: std::collections::BTreeSet<_> = std::fs::read_dir(&fixture._temp.0)
+        let names_before: std::collections::BTreeSet<_> = crate::fs_ops::read_dir(&fixture._temp.0)
             .unwrap().map(|entry| entry.unwrap().file_name()).collect();
         let store = crate::PreferencesStore::at_data_dir_with_profile(&fixture._temp.0, &profile).unwrap();
         assert_eq!(store.get().active_asr_provider, "pending-profile-provider");
         assert_eq!(store.get().hotkey.trigger, profile.hotkeys.default_legacy_trigger);
         assert_eq!(disk_document(&path), bytes);
-        let names_after: std::collections::BTreeSet<_> = std::fs::read_dir(&fixture._temp.0)
+        let names_after: std::collections::BTreeSet<_> = crate::fs_ops::read_dir(&fixture._temp.0)
             .unwrap().map(|entry| entry.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .filter(|name| !name.to_string_lossy().contains(".sqlite3"))
@@ -2382,8 +2418,8 @@ async fn four_tier_extensions_export_restore_and_generation_follow_declared_sync
     }
     assert!(step3_doc(set, DocumentKind::DeviceProfile, &device_id).value["preferences"].get("hostRules").is_none());
     let sync_root = fixture._temp.0.join("encrypted-sync");
-    std::fs::create_dir_all(&sync_root).unwrap();
-    std::fs::write(sync_root.join("device-id"), &device_id).unwrap();
+    crate::fs_ops::create_dir_all(&sync_root).unwrap();
+    crate::fs_ops::write(sync_root.join("device-id"), &device_id).unwrap();
     let backend = crate::OpenLessBackend::new_with_repositories(
         crate::BackendConfig {
             data_dir: fixture._temp.0.clone(),
@@ -2707,7 +2743,7 @@ async fn journal_recovery_repairs_duplicate_roots_and_preserves_receiver_local_p
             assert_eq!(live.host_extensions["localRules"], json!([1]));
             assert!(!live.host_extensions.contains_key("futureRules"));
         }
-        assert!(std::fs::read_dir(&fixture._temp.0).unwrap().all(|entry| {
+        assert!(crate::fs_ops::read_dir(&fixture._temp.0).unwrap().all(|entry| {
             !entry.unwrap().file_name().to_string_lossy().starts_with("preferences.corrupt-")
         }));
     }

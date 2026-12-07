@@ -709,26 +709,26 @@ fn apply_preferences(preferences: &mut UserPreferences, incoming: &SyncPreferenc
 }
 
 fn owned_icon_target(assets: &Path, id: &str) -> Result<PathBuf, BackendError> {
-    std::fs::create_dir_all(assets).map_err(|_| {
+    crate::fs_ops::create_dir_all(assets).map_err(|_| {
         BackendError::new(
             BackendErrorCode::Persistence,
             "create style pack asset root",
         )
     })?;
-    let root = assets.canonicalize().map_err(|_| {
+    let root = crate::fs_ops::canonicalize(assets).map_err(|_| {
         BackendError::new(
             BackendErrorCode::Persistence,
             "resolve style pack asset root",
         )
     })?;
     let directory = root.join(id);
-    std::fs::create_dir_all(&directory).map_err(|_| {
+    crate::fs_ops::create_dir_all(&directory).map_err(|_| {
         BackendError::new(
             BackendErrorCode::Persistence,
             "create style pack icon directory",
         )
     })?;
-    let directory = directory.canonicalize().map_err(|_| {
+    let directory = crate::fs_ops::canonicalize(&directory).map_err(|_| {
         BackendError::new(
             BackendErrorCode::Persistence,
             "resolve style pack icon directory",
@@ -768,13 +768,13 @@ mod encrypted_gate_tests {
         fn new() -> Self {
             let path =
                 std::env::temp_dir().join(format!("legacy-sync-gate-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&path).unwrap();
+            crate::fs_ops::create_dir_all(&path).unwrap();
             Self(path)
         }
     }
     impl Drop for Temp {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = crate::fs_ops::remove_dir_all(&self.0);
         }
     }
     fn service(

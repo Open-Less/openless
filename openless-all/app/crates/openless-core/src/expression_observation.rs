@@ -156,7 +156,7 @@ impl ExpressionProfileStore {
         }
         let empty = r#"{"version":1,"evidence":[]}"#;
         if doc.is_legacy_fallback() {
-            std::fs::write(doc.path(), empty)
+            crate::fs_ops::write(doc.path(), empty)
                 .map_err(|_| crate::persistence::persistence_error("reset expression profile"))?;
         } else {
             doc.write_document_text(empty)?;
@@ -181,7 +181,7 @@ impl ExpressionProfileStore {
         }
         let empty = r#"{"version":1,"evidence":[]}"#;
         if doc.is_legacy_fallback() {
-            std::fs::write(doc.path(), empty)
+            crate::fs_ops::write(doc.path(), empty)
                 .map_err(|_| crate::persistence::persistence_error("reset expression profile"))?;
         } else {
             doc.write_document_text(empty)?;
@@ -813,17 +813,17 @@ mod tests {
             .stable_directions()
             .unwrap()
             .is_empty());
-        std::fs::remove_dir_all(directory).unwrap();
+        crate::fs_ops::remove_dir_all(directory).unwrap();
     }
 
     #[test]
     fn corrupt_and_unknown_profile_is_not_overwritten() {
         let directory =
             std::env::temp_dir().join(format!("openless-expression-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&directory).unwrap();
+        crate::fs_ops::create_dir_all(&directory).unwrap();
         let path = directory.join("profile.json");
         let content = br#"{"version":1,"evidence":[],"newField":"keep"}"#;
-        std::fs::write(&path, content).unwrap();
+        crate::fs_ops::write(&path, content).unwrap();
         assert!(ExpressionProfileStore::open(path.clone()).is_err());
         assert_eq!(
             crate::store::debug_file_document_bytes(&path, "expression-profile.json").as_deref(),
@@ -831,7 +831,7 @@ mod tests {
         );
         let reset = ExpressionProfileStore::reset(path).unwrap();
         assert!(reset.stable_directions().unwrap().is_empty());
-        std::fs::remove_dir_all(directory).unwrap();
+        crate::fs_ops::remove_dir_all(directory).unwrap();
     }
 
     #[test]

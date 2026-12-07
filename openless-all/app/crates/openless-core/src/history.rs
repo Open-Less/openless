@@ -1,7 +1,7 @@
 //! Newest-first dictation history with retention and count caps.
 
 use std::collections::HashMap;
-use std::fs;
+use crate::fs_ops as fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -116,7 +116,7 @@ fn archive_image_file(
         return None;
     }
     let mut bytes = Vec::new();
-    fs::File::open(source)
+    fs::open_file(source)
         .ok()?
         .take(dictation_references::MAX_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -764,7 +764,7 @@ mod tests {
                 "openless-history-{label}-{}",
                 uuid::Uuid::new_v4().simple()
             ));
-            std::fs::create_dir_all(&path).unwrap();
+            crate::fs_ops::create_dir_all(&path).unwrap();
             Self(path)
         }
 
@@ -773,13 +773,13 @@ mod tests {
         }
 
         fn write(&self, name: &str, contents: &[u8]) {
-            std::fs::write(self.0.join(name), contents).unwrap();
+            crate::fs_ops::write(self.0.join(name), contents).unwrap();
         }
     }
 
     impl Drop for Temp {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = crate::fs_ops::remove_dir_all(&self.0);
         }
     }
 
@@ -1019,12 +1019,12 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         let staging = root.join("staging");
-        std::fs::create_dir_all(&staging).unwrap();
+        crate::fs_ops::create_dir_all(&staging).unwrap();
         let live_image = staging.join("copy1.png");
-        std::fs::write(&live_image, b"\x89PNG\r\n\x1a\nfake-image").unwrap();
+        crate::fs_ops::write(&live_image, b"\x89PNG\r\n\x1a\nfake-image").unwrap();
         let deleted_image = staging.join("copy2.png");
         let text_file = staging.join("copy3.txt");
-        std::fs::write(&text_file, b"copied snippet").unwrap();
+        crate::fs_ops::write(&text_file, b"copied snippet").unwrap();
 
         let reference =
             |kind: ReferenceKind, sequence: u32, path: std::path::PathBuf, name: &str| Reference {
@@ -1073,7 +1073,7 @@ mod tests {
         assert_eq!(archived[2].image_index, Some(2));
         assert_eq!(archived[2].stored_file, None);
 
-        std::fs::remove_file(&live_image).unwrap();
+        crate::fs_ops::remove_file(&live_image).unwrap();
         assert!(stored_path.is_file());
 
         let store = HistoryStore::at_data_dir(&data_dir);
@@ -1089,6 +1089,6 @@ mod tests {
         assert_eq!(updated.references[0].stored_file, None);
         assert!(!stored_path.exists());
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_ops::remove_dir_all(&root);
     }
 }

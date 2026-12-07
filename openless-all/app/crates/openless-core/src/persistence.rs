@@ -1,6 +1,6 @@
 //! Small framework-independent JSON persistence primitives.
 
-use std::fs;
+use crate::fs_ops as fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 
@@ -11,7 +11,7 @@ use crate::errors::{BackendError, BackendErrorCode};
 pub(crate) fn read_or_default<T: DeserializeOwned + Default>(
     path: &Path,
 ) -> Result<T, BackendError> {
-    if path.as_os_str().is_empty() || !path.exists() {
+    if path.as_os_str().is_empty() || !fs::exists(path).unwrap_or(false) {
         return Ok(T::default());
     }
     let bytes = fs::read(path).map_err(|_| persistence_error("read JSON store"))?;
@@ -168,7 +168,7 @@ pub(crate) fn read_lossless_rows<T: DeserializeOwned + serde::Serialize>(
     path: &Path,
     aliases: &[&str],
 ) -> Result<Vec<T>, BackendError> {
-    let file = match fs::File::open(path) {
+    let file = match fs::open_file(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(_) => return Err(persistence_error("read sync rows")),

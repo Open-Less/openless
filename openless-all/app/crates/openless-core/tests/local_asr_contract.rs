@@ -1,3 +1,6 @@
+#[path = "../../../hosts/profiles/mod.rs"]
+mod host_profiles;
+use host_profiles::HostProfileFactories as _;
 use futures_util::future::BoxFuture;
 use openless_core::{
     normalize_foundry_language_hint, normalize_sherpa_language_hint, AsrRoute, BackendConfig,

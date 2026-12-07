@@ -1,3 +1,6 @@
+#[path = "../../../hosts/profiles/mod.rs"]
+mod host_profiles;
+use host_profiles::HostProfileFactories as _;
 use openless_core::shared_types::{HotkeyBinding, HotkeyStatus};
 use openless_core::{
     ActivityStore, BackendConfig, PlatformProfile, PreferencesStore, UserPreferences,

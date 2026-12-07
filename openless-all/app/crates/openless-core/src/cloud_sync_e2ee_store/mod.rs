@@ -125,7 +125,7 @@ impl CoreSyncStore {
         crate::store::documents_modified_at(&self.inner.data_dir, SYNCED_FILES).or_else(|| {
             SYNCED_FILES
                 .iter()
-                .filter_map(|name| std::fs::metadata(self.inner.data_dir.join(name)).ok())
+                .filter_map(|name| crate::fs_ops::metadata(self.inner.data_dir.join(name)).ok())
                 .filter_map(|meta| meta.modified().ok())
                 .max()
                 .map(|time| chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339())
@@ -530,7 +530,7 @@ impl CoreSyncStore {
             "vocab-presets.json",
         ] {
             let path = self.inner.data_dir.join(name);
-            if path.exists() {
+            if crate::fs_ops::exists(&path).unwrap_or(false) {
                 crate::persistence::ensure_durable_file(&path)
                     .map_err(|_| DocumentError::RecoveryRequired)?;
             }
@@ -1322,12 +1322,12 @@ impl CoreSyncStore {
 
     fn write_local_bundle_backup(&self, artifact: &BundleArtifact) -> Result<(), BundleError> {
         let directory = self.inner.data_dir.join("local-migration-backups");
-        std::fs::create_dir_all(&directory).map_err(|_| BundleError::BackupFailed)?;
+        crate::fs_ops::create_dir_all(&directory).map_err(|_| BundleError::BackupFailed)?;
         let id = uuid::Uuid::new_v4().to_string();
         let temporary = directory.join(format!("{id}.tmp"));
         let target = directory.join(format!("{id}.omb"));
         let result = (|| -> Result<(), BundleError> {
-            let mut file = std::fs::OpenOptions::new()
+            let mut file = crate::fs_ops::OpenOptions::new()
                 .create_new(true)
                 .write(true)
                 .open(&temporary)
@@ -1335,10 +1335,10 @@ impl CoreSyncStore {
             std::io::Write::write_all(&mut file, &artifact.bytes)
                 .map_err(|_| BundleError::BackupFailed)?;
             file.sync_all().map_err(|_| BundleError::BackupFailed)?;
-            std::fs::rename(&temporary, &target).map_err(|_| BundleError::BackupFailed)
+            crate::fs_ops::rename(&temporary, &target).map_err(|_| BundleError::BackupFailed)
         })();
         if result.is_err() {
-            let _ = std::fs::remove_file(&temporary);
+            let _ = crate::fs_ops::remove_file(&temporary);
         }
         result
     }

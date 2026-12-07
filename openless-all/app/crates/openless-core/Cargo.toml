@@ -8,6 +8,8 @@ rust-version = "1.99"
 publish = false
 
 [features]
+# Local filesystem adapter for standalone integration-test binaries only.
+test-filesystem = []
 ask-attachments = ["dep:image", "dep:lopdf"]
 
 [dependencies]
@@ -59,5 +61,6 @@ zeroize = { version = "1", features = ["derive"] }
 zip = "9.0.0"
 
 [dev-dependencies]
+openless-core = { path = ".", features = ["test-filesystem"] }
 rsa = "0.9.10"
 rand = "0.8.8"

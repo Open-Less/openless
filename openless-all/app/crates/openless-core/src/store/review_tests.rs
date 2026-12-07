@@ -4,13 +4,13 @@ struct Directory(PathBuf);
 impl Directory {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!("sqlite-review-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&path).unwrap();
+        crate::fs_ops::create_dir_all(&path).unwrap();
         Self(path)
     }
 }
 impl Drop for Directory {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = crate::fs_ops::remove_dir_all(&self.0);
     }
 }
 
@@ -108,7 +108,7 @@ fn local_history_above_cloud_limit_migrates_exactly() {
     let dir = Directory::new();
     let raw = serde_json::to_vec(&serde_json::json!([{"id":"large", "createdAt":"2026-01-01T00:00:00Z", "rawTranscript":"x".repeat(16*1024*1024), "finalText":"done", "mode":"light", "insertStatus":"inserted"}])).unwrap();
     assert!(raw.len() > crate::cloud_sync_e2ee_documents::MAX_JSON_BYTES);
-    std::fs::write(dir.0.join("history.json"), &raw).unwrap();
+    crate::fs_ops::write(dir.0.join("history.json"), &raw).unwrap();
     let store = crate::HistoryStore::at_data_dir(&dir.0);
     assert_eq!(
         store.list().unwrap()[0].raw_transcript.len(),
@@ -116,7 +116,7 @@ fn local_history_above_cloud_limit_migrates_exactly() {
     );
     assert_eq!(debug_document_bytes(&dir.0, "history.json").unwrap(), raw);
     assert_eq!(
-        std::fs::read(dir.0.join("history.json.migrated.bak")).unwrap(),
+        crate::fs_ops::read(dir.0.join("history.json.migrated.bak")).unwrap(),
         raw
     );
 }
@@ -147,7 +147,7 @@ fn above_local_budget_stays_legacy_readonly_without_ledger_or_retirement() {
     use std::io::Write;
     let dir = Directory::new();
     let path = dir.0.join("history.json");
-    let mut file = std::fs::File::create(&path).unwrap();
+    let mut file = crate::fs_ops::create_file(&path).unwrap();
     file.write_all(br#"[{"id":"oversized","createdAt":"2026-01-01T00:00:00Z","rawTranscript":"local compatibility record","finalText":"preserve this history","mode":"light","insertStatus":"inserted"}]"#).unwrap();
     // Legal JSON padding, not a sparse/invalid file: list() must actually parse
     // a record from a file larger than the real 256 MiB migration budget.
@@ -175,7 +175,7 @@ fn above_local_budget_stays_legacy_readonly_without_ledger_or_retirement() {
     assert!(doc.store(|_| Ok(())).is_err());
     assert!(legacy::ledger_rows(&doc.db, "history.json").is_none());
     assert_eq!(path.metadata().unwrap().len(), before);
-    assert!(!dir.0.join("history.json.migrated.bak").exists());
+    assert!(!crate::fs_ops::exists(dir.0.join("history.json.migrated.bak")).unwrap_or(false));
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn lossy_recovery_requires_explicit_offline_approval_and_each_recovery_rearms_gu
     for backup in [false, true] {
         let dir = Directory::new();
         if backup {
-            std::fs::write(
+            crate::fs_ops::write(
                 dir.0.join("dictionary.json"),
                 br#"[{"id":"old","phrase":"old"}]"#,
             )
@@ -196,7 +196,7 @@ fn lossy_recovery_requires_explicit_offline_approval_and_each_recovery_rearms_gu
                 store.remove("old").unwrap();
             }
         }
-        std::fs::write(database_path(&dir.0), b"damaged").unwrap();
+        crate::fs_ops::write(database_path(&dir.0), b"damaged").unwrap();
         {
             let store = crate::DictionaryStore::at_data_dir(&dir.0);
             let rows = store.list().unwrap();
@@ -211,7 +211,7 @@ fn lossy_recovery_requires_explicit_offline_approval_and_each_recovery_rearms_gu
         assert!(require_sync_ready(&dir.0).is_err());
         accept_recovered_local_data_for_sync(&dir.0).unwrap();
         require_sync_ready(&dir.0).unwrap();
-        std::fs::write(database_path(&dir.0), b"damaged again").unwrap();
+        crate::fs_ops::write(database_path(&dir.0), b"damaged again").unwrap();
         let store = crate::DictionaryStore::at_data_dir(&dir.0);
         store.list().unwrap();
         assert!(require_sync_ready(&dir.0).is_err());
@@ -238,10 +238,14 @@ fn interrupted_split_archival_resumes_before_reading_a_main_file_without_its_wal
     )
     .unwrap();
     drop(conn);
-    std::fs::write(dir.0.join(".preferences-consolidation-pending"), token).unwrap();
+    crate::fs_ops::write(dir.0.join(".preferences-consolidation-pending"), token).unwrap();
+    assert!(revert_data_dir(&dir.0, true)
+        .unwrap_err()
+        .message
+        .contains("pending store maintenance"));
     // The WAL move already completed at the point of interruption. Do not
     // reopen the old main DB to infer authority from its now-incomplete state.
-    std::fs::write(
+    crate::fs_ops::write(
         dir.0.join("preferences.json.sqlite3.consolidated.bak-wal"),
         b"archived WAL evidence",
     )
@@ -252,10 +256,12 @@ fn interrupted_split_archival_resumes_before_reading_a_main_file_without_its_wal
     )
     .unwrap();
     assert!(preferences.get().show_capsule);
-    assert!(!dir.0.join(".preferences-consolidation-pending").exists());
-    assert!(!dir.0.join("preferences.json.sqlite3").exists());
+    assert!(
+        !crate::fs_ops::exists(dir.0.join(".preferences-consolidation-pending")).unwrap_or(false)
+    );
+    assert!(!crate::fs_ops::exists(dir.0.join("preferences.json.sqlite3")).unwrap_or(false));
     assert_eq!(
-        std::fs::read(dir.0.join("preferences.json.sqlite3.consolidated.bak-wal")).unwrap(),
+        crate::fs_ops::read(dir.0.join("preferences.json.sqlite3.consolidated.bak-wal")).unwrap(),
         b"archived WAL evidence"
     );
 }
@@ -296,7 +302,7 @@ fn split_preferences_conflicts_require_source_choice_and_preserve_unselected_dat
             .0
             .join("preferences.json.sqlite3.consolidated.bak")
             .exists());
-        assert!(!dir.0.join("preferences.json.sqlite3").exists());
+        assert!(!crate::fs_ops::exists(dir.0.join("preferences.json.sqlite3")).unwrap_or(false));
         let conn = Connection::open_with_flags(
             dir.0.join("preferences.json.sqlite3.consolidated.bak"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,

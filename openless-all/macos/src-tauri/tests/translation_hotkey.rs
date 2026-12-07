@@ -1,5 +1,7 @@
 //! Production native keyboard dispatch and pure gesture tests, without Tauri/model runtimes.
 #![allow(dead_code)]
+#[path = "../../../app/hosts/profiles/mod.rs"]
+mod host_profiles;
 mod types {
     pub use openless_core::shared_types::{
         HotkeyAdapterKind, HotkeyBinding, HotkeyCapability, HotkeyInstallError, HotkeyMode,
@@ -41,15 +43,16 @@ mod host_document {
 }
 use openless_macos_lib::combo_hotkey;
 mod build_identity {
-    pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
-        openless_core::PlatformProfile::macos(false)
-    }
-
     // Exercise the Ask keyboard route in this harness while Ask Anything is
     // temporarily held back in production builds; tests without an active
     // Desktop runtime still revert to the stock route via `RUNTIME.get()`.
     pub(crate) fn ask_anything_available() -> bool {
         true
+    }
+
+    // Mirror the host profile without linking the crate-private module.
+    pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
+        crate::host_profiles::HostProfiles::macos(false)
     }
 }
 #[path = "../src/hotkey.rs"]

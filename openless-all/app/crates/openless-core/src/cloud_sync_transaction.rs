@@ -1,7 +1,8 @@
 //! File staging and compensation for a cloud restore while all participating stores are locked.
 
 use crate::{BackendError, BackendErrorCode};
-use std::{fs, io::Write, path::PathBuf};
+use crate::fs_ops as fs;
+use std::{io::Write, path::PathBuf};
 
 struct StagedFile {
     target: PathBuf,

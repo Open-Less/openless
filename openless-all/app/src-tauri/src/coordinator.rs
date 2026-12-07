@@ -383,8 +383,8 @@ fn shared_backend_from_stores(
         preferences: prefs.core(),
         history: history.core(),
         activity: activity.core(),
-        expression_profile: openless_core::expression_observation::open_shared_expression_profile(
-            config.data_dir.join("expression-profile.json"),
+        expression_profile: openless_core::expression_observation::open_shared_expression_profile_at_data_dir(
+            &config.data_dir,
         ),
         vocabulary: vocab.core(),
         correction_rules: correction_rules.core(),

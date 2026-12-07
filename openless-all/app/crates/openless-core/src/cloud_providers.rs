@@ -4987,7 +4987,7 @@ mod tests {
         server.join().unwrap();
         drop(polisher);
         drop(recorder);
-        std::fs::remove_dir_all(directory).unwrap();
+        crate::fs_ops::remove_dir_all(directory).unwrap();
     }
 
     #[test]

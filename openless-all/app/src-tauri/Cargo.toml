@@ -18,6 +18,9 @@ tauri-build = { version = "=2.7.3", features = [] }
 # Windows manifest anchor and Apple compiler runtime discovery (not legacy ASR).
 cc = "1.1"
 
+[dev-dependencies]
+openless-core = { path = "../crates/openless-core", features = ["test-filesystem"] }
+
 [dependencies]
 zeroize = "1"
 # Framework-independent business core.  Tauri remains an adapter and owns the

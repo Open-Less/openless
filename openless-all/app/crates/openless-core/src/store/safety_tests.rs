@@ -6,11 +6,11 @@ impl Directory {
     fn new() -> Self {
         let path =
             std::env::temp_dir().join(format!("openless-sqlite-safety-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&path).unwrap();
+        crate::fs_ops::create_dir_all(&path).unwrap();
         Self(path)
     }
     fn seed(&self) {
-        std::fs::write(
+        crate::fs_ops::write(
             self.0.join("dictionary.json"),
             br#"[{"id":"one","phrase":"hello","enabled":true,"hits":0,"createdAt":""}]"#,
         )
@@ -19,7 +19,7 @@ impl Directory {
 }
 impl Drop for Directory {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = crate::fs_ops::remove_dir_all(&self.0);
     }
 }
 
@@ -27,14 +27,17 @@ impl Drop for Directory {
 fn duplicate_id_import_rolls_back_rows_and_ledger_together() {
     let dir = Directory::new();
     let bytes = br#"[{"id":"same","phrase":"first"},{"id":"same","phrase":"second"}]"#;
-    std::fs::write(dir.0.join("dictionary.json"), bytes).unwrap();
+    crate::fs_ops::write(dir.0.join("dictionary.json"), bytes).unwrap();
     let store = crate::DictionaryStore::at_data_dir(&dir.0);
     assert!(store.add("never overwrite".into(), None).is_err());
     let db = Db::shared(&Scope::data_dir(&dir.0)).unwrap();
     assert!(legacy::ledger_rows(&db, "dictionary.json").is_none());
     assert!(db.read(rows::dictionary::load_all).unwrap().is_empty());
-    assert_eq!(std::fs::read(dir.0.join("dictionary.json")).unwrap(), bytes);
-    assert!(!dir.0.join("dictionary.json.migrated.bak").exists());
+    assert_eq!(
+        crate::fs_ops::read(dir.0.join("dictionary.json")).unwrap(),
+        bytes
+    );
+    assert!(!crate::fs_ops::exists(dir.0.join("dictionary.json.migrated.bak")).unwrap_or(false));
 }
 
 #[test]
@@ -92,7 +95,7 @@ fn interrupted_revert_blocks_startup_and_resumes_without_consuming_backup() {
         })
         .unwrap();
     }
-    std::fs::write(
+    crate::fs_ops::write(
         dir.0.join(".store-revert-pending.json"),
         br#"{"names":["dictionary.json"],"archive":"snapshot.sqlite3"}"#,
     )
@@ -103,7 +106,7 @@ fn interrupted_revert_blocks_startup_and_resumes_without_consuming_backup() {
     revert_data_dir(&dir.0, false).unwrap();
     assert!(dir.0.join("dictionary.json").is_file());
     assert!(dir.0.join("dictionary.json.migrated.bak").is_file());
-    assert!(!dir.0.join(".store-revert-pending.json").exists());
+    assert!(!crate::fs_ops::exists(dir.0.join(".store-revert-pending.json")).unwrap_or(false));
 }
 
 #[test]
@@ -123,15 +126,15 @@ fn damaged_header_is_quarantined_and_backup_is_reimported() {
         let store = crate::DictionaryStore::at_data_dir(&dir.0);
         assert_eq!(store.list().unwrap().len(), 1);
     }
-    let backup = std::fs::read(dir.0.join("dictionary.json.migrated.bak")).unwrap();
+    let backup = crate::fs_ops::read(dir.0.join("dictionary.json.migrated.bak")).unwrap();
     let damaged = b"not a SQLite database: injected broken header";
-    std::fs::write(database_path(&dir.0), damaged).unwrap();
+    crate::fs_ops::write(database_path(&dir.0), damaged).unwrap();
     {
         let store = crate::DictionaryStore::at_data_dir(&dir.0);
         assert_eq!(store.list().unwrap()[0].phrase, "hello");
         store.record_hits("hello").unwrap();
     }
-    let quarantine = std::fs::read_dir(&dir.0)
+    let quarantine = crate::fs_ops::read_dir(&dir.0)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .find(|path| {
@@ -142,11 +145,11 @@ fn damaged_header_is_quarantined_and_backup_is_reimported() {
         })
         .unwrap();
     assert_eq!(
-        std::fs::read(quarantine.join(DB_FILE_NAME)).unwrap(),
+        crate::fs_ops::read(quarantine.join(DB_FILE_NAME)).unwrap(),
         damaged
     );
     assert_eq!(
-        std::fs::read(dir.0.join("dictionary.json.migrated.bak")).unwrap(),
+        crate::fs_ops::read(dir.0.join("dictionary.json.migrated.bak")).unwrap(),
         backup
     );
     assert_eq!(
@@ -163,7 +166,7 @@ fn zero_length_database_with_migration_evidence_is_recovered_not_treated_as_fres
         let store = crate::DictionaryStore::at_data_dir(&dir.0);
         assert_eq!(store.list().unwrap().len(), 1);
     }
-    std::fs::write(database_path(&dir.0), []).unwrap();
+    crate::fs_ops::write(database_path(&dir.0), []).unwrap();
     let store = crate::DictionaryStore::at_data_dir(&dir.0);
     assert_eq!(store.list().unwrap()[0].phrase, "hello");
 }
@@ -171,7 +174,7 @@ fn zero_length_database_with_migration_evidence_is_recovered_not_treated_as_fres
 #[test]
 fn corrupt_database_without_backups_rebuilds_but_newer_schema_is_not_quarantined() {
     let dir = Directory::new();
-    std::fs::write(database_path(&dir.0), b"broken header").unwrap();
+    crate::fs_ops::write(database_path(&dir.0), b"broken header").unwrap();
     {
         let store = crate::DictionaryStore::at_data_dir(&dir.0);
         assert!(store.list().unwrap().is_empty());
@@ -182,7 +185,7 @@ fn corrupt_database_without_backups_rebuilds_but_newer_schema_is_not_quarantined
         .unwrap();
     drop(conn);
     let quarantines = || {
-        std::fs::read_dir(&dir.0)
+        crate::fs_ops::read_dir(&dir.0)
             .unwrap()
             .filter(|entry| {
                 entry
@@ -238,7 +241,7 @@ fn batch_restore_rolls_back_every_document_after_mid_batch_failure() {
 fn preference_edit_keeps_unknown_number_precision_and_escape_tokens() {
     let dir = Directory::new();
     let raw = br#"{"streamingInsertDefaultMigrated":true,"showCapsule":true,"future":{"precise":12345678901234567890.12345678901234567890,"escaped":"\u0061"}}"#;
-    std::fs::write(dir.0.join("preferences.json"), raw).unwrap();
+    crate::fs_ops::write(dir.0.join("preferences.json"), raw).unwrap();
     let preferences = crate::PreferencesStore::at_data_dir_with_profile(
         &dir.0,
         &crate::PlatformProfile::portable(),
@@ -260,7 +263,7 @@ fn preference_edit_keeps_unknown_number_precision_and_escape_tokens() {
 fn row_import_and_update_keep_unknown_json_numbers_as_raw_tokens() {
     let dir = Directory::new();
     let raw = br#"[ {"id":"one","phrase":"hello","future":{"huge":1e400,"precise":12345678901234567890.12345678901234567890}} ]"#;
-    std::fs::write(dir.0.join("dictionary.json"), raw).unwrap();
+    crate::fs_ops::write(dir.0.join("dictionary.json"), raw).unwrap();
     let store = crate::DictionaryStore::at_data_dir(&dir.0);
     assert_eq!(store.list().unwrap().len(), 1);
     assert_eq!(
@@ -279,7 +282,7 @@ fn activity_preserves_compact_structure_and_unknown_payload_across_edits() {
     let dir = Directory::new();
     let raw =
         b"{ \"2026-01-01\": 3, \"2026-01-02\": {\"count\":1,\"future\":{\"values\":[1,2,3]}} }\n";
-    std::fs::write(dir.0.join("activity.json"), raw).unwrap();
+    crate::fs_ops::write(dir.0.join("activity.json"), raw).unwrap();
     let store =
         crate::activity::ActivityStore::at_data_dir(&dir.0, &crate::PlatformProfile::portable())
             .unwrap();
@@ -299,7 +302,7 @@ fn activity_preserves_compact_structure_and_unknown_payload_across_edits() {
 fn v1_upgrade_recovers_exact_source_without_overwriting_newer_rows() {
     let dir = Directory::new();
     let raw = b"[ {\"id\":\"one\",\"phrase\":\"hello\",\"hitCount\":0} ]\n";
-    std::fs::write(dir.0.join("dictionary.json"), raw).unwrap();
+    crate::fs_ops::write(dir.0.join("dictionary.json"), raw).unwrap();
     {
         let store = crate::DictionaryStore::at_data_dir(&dir.0);
         assert_eq!(store.list().unwrap().len(), 1);
@@ -316,7 +319,7 @@ fn v1_upgrade_recovers_exact_source_without_overwriting_newer_rows() {
     assert_eq!(restored[0]["hitCount"], 1);
     assert!(restored[0].get("enabled").is_none());
     assert_eq!(
-        std::fs::read(dir.0.join("dictionary.json.migrated.bak")).unwrap(),
+        crate::fs_ops::read(dir.0.join("dictionary.json.migrated.bak")).unwrap(),
         raw
     );
 }
@@ -329,14 +332,17 @@ fn interrupted_import_rejects_modified_source_and_tampered_backup() {
         let store = crate::DictionaryStore::at_data_dir(&dir.0);
         assert_eq!(store.list().unwrap().len(), 1);
     }
-    let original = std::fs::read(dir.0.join("dictionary.json.migrated.bak")).unwrap();
-    std::fs::write(dir.0.join("dictionary.json"), b"[]").unwrap();
+    let original = crate::fs_ops::read(dir.0.join("dictionary.json.migrated.bak")).unwrap();
+    crate::fs_ops::write(dir.0.join("dictionary.json"), b"[]").unwrap();
     assert!(crate::DictionaryStore::at_data_dir(&dir.0).list().is_err());
-    assert_eq!(std::fs::read(dir.0.join("dictionary.json")).unwrap(), b"[]");
-    std::fs::remove_file(dir.0.join("dictionary.json")).unwrap();
-    std::fs::write(dir.0.join("dictionary.json.migrated.bak"), b"[]").unwrap();
+    assert_eq!(
+        crate::fs_ops::read(dir.0.join("dictionary.json")).unwrap(),
+        b"[]"
+    );
+    crate::fs_ops::remove_file(dir.0.join("dictionary.json")).unwrap();
+    crate::fs_ops::write(dir.0.join("dictionary.json.migrated.bak"), b"[]").unwrap();
     assert!(crate::DictionaryStore::at_data_dir(&dir.0).list().is_err());
-    std::fs::write(dir.0.join("dictionary.json.migrated.bak"), original).unwrap();
+    crate::fs_ops::write(dir.0.join("dictionary.json.migrated.bak"), original).unwrap();
     assert_eq!(
         crate::DictionaryStore::at_data_dir(&dir.0)
             .list()
@@ -351,25 +357,25 @@ fn pending_quarantine_resumes_before_opening_replacement_database() {
     let dir = Directory::new();
     let name = format!("{DB_FILE_NAME}.corrupt-{}", uuid::Uuid::new_v4());
     let archive = dir.0.join(&name);
-    std::fs::create_dir(&archive).unwrap();
-    std::fs::write(database_path(&dir.0), b"damaged main").unwrap();
-    std::fs::write(dir.0.join(format!("{DB_FILE_NAME}-wal")), b"damaged WAL").unwrap();
+    crate::fs_ops::create_dir(&archive).unwrap();
+    crate::fs_ops::write(database_path(&dir.0), b"damaged main").unwrap();
+    crate::fs_ops::write(dir.0.join(format!("{DB_FILE_NAME}-wal")), b"damaged WAL").unwrap();
     // Simulate a kill after archiving WAL but before moving the main DB.
-    std::fs::rename(
+    crate::fs_ops::rename(
         dir.0.join(format!("{DB_FILE_NAME}-wal")),
         archive.join(format!("{DB_FILE_NAME}-wal")),
     )
     .unwrap();
-    std::fs::write(dir.0.join(format!("{DB_FILE_NAME}.recovery-pending")), name).unwrap();
+    crate::fs_ops::write(dir.0.join(format!("{DB_FILE_NAME}.recovery-pending")), name).unwrap();
     let store = crate::DictionaryStore::at_data_dir(&dir.0);
     assert!(store.list().unwrap().is_empty());
     store.add("safe new database".into(), None).unwrap();
     assert_eq!(
-        std::fs::read(archive.join(DB_FILE_NAME)).unwrap(),
+        crate::fs_ops::read(archive.join(DB_FILE_NAME)).unwrap(),
         b"damaged main"
     );
     assert_eq!(
-        std::fs::read(archive.join(format!("{DB_FILE_NAME}-wal"))).unwrap(),
+        crate::fs_ops::read(archive.join(format!("{DB_FILE_NAME}-wal"))).unwrap(),
         b"damaged WAL"
     );
     assert!(!dir
@@ -381,7 +387,7 @@ fn pending_quarantine_resumes_before_opening_replacement_database() {
 #[test]
 fn invalid_profile_does_not_commit_migration_ledger() {
     let dir = Directory::new();
-    std::fs::write(
+    crate::fs_ops::write(
         dir.0.join("expression-profile.json"),
         br#"{"version":99,"evidence":[]}"#,
     )
@@ -389,7 +395,7 @@ fn invalid_profile_does_not_commit_migration_ledger() {
     assert!(crate::expression_observation::ExpressionProfileStore::at_data_dir(&dir.0).is_err());
     let db = Db::shared(&Scope::data_dir(&dir.0)).unwrap();
     assert!(legacy::ledger_rows(&db, "expression-profile.json").is_none());
-    assert!(dir.0.join("expression-profile.json").exists());
+    assert!(crate::fs_ops::exists(dir.0.join("expression-profile.json")).unwrap_or(false));
 }
 
 #[test]
@@ -398,6 +404,10 @@ fn subprocess_readonly_escape() {
         return;
     };
     let directory = PathBuf::from(directory);
+    assert!(
+        require_sync_ready(&directory).is_err(),
+        "read-only backups are not authoritative for sync"
+    );
     let store = crate::DictionaryStore::at_data_dir(&directory);
     assert_eq!(store.list().unwrap()[0].phrase, "hello");
     assert!(store.add("must fail".into(), None).is_err());
@@ -415,35 +425,35 @@ fn subprocess_readonly_escape() {
         assert!(crate::usage_ledger::UsageLedger::reset(directory.join(name)).is_err());
     }
     assert_eq!(
-        std::fs::read(directory.join("service-usage.json")).unwrap(),
+        crate::fs_ops::read(directory.join("service-usage.json")).unwrap(),
         b"original usage evidence"
     );
-    assert!(!directory.join("backup-only-usage.json").exists());
+    assert!(!crate::fs_ops::exists(directory.join("backup-only-usage.json")).unwrap_or(false));
     assert_eq!(
-        std::fs::read(directory.join("backup-only-usage.json.migrated.bak")).unwrap(),
+        crate::fs_ops::read(directory.join("backup-only-usage.json.migrated.bak")).unwrap(),
         b"backup usage evidence"
     );
-    assert!(!database_path(&directory).exists());
+    assert!(!crate::fs_ops::exists(database_path(&directory)).unwrap_or(false));
 }
 
 #[test]
 fn json_escape_reads_backups_without_writing_or_opening_sqlite() {
     let dir = Directory::new();
     dir.seed();
-    std::fs::rename(
+    crate::fs_ops::rename(
         dir.0.join("dictionary.json"),
         dir.0.join("dictionary.json.migrated.bak"),
     )
     .unwrap();
     // A malformed preference also must not produce salvage backups in escape mode.
-    std::fs::write(dir.0.join("preferences.json"), b"{broken").unwrap();
-    std::fs::write(dir.0.join("service-usage.json"), b"original usage evidence").unwrap();
-    std::fs::write(
+    crate::fs_ops::write(dir.0.join("preferences.json"), b"{broken").unwrap();
+    crate::fs_ops::write(dir.0.join("service-usage.json"), b"original usage evidence").unwrap();
+    crate::fs_ops::write(
         dir.0.join("backup-only-usage.json.migrated.bak"),
         b"backup usage evidence",
     )
     .unwrap();
-    let before = std::fs::read_dir(&dir.0).unwrap().count();
+    let before = crate::fs_ops::read_dir(&dir.0).unwrap().count();
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -455,9 +465,9 @@ fn json_escape_reads_backups_without_writing_or_opening_sqlite() {
         .status()
         .unwrap();
     assert!(status.success());
-    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), before);
+    assert_eq!(crate::fs_ops::read_dir(&dir.0).unwrap().count(), before);
     assert_eq!(
-        std::fs::read(dir.0.join("preferences.json")).unwrap(),
+        crate::fs_ops::read(dir.0.join("preferences.json")).unwrap(),
         b"{broken"
     );
 }
@@ -468,7 +478,7 @@ fn subprocess_dictionary_writer() {
         return;
     };
     let directory = PathBuf::from(directory);
-    std::fs::write(directory.join("child-ready"), []).unwrap();
+    crate::fs_ops::write(directory.join("child-ready"), []).unwrap();
     let started = std::time::Instant::now();
     let store = crate::DictionaryStore::at_data_dir(&directory);
     if std::env::var_os("OPENLESS_TEST_SQLITE_TIMEOUT").is_some() {
@@ -504,7 +514,7 @@ fn busy_timeout_expires_without_quarantining_a_locked_healthy_database() {
     })
     .unwrap();
     assert_eq!(store.list().unwrap()[0].hits, 0);
-    assert!(!std::fs::read_dir(&dir.0).unwrap().any(|entry| entry
+    assert!(!crate::fs_ops::read_dir(&dir.0).unwrap().any(|entry| entry
         .unwrap()
         .file_name()
         .to_string_lossy()
@@ -534,7 +544,7 @@ fn cross_process_read_modify_write_waits_for_immediate_transaction_and_loses_no_
                 .spawn()
                 .unwrap();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while !dir.0.join("child-ready").exists() {
+            while !crate::fs_ops::exists(dir.0.join("child-ready")).unwrap_or(false) {
                 assert!(std::time::Instant::now() < deadline);
                 assert!(child.try_wait().unwrap().is_none());
                 std::thread::sleep(std::time::Duration::from_millis(5));

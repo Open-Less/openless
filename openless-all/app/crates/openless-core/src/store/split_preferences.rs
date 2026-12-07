@@ -28,7 +28,7 @@ pub(super) fn consolidate(
 ) -> Result<(), BackendError> {
     let source_path = directory.join("preferences.json.sqlite3");
     let pending = directory.join(".preferences-consolidation-pending");
-    if !source_path.exists() && !pending.exists() {
+    if !super::path_exists(&source_path)? && !super::path_exists(&pending)? {
         return Ok(());
     }
     if std::env::var_os("OPENLESS_STORE_BACKEND").as_deref() == Some(std::ffi::OsStr::new("json")) {
@@ -41,7 +41,7 @@ pub(super) fn consolidate(
             "finish encrypted restore recovery before consolidating preferences",
         ));
     }
-    let lease = std::fs::OpenOptions::new()
+    let lease = crate::fs_ops::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
@@ -51,17 +51,15 @@ pub(super) fn consolidate(
     lease.try_lock().map_err(|_| {
         persistence_error("close all repositories before consolidating preferences")
     })?;
-    if directory.join(".store-revert-pending.json").exists()
-        || directory
-            .join(format!("{DB_FILE_NAME}.recovery-pending"))
-            .exists()
+    if super::path_exists(directory.join(".store-revert-pending.json"))?
+        || super::path_exists(directory.join(format!("{DB_FILE_NAME}.recovery-pending")))?
     {
         return Err(persistence_error(
             "finish pending store maintenance before consolidating preferences",
         ));
     }
-    if pending.exists() {
-        let token = std::fs::read_to_string(&pending)
+    if super::path_exists(&pending)? {
+        let token = crate::fs_ops::read_to_string(&pending)
             .map_err(|_| persistence_error("read consolidation intent"))?;
         let shared = Connection::open_with_flags(
             directory.join(DB_FILE_NAME),
@@ -155,26 +153,26 @@ fn finish_archival(directory: &Path) -> Result<(), BackendError> {
     for suffix in ["-wal", "-shm", "-journal", ""] {
         let source = directory.join(format!("preferences.json.sqlite3{suffix}"));
         let archive = directory.join(format!("preferences.json.sqlite3.consolidated.bak{suffix}"));
-        if archive.exists() {
-            if source.exists() {
+        if super::path_exists(&archive)? {
+            if super::path_exists(&source)? {
                 return Err(persistence_error(
                     "conflicting standalone preferences archive",
                 ));
             }
             continue;
         }
-        if !source.exists() {
+        if !super::path_exists(&source)? {
             if suffix.is_empty() {
                 return Err(persistence_error("missing standalone preferences evidence"));
             }
             continue;
         }
-        std::fs::rename(source, archive)
+        crate::fs_ops::rename(source, archive)
             .map_err(|_| persistence_error("archive standalone preferences"))?;
     }
     crate::fs_ops::sync_directory(directory)
         .map_err(|_| persistence_error("flush consolidated preferences"))?;
-    std::fs::remove_file(directory.join(".preferences-consolidation-pending"))
+    crate::fs_ops::remove_file(directory.join(".preferences-consolidation-pending"))
         .map_err(|_| persistence_error("complete preferences consolidation"))?;
     crate::fs_ops::sync_directory(directory)
         .map_err(|_| persistence_error("flush consolidation completion"))?;

@@ -1,5 +1,4 @@
-//! Shipped application recognition rules.
-
+//! Trusted application scene facts. Native recognition is supplied by the Host.
 use crate::app_style_routing::InputApp;
 use serde::Serialize;
 
@@ -13,7 +12,6 @@ pub enum ApplicationCategory {
     Email,
     Writing,
 }
-
 impl ApplicationCategory {
     pub fn label(self) -> &'static str {
         match self {
@@ -26,14 +24,12 @@ impl ApplicationCategory {
         }
     }
 }
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OutputPolicy {
     SelectedStyle,
     CodingAgentInstruction,
 }
-
 impl OutputPolicy {
     pub fn guidance(self) -> Option<&'static str> {
         match self {
@@ -46,7 +42,6 @@ impl OutputPolicy {
         }
     }
 }
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BrowserFamily {
@@ -57,6 +52,7 @@ pub enum BrowserFamily {
     ChatGptEmbedded,
 }
 
+/// Legacy public descriptor; native identifier fields are interpreted only by Host policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ApplicationRule {
     pub id: &'static str,
@@ -70,8 +66,6 @@ pub struct ApplicationRule {
     pub aliases: &'static [&'static str],
     pub matching_words: &'static [&'static str],
 }
-
-/// Trusted catalog facts only. No process path, page label, title or URL.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplicationScene {
@@ -80,7 +74,6 @@ pub struct ApplicationScene {
     pub purpose: &'static str,
     pub output_policy: OutputPolicy,
 }
-
 impl ApplicationRule {
     pub fn scene(&self) -> ApplicationScene {
         ApplicationScene {
@@ -92,205 +85,44 @@ impl ApplicationRule {
     }
 }
 
-macro_rules! rule {
-    ($id:literal, $name:literal, $category:ident, $purpose:literal,
-     $policy:ident, $browser:expr, [$($bundle:literal),*], [$($exe:literal),*],
-     [$($alias:literal),*], [$($word:literal),*]) => {
-        ApplicationRule {
-            id: $id, name: $name, category: ApplicationCategory::$category,
-            purpose: $purpose, output_policy: OutputPolicy::$policy,
-            browser: $browser, macos_bundle_ids: &[$($bundle),*],
-            windows_executable_stems: &[$($exe),*], aliases: &[$($alias),*],
-            matching_words: &[$($word),*],
-        }
-    };
-}
-
-/// Exact OS identity rules for recognized applications.
-pub const APPLICATION_RULES: &[ApplicationRule] = &[
-    rule!(
-        "cursor",
-        "Cursor",
-        CodingAgent,
-        "编辑代码并向编程 Agent 描述开发任务",
-        CodingAgentInstruction,
-        None,
-        ["com.todesktop.230313mzl4w4u92"],
-        ["cursor"],
-        ["Cursor Editor"],
-        ["代码", "Agent", "编程"]
-    ),
-    rule!(
-        "orca",
-        "Orca",
-        CodingAgent,
-        "向编程 Agent 描述、协作和验收开发任务",
-        CodingAgentInstruction,
-        None,
-        ["com.stablyai.orca"],
-        ["orca"],
-        ["Orca IDE"],
-        ["代码", "Agent", "工作区"]
-    ),
-    rule!(
-        "vscode",
-        "Visual Studio Code",
-        CodeEditor,
-        "编辑代码和技术文本",
-        SelectedStyle,
-        None,
-        ["com.microsoft.VSCode"],
-        ["code"],
-        ["VS Code", "VSCode"],
-        ["代码", "编辑器"]
-    ),
-    rule!(
-        "safari",
-        "Safari",
-        Browser,
-        "在浏览器网页或浏览器控件内输入",
-        SelectedStyle,
-        Some(BrowserFamily::Safari),
-        ["com.apple.Safari"],
-        [],
-        [],
-        ["网页", "浏览器"]
-    ),
-    rule!(
-        "chrome",
-        "Google Chrome",
-        Browser,
-        "在浏览器网页或浏览器控件内输入",
-        SelectedStyle,
-        Some(BrowserFamily::Chromium),
-        [
-            "com.google.Chrome",
-            "com.google.Chrome.canary",
-            "org.chromium.Chromium"
-        ],
-        ["chrome", "chromium"],
-        ["Chrome", "Chromium"],
-        ["网页", "浏览器"]
-    ),
-    rule!(
-        "edge",
-        "Microsoft Edge",
-        Browser,
-        "在浏览器网页或浏览器控件内输入",
-        SelectedStyle,
-        Some(BrowserFamily::Chromium),
-        ["com.microsoft.edgemac"],
-        ["msedge"],
-        ["Edge"],
-        ["网页", "浏览器"]
-    ),
-    rule!(
-        "ego-lite",
-        "ego lite",
-        Browser,
-        "在浏览器网页或浏览器控件内输入",
-        SelectedStyle,
-        Some(BrowserFamily::Ego),
-        ["com.citrolabs.ego.lite"],
-        [],
-        ["ego", "ego-lite"],
-        ["网页", "浏览器"]
-    ),
-    rule!(
-        "dia",
-        "Dia",
-        Browser,
-        "在浏览器网页或浏览器控件内输入",
-        SelectedStyle,
-        Some(BrowserFamily::Dia),
-        ["company.thebrowser.dia"],
-        [],
-        ["Dia Browser"],
-        ["网页", "浏览器"]
-    ),
-    rule!(
-        "chatgpt",
-        "ChatGPT",
-        Chat,
-        "对话；仅在公开控件结构证实后提供内嵌网页场景",
-        SelectedStyle,
-        Some(BrowserFamily::ChatGptEmbedded),
-        ["com.openai.chat"],
-        [],
-        ["Chat GPT"],
-        ["对话"]
-    ),
-    rule!(
-        "wechat",
-        "WeChat",
-        Chat,
-        "聊天和消息输入",
-        SelectedStyle,
-        None,
-        ["com.tencent.xinWeChat"],
-        ["wechat", "weixin"],
-        ["微信", "Weixin"],
-        ["消息"]
-    ),
-    rule!(
-        "mail",
-        "Mail",
-        Email,
-        "撰写邮件",
-        SelectedStyle,
-        None,
-        ["com.apple.mail"],
-        [],
-        ["Apple Mail", "邮件"],
-        ["邮件"]
-    ),
-    rule!(
-        "notes",
-        "Notes",
-        Writing,
-        "记录笔记和撰写文本",
-        SelectedStyle,
-        None,
-        ["com.apple.Notes"],
-        [],
-        ["Apple Notes", "备忘录"],
-        ["笔记"]
-    ),
-];
-
-/// Match an application by exact bundle or executable identity.
-pub fn recognize(app: &InputApp) -> Option<&'static ApplicationRule> {
-    if let Some(bundle) = app.macos_bundle_id() {
-        return APPLICATION_RULES.iter().find(|rule| {
-            rule.macos_bundle_ids
-                .iter()
-                .any(|known| known.eq_ignore_ascii_case(bundle))
-        });
+/// Compatibility view over the Host's shipped discovery descriptors.
+pub struct ApplicationRules;
+impl std::ops::Deref for ApplicationRules {
+    type Target = [ApplicationRule];
+    fn deref(&self) -> &Self::Target {
+        crate::platform_policy::policy().application_rules()
     }
-    let _path_key = app.id.strip_prefix("windows:")?;
-    let stem = &app.name;
-    APPLICATION_RULES.iter().find(|rule| {
-        rule.windows_executable_stems
-            .iter()
-            .any(|known| known.eq_ignore_ascii_case(stem))
-    })
 }
+impl IntoIterator for ApplicationRules {
+    type Item = &'static ApplicationRule;
+    type IntoIter = std::slice::Iter<'static, ApplicationRule>;
+    fn into_iter(self) -> Self::IntoIter {
+        crate::platform_policy::policy().application_rules().iter()
+    }
+}
+pub const APPLICATION_RULES: ApplicationRules = ApplicationRules;
 
-/// Catalog/discovery lookup only; deliberately separate from OS recognition.
+/// Compatibility entry point; the Host interprets native identity formats.
+pub fn recognize(app: &InputApp) -> Option<&'static ApplicationRule> {
+    crate::platform_policy::policy().recognize(app)
+}
+/// Catalog/discovery lookup only; never grants native recognition.
 pub fn named_rule(name_or_alias: &str) -> Option<&'static ApplicationRule> {
-    APPLICATION_RULES.iter().find(|rule| {
-        rule.name.eq_ignore_ascii_case(name_or_alias.trim())
-            || rule
-                .aliases
-                .iter()
-                .any(|alias| alias.eq_ignore_ascii_case(name_or_alias.trim()))
-    })
+    crate::platform_policy::policy()
+        .application_rules()
+        .iter()
+        .find(|rule| {
+            rule.name.eq_ignore_ascii_case(name_or_alias.trim())
+                || rule
+                    .aliases
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(name_or_alias.trim()))
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn agents_use_exact_identity_even_when_the_display_name_changes() {
         for bundle in ["com.todesktop.230313mzl4w4u92", "com.stablyai.orca"] {
@@ -304,7 +136,6 @@ mod tests {
                 .contains("不虚构需求"));
         }
     }
-
     #[test]
     fn names_matching_words_and_pending_aliases_never_grant_recognition() {
         for name in [
@@ -323,7 +154,6 @@ mod tests {
         assert!(named_rule("Ida").is_none());
         assert!(named_rule("ChatGPT Atlas").is_none());
     }
-
     #[test]
     fn windows_identity_comes_from_the_process_stem_and_other_platforms_stay_ordinary() {
         assert_eq!(

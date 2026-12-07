@@ -616,7 +616,7 @@ mod tests {
     fn temp_group_dir() -> PathBuf {
         let path =
             std::env::temp_dir().join(format!("openless-vocab-groups-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&path).unwrap();
+        crate::fs_ops::create_dir(&path).unwrap();
         path
     }
 
@@ -624,7 +624,7 @@ mod tests {
     fn vocabulary_groups_keep_legacy_data_and_detect_conflicting_edits() {
         let dir = temp_group_dir();
         let data_dir = dir.as_path();
-        std::fs::write(
+        crate::fs_ops::write(
             data_dir.join("vocab-presets.json"),
             r#"{"custom":[{"id":"user-1","name":"教育","phrases":["张宇晨","OpenLess"]}]}"#,
         )
@@ -696,7 +696,7 @@ mod tests {
         save_vocab_presets(data_dir, &VocabPresetStore::default()).unwrap();
         assert_eq!(reopened.effective_phrases().unwrap(), vec!["张雨辰"]);
         assert!(append_vocab_group_phrases(data_dir, &empty.id, vec!["新词".into()]).is_err());
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -722,7 +722,7 @@ mod tests {
         assert_eq!(preserved.phrase, previous.phrase);
         assert_eq!(preserved.note, previous.note);
         assert!(!preserved.enabled);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     fn temp_store() -> (DictionaryStore, PathBuf) {
@@ -753,7 +753,7 @@ mod tests {
             .map(|entry| entry.phrase)
             .collect::<Vec<_>>();
         assert_eq!(phrases, vec!["手动二", "手动一", "学来的"]);
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]
@@ -780,7 +780,7 @@ mod tests {
                 .hits,
             0
         );
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]
@@ -800,7 +800,7 @@ mod tests {
         };
         save_vocab_presets(&dir, &store).unwrap();
         assert_eq!(list_vocab_presets(&dir).unwrap(), store);
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = crate::fs_ops::remove_dir_all(dir);
     }
 
     #[test]

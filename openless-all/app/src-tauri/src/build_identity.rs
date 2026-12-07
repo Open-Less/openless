@@ -1,4 +1,7 @@
 //! Installation namespaces are fixed in the binary, independent of launch environment.
+#[path = "../../hosts/profiles/mod.rs"]
+mod host_profiles;
+use host_profiles::HostProfileFactories as _;
 pub(crate) const DIRECTORY: &str = "OpenLess";
 pub(crate) const BUNDLE_ID: &str = "com.openless.app";
 pub(crate) const SIWC_SERVICE: &str = "com.openless.app.siwc";

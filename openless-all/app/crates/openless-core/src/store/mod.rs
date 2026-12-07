@@ -52,6 +52,11 @@ pub use recovery::{
 };
 pub use split_preferences::{resolve_split_preferences, SplitPreferencesChoice};
 
+/// An inaccessible file is not an absent migration or recovery marker.
+fn path_exists(path: impl AsRef<Path>) -> Result<bool, BackendError> {
+    crate::fs_ops::exists(path).map_err(|_| persistence_error("inspect store path"))
+}
+
 /// Database file name inside a data directory.
 pub const DB_FILE_NAME: &str = "openless.sqlite3";
 /// Cross-process migration guard, mirroring the existing `.startup.lock` pattern.
@@ -141,7 +146,7 @@ pub(crate) struct Db {
     path: PathBuf,
     conn: Mutex<Connection>,
     // A rollback must not unlink a database still used by another process.
-    _lease: Option<std::fs::File>,
+    _lease: Option<crate::fs_ops::File>,
 }
 
 impl Db {
@@ -198,7 +203,7 @@ impl Db {
     ) -> Result<Self, BackendError> {
         let directory = path.parent().map(Path::to_path_buf).unwrap_or_default();
         if !directory.as_os_str().is_empty() {
-            std::fs::create_dir_all(&directory)
+            crate::fs_ops::create_dir_all(&directory)
                 .map_err(|_| persistence_error("create store directory"))?;
             // Arbitrary-path stores may live in a shared parent (e.g. /tmp).
             // Only the explicitly owned data directory may be chmod'ed.
@@ -213,7 +218,7 @@ impl Db {
         let lease = if path.as_os_str().is_empty() || !acquire_lease {
             None
         } else {
-            let file = std::fs::OpenOptions::new()
+            let file = crate::fs_ops::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
@@ -222,7 +227,7 @@ impl Db {
                 .map_err(|_| persistence_error("open store lifecycle lock"))?;
             file.try_lock_shared()
                 .map_err(|_| persistence_error("store maintenance in progress"))?;
-            if directory.join(".store-revert-pending.json").exists() {
+            if path_exists(directory.join(".store-revert-pending.json"))? {
                 return Err(persistence_error(
                     "store revert pending; resume revert_data_dir",
                 ));
@@ -504,7 +509,7 @@ impl DocHandle {
         {
             // Escape mode does not open SQLite, migrate, rename, or create any
             // filesystem state. Original JSON or its evidence is strictly read-only.
-            let source = if path.exists() {
+            let source = if crate::fs_ops::exists(&path).unwrap_or(false) {
                 path.clone()
             } else {
                 path.with_file_name(format!(
@@ -560,16 +565,6 @@ impl DocHandle {
                 | legacy::Outcome::AlreadyMigrated
                 | legacy::Outcome::Absent,
             ) => {}
-            Ok(legacy::Outcome::Deferred) => {
-                log::info!(
-                    "[store] {} stays on the filesystem until the pending restore completes",
-                    handle.path.display()
-                );
-                handle.backing = Backing::LegacyFile {
-                    code: BackendErrorCode::Persistence,
-                    message: "store recovery pending".into(),
-                };
-            }
             Ok(legacy::Outcome::Unsupported(error)) => {
                 log::warn!(
                     "[store] keeping legacy {} on the filesystem: {}",
@@ -692,17 +687,22 @@ impl DocHandle {
             return Err(persistence_error("fixture pre-write failure"));
         }
         let result = self.db.write(|tx| {
+            let before = tx.total_changes();
             let result = operation(tx)?;
-            store_meta_set(
-                tx,
-                &format!("modified_at:{}", self.name),
-                &now_ms().to_string(),
-            )?;
-            Ok(result)
+            let changed = tx.total_changes() != before;
+            if changed {
+                store_meta_set(
+                    tx,
+                    &format!("modified_at:{}", self.name),
+                    &now_ms().to_string(),
+                )?;
+            }
+            Ok((result, changed))
         });
-        if result.is_ok() {
+        if matches!(&result, Ok((_, true))) && !recording_automatic() {
             crate::cloud_sync_e2ee_store::gate::note_successful_write(self.path());
         }
+        let result = result.map(|(value, _)| value);
         if take_test_fault(&self.path, true) {
             return Err(BackendError::new(
                 BackendErrorCode::OutcomeUnknown,
@@ -768,7 +768,7 @@ impl DocHandle {
     /// Raw document payload text, if the document exists.
     pub(crate) fn document(&self) -> Result<Option<String>, BackendError> {
         if self.is_legacy_fallback() {
-            return match std::fs::read(self.source_path()) {
+            return match crate::fs_ops::read(self.source_path()) {
                 Ok(bytes) => Ok(Some(
                     String::from_utf8(bytes)
                         .map_err(|_| persistence_error("decode store document"))?,
@@ -1136,7 +1136,7 @@ pub fn debug_document_bytes(data_dir: &Path, name: &str) -> Option<Vec<u8>> {
             .map_err(|_| persistence_error("read store document"))?;
         Ok(payload
             .map(String::into_bytes)
-            .or_else(|| std::fs::read(data_dir.join(name)).ok()))
+            .or_else(|| crate::fs_ops::read(data_dir.join(name)).ok()))
     })
     .ok()
     .flatten()
@@ -1158,7 +1158,7 @@ pub fn revert_data_dir(data_dir: &Path, force: bool) -> Result<Vec<PathBuf>, Bac
         return Err(persistence_error("JSON escape backend is read-only"));
     }
     // Every live Db owns a shared lease, including those in other processes.
-    let lease = std::fs::OpenOptions::new()
+    let lease = crate::fs_ops::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
@@ -1169,19 +1169,31 @@ pub fn revert_data_dir(data_dir: &Path, force: bool) -> Result<Vec<PathBuf>, Bac
         .try_lock()
         .map_err(|_| persistence_error("close all stores before reverting"))?;
     let db_path = data_dir.join(DB_FILE_NAME);
+    for marker in [
+        format!("{DB_FILE_NAME}.recovery-pending"),
+        ".preferences-consolidation-pending".into(),
+    ] {
+        if crate::fs_ops::exists(data_dir.join(marker))
+            .map_err(|_| persistence_error("inspect pending maintenance"))?
+        {
+            return Err(persistence_error(
+                "finish pending store maintenance before reverting",
+            ));
+        }
+    }
     let marker = data_dir.join(".store-revert-pending.json");
     #[derive(serde::Serialize, serde::Deserialize)]
     struct RevertPlan {
         names: Vec<String>,
         archive: String,
     }
-    let plan: RevertPlan = if marker.exists() {
+    let plan: RevertPlan = if path_exists(&marker)? {
         serde_json::from_slice(
-            &std::fs::read(&marker).map_err(|_| persistence_error("read pending revert"))?,
+            &crate::fs_ops::read(&marker).map_err(|_| persistence_error("read pending revert"))?,
         )
         .map_err(|_| persistence_error("decode pending revert"))?
     } else {
-        if !db_path.exists() {
+        if !path_exists(&db_path)? {
             return Err(persistence_error("no store database to revert"));
         }
         let conn = Connection::open(&db_path)
@@ -1208,8 +1220,8 @@ pub fn revert_data_dir(data_dir: &Path, force: bool) -> Result<Vec<PathBuf>, Bac
         }
         for name in &names {
             if Path::new(name).components().count() != 1
-                || !data_dir.join(format!("{name}.migrated.bak")).is_file()
-                || data_dir.join(name).exists()
+                || !crate::fs_ops::is_file(data_dir.join(format!("{name}.migrated.bak")))
+                || path_exists(data_dir.join(name))?
             {
                 return Err(persistence_error(
                     "missing backup or conflicting legacy file",
@@ -1238,7 +1250,8 @@ pub fn revert_data_dir(data_dir: &Path, force: bool) -> Result<Vec<PathBuf>, Bac
     };
     // Marker is durable before publishing any legacy files. Normal startup
     // refuses it; re-running this function completes the same plan.
-    if Path::new(&plan.archive).components().count() != 1 || !data_dir.join(&plan.archive).is_file()
+    if Path::new(&plan.archive).components().count() != 1
+        || !crate::fs_ops::is_file(data_dir.join(&plan.archive))
     {
         return Err(persistence_error("invalid revert archive"));
     }
@@ -1247,11 +1260,11 @@ pub fn revert_data_dir(data_dir: &Path, force: bool) -> Result<Vec<PathBuf>, Bac
         if Path::new(name).components().count() != 1 {
             return Err(persistence_error("invalid revert document"));
         }
-        let bytes = std::fs::read(data_dir.join(format!("{name}.migrated.bak")))
+        let bytes = crate::fs_ops::read(data_dir.join(format!("{name}.migrated.bak")))
             .map_err(|_| persistence_error("read legacy backup"))?;
         let target = data_dir.join(name);
-        if target.exists() {
-            if std::fs::read(&target).ok().as_deref() != Some(bytes.as_slice()) {
+        if path_exists(&target)? {
+            if crate::fs_ops::read(&target).ok().as_deref() != Some(bytes.as_slice()) {
                 return Err(persistence_error("conflicting legacy file during revert"));
             }
         } else {
@@ -1262,7 +1275,7 @@ pub fn revert_data_dir(data_dir: &Path, force: bool) -> Result<Vec<PathBuf>, Bac
                 .and_then(|_| file.sync_all())
                 .map_err(|_| persistence_error("flush legacy backup"))?;
             drop(file);
-            std::fs::rename(&temporary, &target)
+            crate::fs_ops::rename(&temporary, &target)
                 .map_err(|_| persistence_error("publish legacy backup"))?;
         }
         restored.push(target);
@@ -1270,8 +1283,8 @@ pub fn revert_data_dir(data_dir: &Path, force: bool) -> Result<Vec<PathBuf>, Bac
     crate::fs_ops::sync_directory(data_dir)
         .map_err(|_| persistence_error("flush restored files"))?;
     // Retain the original database as well as the independent VACUUM snapshot.
-    if db_path.exists() {
-        std::fs::rename(
+    if path_exists(&db_path)? {
+        crate::fs_ops::rename(
             &db_path,
             data_dir.join(format!("{}.original", plan.archive)),
         )
@@ -1279,14 +1292,14 @@ pub fn revert_data_dir(data_dir: &Path, force: bool) -> Result<Vec<PathBuf>, Bac
     }
     for suffix in ["-wal", "-shm"] {
         let path = data_dir.join(format!("{DB_FILE_NAME}{suffix}"));
-        if path.exists() {
-            std::fs::rename(&path, data_dir.join(format!("{}{suffix}", plan.archive)))
+        if path_exists(&path)? {
+            crate::fs_ops::rename(&path, data_dir.join(format!("{}{suffix}", plan.archive)))
                 .map_err(|_| persistence_error("archive reverted database sidecar"))?;
         }
     }
     crate::fs_ops::sync_directory(data_dir)
         .map_err(|_| persistence_error("flush reverted database archive"))?;
-    std::fs::remove_file(&marker).map_err(|_| persistence_error("finish store revert"))?;
+    crate::fs_ops::remove_file(&marker).map_err(|_| persistence_error("finish store revert"))?;
     crate::fs_ops::sync_directory(data_dir)
         .map_err(|_| persistence_error("flush completed revert"))?;
     Ok(restored)

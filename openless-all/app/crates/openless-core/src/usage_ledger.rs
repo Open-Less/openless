@@ -360,7 +360,7 @@ impl UsageLedger {
             return Err(persistence_error("JSON escape backend is read-only"));
         }
         if doc.is_legacy_fallback() {
-            std::fs::write(doc.path(), EMPTY_DOCUMENT)
+            crate::fs_ops::write(doc.path(), EMPTY_DOCUMENT)
                 .map_err(|_| persistence_error("reset service usage"))?;
         } else {
             doc.store(|tx| crate::store::usage_rows::clear(tx))?;
@@ -511,7 +511,7 @@ mod tests {
         } else {
             directory.join(format!("{name}.migrated.bak"))
         };
-        let bytes = std::fs::read(&source).unwrap();
+        let bytes = crate::fs_ops::read(&source).unwrap();
         let expected: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let expected: Vec<UsageRecord> =
             serde_json::from_value(expected["records"].clone()).unwrap();
@@ -529,7 +529,7 @@ mod tests {
         assert!(UsageLedger::reset(path.clone()).is_err());
         assert!(ledger.clear().is_err());
         assert_eq!(open().unwrap().list().unwrap(), expected);
-        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        assert_eq!(crate::fs_ops::read(&source).unwrap(), bytes);
     }
 
     #[test]
@@ -539,7 +539,7 @@ mod tests {
                 for empty in [false, true] {
                     let directory = std::env::temp_dir()
                         .join(format!("usage-readonly-object-{}", Uuid::new_v4()));
-                    std::fs::create_dir_all(&directory).unwrap();
+                    crate::fs_ops::create_dir_all(&directory).unwrap();
                     let name = if file_scoped {
                         "usage-alias.json"
                     } else {
@@ -554,7 +554,7 @@ mod tests {
                     let bytes =
                         serde_json::to_vec(&serde_json::json!({"version":1,"records":records}))
                             .unwrap();
-                    std::fs::write(&source, &bytes).unwrap();
+                    crate::fs_ops::write(&source, &bytes).unwrap();
                     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
                     child
                         .args([
@@ -571,8 +571,8 @@ mod tests {
                         child.status().unwrap().success(),
                         "file_scoped={file_scoped} backup={backup} empty={empty}"
                     );
-                    assert_eq!(std::fs::read(&source).unwrap(), bytes);
-                    let files: Vec<_> = std::fs::read_dir(&directory)
+                    assert_eq!(crate::fs_ops::read(&source).unwrap(), bytes);
+                    let files: Vec<_> = crate::fs_ops::read_dir(&directory)
                         .unwrap()
                         .map(|entry| entry.unwrap().path())
                         .collect();
@@ -581,7 +581,7 @@ mod tests {
                         vec![source],
                         "read-only usage must not create SQLite, live JSON, or lock files"
                     );
-                    std::fs::remove_dir_all(directory).unwrap();
+                    crate::fs_ops::remove_dir_all(directory).unwrap();
                 }
             }
         }
@@ -608,7 +608,7 @@ mod tests {
             UsageLedger::open(path).unwrap().list().unwrap(),
             vec![event]
         );
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -656,7 +656,7 @@ mod tests {
         assert!(!merge(&a, &b));
         assert_eq!((total(&a), total(&b)), (23, 23));
         assert_eq!(snapshot(&a), snapshot(&b));
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -678,7 +678,7 @@ mod tests {
             .is_err());
         assert_eq!(ledger.list().unwrap(), vec![original]);
         assert_eq!(snapshot(&ledger), before);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -724,13 +724,13 @@ mod tests {
         };
         assert!(!a.append(a.generation(), evicted).unwrap());
         assert_eq!(a.list().unwrap(), saved);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn clear_invalidates_old_writers_and_unknown_files_are_preserved() {
         let dir = std::env::temp_dir().join(format!("openless-usage-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        crate::fs_ops::create_dir_all(&dir).unwrap();
         let path = dir.join("usage.json");
         let ledger = UsageLedger::open(path.clone()).unwrap();
         let generation = ledger.generation();
@@ -739,24 +739,24 @@ mod tests {
         assert!(!ledger.append(generation, record()).unwrap());
         assert!(ledger.list().unwrap().is_empty());
         drop(ledger);
-        std::fs::remove_dir_all(&dir).unwrap();
+        crate::fs_ops::remove_dir_all(&dir).unwrap();
 
         // A document written by a newer schema is never migrated silently.
         let dir = std::env::temp_dir().join(format!("openless-usage-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        crate::fs_ops::create_dir_all(&dir).unwrap();
         let path = dir.join("usage.json");
         let unknown = br#"{"version":2,"records":[],"newField":true}"#;
-        std::fs::write(&path, unknown).unwrap();
+        crate::fs_ops::write(&path, unknown).unwrap();
         assert!(UsageLedger::open(path.clone()).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), unknown);
+        assert_eq!(crate::fs_ops::read(&path).unwrap(), unknown);
         assert!(UsageLedger::reset(path).unwrap().list().unwrap().is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn older_records_without_optional_fields_remain_readable() {
         let dir = std::env::temp_dir().join(format!("openless-usage-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        crate::fs_ops::create_dir_all(&dir).unwrap();
         let path = dir.join("usage.json");
         let mut value = serde_json::to_value(record()).unwrap();
         value.as_object_mut().unwrap().remove("channel");
@@ -768,7 +768,7 @@ mod tests {
             .unwrap()
             .remove("cacheWriteInputTokens");
         value.as_object_mut().unwrap().remove("reasoningTokens");
-        std::fs::write(
+        crate::fs_ops::write(
             &path,
             serde_json::to_vec(&serde_json::json!({"version":1,"records":[value]})).unwrap(),
         )
@@ -780,7 +780,7 @@ mod tests {
         assert_eq!(saved[0].input_accounting, None);
         assert_eq!(saved[0].cache_write_input_tokens, None);
         assert_eq!(saved[0].reasoning_tokens, None);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -812,7 +812,7 @@ mod tests {
         assert_eq!(recorder.snapshot().unwrap().1, 1);
         assert_eq!(changes.try_recv().unwrap(), 0);
         drop(recorder);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
