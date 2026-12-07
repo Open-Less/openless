@@ -69,7 +69,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, p
                             }
                         }
                         hints = codes
-                        job.future.complete(valid)
+                        job.future.complete(ImeContactNames.complete(job.raw,valid,ImeContactNames.names(app)))
                     } catch (_: Exception) { if (session.isNotEmpty()) runCatching { OpenLessRime.request("destroy",session) }; session = ""; job.future.complete(emptyList()) }
                 }
             } finally {

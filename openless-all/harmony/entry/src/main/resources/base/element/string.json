@@ -1,6 +1,10 @@
 {
   "string": [
     {
+      "name": "ime_contacts_reason",
+      "value": "仅在您确认后导入联系人姓名到可整组删除的本机输入法词库，不上传云 ASR"
+    },
+    {
       "name": "clipboard_reason",
       "value": "用于输入法读取复制的文字并保存本地剪贴板历史，便于连续粘贴"
     },

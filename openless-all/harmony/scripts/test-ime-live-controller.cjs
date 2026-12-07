@@ -20,15 +20,17 @@ class Editor{
   return {outcome:this.unknown?'outcome_unknown':'applied',snapshot:await this.capture(),replaced};}
  async backspace(){this.deletes++;}
 }
-function harness(english=false,editor=new Editor(),pro={},cloud=undefined,ai=undefined,history=()=>[]){ const decoded=[]; const frames=[];const awaiting=[];const studios=[];const studioAwaiting=[];
- const model=new ImeLiveController(native,editor,async raw=>{decoded.push(raw);return !english&&['nihao',"ni'hao"].includes(raw)?['你好']:raw==='zong'?['总']:raw==='zhong'?['中']:raw==='hanyu'?['汉语']:raw==='ning'?['宁']:raw==='wqiy'?['你']:!english&&raw==='hello'?['喝咯']:raw==='page'?Array.from({length:12},(_,i)=>`候选${i+1}`):[];},(raw,rows,hint)=>{
+function harness(english=false,editor=new Editor(),pro={},cloud=undefined,ai=undefined,history=()=>[],personalization=true){ const decoded=[]; const frames=[];const awaiting=[];const studios=[];const studioAwaiting=[];
+ const model=new ImeLiveController(native,editor,async raw=>{decoded.push(raw);return !english&&['nihao',"ni'hao"].includes(raw)?['你好']:raw==='zong'?['总']:raw==='zhong'?['中']:raw==='hanyu'?['汉语']:raw==='ning'?['宁']:raw==='wqiy'?['你']:raw==='zhang'?['张','张三']:!english&&raw==='hello'?['喝咯']:raw==='page'?Array.from({length:12},(_,i)=>`候选${i+1}`):[];},(raw,rows,hint)=>{
   const frame={raw,rows,hint};if(process.env.IME_LIVE_TRACE)console.error('FIXTURE_RENDER',frame);frames.push(frame);for(let i=awaiting.length-1;i>=0;i--)if(awaiting[i].predicate(frame)){const [entry]=awaiting.splice(i,1);clearTimeout(entry.timer);entry.resolve(frame);}
- },()=>{},true,false,english,pro,state=>{studios.push(state);for(let i=studioAwaiting.length-1;i>=0;i--)if(studioAwaiting[i].predicate(state)){const [e]=studioAwaiting.splice(i,1);clearTimeout(e.timer);e.resolve(state);}},cloud,async before=>before==='你好'?['世界']:before==='hello '?['world']:[],ai,history);
+ },()=>{},personalization,false,english,pro,state=>{studios.push(state);for(let i=studioAwaiting.length-1;i>=0;i--)if(studioAwaiting[i].predicate(state)){const [e]=studioAwaiting.splice(i,1);clearTimeout(e.timer);e.resolve(state);}},cloud,async before=>before==='你好'?['世界']:before==='hello '?['world']:[],ai,history);
  const wait=predicate=>{const old=frames.find(predicate);if(old)return Promise.resolve(old);return new Promise((resolve,reject)=>{const entry={predicate,resolve,timer:setTimeout(()=>reject(Error('render timeout')),10000)};awaiting.push(entry);});};
  const waitStudio=predicate=>{const old=studios.find(predicate);if(old)return Promise.resolve(old);return new Promise((resolve,reject)=>{const e={predicate,resolve,timer:setTimeout(()=>reject(Error('studio timeout')),10000)};studioAwaiting.push(e);});};
  model.start('{"dataset":"101","replica":"auto"}');return {editor,model,wait,frames,decoded,studios,waitStudio};
 }
 (async()=>{
+ let local=harness(false,new Editor(),{},undefined,undefined,()=>[],false);await local.wait(f=>f.raw==='');local.model.input('zhang');let named=await local.wait(f=>f.rows.some(r=>r.text==='张三'));assert.equal(local.editor.writes,0);local.frames.length=0;local.model.choose(named.rows.find(r=>r.text==='张三'));await local.wait(()=>local.editor.writes===1);assert.equal(local.editor.text,'张三');local.frames.length=0;local.model.backspace();await local.wait(f=>f.raw==='zhang'&&local.editor.writes===2&&local.editor.text==='');await local.model.closeAndWait();
+ console.log('Phase twenty D local contact name: zero-write preview, explicit candidate transaction/ack and Undo with learning disabled C ABI PASS');
  let h=harness();await h.wait(f=>f.raw==='');
  for(const c of 'nihao')h.model.input(c);
  let rows=await h.wait(f=>f.raw==='nihao'&&f.rows.some(r=>r.text==='你好'));

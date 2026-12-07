@@ -1,6 +1,7 @@
 {
   "src": [
     "pages/Index",
-    "pages/InputMethodPanel"
+    "pages/InputMethodPanel",
+    "pages/ImeSystemDataPage"
   ]
 }

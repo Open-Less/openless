@@ -13,6 +13,25 @@ import java.util.concurrent.TimeUnit
  * Uses the REAL Rust registry/controller/mailbox, not a fake JSON server. Editor is deterministic.
  */
 class ImeLiveSessionTest {
+    @Test fun twentyDLocalContactCandidatePreviewCommitAckAndUndoWithoutLearning(){
+        val h=Harness(personalization=false)
+        try{
+            h.model.input("zhang");val row=h.await{it.second.any{r->r.text=="张三"}}.second.first{it.text=="张三"}
+            assertEquals(0,h.editor.writes);h.model.choose(row);h.await{h.editor.writes==1};assertEquals("张三",h.editor.text)
+            h.views.clear();h.model.backspace();h.await{it.first=="zhang"&&h.editor.writes==2&&h.editor.text.isEmpty()}
+        }finally{h.model.close()}
+    }
+    @Test fun twentyDSystemConsentCodeUsesExistingSingleUseSuggestionGrantAndStaleDraftRejects(){
+        val h=Harness();try{
+            h.model.offerSuggestions("验证码 123456");val row=h.await{it.second.any{r->r.id.startsWith("suggestion:")}}.second.first{it.id.startsWith("suggestion:")}
+            assertEquals(0,h.editor.writes);h.model.chooseSuggestion(row);h.await{h.editor.writes==1};assertEquals("123456",h.editor.text)
+            h.model.chooseSuggestion(row);h.model.input("x");h.await{it.first=="x"};assertEquals(1,h.editor.writes)
+        }finally{h.model.close()}
+        val stale=Harness();try{
+            stale.model.offerSuggestions("验证码 654321");val row=stale.await{it.second.any{r->r.id.startsWith("suggestion:")}}.second.first{it.id.startsWith("suggestion:")}
+            stale.model.input("x");stale.await{it.first=="x"};stale.model.chooseSuggestion(row);stale.model.input("y");stale.await{it.first=="xy"};assertEquals(0,stale.editor.writes)
+        }finally{stale.model.close()}
+    }
     @Test fun twentyWubiBothSchemesPreviewCommitAckUndoAndUnknown() {
         for (scheme in listOf("wubi86", "wubi98")) {
             val h=Harness(pro="{\"scheme\":\"$scheme\",\"fuzzy\":1023,\"t9\":true}")
@@ -274,7 +293,7 @@ class ImeLiveSessionTest {
         }
         override fun legacyBackspace():CompletableFuture<Unit>{deletes++;return CompletableFuture.completedFuture(Unit)}
     }
-    private class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}",cloud:((String,String)->String)?=null, calibration:Boolean=false,ai:((String,String)->String)?=null,history:()->org.json.JSONArray={org.json.JSONArray()}) {
+    private class Harness(val editor:FakeEditor=FakeEditor(), english:Boolean=false, pro:String="{}",cloud:((String,String)->String)?=null, calibration:Boolean=false,ai:((String,String)->String)?=null,history:()->org.json.JSONArray={org.json.JSONArray()},personalization:Boolean=true) {
         val studioViews=LinkedBlockingQueue<ImeStudioState>()
         fun awaitStudio(predicate:(ImeStudioState)->Boolean):ImeStudioState{val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);while(System.nanoTime()<until){val state=studioViews.poll(100,TimeUnit.MILLISECONDS)?:continue;if(predicate(state))return state};error("studio timeout")}
         val views=LinkedBlockingQueue<Pair<String,List<ImeLiveRow>>>()
@@ -293,8 +312,8 @@ class ImeLiveSessionTest {
         },editor,object:ImeLiveDecoder{
             // Deterministic native predictor fixture, NOT a production dictionary.
             override fun predict(before:String)=CompletableFuture.completedFuture(when(before){"你好"->listOf("世界");"hello "->listOf("world");else->emptyList()})
-            override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);return CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="hanyu")listOf("汉语")else if(raw=="ning")listOf("宁")else if(raw=="wqiy")listOf("你")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
-        },{raw,rows,_->views.offer(Pair(raw,rows))},{},learning=true,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history)
+            override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);return CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="hanyu")listOf("汉语")else if(raw=="ning")listOf("宁")else if(raw=="wqiy")listOf("你")else if(raw=="zhang")listOf("张","张三")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
+        },{raw,rows,_->views.offer(Pair(raw,rows))},{},learning=personalization,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history)
         init {model.start("{\"dataset\":\"100\",\"replica\":\"auto\"}");await {it.first==""}}
         fun await(predicate:(Pair<String,List<ImeLiveRow>>)->Boolean):Pair<String,List<ImeLiveRow>>{
             val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(5)

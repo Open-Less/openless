@@ -144,8 +144,9 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         val connection = currentInputConnection ?: return
         if (runCatching { org.json.JSONObject(OpenLessNative.nativeImeActorLiveCall("capabilities", "", "")).optBoolean("ok", false) }.getOrDefault(false).not()) return
         val serial = ++liveImeSerial
+        val contactsLease = ImeContactNames.lease(this)
         val port = AndroidImeLivePort(connection, serial.toString(),
-            alive = { liveImeSerial == serial && currentInputConnection === connection },
+            alive = { liveImeSerial == serial && currentInputConnection === connection && contactsLease.valid() },
             normalField = { currentInputEditorInfo != null && ((currentInputEditorInfo?.inputType ?: 0) and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT && ImeLearningPolicy.allowsLearning(currentInputEditorInfo?.inputType ?: 0,currentInputEditorInfo?.imeOptions ?: 0) })
         if (runCatching { port.readNow() }.getOrNull() == null) return // unsupported editor: legacy is still sole owner
         rimePinyinController.clear(); englishComposingWord.clear(); invalidateEnglishCandidates()
@@ -155,6 +156,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         model = ImeLiveSession(OpenLessNative::nativeImeActorLiveCall, port, decoder,
             render = { draft, rows, hint -> android.os.Handler(Looper.getMainLooper()).post {
                 if (liveIme !== model) return@post
+                if(!contactsLease.valid()){liveQuarantined=true;stopLiveIme();updateStatus("联系人来源或授权已变更，请重新聚焦");return@post}
                 typingPanel?.setStudioOwner(model)
                 typingPanel?.setDraftCursor(model.draftCursor)
                 liveQuarantined = liveQuarantined || model.blocked
@@ -164,13 +166,13 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 typingPanel?.submitCandidates(rows.filterNot { it.id.startsWith("suggestion:") || it.id.startsWith("t9:") || it.id.startsWith("clip") }.map { row -> ImeTypingPanel.Candidate(decoder.label(draft, row.text), {
                     when { row.id=="clear_recall" -> model.clearField(true); row.id=="delete_recall" -> model.deleteGesture(0,true,true); row.id.startsWith("clip") -> model.clipboardAction(row); row.id.startsWith("t9:") -> model.selectT9(row); row.id.startsWith("suggestion:") -> model.chooseSuggestion(row); row.id.startsWith("page:") -> model.showPage(row.id.substringAfter(":").toInt()); row.id=="glide" -> model.chooseGlide(row); row.id=="prediction" -> model.choosePrediction(row); else -> model.choose(row) }
                 }, if(row.id.toLongOrNull()?.let{it>0}==true) ({ showLiveCandidateActions(model,row) }) else null) } + if(draft.isEmpty()&&rows.any{!it.id.startsWith("suggestion:")})listOf(ImeTypingPanel.Candidate("剪贴板建议",{requestLiveSuggestions(model)}))else emptyList(), draft.takeIf { it.isNotEmpty() }, hint)
-                typingPanel?.submitExperimentActions(model, draft.isEmpty(), {requestLiveHistory(model)})
+                typingPanel?.submitExperimentActions(model, draft.isEmpty(), {requestLiveHistory(model)}, {requestSystemCode(model)})
                 typingPanel?.setLiveSuggestionChips(rows.filter{it.id.startsWith("suggestion:")}.map{row->ImeTypingPanel.Candidate(row.text,{if(liveIme===model)model.chooseSuggestion(row)})})
                 renderClipboardQuickChip()
                 if (model.blocked) updateStatus(hint)
             } },
             exited = { android.os.Handler(Looper.getMainLooper()).post { if (liveIme === model) { liveIme = null; liveImePort = null; typingPanel?.clearExperiment(); decoder.close(); liveImeDecoder = null; renderEnglishCandidates(emptyList()) } } },
-            learning = prefs.getBoolean("ime_actor_learning", false) && personalizedLearningAllowed(),
+            learning = prefs.getBoolean("ime_actor_learning", false) && personalizedLearningAllowed() && ImeContactNames.names(this).isEmpty(),
             calibration = prefs.getBoolean("ime_actor_calibration", false), english = latinInputMode == LatinInputMode.ENGLISH,
             proConfig = prefs.getString("ime_actor_pro", "{}")?:"{}",
             studio = {state->android.os.Handler(Looper.getMainLooper()).post{if(liveIme===model){typingPanel?.setStudioOwner(model);typingPanel?.renderStudio(state)}}},
@@ -1741,6 +1743,12 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         if(android.os.Build.VERSION.SDK_INT>=24&&clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE",false)==true)return
         val text=clip.takeIf{it.itemCount>0}?.getItemAt(0)?.text?:return
         if(text.length<=4096)model.showClipboard(text.toString(),false)
+    }
+    private fun requestSystemCode(model:ImeLiveSession) {
+        if(liveIme!==model||model.blocked||liveImePort?.readNow()==null)return
+        val code=ImeSystemCode.take()
+        if(code!=null)model.offerSuggestions("验证码 $code")
+        else runCatching{startActivity(android.content.Intent(this,ImeSmsConsentActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))}.onFailure{updateStatus("系统短信授权界面不可用，请手动输入验证码")}
     }
     private fun requestLiveSuggestions(model:ImeLiveSession) {
         if(liveIme!==model||model.blocked||liveImePort?.readNow()==null)return

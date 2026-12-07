@@ -1,5 +1,7 @@
 import { InputMethodExtensionContext } from '@kit.IMEKit';
 import { initializeRime, rimeRequest, RimeState } from '../inputmethod/RimeClient';
+import { HarmonyContactNames } from './HarmonyContactNames';
+import { contactCompletions } from './ImeLocalContacts';
 class DecodeJob {
   raw: string;
   resolve: (rows: string[]) => void;
@@ -42,7 +44,7 @@ export class HarmonyImeLiveDecoder {
           const chosen=await rimeRequest('select_absolute',this.session,String(i)+'@'+String(fresh.revision));
           if(chosen.commit===label&&!chosen.input){valid.push(label);if(this.isWubi)codes.set(job.raw+'|'+label,initial.comments?.[i]||'〔'+job.raw+'〕');}
         }
-        this.hints=codes;job.resolve(valid);
+        this.hints=codes;job.resolve(contactCompletions(job.raw,valid,HarmonyContactNames.names(this.context)));
       }catch(_){const session=this.session;this.session='';if(session)await rimeRequest('destroy',session).catch(()=>{});job.resolve([]);}
     }}finally{this.running=false;if(this.closed&&this.session){const session=this.session;this.session='';rimeRequest('destroy',session).catch(()=>{});}if(this.pending&&!this.closed)this.run();}
   }

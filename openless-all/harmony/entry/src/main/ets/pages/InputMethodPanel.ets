@@ -568,6 +568,8 @@ struct InputMethodPanel {
         Button('字母区主手势：'+this.letterMode).width('100%').height(40).backgroundColor(KEY).fontColor(INK).pressMotion().focusable(false)
           .onClick(()=>{inputSession.cycleLetterGestureMode();})
         Text('中文专业功能：仅实验路径；改动要求草稿为空，所有新增开关默认关闭。').fontSize(12).fontColor(MUTED)
+        Button('联系人本地词库：授权导入 / 整组删除').width('100%').height(40).enabled(!this.password&&!this.privacyRestricted).onClick(()=>{inputSession.manageSystemData();})
+        Button('系统短信验证码：能力 / 权限检查').width('100%').height(40).enabled(this.actorActive&&!this.actorBlocked&&!this.privacyRestricted).onClick(()=>{inputSession.actorSystemCode();})
         Button(this.proConfig().ai_panel?'统一 AI 面板：开':'统一 AI 面板：关（默认）').width('100%').height(40).onClick(()=>{inputSession.toggleActorProFlag('ai_panel');})
         Button('打开 AI 面板（Ask / 润色 / 扩写 / 要点）').width('100%').height(40).enabled(this.actorActive&&!this.actorBlocked&&!this.privacyRestricted&&this.proConfig().ai_panel===true).onClick(()=>{this.utility=14;})
         Text('系统基础/私密模式禁止 AI 与自动历史推荐；生成和写入分别授权。无选区时先在键盘输入草稿。').fontSize(12).fontColor(MUTED)

@@ -6,7 +6,8 @@
 > **第二十批仍未收官。** A 批（`62308bb2`）交付常用语子项；B 批在此基础上新增
 > 原生 AI 面板和统一历史主动推荐，详见本文末尾。B 批的 LAN 远程采音 **未交付**：
 > 手动 IP + 配对码首次信任的服务端认证缺口不能用跳过 TLS 校验来冒充解决。
-> C 批进度提交已实现五笔 86/98，详见本文末尾；系统 API 与 LAN 仍未交付，**不能标记收官**。
+> C 批已实现五笔 86/98；D 批接入 Android 系统短信 User Consent 与双端联系人本地来源组，
+> 鸿蒙短信按普通签名权限边界安全降级。LAN 仍未交付，**不能标记收官**，详见本文末尾。
 
 ## 交付范围与欠项
 
@@ -17,8 +18,8 @@
 | 五笔 86/98 schema、合法资源、切换、编码提示、四码事务 ack | **C 批实现**；双端实验入口、真实 Rime + Core C ABI 与真实 JNI 验证，未作实体设备验收 |
 | 持久剪贴板与 actor 会话剪贴板统一主动推荐 | **B 批实现**；显式默认关闭；统一策略、不复制成第二份持久库，不自动读取系统剪贴板 |
 | 常用语分类、搜索、置顶、正文前缀召回 | **已实现**；验证范围见下表，不代替真机验收 |
-| 系统短信验证码通道 | **未实现**；未新增短信权限、监听器或假验证码来源 |
-| 系统联系人独立本地词库来源组 | **未实现**；未新增联系人权限，没有读取/上传联系人或云 ASR 热词 |
+| 系统短信验证码通道 | **D 批 Android User Consent 实现**；鸿蒙实际能力/权限检查后安全降级，不声称普通应用能读取短信 |
+| 系统联系人独立本地词库来源组 | **D 批双端实现**；原生逐次确认 + 系统授权、姓名最小查询、独立本机来源组及整组删除；不上传云 ASR 热词 |
 
 ## 常用语契约
 
@@ -339,3 +340,114 @@ Rime 数据目录，并将 `IME_HARMONY_LIVE_LIBRARY` 指向本分支构建的�
 
 **没有 Android/鸿蒙实体设备五笔体验通过结论；更没有短信、联系人或 LAN 的实现/验收通过结论。
 第二十批-C 尚未收官，不应据此合并为“全部能力完成”。**
+
+## D 批进度：系统短信与联系人（LAN 尚未交付）
+
+基线 `2f6ee77d`，同一分支 / PR #1544，仅向 `fork` 推送。本节取代上文历史批次关于系统
+API“未实现”的当前状态；**不把本批写成三项全部完成或第二十批收官**。
+
+### Android 系统短信 User Consent
+
+- 新增 Google `play-services-auth-api-phone:18.2.0`，用户在实验键盘空草稿时点击“系统验证码”
+  才打开未导出的原生 `ImeSmsConsentActivity`，调用 `SmsRetriever.getClient(...).startSmsUserConsent(null)`。
+  不申请 `READ_SMS` / `RECEIVE_SMS`，不读收件箱、不监听通知、不读取系统剪贴板。
+- 动态 receiver 使用 `SmsRetriever.SEND_PERMISSION` 限定 GMS 发送者，并使用平台要求的
+  exported 接收标记；收到受保护广播后只接受系统 consent Intent，逐条系统授权成功后才读取正文。
+  首次有效 consent 取出后立即解绑 receiver；离开等待页会取消本次等待，销毁时清理 receiver/timer。
+  最多等待 5 分钟，迟到、重复、未发起 consent 或销毁后的 Activity result 不发布验证码。
+- 正文不落盘、不写历史、不传 provider。仅提取包含验证码关键词、唯一的 **4–8 位数字码**；
+  多码、无关键词、长号码、其他格式或超过 4096 字符一律丢弃。Google Play 服务不可用、系统
+  consent 失败或用户拒绝时明确降级为手动输入，不扩大短信权限。
+- 提取码仅在进程内保存，120 秒消费有效期、到时清理任务、一次性取出后清除。用户返回键盘后
+  **还须再次点击“系统验证码”**，才将这次已授权的码交给现有 `offer_suggestions`。不把旧 editor
+  的异步回调自动投递给新 editor；跨聚焦使用必须是用户在当前正常字段再次显式选择。
+- Core 仍核验普通字段、空草稿、当前 scope/revision；芯片另受既有 120 秒 offer TTL 约束，
+  只有显式点击才通过一次性 Suggestion take/claim/ack 写入。首次点击开始监听、再次点击生成
+  芯片、选择芯片才写入，三者不是同一授权。密码、未知、无法验证或当前旧路径的字段不启用
+  该实验链路；**不声称所有数字型验证码编辑框都已支持**。
+- `ImeSmsConsentActivity` / `ImeContactsActivity` 均未导出且为 singleTask；启动 Intent 中的
+  任意短信正文不被采信。GMS 的短信格式、发件人和设备服务限制仍适用，未做实体设备短信验收。
+
+### 鸿蒙短信：实际系统能力与权限边界
+
+API 23 普通签名不具备通用短信读取通道。当前 SDK `PermissionDefinitions.json` 中
+`ohos.permission.RECEIVE_SMS` / `READ_MESSAGES` 的 `availableType=SYSTEM`，不能为了功能
+通过而声明系统专属权限或假设普通用户授权即可获得。`HarmonySystemCode.ets` 实际调用
+`sms.hasSmsCapability()` 与 `checkAccessTokenSync(..., RECEIVE_SMS)`，无能力、无权限或查询失败
+均给出可读的降级提示；本普通应用没有短信提取回调，即使特殊环境意外授予权限也不臆造协议。
+
+键盘原生设置提供“系统短信验证码：能力 / 权限检查”。没有新增受限短信权限、全量短信库读取、
+通知监听或剪贴板自动读取；原有 PasteButton 仍是另一条显式用户操作，不冒充系统短信通道。
+因此本批鸿蒙结论是**规范权限门禁与安全降级**，不是“已成功读取真实系统短信”。
+
+### 双端联系人：独立本机来源组
+
+- 原生管理入口每次导入都先显示说明并要求确认，再请求系统 `READ_CONTACTS`。Android 通过
+  `ContactsContract.Contacts.CONTENT_URI`，projection **仅 `DISPLAY_NAME_PRIMARY`**；鸿蒙通过
+  `@ohos.contact.queryContacts(context, undefined, {attributes:[ATTR_NAME]})`，只消费 `name.fullName`。
+  鸿蒙 API 必带的 id/key 元数据不访问、不保存。两端均不消费号码、邮箱、头像、备注或拼音字段。
+- 最多处理前 2048 项、保留 256 个去重姓名；每名最多 64 Unicode scalar，排除控制字符和
+  非法 surrogate。鸿蒙 queryContacts 本身返回系统数组，不把消费端截断说成系统分页查询。
+- 独立来源标识 `contacts_local_v1`，文件 `ime-contact-names-v1.json`。Android 位于
+  `noBackupFilesDir`，鸿蒙位于应用沙箱 filesDir；不是 snippets、学习库、公共 Rime userdb 或
+  ASR 热词。原生临时文件/atomic rename 保存，整组替换；“删除整组”同时删除临时残留。
+- Android 导入 token + 同步写入门禁、鸿蒙页面 epoch + alive 门禁会拒绝取消、删除、销毁后
+  晚到的导入结果；两端在系统查询返回后、保存前/后重新核验权限。拒绝授权不覆盖旧来源组，
+  撤权后旧组不参与候选；用户可以无须重新授权就删除本机组。
+- 实验 decoder 在真实 Rime 结果后补充姓名前缀候选；原始码或 decoder 的前 8 项正文作为
+  前缀，最多补 8 名、合计不超过 16 项，不扫描中间子串、空草稿不主动显示联系人、不做云转换。
+  当前用于实验中文 decoder；不声称已扩展旧路径或全部英文键盘召回。
+- 每个实验 owner 捕获联系人来源/权限 lease，原生编辑端口在 capture、claim 和实际写入前
+  都复核。观察到来源代次变化或撤权后 lease **永久失效**，重新授权/ABA 不能复活旧 owner；
+  render 同样清除旧展示并要求重新聚焦。导入或整组删除不会补偿、重试旧写入。
+- 为防止联系人复制到不能随来源组删除的学习库，**组非空时整个实验 owner 的学习权限关闭**，
+  不改用户保存的学习开关；删除后重新聚焦恢复原偏好。原生管理页明确说明这一取舍。候选仍走
+  原事务提交、Applied ack 与 Commit Undo，不旁路编辑器授权。
+- 没有联系人 observer、后台自动更新、Web 管理入口、配置云同步或云 ASR 热词上传。删除不会
+  撤回用户已经显式写进其他应用的文本，也不删除用户自行复制到其他来源的内容。
+
+### LAN 欠项与验收边界
+
+**本批没有实现 LAN 原生握手、扫码 Pinning、双端远程采音发送或解绑撤销。** 没有改动网页自签
+证书、桌面协议或 iOS，没有新增允许所有证书后发送 PIN 的假配对入口。用户已允许兼容扩展
+电脑认证端，不再将“需要范围确认”当作阻塞理由；PAKE/双向证明、TLS 身份绑定、限流、native
+采音发送及撤销生命周期仍是实质欠项。系统 API 的完成/降级不代替 LAN 交付。
+
+### D 批验证记录
+
+日志目录 `/data-win/openless-cache/agent/scratch/ime20d-validation/`。完整复现命令沿用 A/C 批；
+Android 首次需解析上述 GMS Maven 依赖，之后全量 `:app:testDebugUnitTest --offline` 可复现。
+新增 `scripts/ime-system-data-wiring-contract.test.mjs` 与
+`openless-all/harmony/scripts/test-ime-system-data.cjs` 已接入 `scripts/test-ime-live-integration.sh`。
+后者执行生产联系人存储/查询/lease 适配器，SDK 端口是显式 fixture，不伪称真机。
+
+保留首轮失败：`gradle-tests.log` 的测试错误地引用了未依赖的 `ApplicationProvider`，改用
+Robolectric `RuntimeEnvironment`；`gradle-final.log` 测试直接访问 protected Activity result，
+改为测试反射回放，不放宽生产 API。`arkts.log` 首次未声明新 ability 的必需启动窗字段；
+`arkts-shipping.log` 的 catch 原样 throw 不符合 ArkTS limited-throw，改为固定无姓名的 Error。
+`live.log` 51 项中既有 Unicode Undo 测试一次 render timeout，未更改或 skip 该测试、未延长
+其 timeout；后续复核结果另列，不据重跑通过宣称已定位修复此偶发问题。
+
+共享 sccache 的请求曾无进展（`core-cache-stall.log`），另一个工作目录也在使用该实例。
+没有重启/停止共享 daemon；仅为本次构建使用 `SCCACHE_SERVER_PORT=4227` 的独立实例，继续
+复用原 `SCCACHE_DIR`。**从未覆写 `CARGO_TARGET_DIR`，未禁用 sccache。**
+
+最终检查结果如下（不作为实体设备、真实短信或 LAN 验收结论）：
+
+| 检查 | 结果 / 日志 |
+| --- | --- |
+| Core 全量 | **2335 通过、0 失败、12 忽略，31 套**；`core-final.log`，本批没有修改 Core/Rust 生产接口 |
+| Android Rust / cdylib | **142 通过、0 失败**，构建通过；`android-rust-final.log` / `android-build-final.log` |
+| 鸿蒙 Rust / cdylib | **9 通过、0 失败**，构建通过；`harmony-final.log` / `harmony-build-final.log` |
+| 真实 JNI + Kotlin | **51/51 连续两轮通过**；`live-final.log` / `live-verified.log`，新增联系人候选显式提交/ack/Undo（学习关闭）及验证码一次性芯片/旧草稿拒绝；OS/provider 是明确 fixture |
+| 真实 C ABI + TS | **完整矩阵连续两轮通过**；同上两份日志，新增联系人候选事务回放，既有 AI/语音/五笔/故障矩阵仍执行 |
+| 生产鸿蒙联系人适配器 | **通过**；同上两份日志及 `system-data-final.log`，姓名属性 projection、授权前拒绝、查询后撤权、原子来源组、短写保留旧组/清理临时文件、保存中撤权、整组删除、lease ABA 永久拒绝、Unicode/召回预算、号码不落盘、短信安全降级 |
+| Android Gradle / Robolectric | **530 项：479 通过、51 JNI 专用 skip、0 失败**；`gradle-verified.log`，新增四项系统资料测试：真实 ContentResolver 姓名 projection/独立组/撤权、召回与 Unicode 边界、Activity 结果生命周期与伪造启动正文拒绝、码 TTL/重复/歧义；51 项由真实 JNI 两轮补齐 |
+| 鸿蒙 API 23 SDK | **通过**；`arkts-verified.log`，compatible `6.1.0(23)`、compile `26.0.1`；保留既有 deprecated/syscap 告警 |
+| 接线/隐私合同 | **9/9 通过**；`live-final.log` / `live-verified.log`，含新增三项系统资料合同及原六项语音/AI 合同 |
+| actor/backend/N-API | **通过**；`adapters.log`，含 Kotlin 13 项、20 项共享故障矩阵、C++ N-API 合同 |
+| 源码与动态库一致性 | **通过**；`source-integrity.log` 校验 19 个生产/资源/manifest 文件与真实 Gradle/SDK staging 逐字节一致，`native-libraries.sha256` 固定真实 ABI 两份动态库 |
+| rustfmt / diff | **通过**；`rustfmt-final.log` 检查前批三份 Rust 契约文件（本批 Rust 无 diff），`git diff --check` |
+
+**D 批仍没有 LAN 原生远程麦克风交付，三项请求未全部完成。没有 Android/鸿蒙实体设备的
+系统短信、联系人权限焦点往返或 LAN 端到端验收通过结论。**
