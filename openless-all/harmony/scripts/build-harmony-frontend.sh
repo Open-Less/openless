@@ -30,17 +30,18 @@ esac
 BUILD_PROJECT="$CACHE_ROOT/harmony/openless-project"
 WEB_DIST="$CACHE_ROOT/harmony/web-dist"
 export OPENLESS_RIME_PREFIX="$CACHE_ROOT/mobile-rime/harmony/install"
-if [ ! -f "$OPENLESS_RIME_PREFIX/openless-octagram.enabled" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/emoji_word.txt" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/rime-double-pinyin-LICENSE" ] || [ ! -f "$OPENLESS_RIME_PREFIX/lib/librime.a" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/openless-data-version.txt" ] || [ ! -f "$OPENLESS_RIME_PREFIX/openless-predict.cmake" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/predict.db" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/zh.tsv" ] || [ ! -f "$CACHE_ROOT/mobile-rime/data/en.tsv" ]; then
-  python3 "$APP_ROOT/scripts/build-mobile-rime.py" harmony
-fi
+# Restored install/data caches alone do not contain the verified working sources
+# referenced by openless-predict.cmake. Recreate/verify them at the current cache
+# location before compiling the HAP; never trust mere artifact presence.
+python3 "$APP_ROOT/scripts/build-mobile-rime.py" harmony
 mkdir -p "$BUILD_PROJECT" "$HVIGOR_USER_HOME" "$CACHE_ROOT/npm"
 bash "$APP_ROOT/../harmony/scripts/build-harmony-backend.sh"
 cd "$APP_ROOT"
 npm run build -- --base=./ --outDir="$WEB_DIST"
-python3 - "$APP_ROOT/../harmony" "$BUILD_PROJECT" "$WEB_DIST" "$SIGNING_DIR" "$APP_ROOT/mobile-ime" << 'PY'
+python3 - "$APP_ROOT/../harmony" "$BUILD_PROJECT" "$WEB_DIST" "$SIGNING_DIR" "$APP_ROOT/mobile-ime" "${CARGO_TARGET_DIR:-$CACHE_ROOT/harmony/rust-target}" << 'PY'
 from pathlib import Path
 import json, os, shutil, sys
-source, target, web, signing, mobile_ime = map(Path, sys.argv[1:])
+source, target, web, signing, mobile_ime, rust_target = map(Path, sys.argv[1:])
 shutil.copytree(source, target, dirs_exist_ok=True, ignore=shutil.ignore_patterns('.hvigor', 'build', 'oh_modules', 'local.properties'))
 if os.environ['OPENLESS_HARMONY_CLIPBOARD_ACCESS'] == '1':
     manifest = target / 'entry/src/main/module.json5'
@@ -92,7 +93,7 @@ window.addEventListener('load', function() {
 index.write_text(html)
 libs = target / 'entry/src/main/libs/arm64-v8a'
 libs.mkdir(parents=True, exist_ok=True)
-shutil.copy2(target.parent / 'rust-target/aarch64-unknown-linux-ohos/release/libopenless_harmony_host.so', libs)
+shutil.copy2(rust_target / 'aarch64-unknown-linux-ohos/release/libopenless_harmony_host.so', libs)
 
 PY
 cd "$BUILD_PROJECT"
