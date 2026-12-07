@@ -13,7 +13,7 @@ const workflowFiles = readdirSync(workflowsDir)
   .sort();
 assert.deepEqual(
   workflowFiles,
-  ['build.yml', 'ci.yml', 'distribute.yml', 'ios-dev-ipa.yml', 'release.yml'],
+  ['build.yml', 'ci.yml', 'distribute.yml', 'ios-dev-ipa.yml', 'linux-packages.yml', 'release.yml'],
   'Workflow topology must include the dedicated iOS development delivery entry point',
 );
 
@@ -51,6 +51,8 @@ for (const wfName of workflowFiles) {
 
   if (wfName === 'ci.yml') {
     const { jobs } = doc;
+    assert.ok(jobs['ci-gate'].needs.includes('linux-packages'));
+    assert.equal(jobs['linux-packages'].uses, './.github/workflows/linux-packages.yml');
     assert.ok(!doc.on.workflow_dispatch.inputs.platform.options.includes('ios'));
     assert.ok(!Object.hasOwn(jobs.plan.outputs, 'ios'));
     for (const iosJob of ['ios', 'ios-build']) {
@@ -61,6 +63,7 @@ for (const wfName of workflowFiles) {
   }
 
   if (wfName === 'build.yml') {
+    assert.equal(doc.jobs.linux.uses, './.github/workflows/linux-packages.yml');
     assert.deepEqual(doc.on.schedule, [{ cron: '0 20 * * *' }]);
     assert.ok(doc.on.workflow_dispatch.inputs.platform.options.includes('ios'));
     assert.ok(Object.hasOwn(doc.jobs, 'ios'));

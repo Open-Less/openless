@@ -189,7 +189,7 @@ fn retranscription_error_reason(error: &crate::BackendError) -> &'static str {
 
 // Hold the file open for the entire request; reads stay bounded to one ASR segment.
 struct HistoryWavArchive {
-    file: std::sync::Arc<std::sync::Mutex<std::fs::File>>,
+    file: std::sync::Arc<std::sync::Mutex<crate::fs_ops::File>>,
     offset: u64,
     len: u64,
     pcm_gain: Option<f64>,
@@ -198,7 +198,7 @@ struct HistoryWavArchive {
 impl HistoryWavArchive {
     fn open(path: &std::path::Path) -> Result<Self, String> {
         use std::io::{Read, Seek, SeekFrom};
-        let mut file = std::fs::File::open(path).map_err(|error| {
+        let mut file = crate::fs_ops::open_file(path).map_err(|error| {
             match error.kind() {
                 std::io::ErrorKind::NotFound => "historyRetranscribeMissing",
                 std::io::ErrorKind::PermissionDenied => "historyRetranscribePermission",
@@ -421,7 +421,7 @@ mod archive_tests {
         header.truncate(44);
         header[4..8].copy_from_slice(&(36 + pcm_len).to_le_bytes());
         header[40..44].copy_from_slice(&pcm_len.to_le_bytes());
-        let mut file = std::fs::File::create(&path).unwrap();
+        let mut file = crate::fs_ops::create_file(&path).unwrap();
         file.write_all(&header).unwrap();
         file.set_len(44 + u64::from(pcm_len)).unwrap();
         file.seek(SeekFrom::End(-4)).unwrap();
@@ -449,6 +449,6 @@ mod archive_tests {
             .is_err());
         drop(archive);
         drop(file);
-        std::fs::remove_file(path).unwrap();
+        crate::fs_ops::remove_file(path).unwrap();
     }
 }

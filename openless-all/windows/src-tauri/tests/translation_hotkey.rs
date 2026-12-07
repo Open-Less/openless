@@ -1,5 +1,7 @@
 //! Production native keyboard dispatch and pure gesture tests, without Tauri/model runtimes.
 #![allow(dead_code)]
+#[path = "../../../app/hosts/profiles/mod.rs"]
+mod host_profiles;
 mod types {
     pub use openless_core::shared_types::{
         HotkeyAdapterKind, HotkeyBinding, HotkeyCapability, HotkeyInstallError, HotkeyMode,
@@ -9,10 +11,13 @@ mod types {
 mod shortcut_binding {
     pub use openless_core::{is_side_specific_modifier_tag, normalize_side_modifier_tag};
     pub fn parse_primary(primary: &str) -> Result<(), openless_core::ShortcutBindingError> {
-        openless_core::validate_shortcut_binding(&crate::types::ShortcutBinding {
-            primary: primary.into(),
-            modifiers: vec![],
-        })
+        openless_core::validate_shortcut_binding(
+            &crate::types::ShortcutBinding {
+                primary: primary.into(),
+                modifiers: vec![],
+            },
+            &crate::host_profiles::HostProfiles::windows(),
+        )
     }
 }
 mod selection {
@@ -24,6 +29,12 @@ mod ask_window {
     pub mod hotkey {
         pub enum Disposition { Stock, Pass, Consume }
         pub fn keyboard_edge(_: u16, _: bool, _: bool, _: bool) -> Disposition { Disposition::Stock }
+    }
+}
+// The harness links production hotkey code; mirror its host profile here.
+mod build_identity {
+    pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
+        crate::host_profiles::HostProfiles::windows()
     }
 }
 #[path = "../src/combo_events.rs"]

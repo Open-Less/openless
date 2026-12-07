@@ -236,7 +236,11 @@ fn validate_side_binding(
         ));
     }
     if is_modifier_chord_binding(binding) {
-        return openless_core::validate_shortcut_binding(binding).map_err(|error| match error {
+        return openless_core::validate_shortcut_binding(
+            binding,
+            &crate::build_identity::platform_profile(),
+        )
+        .map_err(|error| match error {
             openless_core::ShortcutBindingError::UnsupportedModifier(value) => {
                 crate::combo_hotkey::ComboHotkeyError::UnsupportedModifier(value)
             }

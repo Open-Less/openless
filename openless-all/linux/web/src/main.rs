@@ -73,7 +73,10 @@ impl openless_core::config::RestoreRuntimeEffects for LinuxRestoreEffects {
             // 与监听线程按偏好生效，冲突项会被忽略，不影响其余配置落地。
             // （Tauri 在这里直接返回 Err 是因为它的桌面路径不支持 Linux，
             //   那条分支我们是唯一实现者，不能照抄。）
-            if let Err(reason) = openless_core::reject_hotkey_collisions(&target) {
+            if let Err(reason) = openless_core::reject_hotkey_collisions(
+                &target,
+                &openless_linux_host::default_linux_platform_profile(),
+            ) {
                 eprintln!("[linux-web] 恢复的快捷键有冲突，保留本机设置继续：{reason}");
             }
             openless_core::net::set_use_system_proxy(target.use_system_proxy);
@@ -764,8 +767,11 @@ fn shortcut_arg(args: &Value, optional: bool) -> Result<Option<openless_core::sh
     }
     let binding: openless_core::shared_types::ShortcutBinding =
         serde_json::from_value(raw).map_err(|error| error.to_string())?;
-    openless_core::validate_shortcut_binding(&binding)
-        .map_err(|error| format!("{error:?}"))?;
+    openless_core::validate_shortcut_binding(
+        &binding,
+        &openless_linux_host::default_linux_platform_profile(),
+    )
+    .map_err(|error| format!("{error:?}"))?;
     Ok(Some(binding))
 }
 
@@ -893,7 +899,11 @@ fn validate_combo(
     // 领域），再走 core 的通用校验。
     openless_core::reject_bare_shift_dictation_shortcut(&shortcut)
         .map_err(|error| error.to_string())?;
-    openless_core::validate_shortcut_binding(&shortcut).map_err(|error| error.to_string())
+    openless_core::validate_shortcut_binding(
+        &shortcut,
+        &openless_linux_host::default_linux_platform_profile(),
+    )
+    .map_err(|error| error.to_string())
 }
 
 fn arg_bool(args: &Value, key: &str) -> Result<bool, String> {
@@ -2440,10 +2450,12 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             ))
         }
         "validate_shortcut_binding" => {
-            let binding = shortcut_arg(_args, false)?
-                .ok_or_else(|| "缺少 binding".to_string())?;
-            openless_core::validate_shortcut_binding(&binding)
-                .map_err(|error| error.to_string())?;
+            let binding = shortcut_arg(_args, false)?.ok_or_else(|| "缺少 binding".to_string())?;
+            openless_core::validate_shortcut_binding(
+                &binding,
+                &openless_linux_host::default_linux_platform_profile(),
+            )
+            .map_err(|error| error.to_string())?;
             Ok(json!({ "valid": true }))
         }
         // ── 偏好类小命令 + 少数纯搬运 ────────────────────────────────
@@ -2455,7 +2467,9 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             }
             Ok(json!(format!(
                 "{} + {}",
-                prefs.dictation_hotkey.display_label(),
+                prefs
+                    .dictation_hotkey
+                    .display_label(backend.platform_profile()),
                 prefs.qa_companion_key
             )))
         }
@@ -2841,6 +2855,9 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             Ok(host.global_shortcuts.status())
         }
         "enable_linux_global_shortcuts" => {
+            if host.x11_hotkeys_active.load(std::sync::atomic::Ordering::Acquire) {
+                return Err("X11 already owns the desktop shortcuts for this session".into());
+            }
             let backend = backend.ok_or("Backend unavailable")?;
             let idle = || matches!(backend.snapshot().dictation.phase, openless_core::DictationPhase::Idle | openless_core::DictationPhase::Completed | openless_core::DictationPhase::Failed | openless_core::DictationPhase::Cancelled);
             if !idle() { return Err("Stop recording before authorizing desktop shortcuts".into()); }
@@ -3063,7 +3080,11 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
         "get_hotkey_capability" => {
             // Linux 的能力描述 core 里已经写好了（adapter=Fcitx5 + 各触发键 +
             // evdev 权限提示），宿主不要再拼一份，否则两边会漂。
-            Ok(json_value(openless_core::shared_types::HotkeyCapability::current()))
+            Ok(json_value(
+                openless_core::shared_types::HotkeyCapability::for_profile(
+                    &openless_linux_host::default_linux_platform_profile(),
+                ),
+            ))
         }
         // ── 风格市场 + GitHub 设备码登录（全部走 core 的 MarketplaceApi）──
         "marketplace_list" => {

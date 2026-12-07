@@ -730,11 +730,8 @@ impl UserPreferences {
         serde_json::from_value::<UserPreferencesWire>(value)?.resolve(profile)
     }
 
-    pub fn salvage_from_json_bytes(bytes: &[u8]) -> Self {
-        Self::salvage_from_json_bytes_with_profile(
-            bytes,
-            &PlatformProfile::current_host_transitional(),
-        )
+    pub fn salvage_from_json_bytes(bytes: &[u8], profile: &PlatformProfile) -> Self {
+        Self::salvage_from_json_bytes_with_profile(bytes, profile)
     }
 
     /// Rescue valid fields independently, then run the normal cross-field migrations.
@@ -858,7 +855,7 @@ impl<'de> Deserialize<'de> for UserPreferences {
         D: serde::Deserializer<'de>,
     {
         UserPreferencesWire::deserialize(deserializer)?
-            .resolve(&PlatformProfile::current_host_transitional())
+            .resolve(&PlatformProfile::portable())
             .map_err(serde::de::Error::custom)
     }
 }
@@ -909,6 +906,7 @@ fn is_right_control_modifier_shortcut(binding: &ShortcutBinding) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
     use serde_json::json;
 

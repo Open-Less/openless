@@ -430,6 +430,6 @@ mod tests {
         store.remove(&rule.id).unwrap();
         assert!(store.list().unwrap().is_empty());
 
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 }

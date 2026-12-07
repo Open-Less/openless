@@ -298,11 +298,24 @@ const ALL_CORE_AREAS = [
 ];
 
 export function classifyFileImpact(rawFile, graph) {
+  return classifyWithLazyGraph(rawFile, () => graph);
+}
+
+function classifyWithLazyGraph(rawFile, getGraph) {
   const file = toPosixPath(rawFile.trim());
   if (!file || isProseOrMeta(file)) return new Set();
   if (file === 'Casks/openless.rb') return new Set();
   if (file.startsWith('experiments/iced-windows/')) return new Set(['iced_windows']);
   if (isGlobalBuildOrWorkflow(file)) {
+    return new Set([...ALL_CORE_AREAS, 'android_emulator']);
+  }
+  // These source modules are shared through Host assembly (including Core's
+  // cross-platform compatibility tests), not represented by Cargo path deps.
+  if (file.startsWith('openless-all/app/hosts/') ||
+      /^openless-all\/(macos\/src-tauri|windows\/src-tauri|linux\/host|android\/rust|harmony\/rust)\/src\/platform_profile\.rs$/.test(file) ||
+      /^openless-all\/linux\/host\/src\/app_catalog(?:_tests)?\.rs$/.test(file) ||
+      file === 'openless-all/macos/src-tauri/src/newline_policy.rs' ||
+      file === 'openless-all/windows/src-tauri/src/keyboard_policy.rs') {
     return new Set([...ALL_CORE_AREAS, 'android_emulator']);
   }
   // Keep iOS-only changes out of the general CI plan.
@@ -353,6 +366,7 @@ export function classifyFileImpact(rawFile, graph) {
     reached.add('android_emulator');
   }
 
+  const graph = getGraph();
   const owner = findOwnerPackage(file, graph);
   if (owner) {
     if (CAPSULE_PACKAGES.has(owner.name)) reached.add('capsule');
@@ -460,10 +474,11 @@ export function computeImpact({
     };
   }
 
-  const graph = buildRustWorkspaceGraph(repoRoot);
+  let graph;
+  const getGraph = () => (graph ??= buildRustWorkspaceGraph(repoRoot));
   const reached = new Set();
   for (const file of files) {
-    for (const tag of classifyFileImpact(file, graph)) {
+    for (const tag of classifyWithLazyGraph(file, getGraph)) {
       reached.add(tag);
     }
   }

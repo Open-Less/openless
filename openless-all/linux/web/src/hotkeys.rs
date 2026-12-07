@@ -80,6 +80,12 @@ pub fn spawn_headless(
                 // Fcitx5 was the selected source at startup, a bounded retry is
                 // safe and lets a restarted addon recover without restarting Core.
                 let allow_fcitx_retry = x11_listener.is_none();
+                if !allow_fcitx_retry {
+                    // The D-Bus listener can start before the addon exists. Drop it
+                    // (and join its worker) so a late Fcitx owner cannot register
+                    // or dispatch the same keys while this session owns XGrabKey.
+                    drop(listener.take());
+                }
                 let mut next_fcitx_retry = std::time::Instant::now()
                     + if listener.is_some() || !allow_fcitx_retry {
                         std::time::Duration::from_secs(365 * 24 * 60 * 60)

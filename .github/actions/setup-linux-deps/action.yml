@@ -2,7 +2,7 @@ name: Setup Linux Native Build Dependencies
 description: Bounded, non-interactive Ubuntu system package installer for Linux Qt/GTK/Fcitx5 or Android host tools.
 inputs:
   profile:
-    description: Package profile ('linux-host' or 'android-host')
+    description: Package profile ('linux-host', 'linux-checks' or 'android-host')
     required: false
     default: 'linux-host'
 
@@ -47,16 +47,20 @@ runs:
           done
         else
           candidate_pkgs=(
-            appstream desktop-file-utils
-            fcitx5-modules-dev libasound2-dev libdbus-1-dev
-            libfcitx5config-dev libfcitx5core-dev libfcitx5utils-dev
+            libasound2-dev libdbus-1-dev
             liblzma-dev libpipewire-0.3-dev libpulse-dev libssl-dev
-            libwayland-dev libx11-dev libxkbcommon-dev rpm
-            qt6-base-dev qt6-declarative-dev qt6-webengine-dev qt6-wayland-dev
-            libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev
+            libwayland-dev libx11-dev libxkbcommon-dev
           )
-          if apt-cache show libgtk4-layer-shell-dev >/dev/null 2>&1; then
-            candidate_pkgs+=(libgtk4-layer-shell-dev)
+          if [[ "$INSTALL_PROFILE" != linux-checks ]]; then
+            candidate_pkgs+=(
+              appstream desktop-file-utils rpm fcitx5-modules-dev
+              libfcitx5config-dev libfcitx5core-dev libfcitx5utils-dev
+              qt6-base-dev qt6-declarative-dev qt6-webengine-dev qt6-wayland-dev
+              libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev
+            )
+            if apt-cache show libgtk4-layer-shell-dev >/dev/null 2>&1; then
+              candidate_pkgs+=(libgtk4-layer-shell-dev)
+            fi
           fi
           for cmd_pkg in "gcc:build-essential" "cmake:cmake" "cpio:cpio" "file:file" "pkg-config:pkg-config" "rg:ripgrep"; do
             command -v "${cmd_pkg%%:*}" >/dev/null 2>&1 || candidate_pkgs+=("${cmd_pkg##*:}")
