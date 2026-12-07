@@ -3,21 +3,11 @@ package com.openless.app.mainui.screens
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
-import android.os.SystemClock
 import android.text.InputType
 import android.widget.LinearLayout
-import androidx.lifecycle.ViewModel
 import com.openless.app.mainui.components.*
 import com.openless.app.mainui.core.NativeUiGateway
 import org.json.JSONObject
-
-/** UI-only device flow. Never persist saved-state credentials or GitHub device codes. */
-class NativeAccountFlow : ViewModel() {
-    data class Ticket(val id: String, val code: String, val verify: Uri, val seconds: Long, val expiresAt: String = "")
-    var ticket: Ticket? = null
-    var account: JSONObject? = null // Public display state only; never an OAuth token.
-    var nextPollAt = 0L
-}
 
 internal class NativeAccountSettingsView(
     private val activity: Activity, private val gateway: NativeUiGateway,
@@ -34,20 +24,23 @@ internal class NativeAccountSettingsView(
     private var account: JSONObject? = flow.account
     private var closed = false
     private var configDialog: NativeSheetDialog? = null
+    private var flowObserver: AutoCloseable? = null
+    private var countdown: android.widget.TextView? = null
+    private val countdownTick = object : Runnable { override fun run() { if (!closed && isAttachedToWindow) { updateCountdown(); handler.postDelayed(this, 1000) } } }
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val pollStatus = object : Runnable {
         override fun run() {
             if (closed || !isAttachedToWindow) return
             if (!busy && !hasModal && STATUS in capabilities.commands) {
                 gateway.invoke(scope, STATUS, decode = { it as JSONObject }) { result ->
-                    if (!closed) result.onSuccess { status = it; render() }
+                    if (!closed) result.onSuccess { val changed = status?.toString() != it.toString(); status = it; if (changed) render() }
                 }
             }
             handler.postDelayed(this, 5000)
         }
     }
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); handler.postDelayed(pollStatus, 5000) }
-    override fun onDetachedFromWindow() { handler.removeCallbacks(pollStatus); super.onDetachedFromWindow() }
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); handler.postDelayed(pollStatus, 5000); handler.post(countdownTick) }
+    override fun onDetachedFromWindow() { handler.removeCallbacks(pollStatus); handler.removeCallbacks(countdownTick); super.onDetachedFromWindow() }
     val hasModal get() = configDialog?.isShowing == true
     var busy = false
         private set
@@ -60,22 +53,36 @@ internal class NativeAccountSettingsView(
 
     init {
         orientation = VERTICAL
+        flow.configure(gateway, capabilities.commands)
+        flowObserver = flow.observe {
+            if (!closed) {
+                val newlySignedIn = flow.account?.optBoolean("signedIn") == true && account?.optBoolean("signedIn") != true
+                flow.account?.let { account = it }
+                render()
+                if (newlySignedIn && !busy) refresh()
+                if (flow.consumeBrowserLaunch()) launchAuthorization(copyCode = true)
+            }
+        }
         addView(MainUiViews.card(activity, theme).apply {
             addView(state)
+            background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR, intArrayOf(theme.accentSoft, theme.surface)).apply { cornerRadius = activity.dp(20f).toFloat() }
             setPadding(activity.dp(16), activity.dp(24), activity.dp(16), activity.dp(24))
         }, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(16) })
         addView(message, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(8) })
         addView(actions, LayoutParams(-1, -2))
         refresh()
+        if (flow.consumeBrowserLaunch()) launchAuthorization(copyCode = true)
     }
-    fun close() { closed = true; handler.removeCallbacks(pollStatus); scope.close(); configDialog?.dismiss(); configDialog = null }
+    fun close() { closed = true; handler.removeCallbacks(countdownTick); flowObserver?.close(); flowObserver = null; handler.removeCallbacks(pollStatus); scope.close(); configDialog?.dismiss(); configDialog = null }
     fun refresh() {
         if (STATUS !in capabilities.commands) {
             message.text = t("此宿主未提供账户同步。", "Account sync is not provided by this host.")
             return
         }
+        val revision = flow.accountRevision
         if (ACCOUNT in capabilities.commands) send(ACCOUNT) {
-            account = it as JSONObject; flow.account = account
+            if (revision == flow.accountRevision) { account = it as JSONObject; flow.account = account }
+            else account = flow.account
             send(STATUS) { value -> status = value as JSONObject }
         } else send(STATUS) { status = it as JSONObject }
     }
@@ -121,6 +128,7 @@ internal class NativeAccountSettingsView(
     }
     private fun render() {
         message.visibility = if (message.text.isBlank()) GONE else VISIBLE
+        countdown = null
         state.removeAllViews(); actions.removeAllViews(); actionGroups.clear()
         val s = status
         val auth = s?.optString("authState")
@@ -132,10 +140,12 @@ internal class NativeAccountSettingsView(
             busy -> t("正在读取账户", "Loading account")
             else -> t("GitHub 账户状态暂不可用，请刷新", "GitHub account status unavailable; refresh to retry")
         }
-        state.addView(MainUiViews.text(activity, if (githubSignedIn) account?.optString("login").orEmpty().take(1).uppercase() else "◎", 30f, if (githubSignedIn) android.graphics.Color.WHITE else theme.secondaryText, true).apply {
-            gravity = android.view.Gravity.CENTER
+        val avatar = android.widget.FrameLayout(activity).apply {
             background = rounded(if (githubSignedIn) theme.accent else theme.canvas, activity.dp(42f))
-        }, LayoutParams(activity.dp(84), activity.dp(84)).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL; bottomMargin = activity.dp(12) })
+            if (githubSignedIn) addView(MainUiViews.text(activity, authLabel.take(1).uppercase(), 30f, android.graphics.Color.WHITE, true).apply { gravity = android.view.Gravity.CENTER }, android.widget.FrameLayout.LayoutParams(-1, -1))
+            else addView(android.widget.ImageView(activity).apply { setImageDrawable(SettingsGlyphDrawable(SettingsGlyph.PERSON, theme.secondaryText)) }, android.widget.FrameLayout.LayoutParams(activity.dp(42), activity.dp(42), android.view.Gravity.CENTER))
+        }
+        state.addView(avatar, LayoutParams(activity.dp(84), activity.dp(84)).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL; bottomMargin = activity.dp(12) })
         state.addView(MainUiViews.text(activity, if (githubSignedIn) authLabel else t("欢迎使用 OpenLess", "Welcome to OpenLess"), 22f, theme.text, true).apply { gravity = android.view.Gravity.CENTER })
         state.addView(MainUiViews.text(activity, if (githubSignedIn) t("GitHub 已验证 · 重启保持登录", "GitHub verified · Sign-in retained") else t("登录 GitHub 开启跨设备云同步", "Sign in with GitHub for cross-device sync"), 15f, theme.secondaryText).apply { gravity = android.view.Gravity.CENTER })
         if (s != null) {
@@ -143,66 +153,40 @@ internal class NativeAccountSettingsView(
                 t("自建同步服务已连接", "Connected to custom sync server") else t("自建同步服务未连接", "Custom sync server disconnected"), 14f, theme.secondaryText))
         }
         val github = MainSettingsGroup(activity, "GitHub", theme)
-        github.addRow(MainSettingsRow(activity, authLabel, if (githubSignedIn) t("已验证", "Verified") else "", theme = theme, disclosure = false))
+        github.addRow(MainSettingsRow(activity, if (githubSignedIn) t("已登录 · $authLabel", "Signed in · $authLabel") else authLabel, if (githubSignedIn) t("已验证", "Verified") else "", theme = theme, glyph = SettingsGlyph.PERSON, glyphColor = if (githubSignedIn) 0xff34c759.toInt() else theme.secondaryText, disclosure = false))
         actions.addView(github, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(16) })
         actionGroups["GitHub"] = github
         val ticket = flow.ticket
         if (ticket != null) {
-            github.addControl(MainUiViews.text(activity, ticket.code, 24f, theme.text, true).apply { setTextIsSelectable(true) })
-            val expires = NativeHistoryFormatting().date(ticket.expiresAt).orEmpty()
-            github.addControl(MainUiViews.text(activity, t("请在 GitHub 输入此代码", "Enter this code on GitHub") +
-                if (expires.isNotEmpty()) t(" · 有效期至 $expires", " · Expires $expires") else "", 13f, theme.secondaryText))
-            action(t("复制授权码", "Copy authorization code")) {
-                (activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
-                    .setPrimaryClip(android.content.ClipData.newPlainText("GitHub", ticket.code))
-                NativeToast.show(activity, t("已复制授权码", "Authorization code copied"), theme)
-            }
-            action(t("打开 GitHub 授权", "Open GitHub authorization")) {
-                runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, ticket.verify)) }
-                    .onFailure { message.text = t("无法打开浏览器。", "Could not open the browser.") }
-            }
-            action(t("已授权，检查结果", "Check authorization"), "cloud_sync_e2ee_poll_sign_in") {
-                if (SystemClock.elapsedRealtime() < flow.nextPollAt) {
-                    message.text = t("请等待 GitHub 的轮询间隔。", "Wait for the GitHub polling interval.")
-                } else {
-                    flow.nextPollAt = SystemClock.elapsedRealtime() + ticket.seconds * 1000L
-                    send("cloud_sync_e2ee_poll_sign_in", JSONObject().put("authorizationSessionId", ticket.id)) { value ->
-                        val reply = value as JSONObject
-                        when (reply.getString("status")) {
-                            "signed_in" -> {
-                                val user = reply.getJSONObject("account")
-                                check(user.getString("githubId").isNotBlank())
-                                account = JSONObject().put("signedIn", true).put("login", user.getString("login"))
-                                flow.account = account; flow.ticket = null
-                                refresh()
-                            }
-                            "pending" -> {
-                                if (reply.optBoolean("slowDown")) {
-                                    flow.ticket = ticket.copy(seconds = (ticket.seconds + 5).coerceAtMost(300))
-                                    flow.nextPollAt = SystemClock.elapsedRealtime() + flow.ticket!!.seconds * 1000L
-                                }
-                                message.text = t("仍在等待 GitHub 授权。", "Waiting for GitHub authorization.")
-                            }
-                            else -> { flow.ticket = null; message.text = t("授权已过期或被拒绝。", "Authorization expired or was denied.") }
-                        }
-                    }
-                }
-            }
-            action(t("取消授权", "Cancel authorization"), "cloud_sync_e2ee_cancel_sign_in") {
-                send("cloud_sync_e2ee_cancel_sign_in", JSONObject().put("authorizationSessionId", ticket.id)) { flow.ticket = null }
-            }
-        } else if (!githubSignedIn && !custom && account != null) {
-            action(t("使用 GitHub 登录", "Sign in with GitHub"), "cloud_sync_e2ee_begin_sign_in") {
-                send("cloud_sync_e2ee_begin_sign_in") { reply ->
-                    val o = reply as JSONObject
-                    val url = Uri.parse(o.getString("verificationUri"))
-                    check(url.scheme == "https" && url.host == "github.com" && url.userInfo == null)
-                    flow.ticket = NativeAccountFlow.Ticket(o.getString("authorizationSessionId"), o.getString("userCode"),
-                        url, o.getLong("intervalSeconds").coerceIn(1, 300), o.optString("expiresAt"))
-                    flow.nextPollAt = SystemClock.elapsedRealtime() + flow.ticket!!.seconds * 1000L
-                }
-            }
+            val box = MainUiViews.column(activity, 16).apply { background = rounded(theme.canvas, activity.dp(12f)) }
+            val codeLine = LinearLayout(activity).apply { orientation = HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
+            codeLine.addView(MainUiViews.text(activity, ticket.code, 20f, theme.text, true).apply {
+                typeface = android.graphics.Typeface.MONOSPACE; letterSpacing = 0.06f; setTextIsSelectable(true)
+            }, LayoutParams(0, -2, 1f))
+            codeLine.addView(NativeGlyphButton(activity, SettingsGlyph.COPY, t("复制授权码", "Copy authorization code"), theme, theme.accent) { copyAuthorizationCode() }.apply {
+                background = null
+            }, LayoutParams(activity.dp(44), activity.dp(44)))
+            box.addView(codeLine)
+            countdown = MainUiViews.text(activity, "", 12f, theme.secondaryText).also { box.addView(it) }
+            updateCountdown()
+            val links = LinearLayout(activity).apply { orientation = HORIZONTAL }
+            links.addView(MainUiViews.action(activity, t("重新打开浏览器", "Reopen browser"), theme, false) { launchAuthorization(false) }.apply {
+                background = null; textSize = 14f; setPadding(0, 0, 0, 0)
+            }, LayoutParams(0, activity.dp(44), 1f))
+            links.addView(MainUiViews.action(activity, t("取消登录", "Cancel sign-in"), theme, false) { flow.cancel() }.apply {
+                background = null; textSize = 14f; setTextColor(theme.secondaryText); setPadding(0, 0, 0, 0)
+            }, LayoutParams(0, activity.dp(44), 1f))
+            box.addView(links); github.addControl(box)
+        } else if (!githubSignedIn) {
+            github.addRow(MainSettingsRow(activity, t("使用 GitHub 登录", "Sign in with GitHub"), theme = theme.copy(text = theme.accent), plain = true, disclosure = false,
+                onClick = { if (!flow.busy) flow.start() }).apply { isEnabled = !flow.busy; alpha = if (flow.busy) 0.45f else 1f })
         }
+        val loginNotice = loginNotice()
+        if (loginNotice.isNotBlank()) github.addControl(LinearLayout(activity).apply {
+            orientation = HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL; setPadding(activity.dp(16), activity.dp(8), activity.dp(16), activity.dp(8))
+            if (flow.busy) addView(android.widget.ProgressBar(activity, null, android.R.attr.progressBarStyleSmall), LayoutParams(activity.dp(20), activity.dp(20)).apply { marginEnd = activity.dp(8) })
+            addView(MainUiViews.text(activity, loginNotice, 13f, if (flow.notice.contains("failed") || flow.notice.startsWith("network")) theme.danger else theme.secondaryText), LayoutParams(0, -2, 1f))
+        })
         if (githubSignedIn || auth == "signed_in") syncControls(s)
         if (githubSignedIn) {
             action(t("退出账户", "Sign out"), "sign_out_native_account") {
@@ -227,6 +211,45 @@ internal class NativeAccountSettingsView(
             }
         }
         if (s != null && !githubSignedIn && auth != "signed_in") action(t("同步服务器", "Sync server"), "cloud_sync_e2ee_configure_server") { configureServer() }
+    }
+    private fun copyAuthorizationCode() {
+        val ticket = flow.ticket ?: return
+        runCatching {
+            (activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                .setPrimaryClip(android.content.ClipData.newPlainText("GitHub", ticket.code))
+        }.onFailure { flow.clipboardFailed() }
+    }
+    private fun launchAuthorization(copyCode: Boolean) {
+        val ticket = flow.ticket ?: return
+        if (closed || ticket.verify.toString() != "https://github.com/login/device") return
+        if (copyCode) copyAuthorizationCode()
+        runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ticket.verify.toString()))) }
+            .onFailure { flow.browserFailed() }
+    }
+    private fun updateCountdown() {
+        val ticket = flow.ticket ?: return
+        val seconds = ((ticket.expiresAtMillis - System.currentTimeMillis()).coerceAtLeast(0) / 1000)
+        countdown?.text = t("请在 GitHub 输入此代码 · ${seconds} 秒后过期", "Enter this code on GitHub · Expires in ${seconds}s")
+    }
+    private fun loginNotice(): String = when (flow.notice) {
+        "starting" -> t("正在安全创建 GitHub 授权会话…", "Creating a secure GitHub authorization session…")
+        "restoring" -> t("正在恢复待完成的登录…", "Restoring pending sign-in…")
+        "waiting" -> t("授权码已准备好。在浏览器完成授权后，返回此处即可自动登录。", "Your code is ready. Authorize in the browser, then return to sign in automatically.")
+        "polling" -> t("正在检查 GitHub 授权…", "Checking GitHub authorization…")
+        "cancelling" -> t("正在取消并清理登录会话…", "Cancelling and clearing sign-in…")
+        "expired" -> t("授权码已过期，请重新登录。", "Authorization expired. Start sign-in again.")
+        "denied" -> t("GitHub 授权被拒绝或已取消，请重新登录。", "GitHub authorization was denied or cancelled. Start again.")
+        "cancelled" -> t("已取消登录，待授权会话已清理。", "Sign-in cancelled; pending session cleared.")
+        "browser_failed" -> t("无法打开浏览器。请手动访问 github.com/login/device 并输入上方授权码。", "Could not open a browser. Visit github.com/login/device manually and enter the code above.")
+        "clipboard_failed" -> t("无法复制授权码，请手动输入上方代码。", "Could not copy the code. Enter the code above manually.")
+        "network_timeout" -> t("连接 GitHub 超时，请检查网络后重试；授权会话仍保留。", "GitHub timed out. Check your network and retry; your session is retained.")
+        "network_connect" -> t("无法建立 GitHub 安全连接，请检查网络、代理及系统时间。不会跳过 TLS 校验。", "Could not establish a secure GitHub connection. Check network, proxy and device time. TLS verification stays enabled.")
+        "network_failed" -> t("GitHub 登录请求未完成，待授权会话会自动重试。也可点右上角刷新，或取消后重新登录。", "GitHub sign-in could not complete. A pending session will retry automatically. Tap Refresh, or cancel and start again.")
+        "configuration_failed" -> t("GitHub 拒绝了设备登录配置，请反馈此问题；反复点击不会解决。", "GitHub rejected the device-login configuration. Please report this; repeated attempts will not fix it.")
+        "cancel_failed" -> t("未能确认会话已清理，自动轮询已停止。请再次点击取消登录。", "Could not confirm session cleanup. Automatic polling stopped; tap Cancel sign-in again.")
+        "storage_failed" -> t("无法安全保存登录会话；未打开浏览器，请检查本机安全存储。", "Could not securely save the session. Browser not opened; check device secure storage.")
+        "invalid_response" -> t("无法读取有效的授权会话，请重新登录。", "Invalid authorization session. Start sign-in again.")
+        else -> ""
     }
     private fun syncControls(s: JSONObject?) {
         val group = MainSettingsGroup(activity, t("端到端加密云同步 (E2EE)", "End-to-end encrypted cloud sync (E2EE)"), theme, plain = true)

@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private var historyDeleteDialog: NativeSheetDialog? = null
     private val recordingVisibilityToken = Any()
     private var resumed = false
+    private var accountObserver: AutoCloseable? = null
     private var microphoneRequestPending = false
     private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         microphoneRequestPending = false
@@ -125,6 +126,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        accountObserver = accountFlow.observe { if (accountFlow.notice == "signed_in") screen?.refreshAccountPresentation() }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         destination = savedInstanceState?.getString("main.destination")?.let { name ->
             MainDestination.values().firstOrNull { it.name == name }
@@ -248,12 +250,14 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     override fun onResume() {
         super.onResume()
         resumed = true
+        capabilities?.let { accountFlow.resume(gateway, it.commands) }
         screen?.bindRecordingPermission(microphoneGranted(), microphoneRequestPending)
         (application as? OpenLessApplication)?.reconcileOverlay()
         screen?.refreshPlatformStatus()
         updateRecordingVisibility()
     }
     override fun onPause() {
+        accountFlow.pause()
         detailView?.pausePlayback()
         resumed = false
         recording?.setVisible(recordingVisibilityToken, false)
@@ -279,6 +283,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         super.onStop()
     }
     override fun onDestroy() {
+        accountObserver?.close(); accountObserver = null
         main.removeCallbacks(refresh)
         recording?.setVisible(recordingVisibilityToken, false)
         startupScope?.close()
@@ -475,6 +480,7 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
             modalChanged = { visible -> modalVisible = visible; updateDock() })
         uncertainMutation = false
         screen = next
+        if (resumed) accountFlow.resume(gateway, caps.commands)
         screenRouteKey = routeKey()
         body.addView(next.scroll, FrameLayout.LayoutParams(-1, -1))
         body.addView(next.navigationBar, FrameLayout.LayoutParams(-1, dp(56), Gravity.TOP))

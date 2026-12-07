@@ -74,6 +74,10 @@ Core type definitions are authoritative: `app/crates/openless-core/src/api.rs` (
 
 ## Android account and encrypted cloud sync
 
+Android account login now uses the Marketplace OAuth engine directly, not the E2EE sign-in facade. `cloud_sync_e2ee_begin_sign_in` retains its Android command name but returns `{authorizationSessionId,userCode,verificationUri,expiresAtEpochMillis,intervalSeconds}` only after Core securely persists the pending flow. `restore_native_sign_in` returns that public metadata or `null`; `cloud_sync_e2ee_poll_sign_in` returns signed-in account display login / pending / expired / denied, with no redundant sync-identity HTTP request. Device codes and tokens never cross this IPC. See `../ACCOUNT_LOGIN_AUDIT.md` for lifecycle ownership, failure analysis and prototype mapping.
+
+Core opts into `github.device_flow` persistence only for a credential adapter that declares support. Android encrypts the complete pending flow (including a post-exchange/pre-verification checkpoint) in the independent, account-bound `pending-account-login.enc.json` envelope. Success, cancellation, denial and detected expiry remove it. Public UI restoration alone is never treated as a restored secret session.
+
 The JNI host exports Core's existing protocol rather than implementing a second sync engine. `account_sync.rs::COMMANDS` is included in `get_native_capabilities.supportedCommands` and dispatched on the host executor. Existing GitHub device authorization, OAuth status/logout, custom HTTPS server/token configuration and legacy metadata-only checking remain available.
 
 | Command | Arguments | Value |

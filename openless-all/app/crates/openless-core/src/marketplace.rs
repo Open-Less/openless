@@ -94,8 +94,15 @@ impl MarketplaceConfig {
     }
 }
 
+mod device_persistence;
 #[derive(Clone)]
 struct SecretDeviceCode(String);
+impl Drop for SecretDeviceCode {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.0.zeroize();
+    }
+}
 
 impl std::fmt::Debug for SecretDeviceCode {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -111,6 +118,9 @@ struct ActiveDeviceFlow {
     expires_at: Instant,
     interval: Duration,
     last_poll_at: Option<Instant>,
+    public: OAuthDeviceFlow,
+    expires_at_ms: i64,
+    pending_token: Option<SecretValue>,
 }
 
 #[derive(Clone)]
@@ -149,6 +159,8 @@ impl DeviceFlowRegistry {
         device_code: SecretDeviceCode,
         expires_at: Instant,
         interval: Duration,
+        public: OAuthDeviceFlow,
+        expires_at_ms: i64,
     ) -> Result<(), BackendError> {
         if generation != self.generation {
             return Err(BackendError::new(
@@ -163,6 +175,9 @@ impl DeviceFlowRegistry {
             expires_at,
             interval,
             last_poll_at: None,
+            public,
+            expires_at_ms,
+            pending_token: None,
         });
         Ok(())
     }
@@ -261,6 +276,8 @@ pub(crate) struct MarketplaceService {
     #[allow(dead_code)]
     install_lock: Arc<tokio::sync::Mutex<()>>,
     device_flows: Arc<tokio::sync::Mutex<DeviceFlowRegistry>>,
+    device_persist_gate: Arc<tokio::sync::Mutex<()>>,
+    device_poll_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl MarketplaceService {
@@ -282,6 +299,8 @@ impl MarketplaceService {
             auth_tombstoned: Arc::new(AtomicBool::new(false)),
             install_lock: Arc::new(tokio::sync::Mutex::new(())),
             device_flows: Arc::new(tokio::sync::Mutex::new(DeviceFlowRegistry::default())),
+            device_persist_gate: Arc::new(tokio::sync::Mutex::new(())),
+            device_poll_gate: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
 
@@ -515,11 +534,12 @@ impl MarketplaceService {
 
     async fn clear_authentication(&self) -> Result<(), BackendError> {
         self.auth_tombstoned.store(true, Ordering::Release);
+        let pending_result = self.cancel_device_flow(None).await;
         let remove_result = self.credential_store.remove(Self::token_key()?).await;
         let preferences_result = self.preferences.update(|preferences| {
             preferences.marketplace_dev_login.clear();
         });
-        remove_result.and(preferences_result)
+        pending_result.and(remove_result).and(preferences_result)
     }
 
     pub(crate) fn invalidate_authentication(&self) {
@@ -643,11 +663,43 @@ impl MarketplaceService {
         Ok(result)
     }
 
+    async fn send_oauth<F>(&self, make: F) -> Result<reqwest::Response, BackendError>
+    where
+        F: Fn() -> reqwest::RequestBuilder,
+    {
+        // OAuth must not sit behind the marketplace's ten handshake retries.
+        for attempt in 0..2 {
+            match make().send().await {
+                Ok(response) => return Ok(response),
+                Err(e) if e.is_connect() && attempt == 0 => {
+                    tokio::time::sleep(Duration::from_millis(250)).await
+                }
+                Err(e) => {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Provider,
+                        if e.is_timeout() {
+                            "oauth_network_timeout"
+                        } else if e.is_connect() {
+                            "oauth_network_connect_or_tls"
+                        } else {
+                            "oauth_network_failed"
+                        },
+                    ))
+                }
+            }
+        }
+        unreachable!()
+    }
     async fn start_device_flow_impl(&self) -> Result<OAuthDeviceFlow, BackendError> {
-        let generation = self.device_flows.lock().await.begin_start();
+        let generation = {
+            let _persist = self.device_persist_gate.lock().await;
+            let generation = self.device_flows.lock().await.begin_start();
+            self.persist_device_flow_locked().await?;
+            generation
+        };
         let result = async {
             let response = self
-                .send_with_retry(|| {
+                .send_oauth(|| {
                     crate::net::credential_http_for_url(self.config.github_device_code_url.as_str())
                         .post(self.config.github_device_code_url.clone())
                         .header("Accept", "application/json")
@@ -671,12 +723,22 @@ impl MarketplaceService {
                     format!("GitHub device flow HTTP {status}"),
                 ));
             }
-            let body: serde_json::Value = response.json().await.map_err(|_| {
-                BackendError::new(
+            let body: serde_json::Value = read_bounded_json(
+                response,
+                16384,
+                "GitHub device flow returned a malformed response",
+            )
+            .await?;
+            if let Some(code) = body["error"].as_str() {
+                return Err(BackendError::new(
                     BackendErrorCode::Provider,
-                    "GitHub device flow returned a malformed response",
-                )
-            })?;
+                    match code {
+                        "device_flow_disabled" => "oauth_device_flow_disabled",
+                        "incorrect_client_credentials" => "oauth_client_configuration",
+                        _ => "oauth_provider_rejected",
+                    },
+                ));
+            }
             let required = |name: &str| {
                 body[name]
                     .as_str()
@@ -699,7 +761,7 @@ impl MarketplaceService {
                     "GitHub device flow returned an invalid verification URI",
                 )
             })?;
-            if verification_url.scheme() != "https" {
+            if verification_url.as_str() != "https://github.com/login/device" {
                 return Err(BackendError::new(
                     BackendErrorCode::Provider,
                     "GitHub device flow requires an HTTPS verification URI",
@@ -715,27 +777,32 @@ impl MarketplaceService {
                         "GitHub device flow returned an invalid expiry",
                     )
                 })?;
-            if interval_secs == 0 {
+            if interval_secs == 0 || interval_secs > 300 || expires_in_secs > 1800 {
                 return Err(BackendError::new(
                     BackendErrorCode::Provider,
                     "GitHub device flow returned an invalid poll interval",
                 ));
             }
             let flow_id = uuid::Uuid::new_v4().to_string();
+            let public = OAuthDeviceFlow {
+                flow_id: flow_id.clone(),
+                user_code,
+                verification_uri,
+                expires_in_secs,
+                interval_secs,
+            };
             self.device_flows.lock().await.activate(
                 generation,
                 flow_id.clone(),
                 device_code,
                 Instant::now() + Duration::from_secs(expires_in_secs),
                 Duration::from_secs(interval_secs),
+                public.clone(),
+                chrono::Utc::now().timestamp_millis() + (expires_in_secs as i64 * 1000),
             )?;
-            Ok(OAuthDeviceFlow {
-                flow_id,
-                user_code,
-                verification_uri,
-                expires_in_secs,
-                interval_secs,
-            })
+            // Must finish verified encrypted persistence before the host may open a browser.
+            self.persist_device_flow().await?;
+            Ok(public)
         }
         .await;
         if result.is_err() {
@@ -765,9 +832,22 @@ impl MarketplaceService {
                 })
             }
         };
-        let token_response = self
-            .send_with_retry(|| {
-                crate::net::credential_http_for_url(self.config.github_access_token_url.as_str())
+        self.persist_device_flow().await?;
+        let cached = self
+            .device_flows
+            .lock()
+            .await
+            .active
+            .as_ref()
+            .and_then(|a| a.pending_token.clone());
+        let body: serde_json::Value = if let Some(token) = cached {
+            serde_json::json!({"access_token":token.expose_secret()})
+        } else {
+            let token_response = self
+                .send_oauth(|| {
+                    crate::net::credential_http_for_url(
+                        self.config.github_access_token_url.as_str(),
+                    )
                     .post(self.config.github_access_token_url.clone())
                     .header("Accept", "application/json")
                     .timeout(Duration::from_secs(15))
@@ -776,29 +856,49 @@ impl MarketplaceService {
                         ("device_code", lease.device_code.0.as_str()),
                         ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                     ])
-            })
-            .await?;
-        let token_status = token_response.status();
-        if token_status.is_redirection() {
-            self.device_flows.lock().await.cancel(Some(&flow_id));
-            return Ok(OAuthPollResult::Error {
-                message: "GitHub token exchange rejected redirect".into(),
-            });
-        }
-        if !token_status.is_success() {
-            self.device_flows.lock().await.cancel(Some(&flow_id));
-            return Ok(OAuthPollResult::Error {
-                message: format!("GitHub token exchange HTTP {token_status}"),
-            });
-        }
-        let body: serde_json::Value = match token_response.json().await {
-            Ok(body) => body,
-            Err(_) => {
+                })
+                .await?;
+            let token_status = token_response.status();
+            if token_status.is_redirection() {
                 self.device_flows.lock().await.cancel(Some(&flow_id));
                 return Ok(OAuthPollResult::Error {
-                    message: "GitHub token exchange returned a malformed response".into(),
+                    message: "GitHub token exchange rejected redirect".into(),
                 });
             }
+            if token_status.is_server_error() || token_status.as_u16() == 429 {
+                if token_status.as_u16() == 429 {
+                    self.device_flows
+                        .lock()
+                        .await
+                        .apply_slow_down(&lease, Instant::now());
+                }
+                return Err(BackendError::new(
+                    BackendErrorCode::Provider,
+                    "oauth_token_exchange_retry",
+                ));
+            }
+            if !token_status.is_success() {
+                self.device_flows.lock().await.cancel(Some(&flow_id));
+                return Ok(OAuthPollResult::Error {
+                    message: format!("GitHub token exchange HTTP {token_status}"),
+                });
+            }
+            let body: serde_json::Value = match read_bounded_json(
+                token_response,
+                16384,
+                "GitHub token exchange returned a malformed response",
+            )
+            .await
+            {
+                Ok(body) => body,
+                Err(_) => {
+                    self.device_flows.lock().await.cancel(Some(&flow_id));
+                    return Ok(OAuthPollResult::Error {
+                        message: "GitHub token exchange returned a malformed response".into(),
+                    });
+                }
+            };
+            body
         };
         if !self
             .device_flows
@@ -817,8 +917,19 @@ impl MarketplaceService {
             .filter(|value| !value.is_empty())
         {
             let access_token = SecretValue::new(token);
+            {
+                let mut flows = self.device_flows.lock().await;
+                if !flows.lease_is_active(&lease, Instant::now()) {
+                    return Ok(OAuthPollResult::Error {
+                        message: OAUTH_FLOW_CANCELLED.into(),
+                    });
+                }
+                flows.active.as_mut().unwrap().pending_token = Some(access_token.clone());
+            }
+            // Device-code exchange is consuming: persist before verifying /user.
+            self.persist_device_flow().await?;
             let user_response = self
-                .send_with_retry(|| {
+                .send_oauth(|| {
                     crate::net::credential_http_for_url(self.config.github_user_url.as_str())
                         .get(self.config.github_user_url.clone())
                         .header("Accept", "application/vnd.github+json")
@@ -833,13 +944,25 @@ impl MarketplaceService {
                     message: "GitHub user verification rejected redirect".into(),
                 });
             }
+            if user_status.is_server_error() || user_status.as_u16() == 429 {
+                return Err(BackendError::new(
+                    BackendErrorCode::Provider,
+                    "oauth_user_verification_retry",
+                ));
+            }
             if !user_status.is_success() {
                 self.device_flows.lock().await.cancel(Some(&flow_id));
                 return Ok(OAuthPollResult::Error {
                     message: format!("GitHub user verification HTTP {user_status}"),
                 });
             }
-            let user_body: serde_json::Value = match user_response.json().await {
+            let user_body: serde_json::Value = match read_bounded_json(
+                user_response,
+                16384,
+                "GitHub user verification returned a malformed response",
+            )
+            .await
+            {
                 Ok(body) => body,
                 Err(_) => {
                     self.device_flows.lock().await.cancel(Some(&flow_id));
@@ -860,6 +983,7 @@ impl MarketplaceService {
                 });
             };
 
+            let _persist = self.device_persist_gate.lock().await;
             {
                 let mut flows = self.device_flows.lock().await;
                 if !flows.lease_is_active(&lease, Instant::now()) {
@@ -888,9 +1012,14 @@ impl MarketplaceService {
             if let Err(err) = self.preferences.update(|preferences| {
                 preferences.marketplace_dev_login = login.clone();
             }) {
-                log::warn!("[marketplace] failed to persist developer login: {}", err.message);
+                log::warn!(
+                    "[marketplace] failed to persist developer login: {}",
+                    err.message
+                );
             }
             flows.consume(&lease);
+            drop(flows);
+            self.persist_device_flow_locked().await?;
             return Ok(OAuthPollResult::Authorized { login });
         }
 
@@ -1123,6 +1252,12 @@ impl MarketplaceApi for MarketplaceService {
         })
     }
 
+    fn resume_device_flow(
+        &self,
+    ) -> BoxFuture<'static, Result<Option<OAuthDeviceFlow>, BackendError>> {
+        let this = self.clone();
+        Box::pin(async move { this.restore_device_flow().await })
+    }
     fn start_device_flow(&self) -> BoxFuture<'static, Result<OAuthDeviceFlow, BackendError>> {
         let this = self.clone();
         Box::pin(async move { this.start_device_flow_impl().await })
@@ -1133,7 +1268,14 @@ impl MarketplaceApi for MarketplaceService {
         flow_id: String,
     ) -> BoxFuture<'static, Result<OAuthPollResult, BackendError>> {
         let this = self.clone();
-        Box::pin(async move { this.poll_device_flow_impl(flow_id).await })
+        Box::pin(async move {
+            let Ok(_poll) = this.device_poll_gate.try_lock() else {
+                return Ok(OAuthPollResult::Pending);
+            };
+            let result = this.poll_device_flow_impl(flow_id).await;
+            this.persist_device_flow().await?;
+            result
+        })
     }
 
     fn cancel_device_flow(
@@ -1142,8 +1284,9 @@ impl MarketplaceApi for MarketplaceService {
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let this = self.clone();
         Box::pin(async move {
+            let _persist = this.device_persist_gate.lock().await;
             this.device_flows.lock().await.cancel(flow_id.as_deref());
-            Ok(())
+            this.persist_device_flow_locked().await
         })
     }
 
@@ -1160,7 +1303,10 @@ async fn read_bounded_json<T: serde::de::DeserializeOwned>(
 ) -> Result<T, BackendError> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| {
-        BackendError::new(BackendErrorCode::Provider, "Marketplace response read failed")
+        BackendError::new(
+            BackendErrorCode::Provider,
+            "Marketplace response read failed",
+        )
     })? {
         if body.len().saturating_add(chunk.len()) > max_bytes {
             return Err(BackendError::new(

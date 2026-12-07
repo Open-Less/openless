@@ -71,6 +71,8 @@ class UiFixtureGateway : NativeUiGateway {
     var settingsSupported = false
     var settingsWritable = true
     var batchAPorts = false
+    var loginRecovery = false
+    var pendingLogin: JSONObject? = null
     var marketFeedSize: Int? = null
     var batchBPorts = false
     var omniModelPorts = false
@@ -195,7 +197,9 @@ class UiFixtureGateway : NativeUiGateway {
                 if (command == "reorder_channels" && args.getString("kind") == "asr") localActive = false
                 JSONObject.NULL
             }
-            "get_native_account_status" -> JSONObject().put("signedIn",true).put("login","fixture-user")
+            "get_native_account_status" -> JSONObject().put("signedIn", !loginRecovery || pendingLogin == null).put("login","fixture-user")
+            "restore_native_sign_in" -> pendingLogin ?: JSONObject.NULL
+            "cloud_sync_e2ee_poll_sign_in" -> { pendingLogin = null; JSONObject().put("status","signed_in").put("account",JSONObject().put("login","fixture-user")) }
             "cloud_sync_e2ee_status" -> JSONObject().put("authState", "signed_in").put("syncState", "unlock_required")
                 .put("serviceOrigin", "https://apic.openless.top:9443").put("account", JSONObject().put("login", "fixture-user"))
             "list_native_marketplace" -> marketFeedSize?.let { count ->
@@ -268,6 +272,7 @@ class UiFixtureGateway : NativeUiGateway {
                 "set_channel_enabled", "reorder_channels", "delete_channel", "get_native_account_status", "cloud_sync_e2ee_status", "list_native_marketplace",
                 "get_native_marketplace_detail", "install_native_marketplace_pack", "activate_native_style", "delete_native_history_entry", "update_native_vocabulary_entry") else emptyList()) +
             (if (nativeStylePorts) listOf("get_native_styles_snapshot", "get_native_style_detail", "set_native_style_enabled", "reset_native_style_pack", "remove_native_style_pack", "import_native_style_pack", "activate_native_style") else emptyList()) +
+            (if (loginRecovery) listOf("restore_native_sign_in", "cloud_sync_e2ee_poll_sign_in") else emptyList()) +
             (if (batchBPorts) listOf("get_native_translation_config", "get_native_vocabulary_page") else emptyList()) +
             (if (omniModelPorts) listOf("get_native_omni_status", "set_native_omni_provider", "list_provider_models", "get_native_local_models",
                 "start_native_model_download", "cancel_native_model_download", "cleanup_native_model", "activate_native_model",
@@ -710,6 +715,26 @@ class NativeMainActivityTest {
         assertEquals(com.openless.app.OpenLessKeyboardSettingsActivity::class.java.name,
             shadowOf(activity).nextStartedActivity.component!!.className)
         assertTrue(host.mutationArguments.isEmpty())
+    }
+    @Test fun activityResumeAndColdStartRestorePendingLoginWithoutAnAccountScreen() {
+        for (cold in listOf(false, true)) {
+            host.batchAPorts = true; host.loginRecovery = true
+            host.pendingLogin = JSONObject().put("authorizationSessionId","durable-session").put("userCode","ABCD-EFGH")
+                .put("verificationUri","https://github.com/login/device").put("intervalSeconds",1)
+                .put("expiresAtEpochMillis",System.currentTimeMillis()+900_000)
+            start("settings")
+            controller!!.pause().stop()
+            val before=host.commands.count { it=="cloud_sync_e2ee_poll_sign_in" }
+            mainLooper().idleFor(java.time.Duration.ofSeconds(2)); settle()
+            assertEquals(before,host.commands.count { it=="cloud_sync_e2ee_poll_sign_in" })
+            if (cold) { controller!!.destroy(); controller=null; start("settings") }
+            else { controller!!.start().resume(); settle() }
+            mainLooper().idleFor(java.time.Duration.ofMillis(1100)); settle()
+            assertNull(host.pendingLogin)
+            assertEquals(before+1,host.commands.count { it=="cloud_sync_e2ee_poll_sign_in" })
+            assertTrue(texts(root(controller!!.get())).any { it.contains("fixture-user") })
+            controller!!.pause().stop().destroy(); controller=null
+        }
     }
     @Test fun overlayModeIsRevisionBoundAndAccountReadsRealStatusWithoutMutating() {
         host.settingsSupported = true; host.batchAPorts = true

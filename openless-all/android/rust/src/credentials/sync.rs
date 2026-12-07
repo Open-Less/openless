@@ -341,14 +341,38 @@ pub(super) fn oauth(
     storage: Arc<Storage>,
     change: Option<Option<SecretValue>>,
 ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+    oauth_binding(
+        storage,
+        change,
+        "github.oauth_token",
+        "native-account.enc.json",
+    )
+}
+pub(super) fn pending_oauth(
+    storage: Arc<Storage>,
+    change: Option<Option<SecretValue>>,
+) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+    oauth_binding(
+        storage,
+        change,
+        "github.device_flow",
+        "pending-account-login.enc.json",
+    )
+}
+fn oauth_binding(
+    storage: Arc<Storage>,
+    change: Option<Option<SecretValue>>,
+    account: &'static str,
+    filename: &'static str,
+) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
     run(move || {
         let _operation = storage.operation.lock().map_err(|_| failure())?;
-        let path = storage.disk.path.with_file_name("native-account.enc.json");
+        let path = storage.disk.path.with_file_name(filename);
         let disk = Disk::new(
             path,
             Arc::new(SecretCrypto {
                 inner: storage.disk.crypto.clone(),
-                account: "github.oauth_token".into(),
+                account: account.into(),
                 prefix: b"openless-native-account\0v1\0",
             }),
         );
@@ -357,7 +381,7 @@ pub(super) fn oauth(
                 return Ok(None);
             };
             let root = Root(serde_json::from_slice(&bytes).map_err(|_| failure())?);
-            if root.0["version"] != 1 || root.0["account"] != "github.oauth_token" {
+            if root.0["version"] != 1 || root.0["account"] != account {
                 return Err(failure());
             }
             let value = root.0["value"]
@@ -395,9 +419,8 @@ pub(super) fn oauth(
                     return Err(invalid());
                 }
                 let _existing = read()?; // Never overwrite unreadable or unrecognized state.
-                let root = Root(
-                    json!({"version":1,"account":"github.oauth_token","value":value.expose_secret()}),
-                );
+                let root =
+                    Root(json!({"version":1,"account":account,"value":value.expose_secret()}));
                 let bytes =
                     zeroize::Zeroizing::new(serde_json::to_vec(&root.0).map_err(|_| failure())?);
                 let mut changed = false;

@@ -324,6 +324,7 @@ impl CredentialMetadataStore for Storage {
 // whole directory future on our explicit runtime blocking worker below, so its
 // synchronous metadata/Vault substeps never block a Tokio/UI thread.
 impl CredentialStore for AndroidCredentials {
+    fn supports_device_flow_persistence(&self) -> bool { true }
     fn bind_sync_gate(&self, gate: Arc<SyncWriteGate>) -> Result<(), BackendError> {
         self.storage.bind(gate)
     }
@@ -366,6 +367,7 @@ impl CredentialStore for AndroidCredentials {
         &self,
         key: CredentialKey,
     ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+        if is_pending_login_key(&key) { return sync::pending_oauth(self.storage.clone(), None); }
         if is_github_key(&key) { return sync::oauth(self.storage.clone(), None); }
         let storage = self.storage.clone();
         run(move || storage.inspect(|root| read_key(root, &key)))
@@ -375,6 +377,10 @@ impl CredentialStore for AndroidCredentials {
         key: CredentialKey,
         value: SecretValue,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
+        if is_pending_login_key(&key) {
+            let future = sync::pending_oauth(self.storage.clone(), Some(Some(value)));
+            return Box::pin(async move { future.await.map(|_| ()) });
+        }
         if is_github_key(&key) {
             let future = sync::oauth(self.storage.clone(), Some(Some(value)));
             return Box::pin(async move { future.await.map(|_| ()) });
@@ -385,6 +391,10 @@ impl CredentialStore for AndroidCredentials {
         })
     }
     fn remove(&self, key: CredentialKey) -> BoxFuture<'static, Result<(), BackendError>> {
+        if is_pending_login_key(&key) {
+            let future = sync::pending_oauth(self.storage.clone(), Some(None));
+            return Box::pin(async move { future.await.map(|_| ()) });
+        }
         if is_github_key(&key) {
             let future = sync::oauth(self.storage.clone(), Some(None));
             return Box::pin(async move { future.await.map(|_| ()) });
@@ -694,6 +704,9 @@ fn entry<'a>(root: &'a Value, slot: ProviderSlot, id: &str) -> &'a Value {
         ProviderSlot::Llm => &root["providers"]["llm"][id],
         ProviderSlot::Omni => &root["omni"]["providers"][id],
     }
+}
+fn is_pending_login_key(key: &CredentialKey) -> bool {
+    key.namespace == CredentialNamespace::Application && key.provider_id.is_none() && key.account == "github.device_flow"
 }
 fn is_github_key(key: &CredentialKey) -> bool {
     key.namespace == CredentialNamespace::Marketplace && key.provider_id.is_none() && key.account == "github.oauth_token"

@@ -34,7 +34,7 @@ class NativeAccountSettingsViewTest {
     @After fun cleanup(){Locale.setDefault(locale)}
     private class Host:NativeUiGateway {
         val commands=setOf("get_native_account_status","sign_out_native_account","cloud_sync_e2ee_status",
-            "cloud_sync_e2ee_begin_sign_in","cloud_sync_e2ee_poll_sign_in","cloud_sync_e2ee_sign_out",
+            "cloud_sync_e2ee_begin_sign_in","cloud_sync_e2ee_poll_sign_in","cloud_sync_e2ee_sign_out", "restore_native_sign_in", "cloud_sync_e2ee_cancel_sign_in",
             "cloud_sync_e2ee_sign_in_with_token","cloud_sync_e2ee_refresh_backup_metadata", "cloud_sync_e2ee_configure_server",
             "cloud_sync_e2ee_prepare_enable", "cloud_sync_e2ee_create", "cloud_sync_e2ee_unlock", "cloud_sync_e2ee_change_password",
             "cloud_sync_e2ee_set_enabled", "cloud_sync_e2ee_sync_now", "cloud_sync_e2ee_lock", "cloud_sync_e2ee_preview_restore",
@@ -43,6 +43,12 @@ class NativeAccountSettingsViewTest {
         val arguments=mutableListOf<Pair<String, JSONObject>>()
         var fail: String? = null
         var nextStep = "create"
+        var pending: JSONObject? = null
+        var pollResult = "signed_in"
+        var slowDown = false
+        fun ticket(expiry: Long = System.currentTimeMillis() + 900_000) = JSONObject().put("authorizationSessionId", "flow")
+            .put("userCode", "ABCD-EFGH").put("verificationUri", "https://github.com/login/device")
+            .put("intervalSeconds", 1).put("expiresAtEpochMillis", expiry)
         private val worker=ArrayDeque<Runnable>()
         var github=false;var custom=false;var syncSignedIn=false;var consent=false
         var syncState = "disabled"
@@ -56,8 +62,15 @@ class NativeAccountSettingsViewTest {
             val value:Any=when(cmd){
                 "get_native_account_status"->JSONObject().put("signedIn",github).put("login",if(github)"actual-github-user" else "")
                 "cloud_sync_e2ee_status"->status()
-                "cloud_sync_e2ee_poll_sign_in"->{github=true;JSONObject().put("status","signed_in")
-                    .put("account",JSONObject().put("githubId","12345").put("login","actual-github-user"))}
+                "cloud_sync_e2ee_begin_sign_in" -> ticket().also { pending = it }
+                "restore_native_sign_in" -> pending ?: JSONObject.NULL
+                "cloud_sync_e2ee_cancel_sign_in" -> { pending = null; JSONObject.NULL }
+                "cloud_sync_e2ee_poll_sign_in" -> {
+                    if (pollResult == "signed_in") { github=true; pending=null }
+                    if (pollResult in setOf("expired", "denied")) pending=null
+                    JSONObject().put("status",pollResult).put("slowDown",slowDown)
+                        .put("account",JSONObject().put("githubId","12345").put("login","actual-github-user"))
+                }
                 "sign_out_native_account"->{github=false;JSONObject.NULL}
                 "cloud_sync_e2ee_sign_in_with_token"->{syncSignedIn=true;status()}
                 "cloud_sync_e2ee_sign_out"->{syncSignedIn=false;status()}
@@ -84,8 +97,132 @@ class NativeAccountSettingsViewTest {
     private fun all(v:View):List<View> = listOf(v)+if(v is ViewGroup)(0 until v.childCount).flatMap{all(v.getChildAt(it))}else emptyList()
     private fun text(v:View)=all(v).filterIsInstance<TextView>().map{it.text.toString()}
     private fun row(v:View,label:String)=all(v).filterIsInstance<MainSettingsRow>().single{it.contentDescription.toString().substringBefore(", ")==label}
-    private fun view(a:Activity,h:Host,flow:NativeAccountFlow=NativeAccountFlow())=
-        NativeAccountSettingsView(a,h,NativeMainCapabilities(h.commands,false,false,false),flow,MainUiTheme.light())
+    private fun view(a:Activity,h:Host,flow:NativeAccountFlow=NativeAccountFlow()): NativeAccountSettingsView {
+        flow.resume(h, h.commands)
+        return NativeAccountSettingsView(a,h,NativeMainCapabilities(h.commands,false,false,false),flow,MainUiTheme.light())
+    }
+    @Test fun loginAutomaticallyCopiesCodeAndOpensBrowserOnlyAfterNativePersistenceAck() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val a=owner.get(); val h=Host(); val flow=NativeAccountFlow(); val v=view(a,h,flow); a.setContentView(v); h.pump()
+            row(v,"Sign in with GitHub").performClick()
+            assertNull(shadowOf(a).nextStartedActivity); assertNull(h.pending)
+            h.pump()
+            val intent=shadowOf(a).nextStartedActivity!!
+            assertEquals(android.content.Intent.ACTION_VIEW,intent.action)
+            assertEquals("https://github.com/login/device",intent.dataString)
+            assertNotNull(h.pending)
+            val clipboard=a.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            assertEquals("ABCD-EFGH",clipboard.primaryClip!!.getItemAt(0).text.toString())
+            assertTrue(text(v).contains("ABCD-EFGH")); assertTrue(text(v).any { it.contains("Expires in") })
+            flow.pause(); flow.resume(h,h.commands); h.pump()
+            assertNull(shadowOf(a).nextStartedActivity) // Never bounce back to browser on resume.
+            all(v).filterIsInstance<TextView>().single { it.text.toString()=="Reopen browser" }.performClick()
+            assertEquals(intent.data,shadowOf(a).nextStartedActivity!!.data)
+            v.close(); flow.pause()
+        }
+    }
+    @Test fun returningFromBrowserAutomaticallyPollsAndCommitsAccount() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val h=Host(); val flow=NativeAccountFlow(); val v=view(owner.get(),h,flow); h.pump()
+            row(v,"Sign in with GitHub").performClick(); h.pump()
+            flow.pause(); shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2)); h.pump()
+            assertFalse(h.calls.contains("cloud_sync_e2ee_poll_sign_in"))
+            flow.resume(h,h.commands); shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(250)); h.pump()
+            assertTrue(h.github); assertNull(h.pending); assertNull(flow.ticket)
+            assertTrue(text(v).contains("actual-github-user")); v.close(); flow.pause()
+        }
+    }
+    @Test fun processDeathRestoresTicketWithoutOpeningBrowserThenCompletesLogin() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val h=Host(); var flow=NativeAccountFlow(); var v=view(owner.get(),h,flow); h.pump()
+            row(v,"Sign in with GitHub").performClick(); h.pump()
+            assertNotNull(h.pending); shadowOf(owner.get()).nextStartedActivity
+            flow.pause(); v.close()
+            flow=NativeAccountFlow(); v=view(owner.get(),h,flow); h.pump()
+            assertEquals("ABCD-EFGH",flow.ticket!!.code); assertNull(shadowOf(owner.get()).nextStartedActivity)
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1100)); h.pump()
+            assertTrue(h.github); assertNull(h.pending); assertNull(flow.ticket)
+            v.close(); flow.pause()
+        }
+    }
+    @Test fun expiryAndCancellationClearDurableSessionAndStopPolling() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            for (expired in listOf(false,true)) {
+                val h=Host().apply { pollResult="pending" }; val flow=NativeAccountFlow(); val v=view(owner.get(),h,flow); h.pump()
+                row(v,"Sign in with GitHub").performClick(); h.pump()
+                if (expired) { flow.ticket=flow.ticket!!.copy(expiresAtMillis=System.currentTimeMillis()-1); flow.pollNow() }
+                else all(v).filterIsInstance<TextView>().single { it.text.toString()=="Cancel sign-in" }.performClick()
+                h.pump(); assertNull(h.pending); assertNull(flow.ticket)
+                val before=h.calls.count { it=="cloud_sync_e2ee_poll_sign_in" }
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(10)); h.pump()
+                assertEquals(before,h.calls.count { it=="cloud_sync_e2ee_poll_sign_in" }); v.close(); flow.pause()
+            }
+        }
+    }
+    @Test fun failedStartDoesNotOpenBrowserAndScreenDisposalDoesNotLoseNativeTicket() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val h=Host().apply { fail="cloud_sync_e2ee_begin_sign_in" }; val flow=NativeAccountFlow(); var v=view(owner.get(),h,flow); h.pump()
+            row(v,"Sign in with GitHub").performClick(); h.pump()
+            assertNull(shadowOf(owner.get()).nextStartedActivity); assertNull(flow.ticket)
+            h.fail=null; row(v,"Sign in with GitHub").performClick(); flow.pause(); v.close(); h.pump()
+            assertNotNull(h.pending); assertNotNull(flow.ticket)
+            assertNull(shadowOf(owner.get()).nextStartedActivity)
+            v=view(owner.get(),h,flow); h.pump()
+            assertEquals(android.content.Intent.ACTION_VIEW,shadowOf(owner.get()).nextStartedActivity!!.action)
+            v.close(); flow.pause()
+        }
+    }
+    class NoBrowserActivity : Activity() {
+        override fun startActivity(intent: android.content.Intent) { throw android.content.ActivityNotFoundException("test browser absent") }
+    }
+    @Test fun missingBrowserKeepsRecoverableSessionAndProvidesManualFallback() {
+        Robolectric.buildActivity(NoBrowserActivity::class.java).setup().use { owner ->
+            val h=Host(); val flow=NativeAccountFlow(); val v=view(owner.get(),h,flow); h.pump()
+            row(v,"Sign in with GitHub").performClick(); h.pump()
+            assertNotNull(h.pending); assertNotNull(flow.ticket)
+            assertTrue(text(v).any { it.contains("Visit github.com/login/device manually") })
+            all(v).filterIsInstance<TextView>().single { it.text.toString()=="Cancel sign-in" }.performClick(); h.pump()
+            assertNull(h.pending); v.close(); flow.pause()
+        }
+    }
+    @Test fun slowDownSurvivesForegroundResumeAndNeverPollsBeforeTheNewInterval() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val h=Host().apply { pollResult="pending"; slowDown=true }; val flow=NativeAccountFlow(); val v=view(owner.get(),h,flow); h.pump()
+            row(v,"Sign in with GitHub").performClick(); h.pump()
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1100)); h.pump()
+            assertEquals(6L,flow.ticket!!.seconds)
+            val before=h.calls.count { it=="cloud_sync_e2ee_poll_sign_in" }
+            flow.pause(); flow.resume(h,h.commands)
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(5)); h.pump()
+            assertEquals(before,h.calls.count { it=="cloud_sync_e2ee_poll_sign_in" })
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1100)); h.pump()
+            assertEquals(before+1,h.calls.count { it=="cloud_sync_e2ee_poll_sign_in" }); v.close(); flow.pause()
+        }
+    }
+    @Test fun failedAccountReadDoesNotHideLoginAndFailedCancelDoesNotContinuePolling() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val h=Host().apply { fail="get_native_account_status" }; val flow=NativeAccountFlow(); val v=view(owner.get(),h,flow); h.pump()
+            h.fail=null; row(v,"Sign in with GitHub").performClick(); h.pump()
+            h.fail="cloud_sync_e2ee_cancel_sign_in"
+            all(v).filterIsInstance<TextView>().single { it.text.toString()=="Cancel sign-in" }.performClick(); h.pump()
+            val before=h.calls.count { it=="cloud_sync_e2ee_poll_sign_in" }
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(10)); h.pump()
+            assertEquals(before,h.calls.count { it=="cloud_sync_e2ee_poll_sign_in" })
+            assertTrue(text(v).any { it.contains("Automatic polling stopped") })
+            h.fail=null; flow.cancel(); h.pump(); assertNull(h.pending)
+            v.close(); flow.pause()
+        }
+    }
+    @Test fun cancellationAfterCommittedSuccessReconcilesActualAccountInsteadOfClaimingSignedOut() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+            val h=Host(); val flow=NativeAccountFlow(); val v=view(owner.get(),h,flow); h.pump()
+            row(v,"Sign in with GitHub").performClick(); h.pump()
+            h.github=true // Token committed while the public poll callback is not yet delivered.
+            flow.cancel(); h.pump()
+            assertTrue(flow.account!!.getBoolean("signedIn")); assertNull(flow.ticket); assertNull(h.pending)
+            assertTrue(text(v).contains("actual-github-user")); v.close(); flow.pause()
+        }
+    }
     @Test fun passwordModesAndRestoreUseDedicatedSheetsWithoutFabricatingBackendSuccess() {
         english@ run {
             Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
@@ -219,11 +356,11 @@ class NativeAccountSettingsViewTest {
             }
             var v=view(a,h,flow);a.setContentView(v);h.pump()
             val reads=h.calls.toList()
-            row(v,"Copy authorization code").performClick()
+            all(v).single { it.contentDescription == "Copy authorization code" }.performClick()
             val clipboard=a.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
             assertEquals("ABCD",clipboard.primaryClip!!.getItemAt(0).text.toString())
             assertEquals(reads,h.calls)
-            row(v,"Check authorization").performClick();h.pump()
+            flow.pollNow();h.pump()
             assertFalse(h.syncSignedIn)
             assertTrue(text(v).contains("actual-github-user"));assertNull(flow.ticket)
             assertFalse(text(v).contains("not-the-github-account"))

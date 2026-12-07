@@ -8,7 +8,7 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 
 /** Small monochrome foreground glyphs over the separately tinted settings tiles. */
-enum class SettingsGlyph { PERSON, APPEARANCE, WAVE, KEYBOARD, SHIELD, SLIDERS, LEAF, SPARKLE, UNKNOWN, CHEVRON, TRANSLATE, INFO, SEARCH, COPY, TRASH, CLOSE, SHARE, PENCIL, GRID, CLOCK, DRAG, PLUS, BADGE_PLUS, CHECK }
+enum class SettingsGlyph { PERSON, APPEARANCE, WAVE, KEYBOARD, SHIELD, SLIDERS, LEAF, SPARKLE, UNKNOWN, CHEVRON, TRANSLATE, INFO, SEARCH, COPY, TRASH, CLOSE, SHARE, PENCIL, GRID, CLOCK, DRAG, PLUS, BADGE_PLUS, CHECK, REFRESH }
 
 internal class SettingsGlyphDrawable(private val glyph: SettingsGlyph, color: Int, lineWidth: Float = 2f) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; strokeWidth = lineWidth; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
@@ -23,6 +23,12 @@ internal class SettingsGlyphDrawable(private val glyph: SettingsGlyph, color: In
         canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
         canvas.scale(bounds.width()/24f, bounds.height()/24f)
         when (glyph) {
+            SettingsGlyph.REFRESH -> {
+                paint.style = Paint.Style.STROKE
+                canvas.drawArc(4f, 4f, 20f, 20f, 35f, 295f, false, paint)
+                canvas.drawLine(19f, 3f, 19f, 9f, paint); canvas.drawLine(13f, 9f, 19f, 9f, paint)
+                paint.style = Paint.Style.FILL
+            }
             SettingsGlyph.CHECK -> { canvas.drawLine(5f, 12f, 10f, 17f, paint); canvas.drawLine(10f, 17f, 19f, 7f, paint) }
             SettingsGlyph.PENCIL -> {
                 paint.style = Paint.Style.STROKE

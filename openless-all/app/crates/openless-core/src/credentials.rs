@@ -359,6 +359,9 @@ impl fmt::Debug for SecretValue {
 }
 
 pub trait CredentialStore: Send + Sync {
+    /// Opt-in only when the host encrypts the app-owned pending OAuth record.
+    /// Device codes must never be persisted by an unsupported/plaintext adapter.
+    fn supports_device_flow_persistence(&self) -> bool { false }
     fn siwc(&self) -> Option<std::sync::Arc<crate::siwc::SiwcService>> {
         None
     }

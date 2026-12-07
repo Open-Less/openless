@@ -21,7 +21,7 @@ struct FakeCrypto {
 }
 impl Crypto for FakeCrypto {
     fn seal(&self, plaintext: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, BackendError> {
-        assert!(aad == AAD || ((aad.starts_with(b"openless-e2ee-local-keystore\0v1\0cloud-sync.e2ee.") || aad.starts_with(b"openless-native-account\0v1\0github.oauth_token\0")) && aad.ends_with(AAD)));
+        assert!(aad == AAD || ((aad.starts_with(b"openless-e2ee-local-keystore\0v1\0cloud-sync.e2ee.") || aad.starts_with(b"openless-native-account\0v1\0github.")) && aad.ends_with(AAD)));
         if self.fail_seal.swap(false, Ordering::SeqCst) {
             return Err(failure());
         }
@@ -42,7 +42,7 @@ impl Crypto for FakeCrypto {
         Ok(Zeroizing::new(packet))
     }
     fn open(&self, packet: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, BackendError> {
-        assert!(aad == AAD || ((aad.starts_with(b"openless-e2ee-local-keystore\0v1\0cloud-sync.e2ee.") || aad.starts_with(b"openless-native-account\0v1\0github.oauth_token\0")) && aad.ends_with(AAD)));
+        assert!(aad == AAD || ((aad.starts_with(b"openless-e2ee-local-keystore\0v1\0cloud-sync.e2ee.") || aad.starts_with(b"openless-native-account\0v1\0github.")) && aad.ends_with(AAD)));
         if self.fail_open.swap(false, Ordering::SeqCst) {
             return Err(failure());
         }
@@ -237,6 +237,27 @@ fn github_and_custom_sync_tokens_survive_adapter_reopen_encrypted_and_not_generi
     assert!(!status.to_string().contains("fixture-custom-token"));
 }
 
+#[test]
+fn pending_login_is_encrypted_restored_via_jni_without_device_code_and_cancelled_durably() {
+    let f = Fixture::new("pending-login");
+    let key = CredentialKey::new(CredentialNamespace::Application, None, "github.device_flow").unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let record = json!({"version":1,"client_id":openless_core::MarketplaceConfig::production().github_client_id,
+        "device_endpoint":"https://github.com/login/device/code","token_endpoint":"https://github.com/login/oauth/access_token","user_endpoint":"https://api.github.com/user",
+        "flow_id":"persisted-flow","device_code":"PRIVATE-DEVICE-CODE","user_code":"ABCD-EFGH","verification_uri":"https://github.com/login/device",
+        "expires_at_ms":now+900000,"interval":5,"pending_token":null});
+    f.host.runtime.block_on(f.store.write(key.clone(), SecretValue::new(record.to_string()))).unwrap();
+    let path = f.root.join("pending-account-login.enc.json");
+    assert!(!std::fs::read(&path).unwrap().windows(19).any(|w| w == b"PRIVATE-DEVICE-CODE"));
+    let reply = f.call("restore_native_sign_in", json!({})).unwrap();
+    assert_eq!(reply["authorizationSessionId"], "persisted-flow"); assert_eq!(reply["userCode"], "ABCD-EFGH");
+    assert!(!reply.to_string().contains("PRIVATE-DEVICE-CODE")); assert!(!reply.to_string().contains("device_code"));
+    f.call("cloud_sync_e2ee_cancel_sign_in", json!({"authorizationSessionId":"persisted-flow"})).unwrap();
+    assert!(!path.exists()); assert!(f.call("restore_native_sign_in", json!({})).unwrap().is_null());
+    let mut expired = record; expired["expires_at_ms"] = json!(1);
+    f.host.runtime.block_on(f.store.write(key, SecretValue::new(expired.to_string()))).unwrap();
+    assert!(f.call("restore_native_sign_in", json!({})).unwrap().is_null()); assert!(!path.exists());
+}
 #[test]
 fn e2ee_keystore_bindings_are_persistent_bound_private_and_not_in_provider_exports() {
     use base64::Engine;

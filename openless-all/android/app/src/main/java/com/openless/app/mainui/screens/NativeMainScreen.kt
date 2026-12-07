@@ -68,6 +68,9 @@ class NativeMainScreen(
     val hasInstalledStyleDetail get() = styleLibraryView?.showingDetail == true
     fun closeInstalledStyleDetail() = styleLibraryView?.closeDetail() == true
     fun invalidateStyles() { if (!disposed) styleLibraryView?.refresh() }
+    fun refreshAccountPresentation() {
+        if (!disposed) { accountView?.refresh(); settingsHomeView?.bindAccount(accountFlow?.account) }
+    }
     fun importStyle(uri: android.net.Uri): Boolean {
         val view = styleLibraryView ?: return false
         if (view.busy) return false
@@ -99,7 +102,7 @@ class NativeMainScreen(
             marginStart = activity.dp(if (destination == MainDestination.OVERVIEW) 16 else 64)
             marginEnd = activity.dp(if (destination == MainDestination.VOCABULARY || (destination == MainDestination.STYLE && section == StyleSection.MY_STYLES && !installedDetail)) 132 else 64)
         })
-        if (secondary) navigationBar.addView(MainUiViews.action(activity, "‹", theme, false) {
+        if (secondary && route?.page != Page.ACCOUNT) navigationBar.addView(MainUiViews.action(activity, "‹", theme, false) {
             if (!isBusy && !hasModal) {
                 if (closeTranslationMode()) Unit else if (installedDetail) closeInstalledStyleDetail() else if (route != null) openSettingsPage(route.parent) else onBack()
             }
@@ -112,11 +115,11 @@ class NativeMainScreen(
             marginStart = activity.dp(16)
         })
         if (route?.page == Page.ACCOUNT) {
-            navigationBar.addView(MainUiViews.action(activity, "↻", theme, false) {
-                if (!isBusy && !hasModal) accountView?.refresh()
-            }.apply {
-                contentDescription = t("刷新账户状态", "Refresh account status")
-                textSize = 24f; background = dockGlass(activity, theme); setPadding(0, 0, 0, 0)
+            navigationBar.addView(NativeGlyphButton(activity, SettingsGlyph.CHEVRON, t("返回", "Back"), theme) {
+                if (!isBusy && !hasModal) openSettingsPage(route.parent)
+            }.apply { rotation = 180f }, android.widget.FrameLayout.LayoutParams(activity.dp(48), activity.dp(48), android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL).apply { marginStart = activity.dp(16) })
+            navigationBar.addView(NativeGlyphButton(activity, SettingsGlyph.REFRESH, t("刷新账户状态", "Refresh account status"), theme) {
+                if (!isBusy && !hasModal) { accountView?.refresh(); accountFlow?.pollNow() }
             }, android.widget.FrameLayout.LayoutParams(activity.dp(48), activity.dp(48), android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL).apply { marginEnd = activity.dp(16) })
         }
         if (destination == MainDestination.VOCABULARY) {
@@ -840,8 +843,9 @@ class NativeMainScreen(
             content.addView(home, LinearLayout.LayoutParams(-1, -2))
             home.filter(settingsHomeState.query)
             accountFlow?.account?.let(home::bindAccount)
+            val accountRevision = accountFlow?.accountRevision
             if ("get_native_account_status" in capabilities.commands) gateway.invoke(scope, "get_native_account_status", decode = { (it as JSONObject).also { account -> check(account.opt("signedIn") is Boolean) } }) { reply ->
-                if (!disposed && settingsHomeView === home) home.bindAccount(reply.getOrNull())
+                if (!disposed && settingsHomeView === home) home.bindAccount(if (accountRevision == accountFlow?.accountRevision) reply.getOrNull() else accountFlow?.account)
             }
             if ("cloud_sync_e2ee_status" in capabilities.commands) gateway.invoke(scope, "cloud_sync_e2ee_status", decode = { it as JSONObject }) { reply ->
                 if (!disposed && settingsHomeView === home) home.bindSync(reply.getOrNull())

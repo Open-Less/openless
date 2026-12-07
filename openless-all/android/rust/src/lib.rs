@@ -1,6 +1,7 @@
 //! Android-only standalone Core/JNI host. No Tauri/Wry/embedded browser.
 //! Incremental native ports: repositories/v2 credentials are implemented; unported runtime effects return Unsupported.
 mod account_sync;
+mod login;
 pub mod asr;
 pub mod audio;
 pub mod capture_host;
@@ -272,6 +273,7 @@ const SUPPORTED: &[&str] = &[
     "list_provider_models",
     "get_native_channel_fields",
     "get_native_account_status",
+    "restore_native_sign_in",
     "sign_out_native_account",
     "cloud_sync_e2ee_status",
     "cloud_sync_e2ee_begin_sign_in",
@@ -790,12 +792,8 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             Value::Null
         },
         "cloud_sync_e2ee_status" => account_sync_status(b.cloud_sync_e2ee_status().map_err(|e| e.to_string())?),
-        "cloud_sync_e2ee_begin_sign_in" => json!(host.runtime.block_on(b.cloud_sync_e2ee_begin_sign_in()).map_err(|e| e.to_string())?),
-        "cloud_sync_e2ee_poll_sign_in" => json!(host.runtime.block_on(b.cloud_sync_e2ee_poll_sign_in(required(&args,"authorizationSessionId")?.into())).map_err(|e| e.to_string())?),
-        "cloud_sync_e2ee_cancel_sign_in" => {
-            host.runtime.block_on(b.cloud_sync_e2ee_cancel_sign_in(required(&args,"authorizationSessionId")?.into())).map_err(|e| e.to_string())?;
-            Value::Null
-        }
+        "restore_native_sign_in" | "cloud_sync_e2ee_begin_sign_in" | "cloud_sync_e2ee_poll_sign_in" | "cloud_sync_e2ee_cancel_sign_in" =>
+            host.runtime.block_on(login::dispatch(b, command, &args))?,
         "cloud_sync_e2ee_sign_out" => account_sync_status(host.runtime.block_on(b.cloud_sync_e2ee_sign_out()).map_err(|e| e.to_string())?),
         "cloud_sync_e2ee_refresh_backup_metadata" => account_sync_status(host.runtime.block_on(b.cloud_sync_e2ee_refresh_backup_metadata()).map_err(|e| e.to_string())?),
         "cloud_sync_e2ee_configure_server" => {
