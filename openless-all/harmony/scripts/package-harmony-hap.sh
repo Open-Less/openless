@@ -41,7 +41,7 @@ case "$CHANNEL" in
     ;;
 esac
 SIGNING_DIR="${SIGNING_DIR:-${OPENLESS_HARMONY_SIGNING_DIR:-$HOME/.local/share/harmony/signing/release}}"
-CACHE_ROOT="${OPENLESS_CACHE_ROOT:-$APP_ROOT/target/harmony-cache}"
+CACHE_ROOT="${OPENLESS_CACHE_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/openless/harmony}"
 OUTPUT="${OPENLESS_HARMONY_OUTPUT:-$APP_ROOT/target/harmony-packages}"
 
 # The command-line tools ship their own `hvigorw` and node; put them on PATH up
