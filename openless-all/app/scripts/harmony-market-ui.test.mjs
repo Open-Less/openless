@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { uiTestGlobals } from './harmony-ui-test-globals.mjs';
 import ts from 'typescript';
 const read = (name) => readFileSync(new URL('../../harmony/entry/src/main/ets/' + name, import.meta.url), 'utf8');
 const source = read('pages/LibraryPages.ets');
@@ -12,7 +13,7 @@ function compile(text, globals = {}) {
     .replace(/@(StorageLink|Watch)\('[^']*'\)\s*/g, '').replace(/@State\s+/g, '');
   const result = ts.transpileModule(clean, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }, reportDiagnostics: true });
   assert.equal(result.diagnostics.length, 0);
-  vm.runInNewContext(result.outputText, { exports, console, ...globals });
+  vm.runInNewContext(result.outputText, { exports, console, ...uiTestGlobals, ...globals });
   return exports;
 }
 const remote = (id) => ({ id: String(id), name: '风格' + id, description: '简介', authorLogin: 'author', tags: ['工作'], downloadCount: 5 });

@@ -11,6 +11,7 @@ import { AppShell } from '../components/AppShell';
 import { symbolOf } from '../components/Icons';
 import { Nav } from '../components/Nav';
 import { Api, Runtime } from '../data/Api';
+import { LoginSession } from '../data/LoginSession';
 import { SettingsSnapshot, UserPreferences } from '../data/Types';
 
 interface BootReply {
@@ -178,6 +179,8 @@ struct Index {
         console.warn('[OpenLess Boot] version unavailable');
       }
       await Api.bridgeOf().restoreCredentials();
+      // Hydration must precede pending-flow restoration; do not block first paint.
+      LoginSession.resume();
       try { await PcShortcuts.load(context); } catch (error) {
         console.warn('[OpenLess Boot] shortcut preferences unavailable');
       }

@@ -1,4 +1,5 @@
 import { PcActions } from '../common/PcActions';
+import { LoginSession } from '../data/LoginSession';
 import { PcShortcuts } from '../common/PcShortcuts';
 import { Layout, Palette, Size, Type } from '../common/Theme';
 import { IconButton, PageBackBar, notify } from './Kit';
@@ -35,6 +36,7 @@ export struct AppShell {
 
   private onForegroundChange(): void {
     if (!this.appForeground) this.heldKeys.clear();
+    else LoginSession.resume();
   }
 
   private usesRail(): boolean {
@@ -112,6 +114,7 @@ export struct AppShell {
       }
       // Index insets immersive content once. Native TabBar ends above that
       // content boundary; never add its measured inset again here.
+      .clip(false)
       .barOverlap(true)
       .barHeight(this.dockHidden() ? 0 : Layout.dockBarHeight(this.navBarBottomVp))
       .barWidth('100%')

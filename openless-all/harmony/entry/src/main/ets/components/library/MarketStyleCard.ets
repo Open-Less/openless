@@ -1,11 +1,13 @@
 import { cardShadow, Palette, Type } from '../../common/Theme';
-import { CardPressModifier, stopButtonKeyBubbling } from '../Kit';
+import { PressFeedback, stopButtonKeyBubbling } from '../Kit';
 
 /** Exact mobile market row: no leading icon, compact title/description/author,
  * one fixed 74×32 action pill. Installation state is supplied by local Core data.
  */
 @Component
 export struct MarketStyleCard {
+  @State private press: PressFeedback = new PressFeedback();
+  @State private actionPress: PressFeedback = new PressFeedback();
   @Prop name: string = '';
   @Prop description: string = '';
   @Prop author: string = '';
@@ -35,12 +37,15 @@ export struct MarketStyleCard {
           .border({ width: 0.75, color: Palette.accent() })
       }.width(74).height(44).padding(0).backgroundColor(Color.Transparent)
         .enabled(!this.busy && !this.installed).stateEffect(false)
-        .attributeModifier(new CardPressModifier(1, false))
+        .scale({ x: this.actionPress.scale, y: this.actionPress.scale })
+        .onTouch((event: TouchEvent) => this.actionPress.touch(this.getUIContext(), event, '', 0.95))
         .accessibilityText(this.installed ? this.name + '已安装' : '获取' + this.name)
         .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event)).onClick(() => this.onInstall())
     }
     .width('100%').constraintSize({ minHeight: 92 }).padding({ left: 16, right: 16, top: 14, bottom: 14 })
     .backgroundColor(Palette.card()).borderRadius(24).border({ width: 0.5, color: Palette.line() })
-    .shadow(cardShadow()).attributeModifier(new CardPressModifier(1, false))
+    .shadow(cardShadow())
+    .scale({ x: this.press.scale, y: this.press.scale })
+    .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event))
   }
 }

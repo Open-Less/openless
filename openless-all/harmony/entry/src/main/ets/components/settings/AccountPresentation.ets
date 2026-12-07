@@ -1,10 +1,11 @@
-import { Palette, Type } from '../../common/Theme';
-import { activateOnKey, Group } from '../Kit';
+import { accentShadow, Palette, Type } from '../../common/Theme';
+import { activateOnKey, Group, PressFeedback } from '../Kit';
 import { symbolOf } from '../Icons';
 
 /** renderNav2SearchableBody: two genuinely different L1 account states. */
 @Component
 export struct SettingsAccountEntry {
+  @State private press: PressFeedback = new PressFeedback();
   @Prop loggedIn: boolean = false;
   @Prop name: string = '';
   @Prop syncLabel: string = '未开启';
@@ -24,6 +25,8 @@ export struct SettingsAccountEntry {
         .backgroundColor(Palette.card()).borderRadius(24)
         .border({ width: 1, color: Palette.line() })
         .shadow({ radius: 10, color: $r('app.color.c_card_shadow'), offsetY: 2 })
+        .scale({ x: this.press.scale, y: this.press.scale })
+        .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, '', 0.985))
         .focusable(true).accessibilityText(this.name + '，账户与云同步，' + this.syncLabel)
         .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onTap()))
         .onClick(() => this.onTap())
@@ -37,7 +40,10 @@ export struct SettingsAccountEntry {
         Button('前往登录', { type: ButtonType.Normal })
           .fontSize(Type.caption).fontColor(Palette.accent()).fontWeight(600)
           .backgroundColor(Color.Transparent).padding({ left: 8, right: 8, top: 4, bottom: 4 })
-          .borderRadius(100).onClick(() => this.onTap())
+          .borderRadius(100)
+          .scale({ x: this.press.scale, y: this.press.scale })
+          .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, '', 0.96))
+          .onClick(() => this.onTap())
       }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 12 })
         .backgroundColor($r('app.color.c_account_empty_surface')).borderRadius(22)
         .border({ width: 1, color: $r('app.color.c_account_empty_border') })
@@ -70,6 +76,7 @@ export struct AccountSection {
 /** Prototype plain-separator list row with the exact extracted duotone icon. */
 @Component
 export struct AccountSettingRow {
+  @State private press: PressFeedback = new PressFeedback();
   @Prop title: string = '';
   @Prop value: string = '';
   @Prop icon: Resource | undefined = undefined;
@@ -94,6 +101,8 @@ export struct AccountSettingRow {
         }
       }.width('100%').constraintSize({ minHeight: 52 })
         .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+        .scale({ x: this.press.scale, y: this.press.scale })
+        .onTouch((event: TouchEvent) => { if (this.interactive) this.press.touch(this.getUIContext(), event, '', 0.985); })
         .focusable(this.interactive).accessibilityText(this.title + ' ' + this.value)
         .onKeyEvent((event: KeyEvent) => { if (this.interactive) activateOnKey(event, () => this.onTap()); })
         .onClick(() => { if (this.interactive) this.onTap(); })
@@ -121,6 +130,7 @@ export struct AccountHero {
         }
       }.width(84).height(84).borderRadius(42)
         .backgroundColor(this.loggedIn ? Palette.accent() : Palette.cardAlt()).margin({ bottom: 12 })
+        .shadow(this.loggedIn ? accentShadow() : { radius: 0, color: Color.Transparent })
       Text(this.loggedIn ? this.name : '欢迎使用 OpenLess')
         .fontSize(22).fontWeight(600).fontColor(Palette.text1()).textAlign(TextAlign.Center)
       Text(this.loggedIn ? 'GitHub 已验证 · 重启保持登录' : '登录 GitHub 开启跨设备云同步')

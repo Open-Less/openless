@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { uiTestGlobals } from './harmony-ui-test-globals.mjs';
 import ts from 'typescript';
 
 const root = new URL('../../harmony/entry/src/main/ets/', import.meta.url);
@@ -25,7 +26,7 @@ function compile(source, globals = {}) {
   const exports = {};
   vm.runInNewContext(ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-  }).outputText, { exports, ...globals });
+  }).outputText, { exports, ...uiTestGlobals, ...globals });
   return exports;
 }
 

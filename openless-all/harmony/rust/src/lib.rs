@@ -171,7 +171,8 @@ fn channel_kind(args: &Value) -> Result<openless_core::ChannelKind, String> {
 }
 fn credential_key(args: &Value) -> Result<openless_core::CredentialKey, String> {
     let account = required(args, "account")?;
-    let namespace = if account == openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT {
+    let namespace = if account == openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT
+        || account == "github_pending_device_flow" {
         openless_core::CredentialNamespace::Marketplace
     } else if account == openless_core::web_search::CONFIG_ACCOUNT
         || account == openless_core::deepseek_suite::CONFIG_ACCOUNT
@@ -723,6 +724,9 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                     .map_err(|e| e.to_string())?)
             }
         }
+        "github_device_flow_resume" => json!(host.runtime
+            .block_on(b.services().marketplace.resume_device_flow())
+            .map_err(|e| e.to_string())?),
         "github_device_flow_start" => {
             let flow = host
                 .runtime

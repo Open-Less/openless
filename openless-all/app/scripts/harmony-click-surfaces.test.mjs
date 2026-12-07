@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { uiTestGlobals } from './harmony-ui-test-globals.mjs';
 import ts from 'typescript';
 const source = (path) =>
   readFileSync(new URL('../../harmony/entry/src/main/ets/' + path, import.meta.url), 'utf8');
@@ -16,7 +17,7 @@ vm.runInNewContext(
   ts.transpileModule(helper, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText,
-  { exports, KeyCode: keys },
+  { exports, KeyCode: keys, Observed: (value) => value },
 );
 for (const keyCode of Object.values(keys)) {
   let stops = 0;
@@ -96,7 +97,7 @@ const dockHead =
     .replace(/^import .*;\n/gm, '')
     .replace(/^@Component\n/gm, '')
     .replace(/@(Prop|StorageLink)\('[^']*'\)\s*/g, '')
-    .replace(/@Prop\s+/g, '')
+    .replace(/@(Prop|State)\s+/g, '')
     .replace('export struct ProductDock', 'export class ProductDock') + '\n}\n';
 const dockExports = {};
 vm.runInNewContext(
@@ -105,6 +106,7 @@ vm.runInNewContext(
   }).outputText,
   {
     exports: dockExports,
+    ...uiTestGlobals,
     console,
     Palette: { dockTint: () => '#ffffff' },
     Layout: { DOCK_HEIGHT: 62 },

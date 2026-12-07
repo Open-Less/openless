@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { uiTestGlobals } from './harmony-ui-test-globals.mjs';
 import ts from 'typescript';
 const read = (file) => readFileSync(new URL('../../harmony/entry/src/main/ets/' + file, import.meta.url), 'utf8');
 const source = read('pages/LibraryPages.ets');
@@ -26,7 +27,7 @@ function harness(overrides = {}) {
   };
   const exports = {};
   vm.runInNewContext(ts.transpileModule(clean, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText,
-    { exports, Api: api, Scroller: class {}, notify() {}, SHEET_CREATE: 'create', SHEET_DETAIL: 'detail', SHEET_EDIT: 'edit',
+    { exports, ...uiTestGlobals, Api: api, Scroller: class {}, notify() {}, SHEET_CREATE: 'create', SHEET_DETAIL: 'detail', SHEET_EDIT: 'edit',
       SHEET_STYLE_CONTENT: 'style-content', Layout: { LG: 'lg', XL: 'xl' } });
   const page = new exports.StylePage(); page.viewActive = true;
   return { page, calls, backend };
@@ -37,7 +38,8 @@ test('Dock uses neutral HTML indicator with no thumb shadow, native pressed tint
   const item = dock.slice(dock.indexOf('  item('), dock.indexOf('  moreMenu()'));
   assert.match(item, /stateEffect\(false\)/);
   assert.match(item, /HoverEffect\.None/);
-  assert.match(item, /new CardPressModifier\(1, false, 0\.93, 0\.90\)/);
+  assert.match(item, /\.onTouch\(\(event: TouchEvent\) => this\.press\.touch\(this\.getUIContext\(\), event, id, 0\.93\)\)/);
+  assert.match(dock, /\.shadow\(dockShadow\(\)\)/);
   assert.doesNotMatch(item, /\.shadow\(|backgroundColor\(this\.primaryActive/);
   const kit = read('components/Kit.ets');
   const thumb = kit.slice(kit.indexOf('export struct SlidingSelection'), kit.indexOf('export struct CapsuleTrack'));

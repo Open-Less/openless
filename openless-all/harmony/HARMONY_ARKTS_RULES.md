@@ -17,9 +17,16 @@
 - Dock / L2 搜索 / 词典选择栏不再另加底部系统 inset；键盘 RESIZE 生效时根内容不叠加底部手势区域，避免输入法上方多出空带。
 - 快捷图标从最终 HTML 的 `ic()` / `KUBAI_LINE.outline` 原样提取，运行 `node openless-all/harmony/scripts/extract-home-icons.mjs --check` 验证浅深资源，不手绘近似图标。
 - 列表删除必须先等待 Core 确认，再用 `UIContext.animateTo` 和 `TransitionEffect` 更新保留稳定 ID 的行。失败项保留，不以动画预先伪造成功；减少动效使用零时长。
-- 自定义确认框通过同一原生控制器管理开关与动画，Dock 仅动画选中指示，不将整页路由替换包进全局动画。卡片按压交给原生 `AttributeModifier`，避免手势抢权、取消后卡片停留在缩小态。
+- 自定义确认框通过同一原生控制器管理开关与动画，Dock 仅在用户主动切换 Tab 时动画选中指示，不将整页路由替换包进全局动画；首帧、程序路由恢复与二级页返回直接定位。卡片/按钮按压使用组件自己的 `PressFeedback` 状态、`onTouch` + `UIContext.animateTo`；Up / Move / Cancel 复位，减少动效为零时长，不增加抢权的手势识别器。保留的 `AttributeModifier` 只设置安全属性，不调用动画接口。
 - **真机运行时红线**：不得在 `AttributeModifier.applyNormalAttribute` / `applyPressedAttribute` 中调用 `instance.animation()`。SDK 类型虽允许，MatePad Pro 7.0.0.111 的 ArkComponent 实现会直接抛 `Method not implemented`，启动首次绘制即崩溃。modifier 仅调用已验证的 scale/opacity 等属性；动画留在声明式组件链或 UIContext。不得用 try/catch 掩盖。
 - **安装不等于启动验收**：每次测试 HAP 安装后执行 `hdc shell aa start -a EntryAbility -b openless.hm.com`，检查启动结果、PID 与进程级 hilog。若设备锁屏返回 `10106102`，必须先请用户解锁，不能记录为存活验证通过。faultlogger 目录无权限时，用 `hidumper -s 1201 -a "-p Faultlogger -l"` 列举，再用 `-f <文件名>` 读取实际堆栈。
+
+## GitHub 登录的持久化边界
+
+- Core `MarketplaceService` 将 pending flow（含私密 device code、公开展示元数据、绝对到期时间与慢轮询间隔）存入 `CredentialStore`，不得写偏好、普通 JSON 文件、同步快照或日志。鸿蒙经 `HarmonyApi.native` 等待系统 Asset 写入并确认队列后，才允许拉起浏览器。
+- `LoginSession` 是进程级唯一轮询所有者，账户页与风格市场只订阅公开快照；离页、切换设置分类不等于用户取消。冷启动须在 `restoreCredentials()` 完成后恢复；前台与账户页进入也需幂等恢复，不重置过期时间或重复创建轮询。
+- 授权成功、过期、拒绝与手动取消清除 pending；保存 Token 必须先于删除 pending 的 Asset 操作。网络暂时失败保留会话并重试，持久化失败不得假报成功。`github_device_flow_resume` 只返回公开 flow，不返回 device code。
+- 自动回归包括 `harmony-login-session.test.mjs` 的真实 ArkTS 控制器/桥接执行，以及 Core `oauth_resume_contract.rs` 用新 Backend + 新 vault 实例从磁盘恢复、换 Token 与过期/取消清理的测试。
 
 ## 先查本地声明与文档，再写代码
 

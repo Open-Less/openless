@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { uiTestGlobals } from './harmony-ui-test-globals.mjs';
 import ts from 'typescript';
 
 const read = (file) => readFileSync(new URL(`../../harmony/entry/src/main/ets/${file}`, import.meta.url), 'utf8');
@@ -18,7 +19,7 @@ function compile(source, globals = {}) {
   });
   assert.equal(result.diagnostics?.length ?? 0, 0);
   const exports = {};
-  vm.runInNewContext(result.outputText, { exports, console, ...globals });
+  vm.runInNewContext(result.outputText, { exports, console, ...uiTestGlobals, ...globals });
   return exports;
 }
 function harness(Api = {}) {
@@ -195,7 +196,7 @@ test('a delayed microphone start is stopped after leaving its L2, including a le
   }
 });
 
-test('category changes release microphone/login resources, while writes use confirmed backend snapshots', async () => {
+test('category changes release microphone but preserve process-owned login, while writes use confirmed backend snapshots', async () => {
   let resolveWrite;
   const { page, go } = harness({
     writeBool: () => new Promise((resolve) => { resolveWrite = resolve; }),
@@ -204,7 +205,7 @@ test('category changes release microphone/login resources, while writes use conf
   page.stopMicTest = () => cleanup.push('mic');
   page.cancelLogin = () => cleanup.push('login');
   go('settings-models');
-  assert.deepEqual(cleanup, ['login']);
+  assert.deepEqual(cleanup, [], 'leaving accounts never cancels OAuth');
   cleanup.length = 0;
   go('settings-account');
   assert.deepEqual(cleanup, ['mic']);
@@ -212,7 +213,7 @@ test('category changes release microphone/login resources, while writes use conf
   page.micOpen = true;
   page.syncDeleteOpen = true;
   go('settings-general');
-  assert.deepEqual(cleanup, ['mic', 'login']);
+  assert.deepEqual(cleanup, ['mic'], 'only explicit cancellation may remove pending credentials');
   assert.equal(page.micOpen, false);
   assert.equal(page.syncDeleteOpen, false);
   page.prefs = { recordAudioForDebug: false };

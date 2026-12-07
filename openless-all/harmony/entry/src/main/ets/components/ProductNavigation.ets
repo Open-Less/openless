@@ -1,7 +1,7 @@
-import { Layout, Leading, Palette, Radius, Size, Space, Type, floatShadow } from '../common/Theme';
+import { Layout, Leading, Palette, Radius, Size, Space, Type, dockShadow } from '../common/Theme';
 import { dockImageOf, hasDockImage, symbolOf } from './Icons';
 import { Nav, NavItem } from './Nav';
-import { CardPressModifier, SlidingSelection } from './Kit';
+import { PressFeedback, SlidingSelection } from './Kit';
 
 // Final mobile design: a stable four-item dock and an independent 56vp action button.
 const DOCK_HEIGHT: number = Layout.DOCK_HEIGHT;
@@ -16,6 +16,7 @@ const DOCK_GAP: number = 10;
  */
 @Component
 export struct ProductDock {
+  @State private press: PressFeedback = new PressFeedback();
   @Prop route: string = Nav.OVERVIEW;
   @Prop navBarBottomVp: number = 0;
   @StorageLink('styleSection') section: number = 0;
@@ -60,7 +61,8 @@ export struct ProductDock {
       .backgroundColor($r('app.color.c_dock_surface_lo'))
       .borderRadius(Radius.pill)
       .border({ width: 0.5, color: Palette.glassEdge() })
-      .shadow(floatShadow())
+      .shadow(dockShadow())
+      .clip(false)
 
       Button({ type: ButtonType.Circle }) {
         SymbolGlyph(symbolOf('add')).fontSize(Size.iconLarge).fontColor([Palette.text1()])
@@ -71,13 +73,14 @@ export struct ProductDock {
       .accessibilityText('更多：风格市场、翻译、历史')
       .stateEffect(false)
       .hoverEffect(HoverEffect.None)
-      .attributeModifier(new CardPressModifier(1, false, 0.92, 0.90))
+      .scale({ x: this.press.value('more'), y: this.press.value('more') })
+      .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, 'more', 0.92))
       .bindMenu(this.moreMenu, { placement: Placement.TopRight })
       .linearGradient(this.pillGradient())
       .backgroundColor($r('app.color.c_dock_surface_lo'))
       .borderRadius(Radius.pill)
       .border({ width: 0.5, color: Palette.glassEdge() })
-      .shadow(floatShadow())
+      .shadow(dockShadow())
     }
     .width('100%')
     .padding({ left: Space.md, right: Space.md, top: 0, bottom: 0 })
@@ -110,7 +113,8 @@ export struct ProductDock {
     .backgroundColor(Color.Transparent)
     // HTML .nav2-tab: scale feedback only; never a native pressed dark layer.
     .stateEffect(false)
-    .attributeModifier(new CardPressModifier(1, false, 0.93, 0.90))
+    .scale({ x: this.press.value(id), y: this.press.value(id) })
+    .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, id, 0.93))
     .hoverEffect(HoverEffect.None)
     .accessibilityText(label)
     .accessibilitySelected(this.primaryActive(id))

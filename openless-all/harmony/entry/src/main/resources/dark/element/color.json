@@ -8,6 +8,8 @@
     { "name": "c_dock_surface_lo", "value": "#18191D" },
     { "name": "c_card_shadow", "value": "#00000000" },
     { "name": "c_float_shadow", "value": "#00000000" },
+    { "name": "c_accent_shadow", "value": "#382B5EED" },
+    { "name": "c_dock_shadow", "value": "#66000000" },
     { "name": "c_home_hero_0", "value": "#1C1C1E" },
     { "name": "c_home_hero_1", "value": "#1C1C1E" },
     { "name": "c_home_hero_2", "value": "#1C1C1E" },

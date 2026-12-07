@@ -1,4 +1,5 @@
 import { LengthMetrics } from '@kit.ArkUI';
+import { LoginSession, LoginSnapshot } from '../data/LoginSession';
 import { SettingsActionSheet, SettingsSheetHeader } from '../components/settings/SettingsOverlays';
 import { SettingsChoiceRow, SettingsNavRow } from '../components/settings/SettingsControls';
 import { SettingsSection } from '../components/settings/SettingsSection';
@@ -186,13 +187,24 @@ export struct SettingsPage {
   @State private clearing: boolean = false;
   private viewActive: boolean = false;
   private micGeneration: number = 0;
-  private loginGeneration: number = 0;
-  private loginFlowId: string = '';
-  private loginTimer: number = -1;
-  private loginWake?: () => void;
+  @StorageLink('githubLogin') @Watch('onLoginSnapshot') loginSnapshot: LoginSnapshot = new LoginSnapshot();
+
+  private onLoginSnapshot(): void {
+    this.loginBusy = this.loginSnapshot.busy;
+    this.loginCode = this.loginSnapshot.code;
+    this.loginVerificationUri = this.loginSnapshot.uri;
+    this.loginRemainingSecs = this.loginSnapshot.remaining;
+    this.loginState = this.loginSnapshot.message;
+    if (this.loginSnapshot.login.length > 0) {
+      this.syncLoggedIn = true;
+      this.syncAccount = this.loginSnapshot.login;
+    }
+  }
 
   aboutToAppear(): void {
     this.viewActive = true;
+    this.onLoginSnapshot();
+    LoginSession.resume();
     this.reload();
   }
 
@@ -200,7 +212,7 @@ export struct SettingsPage {
     this.viewActive = false;
     this.overlayFlag = false;
     this.micGeneration++;
-    this.cancelLogin();
+    // Page teardown is not an explicit OAuth cancellation.
     this.stopMicTest();
   }
 
@@ -238,8 +250,8 @@ export struct SettingsPage {
   }
 
   private onSettingsRoute(): void {
-    // Category changes do not remount this component. Release active services
-    // explicitly; resizing alone must not cancel login or reset navigation.
+    // Category changes do not remount this component. Release only page-local
+    // microphone resources; OAuth belongs to the process-wide durable owner.
     this.detailQuery = '';
     this.captureOpen = false;
     this.micOpen = false;
@@ -251,7 +263,10 @@ export struct SettingsPage {
       this.micGeneration++;
       this.stopMicTest();
     }
-    if (this.route !== 'settings-account') this.cancelLogin();
+    if (this.route === 'settings-account') {
+      this.onLoginSnapshot();
+      LoginSession.resume();
+    }
     this.detailScroller.scrollTo({ xOffset: 0, yOffset: 0 });
   }
 
@@ -635,98 +650,13 @@ export struct SettingsPage {
 
   // ── Cloud sync & GitHub account ──────────────────────────────────────────────
 
-  private waitLogin(ms: number): Promise<void> {
-    return new Promise<void>((resolve) => {
-      this.loginWake = resolve;
-      this.loginTimer = setTimeout(() => {
-        this.loginTimer = -1;
-        this.loginWake = undefined;
-        resolve();
-      }, ms);
-    });
-  }
-
   private cancelLogin(): void {
-    this.loginGeneration++;
-    if (this.loginTimer >= 0) clearTimeout(this.loginTimer);
-    this.loginTimer = -1;
-    const wake = this.loginWake;
-    this.loginWake = undefined;
-    if (wake !== undefined) wake();
-    const flowId: string = this.loginFlowId;
-    this.loginFlowId = '';
-    this.loginBusy = false;
-    this.loginCode = '';
-    this.loginState = '';
-    this.loginVerificationUri = '';
-    this.loginRemainingSecs = 0;
-    if (flowId.length > 0) Api.githubDeviceFlowCancel(flowId).catch(() => {});
+    LoginSession.cancel().catch(() => notify('取消登录失败，请重试'));
   }
 
   private async startLogin(): Promise<void> {
     if (this.loginBusy || this.syncing || !this.viewActive) return;
-    const generation: number = ++this.loginGeneration;
-    this.loginBusy = true;
-    this.loginState = '正在准备 GitHub 登录…';
-    try {
-      const flow = await Api.githubDeviceFlowStart();
-      if (!this.viewActive || generation !== this.loginGeneration) {
-        Api.githubDeviceFlowCancel(flow.flowId).catch(() => {});
-        return;
-      }
-      this.loginFlowId = flow.flowId;
-      this.loginCode = flow.userCode;
-      this.loginVerificationUri = flow.verificationUri;
-      const expiresSecs: number = flow.expiresInSecs ?? flow.expiresIn ?? 900;
-      const expiresAt: number = Date.now() + Math.max(1, expiresSecs) * 1000;
-      this.loginRemainingSecs = Math.max(1, expiresSecs);
-      this.loginState = '等待浏览器确认授权…';
-      try { await Api.copyText(flow.userCode); } catch (error) { notify('请手动复制配对码'); }
-      if (!this.viewActive || generation !== this.loginGeneration) return;
-      await Api.openExternalUrl(flow.verificationUri);
-      if (!this.viewActive || generation !== this.loginGeneration) return;
-      const intervalSecs: number = flow.intervalSecs ?? flow.interval ?? 5;
-      let intervalMs: number = Math.max(2, intervalSecs) * 1000;
-      while (Date.now() < expiresAt) {
-        this.loginRemainingSecs = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
-        await this.waitLogin(Math.min(intervalMs, Math.max(1, expiresAt - Date.now())));
-        if (!this.viewActive || generation !== this.loginGeneration) return;
-        this.loginRemainingSecs = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
-        if (Date.now() >= expiresAt) break;
-        const poll = await Api.githubDeviceFlowPoll(flow.flowId);
-        if (!this.viewActive || generation !== this.loginGeneration) return;
-        if (poll.kind === 'authorized') {
-          this.syncLoggedIn = true;
-          this.syncAccount = poll.login ?? 'GitHub';
-          this.loginCode = '';
-          this.loginState = '';
-          this.loginFlowId = '';
-          this.loginBusy = false;
-          notify('已登录 GitHub');
-          await this.loadSyncStatus();
-          return;
-        }
-        if (poll.kind === 'slowDown') intervalMs += 5000;
-        if (poll.kind === 'error') throw new Error(poll.message ?? '授权未完成，请重试');
-      }
-      throw new Error('登录已过期，请重试');
-    } catch (error) {
-      if (this.viewActive && generation === this.loginGeneration) {
-        this.loginCode = '';
-        this.loginState = '';
-        this.syncNote = '登录失败：' + (error as Error).message;
-        notify('登录失败：' + (error as Error).message);
-      }
-    } finally {
-      if (generation === this.loginGeneration) {
-        const flowId: string = this.loginFlowId;
-        this.loginFlowId = '';
-        this.loginBusy = false;
-        this.loginVerificationUri = '';
-        this.loginRemainingSecs = 0;
-        if (flowId.length > 0) Api.githubDeviceFlowCancel(flowId).catch(() => {});
-      }
-    }
+    await LoginSession.start();
   }
 
   private async logoutAccount(): Promise<void> {
@@ -734,6 +664,7 @@ export struct SettingsPage {
     this.loginBusy = true;
     try {
       await Api.marketplaceLogout();
+      LoginSession.signedOut();
       if (!this.viewActive) return;
       this.syncLoggedIn = false;
       this.syncAccount = '';
@@ -1077,9 +1008,9 @@ export struct SettingsPage {
         IconButton({ symbol: 'close', onTap: () => this.toggleSettingsSearch() })
           .accessibilityText('关闭搜索').id('settings-search-close')
       } else {
-        Blank().width(44)
-        Text('设置').fontSize(Type.navTitle).fontWeight(600).fontColor(Palette.text1())
-          .textAlign(TextAlign.Center).layoutWeight(1)
+        // The large L1 heading below is the sole title. Unlike the HTML
+        // scroll-linked collapsed header, a permanently visible duplicate is wrong.
+        Blank().layoutWeight(1)
         IconButton({ symbol: 'search', onTap: () => this.toggleSettingsSearch() })
           .accessibilityText('搜索设置').id('settings-search-open')
       }

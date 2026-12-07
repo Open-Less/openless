@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import vm from 'node:vm';
+import { uiTestGlobals } from './harmony-ui-test-globals.mjs';
 import ts from 'typescript';
 import { test } from 'node:test';
 const read = (path) => readFileSync(new URL(`../../harmony/entry/src/main/ets/${path}`, import.meta.url), 'utf8');
@@ -20,7 +21,7 @@ function controller(Api = {}) {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
   } });
   const exports = {};
-  vm.runInNewContext(outputText, { exports, Api, console, Scroller: class {},
+  vm.runInNewContext(outputText, { exports, ...uiTestGlobals, Api, console, Scroller: class {},
     PcShortcuts: { defaults: () => ({}) }, notify() {} });
   return new exports.SettingsPage();
 }
@@ -32,7 +33,10 @@ test('feedback 1/2: root has one right-hand search action, no refresh and no alw
   const toolbar = section(settings, '  rootToolbar() {', '  searchBar() {');
   assert.match(toolbar, /if \(this\.settingsSearchOpen\)/);
   assert.match(toolbar, /this\.searchBar\(\)/);
-  assert.match(toolbar, /Blank\(\)\.width\(44\)[\s\S]*Text\('设置'\)[\s\S]*symbol: 'search'/);
+  assert.match(toolbar, /Blank\(\)\.layoutWeight\(1\)[\s\S]*symbol: 'search'/);
+  assert.doesNotMatch(toolbar, /Text\('设置'\)/, 'no permanently duplicated inline L1 title');
+  const root = section(settings, '  rootBody() {', '  wideBody() {');
+  assert.equal((root.match(/Text\('设置'\)/g) ?? []).length, 1, 'retain one large L1 title');
   assert.match(toolbar, /accessibilityText\('搜索设置'\)/);
   assert.match(settings, /placeholder: '搜索设置项…'/);
   const page = controller();
@@ -94,8 +98,11 @@ test('feedback 6: account static copy is sourced from HTML, with real OAuth valu
     '设置同步密码并开启', '同步服务器', '打开 GitHub 授权网页', '取消登录']) {
     assert.ok(html.includes(text)); assert.ok(settings.includes(text));
   }
-  assert.match(settings, /this.loginVerificationUri = flow.verificationUri/);
-  assert.match(settings, /this.loginCode = flow.userCode/);
+  assert.match(settings, /this.loginVerificationUri = this.loginSnapshot.uri/);
+  assert.match(settings, /this.loginCode = this.loginSnapshot.code/);
+  const controller = read('data/LoginSession.ets');
+  assert.match(controller, /state.uri = LoginSession.flow\?\.verificationUri/);
+  assert.match(controller, /state.code = LoginSession.flow\?\.userCode/);
   assert.doesNotMatch(settings + presentation, /appergb|WDJB-MJHT|842/);
   assert.match(presentation, /width\(84\)\.height\(84\)/);
 });

@@ -350,6 +350,16 @@ export function cardShadow(): ShadowOptions {
   return { radius: 14, color: $r('app.color.c_card_shadow'), offsetX: 0, offsetY: 4 };
 }
 
+/** Prototype blue emphasis: filled actions and active style cards. */
+export function accentShadow(): ShadowOptions {
+  return { radius: 16, color: $r('app.color.c_accent_shadow'), offsetX: 0, offsetY: 6 };
+}
+
+/** Stable glass elevation, painted from frame one without a material handoff. */
+export function dockShadow(): ShadowOptions {
+  return { radius: 20, color: $r('app.color.c_dock_shadow'), offsetX: 0, offsetY: 6 };
+}
+
 /** Level 2 elevation: floating layers only (sheets, dialogs, floating keys). */
 export function floatShadow(): ShadowOptions {
   return {

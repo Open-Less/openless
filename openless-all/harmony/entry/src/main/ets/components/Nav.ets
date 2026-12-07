@@ -184,7 +184,9 @@ export class Nav {
   }
 
   /** Preserve each destination's selected detail when changing tabs or layout. */
-  static go(id: string, returning: boolean = false): void {
+  static dockSwitchRoute: string = '';
+
+  static go(id: string, returning: boolean = false, userTabSwitch: boolean = false): void {
     if (Nav.blocked() || !Nav.known(id)) return;
     const current: string = AppStorage.get<string>('route') ?? Nav.OVERVIEW;
     if (id === current) return;
@@ -211,6 +213,7 @@ export class Nav {
     // Credentials is a transient setup flow, not a sticky Settings tab path.
     if (current !== Nav.CREDENTIALS) Store.put<string>('navPath-' + Nav.rootOf(current), current);
     Store.put<string>('detailId', AppStorage.get<string>('navDetail-' + id) ?? '');
+    Nav.dockSwitchRoute = userTabSwitch ? id : '';
     Store.put<string>('route', id);
     if (id !== Nav.CREDENTIALS) Store.put<string>('navPath-' + Nav.rootOf(id), id);
     if (id === Nav.STYLE || id === Nav.TRANSLATION) Store.put<string>('navStyleDestination', id);
@@ -220,11 +223,11 @@ export class Nav {
     if (Nav.blocked()) return;
     Nav.settingsTrail = [];
     if (id === Nav.OVERVIEW || id === Nav.STYLE) {
-      Nav.go(id, true);
+      Nav.go(id, true, true);
       return;
     }
     const saved: string = AppStorage.get<string>('navPath-' + id) ?? id;
-    Nav.go(saved !== Nav.CREDENTIALS && Nav.rootOf(saved) === id ? saved : id, true);
+    Nav.go(saved !== Nav.CREDENTIALS && Nav.rootOf(saved) === id ? saved : id, true, true);
   }
 
   /** System back and the page back affordance agree on the owning destination. */

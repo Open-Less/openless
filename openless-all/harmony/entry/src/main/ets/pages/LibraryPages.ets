@@ -3,6 +3,7 @@ import {
   VocabularyRow
 } from '../components/library/LibraryPresentation';
 import { Fmt } from '../common/Format';
+import { LoginSession, LoginSnapshot } from '../data/LoginSession';
 import { symbolOf } from '../components/Icons';
 import { LengthMetrics } from '@kit.ArkUI';
 import { Layout, Leading, Motion, Palette, Radius, Size, Space, Type, floatShadow } from '../common/Theme';
@@ -1560,10 +1561,17 @@ export struct StylePage {
   private readGeneration: number = 0;
   private marketGeneration: number = 0;
   private marketSearchTimer: number = -1;
-  private loginGeneration: number = 0;
-  private loginFlowId: string = '';
-  private loginTimer: number = -1;
-  private loginWake?: () => void;
+  @StorageLink('githubLogin') @Watch('onLoginSnapshot') loginSnapshot: LoginSnapshot = new LoginSnapshot();
+
+  private onLoginSnapshot(): void {
+    this.loginBusy = this.loginSnapshot.busy;
+    this.loginCode = this.loginSnapshot.code;
+    this.loginState = this.loginSnapshot.message;
+    if (this.loginSnapshot.login.length > 0) {
+      this.signedIn = true;
+      if (this.viewActive && this.segment === 1) this.reloadMarket();
+    }
+  }
 
   // ── 风格市场（原独立的市场页状态，整组搬入本页） ─────────────────────────
   @State private marketQuery: string = '';
@@ -1596,6 +1604,8 @@ export struct StylePage {
 
   aboutToAppear(): void {
     this.viewActive = true;
+    this.onLoginSnapshot();
+    LoginSession.resume();
     this.reload();
     this.onStyleSection();
   }
@@ -1608,7 +1618,7 @@ export struct StylePage {
     this.marketLoading = false;
     if (this.marketSearchTimer >= 0) clearTimeout(this.marketSearchTimer);
     this.marketSearchTimer = -1;
-    this.cancelLogin();
+    // Polling belongs to the process, not this page.
   }
 
   private isWide(): boolean {
@@ -1626,7 +1636,6 @@ export struct StylePage {
       this.marketLoading = false;
       if (this.marketSearchTimer >= 0) clearTimeout(this.marketSearchTimer);
       this.marketSearchTimer = -1;
-      this.cancelLogin();
     } else if (!this.marketLoaded && !this.marketLoading) {
       this.reloadMarket();
     }
@@ -2006,88 +2015,13 @@ export struct StylePage {
     return 'GitHub 登录';
   }
 
-  private waitLogin(ms: number): Promise<void> {
-    return new Promise<void>((resolve) => {
-      this.loginWake = resolve;
-      this.loginTimer = setTimeout(() => {
-        this.loginTimer = -1;
-        this.loginWake = undefined;
-        resolve();
-      }, ms);
-    });
-  }
-
   private cancelLogin(): void {
-    this.loginGeneration++;
-    if (this.loginTimer >= 0) clearTimeout(this.loginTimer);
-    this.loginTimer = -1;
-    const wake = this.loginWake;
-    this.loginWake = undefined;
-    if (wake !== undefined) wake();
-    const flowId: string = this.loginFlowId;
-    this.loginFlowId = '';
-    this.loginBusy = false;
-    this.loginCode = '';
-    if (!this.signedIn) this.loginState = '';
-    if (flowId.length > 0) Api.githubDeviceFlowCancel(flowId).catch(() => {});
+    LoginSession.cancel().catch(() => notify('取消登录失败，请重试'));
   }
 
   private async startLogin(): Promise<void> {
     if (this.loginBusy || this.busy || !this.viewActive) return;
-    const generation: number = ++this.loginGeneration;
-    this.loginBusy = true;
-    try {
-      const flow = await Api.githubDeviceFlowStart();
-      if (!this.viewActive || generation !== this.loginGeneration) {
-        Api.githubDeviceFlowCancel(flow.flowId).catch(() => {});
-        return;
-      }
-      this.loginFlowId = flow.flowId;
-      this.loginCode = flow.userCode;
-      this.loginState = '等待授权…';
-      try { await Api.copyText(flow.userCode); } catch (error) { notify('请手动复制配对码'); }
-      if (!this.viewActive || generation !== this.loginGeneration) return;
-      await Api.openExternalUrl(flow.verificationUri);
-      if (!this.viewActive || generation !== this.loginGeneration) return;
-      const expiresSecs: number = flow.expiresInSecs ?? flow.expiresIn ?? 900;
-      const intervalSecs: number = flow.intervalSecs ?? flow.interval ?? 5;
-      const expiresAt: number = Date.now() + Math.max(1, expiresSecs) * 1000;
-      let intervalMs: number = Math.max(2, intervalSecs) * 1000;
-      while (Date.now() < expiresAt) {
-        await this.waitLogin(Math.min(intervalMs, Math.max(1, expiresAt - Date.now())));
-        if (!this.viewActive || generation !== this.loginGeneration) return;
-        if (Date.now() >= expiresAt) break;
-        const poll = await Api.githubDeviceFlowPoll(flow.flowId);
-        if (!this.viewActive || generation !== this.loginGeneration) return;
-        if (poll.kind === 'authorized') {
-          this.signedIn = true;
-          this.loginState = '已登录 ' + (poll.login ?? 'GitHub');
-          this.loginCode = '';
-          this.loginFlowId = '';
-          this.loginBusy = false;
-          notify('已登录 GitHub');
-          await this.reloadMarket();
-          return;
-        }
-        if (poll.kind === 'slowDown') intervalMs += 5000;
-        if (poll.kind === 'error') throw new Error(poll.message ?? '授权未完成，请重试');
-      }
-      throw new Error('登录已过期，请重试');
-    } catch (error) {
-      if (this.viewActive && generation === this.loginGeneration) {
-        this.loginState = '';
-        this.loginCode = '';
-        this.error = (error as Error).message;
-        notify('登录不可用：' + this.error);
-      }
-    } finally {
-      if (generation === this.loginGeneration) {
-        const flowId: string = this.loginFlowId;
-        this.loginFlowId = '';
-        this.loginBusy = false;
-        if (flowId.length > 0) Api.githubDeviceFlowCancel(flowId).catch(() => {});
-      }
-    }
+    await LoginSession.start();
   }
 
   private async toggleLogin(): Promise<void> {
@@ -2096,6 +2030,7 @@ export struct StylePage {
       this.loginBusy = true;
       try {
         await Api.marketplaceLogout();
+        LoginSession.signedOut();
         if (!this.viewActive) return;
         this.signedIn = false;
         this.loginState = '';

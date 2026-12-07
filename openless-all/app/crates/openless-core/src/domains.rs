@@ -1547,6 +1547,10 @@ pub trait MarketplaceApi: Send + Sync {
     fn my_likes(&self) -> BoxFuture<'static, Result<Vec<String>, BackendError>>;
     fn my_packs(&self) -> BoxFuture<'static, Result<Vec<MarketplaceMyPackItem>, BackendError>>;
     fn auth_status(&self) -> BoxFuture<'static, Result<MarketplaceAuthStatus, BackendError>>;
+    /// Returns public metadata only; the device code remains in CredentialStore.
+    fn resume_device_flow(&self) -> BoxFuture<'static, Result<Option<OAuthDeviceFlow>, BackendError>> {
+        Box::pin(async { Ok(None) })
+    }
     fn start_device_flow(&self) -> BoxFuture<'static, Result<OAuthDeviceFlow, BackendError>>;
     fn poll_device_flow(
         &self,

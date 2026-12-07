@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { uiTestGlobals } from './harmony-ui-test-globals.mjs';
 import ts from 'typescript';
 
 const root = new URL('../../harmony/entry/src/main/ets/', import.meta.url);
@@ -20,7 +21,7 @@ function compile(source, globals = {}) {
     reportDiagnostics: true,
   });
   assert.equal(result.diagnostics?.length ?? 0, 0, 'source must transpile cleanly');
-  vm.runInNewContext(result.outputText, { exports, console, ...globals });
+  vm.runInNewContext(result.outputText, { exports, console, ...uiTestGlobals, ...globals });
   return exports;
 }
 
@@ -206,16 +207,14 @@ function compile(source, globals = {}) {
   });
   const page = new StylePage();
   page.viewActive = true;
-  const pending = page.startLogin();
-  await tick();
-  const [[id, entry]] = [...timers.entries()];
-  assert.equal(entry.delay, 5000, 'intervalSecs=5 must schedule a 5000ms poll');
-  timers.delete(id);
-  entry.cb();
-  await pending;
+  await page.startLogin();
+  assert.equal(timers.size, 0, 'page must not own OAuth timers');
+  page.loginSnapshot = { busy: false, code: '', uri: '', remaining: 0,
+    login: 'harmony-user', message: '已登录 harmony-user' };
+  page.onLoginSnapshot();
   assert.equal(page.signedIn, true);
   assert.equal(page.loginState, '已登录 harmony-user');
-  assert.deepEqual(commands, ['poll']);
+  assert.deepEqual(commands, [], 'process controller owns polling');
 }
 
 // 4. SettingsPage cloud sync uses marketplaceAuthStatus, real CloudSyncStatus fields, '{}' UI prefs and GitHub login.
@@ -314,13 +313,13 @@ function compile(source, globals = {}) {
   await page.syncUpload();
   assert.equal(uploads.length, 0, 'signed-out upload must be blocked');
 
-  const login = page.startLogin();
-  await tick();
-  const [[timerId, entry]] = [...timers.entries()];
-  assert.equal(entry.delay, 3000);
-  timers.delete(timerId);
-  entry.cb();
-  await login;
+  await page.startLogin();
+  assert.equal(timers.size, 0, 'no page-scoped login loop');
+  signedIn = true;
+  page.loginSnapshot = { busy: false, code: '', uri: '', remaining: 0,
+    login: 'aeoform', message: '已登录 aeoform' };
+  page.onLoginSnapshot();
+  await page.loadSyncStatus();
   assert.equal(page.syncLoggedIn, true);
   assert.equal(page.syncRevision, 7);
   assert.equal(page.syncHasSnapshot, true);

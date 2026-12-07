@@ -9,9 +9,13 @@ const kit = read('components/Kit.ets');
 const start = kit.indexOf('export class CardPressModifier');
 const end = kit.indexOf('/** Section heading inside a card. */', start);
 const exports = {};
+let reducedMotion = false;
 vm.runInNewContext(ts.transpileModule(kit.slice(start, end), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-}).outputText, { exports });
+}).outputText, { exports, Observed: (value) => value,
+  TouchType: { Down: 0, Up: 1, Move: 2, Cancel: 3 },
+  Curve: { Friction: 1 }, Motion: { base: 340 }, AppStorage: { get: () => reducedMotion },
+});
 
 test('P0 MatePad runtime bridge: normal/pressed modifier must never call unimplemented animation()', () => {
   // Real failure: jscrash-openless.hm.com-20020429-20261204090312
@@ -34,6 +38,27 @@ test('P0 MatePad runtime bridge: normal/pressed modifier must never call unimple
   assert.deepEqual(calls, ['scale', 'opacity', 'scale', 'opacity', 'scale', 'opacity']);
   assert.doesNotMatch(kit.slice(start, end), /\.animation\(|try\s*\{|catch\s*\(/,
     'remove the unsupported operation, do not catch/silence its runtime exception');
+});
+
+test('explicit press animation restores on Up/Move/Cancel, isolates repeated cards and never touches the modifier bridge', () => {
+  const press = new exports.PressFeedback();
+  const calls = [];
+  const ui = { animateTo(options, update) { calls.push(options); update(); } };
+  for (const release of [1, 2, 3]) {
+    press.touch(ui, { type: 0 }, 'card-a', 0.96);
+    assert.equal(press.value('card-a'), 0.96);
+    assert.equal(press.value('card-b'), 1);
+    assert.equal(calls.at(-1).duration, 100);
+    press.touch(ui, { type: release }, 'card-a');
+    assert.equal(press.value('card-a'), 1);
+    assert.equal(calls.at(-1).duration, 340);
+  }
+  reducedMotion = true;
+  press.touch(ui, { type: 0 }, 'card-a');
+  assert.equal(calls.at(-1).duration, 0);
+  press.touch(ui, { type: 3 }, 'card-a');
+  assert.equal(press.value('card-a'), 1);
+  reducedMotion = false;
 });
 
 test('Dock HTML scale feedback never dims opacity or calls runtime animation', () => {
@@ -59,6 +84,6 @@ test('all card consumers share the corrected modifier; muted-card opacity surviv
   modifier.applyNormalAttribute(native); assert.equal(state.opacity, 0.55);
   for (const file of ['components/ProductNavigation.ets', 'pages/OverviewPage.ets',
     'pages/LibraryPages.ets', 'components/ConfirmDialog.ets', 'components/library/LibraryPresentation.ets']) {
-    assert.match(read(file), /attributeModifier\(new CardPressModifier\(/, file);
+    assert.match(read(file), /attributeModifier\(new CardPressModifier\(|\.onTouch\(\(event: TouchEvent\) => this\.press\.touch/, file);
   }
 });

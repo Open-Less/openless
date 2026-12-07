@@ -443,12 +443,16 @@ export class Api {
     return JSON.parse(wire) as string;
   }
 
+  static async githubDeviceFlowResume(): Promise<GithubDeviceFlow | null> {
+    return JSON.parse(await Api.value('github_device_flow_resume', '{}')) as GithubDeviceFlow | null;
+  }
+
   static async githubDeviceFlowStart(): Promise<GithubDeviceFlow> {
     return JSON.parse(await Api.value('github_device_flow_start', '{}')) as GithubDeviceFlow;
   }
 
   static async githubDeviceFlowCancel(flowId: string): Promise<void> {
-    await Api.value('github_device_flow_cancel', '{"flowId":' + JSON.stringify(flowId) + '}');
+    await Api.value('github_device_flow_cancel', flowId.length > 0 ? '{"flowId":' + JSON.stringify(flowId) + '}' : '{}');
   }
 
   static async githubDeviceFlowPoll(flowId: string): Promise<GithubDeviceFlowPoll> {

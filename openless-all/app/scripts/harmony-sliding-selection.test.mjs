@@ -58,8 +58,9 @@ test('secondary route return snaps, while only direct primary switches animate; 
   const source = read('components/Kit.ets');
   const start = source.indexOf('export struct SlidingSelection');
   const head = source.slice(start, source.indexOf('  build()', start)).replace('export struct SlidingSelection', 'export class SlidingSelection') + '\n}';
+  const Nav = { DOCK_MAIN: ['overview', 'vocab', 'style', 'settings'], dockSwitchRoute: 'settings' };
   const { SlidingSelection } = compile(head, {
-    Nav: { DOCK_MAIN: ['overview', 'vocab', 'style', 'settings'] },
+    Nav,
     Motion: { indicator: 240 }, Curve: { Friction: 1 },
   });
   const thumb = new SlidingSelection();
@@ -69,6 +70,10 @@ test('secondary route return snaps, while only direct primary switches animate; 
   thumb.measureTrack(400);
   thumb.selectionKey = 'settings'; thumb.onSelectionKeyChange();
   assert.equal(animations, 1); assert.equal(thumb.thumbX, 300);
+  Nav.dockSwitchRoute = '';
+  thumb.selectionKey = 'vocab'; thumb.onSelectionKeyChange();
+  assert.equal(animations, 1, 'programmatic root-to-root navigation must also snap');
+  assert.equal(thumb.thumbX, 100);
   for (const secondary of ['translation', 'market', 'history', 'credentials']) {
     thumb.selectionKey = secondary; thumb.onSelectionKeyChange();
     // Reproduce prop watcher ordering: route arrives before selected.

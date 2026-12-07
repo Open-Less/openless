@@ -1,5 +1,5 @@
-import { cardShadow, Palette, Radius, Space, Type } from '../../common/Theme';
-import { activateOnKey, CardPressModifier, stopButtonKeyBubbling } from '../Kit';
+import { accentShadow, cardShadow, Palette, Radius, Space, Type } from '../../common/Theme';
+import { activateOnKey, PressFeedback, stopButtonKeyBubbling } from '../Kit';
 import { symbolOf } from '../Icons';
 
 /** mobile-ui-wireframe .style-card: fixed row geometry and one 74vp action slot.
@@ -7,6 +7,8 @@ import { symbolOf } from '../Icons';
  */
 @Component
 export struct InstalledStyleCard {
+  @State private press: PressFeedback = new PressFeedback();
+  @State private actionPress: PressFeedback = new PressFeedback();
   @Prop name: string = '';
   @Prop description: string = '';
   @Prop active: boolean = false;
@@ -52,7 +54,8 @@ export struct InstalledStyleCard {
               .border({ width: 0.75, color: Palette.accent() })
           }.width(74).height(44).padding(0).backgroundColor(Color.Transparent)
             .enabled(this.usable && !this.disabled && !this.active).stateEffect(false)
-            .attributeModifier(new CardPressModifier(1, false))
+            .scale({ x: this.actionPress.scale, y: this.actionPress.scale })
+            .onTouch((event: TouchEvent) => this.actionPress.touch(this.getUIContext(), event, '', 0.95))
             .accessibilityText(this.active ? this.name + '使用中' : '使用' + this.name)
             .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
             .onClick(() => this.onUse())
@@ -63,8 +66,9 @@ export struct InstalledStyleCard {
     .padding({ left: 16, right: 16, top: 14, bottom: 14 })
     .backgroundColor(Palette.card()).borderRadius(24)
     .border({ width: 1, color: this.active ? Palette.accent() : Palette.line() })
-    .shadow(cardShadow()).opacity(this.disabled ? 0.6 : 1)
-    .attributeModifier(new CardPressModifier(this.disabled ? 0.6 : 1, false))
+    .shadow(this.active ? accentShadow() : cardShadow()).opacity(this.disabled ? 0.6 : 1)
+    .scale({ x: this.press.scale, y: this.press.scale })
+    .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event))
     .focusable(true).accessibilityText(this.name + '，' + this.description + '，查看详情')
     .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onOpen()))
   }

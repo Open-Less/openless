@@ -1,10 +1,11 @@
 import { Palette, Type } from '../../common/Theme';
-import { activateOnKey } from '../Kit';
+import { activateOnKey, PressFeedback } from '../Kit';
 import { symbolOf } from '../Icons';
 
 /** Wireframe L1: flat duo icon, readable label, trailing live value and disclosure. */
 @Component
 export struct SettingsEntryRow {
+  @State private press: PressFeedback = new PressFeedback();
   @Prop title: string;
   @Prop subtitle: string = '';
   @Prop symbol: string = 'settings';
@@ -47,6 +48,8 @@ export struct SettingsEntryRow {
       }
       .width('100%').constraintSize({ minHeight: this.featured ? 88 : 56 })
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .scale({ x: this.press.scale, y: this.press.scale })
+      .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, '', 0.985))
       .hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(0.6) }, normal: { .opacity(1) } })
       .focusable(true).accessibilityText(this.title + ' ' + this.value + ' ' + this.subtitle)

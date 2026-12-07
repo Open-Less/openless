@@ -1,6 +1,6 @@
 import { KeyCode } from '@kit.InputKit';
-import { promptAction } from '@kit.ArkUI';
-import { cardShadow, Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
+import { promptAction, UIContext } from '@kit.ArkUI';
+import { accentShadow, cardShadow, Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
 import { symbolOf } from './Icons';
 import { Nav } from './Nav';
 
@@ -59,6 +59,31 @@ export class CardPressModifier implements AttributeModifier<CommonAttribute> {
   applyPressedAttribute(instance: CommonAttribute): void {
     instance.scale({ x: this.pressScaleX, y: this.pressScaleY });
     instance.opacity(this.dim ? this.opacity * 0.92 : this.opacity);
+  }
+}
+
+/** Explicit, component-owned touch animation. No modifier bridge animation,
+ * gesture recognizer or timer; Move/Up/Cancel always restore the resting scale.
+ * key isolates repeated cards/buttons owned by the same component.
+ */
+@Observed
+export class PressFeedback {
+  scale: number = 1;
+  key: string = '';
+
+  value(key: string = ''): number {
+    return this.key === key ? this.scale : 1;
+  }
+
+  touch(ui: UIContext, event: TouchEvent, key: string = '', pressedScale: number = 0.975): void {
+    if (event.type !== TouchType.Down && event.type !== TouchType.Up &&
+      event.type !== TouchType.Cancel && event.type !== TouchType.Move) return;
+    const down = event.type === TouchType.Down;
+    const reduced = AppStorage.get<boolean>('reduceMotion') === true;
+    ui.animateTo({ duration: reduced ? 0 : (down ? 100 : Motion.base), curve: Curve.Friction }, () => {
+      this.key = key;
+      this.scale = down ? pressedScale : 1;
+    });
   }
 }
 
@@ -150,6 +175,7 @@ export struct Group {
 /** Standard list row: optional icon tile, title/subtitle, trailing value/chevron. */
 @Component
 export struct RowItem {
+  @State private press: PressFeedback = new PressFeedback();
   @Prop symbol: string = '';
   @Prop accentSymbol: boolean = false;
   @Prop title: string;
@@ -217,6 +243,8 @@ export struct RowItem {
       .constraintSize({ minHeight: this.subtitle.length > 0 ? 60 : Size.touch })
       .padding({ left: Space.md, right: Space.md, top: Space.xs, bottom: Space.xs })
       .opacity(this.muted ? 0.45 : 1)
+      .scale({ x: this.press.scale, y: this.press.scale })
+      .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event))
       .hoverEffect(HoverEffect.Highlight)
       .focusable(true)
       .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onTap()))
@@ -236,6 +264,7 @@ export struct RowItem {
 /** Filled action button. */
 @Component
 export struct PrimaryButton {
+  @State private press: PressFeedback = new PressFeedback();
   @Prop label: string;
   @Prop usable: boolean = true;
   @Prop destructive: boolean = false;
@@ -249,6 +278,9 @@ export struct PrimaryButton {
       .fontWeight(FontWeight.Medium)
       .fontColor(Palette.onAccent())
       .backgroundColor(this.destructive ? Palette.danger() : Palette.accent())
+      .shadow(!this.destructive && this.usable ? accentShadow() : { radius: 0, color: Color.Transparent })
+      .scale({ x: this.press.scale, y: this.press.scale })
+      .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, '', 0.96))
       .padding({ left: Space.lg, right: Space.lg })
       .opacity(this.usable ? 1 : 0.4)
       .enabled(this.usable)
@@ -266,6 +298,7 @@ export struct PrimaryButton {
 /** Tonal action button (accent-soft background). */
 @Component
 export struct TonalButton {
+  @State private press: PressFeedback = new PressFeedback();
   @Prop label: string;
   @Prop symbol: string = '';
   @Prop usable: boolean = true;
@@ -291,6 +324,8 @@ export struct TonalButton {
     .padding({ left: Space.md, right: Space.md })
     .backgroundColor(Palette.accentSoft())
     .borderRadius(Radius.pill)
+    .scale({ x: this.press.scale, y: this.press.scale })
+    .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, '', 0.96))
     .opacity(this.usable ? 1 : 0.4)
     .enabled(this.usable)
     .hoverEffect(HoverEffect.Highlight)
@@ -305,6 +340,7 @@ export struct TonalButton {
 /** Borderless text action (headers, inline links). */
 @Component
 export struct TextButton {
+  @State private press: PressFeedback = new PressFeedback();
   @Prop label: string;
   @Prop symbol: string = '';
   @Prop tone: string = 'accent';
@@ -337,6 +373,8 @@ export struct TextButton {
     .padding({ left: Space.xs, right: Space.xs, top: Space.xxs, bottom: Space.xxs })
     .backgroundColor(Color.Transparent)
     .borderRadius(Radius.control)
+    .scale({ x: this.press.scale, y: this.press.scale })
+    .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, '', 0.96))
     .opacity(this.usable ? 1 : 0.4)
     .enabled(this.usable)
     .hoverEffect(HoverEffect.Highlight)
@@ -351,6 +389,7 @@ export struct TextButton {
 /** Square icon-only action. */
 @Component
 export struct IconButton {
+  @State private press: PressFeedback = new PressFeedback();
   @Prop symbol: string;
   @Prop tint: string = 'neutral';
   onTap: () => void = () => {
@@ -365,6 +404,8 @@ export struct IconButton {
     .width(Size.touch)
     .height(Size.touch)
     .backgroundColor(Palette.cardAlt())
+    .scale({ x: this.press.scale, y: this.press.scale })
+    .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, '', 0.94))
     .hoverEffect(HoverEffect.Highlight)
     .accessibilityText(this.symbol)
     .onKeyEvent((event: KeyEvent) => stopButtonKeyBubbling(event))
@@ -989,7 +1030,7 @@ export struct SlidingSelection {
     const index: number = Nav.DOCK_MAIN.indexOf(this.selectionKey);
     const target: number = this.slotWidth() * Math.max(0, index);
     if (index < 0) return;
-    if (Nav.DOCK_MAIN.indexOf(previous) < 0 || !this.measured || this.reduceMotion) {
+    if (Nav.dockSwitchRoute !== this.selectionKey || Nav.DOCK_MAIN.indexOf(previous) < 0 || !this.measured || this.reduceMotion) {
       this.thumbX = target;
       return;
     }

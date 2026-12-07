@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { uiTestGlobals } from './harmony-ui-test-globals.mjs';
 import ts from 'typescript';
 
 const root = new URL('../../harmony/entry/src/main/ets/', import.meta.url);
@@ -15,7 +16,7 @@ function load(text, globals = {}) {
     reportDiagnostics: true,
   });
   assert.equal(result.diagnostics?.length ?? 0, 0);
-  vm.runInNewContext(result.outputText, { exports, console, ...globals });
+  vm.runInNewContext(result.outputText, { exports, console, ...uiTestGlobals, ...globals });
   return exports;
 }
 const deferred = () => {
@@ -251,47 +252,21 @@ assert.equal(duplicate.commands.filter((entry) => entry[0] === 'create').length,
 gate.resolve();
 await first;
 
+// Page consumers render process-wide state, and must never cancel it on unmount.
+// Polling, cold restart and slow_down are tested against the actual controller
+// in harmony-login-session.test.mjs (not the removed page-local loop).
 const login = harness();
-const authorization = login.page.startLogin();
-await tick();
-assert.deepEqual(
-  login.commands.find((entry) => entry[0] === 'browser'),
-  ['browser', 'https://github.com/login/device'],
-);
-assert.equal(login.fire(), 2000);
-await authorization;
-assert.equal(login.page.signedIn, true);
-assert.equal(login.page.loginState, '已登录 fixture-user');
-assert.equal(
-  login.commands.filter((entry) => entry[0] === 'poll').length,
-  1,
-  'authorized kind must stop polling',
-);
+await login.page.startLogin();
 assert.equal(login.timers.size, 0);
-const cancelled = harness();
-const pendingLogin = cancelled.page.startLogin();
-await tick();
-cancelled.page.aboutToDisappear();
-await pendingLogin;
-assert.equal(
-  cancelled.commands.some((entry) => entry[0] === 'poll'),
-  false,
-);
-assert.ok(cancelled.commands.some((entry) => entry[0] === 'cancel'));
-assert.equal(cancelled.timers.size, 0);
-const slow = harness();
-slow.backend.poll = { kind: 'slowDown' };
-const slowLogin = slow.page.startLogin();
-await tick();
-slow.fire();
-await tick();
-assert.equal(
-  [...slow.timers.values()][0].delay,
-  7000,
-  'slowDown increases the next server poll interval',
-);
-slow.page.cancelLogin();
-await slowLogin;
+login.page.loginSnapshot = { busy: true, code: 'REAL-CODE', uri: 'https://github.com/login/device',
+  remaining: 500, login: '', message: '等待浏览器确认授权…' };
+login.page.onLoginSnapshot();
+assert.equal(login.page.loginCode, 'REAL-CODE');
+assert.equal(login.page.loginBusy, true);
+login.page.aboutToDisappear();
+assert.equal(login.commands.some((entry) => entry[0] === 'cancel'), false,
+  'leaving the market is not manual cancellation');
+assert.equal(login.timers.size, 0);
 
 const search = harness();
 const searches = [];

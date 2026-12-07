@@ -142,6 +142,14 @@ export class HarmonyApi {
       const wire = await nativeHost.invokeAsync(command, args);
       const changes: CredentialChangesReply = JSON.parse(await nativeHost.invokeAsync('__credential_writes', '{}'));
       if (!changes.ok) throw new Error('凭据持久化队列读取失败');
+      // Persist newly acquired tokens before deleting their pending session.
+      // A kill between Asset operations then leaves either a resumable session
+      // or a saved token, never neither. Do not log this secret-bearing queue.
+      changes.value.sort((left: CredentialChange, right: CredentialChange): number => {
+        const leftCleanup = left.account === 'github_pending_device_flow' && !left.value;
+        const rightCleanup = right.account === 'github_pending_device_flow' && !right.value;
+        return Number(leftCleanup) - Number(rightCleanup);
+      });
       for (const record of changes.value) {
         const entry = new CommandArgs();
         entry.account = record.account;
@@ -151,7 +159,9 @@ export class HarmonyApi {
       }
       if (changes.value.length) await nativeHost.invokeAsync('__ack_credential_writes', '{}');
       await this.notifyBackendChange();
-      await publishVoiceConfiguration();
+      // Login has no voice configuration mutation. An unrelated voice snapshot
+      // must not turn an already-durable authorization into a reported failure.
+      if (!command.startsWith('github_device_flow_')) await publishVoiceConfiguration();
       return wire;
     });
     this.nativeQueue = task.then(() => {}, () => {});
