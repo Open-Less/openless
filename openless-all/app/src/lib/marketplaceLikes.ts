@@ -1,6 +1,3 @@
-// Liked-pack identity survives a failed status or likes read. Only an explicit
-// signed-out status replaces the set, so a restarted effect cannot blank hearts.
-
 export type MarketplaceLikesEvent =
   | { type: 'signed-out' }
   | { type: 'status-failed' }

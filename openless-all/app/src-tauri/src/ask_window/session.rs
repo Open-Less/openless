@@ -1,5 +1,3 @@
-//! Host lifecycle changes must revoke preparation as well as accepted turns.
-
 use openless_core::ask::{AskSessionFence, StandaloneQaService};
 use openless_core::ask_context::ContextAuthorization;
 use uuid::Uuid;
@@ -11,8 +9,6 @@ pub(super) fn new_persistent_conversation(
     fence: &AskSessionFence,
 ) -> Uuid {
     fence.revoke();
-    // Keep old conversations: a claimed native operation still needs to report
-    // its outcome, including Unknown, and persistent history remains available.
     service.cancel_active_turns();
     service.new_conversation()
 }

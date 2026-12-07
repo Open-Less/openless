@@ -1,13 +1,4 @@
-//! Native capsule display policy: follow the pointer by default, select the primary or
-//! foreground-window display when requested, and mirror only when the user explicitly chooses
-//! all attached displays.
-//!
-//! The primary `capsule` / `capsule-rail` windows stay the source of truth: they own the
-//! card modes, the layout cache and the event routing. Legacy mirror labels are kept
-//! for opt-in mirrors; cursor-only mode creates no additional windows.
-//!
-//! Pure placement / topology helpers in this module are platform-agnostic and unit-tested
-//! on every CI host. Native mirror creation supports macOS and Windows.
+//! Native capsule display selection and multi-monitor mirror window placement.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -37,8 +28,7 @@ pub(crate) struct MonitorRect {
     pub(crate) work_bottom: i32,
     /// Effective DPI scale (1.0 = 96 dpi).
     pub(crate) scale: f64,
-    /// Stable Tauri monitor name hash, when the runtime exposes one.
-    /// A zero value means that only the outer bounds can identify the monitor.
+    /// Stable Tauri monitor name hash (`0` if unavailable).
     pub(crate) identity: u64,
 }
 
@@ -98,8 +88,7 @@ impl MonitorRect {
     }
 }
 
-/// Follow the mouse, not the capsule HWND (which can still be on the old screen).
-/// Fall back to the primary display if the cursor cannot be queried.
+/// Returns the monitor rect under the cursor, falling back to primary.
 #[cfg(target_os = "windows")]
 pub(crate) fn target_monitor_rect<R: tauri::Runtime>(
     window: &WebviewWindow<R>,
@@ -143,10 +132,7 @@ fn primary_monitor_rect<R: tauri::Runtime>(window: &WebviewWindow<R>) -> Option<
         .map(|monitor| MonitorRect::from_tauri(&monitor))
 }
 
-/// Resolve a monitor captured at session start against the current topology.
-/// Returning the current rect preserves updated work-area/DPI data while the stable monitor name
-/// (when available) or outer bounds identify the same display. A disconnected target falls back to
-/// the current primary display.
+/// Resolves a frozen monitor against the current topology, falling back to primary.
 pub(crate) fn resolve_frozen_monitor(
     frozen: Option<MonitorRect>,
     monitors: &[MonitorRect],
@@ -166,7 +152,6 @@ pub(crate) fn resolve_frozen_monitor(
     primary.or_else(|| monitors.first().copied())
 }
 
-/// Map a captured external foreground HWND to the monitor containing that window.
 #[cfg(target_os = "windows")]
 pub(crate) fn monitor_rect_for_hwnd<R: tauri::Runtime>(
     app: &AppHandle<R>,
@@ -216,7 +201,6 @@ pub(crate) fn monitor_at_point(monitors: &[MonitorRect], x: i32, y: i32) -> Opti
         .find(|m| x >= m.left && x < m.right && y >= m.top && y < m.bottom)
 }
 
-/// Match the macOS pointer-based primary placement without querying the old window position.
 #[cfg(target_os = "macos")]
 pub(crate) fn target_monitor_rect<R: tauri::Runtime>(
     window: &WebviewWindow<R>,
@@ -242,7 +226,6 @@ pub(crate) fn target_monitor_rect<R: tauri::Runtime>(
         .map(|m| MonitorRect::from_tauri(&m))
 }
 
-/// Every monitor currently connected, in the OS enumeration order.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn all_monitor_rects<R: tauri::Runtime>(window: &WebviewWindow<R>) -> Vec<MonitorRect> {
     window
@@ -253,11 +236,7 @@ pub(crate) fn all_monitor_rects<R: tauri::Runtime>(window: &WebviewWindow<R>) ->
         .collect()
 }
 
-/// Physical placement of a capsule at the bottom center of `monitor`'s work area.
-///
-/// `logical_width` / `logical_height` / `logical_bottom_gap` are DPI-independent sizes; they
-/// are converted with the monitor's own scale, so mixed-DPI setups each get a correctly sized
-/// capsule. Returns `(physical_width, physical_height, x, y)`.
+/// Returns `(physical_width, physical_height, x, y)` centered at the bottom of `monitor`'s work area.
 pub(crate) fn capsule_placement(
     logical_width: f64,
     logical_height: f64,
@@ -274,7 +253,6 @@ pub(crate) fn capsule_placement(
     (phys_w.max(1) as u32, phys_h.max(1) as u32, x, y)
 }
 
-/// Mirror only on explicit opt-in, excluding the display already hosting the primary.
 pub(crate) fn mirror_targets(
     mode: CapsuleDisplayMode,
     monitors: &[MonitorRect],
@@ -294,7 +272,6 @@ pub(crate) fn mirror_targets(
         .collect()
 }
 
-/// Shared target selection for disposable overlays without a hidden WebView.
 pub(crate) fn display_targets(
     mode: CapsuleDisplayMode,
     monitors: &[MonitorRect],
@@ -320,8 +297,7 @@ pub(crate) fn display_targets(
     targets
 }
 
-/// Stable hash of the monitor layout. Changes when a monitor is connected, disconnected,
-/// moved, re-scaled or re-ordered, so cached placements can be invalidated.
+/// Computes a layout hash over the connected monitors to invalidate cached placements.
 pub(crate) fn topology_signature(monitors: &[MonitorRect]) -> u64 {
     let mut hasher = DefaultHasher::new();
     for monitor in monitors {
@@ -341,14 +317,14 @@ pub(crate) fn topology_signature(monitors: &[MonitorRect]) -> u64 {
     hasher.finish()
 }
 
-/// Fingerprint of everything the mirror windows depend on. When it is unchanged since the
-/// last sync, the native windows are already in the right state and the sync is skipped.
+/// Computes a state fingerprint for mirror windows to skip no-op syncs.
 pub(crate) fn mirror_fingerprint(
     visible: bool,
     passthrough: bool,
     style_tag: u8,
     translation_active: bool,
     transcript_visible: bool,
+    clip_signature: u8,
     primary: MonitorRect,
     monitors: &[MonitorRect],
 ) -> u64 {
@@ -359,6 +335,7 @@ pub(crate) fn mirror_fingerprint(
         style_tag,
         translation_active,
         transcript_visible,
+        clip_signature,
     )
         .hash(&mut hasher);
     topology_signature(&[primary]).hash(&mut hasher);
@@ -370,7 +347,6 @@ pub(crate) fn mirror_label(prefix: &str, index: usize) -> String {
     format!("{prefix}{index}")
 }
 
-/// Labels of existing mirror windows whose label starts with `prefix`.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn existing_mirror_labels<R: tauri::Runtime>(
     app: &AppHandle<R>,
@@ -383,7 +359,6 @@ pub(crate) fn existing_mirror_labels<R: tauri::Runtime>(
         .collect()
 }
 
-/// Returns the capsule mirror with `label`, creating it hidden when it does not exist yet.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn ensure_capsule_mirror<R: tauri::Runtime>(
     app: &AppHandle<R>,
@@ -420,7 +395,7 @@ pub(crate) fn ensure_capsule_mirror<R: tauri::Runtime>(
                 return Err(error);
             }
         };
-        panel.set_style_mask(1 << 7); // Non-activating, like the primary capsule.
+        panel.set_style_mask(1 << 7);
         panel.set_level(25);
         panel.set_collection_behaviour(
             NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary
@@ -430,7 +405,6 @@ pub(crate) fn ensure_capsule_mirror<R: tauri::Runtime>(
     Ok(window)
 }
 
-/// Returns the transcript-rail mirror with `label`, creating it hidden when needed.
 #[cfg(target_os = "windows")]
 pub(crate) fn ensure_rail_mirror<R: tauri::Runtime>(
     app: &AppHandle<R>,
@@ -645,15 +619,12 @@ mod tests {
 
     #[test]
     fn capsule_placement_bottom_centers_on_a_monitor_left_of_primary() {
-        // Negative virtual-desktop origin: the monitor sits left of the primary one.
         let left = monitor(-1920, 0, 1920, 1080, 40, 1.0);
 
         let (w, h, x, y) = capsule_placement(460.0, 180.0, 12.0, left);
 
         assert_eq!((w, h), (460, 180));
-        // work area x = -1920..0, centered: -1920 + (1920 - 460) / 2 = -1190
         assert_eq!(x, -1190);
-        // work area bottom = 1040, minus height and the 12px gap
         assert_eq!(y, 1040 - 180 - 12);
     }
 
@@ -664,9 +635,7 @@ mod tests {
         let (w, h, x, y) = capsule_placement(460.0, 180.0, 12.0, hidpi);
 
         assert_eq!((w, h), (690, 270));
-        // centered in 2880px work area: 1920 + (2880 - 690) / 2 = 3015
         assert_eq!(x, 3015);
-        // work bottom = 1560, minus 270px height and 18px (12 logical * 1.5) gap
         assert_eq!(y, 1560 - 270 - 18);
     }
 
@@ -696,15 +665,17 @@ mod tests {
         let external = monitor(1920, 0, 1920, 1080, 40, 1.0);
         let layout = [primary, external];
 
-        let shown = mirror_fingerprint(true, false, 1, false, false, primary, &layout);
-        let hidden = mirror_fingerprint(false, false, 1, false, false, primary, &layout);
-        let unplugged = mirror_fingerprint(true, false, 1, false, false, primary, &[primary]);
+        let shown = mirror_fingerprint(true, false, 1, false, false, 0, primary, &layout);
+        let with_badges = mirror_fingerprint(true, false, 1, false, false, 2, primary, &layout);
+        let hidden = mirror_fingerprint(false, false, 1, false, false, 0, primary, &layout);
+        let unplugged = mirror_fingerprint(true, false, 1, false, false, 0, primary, &[primary]);
 
+        assert_ne!(shown, with_badges);
         assert_ne!(shown, hidden);
         assert_ne!(shown, unplugged);
         assert_eq!(
             shown,
-            mirror_fingerprint(true, false, 1, false, false, primary, &layout)
+            mirror_fingerprint(true, false, 1, false, false, 0, primary, &layout)
         );
     }
 

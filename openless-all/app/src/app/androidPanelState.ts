@@ -32,7 +32,6 @@ export function createAndroidPanelState(
     const request = ++generation;
     const isCurrent = () => !disposed && request === generation;
     if (!current || target === current) {
-      // An explicit reopen wins over a pending close of the same surface.
       if (view.kind !== target || pending || view.error) show(target);
       pending = undefined;
       return Promise.resolve(true);
@@ -53,7 +52,6 @@ export function createAndroidPanelState(
       };
       cancellation = operation;
     }
-    // Upgrading a close to a switch shares cleanup for the same panel generation.
     const promise = cancellation.promise
       .then(() => {
         if (!isCurrent()) return false;
@@ -80,8 +78,6 @@ export function createAndroidPanelState(
       : Promise.resolve(false);
 
   const nativeDismiss = (kind: AndroidPanelKind) => {
-    // Native emits the event before IPC cleanup returns. Keep the visible surface
-    // until the transition knows whether the operation actually succeeded.
     if (disposed || pending || view.kind !== kind) return;
     ++generation;
     show(null);

@@ -1,8 +1,7 @@
 const widths = new Map<string, number>();
 let measuringText: SVGTextElement | null = null;
 
-/** Canvas 2D has no numeric-feature switch in WebKit. SVG supplies shaped advances
- * once per font/digit, independent of document zoom and CSS letter spacing. */
+/** Measure tabular digit width via SVG since Canvas 2D lacks numeric-feature control in WebKit. */
 export function measureTabularDigit(digit: string, font: string): number | null {
   if (!/^[0-9]$/.test(digit) || typeof document === 'undefined') return null;
   const key = `${font}\0${digit}`;

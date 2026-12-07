@@ -41,7 +41,6 @@ SOFTWARE.
   }
 }
 
-/* Custom variants */
 @custom-variant data-open {
   &:where([data-state='open']),
   &:where([data-open]:not([data-open='false'])) {
@@ -111,7 +110,6 @@ SOFTWARE.
   }
 }
 
-/* scroll-fade */
 @property --scroll-fade-t {
   syntax: '<length-percentage>';
   inherits: false;
@@ -538,7 +536,6 @@ SOFTWARE.
   --scroll-fade-mask: none;
 }
 
-/* shimmer */
 @property --shimmer-angle {
   syntax: '<angle>';
   inherits: true;
@@ -641,8 +638,6 @@ SOFTWARE.
   --shimmer-angle: calc(--value(integer) * 1deg);
 }
 
-/* Kept for backwards compatibility. Unlayered, so it still wins over other
-   utilities on a plain .shimmer element. Variants are handled in the utility. */
 @media (prefers-reduced-motion: reduce) {
   .shimmer {
     animation: none;

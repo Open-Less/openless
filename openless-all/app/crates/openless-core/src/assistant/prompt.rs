@@ -1,5 +1,3 @@
-//! Baseline behavior; character and visual identity are intentionally undecided.
-
 pub(super) const SYSTEM: &str = r#"You are OpenLess's lightweight personal AI assistant.
 [CHARACTER_IDENTITY]
 [CHARACTER_BACKGROUND]

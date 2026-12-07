@@ -18,6 +18,17 @@ use super::registry::{
 };
 use super::types::*;
 
+pub(super) fn excluded_preference_document(kind: DocumentKind, id: &str) -> bool {
+    match kind {
+        DocumentKind::Preferences => preference_field(id).map_or_else(
+            || excluded_extension_key(id),
+            |field| field.class != PreferenceClass::Portable,
+        ),
+        DocumentKind::UiPreferences => excluded_extension_key(id),
+        _ => false,
+    }
+}
+
 /// Input must come from the protocol's duplicate-key/UTF-8/depth checked AEAD decoder.
 pub fn validate_sync_documents(
     mut set: DocumentSet,
@@ -47,6 +58,9 @@ pub fn validate_sync_documents(
     }
     for tombstone in &set.tombstones {
         identifier(&tombstone.id)?;
+        if excluded_preference_document(tombstone.kind, &tombstone.id) {
+            return Err(DocumentError::ExcludedField);
+        }
         timestamp(&tombstone.deleted_at)?;
         if tombstone.base_revision > observed_revision {
             return Err(DocumentError::InvalidDocument);
@@ -585,6 +599,7 @@ fn validate_history(doc: &LogicalDocument) -> DocumentResult<()> {
             "pipelineMode",
             "asrMs",
             "polishMs",
+            "references",
             "sortIndex",
         ],
     )?;
@@ -643,6 +658,42 @@ fn validate_history(doc: &LogicalDocument) -> DocumentResult<()> {
     if row.get("hasAudioRecording") == Some(&Value::Bool(true)) {
         return Err(DocumentError::ExcludedField);
     }
+    if let Some(references) = row.get("references") {
+        let items = references
+            .as_array()
+            .ok_or(DocumentError::InvalidDocument)?;
+        for item in items {
+            let ref_obj = object(
+                item,
+                &[
+                    "sequence",
+                    "kind",
+                    "imageIndex",
+                    "name",
+                    "text",
+                    "url",
+                    "storedFile",
+                    "renderedToken",
+                    "sizeBytes",
+                ],
+            )?;
+            if !ref_obj.get("sequence").is_some_and(Value::is_u64) {
+                return Err(DocumentError::InvalidDocument);
+            }
+            choice(
+                required_text(ref_obj, "kind")?,
+                &["text", "link", "image", "file", "directory"],
+            )?;
+            optional_text(ref_obj, &["name", "text", "url", "renderedToken"])?;
+            optional_unsigned(ref_obj, &["imageIndex", "sizeBytes"])?;
+            if ref_obj
+                .get("storedFile")
+                .is_some_and(|value| !value.is_null())
+            {
+                return Err(DocumentError::ExcludedField);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -658,6 +709,8 @@ fn validate_profile(doc: &LogicalDocument) -> DocumentResult<()> {
         .as_object()
         .ok_or(DocumentError::InvalidDocument)?
     {
+        // Ignore the retired screenshot shortcut in old encrypted profiles.
+        if key == "dictationReferenceKey" { continue; }
         let field = preference_field(key).ok_or(DocumentError::Unsupported)?;
         if field.class != PreferenceClass::DeviceProfile {
             return Err(DocumentError::ExcludedField);

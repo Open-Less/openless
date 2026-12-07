@@ -30,6 +30,21 @@ static void expect(bool actual, const char *what) {
 }
 
 int main() {
+    assert(openless_hotkeys::parseRaw("0xffffffff") == 0xffffffffu);
+    assert(openless_hotkeys::parseRaw("4294967295") == 0xffffffffu);
+    for (const auto *bad : {"", "-1", "4294967296", "15garbage", "0x", " 15", "99999999999999999999999"}) assert(openless_hotkeys::parseRaw(bad) == 0);
+    openless_hotkeys::PressLatch latch;
+    latch.down(42, ';', kCtrl | kShift);
+    assert(!latch.release(43)); // releasing a modifier does not steal primary
+    assert(latch.release(42)); // primary up pairs even when modifiers are gone
+    assert(!latch.release(42));
+    openless_hotkeys::CaptureKeys capture;
+    expect(capture.passThrough(true, 42, false, false), "recording forwards the bound key");
+    expect(capture.passThrough(false, 42, false, true), "held key cannot trigger on close");
+    expect(capture.passThrough(false, 42, true, false), "late release remains captured");
+    expect(!capture.passThrough(false, 42, false, false), "fresh press resumes actions");
+    expect(capture.passThrough(true, 42, false, false), "new capture starts");
+    expect(!capture.passThrough(false, 42, false, false), "fresh press recovers from a missed release");
     // 1. The reported bug: Ctrl+Shift+; registered as ';' + Shift must fire
     //    when the frontend reports the level-applied ':' symbol.
     expect(matches(':', kCtrl | kShift, ';', kCtrl | kShift),

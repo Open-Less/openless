@@ -17,32 +17,25 @@ import re
 import subprocess
 import sys
 
-
 def run(args, stdin=None):
     return subprocess.run(args, input=stdin, capture_output=True)
-
 
 def pem_blocks(raw):
     blocks = re.findall(rb'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----', raw, re.S)
     if blocks:
         return blocks
-    # A single DER certificate.
     converted = run(['openssl', 'x509', '-inform', 'DER', '-outform', 'PEM'], raw).stdout
     return [converted] if converted else []
-
 
 def describe(pem):
     out = run(['openssl', 'x509', '-noout', '-subject'], pem).stdout.decode().strip()
     return out.removeprefix('subject=').strip()
 
-
 def pubkey(pem):
     return run(['openssl', 'x509', '-noout', '-pubkey'], pem).stdout
 
-
 def normalise(text):
     return re.sub(r'\s+', '', text)
-
 
 def main():
     chain_path, keystore_path, profile_path = sys.argv[1:4]
@@ -86,8 +79,6 @@ def main():
     else:
         bad(f'certificate expired on {end}')
 
-    # The profile from `hap-sign-tool`/`openssl cms` is JSON; a profile shipped
-    # next to the material is already unwrapped.
     issued = ''
     try:
         if profile_path.endswith('.json'):
@@ -114,7 +105,6 @@ def main():
         bad('profile was issued for a different certificate; re-apply the profile')
 
     return failures
-
 
 if __name__ == '__main__':
     sys.exit(1 if main() else 0)

@@ -143,9 +143,12 @@ impl TextPolisher for Polisher {
 }
 
 #[derive(Default)]
-struct Progress(Mutex<Vec<EngineProgress>>);
+struct Progress(Mutex<Vec<EngineProgress>>, bool);
 impl EngineProgressSink for Progress {
     fn publish(&self, _: SessionId, progress: EngineProgress) -> Result<(), BackendError> {
+        if self.1 && matches!(progress, EngineProgress::TranscriptDelta(ref delta) if delta.is_final) {
+            return Err(BackendError::new(BackendErrorCode::Persistence, "checkpoint unavailable"));
+        }
         self.0.lock().unwrap().push(progress);
         Ok(())
     }
@@ -170,6 +173,13 @@ async fn run(
     Arc<Asr>,
     Arc<Progress>,
 ) {
+    run_with_progress(pcm, first, polisher, raw, Arc::new(Progress::default())).await
+}
+
+async fn run_with_progress(
+    pcm: Arc<Vec<u8>>, first: Result<String, BackendError>, polisher: Arc<dyn TextPolisher>,
+    raw: bool, progress: Arc<Progress>,
+) -> (Result<EngineResult, EngineFailure>, Arc<Archive>, Arc<Asr>, Arc<Progress>) {
     let archive = Arc::new(Archive {
         pcm,
         discarded: Arc::new(AtomicBool::new(false)),
@@ -197,7 +207,6 @@ async fn run(
         context.polish.style_system_prompt =
             crate::style_packs::default_style_system_prompt_for_mode(crate::PolishMode::Raw);
     }
-    let progress = Arc::new(Progress::default());
     let id = SessionId::new();
     engine
         .start(id, Arc::new(context), progress.clone())
@@ -205,6 +214,21 @@ async fn run(
         .unwrap();
     let result = engine.finish(id, progress.clone()).await;
     (result, archive, asr, progress)
+}
+
+#[tokio::test]
+async fn failed_final_checkpoint_skips_polish_and_keeps_recovery_material() {
+    let polisher = Arc::new(Polisher::default());
+    let progress = Arc::new(Progress(Mutex::default(), true));
+    let (result, archive, _, _) = run_with_progress(
+        audio(301), Ok("recoverable".into()), polisher.clone(), false, progress,
+    ).await;
+    let failure = result.unwrap_err();
+    assert_eq!(failure.error.code, BackendErrorCode::Persistence);
+    assert_eq!(failure.raw_text.as_deref(), Some("recoverable"));
+    assert_eq!(failure.has_audio_recording, Some(true));
+    assert!(archive.is_available());
+    assert!(polisher.inputs.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

@@ -6,8 +6,8 @@ param(
 $ErrorActionPreference = "Stop"
 
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
-  $appRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\app")).Path
-  $ExePath = Join-Path $appRoot "src-tauri\target\debug\openless.exe"
+  $windowsRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+  $ExePath = Join-Path $windowsRoot "src-tauri\target\debug\openless.exe"
 }
 
 if (-not (Test-Path $ExePath)) {
@@ -178,11 +178,6 @@ try {
   Start-Sleep -Seconds 3
   $afterStop = Get-CapsuleWindowState $process.Id
 
-  # Auto/hold semantics depend on the user's persisted mode. If the first short
-  # cycle was interpreted as a long hold, it already stopped the first session;
-  # the second cycle may therefore have started a new one. Close only that
-  # observed extra dry-run session, while still failing on a single-session hide
-  # regression instead of masking it with another key press.
   if ($afterStop.Visible -and (Get-LogCount "session started \(hotkey-injection dry-run\)") -gt 1) {
     Send-KeyEdge 0xA3 $false
     Start-Sleep -Milliseconds 120

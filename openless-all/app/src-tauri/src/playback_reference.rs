@@ -81,8 +81,6 @@ pub(super) fn start(
             )
         }};
     }
-    // WASAPI render endpoints are distinct from input endpoints; CPAL opens
-    // these with AUDCLNT_STREAMFLAGS_LOOPBACK, never as a microphone.
     let stream = match supported.sample_format() {
         cpal::SampleFormat::F32 => stream!(f32, |s: f32| s),
         cpal::SampleFormat::F64 => stream!(f64, |s: f64| s as f32),
@@ -123,6 +121,6 @@ pub(super) fn start(
     _diagnostics: &Arc<CaptureDiagnostics>,
 ) -> Result<(PlaybackReference, Arc<ReferenceAudioBuffer>), RecorderError> {
     Err(RecorderError::EngineFailed(
-        "playback reference is unavailable in this host; Linux uses the egui recorder".into(),
+        "playback reference is unavailable in this host; Linux uses the Linux recorder".into(),
     ))
 }

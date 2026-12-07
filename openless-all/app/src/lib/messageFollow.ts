@@ -10,8 +10,6 @@ export function installMessageFollow(root: HTMLElement) {
   let frame = 0;
   const distance = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
   const scrollAway = () => {
-    // WebKit can apply an accelerated wheel gesture before the listener runs.
-    // Treat an upward gesture at the top of an overflowing thread as reading too.
     if (viewport.scrollHeight - viewport.clientHeight > 1) following = false;
   };
   const wheel = (event: WheelEvent) => {
@@ -53,8 +51,6 @@ export function installMessageFollow(root: HTMLElement) {
       following = true;
   };
   const resize = new ResizeObserver(() => {
-    // Consecutive resize deliveries can see the old scroll position before the
-    // next paint. A temporary geometry gap is not a reader scrolling away.
     if (!following) return;
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => {

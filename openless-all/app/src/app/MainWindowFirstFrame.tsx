@@ -27,7 +27,6 @@ function waitForOverview(signal: AbortSignal): Promise<void> {
   });
 }
 
-/** Mounted inside the real destination's Suspense boundary, or on the recovery screen. */
 export function MainWindowFirstFrame({ os }: { os: OS }) {
   useEffect(() => {
     if (os !== 'mac' || !isTauriHost()) return;
@@ -35,8 +34,6 @@ export function MainWindowFirstFrame({ os }: { os: OS }) {
     const optionalReads = new AbortController();
     controller.signal.addEventListener('abort', () => optionalReads.abort(), { once: true });
     void (async () => {
-      // Local history and theme usually settle while the window is hidden. Slow reads
-      // must not block the shell; hidden WebKit views may also suspend animation frames.
       await withStartupDeadline(
         Promise.all([initialThemeReady(), waitForOverview(optionalReads.signal)]),
         controller.signal,

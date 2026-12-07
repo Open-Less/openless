@@ -35,7 +35,6 @@ impl PdfText {
     }
 }
 
-/// Run only in a separate process after the host installs hard resource limits.
 pub fn write_worker_reply(
     resource_limits: Result<(), AttachmentError>,
     input: impl Read,

@@ -122,7 +122,6 @@ impl RestoreLease for Lease {
             let mut state = self.0 .0.lock().unwrap();
             state.writes += 1;
             if state.failures.pop_front().unwrap_or(false) {
-                // A first file became visible; the following credential write failed.
                 let value = desired
                     .documents()
                     .documents

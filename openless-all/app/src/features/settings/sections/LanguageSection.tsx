@@ -1,5 +1,3 @@
-// UI language is persisted separately; it never overwrites working languages or the translation target.
-
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -21,7 +19,6 @@ export function LanguageSection() {
 
   const apply = async (next: SupportedLocale | typeof FOLLOW_SYSTEM) => {
     setPref(next);
-    // Interface language is independent from speech recognition and translation targets.
     await setLocalePreference(next);
   };
 

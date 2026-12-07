@@ -205,7 +205,7 @@ impl SideAwareComboMonitor {
         tx: Sender<HotkeyEvent>,
         combo_tx: Sender<HotkeyCombinedEdge>,
     ) -> Result<Self, crate::combo_hotkey::ComboHotkeyError> {
-        // Linux accepts the binding too: the egui host owns its own side-aware
+        // Linux accepts the binding too: the Linux host owns its own side-aware
         // modifier layer, so the platform dispatch this file wraps is not the
         // only source of those edges. Rejecting here would hide a working
         // configuration behind a bogus error.
@@ -236,7 +236,11 @@ fn validate_side_binding(
         ));
     }
     if is_modifier_chord_binding(binding) {
-        return openless_core::validate_shortcut_binding(binding).map_err(|error| match error {
+        return openless_core::validate_shortcut_binding(
+            binding,
+            &crate::build_identity::platform_profile(),
+        )
+        .map_err(|error| match error {
             openless_core::ShortcutBindingError::UnsupportedModifier(value) => {
                 crate::combo_hotkey::ComboHotkeyError::UnsupportedModifier(value)
             }

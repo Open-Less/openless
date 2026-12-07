@@ -1,7 +1,4 @@
-//! macOS inference resource policy, independent of capture/UI threads.
-//! Budgets are CPU-seconds per wall-second (1.0 = one logical core), not
-//! Activity Monitor's per-core percentage. Native calls can briefly burst;
-//! cooperative checkpoints bound average CPU, not instantaneous utilization.
+//! macOS inference resource policy using cooperative CPU-second checkpoints.
 use std::{
     cell::Cell,
     time::{Duration, Instant},
@@ -20,10 +17,8 @@ impl Budget {
         let idle = if idle_fraction.is_finite() {
             idle_fraction.clamp(0.0, 1.0)
         } else {
-            0.25 // Missing telemetry must never mean unlimited CPU.
+            0.25
         };
-        // Native worker pools (including Core ML/MLX helpers) can exceed the
-        // requested BLAS/ONNX thread count. Bound their aggregate average too.
         let cores =
             (logical_cores.max(1) as f64 * idle * IDLE_SHARE).clamp(0.05, MAX_CPU_THREADS as f64);
         Self {
@@ -31,7 +26,6 @@ impl Budget {
             threads: (cores.floor() as i32).clamp(1, MAX_CPU_THREADS),
         }
     }
-    /// Call only on a blocking inference worker, never an audio/UI callback.
     pub(super) fn capture() -> Self {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let budget = Self::from_idle(cores, idle_fraction().unwrap_or(0.25));
@@ -99,9 +93,6 @@ fn delay(cpu_used: f64, wall_used: f64, cores: f64) -> f64 {
     (cpu_used / cores - wall_used).max(0.0)
 }
 
-/// Accounts for native worker pools, not just the calling thread. Including
-/// other OpenLess CPU work is deliberately conservative: interaction makes
-/// inference yield more, never slows microphone/UI execution.
 pub(super) struct Pacer {
     budget: Budget,
     wall: Cell<Instant>,
@@ -137,17 +128,12 @@ impl Pacer {
                 );
             }
         }
-        // Do not charge UI/recording CPU while inference is asleep. Continually
-        // re-reading process CPU during the wait can otherwise create infinite
-        // debt on a busy app, despite the inference thread already yielding.
         self.cpu.set(cpu_seconds());
         self.wall.set(Instant::now());
         !cancelled()
     }
 }
 
-// QoS applies only to the blocking inference thread and any workers it creates.
-// Never lower the entire app/process (that would also penalize recording/UI).
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn mach_port_deallocate(
@@ -187,8 +173,6 @@ impl Drop for BackgroundScope {
     fn drop(&mut self) {
         #[cfg(target_os = "macos")]
         if let Some((class, priority)) = self.previous {
-            // Unspecified cannot be requested with the setter; restore default
-            // instead of leaking utility QoS into Tokio's reusable worker.
             let class = if class == 0 { 0x15 } else { class };
             // SAFETY: restore this same thread's captured QoS before returning
             // the blocking worker to the runtime.
@@ -275,9 +259,6 @@ mod tests {
                 std::hint::black_box((i as f64).sqrt());
             }
         }
-        // The budget charges CPU work before yielding, not other app/test
-        // threads running while inference is asleep. Freeze the same boundary
-        // here; measuring process CPU after the yield races parallel tests.
         let used = cpu_seconds().unwrap() - cpu;
         assert!(pacer.checkpoint(|| false));
         assert!(

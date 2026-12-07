@@ -6,6 +6,7 @@ use futures_util::future::BoxFuture;
 use crate::credentials::CredentialStore;
 use crate::domains::BackendServices;
 use crate::errors::BackendError;
+use crate::platform_profile::PlatformProfile;
 use crate::ports::{DictationEngine, HostActions, TextInserter, TextPolisher};
 use crate::shared_types::PlatformCapabilities;
 
@@ -34,27 +35,34 @@ pub struct BackendConfig {
     /// Host-resolved home/workspace fallback used by Core workdir policy.
     pub home_dir: Option<PathBuf>,
     pub resource_dir: Option<PathBuf>,
-    pub platform: PlatformCapabilities,
+    pub platform_profile: PlatformProfile,
     pub locale: String,
 }
 
 impl Default for BackendConfig {
     fn default() -> Self {
+        Self::for_profile(PlatformProfile::portable())
+    }
+}
+
+impl BackendConfig {
+    pub fn platform_capabilities(&self) -> &PlatformCapabilities {
+        &self.platform_profile.capabilities
+    }
+
+    pub fn for_profile(platform_profile: PlatformProfile) -> Self {
         Self {
             data_dir: PathBuf::new(),
             cache_dir: PathBuf::new(),
             home_dir: None,
             resource_dir: None,
-            platform: PlatformCapabilities::default(),
+            platform_profile,
             locale: "en-US".to_string(),
         }
     }
 }
 
-/// Absolute, idempotent Host convergence during a journalled sync restore.
-/// Called only after the complete repository target is installed and while
-/// the restore fence still blocks runtime admission. A failure must propagate
-/// so the journal can reinstall and reconcile its previous target.
+/// Host convergence hook invoked during a journalled sync restore.
 pub trait RestoreRuntimeEffects: Send + Sync {
     fn apply_target(
         &self,
@@ -82,9 +90,7 @@ pub struct BackendDependencies {
 }
 
 impl BackendDependencies {
-    /// Dependency set for data-only hosts and transitional adapters.
-    /// Dictation calls fail explicitly with `Unsupported`; repository APIs and
-    /// lifecycle/event contracts remain fully usable.
+    /// Dependency set for data-only hosts where runtime actions return `Unsupported`.
     pub fn unsupported() -> Self {
         Self {
             host_actions: Arc::new(crate::ports::NoopHostActions),
@@ -115,9 +121,6 @@ pub struct TokioTaskSpawner;
 
 impl TaskSpawner for TokioTaskSpawner {
     fn spawn(&self, task: BoxFuture<'static, ()>) {
-        // The host owns the Tokio runtime. A synchronous teardown can race
-        // with runtime shutdown, so cleanup must never create a private
-        // runtime (or panic) when no host runtime is available.
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn(task);

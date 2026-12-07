@@ -1,15 +1,4 @@
-//! HTTPS + WebSocket server for remote input (LAN phone recording).
-//!
-//! A phone on the same LAN opens `https://<PC-IP>:<port>` in a browser and gets a recording
-//! page (index.html / app.js / style.css under assets/, embedded via compile-time include_str!).
-//! The phone streams 16k/mono/16-bit LE PCM back to the PC in real time over WebSocket and
-//! enters the same dictation pipeline through the external-audio seam of the shared
-//! [`openless_core::OpenLessBackend`].
-//!
-//! Browser microphone access requires a secure context, so this server uses HTTPS.
-//! A persistent per-installation CA signs a separate LAN server certificate.
-//! Phones install and trust the CA once. TLS uses ring
-//! (matching reqwest/tungstenite and avoiding an additional aws-lc-sys dependency).
+//! HTTPS + WebSocket server streaming 16kHz PCM from a LAN phone browser.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -31,7 +20,11 @@ use tokio_rustls::TlsAcceptor;
 mod assets {
     pub const INDEX_HTML: &str = include_str!("../../../assets/remote-input/index.html");
     pub const APP_JS: &str = include_str!("../../../assets/remote-input/app.js");
-    pub const STYLE_CSS: &str = include_str!("../../../assets/remote-input/style.css");
+    pub const STYLE_CSS: &str = concat!(
+        include_str!("../../../src/styles/motion.css"),
+        "\n",
+        include_str!("../../../assets/remote-input/style.css"),
+    );
     pub const ICON_PNG: &[u8] = include_bytes!("../../../assets/remote-input/icon.png");
     pub const MIC_PNG: &[u8] = include_bytes!("../../../assets/remote-input/mic.png");
     pub const DONE_PNG: &[u8] = include_bytes!("../../../assets/remote-input/done.png");
@@ -41,16 +34,10 @@ const HEADER_HTML: &str = "text/html; charset=utf-8";
 const HEADER_JS: &str = "application/javascript; charset=utf-8";
 const HEADER_CSS: &str = "text/css; charset=utf-8";
 
-/// Server keepalive: send a WS Ping every KEEPALIVE_PING_SECS (browsers answer Pong
-/// automatically); if no upstream frame (including Pong) arrives for IDLE_TIMEOUT_SECS, treat
-/// the link as a half-open dead connection and disconnect. Phones with the screen off or after
-/// Wi-Fi drift often never send a TCP FIN, and without liveness probes recv() hangs forever:
-/// the connection task, event subscription, and any in-flight remote session all hang.
+/// WebSocket ping interval and upstream idle timeout.
 const KEEPALIVE_PING_SECS: u64 = 30;
 const IDLE_TIMEOUT_SECS: u64 = 90;
 const AUDIO_IDLE_TIMEOUT_SECS: u64 = 15;
-
-// ───────────────────────── Public types ─────────────────────────
 
 pub struct RemoteServerConfig {
     pub port: u16,
@@ -58,14 +45,8 @@ pub struct RemoteServerConfig {
     pub app: AppHandle,
 }
 
-/// Handle for the running server. drop / shutdown triggers graceful shutdown.
 pub struct RemoteServerHandle {
     shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
-    /// Shutdown signal broadcast to all established WS connections. Stopping the accept loop
-    /// alone is not enough: connection tasks are spawned independently, and without notifying
-    /// them a paired phone session survives intact after the user turns off remote input (or
-    /// resets the PIN, triggering a restart) — still able to record and type at the PC cursor,
-    /// which breaks the revoke semantics.
     conn_shutdown_tx: tokio::sync::watch::Sender<bool>,
     join: tauri::async_runtime::JoinHandle<()>,
     pub bound_port: u16,
@@ -73,7 +54,6 @@ pub struct RemoteServerHandle {
 }
 
 impl RemoteServerHandle {
-    /// Tell the accept loop and all existing WS connections to exit, and wait for the accept loop to finish.
     pub async fn shutdown(mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
@@ -96,14 +76,8 @@ pub struct RemoteInputStatus {
     pub ca_fingerprint_sha256: Option<String>,
 }
 
-// ───────────────────────── Utility functions ─────────────────────────
-
-/// Generate a 6-digit numeric pairing code. Uses rejection sampling to remove modulo bias
-/// (u32::MAX is not a multiple of 1_000_000; plain modulo gives low-numbered PINs about 0.03%
-/// extra probability).
+/// Generates an unbiased 6-digit numeric pairing PIN via rejection sampling.
 pub fn generate_pin() -> String {
-    // u32::MAX + 1 = 2^32; discard the high remainder range that would bias the result.
-    // Bias cutoff: u32::MAX - (u32::MAX % 1_000_000) + 1 (rounded down to a multiple of 1_000_000)
     const LIMIT: u32 = u32::MAX - (u32::MAX % 1_000_000);
     loop {
         let b = uuid::Uuid::new_v4().into_bytes();
@@ -111,7 +85,6 @@ pub fn generate_pin() -> String {
         if n < LIMIT {
             return format!("{:06}", n % 1_000_000);
         }
-        // Extremely rare (about 2^32 mod 10^6 / 2^32 ≈ 0.007% chance); just resample.
     }
 }
 
@@ -124,7 +97,6 @@ fn pin_path(app: &AppHandle) -> Option<std::path::PathBuf> {
 
 mod pin_persistence;
 
-/// Read the persisted pairing code; generate and persist a new one if missing/invalid. Keeps the pairing code stable across restarts.
 pub fn load_or_create_pin(app: &AppHandle) -> std::io::Result<String> {
     let path = pin_path(app).ok_or_else(|| {
         std::io::Error::new(
@@ -135,7 +107,6 @@ pub fn load_or_create_pin(app: &AppHandle) -> std::io::Result<String> {
     pin_persistence::load_or_create_pin_at_path(&path, generate_pin)
 }
 
-/// Write the pairing code to disk atomically; callers commit in-memory state only after success.
 pub fn save_pin(app: &AppHandle, pin: &str) -> std::io::Result<()> {
     let path = pin_path(app).ok_or_else(|| {
         std::io::Error::new(
@@ -172,7 +143,6 @@ pub fn local_lan_ipv4s() -> Vec<Ipv4Addr> {
     out
 }
 
-/// Access URLs shown to the frontend.
 pub fn access_urls(port: u16) -> Vec<String> {
     local_lan_ipv4s()
         .iter()
@@ -180,24 +150,16 @@ pub fn access_urls(port: u16) -> Vec<String> {
         .collect()
 }
 
-// ───────────────────────── TLS ─────────────────────────
-
 mod tls_identity;
-
-// ───────────────────────── Startup ─────────────────────────
 
 struct WsState {
     backend: Arc<openless_core::OpenLessBackend>,
     /// Public CA certificate offered for phone installation; never the server leaf or key.
     cert_der: Vec<u8>,
-    /// Receiver of the server-shutdown broadcast; each WS connection clones one and watches it
-    /// in its main loop's select.
     conn_shutdown_rx: tokio::sync::watch::Receiver<bool>,
 }
 
-/// Peer IP injected by the accept loop (axum Extension). hyper talking to the TLS stream
-/// directly cannot get ConnectInfo, so an Extension carrying the peer is attached to each
-/// connection's service and read by the handler.
+/// Peer IP injected per connection via axum `Extension`.
 #[derive(Clone, Copy)]
 struct PeerIp(IpAddr);
 
@@ -249,9 +211,6 @@ fn build_router(state: Arc<WsState>) -> Router {
                 )
             }),
         )
-        // Certificate download: the phone opens it in a browser to download and install trust
-        // (iOS Safari's wss does not reuse page-level certificate exceptions; wss is only
-        // stable after full trust in the system settings).
         .route(
             "/cert.cer",
             get(|State(state): State<Arc<WsState>>| async move {
@@ -272,9 +231,7 @@ fn build_router(state: Arc<WsState>) -> Router {
         .with_state(state)
 }
 
-/// The index page injects language and the recording default mode from current PC preferences,
-/// reading fresh values on every refresh. The H5 page keeps the mode explicitly saved on the
-/// phone; PC defaults apply only on first visit or for invalid local values.
+/// Serves the remote recording page with injected UI language and default mode.
 async fn index_handler(State(state): State<Arc<WsState>>) -> impl IntoResponse {
     let lang = state
         .backend
@@ -283,8 +240,6 @@ async fn index_handler(State(state): State<Arc<WsState>>) -> impl IntoResponse {
         .status()
         .map(|status| status.locale)
         .unwrap_or_else(|_| "zh-CN".to_string());
-    // Preferences come from persisted data; never concatenate arbitrary strings into inline
-    // script — only fixed literals are injected.
     let default_mode = if state.backend.get_preferences().remote_input_default_mode == "hold" {
         "hold"
     } else {
@@ -297,7 +252,6 @@ async fn index_handler(State(state): State<Arc<WsState>>) -> impl IntoResponse {
     )
 }
 
-// iOS still requires the user to install the profile and enable full trust.
 async fn mobileconfig_handler(State(state): State<Arc<WsState>>) -> impl IntoResponse {
     (
         [
@@ -312,12 +266,11 @@ async fn mobileconfig_handler(State(state): State<Arc<WsState>>) -> impl IntoRes
 }
 
 pub async fn start(cfg: RemoteServerConfig) -> Result<RemoteServerHandle, String> {
-    let _ = HEADER_HTML; // index uses axum Html(), which sets its own content-type
+    let _ = HEADER_HTML;
     let mut sans = vec!["localhost".to_string(), "127.0.0.1".to_string()];
     for ip in local_lan_ipv4s() {
         sans.push(ip.to_string());
     }
-    // Trust must survive restarts and upgrades; refuse ephemeral identities.
     let cert_dir = cfg
         .app
         .path()
@@ -362,14 +315,8 @@ pub async fn start(cfg: RemoteServerConfig) -> Result<RemoteServerHandle, String
                             continue;
                         }
                     };
-                    // Lowest-level diagnostics: log the source IP of every TCP connection
-                    // reaching port 8443. As soon as a phone connects, this shows whether it
-                    // actually reached this machine and from which subnet (debugging "did it
-                    // connect to some other device").
                     log::info!("[remote-input] 收到 TCP 连接，来自 {peer}");
                     let acceptor = acceptor.clone();
-                    // Attach the peer IP to the router as an Extension per connection, for PIN
-                    // locking by IP.
                     let router = router.clone().layer(axum::Extension(PeerIp(peer.ip())));
                     tokio::spawn(async move {
                         let tls = match acceptor.accept(tcp).await {
@@ -399,17 +346,11 @@ pub async fn start(cfg: RemoteServerConfig) -> Result<RemoteServerHandle, String
     })
 }
 
-// ───────────────────────── WebSocket ─────────────────────────
-
 async fn ws_upgrade(
     State(state): State<Arc<WsState>>,
     axum::Extension(PeerIp(peer_ip)): axum::Extension<PeerIp>,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
-    // Getting here means the wss TLS handshake succeeded (the certificate was accepted by the
-    // phone). When debugging "cannot connect", look for this line: absent = stuck at
-    // TLS/certificate (handshake failed); present = handshake OK, the problem is in
-    // authentication or later logic.
     log::info!("[remote-input] WS 已升级：手机已通过 wss 接入（TLS/证书 OK）");
     ws.on_upgrade(move |socket| handle_ws(socket, state, peer_ip))
 }
@@ -418,13 +359,7 @@ fn send_json<T: Serialize>(value: &T) -> Message {
     Message::Text(serde_json::to_string(value).unwrap_or_else(|_| "{}".into()))
 }
 
-/// Phones only receive the Core session opened by their own connection. Global capsule /
-/// plain-text broadcasts have no owner and would send local PC dictation or another phone's
-/// content to all paired connections; they must not be a network egress.
-///
-/// `wants_partials`: the client asked for live text in its hello frame. The owned session's
-/// streaming transcript (`TranscriptDelta`) is then forwarded as `partial` frames; it is the
-/// same session-scoped text the desktop capsule shows, and never another session's.
+/// Translates Core events belonging to this connection's session into phone WS frames.
 fn backend_event_to_phone(
     event: &openless_core::BackendEvent,
     remote_session_id: &mut Option<openless_core::SessionId>,
@@ -436,9 +371,6 @@ fn backend_event_to_phone(
     }
     match &event.kind {
         BackendEventKind::DictationCompleted(result) => {
-            // Completed state is published before the result, so the downstream owner can only
-            // be released after the result arrives. The stop future's completion does not clear
-            // the owner either, so select ordering cannot lose the final result.
             *remote_session_id = None;
             vec![
                 serde_json::json!({"type":"status", "kind":"done",
@@ -474,7 +406,6 @@ fn backend_event_to_phone(
             messages
         }
         BackendEventKind::TranscriptDelta(delta) if wants_partials => {
-            // Same contract as TranscriptAccumulator::apply: replace from `offset` (chars).
             vec![serde_json::json!({
                 "type":"partial", "text":delta.text, "offset":delta.offset, "final":delta.is_final,
             })
@@ -484,14 +415,10 @@ fn backend_event_to_phone(
     }
 }
 
-// stop spans ASR/polish/insertion and can run for tens of seconds. The socket select holds and
-// polls the future, still receiving cancel/Close/shutdown meanwhile; an unexpected disconnect
-// continues finalization, and only permission revocation cancels it.
 type PendingRemoteStop =
     futures_util::future::BoxFuture<'static, Result<(), openless_core::BackendError>>;
 
 async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) {
-    // 1) Handshake: wait for the first hello + PIN frame.
     let connection_id = openless_core::SessionId::new();
     let mut wants_partials = false;
     let authed = match tokio::time::timeout(Duration::from_secs(15), socket.recv()).await {
@@ -512,7 +439,7 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) 
                 }
             }
         }
-        _ => return, // timeout / non-text first frame / disconnected
+        _ => return,
     };
     match authed {
         openless_core::RemoteAuthResult::Ok => {
@@ -541,13 +468,9 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) 
         }
     }
 
-    // Subscribe before the start control frame so even a fast session's initial events are
-    // forwarded once the owner is established.
     let mut events = state.backend.subscribe();
     let mut last_event_sequence = 0;
 
-    // 3) Main loop: phone upstream (control / PCM) + backend status downstream + keepalive
-    // probes + shutdown broadcast.
     let mut conn_shutdown_rx = state.conn_shutdown_rx.clone();
     let mut keepalive = tokio::time::interval(Duration::from_secs(KEEPALIVE_PING_SECS));
     keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -639,10 +562,6 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) 
                 }
             }
             _ = keepalive.tick() => {
-                // Half-open liveness: browsers answer Ping with Pong automatically (recv above
-                // refreshes last_rx when it arrives). No upstream at all past the timeout ->
-                // dead link; break to the unified finalization below (revoking the Core lease),
-                // avoiding a dangling remote session and flags when a phone drops mid-recording.
                 if last_rx.elapsed() > Duration::from_secs(IDLE_TIMEOUT_SECS) {
                     log::info!("[remote-input] 连接 {}s 无上行（含 Pong），按半开死链断开", IDLE_TIMEOUT_SECS);
                     break;
@@ -652,8 +571,6 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) 
                 }
             }
             _ = audio_watchdog.tick(), if receiving_audio && pending_stop.is_none() && remote_session_id.is_some() => {
-                // A browser may pause only the microphone while still answering Pongs, so TCP
-                // liveness alone is not enough.
                 if last_audio.elapsed() >= Duration::from_secs(AUDIO_IDLE_TIMEOUT_SECS) {
                     receiving_audio = false;
                     pending_stop = Some(state.backend.services().remote_input
@@ -661,9 +578,6 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) 
                 }
             }
             changed = conn_shutdown_rx.changed() => {
-                // Server shutting down (user turned off remote input / reset the PIN / changed
-                // the port, triggering a restart): actively disconnect existing connections and
-                // revoke paired phones' sessions and typing ability.
                 if changed.is_err() || *conn_shutdown_rx.borrow() {
                     preserve_audio = false;
                     log::info!("[remote-input] 服务关停，断开存量手机连接");
@@ -673,8 +587,6 @@ async fn handle_ws(mut socket: WebSocket, state: Arc<WsState>, peer_ip: IpAddr) 
         }
     }
 
-    // 4) Disconnect ends only capture; recognition and history persistence continue and do not
-    // depend on the phone staying connected.
     log::info!("[remote-input] WS 连接已关闭");
     drop(socket);
     if preserve_audio && !*conn_shutdown_rx.borrow() {
@@ -775,10 +687,6 @@ async fn apply_remote_control(
                 let _ = remote_input.cancel_stream(connection_id, session_id).await;
                 *pending_stop = None;
             }
-            // A result event may arrive before Core stop's final cleanup steps. The owner is
-            // already released then; a late cancel must not drop the still-running stop future,
-            // or a Core finishing lease would be left behind. Let select poll it to completion
-            // normally.
         }
         "recover" => {
             let session_id = v
@@ -806,7 +714,6 @@ async fn apply_remote_control(
             );
         }
         "set_insert" => {
-            // Phone-side "type on PC" switch: value=true means insert. no_insert = !value.
             let insert = v.get("value").and_then(|b| b.as_bool()).unwrap_or(true);
             log::info!("[remote-input] 电脑落字开关 = {insert}");
             if let Err(error) = remote_input.set_insert(connection_id, insert).await {
@@ -832,8 +739,7 @@ fn parse_hello_pin(txt: &str) -> openless_core::SecretValue {
     openless_core::SecretValue::new(pin)
 }
 
-/// Optional `"partials": true` in the hello frame opts this connection into live text.
-/// Clients that do not send it (the bundled phone page) keep the previous message set.
+/// Returns whether the hello frame opted into live partial transcripts.
 fn parse_hello_partials(txt: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(txt)
         .ok()
@@ -880,7 +786,9 @@ mod tests {
         let backend = OpenLessBackend::new(
             BackendConfig {
                 data_dir: data_dir.clone(),
-                ..BackendConfig::default()
+                ..BackendConfig::for_profile(
+                    crate::build_identity::platform_profile().with_capabilities(Default::default()),
+                )
             },
             dependencies,
         )
@@ -1039,9 +947,6 @@ mod tests {
         assert!(pending_stop.is_none());
         assert_eq!(runtime.audio_cancel_count(), 1);
 
-        // The downstream result already cleared the owner, but while stop is still doing final
-        // cleanup, a late cancel must not destroy this cleanup future; otherwise Core's
-        // finishing lease would hang forever.
         pending_stop = Some(Box::pin(async { Ok(()) }));
         apply_remote_control(
             r#"{"type":"cancel"}"#,

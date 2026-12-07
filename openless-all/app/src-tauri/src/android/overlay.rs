@@ -110,7 +110,6 @@ mod android_impl {
         }) {
             Ok(granted) => granted,
             Err(error) => {
-                // #region agent log
                 log::warn!(
                     "[OpenLessDbg58c22b] {{\"sessionId\":\"58c22b\",\"hypothesisId\":\"A\",\"location\":\"overlay::get_android_overlay_status\",\"message\":\"status query failed\",\"data\":{{\"error\":\"{error}\"}},\"timestamp\":{}}}",
                     std::time::SystemTime::now()
@@ -118,7 +117,6 @@ mod android_impl {
                         .map(|d| d.as_millis())
                         .unwrap_or(0)
                 );
-                // #endregion
                 log::warn!("[android-overlay] status query failed: {error}");
                 false
             }

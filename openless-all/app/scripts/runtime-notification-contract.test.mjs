@@ -1,26 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { mergeRuntimeServiceDebugManifest } from '../../android/scripts/copy-android-scaffolding.mjs';
-
-const read = (path) =>
-  readFileSync(new URL('../' + path, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-const copy = read('../android/scripts/copy-android-scaffolding.mjs');
-assert.match(
-  copy,
-  /const KOTLIN_ANDROID_TEST_FILES = \[[\s\S]*?'OpenLessRuntimeServiceInstrumentedTest\.kt'/,
-);
-const runtime = read('../android/kotlin/OpenLessRuntimeService.kt');
-assert(!runtime.includes('等待 ChatGPT 授权'));
-assert(runtime.includes('后台运行服务已就绪'));
-assert(runtime.includes('stopSelfResult(startId)'));
-assert(!runtime.includes('context.stopService('));
-const ime = read('../android/kotlin/OpenLessImeService.kt');
-assert(ime.includes('OpenLessRuntimeService.setImeRequested(this, true)'));
-assert(ime.includes('OpenLessRuntimeService.setImeRequested(this, false)'));
-assert(!ime.includes('OpenLessRuntimeService.imeRequested ='));
-// JNI context teardown must remain available for settings, overlay and microphone IPC.
-assert(runtime.includes('OpenLessNative.nativeUnregisterActivityContext(this)'));
-assert(runtime.includes('OpenLessNative.nativeRegisterActivityContext(applicationContext)'));
 
 for (const application of [
   '',

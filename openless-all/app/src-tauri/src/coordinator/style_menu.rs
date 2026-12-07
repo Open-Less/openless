@@ -44,8 +44,6 @@ impl FocusState {
         if self.target.is_none() {
             self.target = crate::selection::capture_capsule_menu_input_target();
         }
-        // A verifiable window still binds mouse-only ownership when AX/UIA is
-        // unavailable; it must not keep that owner across an app/window change.
         Some((Focus(self.serial, native.1), self.target.is_some()))
     }
 }
@@ -77,9 +75,6 @@ pub(super) fn configure_style_menu(inner: &Arc<Inner>) {
         )) || inner.selection_polish_capsule_active.load(Ordering::SeqCst) {
             return None;
         }
-        // Query native focus first; then read current Core readiness and the
-        // capsule surface, so a slow AX/UIA query cannot replay Starting over
-        // an owner that has already mounted in this same style epoch.
         #[cfg(not(target_os = "windows"))]
         let (focus, target_verified) = focus.lock().current()
             .map(|(focus, verified)| (Some(focus), verified)).unwrap_or((None, false));
@@ -99,9 +94,6 @@ pub(super) fn configure_style_menu(inner: &Arc<Inner>) {
             session_id: target.session_id, style_epoch, mutable: target.mutable && surface_available,
             skip_auto: target.skip_auto_style,
             picker_enabled,
-            // Window/control identity is the insertion adapter's existing
-            // native proof (AX on macOS, HWND/UIA on Windows). Missing permission
-            // or an unverifiable input target yields mouse-only ownership.
             keyboard_available: keyboard_available && target_verified, focus,
             blocked_keys: menu::blocked_keys(&hotkey_runtime_target(&inner)),
         })
@@ -122,8 +114,6 @@ pub(super) fn configure_style_menu(inner: &Arc<Inner>) {
     }
 }
 
-/// Only the two native hotkey consumers call this. Programmatic style changes
-/// and ordinary start options never pass through this provenance boundary.
 pub(super) fn handle_skip_auto_style_hotkey(inner: &Arc<Inner>, session_id: openless_core::SessionId) {
     if let Ok((target, epoch)) = inner.backend.toggle_dictation_style_with_epoch(session_id) {
         #[cfg(target_os = "windows")]

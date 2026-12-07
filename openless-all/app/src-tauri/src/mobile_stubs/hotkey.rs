@@ -1,5 +1,3 @@
-//! Mobile stub — global hotkeys are unavailable on Android/iOS.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -16,12 +14,8 @@ pub enum HotkeyEvent {
         press_id: u64,
         combined: bool,
     },
-    // Combo-key abort and Esc cancel have no global keyboard listener on
-    // mobile and are not in this enum (see the hotkey.rs module comment).
     TranslationModifierPressed,
     QaShortcutPressed,
-    // SelectionPolishShortcutPressed is desktop-only (Windows-first selection
-    // polish); the mobile stub does not declare it.
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,10 +24,6 @@ pub struct HotkeyCombinedEdge {
     pub press_id: u64,
 }
 
-/// In-window dev injection still needs the same press identity as desktop.
-/// Mobile has no global listener, but the pure rule generating monotonic ids
-/// cannot be missing, or Android's conditional compilation would grow a second
-/// event shape.
 pub fn next_press_id() -> u64 {
     static NEXT_PRESS_ID: AtomicU64 = AtomicU64::new(0);
     NEXT_PRESS_ID
@@ -41,7 +31,6 @@ pub fn next_press_id() -> u64 {
         .wrapping_add(1)
 }
 
-/// Mobile has no global keyboard listener; Esc-exclusive is a no-op.
 pub fn set_esc_exclusive(_active: bool) {}
 
 pub struct HotkeyMonitor;
@@ -76,6 +65,6 @@ impl HotkeyMonitor {
     pub fn reset_held_state(&self) {}
 
     pub fn capability() -> HotkeyCapability {
-        HotkeyCapability::current()
+        HotkeyCapability::for_profile(&crate::build_identity::platform_profile())
     }
 }

@@ -1,5 +1,4 @@
-//! Local target evidence shared by host integrations. Never include these tokens
-//! in prompts or history: they identify a destination, not document context.
+//! Local target evidence shared by host integrations.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostTargetIdentity {
@@ -15,8 +14,7 @@ pub struct HostTargetIdentity {
 pub struct HostSelectionRange {
     pub start: u64,
     pub length: u64,
-    /// Offsets are native units. Consumers must not slice Rust strings using
-    /// these values (AX/Win32 use UTF-16; UIA may use provider text units).
+    /// Selection offsets in native HostTextUnit coordinates.
     pub unit: HostTextUnit,
 }
 

@@ -1,4 +1,8 @@
 import { selectDirectory } from '../../api/files';
+import { SherpaEngineStatus } from './SherpaEngineStatus';
+import { HeadingText } from '../../ui/layout/HeadingText';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 // LocalAsr.tsx — local ASR model management page.
 //
@@ -73,7 +77,6 @@ import {
 } from '../../api/local-asr';
 import { restartApp } from '../../api/permissions';
 import { getCredentials, listenCredentialStatusChanges } from '../../api/providers';
-import { Icon } from '../../components/Icon';
 import { SelectLite } from '../../components/ui/SelectLite';
 import { listenModelProgress } from '../../data/model-progress';
 import { useHotkeySettings } from '../../data/preferences';
@@ -83,7 +86,7 @@ import { Card } from '../../ui/layout/Card';
 import { Collapsible } from '../../ui/controls/Collapsible';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { Pill } from '../../ui/controls/Pill';
-import { getRuntimeOS, isTauriHost } from '../../runtime/environment';
+import { getRuntimeOS, isLinuxHost, isTauriHost } from '../../runtime/environment';
 import { getPlatformCapabilities } from '../../runtime/platform';
 import {
   DownloadDialog,
@@ -118,7 +121,7 @@ const IS_WINDOWS = OS === 'win';
 const IS_QWEN_PLATFORM = OS === 'mac';
 // sherpa-onnx models: Windows and arm64 Android (this page only shows where
 // the backend reports local ASR support). Foundry stays Windows-only.
-const IS_SHERPA_PLATFORM = IS_WINDOWS || OS === 'android';
+const IS_SHERPA_PLATFORM = IS_WINDOWS || OS === 'android' || isLinuxHost();
 
 function effectiveModelMirror(modelId: string, mirror: string): LocalAsrMirror {
   if (mirror === 'modelscope' && !modelId.startsWith('qwen3-asr-')) return 'huggingface';
@@ -710,7 +713,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
   }, []);
 
   useEffect(() => {
-    if (!isTauriHost() || !IS_SHERPA_PLATFORM) return;
+    if (!(isTauriHost() || isLinuxHost()) || !IS_SHERPA_PLATFORM) return;
     let unlisten: undefined | (() => void);
     let cancelled = false;
     (async () => {
@@ -740,7 +743,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
   }, []);
 
   useEffect(() => {
-    if (!isTauriHost() || !IS_SHERPA_PLATFORM) return;
+    if (!(isTauriHost() || isLinuxHost()) || !IS_SHERPA_PLATFORM) return;
     let unlisten: undefined | (() => void);
     let cancelled = false;
     (async () => {
@@ -1620,7 +1623,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
         isActive:
           sherpaStatus?.activeModel === c.alias && activeAsrProvider === 'sherpa-onnx-local',
         engine: 'sherpa',
-        runtimeLabel: OS === 'android' ? 'Android · sherpa-onnx' : 'Windows · sherpa-onnx',
+        runtimeLabel: `${OS === 'android' ? 'Android' : isLinuxHost() ? 'Linux' : 'Windows'} · sherpa-onnx`,
         downloadError:
           sherpaDownloadProgress[c.alias]?.phase === 'failed'
             ? sherpaDownloadProgress[c.alias]?.error || t('localAsr.failed')
@@ -1797,6 +1800,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
 
   return (
     <LocalAsrContentWrapper embedded={embedded}>
+      {IS_WINDOWS && <SherpaEngineStatus />}
       {!embedded && (
         <PageHeader
           kicker={t('localAsr.kicker')}
@@ -1838,7 +1842,7 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
             <>
               <div className="ol-model-manager-heading">
                 <div>
-                  <h3>{t('localAsr.modelSelectTitle')}</h3>
+                  <h3><HeadingText>{t('localAsr.modelSelectTitle')}</HeadingText></h3>
                   <p>{t('localAsr.modelSelectDesc')}</p>
                 </div>
                 <Btn
@@ -1923,30 +1927,36 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
                 </div>
               </div>
             </>
-          ) : (
-            <div className="ol-model-empty" aria-busy={modelLoadPending}>
-              <span className="ol-model-empty-icon">
-                <Icon name="download" size={25} />
-              </span>
-              <h3>{modelLoadPending ? t('common.loading') : t('localAsr.libraryEmptyTitle')}</h3>
-              <p className="ol-model-muted">{t('localAsr.libraryEmptyDesc')}</p>
-              <div className="ol-model-actions">
-                <Btn
-                  variant="blue"
-                  disabled={downloadDisabled}
-                  onClick={() => setDownloadDialog(true)}
-                >
-                  {t('localAsr.downloadNewModel')}
-                </Btn>
-                <Btn
-                  variant="ghost"
-                  disabled={catalogRefreshing}
-                  onClick={() => void reloadModels()}
-                >
-                  {t('localAsr.reloadCatalog')}
-                </Btn>
-              </div>
+          ) : modelLoadPending ? (
+            <div
+              role="status"
+              aria-busy="true"
+              aria-label={t('common.loading')}
+              style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '16px 0' }}
+            >
+              <div className="ol-skeleton" aria-hidden="true" style={{ height: 56, borderRadius: 'var(--ol-r-md)' }} />
+              <div className="ol-skeleton" aria-hidden="true" style={{ height: 56, borderRadius: 'var(--ol-r-md)' }} />
             </div>
+          ) : (
+            <EmptyState
+              size="page"
+              kind="first-use"
+              wireframe="local-models"
+              title={t('emptyStates.firstUse.localModelsTitle')}
+              description={t('emptyStates.firstUse.localModelsDesc')}
+              primaryAction={{
+                label: t('emptyStates.firstUse.localModelsDownload'),
+                disabled: downloadDisabled,
+                onClick: () => setDownloadDialog(true),
+              }}
+              secondaryAction={{
+                label: t('emptyStates.firstUse.localModelsReload'),
+                disabled: catalogRefreshing,
+                loading: catalogRefreshing,
+                retry: true,
+                onClick: () => void reloadModels(),
+              }}
+            />
           )}
         </section>
       )}
@@ -2564,12 +2574,17 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
                 {foundryStatus?.loadedModelId ?? t('localAsr.foundryNotLoaded')}
               </div>
               <div>{t('localAsr.keepLoadedDesc')}</div>
-              {foundryStatus?.error && (
-                <div style={{ color: '#9b2c2c' }}>
-                  <span>{t('localAsr.foundryError')}: </span>
-                  {foundryStatus.error}
-                </div>
-              )}
+              {foundryStatus?.error && (() => {
+                const friendly = toUserFacingError(foundryStatus.error, 'models');
+                return (
+                  <EmptyState
+                    size="row"
+                    kind="failed"
+                    title={friendly.title}
+                    details={friendly.details}
+                  />
+                );
+              })()}
             </div>
 
             {foundryStatus?.restartRequired && (
@@ -2873,12 +2888,17 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
                 </span>
                 {sherpaStatus?.loadedModelId ?? t('localAsr.foundryNotLoaded')}
               </div>
-              {sherpaStatus?.error && (
-                <div style={{ color: '#9b2c2c' }}>
-                  <span>{t('localAsr.sherpaError')}: </span>
-                  {sherpaStatus.error}
-                </div>
-              )}
+              {sherpaStatus?.error && (() => {
+                const friendly = toUserFacingError(sherpaStatus.error, 'models');
+                return (
+                  <EmptyState
+                    size="row"
+                    kind="failed"
+                    title={friendly.title}
+                    details={friendly.details}
+                  />
+                );
+              })()}
             </div>
 
             {(sherpaBusy === 'prepare' || sherpaProgress) && (
@@ -2992,21 +3012,15 @@ export function LocalAsr({ embedded = false }: LocalAsrProps = {}) {
           guarded by IS_WINDOWS above; the error Card (shared setError, also written by Foundry handlers) stays
           unconditionally visible. */}
       {IS_QWEN_PLATFORM && !engineAvailable && (
-        <Card
-          style={{
-            marginBottom: 16,
-            background: 'var(--ol-surface-2)',
-          }}
-        >
-          <div
-            style={{
-              fontSize: 13,
-              color: 'var(--ol-ink-2)',
-            }}
-          >
-            {t('localAsr.engineUnavailable')}
-          </div>
-        </Card>
+        <div style={{ marginBottom: 16 }}>
+          <EmptyState
+            size="card"
+            kind="no-access"
+            icon="cpu"
+            iconTone="neutral"
+            title={t('emptyStates.noAccess.localModelsUnsupportedTitle')}
+          />
+        </div>
       )}
     </LocalAsrContentWrapper>
   );

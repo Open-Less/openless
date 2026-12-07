@@ -30,8 +30,7 @@ function localModel(providerType: string, prefs: UserPreferences | null): string
   }
 }
 
-/** Read only the current channel's model field. Omitting the channel id lets the
- * backend resolve the active account, including multiple accounts of one vendor. */
+/** Load active channel model details for the given credentials status. */
 export async function loadOverviewServiceDetails(
   credentials: CredentialsStatus,
   prefs: UserPreferences | null,

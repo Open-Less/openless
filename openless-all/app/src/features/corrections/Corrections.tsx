@@ -1,9 +1,12 @@
+import { useRef } from 'react';
 import { TextField } from '../../ui/controls/TextField';
 import { useTranslation } from 'react-i18next';
 import type { CorrectionRule } from '../../api/contracts';
 import { Icon } from '../../components/Icon';
 import { useMobileLayout } from '../../lib/useMobileLayout';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { Button as Btn } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Card } from '../../ui/layout/Card';
 import { PageHeader } from '../../ui/layout/PageHeader';
 import { useCorrectionRules } from './useCorrectionRules';
@@ -11,9 +14,12 @@ import { useCorrectionRules } from './useCorrectionRules';
 export function Corrections() {
   const { t } = useTranslation();
   const mobile = useMobileLayout();
+  const patternInputRef = useRef<HTMLInputElement>(null);
   const {
+    loading,
     busy,
     error,
+    refresh,
     onlyLearnedRules,
     setOnlyLearnedRules,
     rulePatternDraft,
@@ -40,6 +46,7 @@ export function Corrections() {
             style={{ alignItems: 'center' }}
           >
             <TextField
+              ref={patternInputRef}
               className="ol-col-5"
               value={rulePatternDraft}
               onChange={(e) => setRulePatternDraft(e.target.value)}
@@ -66,7 +73,7 @@ export function Corrections() {
               className="ol-correction-add ol-col-2"
               onClick={() => void onAddCorrectionRule()}
               disabled={busy}
-              style={mobile ? { justifySelf: 'start' } : undefined}
+              style={{ justifySelf: mobile ? 'start' : 'end', width: 'max-content', maxWidth: '100%', justifyContent: 'center' }}
             >
               {t('common.add')}
             </Btn>
@@ -94,9 +101,24 @@ export function Corrections() {
               </Btn>
             </div>
           )}
-          {error && (
-            <div style={{ fontSize: 12, color: 'var(--ol-err)', lineHeight: 1.6 }}>{error}</div>
-          )}
+          {error && (() => {
+            const friendly = toUserFacingError(error, 'corrections');
+            return (
+              <EmptyState
+                size="card"
+                kind="failed"
+                icon="circle-alert"
+                title={friendly.title}
+                details={friendly.details}
+                primaryAction={{
+                  label: t('emptyStates.tryAgain'),
+                  onClick: () => void refresh(true),
+                  retry: true,
+                  loading,
+                }}
+              />
+            );
+          })()}
           <div
             style={{
               display: 'flex',
@@ -105,10 +127,28 @@ export function Corrections() {
               minHeight: visibleRules.length ? undefined : 20,
             }}
           >
-            {visibleRules.length === 0 && (
-              <span style={{ fontSize: 12, color: 'var(--ol-ink-4)' }}>
-                {t('vocab.corrections.empty')}
-              </span>
+            {loading && (
+              <div
+                role="status"
+                aria-busy="true"
+                aria-label={t('common.loading')}
+                style={{ display: 'flex', gap: 8, width: '100%' }}
+              >
+                <div className="ol-skeleton" aria-hidden="true" style={{ width: 120, height: 32, borderRadius: 'var(--ol-radius)' }} />
+                <div className="ol-skeleton" aria-hidden="true" style={{ width: 148, height: 32, borderRadius: 'var(--ol-radius)' }} />
+              </div>
+            )}
+            {!loading && !error && visibleRules.length === 0 && (
+              <EmptyState
+                size="card"
+                kind="first-use"
+                icon="arrow-left-right"
+                title={t('emptyStates.firstUse.correctionsTitle')}
+                primaryAction={{
+                  label: t('emptyStates.firstUse.correctionsAdd'),
+                  onClick: () => patternInputRef.current?.focus(),
+                }}
+              />
             )}
             {visibleRules.map((rule) => (
               <CorrectionRuleChip
@@ -149,20 +189,15 @@ function CorrectionRuleChip({ rule, onToggle, onRemove }: CorrectionRuleChipProp
         fontFamily: 'var(--ol-font-mono)',
       }}
     >
-      <button
+      <Btn
+        variant="ghost"
+        size="sm"
         onClick={onToggle}
         title={enabled ? t('vocab.corrections.tipDisabled') : t('vocab.corrections.tipEnabled')}
-        style={{
-          background: 'transparent',
-          border: 0,
-          padding: 0,
-          color: 'inherit',
-          fontFamily: 'inherit',
-          cursor: 'default',
-        }}
+        style={{ fontFamily: 'inherit', paddingInline: 6 }}
       >
         {rule.pattern} → {rule.replacement}
-      </button>
+      </Btn>
       {rule.source === 'learned' && (
         <span
           title={t('vocab.corrections.learnedTip')}
@@ -179,25 +214,15 @@ function CorrectionRuleChip({ rule, onToggle, onRemove }: CorrectionRuleChipProp
           {t('vocab.corrections.learnedBadge')}
         </span>
       )}
-      <button
+      <Btn
+        variant="ghost"
+        size="sm"
+        iconOnly
         onClick={onRemove}
         aria-label={t('vocab.corrections.removeAria')}
-        style={{
-          display: 'inline-grid',
-          placeItems: 'center',
-          flex: '0 0 18px',
-          width: 18,
-          height: 18,
-          padding: 0,
-          borderRadius: 'var(--ol-radius)',
-          border: 0,
-          background: 'var(--ol-control-muted)',
-          color: 'var(--ol-ink-4)',
-          cursor: 'default',
-        }}
       >
         <Icon name="close" size={12} />
-      </button>
+      </Btn>
     </span>
   );
 }

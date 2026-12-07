@@ -5,7 +5,6 @@ import androidx.annotation.Keep
 import org.json.JSONObject
 import java.util.UUID
 
-/** The Core journal owns the decision; this gate only fences Android writers. */
 @Keep
 object OpenLessMigrationState {
     private val lock = Any()
@@ -53,7 +52,6 @@ object OpenLessMigrationState {
         }
     }
 
-    // A mirror is sampled again later; never replay an obsolete WebView value.
     fun mirrorRevision(): String? = synchronized(lock) {
         if (token != null || recoveryRequired) null else revision
     }

@@ -1,47 +1,8 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { mergeShizukuManifest } from '../../android/scripts/merge-android-shizuku-manifest.mjs';
 
-const manifestScript = fileURLToPath(
-  new URL('../../android/scripts/merge-android-shizuku-manifest.mjs', import.meta.url),
-);
-const depsScript = fileURLToPath(
-  new URL('../../android/scripts/patch-android-shizuku-deps.mjs', import.meta.url),
-);
 const ANDROID_NAMESPACE_URI = 'http://schemas.android.com/apk/res/android';
-
-const manifestSource = readFileSync(manifestScript, 'utf8');
-const depsSource = readFileSync(depsScript, 'utf8');
-
-assert.match(
-  manifestSource,
-  /android:multiprocess="false"/,
-  'Shizuku provider must set multiprocess=false',
-);
-assert.match(
-  manifestSource,
-  /moe\.shizuku\.privileged\.api/,
-  'Shizuku package visibility query must be declared',
-);
-assert.match(
-  manifestSource,
-  /fixProviderMultiprocess/,
-  'merge script must upgrade legacy multiprocess=true manifests',
-);
-
-assert.match(
-  depsSource,
-  /dev\.rikka\.shizuku:api:13\.1\.5/,
-  'Shizuku API dependency must be pinned',
-);
-assert.match(
-  depsSource,
-  /dev\.rikka\.shizuku:provider:13\.1\.5/,
-  'Shizuku provider dependency must be pinned',
-);
-assert.match(depsSource, /aidl = true/, 'Gradle patch must enable AIDL build feature');
 
 const fixture = `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">

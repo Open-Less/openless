@@ -47,8 +47,6 @@ fn marketplace_backend(base_url: String, name: &str) -> (OpenLessBackend, std::p
 async fn marketplace_follows_live_proxy_policy_and_bypasses_each_loopback_endpoint() {
     const CHILD: &str = "OPENLESS_MARKETPLACE_PROXY_CONTRACT";
     if let Ok(device_url) = std::env::var(CHILD) {
-        // The subprocess owns both environment and Core's global proxy policy;
-        // no concurrently running contract test can see this test's toggles.
         openless_core::net::set_use_system_proxy(false);
         let (backend, data_dir) = marketplace_backend(
             format!("http://{}.invalid", uuid::Uuid::new_v4()),
@@ -60,8 +58,6 @@ async fn marketplace_follows_live_proxy_policy_and_bypasses_each_loopback_endpoi
             sort: None,
             limit: None,
         };
-        // .invalid has no origin server. Success therefore proves that the
-        // local test proxy was used; an error proves direct routing was kept.
         assert!(
             marketplace.list(query()).await.is_err(),
             "saved proxy opt-out was ignored"
@@ -79,8 +75,6 @@ async fn marketplace_follows_live_proxy_policy_and_bypasses_each_loopback_endpoi
         let mut dependencies = BackendDependencies::unsupported();
         dependencies.credential_store = Arc::new(InMemoryCredentialStore::default());
         let mut config = MarketplaceConfig::production();
-        // The other endpoints remain non-loopback: bypass must be selected for
-        // this request URL, not only when every configured endpoint is local.
         config.github_device_code_url = device_url.parse().unwrap();
         dependencies.marketplace_config = Some(config);
         let oauth_data_dir = data_dir.join("oauth");

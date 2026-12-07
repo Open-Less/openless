@@ -2,15 +2,29 @@ import { motion } from 'framer-motion';
 import { collectCapsuleInputRegions } from '../../lib/capsuleInputRegions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { getRuntimeOS, isTauriHost, type OS } from '../../runtime/environment';
+import {
+  getRuntimeEnvironment,
+  isDesktopOS,
+  isNativeDesktopHost,
+  supportsCapsuleInputRegions,
+  type OS,
+} from '../../runtime/environment';
 import { createCapsuleRegionPublisher } from '../../runtime/windows/capsuleInput';
 import { warmUpSiriShaders } from './SiriGL';
 import { useReducedMotion } from '../../lib/motion';
 import { VoiceOrbStage } from './VoiceOrbStage';
 import { DEFAULT_CAPSULE_EXIT_MS, OpenLessPill } from './OpenLessCapsule';
+import { motionCurve, motionDuration } from '../../lib/motionTiming';
 import { CapsuleTranscriptRail, CapsuleTranslationBadge } from './LiveTranscriptPill';
 import { CapsulePickerMenu } from './capsulePickerMenu';
 import { CapsuleStyleBadge } from './CapsuleStyleBadge';
+import { CapsuleReferenceBadge } from './CapsuleReferenceBadge';
+import {
+  REFERENCE_NOTICE_MS,
+  referenceBadgeView,
+  updateReferenceBadge,
+  type ReferenceBadgeState,
+} from './referenceBadgeView';
 import {
   projectCapsuleOutputStyle,
   sameCapsuleOutputStyle,
@@ -52,18 +66,14 @@ import {
   type TranscriptViewState,
 } from '../../lib/backendEvent';
 
-// Inject the capsule keyframes once into document.head instead of rendering them in
-// JSX: per-frame (~60Hz) setLevel during recording would otherwise recreate this
-// static <style> element on every render.
 const CAPSULE_KEYFRAMES = `
   @keyframes capsule-in {
-    from { opacity: 0; transform: scale(.46) translateY(18px); }
-    70%  { opacity: 1; transform: scale(1.035) translateY(-1px); }
-    to   { opacity: 1; transform: scale(1)    translateY(0); }
+    from { opacity: 0; transform: translate3d(0, -3px, 0) scale(0.96); }
+    to   { opacity: 1; transform: none; }
   }
   @keyframes capsule-out {
-    from { opacity: 1; transform: scale(1)   translateY(0); }
-    to   { opacity: 0; transform: scale(.46) translateY(18px); }
+    from { opacity: 1; transform: none; }
+    to   { opacity: 0; transform: translate3d(0, -3px, 0) scale(0.96); }
   }
   /* Thinking dots (fluid dots) entrance: pure fade-in that catches the light orb —
      the dots' own "spread from center" motion is driven by the shader's uGather,
@@ -90,11 +100,7 @@ interface SelectionPolishNoticeProps {
   message?: string;
 }
 
-/**
- * Non-interactive one-line notice for selection polish. Lives in the same Windows
- * no-activate + mouse-passthrough capsule window, so it never steals focus from the
- * user's input field and never blocks clicks.
- */
+/** Non-interactive one-line selection polish notice inside the capsule window. */
 function SelectionPolishNotice({ state, message }: SelectionPolishNoticeProps) {
   const { t } = useTranslation();
   const processing = state === 'polishing';
@@ -187,10 +193,6 @@ function SelectionPolishNotice({ state, message }: SelectionPolishNoticeProps) {
   );
 }
 
-// ───────── Classic pill (Openless default style) ────────────────────────
-// Preserve the native Classic host/rail geometry; OpenLessPill owns the new
-// white-and-blue recording/processing surface inside that stable host.
-
 interface ClassicCapsuleProps {
   sessionId?: string;
   os: OS;
@@ -206,11 +208,6 @@ interface ClassicCapsuleProps {
   warming: boolean;
 }
 
-/**
- * Classic pill and transcript. Cancel/confirm call the
- * dictation commands directly (the capsule window never takes focus, so button
- * interaction only appears while recording).
- */
 function ClassicCapsule({
   sessionId,
   os,
@@ -264,15 +261,10 @@ function ClassicCapsule({
   );
 }
 
-// Must stay in sync with the @keyframes capsule-out duration — otherwise the timer
-// unmounts before the animation ends and the user sees it cut off mid-flight. Both
-// The spectral renderer exits in 520ms; the default capsule contracts in 180ms.
-const EXIT_ANIM_MS_SIRI = 520;
+const EXIT_ANIM_MS_SIRI = motionDuration.exitMd;
 const EXIT_ANIM_MS_CLASSIC = DEFAULT_CAPSULE_EXIT_MS;
 
-// Average capsule warm→ready duration (ms), driving the predicted pace of the entry
-// expand animation (see SiriGL warmProgress): EMA-updated after each recording becomes
-// ready and persisted to localStorage across sessions. Default 150ms, clamped [60,600].
+// Moving-average warm→ready duration (ms) persisted in localStorage.
 const WARMUP_MS_KEY = 'ol-capsule-warmup-ms';
 const WARMUP_MS_DEFAULT = 150;
 function readWarmupMs(): number {
@@ -280,8 +272,6 @@ function readWarmupMs(): number {
   const raw = Number(localStorage.getItem(WARMUP_MS_KEY));
   return Number.isFinite(raw) && raw > 0 ? Math.min(600, Math.max(60, raw)) : WARMUP_MS_DEFAULT;
 }
-// #470 diagnostics v2: module-level one-shot gate; log only when the webview receives
-// its first capsule:state event.
 let capsuleStateFirstLogged = false;
 
 const CAPSULE_PREVIEW_STATES: CapsuleState[] = [
@@ -294,7 +284,6 @@ const CAPSULE_PREVIEW_STATES: CapsuleState[] = [
   'error',
 ];
 
-/** Insert cadence from the reference video: chunks arrive, all concurrent, later ones start later. */
 const INSERT_DEMO_CHUNKS = [
   '帮我',
   '帮我查找一',
@@ -305,7 +294,7 @@ const INSERT_DEMO_CHUNKS = [
 const INSERT_DEMO_GAPS_MS = [420, 560, 640, 540, 280];
 
 function getPreviewCapsulePayload() {
-  if (isTauriHost() || typeof window === 'undefined') {
+  if (isNativeDesktopHost() || typeof window === 'undefined') {
     return {
       state: 'idle' as CapsuleState,
       level: 0,
@@ -343,8 +332,11 @@ interface CapsuleProps {
 
 export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
   const { t } = useTranslation();
-  const os = forcedOs ?? getRuntimeOS();
-  const isTauri = isTauriHost();
+  const environment = getRuntimeEnvironment();
+  const os = forcedOs ?? environment.os;
+  const canShowReferences = !environment.isMobile && isDesktopOS(os);
+  const isTauri = isNativeDesktopHost();
+  const publishNativeInputRegions = isTauri && supportsCapsuleInputRegions(os);
   const [publishInputRegions] = useState(createCapsuleRegionPublisher);
   const [pickerController] = useState(() => new CapsulePickerMenu());
   const preview = useMemo(() => getPreviewCapsulePayload(), []);
@@ -352,6 +344,8 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
   const metrics = getCapsulePillMetrics(os);
   const [state, setState] = useState<CapsuleState>(preview.state);
   const [displayedSession, setDisplayedSession] = useState<string>();
+  const [referenceBadge, setReferenceBadge] = useState<ReferenceBadgeState | null>(null);
+  const [, setReferenceNoticeExpiry] = useState(0);
   const [level, setLevel] = useState<number>(preview.level);
   const [message, setMessage] = useState<string | undefined>(preview.message);
   const [localAsrText, setLocalAsrText] = useState(() =>
@@ -373,8 +367,6 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
   const [outputStyle, setOutputStyle] = useState<CapsuleOutputStyle | null>(null);
   const [stylePickerEnabled, setStylePickerEnabled] = useState(false);
   const [selectionPolish, setSelectionPolish] = useState<boolean>(preview.selectionPolish);
-  // Preference events restyle live; recording state carries the same style so the
-  // first show also renders correctly.
   const [capsuleStyle, setCapsuleStyle] = useState<CapsuleStyle>(preview.style);
   const [processingJobs, setProcessingJobs] = useState<
     { sessionId: string; translationActive?: boolean }[]
@@ -393,50 +385,27 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
   );
   const stylePreferenceReadyRef = useRef(false);
   const isClassic = capsuleStyle === 'classic';
-  // Windows keeps the transcript in the dedicated capsule-rail HWND. The browser
-  // preview and other platforms continue rendering the sibling rail in this tree.
   const splitTranscriptRail = isTauri && os === 'win';
-  // Warming: the mic hasn't produced its first PCM frame yet. When true, the orb runs
-  // its standby breathing form (see SiriGL warming).
   const [warming, setWarming] = useState<boolean>(preview.warming);
-  // Moving average of warm→ready duration, driving the predicted expand pace of the
-  // orb (see SiriGL warmProgress).
   const [warmupMs, setWarmupMs] = useState<number>(() => readWarmupMs());
   const warmStartRef = useRef<number | null>(null);
-  // Classic pill only: done-state "inserted N chars" and thinking/using copy. The
-  // payload only arrives on state change, so a ref suffices — setState triggers the
-  // re-render; the ref just holds the final value for rendering.
   const insertedCharsRef = useRef(0);
   const operatingRef = useRef(false);
-  // `leaving` + `lastVisibleState` implement the exit animation:
-  // - On non-idle → idle, don't unmount immediately; set leaving=true and keep the last
-  //   visible state (lastVisibleState) so the capsule shrinks/fades via capsule-out.
-  // - After the animation (EXIT_ANIM_MS), set leaving=false to return to the truly
-  //   unmounted branch.
-  // - If state flips back to non-idle meanwhile (e.g. hotkey pressed again), abort
-  //   leaving immediately and restore display.
+  // Holds lastVisibleState during the exit animation before unmounting.
   const [leaving, setLeaving] = useState<boolean>(false);
   const [lastVisibleState, setLastVisibleState] = useState<CapsuleState>(preview.state);
   const [lastVisibleSelectionPolish, setLastVisibleSelectionPolish] = useState<boolean>(
     preview.selectionPolish,
   );
   const [lastVisibleMessage, setLastVisibleMessage] = useState<string | undefined>(preview.message);
-  // Exit duration follows the style; the leaving effect deliberately depends only on
-  // state, so read the latest value through the ref.
   const exitMsRef = useRef(capsuleStyle === 'siri' ? EXIT_ANIM_MS_SIRI : EXIT_ANIM_MS_CLASSIC);
   exitMsRef.current = capsuleStyle === 'siri' ? EXIT_ANIM_MS_SIRI : EXIT_ANIM_MS_CLASSIC;
   const exitMs = exitMsRef.current;
-  // Vocab suggestion card. Uses its own event channel, not the session state machine —
-  // that machine carries Esc capture, Space attachment, multi-monitor positioning, and
-  // a non-session state would only pollute it.
   const [suggestions, setSuggestions] = useState<PendingCorrection[]>([]);
-  // Insert-failure fallback card. Same pattern as the vocab card: own event channel,
-  // not part of the session state machine.
   const [insertFallback, setInsertFallback] = useState<InsertFallbackCardPayload | null>(null);
   const hostMetrics = getCapsuleHostMetrics(os, translation, capsuleStyle);
   const badgeBottom = Math.round(metrics.height * 0.73);
 
-  // Only the selected Siri style needs a GPU warmup; classic/typeless never allocate it.
   useEffect(() => {
     if (capsuleStyle !== 'siri') return;
     const timer = setTimeout(() => warmUpSiriShaders(), 1200);
@@ -475,13 +444,14 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
       const applyPayload = (p: CapsulePayload) => {
         if (!capsuleStateFirstLogged) {
           capsuleStateFirstLogged = true;
-          // #470 diagnostics v2: confirm the capsule webview really received the backend
-          // event — distinguishes "backend never emitted" from "emitted but the window
-          // didn't show/render". Pair with backend [capsule] logs to locate the cause.
           console.info('[capsule] first capsule:state received in webview, state=', p.state);
         }
         setState(p.state);
         setDisplayedSession(p.sessionId ?? undefined);
+        if ((p.referenceCount !== undefined || p.referenceNotice !== undefined) && canShowReferences) {
+          const now = performance.now();
+          setReferenceBadge((current) => updateReferenceBadge(current, p, now));
+        }
         setLevel(p.level ?? 0);
         setMessage(p.message ?? undefined);
         const previous = capsuleStateRef.current;
@@ -489,9 +459,6 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
         const previousTranscript = transcriptViewRef.current;
         let nextTranscript = applyTranscriptSessionId(previousTranscript, p.sessionId);
         const sessionChanged = nextTranscript !== previousTranscript;
-        // Any new recording session must drop prior ASR text — including when
-        // the previous capsule was still transcribing/polishing/done from
-        // dictation (selection-voice Start used to keep the stale stream).
         const sessionId = p.sessionId;
         const reactivatedSession =
           p.state === 'recording' &&
@@ -511,9 +478,6 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
           p.state === 'cancelled' ||
           p.state === 'error'
         ) {
-          // Terminal payloads must release the native transcript rail before the exit/card
-          // branch can leave the capsule webview. Keeping the old text here would make the
-          // enlarged native window stay interactive after the session has ended.
           nextTranscript = clearTranscriptText(nextTranscript);
         }
         transcriptViewRef.current = nextTranscript;
@@ -562,7 +526,6 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
       )
         return;
 
-      // Disposable cards can miss their first event while the WebView is mounting.
       const suggestionsAtRead = suggestionsRevision;
       const fallbackAtRead = fallbackRevision;
       const jobsAtRead = jobsRevision;
@@ -576,8 +539,6 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
         // Mobile hosts do not expose desktop card snapshots.
       }
 
-      // Lazy mirrors can miss the session start. Subscribe first, then replay a coherent
-      // frame only if no newer state arrived while the native request was in flight.
       for (const delayMs of [0, 16, 32, 64, 128, 256]) {
         if (cancelled) return;
         if (delayMs > 0) {
@@ -608,10 +569,8 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
       cancelled = true;
       events.dispose();
     };
-  }, []);
+  }, [canShowReferences]);
 
-  // Subscribe before reading preferences, covering both the first load of a hidden
-  // window and a live restyle mid-session.
   useEffect(() => {
     if (!isTauri) return;
     const events = createCapsuleSubscriptions();
@@ -655,22 +614,12 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
     };
   }, []);
 
-  // Exit animation schedule: when state truly enters idle, play capsule-out for
-  // EXIT_ANIM_MS_SIRI / EXIT_ANIM_MS_CLASSIC (per current style, read via exitMsRef),
-  // then unmount. Design notes:
-  // 1. Entering non-idle: clear leaving, record the latest visible state;
-  // 2. Entering idle while previously visible: set leaving and start the timer;
-  // 3. Flipped back to non-idle meanwhile: cleanup clearTimeout, the timer never fires,
-  //    and the next effect run restores the visible state — never switching a visible
-  //    state to idle by mistake.
   useEffect(() => {
     if (state !== 'idle') {
-      // Restore visibility immediately and cancel any pending exit from the last round.
       if (leaving) setLeaving(false);
       setLastVisibleState(state);
       return undefined;
     }
-    // state === 'idle': only proceed when transitioning from a visible state.
     if (lastVisibleState === 'idle') return undefined;
     setLeaving(true);
     const timer = setTimeout(() => {
@@ -683,17 +632,12 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state]);
 
-  // Idle payloads carry no final-state copy. Keeping the last visible selection notice
-  // lets the exit animation after auto-hide continue showing "replaced / no selection"
-  // feedback instead of flashing back to the voice stage.
   useEffect(() => {
     if (state === 'idle') return;
     setLastVisibleSelectionPolish(selectionPolish);
     setLastVisibleMessage(message);
   }, [state, selectionPolish, message]);
 
-  // Learn how long the warm phase lasts (= mic-ready time); EMA-update warmupMs, the
-  // baseline for the predicted expand duration.
   useEffect(() => {
     if (warming) {
       warmStartRef.current = performance.now();
@@ -702,8 +646,6 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
     if (warmStartRef.current == null) return;
     const loadMs = performance.now() - warmStartRef.current;
     warmStartRef.current = null;
-    // Filter outliers: <20ms is likely not a real entry; >3s is likely first-run TCC or
-    // a stall, not the norm.
     if (loadMs < 20 || loadMs > 3000) return;
     setWarmupMs((prev) => {
       const next = Math.min(600, Math.max(60, prev * 0.7 + loadMs * 0.3));
@@ -735,9 +677,6 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
     };
   }, [preview.insertDemo]);
 
-  // Derive these values before any conditional return. Hooks must be called for the same
-  // component shape while the capsule switches between the live pill, fallback card,
-  // suggestion card, and the hidden idle branch.
   const renderedState: CapsuleState = state === 'idle' ? lastVisibleState : state;
   const renderedSelectionPolish = state === 'idle' ? lastVisibleSelectionPolish : selectionPolish;
   const renderedMessage =
@@ -762,11 +701,30 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
     !leaving &&
     translation &&
     (!isClassic || ['recording', 'transcribing', 'polishing'].includes(renderedState));
+  const referenceNoticeUntil = referenceBadge?.notice
+    ? referenceBadge.noticeSince + REFERENCE_NOTICE_MS
+    : undefined;
+  useEffect(() => {
+    if (referenceNoticeUntil === undefined) return;
+    const remaining = referenceNoticeUntil - performance.now();
+    const timer = window.setTimeout(
+      () => setReferenceNoticeExpiry(referenceNoticeUntil),
+      Math.max(0, Math.ceil(remaining)),
+    );
+    return () => window.clearTimeout(timer);
+  }, [referenceNoticeUntil]);
+  const referenceView =
+    !leaving &&
+    (state === 'recording' || state === 'transcribing' || state === 'polishing') &&
+    canShowReferences &&
+    referenceBadge?.sessionId === displayedSession
+      ? referenceBadgeView(referenceBadge, performance.now())
+      : null;
   const badgeOffset = isClassic
     ? getClassicCapsuleGeometry(
         os,
         transcriptVisible || (!splitTranscriptRail && showLiveTranscript),
-        translating || Boolean(outputStyle),
+        translating || Boolean(outputStyle) || referenceView !== null,
         !splitTranscriptRail,
       ).badgeBottomOffset
     : badgeBottom;
@@ -783,7 +741,7 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
   }, [transcriptVisible]);
 
   useEffect(() => {
-    if (!isTauri || os !== 'mac') return;
+    if (!publishNativeInputRegions) return;
     let stopped = false;
     let frame = 0;
     let last = '';
@@ -803,8 +761,6 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
       }
     };
     const schedule = () => {
-      // Animation mutations may arrive before this frame's queued callback.
-      // Keep the first callback so continuous waveform updates cannot starve hit regions.
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
@@ -846,18 +802,24 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
       window.removeEventListener('resize', schedule);
       document.removeEventListener('animationend', onSatelliteAnimationEnd, true);
     };
-  }, [isTauri, os, state, leaving, insertFallback, suggestions.length, publishInputRegions]);
+  }, [
+    publishNativeInputRegions,
+    state,
+    leaving,
+    insertFallback,
+    suggestions.length,
+    publishInputRegions,
+  ]);
 
   useEffect(() => {
-    if (!isTauri || os !== 'mac') return;
+    if (!publishNativeInputRegions) return;
     return () => {
       void publishInputRegions([]).catch((error) =>
         console.warn('[capsule] input region cleanup failed', error),
       );
     };
-  }, [isTauri, os, publishInputRegions]);
+  }, [publishNativeInputRegions, publishInputRegions]);
 
-  // Transcript rail visibility is owned by the primary capsule.
   useEffect(() => {
     if (!isTauri) return;
     return () => {
@@ -899,23 +861,14 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
     return () => window.clearTimeout(timer);
   }, [showSatellite, activeSatelliteId, activeSatelliteTranslation, activeSatelliteCount]);
 
-  // Fallback card comes first: it pops the moment the session ends, while the capsule
-  // is still rendering the Done/Error terminal state — and the session's outcome was
-  // exactly "didn't insert", so letting the terminal state cover it would report a
-  // false success. The backend yields in sync: while the card is visible, idle hides
-  // without closing the window (see capsule_focus.rs).
   if (insertFallback && state !== 'recording') {
     return <InsertFallbackCard key={insertFallback.presentationId} payload={insertFallback} />;
   }
 
-  // Card takes priority: it shares the window with the capsule but the timing doesn't
-  // conflict — it pops after the text is corrected, when the session has long ended;
-  // the backend dismisses it when a new dictation starts (see begin_session_as).
   if (suggestions.length > 0 && state !== 'recording') {
     return <VocabSuggestionCard suggestions={suggestions} />;
   }
 
-  // Truly unmounted: state is idle and no exit animation is running.
   if (state === 'idle' && lastVisibleState === 'idle' && !leaving) {
     return <div style={{ width: 0, height: 0 }} />;
   }
@@ -937,15 +890,15 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
         background: preview.insertDemo
           ? 'radial-gradient(ellipse at 50% 35%, #4d9a4a 0%, #1a4a22 42%, #0e2414 100%)'
           : 'transparent',
-        animation: reducedMotion
-          ? 'none'
-          : isClassic
+        animation: isClassic
             ? 'none'
+            : reducedMotion
+              ? leaving
+                ? 'ol-opacity-out var(--duration-reduced) var(--ease-in) forwards'
+                : 'ol-opacity-in var(--duration-reduced) var(--ease-out) both'
             : leaving
-              ? `capsule-out ${exitMs}ms cubic-bezier(.55,.06,.68,.19) forwards`
-              : // The .68s entry got "delay after keypress" feedback: cut to .38s with the
-                // curve keeping a slight bounce, so the orb appears almost immediately.
-                'capsule-in .38s cubic-bezier(.3,1.2,.4,1) both',
+              ? `capsule-out var(--ol-m-toolbar-exit, ${exitMs}ms) var(--ease-in) forwards`
+              : 'capsule-in var(--ol-m-toolbar-transform, 220ms) var(--ease-spring-soft) both',
         transformOrigin: 'center',
         willChange: isClassic ? 'auto' : 'transform, opacity',
       }}
@@ -978,10 +931,11 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
         <motion.div
           className="ol-capsule-status-lane"
           data-with-style={Boolean(outputStyle)}
+          data-with-references={referenceView !== null}
           data-translating={translating}
           initial={false}
           animate={{ bottom: badgeOffset }}
-          transition={{ duration: reducedMotion || !isClassic ? 0 : 0.22, ease: [0.22, 1, 0.36, 1] }}
+          transition={{ duration: reducedMotion || !isClassic ? 0 : motionDuration.sm / 1000, ease: motionCurve.move }}
         >
           {isClassic ? (
             <CapsuleTranslationBadge
@@ -1001,6 +955,9 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
             pickerEnabled={stylePickerEnabled && !leaving}
             captureSessionId={state === 'recording' ? displayedSession : undefined}
           />
+          {canShowReferences && referenceBadge && (
+            <CapsuleReferenceBadge view={referenceView} reducedMotion={reducedMotion} />
+          )}
         </motion.div>
       )}
       {!renderedSelectionPolish &&

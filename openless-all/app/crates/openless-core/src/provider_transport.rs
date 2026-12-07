@@ -1,9 +1,4 @@
-//! Injectable transport used by the provider management service.
-//!
-//! Provider selection and response parsing belong to Core, but the concrete
-//! HTTP client is a replaceable boundary.  Keeping that boundary explicit
-//! makes timeout, cancellation, redirect and response-size behaviour testable
-//! without contacting a real provider or putting secrets in test output.
+//! Injectable HTTP transport for the provider management service.
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,10 +7,7 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
-/// Request issued by [`crate::ProviderService`] for a model-list endpoint.
-///
-/// Header values can contain credentials.  The custom `Debug` implementation
-/// therefore reports names only and never renders values.
+/// HTTP request issued for a provider model-list endpoint.
 #[derive(Clone)]
 pub struct ProviderTransportRequest {
     pub url: String,
@@ -58,8 +50,6 @@ impl fmt::Debug for ProviderTransportResponse {
     }
 }
 
-/// Transport failures which are safe for Core to classify without exposing a
-/// URL, request body or credential.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderTransportError {
     Timeout,
@@ -70,11 +60,6 @@ pub enum ProviderTransportError {
 }
 
 /// Cooperative cancellation token for a model-list request.
-///
-/// The token is intentionally tiny and runtime-neutral.  A transport checks
-/// it before dispatch and between response chunks; the bounded request
-/// timeout guarantees that a request currently waiting in the network cannot
-/// remain unobserved indefinitely.
 #[derive(Clone, Default)]
 pub struct ProviderCancellation(Arc<AtomicBool>);
 
@@ -101,8 +86,6 @@ impl fmt::Debug for ProviderCancellation {
     }
 }
 
-/// Injectable model-list transport.  Hosts may provide a deterministic fake;
-/// production uses [`ReqwestProviderTransport`].
 pub trait ProviderTransport: Send + Sync {
     fn execute(
         &self,
@@ -111,7 +94,6 @@ pub trait ProviderTransport: Send + Sync {
     ) -> BoxFuture<'static, Result<ProviderTransportResponse, ProviderTransportError>>;
 }
 
-/// Production transport for provider management requests.
 #[derive(Debug, Clone, Default)]
 pub struct ReqwestProviderTransport;
 

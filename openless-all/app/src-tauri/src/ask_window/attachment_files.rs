@@ -26,7 +26,6 @@ const PDF_WORKER_CPU_SECONDS: u64 = 5;
 const PDF_WORKER_TIMEOUT: Duration = Duration::from_secs(8);
 static PICKER: Mutex<()> = Mutex::const_new(());
 
-/// Only the native picker can create a source that reads a path.
 pub(crate) struct NativeAttachmentFile {
     display_name: String,
     kind: FileKind,
@@ -83,7 +82,6 @@ pub(crate) async fn pick_attachment_file(
 }
 
 impl NativeAttachmentFile {
-    /// Takes already-decoded IPC bytes, never a path to open.
     pub(crate) fn from_image_drop(name: &str, bytes: Vec<u8>) -> Result<Self, AttachmentError> {
         if bytes.len() > MAX_IMAGE_BYTES {
             return Err(AttachmentError::ImageTooLarge);
@@ -118,7 +116,6 @@ impl NativeAttachmentFile {
         })
     }
 
-    /// Register under the host's conversation/event lock and publish the processing metadata first.
     pub(crate) fn register(
         self,
         scope: &AttachmentScope,
@@ -170,7 +167,6 @@ pub(crate) struct FinishedAttachmentFile {
 }
 
 impl FinishedAttachmentFile {
-    /// Commit under the same lock as add/remove/end; publish only the metadata returned here.
     pub(crate) fn commit(self) -> Option<AttachmentMetadata> {
         self.pending.finish(self.result)
     }
@@ -346,10 +342,12 @@ async fn parse_pdf(
     result
 }
 
-/// Call before Tauri, single-instance handling, logging, or any other worker startup.
 pub(crate) fn run_pdf_worker_if_requested() -> Option<i32> {
     if std::env::args_os().nth(1).as_deref() != Some(OsStr::new(PDF_WORKER_FLAG)) {
         return None;
+    }
+    if !crate::build_identity::ask_anything_available() {
+        return Some(1);
     }
     let limits = install_pdf_worker_limits().map_err(|_| AttachmentError::PdfUnavailable);
     let mut stdout = io::stdout().lock();

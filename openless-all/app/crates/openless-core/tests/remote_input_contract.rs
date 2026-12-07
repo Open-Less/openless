@@ -209,15 +209,10 @@ async fn authentication_queued_during_pin_rotation_rejects_the_previous_pin() {
         .unwrap();
     let previous_pin = remote.read_pairing_pin().await.unwrap();
 
-    // Hold the native persistence boundary while rotation owns the lifecycle
-    // gate. Polling explicitly queues authentication behind that rotation,
-    // without relying on scheduler timing or a real socket/keychain.
     let rotation = loop {
         let mut rotation = remote.regenerate_pairing_pin();
         assert!(futures_util::poll!(rotation.as_mut()).is_pending());
         persist_started.notified().await;
-        // The generator can legitimately repeat one of its million values.
-        // Select a changed PIN so this concurrency test never fails by chance.
         if runtime.persisted_pin.lock().unwrap().as_deref() != Some(previous_pin.expose_secret()) {
             break rotation;
         }
@@ -339,7 +334,6 @@ async fn ca_fingerprint_tracks_the_running_listener_and_clears_on_stop_or_failur
         .get("caFingerprintSha256")
         .is_none());
 
-    // A failed start must not keep showing the previous listener's fingerprint.
     *runtime.ca_fingerprint_sha256.lock().unwrap() = Some(replacement.clone());
     runtime.fail_start.store(true, Ordering::Release);
     assert!(remote
@@ -804,8 +798,6 @@ async fn slow_finalization_remains_cancellable_and_cannot_clear_a_new_stream() {
         };
         started.notified().await;
 
-        // A slow ASR/LLM finalization still belongs to this connection. The
-        // phone must be able to revoke it without waiting for the provider.
         tokio::time::timeout(std::time::Duration::from_millis(250), async {
             if disconnect {
                 remote.disconnect(connection_id).await

@@ -1,5 +1,7 @@
 'use client'
 
+import { motionCurve, motionDuration, reducedSwap } from '../../../../src/lib/motionTiming'
+
 import {
     AnimatePresence,
     animate,
@@ -34,33 +36,29 @@ const DEFAULT_EFFORTS: PromptEffort[] = [
 ]
 
 const NEUTRAL: RGB = [134, 133, 147]
-// a press shorter than this is a tap, so it sends at the first effort
 const HOLD_DELAY = 180
 const LEVEL_MS = 650
 const LINE = 24
 const MAX_HEIGHT = 192
 const PLACEHOLDER_MS = 3200
-// past this many words the text fades as one block instead of flying word by word
 const MAX_WORDS = 80
 
-const SWAP: Transition = { type: 'spring', duration: 0.45, bounce: 0.15 }
-const GROW: Transition = { type: 'spring', duration: 0.4, bounce: 0.1 }
-const SETTLE: Transition = { type: 'spring', duration: 0.7, bounce: 0 }
+const SWAP: Transition = { duration: motionDuration.sm / 1000, ease: motionCurve.strong }
+const GROW: Transition = { duration: motionDuration.md / 1000, ease: motionCurve.move }
+const SETTLE: Transition = { type: 'spring', duration: motionDuration.md * 1.5 / 1000, bounce: 0 }
 const INSTANT: Transition = { duration: 0 }
-const LIFT = [0.32, 0.72, 0, 1] as const
-// the words rise toward the thread above the box, where the sent message lands
 const RISE = 32
 
 const swapVariants: Variants = {
     enter: { y: 6, opacity: 0, filter: 'blur(4px)' },
     center: { y: 0, opacity: 1, filter: 'blur(0px)' },
-    exit: { y: -6, opacity: 0, filter: 'blur(4px)' },
+    exit: { y: -6, opacity: 0, filter: 'blur(4px)', transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } },
 }
 
 const iconVariants: Variants = {
     enter: { scale: 0.4, opacity: 0, filter: 'blur(4px)' },
     center: { scale: 1, opacity: 1, filter: 'blur(0px)' },
-    exit: { scale: 0.4, opacity: 0, filter: 'blur(4px)' },
+    exit: { scale: 0.4, opacity: 0, filter: 'blur(4px)', transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in } },
 }
 
 const toRgb = (color: string | undefined): RGB => {
@@ -96,7 +94,6 @@ export type PromptBoxProps = Omit<React.ComponentProps<'div'>, 'onSubmit' | 'chi
 
 type Ghost = { id: number; text: string; scroll: number; width: number; height: number }
 
-// a release this far outside the button still counts, since the button shrinks while charging
 const SLOP = 8
 
 function PromptBox({
@@ -151,7 +148,6 @@ function PromptBox({
     const [fieldWidth, setFieldWidth] = useState(0)
 
     const progress = useMotionValue(0)
-    // steps per level rather than blending, so the button never shows a color the label hasn't reached
     const tint = useMotionValue(rgba(stops[0], 1))
     const squeeze = useSpring(useTransform(progress, [0, top || 1], [1, 0.92]), { stiffness: 300, damping: 30 })
     const surface = useTransform(progress, (p) => {
@@ -174,18 +170,17 @@ function PromptBox({
         }
         if (next > levelRef.current && press.current && !reduced) {
             if (iconRef.current) {
-                animate(iconRef.current, { scale: [1, 1.12, 1] }, { duration: 0.45, ease: 'easeInOut' })
+                animate(iconRef.current, { scale: [1, 1.12, 1] }, { duration: motionDuration.sm / 1000, ease: motionCurve.strong })
             }
             navigator.vibrate?.(8)
         }
         if (next > levelRef.current) {
-            animate(tint, rgba(stops[next], 1), reduced ? INSTANT : { duration: 0.35, ease: 'easeOut' })
+            animate(tint, rgba(stops[next], 1), reduced ? INSTANT : SWAP)
         }
         levelRef.current = next
         setLevel(next)
     })
 
-    // the height stays put while words rise out, so the box doesn't shrink under them
     useLayoutEffect(() => {
         const el = textareaRef.current
         const field = fieldRef.current
@@ -241,17 +236,16 @@ function PromptBox({
             }
             return seen
         })
-        // the whole flight stays under half a second however long the prompt is
         const step = Math.min(0.03, 0.3 / Math.max(words.length, 1))
         const flights = words.length
             ? words.map((word, i) =>
                   animate(
                       word,
                       { y: -RISE, opacity: 0, filter: 'blur(4px)' },
-                      { duration: 0.4, delay: i * step, ease: LIFT },
+                      { duration: motionDuration.exitMd / 1000, delay: i * step, ease: motionCurve.in },
                   ),
               )
-            : [animate(layer.firstElementChild ?? layer, { y: -8, opacity: 0, filter: 'blur(4px)' }, { duration: 0.35, ease: LIFT })]
+            : [animate(layer.firstElementChild ?? layer, { y: -8, opacity: 0, filter: 'blur(4px)' }, { duration: motionDuration.exitMd / 1000, ease: motionCurve.in })]
 
         Promise.all(flights).then(() => {
             if (cancelled) {
@@ -259,7 +253,7 @@ function PromptBox({
             }
             setGhost(null)
             if (iconRef.current) {
-                animate(iconRef.current, { scale: [1, 1.25, 1] }, { duration: 0.35, ease: 'easeOut' })
+                animate(iconRef.current, { scale: [1, 1.25, 1] }, { duration: motionDuration.sm * 1.5 / 1000, ease: motionCurve.overshoot })
             }
         })
         return () => {
@@ -294,7 +288,6 @@ function PromptBox({
             return
         }
         press.current = source
-        // window-wide, so escape cancels a mouse hold even when the textarea isn't focused
         const onKey = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
                 event.preventDefault()
@@ -303,7 +296,6 @@ function PromptBox({
         }
         window.addEventListener('keydown', onKey)
         unlisten.current = () => window.removeEventListener('keydown', onKey)
-        // a press during the drain after escape would otherwise start from, and tap-send at, the leftover level
         progress.jump(0)
         levelRef.current = 0
         setLevel(0)
@@ -397,7 +389,7 @@ function PromptBox({
                                 <AnimatePresence initial={false} mode="popLayout">
                                     <motion.span
                                         key={placeholderIndex % placeholders.length}
-                                        variants={swapVariants}
+                                        variants={reduced ? reducedSwap : swapVariants}
                                         initial="enter"
                                         animate="center"
                                         exit="exit"
@@ -441,7 +433,6 @@ function PromptBox({
                 </motion.div>
 
                 {ghost && (
-                    // clipped to what the textarea showed, plus headroom above for the rise
                     <div
                         key={ghost.id}
                         ref={ghostRef}
@@ -488,7 +479,7 @@ function PromptBox({
                         {charging ? (
                             <motion.span
                                 key="effort"
-                                variants={swapVariants}
+                                variants={reduced ? reducedSwap : swapVariants}
                                 initial="enter"
                                 animate="center"
                                 exit="exit"
@@ -516,7 +507,7 @@ function PromptBox({
                                     <AnimatePresence initial={false} mode="popLayout">
                                         <motion.span
                                             key={effort.id}
-                                            variants={swapVariants}
+                                            variants={reduced ? reducedSwap : swapVariants}
                                             initial="enter"
                                             animate="center"
                                             exit="exit"
@@ -533,7 +524,7 @@ function PromptBox({
                             top > 0 && (
                                 <motion.span
                                     key="hint"
-                                    variants={swapVariants}
+                                    variants={reduced ? reducedSwap : swapVariants}
                                     initial="enter"
                                     animate="center"
                                     exit="exit"
@@ -577,7 +568,6 @@ function PromptBox({
                         disabled={!ready}
                         aria-label={streaming ? 'Stop' : 'Send, hold to think harder'}
                         style={{ scale: squeeze }}
-                        // keeps focus in the textarea, so a press doesn't blur it and drop the charge
                         onMouseDown={(event) => event.preventDefault()}
                         onContextMenu={(event) => event.preventDefault()}
                         onPointerDown={(event) => {
@@ -609,14 +599,12 @@ function PromptBox({
                             }
                         }}
                         onPointerCancel={cancel}
-                        // a mouse press can end with the button disabled and no click to clear the flag
                         onKeyDown={() => {
                             pointered.current = false
                         }}
                         onClick={() => {
                             const fromPointer = pointered.current
                             pointered.current = false
-                            // keyboard, screen readers and synthetic clicks arrive without a pointer press
                             if (!fromPointer) {
                                 if (streaming) {
                                     onStop?.()
@@ -624,7 +612,6 @@ function PromptBox({
                                     submit(efforts[0])
                                 }
                             } else if (stopPress.current && streaming) {
-                                // the click after a send lands on the stop button, so only a press that began while streaming stops
                                 stopPress.current = false
                                 onStop?.()
                             }
@@ -655,7 +642,6 @@ function PromptBox({
                         </motion.span>
                         <motion.span
                             ref={iconRef}
-                            // stays dark until the fill reaches it, or it vanishes on the white dark-mode button
                             className={cn('relative grid size-[18px] place-items-center transition-colors duration-200', charging && level > 0 && 'text-white')}
                         >
                             {/* both icons share one cell; popLayout mismeasures svgs and drops the square low */}
@@ -666,7 +652,7 @@ function PromptBox({
                                     width={18}
                                     height={18}
                                     className="col-start-1 row-start-1 block"
-                                    variants={iconVariants}
+                                    variants={reduced ? reducedSwap : iconVariants}
                                     initial="enter"
                                     animate="center"
                                     exit="exit"
@@ -682,7 +668,7 @@ function PromptBox({
                                             fill="currentColor"
                                             style={{ transformBox: 'fill-box', transformOrigin: 'center' }}
                                             animate={reduced ? undefined : { scale: [1, 0.8, 1] }}
-                                            transition={{ duration: 1.8, ease: 'easeInOut', repeat: Infinity }}
+                                            transition={{ duration: 1.8, ease: motionCurve.move, repeat: Infinity }}
                                         />
                                     ) : (
                                         <path

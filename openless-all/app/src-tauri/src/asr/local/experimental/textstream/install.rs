@@ -60,8 +60,6 @@ const PREVIOUS_WORKERS: &[(&str, &str)] = &[
     ),
 ];
 
-/// A known managed worker can be upgraded at recording start without reinstalling
-/// Python. Lease/status must recognize it, otherwise start never reaches refresh.
 pub fn installed(directory: &Path) -> bool {
     if current_worker_installed(directory) {
         return true;
@@ -92,8 +90,6 @@ impl Drop for CommandGuard {
     fn drop(&mut self) {
         if matches!(self.child.try_wait(), Ok(None)) {
             if let Some(pid) = self.child.id() {
-                // This command created its own process group; never target a
-                // global service or somebody else's Python process.
                 unsafe {
                     libc::kill(-(pid as i32), libc::SIGKILL);
                 }
@@ -133,8 +129,6 @@ async fn run(
         .kill_on_drop(true);
     command.as_std_mut().process_group(0);
     let lock_fd = lock.as_raw_fd();
-    // The guardian inherits the lock, so restart cannot race a still-exiting installer.
-    // Only fcntl is used between fork/exec; it is async-signal-safe.
     unsafe {
         command.as_std_mut().pre_exec(move || {
             if libc::fcntl(lock_fd, libc::F_SETFD, 0) == -1 {
@@ -248,8 +242,6 @@ async fn installation_lock(root: &Path) -> Result<std::fs::File, BackendError> {
     Ok(file)
 }
 
-/// Upgrade only our worker when the pinned Python/dependency environment is
-/// unchanged. Never redownload weights or clear a working venv for a script fix.
 pub async fn refresh_worker(directory: &Path) -> Result<bool, BackendError> {
     if current_worker_installed(directory) {
         return Ok(true);
@@ -379,7 +371,6 @@ pub async fn install(directory: PathBuf) -> Result<(), BackendError> {
     let archive = root.join("uv.whl");
     let bytes = installer_bytes(&archive).await?;
     let destination = uv.clone();
-    // Executable downloads are pinned and verified BEFORE extraction/execution.
     tokio::task::spawn_blocking(move || {
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(error)?;
         let mut entry = zip.by_name("uv-0.13.1.data/scripts/uv").map_err(error)?;
@@ -428,7 +419,6 @@ pub async fn install(directory: PathBuf) -> Result<(), BackendError> {
         ],
     )
     .await?;
-    // The interpreter and wheels are now on disk. Do not probe by importing MLX.
     std::fs::write(root.join("installed.tmp"), marker(&directory)).map_err(error)?;
     std::fs::rename(root.join("installed.tmp"), root.join("installed")).map_err(error)?;
     Ok(())

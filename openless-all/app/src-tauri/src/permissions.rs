@@ -1,17 +1,4 @@
-//! 系统权限请求 / 检查（macOS / Windows）。
-//!
-//! Mirrors Swift `Sources/OpenLessHotkey/AccessibilityPermission.swift` +
-//! `Sources/OpenLessRecorder/MicrophonePermission.swift`.
-//!
-//! - macOS Accessibility: `AXIsProcessTrusted` check;
-//!   `AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: true})` shows the system
-//!   authorization dialog.
-//! - macOS Microphone: `AVAudioApplication.shared.recordPermission`, with
-//!   `AVCaptureDevice.authorizationStatus` when that reading is not granted.
-//! - Windows: cpal needs no Accessibility-equivalent permission; the mic shows the one-time
-//!   system prompt on Win10+ at first use. With no available input device, return `NoDevice`
-//!   (distinct from permission `Denied`) so "no microphone plugged in" is not misreported as
-//!   "microphone not authorized". See issue #779.
+//! System permission checks and requests for macOS and Windows.
 
 use serde::Serialize;
 
@@ -22,14 +9,10 @@ pub enum PermissionStatus {
     Denied,
     NotDetermined,
     Restricted,
-    /// The current platform has no such permission (e.g. Accessibility on Windows).
     NotApplicable,
-    /// No usable microphone input device right now (not a permission problem).
     NoDevice,
 }
 
-/// Whether an error string implies "no usable input device right now" (distinct from permission denied).
-/// cpal's messages vary by platform, so this is a coarse keyword match.
 pub(crate) fn is_no_device_error(lower: &str) -> bool {
     [
         "no default input device",
@@ -46,13 +29,10 @@ pub(crate) fn is_no_device_error(lower: &str) -> bool {
     .any(|pattern| lower.contains(pattern))
 }
 
-// AVAudioApplicationRecordPermission FourCC raw values (NSInteger).
-const RECORD_PERMISSION_GRANTED: i64 = 0x6772_6e74; // 'grnt'
-const RECORD_PERMISSION_DENIED: i64 = 0x6465_6e79; // 'deny'
-const RECORD_PERMISSION_UNDETERMINED: i64 = 0x756e_6474; // 'undt'
+const RECORD_PERMISSION_GRANTED: i64 = 0x6772_6e74;
+const RECORD_PERMISSION_DENIED: i64 = 0x6465_6e79;
+const RECORD_PERMISSION_UNDETERMINED: i64 = 0x756e_6474;
 
-/// Map `AVAudioApplication.recordPermission`. Unknown values stay undetermined;
-/// they are not a granted TCC status.
 pub(crate) fn map_record_permission(raw: i64) -> PermissionStatus {
     match raw {
         RECORD_PERMISSION_GRANTED => PermissionStatus::Granted,
@@ -62,7 +42,6 @@ pub(crate) fn map_record_permission(raw: i64) -> PermissionStatus {
     }
 }
 
-/// Map `AVCaptureDevice.authorizationStatus` (`AVAuthorizationStatus`).
 pub(crate) fn map_capture_authorization(raw: i64) -> PermissionStatus {
     match raw {
         3 => PermissionStatus::Granted,
@@ -73,9 +52,6 @@ pub(crate) fn map_capture_authorization(raw: i64) -> PermissionStatus {
     }
 }
 
-/// Keep a grant observed earlier in this process when a later read is only
-/// undetermined. Denied and restricted clear it. Closing the main window does
-/// not restart the process, so the second open must not forget a real grant.
 pub(crate) fn prefer_known_microphone_grant(
     previous_grant: bool,
     status: PermissionStatus,
@@ -88,8 +64,6 @@ pub(crate) fn prefer_known_microphone_grant(
     }
 }
 
-/// A granted reading from either source is authoritative. `recordPermission`
-/// can stay undetermined after TCC has already authorized the microphone.
 pub(crate) fn resolve_microphone_permission(
     audio_app: Option<PermissionStatus>,
     capture: PermissionStatus,
@@ -109,7 +83,6 @@ pub(crate) fn resolve_microphone_permission(
     }
 }
 
-/// Reset and re-request must not replace an already-granted status.
 pub(crate) fn microphone_status_after_request(
     before: PermissionStatus,
     requested: PermissionStatus,
@@ -125,12 +98,9 @@ pub(crate) fn microphone_status_after_request(
     }
 }
 
-/// `tccutil reset Microphone` drops a real grant. Skip it once the status is granted.
 pub(crate) fn should_reset_microphone_tcc(status: PermissionStatus) -> bool {
     status != PermissionStatus::Granted
 }
-
-// ─────────────────────────── macOS ───────────────────────────
 
 #[cfg(target_os = "macos")]
 mod platform {
@@ -164,13 +134,9 @@ mod platform {
 
     #[link(name = "AVFoundation", kind = "framework")]
     extern "C" {
-        // Take the NSString static symbol exported by AVFoundation directly; don't build an
-        // NSString from a Rust string.
-        static AVMediaTypeAudio: *const c_void;
+        static AVMediaTypeAudio: *const objc2_foundation::NSString;
     }
 
-    // AVAudioApplication lives in the AVFAudio framework (macOS 14+). A non-granted
-    // recordPermission is not authoritative: TCC may already allow capture.
     #[link(name = "AVFAudio", kind = "framework")]
     extern "C" {}
 
@@ -184,7 +150,6 @@ mod platform {
         }
     }
 
-    /// Show the Accessibility system authorization dialog (only when not yet granted). Returns the current status.
     pub fn request_accessibility() -> PermissionStatus {
         unsafe {
             let key = kAXTrustedCheckOptionPrompt;
@@ -210,8 +175,6 @@ mod platform {
     }
 
     pub fn check_microphone() -> PermissionStatus {
-        // AVFoundation can report NotDetermined when the status is read off the
-        // main thread. The UI command runs on the async worker, so hop first.
         let status = if on_main_thread() {
             check_microphone_on_main()
         } else {
@@ -229,8 +192,6 @@ mod platform {
     }
 
     fn check_microphone_on_main() -> super::PermissionStatus {
-        // Mirrors Swift `MicrophonePermission.isGranted()`, but a granted
-        // AVCaptureDevice status wins over a stale non-granted recordPermission.
         let audio_app = check_microphone_via_avaudio_application();
         if audio_app == Some(super::PermissionStatus::Granted) {
             return super::PermissionStatus::Granted;
@@ -249,9 +210,6 @@ mod platform {
     }
 
     pub fn request_microphone() -> PermissionStatus {
-        // Mirrors Swift `MicrophonePermission.request()`, with an 8s fallback.
-        // Do not prompt, and do not keep a negative callback, when a source
-        // already reports the microphone as granted.
         let before = check_microphone();
         if before == super::PermissionStatus::Granted {
             return super::PermissionStatus::Granted;
@@ -266,17 +224,12 @@ mod platform {
         use objc2::msg_send;
         use objc2::runtime::{AnyClass, AnyObject};
 
-        // Class missing = running on older macOS (< 14); fall back to the capture device path
         let cls = AnyClass::get("AVAudioApplication")?;
         let shared: *mut AnyObject = unsafe { msg_send![cls, sharedInstance] };
         if shared.is_null() {
             log::warn!("[mic] AVAudioApplication sharedInstance returned null");
             return None;
         }
-        // AVAudioApplicationRecordPermission is an NS_ENUM(NSInteger, ...) FourCC:
-        //   'grnt' = 0x67726e74 = 1735552628
-        //   'deny' = 0x64656e79 = 1684368761
-        //   'undt' = 0x756e6474 = 1970168948
         let perm: i64 = unsafe { msg_send![shared, recordPermission] };
         let mapped = super::map_record_permission(perm);
         log::info!(
@@ -324,7 +277,6 @@ mod platform {
     }
 
     fn check_microphone_via_avcapture_device() -> PermissionStatus {
-        // [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]
         use objc2::msg_send;
         use objc2::runtime::AnyClass;
 
@@ -377,9 +329,13 @@ mod platform {
         log::info!("[mic] AVCaptureDevice.requestAccess → {:?}", mapped);
         mapped
     }
-}
 
-// ─────────────────────────── Android ───────────────────────────
+    #[cfg(test)]
+    #[test]
+    fn capture_device_accepts_the_audio_media_type() {
+        let _ = check_microphone_via_avcapture_device();
+    }
+}
 
 #[cfg(target_os = "android")]
 mod platform {
@@ -424,8 +380,6 @@ mod platform {
     }
 }
 
-// ─────────────────────────────── Windows / 其他 ───────────────────────────────
-
 #[cfg(all(not(target_os = "macos"), not(target_os = "android")))]
 mod platform {
     use super::PermissionStatus;
@@ -437,7 +391,6 @@ mod platform {
     #[cfg(target_os = "windows")]
     use winreg::RegKey;
 
-    /// Windows 不存在 macOS 那种 Accessibility 概念。
     pub fn check_accessibility() -> PermissionStatus {
         PermissionStatus::NotApplicable
     }
@@ -446,8 +399,6 @@ mod platform {
         PermissionStatus::NotApplicable
     }
 
-    /// Windows 的麦克风权限走系统设置 → 隐私 → 麦克风；
-    /// 这里用 cpal 建立一次短生命周期输入流，避免只查设备格式时误报已授权。
     pub fn check_microphone() -> PermissionStatus {
         {
             if windows_microphone_registry_denied() {
@@ -477,8 +428,6 @@ mod platform {
         check_microphone()
     }
 
-    /// Lightweight check for an input device: enumerate devices only, no input stream,
-    /// letting dictation startup quickly tell "no mic plugged in" from "device present but denied".
     pub fn has_microphone_input_device() -> bool {
         cpal::default_host().default_input_device().is_some()
     }
@@ -610,8 +559,6 @@ pub use platform::has_microphone_input_device;
 
 #[cfg(any(target_os = "macos", target_os = "android"))]
 pub fn has_microphone_input_device() -> bool {
-    // macOS / Android permission checks go through system authorization callbacks and don't
-    // rely on this; the recording-start failure path has its own NoInputDevice fallback message.
     false
 }
 

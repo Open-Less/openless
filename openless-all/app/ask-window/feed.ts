@@ -10,7 +10,6 @@ function upsertSource(sources: AskSource[], source: AskSource) {
 function upsertTool(tools: AskTool[] = [], event: AskTool): AskTool[] {
   const tool = { toolCallId: event.toolCallId, name: event.name, status: event.status, error: event.error };
   const previous = tools.find((item) => item.toolCallId === tool.toolCallId);
-  // A delayed running event cannot restart an already finished tool call.
   if (previous && previous.status !== 'running') return tools;
   return previous ? tools.map((item) => item === previous ? tool : item) : [...tools, tool];
 }

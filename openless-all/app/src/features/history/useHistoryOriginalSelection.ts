@@ -24,7 +24,6 @@ export function useHistoryOriginalSelection(
   );
 
   useEffect(() => {
-    // Filtering or deleting a row must not leave its original selected off-screen.
     setSelection((current) => {
       if (!current?.size) return current;
       const next = new Set(Array.from(current).filter((id) => availableIds.has(id)));

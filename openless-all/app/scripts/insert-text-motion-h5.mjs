@@ -206,7 +206,6 @@ try {
   await waitForFixture();
   await evaluate(`window.show('帮我查找一下十六号的天气')`);
   await sleep(1000);
-  // Optional real browser filmstrip; timestamps preserve capture cadence.
   if (process.env.OPENLESS_MOTION_RECORD === '1') {
     const frames = [];
     socket.addEventListener('message', (event) => {
@@ -262,7 +261,6 @@ try {
     ),
     'middle correction never crosses retained suffix',
   );
-  // Exercise the production Capsule route, not just the isolated animation.
   for (const style of ['siri', 'classic', 'typeless']) {
     for (const enabled of [true, false]) {
       await send('Emulation.setDeviceMetricsOverride', {
@@ -274,7 +272,6 @@ try {
       await send('Page.navigate', {
         url: `http://127.0.0.1:${serverPort}/?window=capsule&os=win&style=${style}&insertDemo=1&transcript=${enabled ? 1 : 0}&translation=${style === 'typeless' && enabled ? 1 : 0}&fontSize=20`,
       });
-      // Production demo simulates five recognition batches ending after 2440ms.
       for (let attempt = 0; attempt < 150; attempt += 1) {
         const mounted = await evaluate(
           `Boolean(document.querySelector('.ol-live-transcript-pill, .ol-typeless-capsule, .ol-capsule-pill, canvas'))`,
@@ -338,8 +335,6 @@ try {
       );
     }
   }
-  // Exercise the actual Windows overlay component; the browser capsule preview
-  // does not render this separate, click-through native window.
   await send('Page.navigate', { url: pageUrl + '?native=1' });
   await waitForFixture();
   await evaluate("document.body.style.display='block'");

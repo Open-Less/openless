@@ -1,4 +1,3 @@
-#![cfg_attr(target_os = "linux", allow(dead_code, unused_variables))]
 //! Binary frame codec for Volcengine large-model streaming ASR.
 //!
 //! Frame layout: 4-byte header + optional sequence + 4-byte big-endian

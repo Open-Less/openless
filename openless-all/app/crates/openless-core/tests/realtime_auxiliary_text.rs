@@ -160,7 +160,8 @@ async fn backend(
         "openless-realtime-aux-text-{}",
         uuid::Uuid::new_v4().simple()
     ));
-    let repositories = BackendRepositories::open(&data_dir).unwrap();
+    let repositories =
+        BackendRepositories::open(&data_dir, &openless_core::PlatformProfile::portable()).unwrap();
     repositories
         .preferences
         .set(UserPreferences {

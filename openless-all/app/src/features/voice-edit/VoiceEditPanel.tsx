@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Mic, RotateCcw, Square, X } from 'lucide-react';
 import {
+  captureVoiceEditField,
+  revertVoiceEditField,
   cancelVoiceEditSession,
   cancelAndCloseVoiceEditSession,
   commitVoiceEditSession,
@@ -14,10 +16,15 @@ import {
 } from '../../api/voice-edit';
 import { ToolWindowHeader } from '../../components/ui/ToolWindowHeader';
 import { useModalActive } from '../../ui/layout/AppViewport';
+import { isLinuxHost } from '../../runtime/environment';
+import { listenHostEvent } from '../../lib/hostEventBus';
+import { getLinuxTextAccessStatus } from '../../api/permissions';
+import { Button } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import './voice-edit-panel.css';
 
 const isTerminal = (phase: VoiceEditSnapshot['phase']) =>
-  phase === 'completed' || phase === 'cancelled';
+  phase === 'completed' || phase === 'cancelled' || phase === 'outcome_unknown';
 const errorDetail = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
 
@@ -36,8 +43,12 @@ export function VoiceEditPanel({
   onRequestClose,
   onRequestDismiss,
 }: VoiceEditPanelProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const modalActive = useModalActive();
+  const linux = isLinuxHost();
+  const [fullField, setFullField] = useState(false);
+  const [reverted, setReverted] = useState(false);
+  const selectionOnly = linux && !fullField;
   const [snapshot, setSnapshot] = useState<VoiceEditSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
   const [closing, setClosing] = useState(false);
@@ -66,15 +77,27 @@ export function VoiceEditPanel({
     setBusy(false);
     if (!active) return;
     setSnapshot(null);
+    const refreshCapabilities = () => {
+      if (linux) void getLinuxTextAccessStatus().then((status) => setFullField(status.enabled)).catch(() => setFullField(false));
+    };
+    const unlisten = linux ? listenHostEvent('voice-edit:show', () => { refreshCapabilities(); void refresh(); }) : undefined;
+    refreshCapabilities();
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 500);
+    const unlistenState = linux ? listenHostEvent('voice-edit:state', () => void refresh()) : undefined;
+    const unlistenSession = linux ? listenHostEvent('system:session-state', () => { refreshCapabilities(); void refresh(); }) : undefined;
+    const timer = linux ? undefined : window.setInterval(() => void refresh(), 500);
     return () => {
       generation.current += 1;
       runningAction.current = undefined;
       closingRef.current = false;
-      window.clearInterval(timer);
+      if (timer !== undefined) window.clearInterval(timer);
+      unlisten?.();
+      unlistenState?.();
+      unlistenSession?.();
     };
-  }, [active, refresh]);
+  }, [active, refresh, linux]);
+
+  useEffect(() => { setReverted(false); }, [snapshot?.sessionId]);
 
   useEffect(() => {
     if (closeError) setError(closeError);
@@ -164,23 +187,34 @@ export function VoiceEditPanel({
       <section className={`ol-voice-edit-content${embedded ? ' is-embedded' : ''}`}>
         {!snapshot || isTerminal(snapshot.phase) ? (
           <div className="ol-voice-edit-empty">
-            <p>{t(embedded ? 'voiceEdit.androidTargetHint' : 'voiceEdit.targetHint')}</p>
-            {!embedded && (
-              <button
-                className="ol-tool-button is-primary"
-                disabled={busy || closing}
-                onClick={() => void run(() => startVoiceEditSession())}
-              >
-                <Mic size={18} />
-                {t('voiceEdit.startDraft')}
-              </button>
+            <EmptyState
+              size="page"
+              kind="first-use"
+              wireframe="voice-edit"
+              title={t('emptyStates.firstUse.voiceEditTitle')}
+              description={t(embedded ? 'voiceEdit.androidTargetHint' : 'emptyStates.firstUse.voiceEditDesc')}
+              primaryAction={
+                !embedded && !selectionOnly
+                  ? {
+                      label: t('emptyStates.firstUse.voiceEditStart'),
+                      icon: 'mic',
+                      disabled: busy || closing,
+                      onClick: () => void run(() => startVoiceEditSession()),
+                    }
+                  : undefined
+              }
+            />
+            {linux && fullField && (
+              <Button variant="secondary" disabled={busy || closing} onClick={() => void run(captureVoiceEditField)}>
+                {i18n.language.startsWith('zh') ? '读取并编辑当前字段' : 'Capture and edit the current field'}
+              </Button>
             )}
           </div>
         ) : (
           <>
             <div className="ol-voice-edit-status">
               <span aria-live="polite">
-                {t('voiceEdit.status', { phase: t(`voiceEdit.phase.${snapshot.phase}`) })}
+                {t('voiceEdit.status', { phase: t(`voiceEdit.phase.${snapshot.phase}`, { defaultValue: 'Write outcome unknown' }) })}
               </span>
               <span>{t('voiceEdit.turns', { count: context?.turns.length ?? 0 })}</span>
             </div>
@@ -218,54 +252,59 @@ export function VoiceEditPanel({
             ) : null}
             <div className="ol-voice-edit-actions">
               {phase === 'dictating' ? (
-                <button
-                  className="ol-tool-button is-primary"
+                <Button
+                  variant="primary"
+                  className="ol-tool-button"
                   disabled={busy || closing}
                   onClick={() => void runSession(finalizeVoiceEditDictation)}
                 >
                   <Square size={16} />
                   {t('voiceEdit.finishDraft')}
-                </button>
+                </Button>
               ) : null}
               {phase === 'draft_ready' || phase === 'preview' ? (
-                <button
+                <Button
+                  variant="secondary"
                   className="ol-tool-button"
                   disabled={busy || closing}
                   onClick={() => void runSession(startVoiceEditInstruction)}
                 >
                   <Mic size={16} />
                   {t('voiceEdit.nextInstruction')}
-                </button>
+                </Button>
               ) : null}
               {phase === 'editing' ? (
-                <button
-                  className="ol-tool-button is-primary"
+                <Button
+                  variant="primary"
+                  className="ol-tool-button"
                   disabled={busy || closing}
                   onClick={() => void runSession(finalizeVoiceEditInstruction)}
                 >
                   <Square size={16} />
                   {t('voiceEdit.finishInstruction')}
-                </button>
+                </Button>
               ) : null}
               {phase === 'draft_ready' || phase === 'preview' ? (
-                <button
-                  className="ol-tool-button is-primary"
+                <Button
+                  variant="primary"
+                  className="ol-tool-button"
                   disabled={busy || closing}
                   onClick={() => void runSession(commitVoiceEditSession)}
                 >
                   <Check size={16} />
                   {t('voiceEdit.commit')}
-                </button>
+                </Button>
               ) : null}
               {canCancel ? (
-                <button
+                <Button
+                  variant="ghost"
                   className="ol-tool-button ol-voice-edit-cancel"
                   disabled={closing}
                   onClick={() => void runSession(cancelVoiceEditSession)}
                 >
                   <X size={16} />
                   {t('common.cancel')}
-                </button>
+                </Button>
               ) : null}
             </div>
           </>
@@ -275,15 +314,26 @@ export function VoiceEditPanel({
             {t(`voiceEdit.errors.${error.split(':')[0]}`, { defaultValue: error })}
           </div>
         ) : null}
-        {!embedded && snapshot && isTerminal(snapshot.phase) ? (
-          <button
+        {linux && fullField && snapshot?.phase === 'completed' && !reverted ? (
+          <Button variant="secondary" disabled={busy || closing} onClick={() => void runSession(async (sessionId) => {
+            const next = await revertVoiceEditField(sessionId);
+            setReverted(true);
+            return next;
+          })}>
+            <RotateCcw size={16} />
+            {t('voiceEdit.undoField', { defaultValue: 'Undo field replacement' })}
+          </Button>
+        ) : null}
+        {!embedded && !selectionOnly && snapshot && isTerminal(snapshot.phase) ? (
+          <Button
+            variant="secondary"
             className="ol-tool-button"
             disabled={busy || closing}
             onClick={() => void run(() => startVoiceEditSession())}
           >
             <RotateCcw size={16} />
             {t('voiceEdit.restart')}
-          </button>
+          </Button>
         ) : null}
       </section>
     </main>

@@ -1,9 +1,16 @@
 {
   "scope": "Static shared IPC and runtime adapter command coverage; excludes event subscriptions and dynamic command names.",
-  "total": 195,
+  "total": 210,
   "wired": 108,
-  "missing": 87,
+  "missing": 102,
   "commands": [
+    {
+      "name": "accept_history_learning",
+      "calledFrom": [
+        "src/lib/ipc/historyLearning.ts"
+      ],
+      "implementation": "unimplemented"
+    },
     {
       "name": "accept_pending_correction",
       "calledFrom": [
@@ -54,6 +61,13 @@
       "implementation": "unimplemented"
     },
     {
+      "name": "append_vocab_phrases",
+      "calledFrom": [
+        "src/lib/ipc/vocab.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "apply_quick_note_repolish",
       "calledFrom": [
         "src/lib/ipc/history.ts"
@@ -61,11 +75,25 @@
       "implementation": "rust"
     },
     {
+      "name": "begin_history_learning",
+      "calledFrom": [
+        "src/lib/ipc/historyLearning.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "cancel_dictation",
       "calledFrom": [
         "src/lib/ipc/dictation.ts"
       ],
       "implementation": "arkts"
+    },
+    {
+      "name": "cancel_history_learning",
+      "calledFrom": [
+        "src/lib/ipc/historyLearning.ts"
+      ],
+      "implementation": "unimplemented"
     },
     {
       "name": "cancel_selection_voice_intent_prompt",
@@ -362,6 +390,13 @@
       "implementation": "rust"
     },
     {
+      "name": "delete_history_reference_image",
+      "calledFrom": [
+        "src/lib/ipc/history.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "delete_style_pack",
       "calledFrom": [
         "src/lib/ipc/style-packs.ts"
@@ -488,6 +523,13 @@
       "implementation": "rust"
     },
     {
+      "name": "get_dictation_references_status",
+      "calledFrom": [
+        "src/api/dictationReferences.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "get_dictation_style_target",
       "calledFrom": [
         "src/lib/ipc/dictation.ts"
@@ -523,9 +565,23 @@
       "implementation": "frontend mobile capability adapter"
     },
     {
+      "name": "get_ime_backend_status",
+      "calledFrom": [
+        "src/lib/ipc/hotkeys.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "get_input_app_icons",
       "calledFrom": [
         "src/lib/ipc/style-packs.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
+      "name": "get_macos_microphone_mode",
+      "calledFrom": [
+        "src/lib/ipc/devices.ts"
       ],
       "implementation": "unimplemented"
     },
@@ -719,6 +775,13 @@
       "implementation": "rust"
     },
     {
+      "name": "list_vocab_groups",
+      "calledFrom": [
+        "src/lib/ipc/vocab.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "list_vocab_presets",
       "calledFrom": [
         "src/lib/ipc/vocab.ts"
@@ -824,11 +887,25 @@
       "implementation": "arkts"
     },
     {
+      "name": "open_macos_microphone_mode_picker",
+      "calledFrom": [
+        "src/lib/ipc/devices.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "open_system_settings",
       "calledFrom": [
         "src/lib/ipc/permissions.ts"
       ],
       "implementation": "arkts"
+    },
+    {
+      "name": "pick_directory",
+      "calledFrom": [
+        "src/runtime/files.ts"
+      ],
+      "implementation": "unimplemented"
     },
     {
       "name": "pick_style_pack_zip",
@@ -864,6 +941,13 @@
         "src/lib/ipc/asr-credentials.ts"
       ],
       "implementation": "rust"
+    },
+    {
+      "name": "read_history_reference_image",
+      "calledFrom": [
+        "src/lib/ipc/history.ts"
+      ],
+      "implementation": "unimplemented"
     },
     {
       "name": "read_style_pack_icon",
@@ -1039,6 +1123,13 @@
         "src/lib/ipc/style-packs.ts"
       ],
       "implementation": "rust"
+    },
+    {
+      "name": "set_active_vocab_group",
+      "calledFrom": [
+        "src/lib/ipc/vocab.ts"
+      ],
+      "implementation": "unimplemented"
     },
     {
       "name": "set_android_audio_monitoring",
@@ -1301,6 +1392,13 @@
       "implementation": "unimplemented"
     },
     {
+      "name": "submit_history_learning",
+      "calledFrom": [
+        "src/lib/ipc/historyLearning.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "take_splash_playback",
       "calledFrom": [
         "src/lib/ipc/splash.ts"
@@ -1367,6 +1465,13 @@
       "name": "voice_edit_window_open",
       "calledFrom": [
         "src/lib/ipc/voice-edit-session.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
+      "name": "write_vocab_group",
+      "calledFrom": [
+        "src/lib/ipc/vocab.ts"
       ],
       "implementation": "unimplemented"
     }

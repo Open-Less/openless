@@ -27,8 +27,6 @@ fn parse_payload(raw: &str) -> Result<Value> {
         .map_err(|_| anyhow!("could not decode macOS credential envelope"))?;
     let value: Value = serde_json::from_str(raw)
         .map_err(|_| anyhow!("could not decode macOS credential envelope"))?;
-    // Provider access keeps this extension opaque. A damaged sync key must not
-    // turn otherwise readable provider credentials into an empty configuration.
     Ok(value)
 }
 
@@ -42,7 +40,6 @@ fn key_from(payload: &Value, account: &SyncSecretAccount) -> Result<Option<Optio
     let Some(value) = keys.get(account.as_str()) else {
         return Ok(None);
     };
-    // A null tombstone prevents an older independent key from resurrecting.
     if value.is_null() {
         return Ok(Some(None));
     }
@@ -90,7 +87,6 @@ impl SingleItemVault {
 
     fn merged_credentials(&self, raw: &str) -> Result<Zeroizing<String>> {
         let mut next = parse_payload(raw)?;
-        // Provider writes serialize only CredsRoot. Preserve the device-only extension.
         if let Some(Some(previous)) = self.primary.as_ref() {
             if let Some(keys) = parse_payload(previous)?.get(LOCAL_KEYS) {
                 next.as_object_mut()
@@ -142,7 +138,6 @@ impl SingleItemVault {
         if let Some(value) = self.legacy_keys.get(account.as_str()) {
             return Ok(value.clone());
         }
-        // Each legacy item retains its own OS authorization during the one-time migration.
         let value = read(account.as_str())?.map(SecretValue::new);
         if let Some(value) = &value {
             validate_sync_key(value)?;
@@ -155,7 +150,6 @@ impl SingleItemVault {
                 if write(KEYRING_SINGLE_CREDENTIALS_ACCOUNT, &next).is_ok() {
                     self.primary = Some(Some(next));
                 } else {
-                    // Reading the authorized old key remains valid if consolidation is denied.
                     log::warn!("[vault] macOS local key consolidation deferred");
                 }
             }
@@ -195,7 +189,6 @@ impl SingleItemVault {
             self.persist_verified(next, read, write)?;
         }
         self.legacy_keys.insert(account.as_str().into(), None);
-        // Forgetting must revoke the independent legacy item too, including old app versions.
         delete(account.as_str())
     }
 
@@ -206,7 +199,6 @@ impl SingleItemVault {
         write: &mut Writer<'_>,
     ) -> Result<()> {
         let raw = Zeroizing::new(serde_json::to_string(&next)?);
-        // A failed write/readback must never leave a process cache claiming durable success.
         self.primary = None;
         write(KEYRING_SINGLE_CREDENTIALS_ACCOUNT, &raw)?;
         let stored = Zeroizing::new(
@@ -472,7 +464,6 @@ mod tests {
             Ok(())
         };
         let mut vault = SingleItemVault::default();
-        // Even if OS removal fails, the verified tombstone owns current-app revocation.
         assert!(vault
             .remove_sync_secret(&account("key"), &mut read, &mut write, |_| Err(anyhow!(
                 "denied"

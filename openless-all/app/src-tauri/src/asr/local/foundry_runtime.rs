@@ -8,8 +8,6 @@ pub struct FoundryNativeModelState {
     pub display_name: Option<String>,
 }
 
-/// Minimal state reported to callers during CPU fallback. Callers only decide
-/// how to present it; they do not take part in model selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FoundryFallbackNotice {
     SwitchingToCpu,
@@ -28,17 +26,10 @@ impl FoundryFallbackNotice {
 pub(crate) type FoundryFallbackNoticeCallback =
     Arc<dyn Fn(FoundryFallbackNotice) + Send + Sync + 'static>;
 
-/// In-process generation for one Foundry ASR route.
-///
-/// A route is assigned when a recording / re-transcription session is created;
-/// later settings changes or new sessions can only invalidate the old route —
-/// they cannot rebind the old session to the newest generation when
-/// transcription actually starts.
+/// In-process generation epoch for a Foundry ASR route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FoundryRouteEpoch(u64);
 
-/// Foundry transcription result for one recording. Consumed only by the local
-/// ASR provider; not part of the IPC protocol.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FoundryTranscriptionOutcome {
     pub texts: Vec<String>,
@@ -48,11 +39,7 @@ pub(crate) struct FoundryTranscriptionOutcome {
     pub primary_recovery: Option<FoundryPrimaryRecoveryToken>,
 }
 
-/// In-process token for restoring the original primary variant after a
-/// successful CPU fallback.
-///
-/// The token is bound to the route epoch; an old session's async recovery must
-/// not override later recordings or explicit model operations.
+/// Route-bound token for restoring the primary variant after CPU fallback.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FoundryPrimaryRecoveryToken {
     alias: String,
@@ -78,18 +65,10 @@ impl FoundryPrimaryRecoveryToken {
     }
 }
 
-/// Runtime lease for the temporary CPU model of a single recording fallback.
-///
-/// Cancellation cleanup must carry this lease so an old recording's async
-/// cleanup cannot unload the same CPU variant reloaded by the next recording.
+/// Runtime lease for a single recording's temporary CPU fallback model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct FoundryTemporaryCpuFallbackLease(u64);
 
-/// Terminal marker for a CPU fallback that was attempted but could not
-/// complete.
-///
-/// The coordinator uses it to skip the silent retry designed for transient
-/// network errors, avoiding a second hit on the same CUDA path.
 #[derive(Debug, thiserror::Error)]
 #[error("Foundry CUDA CPU fallback failed; gpu_error={gpu_error}; cpu_error={cpu_error}")]
 pub(crate) struct FoundryCpuFallbackTerminalError {
@@ -105,21 +84,11 @@ pub(crate) fn is_terminal_foundry_fallback_error(error: &anyhow::Error) -> bool 
     })
 }
 
-/// Concise user-facing text for the Foundry GPU→CPU fallback terminal error
-/// (PR #945 review P2-2).
-///
-/// Shared by the three consumers — re-transcription, dictation, QA — to keep
-/// the copy in one place; the raw GPU/CPU SDK errors appear only in logs and
-/// the err field, never shown directly to users. The Foundry provider exists
-/// only on Windows, so non-Windows targets need not compile it (avoids
-/// dead_code warnings).
 #[cfg(target_os = "windows")]
 pub(crate) const FOUNDRY_FALLBACK_TERMINAL_USER_MESSAGE: &str =
     "本地识别失败: GPU 识别异常，且 CPU 回退未能完成（详情见日志）";
 
 #[cfg(target_os = "windows")]
-// The Windows native runtime module exposes both preload and transcription
-// interfaces; the call site picks one based on the target configuration.
 #[allow(dead_code)]
 mod imp {
     use super::{FoundryPrimaryRecoveryToken, FoundryRouteEpoch};
@@ -335,9 +304,6 @@ mod imp {
         cache_hit: bool,
     }
 
-    /// Collapses "transcribe per chunk, detect CUDA errors, one CPU fallback,
-    /// clean up the temporary model" into one swappable execution interface.
-    /// Production uses the SDK adapter; tests use a scripted fake with no GPU.
     #[allow(async_fn_in_trait)]
     trait FoundryExecutionAdapter {
         fn alias(&self) -> &str;
@@ -431,10 +397,6 @@ mod imp {
                         outcome.cpu_model_id = Some(cpu.model_id);
                         fallback_gpu_error = Some(gpu_error);
                         fallback_started_at = Some(fallback_started);
-                        // CPU is a recovery path: the first download/load does
-                        // not consume the original GPU inference budget, so the
-                        // remaining chunks get a fresh inference window of the
-                        // same size.
                         deadline = Instant::now()
                             .checked_add(audio_timeout)
                             .context("Foundry CPU fallback timeout is too large")?;
@@ -495,10 +457,6 @@ mod imp {
         }
         .await;
 
-        // The temporary CPU model must be released regardless of the outcome.
-        // A cleanup failure must not overwrite the transcription text already
-        // obtained, but it leaves runtime state behind so the next default
-        // prepare path keeps responsibility for reclaiming it.
         if let Err(error) = adapter.finish().await {
             log::warn!("[foundry-asr] release temporary CPU fallback model failed: {error:#}");
         }
@@ -597,10 +555,6 @@ mod imp {
             &mut self,
             notices: &FoundryFallbackNoticeCallback,
         ) -> Result<FoundryCpuSwitch> {
-            // Allocate the lease before any await: the canceller can then safely
-            // clean up a not-yet-loaded temporary model using the lease upper
-            // bound at that moment, without touching the higher lease a later
-            // recording allocates.
             let lease = self.runtime.next_temporary_cpu_fallback_lease();
             self.runtime.check_prepare_cancelled()?;
             let cpu_model = self
@@ -650,10 +604,6 @@ mod imp {
             }
             self.runtime.clear_loaded_if_model_id(&previous.model_id);
 
-            // Record the leased temporary model into runtime state before
-            // waiting for load. If the outer future is dropped due to
-            // cancellation, the cancellation cleanup task will see this state
-            // once the lifecycle lock is released and unload it.
             let loaded = LoadedModel::new(self.alias, Arc::clone(&cpu_model), Some(lease));
             {
                 let mut state = self.runtime.state.lock();
@@ -722,22 +672,8 @@ mod imp {
     }
 
     pub struct FoundryLocalRuntime {
-        /// Serializes all "physical state" operations in the runtime
-        /// (download/load/unload/inference) so release/delete/prepare cannot
-        /// interleave with an in-flight transcription and corrupt SDK state.
-        ///
-        /// Lock granularity trade-off (PR #945 review P1-3): `transcribe_audio_files`
-        /// holds this lock for a whole recording, during which
-        /// `release_now`/`delete_model`/`prepare` wait; a first CPU fallback
-        /// download can be hundreds of MB over tens of seconds. That wait is
-        /// bounded by the transcription timeout budget and cancellation still
-        /// interrupts it (`cancel_prepare` + `check_prepare_cancelled`). To
-        /// narrow the granularity later, the download phase could run without
-        /// the lock, re-validate the route epoch after download, and take the
-        /// lock again for load/inference.
+        /// Serializes physical SDK state operations (download, load, unload, inference).
         lifecycle: AsyncMutex<()>,
-        /// EP registration invalidates the SDK's model catalog cache; once it
-        /// succeeds this process never registers again.
         execution_providers_ready: OnceCell<()>,
         restart_after_download: AtomicBool,
         cancel_prepare: Arc<AtomicBool>,
@@ -789,10 +725,6 @@ mod imp {
             }
         }
 
-        /// Prepare receipt of the activation transaction: LoadedModel is
-        /// published only after a successful SDK load. The SDK model_id can
-        /// carry a device-specific suffix, so the user request must be matched
-        /// by the saved alias.
         pub(crate) fn is_loaded_for(&self, alias: &str) -> bool {
             self.state
                 .lock()
@@ -805,9 +737,6 @@ mod imp {
             self.restart_after_download.load(Ordering::Acquire)
         }
 
-        /// This vendor SDK needs native initialization to acquire models. It is
-        /// an explicit download, not activation: unload on every exit, leave
-        /// channel preferences untouched, and require a fresh process afterwards.
         pub async fn download_with_progress<F>(
             &self,
             alias: &str,
@@ -839,7 +768,6 @@ mod imp {
                 Ok::<(), anyhow::Error>(())
             }
             .await;
-            // Do not leave a resident model even if download/receipt writing failed.
             let released = self.release_now_locked().await;
             match (result, released) {
                 (Err(error), Err(release)) => {
@@ -868,12 +796,6 @@ mod imp {
             let _lifecycle = self.lifecycle.lock().await;
             self.cancel_prepare.store(false, Ordering::SeqCst);
             let progress: FoundryPrepareProgressCallback = Arc::new(progress);
-            // Throttle: the SDK's percent callback frequency is uncontrolled
-            // (potentially far above the frontend's perceivable refresh rate),
-            // so percent-carrying events are forwarded at most every 150ms to
-            // keep the progress overlay from jittering. Phase events
-            // (percent=None, such as runtime/model/load stage changes and
-            // finished/failed) are not throttled so stage hints are never lost.
             let raw = Arc::clone(&progress);
             let last_emit = Arc::new(AtomicU64::new(0));
             let progress: FoundryPrepareProgressCallback = Arc::new(move |payload| {
@@ -898,14 +820,7 @@ mod imp {
             self.cancel_prepare.store(true, Ordering::SeqCst);
         }
 
-        /// Cancels only the ASR operation still belonging to the given route
-        /// and returns the temporary CPU lease that operation currently holds.
-        ///
-        /// Route validation and generation advance use CAS so a stale provider
-        /// cannot write the shared `cancel_prepare` flag onto a new recording
-        /// that has just started. The cleanup lease is read from state exactly,
-        /// not a runtime-global sequence upper bound, so an old cancellation
-        /// cannot unload the new recording's CPU model.
+        /// Cancels the ASR operation for `route_epoch` and returns its temporary CPU lease.
         pub(crate) fn request_cancel_transcription(
             &self,
             expected_epoch: FoundryRouteEpoch,
@@ -937,13 +852,6 @@ mod imp {
             self.cancel_prepare.load(Ordering::SeqCst)
         }
 
-        /// The whole recording (all chunks plus the first CPU fallback
-        /// download/load) completes within a single lifecycle lock hold. While
-        /// locked, `release_now`/`delete_model`/`prepare` wait, and a first CPU
-        /// fallback download can reach hundreds of MB; the wait is bounded by
-        /// `audio_timeout`, and cancellation still interrupts it (see the
-        /// `FoundryLocalRuntime::lifecycle` field comment for the trade-off,
-        /// PR #945 review P1-3).
         pub(crate) async fn transcribe_audio_files(
             &self,
             route_epoch: FoundryRouteEpoch,
@@ -994,10 +902,6 @@ mod imp {
             let _lifecycle = self.lifecycle.lock().await;
             let waited_ms = wait_started.elapsed().as_millis();
             if waited_ms >= 100 {
-                // A long wait means an in-flight transcription/download holds
-                // the lock (PR #945 review P1-3); log it to help locate the
-                // "release model button unresponsive" blocking point on real
-                // machines.
                 log::info!(
                     "[foundry-asr] release_now waited {waited_ms} ms for lifecycle lock (in-flight transcribe/download)"
                 );
@@ -1005,8 +909,6 @@ mod imp {
             self.release_now_locked().await
         }
 
-        /// Assigns a route for a new recording or re-transcription session and
-        /// immediately invalidates older recovery/release tasks.
         pub(crate) fn begin_route(&self) -> FoundryRouteEpoch {
             self.advance_route_epoch()
         }
@@ -1015,8 +917,6 @@ mod imp {
             FoundryRouteEpoch(self.route_epoch.load(Ordering::SeqCst))
         }
 
-        /// Invalidates scheduled recovery/release tasks; used when the alias or
-        /// runtime source changes.
         pub fn invalidate_route(&self) {
             self.advance_route_epoch();
         }
@@ -1034,11 +934,6 @@ mod imp {
             Ok(true)
         }
 
-        /// Re-validates the Host usage generation after acquiring the native
-        /// lifecycle lock. Checking only before queueing leaves a TOCTOU:
-        /// while waiting for an old inference to release the lock, a new
-        /// session or the settings page may already have started loading a new
-        /// model.
         pub(crate) async fn release_if_generation(
             &self,
             generation: &AtomicU64,
@@ -1053,10 +948,6 @@ mod imp {
             Ok(true)
         }
 
-        /// When cancelling the current recording, cleans up only the exactly
-        /// matching temporary CPU model; regular alias models still follow the
-        /// user's keep-alive settings. Waits for in-flight
-        /// downloads/loads/inference to release the lifecycle lock.
         pub async fn release_temporary_cpu_fallback(
             &self,
             cancelled_lease: FoundryTemporaryCpuFallbackLease,
@@ -1108,8 +999,6 @@ mod imp {
             &self,
             aliases: &[String],
         ) -> Result<Vec<super::FoundryNativeModelState>> {
-            // No manager()/catalog() call here. Polling a page after restart
-            // must not initialize the SDK just because its DLLs are on disk.
             let root = crate::persistence::foundry_model_cache_root()?;
             Ok(aliases
                 .iter()
@@ -1425,12 +1314,7 @@ mod imp {
             Ok(())
         }
 
-        /// After a successful CPU fallback, restores the exact primary variant
-        /// for the original route.
-        ///
-        /// New prepare/transcribe calls advance the epoch before waiting on the
-        /// lifecycle lock, so an old recovery task cannot override a new
-        /// session.
+        /// Restores the primary variant for the route after a successful CPU fallback.
         pub async fn restore_primary_for_keep_alive(
             &self,
             token: &FoundryPrimaryRecoveryToken,
@@ -1503,8 +1387,6 @@ mod imp {
             Ok(true)
         }
 
-        /// Releases the primary only while the recovery token still represents
-        /// the current route; used by the keep-alive deadline task.
         pub async fn release_primary_if_current(
             &self,
             token: &FoundryPrimaryRecoveryToken,
@@ -1637,7 +1519,6 @@ mod imp {
         }
 
         fn manager_config(&self) -> FoundryLocalConfig {
-            // OpenLess owns Windows App Runtime installation; keep the SDK bootstrapper non-interactive.
             let mut config =
                 FoundryLocalConfig::new("openless").additional_setting("Bootstrap", "false");
             if let Ok(dir) = crate::persistence::foundry_app_data_root() {

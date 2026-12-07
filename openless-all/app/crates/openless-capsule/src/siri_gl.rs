@@ -1,40 +1,20 @@
-//! Siri-inspired audio visuals shared by the Vulkan eframe windows and the
-//! manually-rendered Wayland capsule. Animation state is time- and level-
-//! driven; the visible wave/orb/ring is drawn with renderer-independent egui
-//! primitives, so a missing GPU path can never replace it with generic bars.
-//!
-//! The GL callback (with its shader sources and program cache) used to live
-//! here as a parity reference; the render path is wgpu now and never called it,
-//! so it is gone. The sources are in the git history if a wgpu port needs them.
+//! Siri-inspired audio visuals drawn with renderer-independent egui primitives.
 
-/// Which shader drives the glow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SiriMode {
-    /// Spectrum sound wave: recording. `level` is the live voice level and
-    /// `resolved` 1 → 0 collapses the wave into the breathing point.
     Wave,
-    /// Metaball fluid dots: thinking. `gather` 1 = all six merged in the middle
-    /// (catches the wave's collapsed point), 0 = spread into the rotating ring.
     Orb,
-    /// Rounded-rect perimeter sweep: the ring that hugs the ask composer and
-    /// the recording capsule (red while recording, ink while thinking).
     Ring,
 }
 
-/// One frame of glow parameters. Everything is a scalar or a 3-vector: the
-/// uniform upload is the only per-frame work besides the draw call.
 #[derive(Clone, Copy, Debug)]
 pub struct SiriGlow {
     pub mode: SiriMode,
     pub time: f32,
     pub level: f32,
     pub gather: f32,
-    /// Ring only: corner radius and band thickness in physical pixels.
     pub radius: f32,
     pub thickness: f32,
-    /// Per-call-site tint. `[1.0; 3]` keeps the spectral Siri colors (capsule);
-    /// the ask/composer ring uses a flat accent (red while recording, ink while
-    /// thinking) exactly like the previous CPU ring.
     pub tint: [f32; 3],
 }
 
@@ -63,7 +43,6 @@ impl SiriGlow {
         }
     }
 
-    /// Perimeter ring for a `rect` of `radius` (px) with a `thickness` (px) band.
     pub fn ring(time: f32, radius: f32, thickness: f32) -> Self {
         Self {
             mode: SiriMode::Ring,
@@ -82,8 +61,6 @@ impl SiriGlow {
     }
 }
 
-/// Voice level → visual amplitude (Tauri `SiriGL.tsx::visualVoice`): noise gate
-/// at 0.012, ceiling 0.34, smoothstep, then a 0.42 power for the VU feel.
 pub fn visual_voice(raw: f32) -> f32 {
     const GATE: f32 = 0.012;
     const CEILING: f32 = 0.34;
@@ -92,16 +69,11 @@ pub fn visual_voice(raw: f32) -> f32 {
     eased.max(0.0).powf(0.42)
 }
 
-/// What the caller wants to drive this frame.
 #[derive(Clone, Copy, Debug)]
 pub struct SiriDrive {
-    /// Raw RMS from the audio pipeline (`capsule:state.audio_level`).
     pub level: f32,
-    /// 1 = wave expanded (recording), 0 = collapsed into the thinking point.
     pub resolved: f32,
     pub speed: f32,
-    /// Microphone not on yet: the wave breathes at a low, obviously-unready
-    /// amplitude instead of following the level.
     pub warming: bool,
 }
 
@@ -116,8 +88,6 @@ impl Default for SiriDrive {
     }
 }
 
-/// Smoothed animation state, kept in egui memory because egui only repaints
-/// while something animates (`SiriGL.tsx` keeps the same values in refs).
 #[derive(Clone, Copy, Debug)]
 pub struct SiriClock {
     pub time: f32,
@@ -126,7 +96,6 @@ pub struct SiriClock {
     pub speed: f32,
 }
 
-/// Advance one call site's clock by `dt` (seconds).
 pub fn tick(ctx: &egui::Context, id: &str, drive: SiriDrive, dt: f32) -> SiriClock {
     let key = egui::Id::unique(("openless-siri-clock", id));
     let dt = dt.clamp(0.0, 0.05);
@@ -138,8 +107,6 @@ pub fn tick(ctx: &egui::Context, id: &str, drive: SiriDrive, dt: f32) -> SiriClo
             speed: drive.speed,
         })
     });
-    // Speed is eased before it scales dt, so changing it mid-animation stays
-    // continuous (Tauri: `smoothSpeed += (speed - smoothSpeed) * (1-e^{-dt*2.5})`).
     clock.speed += (drive.speed - clock.speed) * (1.0 - (-dt * 2.5).exp());
     clock.time += dt * clock.speed;
     let target = if drive.warming {
@@ -149,7 +116,6 @@ pub fn tick(ctx: &egui::Context, id: &str, drive: SiriDrive, dt: f32) -> SiriClo
     } else {
         visual_voice(drive.level)
     };
-    // Fast attack, slow release — VU-meter feel.
     let attack = if target > clock.level { 14.0 } else { 5.0 };
     clock.level += (target - clock.level) * (1.0 - (-dt * attack).exp());
     clock.resolved += (drive.resolved - clock.resolved) * (1.0 - (-dt * 3.0).exp());
@@ -157,12 +123,7 @@ pub fn tick(ctx: &egui::Context, id: &str, drive: SiriDrive, dt: f32) -> SiriClo
     clock
 }
 
-/// Queue the GPU glow for `rect`.
-///
-/// Returns `true` when the caller must *not* draw its CPU fallback: that is the
-/// case only after the program has compiled and drawn successfully once, so the
-/// first frames paint both (the callback is a no-op until it has a program, so
-/// nothing is double-drawn) and a broken driver keeps the old look forever.
+/// Draws the audio glow into `rect`; returns `true` if caller fallback is suppressed.
 pub fn paint(ui: &egui::Ui, rect: egui::Rect, glow: SiriGlow) -> bool {
     if !rect.is_positive() || !rect.is_finite() {
         return false;
@@ -192,16 +153,12 @@ pub fn paint(ui: &egui::Ui, rect: egui::Rect, glow: SiriGlow) -> bool {
                 let points = (0..=48)
                     .map(|step| {
                         let t = step as f32 / 48.0;
-                        // f32 sin(PI) can be slightly negative; fractional powers would produce NaN.
                         let envelope = (std::f32::consts::PI * t).sin().max(0.0).powf(0.7);
                         let y = center_y
                             + (glow.time * 2.1 + t * 10.0 + phase).sin() * amplitude * envelope;
                         egui::pos2(rect.left() + rect.width() * t, y)
                     })
                     .collect::<Vec<_>>();
-                // Stack a broad, low-alpha halo beneath the crisp filament.
-                // A single opaque polyline reads as neon wire; Siri's reference
-                // has a soft colored bloom around a bright, thin wave.
                 painter.add(egui::Shape::line(
                     points.clone(),
                     egui::Stroke::new(7.0 + glow.level * 3.0, color(hue, 0.055)),
@@ -247,10 +204,6 @@ pub fn paint(ui: &egui::Ui, rect: egui::Rect, glow: SiriGlow) -> bool {
 mod tests {
     use super::*;
 
-    /// 着色器路径已从渲染路径上摘除（见本文件第 7 行的 `allow(dead_code)`），
-    /// `paint` 现在直接用 CPU 形状画出每一种光效，并恒返回 `true`（调用方不得
-    /// 再画自己的回退）。等 wgpu 光效落地后，这里要恢复成「GPU 回调 + 所有权」
-    /// 的断言。
     #[test]
     fn paint_draws_every_mode_on_the_cpu_and_claims_ownership() {
         let ctx = egui::Context::default();
@@ -334,7 +287,6 @@ mod tests {
         );
         assert!(clock.level > 0.0, "level follows the drive");
         assert!(clock.level <= visual_voice(0.5) + f32::EPSILON);
-        // A speed change is eased into the accumulated time (no jump).
         let before = clock.time;
         let after = tick(
             &ctx,

@@ -1,23 +1,4 @@
-//! Alibaba Cloud Bailian Qwen3-ASR-Flash realtime client.
-//!
-//! Speaks the OpenAI Realtime-style WebSocket protocol
-//! (`/api-ws/v1/realtime?model=...`) — the protocol line `bailian.rs` left as
-//! a follow-up. Unlike the classic `/api-ws/v1/inference`: audio is sent as base64
-//! JSON events (`input_audio_buffer.append`), the server auto-segments with
-//! `server_vad`, and each segment produces one
-//! `conversation.item.input_audio_transcription.completed`.
-//!
-//! Key behaviors verified against the live service in 2026-07:
-//! - `session.finish` first flushes the tail segment VAD has not closed (sending its
-//!   completed) before replying `session.finished`; releasing mid-sentence does not
-//!   lose the tail.
-//! - Pure silence + finish returns `session.finished` normally (connection checks
-//!   work; no classic-protocol EmptyAudio problem).
-//! - `session.update` auto-detects the language when
-//!   `input_audio_transcription.language` is omitted.
-//! - Workspace-dedicated domains
-//!   (`wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com`) also serve this path; the
-//!   classic inference path exists only on the public gateway.
+//! Alibaba Cloud Bailian Qwen3-ASR-Flash OpenAI-Realtime WebSocket client.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -43,22 +24,15 @@ pub const PROVIDER_ID: &str = "bailian-qwen3-realtime";
 pub const DEFAULT_ENDPOINT: &str = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime";
 pub const DEFAULT_MODEL: &str = "qwen3-asr-flash-realtime";
 
-/// 100 ms of 16 kHz / 16-bit / mono PCM, matching the recorder output and the
-/// official examples.
+/// 100 ms of 16 kHz / 16-bit / mono PCM.
 pub const TARGET_AUDIO_CHUNK_BYTES: usize = 3_200;
 const BYTES_PER_MS: u64 = 32;
 const FINAL_RESULT_TIMEOUT: Duration = Duration::from_secs(12);
 const SESSION_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const FRAME_SEND_TIMEOUT: Duration = Duration::from_secs(5);
-/// Cap on the WebSocket handshake (TCP + TLS + HTTP upgrade) itself. Without it
-/// `connect_async` waits forever, and `open_session` is awaited with `block_on` on
-/// the serial hotkey bridge thread — a hang means hotkeys are completely dead
-/// (recording can neither start nor stop; the app must be restarted). See the same
-/// constant in stepfun_realtime.rs.
+/// Upper bound on the WebSocket handshake (TCP + TLS + HTTP upgrade).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// server_vad segmentation silence threshold. Official default is 400ms; 500ms
-/// lowers the chance of cutting a sentence on a mid-speech breath.
 const VAD_SILENCE_DURATION_MS: u32 = 500;
 
 #[derive(Clone, Debug)]
@@ -85,8 +59,7 @@ impl Qwen3RealtimeCredentials {
         }
     }
 
-    /// Connect URL: `{endpoint}?model={model}`. If the user's endpoint already carries
-    /// a `model=` query param, use it as-is without appending again.
+    /// Builds `{endpoint}?model={model}`, keeping any existing `model=` query param.
     pub fn connect_url(&self) -> String {
         let endpoint = self.normalized_endpoint();
         if endpoint.contains("model=") {
@@ -139,14 +112,10 @@ struct SyncState {
     final_tx: Option<oneshot::Sender<Result<RawTranscript, Qwen3ASRError>>>,
     send_tx: Option<mpsc::UnboundedSender<SendItem>>,
     cancel_tx: Option<watch::Sender<bool>>,
-    /// Completed segments (completed.transcript) accumulated in arrival order after
-    /// VAD segmentation.
+    /// Completed VAD segments accumulated in arrival order.
     completed_segments: Vec<String>,
-    // Per connection: ignore updates/repeats for completed item IDs.
     completed_item_ids: std::collections::HashSet<String>,
-    /// Latest interim text of the current open segment; cleared when completed
-    /// arrives. During the open phase the server puts cumulative text in `stash`, and
-    /// the refined pass in `text`; take whichever is non-empty.
+    /// Latest interim text of the current open segment.
     partial_text: String,
 }
 
@@ -373,8 +342,6 @@ impl Qwen3RealtimeASR {
     }
 
     fn finish_session_start(&self) -> Result<(), Qwen3ASRError> {
-        // Rust 2021 keeps an if-let scrutinee's temporary guard through its
-        // body. Release it before cancel() acquires the same non-reentrant lock.
         let start_error = self.state.lock().session_start_error.clone();
         if let Some(error) = start_error {
             self.cancel();
@@ -432,8 +399,6 @@ impl Qwen3RealtimeASR {
             return Err(err);
         }
 
-        // Wait for server finalization outside the upload pacing loop so large buffered
-        // uploads cannot consume FINAL_RESULT_TIMEOUT while draining frames.
         let waited = tokio::time::timeout(FINAL_RESULT_TIMEOUT, async {
             if !self.state.lock().session_finished {
                 finished.await;
@@ -566,9 +531,6 @@ impl Qwen3RealtimeASR {
     }
 
     fn record_partial(&self, value: &Value) {
-        // During the open phase the server puts cumulative text in `stash`, and the
-        // refined pass in `text`; they are mutually exclusive — take whichever is
-        // non-empty as the current segment's interim text.
         let text = value
             .get("text")
             .and_then(Value::as_str)
@@ -645,8 +607,6 @@ impl Qwen3RealtimeASR {
                 let _ = cancel_tx.send(true);
             }
             let mut segments = std::mem::take(&mut st.completed_segments);
-            // If an interim tail is still un-completed before session.finished (finish
-            // should flush it out; defensive backstop), append it last.
             if !st.partial_text.is_empty() {
                 segments.push(std::mem::take(&mut st.partial_text));
             }
@@ -805,10 +765,7 @@ fn drain_audio_chunks(buffer: &mut Vec<u8>) -> Vec<Vec<u8>> {
     chunks
 }
 
-/// Joins VAD segments: CJK characters concatenate directly; a space is inserted
-/// between Latin words so English segments do not stick together.
-/// `stepfun_realtime` reuses this joining for multi-segment close-out, hence
-/// `pub(crate)`.
+/// Joins VAD segments with CJK direct concatenation and space between Latin words.
 pub(crate) fn join_segments(segments: &[String]) -> String {
     let mut joined = String::new();
     for seg in segments.iter().map(|s| s.trim()) {
@@ -829,7 +786,6 @@ pub(crate) fn join_segments(segments: &[String]) -> String {
 }
 
 fn session_update_message() -> String {
-    // language omitted => server auto-detects (verified live 2026-07).
     json!({
         "type": "session.update",
         "event_id": event_id(),
@@ -951,8 +907,6 @@ mod tests {
         })
     }
 
-    // ---- credentials / URL ----
-
     #[test]
     fn credentials_apply_default_endpoint_and_model() {
         let creds = Qwen3RealtimeCredentials {
@@ -994,8 +948,6 @@ mod tests {
         );
     }
 
-    // ---- message builders ----
-
     #[test]
     fn session_update_uses_pcm_16k_and_server_vad() {
         let value: Value = serde_json::from_str(&session_update_message()).unwrap();
@@ -1003,7 +955,6 @@ mod tests {
         assert_eq!(value["session"]["input_audio_format"], "pcm");
         assert_eq!(value["session"]["sample_rate"], 16000);
         assert_eq!(value["session"]["turn_detection"]["type"], "server_vad");
-        // language omitted -> server auto-detects
         assert!(value["session"]["input_audio_transcription"].is_null());
         assert!(value["event_id"]
             .as_str()
@@ -1038,8 +989,6 @@ mod tests {
         assert_ne!(append["event_id"], finish["event_id"]);
     }
 
-    // ---- event handling ----
-
     fn text_event(text: &str, stash: &str) -> Value {
         json!({
             "type": "conversation.item.input_audio_transcription.text",
@@ -1058,13 +1007,10 @@ mod tests {
     #[test]
     fn partial_prefers_text_falls_back_to_stash() {
         let asr = create_test_asr();
-        // Open phase: text empty, stash holds cumulative text.
         asr.record_partial(&text_event("", "今天"));
         assert_eq!(asr.state.lock().partial_text, "今天");
-        // Refined pass: non-empty text wins.
         asr.record_partial(&text_event("今天天气", "旧stash"));
         assert_eq!(asr.state.lock().partial_text, "今天天气");
-        // Both empty: do not overwrite the existing partial.
         asr.record_partial(&text_event("", ""));
         assert_eq!(asr.state.lock().partial_text, "今天天气");
     }
@@ -1182,16 +1128,12 @@ mod tests {
 
     #[test]
     fn empty_session_finishes_with_empty_text() {
-        // Connection-check scenario: pure silence with no completed at all; finish
-        // must return empty text successfully.
         let asr = create_test_asr();
         let (tx, mut rx) = oneshot::channel();
         asr.state.lock().final_tx = Some(tx);
         asr.handle_text_message(&json!({"type": "session.finished"}).to_string());
         assert_eq!(rx.try_recv().unwrap().unwrap().text, "");
     }
-
-    // ---- join_segments ----
 
     #[test]
     fn join_segments_cjk_concatenates_directly() {
@@ -1232,8 +1174,6 @@ mod tests {
         let segments = vec!["".to_string(), "内容".to_string(), "  ".to_string()];
         assert_eq!(join_segments(&segments), "内容");
     }
-
-    // ---- audio buffering ----
 
     #[test]
     fn audio_buffered_before_session_created() {
@@ -1383,7 +1323,6 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), first_append.notified())
             .await
             .unwrap();
-        // Let the server error transition complete, then feed trailing audio that cannot be sent.
         tokio::time::sleep(Duration::from_millis(40)).await;
         asr.consume_pcm_chunk(&vec![0x44u8; 40_000]);
 

@@ -1,4 +1,3 @@
-//! Actions-only real-runtime regression; no application, ASR, or WebView instance.
 use std::{sync::{Arc, Barrier, atomic::{AtomicUsize, Ordering}}, thread};
 use tauri_runtime::{RunEvent, Runtime, RuntimeHandle};
 use tauri_runtime_wry::Wry;
@@ -46,7 +45,6 @@ fn main() {
       runtime.run_iteration(|_| {});
     }
     for worker in workers { worker.join().unwrap(); }
-    // LoopDestroyed from one iteration must not retire a reusable runtime.
     for _ in 0..3 {
       runtime.run_iteration(|_| {});
       late.run_on_main_thread(|| {}).unwrap();

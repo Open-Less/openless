@@ -11,11 +11,7 @@ pub enum NoiseReduction {
     Spectral,
 }
 
-/// 回声消除算法。
-///
-/// - `Off`：不做回声消除。
-/// - `Light`：Core 自带的归一化 LMS（单核约 3%），对稳态回声有效，双讲时暂停自适应。
-/// - `Model`：MicYou 的 aec7 神经网络（单核约 50%），非线性/强混响下更强，弱机慎用。
+/// 回声消除算法：`Off`、`Light`（NLMS）或 `Model`（神经网络）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AecMode {
@@ -28,8 +24,7 @@ pub enum AecMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AudioDspStage {
-    /// 声学回声消除：需要远端参考信号，只有拿到 far-end 时才真正生效（MicYou 的
-    /// 链路里它是第一级）。
+    /// 声学回声消除（链路第一级，需要 far-end 参考信号）。
     AcousticEchoCancellation,
     NoiseReduction,
     Dereverb,
@@ -53,12 +48,10 @@ impl AudioDspStage {
     }
 }
 
-/// Integer controls make persisted/network settings finite and bounded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AudioDspConfig {
-    /// 声学回声消除算法。老版本 preferences 里存的是布尔 `aecEnabled`，
-    /// 反序列化时 `true` 映射为 `Light`（轻量、弱机可用），`false` 映射为 `Off`。
+    /// 声学回声消除算法（反序列化兼容老布尔配置 `aecEnabled`）。
     #[serde(default, deserialize_with = "deserialize_aec_mode")]
     pub aec_mode: AecMode,
     pub noise_reduction: NoiseReduction,
@@ -76,8 +69,7 @@ pub struct AudioDspConfig {
     pub equalizer_enabled: bool,
     pub equalizer_preamp_db: i8,
     pub equalizer_bands_db: [i8; 10],
-    /// 处理链路顺序，7 个阶段各一次。老版本 preferences 里存的是 6 个阶段（没有
-    /// AEC），反序列化时把 AEC 前插补齐，不会因为数组长度变化而丢配置。
+    /// 7 级处理链路顺序（兼容补齐老 6 级配置中缺失的 AEC）。
     #[serde(
         default = "default_processing_order",
         deserialize_with = "deserialize_processing_order"
@@ -101,9 +93,6 @@ where
 {
     let stored = Vec::<AudioDspStage>::deserialize(deserializer)?;
     let defaults = default_processing_order();
-    // 老配置（6 级，没有 AEC）：把 AEC 补到最前面，其余顺序原样保留 —— 这既是
-    // MicYou 的默认位置（AEC 必须拿到尚未被降噪改过的信号），也不会制造重复项
-    // 而触发 `normalized()` 的「重复即重置」。
     if stored.len() == defaults.len() - 1 && !stored.contains(&AudioDspStage::AcousticEchoCancellation)
     {
         let mut order = [AudioDspStage::AcousticEchoCancellation; 7];
@@ -114,7 +103,6 @@ where
     }
     let mut order = defaults;
     for (slot, stage) in order.iter_mut().enumerate() {
-        // 其它长度（损坏或未来版本）：按位置取，缺的用默认，多的丢弃。
         *stage = stored.get(slot).copied().unwrap_or(defaults[slot]);
     }
     Ok(order)
@@ -156,8 +144,6 @@ impl Default for AudioDspConfig {
             equalizer_enabled: false,
             equalizer_preamp_db: 0,
             equalizer_bands_db: [0; 10],
-            // 与 MicYou 的默认链路一致：AEC 在最前，其后是降噪、去混响、均衡、
-            // 增益、AGC、VAD。
             processing_order: [
                 AcousticEchoCancellation,
                 NoiseReduction,
@@ -267,8 +253,6 @@ impl SpeechResampler {
             (a, b) = (b, a % b);
         }
         let phases = target_rate / a;
-        // Common audio clocks need at most 640 phases. Bound uncommon,
-        // relatively-prime rates instead of allocating megabytes per stream.
         let kernels = if phases <= 1024 {
             (0..phases)
                 .map(|phase| Self::kernel(source_rate, target_rate, phase as f64 / phases as f64))
@@ -302,8 +286,7 @@ impl SpeechResampler {
         }
     }
 
-    /// Append into caller-owned scratch storage; steady-state processing
-    /// does not allocate a new vector for each 10 ms model frame.
+    /// Resample into caller-owned storage without per-frame allocations.
     pub fn push_into(&mut self, samples: &[f32], finish: bool, output: &mut Vec<f32>) {
         self.samples
             .extend(samples.iter().map(|s| if s.is_finite() { *s } else { 0.0 }));

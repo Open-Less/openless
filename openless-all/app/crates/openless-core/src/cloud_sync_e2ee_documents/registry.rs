@@ -320,6 +320,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         reason: "local_consent_or_secret",
     },
     PreferenceField {
+        rust_name: "insert_at_current_cursor",
+        key: "insertAtCurrentCursor",
+        class: PreferenceClass::DeviceProfile,
+        shape: PreferenceShape::Boolean,
+        reason: "device_bound",
+    },
+    PreferenceField {
         rust_name: "restore_clipboard_after_paste",
         key: "restoreClipboardAfterPaste",
         class: PreferenceClass::DeviceProfile,
@@ -415,6 +422,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         key: "qaCompanionKey",
         class: PreferenceClass::DeviceProfile,
         shape: PreferenceShape::Text,
+        reason: "device_bound",
+    },
+    PreferenceField {
+        rust_name: "dictation_references_enabled",
+        key: "dictationReferencesEnabled",
+        class: PreferenceClass::DeviceProfile,
+        shape: PreferenceShape::Boolean,
         reason: "device_bound",
     },
     PreferenceField {

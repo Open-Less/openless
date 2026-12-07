@@ -64,7 +64,6 @@ impl Default for AttachmentRegistry {
 }
 
 impl AttachmentRegistry {
-    /// Only the conversation owner calls this, with a newly created conversation ID.
     pub fn open_conversation(&self, conversation_id: &str) -> AttachmentScope {
         self.conversations
             .lock()
@@ -348,7 +347,6 @@ impl PendingAttachment {
         }
     }
 
-    /// Commit and publish under the host's conversation/event lock. A removed entry cannot reappear.
     pub fn finish(
         mut self,
         result: Result<AttachmentContent, AttachmentError>,

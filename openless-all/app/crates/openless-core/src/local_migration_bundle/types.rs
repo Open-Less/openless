@@ -71,8 +71,7 @@ pub struct BundleExportOptions {
     pub credential_policy: CredentialPolicy,
     pub password: Option<BundlePassword>,
     pub app_version: String,
-    /// Android-local, non-secret preferences that are outside Core repositories.
-    /// The value is validated against the migration allowlist before it enters the bundle.
+    /// Android-local non-secret preferences outside Core repositories.
     pub portable_android_preferences: Option<serde_json::Value>,
 }
 

@@ -7,16 +7,12 @@ import {
   type ActivityPeriod,
 } from '../../lib/activityMetrics';
 import { formatLocaleDate, formatLocaleNumber } from '../../lib/localeFormat';
-import { Button } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Segmented } from '../../ui/controls/Segmented';
 import { Card } from '../../ui/layout/Card';
+import { Tooltip, TooltipGroup } from '../../ui/overlays/Tooltip';
 
-/**
- * Period metrics card: last 7 / 30 days × count / chars / duration.
- *
- * The card top shows the period total (large) + daily average, chart below — the user's question
- * "how many characters did I dictate this month" is one number, not summing 30 bars by eye.
- */
+/** Period metrics card displaying 7/30-day totals, daily average, and bar chart. */
 export function PeriodMetricsCard({
   series,
   period,
@@ -24,6 +20,7 @@ export function PeriodMetricsCard({
   onPeriodChange,
   onMetricChange,
   loadError,
+  retrying = false,
   onRetry,
 }: {
   series: ReturnType<typeof buildPeriodSeries>;
@@ -32,6 +29,7 @@ export function PeriodMetricsCard({
   onPeriodChange: (next: ActivityPeriod) => void;
   onMetricChange: (next: ActivityMetric) => void;
   loadError: boolean;
+  retrying?: boolean;
   onRetry: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -48,7 +46,7 @@ export function PeriodMetricsCard({
   return (
     <Card
       className="ol-overview-period ol-col-5"
-      padding={18}
+      padding={16}
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -82,24 +80,29 @@ export function PeriodMetricsCard({
             minHeight: 0,
             flex: 1,
             display: 'flex',
-            flexDirection: 'column',
-            gap: 10,
             alignItems: 'center',
             justifyContent: 'center',
-            textAlign: 'center',
-            fontSize: 12,
-            color: 'var(--ol-ink-4)',
           }}
         >
-          {t('overview.activityLoadError')}
-          <Button size="sm" onClick={onRetry}>
-            {t('overview.historyRetry')}
-          </Button>
+          <EmptyState
+            size="card"
+            kind="failed"
+            icon="circle-alert"
+            title={t('emptyStates.failed.overviewPeriodTitle')}
+            primaryAction={{
+              label: t('emptyStates.tryAgain'),
+              onClick: onRetry,
+              retry: true,
+              loading: retrying,
+            }}
+            style={{ border: 'none', background: 'transparent', padding: '8px 4px' }}
+          />
         </div>
       ) : (
         <>
           <div className="ol-overview-period-summary">
             <div
+              className="ol-text-numeric"
               style={{
                 fontSize: 26,
                 fontWeight: 'var(--ol-font-weight-semibold)',
@@ -123,8 +126,6 @@ export function PeriodMetricsCard({
   );
 }
 
-/** Bar chart. With 7 days each bar is labeled; at 30 days bars are a few pixels wide and labels would blur,
- *  so values move to hover titles and dates are labeled only at the ends and middle. */
 function PeriodChart({
   series,
   metric,
@@ -140,11 +141,10 @@ function PeriodChart({
   const lastIndex = buckets.length - 1;
   const midIndex = Math.floor(lastIndex / 2);
 
-  // The chart area stretches with the card's remaining height (single-screen fixed page): bar heights scale
-  // as a percentage of the container instead of a fixed 100px.
   return (
     <div className="ol-overview-period-chart">
-      <div
+      <TooltipGroup
+        placement="top"
         style={{
           display: 'flex',
           alignItems: 'stretch',
@@ -155,20 +155,29 @@ function PeriodChart({
       >
         {buckets.map((bucket, i) => {
           const isToday = i === lastIndex;
+          const barLabel = `${formatLocaleDate(bucket.date, locale, { dateStyle: 'medium' })} · ${formatMetricValue(bucket.value, metric, t, locale)}`;
           return (
-            <div
+            <Tooltip
               key={bucket.date}
-              title={`${formatLocaleDate(bucket.date, locale, { dateStyle: 'medium' })} · ${formatMetricValue(bucket.value, metric, t, locale)}`}
-              style={{
-                flex: 1,
-                minWidth: 0,
-                height: '100%',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'flex-end',
-                gap: 4,
-              }}
+              content={barLabel}
+              placement="top"
+              trigger={
+                <div
+                  tabIndex={0}
+                  role="img"
+                  aria-label={barLabel}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    height: '100%',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'flex-end',
+                    gap: 4,
+                  }}
+                />
+              }
             >
               {!dense && (
                 <div
@@ -194,10 +203,10 @@ function PeriodChart({
                     'height 0.18s var(--ol-motion-soft), opacity 0.18s var(--ol-motion-soft)',
                 }}
               />
-            </div>
+            </Tooltip>
           );
         })}
-      </div>
+      </TooltipGroup>
       <div
         className="ol-overview-period-dates"
         style={{
@@ -231,7 +240,6 @@ function weekDayLabel(dateKey: string, names: string[]): string {
   return names[new Date(year, month - 1, day).getDay()];
 }
 
-/** Counts/chars display with thousands separators; duration converts to human-readable h/m/s. */
 function formatMetricValue(
   value: number,
   metric: ActivityMetric,
@@ -242,7 +250,6 @@ function formatMetricValue(
   return formatLocaleNumber(Math.round(value), locale);
 }
 
-/** A period total can be tens of hours; formatDuration (seconds/minutes only) doesn't apply. */
 function formatLongDuration(
   ms: number,
   t: ReturnType<typeof useTranslation>['t'],

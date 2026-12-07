@@ -1,5 +1,4 @@
-//! Opt-in model packages. Separate IDs/directories/channels deliberately protect
-//! the existing local-ASR catalog and user-created channels from switch-off cleanup.
+//! Opt-in experimental local ASR model packages.
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -127,11 +126,16 @@ pub(crate) fn catalog_entries() -> Vec<ModelCatalogEntry> {
         .collect()
 }
 
-/// Host implements real availability/loading. A successful download alone must
-/// never create a seemingly usable channel for a missing runtime.
 pub trait ExperimentalAsrRuntime: Send + Sync {
     /// Stable reason code when unsupported, None when the runtime can be tried.
     fn unavailable_reason(&self, model: ExperimentalAsrModel) -> Option<String>;
+    /// A shared engine may need installation before an explicit model download.
+    fn ensure_engine(
+        &self,
+        _model: ExperimentalAsrModel,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        Box::pin(async { Ok(()) })
+    }
     /// Optional module setup downloads code/dependencies, but must not load models.
     fn install(
         &self,
@@ -265,8 +269,7 @@ impl ExperimentalAsrService {
                 .map_err(|e| error(e.to_string()))?;
         crate::persistence::atomic_write(&self.path, &bytes)
     }
-    /// Called once by the Host after construction. Interrupted enable/disable
-    /// operations recover without tying their lifetime to a settings WebView.
+    /// Resume interrupted enable/disable operations on startup.
     pub fn resume(self: &Arc<Self>) {
         for model in ExperimentalAsrModel::ALL {
             let needed = {
@@ -289,8 +292,6 @@ impl ExperimentalAsrService {
                     slot.saved.enabled || slot.saved.cleanup_pending
                 }
             };
-            // Restoring an installed enabled item only reconciles channel metadata.
-            // Only an explicitly persisted interrupted download may fetch files.
             if needed {
                 self.launch(model, None);
             }
@@ -349,7 +350,6 @@ impl ExperimentalAsrService {
                 return Err(error);
             }
         }
-        // A persisted request is restart-safe, but filesystem deletion completes in the worker.
         let (complete, done) = oneshot::channel();
         self.launch(model, Some(complete));
         done.await.map_err(|_| {
@@ -414,7 +414,6 @@ impl ExperimentalAsrService {
         mut cancel: watch::Receiver<bool>,
     ) -> Result<(), BackendError> {
         if !enabled {
-            // Only the extension-owned, type-matching channel may be removed.
             let channels = self.credentials.list_channels(ChannelKind::Asr).await?;
             if channels
                 .iter()
@@ -451,12 +450,13 @@ impl ExperimentalAsrService {
         if let Some(reason) = self.runtime.unavailable_reason(model) {
             return Err(BackendError::new(BackendErrorCode::Unsupported, reason));
         }
-        // Dropping a cancelled download also drops ModelStore's active-download
-        // guard; switch-off waits for this worker before deleting staging files.
         tokio::select! {
             biased;
             _ = cancel.wait_for(|cancelled| *cancelled) => return Ok(()),
             result = async {
+                if self.slots.lock().unwrap()[model.index()].saved.install_pending {
+                    self.runtime.ensure_engine(model).await?;
+                }
                 if !self.store.is_installed(&model.target())? {
                     if !self.slots.lock().unwrap()[model.index()].saved.download_pending {
                         return Err(error("Model files are missing; explicit download is required"));
@@ -506,9 +506,6 @@ impl ExperimentalAsrService {
             slots[model.index()].saved.download_pending = false;
             self.save(&slots)?;
         }
-        // Download/enable NEVER prepares the runtime. The transcription start
-        // path checks the opt-in lease and loads on the first actual recording.
-        // Idempotent and append-only: never activates/reorders an existing route.
         self.credentials
             .mutate_channel(ChannelMutation::RegisterExperimentalAsr { model })
             .await?;
@@ -517,13 +514,11 @@ impl ExperimentalAsrService {
         let slot = &mut slots[model.index()];
         if slot.generation == generation {
             slot.phase = ExperimentalAsrPhase::Ready;
-            // Guidance was persisted at opt-in; restarting must not re-arm it.
             self.save(&slots)?;
         }
         Ok(())
     }
-    /// Changing/turning off an ASR channel releases native state without
-    /// uninstalling its package or changing the extension opt-in preference.
+    /// Release native runtime state without uninstalling the package.
     pub fn release_runtime(
         &self,
         model: ExperimentalAsrModel,
@@ -566,8 +561,7 @@ impl ExperimentalAsrService {
             })
             .collect()
     }
-    /// Freeze the opt-in generation for a recording; a disable/re-enable cycle
-    /// must not revive a session that was using the previous model instance.
+    /// Acquire a directory and generation lease for the enabled model.
     pub fn lease(&self, model: ExperimentalAsrModel) -> Result<(PathBuf, u64), BackendError> {
         let slots = self.slots.lock().unwrap();
         let slot = &slots[model.index()];
@@ -610,14 +604,13 @@ fn error(message: impl Into<String>) -> BackendError {
     BackendError::new(BackendErrorCode::Platform, message)
 }
 
-/// Verify every pinned byte before native loaders see an existing cache. The
-/// installer already checks hashes; this check detects modified installed files.
+/// Verify installed package file hashes before native loading.
 pub fn verify_package(model: ExperimentalAsrModel, directory: &Path) -> Result<(), BackendError> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     for file in model.files() {
         let mut input =
-            std::fs::File::open(directory.join(&file.path)).map_err(|e| error(e.to_string()))?;
+            crate::fs_ops::open_file(directory.join(&file.path)).map_err(|e| error(e.to_string()))?;
         if input.metadata().map_err(|e| error(e.to_string()))?.len() != file.size_bytes {
             return Err(error(format!("Invalid size: {}", file.path)));
         }

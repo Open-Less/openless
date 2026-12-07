@@ -1,7 +1,4 @@
 //! Native runtime modes and event payloads for Windows sherpa-onnx local ASR.
-//!
-//! The current catalog covers Windows offline batch models and experimental online streaming
-//! models; `sherpa_runtime.rs` holds the `OfflineRecognizer` / `OnlineRecognizer` respectively.
 
 use serde::Serialize;
 
@@ -72,21 +69,14 @@ impl SherpaPrepareProgressPayload {
 #[allow(dead_code)]
 pub struct SherpaRuntimeStatus {
     pub provider_id: String,
-    /// Whether the current platform has sherpa-onnx inference capability. True on Windows;
-    /// other platforms keep the provider metadata but provide no local sherpa inference.
     pub available: bool,
-    /// Whether the current model is loaded in memory.
     pub runtime_ready: bool,
     pub active_model: String,
     pub loaded_model_id: Option<String>,
     pub error: Option<String>,
-    /// Duration of the most recent prepare/load. A cache hit also records a very small value.
     pub last_prepare_ms: Option<u64>,
-    /// Duration of the most recent batch decode, excluding recording time.
     pub last_transcribe_ms: Option<u64>,
-    /// Duration of the audio most recently fed to the recognizer.
     pub last_audio_ms: Option<u64>,
-    /// Most recent prepare/transcribe error, helping UI and logs locate recoverable failures.
     pub last_error: Option<String>,
 }
 
