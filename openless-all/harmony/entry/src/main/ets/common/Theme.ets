@@ -91,6 +91,15 @@ export class Palette {
     return $r('app.color.c_accent_soft');
   }
 
+  /** Soft opaque sky stops; dark variants deliberately resolve to the flat canvas. */
+  static canvasAccent(index: number): Resource {
+    if (index === 1) return $r('app.color.c_canvas_accent_sky');
+    if (index === 2) return $r('app.color.c_canvas_accent_cyan');
+    if (index === 3) return $r('app.color.c_canvas_accent_indigo');
+    if (index === 4) return $r('app.color.c_canvas_accent_emerald');
+    return $r('app.color.c_canvas_accent_blue');
+  }
+
   static accentPressed(): Resource {
     return Palette.accent();
   }

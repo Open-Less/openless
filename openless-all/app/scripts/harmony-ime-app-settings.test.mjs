@@ -21,7 +21,7 @@ vm.runInNewContext(ts.transpileModule(read('imeactor/ImePhraseCatalog.ts').repla
 }).outputText, { exports: catalog });
 function harness() {
   const exports = {};
-  vm.runInNewContext(ts.transpileModule(`export class SettingsProbe {\n${['save', 'choose', 'fuzzy', 'pro', 'open', 'savePhrase'].map(method).join('\n')}\n}`, {
+  vm.runInNewContext(ts.transpileModule(`export class SettingsProbe {\n${['save', 'choose', 'selected', 'num', 'fuzzy', 'pro', 'open', 'savePhrase'].map(method).join('\n')}\n}`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText, { exports, SCHEMES: ['full','flypy','natural','microsoft','sogou','abc','pyjj','ziguang','wubi86','wubi98'], ImePhraseCatalog: catalog.ImePhraseCatalog, notify() {}, Map, JSON });
   const writes = [];
@@ -29,10 +29,10 @@ function harness() {
   const p = Object.assign(new exports.SettingsProbe(), { ready: true, busy: false, alive: true, epoch: 1, store, layout: store, config: {}, values: new Map(), status: '', sheet: false });
   return { p, writes, store, settle: async () => { for (let i=0;i<20;i++) await Promise.resolve(); } };
 }
-test('main App mounts real native IME settings in both destinations using the exact extension stores', () => {
+test('main App mounts route-scoped native IME settings using the exact extension stores', () => {
   const page = read('pages/SettingsPage.ets');
-  assert.ok(page.includes('ImeSettings({ typing: false })'));
-  assert.ok(page.includes('ImeSettings({ typing: true })'));
+  assert.ok(page.includes("ImeSettings({ group: this.route.substring('settings-ime-'.length) })"));
+  assert.ok(!page.includes('ImeSettings({ typing:'));
   assert.ok(source.includes("name: 'ime_cloud_candidates'"));
   assert.ok(source.includes("name: 'ime_panel_layout'"));
   assert.ok(source.includes('SettingsSection(') && source.includes('SettingSwitch(') && source.includes('SettingsSheetHeader('));
@@ -43,12 +43,27 @@ test('main App mounts real native IME settings in both destinations using the ex
   assert.ok(source.includes("removePreferencesFromCache(this.context(), 'ime_cloud_candidates')"));
   assert.ok(read('inputmethod/InputSession.ets').includes("removePreferencesFromCache(context, 'ime_cloud_candidates')"));
   assert.ok(read('inputmethod/OpenLessInputMethod.ets').includes('this.reloadAppLayout().then(() => panelLayout.refresh())'));
-  assert.ok(read('pages/OverviewPage.ets').includes("{ title: '打字设置', symbol: 'edit', route: 'settings-typing' }"));
+  assert.ok(read('pages/OverviewPage.ets').includes("{ title: '智能辅助与快捷', symbol: 'edit', route: 'settings-ime-assist' }"));
   const manifest = JSON.parse(read('../module.json5').replace(/^\s*\/\/.*$/gm, ''));
   assert.ok(!manifest.module.requestPermissions.some(permission => permission.name === 'ohos.permission.READ_CONTACTS'));
   assert.match(read('imeactor/HarmonyContactNames.ets'), /await contact\.selectContacts\(\)/);
   assert.doesNotMatch(source, /READ_CONTACTS|queryContacts|requestPermissionsFromUser/);
 });
+test('selection marks mirror persisted options; dismiss never writes; deleting requires a confirmation task', () => {
+  const { p, writes } = harness();
+  p.config = { scheme: 'wubi98' }; p.choice = 'scheme';
+  assert.equal(p.selected(), 9);
+  p.choice = 'candidateSize'; assert.equal(p.selected(), 1);
+  p.values.set('candidateSize', 2); assert.equal(p.selected(), 2);
+  p.choice = 'mode'; p.values.set('mode', 'split'); assert.equal(p.selected(), 1);
+  p.open('holdDelay', '长按延迟', ['250 ms', '350 ms']);
+  p.sheet = false; p.choose(0); assert.equal(writes.length, 0);
+  assert.match(source, /this.open\('deletePhrase', '删除此常用语', \[\]\)/);
+  assert.match(source, /this.open\('deleteContacts', '删除联系人来源组', \[\]\)/);
+  assert.match(source, /SettingsActionSheet\(/);
+  assert.match(source, /RowItem\(\{ localize: false, title: row.trigger/);
+});
+
 test('scheme sheet maps 7 double-pinyin schemes and Wubi86/98 without changing the current editor', async () => {
   const { p, writes, settle } = harness();
   p.open('scheme', '方案', ['全拼','小鹤','自然码','微软','搜狗','ABC','加加','紫光','86','98']);

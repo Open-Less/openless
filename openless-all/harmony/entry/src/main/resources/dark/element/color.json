@@ -1,6 +1,11 @@
 {
   "color": [
     { "name": "c_canvas_sky", "value": "#000000" },
+    { "name": "c_canvas_accent_blue", "value": "#000000" },
+    { "name": "c_canvas_accent_sky", "value": "#000000" },
+    { "name": "c_canvas_accent_cyan", "value": "#000000" },
+    { "name": "c_canvas_accent_indigo", "value": "#000000" },
+    { "name": "c_canvas_accent_emerald", "value": "#000000" },
     { "name": "c_accent_sky", "value": "#0A84FF" },
     { "name": "c_accent_cyan", "value": "#0EA5E9" },
     { "name": "c_accent_indigo", "value": "#5856D6" },

@@ -1,3 +1,4 @@
+import { I18n } from '../common/I18n';
 import { Layout, Leading, Palette, Radius, Size, Space, Type, dockShadow } from '../common/Theme';
 import { dockImageOf, hasDockImage, symbolOf } from './Icons';
 import { Nav, NavItem } from './Nav';
@@ -16,6 +17,7 @@ const DOCK_GAP: number = 10;
  */
 @Component
 export struct ProductDock {
+  @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @State private press: PressFeedback = new PressFeedback();
   @Prop route: string = Nav.OVERVIEW;
   @Prop navBarBottomVp: number = 0;
@@ -100,7 +102,7 @@ export struct ProductDock {
           SymbolGlyph(symbolOf(id)).fontSize(Size.icon)
             .fontColor([this.primaryActive(id) ? Palette.accent() : Palette.text1()])
         }
-        Text(label).fontSize(Type.caption2).lineHeight(Leading.caption2)
+        Text(I18n.t(label, this.uiLanguage)).fontSize(Type.caption2).lineHeight(Leading.caption2)
           .fontColor(this.primaryActive(id) ? Palette.accent() : Palette.text2())
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
@@ -138,6 +140,7 @@ export struct ProductDock {
 /** Compact desktop rail: the same five destinations and selected-detail state as the dock. */
 @Component
 export struct ProductRail {
+  @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @Prop route: string = Nav.OVERVIEW;
   @StorageLink('styleSection') section: number = 0;
 
@@ -182,7 +185,7 @@ export struct ProductRail {
           SymbolGlyph(symbolOf(item.id)).fontSize(Size.icon)
             .fontColor([this.active(item.id) ? Palette.accent() : Palette.icon1()])
         }
-        Text(item.label).fontSize(Type.caption2).lineHeight(Leading.caption2)
+        Text(I18n.t(item.label, this.uiLanguage)).fontSize(Type.caption2).lineHeight(Leading.caption2)
           .fontColor(this.active(item.id) ? Palette.accent() : Palette.text2())
       }
       .width('100%')

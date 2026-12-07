@@ -7,7 +7,8 @@ import { HarmonyContactNames } from '../../imeactor/HarmonyContactNames';
 import { Palette, Radius } from '../../common/Theme';
 import { RowItem, SettingSwitch, notify } from '../Kit';
 import { SettingsSection } from './SettingsSection';
-import { SettingsSheetHeader } from './SettingsOverlays';
+import { I18n } from '../../common/I18n';
+import { SettingsActionSheet, SettingsSheetHeader } from './SettingsOverlays';
 
 const SCHEMES: string[] = ['full', 'flypy', 'natural', 'microsoft', 'sogou', 'abc', 'pyjj', 'ziguang', 'wubi86', 'wubi98'];
 const SCHEME_NAMES: string[] = ['全拼', '小鹤双拼', '自然码双拼', '微软双拼', '搜狗双拼', '智能 ABC 双拼', '拼音加加双拼', '紫光双拼', '五笔 86', '五笔 98'];
@@ -18,13 +19,17 @@ const FUZZY: string[] = ['z / zh', 'c / ch', 's / sh', 'l / n', 'f / h', 'an / a
  */
 @Component
 export struct ImeSettings {
-  @Prop typing: boolean = false;
+  @Prop group: string = 'schemes';
   @State private config: LiveProConfig = {};
   @State private actorEnabled: boolean = false;
   @State private ready: boolean = false;
   @State private busy: boolean = false;
   @State private values: Map<string, preferences.ValueType> = new Map();
-  @State private sheet: boolean = false;
+  @State @Watch('syncOverlay') private sheet: boolean = false;
+  @StorageLink('overlayOpen') overlayOpen: boolean = false;
+  @StorageLink('overlayBackRequest') @Watch('closeOverlay') overlayBackRequest: number = 0;
+  private syncOverlay(): void { this.overlayOpen = this.sheet; }
+  private closeOverlay(): void { if (!this.busy) this.sheet = false; }
   @State private choice: string = '';
   @State private title: string = '';
   @State private options: string[] = [];
@@ -41,7 +46,7 @@ export struct ImeSettings {
   private alive: boolean = false;
   private context(): common.UIAbilityContext { return this.getUIContext().getHostContext() as common.UIAbilityContext; }
   aboutToAppear(): void { this.alive = true; this.load(); }
-  aboutToDisappear(): void { this.alive = false; this.epoch++; this.sheet = false; }
+  aboutToDisappear(): void { this.alive = false; this.epoch++; this.sheet = false; this.overlayOpen = false; }
   private async load(): Promise<void> {
     const epoch = ++this.epoch;
     try {
@@ -101,6 +106,18 @@ export struct ImeSettings {
     if (!this.ready || this.busy) return;
     this.choice = key; this.title = title; this.options = options; this.sheet = true;
   }
+  private selected(): number {
+    if (this.choice === 'scheme') return SCHEMES.indexOf(this.config.scheme || 'full');
+    if (this.choice === 'mode') return ['standard', 'split', 'floating', 'onehand'].indexOf(String(this.values.get('mode') || 'standard'));
+    if (this.choice === 'letterGestureMode') return ['NormalTap', 'Glide', 'OverlayHandwriting', 'SwipeCursor'].indexOf(String(this.values.get('letterGestureMode') || 'NormalTap'));
+    if (this.choice === 'holdDelay') return [250, 350, 500, 650, 800].indexOf(this.num('holdDelay', 350));
+    if (this.choice === 'swipeDistance') return [18, 26, 36, 48, 64].indexOf(this.num('swipeDistance', 26));
+    if (this.choice === 'inkWidth') return [1, 3, 5, 8].indexOf(this.num('inkWidth', 3));
+    if (this.choice === 'candidateSize') return this.num('candidateSize', 1);
+    if (this.choice === 'inkColor') return this.num('inkColor', 0);
+    if (this.choice === 'mainInputMode') return this.values.get('mainInputMode') === 'voice' ? 1 : 0;
+    return -1;
+  }
   private choose(index: number): void {
     if (!this.sheet || this.busy || index < 0 || index >= this.options.length) return;
     this.sheet = false;
@@ -149,8 +166,16 @@ export struct ImeSettings {
   }
   @Builder
   private editor() {
+    if (this.choice === 'deletePhrase' || this.choice === 'deleteContacts') {
+      SettingsActionSheet({ title: this.choice === 'deletePhrase' ? '删除此常用语' : '删除联系人来源组',
+        message: '仅删除本机数据，无法撤销。', busy: this.busy,
+        onConfirm: () => {
+          if (this.choice === 'deletePhrase') this.savePhrase(true);
+          else { this.sheet = false; this.contacts(true); }
+        }, onCancel: () => { this.sheet = false; } })
+    } else {
     Column({ space: 12 }) {
-      SettingsSheetHeader({ title: this.title, onClose: () => { this.sheet = false; } })
+      SettingsSheetHeader({ title: I18n.t(this.title), onClose: () => { this.sheet = false; } })
       Scroll() {
         Column({ space: 8 }) {
           if (this.choice === 'phrase') {
@@ -159,31 +184,38 @@ export struct ImeSettings {
             TextArea({ text: this.phraseText, placeholder: '常用语；支持 {date} / {time}' }).height(160).maxLength(512).onChange((value: string) => { this.phraseText = value; })
             SettingSwitch({ label: '置顶常用语', checked: this.phrasePinned, onToggle: (value: boolean) => { this.phrasePinned = value; } })
             RowItem({ title: '保存常用语', onTap: () => { this.savePhrase(); } })
-            if (this.previous) { RowItem({ title: '删除此常用语', onTap: () => { this.savePhrase(true); } }) }
+            if (this.previous) { RowItem({ title: '删除此常用语', onTap: () => { this.open('deletePhrase', '删除此常用语', []); } }) }
           } else {
             ForEach(this.options, (label: string, index: number) => {
-              RowItem({ title: label, onTap: () => { this.choose(index); } })
+              RowItem({ title: label, value: index === this.selected() ? '✓' : '', valueAccent: true,
+                onTap: () => { this.choose(index); } })
             }, (label: string) => label)
           }
         }.width('100%')
       }.layoutWeight(1).width('100%')
-    }.padding(16).width('100%').height('100%').backgroundColor(Palette.bg())
+    }.padding(16).width('100%').height('100%').backgroundColor(Palette.bgElevated())
+    }
   }
   build() {
     Column({ space: 20 }) {
-      if (!this.typing) {
+      if (this.group === 'experimental') {
         SettingsSection({ title: '实验输入与安全', footer: this.status }) {
           SettingSwitch({ label: '实验灰度总开关', hint: '默认关闭；不绕过 FULL / 密码框 / 写入所有权屏障', checked: this.actorEnabled, onToggle: (value: boolean) => { this.save('actorEnabled', value); } })
           SettingSwitch({ label: '实验语音草稿', hint: '词级替代仅修改本次识别草稿', checked: this.flag('speechDraftEnabled'), onToggle: (value: boolean) => { this.save('speechDraftEnabled', value); } })
           RowItem({ title: '主输入模式', value: this.values.get('mainInputMode') === 'voice' ? '语音' : '文字', showChevron: true, onTap: () => this.open('mainInputMode', '主输入模式', ['文字', '语音']) })
         }
-        SettingsSection({ title: '键盘布局与手势', footer: '主字母手势互斥；实验功能仅在支持安全事务的编辑器可用。' }) {
-          RowItem({ title: '键盘形态', value: String(this.values.get('mode') || 'standard'), showChevron: true, onTap: () => this.open('mode', '键盘形态', ['自动适配', '拇指分离', '悬浮', '单手']) })
+      }
+      if (this.group === 'layout') {
+        SettingsSection({ title: '外观与布局', footer: '主字母手势互斥；实验功能仅在支持安全事务的编辑器可用。' }) {
+          RowItem({ title: '键盘形态', value: ['自动适配', '拇指分离', '悬浮', '单手'][Math.max(0, ['standard', 'split', 'floating', 'onehand'].indexOf(String(this.values.get('mode') || 'standard')))], showChevron: true, onTap: () => this.open('mode', '键盘形态', ['自动适配', '拇指分离', '悬浮', '单手']) })
           SettingSwitch({ label: '单手键盘靠左', hint: '关闭为右单手；仅在单手形态生效', checked: this.flag('actorLeftHand'), onToggle: (value: boolean) => { this.save('actorLeftHand', value); } })
-          RowItem({ title: '主手势模式', value: String(this.values.get('letterGestureMode') || 'NormalTap'), showChevron: true, onTap: () => this.open('letterGestureMode', '互斥主手势', ['普通点按', '滑行输入', '叠加手写', '滑动光标']) })
+        }
+      }
+      if (this.group === 'feedback') {
+        SettingsSection({ title: '按键反馈与手势' }) {
+          RowItem({ title: '主手势模式', value: ['普通点按', '滑行输入', '叠加手写', '滑动光标'][Math.max(0, ['NormalTap', 'Glide', 'OverlayHandwriting', 'SwipeCursor'].indexOf(String(this.values.get('letterGestureMode') || 'NormalTap')))], showChevron: true, onTap: () => this.open('letterGestureMode', '互斥主手势', ['普通点按', '滑行输入', '叠加手写', '滑动光标']) })
           SettingSwitch({ label: '手写识别', checked: this.config.handwriting === true, onToggle: (value: boolean) => this.pro('handwriting', value) })
           SettingSwitch({ label: '上滑输入副符号', checked: this.flag('swipe_symbols', true), onToggle: (value: boolean) => { this.save('swipe_symbols', value); } })
-          SettingSwitch({ label: '显示数字行', checked: this.flag('numberRowEnabled', true), onToggle: (value: boolean) => { this.save('numberRowEnabled', value); } })
           RowItem({ title: '长按延迟', value: this.num('holdDelay', 350) + ' ms', onTap: () => this.open('holdDelay', '长按延迟', ['250 ms', '350 ms', '500 ms', '650 ms', '800 ms']) })
           RowItem({ title: '上滑距离', value: this.num('swipeDistance', 26) + ' vp', onTap: () => this.open('swipeDistance', '上滑触发距离', ['18 vp', '26 vp', '36 vp', '48 vp', '64 vp']) })
         }
@@ -191,13 +223,19 @@ export struct ImeSettings {
           SettingSwitch({ label: '按键气泡', checked: this.flag('keyPopup', true), onToggle: (value: boolean) => { this.save('keyPopup', value); } })
           SettingSwitch({ label: '按键提示音', checked: this.flag('key_sound'), onToggle: (value: boolean) => { this.save('key_sound', value); } })
           SettingSwitch({ label: '副符号预览', checked: this.flag('secondaryPreview', true), onToggle: (value: boolean) => { this.save('secondaryPreview', value); } })
+        }
+      }
+      if (this.group === 'layout') {
+        SettingsSection({ title: '候选与手写外观' }) {
+          SettingSwitch({ label: '显示数字行', checked: this.flag('numberRowEnabled', true), onToggle: (value: boolean) => { this.save('numberRowEnabled', value); } })
           SettingSwitch({ label: '拼音显示在候选栏', checked: this.flag('preeditCandidates'), onToggle: (value: boolean) => { this.save('preeditCandidates', value); } })
           RowItem({ title: '候选字号', value: ['小', '标准', '大'][this.num('candidateSize', 1)], onTap: () => this.open('candidateSize', '候选字号', ['小 · 17', '标准 · 21', '大 · 25']) })
           RowItem({ title: '手写笔锋粗细', value: String(this.num('inkWidth', 3)), onTap: () => this.open('inkWidth', '手写笔锋', ['纤细 · 1', '标准 · 3', '粗 · 5', '特粗 · 8']) })
           RowItem({ title: '手写颜色', value: ['蓝', '黑', '红'][this.num('inkColor', 0)], onTap: () => this.open('inkColor', '手写颜色', ['蓝', '黑', '红']) })
           SettingSwitch({ label: '笔迹渐隐', checked: this.flag('inkFade', true), onToggle: (value: boolean) => { this.save('inkFade', value); } })
         }
-      } else {
+      }
+      if (this.group === 'schemes') {
         SettingsSection({ title: '方案与本地资产', footer: this.status }) {
           RowItem({ title: '中文输入方案', value: SCHEME_NAMES[Math.max(0, SCHEMES.indexOf(this.config.scheme || 'full'))], showChevron: true, onTap: () => this.open('scheme', '输入方案', SCHEME_NAMES) })
           SettingSwitch({ label: '繁体输出', checked: this.config.traditional === true, onToggle: (value: boolean) => this.pro('traditional', value) })
@@ -210,6 +248,8 @@ export struct ImeSettings {
             SettingSwitch({ label: name, checked: ((this.config.fuzzy || 0) & (1 << bit)) !== 0, onToggle: (value: boolean) => this.fuzzy(bit, value) })
           }, (name: string) => name)
         }
+      }
+      if (this.group === 'assist') {
         SettingsSection({ title: '推荐与学习', footer: '剪贴板来源、联系人来源和云端均保持独立授权；不读取密码框。' }) {
           SettingSwitch({ label: '统一剪贴板推荐', checked: this.config.clipboard === true, onToggle: (value: boolean) => this.pro('clipboard', value) })
           SettingSwitch({ label: '自动推荐剪贴板', hint: '仅已保存的本机历史；不自动读取系统剪贴板', checked: this.config.clipboard_auto === true, onToggle: (value: boolean) => this.pro('clipboard_auto', value) })
@@ -225,22 +265,29 @@ export struct ImeSettings {
           SettingSwitch({ label: '字母间自动空格', checked: this.flag('autoSpaceLetters'), onToggle: (value: boolean) => { this.save('autoSpaceLetters', value); } })
           SettingSwitch({ label: '数字间自动空格', checked: this.flag('autoSpaceDigits'), onToggle: (value: boolean) => { this.save('autoSpaceDigits', value); } })
         }
+      }
+      if (this.group === 'schemes') {
         SettingsSection({ title: '常用语管理', footer: '仅本机，最多 64 条；触发码唯一，保留事务确认。' }) {
           ForEach(this.config.snippets || [], (row: LiveSnippet) => {
-            RowItem({ title: row.trigger, subtitle: row.template, value: row.category || '', showChevron: true, onTap: () => this.edit(row) })
+            RowItem({ localize: false, title: row.trigger, subtitle: row.template, value: row.category || '', showChevron: true, onTap: () => this.edit(row) })
           }, (row: LiveSnippet) => row.trigger)
           RowItem({ title: '新增常用语', showChevron: true, onTap: () => this.edit() })
         }
         SettingsSection({ title: '联系人本地词库', footer: '仅显式授权后读取最多 256 个姓名，不读号码/邮箱，不上传；删除整组可撤销本地来源。' }) {
           RowItem({ title: '授权并整组导入姓名', showChevron: true, onTap: () => { this.contacts(false); } })
-          RowItem({ title: '删除联系人来源组', onTap: () => { this.contacts(true); } })
+          RowItem({ title: '删除联系人来源组', onTap: () => { this.open('deleteContacts', '删除联系人来源组', []); } })
+        }
+      }
+      if (this.group === 'experimental') {
+        SettingsSection({ title: '跨端连接', footer: this.status }) {
           RowItem({ title: 'LAN 远程麦克风配对', subtitle: '原生 TLS 配对，必须校验对端，不自动连接', showChevron: true, onTap: () => { this.getUIContext().getRouter().pushUrl({ url: 'pages/RemoteMicrophonePage' }).catch(() => notify('配对页面不可用')); } })
         }
       }
     }.width('100%').enabled(this.ready && !this.busy)
       .bindSheet($$this.sheet, this.editor(), {
-        preferType: SheetType.BOTTOM, height: '75%', showClose: false, dragBar: false,
-        radius: LengthMetrics.vp(Radius.settingsSheet), backgroundColor: Palette.bg(),
+        preferType: SheetType.BOTTOM, height: this.choice.startsWith('delete') ? 240 : '75%', showClose: false, dragBar: false,
+        radius: LengthMetrics.vp(Radius.settingsSheet),
+        backgroundColor: this.choice.startsWith('delete') ? Color.Transparent : Palette.bgElevated(), maskColor: Palette.scrim(),
         onDisappear: () => { this.sheet = false; }
       })
   }

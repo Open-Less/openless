@@ -1,8 +1,10 @@
+import { I18n } from '../../common/I18n';
 import { Palette, Type } from '../../common/Theme';
 
 /** Prototype track + one sliding thumb. Motion is explicitly owned by ArkUI. */
 @Component
 export struct AppearanceSegment {
+  @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @Prop items: string[] = [];
   @Prop @Watch('moveThumb') selected: number = 0;
   @State private thumbIndex: number = 0;
@@ -11,7 +13,7 @@ export struct AppearanceSegment {
 
   aboutToAppear(): void { this.thumbIndex = this.selected; }
   private moveThumb(): void {
-    this.getUIContext().animateTo({ duration: 260, curve: Curve.EaseInOut }, () => {
+    this.getUIContext().animateTo({ duration: AppStorage.get<boolean>('reduceMotion') === true ? 0 : 260, curve: Curve.EaseInOut }, () => {
       this.thumbIndex = this.selected;
     });
   }
@@ -23,7 +25,7 @@ export struct AppearanceSegment {
         .translate({ x: this.items.length > 0 ? this.thumbIndex * this.trackWidth / this.items.length : 0 })
       Row() {
         ForEach(this.items, (item: string, index: number) => {
-          Button(item, { type: ButtonType.Normal }).height(34).layoutWeight(1)
+          Button(I18n.t(item, this.uiLanguage), { type: ButtonType.Normal }).height(34).layoutWeight(1)
             .fontSize(Type.caption).fontColor(index === this.selected ? Palette.text1() : Palette.text2())
             .backgroundColor(Color.Transparent).borderRadius(100)
             .accessibilitySelected(index === this.selected).onClick(() => this.onSelect(index))

@@ -36,9 +36,9 @@ test('feedback 1/2: root has one right-hand search action, no refresh and no alw
   assert.match(toolbar, /Blank\(\)\.layoutWeight\(1\)[\s\S]*symbol: 'search'/);
   assert.doesNotMatch(toolbar, /Text\('设置'\)/, 'no permanently duplicated inline L1 title');
   const root = section(settings, '  rootBody() {', '  wideBody() {');
-  assert.equal((root.match(/Text\('设置'\)/g) ?? []).length, 1, 'retain one large L1 title');
+  assert.equal((root.match(/Text\(I18n.t\('设置', this.uiLanguage\)\)/g) ?? []).length, 1, 'retain one large L1 title');
   assert.match(toolbar, /accessibilityText\('搜索设置'\)/);
-  assert.match(settings, /placeholder: '搜索设置项…'/);
+  assert.match(settings, /placeholder: I18n.t\('搜索设置项…', this.uiLanguage\)/);
   const page = controller();
   assert.equal(page.settingsSearchOpen, false);
   page.toggleSettingsSearch(); assert.equal(page.settingsSearchOpen, true);
@@ -64,7 +64,7 @@ test('feedback 3: hero, GitHub, OFF-state E2EE rows, separate sign-out; snapshot
 test('feedback 4: sole shell toolbar vertically centers back/title/account refresh, other settings L2 have no refresh', async () => {
   const toolbar = section(shell, 'if (Nav.isSecondary(this.route)', '            Row() {\n              Column()');
   assert.match(toolbar, /Stack\(\{ alignContent: Alignment.Center \}\)/);
-  assert.match(toolbar, /Text\(Nav.label\(this.route\)\)/);
+  assert.match(toolbar, /Text\(I18n.t\(Nav.label\(this.route\), this.uiLanguage\)\)/);
   assert.match(toolbar, /PageBackBar\([\s\S]*circular: true/);
   assert.match(toolbar, /if \(this.route === 'settings-account'\)/);
   assert.match(toolbar, /accessibilityText\('刷新账户状态'\)/);

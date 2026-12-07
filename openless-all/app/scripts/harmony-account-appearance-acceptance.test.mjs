@@ -44,7 +44,7 @@ test('all nine acceptance surfaces are native, actionable, and in prototype grou
   assert.match(settings, /bindSheet\(\$\$this.serverOpen[\s\S]*preferType: SheetType.BOTTOM/);
   assert.match(settings, /bindSheet\(\$\$this.passwordOpen[\s\S]*preferType: SheetType.BOTTOM/);
   const appearance = settings.slice(settings.indexOf('  appearanceGroup() {'), settings.indexOf('  privacyGroup() {'));
-  const groups = ["title: '外观模式'", "title: '主题颜色'", "Text('强调色')", "Text('浅色背景底布')", "title: '语言'", "title: '界面语言'"];
+  const groups = ["title: '外观模式'", "title: '主题颜色'", "Text(I18n.t('强调色', this.uiLanguage))", "Text(I18n.t('浅色背景底布', this.uiLanguage))", "title: '语言'", "title: '界面语言'"];
   let offset = -1;
   for (const group of groups) { const next = appearance.indexOf(group); assert.ok(next > offset, group); offset = next; }
   assert.match(read('components/settings/AppearanceSegment.ets'), /animateTo\(/);
@@ -139,6 +139,11 @@ test('account reads local E2EE status before consent and uses Core-persisted Git
 
 test('appearance accent and canvas survive a cold process through platform Preferences', async () => {
   const disk = new Map(), store = new Map();
+  const i18nExports = {};
+  vm.runInNewContext(ts.transpileModule(read('common/I18n.ets').replace(/^import.*\n/gm, ''), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText, { exports: i18nExports, preferences: { getPreferences: async () => prefs },
+    AppStorage: { setOrCreate: (key, value) => store.set(key, value) } });
   const context = { getApplicationContext: () => ({ setColorMode() {} }) };
   const prefs = { get: async (key, fallback) => disk.get(key) ?? fallback,
     put: async (key, value) => disk.set(key, value), flush: async () => {} };
@@ -146,7 +151,7 @@ test('appearance accent and canvas survive a cold process through platform Prefe
     const exports = {};
     vm.runInNewContext(ts.transpileModule(read('common/Appearance.ets').replace(/^import.*\n/gm, ''), {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-    }).outputText, { exports, preferences: { getPreferences: async () => prefs },
+    }).outputText, { exports, I18n: i18nExports.I18n, preferences: { getPreferences: async () => prefs },
       AppStorage: { setOrCreate: (key, value) => store.set(key, value) }, console });
     return exports.Appearance;
   };

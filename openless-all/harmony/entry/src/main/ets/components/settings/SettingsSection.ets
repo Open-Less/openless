@@ -1,3 +1,4 @@
+import { I18n } from '../../common/I18n';
 import { Leading, Palette, Type } from '../../common/Theme';
 
 @Builder
@@ -9,6 +10,7 @@ function emptySection() {}
  */
 @Component
 export struct SettingsSection {
+  @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @StorageLink('canvasStyle') canvasStyle: string = 'sky';
   @Prop title: string = '';
   @Prop footer: string = '';
@@ -18,7 +20,7 @@ export struct SettingsSection {
   build() {
     Column({ space: 8 }) {
       if (this.title.length > 0) {
-        Text(this.title)
+        Text(I18n.t(this.title, this.uiLanguage))
           .fontSize(Type.caption)
           .fontWeight(500)
           .lineHeight(Leading.caption)
@@ -41,7 +43,7 @@ export struct SettingsSection {
         color: this.canvasStyle === 'sky' ? Color.Transparent : $r('app.color.c_settings_plain_shadow') })
 
       if (this.footer.length > 0) {
-        Text(this.footer)
+        Text(I18n.t(this.footer, this.uiLanguage))
           .fontSize(Type.caption)
           .lineHeight(Leading.caption)
           .fontColor(Palette.text3())

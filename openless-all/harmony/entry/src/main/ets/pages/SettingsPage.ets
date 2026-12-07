@@ -18,6 +18,7 @@ import { common } from '@kit.AbilityKit';
 import { Appearance, ACCENT_COLORS, ACCENT_NAMES } from '../common/Appearance';
 import { AppearanceSegment } from '../components/settings/AppearanceSegment';
 import { Labels } from '../common/Labels';
+import { I18n } from '../common/I18n';
 import { PcShortcuts, ShortcutPreferences } from '../common/PcShortcuts';
 import { Layout, Leading, Palette, Radius, Space, Type } from '../common/Theme';
 import {
@@ -32,6 +33,7 @@ import {
   PinnedSearchBar,
   SettingSwitch,
   TextButton,
+  PressFeedback,
   notify
 } from '../components/Kit';
 import { Nav, SettingsDestination } from '../components/Nav';
@@ -84,7 +86,7 @@ const GROUP_SPECS: SettingsGroupSpec[] = [
     id: 'keyboard',
     title: '键盘与输入',
     symbol: 'square_grid_2x2',
-    keywords: '键盘与输入 键盘 键盘扩展 输入 输入法 输入法接入 剪贴板 布局 反馈 keyboard input ime clipboard'
+    keywords: '键盘与输入 键盘 键盘扩展 输入 输入法 输入法接入 剪贴板 布局 反馈 翻译输出语言 词库学习 自动学习 纠错 typing translation vocabulary keyboard input ime clipboard'
   },
   { id: 'typing', title: '打字设置', symbol: 'edit',
     keywords: '打字 翻译输出语言 词库学习 自动学习 纠错 typing translation vocabulary' },
@@ -143,6 +145,10 @@ export struct SettingsPage {
   @State private themeMode: string = 'system';
   @StorageLink('accentIndex') accentIndex: number = 0;
   @State private appearanceSaving: boolean = false;
+  @State private accentPress: PressFeedback = new PressFeedback();
+  @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
+  @State @Watch('onSettingsOverlay') private languageOpen: boolean = false;
+  @State private languageSaving: boolean = false;
   @StorageLink('canvasStyle') canvasStyle: string = 'sky';
   @State private microphones: string[] = [];
   @State private network: string = '检测中…';
@@ -260,11 +266,12 @@ export struct SettingsPage {
   }
 
   private onSettingsOverlay(): void {
-    this.overlayFlag = this.micOpen || this.captureOpen || this.clearOpen || this.syncDeleteOpen || this.logoutOpen || this.restoreOpen || this.serverOpen || this.passwordOpen;
+    this.overlayFlag = this.languageOpen || this.micOpen || this.captureOpen || this.clearOpen || this.syncDeleteOpen || this.logoutOpen || this.restoreOpen || this.serverOpen || this.passwordOpen;
   }
 
   private onOverlayBack(): void {
-    if (this.syncing || this.clearing || this.loginBusy) return;
+    if (this.syncing || this.clearing || this.loginBusy || this.languageSaving) return;
+    this.languageOpen = false;
     this.micOpen = false;
     this.captureOpen = false;
     this.clearOpen = false;
@@ -574,7 +581,7 @@ export struct SettingsPage {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     try {
       await Appearance.save(context, accent, canvas);
-      this.getUIContext().animateTo({ duration: 260, curve: Curve.EaseInOut }, () => {
+      this.getUIContext().animateTo({ duration: AppStorage.get<boolean>('reduceMotion') === true ? 0 : 260, curve: Curve.EaseInOut }, () => {
         AppStorage.setOrCreate<number>('accentIndex', accent);
         AppStorage.setOrCreate<string>('canvasStyle', canvas);
       });
@@ -1076,7 +1083,6 @@ export struct SettingsPage {
     if (id === 'settings-account') return $r('app.media.settings_account');
     if (id === 'settings-models') return $r('app.media.settings_voice');
     if (id === 'settings-keyboard') return $r('app.media.settings_keyboard');
-    if (id === 'settings-typing') return $r('app.media.settings_typing');
     if (id === 'settings-help') return $r('app.media.settings_help');
     if (id === 'settings-about') return $r('app.media.settings_about');
     if (id === 'settings-privacy') return $r('app.media.settings_privacy');
@@ -1090,7 +1096,6 @@ export struct SettingsPage {
     if (id === 'settings-models') return this.prefs.harmonySystemSpeechEnabled !== false ? '本机语音输入' : this.dictation.speech;
     if (id === 'settings-general') return this.themeLabel(this.themeMode);
     if (id === 'settings-keyboard') return this.capabilities.supportsImeInput === true ? '已内置' : '未接入';
-    if (id === 'settings-typing') return this.prefs.translationTargetLanguage || '关闭翻译';
     return '';
   }
 
@@ -1195,7 +1200,7 @@ export struct SettingsPage {
   @Builder
   searchBar() {
     PinnedSearchBar({
-      placeholder: '搜索设置项…',
+      placeholder: I18n.t('搜索设置项…', this.uiLanguage),
       value: this.query,
       inset: false,
       onInput: (value: string) => {
@@ -1210,7 +1215,7 @@ export struct SettingsPage {
     Scroll(this.rootScroller) {
       Column({ space: 14 }) {
         if (!this.settingsSearchOpen) {
-          Text('设置').fontSize(Type.pageTitle).fontWeight(FontWeight.Bold).fontColor(Palette.text1()).width('100%')
+          Text(I18n.t('设置', this.uiLanguage)).fontSize(Type.pageTitle).fontWeight(FontWeight.Bold).fontColor(Palette.text1()).width('100%')
         }
         if (this.sectionEntries('账户').length > 0) {
           SettingsAccountEntry({ loggedIn: this.syncLoggedIn, name: this.profileTitle(),
@@ -1219,7 +1224,7 @@ export struct SettingsPage {
         }
         ForEach(['输入与语音', '通用', '帮助与关于'], (section: string) => {
           if (this.sectionEntries(section).length > 0) {
-            SettingsSection({ title: section === '账户' ? '' : section }) {
+            SettingsSection({ title: section === '账户' ? '' : I18n.t(section, this.uiLanguage) }) {
               ForEach(this.sectionEntries(section), (entry: SettingsDestination, index: number) => {
                 SettingsEntryRow({
                   symbol: entry.symbol, color: entry.color, icon: this.entryIcon(entry.id),
@@ -1490,7 +1495,18 @@ export struct SettingsPage {
   /** HarmonyOS ships its own native InputMethodExtensionAbility (`OpenLessInputMethod`). */
   @Builder
   keyboardGroup() {
-    ImeSettings({ typing: false })
+    if (this.route === 'settings-keyboard') {
+      SettingsSection({ title: '键盘设置' }) {
+        ForEach(Nav.settingsItems().filter((entry: SettingsDestination) => entry.id.startsWith('settings-ime-')),
+          (entry: SettingsDestination, index: number) => {
+            SettingsEntryRow({ title: entry.title, subtitle: entry.summary, symbol: entry.symbol, color: entry.color,
+              showDivider: index < 4, onTap: () => Nav.go(entry.id) })
+          }, (entry: SettingsDestination) => entry.id)
+      }
+    } else {
+      ImeSettings({ group: this.route.substring('settings-ime-'.length) })
+    }
+    if (this.route === 'settings-ime-experimental') {
     SettingsSection({
       title: '键盘与输入',
       footer: '在「系统设置 → 系统和更新 → 语言和输入法」中启用 OpenLess 输入法；键盘布局、按键音与字号可在输入法工具栏内随时调整。'
@@ -1520,11 +1536,11 @@ export struct SettingsPage {
         subtitle: '本页与输入法工具栏共用偏好；保存后在下一次聚焦时加载，不改写当前编辑器。键盘高度仍可在键盘内调整。',
         showDivider: false })
     }
+    }
   }
 
   @Builder
   typingGroup() {
-    ImeSettings({ typing: true })
     SettingsSection({ title: '翻译输出' }) {
       RowItem({ title: '翻译输出语言', subtitle: '使用完整语言目录选择默认翻译目标',
         value: this.prefs.translationTargetLanguage || '关闭翻译', showChevron: true, showDivider: false,
@@ -1675,6 +1691,28 @@ export struct SettingsPage {
     }
   }
 
+  private async selectLanguage(code: string): Promise<void> {
+    if (this.languageSaving) return;
+    this.languageSaving = true;
+    try {
+      await I18n.save(this.getUIContext().getHostContext() as common.UIAbilityContext, code);
+      this.languageOpen = false;
+    } catch (_) { notify('语言保存失败，请重试'); }
+    finally { this.languageSaving = false; }
+  }
+
+  @Builder
+  languageSheet() {
+    Column({ space: 12 }) {
+      SettingsSheetHeader({ title: I18n.t('界面语言', this.uiLanguage), usable: !this.languageSaving,
+        onClose: () => { this.languageOpen = false; } })
+      ForEach(['zh-CN', 'en', 'ja'], (code: string) => {
+        RowItem({ title: I18n.languageName(code), value: code === this.uiLanguage ? '✓' : '',
+          onTap: () => { this.selectLanguage(code); } }).enabled(!this.languageSaving)
+      }, (code: string) => code)
+    }.padding(18).width('100%').backgroundColor(Palette.bgElevated())
+  }
+
   /** iOS 风格与翻译的第二行 (界面语言与外观), as HarmonyOS can actually offer it. */
   @Builder
   appearanceGroup() {
@@ -1687,31 +1725,41 @@ export struct SettingsPage {
     SettingsSection({ title: '主题颜色' }) {
       Column({ space: 12 }) {
         Row() {
-          Text('强调色').fontSize(Type.label).fontWeight(500).fontColor(Palette.text1())
+          Text(I18n.t('强调色', this.uiLanguage)).fontSize(Type.label).fontWeight(500).fontColor(Palette.text1()).textAlign(TextAlign.Start)
           Blank()
-          Text(ACCENT_NAMES[this.accentIndex]).fontSize(Type.caption).fontColor(Palette.text2())
+          Text(I18n.t(ACCENT_NAMES[this.accentIndex], this.uiLanguage)).fontSize(Type.caption).fontColor(Palette.text2())
+            .textAlign(TextAlign.End).constraintSize({ maxWidth: '55%' })
         }.width('100%')
-        Row({ space: 18 }) {
+        Row() {
           ForEach(ACCENT_COLORS, (color: string, index: number) => {
             Button(this.accentIndex === index ? '✓' : '', { type: ButtonType.Circle })
               .width(36).height(36).backgroundColor(color).fontColor(Color.White)
-              .scale({ x: this.accentIndex === index ? 1.1 : 1, y: this.accentIndex === index ? 1.1 : 1 })
+              .stateEffect(false)
+              .scale({ x: (this.accentIndex === index ? 1.1 : 1) * this.accentPress.value(color),
+                y: (this.accentIndex === index ? 1.1 : 1) * this.accentPress.value(color) })
+              .onTouch((event: TouchEvent) => this.accentPress.touch(this.getUIContext(), event, color, 0.92))
               .accessibilityText(ACCENT_NAMES[index]).accessibilitySelected(this.accentIndex === index)
               .onClick(() => this.saveAppearance(index, this.canvasStyle))
           }, (color: string) => color)
-        }.width('100%')
+        }.width('100%').justifyContent(FlexAlign.SpaceBetween)
       }.padding(16).width('100%')
     }
     SettingsSection() {
       Column({ space: 10 }) {
-        Text('浅色背景底布').fontSize(Type.label).fontWeight(500).fontColor(Palette.text1()).width('100%')
+        Text(I18n.t('浅色背景底布', this.uiLanguage)).fontSize(Type.label).fontWeight(500).fontColor(Palette.text1()).width('100%')
         AppearanceSegment({ items: ['天蓝渐变', '纯净灰白'], selected: this.canvasStyle === 'plain' ? 1 : 0,
           onSelect: (index: number) => this.saveAppearance(this.accentIndex, index === 1 ? 'plain' : 'sky') })
       }.padding(16).width('100%')
     }
     SettingsSection({ title: '语言' }) {
-      RowItem({ title: '界面语言', value: '简体中文', showDivider: false })
+      RowItem({ title: '界面语言', value: I18n.languageName(this.uiLanguage), showChevron: true, showDivider: false,
+        onTap: () => { this.languageOpen = true; } })
     }
+    Column() {}.bindSheet($$this.languageOpen, this.languageSheet(), {
+      preferType: SheetType.BOTTOM, height: 340, showClose: false, dragBar: false,
+      radius: LengthMetrics.vp(Radius.settingsSheet), backgroundColor: Palette.bgElevated(), maskColor: Palette.scrim(),
+      onDisappear: () => { this.languageOpen = false; }
+    })
   }
 
   /** iOS 隐私与数据 + 系统录音: permissions first, then the local data controls. */

@@ -26,10 +26,10 @@ test('settings task pops actual L2/L3 callers rather than guessed route owners',
     ['settings', 'settings-about', 'settings-help', 'settings-account'],
     ['settings', 'settings-help', 'credentials'],
     ['settings', 'settings-models', 'settings-audio'],
-    ['settings', 'settings-typing', 'corrections'],
-    ['settings', 'settings-typing', 'vocab'],
+    ['settings', 'settings-keyboard', 'settings-ime-assist', 'corrections'],
+    ['settings', 'settings-keyboard', 'settings-ime-assist', 'vocab'],
     ['settings', 'settings-privacy', 'history'],
-    ['settings', 'settings-typing', 'translation'],
+    ['settings', 'settings-keyboard', 'settings-ime-assist', 'translation'],
   ]) {
     const { Nav, state } = navigation();
     for (const route of chain.slice(1)) Nav.go(route);

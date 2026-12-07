@@ -56,7 +56,7 @@ test('portrait home is three native swipe pages, three live metrics and four rou
   const prefix = overview.slice(0, overview.indexOf('/** Final mobile home')) + '\nexport { HOME_HEROES, HOME_SHORTCUTS };';
   const { HOME_HEROES, HOME_SHORTCUTS } = compile(prefix);
   assert.equal(HOME_HEROES.length, 3);
-  assert.deepEqual(Array.from(HOME_SHORTCUTS, (item) => item.title), ['语音设置', '键盘设置', '打字设置', '添加键盘']);
+  assert.deepEqual(Array.from(HOME_SHORTCUTS, (item) => item.title), ['语音设置', '键盘设置', '智能辅助与快捷', '添加键盘']);
   const { Nav } = compile(read('components/Nav.ets'));
   for (const entry of [...HOME_HEROES, ...HOME_SHORTCUTS]) assert.equal(Nav.known(entry.route), true);
 });

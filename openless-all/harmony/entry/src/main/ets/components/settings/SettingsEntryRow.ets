@@ -1,3 +1,4 @@
+import { I18n } from '../../common/I18n';
 import { Palette, Type } from '../../common/Theme';
 import { activateOnKey, PressFeedback } from '../Kit';
 import { symbolOf } from '../Icons';
@@ -5,6 +6,7 @@ import { symbolOf } from '../Icons';
 /** Wireframe L1: flat duo icon, readable label, trailing live value and disclosure. */
 @Component
 export struct SettingsEntryRow {
+  @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @State private press: PressFeedback = new PressFeedback();
   @Prop title: string;
   @Prop subtitle: string = '';
@@ -31,17 +33,17 @@ export struct SettingsEntryRow {
         .backgroundColor(this.featured ? Palette.accentSoft() : Color.Transparent)
         .borderRadius(16)
         Column({ space: 3 }) {
-          Text(this.title).fontSize(this.featured ? 20 : 16)
+          Text(I18n.t(this.title, this.uiLanguage)).fontSize(this.featured ? 20 : 16)
             .fontWeight(this.featured ? FontWeight.Medium : FontWeight.Normal)
             .fontColor(Palette.text1()).maxLines(2)
           if (this.subtitle.length > 0) {
-            Text(this.subtitle).fontSize(13).fontColor(Palette.text2()).maxLines(2)
+            Text(I18n.t(this.subtitle, this.uiLanguage)).fontSize(13).fontColor(Palette.text2()).maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
         }
         .alignItems(HorizontalAlign.Start).layoutWeight(1)
         if (this.value.length > 0) {
-          Text(this.value).fontSize(Type.caption).fontColor(Palette.text2())
+          Text(I18n.t(this.value, this.uiLanguage)).fontSize(Type.caption).fontColor(Palette.text2())
             .constraintSize({ maxWidth: 104 }).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         SymbolGlyph(symbolOf('chevron')).fontSize(12).fontColor([Palette.text3()])
@@ -52,7 +54,7 @@ export struct SettingsEntryRow {
       .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, '', 0.985))
       .hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(0.6) }, normal: { .opacity(1) } })
-      .focusable(true).accessibilityText(this.title + ' ' + this.value + ' ' + this.subtitle)
+      .focusable(true).accessibilityText(I18n.t(this.title, this.uiLanguage) + ' ' + I18n.t(this.value, this.uiLanguage) + ' ' + I18n.t(this.subtitle, this.uiLanguage))
       .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onTap()))
       .onClick(() => this.onTap())
       if (this.showDivider) {

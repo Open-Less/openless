@@ -1,3 +1,4 @@
+import { I18n } from '../common/I18n';
 import { KeyCode } from '@kit.InputKit';
 import { promptAction, UIContext } from '@kit.ArkUI';
 import { accentShadow, cardShadow, Layout, Leading, Motion, Palette, Radius, Size, Space, Type } from '../common/Theme';
@@ -175,6 +176,9 @@ export struct Group {
 /** Standard list row: optional icon tile, title/subtitle, trailing value/chevron. */
 @Component
 export struct RowItem {
+  /** User-authored phrases are content, never product copy. */
+  @Prop localize: boolean = true;
+  @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @StorageLink('accentIndex') accentIndex: number = 0;
   @State private press: PressFeedback = new PressFeedback();
   @Prop symbol: string = '';
@@ -206,14 +210,14 @@ export struct RowItem {
         }
 
         Column({ space: Space.xxs }) {
-          Text(this.title)
+          Text(this.localize ? I18n.t(this.title, this.uiLanguage) : this.title)
             .fontSize(Type.body)
             .lineHeight(Leading.body)
             .fontColor(Palette.text1())
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           if (this.subtitle.length > 0) {
-            Text(this.subtitle)
+            Text(this.localize ? I18n.t(this.subtitle, this.uiLanguage) : this.subtitle)
               .fontSize(Type.caption)
               .lineHeight(Leading.caption)
               .fontColor(Palette.text2())
@@ -225,7 +229,7 @@ export struct RowItem {
         .layoutWeight(1)
 
         if (this.value.length > 0) {
-          Text(this.value)
+          Text(this.localize ? I18n.t(this.value, this.uiLanguage) : this.value)
             .fontSize(Type.label)
             .lineHeight(Leading.label)
             .fontColor(this.valueAccent ? Palette.accent() : Palette.text2())
@@ -730,6 +734,7 @@ export struct MetricBlock {
 /** Label + hint + switch. */
 @Component
 export struct SettingSwitch {
+  @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @StorageLink('accentIndex') accentIndex: number = 0;
   @Prop label: string;
   @Prop hint: string = '';
@@ -755,12 +760,12 @@ export struct SettingSwitch {
     Column() {
       Row({ space: Space.md }) {
         Column({ space: Space.xxs }) {
-          Text(this.label)
+          Text(I18n.t(this.label, this.uiLanguage))
             .fontSize(Type.body)
             .lineHeight(Leading.body)
             .fontColor(Palette.text1())
           if (this.hint.length > 0) {
-            Text(this.hint)
+            Text(I18n.t(this.hint, this.uiLanguage))
               .fontSize(Type.caption)
               .lineHeight(Leading.caption)
               .fontColor(Palette.text3())

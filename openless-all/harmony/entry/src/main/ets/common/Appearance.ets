@@ -1,5 +1,6 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
+import { I18n } from './I18n';
 
 export const ACCENT_COLORS: string[] = ['#2B5EED', '#0A84FF', '#0EA5E9', '#5856D6', '#10B981'];
 export const ACCENT_NAMES: string[] = ['OpenLess 蓝', '天空蓝', '青碧', '靛紫', '翡翠'];
@@ -14,6 +15,7 @@ export const ACCENT_NAMES: string[] = ['OpenLess 蓝', '天空蓝', '青碧', '�
  */
 export class Appearance {
   static async load(context: common.UIAbilityContext): Promise<void> {
+    await I18n.load(context);
     const store = await preferences.getPreferences(context, { name: 'appearance' });
     const accent = await store.get('accentIndex', 0) as number;
     AppStorage.setOrCreate<number>('accentIndex', accent >= 0 && accent < 5 ? accent : 0);

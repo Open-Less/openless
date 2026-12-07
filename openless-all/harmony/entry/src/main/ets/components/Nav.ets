@@ -68,8 +68,16 @@ export class Nav {
         summary: '识别引擎、模型资源与采集权限', groups: ['models'] },
       { id: 'settings-keyboard', title: '键盘设置', symbol: 'square_grid_2x2', section: '输入与语音', color: '#FF9500',
         summary: '启用输入法、布局与按键反馈', groups: ['keyboard'] },
-      { id: 'settings-typing', title: '打字设置', symbol: 'edit', section: '输入与语音', color: '#34C759',
-        summary: '翻译输出、词库学习与纠错', groups: ['typing'] },
+      { id: 'settings-ime-schemes', title: '输入方案与词库', symbol: 'edit', section: '', color: '#34C759',
+        summary: '输入方案、模糊音、常用语与联系人', groups: ['keyboard'] },
+      { id: 'settings-ime-layout', title: '外观与布局', symbol: 'square_grid_2x2', section: '', color: '#FF9500',
+        summary: '键盘形态、候选字号与手写外观', groups: ['keyboard'] },
+      { id: 'settings-ime-feedback', title: '按键反馈与手势', symbol: 'settings', section: '', color: '#FF9500',
+        summary: '按键声音、气泡、长按与滑动', groups: ['keyboard'] },
+      { id: 'settings-ime-assist', title: '智能辅助与快捷', symbol: 'sparkles', section: '', color: '#34C759',
+        summary: '推荐、学习、翻译与纠错', groups: ['keyboard', 'typing'] },
+      { id: 'settings-ime-experimental', title: '跨端与实验能力', symbol: 'mic', section: '', color: '#007AFF',
+        summary: '实验输入、安全与远程麦克风', groups: ['keyboard'] },
       { id: 'settings-general', title: '界面语言与外观', symbol: 'style', section: '通用', color: '#5856D6',
         summary: '跟随系统、浅色或深色', groups: ['appearance'] },
       { id: 'settings-desktop', title: '平板与 PC', symbol: 'square_grid_2x2', section: '通用', color: '#5856D6',
@@ -181,6 +189,7 @@ export class Nav {
       if (id === Nav.TRANSLATION && Nav.isSettings(origin)) return origin;
       return Nav.DOCK_MAIN.indexOf(origin) >= 0 ? origin : Nav.ownerOf(id);
     }
+    if (id.startsWith('settings-ime-')) return 'settings-keyboard';
     if (id === 'settings-audio') return 'settings-models';
     return Nav.ownerOf(id);
   }
