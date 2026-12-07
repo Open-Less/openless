@@ -106,7 +106,7 @@ class InputSession {
       const port=new HarmonyImeLivePort(client,String(generation),()=>this.client===client&&this.generation===generation,()=>imeStorage.get<boolean>('editorVerified')===true&&!imeStorage.get<boolean>('password')&&!this.privacyRestricted(),()=>({begin:this.selectionBegin,end:this.selectionEnd,text:this.observedText}));
       try{if(!port.readNow())return;}catch(_){return;}
       this.cloudEpoch++;clearTimeout(this.cloudTimer);this.cloudChoices=[];this.queueEpoch++;
-      const decoder=new HarmonyImeLiveDecoder(context,imeStorage.get<boolean>('chinese')===true);
+      const decoder=new HarmonyImeLiveDecoder(context,imeStorage.get<boolean>('chinese')===true,this.actorProConfig().scheme||'full');
       const controller=new ImeLiveController((op:string,h:string,p:string)=>nativeHost.imeActorLiveCall(op,h,p),port,(raw:string)=>decoder.decode(raw),
         (raw:string,rows:LiveRow[],hint:string)=>{
           if(this.live!==controller||generation!==this.generation)return;
@@ -184,6 +184,7 @@ class InputSession {
     const settings=this.cloudSettings;if(settings)settings.put(key,value).then(()=>settings.flush()).catch(()=>{});
     this.maybeStartLive();
   }
+  actorCandidateLabel(row:LiveRow):string{return /^[0-9]+$/.test(row.id)?(this.liveDecoder?.label(imeStorage.get<string>('preedit')||'',row.text)||row.text):row.text;}
   actorProConfig():LiveProConfig{try{return JSON.parse(imeStorage.get<string>('actorPro')||'{}') as LiveProConfig;}catch(_){return {};}}
   private saveActorPro(config:LiveProConfig):boolean{
     if(this.liveQuarantined||(this.live&&!this.live.canHandoff())){imeStorage.setOrCreate('status','请先确认草稿；结果未知时请检查文本并重新聚焦');return false;}
@@ -191,7 +192,7 @@ class InputSession {
     const settings=this.cloudSettings;if(settings)settings.put('actorPro',value).then(()=>settings.flush()).catch(()=>{imeStorage.setOrCreate('status','设置保存失败，请重试');});
     this.maybeStartLive();return true;
   }
-  cycleActorScheme():void{const config=this.actorProConfig();const values:string[]=['full','flypy','natural','microsoft','sogou'];config.scheme=values[(values.indexOf(config.scheme||'full')+1)%values.length];this.saveActorPro(config);}
+  cycleActorScheme():void{const config=this.actorProConfig();const values:string[]=['full','flypy','natural','microsoft','sogou','wubi86','wubi98'];config.scheme=values[(values.indexOf(config.scheme||'full')+1)%values.length];this.saveActorPro(config);}
   toggleActorFuzzy(bit:number):void{if(bit<0||bit>9)return;const config=this.actorProConfig();config.fuzzy=(config.fuzzy||0)^(1<<bit);this.saveActorPro(config);}
   cycleActorPenalty():void{const config=this.actorProConfig();const values:number[]=[100,800,2000,5000];config.penalty=values[(values.indexOf(config.penalty||800)+1)%values.length];this.saveActorPro(config);}
   toggleActorProFlag(flag:string):void{const config=this.actorProConfig();if(flag==='ai_panel')config.ai_panel=!config.ai_panel;else if(flag==='clipboard_auto')config.clipboard_auto=!config.clipboard_auto;else if(flag==='emoji')config.emoji=!config.emoji;else if(flag==='templates')config.templates=!config.templates;else if(flag==='snippet_prefix')config.snippet_prefix=!config.snippet_prefix;else if(flag==='t9')config.t9=!config.t9;else if(flag==='clipboard')config.clipboard=!config.clipboard;else if(flag==='traditional')config.traditional=!config.traditional;else if(flag==='translation')config.translation=!config.translation;else if(flag==='translation_cloud')config.translation_cloud=!config.translation_cloud;else if(flag==='handwriting')config.handwriting=!config.handwriting;else return;this.saveActorPro(config);}

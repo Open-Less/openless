@@ -59,6 +59,7 @@ std::string snapshot(RimeSessionId id, bool expanded = false, int offset = 0, in
         ",\"preedit\":" + quote(context.composition.preedit ? context.composition.preedit : "") +
         ",\"page\":" + std::to_string(context.menu.page_no) +
         ",\"hasNext\":" + (context.menu.is_last_page ? "false" : "true") + ",\"candidates\":[";
+    std::string comments = "[";
     bool more = !context.menu.is_last_page;
     if (expanded) {
         RimeCandidateListIterator iterator{};
@@ -66,19 +67,21 @@ std::string snapshot(RimeSessionId id, bool expanded = false, int offset = 0, in
         if (api->candidate_list_from_index(id, &iterator, offset)) {
             int count = 0;
             while (count < limit && api->candidate_list_next(&iterator)) {
-                if (count++) out += ',';
+                if (count++) { out += ','; comments += ','; }
                 out += quote(iterator.candidate.text ? iterator.candidate.text : "");
+                comments += quote(iterator.candidate.comment ? iterator.candidate.comment : "");
             }
             more = count == limit && api->candidate_list_next(&iterator);
             api->candidate_list_end(&iterator);
         }
     } else {
         for (int i = 0; i < context.menu.num_candidates; ++i) {
-            if (i) out += ',';
+            if (i) { out += ','; comments += ','; }
             out += quote(context.menu.candidates[i].text ? context.menu.candidates[i].text : "");
+            comments += quote(context.menu.candidates[i].comment ? context.menu.candidates[i].comment : "");
         }
     }
-    out += "],\"candidateOffset\":" + std::to_string(expanded ? offset : context.menu.page_no * context.menu.page_size) +
+    out += "],\"comments\":" + comments + "],\"candidateOffset\":" + std::to_string(expanded ? offset : context.menu.page_no * context.menu.page_size) +
         ",\"candidateHasNext\":" + (more ? "true" : "false") + "}";
     api->free_context(&context);
     return out;
@@ -179,7 +182,13 @@ std::string request(const std::string& op, const std::string& handle, const std:
         if (!levers()->restore_user_dict(arg.c_str())) throw std::runtime_error("Rime user dictionary import failed");
         return "{\"ok\":true}";
     }
-    if (op == "create" || op == "create_exact") {
+    if (op == "create" || op == "create_exact" || op == "create_wubi") {
+        if (op == "create_wubi") {
+            if (arg != "wubi86" && arg != "wubi98") throw std::runtime_error("Invalid Wubi schema");
+            // Lazy deployment keeps legacy startup and its schema list untouched.
+            const auto path = shared_dir + "/openless_" + arg + ".schema.yaml";
+            if (!api->deploy_schema(path.c_str())) throw std::runtime_error("Wubi schema unavailable");
+        }
         if (op == "create_exact" && !exact_ready) {
             // Live-only schema: legacy private/learning schemas may carry user fuzzy patches.
             // Deploy lazily so default/legacy startup and public dictionary selection are unchanged.
@@ -212,7 +221,8 @@ translator:
         }
         auto id = api->create_session();
         if (!id) throw std::runtime_error("Rime session creation failed");
-        const std::string schema = op == "create_exact" ? "openless_pinyin_exact"
+        const std::string schema = op == "create_wubi" ? "openless_" + arg
+                                 : op == "create_exact" ? "openless_pinyin_exact"
                                  : arg == "learning" ? "openless_pinyin_learning"
                                  : arg == "stroke"   ? "stroke"
                                  : arg == "english"  ? "melt_eng"

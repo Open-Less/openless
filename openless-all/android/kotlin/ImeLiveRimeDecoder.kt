@@ -7,15 +7,19 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Private, non-learning Rime session, separate from legacy controller. Coalesces to one
  * pending decode; models run on existing Rime domain, never the UI or Core actor thread. */
-class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true) : ImeLiveDecoder {
+class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true, private val scheme: String = "full") : ImeLiveDecoder {
     private val app = context.applicationContext
     private class Job(val raw: String, val future: CompletableFuture<List<String>>)
     private val pending = AtomicReference<Job?>(null)
     private val running = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private var session = ""
+    private val isWubi = scheme == "wubi86" || scheme == "wubi98"
+    @Volatile private var hints: Map<String, String> = emptyMap()
+    fun label(raw: String, text: String): String = if (isWubi) hints["$raw\u0000$text"]?.let { "$text $it" } ?: text else text
     override fun decode(raw: String): CompletableFuture<List<String>> {
         val result = CompletableFuture<List<String>>()
+        if (isWubi && !Regex("[a-z]{1,4}").matches(raw)) { result.complete(emptyList()); return result }
         if (!pinyin || closed.get() || !Regex("[a-z'][a-z']{0,127}[，。！？；：、,.!?;:]?").matches(raw)) { result.complete(emptyList()); return result }
         pending.getAndSet(Job(raw, result))?.future?.complete(emptyList())
         schedule(); return result
@@ -41,7 +45,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true) :
                     val job = pending.getAndSet(null) ?: break
                     try {
                         OpenLessRime.initialize(app)
-                        if (session.isEmpty()) session = OpenLessRime.request("create_exact", "", "").getString("session")
+                        if (session.isEmpty()) session = OpenLessRime.request(if (isWubi) "create_wubi" else "create_exact", "", if (isWubi) scheme else "").getString("session")
                         val input = job.raw.takeWhile { it in 'a'..'z' || it=='\'' }; val suffix = job.raw.substring(input.length)
                         fun replay(): org.json.JSONObject? {
                             OpenLessRime.request("clear", session)
@@ -51,6 +55,7 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true) :
                         }
                         val state = replay(); val rows = state?.optJSONArray("candidates")
                         val valid = mutableListOf<String>()
+                        val codes = mutableMapOf<String, String>()
                         if (rows != null) for (index in 0 until minOf(rows.length(), 16)) {
                             val fresh = replay() ?: break
                             val label = rows.getString(index)
@@ -58,8 +63,12 @@ class ImeLiveRimeDecoder(context: Context, private val pinyin: Boolean = true) :
                             val chosen = OpenLessRime.request("select_absolute", session, "$index@${fresh.getLong("revision")}")
                             // Preview in PRIVATE Rime session only, never editor writes/learning.
                             // Partial candidates lack a scalar consume contract, so omit them.
-                            if (chosen.optString("commit") == label && chosen.optString("input").isEmpty()) valid.add(label + suffix)
+                            if (chosen.optString("commit") == label && chosen.optString("input").isEmpty()) {
+                                valid.add(label + suffix)
+                                if (isWubi) codes["${job.raw}\u0000$label"] = state?.optJSONArray("comments")?.optString(index).orEmpty().ifEmpty { "〔${job.raw}〕" }
+                            }
                         }
+                        hints = codes
                         job.future.complete(valid)
                     } catch (_: Exception) { if (session.isNotEmpty()) runCatching { OpenLessRime.request("destroy",session) }; session = ""; job.future.complete(emptyList()) }
                 }

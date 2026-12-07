@@ -181,7 +181,11 @@ def main():
             stage_cache = Path(stage_cache_root) / opts.abi
             library = stage_cache / 'libopenless_rime.so'
             data = stage_cache / 'data'
-            if library.is_file() and (data / 'manifest.json').is_file():
+            wubi_files = ('openless_wubi86.schema.yaml', 'openless_wubi98.schema.yaml',
+                          'wubi86.dict.yaml', 'wubi98.dict.yaml', 'wubi-GPL-3.0.txt',
+                          'wubi-LGPL-3.0.txt')
+            if (library.is_file() and (data / 'manifest.json').is_file()
+                    and all((data / name).is_file() for name in wubi_files)):
                 print('Reusing cached Android Rime JNI and data: ' + opts.abi, flush=True)
                 stage_android_rime(opts, root, library, data)
                 return
@@ -271,6 +275,11 @@ def main():
         for filename in ['LICENSE', 'LICENSE.txt', 'COPYING']:
             if (src[name] / filename).exists():
                 shutil.copy2(src[name] / filename, data / (name + '-' + filename))
+    # Vendored, revision-pinned tables; include attribution/licenses in each mobile bundle.
+    for path in (APP / 'mobile-ime/wubi').iterdir():
+        if path.is_file():
+            name = path.name if path.suffix == '.yaml' else 'wubi-' + path.name
+            shutil.copy2(path, data / name)
     shutil.copy2(APP / 'third_party/rime-stroke/stroke.dict.yaml', data / 'stroke.dict.yaml')
     (data / 'stroke.schema.yaml').write_text(
         'schema:\n  schema_id: stroke\n  name: 笔画\n'

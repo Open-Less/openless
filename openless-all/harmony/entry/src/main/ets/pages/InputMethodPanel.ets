@@ -48,7 +48,7 @@ struct InputMethodPanel {
   private savePhrase():void{if(inputSession.saveActorSnippet(this.phrasePrevious,{trigger:this.phraseTrigger,template:this.phraseBody,category:this.phraseCategory,pinned:this.phrasePinned}))this.resetPhrase();}
   @LocalStorageLink('actorPro') actorPro: string = '{}';
   private proConfig():LiveProConfig{try{return JSON.parse(this.actorPro) as LiveProConfig;}catch(_){return {};}}
-  private proScheme():string{const values:string[]=['full','flypy','natural','microsoft','sogou'];const names:string[]=['全拼','小鹤双拼','自然码','微软双拼（ing=;）','搜狗双拼（ing=;）'];return names[Math.max(0,values.indexOf(this.proConfig().scheme||'full'))];}
+  private proScheme():string{const values:string[]=['full','flypy','natural','microsoft','sogou','wubi86','wubi98'];const names:string[]=['全拼','小鹤双拼','自然码','微软双拼（ing=;）','搜狗双拼（ing=;）','五笔86（四码后显式选择）','五笔98（四码后显式选择）'];return names[Math.max(0,values.indexOf(this.proConfig().scheme||'full'))];}
   @LocalStorageLink('actorRows') actorRows: LiveRow[] = [];
   @LocalStorageLink('actorStudio') @Watch('studioChanged') actorStudio:LiveStudio={raw:'',source:'zh',target:'en',preview:'',status:'',ink:[]};
   private inkContext:CanvasRenderingContext2D=new CanvasRenderingContext2D(new RenderingContextSettings(true));
@@ -697,7 +697,7 @@ struct InputMethodPanel {
         Button('退笔 / 退格').onClick(()=>{if(this.inkStrokes.length){this.inkStrokes.pop();this.inkDisplay.pop();this.drawInk();inputSession.actorHandwriting(this.inkStrokes);}else inputSession.backspace();})
         Button('返回键盘').onClick(()=>{this.utility=0;})
       }.height(36).enabled(!this.actorBlocked&&this.editorVerified&&!this.password)
-      Scroll(){Row({space:5}){ForEach(this.actorRows.filter((row:LiveRow)=>/^[0-9]+$/.test(row.id)),(row:LiveRow)=>{Button(row.text).height(36).enabled(!this.actorBlocked).onClick(()=>{inputSession.selectActorCandidate(row);})},(row:LiveRow)=>row.id)}}.scrollable(ScrollDirection.Horizontal).height(40).width('100%')
+      Scroll(){Row({space:5}){ForEach(this.actorRows.filter((row:LiveRow)=>/^[0-9]+$/.test(row.id)),(row:LiveRow)=>{Button(inputSession.actorCandidateLabel(row)).height(36).enabled(!this.actorBlocked).onClick(()=>{inputSession.selectActorCandidate(row);})},(row:LiveRow)=>row.id)}}.scrollable(ScrollDirection.Horizontal).height(40).width('100%')
       Canvas(this.inkContext).backgroundColor('#fafafa').width('100%').layoutWeight(1).accessibilityText('多笔画手写画板')
         .onReady(()=>{this.drawInk();}).onAreaChange((_old:Area,area:Area)=>{this.inkWidth=Math.max(1,parseFloat(area.width.toString()));this.inkHeight=Math.max(1,parseFloat(area.height.toString()));this.drawInk();})
         .onTouch((event:TouchEvent)=>{this.inkTouch(event);})
@@ -876,7 +876,7 @@ struct InputMethodPanel {
           if(this.actorActive && this.preeditCandidates && this.preedit){ this.draftEditor() }
           if(this.actorActive){
             ForEach(this.actorRows,(row:LiveRow,index:number)=>{
-              Button(row.text,{type:ButtonType.Normal}).height(32).fontSize(this.candidateFont()).fontColor(index===0?ACCENT:INK).backgroundColor(Color.Transparent)
+              Button(inputSession.actorCandidateLabel(row),{type:ButtonType.Normal}).height(32).fontSize(this.candidateFont()).fontColor(index===0?ACCENT:INK).backgroundColor(Color.Transparent)
                 .padding({left:12,right:12}).pressMotion().focusable(false).enabled(this.connected&&!this.actorBlocked)
                 .onClick(()=>{inputSession.selectActorCandidate(row);this.expanded=false;this.utility=0;})
                 .gesture(LongPressGesture().onAction(()=>{this.actorCandidateActions(row);}))
@@ -1187,7 +1187,7 @@ struct InputMethodPanel {
       Grid(this.expandedScroller) {
         if(this.actorActive){
           ForEach(this.actorRows,(row:LiveRow,index:number)=>{
-            GridItem(){Button(row.text,{type:ButtonType.Normal}).height(54).width('100%').fontSize(this.candidateFont()).fontColor(index===0?ACCENT:INK).backgroundColor(KEY).keySurface().pressMotion().focusable(false)
+            GridItem(){Button(inputSession.actorCandidateLabel(row),{type:ButtonType.Normal}).height(54).width('100%').fontSize(this.candidateFont()).fontColor(index===0?ACCENT:INK).backgroundColor(KEY).keySurface().pressMotion().focusable(false)
               .enabled(this.connected&&!this.actorBlocked).onClick(()=>{inputSession.selectActorCandidate(row);this.expanded=false;this.utility=0;})
               .gesture(LongPressGesture().onAction(()=>{this.actorCandidateActions(row);}))}
           },(row:LiveRow)=>row.revision+':'+row.id+':'+row.text)
@@ -1466,7 +1466,7 @@ struct InputMethodPanel {
       else if (this.utility === 1) { this.tools() }
       else if (this.utility === 2) { this.emoji() }
       else if (this.expanded && (this.candidates.length > 0 || this.actorRows.length > 0)) { this.expandedCandidates() }
-      else if (this.actorActive && this.chinese && this.proConfig().t9 && this.layer === 0) { this.actorT9() }
+      else if (this.actorActive && this.chinese && this.proConfig().t9 && !(this.proConfig().scheme||'full').startsWith('wubi') && this.layer === 0) { this.actorT9() }
       else if (this.layer === 1) { this.numberPad() }
       else {
         Column({ space: 7 }) {

@@ -20,6 +20,21 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[29], application=Application::class, manifest=Config.NONE)
 class ImePhraseSettingsTest {
+    @Test fun wubiSelectorsPersistOnlyExperimentalSchemeAndKeepDefaultGateOff(){
+        val activity=Robolectric.buildActivity(Activity::class.java).setup().get()
+        val prefs=activity.getSharedPreferences("wubi-selector-test",0)
+        prefs.edit().clear().putString("rime_schema","legacy-private").commit()
+        val content=LinearLayout(activity)
+        ImeProSettings.add(activity,content,prefs)
+        val spinner=views(content).filterIsInstance<android.widget.Spinner>().single()
+        for((position,scheme) in listOf(5 to "wubi86",6 to "wubi98",0 to "full")){
+            spinner.setSelection(position)
+            spinner.onItemSelectedListener!!.onItemSelected(spinner,null,position,position.toLong())
+            assertEquals(scheme,JSONObject(prefs.getString("ime_actor_pro","{}")!!).getString("scheme"))
+            assertFalse(prefs.getBoolean("ime_actor_enabled",false))
+            assertEquals("legacy-private",prefs.getString("rime_schema",null))
+        }
+    }
     private fun views(root:View):List<View> = listOf(root)+(if(root is ViewGroup)(0 until root.childCount).flatMap{views(root.getChildAt(it))}else emptyList())
     @Test fun nativeManagerPreservesMetadataAcrossSearchEditPinAndDelete(){
         val activity=Robolectric.buildActivity(Activity::class.java).setup().get()

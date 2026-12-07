@@ -11,6 +11,7 @@ export interface RimeState {
   input: string;
   preedit: string;
   candidates: string[];
+  comments?: string[];
   commit: string;
   page: number;
   hasNext: boolean;
@@ -86,6 +87,12 @@ export function initializeRime(filesDir: string, resources: resourceManager.Reso
     let data = selected?.data_path || shared;
     if (data !== shared && !data.startsWith(shared + '/public-updates-v1/')) data = shared;
     for (let attempt = 0; attempt < 3; attempt++) {
+      // Older public Ice snapshots predate bundled private Wubi assets. No pinyin edits.
+      if(data!==shared){
+        try{for(const name of files.filter((value:string)=>value.startsWith('wubi')||value.startsWith('openless_wubi'))){
+          if(!fs.accessSync(data+'/'+name)){await fs.copyFile(shared+'/'+name,data+'/'+name+'.wubi-tmp');await fs.rename(data+'/'+name+'.wubi-tmp',data+'/'+name);}
+        }}catch(_){console.warn('[OpenLess Rime] private Wubi resources unavailable');}
+      }
       try { await rimeRequest('initialize', data, filesDir + '/' + profile); break; }
       catch (error) {
         if (data === shared) throw new Error((error as Error).message || 'Rime 字典加载失败');

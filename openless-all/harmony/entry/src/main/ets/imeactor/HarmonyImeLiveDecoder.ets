@@ -12,9 +12,13 @@ export class HarmonyImeLiveDecoder {
   private session: string = '';
   private context: InputMethodExtensionContext;
   private pinyin: boolean;
-  constructor(context: InputMethodExtensionContext, pinyin: boolean = true) {this.context=context;this.pinyin=pinyin;}
+  private hints: Map<string,string> = new Map<string,string>();
+  label(raw:string,text:string):string { const code=this.hints.get(raw+'|'+text);return this.isWubi&&code?text+' '+code:text; }
+  private scheme: string;
+  private isWubi: boolean;
+  constructor(context: InputMethodExtensionContext, pinyin: boolean = true, scheme: string = 'full') {this.context=context;this.pinyin=pinyin;this.scheme=scheme;this.isWubi=scheme==='wubi86'||scheme==='wubi98';}
   decode(raw: string): Promise<string[]> {
-    if(!this.pinyin||this.closed||!/^[a-z'][a-z']{0,127}$/.test(raw))return Promise.resolve([]);
+    if(!this.pinyin||this.closed||!/^[a-z'][a-z']{0,127}$/.test(raw)||(this.isWubi&&!/^[a-z]{1,4}$/.test(raw)))return Promise.resolve([]);
     return new Promise<string[]>((resolve:(rows:string[])=>void)=>{
       this.pending?.resolve([]);this.pending=new DecodeJob(raw,resolve);this.run();
     });
@@ -28,16 +32,17 @@ export class HarmonyImeLiveDecoder {
     try{while(this.pending&&!this.closed){const job=this.pending;this.pending=undefined;
       try{
         await initializeRime(this.context.filesDir,this.context.resourceManager,'rime-user',this.context.cacheDir);
-        if(!this.session)this.session=(await rimeRequest('create_exact','','')).session;
+        if(!this.session)this.session=(await rimeRequest(this.isWubi?'create_wubi':'create_exact','',this.isWubi?this.scheme:'')).session;
         const initial=await this.replay(job.raw);
         const valid:string[]=[];
+        const codes:Map<string,string>=new Map<string,string>();
         if(initial)for(let i=0;i<Math.min(initial.candidates.length,16);i++){
           const fresh=await this.replay(job.raw);if(!fresh)break;
           const label=initial.candidates[i];if(fresh.candidates[i]!==label)continue;
           const chosen=await rimeRequest('select_absolute',this.session,String(i)+'@'+String(fresh.revision));
-          if(chosen.commit===label&&!chosen.input)valid.push(label);
+          if(chosen.commit===label&&!chosen.input){valid.push(label);if(this.isWubi)codes.set(job.raw+'|'+label,initial.comments?.[i]||'〔'+job.raw+'〕');}
         }
-        job.resolve(valid);
+        this.hints=codes;job.resolve(valid);
       }catch(_){const session=this.session;this.session='';if(session)await rimeRequest('destroy',session).catch(()=>{});job.resolve([]);}
     }}finally{this.running=false;if(this.closed&&this.session){const session=this.session;this.session='';rimeRequest('destroy',session).catch(()=>{});}if(this.pending&&!this.closed)this.run();}
   }

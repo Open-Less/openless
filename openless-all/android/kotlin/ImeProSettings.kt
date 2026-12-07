@@ -13,9 +13,9 @@ internal object ImeProSettings {
         fun save(){prefs.edit().putString("ime_actor_pro",config.toString()).apply()}
         fun label(value:String){content.addView(TextView(context).apply{text=value;textSize=14f})}
         label("中文专业功能（重新聚焦生效；仅实验路径，不修改旧 Rime 设置）")
-        val schemes=listOf("full","flypy","natural","microsoft","sogou")
+        val schemes=listOf("full","flypy","natural","microsoft","sogou","wubi86","wubi98")
         content.addView(Spinner(context).apply {
-            adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,listOf("全拼","小鹤双拼","自然码双拼","微软双拼（ing=;）","搜狗双拼（ing=;）"))
+            adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,listOf("全拼","小鹤双拼","自然码双拼","微软双拼（ing=;）","搜狗双拼（ing=;）","五笔86（四码后显式选择）","五笔98（四码后显式选择）"))
             setSelection(schemes.indexOf(config.optString("scheme","full")).coerceAtLeast(0))
             onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
                 override fun onNothingSelected(parent:AdapterView<*>?){}

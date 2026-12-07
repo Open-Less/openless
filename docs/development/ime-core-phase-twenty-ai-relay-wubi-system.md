@@ -6,7 +6,7 @@
 > **第二十批仍未收官。** A 批（`62308bb2`）交付常用语子项；B 批在此基础上新增
 > 原生 AI 面板和统一历史主动推荐，详见本文末尾。B 批的 LAN 远程采音 **未交付**：
 > 手动 IP + 配对码首次信任的服务端认证缺口不能用跳过 TLS 校验来冒充解决。
-> 五笔与系统 API 亦未交付。
+> C 批进度提交已实现五笔 86/98，详见本文末尾；系统 API 与 LAN 仍未交付，**不能标记收官**。
 
 ## 交付范围与欠项
 
@@ -14,7 +14,7 @@
 | --- | --- |
 | Ask / 轻润色 / 扩写 / 要点整理统一 AI 面板 | **B 批实现**；独立生成授权、结果预览与显式事务写入，见下文 |
 | LAN 手机麦克风：扫码/PIN、设备管理、授权撤销、音频发送 | **未交付**；手动首次认证与范围约束待确认，网页版证书/协议未改动，见 B 批安全说明 |
-| 五笔 86/98 schema、合法资源、切换、编码提示、四码事务 ack | **未实现**；未添加词典或方案入口 |
+| 五笔 86/98 schema、合法资源、切换、编码提示、四码事务 ack | **C 批实现**；双端实验入口、真实 Rime + Core C ABI 与真实 JNI 验证，未作实体设备验收 |
 | 持久剪贴板与 actor 会话剪贴板统一主动推荐 | **B 批实现**；显式默认关闭；统一策略、不复制成第二份持久库，不自动读取系统剪贴板 |
 | 常用语分类、搜索、置顶、正文前缀召回 | **已实现**；验证范围见下表，不代替真机验收 |
 | 系统短信验证码通道 | **未实现**；未新增短信权限、监听器或假验证码来源 |
@@ -255,3 +255,87 @@ C ABI 检查。完整 Core 随后全部重跑通过。`lib.rs` 新增模块声�
 未交付，第二十批-B 的三项请求未全部完成。** 需要用户确认是否允许仅为原生连接扩展电脑端
 兼容认证握手，或是否接受手动首次核对指纹；不能把现有桌面服务端或 host fixture 结果替代
 移动端扫码、证书 Pinning、采音、断线/解绑撤权的端到端验收。
+
+## C 批进度：五笔 86/98（尚非收官）
+
+基线 `fb761432`，沿用 `feat/ime-tx-foundation` / PR #1544，仅向 `fork` 推送。
+**本次只交付五笔部分，不把系统短信、联系人或 LAN 记为完成。** 用户已经明确允许为
+原生连接扩展电脑端兼容认证握手，因此 B 批末尾的“等待确认范围”已不再是当前阻塞理由；
+这些能力仍需要实际实现和验证，不能以已获授权替代交付。
+
+### 五笔实现与边界
+
+- 资源位于 `openless-all/app/mobile-ime/wubi/`。86 版来自 `rime/rime-wubi`
+  `152a0d3f3efe40cae216d1e3b338242446848d07`（LGPL-3.0）；98 版来自
+  `lotem/rime-wubi98` `0bc5b2b296f536d38ffe38381d37e5011da55e59`，词典头明确
+  GPLv3，保留来源声明。两份词典原样收录，随移动资源打包 AUTHORS、许可证和来源 README。
+- 新增私有 `openless_wubi86` / `openless_wubi98` schema，复用 Rime `select_schema` 与
+  `table_translator`。仅在实验 decoder 创建五笔会话时懒部署，不添加至旧路径默认方案列表。
+  Android 与鸿蒙原生设置均可选择，全拼默认值及 actor 灰度默认关闭保持不变。
+- Core 接受 `scheme=wubi86|wubi98`。1–4 个小写字母作为不透明表码，不转换为拼音，
+  不做模糊音、首字母展开或 T9 展开；同时保存的 T9 偏好不会把五笔键盘切成数字九键。
+  其他输入保留 raw-first，不伪造汉字候选，不自动吞掉第五码。
+- Rime 候选附带平行的 `comments` 展示字段；两端按当前原码/候选正文匹配编码提示。
+  提示只进入 UI label，不拼入 Core 候选正文、grant 或宿主文本。完整匹配没有补码提示时
+  显示当前原码。两端按现有协调器选择原始候选 ID，而不是用展示字符串上屏。
+- 禁止用户词典、造词、历史编码和句子拼装；四码只预览，不自动上屏。只有显式候选选择
+  或原有空格确认才走 `prepare → take/claim → native execute → ack`。重复 claim、旧 revision、
+  Unknown 不重试和 Commit Undo 沿用原事务路径。Rime 预览自身与宿主写入是两层独立协议。
+- `build-mobile-rime.py` 将资源及许可证加入 Android/鸿蒙 manifest，旧的 Android Rime
+  stage cache 缺少五笔资源时不再复用。已选用旧公共 Ice snapshot 时，两端仅补入本包
+  私有五笔资源，不改公共拼音词典；补入失败不阻断原有拼音初始化，五笔 decoder 安全返回空结果。
+
+### 仍未交付的系统 API / LAN
+
+- 没有新增 `SmsRetriever` / User Consent 注册或短信权限，也没有将剪贴板正则识别冒充系统
+  短信通道。Android 系统 consent 生命周期与 owner 绑定、鸿蒙对应能力/权限及安全降级仍待实现。
+- 没有新增 `ContactsContract` / `@ohos.contact` 读取、授权 UI 或独立联系人来源组。没有
+  读取联系人，更没有把联系人上传到云 ASR 热词。显式授权、最小姓名 projection、独立持久化、
+  整组删除及撤权后的异步结果隔离仍待实现。
+- 没有改动网页版自签证书，也没有添加“全信任证书后发送 PIN”的降级。原生扫码指纹 Pinning、
+  手动配对码双向认证握手、TLS 身份绑定、在线猜测限流、双端原生采音发送及解绑撤销均未交付。
+  不能把服务端既有 LAN 单测或原有手机录音路径称为远程麦克风闭环。
+
+### C 批验证
+
+日志目录 `/data-win/openless-cache/agent/scratch/ime20c-validation/`。
+没有覆写外层的 `CARGO_TARGET_DIR`；仍使用 SSD 临时 target 与既有 sccache。
+没有修改 iOS、`PanelLayout.ets` / `KeyHoldGesture.ets` / `SymbolGesture.ets`，没有新增
+`AttributeModifier` 动画调用。所有结论仅覆盖本次五笔实现，不为尚未实现的系统 API / LAN 背书。
+
+| 检查 | 结果 / 日志 |
+| --- | --- |
+| Core 全量 | **2335 通过、0 失败、12 忽略，31 套**；`core-final.log`，新增五笔不透明查询/T9 隔离/零预览写入/显式事务 grant 测试 |
+| Android Rust / cdylib | **142 通过、0 失败**；`android-rust-final.log` / `android-build-final.log` |
+| 鸿蒙 Rust / cdylib | **9 通过、0 失败**；`harmony-final.log` / `harmony-build-final.log` |
+| 真实 Rime + Core C ABI | **通过**；`wubi-core-final.log`，两套 schema 各回放一级简码、四码、词组、补码提示和 86/98 差异字；旧 revision 拒绝、Rime pending/ack、真实 Core take/claim 一次性及 Applied ack |
+| 真实 JNI + Kotlin 协调器 | **49/49 连续两轮通过**；`live-final.log` / `live-verified.log`，新增两种五笔方案的零预览写入、显式提交/ack、Undo、Unknown 不重试；decoder/编辑器为明确 fixture，非真机 |
+| 真实 C ABI + TS 协调器 | **完整矩阵连续两轮通过**；`live-final.log` / `live-verified.log`，新增两种五笔方案的不透明查询、零预览写入、显式提交/ack 与 Undo；既有 AI/语音/事务故障矩阵仍执行 |
+| Android Gradle / Robolectric | **524 项：475 通过、49 JNI 专用 skip、0 失败**；`gradle-complete.log` / `gradle-verified.log`，新增 86/98 原生 Spinner 切换/持久化及旧路径灰度隔离检查；49 项由真实 JNI 单独补齐，不把 skip 计为通过 |
+| 鸿蒙 API 23 SDK | **通过**；`arkts-final.log`，compatible SDK `6.1.0(23)`、compile SDK `26.0.1`；保留既有 deprecated/syscap 告警 |
+| 移动 Rime 原生编译 | **通过**；`android-rime.log`（NDK x86_64 JNI shared library）、`harmony-rime.log`（OHOS arm64 engine static library，不冒充设备运行） |
+| 正式资源生成 | **通过**；`android-data.log` / `harmony-data.log`，两端 manifest 包含原样词典、私有 schema、许可证；逐字节比对通过 |
+| actor/backend/N-API 既有合同 | **通过**；`adapters.log`，含 Kotlin 13 项、20 项共享故障矩阵及 C++ N-API 合同 |
+| rustfmt / diff | **通过**；3 个修改 Rust 文件的 `rustfmt --edition 2021 --config skip_children=true --check`，及 `git diff --check` |
+
+真实五笔复现：先用本分支 `rime_engine.cpp` 构建 host shared library，使用包含本包五笔资源的
+Rime 数据目录，并将 `IME_HARMONY_LIVE_LIBRARY` 指向本分支构建的固定 Core C ABI 动态库；
+设置 `IME_PRO_RIME_LIBRARY`、`IME_PRO_RIME_DATA`、`IME_PRO_RIME_USER`（必须是新的可丢弃目录），
+运行 `python3 scripts/test-ime-wubi-real-rime.py`。通用 Rust、JNI、C ABI、Gradle 与 SDK
+复现命令沿用前文。本次固定动态库散列在 `native-libraries.sha256`，资源散列在
+`wubi-resources.sha256`，5 个 Android 生产源码与 4 个修改 ArkTS 源码逐字节比对分别见
+`android-source-integrity.log` / `harmony-source-integrity.log`。
+
+保留首次测试失败，不改生产代码绕过：`wubi.log` 的测试错误地假设 `gggg` 是“一”（实际为“王”）；
+`wubi-final.log` 错误地把初始化既有拼音 profile 创建的 `pinyin_simp.userdb` 当成五笔学习数据库；
+修正为核验不创建 `wubi*.userdb`。`wubi-core.log` 首次把全部 64 项 Rime 候选直接传给 Core，
+超过既有 16 项每 query 上限；改为与生产 decoder 相同的前 16 项。`wubi-core-final.log` 全部通过。
+`gradle.log` 首次 JAVA_HOME 指到缓存解包外层目录，改用已安装 JDK 21 后完整重跑。
+`live-confirm.log` 的新五笔 Undo 测试误把队列中旧的同原码预览当成恢复完成，曾在编辑器仍为“你”
+时断言为空；改为清理旧测试帧，并同时等待原码恢复、第二次编辑器写入与实际文本清空，不改生产
+协调器或延长 timeout。同轮另有四个既有 render/studio timeout，保留日志；`live-final.log` /
+`live-verified.log` 相同固定动态库完整重跑连续两轮均为 49/49 且 C ABI 全矩阵通过，不据此宣称
+已定位修复全部偶发 timeout。正式生成资源也再次通过 `wubi-generated.log` 的真实 Rime + Core 回放。
+
+**没有 Android/鸿蒙实体设备五笔体验通过结论；更没有短信、联系人或 LAN 的实现/验收通过结论。
+第二十批-C 尚未收官，不应据此合并为“全部能力完成”。**

@@ -128,6 +128,7 @@ impl Controller {
             }
         }
         let syllables = if self.pro.config.t9
+            && !self.pro.config.scheme.is_wubi()
             && input.len() <= 32
             && !english
             && input.bytes().all(|b| (b'2'..=b'9').contains(&b))

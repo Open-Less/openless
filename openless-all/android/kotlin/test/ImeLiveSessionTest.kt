@@ -13,6 +13,27 @@ import java.util.concurrent.TimeUnit
  * Uses the REAL Rust registry/controller/mailbox, not a fake JSON server. Editor is deterministic.
  */
 class ImeLiveSessionTest {
+    @Test fun twentyWubiBothSchemesPreviewCommitAckUndoAndUnknown() {
+        for (scheme in listOf("wubi86", "wubi98")) {
+            val h=Harness(pro="{\"scheme\":\"$scheme\",\"fuzzy\":1023,\"t9\":true}")
+            try {
+                assertFalse(h.model.t9Enabled)
+                h.model.input("wqiy")
+                val rows=h.await{it.first=="wqiy"&&it.second.any{row->row.text=="你"}}
+                assertEquals(0,h.editor.writes)
+                assertTrue(h.decoded.contains("wqiy"));assertFalse(h.decoded.contains("ni"))
+                h.model.choose(rows.second.first{it.text=="你"});h.await{h.editor.writes==1}
+                assertEquals("你",h.editor.text)
+                h.views.clear();h.model.backspace();h.await{it.first=="wqiy"&&h.editor.writes==2&&h.editor.text.isEmpty()};assertEquals("",h.editor.text)
+            } finally { h.model.close() }
+            val unknown=Harness(FakeEditor().apply{this.unknown=true},pro="{\"scheme\":\"$scheme\"}")
+            try {
+                unknown.model.input("wqiy");val row=unknown.await{it.second.any{r->r.text=="你"}}.second.first{it.text=="你"}
+                unknown.model.choose(row);unknown.await{unknown.model.blocked};unknown.model.choose(row);unknown.model.space()
+                assertEquals(1,unknown.editor.writes)
+            } finally { unknown.model.close() }
+        }
+    }
     @Test fun eighteenFormulaTypingInterceptsDecimalAndParenthesesBeforePunctuation() {
         for(pro in listOf("{}","{\"translation\":true,\"translation_cloud\":true}")) {
             val providerEntered=java.util.concurrent.CountDownLatch(1)
@@ -272,7 +293,7 @@ class ImeLiveSessionTest {
         },editor,object:ImeLiveDecoder{
             // Deterministic native predictor fixture, NOT a production dictionary.
             override fun predict(before:String)=CompletableFuture.completedFuture(when(before){"你好"->listOf("世界");"hello "->listOf("world");else->emptyList()})
-            override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);return CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="hanyu")listOf("汉语")else if(raw=="ning")listOf("宁")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
+            override fun decode(raw:String):CompletableFuture<List<String>> {decoded.add(raw);return CompletableFuture.completedFuture(if(!english&&raw in listOf("nihao","ni'hao"))listOf("你好")else if(raw=="zong")listOf("总")else if(raw=="zhong")listOf("中")else if(raw=="hanyu")listOf("汉语")else if(raw=="ning")listOf("宁")else if(raw=="wqiy")listOf("你")else if(!english&&raw=="hello")listOf("喝咯")else if(raw=="page")(1..12).map{"候选$it"}else emptyList())}
         },{raw,rows,_->views.offer(Pair(raw,rows))},{},learning=true,calibration=calibration,english=english,proConfig=pro,studio={studioViews.offer(it)},cloudTranslate=cloud,cloudAi=ai,clipboardHistory=history)
         init {model.start("{\"dataset\":\"100\",\"replica\":\"auto\"}");await {it.first==""}}
         fun await(predicate:(Pair<String,List<ImeLiveRow>>)->Boolean):Pair<String,List<ImeLiveRow>>{

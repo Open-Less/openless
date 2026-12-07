@@ -11,6 +11,13 @@ pub enum Scheme {
     Natural,
     Microsoft,
     Sogou,
+    Wubi86,
+    Wubi98,
+}
+impl Scheme {
+    pub fn is_wubi(self) -> bool {
+        matches!(self, Self::Wubi86 | Self::Wubi98)
+    }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -260,7 +267,7 @@ fn final_key(scheme: Scheme, final_: &str) -> Option<char> {
 }
 /// Primary standard encoding; useful for roundtrip/golden tables, not editor offsets.
 pub fn encode(scheme: Scheme, s: &str) -> Option<String> {
-    if scheme == Scheme::Full || !syllables().contains(&s) {
+    if scheme == Scheme::Full || scheme.is_wubi() || !syllables().contains(&s) {
         return None;
     }
     encode_syllable(scheme, s)
@@ -406,6 +413,19 @@ pub(crate) fn plan_prefix(
     }
     if english || input.chars().count() > 128 {
         return Ok(vec![]);
+    }
+    // Table codes are opaque, never pinyin/fuzzy/T9 queries. Rime owns decoding.
+    if c.scheme.is_wubi() {
+        return Ok(
+            if (1..=4).contains(&input.len()) && input.bytes().all(|b| b.is_ascii_lowercase()) {
+                vec![Query {
+                    text: input.into(),
+                    cost: 0,
+                }]
+            } else {
+                vec![]
+            },
+        );
     }
     let all = syllables();
     let exact = if c.t9 && input.bytes().all(|b| (b'2'..=b'9').contains(&b)) {

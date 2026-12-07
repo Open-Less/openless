@@ -78,6 +78,29 @@ fn rejected(r: &Value) -> bool {
         .iter()
         .any(|e| e["event"] == "rejected")
 }
+#[test]
+fn wubi_table_codes_are_opaque_and_require_explicit_transaction() {
+    for scheme in ["wubi86", "wubi98"] {
+        let mut f = Fixture::new(json!({"scheme":scheme,"fuzzy":1023,"t9":true}));
+        let plan = f.plan("wqiy");
+        assert_eq!(plan["queries"], json!(["wqiy"]));
+        assert_eq!(plan["syllables"], json!([]));
+        let result = f.publish(&plan, json!([["你"]]));
+        let snapshot = &event(&result, "state")["snapshot"];
+        let row = &snapshot["candidates"][0];
+        assert_eq!(row["text"], "你");
+        assert!(f.grant().is_null(), "four keys may only preview");
+        assert!(!rejected(&f.send(json!({"command":"lock_and_commit","revision":snapshot["revision"],"candidate":row["id"],"learning":null}))));
+        let grant = f.grant();
+        assert_eq!(grant["text"], "你");
+        assert_eq!(grant["consume_end"], 4);
+        for raw in ["wqiyy", "1234", "ni'", ";", "你"] {
+            let mut invalid = Fixture::new(json!({"scheme":scheme}));
+            assert_eq!(invalid.plan(raw)["queries"], json!([]));
+            assert!(invalid.grant().is_null());
+        }
+    }
+}
 fn translation_plan(f: &mut Fixture, raw: &str) -> Value {
     let state = f.refresh(raw, 0, 1);
     let scope = event(&state, "state")["scope"].clone();

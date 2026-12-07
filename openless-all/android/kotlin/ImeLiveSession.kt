@@ -85,7 +85,7 @@ class ImeLiveSession(
     private var t9Source = ""
     private val initialPro = runCatching { JSONObject(proConfig) }.getOrElse { JSONObject() }
     private var traditional = initialPro.optBoolean("traditional",false)
-    val t9Enabled: Boolean get() = !english && initialPro.optBoolean("t9",false)
+    val t9Enabled: Boolean get() = !english && !initialPro.optString("scheme").startsWith("wubi") && initialPro.optBoolean("t9",false)
     val clipboardEnabled: Boolean get() = initialPro.optBoolean("clipboard",false)
     val aiEnabled:Boolean get()=initialPro.optBoolean("ai_panel",false)
     private val aiGeneration=AtomicLong(0)

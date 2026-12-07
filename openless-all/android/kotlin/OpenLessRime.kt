@@ -69,6 +69,18 @@ internal object OpenLessRime {
                     if (selected == shared.absolutePath) {
                         seedPrebuiltArtifacts(context, profileDir, bundledAssetsVersion, maxSourceMtime)
                     }
+                    // Public Ice snapshots from older app versions lack the private table assets.
+                    // Copy only bundled Wubi resources; never alter the public pinyin tables.
+                    runCatching {
+                        if (selected != shared.absolutePath) for (name in files.filter { it.startsWith("wubi") || it.startsWith("openless_wubi") }) {
+                            val target = File(selected, name)
+                            if (!target.exists()) {
+                                val temporary = File(selected, "$name.wubi-tmp")
+                                File(shared, name).copyTo(temporary, overwrite = true)
+                                check(temporary.renameTo(target))
+                            }
+                        }
+                    }.onFailure { android.util.Log.w("OpenLessRime", "Private Wubi resources unavailable") }
                     try { request("initialize", selected, profile); ready = true }
                     catch (error: Exception) {
                         if (selected == shared.absolutePath) throw error

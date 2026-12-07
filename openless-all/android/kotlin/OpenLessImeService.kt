@@ -149,7 +149,8 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
             normalField = { currentInputEditorInfo != null && ((currentInputEditorInfo?.inputType ?: 0) and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT && ImeLearningPolicy.allowsLearning(currentInputEditorInfo?.inputType ?: 0,currentInputEditorInfo?.imeOptions ?: 0) })
         if (runCatching { port.readNow() }.getOrNull() == null) return // unsupported editor: legacy is still sole owner
         rimePinyinController.clear(); englishComposingWord.clear(); invalidateEnglishCandidates()
-        val decoder = ImeLiveRimeDecoder(this, latinInputMode == LatinInputMode.PINYIN)
+        val scheme = runCatching { org.json.JSONObject(prefs.getString("ime_actor_pro", "{}") ?: "{}").optString("scheme", "full") }.getOrDefault("full")
+        val decoder = ImeLiveRimeDecoder(this, latinInputMode == LatinInputMode.PINYIN, scheme)
         lateinit var model: ImeLiveSession
         model = ImeLiveSession(OpenLessNative::nativeImeActorLiveCall, port, decoder,
             render = { draft, rows, hint -> android.os.Handler(Looper.getMainLooper()).post {
@@ -160,7 +161,7 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
                 liveSuggestion=rows.firstOrNull { it.id.startsWith("suggestion:") }
                 typingPanel?.setExperimentalHistory(rows.filter{it.id.startsWith("clip")}.map{row->ImeTypingPanel.Candidate(row.text,{model.clipboardAction(row)})})
                 typingPanel?.setExperimentalT9(model.t9Enabled,rows.filter{it.id.startsWith("t9:")}.map{row->ImeTypingPanel.Candidate(row.text,{model.selectT9(row)})})
-                typingPanel?.submitCandidates(rows.filterNot { it.id.startsWith("suggestion:") || it.id.startsWith("t9:") || it.id.startsWith("clip") }.map { row -> ImeTypingPanel.Candidate(row.text, {
+                typingPanel?.submitCandidates(rows.filterNot { it.id.startsWith("suggestion:") || it.id.startsWith("t9:") || it.id.startsWith("clip") }.map { row -> ImeTypingPanel.Candidate(decoder.label(draft, row.text), {
                     when { row.id=="clear_recall" -> model.clearField(true); row.id=="delete_recall" -> model.deleteGesture(0,true,true); row.id.startsWith("clip") -> model.clipboardAction(row); row.id.startsWith("t9:") -> model.selectT9(row); row.id.startsWith("suggestion:") -> model.chooseSuggestion(row); row.id.startsWith("page:") -> model.showPage(row.id.substringAfter(":").toInt()); row.id=="glide" -> model.chooseGlide(row); row.id=="prediction" -> model.choosePrediction(row); else -> model.choose(row) }
                 }, if(row.id.toLongOrNull()?.let{it>0}==true) ({ showLiveCandidateActions(model,row) }) else null) } + if(draft.isEmpty()&&rows.any{!it.id.startsWith("suggestion:")})listOf(ImeTypingPanel.Candidate("剪贴板建议",{requestLiveSuggestions(model)}))else emptyList(), draft.takeIf { it.isNotEmpty() }, hint)
                 typingPanel?.submitExperimentActions(model, draft.isEmpty(), {requestLiveHistory(model)})
