@@ -21,8 +21,10 @@ pub async fn serve(
             _ => Some(Err(())),
         }
     });
+    // Desktop hosts use axum 0.7 (Vec), while Linux uses 0.8 (Bytes).
+    #[allow(clippy::useless_conversion)]
     let sink = sink
-        .with(|bytes: Vec<u8>| async { Ok::<_, axum::Error>(Message::Binary(bytes)) })
+        .with(|bytes: Vec<u8>| async { Ok::<_, axum::Error>(Message::Binary(bytes.into())) })
         .sink_map_err(|_| ());
     futures_util::pin_mut!(stream, sink);
     // Dropping the protocol future must still cancel its Core connection. Use a
