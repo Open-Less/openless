@@ -62,6 +62,9 @@ impl openless_core::ShortcutPlatformRules for HostShortcutRules {
     fn cmd_maps_to_ctrl(&self) -> bool {
         matches!(self, Self::Windows)
     }
+    fn supports_less_computer_hotkeys(&self) -> bool {
+        !matches!(self, Self::Macos)
+    }
     fn supports_trigger(&self, trigger: &str) -> bool {
         matches!(self, Self::Macos) && trigger == "MacDictationKey"
     }

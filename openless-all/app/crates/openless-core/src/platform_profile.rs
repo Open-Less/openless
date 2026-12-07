@@ -16,6 +16,9 @@ pub trait ShortcutPlatformRules: Send + Sync + std::fmt::Debug {
     fn cmd_display_label(&self) -> &'static str;
     fn alt_display_label(&self) -> &'static str;
     fn app_shortcut_modifiers(&self) -> Vec<String>;
+    fn supports_less_computer_hotkeys(&self) -> bool {
+        true
+    }
 }
 
 /// Context-free wire defaults, not a native platform implementation.

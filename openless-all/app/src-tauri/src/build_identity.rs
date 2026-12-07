@@ -52,6 +52,30 @@ pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn retired_less_computer_binding_does_not_block_left_control_dictation() {
+        let profile = super::platform_profile();
+        let left_control = openless_core::binding_from_legacy_trigger(
+            crate::types::HotkeyTrigger::LeftControl,
+        );
+        let prefs = openless_core::UserPreferences {
+            dictation_hotkey: left_control.clone(),
+            coding_agent_enabled: true,
+            testing_features_enabled: true,
+            coding_agent_voice_hotkey: Some(left_control),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            openless_core::reject_hotkey_collisions_with_rules(
+                &prefs,
+                profile.shortcut_rules.as_ref(),
+            ),
+            Ok(())
+        );
+    }
+
     #[test]
     fn ask_anything_is_temporarily_disabled_in_every_channel() {
         for (prerelease, build) in [

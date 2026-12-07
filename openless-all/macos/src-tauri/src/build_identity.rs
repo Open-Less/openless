@@ -44,6 +44,19 @@ pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn shipped_profile_can_use_left_control_without_clearing_retired_bindings() {
+        let profile = super::platform_profile();
+        let mut prefs = openless_core::UserPreferences::default_for_profile(&profile);
+        let left = openless_core::binding_from_legacy_trigger(openless_core::shared_types::HotkeyTrigger::LeftControl);
+        prefs.dictation_hotkey = left.clone();
+        assert_eq!(prefs.coding_agent_voice_hotkey.as_ref(), Some(&left));
+        assert_eq!(openless_core::reject_hotkey_collisions(&prefs, &profile), Ok(()));
+        let previous = prefs.clone();
+        assert_eq!(openless_core::reconcile_hotkey_collisions(&mut prefs, &previous, &profile), 0);
+        assert_eq!(prefs.coding_agent_voice_hotkey.as_ref(), Some(&left));
+    }
+
+    #[test]
     fn ask_anything_is_temporarily_disabled_in_every_channel() {
         for (prerelease, build) in [
             ("dev.noask.1", ""),
