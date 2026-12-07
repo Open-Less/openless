@@ -169,6 +169,7 @@ export interface UserPreferences {
   historyRetentionDays?: number;
   launchAtLogin?: boolean;
   cloudSyncEnabled?: boolean;
+  marketplaceDevLogin?: string;
   autoUpdateEnabled?: boolean;
   updateChannel?: string;
   vocabularyLearning?: VocabularyLearning;

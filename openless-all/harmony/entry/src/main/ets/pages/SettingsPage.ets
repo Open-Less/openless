@@ -1,4 +1,5 @@
 import { LengthMetrics } from '@kit.ArkUI';
+import { EncryptedSync, EncryptedStatus, SyncPreview, SyncConflict, SyncChoice, SYNC_CONSENT } from '../data/EncryptedSync';
 import { LoginSession, LoginSnapshot } from '../data/LoginSession';
 import { SettingsActionSheet, SettingsSheetHeader } from '../components/settings/SettingsOverlays';
 import { SettingsChoiceRow, SettingsNavRow } from '../components/settings/SettingsControls';
@@ -11,7 +12,8 @@ import {
   SettingsMeterRow
 } from '../components/settings/SettingsRows';
 import { common } from '@kit.AbilityKit';
-import { Appearance } from '../common/Appearance';
+import { Appearance, ACCENT_COLORS, ACCENT_NAMES } from '../common/Appearance';
+import { AppearanceSegment } from '../components/settings/AppearanceSegment';
 import { Labels } from '../common/Labels';
 import { PcShortcuts, ShortcutPreferences } from '../common/PcShortcuts';
 import { Layout, Leading, Palette, Radius, Space, Type } from '../common/Theme';
@@ -136,8 +138,23 @@ export struct SettingsPage {
   @State private settingsRevision: number = -1;
   @State private dictation: DictationRouting = { pipelineMode: '', speech: '读取中…' };
   @State private themeMode: string = 'system';
+  @StorageLink('accentIndex') accentIndex: number = 0;
+  @State private appearanceSaving: boolean = false;
+  @StorageLink('canvasStyle') canvasStyle: string = 'sky';
   @State private microphones: string[] = [];
   @State private network: string = '检测中…';
+  @State private encrypted: EncryptedStatus | null = null;
+  @State @Watch('onSettingsOverlay') private serverOpen: boolean = false;
+  @State @Watch('onSettingsOverlay') private passwordOpen: boolean = false;
+  @State private serverDraft: string = '';
+  @State private serverToken: string = '';
+  @State private syncPassword: string = '';
+  @State private syncConfirmation: string = '';
+  @State private syncCurrentPassword: string = '';
+  @State private passwordStep: string = 'create';
+  @State private syncPreview: SyncPreview | null = null;
+  @State private conflictSide: number = 0;
+  @State private sheetError: string = '';
   @State private syncStatus: string = '未登录';
   @State private syncAccount: string = '';
   @State private syncLoggedIn: boolean = false;
@@ -196,8 +213,10 @@ export struct SettingsPage {
     this.loginRemainingSecs = this.loginSnapshot.remaining;
     this.loginState = this.loginSnapshot.message;
     if (this.loginSnapshot.login.length > 0) {
+      const newlySignedIn = !this.syncLoggedIn || this.syncAccount !== this.loginSnapshot.login;
       this.syncLoggedIn = true;
       this.syncAccount = this.loginSnapshot.login;
+      if (newlySignedIn && this.viewActive) this.loadSyncStatus();
     }
   }
 
@@ -211,6 +230,8 @@ export struct SettingsPage {
   aboutToDisappear(): void {
     this.viewActive = false;
     this.overlayFlag = false;
+    this.clearSyncSecrets();
+    this.serverToken = '';
     this.micGeneration++;
     // Page teardown is not an explicit OAuth cancellation.
     this.stopMicTest();
@@ -236,7 +257,7 @@ export struct SettingsPage {
   }
 
   private onSettingsOverlay(): void {
-    this.overlayFlag = this.micOpen || this.captureOpen || this.clearOpen || this.syncDeleteOpen || this.logoutOpen || this.restoreOpen;
+    this.overlayFlag = this.micOpen || this.captureOpen || this.clearOpen || this.syncDeleteOpen || this.logoutOpen || this.restoreOpen || this.serverOpen || this.passwordOpen;
   }
 
   private onOverlayBack(): void {
@@ -247,6 +268,10 @@ export struct SettingsPage {
     this.syncDeleteOpen = false;
     this.logoutOpen = false;
     this.restoreOpen = false;
+    this.serverOpen = false;
+    this.passwordOpen = false;
+    this.clearSyncSecrets();
+    this.serverToken = '';
   }
 
   private onSettingsRoute(): void {
@@ -259,6 +284,10 @@ export struct SettingsPage {
     this.syncDeleteOpen = false;
     this.logoutOpen = false;
     this.restoreOpen = false;
+    this.serverOpen = false;
+    this.passwordOpen = false;
+    this.clearSyncSecrets();
+    this.serverToken = '';
     if (this.route !== 'settings-models') {
       this.micGeneration++;
       this.stopMicTest();
@@ -390,12 +419,19 @@ export struct SettingsPage {
       this.syncLoggedIn = auth.signedIn === true;
       if (!this.syncLoggedIn) {
         this.syncAccount = '';
+        this.encrypted = null;
         this.syncStatus = '未登录';
         this.syncHasSnapshot = false;
         this.syncCountsText = '';
         this.syncLast = '';
         this.syncRevision = 0;
         return;
+      }
+      try {
+        this.encrypted = await EncryptedSync.status();
+        this.syncAccount = this.encrypted.account?.login ?? this.prefs.marketplaceDevLogin ?? this.syncAccount;
+      } catch (error) {
+        this.syncNote = '加密同步状态读取失败，可点击刷新重试';
       }
       const sync: CloudSyncStatus = await Api.cloudSyncStatus();
       this.syncRevision = sync.revision ?? 0;
@@ -500,13 +536,21 @@ export struct SettingsPage {
    */
   private async applyTheme(theme: string): Promise<void> {
     if (this.themeMode === theme) return;
+    const previous = this.themeMode;
+    this.themeMode = theme;
     const saved: boolean = await this.writeString('/themeMode', theme);
     if (!saved) {
+      this.themeMode = previous;
       notify('外观切换失败');
       return;
     }
-    this.themeMode = theme;
-    if (this.applyCurrentAppearance()) {
+    this.getUIContext().animateTo({ duration: 120, curve: Curve.EaseOut, onFinish: () => {
+      this.applyCurrentAppearance();
+      this.getUIContext().animateTo({ duration: 240, curve: Curve.EaseInOut }, () => {
+        AppStorage.setOrCreate<number>('appearanceOpacity', 1);
+      });
+    } }, () => { AppStorage.setOrCreate<number>('appearanceOpacity', 0.45); });
+    if (this.getUIContext().getHostContext() !== undefined) {
       notify('外观已切换为' + this.themeLabel(theme));
     } else {
       notify('外观已保存，重启后生效');
@@ -519,6 +563,20 @@ export struct SettingsPage {
     if (context === undefined) return false;
     Appearance.apply(context as common.UIAbilityContext, this.themeMode);
     return true;
+  }
+
+  private async saveAppearance(accent: number, canvas: string): Promise<void> {
+    if (this.appearanceSaving) return;
+    this.appearanceSaving = true;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    try {
+      await Appearance.save(context, accent, canvas);
+      this.getUIContext().animateTo({ duration: 260, curve: Curve.EaseInOut }, () => {
+        AppStorage.setOrCreate<number>('accentIndex', accent);
+        AppStorage.setOrCreate<string>('canvasStyle', canvas);
+      });
+    } catch (error) { notify('外观保存失败，请重试'); }
+    finally { this.appearanceSaving = false; }
   }
 
   private applyThemeIndex(index: number): void {
@@ -650,6 +708,113 @@ export struct SettingsPage {
 
   // ── Cloud sync & GitHub account ──────────────────────────────────────────────
 
+  private clearSyncSecrets(): void {
+    this.syncPassword = '';
+    this.syncConfirmation = '';
+    this.syncCurrentPassword = '';
+    this.syncPreview = null;
+  }
+
+  private async saveSyncServer(): Promise<void> {
+    if (this.syncing) return;
+    this.syncing = true;
+    this.sheetError = '';
+    try {
+      const origin = this.serverDraft.trim();
+      const isDefault = origin.length === 0 || origin === 'https://apic.openless.top:9443';
+      this.encrypted = await EncryptedSync.status('cloud_sync_e2ee_configure_server', JSON.stringify({
+        origin: isDefault ? null : origin, token: isDefault ? '' : this.serverToken
+      }));
+      if (!isDefault) this.encrypted = await EncryptedSync.status('cloud_sync_e2ee_sign_in_with_token');
+      this.serverOpen = false;
+      this.serverToken = '';
+      notify('同步服务器已保存');
+    } catch (error) { this.sheetError = (error as Error).message; }
+    finally { this.syncing = false; }
+  }
+
+  private async toggleEncrypted(enabled: boolean): Promise<void> {
+    if (this.syncing) return;
+    if (enabled) { await this.preparePassword(false); return; }
+    this.syncing = true;
+    try { this.encrypted = await EncryptedSync.status('cloud_sync_e2ee_set_enabled', '{"enabled":false}'); }
+    catch (error) { notify((error as Error).message); }
+    finally { this.syncing = false; }
+  }
+
+  private async preparePassword(change: boolean): Promise<void> {
+    if (this.syncing) return;
+    this.syncing = true;
+    this.sheetError = '';
+    this.clearSyncSecrets();
+    this.passwordStep = 'create';
+    this.passwordOpen = true;
+    try {
+      this.encrypted = await EncryptedSync.status();
+      const preparation = await EncryptedSync.prepare(this.encrypted);
+      this.encrypted = preparation.status;
+      this.passwordStep = change && this.encrypted.hasCloudSnapshot === true ? 'change' :
+        preparation.nextStep === 'create' ? 'create' : 'unlock';
+      // Always require password entry on enable, even if a remembered key exists.
+      this.passwordOpen = true;
+    } catch (error) { this.sheetError = (error as Error).message; }
+    finally { this.syncing = false; }
+  }
+
+  private async saveSyncPassword(): Promise<void> {
+    if (this.syncing || this.encrypted === null) return;
+    this.syncing = true;
+    this.sheetError = '';
+    try {
+      if (this.passwordStep !== 'review' && this.passwordStep !== 'change') {
+        const preparation = await EncryptedSync.prepare(this.encrypted);
+        this.encrypted = preparation.status;
+        this.passwordStep = preparation.nextStep === 'create' ? 'create' : 'unlock';
+      }
+      if (this.passwordStep === 'review' && this.syncPreview !== null) {
+        this.encrypted = await EncryptedSync.status('cloud_sync_e2ee_apply_restore', JSON.stringify({
+          previewId: this.syncPreview.previewId, mode: 'merge',
+          conflictChoices: this.syncPreview.conflicts.map((item: SyncConflict): SyncChoice => ({ id: item.id, side: this.conflictSide === 0 ? 'local' : 'cloud' }))
+        }));
+      } else if (this.passwordStep === 'create') {
+        this.encrypted = await EncryptedSync.status('cloud_sync_e2ee_create', JSON.stringify({
+          password: this.syncPassword, passwordConfirmation: this.syncConfirmation, rememberKey: true,
+          consentVersion: SYNC_CONSENT, observedRevision: this.encrypted.remoteRevision ?? '0'
+        }));
+      } else {
+        if (this.passwordStep === 'change') {
+          this.encrypted = await EncryptedSync.status('cloud_sync_e2ee_change_password', JSON.stringify({
+            currentPassword: this.syncCurrentPassword, newPassword: this.syncPassword,
+            confirmation: this.syncConfirmation, rememberKey: true
+          }));
+        } else {
+          this.encrypted = await EncryptedSync.status('cloud_sync_e2ee_unlock', JSON.stringify({ password: this.syncPassword, rememberKey: true }));
+        }
+        const preparation = await EncryptedSync.prepare(this.encrypted);
+        this.encrypted = preparation.status;
+        if (preparation.nextStep === 'restore_review') {
+          this.syncPreview = await EncryptedSync.preview(this.encrypted.remoteRevision ?? '0');
+          this.syncPassword = ''; this.syncConfirmation = ''; this.syncCurrentPassword = '';
+          this.passwordStep = 'review';
+          return;
+        }
+      }
+      this.encrypted = await EncryptedSync.status('cloud_sync_e2ee_set_enabled', '{"enabled":true}');
+      this.passwordOpen = false;
+      this.clearSyncSecrets();
+      notify('已开启端到端加密云同步');
+    } catch (error) { this.sheetError = (error as Error).message; }
+    finally { this.syncing = false; }
+  }
+
+  private async syncEncryptedNow(): Promise<void> {
+    if (this.syncing) return;
+    this.syncing = true;
+    try { this.encrypted = await EncryptedSync.status('cloud_sync_e2ee_sync_now'); notify('加密同步完成'); }
+    catch (error) { notify((error as Error).message); }
+    finally { this.syncing = false; }
+  }
+
   private cancelLogin(): void {
     LoginSession.cancel().catch(() => notify('取消登录失败，请重试'));
   }
@@ -668,6 +833,7 @@ export struct SettingsPage {
       if (!this.viewActive) return;
       this.syncLoggedIn = false;
       this.syncAccount = '';
+      this.encrypted = null;
       this.syncHasSnapshot = false;
       this.syncCountsText = '';
       this.syncLast = '';
@@ -1041,7 +1207,7 @@ export struct SettingsPage {
         }
         if (this.sectionEntries('账户').length > 0) {
           SettingsAccountEntry({ loggedIn: this.syncLoggedIn, name: this.profileTitle(),
-            syncLabel: '未开启', onTap: () => Nav.go('settings-account') })
+            syncLabel: this.encrypted?.enabled === true ? '已开启加密同步' : '未开启', onTap: () => Nav.go('settings-account') })
             .id('settings-entry-settings-account')
         }
         ForEach(['输入与语音', '通用', '帮助与关于'], (section: string) => {
@@ -1191,15 +1357,22 @@ export struct SettingsPage {
       }
     }
     if (this.syncLoggedIn) {
-      // The current Harmony bridge exposes snapshots, not E2EE. Preserve the
-      // prototype's OFF-state order, but never present working encryption controls.
-      AccountSection({ title: '端到端加密云同步 (E2EE)', footer: '当前鸿蒙版本暂未接入端到端加密云同步。' }) {
-        AccountSettingRow({ title: '加密云同步', value: '未开启', icon: $r('app.media.account_cloud') })
-        SettingSwitch({ label: '自动加密同步', checked: false }).enabled(false)
-        AccountSettingRow({ title: '设置同步密码并开启', accent: true, chevron: true,
-          icon: $r('app.media.account_key') }).enabled(false)
-        AccountSettingRow({ title: '同步服务器', icon: $r('app.media.account_server'),
-          chevron: true, showDivider: false }).enabled(false)
+      AccountSection({ title: '端到端加密云同步 (E2EE)', footer: '同步密码仅用于本机加解密，服务器无法读取你的数据。请妥善保管，遗失后无法恢复。' }) {
+        AccountSettingRow({ title: '同步服务器', value: this.encrypted?.serviceOrigin ?? '读取中…',
+          icon: $r('app.media.account_server'), chevron: true, interactive: !this.syncing,
+          onTap: () => { this.serverDraft = this.encrypted?.serviceOrigin ?? ''; this.sheetError = ''; this.serverOpen = true; } })
+        AccountSettingRow({ title: '加密云同步',
+          value: this.encrypted?.enabled === true ? (this.encrypted?.keyState === 'locked' ? '已锁定（需输入密码）' : '已解锁 · 自动同步') : '未开启',
+          icon: $r('app.media.account_cloud') })
+        SettingSwitch({ label: '自动加密同步', checked: this.encrypted?.enabled === true, requestOnly: true,
+          onToggle: (enabled: boolean) => this.toggleEncrypted(enabled) })
+        AccountSettingRow({ title: this.encrypted?.hasCloudSnapshot === true ? '修改同步密码' : '设置同步密码并开启', accent: true, chevron: true,
+          icon: $r('app.media.account_key'), interactive: !this.syncing,
+          onTap: () => this.preparePassword(true) })
+        if (this.encrypted?.enabled === true) {
+          AccountSettingRow({ title: '立即同步', value: this.encrypted?.lastSuccessfulSyncAt ?? '尚未同步',
+            interactive: !this.syncing, showDivider: false, onTap: () => this.syncEncryptedNow() })
+        }
       }
       AccountSection() {
         SettingsDangerRow({ label: '退出账户', usable: !this.syncing && !this.loginBusy,
@@ -1214,7 +1387,7 @@ export struct SettingsPage {
       Row() {
         Text(this.loginCode).fontSize(Type.section).fontWeight(700).fontFamily('monospace')
           .letterSpacing(1.2).fontColor(Palette.text1()).layoutWeight(1)
-        TextButton({ label: '', symbol: 'copy', onTap: () => this.copyLoginCode() }).accessibilityText('复制授权码')
+        TextButton({ label: '复制授权码', symbol: 'copy', onTap: () => this.copyLoginCode() }).accessibilityText('复制授权码')
       }.width('100%')
       Text('请在 GitHub 输入此代码 · ' + this.loginRemainingSecs.toString() + ' 秒后过期')
         .fontSize(Type.caption2).fontColor(Palette.text2()).width('100%')
@@ -1415,16 +1588,39 @@ export struct SettingsPage {
   /** iOS 风格与翻译的第二行 (界面语言与外观), as HarmonyOS can actually offer it. */
   @Builder
   appearanceGroup() {
-    SettingsSection({
-      title: '外观模式',
-      footer: '跟随系统时随浅色/深色模式自动切换；界面文案暂为中文。'
-    }) {
+    SettingsSection({ title: '外观模式' }) {
       Column() {
-        Segmented({ items: THEME_LABELS, selected: this.themeIndex(),
-          onSelect: (index: number) => { this.applyThemeIndex(index); } }).enabled(!this.busy)
+        AppearanceSegment({ items: THEME_LABELS, selected: this.themeIndex(),
+          onSelect: (index: number) => this.applyThemeIndex(index) }).enabled(!this.busy)
       }.width('100%').padding(16)
-      SettingsChoiceRow({ title: '界面语言', hint: '当前鸿蒙版本仅提供简体中文',
-        items: ['简体中文'], selected: 0, showDivider: false })
+    }
+    SettingsSection({ title: '主题颜色' }) {
+      Column({ space: 12 }) {
+        Row() {
+          Text('强调色').fontSize(Type.label).fontWeight(500).fontColor(Palette.text1())
+          Blank()
+          Text(ACCENT_NAMES[this.accentIndex]).fontSize(Type.caption).fontColor(Palette.text2())
+        }.width('100%')
+        Row({ space: 18 }) {
+          ForEach(ACCENT_COLORS, (color: string, index: number) => {
+            Button(this.accentIndex === index ? '✓' : '', { type: ButtonType.Circle })
+              .width(36).height(36).backgroundColor(color).fontColor(Color.White)
+              .scale({ x: this.accentIndex === index ? 1.1 : 1, y: this.accentIndex === index ? 1.1 : 1 })
+              .accessibilityText(ACCENT_NAMES[index]).accessibilitySelected(this.accentIndex === index)
+              .onClick(() => this.saveAppearance(index, this.canvasStyle))
+          }, (color: string) => color)
+        }.width('100%')
+      }.padding(16).width('100%')
+    }
+    SettingsSection() {
+      Column({ space: 10 }) {
+        Text('浅色背景底布').fontSize(Type.label).fontWeight(500).fontColor(Palette.text1()).width('100%')
+        AppearanceSegment({ items: ['天空渐变', '纯净黑白'], selected: this.canvasStyle === 'plain' ? 1 : 0,
+          onSelect: (index: number) => this.saveAppearance(this.accentIndex, index === 1 ? 'plain' : 'sky') })
+      }.padding(16).width('100%')
+    }
+    SettingsSection({ title: '语言' }) {
+      SettingsChoiceRow({ title: '界面语言', items: ['简体中文'], selected: 0, showDivider: false })
     }
   }
 
@@ -1629,6 +1825,20 @@ export struct SettingsPage {
       })
 
     Row().width(0).height(0)
+      .bindSheet($$this.serverOpen, this.serverSheet, {
+        preferType: SheetType.BOTTOM, height: SheetSize.FIT_CONTENT, showClose: false,
+        radius: LengthMetrics.vp(Radius.settingsSheet),
+        onWillDismiss: () => { if (!this.syncing) this.serverOpen = false; },
+        onDisappear: () => { this.serverToken = ''; this.serverOpen = false; }
+      })
+    Row().width(0).height(0)
+      .bindSheet($$this.passwordOpen, this.passwordSheet, {
+        preferType: SheetType.BOTTOM, height: SheetSize.FIT_CONTENT, showClose: false,
+        radius: LengthMetrics.vp(Radius.settingsSheet),
+        onWillDismiss: () => { if (!this.syncing) this.passwordOpen = false; },
+        onDisappear: () => { this.clearSyncSecrets(); this.passwordOpen = false; }
+      })
+    Row().width(0).height(0)
       .bindSheet($$this.logoutOpen, this.logoutSheet, {
         preferType: this.isWide() ? SheetType.CENTER : SheetType.BOTTOM,
         width: this.isWide() ? 420 : '100%', height: SheetSize.FIT_CONTENT,
@@ -1645,6 +1855,51 @@ export struct SettingsPage {
         onWillDismiss: () => { if (!this.syncing) this.restoreOpen = false; },
         onDisappear: () => { this.restoreOpen = false; }
       })
+  }
+
+  @Builder
+  serverSheet() {
+    Column({ space: 16 }) {
+      SettingsSheetHeader({ title: '同步服务器', confirm: true, usable: !this.syncing,
+        onConfirm: () => this.saveSyncServer(), onClose: () => { this.serverOpen = false; } })
+      TextInput({ text: this.serverDraft, placeholder: 'https://sync.example.com' })
+        .onChange((value: string) => { this.serverDraft = value; })
+      Text('默认服务器使用 GitHub 登录。自建服务器需同时填写访问令牌；留空地址可恢复默认服务器。')
+        .fontSize(Type.caption).fontColor(Palette.text2())
+      TextInput({ text: this.serverToken, placeholder: '自建服务器访问令牌' }).type(InputType.Password)
+        .onChange((value: string) => { this.serverToken = value; })
+      if (this.sheetError.length > 0) { ErrorNote({ message: this.sheetError }) }
+    }.width('100%').padding(24).backgroundColor(Palette.card())
+  }
+
+  @Builder
+  passwordSheet() {
+    Column({ space: 16 }) {
+      SettingsSheetHeader({ title: this.passwordStep === 'change' ? '修改同步密码' : this.passwordStep === 'create' ? '设置同步密码' : '输入同步密码',
+        confirm: true, usable: !this.syncing, onConfirm: () => this.saveSyncPassword(), onClose: () => { this.passwordOpen = false; } })
+      Text('确认后同意将词典、风格与设置的端到端加密快照同步到当前服务器。密码至少 12 位，丢失后无法找回。')
+        .fontSize(Type.caption).fontColor(Palette.text2())
+      if (this.passwordStep === 'review') {
+        Text('合并云端与本机数据，冲突项 ' + (this.syncPreview?.conflicts.length ?? 0).toString() + ' 条。确认后再开启同步。')
+          .fontSize(Type.label).fontColor(Palette.text1())
+        SettingsChoiceRow({ title: '冲突时保留', items: ['本机版本', '云端版本'], selected: this.conflictSide,
+          onSelect: (index: number) => { this.conflictSide = index; } })
+      } else {
+      if (this.passwordStep === 'change') {
+        TextInput({ text: this.syncCurrentPassword, placeholder: '当前同步密码' }).type(InputType.Password)
+          .onChange((value: string) => { this.syncCurrentPassword = value; })
+      }
+      TextInput({ text: this.syncPassword, placeholder: this.passwordStep === 'unlock' ? '同步密码' : '新同步密码（至少 12 位）' }).type(InputType.Password)
+        .onChange((value: string) => { this.syncPassword = value; })
+      if (this.passwordStep !== 'unlock') {
+        TextInput({ text: this.syncConfirmation, placeholder: '再次输入同步密码' }).type(InputType.Password)
+          .onChange((value: string) => { this.syncConfirmation = value; })
+      }
+      }
+      if (this.sheetError.length > 0) { ErrorNote({ message: this.sheetError }) }
+      PrimaryButton({ label: this.syncing ? '正在校验并保存…' : '确认并开启加密同步', usable: !this.syncing,
+        onTap: () => this.saveSyncPassword() })
+    }.width('100%').padding(24).backgroundColor(Palette.card())
   }
 
   @Builder

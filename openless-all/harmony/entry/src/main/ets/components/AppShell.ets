@@ -22,6 +22,9 @@ import { LocalAsrPage } from '../pages/ModelsPage';
  */
 @Component
 export struct AppShell {
+  @StorageLink('accentIndex') accentIndex: number = 0;
+  @StorageLink('canvasStyle') canvasStyle: string = 'sky';
+  @StorageLink('appearanceOpacity') appearanceOpacity: number = 1;
   @StorageLink('bp') bp: string = 'sm';
   @StorageLink('route') route: string = 'overview';
   @StorageLink('detailId') detailId: string = '';
@@ -129,6 +132,8 @@ export struct AppShell {
     .width('100%')
     .height('100%')
     .backgroundColor(Palette.bg())
+    .linearGradient({ angle: 180, colors: [[this.canvasStyle === 'sky' ? $r('app.color.c_canvas_sky') : Palette.bg(), 0], [Palette.bg(), 0.85]] })
+    .opacity(this.appearanceOpacity)
     .focusable(true)
     .defaultFocus(true)
     .onKeyEvent((event: KeyEvent) => this.handleKey(event))

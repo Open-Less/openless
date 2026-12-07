@@ -1,5 +1,14 @@
 {
   "color": [
+    { "name": "c_canvas_sky", "value": "#000000" },
+    { "name": "c_accent_sky", "value": "#0A84FF" },
+    { "name": "c_accent_cyan", "value": "#0EA5E9" },
+    { "name": "c_accent_indigo", "value": "#5856D6" },
+    { "name": "c_accent_emerald", "value": "#10B981" },
+    { "name": "c_accent_sky_soft", "value": "#330A84FF" },
+    { "name": "c_accent_cyan_soft", "value": "#330EA5E9" },
+    { "name": "c_accent_indigo_soft", "value": "#335856D6" },
+    { "name": "c_accent_emerald_soft", "value": "#3310B981" },
     { "name": "c_account_empty_surface", "value": "#DB1B212D" },
     { "name": "c_account_empty_border", "value": "#17FFFFFF" },
     { "name": "c_account_empty_tile", "value": "#2A2A2C" },

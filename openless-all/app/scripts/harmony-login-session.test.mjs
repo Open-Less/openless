@@ -44,11 +44,12 @@ function process(vault = { pending: null }, overrides = {}) {
   };
 }
 
-test('browser starts only after durable start; a killed process restores display and automatically completes polling', async () => {
+test('durable start displays code without browser or clipboard side effects; a killed process restores polling', async () => {
   const vault = { pending: null };
   const killed = process(vault);
   await killed.session.start();
-  assert.deepEqual(killed.calls, ['persist', 'copy', 'browser']);
+  assert.deepEqual(killed.calls, ['persist']);
+  assert.match(killed.snapshot().message, /先复制授权码/);
   assert.equal(killed.snapshot().code, 'ABCD-EFGH');
   assert.equal(killed.timers.size, 1);
   // No JS/static/timer state from killed is reused in the new VM.

@@ -102,6 +102,23 @@ impl OmniDirectory {
 // Reuse the native channel command surface, but do not pass Omni IDs to Core's
 // ASR/LLM channel mutation API. The provider type itself is the slot identity.
 pub(super) fn dispatch(host: &Host, command: &str, args: &Value) -> Result<Value, String> {
+    let permit = if command == "list_channels" {
+        None
+    } else {
+        host.credentials
+            .begin_sync_edit()
+            .map_err(|e| e.to_string())?
+    };
+    let result = dispatch_inner(host, command, args);
+    if let Some(permit) = permit {
+        permit
+            .commit(openless_core::credentials::ChangeOrigin::User)
+            .map_err(|e| e.to_string())?;
+    }
+    result
+}
+
+fn dispatch_inner(host: &Host, command: &str, args: &Value) -> Result<Value, String> {
     let credentials = &host.credentials;
     let configured = credentials
         .configured_omni_providers()

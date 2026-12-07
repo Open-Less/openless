@@ -1,0 +1,189 @@
+use super::{required, Host};
+use serde_json::{json, Value};
+
+/// Runs on the N-API async worker, never the ArkUI thread. Core owns consent,
+/// password validation, authenticated encryption, durable keys and server scope.
+pub(super) fn dispatch(host: &Host, command: &str, args: &Value) -> Result<Value, String> {
+    let b = &host.backend;
+    let remember = args["rememberKey"].as_bool().unwrap_or(false);
+    host.runtime.block_on(async {
+        let result = match command {
+            "cloud_sync_e2ee_status" => b.cloud_sync_e2ee_status(),
+            "cloud_sync_e2ee_refresh_backup_metadata" => {
+                b.cloud_sync_e2ee_refresh_backup_metadata().await
+            }
+            "cloud_sync_e2ee_prepare_enable" => {
+                return b
+                    .cloud_sync_e2ee_prepare_enable(
+                        required(args, "consentVersion")?.into(),
+                        serde_json::from_value(args["expectedScope"].clone())
+                            .map_err(|e| e.to_string())?,
+                    )
+                    .await
+                    .map(|v| json!(v))
+                    .map_err(|e| e.to_string())
+            }
+            "cloud_sync_e2ee_create" => {
+                b.cloud_sync_e2ee_create(
+                    required(args, "password")?.into(),
+                    required(args, "passwordConfirmation")?.into(),
+                    remember,
+                    required(args, "consentVersion")?.into(),
+                    required(args, "observedRevision")?.into(),
+                )
+                .await
+            }
+            "cloud_sync_e2ee_unlock" => {
+                b.cloud_sync_e2ee_unlock(required(args, "password")?.into(), remember)
+                    .await
+            }
+            "cloud_sync_e2ee_preview_restore" => {
+                return b
+                    .cloud_sync_e2ee_preview_restore(required(args, "observedRevision")?.into())
+                    .await
+                    .map(|v| json!(v))
+                    .map_err(|e| e.to_string())
+            }
+            "cloud_sync_e2ee_apply_restore" => {
+                b.cloud_sync_e2ee_apply_restore(
+                    required(args, "previewId")?.into(),
+                    serde_json::from_value(args["mode"].clone()).map_err(|e| e.to_string())?,
+                    serde_json::from_value(args["conflictChoices"].clone())
+                        .map_err(|e| e.to_string())?,
+                )
+                .await
+            }
+            "cloud_sync_e2ee_lock" => b.cloud_sync_e2ee_lock().await,
+            "cloud_sync_e2ee_set_enabled" => {
+                b.cloud_sync_e2ee_set_enabled(args["enabled"].as_bool().ok_or("enabled required")?)
+                    .await
+            }
+            "cloud_sync_e2ee_sync_now" => b.cloud_sync_e2ee_sync_now().await,
+            "cloud_sync_e2ee_configure_server" => {
+                b.cloud_sync_e2ee_configure_server(
+                    args["origin"].as_str().map(str::to_owned),
+                    required(args, "token")?.into(),
+                )
+                .await
+            }
+            "cloud_sync_e2ee_sign_in_with_token" => b.cloud_sync_e2ee_sign_in_with_token().await,
+            "cloud_sync_e2ee_sign_out" => b.cloud_sync_e2ee_sign_out().await,
+            "cloud_sync_e2ee_change_password" => {
+                b.cloud_sync_e2ee_change_password(
+                    required(args, "currentPassword")?.into(),
+                    required(args, "newPassword")?.into(),
+                    required(args, "confirmation")?.into(),
+                    remember,
+                )
+                .await
+            }
+            _ => return Err("unsupported encrypted sync command".into()),
+        };
+        result.map(|v| json!(v)).map_err(|e| e.to_string())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn asset_hydration_precedes_local_journal_recovery_on_cold_boot() {
+        let root = std::env::temp_dir().join(format!(
+            "harmony-e2ee-cold-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let data = root.join("data");
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        let runtime = std::sync::Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let host =
+            crate::build_unstarted_host(data.clone(), cache.clone(), runtime.clone()).unwrap();
+        assert_eq!(host.credentials.dirty_records().unwrap(), json!([]));
+        crate::dispatch(&host, "__credentials_ready", json!({})).unwrap();
+        // A real local settings write creates the wrapping key (an untouched,
+        // signed-out installation has no encrypted files yet).
+        dispatch(
+            &host,
+            "cloud_sync_e2ee_configure_server",
+            &json!({"origin":null,"token":""}),
+        )
+        .unwrap();
+        let writes = host.credentials.dirty_records().unwrap();
+        assert!(
+            !writes.as_array().unwrap().is_empty(),
+            "real local wrapping key must be queued for Asset storage"
+        );
+        host.runtime.block_on(host.backend.shutdown()).unwrap();
+        drop(host);
+        let cold = crate::build_unstarted_host(data, cache, runtime).unwrap();
+        assert_eq!(cold.credentials.dirty_records().unwrap(), json!([]));
+        for record in writes
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|record| record["value"].is_string())
+        {
+            crate::dispatch(&cold, "__hydrate_credential", record.clone()).unwrap();
+        }
+        crate::dispatch(&cold, "__credentials_ready", json!({})).unwrap();
+        assert_eq!(
+            dispatch(&cold, "cloud_sync_e2ee_status", &json!({})).unwrap()["recoveryRequired"],
+            false
+        );
+        assert_eq!(
+            cold.credentials.dirty_records().unwrap(),
+            json!([]),
+            "restored wrapping key must never be regenerated"
+        );
+        cold.runtime.block_on(cold.backend.shutdown()).unwrap();
+        drop(cold);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn production_host_exposes_real_e2ee_service_and_rejects_unsafe_enable() {
+        let root = std::env::temp_dir().join(format!(
+            "harmony-e2ee-host-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let data = root.join("data");
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        let host = crate::build_host(
+            data,
+            cache,
+            std::sync::Arc::new(tokio::runtime::Runtime::new().unwrap()),
+        )
+        .unwrap();
+        let status = dispatch(&host, "cloud_sync_e2ee_status", &json!({})).unwrap();
+        assert_eq!(status["enabled"], false);
+        assert_eq!(
+            status["serviceOrigin"],
+            openless_core::cloud_sync_e2ee::DEFAULT_SYNC_SERVICE_ORIGIN
+        );
+        assert!(dispatch(
+            &host,
+            "cloud_sync_e2ee_set_enabled",
+            &json!({"enabled":true})
+        )
+        .is_err());
+        assert!(dispatch(
+            &host,
+            "cloud_sync_e2ee_configure_server",
+            &json!({"origin":"http://127.0.0.1", "token":"fixture"})
+        )
+        .is_err());
+        assert!(dispatch(&host, "cloud_sync_e2ee_create", &json!({})).is_err());
+        host.runtime.block_on(host.backend.shutdown()).unwrap();
+        drop(host);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

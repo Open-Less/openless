@@ -157,11 +157,11 @@ export class HarmonyApi {
         entry.value = record.value || '';
         await this.persistCredential(entry);
       }
-      if (changes.value.length) await nativeHost.invokeAsync('__ack_credential_writes', '{}');
+      if (changes.value.length) await nativeHost.invokeAsync('__ack_credential_writes', JSON.stringify({ records: changes.value }));
       await this.notifyBackendChange();
       // Login has no voice configuration mutation. An unrelated voice snapshot
       // must not turn an already-durable authorization into a reported failure.
-      if (!command.startsWith('github_device_flow_')) await publishVoiceConfiguration();
+      if (!command.startsWith('github_device_flow_') && !command.startsWith('cloud_sync_e2ee_')) await publishVoiceConfiguration();
       return wire;
     });
     this.nativeQueue = task.then(() => {}, () => {});

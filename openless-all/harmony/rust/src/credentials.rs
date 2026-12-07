@@ -1,3 +1,4 @@
+mod sync;
 use crate::omni_channels::OmniDirectory;
 use futures_util::future::BoxFuture;
 use openless_core::{
@@ -71,6 +72,7 @@ pub struct HarmonyCredentials {
     pub(super) omni: Arc<OmniDirectory>,
     values: Values,
     dirty: Dirty,
+    sync_gate: Mutex<Option<Arc<SyncWriteGate>>>,
 }
 impl HarmonyCredentials {
     pub fn new(path: PathBuf) -> Self {
@@ -88,6 +90,7 @@ impl HarmonyCredentials {
             metadata,
             values,
             dirty: Arc::new(Mutex::new(HashMap::new())),
+            sync_gate: Mutex::new(None),
         }
     }
 }
@@ -145,8 +148,20 @@ impl HarmonyCredentials {
     pub fn dirty_records(&self) -> Result<serde_json::Value, BackendError> {
         Ok(serde_json::Value::Array(self.dirty.lock().map_err(failure)?.iter().map(|(key,value)|serde_json::json!({"account":key.account,"provider":key.provider_id,"value":value.as_ref().map(|v|v.expose_secret())})).collect()))
     }
-    pub fn acknowledge_dirty(&self) -> Result<(), BackendError> {
-        self.dirty.lock().map_err(failure)?.clear();
+    pub fn acknowledge_dirty(&self, records: &serde_json::Value) -> Result<(), BackendError> {
+        let mut dirty = self.dirty.lock().map_err(failure)?;
+        for record in records
+            .as_array()
+            .ok_or_else(|| failure("credential acknowledgement required"))?
+        {
+            let key = crate::credential_key(record).map_err(failure)?;
+            let saved = record["value"].as_str().map(SecretValue::new);
+            // Auto-sync may enqueue a newer value while Asset.add is awaiting.
+            // Acknowledge only the exact image which actually reached the vault.
+            if dirty.get(&key) == Some(&saved) {
+                dirty.remove(&key);
+            }
+        }
         Ok(())
     }
     /// Provider ids that already have at least one non-empty saved `omni.*`
@@ -181,6 +196,58 @@ impl HarmonyCredentials {
     }
 }
 impl CredentialStore for HarmonyCredentials {
+    fn bind_sync_gate(&self, gate: Arc<SyncWriteGate>) -> Result<(), BackendError> {
+        *self.sync_gate.lock().map_err(failure)? = Some(gate);
+        Ok(())
+    }
+    fn read_sync_secret(
+        &self,
+        account: SyncSecretAccount,
+    ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>> {
+        let key = CredentialKey::new(CredentialNamespace::Application, None, account.as_str());
+        let values = self.values.clone();
+        Box::pin(async move { Ok(values.lock().map_err(failure)?.get(&key?).cloned()) })
+    }
+    fn write_sync_secret(
+        &self,
+        account: SyncSecretAccount,
+        value: SecretValue,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let result = self.queue_sync_secret(account, Some(value));
+        Box::pin(async move { result })
+    }
+    fn remove_sync_secret(
+        &self,
+        account: SyncSecretAccount,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let result = self.queue_sync_secret(account, None);
+        Box::pin(async move { result })
+    }
+    fn export_sync_credentials_readonly(
+        &self,
+    ) -> BoxFuture<'static, Result<SyncCredentials, BackendError>> {
+        let result = self.capture_sync_credentials();
+        Box::pin(async move { result })
+    }
+    fn export_sync_credentials(
+        &self,
+        permit: &ExclusivePermit,
+    ) -> BoxFuture<'static, Result<SyncCredentials, BackendError>> {
+        let result = self
+            .verify_sync_permit(permit)
+            .and_then(|()| self.capture_sync_credentials());
+        Box::pin(async move { result })
+    }
+    fn replace_sync_credentials(
+        &self,
+        snapshot: SyncCredentials,
+        permit: &ExclusivePermit,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let result = self
+            .verify_sync_permit(permit)
+            .and_then(|()| self.restore_sync_credentials(snapshot));
+        Box::pin(async move { result })
+    }
     fn siwc(&self) -> Option<Arc<openless_core::siwc::SiwcService>> {
         Some(self.siwc.clone())
     }
@@ -324,74 +391,90 @@ impl CredentialStore for HarmonyCredentials {
         let active = self.active_provider(ProviderSlot::Omni);
         let omni = self.omni.clone();
         let directory = self.directory.clone();
-        Box::pin(async move {
-            let mut legacy = key.clone();
-            if key.namespace == CredentialNamespace::Omni && key.provider_id.is_none() {
-                key.provider_id = Some(active.await?);
-            }
-            let empty = value.expose_secret().is_empty();
-            if key.namespace == CredentialNamespace::Omni {
-                let metadata = omni.load().map_err(failure)?;
-                if empty {
-                    let legacy_selection = directory.active_provider(ProviderSlot::Omni).await?;
-                    if key.provider_id.as_deref() == Some(metadata.legacy_owner(&legacy_selection))
+        let provider = matches!(
+            key.namespace,
+            CredentialNamespace::Asr | CredentialNamespace::Llm | CredentialNamespace::Omni
+        );
+        self.sync_mutation(
+            provider,
+            Box::pin(async move {
+                let mut legacy = key.clone();
+                if key.namespace == CredentialNamespace::Omni && key.provider_id.is_none() {
+                    key.provider_id = Some(active.await?);
+                }
+                let empty = value.expose_secret().is_empty();
+                if key.namespace == CredentialNamespace::Omni {
+                    let metadata = omni.load().map_err(failure)?;
+                    if empty {
+                        let legacy_selection =
+                            directory.active_provider(ProviderSlot::Omni).await?;
+                        if key.provider_id.as_deref()
+                            == Some(metadata.legacy_owner(&legacy_selection))
+                        {
+                            legacy.provider_id = None;
+                        }
+                    }
+                    let changed = values.lock().map_err(failure)?.get(&key) != Some(&value);
+                    if changed
+                        && metadata.channels.iter().any(|channel| {
+                            key.provider_id.as_deref() == Some(&channel.id)
+                                && channel.last_test.is_some()
+                        })
                     {
-                        legacy.provider_id = None;
+                        omni.update(|metadata| {
+                            if let Some(channel) = metadata
+                                .channels
+                                .iter_mut()
+                                .find(|channel| key.provider_id.as_deref() == Some(&channel.id))
+                            {
+                                channel.last_test = None;
+                            }
+                            Ok(())
+                        })
+                        .map_err(failure)?;
                     }
                 }
-                let changed = values.lock().map_err(failure)?.get(&key) != Some(&value);
-                if changed
-                    && metadata.channels.iter().any(|channel| {
-                        key.provider_id.as_deref() == Some(&channel.id)
-                            && channel.last_test.is_some()
-                    })
-                {
-                    omni.update(|metadata| {
-                        if let Some(channel) = metadata
-                            .channels
-                            .iter_mut()
-                            .find(|channel| key.provider_id.as_deref() == Some(&channel.id))
-                        {
-                            channel.last_test = None;
-                        }
-                        Ok(())
-                    })
-                    .map_err(failure)?;
+                let mut writes = dirty.lock().map_err(failure)?;
+                if key != legacy {
+                    writes.insert(legacy, None);
                 }
-            }
-            let mut writes = dirty.lock().map_err(failure)?;
-            if key != legacy {
-                writes.insert(legacy, None);
-            }
-            writes.insert(key.clone(), (!empty).then(|| value.clone()));
-            drop(writes);
-            let mut values = values.lock().map_err(failure)?;
-            if empty {
-                values.remove(&key);
-            } else {
-                values.insert(key, value);
-            }
-            Ok(())
-        })
+                writes.insert(key.clone(), (!empty).then(|| value.clone()));
+                drop(writes);
+                let mut values = values.lock().map_err(failure)?;
+                if empty {
+                    values.remove(&key);
+                } else {
+                    values.insert(key, value);
+                }
+                Ok(())
+            }),
+        )
     }
     fn remove(&self, mut key: CredentialKey) -> BoxFuture<'static, Result<(), BackendError>> {
         let values = self.values.clone();
         let dirty = self.dirty.clone();
         let active = self.active_provider(ProviderSlot::Omni);
-        Box::pin(async move {
-            let legacy = key.clone();
-            if key.namespace == CredentialNamespace::Omni && key.provider_id.is_none() {
-                key.provider_id = Some(active.await?);
-            }
-            let mut writes = dirty.lock().map_err(failure)?;
-            if key != legacy {
-                writes.insert(legacy, None);
-            }
-            writes.insert(key.clone(), None);
-            drop(writes);
-            values.lock().map_err(failure)?.remove(&key);
-            Ok(())
-        })
+        let provider = matches!(
+            key.namespace,
+            CredentialNamespace::Asr | CredentialNamespace::Llm | CredentialNamespace::Omni
+        );
+        self.sync_mutation(
+            provider,
+            Box::pin(async move {
+                let legacy = key.clone();
+                if key.namespace == CredentialNamespace::Omni && key.provider_id.is_none() {
+                    key.provider_id = Some(active.await?);
+                }
+                let mut writes = dirty.lock().map_err(failure)?;
+                if key != legacy {
+                    writes.insert(legacy, None);
+                }
+                writes.insert(key.clone(), None);
+                drop(writes);
+                values.lock().map_err(failure)?.remove(&key);
+                Ok(())
+            }),
+        )
     }
     fn list_channels(
         &self,
@@ -413,27 +496,30 @@ impl CredentialStore for HarmonyCredentials {
             }
             _ => None,
         };
-        Box::pin(async move {
-            let result = d.mutate_channel(m).await?;
-            if let Some((namespace, id)) =
-                removed.filter(|_| !matches!(result, ChannelMutationResult::DeletedIfBlank(false)))
-            {
-                let mut values = values.lock().map_err(failure)?;
-                let keys: Vec<_> = values
-                    .keys()
-                    .filter(|key| {
-                        key.namespace == namespace && key.provider_id.as_deref() == Some(&id)
-                    })
-                    .cloned()
-                    .collect();
-                let mut dirty = dirty.lock().map_err(failure)?;
-                for key in keys {
-                    values.remove(&key);
-                    dirty.insert(key, None);
+        self.sync_mutation(
+            true,
+            Box::pin(async move {
+                let result = d.mutate_channel(m).await?;
+                if let Some((namespace, id)) = removed
+                    .filter(|_| !matches!(result, ChannelMutationResult::DeletedIfBlank(false)))
+                {
+                    let mut values = values.lock().map_err(failure)?;
+                    let keys: Vec<_> = values
+                        .keys()
+                        .filter(|key| {
+                            key.namespace == namespace && key.provider_id.as_deref() == Some(&id)
+                        })
+                        .cloned()
+                        .collect();
+                    let mut dirty = dirty.lock().map_err(failure)?;
+                    for key in keys {
+                        values.remove(&key);
+                        dirty.insert(key, None);
+                    }
                 }
-            }
-            Ok(result)
-        })
+                Ok(result)
+            }),
+        )
     }
     fn active_provider(&self, s: ProviderSlot) -> BoxFuture<'static, Result<String, BackendError>> {
         let d = self.directory.clone();
@@ -461,24 +547,27 @@ impl CredentialStore for HarmonyCredentials {
     ) -> BoxFuture<'static, Result<(), BackendError>> {
         let d = self.directory.clone();
         let omni = self.omni.clone();
-        Box::pin(async move {
-            if s != ProviderSlot::Omni {
-                return d.set_active_provider(s, id).await;
-            }
-            let legacy = d.active_provider(s).await?;
-            omni.update(|metadata| {
-                if metadata
-                    .channels
-                    .iter()
-                    .any(|channel| channel.id == id && !channel.enabled)
-                {
-                    return Err("无法选用已停用的全模态渠道".into());
+        self.sync_mutation(
+            true,
+            Box::pin(async move {
+                if s != ProviderSlot::Omni {
+                    return d.set_active_provider(s, id).await;
                 }
-                metadata.select(&legacy, id);
-                Ok(())
-            })
-            .map_err(failure)
-        })
+                let legacy = d.active_provider(s).await?;
+                omni.update(|metadata| {
+                    if metadata
+                        .channels
+                        .iter()
+                        .any(|channel| channel.id == id && !channel.enabled)
+                    {
+                        return Err("无法选用已停用的全模态渠道".into());
+                    }
+                    metadata.select(&legacy, id);
+                    Ok(())
+                })
+                .map_err(failure)
+            }),
+        )
     }
 }
 

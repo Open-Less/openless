@@ -48,14 +48,17 @@ test('feedback 1/2: root has one right-hand search action, no refresh and no alw
 
 test('feedback 3: hero, GitHub, OFF-state E2EE rows, separate sign-out; snapshots no longer corrupt the account stack', () => {
   const body = section(settings, '  accountGroup() {', '  accountAuthorization() {');
-  const expected = ['AccountHero(', "title: 'GitHub'", "title: '端到端加密云同步 (E2EE)'", "title: '加密云同步'",
-    "label: '自动加密同步'", "title: '设置同步密码并开启'", "title: '同步服务器'", "label: '退出账户'"];
+  const expected = ['AccountHero(', "title: 'GitHub'", "title: '端到端加密云同步 (E2EE)'",
+    "title: '同步服务器'", "title: '加密云同步'", "label: '自动加密同步'", "'设置同步密码并开启'", "label: '退出账户'"];
   let cursor = -1;
   for (const token of expected) { const next = body.indexOf(token); assert.ok(next > cursor, token); cursor = next; }
   assert.doesNotMatch(body, /title: '网络'|title: '上次同步'|上传本机偏好|从云端恢复|SettingsProfileRow/);
   assert.match(settings, /diagnosticsGroup\(\) \{\s*this\.legacySnapshotGroup\(\)/);
-  assert.match(body, /当前鸿蒙版本暂未接入端到端加密云同步/);
-  assert.doesNotMatch(body, /已解锁|自动同步已开启|0 冲突/);
+  assert.doesNotMatch(body, /暂未接入|enabled\(false\)/);
+  assert.match(body, /onToggle:.*toggleEncrypted/);
+  assert.match(body, /onTap:.*preparePassword/);
+  assert.match(body, /this.encrypted\?\.keyState === 'locked'/);
+  assert.doesNotMatch(body, /自动同步已开启|0 冲突/);
 });
 
 test('feedback 4: sole shell toolbar vertically centers back/title/account refresh, other settings L2 have no refresh', async () => {
@@ -81,8 +84,11 @@ test('feedback 5: logged-out lock prompt and logged-in 58vp orbit are distinct o
   for (const text of ['未登录 GitHub，仅在本机保存词典与风格', '前往登录']) {
     assert.ok(html.includes(text)); assert.ok(presentation.includes(text));
   }
-  assert.match(presentation, /account_orbit'\)\)\.width\(58\)\.height\(58\)/);
-  assert.match(presentation, /account_lock'\)\)\.width\(22\)\.height\(22\)/);
+  assert.match(presentation, /https:\/\/github.com\/' \+ this.name/);
+  assert.match(presentation, /alt\(\$r\('app.media.account_user'\)\)\.width\(58\)\.height\(58\)/);
+  assert.match(presentation, /account_user'\)\)\.width\(28\)\.height\(28\)/);
+  const loggedOut = section(presentation, "Text('未登录 GitHub", '/** renderAccountScreen');
+  assert.match(loggedOut, /focusable\(true\)[\s\S]*onClick\(\(\) => this.onTap\(\)\)/);
   assert.match(presentation, /width\(40\)\.height\(40\)\.borderRadius\(12\)/);
   assert.match(presentation, /left: 14, right: 14, top: 12, bottom: 12/);
   assert.match(presentation, /left: 16, right: 16, top: 14, bottom: 14/);
@@ -94,8 +100,8 @@ test('feedback 6: account static copy is sourced from HTML, with real OAuth valu
   for (const text of ['欢迎使用 OpenLess', '登录 GitHub 开启跨设备云同步', 'GitHub 已验证 · 重启保持登录']) {
     assert.ok(html.includes(text)); assert.ok(presentation.includes(text));
   }
-  for (const text of ['使用 GitHub 登录', '端到端加密云同步 (E2EE)', '加密云同步', '自动加密同步',
-    '设置同步密码并开启', '同步服务器', '打开 GitHub 授权网页', '取消登录']) {
+  for (const text of ['使用 GitHub 登录', '端到端加密云同步 (E2EE)', '加密云同步',
+    '设置同步密码', '同步服务器', '打开 GitHub 授权网页', '取消登录']) {
     assert.ok(html.includes(text)); assert.ok(settings.includes(text));
   }
   assert.match(settings, /this.loginVerificationUri = this.loginSnapshot.uri/);

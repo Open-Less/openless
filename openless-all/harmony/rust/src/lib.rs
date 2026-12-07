@@ -1,4 +1,5 @@
 mod credentials;
+mod encrypted_sync;
 mod history;
 mod omni_channels;
 mod self_test;
@@ -68,7 +69,8 @@ pub unsafe extern "C" fn openless_init(data: *const c_char, cache: *const c_char
             std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
             std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
             let runtime = Arc::new(tokio::runtime::Runtime::new().map_err(|e| e.to_string())?);
-            let host = build_host(data, cache, runtime)?;
+            // Asset hydration must precede E2EE recovery and automatic sync.
+            let host = build_unstarted_host(data, cache, runtime)?;
             let snapshot =
                 serde_json::to_value(host.backend.snapshot()).map_err(|e| e.to_string())?;
             HOST.set(Mutex::new(host))
@@ -78,13 +80,33 @@ pub unsafe extern "C" fn openless_init(data: *const c_char, cache: *const c_char
         .unwrap_or_else(|_| Err("native initialization failed".into())),
     )
 }
+#[cfg(test)]
 fn build_host(
     data: PathBuf,
     cache: PathBuf,
     runtime: Arc<tokio::runtime::Runtime>,
 ) -> Result<Host, String> {
+    let host = build_unstarted_host(data, cache, runtime)?;
+    host.runtime
+        .block_on(host.backend.start())
+        .map_err(|e| e.to_string())?;
+    Ok(host)
+}
+
+fn build_unstarted_host(
+    data: PathBuf,
+    cache: PathBuf,
+    runtime: Arc<tokio::runtime::Runtime>,
+) -> Result<Host, String> {
     let mut dependencies = BackendDependencies::unsupported();
-    dependencies.marketplace_config = Some(openless_core::MarketplaceConfig::production());
+    dependencies.marketplace_config = Some(
+        openless_core::MarketplaceConfig::production().with_encrypted_sync(
+            openless_core::cloud_sync_e2ee::EncryptedSyncConfig {
+                service_origin: openless_core::cloud_sync_e2ee::DEFAULT_SYNC_SERVICE_ORIGIN.into(),
+                app_version: env!("CARGO_PKG_VERSION").into(),
+            },
+        ),
+    );
     let credentials = Arc::new(credentials::HarmonyCredentials::new(
         data.join("channels.json"),
     ));
@@ -152,9 +174,6 @@ fn build_host(
         )
         .map_err(|e| e.to_string())?,
     );
-    runtime
-        .block_on(backend.start())
-        .map_err(|e| e.to_string())?;
     Ok(Host {
         runtime,
         backend,
@@ -172,10 +191,13 @@ fn channel_kind(args: &Value) -> Result<openless_core::ChannelKind, String> {
 fn credential_key(args: &Value) -> Result<openless_core::CredentialKey, String> {
     let account = required(args, "account")?;
     let namespace = if account == openless_core::MARKETPLACE_GITHUB_TOKEN_ACCOUNT
-        || account == "github_pending_device_flow" {
+        || account == "github_pending_device_flow"
+    {
         openless_core::CredentialNamespace::Marketplace
     } else if account == openless_core::web_search::CONFIG_ACCOUNT
         || account == openless_core::deepseek_suite::CONFIG_ACCOUNT
+        || account == openless_core::credentials::CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT
+        || account.starts_with("cloud-sync.e2ee.")
     {
         openless_core::CredentialNamespace::Application
     } else if account.starts_with("ark.") {
@@ -261,6 +283,9 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 ))
                 .map_err(|e| e.to_string())?;
             Value::Null
+        }
+        command if command.starts_with("cloud_sync_e2ee_") => {
+            encrypted_sync::dispatch(&host, command, &args)?
         }
         "cloud_sync_status" => json!(host
             .runtime
@@ -724,7 +749,8 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                     .map_err(|e| e.to_string())?)
             }
         }
-        "github_device_flow_resume" => json!(host.runtime
+        "github_device_flow_resume" => json!(host
+            .runtime
             .block_on(b.services().marketplace.resume_device_flow())
             .map_err(|e| e.to_string())?),
         "github_device_flow_start" => {
@@ -929,9 +955,13 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             .credentials
             .dirty_records()
             .map_err(|e| e.to_string())?,
+        "__credentials_ready" => json!(host
+            .runtime
+            .block_on(b.start())
+            .map_err(|e| e.to_string())?),
         "__ack_credential_writes" => {
             host.credentials
-                .acknowledge_dirty()
+                .acknowledge_dirty(&args["records"])
                 .map_err(|e| e.to_string())?;
             Value::Null
         }
@@ -997,7 +1027,10 @@ pub unsafe extern "C" fn openless_invoke(
                     return Err("voice backend is busy".into());
                 }
                 let config = host.backend.config();
-                let refreshed = build_host(
+                host.runtime
+                    .block_on(host.backend.shutdown())
+                    .map_err(|e| e.to_string())?;
+                let refreshed = build_unstarted_host(
                     config.data_dir.clone(),
                     config.cache_dir.clone(),
                     host.runtime.clone(),

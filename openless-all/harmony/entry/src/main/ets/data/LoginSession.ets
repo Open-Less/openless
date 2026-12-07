@@ -76,11 +76,9 @@ export class LoginSession {
         return;
       }
       LoginSession.attach(flow);
-      try { await Api.copyText(flow.userCode); } catch (error) { /* code remains visible */ }
-      if (generation !== LoginSession.generation) return;
-      try { await Api.openExternalUrl(flow.verificationUri); } catch (error) {
-        LoginSession.publish('无法打开浏览器，请使用下方授权链接重试');
-      }
+      // Show the persisted code first. Only the explicit webpage button may
+      // launch the browser; users must have time to copy their authorization code.
+      LoginSession.publish('请先复制授权码，再打开 GitHub 授权网页');
     } catch (error) {
       // A failed vault flush must never launch the browser. Clear any native
       // flow left by that failed start, including its queued secret write.

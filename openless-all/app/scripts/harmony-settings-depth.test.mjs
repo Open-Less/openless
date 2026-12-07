@@ -69,5 +69,6 @@ test('HTML confirmation and form sheet primitives have distinct silhouettes and 
   const settings = read('pages/SettingsPage.ets');
   assert.match(settings, /\.bindSheet\(\$\$this\.logoutOpen/);
   assert.match(settings, /\.bindSheet\(\$\$this\.restoreOpen/);
-  assert.match(settings, /Segmented\(\{ items: THEME_LABELS/);
+  assert.match(settings, /AppearanceSegment\(\{ items: THEME_LABELS/);
+  assert.match(read('components/settings/AppearanceSegment.ets'), /animateTo\(/);
 });

@@ -175,6 +175,7 @@ export struct Group {
 /** Standard list row: optional icon tile, title/subtitle, trailing value/chevron. */
 @Component
 export struct RowItem {
+  @StorageLink('accentIndex') accentIndex: number = 0;
   @State private press: PressFeedback = new PressFeedback();
   @Prop symbol: string = '';
   @Prop accentSymbol: boolean = false;
@@ -264,6 +265,7 @@ export struct RowItem {
 /** Filled action button. */
 @Component
 export struct PrimaryButton {
+  @StorageLink('accentIndex') accentIndex: number = 0;
   @State private press: PressFeedback = new PressFeedback();
   @Prop label: string;
   @Prop usable: boolean = true;
@@ -298,6 +300,7 @@ export struct PrimaryButton {
 /** Tonal action button (accent-soft background). */
 @Component
 export struct TonalButton {
+  @StorageLink('accentIndex') accentIndex: number = 0;
   @State private press: PressFeedback = new PressFeedback();
   @Prop label: string;
   @Prop symbol: string = '';
@@ -340,6 +343,7 @@ export struct TonalButton {
 /** Borderless text action (headers, inline links). */
 @Component
 export struct TextButton {
+  @StorageLink('accentIndex') accentIndex: number = 0;
   @State private press: PressFeedback = new PressFeedback();
   @Prop label: string;
   @Prop symbol: string = '';
@@ -389,6 +393,7 @@ export struct TextButton {
 /** Square icon-only action. */
 @Component
 export struct IconButton {
+  @StorageLink('accentIndex') accentIndex: number = 0;
   @State private press: PressFeedback = new PressFeedback();
   @Prop symbol: string;
   @Prop tint: string = 'neutral';
@@ -725,9 +730,12 @@ export struct MetricBlock {
 /** Label + hint + switch. */
 @Component
 export struct SettingSwitch {
+  @StorageLink('accentIndex') accentIndex: number = 0;
   @Prop label: string;
   @Prop hint: string = '';
   @Prop checked: boolean = false;
+  /** Password/consent flows must not visually turn on before Core confirms. */
+  @Prop requestOnly: boolean = false;
   @Prop showDivider: boolean = true;
   onToggle: (value: boolean) => void = (value: boolean) => {
   };
@@ -752,10 +760,17 @@ export struct SettingSwitch {
 
         Toggle({ type: ToggleType.Switch, isOn: this.checked })
           .selectedColor(Palette.accent())
-          .onChange((value: boolean) => this.onToggle(value))
+          .hitTestBehavior(this.requestOnly ? HitTestMode.None : HitTestMode.Default)
+          .focusable(!this.requestOnly)
+          .onChange((value: boolean) => { if (!this.requestOnly) this.onToggle(value); })
       }
       .width('100%')
       .padding({ left: Space.md, right: Space.md, top: Space.sm, bottom: Space.sm })
+      .focusable(this.requestOnly)
+      .onClick(() => { if (this.requestOnly) this.onToggle(!this.checked); })
+      .onKeyEvent((event: KeyEvent) => {
+        if (this.requestOnly) activateOnKey(event, () => this.onToggle(!this.checked));
+      })
 
       if (this.showDivider) {
         Divider()
@@ -771,6 +786,7 @@ export struct SettingSwitch {
 /** Back affordance for secondary pages. */
 @Component
 export struct PageBackBar {
+  @StorageLink('accentIndex') accentIndex: number = 0;
   @Prop label: string;
   @Prop circular: boolean = false;
   onTap: () => void = () => {};
@@ -799,6 +815,7 @@ export struct PageBackBar {
  */
 @Component
 export struct PageScaffold {
+  @StorageLink('accentIndex') accentIndex: number = 0;
   @Prop title: string;
   /** AppShell can own one inline toolbar without a duplicate title row. */
   @Prop showHeader: boolean = true;
@@ -1143,6 +1160,7 @@ export struct CapsuleTrack {
 /** iOS `.foregroundStyle(AppDesign.accent)` plain text action ("Filter by date"). */
 @Component
 export struct AccentTextButton {
+  @StorageLink('accentIndex') accentIndex: number = 0;
   @Prop label: string;
   @Prop usable: boolean = true;
   onTap: () => void = () => {

@@ -14,7 +14,8 @@ export struct SettingsAccountEntry {
   build() {
     if (this.loggedIn) {
       Row({ space: 14 }) {
-        Image($r('app.media.account_orbit')).width(58).height(58).objectFit(ImageFit.Contain)
+        Image('https://github.com/' + this.name + '.png?size=116')
+          .alt($r('app.media.account_user')).width(58).height(58).borderRadius(29).objectFit(ImageFit.Cover)
         Column({ space: 3 }) {
           Text(this.name).fontSize(20).fontWeight(650).fontColor(Palette.text1())
           Text('GitHub 已登录 · ' + this.syncLabel).fontSize(13.5).fontColor(Palette.text2())
@@ -33,7 +34,7 @@ export struct SettingsAccountEntry {
     } else {
       Row({ space: 12 }) {
         Stack() {
-          Image($r('app.media.account_lock')).width(22).height(22).objectFit(ImageFit.Contain)
+          Image($r('app.media.account_user')).width(28).height(28).objectFit(ImageFit.Contain)
         }.width(40).height(40).borderRadius(12).backgroundColor($r('app.color.c_account_empty_tile'))
         Text('未登录 GitHub，仅在本机保存词典与风格')
           .fontSize(Type.label).fontWeight(600).fontColor(Palette.text1()).layoutWeight(1)
@@ -48,6 +49,9 @@ export struct SettingsAccountEntry {
         .backgroundColor($r('app.color.c_account_empty_surface')).borderRadius(22)
         .border({ width: 1, color: $r('app.color.c_account_empty_border') })
         .shadow({ radius: 16, color: $r('app.color.c_card_shadow'), offsetY: 4 })
+        .focusable(true).accessibilityText('未登录，账户与云同步，前往登录')
+        .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onTap()))
+        .onClick(() => this.onTap())
     }
   }
 }
@@ -94,7 +98,8 @@ export struct AccountSettingRow {
         }
         Text(this.title).fontSize(16).fontColor(this.accent ? Palette.accent() : Palette.text1()).layoutWeight(1)
         if (this.value.length > 0) {
-          Text(this.value).fontSize(Type.label).fontColor(Palette.text2())
+          Text(this.value).fontSize(Type.label).fontColor(Palette.text2()).textAlign(TextAlign.End)
+            .constraintSize({ maxWidth: '55%' }).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         if (this.chevron) {
           SymbolGlyph(symbolOf('chevron')).fontSize(12).fontColor([Palette.text3()])
@@ -123,8 +128,8 @@ export struct AccountHero {
     Column() {
       Stack() {
         if (this.loggedIn) {
-          Text(this.name.length > 0 ? this.name.charAt(0).toUpperCase() : 'G')
-            .fontSize(30).fontWeight(700).fontColor(Color.White)
+          Image('https://github.com/' + this.name + '.png?size=168')
+            .alt($r('app.media.account_user')).width(84).height(84).borderRadius(42).objectFit(ImageFit.Cover)
         } else {
           Image($r('app.media.account_user')).width(42).height(42).objectFit(ImageFit.Contain)
         }

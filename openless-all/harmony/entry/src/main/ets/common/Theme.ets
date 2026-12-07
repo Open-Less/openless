@@ -74,15 +74,25 @@ export class Palette {
   }
 
   static accent(): Resource {
+    const index = AppStorage.get<number>('accentIndex') ?? 0;
+    if (index === 1) return $r('app.color.c_accent_sky');
+    if (index === 2) return $r('app.color.c_accent_cyan');
+    if (index === 3) return $r('app.color.c_accent_indigo');
+    if (index === 4) return $r('app.color.c_accent_emerald');
     return $r('app.color.c_accent');
   }
 
   static accentSoft(): Resource {
+    const index = AppStorage.get<number>('accentIndex') ?? 0;
+    if (index === 1) return $r('app.color.c_accent_sky_soft');
+    if (index === 2) return $r('app.color.c_accent_cyan_soft');
+    if (index === 3) return $r('app.color.c_accent_indigo_soft');
+    if (index === 4) return $r('app.color.c_accent_emerald_soft');
     return $r('app.color.c_accent_soft');
   }
 
   static accentPressed(): Resource {
-    return $r('app.color.c_accent_pressed');
+    return Palette.accent();
   }
 
   static success(): Resource {
