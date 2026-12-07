@@ -1907,6 +1907,12 @@ export const fr: typeof zhCN = {
       asrAdvancedEnableItnLabel: 'Normalisation des nombres (enable_itn)',
       asrAdvancedEnableItnHint:
         'Convertit les nombres et unités prononcés en chiffres (p. ex. « deux mille vingt-six » → « 2026 »). Désactivez-la pour conserver le texte brut.',
+      asrAdvancedEnableDdcLabel: 'Suppression des disfluences (enable_ddc)',
+      asrAdvancedEnableDdcHint:
+        'Filtre les mots de remplissage, hésitations et bégaiements lors de la reconnaissance ASR Volcengine.',
+      asrAdvancedEnableNonstreamLabel: 'Reconnaissance en deux passes (enable_nonstream)',
+      asrAdvancedEnableNonstreamHint:
+        'Effectue une nouvelle passe de reconnaissance hors streaming lors des pauses pour une meilleure précision, avec un léger délai en fin d’énoncé.',
       volcengineAppKeyLabel: 'APP ID',
       volcengineAccessKeyLabel: 'Access Token',
       volcengineApiKeyLabel: 'Clé API',

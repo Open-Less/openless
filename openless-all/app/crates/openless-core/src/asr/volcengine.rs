@@ -304,6 +304,7 @@ impl VolcengineStreamingASR {
         let st = self.state.lock();
         st.send_error.is_none() && st.final_frame_sent && st.bytes_written == st.bytes_received
     }
+
     pub fn set_partial_sink(&self, sink: Arc<dyn TextStreamSink>) {
         *self.partial_sink.lock() = Some(sink);
     }

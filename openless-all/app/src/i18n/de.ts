@@ -1896,6 +1896,12 @@ export const de: typeof zhCN = {
       asrAdvancedEnableItnLabel: 'Zahlennormalisierung (enable_itn)',
       asrAdvancedEnableItnHint:
         'Wandelt gesprochene Zahlen und Einheiten in Ziffern um, z. B. „zweitausendsechsundzwanzig“ → „2026“. Deaktivieren, um den Rohtext zu behalten.',
+      asrAdvancedEnableDdcLabel: 'Glättung gesprochener Sprache (enable_ddc)',
+      asrAdvancedEnableDdcHint:
+        'Filtert Füllwörter, Zögern und Stottern während der Volcengine-ASR-Erkennung heraus.',
+      asrAdvancedEnableNonstreamLabel: 'Zweistufige Erkennung (enable_nonstream)',
+      asrAdvancedEnableNonstreamHint:
+        'Führt bei Sprechpausen eine nicht-streamende Neuerkennung für höhere Genauigkeit durch, mit leichter Verzögerung am Äußerungsende.',
       volcengineAppKeyLabel: 'APP ID',
       volcengineAccessKeyLabel: 'Access Token',
       volcengineApiKeyLabel: 'API-Schlüssel',
