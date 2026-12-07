@@ -39,8 +39,9 @@ class NativeAccountSettingsViewTest {
         val calls=mutableListOf<String>()
         private val worker=ArrayDeque<Runnable>()
         var github=false;var custom=false;var syncSignedIn=false;var consent=false
+        var syncState = "disabled"
         private fun status()=JSONObject().put("authState",if(syncSignedIn)"signed_in" else "signed_out")
-            .put("syncState","disabled").put("serviceOrigin",if(custom)"https://custom.example" else "https://apic.openless.top:9443")
+            .put("syncState",syncState).put("serviceOrigin",if(custom)"https://custom.example" else "https://apic.openless.top:9443")
             .put("canCheckBackupMetadata",consent).put("account",JSONObject().put("login","not-the-github-account"))
         private val queue=NativeCommandQueue(Executor{worker.addLast(it)},Executor{it.run()}){cmd,_->
             calls+=cmd
@@ -68,6 +69,36 @@ class NativeAccountSettingsViewTest {
     private fun row(v:View,label:String)=all(v).filterIsInstance<MainSettingsRow>().single{it.contentDescription==label}
     private fun view(a:Activity,h:Host,flow:NativeAccountFlow=NativeAccountFlow())=
         NativeAccountSettingsView(a,h,NativeMainCapabilities(h.commands,false,false,false),flow,MainUiTheme.light())
+    @Test fun passwordModesAndRestoreUseDedicatedSheetsWithoutFabricatingBackendSuccess() {
+        english@ run {
+            Robolectric.buildActivity(Activity::class.java).setup().use { owner ->
+                for ((state, label, fields) in listOf(Triple("disabled", "Set password and enable sync", 2), Triple("unlock_required", "Unlock cloud sync with password", 1), Triple("ready", "Change sync password", 3))) {
+                    val h = Host().apply { github = true; syncState = state }
+                    val v = view(owner.get(), h); owner.get().setContentView(v); h.pump()
+                    val before = h.calls.toList()
+                    row(v, label).performClick()
+                    val sheet = ShadowDialog.getLatestDialog() as NativeSheetDialog
+                    assertEquals(NativeSheetDialog.Presentation.SETTINGS_FORM, sheet.presentation)
+                    val inputs = all(sheet.window!!.decorView).filterIsInstance<android.widget.EditText>()
+                    assertEquals(fields, inputs.size)
+                    assertTrue(inputs.none { it.isSaveEnabled })
+                    assertFalse(sheet.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled)
+                    inputs.forEach { it.setText("test-only-password") }
+                    sheet.onBackPressed(); h.pump()
+                    assertTrue(inputs.all { it.text.isEmpty() }); assertEquals(before, h.calls)
+                    if (state == "ready") {
+                        row(v, "Restore and merge conflicts").performClick()
+                        val restore = ShadowDialog.getLatestDialog() as NativeSheetDialog
+                        assertEquals(NativeSheetDialog.Presentation.SETTINGS_FORM, restore.presentation)
+                        assertTrue(text(restore.window!!.decorView).contains("Not loaded"))
+                        assertFalse(text(restore.window!!.decorView).contains("0 conflicts"))
+                        restore.dismiss()
+                    }
+                    v.close()
+                }
+            }
+        }
+    }
     @Test fun githubPollRefreshReentryAndLogoutUseOAuthAuthorityNotE2eeAuth(){
         Robolectric.buildActivity(Activity::class.java).setup().use{owner->
             val a=owner.get();val h=Host();val flow=NativeAccountFlow().apply{
@@ -88,8 +119,10 @@ class NativeAccountSettingsViewTest {
             assertTrue(text(v).contains("actual-github-user"))
             v.close();v=view(a,h);a.setContentView(v);h.pump() // New UI state still reads real process credential authority.
             assertTrue(text(v).contains("actual-github-user"))
-            row(v,"Sign out of GitHub").performClick()
-            (ShadowDialog.getLatestDialog() as NativeSheetDialog).getButton(DialogInterface.BUTTON_POSITIVE).performClick();h.pump()
+            row(v,"Sign out").performClick()
+            val sheet = ShadowDialog.getLatestDialog() as NativeSheetDialog
+            assertEquals(NativeSheetDialog.Presentation.ACTION_SHEET, sheet.presentation)
+            sheet.getButton(DialogInterface.BUTTON_POSITIVE).performClick();h.pump()
             assertFalse(h.github);assertTrue(text(v).contains("Signed out of GitHub"))
             assertTrue(all(v).filterIsInstance<MainSettingsRow>().any{it.contentDescription=="Sign in with GitHub"})
             assertEquals(1,h.calls.count{it=="sign_out_native_account"})
@@ -119,7 +152,7 @@ class NativeAccountSettingsViewTest {
             val v=view(owner.get(),h);h.pump()
             row(v,"Check cloud backup status").performClick();h.pump()
             assertEquals(1,h.calls.count{it=="cloud_sync_e2ee_refresh_backup_metadata"})
-            row(v,"Sign out of GitHub").performClick()
+            row(v,"Sign out").performClick()
             (ShadowDialog.getLatestDialog() as NativeSheetDialog).getButton(DialogInterface.BUTTON_POSITIVE).performClick();h.pump()
             assertFalse(h.github);assertTrue(h.syncSignedIn)
             assertTrue(text(v).contains("Connected to custom sync server"))

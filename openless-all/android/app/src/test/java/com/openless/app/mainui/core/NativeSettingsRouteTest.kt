@@ -14,7 +14,11 @@ class NativeSettingsRouteTest {
         assertEquals(diagnostics, model.parent!!.parent)
         assertNull(model.parent!!.parent!!.parent)
         assertNull(NativeSettingsRoute(Page.LOCAL_MODELS, ancestors = emptyList()).parent)
-        assertEquals(NativeSettingsRoute(Page.CHANNELS), NativeSettingsRoute(Page.ASR_EDITOR, "channel").parent)
+        assertEquals(NativeSettingsRoute(Page.DEVELOPER), NativeSettingsRoute(Page.ASR_EDITOR, "channel").parent)
+        val audio = NativeSettingsRoute(Page.CHANNELS).child(Page.AUDIO_ENHANCEMENT)
+        assertEquals(Page.CHANNELS, audio.parent!!.page)
+        val developer = NativeSettingsRoute(Page.TRANSLATION).child(Page.DEVELOPER)
+        assertEquals(Page.TRANSLATION, developer.parent!!.page)
         assertEquals(Page.INPUT, NativeSettingsRoute(Page.INPUT).child(Page.SHIZUKU).parent!!.page)
     }
     @Test fun cyclesAndUnboundedSettingsStacksAreRejected() {

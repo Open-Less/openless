@@ -35,10 +35,12 @@ data class MainUiTheme(
             Color.rgb(63, 63, 70), Color.rgb(255, 135, 135)
         )
 
-        fun appearance(context: Context, mode: String): MainUiTheme = when (mode) {
-            "light" -> light()
-            "dark" -> dark()
-            else -> from(context)
+        fun appearance(context: Context, mode: String): MainUiTheme {
+            val base = when (mode) { "light" -> light(); "dark" -> dark(); else -> from(context) }
+            val prefs = context.getSharedPreferences("openless_main_appearance", Context.MODE_PRIVATE)
+            val accent = runCatching { Color.parseColor(prefs.getString("accent", "#2B5EED")) }.getOrDefault(base.accent)
+            return base.copy(accent = accent, accentSoft = (accent and 0x00ffffff) or 0x22000000,
+                canvas = if (base.canvas == Color.BLACK) base.canvas else if (prefs.getString("canvas", "sky") == "plain") Color.rgb(245, 245, 247) else Color.rgb(235, 243, 252))
         }
 
         fun from(context: Context): MainUiTheme =

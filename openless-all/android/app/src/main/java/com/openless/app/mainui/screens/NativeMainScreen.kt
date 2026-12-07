@@ -185,7 +185,7 @@ class NativeMainScreen(
         }
         fun progress() {
             val p = (scroll.scrollY / activity.dp(36f)).coerceIn(0f, 1f)
-            compactTitle.alpha = if (destination == MainDestination.OVERVIEW || hasInstalledStyleDetail || settingsRoute?.page == Page.CHANNELS) 1f else if (destination == MainDestination.SETTINGS && settingsRoute == null && settingsHomeState.searchOpen) 0f else p
+            compactTitle.alpha = if (destination == MainDestination.OVERVIEW || hasInstalledStyleDetail || destination == MainDestination.SETTINGS && settingsRoute != null && settingsRoute.page != Page.TRANSLATION) 1f else if (destination == MainDestination.SETTINGS && settingsRoute == null && settingsHomeState.searchOpen) 0f else p
             largeTitle?.alpha = 1f - p
             val topColor = if (destination == MainDestination.VOCABULARY) (theme.canvas and 0x00ffffff) or ((p * 255).toInt() shl 24) else theme.canvas
             navigationBar.background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
@@ -211,6 +211,7 @@ class NativeMainScreen(
     private var shizukuView: NativeShizukuSettingsView? = null
     private var accountView: NativeAccountSettingsView? = null
     private var channelForm: NativeChannelEditorView? = null
+    private var appearanceView: NativeAppearanceSettingsView? = null
     private var localModelsView: NativeLocalModelsView? = null
     private var advancedView: NativeAdvancedSettingsView? = null
     private var speechView: NativeSpeechSettingsView? = null
@@ -228,7 +229,7 @@ class NativeMainScreen(
     var historyItemsShown: Int = 0
         private set
     val hasModal: Boolean get() = speechView?.hasModal == true || translationView?.hasModal == true || dialog != null || styleLibraryView?.hasModal == true || vocabularyView?.hasModal == true || accountView?.hasModal == true || channelForm?.hasModal == true || localModelsView?.hasModal == true || shizukuView?.hasModal == true
-    val isBusy: Boolean get() = translationView?.busy == true || mutationBusy || marketView?.busy == true || styleLibraryView?.busy == true || vocabularyView?.busy == true || accountView?.busy == true || channelForm?.busy == true || localModelsView?.busy == true || shizukuView?.busy == true || speechView?.busy == true
+    val isBusy: Boolean get() = appearanceView?.busy == true || translationView?.busy == true || mutationBusy || marketView?.busy == true || styleLibraryView?.busy == true || vocabularyView?.busy == true || accountView?.busy == true || channelForm?.busy == true || localModelsView?.busy == true || shizukuView?.busy == true || speechView?.busy == true
     val hasLiveRecording: Boolean get() = recordingCard?.hasLiveRecording == true
     fun bindRecordingPermission(granted: Boolean, pending: Boolean = false, message: String = "") {
         recordingCard?.bindPermission(granted, pending, message)
@@ -287,6 +288,7 @@ class NativeMainScreen(
         inputView?.close(); inputView = null
         shizukuView?.close(); shizukuView = null
         scope.close()
+        appearanceView?.close(); appearanceView = null
         accountView?.close(); accountView = null
         channelForm?.close(); channelForm = null
         localModelsView?.close(); localModelsView = null
@@ -355,6 +357,7 @@ class NativeMainScreen(
         inputView?.close(); inputView = null
         shizukuView?.close(); shizukuView = null
         overlayStatus = null
+        appearanceView?.close(); appearanceView = null
         accountView?.close(); accountView = null
         channelForm?.close(); channelForm = null
         localModelsView?.close(); localModelsView = null
@@ -363,7 +366,7 @@ class NativeMainScreen(
         translationView?.close(); translationView = null
         marketView?.close(); marketView = null
         val route = settingsRoute
-        largeTitle = if (destination == MainDestination.OVERVIEW || route?.page == Page.CHANNELS) null else MainUiViews.heading(activity, route?.let { settingsTitle(it.page) } ?: title(), theme).also {
+        largeTitle = if (destination == MainDestination.OVERVIEW || destination == MainDestination.SETTINGS && route != null && route.page != Page.TRANSLATION) null else MainUiViews.heading(activity, route?.let { settingsTitle(it.page) } ?: title(), theme).also {
             if (destination == MainDestination.VOCABULARY) it.setPadding(0, 0, activity.dp(132), 0)
             content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(if (destination == MainDestination.VOCABULARY) 12 else if (isTranslation) 14 else 20) })
         }
@@ -595,7 +598,7 @@ class NativeMainScreen(
         translationView = NativeTranslationView(activity, gateway, capabilities, theme, chromeChanged = {
             if (!disposed) { bindNavigation(); onChromeChanged() }
         }, openModel = {
-            val target = settingsRoute?.child(Page.CHANNELS) ?: NativeSettingsRoute(Page.CHANNELS, ancestors = listOf(Page.TRANSLATION))
+            val target = settingsRoute?.child(Page.DEVELOPER) ?: NativeSettingsRoute(Page.DEVELOPER, ancestors = listOf(Page.TRANSLATION))
             navigate(MainDestination.SETTINGS)
             openSettingsPage(target)
         }).also {
@@ -781,26 +784,17 @@ class NativeMainScreen(
         }
     }
 
-    private fun aboutSettings() {
-        val group = MainSettingsGroup(activity, t("应用信息与帮助", "App information and help"), theme)
-        content.addView(group, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(MainUiSpace.SECTION) })
-        group.addRow(MainSettingsRow(activity, t("应用版本", "App version"), com.openless.app.BuildConfig.VERSION_NAME,
-            theme = theme, glyph = SettingsGlyph.INFO))
-        fun link(title: String, url: String, glyph: SettingsGlyph) {
-            group.addRow(MainSettingsRow(activity, title, theme = theme, glyph = glyph, onClick = {
-                if (!disposed) runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
-                    .onFailure { NativeToast.show(activity, t("无法打开浏览器", "Could not open browser"), theme) }
-            }))
-        }
-        link(t("帮助中心", "Help center"), "https://openless.top", SettingsGlyph.INFO)
-        link(t("版本说明", "Release notes"), "https://github.com/Open-Less/openless/releases", SettingsGlyph.INFO)
-        link(t("开源许可", "Open-source license"), "https://github.com/Open-Less/openless/blob/beta/LICENSE", SettingsGlyph.SHIELD)
-        group.footer(t("帮助与许可链接在系统浏览器中打开。此页面不会检查更新、上传数据或申请权限。",
-            "Links open in your browser. This page does not check for updates, upload data or request permission."))
-    }
     private fun settingsTitle(page: Page): String = when (page) {
-        Page.APPEARANCE -> t("界面外观", "Appearance")
-        Page.PRIVACY -> t("历史与隐私", "History and privacy")
+        Page.APPEARANCE -> t("界面语言与外观", "Language and appearance")
+        Page.PRIVACY -> t("隐私", "Privacy")
+        Page.KEYBOARD -> t("键盘设置", "Keyboard settings")
+        Page.TYPING -> t("打字设置", "Typing settings")
+        Page.INSTALLATION -> t("添加键盘", "Add keyboard")
+        Page.AUDIO_ENHANCEMENT -> t("语音增强", "Voice enhancement")
+        Page.DEVELOPER -> t("开发者模式", "Developer mode")
+        Page.HELP -> t("帮助", "Help")
+        Page.RELEASE_NOTES -> t("版本说明", "Release notes")
+        Page.LICENSE -> t("开源许可", "Open-source licenses")
         Page.CHANNELS -> t("语音设置", "Speech settings")
         Page.INPUT -> t("输入法与悬浮球", "Keyboard and floating overlay")
         Page.ACCOUNT -> t("账户与云同步", "Account and cloud sync")
@@ -849,7 +843,19 @@ class NativeMainScreen(
             shizukuView = NativeShizukuSettingsView(activity, theme).also { content.addView(it, LinearLayout.LayoutParams(-1, -2)) }
             return
         }
-        if (page == Page.ABOUT) { aboutSettings(); return }
+        if (page in setOf(Page.KEYBOARD, Page.TYPING, Page.INSTALLATION, Page.AUDIO_ENHANCEMENT, Page.PRIVACY, Page.HELP, Page.RELEASE_NOTES, Page.LICENSE)) {
+            content.addView(NativePrototypeSettingsView(activity, theme, page, { target -> openSettingsPage(requireNotNull(settingsRoute).child(target)) }, { navigate(MainDestination.VOCABULARY) }))
+            return
+        }
+        if (page == Page.APPEARANCE) {
+            appearanceView = NativeAppearanceSettingsView(activity, gateway, capabilities, theme) { mode -> onThemeChanged(mode) }.also { content.addView(it) }
+            return
+        }
+        if (page == Page.ABOUT) {
+            val about = group("帮助与关于", "Help and about")
+            listOf(Page.HELP, Page.RELEASE_NOTES, Page.PRIVACY, Page.LICENSE).forEach { target -> row(about, settingsTitle(target)) { openSettingsPage(requireNotNull(settingsRoute).child(target)) } }
+            return
+        }
         if (page == Page.ACCOUNT) {
             accountView = NativeAccountSettingsView(activity, gateway, capabilities, requireNotNull(accountFlow), theme).also { content.addView(it) }
             return
@@ -865,33 +871,15 @@ class NativeMainScreen(
             }.also { content.addView(it) }
             return
         }
-        if (page == Page.APPEARANCE || page == Page.PRIVACY) {
-            val section = if (page == Page.APPEARANCE) group("显示", "Display") else group("记录保留", "Retention")
-            load("get_settings_snapshot", decode = NativeScreenData::settingsSnapshot, target = section.rows) { snapshot ->
-                val prefs = snapshot.preferences
-                val themeName = when (prefs.theme) {
-                    "system" -> t("跟随系统", "System")
-                    "light" -> t("浅色", "Light")
-                    "dark" -> t("深色", "Dark")
-                    else -> t("未确认", "Not confirmed")
-                }
-                if (page == Page.APPEARANCE) {
-                    row(section, t("外观主题", "Appearance theme"), themeName, requiresSave = true) { editTheme(snapshot) }
-                    row(section, t("界面语言", "Interface language"), t("简体中文", "English"))
-                } else {
-                    row(section, t("历史保留天数", "History retention days"), settingsWords.retention(prefs.retentionDays), icon = android.R.drawable.ic_menu_recent_history, requiresSave = true) { editRetention(snapshot) }
-                    row(section, t("保留调试录音", "Retain debug audio"), if (prefs.debugAudio) t("开", "On") else t("关", "Off"), icon = android.R.drawable.ic_lock_lock, requiresSave = true) { editRetention(snapshot) }
-                }
-            }
-            section.footer(if (page == Page.APPEARANCE)
-                t("选择应用界面的颜色，或跟随系统主题。界面语言跟随系统，当前支持简体中文与 English。", "Choose app colors or follow the system theme. Interface language follows the system; Simplified Chinese and English are available.")
-                else t("缩短保留期限可能清理旧记录。调试录音包含声音，仅在排查问题时开启。", "Shorter retention may remove older records. Debug recordings contain audio; enable them only for troubleshooting."))
-            return
-        }
-        if (page == Page.CHANNELS) {
-            speechView = NativeSpeechSettingsView(activity, gateway, capabilities, theme) { target, id ->
+        if (page == Page.CHANNELS || page == Page.DEVELOPER) {
+            speechView = NativeSpeechSettingsView(activity, gateway, capabilities, theme, developer = page == Page.DEVELOPER) { target, id ->
                 openSettingsPage(requireNotNull(settingsRoute).child(target, id))
             }.also { content.addView(it, LinearLayout.LayoutParams(-1, -2)) }
+            if (page == Page.DEVELOPER) {
+                val platform = group("Android 平台扩展", "Android platform extensions")
+                row(platform, t("状态检查", "Status checks")) { openSettingsPage(requireNotNull(settingsRoute).child(Page.DIAGNOSTICS)) }
+                row(platform, t("输入法与悬浮球", "Keyboard and floating overlay")) { openSettingsPage(requireNotNull(settingsRoute).child(Page.INPUT)) }
+            }
             return
         }
         if (page == Page.DIAGNOSTICS) {

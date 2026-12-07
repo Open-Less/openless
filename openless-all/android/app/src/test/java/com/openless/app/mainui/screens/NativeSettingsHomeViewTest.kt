@@ -23,7 +23,7 @@ class NativeSettingsHomeViewTest {
     @Test fun displayedLocalizedNamesAndAndroidKeywordsAreSearchableWithoutRebuildingRows() {
         val previous = Locale.getDefault()
         try {
-            for ((locale, name) in listOf(Locale.SIMPLIFIED_CHINESE to "输入法与悬浮球", Locale.US to "Keyboard and floating overlay")) {
+            for ((locale, name) in listOf(Locale.SIMPLIFIED_CHINESE to "键盘设置", Locale.US to "Keyboard settings")) {
                 Locale.setDefault(locale)
                 val opened = mutableListOf<NativeSettingsRoute>()
                 val home = NativeSettingsHomeView(RuntimeEnvironment.getApplication(), MainUiTheme.light(), opened::add)
@@ -31,15 +31,15 @@ class NativeSettingsHomeViewTest {
                 home.filter(name)
                 assertEquals(1, rows.count { it.visibility == View.VISIBLE })
                 rows.single { it.visibility == View.VISIBLE }.performClick()
-                assertEquals(Page.INPUT, opened.single().page)
+                assertEquals(Page.KEYBOARD, opened.single().page)
                 assertNull(opened.single().parent)
-                home.filter("Sherpa")
+                home.filter("haptic")
                 assertEquals(1, rows.count { it.visibility == View.VISIBLE })
-                assertTrue(rows.single { it.visibility == View.VISIBLE }.contentDescription.toString().contains("语音模型") || locale == Locale.US)
+                assertTrue(rows.single { it.visibility == View.VISIBLE }.contentDescription.toString().contains("键盘设置") || locale == Locale.US)
                 home.filter("unknown-setting-query")
                 assertTrue(rows.none { it.visibility == View.VISIBLE })
                 home.filter("")
-                assertEquals(9, rows.count { it.visibility == View.VISIBLE })
+                assertEquals(11, rows.count { it.visibility == View.VISIBLE })
                 assertEquals(rows, all(home).filterIsInstance<MainSettingsRow>())
                 assertFalse(all(home).filterIsInstance<TextView>().any { it.text.contains("Apple 系统语音") || it.text.contains("完全访问") })
             }
@@ -58,7 +58,7 @@ class NativeSettingsHomeViewTest {
                 assertTrue(label.bottom <= (label.parent as View).height)
             }
         }
-        home.filter("Sherpa")
+        home.filter("haptic")
         val group = all(home).filterIsInstance<MainSettingsGroup>().single { it.visibility == View.VISIBLE }
         val controls = (0 until group.rows.childCount).map { group.rows.getChildAt(it) }
         assertEquals(1, controls.count { it is MainSettingsRow && it.visibility == View.VISIBLE })

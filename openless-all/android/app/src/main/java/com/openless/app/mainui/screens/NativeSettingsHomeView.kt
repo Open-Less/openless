@@ -47,28 +47,23 @@ internal class NativeSettingsHomeView(context: Context, private val theme: MainU
         link(voice, Page.CHANNELS, "语音设置", "Speech settings",
             t("识别引擎、模型与采集权限", "Recognition engine, models and microphone access"), SettingsGlyph.WAVE,
             keywords = "asr llm omni provider api 语音 识别 模型 提供商")
-        link(voice, Page.LOCAL_MODELS, "本地语音模型", "Local speech models",
-            t("Sherpa · 离线识别与下载管理", "Sherpa · Offline recognition and downloads"), SettingsGlyph.LEAF,
-            color = 0xff169fae.toInt(), keywords = "sherpa sensevoice offline download 本地 离线 下载")
-        link(voice, Page.TRANSLATION, "翻译", "Translation",
-            t("默认输出语言与翻译模型", "Output language and translation model"), SettingsGlyph.TRANSLATE,
-            color = 0xff2eb861.toInt(), keywords = "translate language target 翻译 语言")
-        link(voice, Page.INPUT, "输入法与悬浮球", "Keyboard and floating overlay",
-            t("键盘配置、系统权限与 Shizuku", "Keyboard setup, permissions and Shizuku"), SettingsGlyph.KEYBOARD,
-            color = 0xff2eb861.toInt(), keywords = "keyboard ime pinyin haptic shizuku overlay permission 键盘 输入法 拼音 震动 悬浮球 权限")
+        link(voice, Page.KEYBOARD, "键盘设置", "Keyboard settings", "", SettingsGlyph.SLIDERS,
+            color = 0xffff9500.toInt(), keywords = "keyboard height haptic sound 键盘 高度 按键震动 按键声音 语音按钮位置")
+        link(voice, Page.TYPING, "打字设置", "Typing settings", "", SettingsGlyph.KEYBOARD,
+            color = 0xff34c759.toInt(), keywords = "typing layout sync 打字 全拼 英文 自动学习 词库同步")
         val general = group("通用", "General")
-        link(general, Page.APPEARANCE, "界面外观", "Appearance",
+        link(general, Page.INSTALLATION, "添加 OpenLess 键盘", "Add OpenLess keyboard", "", SettingsGlyph.KEYBOARD,
+            keywords = "installation enable 添加 安装 启用")
+        link(general, Page.APPEARANCE, "界面语言与外观", "Language and appearance",
             t("浅色、深色或跟随系统", "Light, dark or follow system"), SettingsGlyph.APPEARANCE, 0xff5757d6.toInt(),
             keywords = "theme dark light 主题 外观 深色 浅色")
-        link(general, Page.PRIVACY, "历史与隐私", "History and privacy",
-            t("保留期限与调试录音", "Retention and debug recordings"), SettingsGlyph.SHIELD, 0xff169fae.toInt(),
-            keywords = "privacy data history retention 隐私 数据 历史 录音")
-        link(group("帮助与关于", "Help and about"), Page.ABOUT, "关于 OpenLess", "About OpenLess",
-            t("帮助、版本与开源许可", "Help, version and open-source license"), SettingsGlyph.INFO,
-            keywords = "help license version faq 帮助 开源 许可 版本")
-        link(group("高级", "Advanced"), Page.DIAGNOSTICS, "高级设置", "Advanced settings",
-            t("配置摘要与状态检查", "Configuration summary and status checks"), SettingsGlyph.SLIDERS, 0xff5757d6.toInt(),
-            keywords = "diagnostics advanced status 高级 诊断 状态")
+        val about = group("帮助与关于", "Help and about")
+        link(about, Page.HELP, "帮助中心", "Help center", "", SettingsGlyph.INFO, 0xff30b0c7.toInt(), keywords = "help 帮助 文档")
+        link(about, Page.RELEASE_NOTES, "版本说明", "Release notes", "", SettingsGlyph.INFO, 0xffff9500.toInt(), keywords = "version release 版本 更新日志")
+        link(about, Page.PRIVACY, "隐私与数据", "Privacy and data", "", SettingsGlyph.SHIELD, 0xff34c759.toInt(), keywords = "privacy 隐私 数据")
+        link(about, Page.LICENSE, "开源许可", "Open-source licenses", "", SettingsGlyph.SHIELD, 0xff8e8e93.toInt(), keywords = "license 开源 许可")
+        link(about, Page.DEVELOPER, "开发者模式", "Developer mode", "", SettingsGlyph.SLIDERS, 0xff5856d6.toInt(),
+            keywords = "developer advanced api model 开发者 高级 模型 提供商")
         addView(empty, LayoutParams(-1, -2)); empty.visibility = GONE
         addView(MainUiViews.text(context, "OpenLess ${BuildConfig.VERSION_NAME}", 13f, theme.secondaryText).apply {
             gravity = android.view.Gravity.CENTER

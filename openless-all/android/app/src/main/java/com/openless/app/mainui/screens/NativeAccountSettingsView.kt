@@ -47,8 +47,8 @@ internal class NativeAccountSettingsView(
     init {
         orientation = VERTICAL
         addView(MainUiViews.card(activity, theme).apply {
-            addView(MainUiViews.text(activity, t("OpenLess 账户", "OpenLess account"), 20f, theme.text, true))
             addView(state)
+            setPadding(activity.dp(16), activity.dp(24), activity.dp(16), activity.dp(24))
         }, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(16) })
         addView(actions, LayoutParams(-1, -2))
         addView(message)
@@ -108,7 +108,13 @@ internal class NativeAccountSettingsView(
             busy -> t("正在读取账户", "Loading account")
             else -> t("GitHub 账户状态暂不可用，请刷新", "GitHub account status unavailable; refresh to retry")
         }
-        state.addView(MainUiViews.text(activity, authLabel, 17f, theme.text))
+        state.addView(MainUiViews.text(activity, if (githubSignedIn) account?.optString("login").orEmpty().take(1).uppercase() else "◎", 30f, if (githubSignedIn) android.graphics.Color.WHITE else theme.secondaryText, true).apply {
+            gravity = android.view.Gravity.CENTER
+            background = rounded(if (githubSignedIn) theme.accent else theme.canvas, activity.dp(42f))
+        }, LayoutParams(activity.dp(84), activity.dp(84)).apply { gravity = android.view.Gravity.CENTER_HORIZONTAL; bottomMargin = activity.dp(12) })
+        state.addView(MainUiViews.text(activity, if (githubSignedIn) authLabel else t("欢迎使用 OpenLess", "Welcome to OpenLess"), 22f, theme.text, true).apply { gravity = android.view.Gravity.CENTER })
+        state.addView(MainUiViews.text(activity, if (githubSignedIn) t("GitHub 已验证 · 重启保持登录", "GitHub verified · Sign-in retained") else t("登录 GitHub 开启跨设备云同步", "Sign in with GitHub for cross-device sync"), 15f, theme.secondaryText).apply { gravity = android.view.Gravity.CENTER })
+        if (!githubSignedIn) state.addView(MainUiViews.text(activity, authLabel, 14f, theme.secondaryText).apply { gravity = android.view.Gravity.CENTER })
         if (s != null) {
             if (custom) state.addView(MainUiViews.text(activity, if (auth == "signed_in")
                 t("自建同步服务已连接", "Connected to custom sync server") else t("自建同步服务未连接", "Custom sync server disconnected"), 14f, theme.secondaryText))
@@ -198,17 +204,19 @@ internal class NativeAccountSettingsView(
                 "Backup checks are unavailable: this connection lacks the required protocol consent. This version does not offer that consent flow and never enables sync automatically."), 14f, theme.secondaryText))
         }
         if (githubSignedIn) {
-            action(t("退出 GitHub 账户", "Sign out of GitHub"), "sign_out_native_account") {
-                configDialog = NativeSheetDialog.Builder(activity, theme).setMessage(t("退出 GitHub 账户？", "Sign out of GitHub?"))
+            syncControls(s)
+            action(t("退出账户", "Sign out"), "sign_out_native_account") {
+                configDialog = NativeSheetDialog.Builder(activity, theme).asActionSheet().setTitle(t("退出 GitHub 账户？", "Sign out of GitHub?"))
+                    .setMessage(t("退出后将停止跨设备云同步，可随时重新登录。", "Signing out stops cross-device sync. You can sign in again anytime."))
                     .setNegativeButton(t("取消", "Cancel"), null)
-                    .setPositiveButton(t("退出", "Sign out")) { _, _ -> send("sign_out_native_account") {
+                    .setPositiveButton(t("退出账户", "Sign out")) { _, _ -> send("sign_out_native_account") {
                         account = null; flow.account = null; refresh()
                     } }.show()
             }
         }
         if (s != null && auth == "signed_in" && (custom || !githubSignedIn)) {
             action(t("断开同步连接", "Disconnect sync"), "cloud_sync_e2ee_sign_out") {
-                configDialog = NativeSheetDialog.Builder(activity, theme).setMessage(t("退出当前账户？", "Sign out of this account?"))
+                configDialog = NativeSheetDialog.Builder(activity, theme).asActionSheet().setTitle(t("断开同步连接？", "Disconnect sync?"))
                     .setNegativeButton(t("取消", "Cancel"), null)
                     .setPositiveButton(t("退出", "Sign out")) { _, _ -> send("cloud_sync_e2ee_sign_out") { status = it as JSONObject } }.show()
             }
@@ -221,6 +229,77 @@ internal class NativeAccountSettingsView(
         if (s != null) action(t("配置同步服务器", "Configure sync server"), "cloud_sync_e2ee_configure_server") { configureServer() }
         actions.addView(MainUiViews.text(activity, t("GitHub 登录与自建同步连接相互独立。此版本支持账户登录；备份检查仅在已有协议授权时可用，创建备份、同步写入和恢复尚不可用。",
             "GitHub sign-in and custom sync connections are separate. Backup checks require existing protocol consent; backup creation, sync writes and restore are not available."), 14f, theme.secondaryText))
+    }
+    private fun syncControls(s: JSONObject?) {
+        val group = MainSettingsGroup(activity, t("端到端加密云同步 (E2EE)", "End-to-end encrypted cloud sync (E2EE)"), theme, plain = true)
+        actions.addView(group, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(16) })
+        val ready = s?.optString("syncState") in setOf("ready", "pending", "syncing", "conflict")
+        val locked = s?.optString("syncState") == "unlock_required"
+        group.addRow(MainSettingsRow(activity, t("加密云同步", "Encrypted cloud sync"), when { ready -> t("已解锁 · 自动同步", "Unlocked · Automatic sync"); locked -> t("已锁定（需输入密码）", "Locked (password required)"); else -> t("未开启", "Off") }, theme = theme, plain = true, disclosure = false))
+        group.addControl(NativeSwitch(activity, theme).apply {
+            text = t("自动加密同步", "Automatic encrypted sync"); isChecked = ready
+            setOnCheckedChangeListener { _, _ ->
+                if (!busy && !hasModal) {
+                    if (!ready) passwordSheet(if (locked) "unlock" else "setup")
+                    else NativeToast.show(activity, t("当前 Android 宿主未开放关闭同步接口，状态未更改", "Disabling sync is unavailable on this host; state unchanged"), theme)
+                    isChecked = ready
+                }
+            }
+        })
+        fun row(zh: String, en: String, run: () -> Unit) = group.addRow(MainSettingsRow(activity, t(zh, en), theme = theme, plain = true, onClick = { if (!busy && !hasModal) run() }))
+        if (ready) {
+            row("立即同步", "Sync now") { NativeToast.show(activity, t("当前 Android 宿主未开放同步写入，未执行同步", "Sync writes are not available on this Android host"), theme) }
+            row("恢复与冲突合并", "Restore and merge conflicts", ::restoreSheet)
+            row("锁定同步密钥", "Lock sync key") { NativeToast.show(activity, t("当前 Android 宿主未开放锁定接口，未更改密钥", "Locking is unavailable on this host; key unchanged"), theme) }
+            row("修改同步密码", "Change sync password") { passwordSheet("change") }
+        } else row(if (locked) "输入密码解锁云同步" else "设置同步密码并开启", if (locked) "Unlock cloud sync with password" else "Set password and enable sync") { passwordSheet(if (locked) "unlock" else "setup") }
+        if (s != null && s.optString("syncState") !in setOf("disabled", "sign_in_required", "")) {
+            val danger = MainSettingsGroup(activity, "", theme, plain = true)
+            actions.addView(danger)
+            danger.addRow(MainSettingsRow(activity, t("删除云端加密备份", "Delete encrypted cloud backup"), theme = theme, plain = true, onClick = {
+                if (!busy && !hasModal) configDialog = NativeSheetDialog.Builder(activity, theme).asActionSheet()
+                    .setTitle(t("删除云端加密备份？", "Delete encrypted cloud backup?"))
+                    .setMessage(t("将清除服务器上的加密备份数据，本机数据保留。当前 Android 宿主未开放删除接口，不能确认删除。", "Removes server backups but keeps local data. Deletion is unavailable on this Android host."))
+                    .setPositiveButton(t("删除云端备份", "Delete cloud backup"), null).setNegativeButton(t("取消", "Cancel"), null).show().also {
+                        it.getButton(android.content.DialogInterface.BUTTON_POSITIVE).isEnabled = false
+                    }
+            }))
+        }
+    }
+    private fun passwordSheet(mode: String) {
+        val form = MainUiViews.column(activity)
+        val secrets = mutableListOf<NativeTextField>()
+        fun field(zh: String, en: String) {
+            form.addView(MainUiViews.text(activity, t(zh, en), 12.5f, theme.secondaryText, true))
+            form.addView(NativeTextField(activity, theme).apply {
+                contentDescription = t(zh, en); hint = t("输入同步密码", "Enter sync password")
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                isSaveEnabled = false; setSingleLine(true); minimumHeight = activity.dp(46)
+                secrets += this
+            }, LayoutParams(-1, -2).apply { topMargin = activity.dp(6); bottomMargin = activity.dp(12) })
+        }
+        if (mode == "change") field("当前同步密码", "Current sync password")
+        field(if (mode == "unlock") "同步密码" else "新同步密码（至少 6 位）", if (mode == "unlock") "Sync password" else "New sync password (at least 6 characters)")
+        if (mode != "unlock") field("确认同步密码", "Confirm sync password")
+        form.addView(MainUiViews.text(activity, t("当前 Android 宿主尚未开放密码及密钥操作；不会保存密码或模拟解锁。", "Password and key operations are unavailable on this Android host. Passwords are not saved and unlock is not simulated."), 12f, theme.danger))
+        val owner = NativeSheetDialog.Builder(activity, theme).asSettingsForm()
+            .setTitle(when (mode) { "change" -> t("修改同步密码", "Change sync password"); "unlock" -> t("解锁端到端加密同步", "Unlock end-to-end encrypted sync"); else -> t("设置同步密码", "Set sync password") })
+            .setView(form).setNegativeButton(t("关闭", "Close"), null).setPositiveButton(t("确认", "Confirm"), null).create()
+        configDialog = owner
+        owner.setOnDismissListener { secrets.forEach { it.text.clear() }; if (configDialog === owner) configDialog = null }
+        owner.show(); owner.getButton(android.content.DialogInterface.BUTTON_POSITIVE).isEnabled = false
+    }
+    private fun restoreSheet() {
+        val form = MainUiViews.column(activity)
+        val group = MainSettingsGroup(activity, "", theme, plain = true)
+        listOf(t("云端词典条目", "Cloud dictionary entries"), t("云端风格配置", "Cloud style settings"), t("冲突项（保留最新版本）", "Conflicts (keep latest version)")).forEach { title ->
+            group.addRow(MainSettingsRow(activity, title, t("尚未读取", "Not loaded"), theme = theme, plain = true, disclosure = false))
+        }
+        form.addView(group)
+        form.addView(MainUiViews.action(activity, t("合并云端与本机数据", "Merge cloud and local data"), theme, true) {}.apply { isEnabled = false })
+        form.addView(MainUiViews.text(activity, t("当前 Android 宿主未开放恢复预览与合并接口；没有伪造条目数量或 0 冲突。", "Restore preview and merge APIs are unavailable on this host. Counts and conflict status are not fabricated."), 12f, theme.danger))
+        configDialog = NativeSheetDialog.Builder(activity, theme).asSettingsForm().setTitle(t("恢复与冲突合并", "Restore and merge conflicts"))
+            .setView(form).setNegativeButton(t("关闭", "Close"), null).show()
     }
     private fun configureServer() {
         val form = MainUiViews.column(activity, 16)
@@ -235,8 +314,13 @@ internal class NativeAccountSettingsView(
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSaveEnabled = false
         }
-        form.addView(origin); form.addView(token)
-        val dialog = NativeSheetDialog.Builder(activity, theme).setTitle(t("同步服务器", "Sync server")).setView(form)
+        form.addView(MainUiViews.text(activity, t("服务器地址", "Server address"), 12.5f, theme.secondaryText, true))
+        origin.contentDescription = t("同步服务器地址", "Sync server URL")
+        origin.hint = "https://apic.openless.top:9443"
+        form.addView(origin)
+        form.addView(MainUiViews.text(activity, t("自建服务访问令牌（Android 宿主要求）", "Custom-server access token (required by Android host)"), 12.5f, theme.secondaryText))
+        form.addView(token)
+        val dialog = NativeSheetDialog.Builder(activity, theme).asSettingsForm().setTitle(t("同步服务器", "Sync server")).setView(form)
             .setNegativeButton(t("取消", "Cancel"), null).setPositiveButton(t("保存", "Save"), null).create()
         configDialog = dialog
         dialog.setOnDismissListener { token.text.clear(); if (configDialog === dialog) configDialog = null }

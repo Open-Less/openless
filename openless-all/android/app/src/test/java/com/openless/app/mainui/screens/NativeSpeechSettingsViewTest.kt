@@ -49,8 +49,8 @@ class NativeSpeechSettingsViewTest {
         owner.pause().stop().destroy(); shadowOf(Looper.getMainLooper()).idle()
         Locale.setDefault(previous)
     }
-    private fun start(caps: Set<String> = commands, theme: MainUiTheme = MainUiTheme.light()): NativeSpeechSettingsView {
-        return NativeSpeechSettingsView(owner.get(), host, NativeMainCapabilities(caps, true, true, false), theme) { page, id ->
+    private fun start(caps: Set<String> = commands, theme: MainUiTheme = MainUiTheme.light(), developer: Boolean = false): NativeSpeechSettingsView {
+        return NativeSpeechSettingsView(owner.get(), host, NativeMainCapabilities(caps, true, true, false), theme, developer) { page, id ->
             routes += page to id
         }.also { view = it; owner.get().setContentView(it); pump() }
     }
@@ -119,25 +119,17 @@ class NativeSpeechSettingsViewTest {
         assertEquals(listOf(Page.LOCAL_MODELS to null), routes)
         assertFalse(host.commands.contains("activate_native_model"))
     }
-    @Test fun providerSheetUsesPublicNamesAndOnePreferredMutationThenReloadsState() {
+    @Test fun customApiPushesDeveloperInsteadOfInventingAProviderPicker() {
         host.modelInstalled = true; host.localActive = true
         start(); row("Custom speech API").performClick()
-        val d = sheet()
-        assertTrue(d.listView.adapter.getItem(0).toString().startsWith("Added channel ·"))
-        choose()
-        val request = host.requests.single { it.first == "reorder_channels" }.second
-        assertEquals("asr", request.getString("kind"))
-        assertEquals(listOf("channel1"), listOf(request.getJSONArray("ids").getString(0)))
-        assertTrue(row("Custom speech API").isSelected)
-        assertFalse(row("On-device speech").isSelected)
-        assertTrue(host.commands.none { it == "set_credential" || it == "set_channel_enabled" })
+        assertEquals(listOf(Page.DEVELOPER to null), routes)
+        assertFalse(view!!.hasModal)
+        assertTrue(host.commands.none { it == "set_credential" || it == "set_channel_enabled" || it == "reorder_channels" })
     }
-    @Test fun disabledProviderCannotBePromotedAndCancelNeverWrites() {
+    @Test fun merelyOpeningDeveloperNeverPromotesADisabledProvider() {
         host.channelEnabled = false
-        start(); row("Custom speech API").performClick(); choose()
-        assertFalse(host.commands.contains("reorder_channels"))
-        row("Custom speech API").performClick()
-        sheet().getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        start(); row("Custom speech API").performClick()
+        assertEquals(Page.DEVELOPER, routes.single().first)
         assertFalse(view!!.hasModal); assertTrue(host.mutationArguments.isEmpty())
     }
     @Test fun permissionsRefreshInPlaceAndNavigationNeedsExplicitGesture() {
@@ -155,13 +147,17 @@ class NativeSpeechSettingsViewTest {
         assertEquals("package:${owner.get().packageName}", intent.data.toString())
         assertTrue(host.mutationArguments.isEmpty())
     }
-    @Test fun captureMenuAndAudioSheetTruthfullyExposeAndroidLimitsWithoutFakeSwitches() {
+    @Test fun captureUsesAnchoredThreeOptionMenuAndAudioPushesARealChildPage() {
         start(); row("Voice capture mode").performClick()
-        assertEquals(1, sheet().listView.adapter.count)
-        assertEquals("On demand", sheet().listView.adapter.getItem(0))
-        choose(); row("Voice enhancement").performClick()
-        assertTrue(texts(sheet().window!!.decorView).any { it.contains("does not expose audio processing settings") })
-        assertTrue(all(sheet().window!!.decorView).none { it is NativeSwitch })
+        val menu = org.robolectric.util.ReflectionHelpers.getField<NativeSettingsMenu>(view, "captureMenu")
+        assertTrue(menu.isShowing)
+        val popup = org.robolectric.util.ReflectionHelpers.getField<android.widget.PopupWindow>(menu, "popup")
+        assertTrue(texts(popup.contentView).containsAll(listOf("On demand", "Keyboard keepalive", "Always listening")))
+        assertTrue(all(popup.contentView).filterIsInstance<TextView>().single { it.text == "Keyboard keepalive" }.parent.let { !(it.parent as View).isEnabled })
+        menu.dismiss(); assertFalse(view!!.hasModal)
+        row("Voice enhancement").performClick()
+        assertEquals(Page.AUDIO_ENHANCEMENT, routes.single().first)
+        assertFalse(view!!.hasModal)
         assertTrue(host.mutationArguments.isEmpty())
     }
     @Test fun failedModelReadDoesNotKeepAStaleSelectableModelAndCanRetry() {
@@ -176,13 +172,13 @@ class NativeSpeechSettingsViewTest {
         button("Check model").performClick(); pump()
         assertTrue(row("On-device speech").isSelected)
     }
-    @Test fun multimodalPipelineCannotPretendToSwitchTheTraditionalEngine() {
+    @Test fun developerPipelineStaysSeparateFromTheVoiceEnginePage() {
         host.modelInstalled = true
-        start(); button("Multimodal audio").performClick(); pump()
-        row("On-device speech").performClick()
+        start(developer = true); button("Multimodal model").performClick(); pump()
+        assertFalse(texts(view!!).contains("On-device speech"))
         assertFalse(view!!.hasModal)
         assertFalse(host.commands.contains("activate_native_model"))
-        assertTrue(texts(owner.get().window.decorView).contains("Switch the pipeline to Transcribe + polish first"))
+        assertEquals("multimodal", host.mutationArguments.single().getJSONObject("edits").getString("/pipelineMode"))
     }
     @Test fun unsupportedHostShowsReadOnlyStateWithoutIssuingUnsupportedCommands() {
         val v = start(setOf("list_channels"))
@@ -211,7 +207,7 @@ class NativeSpeechSettingsViewTest {
         d.dismiss()
     }
     @Test fun closeDismissesOwnedSheetsAndLateResultsDoNotWriteOrReopenAnything() {
-        start(); row("Custom speech API").performClick()
+        start(); row("On-device speech").performClick()
         val d = sheet(); assertTrue(d.isShowing)
         view!!.close(); assertFalse(d.isShowing)
         d.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); pump()

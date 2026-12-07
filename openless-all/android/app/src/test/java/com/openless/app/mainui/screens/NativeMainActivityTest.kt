@@ -1,6 +1,7 @@
 package com.openless.app.mainui.screens
 
 import com.openless.app.mainui.components.NativeSheetDialog
+import com.openless.app.mainui.components.NativeSegmentedControl
 import android.app.Application
 import android.content.Context
 import android.content.DialogInterface
@@ -342,7 +343,20 @@ class NativeMainActivityTest {
         }
         mainLooper().idleFor(java.time.Duration.ofMillis(240)); settle()
     }
+    /** Legacy test vocabulary traverses the new real entry chain rather than restoring removed L1 shortcuts. */
     private fun tapSettingsRow(activity: MainActivity, label: String) {
+        if (label == "Appearance") { tapSettingsRow(activity, "Language and appearance"); return }
+        if (label == "Keyboard and floating overlay" && all(root(activity)).any { it is NativeSettingsHomeView }) {
+            tapSettingsRow(activity, "Add OpenLess keyboard"); tapSettingsRow(activity, label); return
+        }
+        if (label == "Advanced settings") { tapSettingsRow(activity, "Developer mode"); tapSettingsRow(activity, "Status checks"); return }
+        if (label == "Translation" && all(root(activity)).any { it is NativeSettingsHomeView }) { tapDock(activity, "Translate"); return }
+        if (label == "Local speech models" && all(root(activity)).any { it is NativeSettingsHomeView }) { tapSettingsRow(activity, "Speech settings"); tapSettingsRow(activity, "Manage Sherpa models"); return }
+        if (label == "Added channel") {
+            if (all(root(activity)).none { it.contentDescription == "Configure Added channel" }) tapSettingsRow(activity, "Custom speech API")
+            all(root(activity)).first { it.contentDescription == "Configure Added channel" }.performClick(); settle(); return
+        }
+        if (label in listOf("Account and cloud sync", "Language and appearance", "Developer mode", "Add OpenLess keyboard") && all(root(activity)).none { it is MainSettingsRow && it.contentDescription.toString().substringBefore(',') == label }) tapDock(activity, "Settings")
         val row = all(root(activity)).first { (it is MainSettingsRow && it.contentDescription.toString().substringBefore(',') == label) || (it is android.widget.LinearLayout && it.tag == label) }
         assertTrue(row.performClick()); settle()
     }
@@ -561,7 +575,7 @@ class NativeMainActivityTest {
         host.settingsSupported = true
         val activity = start("settings")
         val groups = all(root(activity)).filterIsInstance<MainSettingsGroup>()
-        assertEquals(listOf("Account", "Input and speech", "General", "Help and about", "Advanced"),
+        assertEquals(listOf("Account", "Input and speech", "General", "Help and about"),
             groups.map { (it.getChildAt(0) as TextView).text.toString() })
         assertFalse(texts(root(activity)).contains("fixture-provider"))
         assertFalse(host.commands.contains("get_credentials"))
@@ -571,8 +585,9 @@ class NativeMainActivityTest {
         assertTrue(texts(root(activity)).contains("Data service"))
         assertTrue(texts(root(activity)).contains("Connected"))
         assertTrue(texts(root(activity)).contains("Speech configuration"))
-        assertFalse(host.commands.contains("list_provider_descriptors"))
+        assertFalse(host.commands.contains("list_provider_descriptors")) // This fixture has no Omni descriptor capability.
         assertEquals(View.GONE, dock(activity).visibility)
+        activity.onBackPressedDispatcher.onBackPressed(); settle()
         activity.onBackPressedDispatcher.onBackPressed(); settle()
         assertEquals(View.VISIBLE, dock(activity).visibility)
         tapSettingsRow(activity, "Keyboard and floating overlay")
@@ -593,10 +608,13 @@ class NativeMainActivityTest {
             assertFalse(row.performClick())
         }
         tapSettingsRow(activity, "Appearance")
-        assertReadOnly("Appearance theme")
+        val selector = all(root(activity)).filterIsInstance<NativeSegmentedControl>().first()
+        assertTrue(all(selector).filterIsInstance<Button>().none { it.isEnabled })
+        assertFalse(ShadowDialog.getLatestDialog()?.isShowing == true)
         activity.onBackPressedDispatcher.onBackPressed(); settle()
-        tapSettingsRow(activity, "History and privacy")
-        assertReadOnly("History retention days"); assertReadOnly("Retain debug audio")
+        tapSettingsRow(activity, "Privacy and data")
+        assertTrue(texts(root(activity)).contains("Daily typing is not uploaded"))
+        assertTrue(all(root(activity)).none { it is EditText })
         activity.onBackPressedDispatcher.onBackPressed(); settle()
         tapSettingsRow(activity, "Keyboard and floating overlay")
         assertReadOnly("Display mode"); assertReadOnly("Recording gesture"); assertReadOnly("Overlay size")
@@ -612,15 +630,9 @@ class NativeMainActivityTest {
         host.settingsSupported = true
         val activity = start("settings")
         tapSettingsRow(activity, "Appearance")
-        val appearance = all(root(activity)).filterIsInstance<MainSettingsRow>().single {
-            it.contentDescription.toString().startsWith("Appearance theme,")
-        }
-        assertTrue(appearance.performClick())
-        val dialog = latestDialog()
-        assertThrows(IllegalStateException::class.java) { dialog.getButton(DialogInterface.BUTTON_POSITIVE) }
-        dialog.listView.performItemClick(dialog.listView.getChildAt(1), 1, 1)
-        settle()
-        assertFalse(dialog.isShowing)
+        val appearance = all(root(activity)).filterIsInstance<NativeAppearanceSettingsView>().single()
+        button(appearance, "Light").performClick(); settle()
+        assertFalse(ShadowDialog.getLatestDialog()?.isShowing == true)
         assertEquals(1, host.mutationArguments.size)
         assertEquals(7L, host.mutationArguments.single().getLong("expectedRevision"))
         assertEquals("light", host.mutationArguments.single().getJSONObject("edits").getString("/themeMode"))
@@ -630,20 +642,20 @@ class NativeMainActivityTest {
         val activity = start("settings")
         tapSettingsRow(activity, "Speech settings")
         tapSettingsRow(activity, "Added channel")
-        val form = all(root(activity)).filterIsInstance<NativeChannelEditorView>().single()
+        val sheet = latestDialog()
+        assertEquals(NativeSheetDialog.Presentation.SETTINGS_FORM, sheet.presentation)
+        val form = all(sheet.window!!.decorView).filterIsInstance<NativeChannelEditorView>().single()
         val editors = all(form).filterIsInstance<EditText>()
         fun field(label: String) = editors.single { it.contentDescription == label }
         assertEquals("https://fixture.example/v1", field("Base URL").text.toString())
-        assertEquals("fixture-model", field("Model").text.toString())
+        assertEquals("fixture-model", field("Model name").text.toString())
         assertTrue(field("API Key").text.isEmpty())
         assertFalse(field("API Key").isSaveEnabled)
-        button(form, "Test saved configuration").performClick(); settle()
-        assertTrue(texts(form).contains("Connection succeeded · 34ms"))
-        assertEquals("channel1", host.requests.last { it.first == "validate_native_channel" }.second.getString("id"))
-        field("Display name").setText("Renamed")
-        field("Model").setText("custom-model")
-        button(form, "Save configuration").performClick(); settle()
-        assertEquals("Renamed", host.mutationArguments.first().getString("name"))
+        assertTrue(all(form).filterIsInstance<Button>().none { it.text == "Test saved configuration" || it.text == "Save configuration" })
+        field("Model name").setText("custom-model")
+        sheet.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); settle()
+        assertFalse(sheet.isShowing)
+        assertTrue(host.requests.none { it.first == "validate_native_channel" || it.first == "rename_channel" })
         assertTrue(host.mutationArguments.any { it.optString("value") == "custom-model" && it.optString("provider") == "channel1" })
         assertFalse(host.mutationArguments.any { it.optString("account").endsWith("api_key") })
         assertTrue(all(root(activity)).none { it is NativeChannelEditorView })
@@ -670,23 +682,24 @@ class NativeMainActivityTest {
         val activity = start("settings")
         tapSettingsRow(activity, "Speech settings")
         tapSettingsRow(activity, "Added channel")
-        val form = all(root(activity)).filterIsInstance<NativeChannelEditorView>().single()
+        val sheet = latestDialog()
+        val form = all(sheet.window!!.decorView).filterIsInstance<NativeChannelEditorView>().single()
         val fields = all(form).filterIsInstance<EditText>()
-        val model = fields.single { it.contentDescription == "Model" }
+        val model = fields.single { it.contentDescription == "Model name" }
         val endpoint = fields.single { it.contentDescription == "Base URL" }
         model.setText("")
-        button(form, "Save configuration").performClick(); settle()
-        assertNotNull(model.error)
+        assertFalse(sheet.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled)
+        form.save(); settle()
         assertTrue(host.mutationArguments.isEmpty())
         model.setText("valid-model"); endpoint.setText("invalid")
-        button(form, "Save configuration").performClick(); settle()
-        assertNotNull(endpoint.error)
+        assertFalse(sheet.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled)
+        form.save(); settle()
         assertTrue(host.mutationArguments.isEmpty())
         val key = fields.single { it.contentDescription == "API Key" }
         key.setText("test-key")
-        button(form, "Show key").performClick()
+        button(form, "Show").performClick()
         assertNull(key.transformationMethod)
-        button(form, "Show key").performClick()
+        button(form, "Hide").performClick()
         assertNotNull(key.transformationMethod)
         assertFalse(key.isSaveEnabled)
     }
@@ -1133,6 +1146,7 @@ class NativeMainActivityTest {
         assertTrue(texts(root(activity)).contains("Speech configuration"))
         assertEquals(View.GONE, dock(activity).visibility)
         activity.onBackPressedDispatcher.onBackPressed();settle()
+        activity.onBackPressedDispatcher.onBackPressed();settle()
         tapSettingsRow(activity,"Speech settings")
         tapSettingsRow(activity,"Manage Sherpa models")
         assertTrue(texts(root(activity)).any{it.contains("1.0 KiB")})
@@ -1209,21 +1223,19 @@ class NativeMainActivityTest {
     @Test fun omniPipelineAndModelSelectionUseRealCommandsWithoutEchoingCredentials() {
         host.settingsSupported = true; host.batchAPorts = true; host.omniModelPorts = true
         val activity = start("settings")
-        tapSettingsRow(activity, "Speech settings")
-        button(root(activity), "Multimodal audio").performClick(); settle()
+        tapSettingsRow(activity, "Developer mode")
+        button(root(activity), "Multimodal model").performClick(); settle()
         assertEquals("multimodal", host.mutationArguments.single().getJSONObject("edits").getString("/pipelineMode"))
         assertTrue(host.mutationArguments.single().getJSONObject("edits").getBoolean("/multimodalPipelineEnabled"))
-        tapSettingsRow(activity, "Custom compatible API")
-        val form = all(root(activity)).filterIsInstance<NativeChannelEditorView>().single()
+        all(root(activity)).single { it.contentDescription == "Configure Custom compatible API" }.performClick(); settle()
+        val dialog = latestDialog()
+        val form = all(dialog.window!!.decorView).filterIsInstance<NativeChannelEditorView>().single()
         val fields = all(form).filterIsInstance<EditText>()
         assertTrue(fields.single { it.contentDescription == "API Key" }.text.isEmpty())
-        button(form, "Fetch models").performClick(); settle()
-        assertEquals("omni", host.requests.single { it.first == "list_provider_models" }.second.getString("kind"))
-        val dialog = latestDialog()
-        dialog.listView.performItemClick(dialog.listView.getChildAt(0), 0, 0)
+        assertTrue(host.requests.none { it.first == "list_provider_models" })
+        fields.single { it.contentDescription == "Model name" }.setText("remote-audio")
         dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick(); settle()
-        assertEquals("remote-audio", fields.single { it.contentDescription == "Model" }.text.toString())
-        button(form, "Save configuration").performClick(); settle()
+        assertFalse(dialog.isShowing)
         assertTrue(host.mutationArguments.any { it.optString("account") == "omni.model" && it.optString("value") == "remote-audio" })
         assertFalse(host.mutationArguments.any { it.optString("account") == "omni.api_key" })
     }
@@ -1260,7 +1272,7 @@ class NativeMainActivityTest {
         assertTrue(texts(root(activity)).contains("Showing 120 of 120 items"))
         tapDock(activity, "Words"); assertTrue(texts(root(activity)).contains("Existing phrase"))
         tapDock(activity, "Settings")
-        tapSettingsRow(activity, "Speech settings"); assertTrue(texts(root(activity)).contains("Added channel"))
+        tapSettingsRow(activity, "Developer mode"); assertTrue(texts(root(activity)).contains("Added channel"))
         activity.onBackPressedDispatcher.onBackPressed(); settle()
         tapDock(activity, "Style"); assertTrue(texts(root(activity)).contains("Actual style"))
         assertEquals(listOf("Home", "Words", "My styles", "Settings", "More actions"),
@@ -1334,18 +1346,18 @@ class NativeMainActivityTest {
     @Test fun failedSettingsSaveDismissedByBackReloadsRevisionBeforeAnotherSave() {
         host.settingsSupported=true
         val activity=start("settings");tapSettingsRow(activity,"Appearance")
-        tapSettingsRow(activity,"Appearance theme")
-        var editor=latestDialog()
         host.failSettingMutation=true
-        editor.listView.performItemClick(editor.listView.getChildAt(1),1,1);settle()
-        editor.onBackPressed();settle()
-        assertFalse(editor.isShowing)
+        button(root(activity), "Light").performClick();settle()
+        assertEquals(1, host.mutationArguments.size)
+        button(root(activity), "Dark").performClick();settle()
+        assertEquals(1, host.mutationArguments.size) // An uncertain save cannot reuse the stale revision.
+        activity.onBackPressedDispatcher.onBackPressed();settle()
         host.failSettingMutation=false
-        tapSettingsRow(activity,"Appearance theme");editor=latestDialog()
-        editor.listView.performItemClick(editor.listView.getChildAt(2),2,2);settle()
+        tapSettingsRow(activity,"Appearance")
+        button(root(activity), "Dark").performClick();settle()
         assertEquals(2,host.mutationArguments.size)
         assertEquals(8L,host.mutationArguments.last().getLong("expectedRevision"))
-        assertFalse(editor.isShowing)
+        assertFalse(ShadowDialog.getLatestDialog()?.isShowing == true)
     }
 
     @Test fun installedMarketStyleCanActivateOfflineAndDisabledLocalStyleCanBeReenabled() {
@@ -1497,24 +1509,24 @@ class NativeMainActivityTest {
         val home = all(root(activity)).filterIsInstance<NativeSettingsHomeView>().single()
         all(root(activity)).single { it.contentDescription == "Search settings" }.performClick(); settle()
         val field = all(root(activity)).filterIsInstance<EditText>().single()
-        field.setText("Sherpa"); settle()
+        field.setText("Speech"); settle()
         assertSame(home, all(root(activity)).filterIsInstance<NativeSettingsHomeView>().single())
         val matches = all(home).filterIsInstance<MainSettingsRow>().filter { it.isShown }
         assertEquals(1, matches.size)
-        assertTrue(matches.single().contentDescription.toString().startsWith("Local speech models"))
+        assertTrue(matches.single().contentDescription.toString().startsWith("Speech settings"))
         activity.onCoreEvent("preferences", "{}")
         mainLooper().idleFor(java.time.Duration.ofMillis(300)); settle()
         assertSame(field, all(root(activity)).filterIsInstance<EditText>().single())
-        tapSettingsRow(activity, "Local speech models")
+        tapSettingsRow(activity, "Speech settings")
         assertEquals(View.GONE, dock(activity).visibility)
         activity.onBackPressedDispatcher.onBackPressed(); settle()
-        assertEquals("Sherpa", all(root(activity)).filterIsInstance<EditText>().single().text.toString())
+        assertEquals("Speech", all(root(activity)).filterIsInstance<EditText>().single().text.toString())
         controller!!.recreate(); settle()
         val recreated = controller!!.get()
-        assertEquals("Sherpa", all(root(recreated)).filterIsInstance<EditText>().single().text.toString())
+        assertEquals("Speech", all(root(recreated)).filterIsInstance<EditText>().single().text.toString())
         all(root(recreated)).single { it.contentDescription == "Close search" }.performClick(); settle()
         assertTrue(all(root(recreated)).none { it is EditText })
-        assertEquals(9, all(root(recreated)).filterIsInstance<NativeSettingsHomeView>().flatMap(::all).filterIsInstance<MainSettingsRow>().count { it.isShown })
+        assertEquals(11, all(root(recreated)).filterIsInstance<NativeSettingsHomeView>().flatMap(::all).filterIsInstance<MainSettingsRow>().count { it.isShown })
         assertTrue(host.mutationArguments.isEmpty())
     }
     @Test fun nestedSettingsReturnToTheirActualSourceAfterRecreation() {
@@ -1531,6 +1543,8 @@ class NativeMainActivityTest {
         recreated.onBackPressedDispatcher.onBackPressed(); settle()
         assertTrue(all(root(recreated)).any { it is NativeAdvancedSettingsView })
         assertEquals(View.GONE, dock(recreated).visibility)
+        recreated.onBackPressedDispatcher.onBackPressed(); settle()
+        assertTrue(all(root(recreated)).any { it is NativeSpeechSettingsView }) // Developer page owns the Android diagnostics entry.
         recreated.onBackPressedDispatcher.onBackPressed(); settle()
         assertTrue(all(root(recreated)).any { it is NativeSettingsHomeView })
         assertEquals(View.VISIBLE, dock(recreated).visibility)
@@ -1573,16 +1587,16 @@ class NativeMainActivityTest {
     @Test fun pipelineSwitchReusesThePageAndControlsAndNeverReloadsChannelLists() {
         host.settingsSupported = true; host.omniModelPorts = true
         val activity = start("settings")
-        tapSettingsRow(activity, "Speech settings")
+        tapSettingsRow(activity, "Developer mode")
         val view = all(root(activity)).filterIsInstance<NativeSpeechSettingsView>().single()
         val control = all(view).filterIsInstance<com.openless.app.mainui.components.NativeSegmentedControl>().single()
         val channels = host.commands.count { it == "list_channels" }
-        button(control, "Multimodal audio").performClick(); settle()
+        button(control, "Multimodal model").performClick(); settle()
         assertSame(view, all(root(activity)).filterIsInstance<NativeSpeechSettingsView>().single())
         assertSame(control, all(view).filterIsInstance<com.openless.app.mainui.components.NativeSegmentedControl>().single())
-        assertTrue(button(control, "Multimodal audio").isSelected)
-        button(control, "Transcribe + polish").performClick(); settle()
-        assertTrue(button(control, "Transcribe + polish").isSelected)
+        assertTrue(button(control, "Multimodal model").isSelected)
+        button(control, "Traditional").performClick(); settle()
+        assertTrue(button(control, "Traditional").isSelected)
         assertEquals(channels, host.commands.count { it == "list_channels" })
         assertEquals(2, host.mutationArguments.size)
         assertEquals(7L, host.mutationArguments.first().getLong("expectedRevision"))
@@ -1592,7 +1606,7 @@ class NativeMainActivityTest {
         host.settingsSupported = true; host.omniModelPorts = true
         ReflectionHelpers.getField<JSONObject>(host, "preferences").put("pipelineMode", "future-mode")
         val activity = start("settings")
-        tapSettingsRow(activity, "Speech settings")
+        tapSettingsRow(activity, "Developer mode")
         val view = all(root(activity)).filterIsInstance<NativeSpeechSettingsView>().single()
         val selector = all(view).filterIsInstance<com.openless.app.mainui.components.NativeSegmentedControl>().single()
         assertTrue(all(selector).filterIsInstance<Button>().none { it.isEnabled })
@@ -1602,14 +1616,14 @@ class NativeMainActivityTest {
     @Test fun uncertainPipelineAcknowledgementReadsBackWithoutReplayingOrRebuilding() {
         host.settingsSupported = true; host.omniModelPorts = true
         val activity = start("settings")
-        tapSettingsRow(activity, "Speech settings")
+        tapSettingsRow(activity, "Developer mode")
         val view = all(root(activity)).filterIsInstance<NativeSpeechSettingsView>().single()
         val selector = all(view).filterIsInstance<com.openless.app.mainui.components.NativeSegmentedControl>().single()
         host.failSettingMutation = true // Backend applies the edit, but its acknowledgement is lost.
-        button(selector, "Multimodal audio").performClick(); settle()
+        button(selector, "Multimodal model").performClick(); settle()
         assertEquals(1, host.mutationArguments.size)
         assertSame(view, all(root(activity)).filterIsInstance<NativeSpeechSettingsView>().single())
-        assertTrue(button(selector, "Multimodal audio").isSelected)
+        assertTrue(button(selector, "Multimodal model").isSelected)
         assertFalse(view.busy)
         assertEquals(2, host.commands.count { it == "get_settings_snapshot" })
         assertTrue(texts(view).any { it.contains("not confirmed") })
@@ -1634,13 +1648,13 @@ class NativeMainActivityTest {
         assertTrue(host.commands.none { it.contains("start_dictation") })
         assertNull(shadowOf(activity).lastRequestedPermission)
     }
-    @Test fun aboutLinksUseExternalBrowserAndShizukuIsAChildOfInput() {
+    @Test fun helpStaysInAppAsInHtmlAndShizukuIsAChildOfAndroidInput() {
         val activity = start("settings")
-        tapSettingsRow(activity, "About OpenLess")
+        tapSettingsRow(activity, "Help center")
         assertEquals(View.GONE, dock(activity).visibility)
         assertNull(shadowOf(activity).nextStartedActivity)
-        tapSettingsRow(activity, "Help center")
-        assertEquals("https://openless.top", shadowOf(activity).nextStartedActivity.data.toString())
+        assertTrue(texts(root(activity)).contains("Enable keyboard"))
+        assertTrue(texts(root(activity)).contains("Styles and translation"))
         activity.onBackPressedDispatcher.onBackPressed(); settle()
         tapSettingsRow(activity, "Keyboard and floating overlay")
         tapSettingsRow(activity, "Shizuku status and recovery")

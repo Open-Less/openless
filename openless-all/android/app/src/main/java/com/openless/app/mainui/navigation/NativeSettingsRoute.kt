@@ -5,11 +5,12 @@ data class NativeSettingsRoute(
     val page: Page,
     val channelId: String? = null,
     val ancestors: List<Page> = when (page) {
-        Page.ASR_EDITOR, Page.LLM_EDITOR, Page.OMNI_EDITOR, Page.LOCAL_MODELS -> listOf(Page.CHANNELS)
+        Page.ASR_EDITOR, Page.LLM_EDITOR, Page.OMNI_EDITOR -> listOf(Page.DEVELOPER)
+        Page.LOCAL_MODELS, Page.AUDIO_ENHANCEMENT -> listOf(Page.CHANNELS)
         else -> emptyList()
     }
 ) {
-    enum class Page { APPEARANCE, PRIVACY, CHANNELS, INPUT, ACCOUNT, DIAGNOSTICS, ASR_EDITOR, LLM_EDITOR, OMNI_EDITOR, LOCAL_MODELS, TRANSLATION, SHIZUKU, ABOUT, RECORDING }
+    enum class Page { APPEARANCE, PRIVACY, CHANNELS, INPUT, ACCOUNT, DIAGNOSTICS, ASR_EDITOR, LLM_EDITOR, OMNI_EDITOR, LOCAL_MODELS, TRANSLATION, SHIZUKU, ABOUT, RECORDING, KEYBOARD, TYPING, INSTALLATION, AUDIO_ENHANCEMENT, DEVELOPER, HELP, RELEASE_NOTES, LICENSE }
 
     init { require(ancestors.size <= 8 && page !in ancestors && ancestors.distinct().size == ancestors.size) }
     val parent: NativeSettingsRoute? get() = ancestors.lastOrNull()?.let {

@@ -86,6 +86,8 @@ class NativeSwitch(context: Context, private val theme: MainUiTheme = MainUiThem
 
 /** Retains platform range actions/keyboard input; neither platform track nor thumb is rendered. */
 class NativeSlider(context: Context, private val theme: MainUiTheme = MainUiTheme.from(context)) : SeekBar(context) {
+    var snapSteps: Int = 0
+        set(value) { field = value.coerceAtLeast(0); invalidate() }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     init {
         progressDrawable = null
@@ -106,6 +108,11 @@ class NativeSlider(context: Context, private val theme: MainUiTheme = MainUiThem
         paint.color = theme.outline; canvas.drawLine(left, y, right, y, paint)
         paint.color = theme.accent; paint.alpha = if (isEnabled) 255 else 110
         canvas.drawLine(start, y, x, y, paint)
+        if (snapSteps > 0) for (index in 0..snapSteps) {
+            val tick = left + (right - left) * index / snapSteps
+            paint.color = if (index <= progress) theme.accent else theme.outline
+            canvas.drawCircle(tick, y, context.dp(3f), paint)
+        }
         paint.color = 0x24000000
         canvas.drawCircle(x, y + context.dp(1.5f), context.dp(12f), paint)
         paint.color = Color.WHITE

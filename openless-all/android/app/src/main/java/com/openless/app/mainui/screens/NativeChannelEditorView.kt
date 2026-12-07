@@ -1,6 +1,7 @@
 package com.openless.app.mainui.screens
 
 import android.app.Activity
+import android.content.DialogInterface
 import android.text.InputType
 import android.view.View
 import android.widget.LinearLayout
@@ -8,305 +9,168 @@ import com.openless.app.mainui.components.*
 import com.openless.app.mainui.core.NativeUiGateway
 import org.json.JSONObject
 
-/** Dedicated ASR/LLM form. All test traffic uses saved, channel-scoped credentials via Core. */
-internal class NativeChannelEditorView(
-    private val activity: Activity, private val gateway: NativeUiGateway,
-    private val caps: NativeMainCapabilities, private val kind: String,
-    private val channelId: String?, private val theme: MainUiTheme,
-    private val goBack: () -> Unit
+/** devAddProvider form. The sheet owns dismissal; only confirmed writes close it. Secrets never enter saved state. */
+internal class NativeChannelEditorView(private val activity: Activity, private val gateway: NativeUiGateway,
+    private val caps: NativeMainCapabilities, private val kind: String, private val channelId: String?,
+    private val theme: MainUiTheme, private val goBack: () -> Unit
 ) : LinearLayout(activity) {
     private val scope = gateway.openScope()
-    private val form = MainUiViews.column(activity)
-    private val status = MainUiViews.text(activity, "", 14f, theme.secondaryText)
     private val copy = MainUiCopy()
     private val words = NativeSettingsCopy(copy)
+    private val menu = NativeSettingsMenu(activity, theme)
+    private val status = MainUiViews.text(activity, "", 12f, theme.danger)
+    private val form = MainUiViews.column(activity)
     private val secrets = mutableListOf<NativeTextField>()
-    private val buttons = mutableListOf<View>()
     private var closed = false
-    private val omni get() = kind == "omni"
-    private var activeOmni: String? = null
-    private var dialog: NativeSheetDialog? = null
-    private var unconfirmed = false
-    val hasModal get() = dialog?.isShowing == true
-    var busy = false
-        private set
+    private var uncertain = false
+    private var submit: (() -> Unit)? = null
+    private var valid = false
+    var onValidityChanged: ((Boolean) -> Unit)? = null
+        set(value) { field = value; value?.invoke(valid) }
+    val hasModal get() = menu.isShowing
+    var busy = false; private set
     private fun t(zh: String, en: String) = copy.text(zh, en)
-    private fun kindArgs() = JSONObject().put("kind", kind)
-    private fun idArgs(id: String) = kindArgs().put("id", id)
-    init {
-        orientation = VERTICAL
-        addView(form, LayoutParams(-1, -2))
-        addView(status, LayoutParams(-1, -2))
-        start()
-    }
-    fun close() {
-        closed = true
-        scope.close()
-        dialog?.dismiss(); dialog = null
-        buttons.filterIsInstance<NativeOptionPicker>().forEach { it.closeSheet() }
-        secrets.forEach { it.text.clear() }; secrets.clear()
-    }
-    private fun busy(value: Boolean) {
-        busy = value
-        buttons.forEach { it.isEnabled = !value && !unconfirmed }
-    }
+    private fun args() = JSONObject().put("kind", kind)
+    init { orientation = VERTICAL; addView(form); addView(status); load() }
+    fun close() { closed = true; menu.dismiss(); scope.close(); secrets.forEach { it.text.clear() }; secrets.clear() }
+    fun save() { if (!closed && !busy && !uncertain) submit?.invoke() }
     private fun <T> request(command: String, args: JSONObject, decode: (Any) -> T, done: (Result<T>) -> Unit) {
         if (closed) return
-        if (command !in caps.commands) { done(Result.failure(IllegalStateException("Unavailable"))); return }
+        if (command !in caps.commands) { done(Result.failure(IllegalStateException("Unsupported"))); return }
         gateway.invoke(scope, command, args, decode) { if (!closed) done(it) }
     }
-    private fun readFailure() {
-        busy(false)
-        status.text = t("无法读取渠道配置，尚未修改数据。", "Could not read configuration. Nothing was changed.")
-        button(form, t("重试读取", "Retry loading"), ::start)
-    }
-    private fun start() {
-        form.removeAllViews(); buttons.clear(); busy(true)
-        status.text = t("正在读取渠道…", "Loading channels…")
-        request("list_provider_descriptors", kindArgs(), NativeScreenData::providerDescriptors) { response ->
-            val providers = response.getOrNull() ?: return@request readFailure()
-            if (omni) {
-                val provider = providers.firstOrNull { it.providerType == channelId } ?: return@request readFailure()
-                request("get_native_omni_status", JSONObject(), { (it as JSONObject).getString("activeOmniProvider") }) { current ->
-                    activeOmni = current.getOrNull() ?: return@request readFailure()
-                    request("get_native_channel_fields", idArgs(provider.providerType), { it as JSONObject }) { fields ->
-                        val values = fields.getOrNull()
-                        if (values == null) readFailure()
-                        else showForm(providers, NativeChannel(provider.providerType, provider.providerType, provider.providerType, true), values)
-                    }
-                }
-            } else if (channelId == null) showForm(providers.filter(::canCreate), null, null)
-            else request("list_channels", kindArgs(), NativeScreenData::channels) channels@{ list ->
-                val channel = list.getOrNull()?.items?.firstOrNull { it.id == channelId }
-                    ?: return@channels readFailure()
-                if (channel.provider in setOf("chatgpt_siwc", "codex_oauth")) {
-                    busy(false)
-                    status.text = t("此渠道绑定账户，原生版暂不支持修改。", "This login-bound channel cannot be edited in the native app yet.")
-                    return@channels
-                }
-                request("get_native_channel_fields", idArgs(channel.id), { it as JSONObject }) { fields ->
-                    val values = fields.getOrNull()
-                    if (values == null && "get_native_channel_fields" in caps.commands) readFailure()
-                    else showForm(providers, channel, values)
+    private fun load() {
+        busy = true; onValidityChanged?.invoke(false)
+        status.text = t("正在读取提供商…", "Loading providers…")
+        request("list_provider_descriptors", args(), NativeScreenData::providerDescriptors) providers@{ result ->
+            val providers = result.getOrNull()?.filter { it.authRequirement.lowercase() !in setOf("siwc", "oauth") && it.providerType !in setOf("chatgpt_siwc", "codex_oauth", "apple-speech", "sherpa-onnx-local") && !it.providerType.startsWith("experimental-") && !it.providerType.startsWith("foundry-") }
+            if (providers.isNullOrEmpty()) return@providers failedRead()
+            if (channelId == null) bind(providers.filterNot { it.providerType.startsWith("local-") }, null, null)
+            else if (kind == "omni") request("get_native_channel_fields", args().put("id", channelId), { it as JSONObject }) { fields ->
+                fields.fold({ bind(providers, NativeChannel(channelId, channelId, channelId, true), it) }, { failedRead() })
+            } else request("list_channels", args(), NativeScreenData::channels) channels@{ reply ->
+                val channel = reply.getOrNull()?.items?.firstOrNull { it.id == channelId } ?: return@channels failedRead()
+                request("get_native_channel_fields", args().put("id", channel.id), { it as JSONObject }) { fields ->
+                    fields.fold({ bind(providers, channel, it) }, { failedRead() })
                 }
             }
         }
     }
-    private fun canCreate(p: NativeProviderDescriptor) = p.authRequirement.lowercase() !in setOf("siwc", "oauth") &&
-        p.providerType !in setOf("chatgpt_siwc", "codex_oauth", "apple-speech") &&
-        !p.providerType.startsWith("local-") && !p.providerType.startsWith("experimental-") &&
-        !p.providerType.startsWith("foundry-") && p.providerType != "sherpa-onnx-local"
-
-    private fun input(label: String, hintText: String = "", secret: Boolean = false, url: Boolean = false): NativeTextField =
-        NativeTextField(activity, theme).apply {
-            hint = hintText.ifBlank { label }; contentDescription = label
-            minimumHeight = activity.dp(48)
-            isSaveEnabled = false
-            setSingleLine(true)
-            inputType = InputType.TYPE_CLASS_TEXT or when {
-                secret -> InputType.TYPE_TEXT_VARIATION_PASSWORD
-                url -> InputType.TYPE_TEXT_VARIATION_URI
-                else -> InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            }
-            if (secret) secrets += this
-        }
-    private fun button(parent: LinearLayout, label: String, click: () -> Unit) {
-        val action = MainUiViews.action(activity, label, theme, false) { if (!busy && !closed && !unconfirmed) click() }
-        buttons += action
-        parent.addView(action, LayoutParams(-1, -2).apply { topMargin = activity.dp(8) })
+    private fun failedRead() {
+        busy = false; status.text = t("无法读取配置，尚未修改数据。请关闭后重试。", "Could not read configuration. Nothing changed. Close and retry.")
+        onValidityChanged?.invoke(false)
     }
-    private fun showForm(providers: List<NativeProviderDescriptor>, channel: NativeChannel?, values: JSONObject?) {
-        busy(false); status.text = ""
-        if (channel == null && providers.isEmpty()) {
-            status.text = t("没有可配置的提供商。", "No providers are available for configuration.")
-            return
+    private fun label(text: String, hint: String = ""): LinearLayout = LinearLayout(activity).apply {
+        orientation = HORIZONTAL
+        addView(MainUiViews.text(activity, text, 12.5f, theme.secondaryText, true), LayoutParams(0, -2, 1f))
+        if (hint.isNotEmpty()) addView(MainUiViews.text(activity, hint, 12f, theme.secondaryText))
+    }
+    private fun field(label: String, secret: Boolean = false): NativeTextField = NativeTextField(activity, theme).apply {
+        contentDescription = label; hint = label; isSaveEnabled = false; setSingleLine(true)
+        inputType = InputType.TYPE_CLASS_TEXT or if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        minimumHeight = activity.dp(46); textSize = 14.5f
+        background = ripple(theme.surface, activity.dp(14f), theme.outline, theme.accent)
+        setPadding(activity.dp(12), activity.dp(8), activity.dp(12), activity.dp(8))
+        if (secret) secrets += this
+    }
+    private fun bind(providers: List<NativeProviderDescriptor>, channel: NativeChannel?, values: JSONObject?) {
+        if (providers.isEmpty()) { failedRead(); return }
+        busy = false; status.text = ""; form.removeAllViews()
+        var descriptor = providers.firstOrNull { it.providerType == channel?.provider } ?: providers.first()
+        val picker = MainUiViews.column(activity, 14).apply {
+            background = ripple(theme.surface, activity.dp(16f), theme.outline, theme.accent)
+            minimumHeight = activity.dp(50)
+            contentDescription = t("选择提供商", "Choose provider")
         }
-        val providerCard = MainUiViews.card(activity, theme)
-        form.addView(providerCard, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(16) })
-        providerCard.addView(MainUiViews.text(activity, t("提供商", "Provider"), 17f, theme.text, true))
-        val name = input(t("显示名称", "Display name"))
-        name.setText(channel?.name.orEmpty())
-        val fieldsCard = MainUiViews.card(activity, theme)
-        val fieldsBody = MainUiViews.column(activity)
-        fieldsCard.addView(MainUiViews.text(activity, t("连接配置", "Connection settings"), 17f, theme.text, true))
-        fieldsCard.addView(fieldsBody)
-        var descriptor = channel?.let { c -> providers.firstOrNull { it.providerType == c.provider } } ?: providers.firstOrNull()
-        var providerId = channel?.provider ?: descriptor?.providerType.orEmpty()
-        var fields = emptyList<Pair<NativeCredentialField, NativeTextField>>()
-        fun chooseModel(field: NativeTextField, options: List<String>) {
-            if (options.isEmpty()) {
-                status.text = t("没有可选模型，可以手动输入。", "No models returned. You can enter a model manually.")
-                return
+        val name = MainUiViews.text(activity, "", 15.5f, theme.text, true)
+        val code = MainUiViews.text(activity, "", 12f, theme.secondaryText)
+        picker.addView(name); picker.addView(code)
+        form.addView(label(t("提供商", "Provider")))
+        form.addView(picker, LayoutParams(-1, -2).apply { topMargin = activity.dp(6); bottomMargin = activity.dp(12) })
+        val fields = MainUiViews.column(activity)
+        form.addView(fields)
+        var inputs = emptyList<Pair<NativeCredentialField, NativeTextField>>()
+        fun validate(): Boolean {
+            val ok = !busy && !uncertain && inputs.isNotEmpty() && inputs.all { (f, view) ->
+                val value = view.text.toString().trim()
+                when { f.secret -> channel != null || value.isNotEmpty(); f.account.endsWith(".endpoint") -> NativeScreenData.validProviderEndpoint(value, allowWebSocket = kind == "asr"); else -> value.isNotEmpty() }
             }
-            var selected = options.indexOf(field.text.toString())
-            dialog = NativeSheetDialog.Builder(activity, theme).setTitle(t("选择模型", "Choose model"))
-                .setSingleChoiceItems(options.toTypedArray(), selected) { _, index -> selected = index }
-                .setNegativeButton(t("取消", "Cancel"), null)
-                .setPositiveButton(t("完成", "Done")) { _, _ ->
-                    if (!closed && selected in options.indices) field.setText(options[selected])
-                }.show()
+            valid = ok; onValidityChanged?.invoke(ok)
+            return ok
         }
-        val modelActions = mutableListOf<View>()
-        fun bindFields() {
-            buttons.removeAll(modelActions.toSet()); modelActions.clear()
-            secrets.forEach { it.text.clear() }; secrets.clear()
-            fieldsBody.removeAllViews()
-            val candidate = channel ?: NativeChannel("draft", "", providerId, false)
-            fields = NativeScreenData.editorCredentialFields(kind, candidate).map { field ->
-                val fieldLabel = words.field(field.account, field.label)
-                val endpoint = field.account.endsWith(".endpoint")
-                val model = field.account in setOf("asr.model", "ark.model_id", "omni.model")
-                val hint = when {
-                    field.secret && channel != null -> t("${fieldLabel}（留空保留）", "${fieldLabel} (leave blank to keep)")
-                    endpoint -> descriptor?.defaultEndpoint.orEmpty()
-                    model -> descriptor?.defaultModel.orEmpty()
-                    else -> ""
-                }
-                fieldsBody.addView(MainUiViews.text(activity, fieldLabel, 13f, theme.secondaryText))
-                val fieldView = input(fieldLabel, hint, field.secret, endpoint)
-                if (!field.secret && values != null) {
-                    val key = if (endpoint) "endpoint" else "model"
-                    if (!values.isNull(key)) fieldView.setText(values.optString(key))
-                }
-                if (channel == null && !field.secret) fieldView.setText(when {
-                    endpoint -> descriptor?.defaultEndpoint.orEmpty()
-                    model -> descriptor?.defaultModel.orEmpty()
-                    else -> ""
+        fun build(initial: Boolean) {
+            secrets.forEach { it.text.clear() }; secrets.clear(); fields.removeAllViews()
+            name.text = words.provider(descriptor.providerType) + "    " + t("选择 ⌄", "Choose ⌄")
+            code.text = descriptor.defaultModel.orEmpty()
+            val candidate = channel ?: NativeChannel("draft", "", descriptor.providerType, false)
+            // API Key, model, Base URL follow the HTML field order; vendor-specific credentials remain explicit.
+            val definitions = NativeScreenData.editorCredentialFields(kind, candidate).sortedBy { when { it.secret -> 0; it.account.endsWith(".endpoint") -> 2; else -> 1 } }
+            inputs = definitions.map { definition ->
+                val title = if (definition.account.endsWith(".endpoint")) t("接口地址（Base URL）", "Base URL") else if (!definition.secret) t("模型名称", "Model name") else words.field(definition.account, definition.label)
+                val body = MainUiViews.column(activity)
+                body.addView(label(title, if (definition.secret) t("仅存于本机钥匙库", "Stored in local keystore") else ""))
+                val view = field(title, definition.secret)
+                if (definition.secret && channel != null) view.hint = t("留空保留已保存密钥", "Leave blank to keep saved key")
+                if (!definition.secret) view.setText(if (initial && values != null) values.optString(if (definition.account.endsWith(".endpoint")) "endpoint" else "model", "") else if (definition.account.endsWith(".endpoint")) descriptor.defaultEndpoint.orEmpty() else descriptor.defaultModel.orEmpty())
+                if (definition.secret) {
+                    val box = LinearLayout(activity).apply { orientation = HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL; background = rounded(theme.surface, activity.dp(14f), theme.outline) }
+                    view.background = null; box.addView(view, LayoutParams(0, -2, 1f))
+                    box.addView(MainUiViews.action(activity, t("显示", "Show"), theme, false) {
+                        val showing = view.transformationMethod == null
+                        view.transformationMethod = if (showing) android.text.method.PasswordTransformationMethod.getInstance() else null
+                        view.setSelection(view.text.length)
+                        (box.getChildAt(1) as android.widget.Button).text = if (showing) t("显示", "Show") else t("隐藏", "Hide")
+                    }.apply { textSize = 12f; background = null; minWidth = 0; minimumWidth = 0 }, LayoutParams(activity.dp(54), -2))
+                    body.addView(box, LayoutParams(-1, -2).apply { topMargin = activity.dp(6) })
+                } else body.addView(view, LayoutParams(-1, -2).apply { topMargin = activity.dp(6) })
+                view.addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { validate() }
+                    override fun afterTextChanged(s: android.text.Editable?) = Unit
                 })
-                fieldsBody.addView(fieldView)
-                if (field.secret) {
-                    val reveal = MainUiViews.action(activity, t("显示密钥", "Show key"), theme, false) {
-                        val showing = fieldView.transformationMethod == null
-                        fieldView.transformationMethod = if (showing) android.text.method.PasswordTransformationMethod.getInstance() else null
-                        fieldView.setSelection(fieldView.text.length)
-                    }
-                    fieldsBody.addView(reveal)
-                }
-                field to fieldView
+                fields.addView(body, LayoutParams(-1, -2).apply { bottomMargin = activity.dp(12) })
+                definition to view
             }
-            val field = fields.firstOrNull { it.first.account in setOf("asr.model", "ark.model_id", "omni.model") }?.second
-            if (field != null) {
-                val presets = (listOfNotNull(descriptor?.defaultModel) + descriptor?.staticModels.orEmpty()).distinct()
-                val before = buttons.size
-                if (presets.isNotEmpty()) button(fieldsBody, t("模型预设", "Model presets")) { chooseModel(field, presets) }
-                if (channel != null && (!omni || activeOmni == channel.id) && "list_provider_models" in caps.commands) {
-                    button(fieldsBody, t("获取模型", "Fetch models")) {
-                        busy(true); status.text = t("正在读取已保存渠道的模型…", "Loading models from saved configuration…")
-                        request("list_provider_models", idArgs(channel.id), NativeScreenData::listModels) { result ->
-                            busy(false); status.text = ""
-                            result.fold({ chooseModel(field, it) }, {
-                                status.text = t("无法获取模型。请检查已保存的地址与密钥，或手动输入。", "Could not fetch models. Check saved URL and token, or enter a model manually.")
-                            })
-                        }
-                    }
-                }
-                modelActions += buttons.drop(before)
-            }
+            fields.addView(NativeSwitch(activity, theme).apply {
+                text = t("流式输出", "Streaming output"); isEnabled = false; isChecked = false
+                contentDescription = t("流式输出：当前宿主未开放配置", "Streaming output: configuration unavailable on this host")
+            })
+            fields.addView(MainUiViews.text(activity, t("降低首字响应延迟 · 当前 Android 宿主未开放流式配置", "Lower first-token latency · Streaming configuration unavailable on this host"), 12f, theme.secondaryText))
+            validate()
         }
-        if (channel == null) {
-            val picker = NativeOptionPicker(activity, t("提供商类型", "Provider type"), providers.map { words.provider(it.providerType) }, theme) { position ->
-                if (!busy && !closed && providerId != providers[position].providerType) {
-                    descriptor = providers[position]
-                    providerId = providers[position].providerType
-                    bindFields()
-                }
-            }.also { buttons += it }
-            providerCard.addView(picker)
-        } else providerCard.addView(MainUiViews.text(activity, words.provider(providerId), 16f, theme.secondaryText))
-        if (!omni) providerCard.addView(name)
-        form.addView(fieldsCard)
-        form.addView(MainUiViews.text(activity, t("密钥不会回显，留空可保留。获取模型和连接测试使用已保存的配置；修改后请先保存。", "Saved keys are never displayed; leave blank to keep them. Model lookup and connection tests use saved settings. Save edits first."), 13f, theme.secondaryText),
-            LayoutParams(-1, -2).apply { topMargin = activity.dp(10); bottomMargin = activity.dp(6) })
-        bindFields()
-        button(form, t("保存配置", "Save configuration")) {
-            val label = name.text.toString().trim()
-            if (label.isEmpty()) { name.error = t("请输入名称", "Enter a name"); return@button }
-            val missing = fields.firstOrNull { (field, view) ->
-                !field.secret && view.text.toString().isBlank()
-            }
-            if (missing != null) {
-                missing.second.error = t("请填写地址与模型", "Enter the endpoint and model")
-                return@button
-            }
-            val edits = fields.mapNotNull { (field, view) ->
-                view.text.toString().trim().takeIf { it.isNotEmpty() }?.let { field to it }
-            }
-            val invalid = edits.firstOrNull { (field, value) -> field.account.endsWith(".endpoint") && !NativeScreenData.validProviderEndpoint(value, allowWebSocket = kind == "asr") }
-            if (invalid != null) {
-                fields.first { it.first == invalid.first }.second.error = t("地址必须使用安全协议或本机 HTTP，且不能包含用户信息、查询或片段", "Use a secure scheme or localhost HTTP without user info, query or fragment")
-                return@button
-            }
-            val commands = listOfNotNull(if (channel == null) "create_channel" else if (label != channel.name) "rename_channel" else null,
-                "set_credential".takeIf { edits.isNotEmpty() })
-            if (commands.any { it !in caps.commands }) {
-                status.text = t("此宿主不支持所需保存操作。", "This host lacks a required save operation."); return@button
-            }
-            busy(true); status.text = t("正在保存…", "Saving…")
-            val selectedProvider = providerId
+        picker.setOnClickListener {
+            if (!busy && !uncertain && !closed) menu.show(picker, providers.map { NativeSettingsMenu.Option(words.provider(it.providerType), it.defaultModel.orEmpty() + " · " + it.defaultEndpoint.orEmpty().removePrefix("https://")) }, providers.indexOf(descriptor), true,
+                t("选择提供商", "Choose provider")) { index -> descriptor = providers[index]; build(false) }
+        }
+        // Existing channel type cannot be changed by set_credential; do not silently save under the old type.
+        if (channel != null) { picker.isEnabled = false; name.contentDescription = t("提供商类型不可更改", "Provider type cannot be changed") }
+        build(true)
+        submit = save@{
+            if (!validate()) return@save
+            val selected = descriptor.providerType
+            val edits = inputs.mapNotNull { (definition, view) -> view.text.toString().trim().takeIf { it.isNotEmpty() }?.let { definition to it } }
+            val commands = listOfNotNull("create_channel".takeIf { channel == null }, "set_credential".takeIf { edits.isNotEmpty() })
+            if (commands.any { it !in caps.commands }) { status.text = t("当前宿主不支持保存，未更改配置", "Saving is not supported; configuration unchanged"); return@save }
+            busy = true; onValidityChanged?.invoke(false); picker.isEnabled = false
+            inputs.forEach { it.second.isEnabled = false }
+            status.text = t("正在保存…", "Saving…")
             fun saveFields(id: String) {
-                val bound = NativeChannel(id, label, selectedProvider, channel?.enabled ?: false)
                 fun next(index: Int) {
-                    if (index == edits.size) { secrets.forEach { it.text.clear() }; busy(false); goBack(); return }
-                    val (field, value) = edits[index]
-                    val args = JSONObject().put("kind", kind).put("account", field.account).put("provider", bound.id).put("value", value)
-                    request("set_credential", args, { check(it is JSONObject); Unit }) { result ->
+                    if (index == edits.size) { busy = false; secrets.forEach { it.text.clear() }; goBack(); return }
+                    val (definition, value) = edits[index]
+                    request("set_credential", JSONObject().put("kind", kind).put("account", definition.account).put("provider", id).put("value", value), { check(it is JSONObject); Unit }) { result ->
                         if (result.isSuccess) next(index + 1) else uncertainSave()
                     }
                 }
                 next(0)
             }
-            if (channel == null) request("create_channel", kindArgs().put("providerType", selectedProvider).put("name", label), { (it as String).also { id -> check(id.isNotBlank()) } }) { result ->
-                result.fold(::saveFields) { uncertainSave() }
-            } else if (label != channel.name) request("rename_channel", idArgs(channel.id).put("name", label), NativeScreenData::completedMutation) { result ->
-                if (result.isSuccess) saveFields(channel.id) else uncertainSave()
-            } else saveFields(channel.id)
-        }
-        if (channel != null) {
-            if (omni && activeOmni != channel.id && "set_native_omni_provider" in caps.commands) {
-                button(form, t("设为当前使用", "Use this Omni provider")) {
-                    busy(true)
-                    request("set_native_omni_provider", idArgs(channel.id), { check((it as JSONObject).getString("activeOmniProvider") == channel.id) }) { reply ->
-                        if (reply.isSuccess) { busy(false); goBack() } else uncertainSave()
-                    }
-                }
-                form.addView(MainUiViews.text(activity, t("设为当前使用后可测试已保存配置及获取远程模型。", "Select this provider to test saved settings and fetch its remote model list."), 14f, theme.secondaryText))
-            }
-            if (omni && activeOmni == channel.id) form.addView(MainUiViews.text(activity,
-                t("当前使用", "Current Omni provider"), 14f, theme.accent, true))
-            if ((!omni || activeOmni == channel.id) && "validate_native_channel" in caps.commands) button(form, t("测试已保存配置", "Test saved configuration")) {
-                busy(true); status.text = t("正在连接提供商…", "Connecting to provider…")
-                request("validate_native_channel", idArgs(channel.id), { it as JSONObject }) { reply ->
-                    busy(false)
-                    val value = reply.getOrNull()
-                    status.text = if (value?.optBoolean("ok") == true) t("连接成功 · ${value.optLong("latencyMs")}ms", "Connection succeeded · ${value.optLong("latencyMs")}ms")
-                    else t("连接失败或无法确认。请检查已保存的地址、模型与凭据。", "Connection failed or could not be confirmed. Check the saved URL, model and credentials.")
-                }
-            }
-            if (!omni && channel.enabled && "reorder_channels" in caps.commands) button(form, t("设为首选渠道", "Use as preferred channel")) {
-                val command = NativeScreenData.channelCommand(kind, channel, NativeChannelAction.PREFER)
-                mutate(command.command, command.args)
-            }
-            if (!omni && "set_channel_enabled" in caps.commands) button(form, if (channel.enabled) t("停用渠道", "Disable channel") else t("启用渠道", "Enable channel")) {
-                mutate("set_channel_enabled", idArgs(channel.id).put("enabled", !channel.enabled))
-            }
-            if (!omni && "delete_channel" in caps.commands) button(form, t("删除渠道", "Delete channel")) {
-                dialog = NativeSheetDialog.Builder(activity, theme).setMessage(t("删除该渠道及保存的凭据？", "Delete this channel and its saved credentials?"))
-                    .setNegativeButton(t("取消", "Cancel"), null)
-                    .setPositiveButton(t("删除", "Delete")) { _, _ -> mutate("delete_channel", idArgs(channel.id)) }.show()
-            }
-        }
-    }
-    private fun mutate(command: String, args: JSONObject) {
-        if (busy || closed || unconfirmed) return
-        busy(true)
-        request(command, args, NativeScreenData::completedMutation) { result ->
-            if (result.isSuccess) { busy(false); goBack() } else uncertainSave()
+            if (channel == null) request("create_channel", args().put("providerType", selected).put("name", words.provider(selected)), { (it as String).also { id -> check(id.isNotBlank()) } }) { result -> result.fold(::saveFields) { uncertainSave() } }
+            else saveFields(channel.id)
         }
     }
     private fun uncertainSave() {
-        unconfirmed = true
+        uncertain = true; busy = false; onValidityChanged?.invoke(false)
         secrets.forEach { it.text.clear() }
-        busy(false)
-        status.text = t("未能确认全部保存，可能已有字段写入。请返回列表检查，不会自动重试。", "Save could not be fully confirmed. Some fields may have been saved. Return to the list to check; nothing is retried automatically.")
+        status.text = t("未能确认全部保存，可能已有字段写入。请关闭后核对，不会自动重试。", "Save not fully confirmed; some fields may have been written. Close and check. No automatic retry.")
     }
 }

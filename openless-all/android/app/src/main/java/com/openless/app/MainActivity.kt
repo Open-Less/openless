@@ -114,6 +114,15 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private fun t(zh: String, en: String) = copy.text(zh, en)
     private fun routeKey() = destination.name + ":" + section.name + (settingsRoute?.let { ":${it.page}:${it.channelId.orEmpty()}:${it.ancestors.joinToString(",") { page -> page.name }}" } ?: "")
 
+    override fun attachBaseContext(newBase: android.content.Context) {
+        val language = newBase.getSharedPreferences("openless_main_appearance", android.content.Context.MODE_PRIVATE).getString("locale", null)
+        if (language == null) super.attachBaseContext(newBase) else {
+            val locale = java.util.Locale.forLanguageTag(language)
+            java.util.Locale.setDefault(locale)
+            val config = android.content.res.Configuration(newBase.resources.configuration).apply { setLocale(locale) }
+            super.attachBaseContext(newBase.createConfigurationContext(config))
+        }
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -438,6 +447,12 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     }
     private fun showRoute(resetScroll: Boolean) {
         val caps = capabilities ?: return
+        // Legacy persisted provider pages predate the HTML-aligned sheet. Restore only
+        // their source page, never an orphan full-screen form or an unsaved secret draft.
+        settingsRoute = settingsRoute?.let { route ->
+            if (route.page in setOf(NativeSettingsRoute.Page.ASR_EDITOR, NativeSettingsRoute.Page.LLM_EDITOR, NativeSettingsRoute.Page.OMNI_EDITOR)) route.parent ?: NativeSettingsRoute(NativeSettingsRoute.Page.DEVELOPER)
+            else route
+        }
         saveScroll()
         cancelDetailRead()
         detailView?.dispose(); detailView = null
