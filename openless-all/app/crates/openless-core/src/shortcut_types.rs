@@ -1245,7 +1245,7 @@ mod tests {
 
     #[test]
     fn retired_less_computer_does_not_reserve_keys_or_discard_saved_bindings() {
-        let profile = PlatformProfile::windows();
+        let profile = PlatformProfile::linux();
         let retired = PlatformProfile::macos(false);
         let left_control = binding_from_legacy_trigger(HotkeyTrigger::LeftControl);
         let fresh = UserPreferences {
