@@ -17,14 +17,14 @@
 
 - `ime_cloud_candidates` 为主 App 和 IME 扩展共用偏好，`actorPro` 为专业输入配置；`ime_panel_layout` 为既有形态存储。
 - 成功提示与显示态仅在 `put` + `flush` 成功后发布；保存失败不显示成功，离页后的异步完成不回写 UI。
-- 当前编辑器不重新授权、不替换上下文；下一次聚焦加载配置。
+- 当前编辑器不重新授权、不替换上下文；下一次聚焦加载配置。主 App/扩展重开偏好缓存前等待旧剪贴板写入排空；键盘展示时在面板所有权/代际校验后重新绑定布局偏好，避免仅保存但布局从不刷新。
 - 全拼、7 种双拼、五笔 86/98；10 组模糊音与后端位序一致；简繁与 T9。
 - 万象 LTS 按随包真实资源列出安装状态；不提供无后端支持的假下载按钮。
 - 分类常用语新增/编辑/删除/置顶，复用 `ImePhraseCatalog` 的触发码、模板、长度、重复与数量验证。
 - 实验灰度、语音草稿、本机学习、触控校准、互斥字母主手势、形态、左右单手、上滑与长按阈值。
 - 气泡、提示音（正确使用 `key_sound`，不是另一套 `keySound` 键）、数字行、副符号、候选字号、拼音位置、笔锋粗细/颜色/渐隐。
 - 剪贴板及已保存本机历史自动推荐、Emoji、日期时间模板、短语前缀、AI/翻译显式授权偏好。
-- 联系人最小姓名授权/整组替换/删除；LAN 原生 TLS 麦克风配对入口。修正首页“打字设置”路由。
+- 联系人最小姓名授权/整组替换/删除；`READ_CONTACTS` 的 inuse 场景补入主 App `EntryAbility`，仍仅在主动导入时请求。LAN 原生 TLS 麦克风配对入口。修正首页“打字设置”路由。
 
 ## 保留的安全与功能降级
 
@@ -38,6 +38,8 @@
 - staging Rime 目录整树替换，避免旧文件混入；不恢复被删除的 ArkWeb 前端构建。
 - 上游 Linux 平台目录已改名，版本号路径更新为 `linux/host/package-revision`。
 - 官方 CLI 单独构建需要 `OPENLESS_RIME_PREFIX` 与对应 `HVIGOR_USER_HOME`；不得通过覆盖 Cargo target 绕过构建错误。
+- 最终构建使用 `OPENLESS_HARMONY_BUILD_PROJECT` / `OPENLESS_HARMONY_RIME_DATA` / `OPENLESS_RIME_PREFIX` 指定本次任务的独立 staging、资产及原生依赖快照。共享 staging 的 Rust 一致性校验曾失败，且其他 Android 构建正在修复共享 Boost 源缓存；该混杂产物不安装。独立快照只在私有副本施加与上游 builder 相同的 OHOS Boost 兼容补丁，不修改共享原始源树。
+- 最终工程目录：`/data-win/openless-cache/agent/scratch/harmony-ime-alignment/project`。`CARGO_TARGET_DIR` 仍为调用方原值，Rust 编译输出和 staging 文件必须按字节相同。
 
 ## 回归证据
 
@@ -52,4 +54,16 @@
 - 官方 `devecocli build --product default --modules entry@default --build-mode debug`：成功。CLI 无独立 test 子命令，行为测试通过仓库 Node/Rust 执行。
 - 最低兼容版本仍为 API 23；本机 `devecocli check compat versions --format json` 明确返回 Linux 不受支持。SDK 编译不等于 API 23 真机认证，指定真机报告 API 26。
 
-签名、最终产物一致性和真机安装结果在最终验收段记录。
+## 最终产物与真机结果（未达到完整放行）
+
+- 独立 staging 的完整原生构建、官方 CLI 重建与重新签名均成功。
+- HAP：`/data-win/openless-cache/agent/scratch/harmony-ime-alignment/project/entry/build/default/outputs/default/entry-default-signed.hap`。
+- 版本：`2.0.4 / 244`。
+- HAP SHA-256：`646ea6ff7cc44b34fdaf74de2d8c99a385c700a693a869f8a25dda120a75affd`。
+- `verify-harmony-native-artifacts.py`：staging Rust 和调用方 Cargo 输出字节一致；HAP 中 Rust 的全部 allocated ELF sections 一致；N-API 和本次 stripped native 构建产物字节一致。
+- `verify-harmony-hap.sh`：版本、Rust/N-API/Rime、无 ArkWeb 检查及签名验证通过。
+- 指定真机 `192.168.1.3:38563` 已执行 `hdc install -r`，但系统拒绝安装：`9568289 install failed due to grant request permissions failed. PermissionName: ohos.permission.READ_CONTACTS`。**安装失败，不记作通过。** hdc 的传输进程返回 0 不能代表 bundle 安装成功，最终以消息为准。
+- SDK `toolchains/lib/PermissionDefinitions.json` 明确将 READ_CONTACTS 列为 `system_basic`、`provisionEnable: true`。现有 debug profile 的 `acls.allowed-acls` 为空，且本机 `devecocli auth status` 为 Not logged in，无法签发获批 ACL。
+- 未卸载旧应用、未清理真机数据、未删除联系人能力或伪造 ACL 来绕过系统校验。下一步需要获准的 READ_CONTACTS profile，或操作者批准另行设计无该权限的联系人 Picker 路径。
+- 设备另处于锁屏，`aa start` 返回 `10106102`，因此页面真机视觉/交互验收未完成；不尝试绕过锁屏。
+- 事务能力的真实语义证明边界与 API 23 真机认证边界仍如上所述，不能据此宣称“全部能力在 API 23 真机可用”或新的 0 P0/P1/P2 放行。
