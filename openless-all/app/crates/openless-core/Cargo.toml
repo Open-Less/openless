@@ -46,6 +46,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha1 = "0.11.0"
 sha2 = "0.11.1"
+spake2 = "0.4"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tar = "0.4"
 thiserror = "2.0.21"
 # `rt`/`macros` are needed by the injected Tokio spawner and the core's
@@ -57,10 +60,14 @@ tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"]
 url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 unicode-normalization = "0.1"
+unicode-segmentation = "=1.13.3"
 zeroize = { version = "1", features = ["derive"] }
 zip = "9.0.0"
 
 [dev-dependencies]
+axum = { version = "0.7", default-features = false, features = ["ws", "http1", "tokio"] }
+hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
+rcgen = "0.14.10"
 openless-core = { path = ".", features = ["test-filesystem"] }
 rsa = "0.9.10"
 rand = "0.8.8"

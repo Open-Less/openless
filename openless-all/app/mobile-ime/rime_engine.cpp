@@ -4,17 +4,21 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <string>
-#ifdef OPENLESS_PREDICT
+#if defined(OPENLESS_PREDICT) || defined(OPENLESS_PREDICT_DB)
 #include <rime/common.h>
 #include "predict_db.h"
 #endif
 
 void rime_require_module_levers();
+#ifdef OPENLESS_OCTAGRAM
+void rime_require_module_octagram();
+#endif
 
 namespace {
 // Pinyin schemas; stroke and melt_eng are added when OPENLESS_PREDICT is defined.
@@ -27,6 +31,7 @@ const char* const kPinyinSchemas[] = {
 const char* const kUserDict = "pinyin_simp";
 std::mutex mutex;
 RimeApi* api = nullptr;
+bool exact_ready = false;
 std::string shared_dir, user_dir;
 struct Session { std::string pending; unsigned long revision = 0; bool learning = false; };
 std::map<RimeSessionId, Session> sessions;
@@ -57,6 +62,7 @@ std::string snapshot(RimeSessionId id, bool expanded = false, int offset = 0, in
         ",\"preedit\":" + quote(context.composition.preedit ? context.composition.preedit : "") +
         ",\"page\":" + std::to_string(context.menu.page_no) +
         ",\"hasNext\":" + (context.menu.is_last_page ? "false" : "true") + ",\"candidates\":[";
+    std::string comments = "[";
     bool more = !context.menu.is_last_page;
     if (expanded) {
         RimeCandidateListIterator iterator{};
@@ -64,19 +70,21 @@ std::string snapshot(RimeSessionId id, bool expanded = false, int offset = 0, in
         if (api->candidate_list_from_index(id, &iterator, offset)) {
             int count = 0;
             while (count < limit && api->candidate_list_next(&iterator)) {
-                if (count++) out += ',';
+                if (count++) { out += ','; comments += ','; }
                 out += quote(iterator.candidate.text ? iterator.candidate.text : "");
+                comments += quote(iterator.candidate.comment ? iterator.candidate.comment : "");
             }
             more = count == limit && api->candidate_list_next(&iterator);
             api->candidate_list_end(&iterator);
         }
     } else {
         for (int i = 0; i < context.menu.num_candidates; ++i) {
-            if (i) out += ',';
+            if (i) { out += ','; comments += ','; }
             out += quote(context.menu.candidates[i].text ? context.menu.candidates[i].text : "");
+            comments += quote(context.menu.candidates[i].comment ? context.menu.candidates[i].comment : "");
         }
     }
-    out += "],\"candidateOffset\":" + std::to_string(expanded ? offset : context.menu.page_no * context.menu.page_size) +
+    out += "],\"comments\":" + comments + "],\"candidateOffset\":" + std::to_string(expanded ? offset : context.menu.page_no * context.menu.page_size) +
         ",\"candidateHasNext\":" + (more ? "true" : "false") + "}";
     api->free_context(&context);
     return out;
@@ -111,6 +119,11 @@ std::string request(const std::string& op, const std::string& handle, const std:
         traits.shared_data_dir = shared_dir.c_str(); traits.user_data_dir = user_dir.c_str();
         traits.distribution_name = "OpenLess"; traits.distribution_code_name = "openless";
         traits.distribution_version = "1.17.0"; traits.app_name = "rime.openless";
+#ifdef OPENLESS_OCTAGRAM
+        rime_require_module_octagram();
+        static const char* modules[] = {"default", "octagram", nullptr};
+        traits.modules = modules;
+#endif
         candidate->setup(&traits);
         candidate->initialize(&traits);
         if (candidate->start_maintenance(True)) candidate->join_maintenance_thread();
@@ -123,7 +136,7 @@ std::string request(const std::string& op, const std::string& handle, const std:
         return "{\"ok\":true}";
     }
     if (!api) throw std::runtime_error("Rime is not initialized");
-#ifdef OPENLESS_PREDICT
+#if defined(OPENLESS_PREDICT) || defined(OPENLESS_PREDICT_DB)
     if (op == "predict") {
         static auto db = [] {
             const auto path = rime::path{shared_dir.c_str()} / "predict.db";
@@ -154,6 +167,7 @@ std::string request(const std::string& op, const std::string& handle, const std:
             std::filesystem::remove(user_dir + "/build/" + name + ".schema.yaml", ignored);
         }
         deploy_pinyin_schemas(api);
+        exact_ready = false;
         return "{\"ok\":true}";
     }
     if (op == "user_dict_export") {
@@ -176,10 +190,56 @@ std::string request(const std::string& op, const std::string& handle, const std:
         if (!levers()->restore_user_dict(arg.c_str())) throw std::runtime_error("Rime user dictionary import failed");
         return "{\"ok\":true}";
     }
-    if (op == "create") {
+    if (op == "create" || op == "create_exact" || op == "create_wubi") {
+        if (op == "create_wubi") {
+            if (arg != "wubi86" && arg != "wubi98") throw std::runtime_error("Invalid Wubi schema");
+            // Lazy deployment keeps legacy startup and its schema list untouched.
+            const auto path = shared_dir + "/openless_" + arg + ".schema.yaml";
+            if (!api->deploy_schema(path.c_str())) throw std::runtime_error("Wubi schema unavailable");
+        }
+        if (op == "create_exact" && !exact_ready) {
+            // Live-only schema: legacy private/learning schemas may carry user fuzzy patches.
+            // Deploy lazily so default/legacy startup and public dictionary selection are unchanged.
+            const auto path = user_dir + "/openless_pinyin_exact.schema.yaml";
+            std::string schema = R"YAML(schema:
+  schema_id: openless_pinyin_exact
+  name: OpenLess live exact
+  version: '1'
+engine:
+  processors: [speller, selector, express_editor]
+  segmentors: [abc_segmentor, fallback_segmentor]
+  translators: [script_translator]
+  filters: [uniquifier]
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxyz
+  delimiter: " '"
+translator:
+  dictionary: rime_ice
+  prism: openless_pinyin_exact
+  enable_user_dict: false
+  contextual_suggestions: false
+  enable_sentence: true
+  enable_completion: false
+  enable_word_completion: false
+  enable_correction: false
+)YAML";
+#ifdef OPENLESS_OCTAGRAM
+            // Only the actor's exact decoder opts into offline sentence scoring. Legacy
+            // schemas have no grammar section; the guarded plugin returns nullptr there.
+            if (std::filesystem::is_regular_file(shared_dir + "/wanxiang-lts-zh-hans.gram")) {
+                schema += "grammar:\n  language: wanxiang-lts-zh-hans\n"
+                          "  collocation_max_length: 5\n  collocation_min_length: 2\n";
+            }
+#endif
+            std::ofstream out(path, std::ios::trunc); out << schema; out.close();
+            if (!out || !api->deploy_schema(path.c_str())) throw std::runtime_error("Live exact schema unavailable");
+            exact_ready = true;
+        }
         auto id = api->create_session();
         if (!id) throw std::runtime_error("Rime session creation failed");
-        const std::string schema = arg == "learning" ? "openless_pinyin_learning"
+        const std::string schema = op == "create_wubi" ? "openless_" + arg
+                                 : op == "create_exact" ? "openless_pinyin_exact"
+                                 : arg == "learning" ? "openless_pinyin_learning"
                                  : arg == "stroke"   ? "stroke"
                                  : arg == "english"  ? "melt_eng"
                                                      : "openless_pinyin_private";

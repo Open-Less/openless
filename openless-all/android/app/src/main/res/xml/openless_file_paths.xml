@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="updates" path="updates/" />
+    <cache-path name="ime_cards" path="ime-cards/" />
     <external-cache-path name="external_updates" path="updates/" />
 </paths>

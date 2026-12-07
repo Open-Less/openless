@@ -30,6 +30,7 @@ static napi_value Invoke(napi_env env, napi_callback_info info) { return Call(en
 static napi_value InvokeAsync(napi_env env, napi_callback_info info);
 static napi_value RimeAsync(napi_env env, napi_callback_info info);
 static napi_value FeedPcm(napi_env env, napi_callback_info info);
+void RegisterImeActors(napi_env env, napi_value exports);
 static napi_value Register(napi_env env, napi_value exports) {
     napi_property_descriptor props[] = {
         {"initBackend", nullptr, InitBackend, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -38,7 +39,9 @@ static napi_value Register(napi_env env, napi_value exports) {
         {"rimeAsync", nullptr, RimeAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"feedPcm", nullptr, FeedPcm, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
-    napi_define_properties(env, exports, 5, props); return exports;
+    napi_define_properties(env, exports, 5, props);
+    RegisterImeActors(env, exports);
+    return exports;
 }
 static napi_module module = {1, 0, nullptr, Register, "openless_harmony", nullptr, {0}};
 extern "C" __attribute__((constructor)) void RegisterOpenLess() { napi_module_register(&module); }

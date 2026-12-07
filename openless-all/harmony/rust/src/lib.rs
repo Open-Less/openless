@@ -5,6 +5,9 @@ mod credentials;
 mod encrypted_sync;
 mod history;
 mod omni_channels;
+pub mod ime_actor;
+#[path = "../../../app/shared/remote_tls/mobile_host.rs"]
+mod remote_microphone;
 mod self_test;
 mod siwc;
 mod update;
@@ -75,21 +78,33 @@ pub unsafe extern "C" fn openless_init(data: *const c_char, cache: *const c_char
             if HOST.get().is_some() {
                 return Ok(json!(true));
             }
-            let data = PathBuf::from(text(data)?);
-            let cache = PathBuf::from(text(cache)?);
-            std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
-            std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
-            let runtime = Arc::new(tokio::runtime::Runtime::new().map_err(|e| e.to_string())?);
-            // Asset hydration must precede E2EE recovery and automatic sync.
-            let host = build_unstarted_host(data, cache, runtime)?;
-            let snapshot =
-                serde_json::to_value(host.backend.snapshot()).map_err(|e| e.to_string())?;
-            HOST.set(Mutex::new(host))
-                .map_err(|_| "backend already initialized".to_string())?;
-            Ok(snapshot)
+            initialize_backend(PathBuf::from(text(data)?), PathBuf::from(text(cache)?))
         })
         .unwrap_or_else(|_| Err("native initialization failed".into())),
     )
+}
+// Every publishing path (C init and lazy AI/translation) uses this lock. VOICE_CONTROL
+// also serializes voice/settings work, but is not the initialization authority.
+static BACKEND_INIT: Mutex<()> = Mutex::new(());
+#[cfg(test)]
+static BACKEND_BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn initialize_backend(data: PathBuf, cache: PathBuf) -> Result<Value, String> {
+    let _initialization = BACKEND_INIT
+        .lock()
+        .map_err(|_| "backend initialization lock")?;
+    if HOST.get().is_some() {
+        return Ok(json!(true));
+    }
+    std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+    let runtime = Arc::new(tokio::runtime::Runtime::new().map_err(|e| e.to_string())?);
+    #[cfg(test)]
+    BACKEND_BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let host = build_unstarted_host(data, cache, runtime)?;
+    let snapshot = serde_json::to_value(host.backend.snapshot()).map_err(|e| e.to_string())?;
+    HOST.set(Mutex::new(host))
+        .map_err(|_| "backend already initialized".to_string())?;
+    Ok(snapshot)
 }
 #[cfg(test)]
 fn build_host(
@@ -368,14 +383,35 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
             .block_on(b.start_external_dictation_with_options(
                 openless_core::DictationStartOptions {
                     insert_text: false,
+                    skip_auto_style: args["streaming"].as_bool().unwrap_or(false),
                     ..Default::default()
                 }
             ))
             .map_err(|e| e.to_string())?),
+        "ime_speech_create" => openless_core::ime_sixteen::runtime::create_backend(
+            b,
+            args["generation"].as_u64().ok_or("generation")?,
+        )?,
+        "ime_speech_poll" => {
+            openless_core::ime_sixteen::runtime::poll_backend(b, required(&args, "handle")?)?
+        }
+        "ime_speech_polish" => {
+            let handle = required(&args, "handle")?;
+            let source = openless_core::ime_sixteen::runtime::claim_polish(handle)?;
+            let result = host
+                .runtime
+                .block_on(b.services().auxiliary.ime_speech_polish(source));
+            openless_core::ime_sixteen::runtime::finish_polish(handle, result.as_deref().ok())?
+        }
         "stop_dictation" => json!(host
             .runtime
-            .block_on(b.stop_dictation_session(
-                serde_json::from_value(args["session"].clone()).map_err(|e| e.to_string())?
+            .block_on(b.stop_dictation_session_with_options(
+                Some(serde_json::from_value(args["session"].clone()).map_err(|e| e.to_string())?),
+                openless_core::DictationStopOptions {
+                    raw_requested: args["streaming"].as_bool().filter(|v| *v),
+                    ..Default::default()
+                },
+                None
             ))
             .map_err(|e| e.to_string())?),
         "cancel_dictation" => {
@@ -1014,7 +1050,67 @@ pub unsafe extern "C" fn openless_invoke(
     response(
         std::panic::catch_unwind(|| {
             let command = text(command)?;
-            let args = serde_json::from_str(&text(args)?).map_err(|e| e.to_string())?;
+            let args: Value = serde_json::from_str(&text(args)?).map_err(|e| e.to_string())?;
+            if command == "remote_microphone" {
+                return remote_microphone::call(args);
+            }
+            if command == "ime_ai" {
+                let request = openless_core::ime_live_host::native_ai_work(
+                    required(&args, "handle")?,
+                    required(&args, "frame")?,
+                )?;
+                let _gate = VOICE_CONTROL
+                    .lock()
+                    .map_err(|_| "IME initialization lock")?;
+                if HOST.get().is_none() {
+                    initialize_backend(
+                        PathBuf::from(required(&args, "dataDir")?),
+                        PathBuf::from(required(&args, "cacheDir")?),
+                    )?;
+                }
+                let host = HOST
+                    .get()
+                    .ok_or("backend unavailable")?
+                    .lock()
+                    .map_err(|_| "backend lock")?
+                    .clone();
+                drop(_gate);
+                return host
+                    .runtime
+                    .block_on(host.backend.services().auxiliary.ime_ai(request))
+                    .map(|s| json!(s))
+                    .map_err(|_| "IME AI failed".into());
+            }
+            if command == "ime_translate" {
+                let request = openless_core::ime_live_host::native_translation_work(
+                    required(&args, "handle")?,
+                    required(&args, "frame")?,
+                )?;
+                if !request.cloud {
+                    return Err("IME cloud translation not enabled".into());
+                }
+                let _gate = VOICE_CONTROL
+                    .lock()
+                    .map_err(|_| "IME initialization lock")?;
+                if HOST.get().is_none() {
+                    initialize_backend(
+                        PathBuf::from(required(&args, "dataDir")?),
+                        PathBuf::from(required(&args, "cacheDir")?),
+                    )?;
+                }
+                let host = HOST
+                    .get()
+                    .ok_or("backend unavailable")?
+                    .lock()
+                    .map_err(|_| "backend lock")?
+                    .clone();
+                drop(_gate);
+                return host
+                    .runtime
+                    .block_on(host.backend.services().auxiliary.ime_translate(request))
+                    .map(|s| json!(s))
+                    .map_err(|_| "IME translation failed".into());
+            }
             let _voice_control = if matches!(
                 command.as_str(),
                 "__reload_voice_backend" | "__import_voice_configuration" | "start_dictation"
@@ -1165,6 +1261,53 @@ mod translation_tests {
 
 #[cfg(test)]
 mod web_search_config_tests {
+    #[test]
+    fn concurrent_c_and_lazy_initialization_builds_only_once() {
+        use std::sync::{atomic::Ordering, Arc, Barrier};
+        // Isolate global HOST from unrelated tests and real provider fixtures.
+        const CHILD: &str = "OPENLESS_INIT_RACE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "web_search_config_tests::concurrent_c_and_lazy_initialization_builds_only_once", "--nocapture"])
+                .env(CHILD, "1").status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        super::filesystem::install();
+        let root = std::env::temp_dir().join(format!("openless-init-race-{}", std::process::id()));
+        let barrier = Arc::new(Barrier::new(8));
+        std::thread::scope(|scope| {
+            for index in 0..8 {
+                let barrier = barrier.clone();
+                let root = &root;
+                scope.spawn(move || {
+                    let data = root.join("data");
+                    let cache = root.join("cache");
+                    barrier.wait();
+                    if index % 2 == 0 {
+                        let data = std::ffi::CString::new(data.to_str().unwrap()).unwrap();
+                        let cache = std::ffi::CString::new(cache.to_str().unwrap()).unwrap();
+                        unsafe {
+                            let reply = super::openless_init(data.as_ptr(), cache.as_ptr());
+                            let text = std::ffi::CStr::from_ptr(reply).to_str().unwrap().to_owned();
+                            super::openless_free(reply);
+                            assert!(
+                                serde_json::from_str::<serde_json::Value>(&text).unwrap()["ok"]
+                                    .as_bool()
+                                    .unwrap(),
+                                "{text}"
+                            );
+                        }
+                    } else {
+                        let _voice = super::VOICE_CONTROL.lock().unwrap();
+                        super::initialize_backend(data, cache).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(super::BACKEND_BUILDS.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
     #[test]
     fn search_settings_share_the_core_application_namespace() {
         let key = super::credential_key(&serde_json::json!({

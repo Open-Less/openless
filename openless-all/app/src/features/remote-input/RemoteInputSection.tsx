@@ -15,6 +15,7 @@ import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { regenerateRemotePin } from '../../api/input';
 import { useRemoteInputStatus } from './useRemoteInputStatus';
 import { getRemoteInputViewState } from './remoteInputViewState';
+import { NativeMicrophoneQr } from './NativeMicrophoneQr';
 import { Button } from '../../ui/controls/Button';
 import { PageSkeleton } from '../../components/ui/PageSkeleton';
 
@@ -191,6 +192,13 @@ export function RemoteInputSection() {
                         ? '✓'
                         : t('settings.remoteInput.certSetupLink')}
                     </Button>
+                    {canVerifyCertificate && status.caFingerprintSha256 && (
+                      <NativeMicrophoneQr
+                        url={u}
+                        code={status.pin}
+                        fingerprint={status.caFingerprintSha256}
+                      />
+                    )}
                   </div>
                 ))}
               </div>
@@ -247,26 +255,28 @@ export function RemoteInputSection() {
         </div>
       )}
 
-      {enabled && startError != null && (() => {
-        const isPortInUse = startError.reason === 'port-in-use';
-        const friendly = isPortInUse
-          ? {
-              title: t('emptyStates.failed.remoteInputPortTitle'),
-              details: t('settings.remoteInput.portInUse', { port: startError.port }),
-            }
-          : toUserFacingError(startError.reason, 'remoteInput');
-        return (
-          <div style={{ marginTop: 10 }}>
-            <EmptyState
-              size="card"
-              kind="failed"
-              icon="circle-alert"
-              title={friendly.title}
-              details={friendly.details}
-            />
-          </div>
-        );
-      })()}
+      {enabled &&
+        startError != null &&
+        (() => {
+          const isPortInUse = startError.reason === 'port-in-use';
+          const friendly = isPortInUse
+            ? {
+                title: t('emptyStates.failed.remoteInputPortTitle'),
+                details: t('settings.remoteInput.portInUse', { port: startError.port }),
+              }
+            : toUserFacingError(startError.reason, 'remoteInput');
+          return (
+            <div style={{ marginTop: 10 }}>
+              <EmptyState
+                size="card"
+                kind="failed"
+                icon="circle-alert"
+                title={friendly.title}
+                details={friendly.details}
+              />
+            </div>
+          );
+        })()}
 
       <div
         style={{

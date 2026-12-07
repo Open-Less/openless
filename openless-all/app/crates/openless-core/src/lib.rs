@@ -8,13 +8,10 @@ extern crate self as openless_core;
 mod host_profiles;
 
 pub mod activity;
-pub mod app_catalog;
-pub mod app_style_routing;
-pub mod input_scene;
-pub mod browser_scene;
 pub mod android_types;
 pub mod api;
-pub mod main_dictation_trace;
+pub mod app_catalog;
+pub mod app_style_routing;
 #[cfg(feature = "ask-attachments")]
 pub mod ask_attachment;
 pub mod ask_context;
@@ -22,6 +19,27 @@ pub mod ask_search;
 pub mod asr;
 pub mod audio;
 pub mod audio_dsp;
+pub mod browser_scene;
+pub mod ime_actor_registry;
+pub mod ime_asr;
+pub mod ime_context_prediction;
+pub mod ime_eval_harness;
+pub mod ime_fifteen;
+pub mod ime_fourteen;
+pub mod ime_host_bridge;
+pub mod ime_learning;
+pub mod ime_live_host;
+pub mod ime_mixed;
+pub mod ime_pro;
+pub mod ime_reranker;
+pub mod ime_sixteen;
+pub mod ime_spatial;
+pub mod ime_touch_tolerance;
+pub mod ime_transaction;
+pub mod ime_twenty;
+pub mod ime_ux;
+pub mod input_scene;
+pub mod main_dictation_trace;
 pub use audio_dsp::{AecMode, AudioDspConfig, AudioDspStage, NoiseReduction};
 pub mod auxiliary;
 pub mod cli;
@@ -32,16 +50,15 @@ pub mod cloud_sync_e2ee;
 pub mod cloud_sync_e2ee_documents;
 mod cloud_sync_e2ee_protocol;
 pub mod cloud_sync_e2ee_store;
-mod long_recording;
 mod cloud_sync_transaction;
 mod cloud_sync_types;
 mod cloud_sync_validation;
 pub mod coding_agent;
-mod correction_observation;
 pub mod coding_agent_guard;
 mod compat_v1_wire;
 pub mod config;
 pub mod correction;
+mod correction_observation;
 pub mod credential_accounts;
 pub mod credentials;
 pub mod credentials_legacy;
@@ -53,8 +70,8 @@ pub mod edit_plan;
 pub mod endpoint_security;
 pub mod errors;
 pub mod events;
-pub mod expression_observation;
 pub mod experimental_asr;
+pub mod expression_observation;
 pub mod external_audio;
 pub mod fs_ops;
 pub mod filesystem;
@@ -67,6 +84,7 @@ mod less_computer;
 pub mod llm_gemini;
 pub mod llm_protocol;
 pub mod local_migration_bundle;
+mod long_recording;
 mod marketplace;
 pub mod model_store;
 pub mod net;
@@ -79,6 +97,9 @@ pub use platform_profile::{
     HotkeyPlatformProfile, PlatformProfile, PreferenceExtensionSpec,
     ShortcutPlatformRules,
 };
+pub mod assistant;
+pub mod assistant_api;
+pub mod deepseek_tts;
 pub mod polish;
 pub mod polish_strategy;
 pub mod ports;
@@ -89,15 +110,13 @@ pub mod prompts;
 pub mod provider_registry;
 mod provider_resolution;
 pub mod provider_rules;
-pub mod web_search;
-pub mod deepseek_tts;
 mod provider_service;
 pub mod provider_transport;
 pub mod providers;
 mod qa_service;
-pub mod assistant_api;
-pub mod assistant;
 mod remote_input_service;
+pub mod remote_microphone;
+pub mod remote_native;
 mod selection_service;
 pub mod selection_voice_intent;
 mod selection_voice_service;
@@ -118,6 +137,7 @@ pub mod voice_activation;
 mod voice_activation_hotkey;
 pub mod voice_edit_session;
 mod voice_session;
+pub mod web_search;
 
 mod local_asr_catalog;
 mod local_asr_service;
@@ -226,23 +246,23 @@ pub mod contract {
         DirectoryResourceResolver, DownloadProgress, EngineFailure, EngineFailureStage,
         EngineProgress, EngineProgressSink, EngineResult, EngineStage, EventRecvError,
         EventSubscription, HistoryChange, HistoryInsertStatus, HistoryReference,
-        HistoryReferenceKind, HistorySource, HostAction,
-        HostActions, HostContextAdapter, HostContextCapture, HotkeyRuntimeTarget, HotkeyStatus,
-        InMemoryCredentialStore, InsertFallbackPayload, InsertOutcome, LessComputerEvent,
-        LessComputerEventKind, LessComputerHotkeyAction, LessComputerVoiceSession, LocalAsrMirror,
-        LocalAsrModelId, LocalAsrRuntime, LocalAsrTarget, NotificationLevel, NotificationPayload,
-        OpenLessBackend, PendingCorrection, PermissionSnapshot, PermissionState,
-        PlatformCapabilities, PolishDelta, PolishFailurePolicy, PolishMode, PolishOutput,
-        ProviderService, QaVoiceCaptureResult, QaVoiceCaptureSession, RecordingArchive,
-        RecordingControlAction, RecordingControlRequest, RecordingControlSink, RecordingEvent,
-        RecordingPlan, RecordingProgressSink, ResourceResolver, RuleSource, SecretValue,
-        SelectionPolishOutputMode, SelectionVoiceIntentMode, SelectionVoiceManualIntent, SessionId,
-        SettingsCollisionPolicy, SettingsEffectFailure, SettingsEffectKind, SettingsEffectPlan,
-        SettingsEffectReceipt, SettingsRuntime, SettingsUpdateOptions, SettingsUpdateOutcome,
-        SettingsValueChange, StartupSnapshot, StylePack, StylePackChange, StylePackExample,
-        StylePackKind, TaskSpawner, TextInserter, TextPolisher, TextStreamChunk, TextStreamSink,
-        TokioTaskSpawner, TranscriptAccumulator, TranscriptDelta, TranscriptOutput,
-        TranscriptionEngine, TranscriptionSession, VocabPreset, VocabPresetStore, VocabularyChange,
+        HistoryReferenceKind, HistorySource, HostAction, HostActions, HostContextAdapter,
+        HostContextCapture, HotkeyRuntimeTarget, HotkeyStatus, InMemoryCredentialStore,
+        InsertFallbackPayload, InsertOutcome, LessComputerEvent, LessComputerEventKind,
+        LessComputerHotkeyAction, LessComputerVoiceSession, LocalAsrMirror, LocalAsrModelId,
+        LocalAsrRuntime, LocalAsrTarget, NotificationLevel, NotificationPayload, OpenLessBackend,
+        PendingCorrection, PermissionSnapshot, PermissionState, PlatformCapabilities, PolishDelta,
+        PolishFailurePolicy, PolishMode, PolishOutput, ProviderService, QaVoiceCaptureResult,
+        QaVoiceCaptureSession, RecordingArchive, RecordingControlAction, RecordingControlRequest,
+        RecordingControlSink, RecordingEvent, RecordingPlan, RecordingProgressSink,
+        ResourceResolver, RuleSource, SecretValue, SelectionPolishOutputMode,
+        SelectionVoiceIntentMode, SelectionVoiceManualIntent, SessionId, SettingsCollisionPolicy,
+        SettingsEffectFailure, SettingsEffectKind, SettingsEffectPlan, SettingsEffectReceipt,
+        SettingsRuntime, SettingsUpdateOptions, SettingsUpdateOutcome, SettingsValueChange,
+        StartupSnapshot, StylePack, StylePackChange, StylePackExample, StylePackKind, TaskSpawner,
+        TextInserter, TextPolisher, TextStreamChunk, TextStreamSink, TokioTaskSpawner,
+        TranscriptAccumulator, TranscriptDelta, TranscriptOutput, TranscriptionEngine,
+        TranscriptionSession, VocabPreset, VocabPresetStore, VocabularyChange,
         VoiceTranscriptionSession, BACKEND_CONTRACT_VERSION, DICTATION_SAMPLE_RATE,
     };
 }
@@ -250,10 +270,10 @@ pub mod contract {
 pub use activity::{ActivityDay, ActivityStore, DayStats};
 pub use api::{
     AsrRoute, AsrUsage, BackendRepositories, BackendSnapshot, CliDispatchOutcome,
-    DictationHotkeyDispatchOptions, DictationHotkeyEdge, DictationTranslationTarget, DictationStyleTarget,
-    LessComputerHotkeyAction, LessComputerVoiceFinish, LessComputerVoiceOptions,
-    LessComputerVoiceSession, OpenLessBackend, QaVoiceCaptureResult, QaVoiceCaptureSession,
-    StartupSnapshot, VoiceTranscriptionSession,
+    DictationHotkeyDispatchOptions, DictationHotkeyEdge, DictationStyleTarget,
+    DictationTranslationTarget, LessComputerHotkeyAction, LessComputerVoiceFinish,
+    LessComputerVoiceOptions, LessComputerVoiceSession, OpenLessBackend, QaVoiceCaptureResult,
+    QaVoiceCaptureSession, StartupSnapshot, VoiceTranscriptionSession,
 };
 pub use audio::{
     encode_dictation_wav, pcm_f32_to_i16_le, AudioProcessingConfig, AudioProcessor, FarEndQueue,
@@ -285,8 +305,8 @@ pub use credentials::{
 pub use dictation_context::{
     build_asr_prompt, eligible_polish_context_turns, DictationAudioSource, DictationContext,
     DictationInsertionContext, DictationOutputTarget, DictationPolishContext,
-    DictationStartOptions, DictationStopOptions, DictationStyleSelection, PolishHistoryTurn, ProviderInvocation,
-    RecordingPlan, ASR_PROMPT_CHAR_BUDGET,
+    DictationStartOptions, DictationStopOptions, DictationStyleSelection, PolishHistoryTurn,
+    ProviderInvocation, RecordingPlan, ASR_PROMPT_CHAR_BUDGET,
 };
 pub use dictation_engine::{PipelineDictationEngine, PolishFailurePolicy};
 pub use domains::*;
@@ -365,8 +385,8 @@ pub use providers::{
     OpenAiBatchTranscriptionEngine, OpenAiChatPolisher, OpenAiChatPolisherConfig,
     OpenAiTranscriptionConfig,
 };
-pub use qa_service::QaService;
 pub use qa_service::standalone as ask;
+pub use qa_service::QaService;
 pub use remote_input_service::{
     constant_time_eq, finish_remote_input_connection, validate_pairing_pin, RemoteFrameCodec,
     RemoteInputService, RemoteStreamSequence, REMOTE_INPUT_MAX_PCM_FRAME_BYTES,
@@ -420,11 +440,11 @@ pub use types::InsertStatus as DictationInsertStatus;
 pub use types::{
     CorrectionRule, DictationPhase, DictationResult, DictationSession, DictationStateSnapshot,
     DictionaryEntry, DownloadProgress, HistoryChange, HistoryInsertStatus, HistoryReference,
-    HistoryReferenceKind, HistorySource,
-    InsertFallbackPayload, NotificationLevel, NotificationPayload, PermissionSnapshot,
-    PermissionState, PolishDelta, PolishMode, PreferencesChange, RuleSource,
-    SelectionVoiceIntentMode, SelectionVoiceManualIntent, SessionId, StylePackChange,
-    TranscriptAccumulator, TranscriptDelta, VocabPreset, VocabPresetStore, VocabularyChange,
+    HistoryReferenceKind, HistorySource, InsertFallbackPayload, NotificationLevel,
+    NotificationPayload, PermissionSnapshot, PermissionState, PolishDelta, PolishMode,
+    PreferencesChange, RuleSource, SelectionVoiceIntentMode, SelectionVoiceManualIntent, SessionId,
+    StylePackChange, TranscriptAccumulator, TranscriptDelta, VocabPreset, VocabPresetStore,
+    VocabularyChange,
 };
 pub use vocabulary::{
     builtin_vocab_presets, list_vocab_presets, resolve_vocab_presets, save_vocab_presets,
@@ -444,7 +464,7 @@ pub use voice_edit_session::{
     VoiceEditSession, VoiceEditSnapshot, VoiceEditTarget, VoiceEditTurn,
 };
 
+pub mod dictation_references;
 pub mod ime_cloud;
 pub mod ime_dictionary;
 pub mod preference_patch;
-pub mod dictation_references;

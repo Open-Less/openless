@@ -341,6 +341,10 @@ impl TranscriptionSession for CloudTranscriptionSession {
         crate::ports::TranscriptMetadata {
             language: self.language.clone(),
             confidence: None,
+            word_alternatives: match &self.kind {
+                CloudTranscriptionSessionKind::Xfyun(provider) => provider.word_alternatives(),
+                _ => None,
+            },
         }
     }
 
@@ -1431,99 +1435,100 @@ async fn run_cloud_polish(
     let on_delta = |delta: &str| stream.publish(delta);
     let should_cancel = || stream.should_cancel();
     let result = crate::host_document::permission::dispatch(document_permit, async {
-    if context.polish.selection_input {
-        let (system, user) = context.effective_polish_prompts(&raw_text);
-        match &provider {
-            CloudPolisherProvider::OpenAi(provider) => {
-                provider
-                    .selection_streaming(system, user, on_delta, should_cancel)
-                    .await
+        if context.polish.selection_input {
+            let (system, user) = context.effective_polish_prompts(&raw_text);
+            match &provider {
+                CloudPolisherProvider::OpenAi(provider) => {
+                    provider
+                        .selection_streaming(system, user, on_delta, should_cancel)
+                        .await
+                }
+                CloudPolisherProvider::Gemini(provider) => {
+                    provider
+                        .selection_streaming(system, user, on_delta, should_cancel)
+                        .await
+                }
             }
-            CloudPolisherProvider::Gemini(provider) => {
-                provider
-                    .selection_streaming(system, user, on_delta, should_cancel)
-                    .await
+        } else {
+            match &provider {
+                CloudPolisherProvider::OpenAi(
+                    provider @ crate::polish::ActiveLLMProvider::Codex(_),
+                ) if !context.polish.translation_active => {
+                    provider
+                        .polish(
+                            &raw_text,
+                            context.polish.mode,
+                            &context.polish.hotwords,
+                            &style_system_prompt,
+                            &context.polish.working_languages,
+                            context.polish.chinese_script_preference,
+                            context.polish.output_language_preference,
+                            context.polish.front_app.as_deref(),
+                            cursor_context.as_deref(),
+                            &prior_turns,
+                            context.polish.edit_plan_input,
+                        )
+                        .await
+                }
+                CloudPolisherProvider::OpenAi(provider) => {
+                    provider
+                        .polish_streaming(
+                            &raw_text,
+                            context.polish.mode,
+                            &context.polish.hotwords,
+                            &style_system_prompt,
+                            &context.polish.working_languages,
+                            context.polish.chinese_script_preference,
+                            context.polish.output_language_preference,
+                            context.polish.front_app.as_deref(),
+                            cursor_context.as_deref(),
+                            &prior_turns,
+                            context.polish.edit_plan_input,
+                            on_delta,
+                            should_cancel,
+                        )
+                        .await
+                }
+                CloudPolisherProvider::Gemini(provider) if !context.polish.translation_active => {
+                    provider
+                        .polish(
+                            &raw_text,
+                            context.polish.mode,
+                            &context.polish.hotwords,
+                            &style_system_prompt,
+                            &context.polish.working_languages,
+                            context.polish.chinese_script_preference,
+                            context.polish.output_language_preference,
+                            context.polish.front_app.as_deref(),
+                            cursor_context.as_deref(),
+                            &prior_turns,
+                            context.polish.edit_plan_input,
+                        )
+                        .await
+                }
+                CloudPolisherProvider::Gemini(provider) => {
+                    provider
+                        .polish_streaming(
+                            &raw_text,
+                            context.polish.mode,
+                            &context.polish.hotwords,
+                            &style_system_prompt,
+                            &context.polish.working_languages,
+                            context.polish.chinese_script_preference,
+                            context.polish.output_language_preference,
+                            context.polish.front_app.as_deref(),
+                            cursor_context.as_deref(),
+                            &prior_turns,
+                            context.polish.edit_plan_input,
+                            on_delta,
+                            should_cancel,
+                        )
+                        .await
+                }
             }
         }
-    } else {
-        match &provider {
-            CloudPolisherProvider::OpenAi(
-                provider @ crate::polish::ActiveLLMProvider::Codex(_),
-            ) if !context.polish.translation_active => {
-                provider
-                    .polish(
-                        &raw_text,
-                        context.polish.mode,
-                        &context.polish.hotwords,
-                        &style_system_prompt,
-                        &context.polish.working_languages,
-                        context.polish.chinese_script_preference,
-                        context.polish.output_language_preference,
-                        context.polish.front_app.as_deref(),
-                        cursor_context.as_deref(),
-                        &prior_turns,
-                        context.polish.edit_plan_input,
-                    )
-                    .await
-            }
-            CloudPolisherProvider::OpenAi(provider) => {
-                provider
-                    .polish_streaming(
-                        &raw_text,
-                        context.polish.mode,
-                        &context.polish.hotwords,
-                        &style_system_prompt,
-                        &context.polish.working_languages,
-                        context.polish.chinese_script_preference,
-                        context.polish.output_language_preference,
-                        context.polish.front_app.as_deref(),
-                        cursor_context.as_deref(),
-                        &prior_turns,
-                        context.polish.edit_plan_input,
-                        on_delta,
-                        should_cancel,
-                    )
-                    .await
-            }
-            CloudPolisherProvider::Gemini(provider) if !context.polish.translation_active => {
-                provider
-                    .polish(
-                        &raw_text,
-                        context.polish.mode,
-                        &context.polish.hotwords,
-                        &style_system_prompt,
-                        &context.polish.working_languages,
-                        context.polish.chinese_script_preference,
-                        context.polish.output_language_preference,
-                        context.polish.front_app.as_deref(),
-                        cursor_context.as_deref(),
-                        &prior_turns,
-                        context.polish.edit_plan_input,
-                    )
-                    .await
-            }
-            CloudPolisherProvider::Gemini(provider) => {
-                provider
-                    .polish_streaming(
-                        &raw_text,
-                        context.polish.mode,
-                        &context.polish.hotwords,
-                        &style_system_prompt,
-                        &context.polish.working_languages,
-                        context.polish.chinese_script_preference,
-                        context.polish.output_language_preference,
-                        context.polish.front_app.as_deref(),
-                        cursor_context.as_deref(),
-                        &prior_turns,
-                        context.polish.edit_plan_input,
-                        on_delta,
-                        should_cancel,
-                    )
-                    .await
-            }
-        }
-    }
-    }).await?;
+    })
+    .await?;
     if let Some(error) = stream.take_error() {
         return Err(error);
     }
@@ -1977,15 +1982,18 @@ fn map_selection_provider_error(error: crate::polish::LLMError) -> BackendError 
             if matches!(status, 400 | 413 | 422) =>
         {
             let body = body.to_ascii_lowercase();
-            *status == 413 || [
-                "context_length_exceeded",
-                "maximum context length",
-                "context window",
-                "input too long",
-                "input_too_long",
-                "input token count exceeds",
-                "request_too_large",
-            ].iter().any(|marker| body.contains(marker))
+            *status == 413
+                || [
+                    "context_length_exceeded",
+                    "maximum context length",
+                    "context window",
+                    "input too long",
+                    "input_too_long",
+                    "input token count exceeds",
+                    "request_too_large",
+                ]
+                .iter()
+                .any(|marker| body.contains(marker))
         }
         _ => false,
     };
@@ -2437,15 +2445,17 @@ pub(crate) async fn polish_with_omni_text(
     let document_permit = context.document_request_permit();
     let (system_prompt, user_prompt) = context.effective_polish_prompts(raw_text);
     let polished = crate::host_document::permission::dispatch(
-        document_permit, provider.complete(&system_prompt, &user_prompt, None),
-    ).await?
-        .map_err(|error| {
-            if context.polish.selection_input {
-                map_selection_provider_error(error)
-            } else {
-                map_omni_error(error)
-            }
-        })?;
+        document_permit,
+        provider.complete(&system_prompt, &user_prompt, None),
+    )
+    .await?
+    .map_err(|error| {
+        if context.polish.selection_input {
+            map_selection_provider_error(error)
+        } else {
+            map_omni_error(error)
+        }
+    })?;
     let cleaned = crate::output_cleaning::clean_polish_output(&polished);
     let text = if context.polish.translation_active {
         crate::split_polish_translate_output(&cleaned)
@@ -3075,7 +3085,11 @@ impl DictationEngine for SharedOmniDictationEngine {
                 context.document_request_permit()
             };
             let references = progress.dictation_references(session_id);
-            let request_materials = crate::dictation_references::PreparedMaterials::new("", references.clone(), duration_ms);
+            let request_materials = crate::dictation_references::PreparedMaterials::new(
+                "",
+                references.clone(),
+                duration_ms,
+            );
             let sends_materials = !request_materials.is_empty() && !transcription_only;
             let (mut system_prompt, omni_user_prompt) = if transcription_only {
                 Default::default()
@@ -3226,7 +3240,11 @@ impl DictationEngine for SharedOmniDictationEngine {
                 return Err(EngineFailure::from(cancelled_omni_error()));
             }
             let speech = request_materials.speech_only(&output);
-            let materials = crate::dictation_references::PreparedMaterials::new(&speech, references, duration_ms);
+            let materials = crate::dictation_references::PreparedMaterials::new(
+                &speech,
+                references,
+                duration_ms,
+            );
             let (polish_failed, output) = if sends_materials {
                 let (reconciled, ok) = materials.reconcile_output(output, duration_ms);
                 (!ok, reconciled)
@@ -3724,7 +3742,8 @@ fn finalize_omni_output(
     }
     let (text, source) = if translation_active {
         translation_output(&cleaned)
-    } else if let Some(unwrapped) = crate::output_cleaning::unwrap_json_text_envelope(&cleaned, true)
+    } else if let Some(unwrapped) =
+        crate::output_cleaning::unwrap_json_text_envelope(&cleaned, true)
     {
         let text = strip_omni_markers(&unwrapped);
         let text = crate::output_cleaning::unwrap_xml_text_envelope(&text, true).unwrap_or(text);
@@ -5372,13 +5391,16 @@ mod tests {
             live(false, &[&format!("{marker}\n{{\"final_text\": \"你好\"}}")]),
             ""
         );
+        assert_eq!(live(false, &["[", &format!("\"{marker}\\n你好\"]")]), "");
         assert_eq!(
-            live(false, &["[", &format!("\"{marker}\\n你好\"]")]),
+            live(false, &["<raw_transcript>\n你好", "</raw_transcript>"]),
             ""
         );
-        assert_eq!(live(false, &["<raw_transcript>\n你好", "</raw_transcript>"]), "");
         assert_eq!(
-            live(false, &[&format!("{marker}\n<final_text>你好</final_text>")]),
+            live(
+                false,
+                &[&format!("{marker}\n<final_text>你好</final_text>")]
+            ),
             ""
         );
         assert_eq!(live(false, &["<|zh|><|Speech|>你好"]), "");
@@ -5418,7 +5440,10 @@ mod tests {
             plain("你好，世界。")
         );
         assert_eq!(
-            held("<analysis>thinking</analysis>\n<final_text>你好。</final_text>", false),
+            held(
+                "<analysis>thinking</analysis>\n<final_text>你好。</final_text>",
+                false
+            ),
             plain("你好。")
         );
         assert_eq!(
@@ -5638,9 +5663,11 @@ mod tests {
         let system = request["messages"][0]["content"].as_str().unwrap();
         assert!(!system.contains("raw_transcript"));
 
-        let (xml_result, xml_published, _) =
-            run_openai_omni_dictation(false, &["<raw_transcript>\n你好，", "世界。\n</raw_transcript>"])
-                .await;
+        let (xml_result, xml_published, _) = run_openai_omni_dictation(
+            false,
+            &["<raw_transcript>\n你好，", "世界。\n</raw_transcript>"],
+        )
+        .await;
         assert_eq!(xml_result.polished_text, "你好，世界。");
         assert!(xml_published.iter().all(|delta| delta.is_final));
     }

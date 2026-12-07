@@ -26,6 +26,7 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
   private onSelection = (_oldBegin: number, _oldEnd: number, begin: number, end: number): void => {
     inputSession.observeSelection(begin, end);
   };
+  private onSecurityMode = ():void=>{inputSession.privacyChanged();};
   private panel?: inputMethodEngine.Panel;
   private ready?: Promise<void>;
   private creation?: PanelCreation;
@@ -57,6 +58,7 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
   private onShow = (): void => {
     if (!this.active) return;
     this.visible = true;
+    inputSession.resumeActor();
     const request = ++this.showGeneration;
     const generation = this.panelGeneration;
     const ready = this.ensurePanel();
@@ -83,6 +85,7 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     });
   };
   private onHide = (): void => {
+    inputSession.suspendActor();
     if (currentInputAbility === this) inputSession.cancelVoice();
     this.visible = false;
     this.showGeneration++;
@@ -117,6 +120,7 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     this.engine.on('inputStop', this.onStop);
     this.engine.on('keyboardShow', this.onShow);
     this.engine.on('keyboardHide', this.onHide);
+    this.engine.on('securityModeChange',this.onSecurityMode);
     display.on('change', this.onDisplayChange);
     initializeRime(this.context.filesDir, this.context.resourceManager, 'rime-user', this.context.cacheDir).catch(() => {
       console.warn('[OpenLess IME] dictionary prewarm failed; retry on input');
@@ -212,6 +216,7 @@ export default class OpenLessInputMethod extends InputMethodExtensionAbility {
     this.delegate.off('textChange', this.onText);
     this.delegate.off('selectionChange', this.onSelection);
     this.visible = false;
+    this.engine.off('securityModeChange',this.onSecurityMode);
     this.engine.off('inputStart', this.onStart);
     this.engine.off('inputStop', this.onStop);
     this.engine.off('keyboardShow', this.onShow);
