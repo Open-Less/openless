@@ -130,8 +130,10 @@ impl LinuxBackendBuilder {
         // Only a host that supplies a home directory opts into reading legacy
         // credentials. Data-only builders and integration tests leave it unset;
         // their isolation must also hold when linked against a production lib.
-        if let Some(home_dir) = config.home_dir.as_deref() {
-            if let Err(error) = store.migrate_legacy(home_dir) {
+        if let Some(home_dir) = config.home_dir.clone() {
+            let migration_store = store.clone();
+            std::thread::Builder::new().name("openless-legacy-migration".into()).spawn(move || {
+            if let Err(error) = migration_store.migrate_legacy(&home_dir) {
                 // A locked/unavailable Secret Service is not a reason to block
                 // construction: the migration marker remains unset, so unlocking
                 // and restarting retries the original sources. Log only the
@@ -142,6 +144,7 @@ impl LinuxBackendBuilder {
                     error.code
                 );
             }
+            }).map_err(|_| BackendError::new(openless_core::BackendErrorCode::Internal, "Cannot start credential migration worker"))?;
         }
         let credential_store: Arc<dyn CredentialStore> = Arc::new(store.clone());
 
@@ -470,7 +473,9 @@ mod tests {
                     );
                     assert!(!profile.capabilities.supports_local_qwen3_mlx);
                     assert!(!profile.capabilities.supports_auto_update);
-                    assert!(!profile.capabilities.supports_voice_edit);
+                    // The Linux web/Qt coordinator is present on desktop;
+                    // AT-SPI target availability remains a separate runtime gate.
+                    assert_eq!(profile.capabilities.supports_voice_edit, desktop);
                     assert_eq!(profile.hotkeys, baseline.hotkeys);
                     assert!(profile.hotkeys.supports_qa_hotkey);
                     assert_eq!(profile.default_asr_provider, baseline.default_asr_provider);

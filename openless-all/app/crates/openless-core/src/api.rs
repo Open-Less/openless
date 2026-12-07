@@ -7856,6 +7856,14 @@ impl OpenLessBackend {
         self.preferences.get()
     }
 
+    /// Pair a settings document with the CAS revision under the same writer
+    /// gate used by update_settings. Hosts must not stamp an old draft with a
+    /// later revision obtained from an unrelated backend snapshot.
+    pub fn settings_snapshot(&self) -> (UserPreferences, u64) {
+        let _guard = self.settings_write_gate.lock().expect("settings writer gate poisoned");
+        (self.preferences.get(), self.preferences_revision.load(Ordering::Acquire))
+    }
+
     /// Consumes the "first launch of this major version" splash PV marker:
     /// returns false when the config's `splash_seen_version` matches the
     /// given current major (no replay); on mismatch it writes back the major

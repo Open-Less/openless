@@ -81,19 +81,54 @@ try {
   const messages = [];
   const window = { addEventListener() {}, __openlessEngine: 'webkitgtk' };
   const clipboard = Object.freeze({ writeText() {} });
+  const timers = [];
+  const requests = [];
   const context = {
     window,
     navigator: { clipboard },
-    document: { documentElement: { dataset: {} } },
+    document: { readyState: 'complete', documentElement: { dataset: {} } },
     alert: (message) => messages.push(message),
-    fetch: () => Promise.resolve({}),
+    // Model the browser event loop without running readiness synchronously.
+    setTimeout: (callback, delay) => { timers.push({ callback, delay }); },
+    fetch: (url, options) => {
+      requests.push({ url, ...JSON.parse(options.body) });
+      // A pending keyring probe must not block bridge setup or native copy.
+      return new Promise(() => {});
+    },
     console,
   };
   vm.runInNewContext(source, context);
+  assert.equal(requests.length, 0);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].delay, 0);
+  timers[0].callback();
+  assert.equal(requests[0].url, '/api/invoke');
+  assert.equal(requests[0].command, 'desktop_ready');
   await window.__openlessCopyText('history text 中文');
   window.__openlessSetInputRegions([]);
   assert.deepEqual(messages, ['openless-copy:history text 中文', 'openless-input-regions:[]']);
   assert.equal(context.document.documentElement.dataset.olEngine, 'webkitgtk');
+
+  // Document-start injection waits for DOM readiness, also fire-and-forget.
+  let domReady;
+  requests.length = 0;
+  timers.length = 0;
+  context.document.readyState = 'loading';
+  context.document.addEventListener = (name, callback, options) => {
+    assert.equal(name, 'DOMContentLoaded');
+    assert.equal(options.once, true);
+    domReady = callback;
+  };
+  vm.runInNewContext(source, context);
+  assert.equal(timers.length, 0);
+  assert.equal(requests.length, 0);
+  domReady();
+  assert.equal(requests[0].command, 'desktop_ready');
+
+  // Rejected readiness requests are swallowed instead of becoming unhandled.
+  context.fetch = () => Promise.reject(new Error('keyring unavailable'));
+  domReady();
+  await new Promise(setImmediate);
 
   const qt = load('openless-all/linux/qt/src/main.cpp');
   const gtk = load('openless-all/linux/gtk/src/main.cpp');

@@ -197,7 +197,21 @@ impl Default for LinuxSelectionRuntime {
     }
 }
 
+struct GuardedBridge { inner:Arc<dyn LinuxSelectionBridge>,claim:Arc<dyn Fn()->bool+Send+Sync> }
+impl LinuxSelectionBridge for GuardedBridge {
+    fn capture_target(&self,id:SessionId)->Result<String,BackendError>{self.inner.capture_target(id)}
+    fn apply_target(&self,id:SessionId,source:&str,replacement:&str)->Result<InsertOutcome,BackendError>{
+        if !(self.claim)(){return Err(BackendError::new(BackendErrorCode::Cancelled,"Selection operation was revoked before dispatch"));}
+        self.inner.apply_target(id,source,replacement)
+    }
+    fn revert_target(&self,id:SessionId)->Result<(),BackendError>{self.inner.revert_target(id)}
+    fn cancel_target(&self,id:SessionId)->Result<(),BackendError>{self.inner.cancel_target(id)}
+}
 impl LinuxSelectionRuntime {
+    pub fn apply_guarded(&self,id:SessionId,source:String,replacement:String,claim:Arc<dyn Fn()->bool+Send+Sync>)->BoxFuture<'static,Result<InsertOutcome,BackendError>>{
+        let guarded=Self{bridge:Arc::new(GuardedBridge{inner:self.bridge.clone(),claim}),target:self.target.clone()};
+        guarded.apply(id,source,replacement)
+    }
     pub fn new() -> Self {
         Self::with_bridge(Arc::new(Fcitx5SelectionBridge {
             require_focus: false,
