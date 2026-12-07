@@ -320,7 +320,9 @@ async fn fixture_for(
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: directory.path().to_path_buf(),
-            ..BackendConfig::default()
+            ..BackendConfig::for_profile(
+                openless_core::PlatformProfile::windows().with_capabilities(Default::default()),
+            )
         },
         dependencies,
     )

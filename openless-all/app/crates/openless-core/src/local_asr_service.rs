@@ -219,13 +219,16 @@ impl LocalAsrService {
         preferences_revision: Arc<AtomicU64>,
         credentials: Arc<dyn CredentialStore>,
     ) -> Self {
+        let storage_namespace = preferences
+            .platform_profile()
+            .local_asr_storage_namespace
+            .clone();
         Self {
             preferences,
             runtime,
             model_store,
             default_models_root,
-            storage_namespace: crate::PlatformProfile::current_host_transitional()
-                .local_asr_storage_namespace,
+            storage_namespace,
             events,
             preferences_revision,
             credentials,
@@ -1358,8 +1361,13 @@ mod tests {
                 crate::ModelStore::new(crate::ModelStoreConfig::new(default_root.clone()).unwrap())
                     .unwrap(),
             );
-            let preferences =
-                Arc::new(PreferencesStore::open(directory.join("preferences.json")).unwrap());
+            let preferences = Arc::new(
+                PreferencesStore::open(
+                    directory.join("preferences.json"),
+                    &crate::PlatformProfile::portable(),
+                )
+                .unwrap(),
+            );
             let service = LocalAsrService::new(
                 preferences.clone(),
                 Arc::new(StorageRuntime),
@@ -1413,7 +1421,9 @@ mod tests {
                     .unwrap(),
             );
             let error = LocalAsrService::new(
-                Arc::new(PreferencesStore::in_memory()),
+                Arc::new(PreferencesStore::in_memory(
+                    &crate::PlatformProfile::portable(),
+                )),
                 Arc::new(StorageRuntime),
                 model_store,
                 default_root.clone(),

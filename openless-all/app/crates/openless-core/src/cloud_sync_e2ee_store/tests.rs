@@ -282,11 +282,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        Self::with_profile(
-            crate::PlatformProfile::current_host_transitional(),
-            "fixture-device",
-            "macos",
-        )
+        Self::with_profile(crate::PlatformProfile::linux(), "fixture-device", "macos")
     }
 
     fn with_profile(profile: crate::PlatformProfile, device_id: &str, os: &str) -> Self {
@@ -671,6 +667,7 @@ async fn capsule_display_upgrade_does_not_overwrite_an_older_clients_retained_v2
     let next = crate::preference_patch::patch_preferences(
         &fixture.repo.preferences.get(),
         &BTreeMap::from([("/capsuleDisplayMode".into(), json!("cursorScreen"))]),
+        &crate::PlatformProfile::portable(),
     )
     .unwrap();
     fixture.repo.preferences.set(next).unwrap();
@@ -1429,7 +1426,11 @@ fn pending_restore_constructors_never_salvage_or_normalize_original_files() {
     .unwrap();
     std::fs::write(&styles, b"[]").unwrap();
     let before = std::fs::read(&preferences).unwrap();
-    let _prefs = crate::preferences::PreferencesStore::open(&preferences).unwrap();
+    let _prefs = crate::preferences::PreferencesStore::open(
+        &preferences,
+        &crate::PlatformProfile::portable(),
+    )
+    .unwrap();
     let style_store = crate::style_pack_store::StylePackStore::at_data_dir(&temp.0).unwrap();
     assert!(style_store.list().unwrap().is_empty());
     assert_eq!(std::fs::read(preferences).unwrap(), before);

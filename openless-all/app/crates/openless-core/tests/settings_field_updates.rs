@@ -69,6 +69,7 @@ fn update_setting_fields(
                 &NoopSettingsRuntime,
             )
         },
+        &openless_core::PlatformProfile::portable(),
     )
 }
 
@@ -195,6 +196,7 @@ fn first_optional_choice_retries_a_real_revision_conflict_without_losing_other_e
                 &NoopSettingsRuntime,
             )
         },
+        &openless_core::PlatformProfile::portable(),
     )
     .unwrap();
     assert_eq!(attempts, 2);

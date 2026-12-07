@@ -34,6 +34,10 @@ fn capabilities() -> openless_core::shared_types::PlatformCapabilities {
         supports_voice_edit: false,
     }
 }
+/// Harmony selects its policies; Core never infers OHOS from the build target.
+fn platform_profile() -> openless_core::PlatformProfile {
+    openless_core::PlatformProfile::harmony().with_capabilities(capabilities())
+}
 fn response(result: Result<Value, String>) -> *mut c_char {
     let value = match result {
         Ok(value) => json!({"ok":true,"value":value}),
@@ -138,9 +142,8 @@ fn build_host(
             BackendConfig {
                 data_dir: data,
                 cache_dir: cache,
-                platform_profile: openless_core::PlatformProfile::harmony().with_capabilities(capabilities()),
                 locale: "zh-CN".into(),
-                ..BackendConfig::default()
+                ..BackendConfig::for_profile(platform_profile())
             },
             dependencies,
         )

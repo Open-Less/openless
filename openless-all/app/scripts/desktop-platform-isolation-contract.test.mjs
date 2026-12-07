@@ -20,19 +20,27 @@ const core = join(all, 'app/crates/openless-core/src');
 for (const file of rustFiles(core)) {
   let source = read(file);
   const name = relative(core, file);
+  assert.doesNotMatch(source, /\bcurrent_host_transitional\b/, file);
+  assert.doesNotMatch(source, /\b(?:is_retired_macos_asr_provider|retire_macos_local_asr|retired_macos_view|retire_macos_local_models)\b/, file);
   if (name === 'fs_ops.rs') continue;
-  if (name === 'platform_profile.rs') {
-    source = source.replace(
-      /^[ \t]*pub fn current_host_transitional\([^\n]*\{\n[\s\S]*?^    }/m,
-      '',
-    );
-  }
-  if (name === 'shared_types.rs') {
-    // These target checks exercise platform expectations within the unit tests.
-    source = source.replace(/^#\[cfg\(test\)\]\nmod tests \{\n[\s\S]*?^}/m, '');
-  }
+  // Test platform behavior with injected profiles too, never by the build machine's OS.
+  // Unix security/recovery fixture helpers are permitted only inside test modules.
+  const businessSource = source.replace(/^#\[cfg\(test\)\]\nmod \w+ \{\n[\s\S]*?^}/gm, '');
   for (const selector of selectors(source)) {
-    assert.doesNotMatch(selector, /\b(target_os|mobile)\b/, file);
+    assert.doesNotMatch(selector, /\b(target_os|target_env|target_arch|mobile|desktop)\b/, file);
+  }
+  if (!name.endsWith('tests.rs')) {
+    for (const selector of selectors(businessSource)) {
+      assert.doesNotMatch(selector, /\b(unix|windows)\b/, file);
+    }
+  }
+}
+// Cross-platform expectations must also run in Core integration tests on every OS.
+for (const file of rustFiles(join(all, 'app/crates/openless-core/tests'))) {
+  const source = read(file);
+  assert.doesNotMatch(source, /\bcurrent_host_transitional\b/, file);
+  for (const selector of selectors(source)) {
+    assert.doesNotMatch(selector, /\b(target_os|target_env|target_arch|mobile|desktop)\b/, file);
   }
 }
 for (const file of rustFiles(join(all, 'app/crates/openless-tauri-shared/src'))) {

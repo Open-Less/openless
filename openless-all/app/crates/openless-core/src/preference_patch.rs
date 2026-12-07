@@ -9,12 +9,9 @@ use serde_json::Value;
 pub fn patch_preferences(
     current: &UserPreferences,
     edits: &BTreeMap<String, Value>,
+    profile: &PlatformProfile,
 ) -> Result<UserPreferences, BackendError> {
-    patch_preferences_with_profile(
-        current,
-        edits,
-        &PlatformProfile::current_host_transitional(),
-    )
+    patch_preferences_with_profile(current, edits, profile)
 }
 
 pub fn patch_preferences_with_profile(
@@ -74,13 +71,9 @@ pub fn update_fields(
     edits: &BTreeMap<String, Value>,
     read: impl FnMut() -> (u64, UserPreferences),
     save: impl FnMut(UserPreferences, u64) -> Result<SettingsUpdateOutcome, BackendError>,
+    profile: &PlatformProfile,
 ) -> Result<SettingsUpdateOutcome, BackendError> {
-    update_fields_with_profile(
-        edits,
-        read,
-        save,
-        &PlatformProfile::current_host_transitional(),
-    )
+    update_fields_with_profile(edits, read, save, profile)
 }
 
 pub fn update_fields_with_profile(
@@ -150,7 +143,7 @@ mod tests {
         let mut current = UserPreferences::default();
         let unrelated = BTreeMap::from([("/showCapsule".into(), Value::Bool(false))]);
         assert_eq!(
-            patch_preferences(&current, &unrelated)
+            patch_preferences(&current, &unrelated, &crate::PlatformProfile::portable())
                 .unwrap()
                 .capsule_display_mode_v2,
             None
@@ -164,13 +157,15 @@ mod tests {
             current = patch_preferences(
                 &current,
                 &BTreeMap::from([("/capsuleDisplayMode".into(), Value::from(mode))]),
+                &crate::PlatformProfile::portable(),
             )
             .unwrap();
             assert_eq!(
                 serde_json::to_value(&current).unwrap()["capsuleDisplayModeV2"],
                 mode
             );
-            let next = patch_preferences(&current, &unrelated).unwrap();
+            let next = patch_preferences(&current, &unrelated, &crate::PlatformProfile::portable())
+                .unwrap();
             assert_eq!(next.capsule_display_mode, current.capsule_display_mode);
             assert_eq!(
                 next.capsule_display_mode_v2,
@@ -185,17 +180,20 @@ mod tests {
         let edits = BTreeMap::from([("/showCapsule".into(), Value::Bool(!current.show_capsule))]);
         let mut external = current.clone();
         external.microphone_device_name = "changed elsewhere".into();
-        let result = patch_preferences(&external, &edits).unwrap();
+        let result =
+            patch_preferences(&external, &edits, &crate::PlatformProfile::portable()).unwrap();
         assert_eq!(result.microphone_device_name, "changed elsewhere");
         assert_ne!(result.show_capsule, current.show_capsule);
         assert!(patch_preferences(
             &current,
-            &BTreeMap::from([("/unknown".into(), Value::Bool(true))])
+            &BTreeMap::from([("/unknown".into(), Value::Bool(true))]),
+            &crate::PlatformProfile::portable(),
         )
         .is_err());
         assert!(patch_preferences(
             &current,
-            &BTreeMap::from([("/remoteInputPort".into(), Value::from(100000))])
+            &BTreeMap::from([("/remoteInputPort".into(), Value::from(100000))]),
+            &crate::PlatformProfile::portable(),
         )
         .is_err());
         let busy = BackendError::new(BackendErrorCode::Busy, "native failure");

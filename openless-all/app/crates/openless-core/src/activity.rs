@@ -105,11 +105,11 @@ pub struct ActivityStore {
     apps: Mutex<Option<BTreeMap<String, BTreeMap<String, u32>>>>,
 }
 impl ActivityStore {
-    pub fn at_data_dir(data_dir: impl AsRef<Path>) -> Result<Self, BackendError> {
-        Self::at_data_dir_with_apps_file(
-            data_dir,
-            crate::PlatformProfile::current_host_transitional().activity_apps_file,
-        )
+    pub fn at_data_dir(
+        data_dir: impl AsRef<Path>,
+        profile: &crate::PlatformProfile,
+    ) -> Result<Self, BackendError> {
+        Self::at_data_dir_with_apps_file(data_dir, profile.activity_apps_file.clone())
     }
     pub fn at_data_dir_with_apps_file(
         data_dir: impl AsRef<Path>,
@@ -117,11 +117,8 @@ impl ActivityStore {
     ) -> Result<Self, BackendError> {
         Self::at_path_with_apps_file(data_dir.as_ref().join("activity.json"), apps_file)
     }
-    pub fn at_path(path: PathBuf) -> Result<Self, BackendError> {
-        Self::at_path_with_apps_file(
-            path,
-            crate::PlatformProfile::current_host_transitional().activity_apps_file,
-        )
+    pub fn at_path(path: PathBuf, profile: &crate::PlatformProfile) -> Result<Self, BackendError> {
+        Self::at_path_with_apps_file(path, profile.activity_apps_file.clone())
     }
     pub fn at_path_with_apps_file(
         path: PathBuf,
@@ -145,10 +142,10 @@ impl ActivityStore {
             }),
         })
     }
-    pub fn in_memory() -> Self {
+    pub fn in_memory(profile: &crate::PlatformProfile) -> Self {
         Self {
             path: None,
-            apps_file: crate::PlatformProfile::current_host_transitional().activity_apps_file,
+            apps_file: profile.activity_apps_file.clone(),
             apps: Mutex::new(Some(BTreeMap::new())),
             cache: Mutex::new(ActivityState {
                 days: BTreeMap::new(),
@@ -473,7 +470,7 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let store = ActivityStore::at_data_dir(&dir).unwrap();
+        let store = ActivityStore::at_data_dir(&dir, &crate::PlatformProfile::portable()).unwrap();
         store.bump("2026-01-01", 4, 250).unwrap();
         drop(store);
 
@@ -494,7 +491,8 @@ mod tests {
             );
         }
 
-        let reopened = ActivityStore::at_data_dir(&dir).unwrap();
+        let reopened =
+            ActivityStore::at_data_dir(&dir, &crate::PlatformProfile::portable()).unwrap();
         let days = reopened.snapshot().unwrap();
         assert_eq!(days.len(), 1);
         assert_eq!(days[0].count, 1);
@@ -509,14 +507,15 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let store = ActivityStore::at_data_dir(&dir).unwrap();
+        let store = ActivityStore::at_data_dir(&dir, &crate::PlatformProfile::portable()).unwrap();
         store.bump_app("2026-01-01", Some("Editor")).unwrap();
         store.bump_app("2026-12-31", Some("Editor")).unwrap();
         store.bump_app("2026-06-01", Some("Browser")).unwrap();
         store.bump_app("2025-12-31", Some("Browser")).unwrap();
         store.bump_app("2026-06-01", None).unwrap();
         drop(store);
-        let reopened = ActivityStore::at_data_dir(&dir).unwrap();
+        let reopened =
+            ActivityStore::at_data_dir(&dir, &crate::PlatformProfile::portable()).unwrap();
         assert_eq!(
             reopened.app_counts("2026-").unwrap(),
             vec![("Editor".into(), 2), ("Browser".into(), 1)]
@@ -536,7 +535,8 @@ mod tests {
             br#"{"2026-08-01":5,"2026-08-02":{"count":3,"chars":900,"durationMs":12000}}"#,
         )
         .unwrap();
-        let store = ActivityStore::at_path(path.clone()).unwrap();
+        let store =
+            ActivityStore::at_path(path.clone(), &crate::PlatformProfile::portable()).unwrap();
         assert_eq!(
             store.snapshot().unwrap(),
             vec![
@@ -561,7 +561,7 @@ mod tests {
 
     #[test]
     fn in_memory_store_validates_dates_and_saturates_totals() {
-        let store = ActivityStore::in_memory();
+        let store = ActivityStore::in_memory(&crate::PlatformProfile::portable());
         assert_eq!(
             store.bump("not-a-date", 0, 0).unwrap_err().code,
             BackendErrorCode::InvalidArgument

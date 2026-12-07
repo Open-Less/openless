@@ -47,6 +47,11 @@ mod build_identity {
     pub(crate) fn ask_anything_available() -> bool {
         true
     }
+
+    // Mirror the host profile without linking the crate-private module.
+    pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
+        openless_core::PlatformProfile::macos(false)
+    }
 }
 #[path = "../src/hotkey.rs"]
 mod hotkey;
