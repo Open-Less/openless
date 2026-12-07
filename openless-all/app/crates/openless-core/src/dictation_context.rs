@@ -979,6 +979,7 @@ fn non_blank_owned(value: String) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
     use crate::style_packs::builtin_style_pack_for_mode;
 

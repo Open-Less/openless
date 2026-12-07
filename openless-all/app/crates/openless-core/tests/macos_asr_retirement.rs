@@ -9,6 +9,9 @@ use std::{
     sync::Arc,
 };
 
+#[path = "../../../hosts/filesystem.rs"]
+mod native;
+
 // Historical macOS policy fixture; production ownership is in the macOS Host.
 const RETIRED: &[&str] = &[
     "local-qwen3",
@@ -219,10 +222,10 @@ fn cleanup_removes_only_known_legacy_paths_and_is_repeatable() {
     assert!(root.is_dir());
 }
 
-#[cfg(unix)]
 #[test]
 fn cleanup_never_follows_model_or_parent_symlinks() {
-    use std::os::unix::fs::symlink;
+    if !native::supports_symlinks() { return; }
+    use native::symlink;
     let temp = Temp::new();
     let root = temp.0.join("models");
     let outside = temp.0.join("other-app");
@@ -239,10 +242,10 @@ fn cleanup_never_follows_model_or_parent_symlinks() {
     assert!(std::fs::symlink_metadata(root.join("whisper-small")).is_err());
 }
 
-#[cfg(unix)]
 #[test]
 fn cleanup_never_follows_a_symlinked_models_root() {
-    use std::os::unix::fs::symlink;
+    if !native::supports_symlinks() { return; }
+    use native::symlink;
     let temp = Temp::new();
     let outside = temp.0.join("other-app");
     write(&outside.join("whisper-small/weights"));

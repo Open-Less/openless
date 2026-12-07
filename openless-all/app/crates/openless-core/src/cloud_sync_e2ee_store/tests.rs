@@ -7,6 +7,7 @@ mod __runtime_seam_test_marker {}
 mod v1_compat;
 
 use super::*;
+use crate::host_profiles::HostProfileFactories as _;
 use crate::cloud_sync_e2ee_documents::*;
 use crate::cloud_sync_e2ee_protocol::{
     crypto::DerivedKey,
@@ -29,13 +30,13 @@ impl Temp {
     fn new() -> Self {
         let path =
             std::env::temp_dir().join(format!("openless-sync-store-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&path).unwrap();
+        crate::fs_ops::create_dir_all(&path).unwrap();
         Self(path)
     }
 }
 impl Drop for Temp {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = crate::fs_ops::remove_dir_all(&self.0);
     }
 }
 
@@ -404,7 +405,7 @@ impl Fixture {
     }
 
     fn disk_preferences(&self) -> Value {
-        let bytes = std::fs::read(self._temp.0.join("preferences.json")).unwrap();
+        let bytes = crate::fs_ops::read(self._temp.0.join("preferences.json")).unwrap();
         serde_json::from_slice(&bytes).unwrap()
     }
 
@@ -591,7 +592,7 @@ async fn capsule_display_native_restore_keeps_v2_through_legacy_edits_and_missin
         );
 
         let persisted: Value = serde_json::from_slice(
-            &std::fs::read(fixture._temp.0.join("preferences.json")).unwrap(),
+            &crate::fs_ops::read(fixture._temp.0.join("preferences.json")).unwrap(),
         )
         .unwrap();
         assert_eq!(persisted["capsuleDisplayMode"], mode);
@@ -745,7 +746,7 @@ async fn complete_native_restore_keeps_all_history_order_unknown_preferences_and
     assert_eq!(history[0].id, "history-204");
     assert_eq!(fixture.repo.activity.snapshot().unwrap()[0].count, 11);
     let raw: Value =
-        serde_json::from_slice(&std::fs::read(fixture._temp.0.join("preferences.json")).unwrap())
+        serde_json::from_slice(&crate::fs_ops::read(fixture._temp.0.join("preferences.json")).unwrap())
             .unwrap();
     assert!(
         raw.get("futureSetting").is_none(),
@@ -807,12 +808,12 @@ async fn real_files_roll_back_after_credential_failure_and_recover_if_rollback_a
         );
         if failures.len() == 3 {
             assert!(fixture.store.is_recovering());
-            let journal = std::fs::read_dir(fixture._temp.0.join("encrypted-sync"))
+            let journal = crate::fs_ops::read_dir(fixture._temp.0.join("encrypted-sync"))
                 .unwrap()
                 .filter_map(Result::ok)
                 .find(|entry| entry.file_name().to_string_lossy().starts_with("restore-"))
                 .unwrap();
-            let bytes = std::fs::read(journal.path()).unwrap();
+            let bytes = crate::fs_ops::read(journal.path()).unwrap();
             assert!(!String::from_utf8_lossy(&bytes).contains("themeMode"));
             fixture.store.recover_registered().await.unwrap();
         }
@@ -858,7 +859,7 @@ fn every_preference_save_preserves_top_level_and_nested_unknown_values() {
     let mut raw: Value = serde_json::to_value(fixture.repo.preferences.get()).unwrap();
     raw["futureSetting"] = json!({"x":9});
     raw["customStylePrompts"]["futureMode"] = json!("keep");
-    std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    crate::fs_ops::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
     fixture
         .repo
         .preferences
@@ -869,7 +870,7 @@ fn every_preference_save_preserves_top_level_and_nested_unknown_values() {
         .preferences
         .set_preserving_current_style_preferences(fixture.repo.preferences.get())
         .unwrap();
-    let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let saved: Value = serde_json::from_slice(&crate::fs_ops::read(path).unwrap()).unwrap();
     assert_eq!(saved["futureSetting"], raw["futureSetting"]);
     assert_eq!(saved["customStylePrompts"]["futureMode"], "keep");
 }
@@ -879,10 +880,10 @@ fn unknown_nested_rows_abort_ordinary_mutation_without_writing_or_dirty_generati
     let fixture = Fixture::new();
     let generation = fixture.store.generation().unwrap();
     let path = fixture._temp.0.join("style-packs.json");
-    let mut styles: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut styles: Value = serde_json::from_slice(&crate::fs_ops::read(&path).unwrap()).unwrap();
     styles[0]["examples"] = json!([{"input":"a","output":"b","future":{"x":1}}]);
     let bytes = serde_json::to_vec(&styles).unwrap();
-    std::fs::write(&path, &bytes).unwrap();
+    crate::fs_ops::write(&path, &bytes).unwrap();
     let id = styles[0]["id"].as_str().unwrap();
     assert_eq!(
         fixture
@@ -893,12 +894,12 @@ fn unknown_nested_rows_abort_ordinary_mutation_without_writing_or_dirty_generati
             .code,
         BackendErrorCode::Unsupported
     );
-    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    assert_eq!(crate::fs_ops::read(path).unwrap(), bytes);
     assert_eq!(fixture.store.generation().unwrap(), generation);
     let activity = fixture._temp.0.join("activity.json");
     let bytes =
         br#"{"2026-09-26":{"count":1,"sourceContributions":{"device":{"count":1,"future":2}}}}"#;
-    std::fs::write(&activity, bytes).unwrap();
+    crate::fs_ops::write(&activity, bytes).unwrap();
     assert_eq!(
         fixture
             .repo
@@ -908,7 +909,7 @@ fn unknown_nested_rows_abort_ordinary_mutation_without_writing_or_dirty_generati
             .code,
         BackendErrorCode::Unsupported
     );
-    assert_eq!(std::fs::read(activity).unwrap(), bytes);
+    assert_eq!(crate::fs_ops::read(activity).unwrap(), bytes);
 }
 
 #[tokio::test]
@@ -997,7 +998,7 @@ async fn uncertain_style_icon_and_import_commits_keep_their_referenced_assets() 
         assert_eq!(error.code, BackendErrorCode::OutcomeUnknown);
         assert!(fixture.store.is_recovering());
         let persisted: Vec<crate::style_packs::StylePack> = serde_json::from_slice(
-            &std::fs::read(fixture._temp.0.join("style-packs.json")).unwrap(),
+            &crate::fs_ops::read(fixture._temp.0.join("style-packs.json")).unwrap(),
         )
         .unwrap();
         for pack in &persisted {
@@ -1384,13 +1385,13 @@ fn preference_array_extensions_follow_stable_identity_across_ordinary_updates() 
     let path = fixture._temp.0.join("preferences.json");
     let mut raw = serde_json::to_value(fixture.repo.preferences.get()).unwrap();
     raw["stylePackHotkeys"] = json!([{"packId":"builtin.light","binding":{"primary":"L","modifiers":["ctrl"],"futureBinding":true},"futureHotkey":{"x":1}}]);
-    std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    crate::fs_ops::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
     fixture
         .repo
         .preferences
         .update(|prefs| prefs.show_capsule = !prefs.show_capsule)
         .unwrap();
-    let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let saved: Value = serde_json::from_slice(&crate::fs_ops::read(path).unwrap()).unwrap();
     assert_eq!(saved["stylePackHotkeys"][0]["futureHotkey"], json!({"x":1}));
     assert_eq!(
         saved["stylePackHotkeys"][0]["binding"]["futureBinding"],
@@ -1419,13 +1420,13 @@ fn pending_restore_constructors_never_salvage_or_normalize_original_files() {
         .unwrap();
     let preferences = temp.0.join("preferences.json");
     let styles = temp.0.join("style-packs.json");
-    std::fs::write(
+    crate::fs_ops::write(
         &preferences,
         br#"{"defaultMode":"unknown-future-mode","streamingInsert":false}"#,
     )
     .unwrap();
-    std::fs::write(&styles, b"[]").unwrap();
-    let before = std::fs::read(&preferences).unwrap();
+    crate::fs_ops::write(&styles, b"[]").unwrap();
+    let before = crate::fs_ops::read(&preferences).unwrap();
     let _prefs = crate::preferences::PreferencesStore::open(
         &preferences,
         &crate::PlatformProfile::portable(),
@@ -1433,9 +1434,9 @@ fn pending_restore_constructors_never_salvage_or_normalize_original_files() {
     .unwrap();
     let style_store = crate::style_pack_store::StylePackStore::at_data_dir(&temp.0).unwrap();
     assert!(style_store.list().unwrap().is_empty());
-    assert_eq!(std::fs::read(preferences).unwrap(), before);
-    assert_eq!(std::fs::read(styles).unwrap(), b"[]");
-    assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 3);
+    assert_eq!(crate::fs_ops::read(preferences).unwrap(), before);
+    assert_eq!(crate::fs_ops::read(styles).unwrap(), b"[]");
+    assert_eq!(crate::fs_ops::read_dir(&temp.0).unwrap().count(), 3);
 }
 
 #[tokio::test]
@@ -1596,14 +1597,14 @@ async fn deleted_history_rollback_restores_all_local_audio_markers_and_keeps_wav
     for restart_recovery in [false, true] {
         let mut fixture = Fixture::new();
         let recording_dir = fixture._temp.0.join("recordings");
-        std::fs::create_dir_all(&recording_dir).unwrap();
+        crate::fs_ops::create_dir_all(&recording_dir).unwrap();
         let mut expected = std::collections::BTreeMap::new();
         let mut recording = None;
         for marker in [Some(true), Some(false), None] {
             let id = uuid::Uuid::new_v4().to_string();
             if marker == Some(true) {
                 let path = recording_dir.join(format!("{id}.wav"));
-                std::fs::write(&path, b"fixture local recording remains untouched").unwrap();
+                crate::fs_ops::write(&path, b"fixture local recording remains untouched").unwrap();
                 recording = Some(path);
             }
             let row:crate::types::DictationSession=serde_json::from_value(json!({"id":id,"createdAt":"2026-09-26T00:00:00Z","rawTranscript":"fixture","finalText":"fixture","mode":"raw","insertStatus":"inserted","hasAudioRecording":marker})).unwrap();
@@ -1677,7 +1678,7 @@ async fn deleted_history_rollback_restores_all_local_audio_markers_and_keeps_wav
             .collect();
         assert_eq!(actual,expected,"rollback must preserve true, false and unknown receiver-only markers after rows were removed");
         assert_eq!(
-            std::fs::read(recording.unwrap()).unwrap(),
+            crate::fs_ops::read(recording.unwrap()).unwrap(),
             b"fixture local recording remains untouched"
         );
         let exported = fixture
@@ -1935,14 +1936,14 @@ async fn pending_recovery_without_effects_never_reads_key_or_changes_its_durable
         DocumentError::RecoveryRequired
     );
     let directory = fixture._temp.0.join("encrypted-sync");
-    let journal = std::fs::read_dir(&directory)
+    let journal = crate::fs_ops::read_dir(&directory)
         .unwrap()
         .filter_map(Result::ok)
         .find(|entry| entry.file_name().to_string_lossy().starts_with("restore-"))
         .unwrap()
         .path();
-    let generation = std::fs::read(directory.join("generation.json")).unwrap();
-    let sealed = std::fs::read(&journal).unwrap();
+    let generation = crate::fs_ops::read(directory.join("generation.json")).unwrap();
+    let sealed = crate::fs_ops::read(&journal).unwrap();
     let effects_calls = fixture.effects.targets.lock().unwrap().len();
     *fixture.store.inner.runtime_effects.lock().unwrap() = None;
     fixture
@@ -1955,10 +1956,10 @@ async fn pending_recovery_without_effects_never_reads_key_or_changes_its_durable
     );
     assert!(!fixture.extensions.key_requested.load(Ordering::Acquire));
     assert_eq!(
-        std::fs::read(directory.join("generation.json")).unwrap(),
+        crate::fs_ops::read(directory.join("generation.json")).unwrap(),
         generation
     );
-    assert_eq!(std::fs::read(journal).unwrap(), sealed);
+    assert_eq!(crate::fs_ops::read(journal).unwrap(), sealed);
     assert_eq!(fixture.effects.targets.lock().unwrap().len(), effects_calls);
     assert!(fixture.store.is_recovering());
 }
@@ -2162,15 +2163,15 @@ fn pending_recovery_salvages_with_the_injected_profile_without_backup_or_disk_wr
             &state::scope_id(&fixture.scope).unwrap(), &fixture.scope).unwrap();
         let path = fixture._temp.0.join("preferences.json");
         let bytes = br#"{"defaultMode":"corrupt","hotkey":{"mode":"hold"},"diskOnly":[{"nested":1},{"nested":2}]}"#;
-        std::fs::write(&path, bytes).unwrap();
+        crate::fs_ops::write(&path, bytes).unwrap();
         assert!(gate::recovery_pending_for_path(&path));
-        let names_before: std::collections::BTreeSet<_> = std::fs::read_dir(&fixture._temp.0)
+        let names_before: std::collections::BTreeSet<_> = crate::fs_ops::read_dir(&fixture._temp.0)
             .unwrap().map(|entry| entry.unwrap().file_name()).collect();
         let store = crate::PreferencesStore::open_with_profile(&path, &profile).unwrap();
         assert_eq!(store.get().active_asr_provider, "pending-profile-provider");
         assert_eq!(store.get().hotkey.trigger, profile.hotkeys.default_legacy_trigger);
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        let names_after: std::collections::BTreeSet<_> = std::fs::read_dir(&fixture._temp.0)
+        assert_eq!(crate::fs_ops::read(&path).unwrap(), bytes);
+        let names_after: std::collections::BTreeSet<_> = crate::fs_ops::read_dir(&fixture._temp.0)
             .unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(names_after, names_before);
         assert!(names_after.iter().all(|name| !name.to_string_lossy().starts_with("preferences.corrupt-")));
@@ -2186,7 +2187,7 @@ fn strict_update_reread_and_sync_replace_use_the_stores_profile_and_validate_bef
     let mut raw = json!({"hotkey":{"mode":"hold"},"hostRules":{"disk":true},
         "localRules":{"local":true},"diskOnly":[{"nested":1},{"nested":2}]});
     raw[concat!("qa", "Hotkey")] = json!({"primary":"F9","modifiers":["ctrl"]});
-    std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    crate::fs_ops::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
     fixture.repo.preferences.update(|prefs| {
         assert_eq!(prefs.active_asr_provider, "strict-profile-provider");
         assert_eq!(prefs.hotkey.trigger, profile.hotkeys.default_legacy_trigger);
@@ -2204,11 +2205,11 @@ fn strict_update_reread_and_sync_replace_use_the_stores_profile_and_validate_bef
     assert!(restored.qa_hotkey.is_some());
     assert_eq!(restored.host_extensions["hostRules"], json!([{"restored":true}]));
     assert_eq!(restored.host_extensions["localRules"], json!({"local":true}));
-    let bytes = std::fs::read(&path).unwrap();
+    let bytes = crate::fs_ops::read(&path).unwrap();
     target["remoteInputPort"] = json!(100000);
     assert_eq!(fixture.repo.preferences.sync_replace_raw(target, &permit).unwrap_err().code,
         BackendErrorCode::Persistence);
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(crate::fs_ops::read(&path).unwrap(), bytes);
     assert_eq!(serde_json::to_value(fixture.repo.preferences.get()).unwrap(), serde_json::to_value(restored).unwrap());
 }
 
@@ -2222,7 +2223,7 @@ async fn disk_only_preferences_survive_self_and_peer_restore_without_entering_sy
     raw["customStylePrompts"]["futureMode"] = json!("keep");
     raw["audioDsp"]["gainDb"] = json!(7);
     raw["audioDsp"]["futureControl"] = json!("local");
-    std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    crate::fs_ops::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
 
     let peer = Fixture::with_profile(crate::PlatformProfile::linux(), "peer", "linux");
     let remote = peer.store.export_scope(peer.scope.clone()).await.unwrap();
@@ -2240,7 +2241,7 @@ async fn disk_only_preferences_survive_self_and_peer_restore_without_entering_sy
             current.documents.documents().clone()
         };
         let restored = receiver.store.restore_scope(validate(incoming), receiver.context(&current)).await.unwrap();
-        let disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let disk: Value = serde_json::from_slice(&crate::fs_ops::read(&path).unwrap()).unwrap();
         let retained = state::ScopeState::decode(
             &receiver.scope, receiver.extensions.read_scope(receiver.scope.clone()).await.unwrap(),
         ).unwrap();
@@ -2323,8 +2324,8 @@ async fn four_tier_extensions_export_restore_and_generation_follow_declared_sync
     }
     assert!(step3_doc(set, DocumentKind::DeviceProfile, &device_id).value["preferences"].get("hostRules").is_none());
     let sync_root = fixture._temp.0.join("encrypted-sync");
-    std::fs::create_dir_all(&sync_root).unwrap();
-    std::fs::write(sync_root.join("device-id"), &device_id).unwrap();
+    crate::fs_ops::create_dir_all(&sync_root).unwrap();
+    crate::fs_ops::write(sync_root.join("device-id"), &device_id).unwrap();
     let backend = crate::OpenLessBackend::new_with_repositories(
         crate::BackendConfig {
             data_dir: fixture._temp.0.clone(),
@@ -2355,7 +2356,7 @@ async fn four_tier_extensions_export_restore_and_generation_follow_declared_sync
         for key in ["visible", "localRules", "privateKey", "roSync"] {
             assert_eq!(live.host_extensions[key], json!({"local":key}));
         }
-        let saved: Value = serde_json::from_slice(&std::fs::read(fixture._temp.0.join("preferences.json")).unwrap()).unwrap();
+        let saved: Value = serde_json::from_slice(&crate::fs_ops::read(fixture._temp.0.join("preferences.json")).unwrap()).unwrap();
         assert_eq!(saved["hostRules"], live.host_extensions["hostRules"]);
         let again = fixture.store.export_scope(fixture.scope.clone()).await.unwrap();
         assert!(again.documents.documents().tombstones.iter().all(|mark| !matches!(mark.id.as_str(), "localRules" | "visible" | "roSync")));
@@ -2396,11 +2397,11 @@ async fn withdrawn_preference_declaration_preserves_the_peers_value_through_merg
         assert_eq!(b.repo.preferences.get().host_extensions["hostRules"], original);
 
         let path = a._temp.0.join("preferences.json");
-        let bytes = std::fs::read(&path).unwrap();
+        let bytes = crate::fs_ops::read(&path).unwrap();
         let a = a.reopened_with_profile(crate::PlatformProfile::linux());
         assert!(!a.repo.preferences.get().host_extensions.contains_key("hostRules"));
         let mut export_a = a.export().await;
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(crate::fs_ops::read(&path).unwrap(), bytes);
         let mut local_disk = original.clone();
         let peer_value = if peer_updated {
             // A exports its historical baseline even after a private disk edit.
@@ -2408,9 +2409,9 @@ async fn withdrawn_preference_declaration_preserves_the_peers_value_through_merg
             local_disk = json!([{"v": 99}]);
             disk["hostRules"] = local_disk.clone();
             let edited = serde_json::to_vec(&disk).unwrap();
-            std::fs::write(&path, &edited).unwrap();
+            crate::fs_ops::write(&path, &edited).unwrap();
             export_a = a.export().await;
-            assert_eq!(std::fs::read(&path).unwrap(), edited);
+            assert_eq!(crate::fs_ops::read(&path).unwrap(), edited);
             let updated = json!([{"v": 2}]);
             b.repo.preferences.update(|prefs| {
                 prefs.host_extensions.insert("hostRules".into(), updated.clone());
@@ -2546,7 +2547,7 @@ async fn macos_to_windows_restore_transfers_portable_extensions_and_retains_fore
     let again = target.store.export_scope(target.scope.clone()).await.unwrap();
     assert_eq!(step3_doc(again.documents.documents(), DocumentKind::DeviceProfile, "mac-device"), &foreign);
     assert_eq!(step3_doc(again.documents.documents(), DocumentKind::DeviceProfile, "win-device"), &receiver_profile);
-    let disk: Value = serde_json::from_slice(&std::fs::read(target._temp.0.join("preferences.json")).unwrap()).unwrap();
+    let disk: Value = serde_json::from_slice(&crate::fs_ops::read(target._temp.0.join("preferences.json")).unwrap()).unwrap();
     assert_eq!(disk["hostRules"], json!([{"portable":true}]));
 }
 
@@ -2595,7 +2596,7 @@ async fn prepared_journal_rolls_back_and_committed_journal_replays_profile_exten
         // Model a process dying with a partially installed native preferences file.
         let mut partial = serde_json::to_value(fixture.repo.preferences.get()).unwrap();
         partial["hostRules"] = json!({"partial":true});
-        std::fs::write(fixture._temp.0.join("preferences.json"), serde_json::to_vec(&partial).unwrap()).unwrap();
+        crate::fs_ops::write(fixture._temp.0.join("preferences.json"), serde_json::to_vec(&partial).unwrap()).unwrap();
         let fixture = fixture.reopened();
         assert!(fixture.store.is_recovering());
         assert!(fixture.repo.preferences.update(|prefs| prefs.show_capsule = false).is_err());
@@ -2625,16 +2626,16 @@ async fn journal_recovery_repairs_duplicate_roots_and_preserves_receiver_local_p
 
         let path = fixture._temp.0.join("preferences.json");
         let partial = br#"{"futureRules":"old","futureRules":"local","audioDsp":{"gainDb":7},"localRules":[1],"themeMode":"light"}"#;
-        std::fs::write(&path, partial).unwrap();
+        crate::fs_ops::write(&path, partial).unwrap();
         let fixture = fixture.reopened();
         assert!(fixture.store.is_recovering());
         assert!(fixture.repo.preferences.sync_snapshot_readonly().is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), partial.as_slice());
+        assert_eq!(crate::fs_ops::read(&path).unwrap(), partial.as_slice());
         fixture.store.recover_registered().await.unwrap();
         assert!(!fixture.store.is_recovering());
         assert!(fixture.store.journal().load(fixture.scope.clone()).await.unwrap().is_none());
 
-        let bytes = std::fs::read(&path).unwrap();
+        let bytes = crate::fs_ops::read(&path).unwrap();
         crate::UserPreferences::decode_with_profile(&bytes, &profile).unwrap();
         let disk: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(disk["themeMode"], if committed { "dark" } else { "system" });
@@ -2647,7 +2648,7 @@ async fn journal_recovery_repairs_duplicate_roots_and_preserves_receiver_local_p
             assert_eq!(live.host_extensions["localRules"], json!([1]));
             assert!(!live.host_extensions.contains_key("futureRules"));
         }
-        assert!(std::fs::read_dir(&fixture._temp.0).unwrap().all(|entry| {
+        assert!(crate::fs_ops::read_dir(&fixture._temp.0).unwrap().all(|entry| {
             !entry.unwrap().file_name().to_string_lossy().starts_with("preferences.corrupt-")
         }));
     }
@@ -2687,7 +2688,7 @@ async fn recovery_applies_the_durable_phase_under_the_upgraded_receiver_profile(
         let mut partial = serde_json::to_value(fixture.repo.preferences.get()).unwrap();
         partial["hostRules"] = json!("receiver local");
         partial["themeMode"] = json!("light");
-        std::fs::write(&path, serde_json::to_vec(&partial).unwrap()).unwrap();
+        crate::fs_ops::write(&path, serde_json::to_vec(&partial).unwrap()).unwrap();
         let mut upgraded = profile;
         upgraded.preference_extensions.iter_mut().find(|spec| spec.key == "hostRules").unwrap().syncable = false;
         let fixture = fixture.reopened_with_profile(upgraded);
@@ -2704,7 +2705,7 @@ async fn recovery_applies_the_durable_phase_under_the_upgraded_receiver_profile(
         let live = fixture.repo.preferences.get();
         assert_eq!(live.host_extensions["hostRules"], "receiver local");
         assert_eq!(live.audio_dsp.gain_db, -9);
-        let disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let disk: Value = serde_json::from_slice(&crate::fs_ops::read(&path).unwrap()).unwrap();
         assert_eq!(disk["audioDsp"]["gainDb"], -9);
         assert_eq!(disk["hostRules"], "receiver local");
         assert_eq!(disk["themeMode"], if committed { "dark" } else { "system" });

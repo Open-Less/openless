@@ -95,6 +95,7 @@ pub fn update_fields_with_profile(
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
 
     #[test]

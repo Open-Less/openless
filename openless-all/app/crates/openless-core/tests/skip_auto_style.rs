@@ -1,3 +1,6 @@
+#[path = "../../../hosts/profiles/mod.rs"]
+mod host_profiles;
+use host_profiles::HostProfileFactories as _;
 use openless_core::shared_types::ShortcutBinding;
 use openless_core::{
     bindings_overlap, reconcile_hotkey_collisions, reject_hotkey_collisions, HotkeyRuntimeTarget,

@@ -8,6 +8,9 @@ edition = "2021"
 rust-version = "1.99"
 publish = false
 
+[dev-dependencies]
+openless-core = { path = "../../app/crates/openless-core", features = ["test-filesystem"] }
+
 [dependencies]
 openless-core = { path = "../../app/crates/openless-core" }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }

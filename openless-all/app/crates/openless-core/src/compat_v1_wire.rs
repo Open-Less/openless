@@ -906,6 +906,7 @@ fn is_right_control_modifier_shortcut(binding: &ShortcutBinding) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
     use serde_json::json;
 

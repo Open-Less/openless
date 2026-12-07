@@ -1,7 +1,7 @@
 //! Shared style-pack repository and lifecycle rules.
 
 use base64::Engine;
-use std::fs;
+use crate::fs_ops as fs;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -430,14 +430,12 @@ impl StylePackStore {
                         .ok_or_else(|| invalid_icon("style pack asset root unavailable"))?;
                     fs::create_dir_all(root)
                         .map_err(|_| persistence_error("create style pack asset root"))?;
-                    let root = root
-                        .canonicalize()
+                    let root = crate::fs_ops::canonicalize(root)
                         .map_err(|_| persistence_error("resolve style pack asset root"))?;
                     let directory = root.join(id);
                     fs::create_dir_all(&directory)
                         .map_err(|_| persistence_error("create style pack icon directory"))?;
-                    let directory = directory
-                        .canonicalize()
+                    let directory = crate::fs_ops::canonicalize(&directory)
                         .map_err(|_| persistence_error("resolve style pack icon directory"))?;
                     if !directory.starts_with(&root) {
                         return Err(invalid_icon(
@@ -468,9 +466,9 @@ impl StylePackStore {
                 *packs = next;
                 if let (Some(root), Some(old)) = (&self.asset_root, old_path) {
                     let old = Path::new(&old);
-                    if let (Ok(owned), Some(parent)) = (root.join(id).canonicalize(), old.parent())
+                    if let (Ok(owned), Some(parent)) = (crate::fs_ops::canonicalize(root.join(id)), old.parent())
                     {
-                        if parent.canonicalize().ok().as_ref() == Some(&owned) {
+                        if crate::fs_ops::canonicalize(parent).ok().as_ref() == Some(&owned) {
                             let _ = fs::remove_file(old);
                         }
                     }
@@ -497,15 +495,14 @@ impl StylePackStore {
             .asset_root
             .as_ref()
             .ok_or_else(|| invalid_icon("style pack asset root unavailable"))?;
-        let root = root
-            .canonicalize()
+        let root = crate::fs_ops::canonicalize(root)
             .map_err(|_| persistence_error("resolve style pack asset root"))?;
-        let source = match Path::new(&path).canonicalize() {
+        let source = match crate::fs_ops::canonicalize(Path::new(&path)) {
             Ok(path) => path,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(persistence_error("resolve style pack icon")),
         };
-        if !source.starts_with(&root) || !source.is_file() {
+        if !source.starts_with(&root) || !crate::fs_ops::is_file(&source) {
             return Err(invalid_icon("style pack icon is outside its asset root"));
         }
         let extension = source
@@ -520,7 +517,7 @@ impl StylePackStore {
             _ => return Err(invalid_icon("unsupported style pack icon type")),
         };
         let mut bytes = Vec::new();
-        fs::File::open(&source)
+        fs::open_file(&source)
             .map_err(|_| persistence_error("open style pack icon"))?
             .take((MAX_ICON_BYTES + 1) as u64)
             .read_to_end(&mut bytes)
@@ -806,7 +803,7 @@ impl StylePackStore {
 
         if let (Some(source_path), Some(entry_name)) = (&pack.icon_path, &icon_file) {
             let source_path = Path::new(source_path);
-            if source_path.is_file() {
+            if crate::fs_ops::is_file(source_path) {
                 zip.start_file(entry_name, options).map_err(archive_error)?;
                 let icon =
                     fs::read(source_path).map_err(|_| persistence_error("read style pack icon"))?;
@@ -831,7 +828,7 @@ impl StylePackStore {
     fn lock_for_mutation(&self) -> Result<std::sync::MutexGuard<'_, Vec<StylePack>>, BackendError> {
         let mut state = self.lock()?;
         if let Some(path) = &self.path {
-            if path.exists() {
+            if crate::fs_ops::exists(path).unwrap_or(false) {
                 *state = crate::persistence::read_lossless_rows(path, &[])?;
             }
         }
@@ -1271,7 +1268,7 @@ mod tests {
                 .code,
             BackendErrorCode::InvalidArgument
         );
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]

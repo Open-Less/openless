@@ -1,6 +1,9 @@
 //! Execute shared hotkey matching and Windows key normalization without Tauri's
 //! native ASR DLLs. Windows additionally exercises its production VK mapper.
 
+#[path = "../../../app/hosts/profiles/mod.rs"]
+mod host_profiles;
+
 mod types {
     pub use openless_core::shared_types::{
         HotkeyAdapterKind, HotkeyBinding, HotkeyCapability, HotkeyInstallError, HotkeyTrigger,
@@ -18,7 +21,7 @@ mod shortcut_binding {
                 primary: primary.into(),
                 modifiers: vec![],
             },
-            &openless_core::PlatformProfile::windows(),
+            &crate::host_profiles::HostProfiles::windows(),
         )
     }
 }
@@ -34,7 +37,7 @@ mod combo_hotkey;
 // The monitor only needs the host profile; the production module is crate-private.
 mod build_identity {
     pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
-        openless_core::PlatformProfile::windows()
+        crate::host_profiles::HostProfiles::windows()
     }
 }
 

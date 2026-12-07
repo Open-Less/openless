@@ -249,8 +249,7 @@ pub fn validate_shortcut_binding_with_rules(
     binding: &ShortcutBinding,
     rules: &dyn ShortcutPlatformRules,
 ) -> Result<(), ShortcutBindingError> {
-    if rules.supports_mac_dictation_key()
-        && binding.primary == "MacDictationKey"
+    if rules.supports_trigger(&binding.primary)
         && binding.modifiers.is_empty()
     {
         return Ok(());
@@ -1162,6 +1161,7 @@ pub fn validate_skip_auto_style_hotkey_with_rules(
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
 
     #[test]
