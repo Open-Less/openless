@@ -2,7 +2,8 @@ name: Android APK (debug)
 
 # Temporary fork compatibility entrypoint.
 # The fork beta registry still indexes this path; delegate to the candidate's
-# unified builder so the dispatched run checks out this exact branch/commit.
+# unified builder so the dispatched run checks out this exact commit and uses
+# the fork's stored Android release keystore for install-compatible APKs.
 
 on:
   workflow_dispatch:
@@ -18,4 +19,6 @@ jobs:
       mode: fast
       android_abis: all
       smoke: false
+      source_ref: ${{ github.sha }}
+      release_signing: true
     secrets: inherit

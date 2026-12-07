@@ -57,7 +57,14 @@ for (const compatibilityName of temporaryCompatibilityWorkflowFiles) {
     ? {
         android: {
           uses: './.github/workflows/build.yml',
-          with: { platform: 'android', mode: 'fast', android_abis: 'all', smoke: false },
+          with: {
+            platform: 'android',
+            mode: 'fast',
+            android_abis: 'all',
+            smoke: false,
+            source_ref: '${{ github.sha }}',
+            release_signing: true,
+          },
           secrets: 'inherit',
         },
       }
