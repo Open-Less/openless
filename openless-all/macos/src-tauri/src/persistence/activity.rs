@@ -28,7 +28,9 @@ impl ActivityStore {
 
     pub fn new_fallback() -> Self {
         Self {
-            inner: Arc::new(openless_core::ActivityStore::in_memory()),
+            inner: Arc::new(openless_core::ActivityStore::in_memory(
+                &crate::build_identity::platform_profile(),
+            )),
         }
     }
 

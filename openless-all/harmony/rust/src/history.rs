@@ -49,7 +49,7 @@ fn validate_wav(wav: &[u8]) -> Result<(), String> {
         || wav[32..34] != 2u16.to_le_bytes()
         || wav[34..36] != 16u16.to_le_bytes()
         || &wav[36..40] != b"data"
-        || (wav.len() - 44) % 2 != 0
+        || !(wav.len() - 44).is_multiple_of(2)
         || u32::from_le_bytes(wav[4..8].try_into().unwrap()) as usize != wav.len() - 8
         || u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize != wav.len() - 44
     {

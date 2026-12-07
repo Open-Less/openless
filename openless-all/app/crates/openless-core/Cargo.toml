@@ -8,6 +8,8 @@ rust-version = "1.99"
 publish = false
 
 [features]
+# Local filesystem adapter for standalone integration-test binaries only.
+test-filesystem = []
 ask-attachments = ["dep:image", "dep:lopdf"]
 
 [dependencies]
@@ -63,5 +65,6 @@ zip = "9.0.0"
 axum = { version = "0.7", default-features = false, features = ["ws", "http1", "tokio"] }
 hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 rcgen = "0.14.10"
+openless-core = { path = ".", features = ["test-filesystem"] }
 rsa = "0.9.10"
 rand = "0.8.8"

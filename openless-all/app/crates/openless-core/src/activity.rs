@@ -53,7 +53,7 @@ fn totals(sources: &BTreeMap<String, DayStats>) -> DayStats {
         })
 }
 fn read_days(path: &Path) -> Result<BTreeMap<String, DayBucket>, BackendError> {
-    let raw: BTreeMap<String, serde_json::Value> = match std::fs::read(path) {
+    let raw: BTreeMap<String, serde_json::Value> = match crate::fs_ops::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map_err(|_| persistence_error("decode activity aggregates"))?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
@@ -105,11 +105,11 @@ pub struct ActivityStore {
     apps: Mutex<Option<BTreeMap<String, BTreeMap<String, u32>>>>,
 }
 impl ActivityStore {
-    pub fn at_data_dir(data_dir: impl AsRef<Path>) -> Result<Self, BackendError> {
-        Self::at_data_dir_with_apps_file(
-            data_dir,
-            crate::PlatformProfile::current_host_transitional().activity_apps_file,
-        )
+    pub fn at_data_dir(
+        data_dir: impl AsRef<Path>,
+        profile: &crate::PlatformProfile,
+    ) -> Result<Self, BackendError> {
+        Self::at_data_dir_with_apps_file(data_dir, profile.activity_apps_file.clone())
     }
     pub fn at_data_dir_with_apps_file(
         data_dir: impl AsRef<Path>,
@@ -117,11 +117,8 @@ impl ActivityStore {
     ) -> Result<Self, BackendError> {
         Self::at_path_with_apps_file(data_dir.as_ref().join("activity.json"), apps_file)
     }
-    pub fn at_path(path: PathBuf) -> Result<Self, BackendError> {
-        Self::at_path_with_apps_file(
-            path,
-            crate::PlatformProfile::current_host_transitional().activity_apps_file,
-        )
+    pub fn at_path(path: PathBuf, profile: &crate::PlatformProfile) -> Result<Self, BackendError> {
+        Self::at_path_with_apps_file(path, profile.activity_apps_file.clone())
     }
     pub fn at_path_with_apps_file(
         path: PathBuf,
@@ -130,7 +127,7 @@ impl ActivityStore {
         let apps_file = apps_file.into();
         let apps_path = resolve_apps_path(&path, &apps_file)?;
         let days = read_days(&path)?;
-        let apps = match std::fs::read(&apps_path) {
+        let apps = match crate::fs_ops::read(&apps_path) {
             Ok(bytes) => serde_json::from_slice(&bytes).ok(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(BTreeMap::new()),
             Err(_) => None,
@@ -145,10 +142,10 @@ impl ActivityStore {
             }),
         })
     }
-    pub fn in_memory() -> Self {
+    pub fn in_memory(profile: &crate::PlatformProfile) -> Self {
         Self {
             path: None,
-            apps_file: crate::PlatformProfile::current_host_transitional().activity_apps_file,
+            apps_file: profile.activity_apps_file.clone(),
             apps: Mutex::new(Some(BTreeMap::new())),
             cache: Mutex::new(ActivityState {
                 days: BTreeMap::new(),
@@ -438,10 +435,10 @@ mod tests {
             "openless-custom-app-activity-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
+        crate::fs_ops::create_dir_all(&dir).unwrap();
         let default_path = dir.join("activity-apps.json");
         let default_bytes = br#"{"2026-01-01":{"Default":3}}"#;
-        std::fs::write(&default_path, default_bytes).unwrap();
+        crate::fs_ops::write(&default_path, default_bytes).unwrap();
         let store = ActivityStore::at_data_dir_with_apps_file(&dir, "activity-apps-v2.json").unwrap();
         assert!(store.app_counts("2026-").unwrap().is_empty());
         store.bump_app("2026-01-01", Some("Custom")).unwrap();
@@ -454,7 +451,7 @@ mod tests {
             reopened.app_counts("2026-").unwrap(),
             vec![("Custom".into(), 1)]
         );
-        assert_eq!(std::fs::read(&default_path).unwrap(), default_bytes);
+        assert_eq!(crate::fs_ops::read(&default_path).unwrap(), default_bytes);
         let default = ActivityStore::at_data_dir_with_apps_file(&dir, "activity-apps.json").unwrap();
         assert_eq!(default.app_counts("2026-").unwrap(), vec![("Default".into(), 3)]);
         default.bump_app("2026-01-01", Some("Default")).unwrap();
@@ -463,7 +460,7 @@ mod tests {
             vec![("Custom".into(), 1)]
         );
         drop((default, reopened));
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -472,8 +469,8 @@ mod tests {
             "openless-invalid-app-activity-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = ActivityStore::at_data_dir(&dir).unwrap();
+        crate::fs_ops::create_dir_all(&dir).unwrap();
+        let store = ActivityStore::at_data_dir(&dir, &crate::PlatformProfile::portable()).unwrap();
         store.bump("2026-01-01", 4, 250).unwrap();
         drop(store);
 
@@ -494,12 +491,13 @@ mod tests {
             );
         }
 
-        let reopened = ActivityStore::at_data_dir(&dir).unwrap();
+        let reopened =
+            ActivityStore::at_data_dir(&dir, &crate::PlatformProfile::portable()).unwrap();
         let days = reopened.snapshot().unwrap();
         assert_eq!(days.len(), 1);
         assert_eq!(days[0].count, 1);
         drop(reopened);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -508,21 +506,22 @@ mod tests {
             "openless-app-activity-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = ActivityStore::at_data_dir(&dir).unwrap();
+        crate::fs_ops::create_dir_all(&dir).unwrap();
+        let store = ActivityStore::at_data_dir(&dir, &crate::PlatformProfile::portable()).unwrap();
         store.bump_app("2026-01-01", Some("Editor")).unwrap();
         store.bump_app("2026-12-31", Some("Editor")).unwrap();
         store.bump_app("2026-06-01", Some("Browser")).unwrap();
         store.bump_app("2025-12-31", Some("Browser")).unwrap();
         store.bump_app("2026-06-01", None).unwrap();
         drop(store);
-        let reopened = ActivityStore::at_data_dir(&dir).unwrap();
+        let reopened =
+            ActivityStore::at_data_dir(&dir, &crate::PlatformProfile::portable()).unwrap();
         assert_eq!(
             reopened.app_counts("2026-").unwrap(),
             vec![("Editor".into(), 2), ("Browser".into(), 1)]
         );
         assert!(reopened.snapshot().unwrap().is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -531,12 +530,13 @@ mod tests {
             "openless-core-activity-{}.json",
             uuid::Uuid::new_v4().simple()
         ));
-        std::fs::write(
+        crate::fs_ops::write(
             &path,
             br#"{"2026-08-01":5,"2026-08-02":{"count":3,"chars":900,"durationMs":12000}}"#,
         )
         .unwrap();
-        let store = ActivityStore::at_path(path.clone()).unwrap();
+        let store =
+            ActivityStore::at_path(path.clone(), &crate::PlatformProfile::portable()).unwrap();
         assert_eq!(
             store.snapshot().unwrap(),
             vec![
@@ -556,12 +556,12 @@ mod tests {
         );
         store.bump("2026-08-02", 100, 500).unwrap();
         assert_eq!(store.snapshot().unwrap()[1].count, 4);
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]
     fn in_memory_store_validates_dates_and_saturates_totals() {
-        let store = ActivityStore::in_memory();
+        let store = ActivityStore::in_memory(&crate::PlatformProfile::portable());
         assert_eq!(
             store.bump("not-a-date", 0, 0).unwrap_err().code,
             BackendErrorCode::InvalidArgument

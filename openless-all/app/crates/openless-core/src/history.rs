@@ -1,7 +1,7 @@
 //! Newest-first dictation history with retention and count caps.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use crate::fs_ops as fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
@@ -112,7 +112,7 @@ fn archive_image_file(
         return None;
     }
     let mut bytes = Vec::new();
-    fs::File::open(source)
+    fs::open_file(source)
         .ok()?
         .take(dictation_references::MAX_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -125,11 +125,7 @@ fn archive_image_file(
     let dest = history_material_file_path(data_dir, session_id, &file_name)?;
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).ok()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-        }
+        let _ = crate::fs_ops::set_private_directory_permissions(parent);
     }
     atomic_write(&dest, &bytes).ok()?;
     Some(file_name)
@@ -710,18 +706,18 @@ mod tests {
             legacy.as_object_mut().unwrap().remove(field);
         }
         let bytes = serde_json::to_vec(&vec![legacy]).unwrap();
-        std::fs::write(&path, &bytes).unwrap();
+        crate::fs_ops::write(&path, &bytes).unwrap();
         let store = HistoryStore::at_path(path.clone());
         let mut read = store.list().unwrap().remove(0);
         assert_eq!(read.raw_transcript, original);
         assert_eq!(read.final_text, "existing result");
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(crate::fs_ops::read(&path).unwrap(), bytes);
         read.final_text = "new result".into();
         store.update_entry(read).unwrap();
         let read = store.list().unwrap();
         assert_eq!(read[0].raw_transcript, original);
         assert_eq!(read[0].final_text, "new result");
-        std::fs::remove_file(path).unwrap();
+        crate::fs_ops::remove_file(path).unwrap();
     }
 
     #[test]
@@ -734,11 +730,11 @@ mod tests {
             serde_json::to_value(session("legacy", chrono::Utc::now().to_rfc3339())).unwrap();
         legacy["source"] = "quick_note".into();
         let bytes = serde_json::to_vec(&vec![legacy]).unwrap();
-        std::fs::write(&path, &bytes).unwrap();
+        crate::fs_ops::write(&path, &bytes).unwrap();
         let store = HistoryStore::at_path(path.clone());
         assert_eq!(store.list().unwrap()[0].source, HistorySource::QuickNote);
         assert_eq!(
-            std::fs::read(&path).unwrap(),
+            crate::fs_ops::read(&path).unwrap(),
             bytes,
             "reading must not rewrite history"
         );
@@ -750,9 +746,9 @@ mod tests {
         assert_eq!(entries[1].source, HistorySource::QuickNote);
         assert_eq!(entries[1].raw_transcript, "raw");
         let persisted: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            serde_json::from_slice(&crate::fs_ops::read(&path).unwrap()).unwrap();
         assert_eq!(persisted[1]["source"], "quick_note");
-        std::fs::remove_file(path).unwrap();
+        crate::fs_ops::remove_file(path).unwrap();
     }
 
     #[test]
@@ -779,7 +775,7 @@ mod tests {
         assert_eq!(sessions.len(), 5);
         assert_eq!(sessions[0].id, "new-6");
         assert!(sessions.iter().all(|session| session.id != "old"));
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]
@@ -822,7 +818,7 @@ mod tests {
             .map(|entry| entry.id)
             .collect();
         assert_eq!(ids, vec!["kept".to_string()]);
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]
@@ -843,7 +839,7 @@ mod tests {
         assert!(store.list().unwrap().is_empty());
         store.clear().unwrap();
         assert!(store.recent_within_minutes(0).unwrap().is_empty());
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]
@@ -877,7 +873,7 @@ mod tests {
                 .count(),
             5
         );
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]
@@ -901,7 +897,7 @@ mod tests {
         let entries = store.list().unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].id, "quick");
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]
@@ -918,7 +914,7 @@ mod tests {
         replacement.has_audio_recording = None;
         store.upsert_with_retention(replacement, 0, None).unwrap();
         assert_eq!(store.list().unwrap()[0].has_audio_recording, Some(true));
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]
@@ -928,12 +924,12 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         let staging = root.join("staging");
-        std::fs::create_dir_all(&staging).unwrap();
+        crate::fs_ops::create_dir_all(&staging).unwrap();
         let live_image = staging.join("copy1.png");
-        std::fs::write(&live_image, b"\x89PNG\r\n\x1a\nfake-image").unwrap();
+        crate::fs_ops::write(&live_image, b"\x89PNG\r\n\x1a\nfake-image").unwrap();
         let deleted_image = staging.join("copy2.png");
         let text_file = staging.join("copy3.txt");
-        std::fs::write(&text_file, b"copied snippet").unwrap();
+        crate::fs_ops::write(&text_file, b"copied snippet").unwrap();
 
         let refs = vec![
             Reference {
@@ -992,7 +988,7 @@ mod tests {
         assert_eq!(archived[2].image_index, Some(2));
         assert_eq!(archived[2].stored_file, None);
 
-        std::fs::remove_file(&live_image).unwrap();
+        crate::fs_ops::remove_file(&live_image).unwrap();
         assert!(stored_path.is_file());
 
         let store = HistoryStore::at_data_dir(&data_dir);
@@ -1008,6 +1004,6 @@ mod tests {
         assert_eq!(updated.references[0].stored_file, None);
         assert!(!stored_path.exists());
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::fs_ops::remove_dir_all(&root);
     }
 }

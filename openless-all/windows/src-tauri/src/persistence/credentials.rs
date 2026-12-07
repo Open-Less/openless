@@ -3770,7 +3770,10 @@ mod tests {
         write_marketplace_github_token(&mut root, Some(token.to_string()));
 
         let credentials_json = serde_json::to_string(&root).expect("credentials should serialize");
-        let preferences_json = serde_json::to_string(&crate::types::UserPreferences::default())
+        let preferences_json =
+            serde_json::to_string(&crate::types::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            ))
             .expect("preferences should serialize");
 
         assert!(credentials_json.contains(token));

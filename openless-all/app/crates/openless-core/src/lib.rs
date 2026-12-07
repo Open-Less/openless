@@ -1,5 +1,12 @@
 //! Framework-independent OpenLess application core.
 
+#[cfg(any(test, feature = "test-filesystem"))]
+extern crate self as openless_core;
+
+#[cfg(test)]
+#[path = "../../../hosts/profiles/mod.rs"]
+mod host_profiles;
+
 pub mod activity;
 pub mod android_types;
 pub mod api;
@@ -67,6 +74,7 @@ pub mod experimental_asr;
 pub mod expression_observation;
 pub mod external_audio;
 pub mod fs_ops;
+pub mod filesystem;
 pub mod history;
 pub mod history_retranscription;
 pub mod host_document;
@@ -84,8 +92,9 @@ pub mod omni;
 pub mod output_cleaning;
 mod persistence;
 pub mod platform_profile;
+pub mod platform_policy;
 pub use platform_profile::{
-    BuiltinShortcutPlatformRules, HotkeyPlatformProfile, PlatformProfile, PreferenceExtensionSpec,
+    HotkeyPlatformProfile, PlatformProfile, PreferenceExtensionSpec,
     ShortcutPlatformRules,
 };
 pub mod assistant;

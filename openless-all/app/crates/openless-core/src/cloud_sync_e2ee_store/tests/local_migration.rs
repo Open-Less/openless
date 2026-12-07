@@ -835,14 +835,14 @@ async fn concurrent_android_writer_invalidates_bundle_preview_without_leasing_or
     let preview = target.store.preview_local_bundle(&artifact.bytes, None, RestoreMode::Replace).await.unwrap();
     let generation = target.store.generation().unwrap();
     let path = target._temp.0.join("preferences.json");
-    let before = std::fs::read(&path).ok();
+    let before = crate::fs_ops::read(&path).ok();
     state.ordinary_write(portable("system")).unwrap();
     assert_eq!(target.store.import_local_bundle(&artifact.bytes, None, RestoreMode::Replace,
         &choices(&preview, ConflictSide::Remote), Some(preview.observed_generation),
         preview.observed_android_revision).await.unwrap_err(), BundleError::StalePreview);
     assert_eq!(state.value(), portable("system"));
     assert_eq!(target.store.generation().unwrap(), generation);
-    assert_eq!(std::fs::read(&path).ok(), before);
+    assert_eq!(crate::fs_ops::read(&path).ok(), before);
     assert!(!state.0.lock().unwrap().leased);
     assert!(!state.0.lock().unwrap().recovering);
     assert!(target.store.journal().load(target.store.local_bundle_scope()).await.unwrap().is_none());

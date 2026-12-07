@@ -1,3 +1,6 @@
+#[path = "../../../hosts/profiles/mod.rs"]
+mod host_profiles;
+use host_profiles::HostProfileFactories as _;
 use futures_util::future::BoxFuture;
 use openless_core::{
     normalize_foundry_language_hint, normalize_sherpa_language_hint, AsrRoute, BackendConfig,
@@ -520,7 +523,11 @@ fn local_asr_backend_with_config(
     ));
     std::fs::create_dir_all(&data_dir).unwrap();
     if let Some(active_provider) = active_provider {
-        let preferences = PreferencesStore::open(data_dir.join("preferences.json")).unwrap();
+        let preferences = PreferencesStore::open(
+            data_dir.join("preferences.json"),
+            &openless_core::PlatformProfile::portable(),
+        )
+        .unwrap();
         let mut value = preferences.get();
         value.active_asr_provider = active_provider.to_string();
         preferences.set(value).unwrap();
@@ -1967,7 +1974,11 @@ fn backend_startup_migrates_default_and_current_model_roots() {
         std::fs::write(legacy.join("config.json"), b"{}").unwrap();
         std::fs::write(legacy.join(".ready"), b"ready").unwrap();
     }
-    let preferences = PreferencesStore::open(data_dir.join("preferences.json")).unwrap();
+    let preferences = PreferencesStore::open(
+        data_dir.join("preferences.json"),
+        &openless_core::PlatformProfile::portable(),
+    )
+    .unwrap();
     let mut value = preferences.get();
     value.local_asr_models_base_dir = custom_base.to_string_lossy().into_owned();
     preferences.set(value).unwrap();

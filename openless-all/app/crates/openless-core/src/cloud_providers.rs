@@ -4998,13 +4998,13 @@ mod tests {
             records[0].purpose,
             crate::usage_ledger::ServicePurpose::DictationPostprocess
         );
-        let stored = std::fs::read_to_string(directory.join("usage.json")).unwrap();
+        let stored = crate::fs_ops::read_to_string(directory.join("usage.json")).unwrap();
         assert!(!stored.contains("private text"));
         assert!(!stored.contains("fixture-key"));
         server.join().unwrap();
         drop(polisher);
         drop(recorder);
-        std::fs::remove_dir_all(directory).unwrap();
+        crate::fs_ops::remove_dir_all(directory).unwrap();
     }
 
     #[test]

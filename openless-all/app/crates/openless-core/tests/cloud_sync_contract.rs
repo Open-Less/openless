@@ -375,7 +375,11 @@ async fn portable_data_round_trips_without_uploading_credentials_or_device_setti
     let status_json = serde_json::to_value(result).unwrap();
     assert!(status_json.get("payload").is_none());
     assert!(!status_json.to_string().contains("OpenLess"));
-    let reopened = openless_core::BackendRepositories::open(&target.root).unwrap();
+    let reopened = openless_core::BackendRepositories::open(
+        &target.root,
+        &openless_core::PlatformProfile::portable(),
+    )
+    .unwrap();
     assert_eq!(
         reopened.preferences.get().active_style_pack_id,
         "custom.cloud"

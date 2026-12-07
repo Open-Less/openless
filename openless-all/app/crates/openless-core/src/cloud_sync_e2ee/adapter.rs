@@ -77,7 +77,7 @@ pub(super) fn build_store(
         data_dir.display(),
         root.display()
     );
-    std::fs::create_dir_all(&root).map_err(|error| {
+    crate::fs_ops::create_dir_all(&root).map_err(|error| {
         log::error!(
             "[e2ee-adapter] create encrypted-sync root failed path={} err={error}",
             root.display()
@@ -138,7 +138,7 @@ pub(crate) fn build_local_store(
     tasks: Arc<dyn crate::TaskSpawner>,
 ) -> SyncResult<Arc<CoreSyncStore>> {
     let root = data_dir.join("encrypted-sync");
-    std::fs::create_dir_all(&root).map_err(|error| {
+    crate::fs_ops::create_dir_all(&root).map_err(|error| {
         log::error!(
             "[e2ee-adapter] create local migration root failed path={} err={error}",
             root.display()
@@ -175,10 +175,10 @@ pub(crate) fn build_local_store(
 
 pub(crate) fn load_device_id(root: &Path) -> SyncResult<String> {
     let device_path = root.join("device-id");
-    let device_id = match std::fs::read_to_string(&device_path) {
+    let device_id = match crate::fs_ops::read_to_string(&device_path) {
         Ok(value) => value,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            for entry in std::fs::read_dir(root).map_err(|error| {
+            for entry in crate::fs_ops::read_dir(root).map_err(|error| {
                 log::error!(
                     "[e2ee-adapter] read encrypted-sync root failed path={} err={error}",
                     root.display()
@@ -198,7 +198,7 @@ pub(crate) fn load_device_id(root: &Path) -> SyncResult<String> {
                     .to_str()
                     .is_none_or(crate::cloud_sync_e2ee_store::gate::is_owned_sync_entry);
                 if owned
-                    && path.is_dir()
+                    && crate::fs_ops::is_dir(&path)
                     && crate::cloud_sync_e2ee_store::gate::contains_owned_sync_entry(&path)
                         .map_err(|error| {
                             log::error!(
@@ -229,7 +229,7 @@ pub(crate) fn load_device_id(root: &Path) -> SyncResult<String> {
             })? {
                 id
             } else {
-                std::fs::read_to_string(&device_path).map_err(|error| {
+                crate::fs_ops::read_to_string(&device_path).map_err(|error| {
                     log::error!(
                         "[e2ee-adapter] reread raced device-id failed path={} err={error}",
                         device_path.display()

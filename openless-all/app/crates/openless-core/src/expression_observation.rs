@@ -117,7 +117,7 @@ impl ExpressionProfileStore {
 
     pub fn open(path: PathBuf) -> Result<Self, crate::errors::BackendError> {
         let mut profile = ExpressionProfile::default();
-        match std::fs::File::open(&path) {
+        match crate::fs_ops::open_file(&path) {
             Ok(file) => {
                 let mut data = Vec::new();
                 file.take(MAX_PROFILE_BYTES + 1)
@@ -726,7 +726,7 @@ mod tests {
                 .record(uuid::Uuid::new_v4(), 100 + (index % 4), signal)
                 .unwrap());
         }
-        let saved = std::fs::read_to_string(&path).unwrap();
+        let saved = crate::fs_ops::read_to_string(&path).unwrap();
         assert!(!saved.contains("今天"));
         drop(store);
         let reloaded = ExpressionProfileStore::open(path.clone()).unwrap();
@@ -747,22 +747,22 @@ mod tests {
             .stable_directions()
             .unwrap()
             .is_empty());
-        std::fs::remove_dir_all(directory).unwrap();
+        crate::fs_ops::remove_dir_all(directory).unwrap();
     }
 
     #[test]
     fn corrupt_and_unknown_profile_is_not_overwritten() {
         let directory =
             std::env::temp_dir().join(format!("openless-expression-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&directory).unwrap();
+        crate::fs_ops::create_dir_all(&directory).unwrap();
         let path = directory.join("profile.json");
         let content = br#"{"version":1,"evidence":[],"newField":"keep"}"#;
-        std::fs::write(&path, content).unwrap();
+        crate::fs_ops::write(&path, content).unwrap();
         assert!(ExpressionProfileStore::open(path.clone()).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), content);
+        assert_eq!(crate::fs_ops::read(&path).unwrap(), content);
         let reset = ExpressionProfileStore::reset(path).unwrap();
         assert!(reset.stable_directions().unwrap().is_empty());
-        std::fs::remove_dir_all(directory).unwrap();
+        crate::fs_ops::remove_dir_all(directory).unwrap();
     }
 
     #[test]
