@@ -90,9 +90,7 @@ pub async fn export_bundle(
     assemble_bundle(exported.documents, exported.generation, &options)
 }
 
-/// Build a Bundle from an already validated coherent logical snapshot.
-/// This is the seam used by CoreSyncStore adapters, so hosts cannot combine
-/// independent repository reads into a false snapshot.
+/// Build a migration bundle from a validated snapshot.
 pub fn export_validated_bundle(
     documents: &ValidatedSyncDocuments,
     options: BundleExportOptions,
@@ -187,7 +185,6 @@ pub fn decode_bundle(
             }
         }
     }
-    // Validate old bundles before dropping usage data; local migration never restores it.
     documents.set.documents.retain(|document| {
         !matches!(
             document.kind,
@@ -214,8 +211,6 @@ fn assemble_bundle(
     let bytes = serialize_sync_documents(&documents).map_err(BundleError::from)?;
     let mut root: Value = serde_json::from_slice(&bytes).map_err(|_| BundleError::InvalidSchema)?;
     let root_object = root.as_object_mut().ok_or(BundleError::InvalidSchema)?;
-    // A bundle never carries the source device identity or device profile. The
-    // target restore replaces this metadata with its own device profile.
     root_object.insert(
         "sourceDevice".into(),
         json!({"id":"imported","os":"android","arch":"unknown","appVersion":options.app_version}),
@@ -293,8 +288,6 @@ fn assemble_bundle(
         });
         for tombstone in tombstones {
             if let Some(object) = tombstone.as_object_mut() {
-                // Bundle tombstones are portable deletion markers, not cloud
-                // revision assertions from the source device.
                 object.insert("baseRevision".into(), json!(0));
             }
         }
@@ -546,7 +539,6 @@ fn read_entries(bytes: &[u8]) -> BundleResult<BTreeMap<String, Vec<u8>>> {
         let file = archive
             .by_index(index)
             .map_err(|_| BundleError::MalformedContainer)?;
-        // `zip` 9（本仓）返回 `Result<Cow<str>, ZipError>`，2.x 直接返回 `&str`。
         let name = file
             .name()
             .map_err(|_| BundleError::MalformedContainer)?

@@ -1,7 +1,8 @@
 //! File staging and compensation for a cloud restore while all participating stores are locked.
 
 use crate::{BackendError, BackendErrorCode};
-use std::{fs, io::Write, path::PathBuf};
+use crate::fs_ops as fs;
+use std::{io::Write, path::PathBuf};
 
 struct StagedFile {
     target: PathBuf,
@@ -59,7 +60,15 @@ impl RestoreTransaction {
         Ok(transaction)
     }
 
-    pub(crate) fn commit(mut self) -> Result<(), BackendError> {
+    #[cfg(test)]
+    pub(crate) fn commit(self) -> Result<(), BackendError> {
+        self.commit_with(|| Ok(()))
+    }
+
+    pub(crate) fn commit_with(
+        mut self,
+        publish: impl FnOnce() -> Result<(), BackendError>,
+    ) -> Result<(), BackendError> {
         for index in 0..self.files.len() {
             if fs::rename(&self.files[index].replacement, &self.files[index].target).is_err() {
                 let mut restored = true;
@@ -73,7 +82,6 @@ impl RestoreTransaction {
                     }
                 }
                 if !restored {
-                    // Keep recovery copies if compensation fails. Never report a partial restore as success.
                     self.preserve_backups = true;
                     return Err(BackendError {
                         code: BackendErrorCode::OutcomeUnknown,
@@ -84,6 +92,26 @@ impl RestoreTransaction {
                 }
                 return Err(failure("云端恢复失败，本地数据已回滚。"));
             }
+        }
+        if let Err(error) = publish() {
+            let mut restored = true;
+            for file in self.files.iter().rev() {
+                let result = match &file.backup {
+                    Some(backup) => fs::rename(backup, &file.target),
+                    None => fs::remove_file(&file.target),
+                };
+                if result.is_err() {
+                    restored = false;
+                }
+            }
+            if !restored {
+                self.preserve_backups = true;
+                return Err(BackendError::new(
+                    BackendErrorCode::OutcomeUnknown,
+                    "cloud restore database failed and asset compensation needs recovery",
+                ));
+            }
+            return Err(error);
         }
         for file in &self.files {
             crate::cloud_sync_e2ee_store::gate::note_successful_write(&file.target);
@@ -108,15 +136,7 @@ impl Drop for RestoreTransaction {
 }
 
 fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), BackendError> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(path)
+    let mut file = crate::fs_ops::create_private_file(path)
         .map_err(|_| failure("stage cloud restore file"))?;
     if file.write_all(bytes).and_then(|_| file.sync_all()).is_err() {
         drop(file);
@@ -161,6 +181,26 @@ mod tests {
         assert_eq!(fs::read(first).unwrap(), b"old first");
         assert_eq!(fs::read(second).unwrap(), b"old second");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn database_failure_compensates_existing_and_new_assets() {
+        let root = directory();
+        let existing = root.join("existing.png");
+        let new = root.join("new.png");
+        fs::write(&existing, b"original").unwrap();
+        let transaction = RestoreTransaction::prepare(vec![
+            (existing.clone(), b"replacement".to_vec()),
+            (new.clone(), b"new".to_vec()),
+        ])
+        .unwrap();
+        assert!(transaction
+            .commit_with(|| Err(failure("injected database failure")))
+            .is_err());
+        assert_eq!(fs::read(existing).unwrap(), b"original");
+        assert!(!new.exists());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         fs::remove_dir_all(root).unwrap();
     }
 

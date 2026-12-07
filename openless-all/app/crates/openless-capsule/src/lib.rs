@@ -1,10 +1,6 @@
-//! UI-independent capsule messages. The Tauri host does not enable `ui`, so it
-//! does not link egui, a graphics driver, or a second native event loop.
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 
-/// v2: the default (OpenLess) capsule needs warming/operating/inserted counts,
-/// the translation target, theme, the leaving (exit) frame and the full label set.
 pub const PROTOCOL_VERSION: u16 = 2;
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 
@@ -42,20 +38,16 @@ pub struct CapsulePopupState {
     pub audio_level: Option<f32>,
     pub translation_active: bool,
     pub style: String,
-    /// Optimistically shown before the first microphone frame.
     #[serde(default)]
     pub warming: bool,
-    /// Less Computer session: processing reads "using" instead of "thinking".
     #[serde(default)]
     pub operating: bool,
     #[serde(default)]
     pub inserted_chars: Option<u32>,
-    /// Selection polish shares the capsule window but shows a one-line notice.
     #[serde(default)]
     pub selection_polish: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub qa: bool,
-    /// Display name of the translation target, already localized by the host.
     #[serde(default)]
     pub translation_target: Option<String>,
     #[serde(default)]
@@ -78,8 +70,6 @@ fn reference_notice_for_paint_at<'a>(ctx: &egui::Context, state: &'a CapsulePopu
     let expires = state.reference_notice_expires_at_ms?;
     let key = egui::Id::unique(("openless-material-notice-deadline", id));
     let deadline = ctx.data_mut(|data| data.get_temp::<std::time::Instant>(key).unwrap_or_else(|| {
-        // Calibrate once from the source deadline, then use a local monotonic
-        // deadline. Repaint, repeated frames and clock changes cannot restart it.
         let deadline = now + std::time::Duration::from_millis(expires.saturating_sub(wall_ms).min(3000));
         data.insert_temp(key, deadline); deadline
     }));
@@ -88,8 +78,7 @@ fn reference_notice_for_paint_at<'a>(ctx: &egui::Context, state: &'a CapsulePopu
     Some(notice)
 }
 
-/// Copy shared with the WebView capsule (`src/i18n/*.ts`, `capsule.*`).
-/// `inserted` keeps the i18next `{{count}}` placeholder.
+/// Localized capsule copy; `inserted` keeps the `{{count}}` placeholder.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CapsuleLabels {
@@ -324,7 +313,6 @@ mod material_feedback_tests {
     }
 }
 
-/// The app's theme preference; `System` is resolved by the helper itself.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeMode {
@@ -337,12 +325,8 @@ pub enum ThemeMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Frame {
     pub session_id: String,
-    /// Presentation epoch, independent of the Core's event sequence.
     pub sequence: u64,
     pub state: CapsulePopupState,
-    /// Live recognition text for this session. The rail only shows it when
-    /// `show_transcript` is set; the processing label may still use it, as the
-    /// WebView capsule does.
     #[serde(default)]
     pub transcript: String,
     #[serde(default)]
@@ -359,12 +343,10 @@ pub struct Frame {
     pub labels: CapsuleLabels,
     #[serde(default)]
     pub theme: ThemeMode,
-    /// The last visible frame, replayed while the helper plays the exit motion.
-    /// The host stops the helper once the motion has finished.
+    /// Replays the last visible frame during the exit motion.
     #[serde(default)]
     pub leaving: bool,
-    /// Native pixels in the global virtual desktop; chosen by the host before
-    /// the helper is shown, so the helper never has to activate itself.
+    /// Native virtual-desktop pixel bounds `[x, y, w, h]`.
     pub bounds: Option<[i32; 4]>,
     pub interactive: bool,
 }
@@ -441,8 +423,7 @@ pub enum UiMessage {
     },
 }
 
-/// Read at most one bounded JSONL message, even from a corrupt or mismatched
-/// helper. EOF is distinct from a malformed/oversized frame.
+/// Reads one bounded JSONL message, distinguishing EOF from malformed/oversized input.
 pub fn read_message<T: serde::de::DeserializeOwned>(
     reader: &mut impl BufRead,
 ) -> io::Result<Option<T>> {
@@ -563,7 +544,6 @@ mod tests {
         assert_eq!((leaving.sequence, leaving.transcript.as_str()), (50, ""));
         assert!(!leaving.accepts("new", 42, Action::Cancel));
         assert!(!leaving.update_transcript("new", "late".into()));
-        // An exit can never move the presentation epoch backwards.
         assert_eq!(frame().into_leaving(7).sequence, 42);
     }
     #[test]
@@ -590,8 +570,6 @@ mod tests {
         );
     }
 
-    /// Source contract: the helper repeats the WebView's `capsule.*` copy, so a
-    /// change to the i18n files must be mirrored in `CapsuleLabels::for_locale`.
     #[test]
     fn labels_match_the_webview_i18n_sources() {
         fn value(block: &str, key: &str) -> String {

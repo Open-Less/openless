@@ -27,7 +27,6 @@ function paintedFrame(card: HTMLElement): NoticeFrame {
   return { transform, opacity };
 }
 
-/** A non-modal status surface; the viewport owns clipping and the animation owns removal. */
 export function StatusNotice({
   children,
   state,
@@ -57,7 +56,6 @@ export function StatusNotice({
       interrupted.current = null;
       if (present) return;
       let cancelled = false;
-      // Let the presence owner register the exit before completing without animation.
       queueMicrotask(() => {
         if (!cancelled) exit.current?.();
       });
@@ -87,7 +85,6 @@ export function StatusNotice({
       stop();
       const tokens = getMotionTokens();
       const box = card.getBoundingClientRect();
-      // 2i: Enter from top edge 12px out and scale(0.96) on spring (stiffness 600, damping 30).
       const hidden: NoticeFrame = {
         transform: reduced
           ? 'none'
@@ -139,7 +136,6 @@ export function StatusNotice({
       }
       animation.id = present ? 'ol-notice-enter' : 'ol-notice-exit';
       const current = animation;
-      // A retargeted or unmounted card must not keep a pending finished callback.
       current.onfinish = () => {
         current.onfinish = null;
         if (cancelled || animation !== current || !card.isConnected) return;

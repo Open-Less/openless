@@ -1,5 +1,3 @@
-//! Mobile stub — combo hotkeys are unavailable on Android/iOS.
-
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 

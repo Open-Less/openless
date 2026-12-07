@@ -2,8 +2,7 @@ package com.openless.app
 
 import java.util.UUID
 
-/** Overlay request ownership only. Does not grant microphone permission, promote
- * services, infer recorder release, or control the latest global Core session. */
+/** Tracks overlay capture request ownership without granting permissions or audio leases. */
 internal class OverlayProducerBinding(val owner: CaptureProducerOwner, private val nextRequest: () -> Long) {
     data class Command(
         val action: String,
@@ -42,8 +41,6 @@ internal class OverlayProducerBinding(val owner: CaptureProducerOwner, private v
         return Command("start", id, translation = translation)
     }
 
-    /** A stop before actual session acknowledgement is remembered, never sent
-     * against a guessed/global session. Cancellation may retire an unbound request. */
     fun end(cancel: Boolean = false, translation: Boolean = false, quickNote: Boolean = false, raw: Boolean? = null): Command? {
         if (revoked || !active) return null
         if (ending && (!cancel || pendingEnd?.action == "cancel")) return null
@@ -61,7 +58,6 @@ internal class OverlayProducerBinding(val owner: CaptureProducerOwner, private v
         return Command(action, requestId, sessionId)
     }
 
-    /** null means no pending command, not failed acknowledgement. Check owns(). */
     fun started(request: Long, session: String): Command? {
         if (revoked || !active || request != requestId || !canonical(session) || retired.contains(session)) return null
         if (sessionId != null && sessionId != session) return null
@@ -90,13 +86,12 @@ internal class OverlayProducerBinding(val owner: CaptureProducerOwner, private v
         return true
     }
 
-    /** Admission rejection only; must not retire a session already acknowledged. */
     fun rejected(request: Long): Boolean = if (sessionId == null) terminal(request, null) else false
 
     fun classify(session: String?): Frame = when {
         revoked || session == null || !canonical(session) || retired.contains(session) -> Frame.IGNORE
         active && sessionId == session -> Frame.OWN
-        active -> Frame.IGNORE // foreign frames cannot shadow our pending/bound request
+        active -> Frame.IGNORE
         else -> Frame.MIRROR
     }
 

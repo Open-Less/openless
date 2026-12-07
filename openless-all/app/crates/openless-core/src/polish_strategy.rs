@@ -1,8 +1,4 @@
-//! Bounded, local policy evaluation between ASR and LLM polish.
-//!
-//! The policy is intentionally small: it cannot perform I/O or call host
-//! functions, and it can only select the polish path or override a short
-//! allowlist of request fields. Errors fail open to the normal pipeline.
+//! Bounded local Rhai policy evaluation between ASR and LLM polish.
 
 use std::fmt;
 
@@ -16,14 +12,12 @@ const MAX_STRING_BYTES: usize = 256 * 1024;
 const MAX_COLLECTION_ITEMS: usize = 256;
 const MAX_OUTPUT_TOKENS: u32 = 1_000_000;
 
-/// A strategy configured for one captured dictation session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PolishStrategyConfig {
     pub enabled: bool,
     pub script: String,
 }
 
-/// Metadata made available to the user policy after ASR completes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PolishStrategyInput {
     pub text: String,
@@ -35,10 +29,8 @@ pub struct PolishStrategyInput {
     pub asr_model: Option<String>,
 }
 
-/// A bounded subset of parameters that can be changed for one polish call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PolishRequestOverrides {
-    /// Temperature in thousandths, so the captured context remains Eq.
     pub temperature_milli: Option<u32>,
     pub max_tokens: Option<u32>,
     pub reasoning_effort: Option<ReasoningEffort>,
@@ -56,7 +48,6 @@ impl PolishRequestOverrides {
     }
 }
 
-/// Normalized reasoning values accepted by the policy API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReasoningEffort {
     None,
@@ -65,7 +56,6 @@ pub enum ReasoningEffort {
     High,
 }
 
-/// Result of evaluating a user strategy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PolishStrategyDecision {
     Skip,
@@ -96,8 +86,7 @@ impl fmt::Display for StrategyError {
     }
 }
 
-/// Evaluate a policy. Any error returns `None`, which means the caller should
-/// retain the ordinary `uses_llm_polisher` and short-transcript decisions.
+/// Evaluates a polish strategy, returning None on error to fail open.
 pub fn evaluate(
     config: &PolishStrategyConfig,
     input: &PolishStrategyInput,
@@ -357,7 +346,7 @@ mod tests {
     fn filesystem_imports_fail_open_even_when_the_module_exists() {
         let path =
             std::env::temp_dir().join(format!("openless-strategy-{}.rhai", uuid::Uuid::new_v4()));
-        std::fs::write(&path, "fn decision() { #{ action: \"skip\" } }").unwrap();
+        crate::fs_ops::write(&path, "fn decision() { #{ action: \"skip\" } }").unwrap();
         let module = serde_json::to_string(path.with_extension("").to_str().unwrap()).unwrap();
         let direct =
             format!("import {module} as external; fn strategy(input) {{ external::decision() }}");
@@ -367,7 +356,7 @@ mod tests {
         );
         let direct_result = evaluate(&config(&direct), &input("hello"));
         let dynamic_result = evaluate(&config(&dynamic), &input("hello"));
-        std::fs::remove_file(path).unwrap();
+        crate::fs_ops::remove_file(path).unwrap();
         assert_eq!(direct_result, None);
         assert_eq!(dynamic_result, None);
     }

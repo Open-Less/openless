@@ -7,7 +7,6 @@ export function useInitialListRows<T>(rows: T[]): T[] {
   const renderRemainder = !complete && rows.length > INITIAL_LIST_ROWS;
   useEffect(() => {
     if (!renderRemainder) return;
-    // Paint the visible rows before building the rest of the scrollable list.
     let next = 0;
     const first = requestAnimationFrame(() => {
       next = requestAnimationFrame(() => {

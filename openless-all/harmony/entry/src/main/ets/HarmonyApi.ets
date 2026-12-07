@@ -131,7 +131,6 @@ export class HarmonyApi {
     }
   }
   private async siwcNative(command: string, args: string): Promise<string> {
-    // OAuth has its own durable native vault; never wait behind ordinary settings writes.
     const wire = await nativeHost.invokeAsync(command, args);
     await this.notifyBackendChange();
     return wire;

@@ -1,22 +1,4 @@
-//! macOS Accessibility read implementation.
-//!
-//! Hand-written FFI, same lineage as `lib.rs::macos_capsule_ax` /
-//! `selection.rs::macos_ax` (the repo has no precedent for an accessibility
-//! crate). Adds only: full `AXValue` text, `CFRange` unpacking for
-//! `kAXValueCFRangeType`, `AXStringForRange` + `AXNumberOfCharacters` for large
-//! documents, and the **messaging timeout** both older copies lack.
-//!
-//! ## Coordinate systems
-//!
-//! All AX text indices are **UTF-16 code units**, while the window algorithm
-//! works in chars. Chinese is 1 unit in UTF-16, emoji 2; the two coordinate
-//! systems must be converted explicitly — see
-//! [`utf16_offset_to_char_offset`](super::utf16_offset_to_char_offset).
-//!
-//! ## This file only runs inside `spawn_blocking`
-//!
-//! Every AX call can block up to `AX_MESSAGING_TIMEOUT_SECS`; none of it may
-//! run on a tokio worker. Scheduling is handled by [`super::probe_around_cursor`].
+//! macOS Accessibility document reader (blocking AX FFI, UTF-16 index conversion).
 
 use std::ffi::{c_void, CStr};
 use std::os::raw::c_char;
@@ -41,13 +23,7 @@ pub(crate) use edit_observation::{
     record_key as record_learning_key, spawn as spawn_edit_watcher,
 };
 
-/// Above this UTF-16 length, skip a full `AXValue` read and use
-/// `AXStringForRange` to fetch only the span near the cursor.
-///
-/// On a 100k-character document `AXValue` copies the whole text across the
-/// process boundary; marshalling alone can hit the timeout, and only a few
-/// hundred characters are needed. The threshold sits far above any reasonable
-/// budget, so normal documents keep the simple path.
+/// UTF-16 length threshold above which reads use `AXStringForRange` instead of full `AXValue`.
 const FULL_TEXT_MAX_UTF16: usize = 20_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -176,37 +152,12 @@ enum GatedElement {
     Unavailable(&'static str),
 }
 
-/// **The only way to obtain the focused element — anything read from the host
-/// app must come through here.**
-///
-/// Taking the element and passing the gate are fused: when they were separate,
-/// the manual-edit observer opened its own path and read a terminal's full
-/// text even though the context read was correctly blocked. One ungated path
-/// means no gate.
-///
-/// Two checks in order, not merged:
-///
-/// 1. A coarse check against the **front app** (Secure Input, bundle
-///    blacklist) — a hit sends no AX message at all;
-/// 2. After taking the element, re-check using the **element's own pid** to
-///    resolve the real bundle, together with `role` / `subrole` — this one
-///    counts.
-///
-/// The second check re-resolves the bundle because the front app was sampled
-/// before the element was taken and every AX call can block up to
-/// [`AX_MESSAGING_TIMEOUT_SECS`]; if the user switched apps in between, the
-/// stale identity would admit an element owned by the new app.
-///
-/// `AXUIElementSetMessagingTimeout` is also set here; without it AX's ~6s
-/// default freezes the worker against a stuck app — the most important line
-/// in this module.
+/// Acquires the focused `AXUIElementRef` with messaging timeout after checking the safety gate.
 unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement {
     if let Some(reason) = evaluate_gate(&gate) {
         return GatedElement::Blocked(reason);
     }
 
-    // Query the captured foreground application directly. System-wide focus can
-    // return kAXErrorCannotComplete even while this application exposes a valid editor.
     let Some(front_pid) = crate::selection::current_front_app_pid() else {
         return GatedElement::Unavailable("no foreground application");
     };
@@ -221,18 +172,8 @@ unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement
     let Some(focused) = focused else {
         return GatedElement::Unavailable("no focused UI element (AX permission or no focus)");
     };
-    // Set again explicitly: the process default only applies to refs created afterwards.
     AXUIElementSetMessagingTimeout(focused, AX_MESSAGING_TIMEOUT_SECS);
 
-    // Re-check with the element's own identity; do not trust the front app sampled earlier.
-    //
-    // **Fail closed: if ownership cannot be confirmed, do not read.** Keeping
-    // the front-app value sampled earlier falls back to a frontmost-app gate,
-    // and clearing `bundle_id` to `None` is another fail-open (`evaluate_gate`
-    // allows missing metadata, see `missing_metadata_does_not_block_by_itself`).
-    //
-    // The cost is that processes without a bundle id get no context. Few such
-    // processes exist, and not reading is this feature's privacy baseline.
     let mut pid: i32 = 0;
     let owner = (AXUIElementGetPid(focused, &mut pid) == AX_ERROR_SUCCESS && pid > 0)
         .then(|| crate::selection::bundle_id_for_pid(pid))
@@ -246,7 +187,6 @@ unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement
         return GatedElement::Unavailable("foreground application changed during AX capture");
     }
     gate.bundle_id = Some(owner);
-    // Secure Input is global state; refresh it too — it may have been enabled during these AX calls.
     gate.secure_input = crate::unicode_keystroke::is_secure_input_enabled();
     gate.role = copy_string_attr(focused, b"AXRole\0");
     gate.subrole = copy_string_attr(focused, b"AXSubrole\0");
@@ -258,12 +198,7 @@ unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement
     GatedElement::Ready(focused)
 }
 
-/// Synchronously reads the document around the cursor. **Only callable in a
-/// `spawn_blocking` context.**
-///
-/// `gate` carries the caller-filled `secure_input` / `bundle_id`;
-/// [`focused_element_passing_the_gate`] fills in `role` / `subrole` and makes
-/// the final decision.
+/// Synchronously reads the document window around the cursor (must run in `spawn_blocking`).
 pub(super) fn read_around_cursor_blocking(
     budget_chars: usize,
     gate: GateInputs,
@@ -312,9 +247,6 @@ unsafe fn read_document(focused: AxUiElementRef, budget_chars: usize) -> ReadOut
             );
         }
         DocumentLength::WithinLimit(total) => {
-            // Small document (the common case): read the whole text and slice
-            // the window precisely in chars. If AXValue is unreadable, fall
-            // through to the bounded AXStringForRange path using the known length.
             if let Some(text) = copy_string_attr(focused, b"AXValue\0") {
                 let cursor = utf16_offset_to_char_offset(&text, cursor_utf16);
                 return ReadOutcome::Window(window_around_cursor(&text, cursor, budget_chars));
@@ -324,10 +256,6 @@ unsafe fn read_document(focused: AxUiElementRef, budget_chars: usize) -> ReadOut
         DocumentLength::OverLimit(total) => total,
     };
 
-    // Fallback: the document is too large, or the control exposes no AXValue
-    // (common in Electron apps). Request only a span around the cursor. The
-    // UTF-16 budget is doubled — better to over-fetch and trim here than to
-    // lose context to char/UTF-16 conversion drift.
     let span = plan_window(total_utf16, cursor_utf16, budget_chars.saturating_mul(2));
     if span.len == 0 {
         return ReadOutcome::Window(super::DocumentWindow {
@@ -348,15 +276,7 @@ unsafe fn copy_caret_offset(focused: AxUiElementRef) -> Option<usize> {
     caret_offset_from_location(range.location)
 }
 
-/// Converts an `AXSelectedTextRange` location into a caret offset.
-/// **Negative means "no caret", not 0.**
-///
-/// Some apps (notably Electron ones) return `kCFNotFound` (-1) when there is
-/// no insertion point. The old `.max(0)` treated "caret unknown" as "caret at
-/// the start", silently sending the document's opening lines as cursor
-/// context (`before=0 after=N` in logs looked like empty context). Returning
-/// `None` routes `read_document` to `Unavailable`: no context beats wrong
-/// context.
+/// Converts a non-negative `AXSelectedTextRange` location to a caret offset (`None` if negative).
 fn caret_offset_from_location(location: isize) -> Option<usize> {
     (location >= 0).then_some(location as usize)
 }
@@ -376,8 +296,7 @@ unsafe fn copy_selected_range(focused: AxUiElementRef) -> Option<CFRange> {
     range
 }
 
-/// Selection coordinates only: reuse the same gated AX reader as delivery
-/// verification without reading AXValue, selected text or surrounding text.
+/// Returns the focused element's `(location, length)` selection coordinates.
 pub(crate) fn focused_input_position() -> Option<(u64, u64)> {
     unsafe {
         let GatedElement::Ready(element) = focused_element_passing_the_gate(voice_edit_gate()) else {
@@ -406,7 +325,6 @@ fn voice_edit_gate() -> GateInputs {
 }
 
 unsafe fn voice_edit_text(element: AxUiElementRef) -> Option<String> {
-    // A context window or the selection module's 4000-char summary cannot be an edit baseline.
     let total = copy_index_attr(element, b"AXNumberOfCharacters\0")?;
     if total > FULL_TEXT_MAX_UTF16 {
         return None;
@@ -529,7 +447,6 @@ pub(super) fn apply_voice_edit_target(
             || {
                 set_voice_edit_selection(element, range)?;
                 validate_voice_edit_target(target, range)?;
-                // The predicate only reads the prepared range; never reselect after waiting.
                 insert(text, &mut || {
                     validate_voice_edit_target(target, range).is_ok()
                 })
@@ -543,9 +460,6 @@ pub(super) fn apply_voice_edit_target(
     }
 }
 
-/// Synchronous owner-scoped read seam for P5. Read only these borrowed original
-/// objects; never recapture focus as a substitute or let native refs escape.
-/// Call on spawn_blocking; this does not supply focus/tab continuity evidence.
 pub(crate) fn with_frozen_target_read<R>(
     target: &crate::selection::SelectionInsertionTarget,
     read: impl for<'a> FnOnce(&crate::selection::FrozenMacosTarget<'a>) -> Result<R, String>,
@@ -642,9 +556,6 @@ impl crate::selection::bound_native::Native for FrozenSelectionNative<'_, '_> {
             let element = (*control).cast();
             copy_string_for_range(element, range.start as usize, range.length as usize)
                 .or_else(|| {
-                    // Electron editors may expose AXSelectedText but not the
-                    // parameterized AXStringForRange attribute. Read only this
-                    // bound control's exact selected range in that case.
                     let selected = copy_selected_range(element)?;
                     if selected.location as u64 != range.start || selected.length as u64 != range.length {
                         return None;
@@ -653,8 +564,6 @@ impl crate::selection::bound_native::Native for FrozenSelectionNative<'_, '_> {
                         .filter(|text| text.encode_utf16().count() as u64 == range.length)
                 })
                 .or_else(|| {
-                    // Receipt after paste: the selected range is now a caret.
-                    // Preserve the document reader's bound on whole AXValue reads.
                     let total = copy_index_attr(element, b"AXNumberOfCharacters\0")?;
                     if total > FULL_TEXT_MAX_UTF16 { return None; }
                     let value = copy_string_attr(element, b"AXValue\0")?;
@@ -694,8 +603,7 @@ impl crate::selection::bound_native::Native for FrozenSelectionNative<'_, '_> {
     }
 }
 
-/// No focused-element supplier exists in this path. All operations address the
-/// immutable frozen control and AX window kept alive by the owner callback.
+/// Replaces the explicit selection on the frozen AX control.
 pub(super) fn replace_selection_direct(
     target: &crate::selection::SelectionInsertionTarget,
     original: &str,
@@ -711,8 +619,6 @@ pub(super) fn replace_selection_direct(
     })
 }
 
-/// Paste recovery uses the frozen objects, permissions, full source and range
-/// checks without requiring AXSelectedText to be settable.
 pub(crate) fn selection_paste_is_safe(
     target: &crate::selection::SelectionInsertionTarget,
     original: &str,
@@ -742,9 +648,7 @@ pub(crate) fn selection_replacement_confirmed(
     }).is_ok()
 }
 
-/// Confirms all posted keyboard input against the original text control's caret.
-/// Only metadata is read; the target's document text is never fetched.
-/// Create, wait and drop on the same blocking insertion thread.
+/// Tracks posted keyboard input against the original AX control's caret.
 pub(crate) struct KeyboardDelivery {
     element: AxUiElementRef,
     pid: i32,
@@ -782,8 +686,6 @@ impl KeyboardDelivery {
     }
 
     pub(crate) fn is_focused(&self) -> bool {
-        // AX capture can take time. Recheck the exact control before sending
-        // keys so a focus change during capture does not redirect this chunk.
         unsafe {
             let GatedElement::Ready(focused) = focused_element_passing_the_gate(voice_edit_gate())
             else {
@@ -795,11 +697,7 @@ impl KeyboardDelivery {
         }
     }
 
-    /// Re-verify focus for subsequent streaming chunks. In Electron/Chromium/WebView
-    /// editors, posting the first chunk frequently triggers a DOM/AX re-render that
-    /// replaces the underlying `AXUIElementRef` inside the same window. When zero
-    /// physical user input has occurred and the newly focused control still belongs to
-    /// the same app and window, re-anchor to it instead of aborting the stream.
+    /// Re-anchors to a re-rendered AX element in the same app and window when no user input occurred.
     pub(crate) fn reanchor_if_same_window(&mut self, no_user_input: bool) -> bool {
         unsafe {
             let GatedElement::Ready(focused) = focused_element_passing_the_gate(voice_edit_gate())
@@ -840,8 +738,6 @@ impl KeyboardDelivery {
                         CFRelease(old_window as CFTypeRef);
                     }
                 }
-                // Caret offsets from the replaced AX element are no longer directly
-                // comparable; keep posted-input completion without false stalling.
                 self.progress.expected = None;
                 true
             } else {
@@ -854,8 +750,6 @@ impl KeyboardDelivery {
         }
     }
 
-    /// Account only for the prefix actually posted by the native typer. This
-    /// never reads AX or waits, so another streamed chunk can follow immediately.
     pub(crate) fn record_posted(
         &mut self,
         posted_text: &str,
@@ -864,8 +758,7 @@ impl KeyboardDelivery {
         self.progress.record_posted(posted_text, newline_mode);
     }
 
-    /// One terminal delivery barrier, on the same thread that captured the
-    /// element. Unreadable/stale controls keep the existing posted-input fallback.
+    /// Runs the terminal caret-confirmation barrier on the worker thread.
     pub(crate) fn finish(self) -> KeyboardDeliveryOutcome {
         let started = Instant::now();
         let outcome = match self.progress.expected() {
@@ -929,8 +822,6 @@ enum DeliveryExpectation {
     Caret { start: usize, expected: usize },
 }
 
-/// Pure accounting, independent of AX ownership. A terminal capture cannot
-/// substitute for this cumulative offset: previously posted keys may still queue.
 #[derive(Debug)]
 struct KeyboardDeliveryProgress {
     start: Option<usize>,
@@ -953,8 +844,6 @@ impl KeyboardDeliveryProgress {
             self.posted = true;
             units = units.saturating_add(ch.len_utf16());
             if ch == '\n' && newline_mode == crate::types::MacosNewlineMode::Return {
-                // A submitting Return can clear the field or move focus. Keep
-                // its keys, but never wait for a monotonically increasing caret.
                 self.expected = None;
             }
         }
@@ -1196,11 +1085,7 @@ unsafe fn copy_string_for_range(
     text
 }
 
-/// Reads an attribute and verifies it is really a CFString.
-///
-/// The type check is not redundant: `AXValue` is a number on sliders, a
-/// boolean on checkboxes; decoding a CFNumber as a string yields garbage or
-/// an out-of-bounds read.
+/// Reads an AX attribute as a `String`, verifying it is a `CFString`.
 unsafe fn copy_string_attr(element: AxUiElementRef, attribute: &[u8]) -> Option<String> {
     let value = copy_attr(element, attribute)?;
     let text = if CFGetTypeID(value) == CFStringGetTypeID() {
@@ -1212,7 +1097,6 @@ unsafe fn copy_string_attr(element: AxUiElementRef, attribute: &[u8]) -> Option<
     text
 }
 
-/// Reads a CFNumber attribute as a `CFIndex`.
 unsafe fn copy_index_attr(element: AxUiElementRef, attribute: &[u8]) -> Option<usize> {
     let value = copy_attr(element, attribute)?;
     if CFGetTypeID(value) != CFNumberGetTypeID() {
@@ -1233,7 +1117,6 @@ unsafe fn copy_index_attr(element: AxUiElementRef, attribute: &[u8]) -> Option<u
     }
 }
 
-/// Reads an attribute whose value is itself an AXUIElement (e.g. `AXFocusedUIElement`).
 unsafe fn copy_element_attr(element: AxUiElementRef, attribute: &[u8]) -> Option<AxUiElementRef> {
     let value = copy_attr(element, attribute)?;
     if CFGetTypeID(value) == AXUIElementGetTypeID() {
@@ -1277,32 +1160,7 @@ unsafe fn cfstring_to_rust(s: CFStringRef) -> Option<String> {
     String::from_utf16(&units).ok()
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Manual edit watch (AXObserver)
-// ═══════════════════════════════════════════════════════════════════════════
-//
-// Same shape as `device_watch.rs` (CoreAudio device watch): dedicated thread →
-// register callback (user_data double indirection wrapping the closure fat
-// pointer) → `CFRunLoop::run_in_mode(1s)` rotation + stop flag → unregister
-// before exit → warn only on failure. Cross-thread `CFRunLoopStop` is avoided
-// for the same reason documented there: it races and can leak the thread.
-//
-// **Disarm must be guaranteed.** A leaked observer keeps AX references to
-// another app and wakes on every keystroke — a resource leak and a privacy
-// issue. Three safeguards: caller disarm, 60s hard timeout, self-termination
-// when the front app changes.
-
-/// Carrier for passing an AX reference across threads.
-///
-/// `AXUIElementRef` is a CFType, safe to use across threads (CF refcounting is
-/// atomic), but the raw pointer is not `Send`. Same approach as
-/// `unicode_keystroke::PreviousInputSource`: store as `usize` + manual `Send`,
-/// `CFRetain` before handoff, `CFRelease` when done.
-///
-/// The element is captured on the calling thread instead of having the worker
-/// read `AXFocusedUIElement` itself: arming happens right after insertion
-/// lands, while focus is still on the target control; a new thread reading a
-/// few ms later may find focus already moved elsewhere.
+/// `Send` wrapper retaining an `AXUIElementRef` across threads.
 #[derive(Debug)]
 struct SendableElement(usize);
 unsafe impl Send for SendableElement {}
@@ -1314,9 +1172,7 @@ impl Clone for SendableElement {
 }
 
 impl SendableElement {
-    /// # Safety
-    /// `element` must be a valid `AXUIElementRef`. This function retains it
-    /// itself; the caller's ownership is unaffected (still must be released).
+    /// SAFETY: `element` must be a valid `AXUIElementRef`; retained for the wrapper's lifetime.
     unsafe fn retained(element: AxUiElementRef) -> Self {
         CFRetain(element as CFTypeRef);
         Self(element as usize)
@@ -1362,14 +1218,6 @@ mod tests {
         );
     }
 
-    /// A negative location is a "no caret" sentinel and must stay distinct
-    /// from "caret at the start".
-    ///
-    /// Electron apps repeatedly produced `before=0 after=N` on hardware,
-    /// long taken as "this app's context is unreadable"; actually
-    /// `AXSelectedTextRange` returned kCFNotFound(-1), clamped to 0, so the
-    /// document's opening was read and sent to the LLM as cursor context.
-    /// Wrong context is worse than none — it looks right.
     #[test]
     fn a_negative_caret_location_is_not_the_start_of_the_document() {
         assert_eq!(caret_offset_from_location(0), Some(0), "光标真在开头");
@@ -1383,8 +1231,7 @@ mod tests {
     }
 }
 
-/// Owns only the transcript range, never the rest of the user's document.
-/// Every update verifies control identity, complete baseline and caret before writing.
+/// Manages live transcript composition in the captured AX control range.
 pub(crate) struct LiveComposition {
     target: VoiceEditTarget,
     original: String,
@@ -1476,7 +1323,6 @@ impl LiveComposition {
                 K_CF_STRING_ENCODING_UTF8,
             );
             let attr = cfstring_from_static(b"AXSelectedText\0").ok_or("liveInputUnavailable")?;
-            // A failed AX call can have an unknown outcome; never retarget after submission.
             self.wrote = true;
             let result = AXUIElementSetAttributeValue(self.target.element.as_ref(), attr, value);
             CFRelease(attr);

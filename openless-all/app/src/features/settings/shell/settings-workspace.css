@@ -26,7 +26,6 @@
   }
 }
 
-/* Narrow settings panes retain full-width key and address fields. */
 @container (max-width: 500px) {
   .ol-omni-primary-fields.ol-omni-connection-fields {
     grid-template-columns: minmax(0, 1fr);
@@ -125,7 +124,6 @@
   background: var(--ol-surface-2);
 }
 
-/* A row needs room for the label column, gutter, and full-width control. */
 @container settings-appearance (max-width: 496px) {
   .ol-setting-row {
     grid-template-columns: minmax(0, 1fr);

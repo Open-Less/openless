@@ -20,11 +20,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 
-/**
- * Full-screen native flow for exporting and importing the versioned local
- * migration bundle. SAF, password handling, preview, conflict resolution,
- * and restore remain native because they depend on Activity lifecycle state.
- */
+/** Native flow for exporting and importing the versioned local migration bundle. */
 class OpenLessLocalMigrationActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("openless_ime_ui", Context.MODE_PRIVATE) }
 

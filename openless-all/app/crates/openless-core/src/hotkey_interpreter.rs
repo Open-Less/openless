@@ -4,21 +4,15 @@ use std::time::{Duration, Instant};
 use crate::shared_types::{HotkeyMode, HotkeyTrigger};
 use crate::types::DictationPhase;
 
-/// Auto mode treats a shorter press as a latched Toggle press and a longer
-/// press as Hold-to-talk. Event timestamps are supplied by the native listener,
-/// so a busy async executor cannot accidentally change the user's gesture.
+/// Threshold separating Toggle tap from Hold-to-talk in Auto mode.
 const AUTO_HOLD_THRESHOLD: Duration = Duration::from_millis(350);
-/// Suppress switch bounce and accidental press-release-press bursts before they
-/// allocate another recorder or ASR session.
+/// Debounce window suppressing switch bounce and accidental bursts.
 const HOTKEY_DEBOUNCE: Duration = Duration::from_millis(250);
-/// A completed session keeps the next queued press from opening a surprise
-/// recording while the terminal capsule is still leaving (#545 and #856).
+/// Cooldown window after a completed session before accepting a new press.
 const TERMINAL_COOLDOWN: Duration = Duration::from_millis(450);
-/// Modifier-only triggers are ambiguous until the host has had enough time to
-/// report a companion key. Explicit custom combinations skip this delay.
+/// Grace delay for modifier-only triggers to detect companion keys.
 const MODIFIER_ARBITRATION_GRACE: Duration = Duration::from_millis(150);
-/// Native events may overtake the serialized Pressed bridge while session start
-/// awaits microphone/ASR setup. Keep a bounded set of those early Combined ids.
+/// Maximum queued early `Combined` generation IDs.
 const MAX_PENDING_COMBINED: usize = 64;
 /// Hold-mode key-up may overtake its Pressed task after the native bridge yields.
 const MAX_PENDING_RELEASED: usize = 64;
@@ -27,9 +21,10 @@ const MAX_PENDING_RELEASED: usize = 64;
 pub(crate) fn modifier_arbitration_required(
     trigger: Option<HotkeyTrigger>,
     mode: HotkeyMode,
+    profile: &crate::HotkeyPlatformProfile,
 ) -> bool {
     trigger.is_some()
-        && !(cfg!(target_os = "macos")
+        && !(profile.fn_auto_toggle_uses_native_release_arbitration
             && trigger == Some(HotkeyTrigger::Fn)
             && matches!(mode, HotkeyMode::Auto | HotkeyMode::Toggle))
 }
@@ -49,34 +44,24 @@ struct Press {
     id: u64,
     /// Native monotonic timestamp used for Auto mode duration classification.
     at: Instant,
-    /// False means this press was rejected by debounce/cooldown and its release
-    /// must remain a no-op even if a different session is active by then.
+    /// False when the press was rejected by debounce/cooldown so its release is ignored.
     accepted: bool,
 }
 
-/// Core-owned interpreter for the main dictation hotkey.
-///
-/// Hosts only allocate a `press_id` and forward timestamped edges. Keeping all
-/// policy here makes the macOS/Windows hook, Tauri window fallback, and Linux
-/// fcitx5 path share the same generation, arbitration, debounce, and cooldown
-/// semantics.
+/// Core-owned state machine for the main dictation hotkey.
 #[derive(Debug, Default)]
 pub(crate) struct HotkeyInterpreter {
     /// The latest unmatched physical press. Release must carry the same id.
     held: Option<Press>,
-    /// The press generation that actually started the active Core session.
-    /// Combined may cancel only this generation, never a later session.
+    /// Press generation that started the active Core session.
     session_press_id: Option<u64>,
-    /// Combined can arrive before Pressed because it uses a separate low-latency
-    /// channel. The queue preserves multiple overtaking generations in order.
+    /// Early `Combined` event IDs queued before their `Pressed` task ran.
     pending_combined: VecDeque<u64>,
     /// Hold-mode release can arrive before the spawned Pressed task runs.
     pending_released: VecDeque<u64>,
-    /// Last accepted edge that consumed the debounce window. A Combined gesture
-    /// clears its own entry because it never represented a dictation request.
+    /// Last accepted edge that consumed the debounce window.
     last_dispatch: Option<(u64, Instant)>,
-    /// Set whenever a dictation reaches any terminal path and cleared only when
-    /// the deadline expires naturally or a same-generation combo is cancelled.
+    /// Terminal cooldown deadline.
     cooldown_until: Option<Instant>,
 }
 
@@ -95,13 +80,9 @@ impl HotkeyInterpreter {
         phase: DictationPhase,
         modifier_only: bool,
     ) -> HotkeyIntent {
-        // Zero is reserved for an unmatched host edge. Repeated key-down events
-        // retain their physical id, so they are ignored without touching state.
         if press_id == 0 || self.held.is_some_and(|press| press.id == press_id) {
             return HotkeyIntent::Noop;
         }
-        // A fresh generation supersedes an unmatched stale press. This keeps a
-        // dropped native key-up from permanently latching the interpreter.
         self.held = None;
         self.held = Some(Press {
             id: press_id,
@@ -109,14 +90,10 @@ impl HotkeyInterpreter {
             accepted: false,
         });
         if self.take_combined(press_id) {
-            // The companion key overtook Pressed on its independent bridge. It
-            // must consume this generation before any microphone work starts.
             self.held = None;
             return HotkeyIntent::Noop;
         }
         if self.take_released(press_id) {
-            // Hold-mode release overtook the spawned Pressed task. Do not open
-            // a session for a key generation that has already ended.
             self.held = None;
             return HotkeyIntent::Noop;
         }
@@ -147,9 +124,6 @@ impl HotkeyInterpreter {
             _ => HotkeyIntent::Noop,
         };
         if matches!(intent, HotkeyIntent::Start { .. }) && modifier_only {
-            // Option/Ctrl by itself may be speech, while Option/Ctrl plus a
-            // normal key is ordinary typing. The caller waits once and asks us
-            // to resolve the same generation through `after_modifier_grace`.
             HotkeyIntent::WaitForModifierGrace { press_id }
         } else {
             if matches!(intent, HotkeyIntent::Start { .. }) {
@@ -165,8 +139,6 @@ impl HotkeyInterpreter {
         phase: DictationPhase,
     ) -> HotkeyIntent {
         if self.take_combined(press_id) {
-            // Cancelling during grace must not consume the debounce window;
-            // the user's next intentional press should work immediately.
             self.clear_press(press_id);
             return HotkeyIntent::Noop;
         }
@@ -188,8 +160,6 @@ impl HotkeyInterpreter {
         mode: HotkeyMode,
         phase: DictationPhase,
     ) -> HotkeyIntent {
-        // Generation matching is the release-side stale-event guard. An old
-        // key-up can never stop a session opened by a newer press.
         let active_session = matches!(phase, DictationPhase::Starting | DictationPhase::Recording)
             && self.session_press_id == Some(press_id);
         let Some(press) = self.held.filter(|press| press.id == press_id) else {
@@ -207,8 +177,6 @@ impl HotkeyInterpreter {
         }
         let active = active_session;
         if matches!(mode, HotkeyMode::Hold) && !active && self.session_press_id == Some(press_id) {
-            // A physical key-up may overtake synchronous native capture arming while Core is
-            // still Idle. Clear the start generation so the pending start cannot open afterward.
             self.session_press_id = None;
             return HotkeyIntent::Noop;
         }
@@ -236,9 +204,6 @@ impl HotkeyInterpreter {
             }
         }
         self.clear_press(press_id);
-        // A companion key cancels only when this exact press created the active
-        // session. Otherwise the queued marker is consumed by Pressed/grace or
-        // eventually evicted as a harmless stale generation.
         if self.session_press_id == Some(press_id) {
             HotkeyIntent::Cancel { press_id }
         } else {
@@ -247,8 +212,6 @@ impl HotkeyInterpreter {
     }
 
     pub(crate) fn start_finished(&mut self, press_id: u64, started: bool) -> bool {
-        // Start awaits platform work. Re-check the queue afterwards to close the
-        // race where Combined arrived after Start intent but before setup ended.
         let combined = self.take_combined(press_id);
         if (!started || combined) && self.session_press_id == Some(press_id) {
             self.session_press_id = None;
@@ -262,8 +225,7 @@ impl HotkeyInterpreter {
             && !self.pending_released.contains(&press_id)
     }
 
-    /// Device release is a handoff, not a terminal animation. A fresh physical
-    /// press may start the next segment immediately; stale releases own no session.
+    /// Clear held/session state on capture handoff without applying terminal cooldown.
     pub(crate) fn submitted(&mut self) {
         self.held = None;
         self.session_press_id = None;
@@ -272,8 +234,6 @@ impl HotkeyInterpreter {
     }
 
     pub(crate) fn terminal(&mut self, at: Instant) {
-        // Clear generation state on every success/failure/cancel terminal path;
-        // the cooldown is deliberately shared across all those outcomes.
         self.held = None;
         self.session_press_id = None;
         self.cooldown_until = Some(at + TERMINAL_COOLDOWN);
@@ -285,8 +245,6 @@ impl HotkeyInterpreter {
         if self.session_press_id == Some(press_id) {
             self.session_press_id = None;
         }
-        // A combined keyboard gesture never requested dictation, so it should
-        // not penalize the next real press with session cooldown.
         self.cooldown_until = None;
     }
 
@@ -331,6 +289,7 @@ impl HotkeyInterpreter {
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
 
     #[test]
@@ -430,23 +389,30 @@ mod tests {
     }
     #[test]
     fn mac_fn_tap_arrives_pre_arbitrated_but_hold_and_other_modifiers_do_not() {
-        let fn_tap_needs_grace = !cfg!(target_os = "macos");
-        assert_eq!(
-            modifier_arbitration_required(Some(HotkeyTrigger::Fn), HotkeyMode::Auto),
-            fn_tap_needs_grace
-        );
-        assert_eq!(
-            modifier_arbitration_required(Some(HotkeyTrigger::Fn), HotkeyMode::Toggle),
-            fn_tap_needs_grace
-        );
-        assert!(modifier_arbitration_required(
-            Some(HotkeyTrigger::Fn),
-            HotkeyMode::Hold
-        ));
-        assert!(modifier_arbitration_required(
-            Some(HotkeyTrigger::LeftOption),
-            HotkeyMode::Auto
-        ));
+        for (profile, grace) in [
+            (crate::PlatformProfile::macos(false), false),
+            (crate::PlatformProfile::windows(), true),
+            (crate::PlatformProfile::linux(), true),
+        ] {
+            let hotkeys = &profile.hotkeys;
+            assert_eq!(hotkeys.fn_tap_needs_grace, grace);
+            for mode in [HotkeyMode::Auto, HotkeyMode::Toggle] {
+                assert_eq!(
+                    modifier_arbitration_required(Some(HotkeyTrigger::Fn), mode, hotkeys),
+                    grace
+                );
+            }
+            assert!(modifier_arbitration_required(
+                Some(HotkeyTrigger::Fn),
+                HotkeyMode::Hold,
+                hotkeys
+            ));
+            assert!(modifier_arbitration_required(
+                Some(HotkeyTrigger::LeftOption),
+                HotkeyMode::Auto,
+                hotkeys
+            ));
+        }
     }
 
     #[test]

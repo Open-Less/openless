@@ -1,8 +1,4 @@
-//! Temporary system-output mute while recording.
-//!
-//! Reference-counted across overlapping/rapid back-to-back recordings so a
-//! trailing `Drop::restore` from segment N cannot race with segment N+1's
-//! `activate` and leave output permanently muted.
+//! Reference-counted temporary system-output mute while recording.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -185,8 +181,6 @@ mod platform {
         let device_id = default_output_device()?;
         let elements = controllable_mute_elements(device_id);
         if elements.is_empty() {
-            // Some virtual/HDMI outputs do not expose a settable mute control.
-            // Treat as a harmless no-op so capture continues without stalling.
             return Ok(PlatformMuteGuard {
                 device_id,
                 channels: Vec::new(),
@@ -358,7 +352,6 @@ mod tests {
             .unwrap();
         assert_eq!(activations, 1);
 
-        // Second overlapping recording reuses the active mute guard.
         controller
             .acquire(|| -> Result<usize, String> {
                 activations += 1;
@@ -367,9 +360,7 @@ mod tests {
             .unwrap();
         assert_eq!(activations, 1);
 
-        // First recording stopping does not restore output while second is active.
         assert_eq!(controller.release(), None);
-        // Second recording stopping returns the original guard to restore once.
         assert_eq!(controller.release(), Some(1));
         assert_eq!(controller.release(), None);
     }

@@ -9,7 +9,6 @@ interface LikeButtonProps {
   onClick: () => void;
 }
 
-/** Heart that pops once and blooms when a like lands. The control stays mounted. */
 export function LikeButton({ liked, count, label, compact = false, onClick }: LikeButtonProps) {
   const [pulse, setPulse] = useState(0);
   return (

@@ -70,11 +70,7 @@ function draftFence(draft: string): string {
   return '~'.repeat(Math.max(3, longestRun + 1));
 }
 
-/**
- * Build the clipboard payload used to hand the strategy contract to an Agent.
- * Keep this text aligned with the public ASR polish-strategy contract; it
- * intentionally contains no transcript, credential, or provider-secret data.
- */
+/** Build the agent-skill clipboard payload for the public ASR polish-strategy contract. */
 export function buildPolishStrategyAgentSkill(currentScript: string): string {
   const draft = currentScript.trim() ? currentScript : '(empty — write the strategy from scratch)';
   const fence = draftFence(draft);

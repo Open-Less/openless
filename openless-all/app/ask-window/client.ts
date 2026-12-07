@@ -185,7 +185,6 @@ export interface AskClient {
   onVoiceEvent(handler: (event: AskVoiceEvent) => void): Promise<() => void>;
 }
 
-// Public codes are deliberately independent of provider messages and internal error text.
 const REFERENCE_ERROR_CODES = {
   askReferenceEmpty: 'ASK-1501',
   askReferenceLimit: 'ASK-1502',
@@ -223,7 +222,6 @@ const ERROR_CODES: Record<string, string> = {
 export function askErrorCode(error: unknown, operation?: string): string {
   if (typeof error === 'object' && error !== null) {
     const { reason, code, message } = error as Partial<AskError>;
-    // Older native builds put a symbolic reason in message. Only exact known tokens qualify.
     for (const token of [reason, code, message]) {
       if (typeof token === 'string' && Object.hasOwn(ERROR_CODES, token)) return ERROR_CODES[token];
     }

@@ -1,8 +1,4 @@
-//! Gemini dedicated batch transcription client.
-//!
-//! `gemini-3.5-transcribe` uses the Files API followed by the Interactions API.
-//! It is intentionally separate from the native Gemini generateContent client:
-//! the request envelope and response lifecycle are different.
+//! Gemini dedicated batch transcription client (Files + Interactions API).
 
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
@@ -90,7 +86,6 @@ impl GeminiBatchASR {
         }
     }
 
-    /// Select the dedicated API's transcription mode without changing transport.
     pub fn with_mode(mut self, mode: TranscriptionMode) -> Self {
         self.mode = mode;
         self
@@ -178,8 +173,6 @@ impl GeminiBatchASR {
                 let _ = self.cancel_interaction(&interaction).await;
             }
         }
-        // Files are temporary provider-side resources. Cleanup is best effort so a
-        // successful transcript is not discarded because deletion was unavailable.
         let _ = self.delete_file(&file.name, FILE_CLEANUP_TIMEOUT).await;
         result
     }
@@ -375,8 +368,6 @@ impl GeminiBatchASR {
             .await
             .context("read Gemini Interactions API response")?;
         if !status.is_success() {
-            // Keep the stage and status visible without logging provider bodies,
-            // which can echo credentials, file URIs, or audio from a gateway.
             log::warn!("[asr.gemini] Interactions API request failed (HTTP {status})");
             anyhow::bail!("Gemini Interactions API request failed (HTTP {status})");
         }
@@ -394,8 +385,6 @@ impl GeminiBatchASR {
             }
             match interaction_status(&interaction) {
                 InteractionStatus::Completed => {
-                    // Silence legitimately completes without output. In particular,
-                    // ProviderService's 500 ms silence probe must still validate.
                     return Ok(extract_interaction_text(&interaction).unwrap_or_default());
                 }
                 InteractionStatus::Failed => anyhow::bail!("Gemini Interaction failed"),
@@ -462,7 +451,6 @@ impl GeminiBatchASR {
     pub async fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
         self.buffer.lock().clear();
-        // Claim cleanup once: the worker's error path can race with this call.
         let interaction = self.active_interaction.lock().take();
         if let Some(interaction) = interaction {
             let _ = self.cancel_interaction(&interaction).await;
@@ -644,8 +632,6 @@ fn collect_text(value: &Value, pieces: &mut Vec<String>) {
     match value {
         Value::Array(items) => items.iter().for_each(|item| collect_text(item, pieces)),
         Value::Object(object) => {
-            // Only model text belongs in the transcript, never echoed input,
-            // thought summaries, or tool output from an interaction step.
             if object
                 .get("type")
                 .and_then(Value::as_str)

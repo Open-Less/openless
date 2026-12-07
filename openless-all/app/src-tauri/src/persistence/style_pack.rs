@@ -12,8 +12,6 @@ pub use openless_core::style_pack_store::{
     enabled_modes_from_style_packs, sync_style_pack_preferences,
 };
 
-/// Preserves the existing Tauri-facing API while delegating style-pack
-/// lifecycle, migration, validation, and persistence to `openless-core`.
 pub struct StylePackStore {
     inner: Arc<openless_core::StylePackStore>,
 }
@@ -41,7 +39,6 @@ impl StylePackStore {
         })
     }
 
-    /// Memory-only fallback used when the platform data directory is unavailable.
     pub(crate) fn new_fallback() -> Self {
         Self {
             inner: Arc::new(openless_core::StylePackStore::in_memory()),

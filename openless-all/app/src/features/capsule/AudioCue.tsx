@@ -19,7 +19,6 @@ export function AudioCueListener() {
     let preferenceRevision = 0;
 
     void (async () => {
-      // Opening another WebView must never play a cue for an existing session.
       if ((await events.label()) !== 'capsule' || disposed) return;
       owned = true;
       prevStateRef.current = 'idle';

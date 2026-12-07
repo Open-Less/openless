@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Provision/verify pinned Android API 35 x86_64 emulator and run connected instrumentation tests.
 set -euo pipefail
 
 MODE="${1:-run}"
@@ -74,7 +73,6 @@ if [ "$MODE" = "install" ]; then
   exit 0
 fi
 
-# MODE == run
 export ANDROID_AVD_HOME="${RUNNER_TEMP:-/tmp}/openless-ci-avds"
 mkdir -p "$ANDROID_AVD_HOME"
 avd="${RUNNER_TEMP:-/tmp}/openless-ci.avd"

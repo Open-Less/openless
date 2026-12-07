@@ -66,7 +66,6 @@ impl SiwcError {
         self
     }
 
-    /// Keep this conversion explicit so unrelated host Result inference remains unchanged.
     pub fn into_backend(self) -> BackendError {
         let code = if self.code == "cancelled" {
             BackendErrorCode::Cancelled
@@ -927,7 +926,6 @@ impl SiwcService {
             if tokens.refresh.is_empty() {
                 return Err(error("reauthorization_required"));
             }
-            // A cancelled inference must not abandon a rotating-token transaction.
             let service = self.clone();
             let id = id.to_owned();
             tokio::spawn(async move { service.perform_refresh(id, epoch).await })
@@ -937,7 +935,6 @@ impl SiwcService {
         }
     }
     async fn perform_refresh(&self, id: String, epoch: u64) -> Result<(), SiwcError> {
-        // Discovery cannot rotate tokens; complete it before claiming the refresh transaction.
         let discovery = self.discovery().await?;
         let operation = uuid::Uuid::new_v4().to_string();
         let key = id.clone();
@@ -998,7 +995,6 @@ impl SiwcService {
                         } else if failure.http_status.is_some() {
                             r.refreshing = None;
                         }
-                        // Ambiguous network failure can mean the token already rotated; never replay it.
                         r.failure = Some(failure.clone());
                     }
                     Ok(())
@@ -1151,7 +1147,6 @@ impl SiwcService {
         } else {
             registration.revocation_confirmed.unwrap_or(false)
         };
-        // A racing rotation can supersede the revoked token; an HTTP 200 is then insufficient proof.
         let remote_revoked = remote_revoked && registration.refreshing.is_none();
         let id = registration.id.clone();
         let signed_out_epoch = registration.epoch + 1;

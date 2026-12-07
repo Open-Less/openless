@@ -42,6 +42,27 @@ export function getHotkeyCapability(): Promise<HotkeyCapability> {
   });
 }
 
+/** Linux 输入法后端（fcitx5 插件）状态：插件是否安装、守护进程是否运行。 */
+export interface ImeBackendStatus {
+  backend: 'fcitx5';
+  pluginInstalled: boolean;
+  daemonRunning: boolean;
+  ready: boolean;
+}
+
+export function getImeBackendStatus(): Promise<ImeBackendStatus> {
+  return platformCapabilities().then((caps) =>
+    caps.linuxHost
+      ? invokeOrMock<ImeBackendStatus>('get_ime_backend_status', undefined, () => ({
+          backend: 'fcitx5',
+          pluginInstalled: true,
+          daemonRunning: true,
+          ready: true,
+        }))
+      : { backend: 'fcitx5', pluginInstalled: false, daemonRunning: false, ready: false },
+  );
+}
+
 export function getWindowsImeStatus(): Promise<WindowsImeStatus> {
   return platformCapabilities().then((caps) => {
     if (caps.platform !== 'desktop') {
@@ -76,7 +97,6 @@ export function setDictationHotkey(binding: ShortcutBinding | null): Promise<voi
   });
 }
 
-// binding = null disables the hotkey. Once the Tauri side persists, the settings page re-reads prefs immediately.
 export function setSelectionPolishHotkey(binding: ShortcutBinding | null): Promise<void> {
   return invokeOrMock('set_selection_polish_hotkey', { binding }, () => {
     mockSetSettings({ ...mockSettings, selectionPolishHotkey: binding });
@@ -102,7 +122,6 @@ export function setSkipAutoStyleHotkey(binding: ShortcutBinding | null): Promise
   });
 }
 
-// binding = null disables (clears the global key).
 export function setSwitchStyleHotkey(binding: ShortcutBinding | null): Promise<void> {
   return invokeOrMock('set_switch_style_hotkey', { binding }, () => undefined);
 }
@@ -118,7 +137,6 @@ export function setQuickNoteHotkey(binding: ShortcutBinding | null): Promise<voi
   });
 }
 
-// Style pack direct hotkeys: whole-table replacement (any frontend add/remove/change sends the full list, issue #759).
 export function setStylePackHotkeys(hotkeys: StylePackHotkey[]): Promise<void> {
   return invokeOrMock('set_style_pack_hotkeys', { hotkeys }, () => {
     mockSetSettings({ ...mockSettings, stylePackHotkeys: hotkeys });
@@ -126,6 +144,6 @@ export function setStylePackHotkeys(hotkeys: StylePackHotkey[]): Promise<void> {
   });
 }
 
-export function setShortcutRecordingActive(active: boolean): Promise<void> {
-  return invokeOrMock('set_shortcut_recording_active', { active }, () => undefined);
+export function setShortcutRecordingActive(active: boolean, owner?: string): Promise<void> {
+  return invokeOrMock('set_shortcut_recording_active', owner ? { active, owner } : { active }, () => undefined);
 }

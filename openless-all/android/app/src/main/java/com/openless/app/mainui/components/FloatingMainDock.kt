@@ -14,12 +14,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 
-/**
- * Native compound control following the two iOS ProductDock platters (62dp + 10dp gap).
- * Buttons own touch/keyboard/TalkBack; Canvas drawables are decorative original geometry.
- * No timer, network, storage or business state; bind() never dispatches a user action.
- * Place as an overlay and reserve MainUiSpace.DOCK_CLEARANCE in scroll tails, not a blank slab.
- */
+/** Floating two-platter bottom navigation dock for the main screen. */
 class FloatingMainDock(
     context: Context,
     labels: DockLabels,
@@ -62,7 +57,6 @@ class FloatingMainDock(
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
-    /** Parent can rebind localization and handlers without recreating the control. */
     fun bindLabels(labels: DockLabels) {
         if (copy == labels) return
         copy = labels
@@ -85,7 +79,6 @@ class FloatingMainDock(
         updateSelection()
     }
 
-    /** Hidden means no pointer, keyboard or accessibility targets, not merely transparent. */
     fun setDockVisible(visible: Boolean) {
         visibility = if (visible) VISIBLE else GONE
         importantForAccessibility = if (visible) IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -96,12 +89,10 @@ class FloatingMainDock(
     override fun setEnabled(enabled: Boolean) {
         super.setEnabled(enabled)
         dockEnabled = enabled
-        // setEnabled can run from View construction before Kotlin fields initialize.
         if (childCount > 0) updateSelection()
     }
 
     private fun rebuild() {
-        // Retained/outgoing child references must not remain actionable after a group switch.
         buttons.forEach {
             it.button.isEnabled = false
             it.button.isFocusable = false
@@ -174,7 +165,6 @@ class FloatingMainDock(
     }
 }
 
-/** Original 24-unit line drawings. No SF Symbols, external font or copied asset. */
 private class DockIcon(private val destination: MainDestination?, private val section: StyleSection?,
                        color: Int) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

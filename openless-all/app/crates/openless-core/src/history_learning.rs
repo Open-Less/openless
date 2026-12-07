@@ -114,7 +114,6 @@ impl OpenLessBackend {
                 return Err(failure("learningPayloadConflict"));
             }
             if let Some(result) = &feedback.result { return Ok(result.clone()); }
-            // Freeze before any fallible sink: retries cannot change their payload.
             feedback.request = Some(request.clone());
             let edit = crate::host_document::minimal_edit(&feedback.source.original_text, &request.0);
             let mut result = LearningResult { candidates: Vec::new(), expression_recorded: false };

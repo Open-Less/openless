@@ -89,7 +89,6 @@ for (const application of [
   assert.equal((merged.content.match(/<application\b/g) ?? []).length, 1);
   assert.equal((merged.content.match(/<\/application>/g) ?? []).length, 1);
   assert.equal(mergeKeyboardSettingsDebugActivity(merged.content).changed, false);
-  // Registering a UI test must not enable the Rust-backed Application or services.
   assert.doesNotMatch(merged.content, /OpenLessApplication|OpenLessRuntimeService/);
 }
 assert.equal(
@@ -113,7 +112,6 @@ try {
   cpSync(new URL('../../android', import.meta.url), join(fixture, '../android'), {
     recursive: true,
   });
-  // The normal build generates this source before copying the scaffolding.
   writeFileSync(
     join(fixture, '../android/kotlin/OpenLessBuildInfo.kt'),
     'package com.openless.app\n',

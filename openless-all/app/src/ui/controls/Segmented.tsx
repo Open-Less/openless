@@ -10,7 +10,6 @@ export interface SegmentedOption<T extends string> {
   description?: string;
 }
 
-/** The selected chip moves under the stable button labels. */
 export function Segmented<T extends string>({
   options,
   value,
@@ -35,7 +34,6 @@ export function Segmented<T extends string>({
   persistKey?: string;
   optionClassName?: string;
   className?: string;
-  /** Extra hook for callers whose tests address the sliding chip directly. */
   indicatorClassName?: string;
 }) {
   const reduced = useReducedMotion();

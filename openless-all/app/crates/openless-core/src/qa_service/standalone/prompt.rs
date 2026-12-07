@@ -145,7 +145,6 @@ impl Material {
         if used > available {
             return Err(context_limit());
         }
-        // Bound live context locally. Composition never makes a compaction/review model call.
         for message in history.into_iter().rev() {
             let message = AskModelMessage {
                 role: match message.role {

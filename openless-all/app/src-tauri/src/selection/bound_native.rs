@@ -1,5 +1,4 @@
-//! A native transaction operates only on the immutable objects in its binding.
-//! Foreground checks can reject the operation, but can never supply its object.
+//! Native selection transaction operating strictly on bound immutable objects.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TextRange {
@@ -18,7 +17,6 @@ pub(crate) enum Failure {
     Unavailable,
     TargetChanged,
     SelectionChanged,
-    /// Submission has happened. Neither retries nor "nothing was written" are safe.
     WriteUnconfirmed,
 }
 
@@ -70,8 +68,6 @@ pub(crate) fn replace<N: Native>(
     verify(native, binding, original)?;
     native.writable(&binding.control)?;
     verify(native, binding, original)?;
-    // From this point every failure has an unknown write outcome. Readback
-    // always addresses the frozen control, even if focus changed in submit().
     native
         .submit(&binding.control, replacement)
         .map_err(|_| Failure::WriteUnconfirmed)?;
@@ -84,8 +80,6 @@ fn replacement_range(original: TextRange, replacement: &str) -> Option<(TextRang
     Some((TextRange { start: original.start, length }, caret))
 }
 
-/// A second receipt can resolve an AX setter whose first readback was delayed.
-/// It never submits or reads from the newly focused object.
 pub(crate) fn confirm_replacement<N: Native>(
     native: &N,
     binding: &Binding<N::Control, N::Window>,
@@ -115,8 +109,6 @@ pub(crate) fn confirm_replacement<N: Native>(
         .map_err(|_| Failure::WriteUnconfirmed)
 }
 
-/// The decoder must not interpret an arbitrary CF object as an AXValue, nor an
-/// AXValue of another kind as a CFRange. Native callers release ownership after this call.
 pub(crate) fn checked_range<T>(
     is_ax_value: impl FnOnce() -> bool,
     is_cf_range: impl FnOnce() -> bool,

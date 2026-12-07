@@ -7,7 +7,6 @@ pub struct ShiftTranslationContext {
     pub session_id: openless_core::SessionId,
     pub preferences_revision: u64,
     pub tap_count: u8,
-    /// The native recording controller may stay held while Shift is tapped.
     pub held_recording_key: Option<u16>,
 }
 
@@ -144,8 +143,6 @@ impl ShiftTranslationGesture {
         *self = Self::default();
     }
 
-    /// Every keyboard/button edge is observed, including events consumed by another shortcut.
-    /// `other_modifiers` also rejects modifiers held before this listener was installed.
     pub fn observe(
         &mut self,
         context: Option<ShiftTranslationContext>,

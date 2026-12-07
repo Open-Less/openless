@@ -30,9 +30,7 @@ import { loadMainShell } from './destinations';
 
 async function selectNativeDestination(os: OS, caps: PlatformCapabilities, signal: AbortSignal) {
   const next = await selectBaseDestination(os, caps, signal);
-  // Users who finished setup in an earlier build still get the tutorial once.
   if (next !== 'ready' || caps.platform === 'android') return next;
-  // An unreadable record must not replay the tutorial on every launch.
   const persisted = await withStartupDeadline(getDesktopOnboardingState(), signal).catch(
     () => null,
   );
@@ -46,7 +44,6 @@ async function selectBaseDestination(os: OS, caps: PlatformCapabilities, signal:
   if (caps.platform === 'android') {
     if (localStorage.getItem(ANDROID_COMPLETION_KEY) !== '1') return 'onboarding';
     const permission = await withStartupDeadline(checkMicrophonePermission(), signal);
-    // notDetermined still has an in-app grant path while JNI is becoming available.
     return permission === 'denied' || permission === 'restricted' ? 'onboarding' : 'ready';
   }
 
@@ -104,7 +101,6 @@ function useNativeVisibility(os: OS, caps: PlatformCapabilities | null) {
     let active = true;
     const frame = requestAnimationFrame(() => {
       void (async () => {
-        // A failed read must not force-show the application during silent start.
         const [prefs, onboarding] = await Promise.all([
           getSettings().catch((error: unknown) => {
             console.warn('[startup] failed to check silent start; keeping the window hidden', error);
@@ -134,7 +130,6 @@ export function useMainStartup(os: OS, previewOnboarding: boolean, reducedMotion
   const [caps, setCaps] = useState<PlatformCapabilities | null>(null);
   const [error, setError] = useState<string>();
   const [onboardingHandoff, setOnboardingHandoff] = useState(false);
-  // Tutorial-only playback for users who completed setup in an earlier build.
   const [tutorialOnly, setTutorialOnly] = useState(
     () => !tauri && previewOnboarding && new URLSearchParams(location.search).get('onboarding') === 'tutorial',
   );

@@ -1,11 +1,6 @@
 import { TextField } from '../../ui/controls/TextField';
 import { EmptyState } from '../../ui/feedback/EmptyState';
 import { toUserFacingError } from '../../lib/userFacingError';
-// Remote input: on the LAN, a phone/tablet browser opens a recording page and streams voice
-// back to the PC in real time, reusing the existing "record -> ASR -> polish -> insert at
-// cursor" pipeline. This is already a second-level page, so the controls stay expanded:
-// start/stop switch, listening port, access URLs (one-click copy, with pairing
-// code), pairing code (resettable), default recording mode, and certificate/security notes.
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -31,15 +26,12 @@ export function RemoteInputSection() {
   const { copied, copy } = useCopyFeedback(copyTextToClipboard, () =>
     notify({ message: t('common.operationFailed'), state: 'failed' }),
   );
-  // Port edit draft: parsed and committed on blur/Enter only, so per-keystroke persistence does
-  // not restart the backend service repeatedly on intermediate port values.
   const [portDraft, setPortDraft] = useState<string | null>(null);
 
   if (!prefs) return <PageSkeleton rows={3} />;
   const enabled = prefs.remoteInputEnabled;
   const mode = prefs.remoteInputDefaultMode ?? 'toggle';
   const viewState = getRemoteInputViewState(enabled, status, startError);
-  // Only a full fingerprint returned by the local listener qualifies for phone verification.
   const fingerprint = status?.caFingerprintSha256;
   const canVerifyCertificate =
     typeof fingerprint === 'string' && /^[a-f0-9]{64}$/i.test(fingerprint);
@@ -47,8 +39,6 @@ export function RemoteInputSection() {
     ? fingerprint.toUpperCase().match(/.{2}/g)!.join(' ')
     : '';
 
-  // Commit the port draft: invalid (non-finite / wildly out of range) discards and restores the
-  // display; valid rounds and clamps into [1024, 65535].
   const commitPort = () => {
     if (portDraft == null) return;
     const n = Math.round(Number(portDraft));
@@ -223,10 +213,6 @@ export function RemoteInputSection() {
                 size="sm"
                 onClick={async () => {
                   try {
-                    // Update local state directly from the command's returned new PIN; the
-                    // backend restarts the service asynchronously, and querying status then may
-                    // return running:false causing a flicker — refresh is left to the
-                    // remote-input:running event.
                     const pin = await regenerateRemotePin();
                     acceptStatus((s) => (s ? { ...s, pin } : s));
                   } catch (e) {

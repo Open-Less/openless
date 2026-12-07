@@ -1,8 +1,4 @@
-//! Live Gemini transcription smoke test with in-memory credentials for either pipeline.
-//!
-//! Run from openless-all/app:
-//! cargo run -p openless-core --example gemini_transcribe_smoke -- [--live] [--smart] speech.pcm [base-url]
-//! Input must be raw signed 16-bit little-endian, 16 kHz, mono PCM.
+//! Live Gemini transcription smoke test with in-memory credentials.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -23,7 +19,6 @@ use openless_core::{
     ProviderService, ProviderSlot, SessionId, SharedOmniDictationEngine, TokioTaskSpawner,
 };
 
-/// Exercise both the settings silence probe and the production transcription client.
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1).peekable();
@@ -138,7 +133,6 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// Exercise settings Verify and the production Multimodal engine without a microphone.
 async fn smoke_multimodal(
     pcm: Vec<u8>,
     key: String,

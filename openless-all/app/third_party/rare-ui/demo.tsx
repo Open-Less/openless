@@ -38,9 +38,7 @@ const ANSWERS: Record<string, string[]> = {
   ],
 };
 
-// the message lands as the words rise out of the box
 const LAND_MS = 420;
-// on the first send the box glides to the bottom before the message lands
 const FIRST_LAND_MS = 560;
 const WORD_MS = 45;
 
@@ -54,7 +52,6 @@ type Message = {
   phase: Phase;
 };
 
-// eased stops, so the top fades out gradually instead of cutting off at a hard line
 const FADE =
   "linear-gradient(to bottom, transparent 0, rgba(0,0,0,0.04) 20px, rgba(0,0,0,0.15) 48px, rgba(0,0,0,0.35) 80px, rgba(0,0,0,0.6) 112px, rgba(0,0,0,0.85) 144px, black 176px, black calc(100% - 28px), transparent 100%)";
 

@@ -1,4 +1,5 @@
-import { invokeOrMock, isTauriNow } from './shared';
+import { invokeOrMock } from './shared';
+import { isNativeDesktopHost } from '../../runtime/environment';
 import { getCloudSyncPreview } from '../../preview/cloud-sync';
 
 export const CLOUD_SYNC_E2EE_CONSENT_VERSION = 'encrypted-full-snapshot-v2';
@@ -55,7 +56,7 @@ export interface RestorePreview {
   localGeneration: string;
   counts: Record<string, number>;
   deviceSettingsToReview: string[];
-  conflicts: Array<{ id: string; kind: string; reason: string }>;
+  conflicts: Array<{ id: string; kind: string; reason: string; localLabel?: string; cloudLabel?: string }>;
   localUpdatedAt?: string | null;
   remoteUpdatedAt?: string | null;
   localDeviceOs?: string | null;
@@ -81,7 +82,6 @@ export interface EncryptedSyncRestoreEvent extends EncryptedSyncEventScope {
   uiPreferences: Record<string, string>;
 }
 
-// Only explicitly selected preview scenarios simulate cloud sync.
 function unavailable(): never {
   throw Object.assign(new Error('cloud_sync_e2ee_unavailable'), {
     code: 'unsupported',
@@ -192,7 +192,7 @@ export const cloudSyncE2eeGetUiPreferences = (): Promise<{
 } | null> => invokeOrMock('cloud_sync_e2ee_get_ui_preferences', undefined, unavailable);
 
 export async function mirrorEncryptedSyncUiPreferences(): Promise<void> {
-  if (!isTauriNow()) {
+  if (!isNativeDesktopHost()) {
     if (previewCloudSync()) return;
     unavailable();
   }
@@ -210,7 +210,6 @@ export function encryptedSyncScope(status: EncryptedSyncStatus): string {
   return JSON.stringify([status.serviceOrigin, status.account?.githubId ?? null, status.vaultId]);
 }
 
-/** State events establish task transitions; conflict/restore events must match it. */
 export function matchesEncryptedSyncEvent(
   status: EncryptedSyncStatus,
   event: EncryptedSyncEventScope,
@@ -230,8 +229,6 @@ export function matchesEncryptedSyncEvent(
   );
 }
 
-// Only these value-free codes may influence UI text. Raw server messages,
-// unknown detail fields and credential-bearing strings are never displayed.
 const errorKeys = {
   sign_in_required: 'signIn',
   unlock_required: 'unlock',
@@ -290,7 +287,6 @@ export function encryptedSyncErrorKey(error: unknown): EncryptedSyncErrorKey {
   return 'unknown';
 }
 
-/** Advisory form check only; Core owns normalization and the complete policy. */
 export function syncPasswordMeetsBasicRequirements(password: string): boolean {
   const normalized = password.normalize('NFC');
   const length = Array.from(normalized).length;

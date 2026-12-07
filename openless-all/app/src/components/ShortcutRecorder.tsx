@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { isLinuxHost } from '../runtime/environment';
 import { usePopupViewport } from '../ui/layout/AppViewport';
 
 import { Icon } from './Icon';
@@ -22,6 +23,8 @@ import type { ShortcutBinding } from '../lib/types';
 import { Button } from '../ui/controls/Button';
 import { Tooltip } from '../ui/overlays/Tooltip';
 
+let captureQueue: Promise<void> = Promise.resolve();
+
 export function ShortcutRecorder({
   value,
   onSave,
@@ -37,17 +40,12 @@ export function ShortcutRecorder({
   value: ShortcutBinding | null;
   onSave: (binding: ShortcutBinding) => Promise<void>;
   disabled?: boolean;
-  /** When provided, the menu's Disable is clickable (shortcuts that may be disabled, e.g. QA / style switch). */
   onDisable?: () => void | Promise<void>;
   disableLabel?: string;
-  /** When provided, renders Reset in the menu — restores the shortcut's default binding. */
   onReset?: () => void | Promise<void>;
   resetLabel?: string;
-  /** Combos only (modifier+key / function key); reject lone modifiers since global hotkeys can't register them. */
   comboOnly?: boolean;
-  /** Dictation start/stop only: record side-specific modifiers like cmd-left / ctrl-right. */
   sideSpecificModifiers?: boolean;
-  /** Windows dictation only; other shortcut consumers cannot install mouse hooks. */
   allowMouseButtons?: boolean;
 }) {
   const { boundary, container } = usePopupViewport();
@@ -64,6 +62,10 @@ export function ShortcutRecorder({
   const pendingTimer = useRef<number | null>(null);
   const pressedCodes = useRef<Set<string>>(new Set());
   const saving = useRef(false);
+  const [nativeReady, setNativeReady] = useState(false);
+  const linux = isLinuxHost();
+  const linuxDraft = useRef<ShortcutBinding | null>(null);
+  const linuxKeys = useRef(new Set<string>());
   const recordingRef = useRef<HTMLDivElement>(null);
 
   const clearPressedCodes = () => {
@@ -81,6 +83,8 @@ export function ShortcutRecorder({
   const resetRecordingState = () => {
     clearPendingModifier();
     clearPressedCodes();
+    linuxDraft.current = null;
+    linuxKeys.current.clear();
   };
 
   useEffect(
@@ -112,34 +116,47 @@ export function ShortcutRecorder({
     }
   };
 
-  // The browser doesn't deliver Fn keydown: subscribe to the Rust CGEventTap-forwarded
-  // event before activating backend recording, so a Fn pressed right as recording
-  // starts can't arrive before the listener is registered. Read finish via ref so the
-  // effect doesn't re-register on finish identity changes.
   const finishRef = useRef(finish);
   finishRef.current = finish;
   useEffect(() => {
     if (!recording) return;
     let unlisten: (() => void) | undefined;
     let cancelled = false;
+    const owner = linux ? crypto.randomUUID() : undefined;
+    let aliveTimer: number | undefined;
+    // Serialize begin/renew/end even across StrictMode cleanup. A late close is
+    // scoped to its own owner and cannot release another component's capture.
+    const setCapture = (active: boolean) => {
+      const op = captureQueue.then(() => setShortcutRecordingActive(active, owner));
+      captureQueue = op.catch(() => {});
+      return op;
+    };
+    const abortCapture = (reason: unknown) => {
+      if (cancelled) return;
+      setError(formatShortcutSaveError(reason, 'Could not capture shortcut'));
+      setRecording(false);
+      resetRecordingState();
+    };
     void (async () => {
-      try {
-        const { listen } = await import('@tauri-apps/api/event');
-        const handle = await listen('fn-shortcut-pressed', () => {
-          if (cancelled) return;
-          void finishRef.current({ primary: 'Fn', modifiers: [] });
-        });
-        if (cancelled) handle();
-        else unlisten = handle;
-      } catch (error) {
-        console.warn('[shortcut] fn-shortcut-pressed listener failed', error);
+      if (!linux) {
+        try {
+          const { listen } = await import('@tauri-apps/api/event');
+          const handle = await listen('fn-shortcut-pressed', () => {
+            if (!cancelled) void finishRef.current({ primary: 'Fn', modifiers: [] });
+          });
+          if (cancelled) handle(); else unlisten = handle;
+        } catch (error) { console.warn('[shortcut] fn-shortcut-pressed listener failed', error); }
       }
       if (cancelled) return;
       try {
-        await setShortcutRecordingActive(true);
-        if (cancelled) await setShortcutRecordingActive(false);
+        await setCapture(true);
+        if (!cancelled && linux) {
+          setNativeReady(true);
+          aliveTimer = window.setInterval(() => { void setCapture(true).catch(abortCapture); }, 10_000);
+        }
       } catch (error) {
-        console.warn('[shortcut] recording state sync failed', error);
+        if (linux) abortCapture(error);
+        else console.warn('[shortcut] recording state sync failed', error);
       }
     })();
     const onMouseDown = (e: MouseEvent) => {
@@ -151,20 +168,24 @@ export function ShortcutRecorder({
       clearPendingModifier();
       void finishRef.current(binding);
     };
+    const onBlur = () => { if (linux) { resetRecordingState(); setRecording(false); } };
+    window.addEventListener('blur', onBlur);
     window.addEventListener('mousedown', onMouseDown, true);
     return () => {
       cancelled = true;
       unlisten?.();
+      window.removeEventListener('blur', onBlur);
       window.removeEventListener('mousedown', onMouseDown, true);
-      void setShortcutRecordingActive(false);
+      window.clearInterval(aliveTimer);
+      void setCapture(false).catch((error) => console.warn('[shortcut] capture release failed', error));
     };
-  }, [recording, allowMouseButtons]);
+  }, [recording, allowMouseButtons, linux]);
 
-  /** The displayed key is the single recording entry point. */
   const startRecording = () => {
     if (disabled || recording) return;
     setError(null);
     resetRecordingState();
+    setNativeReady(false);
     setRecording(true);
   };
 
@@ -176,6 +197,23 @@ export function ShortcutRecorder({
       setRecording(false);
       setError(null);
       resetRecordingState();
+      return;
+    }
+    if (linux) {
+      if (!nativeReady || e.repeat || !e.code) return;
+      linuxKeys.current.add(e.code);
+      if (isModifierKey(e.key)) {
+        pressedCodes.current.add(e.code);
+        if (!comboOnly && !linuxDraft.current) {
+          const primary = modifierPrimaryFromCode(e.code, e.key);
+          if (primary) linuxDraft.current = { primary, modifiers: [] };
+        }
+        const chord = chordModifiersFromPressedCodes(pressedCodes.current);
+        if (sideSpecificModifiers && chord.length >= 2) linuxDraft.current = { primary: MODIFIER_CHORD_PRIMARY, modifiers: chord };
+      } else {
+        const primary = primaryFromKeyboardEvent(e);
+        if (primary) linuxDraft.current = { primary, modifiers: modifiersFromPressedCodes(pressedCodes.current, sideSpecificModifiers) };
+      }
       return;
     }
     if (isModifierKey(e.key)) {
@@ -220,7 +258,19 @@ export function ShortcutRecorder({
   };
 
   const onKeyUp = (e: globalThis.KeyboardEvent) => {
-    if (!recording || disabled || !isModifierKey(e.key)) return;
+    if (!recording || disabled) return;
+    if (linux) {
+      if (!linuxKeys.current.delete(e.code)) return;
+      e.preventDefault(); e.stopPropagation();
+      pressedCodes.current.delete(e.code);
+      if (linuxKeys.current.size === 0 && linuxDraft.current) {
+        const binding = linuxDraft.current;
+        linuxDraft.current = null;
+        void finish(binding);
+      }
+      return;
+    }
+    if (!isModifierKey(e.key)) return;
     e.preventDefault();
     e.stopPropagation();
     pressedCodes.current.delete(e.code);
@@ -243,8 +293,6 @@ export function ShortcutRecorder({
   keyHandlers.current = { down: onKeyDown, up: onKeyUp };
   useLayoutEffect(() => {
     if (!recording || disabled) return;
-    // Shortcut capture cannot depend on focus arriving after a portaled popup
-    // opens (or reopens during its exit). Own keys before any surrounding UI.
     const down = (event: globalThis.KeyboardEvent) => keyHandlers.current.down(event);
     const up = (event: globalThis.KeyboardEvent) => keyHandlers.current.up(event);
     window.addEventListener('keydown', down, true);
@@ -365,7 +413,7 @@ export function ShortcutRecorder({
               aria-label={t('settings.recording.comboRecordBtn')}
             >
               <div tabIndex={-1} ref={recordingRef} className="ol-shortcut-recording">
-                {t('settings.recording.comboRecordHint')}
+                {linux && !nativeReady ? '…' : t('settings.recording.comboRecordHint')}
                 <small>
                   Esc · {t('common.cancel')}
                   {allowMouseButtons && <> · {t('settings.recording.mouseSideHint')}</>}

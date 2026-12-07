@@ -1,13 +1,4 @@
-//! Custom combo-key listener for the recording hotkey.
-//!
-//! Parallel to `hotkey.rs` (modifier-only dictation hotkey) — when the user picks a custom
-//! combo key (e.g. `Cmd+Shift+D`), it registers via the `global-hotkey` crate.
-//!
-//! Key difference from `qa_hotkey.rs`: it emits BOTH Pressed and Released edge events
-//! to support Hold (push-to-talk) mode. The `global-hotkey` crate's `HotKeyState::Released`
-//! works for detecting release on both macOS (Carbon) and Windows.
-//!
-//! Shares the process-level manager / event receiver with the QA hotkey via `global_hotkey_runtime`.
+//! Global combo-key listener emitting Pressed and Released edges via `global-hotkey`.
 
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
@@ -22,9 +13,7 @@ use crate::types::ShortcutBinding;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComboHotkeyEvent {
-    /// The user pressed the configured combo key.
     Pressed { at: Instant },
-    /// The user released the configured combo key (ends recording in Hold mode).
     Released { at: Instant },
 }
 
@@ -40,10 +29,7 @@ pub enum ComboHotkeyError {
     ManagerInitFailed(String),
 }
 
-/// Global hotkey listener for the custom combo key. Unregisters on `Drop`.
-///
-/// Uses the `global-hotkey` crate internally; the event forwarding thread holds a shared `Sender`.
-/// Unlike `QaHotkeyMonitor`, it forwards BOTH Pressed and Released events.
+/// Global hotkey listener for custom combo keys; emits both Pressed and Released edges.
 pub struct ComboHotkeyMonitor {
     inner: Arc<Inner>,
 }
@@ -55,16 +41,11 @@ struct Inner {
     tx: Sender<ComboHotkeyEvent>,
 }
 
-// global-hotkey 0.6's GlobalHotKeyManager internally holds HHOOK / window handles and other
-// `*mut c_void` on Windows; the crate doesn't mark Send/Sync. Same reasoning as qa_hotkey.rs.
 unsafe impl Send for Inner {}
 unsafe impl Sync for Inner {}
 
 impl ComboHotkeyMonitor {
-    /// Start listening and register one combo key. `tx` receives an event on every press/release edge.
-    ///
-    /// Note: the `global-hotkey` crate requires the manager to be constructed on the main thread
-    /// on macOS. Callers must trigger this from the main thread.
+    /// Registers a combo key and forwards press/release events to `tx` (must run on main thread on macOS).
     pub fn start(
         binding: ShortcutBinding,
         tx: Sender<ComboHotkeyEvent>,
@@ -89,8 +70,6 @@ impl ComboHotkeyMonitor {
             .register(hotkey)
             .map_err(|e| ComboHotkeyError::RegisterFailed(e.to_string()))?;
 
-        // The runtime already dispatches by hotkey id; the id check stays as a defense line in case a
-        // future change wires this back to the process-level event stream and bleeds into other hotkeys.
         let hotkey_id = registered.hotkey().id();
         let tx_for_thread = tx.clone();
         std::thread::Builder::new()
@@ -108,7 +87,6 @@ impl ComboHotkeyMonitor {
         })
     }
 
-    /// Replace the currently registered combo key (user changed it in settings).
     pub fn update_binding(&self, binding: ShortcutBinding) -> Result<(), ComboHotkeyError> {
         #[cfg(target_os = "macos")]
         if is_native_dictation(&binding) {
@@ -188,7 +166,6 @@ fn forward_loop(hotkey_id: u32, rx: Receiver<GlobalHotKeyEvent>, tx: Sender<Comb
     log::info!("[combo-hotkey] 转发线程退出");
 }
 
-/// Test whether a combo key can be registered (validates format only, no actual registration).
 pub fn validate_binding(binding: &ShortcutBinding) -> Result<(), ComboHotkeyError> {
     #[cfg(target_os = "macos")]
     if is_native_dictation(binding) {

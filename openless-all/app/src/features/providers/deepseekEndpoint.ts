@@ -1,4 +1,3 @@
-/** Only official-origin credentials may be reused for the DeepSeek suite. */
 export function isOfficialDeepSeekEndpoint(endpoint: string): boolean {
   try {
     const url = new URL(endpoint || 'https://api.deepseek.com/v1');

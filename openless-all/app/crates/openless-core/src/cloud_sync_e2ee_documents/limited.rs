@@ -1,5 +1,4 @@
-//! Opt-in domain format, not a second remote protocol. V1's singleton vault
-//! cannot safely transport this alongside the desktop full snapshot.
+//! Opt-in limited-scope sync document format.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -68,7 +67,6 @@ fn style_reference(value: &Value) -> DocumentResult<Option<StyleReference>> {
     Ok(reference)
 }
 
-/// Host permission, not a remote capability. Existing desktop behavior remains the default.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum AllowedSyncScope {
     #[default]
@@ -76,8 +74,7 @@ pub enum AllowedSyncScope {
     ConfirmedVocabularyModeStyleReferences,
 }
 
-/// Explicit Host confirmation decision, bound to the exact local capture. Empty means
-/// no confirmed local rows, NEVER all rows. The Host owns durable confirmation metadata.
+/// Explicit host confirmation selection bound to the exact local capture.
 #[derive(Clone)]
 pub struct ConfirmedVocabularySelection {
     scope: SyncScope,
@@ -157,7 +154,6 @@ struct Envelope {
     documents: DocumentSet,
 }
 
-/// Only validated limited data can be serialized; no full snapshot accessor is exposed.
 #[derive(Clone)]
 pub struct LimitedSyncDocuments {
     manifest: Manifest,
@@ -219,7 +215,6 @@ fn validate_limited(
         }
     }
     for mark in &set.tombstones {
-        // These native settings cannot be deleted; selecting an empty style is explicit.
         if mark.kind != DocumentKind::Dictionary {
             return Err(DocumentError::ExcludedField);
         }
@@ -237,8 +232,7 @@ fn validate_limited(
 }
 
 impl LimitedSyncDocuments {
-    /// Project only committed vocabulary rows, never unconfirmed candidate stores.
-    /// Notes and usage counters are receiver-local; prompts and style contents are absent.
+    /// Project committed vocabulary rows from a full export.
     pub(crate) fn project(
         full: &ExportedDocuments,
         scope: &SyncScope,
@@ -289,8 +283,6 @@ impl LimitedSyncDocuments {
                 doc.value = reference.clone();
             }
         }
-        // Only the separately protected limited baseline may establish confirmed deletions.
-        // Full-snapshot tombstones do not prove that an entry was ever confirmed.
         set.tombstones.clear();
         Ok(Self {
             manifest: Manifest::for_scope(scope)?,
@@ -312,8 +304,7 @@ impl LimitedSyncDocuments {
         Ok(bytes)
     }
 
-    /// Call only after authenticated decryption. Scope/revision come from authenticated metadata,
-    /// not fields supplied by the remote plaintext. Strict decoding rejects duplicate keys.
+    /// Parse limited sync documents after authenticated decryption.
     pub fn from_authenticated_json(
         bytes: &[u8],
         scope: &SyncScope,
@@ -373,8 +364,7 @@ impl LimitedSyncDocuments {
         })
     }
 
-    /// Keep a limited baseline separately from the desktop full baseline. Missing IDs require
-    /// explicit tombstones; timestamps never decide which device wins.
+    /// Record explicit tombstones for deleted IDs in the limited baseline.
     pub fn record_local_deletions(
         &self,
         baseline: &Self,
@@ -513,8 +503,6 @@ impl LimitedSyncDocuments {
         }
         set.tombstones
             .extend(self.documents.documents().tombstones.clone());
-        // Full validation requires the referenced style to be installed. Missing styles fail
-        // without changing settings; Host can download/verify via the existing marketplace.
         validate_sync_documents(set, revision)
     }
 }

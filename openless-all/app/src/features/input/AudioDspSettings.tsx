@@ -16,7 +16,6 @@ export function AudioDspSettings({
 }: {
   value?: AudioDspConfig;
   onChange: (value: AudioDspConfig) => void;
-  /** The third settings screen already titles this panel, so skip the outer disclosure. */
   page?: boolean;
 }) {
   const { t } = useTranslation();

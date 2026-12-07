@@ -6,6 +6,9 @@ export function extractCacheFamily(key) {
     // node-cache-macOS-arm64-npm-<sha> -> node-cache-macOS-arm64-npm
     return k.replace(/-[0-9a-f]{32,64}$/, '');
   }
+  if (k.startsWith('frontend-dist-')) {
+    return k.replace(/-[0-9a-f]{40}$/, '');
+  }
   if (k.startsWith('gradle-home-v1|')) {
     return k.replace(/-[0-9a-f]{40}$/, '');
   }
@@ -15,7 +18,7 @@ export function extractCacheFamily(key) {
   if (k.startsWith('v0-rust-') || k.startsWith('v1-rust-') || k.startsWith('v2-rust-')) {
     return k.replace(/-[0-9a-f]{8}-[0-9a-f]{8}$/, '');
   }
-  if (k.startsWith('ios-native-') || k.startsWith('harmony-rime-') || k.startsWith('mobile-rime-')) {
+  if (k.startsWith('ios-native-') || k.startsWith('harmony-rime-') || k.startsWith('mobile-rime-') || k.startsWith('rime-android-stage-')) {
     return k.replace(/-[0-9a-f]{16,64}$/, '');
   }
   return k;
@@ -42,14 +45,12 @@ export function planCachePruning(
     const key = entry.key || '';
     const size = Number(entry.size_in_bytes || 0);
 
-    // 1. Closed PR merge caches can never be restored again (only when open PR list was fetched).
     const prMatch = /^refs\/pull\/(\d+)\//.exec(ref);
     if (prMatch && openPrNumbers !== null && !openPrNumbers.has(Number(prMatch[1]))) {
       toDelete.push({ entry, reason: 'closed-pr' });
       continue;
     }
 
-    // 2. Zero-byte Gradle DSL marker spam or retired legacy MSRV caches.
     if (
       size === 0 ||
       key.includes('macos-msrv') ||
@@ -59,7 +60,6 @@ export function planCachePruning(
       continue;
     }
 
-    // 3. Keep at most N newest generations per (ref, family).
     const familyKey = `${ref}::${extractCacheFamily(key)}`;
     const seen = familyCounts.get(familyKey) ?? 0;
     if (seen >= keepPerFamily) {
@@ -70,15 +70,24 @@ export function planCachePruning(
     retained.push(entry);
   }
 
-  // 4. Enforce overall byte ceiling via LRU (preferring non-tag scopes first, then old tag caches).
+  // 4. Keep the newest generation of shared branch caches ahead of older or isolated entries.
   let retainedBytes = retained.reduce((sum, c) => sum + Number(c.size_in_bytes || 0), 0);
   if (retainedBytes > limitBytes) {
     const byAge = (a, b) =>
       new Date(a.last_accessed_at || a.created_at || 0).getTime() -
       new Date(b.last_accessed_at || b.created_at || 0).getTime();
-    const nonTag = retained.filter((c) => !String(c.ref || '').startsWith('refs/tags/')).sort(byAge);
-    const tagScoped = retained.filter((c) => String(c.ref || '').startsWith('refs/tags/')).sort(byAge);
-    const evictable = [...nonTag, ...tagScoped];
+    const sharedFamilies = new Set();
+    const sharedLatest = new Set();
+    for (const entry of retained) {
+      if (entry.ref !== 'refs/heads/main' && entry.ref !== 'refs/heads/beta') continue;
+      const family = `${entry.ref}::${extractCacheFamily(entry.key)}`;
+      if (sharedFamilies.has(family)) continue;
+      sharedFamilies.add(family);
+      sharedLatest.add(entry.id);
+    }
+    const evictable = [...retained].sort((a, b) =>
+      Number(sharedLatest.has(a.id)) - Number(sharedLatest.has(b.id)) || byAge(a, b),
+    );
     const evictedIds = new Set();
     for (const candidate of evictable) {
       if (retainedBytes <= limitBytes) break;

@@ -12,11 +12,6 @@ export interface HistoryViewTabOption {
 
 const SQUEEZE_EASE = [0.22, 1, 0.36, 1] as const;
 
-/**
- * Horizontal segmented tabs for the history detail content pane.
- * Uses the shared `.ol-segmented-indicator` selection track while smoothly
- * squeezing dynamic tabs in on the left (repolish) or right (retranscribe).
- */
 export function HistoryViewTabs({
   options,
   value,

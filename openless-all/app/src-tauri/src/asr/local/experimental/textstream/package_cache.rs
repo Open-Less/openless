@@ -10,7 +10,6 @@ use std::{
 #[derive(Debug, PartialEq, Eq)]
 struct Stamp {
     directory: PathBuf,
-    // dev, inode, size, modification and change time (nanoseconds included).
     files: Vec<FileStamp>,
 }
 
@@ -48,7 +47,6 @@ fn failure(error: impl std::fmt::Display) -> BackendError {
 #[derive(Default)]
 pub(super) struct VerificationCache(Mutex<Option<Stamp>>);
 impl VerificationCache {
-    /// Only call from the blocking preflight worker. Returns true for a cache hit.
     pub(super) fn verify(
         &self,
         model: ExperimentalAsrModel,

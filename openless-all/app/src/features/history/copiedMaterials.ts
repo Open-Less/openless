@@ -41,10 +41,7 @@ export function resolveImageIndex(
   return 1;
 }
 
-/**
- * Replaces raw local staging URLs embedded in `finalText` (e.g. `file:///.../copy1.png`)
- * with clean numbered image labels (e.g. `[图片一]`).
- */
+/** Replaces raw staging file URLs in finalText with numbered image labels. */
 export function formatHistoryTextWithReferences(
   text: string,
   references: readonly HistoryReference[] | undefined,

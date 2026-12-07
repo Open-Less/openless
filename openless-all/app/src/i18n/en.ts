@@ -1,10 +1,8 @@
 import { desktopGuideEn as desktopGuide } from './desktopGuide';
 import { siwcEn as siwc } from './siwc';
-// English resources — translated from zh-CN.ts. Keep keys in sync.
 
 import type { zhCN } from './zh-CN';
 
-// Type-level guarantee that en mirrors the zh-CN shape.
 import { uiRefinementEn as uiRefinement } from './uiRefinement';
 import { experimentalAsrEn as experimentalAsr } from './experimentalAsr';
 import { askEntrySettingsEn as askEntrySettings } from './askEntrySettings';
@@ -24,6 +22,8 @@ export const en: typeof zhCN = {
   experimentalAsr,
   askEntrySettings,
   uiRefinement,
+  voiceEditLinuxArm: 'Edit a selection',
+  voiceEditLinuxHint: 'Within 30 seconds, switch to the target app, select text, and press your selection polish shortcut.',
   voiceEdit: {
     title: 'Voice editing session',
     description:
@@ -327,6 +327,8 @@ export const en: typeof zhCN = {
     tagline: 'Speak naturally, write perfectly',
   },
   common: {
+    // 尚未在 Linux 上实现的功能：整块置灰并标注，避免假开关。
+    comingSoon: 'Coming soon',
     loading: 'Loading…',
     retry: 'Retry',
     settingsLoadFailed: 'Settings load failed',
@@ -689,6 +691,8 @@ export const en: typeof zhCN = {
     actions: {
       refresh: 'Try again',
       services: 'AI & models',
+      // Linux 宿主不提供本地模型，副标题不再提它。
+      servicesNoLocalModels: 'Pick speech and text services; manage channels and the network proxy.',
       general: 'General',
       shortcuts: 'Shortcuts',
       privacy: 'Permissions & data',
@@ -898,7 +902,7 @@ export const en: typeof zhCN = {
       packsLoadFailed: 'Failed to load style packs: {{err}}',
       failed: 'Re-polish failed: {{err}}',
       timeout:
-        'The current LLM provider did not respond within 30 seconds. Switch to a faster provider, or try again later — free model pools often queue.',
+        'The current LLM provider did not respond within 30 seconds. Switch to a faster provider, or try again later — free model pools often queue.',
       resultTitle: 'Result from {{name}}',
       retryResultTitle: 'Retry result',
       empty: '(the model returned an empty result)',
@@ -1023,13 +1027,15 @@ export const en: typeof zhCN = {
       },
       structured: {
         name: 'Structured',
-        desc: 'Organize coding discussions, troubleshooting and product feedback with precise terminology.',
-        sample: '1. Topic one\na. Point\nb. Point\n2. Topic two\na. Point\nb. Point',
+        desc: 'Combines full structurization with AI coding support — repairs errors and outputs clear headings and numbered hierarchy.',
+        sample:
+          '1. Core scope and module updates\n   (a) Split execution flow...\n   (b) Preserve exact parameters...',
       },
       formal: {
         name: 'Formal',
-        desc: 'Email and workplace tone — more complete, more professional.',
-        sample: 'Detects greetings/sign-offs in email contexts; avoids empty pleasantries.',
+        desc: 'Blends structured cleanup with courteous formal register, honorific address, and restrained workplace etiquette.',
+        sample:
+          'Applies polite honorific address and respectful phrasing for clear, dignified workplace communication.',
       },
     },
     pack: {
@@ -1048,7 +1054,7 @@ export const en: typeof zhCN = {
       uploadIcon: 'Upload an SVG icon for {{name}}',
       resetIcon: 'Restore default icon',
       iconSaved: 'Icon saved',
-      iconInvalid: 'Choose a valid SVG icon with no external resources (up to 256 KB).',
+      iconInvalid: 'Choose a valid SVG icon with no external resources (up to 256 KB).',
       iconSaveFailed: 'Could not save the icon. Please try again.',
 
       selectionListTitle: 'Selection polish styles',
@@ -1308,6 +1314,13 @@ export const en: typeof zhCN = {
       title: 'Selection Assistant',
       hint: 'With a selection, one shortcut polishes (voice edit off) or takes a spoken instruction to ask or edit. With no selection but focus in a text field, speak to Help me write a draft or ask a question.',
       polishHotkey: 'Selection assistant shortcut',
+      // 选区助手：语音编辑与预览确认在 Linux 上还没做，先标注清楚。
+      voiceEditComingSoonDesc:
+        'The voice-edit window is not implemented on Linux yet. Once it lands you can hold the shortcut, speak an instruction, and have the model rewrite the selection.',
+      polishDeliveryComingSoonDesc:
+        'Linux replaces the selection directly for now (preview needs a confirmation surface, still in progress).',
+      previewConfirmComingSoonHint:
+        'Preview-and-confirm is not available on Linux yet: there is no confirmation surface, so the result is replaced directly.',
       polishHotkeyDesc:
         'Polishes directly when voice edit is off; hold to speak when voice edit is on (recording follows global settings).',
       polishDelivery: 'Result handling',
@@ -1418,14 +1431,14 @@ export const en: typeof zhCN = {
         'Windows only: prefer the text caret or input field; if unavailable, fall back to the original input screen’s bottom-right corner. Fixed bottom-right always uses that screen’s work area.',
       observationSeconds: 'Observation duration',
       observationSecondsHint:
-        'Maximum time to observe the current field after dictation: 10–60 seconds.',
+        'Maximum time to observe the current field after dictation: 10–60 seconds.',
       suggestionSeconds: 'Suggestion duration',
       suggestionSecondsHint:
-        'Unconfirmed suggestions expire after 5–60 seconds without being added to the vocabulary.',
+        'Unconfirmed suggestions expire after 5–60 seconds without being added to the vocabulary.',
       maxPhraseChars: 'Maximum phrase length',
       maxPhraseCharsHint:
         'Limit both original and replacement phrases in automatic suggestions to 2–32 characters. Manual additions are unaffected.',
-      seconds: '{{count}} s',
+      seconds: '{{count}} s',
       characters: '{{count}} characters',
       reset: 'Reset parameters',
       saveError: 'Could not save. Please try again.',
@@ -1503,9 +1516,6 @@ export const en: typeof zhCN = {
       microphoneDialogTitle: 'Microphone',
       microphoneDialogDesc: 'Choose a microphone that can pick up your voice.',
       microphoneMonitorError: 'Failed to monitor input level: {{message}}',
-      macosVoiceIsolationTitle:
-        'macOS Voice Isolation is active and may gate out speech; switch to Standard mode',
-      macosVoiceIsolationAction: 'Change Mic Mode',
       capsuleLabel: 'Recording capsule',
       capsuleDesc: 'Show a translucent capsule at the bottom of the screen while recording.',
       capsuleTranscriptLabel: 'Show live transcript',
@@ -1529,6 +1539,7 @@ export const en: typeof zhCN = {
       stableTranscriptionDesc:
         'When enabled, ASR connects only after recording stops and receives the complete audio. Results arrive later, but connection delays and network instability during recording cannot interrupt capture.',
       lowLatencyDictationLabel: 'Low-latency capture',
+      linuxEarlyCaptureDesc: 'Open the microphone as soon as you press the hotkey. Until recording starts, audio is held only in memory and is discarded if the trigger is cancelled. The microphone stays off while idle.',
       lowLatencyDictationDesc:
         'Keep a microphone stream ready and retain up to 500\u00a0ms in memory so speech immediately after the hotkey is less likely to be missed. Audio is not saved or uploaded until you confirm recording; this uses more power and keeps the microphone indicator active.',
       dsp: {
@@ -1715,6 +1726,7 @@ export const en: typeof zhCN = {
       startupGroupTitle: 'Startup',
       startMinimizedLabel: 'Start minimized (no main window)',
       startMinimizedDesc: 'No main window on any launch path — menu bar / tray only.',
+      startMinimizedDescLinux: 'Applies to the login entry only: autostart stays in the background, while opening the app yourself still shows the main window.',
       autoUpdateCheckLabel: 'Auto-check for updates',
       autoUpdateCheckDesc: 'Check for updates on launch and every 60 minutes.',
       marketplaceGroupTitle: 'Style Pack Marketplace',
@@ -1921,12 +1933,12 @@ export const en: typeof zhCN = {
       xfyunAppIdLabel: 'AppID',
       xfyunApiKeyLabel: 'API Key',
       xfyunNote:
-        'Get AppID and API Key from the iFlytek Open Platform "Realtime ASR" service page. Audio is 16 kHz / 16-bit / mono PCM; the standard API has no hotword parameter (configure personalized hotwords in the iFlytek console), and the language defaults to Mandarin Chinese.',
+        'Get AppID and API Key from the iFlytek Open Platform "Realtime ASR" service page. Audio is 16 kHz / 16-bit / mono PCM; the standard API has no hotword parameter (configure personalized hotwords in the iFlytek console), and the language defaults to Mandarin Chinese.',
       tencentCloudAppIdLabel: 'Tencent Cloud AppID',
       tencentCloudSecretIdLabel: 'SecretID',
       tencentCloudSecretKeyLabel: 'SecretKey',
       tencentCloudNote:
-        'Uses Tencent Cloud Speech Recognition API credentials. The default Hy-ASR-3.0-preview supports Chinese, English, and 20 dialects; Preview accepts only mono 16 kHz PCM up to 60 seconds and does not yet support context or hotword boosting.',
+        'Uses Tencent Cloud Speech Recognition API credentials. The default Hy-ASR-3.0-preview supports Chinese, English, and 20 dialects; Preview accepts only mono 16 kHz PCM up to 60 seconds and does not yet support context or hotword boosting.',
       tencentTokenHubNote:
         "Only online language models are listed. Some models always use reasoning; turning reasoning off keeps that model's fixed behavior.",
       localAsrActiveNotice:
@@ -2011,7 +2023,7 @@ export const en: typeof zhCN = {
       },
       bailianModelRealtimeHint: 'Realtime model · transcribes as you speak.',
       bailianModelSyncFileHint:
-        'Synchronous recording model · transcribes after you finish (single clip ≤ 5 min).',
+        'Synchronous recording model · transcribes after you finish (single clip ≤ 5 min).',
       bailianModelAsyncFileHint:
         'Asynchronous file model · uploads the recording and waits for the transcription task.',
       appIdLabel: 'App ID',
@@ -2125,6 +2137,12 @@ export const en: typeof zhCN = {
       hotkeyStarting: 'Installing…',
       hotkeyFailed: 'Listener failed',
       windowsImeLabel: 'Windows input method backend',
+      // Linux 的「输入法后端」是 fcitx5 插件，不是 Windows TSF。
+      imeBackendLabel: 'Input method backend',
+      imeBackendChecking: 'Checking…',
+      imeBackendReady: 'Ready (fcitx5 addon loaded)',
+      imeBackendDaemonDown: 'fcitx5 not running (starts at login)',
+      imeBackendPluginMissing: 'Addon missing — reinstall OpenLess',
       windowsImeDesc:
         'Inserts dictated text through the OpenLess TSF text service, which stays active alongside your input method, to avoid clipboard insertion limits.',
       windowsImeInstalled: 'Installed',
@@ -2328,12 +2346,16 @@ export const en: typeof zhCN = {
       macosCompositionInputDesc:
         'Shows recognition in the captured editor, then replaces it with the final polished or translated text. Requires Accessibility and editor support. Moving the caret or editing stops replacement.',
       windowsCompositionInputLabel: 'Show live transcript in the input box',
+      liveInputComingSoonDesc:
+        'Live composition (text appearing in the field as you speak) is being implemented for Linux. Once ready, the equivalent of the Windows composition toggle will live here.',
       windowsCompositionInputDesc:
         'While you speak, the recognized text appears underlined in the input box and is replaced by the final result when you finish. Requires the OpenLess TSF input component and a target app that supports the Text Services Framework (TSF).',
       streamingInsertSaveClipboardLabel: 'Copy to clipboard',
       streamingInsertSaveClipboardHint:
         'After a successful insert, write the final text to the clipboard so Cmd+V can paste it again. Off = clipboard is never touched.',
       localAsrTitle: 'Local ASR models',
+      localAsrComingSoonDesc:
+        'Local speech recognition (sherpa-onnx / Whisper) is on the Linux roadmap: the model download and inference runtime are being wired up. Once ready you can pick a model and transcribe offline right here.',
       localAsrDesc:
         'Move transcription from cloud ASR to on-device inference. Offline / privacy-sensitive use only.',
       localAsrWarningShort: 'Local inference is slower; under-spec hardware may drop words.',
@@ -2737,7 +2759,7 @@ export const en: typeof zhCN = {
     foundryPrepareModelSkipped: 'Model already downloaded; download skipped',
     foundryPrepareDone: 'Done',
     foundryPrepareWaiting: 'Waiting',
-    foundryApproxSizeMb: 'about {{mb}} MB',
+    foundryApproxSizeMb: 'about {{mb}} MB',
     foundryLanguageLabel: 'Recognition language',
     foundryLanguageAuto: 'Auto',
     foundryLanguageZh: 'Chinese zh',

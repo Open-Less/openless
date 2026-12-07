@@ -2,7 +2,6 @@ import { media } from '@kit.MediaKit';
 import { audio } from '@kit.AudioKit';
 import { InputMethodExtensionContext } from '@kit.IMEKit';
 
-// One small local sound, shared across key presses. No recording or network.
 export class KeySound {
   private pool?: media.SoundPool;
   private sound: number = -1;

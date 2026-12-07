@@ -38,10 +38,11 @@ assert.throws(() => parseReleaseTag('v2.0.4'), /Invalid Tauri release tag/);
 // 3. Isolated sandbox test of atomic multi-file sync + version-independent npm hash
 const sandbox = mkdtempSync(join(tmpdir(), 'openless-version-sync-'));
 try {
-  const appDir = join(sandbox, 'openless-all', 'app');
-  mkdirSync(join(appDir, 'src-tauri'), { recursive: true });
-  mkdirSync(join(sandbox, 'openless-all', 'linux', 'egui'), { recursive: true });
-  mkdirSync(join(sandbox, 'openless-all', 'ios', 'Config'), { recursive: true });
+  const allDir = join(sandbox, 'openless-all');
+  const appDir = join(allDir, 'app');
+  mkdirSync(appDir, { recursive: true });
+  mkdirSync(join(allDir, 'linux', 'host'), { recursive: true });
+  mkdirSync(join(allDir, 'ios', 'Config'), { recursive: true });
 
   writeFileSync(join(sandbox, 'VERSION'), '2.0.3\n');
   writeFileSync(
@@ -64,40 +65,49 @@ try {
       2,
     ) + '\n',
   );
+
+  const hosts = [
+    { dir: join(appDir, 'src-tauri'), crate: 'openless' },
+    { dir: join(allDir, 'macos', 'src-tauri'), crate: 'openless-macos' },
+    { dir: join(allDir, 'windows', 'src-tauri'), crate: 'openless-windows' },
+  ];
+  for (const host of hosts) {
+    mkdirSync(host.dir, { recursive: true });
+    writeFileSync(
+      join(host.dir, 'tauri.conf.json'),
+      JSON.stringify({ productName: 'OpenLess', version: '2.0.3' }, null, 2) + '\n',
+    );
+    writeFileSync(
+      join(host.dir, 'Cargo.toml'),
+      [
+        '[package]',
+        `name = "${host.crate}"`,
+        'version = "2.0.3"',
+        '',
+        '[dependencies.keyring]',
+        'version = "3.6.3"',
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(
+      join(host.dir, 'Cargo.lock'),
+      [
+        'version = 4',
+        '',
+        '[[package]]',
+        'name = "keyring"',
+        'version = "3.6.3"',
+        '',
+        '[[package]]',
+        `name = "${host.crate}"`,
+        'version = "2.0.3"',
+        '',
+      ].join('\n'),
+    );
+  }
+  writeFileSync(join(allDir, 'linux', 'host', 'package-revision'), '94\n');
   writeFileSync(
-    join(appDir, 'src-tauri', 'tauri.conf.json'),
-    JSON.stringify({ productName: 'OpenLess', version: '2.0.3' }, null, 2) + '\n',
-  );
-  writeFileSync(
-    join(appDir, 'src-tauri', 'Cargo.toml'),
-    [
-      '[package]',
-      'name = "openless"',
-      'version = "2.0.3"',
-      '',
-      '[dependencies.keyring]',
-      'version = "3.6.3"',
-      '',
-    ].join('\n'),
-  );
-  writeFileSync(
-    join(appDir, 'src-tauri', 'Cargo.lock'),
-    [
-      'version = 4',
-      '',
-      '[[package]]',
-      'name = "keyring"',
-      'version = "3.6.3"',
-      '',
-      '[[package]]',
-      'name = "openless"',
-      'version = "2.0.3"',
-      '',
-    ].join('\n'),
-  );
-  writeFileSync(join(sandbox, 'openless-all', 'linux', 'egui', 'package-revision'), '94\n');
-  writeFileSync(
-    join(sandbox, 'openless-all', 'ios', 'Config', 'Version.xcconfig'),
+    join(allDir, 'ios', 'Config', 'Version.xcconfig'),
     'MARKETING_VERSION = 0.1.0\nCURRENT_PROJECT_VERSION = 16\n',
   );
 
@@ -112,15 +122,19 @@ try {
   });
   assert.equal(res.ok, true);
   assert.equal(res.version, '2.1.0-Beta.1+build.20261201');
+  assert.equal(res.state.macosTauriConf, '2.1.0-Beta.1+build.20261201');
+  assert.equal(res.state.windowsTauriConf, '2.1.0-Beta.1+build.20261201');
   assert.equal(res.state.packageRevision, '95');
   assert.equal(res.state.iosMarketing, '2.1.0');
   assert.equal(res.state.iosBuild, '17');
 
   // Keyring dependency version in Cargo.toml and Cargo.lock must NOT be touched!
-  const cargoTomlAfter = readFileSync(join(appDir, 'src-tauri', 'Cargo.toml'), 'utf8');
-  assert.match(cargoTomlAfter, /\[dependencies\.keyring\]\nversion = "3\.6\.3"/);
-  const cargoLockAfter = readFileSync(join(appDir, 'src-tauri', 'Cargo.lock'), 'utf8');
-  assert.match(cargoLockAfter, /name = "keyring"\nversion = "3\.6\.3"/);
+  for (const host of hosts) {
+    const cargoTomlAfter = readFileSync(join(host.dir, 'Cargo.toml'), 'utf8');
+    assert.match(cargoTomlAfter, /\[dependencies\.keyring\]\nversion = "3\.6\.3"/);
+    const cargoLockAfter = readFileSync(join(host.dir, 'Cargo.lock'), 'utf8');
+    assert.match(cargoLockAfter, /name = "keyring"\nversion = "3\.6\.3"/);
+  }
 
   // Version bump must NOT invalidate npm dependency hash!
   const hashAfter = computeNpmDependencyHash(sandbox);

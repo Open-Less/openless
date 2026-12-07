@@ -1,6 +1,5 @@
 import { History } from '../history/History';
 
-/** Quick notes share the unified history/actions surface but use permanent audio retention. */
 export function QuickNote() {
   return (
     <div

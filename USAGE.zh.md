@@ -32,9 +32,9 @@ brew update && brew upgrade openless
 
 ### Linux
 
-Linux 使用原生 `egui` 宿主，不依赖 Tauri 或 WebKitGTK。
+Linux 使用 Rust 常驻宿主配合 Qt6 WebEngine 前端（`openless-all/linux/host` + `openless-all/linux/qt` + `openless-all/linux/web`，支持 GTK 与 CLI 回退）及 Fcitx5 插件。
 
-1. Linux 发布包打包当前暂停（待完成真机验收），暂请按 [openless-all/README.zh.md#共享后端与-linux-宿主](openless-all/README.zh.md#共享后端与-linux-宿主) 从源码构建。
+1. 可按 [openless-all/README.zh.md#共享后端与-linux-宿主](openless-all/README.zh.md#共享后端与-linux-宿主) 与 [Linux CLI 与回退链路](docs/linux-cli-and-fallbacks.md) 从源码构建或打包 `.deb`/`.rpm`。
 2. 需 glibc ≥ 2.39（如 Ubuntu 24.04 及同等发行版）。
 3. 全局快捷键由 `fcitx5` 插件提供：在 `fcitx5` 中启用 OpenLess 插件并绑定按键。Linux 不提供 AppImage 或应用内自动更新。
 
@@ -47,8 +47,8 @@ Linux 使用原生 `egui` 宿主，不依赖 Tauri 或 WebKitGTK。
 
 ### iOS（16 及以上）
 
-1. 目前不提供预签名 IPA，请使用 Xcode 从 `openless-all/ios/` 源码构建并用个人证书签名安装。
-2. 完整构建、签名与键盘启用步骤见 [openless-all/ios/README.zh.md](openless-all/ios/README.zh.md)。
+1. 旧版 iOS 宿主与键盘代码已清空，当前正基于新架构从零重写。
+2. 重写规格与设计真源见 [iOS 新架构设计](docs/design/ios-ui-architecture-redesign.md)、[openless-all/ios/KEYBOARD.md](openless-all/ios/KEYBOARD.md) 与 [openless-all/ios/MATERIALS.md](openless-all/ios/MATERIALS.md)。
 
 ### HarmonyOS（适配中）
 

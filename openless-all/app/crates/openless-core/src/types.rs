@@ -149,8 +149,6 @@ pub struct DictationSession {
 }
 
 impl DictationSession {
-    /// Empty ASR was historically mislabeled as a polish failure. Repair those
-    /// rows too, but never replace a real transcript or completed result.
     pub fn can_apply_retranscription(&self) -> bool {
         self.source == HistorySource::QuickNote
             || matches!(
@@ -168,11 +166,8 @@ impl DictationSession {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum RuleSource {
-    /// Added explicitly by the user. Legacy records without `source` use this
-    /// value for backward compatibility.
     #[default]
     Manual,
-    /// Learned from a correction made by the user.
     Learned,
 }
 
@@ -271,8 +266,6 @@ pub struct DictationStateSnapshot {
     pub message: Option<String>,
     #[serde(default)]
     pub translation_active: bool,
-    /// Native capture startup can return before its first PCM callback. Hosts
-    /// must keep their warming presentation until that callback is observed.
     #[serde(default)]
     pub recording_ready: bool,
     #[serde(default)]
@@ -378,8 +371,6 @@ pub struct InsertFallbackPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreferencesChange {
-    /// Monotonic revision used to invalidate host-side caches.  The payload
-    /// intentionally contains no arbitrary JSON or credential values.
     pub revision: u64,
 }
 

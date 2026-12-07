@@ -113,11 +113,6 @@ export type EmptyWireframeName =
   | 'locked-packs'
   | 'no-results';
 
-/**
- * Quiet-slate miniature wireframes for page-sized empty states.
- * All surfaces, lines, text placeholders, and accents read CSS tokens so
- * light and dark themes stay harmonious without separate asset files.
- */
 export function EmptyWireframe({ name }: { name: EmptyWireframeName }) {
   const rawId = useId();
   const shadowId = `ol-ew-shadow-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;

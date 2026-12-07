@@ -1,8 +1,8 @@
 {
   "scope": "Static shared IPC and runtime adapter command coverage; excludes event subscriptions and dynamic command names.",
-  "total": 208,
+  "total": 210,
   "wired": 112,
-  "missing": 96,
+  "missing": 98,
   "commands": [
     {
       "name": "accept_history_learning",
@@ -565,6 +565,13 @@
       "implementation": "frontend mobile capability adapter"
     },
     {
+      "name": "get_ime_backend_status",
+      "calledFrom": [
+        "src/lib/ipc/hotkeys.ts"
+      ],
+      "implementation": "unimplemented"
+    },
+    {
       "name": "get_input_app_icons",
       "calledFrom": [
         "src/lib/ipc/style-packs.ts"
@@ -892,6 +899,13 @@
         "src/lib/ipc/permissions.ts"
       ],
       "implementation": "arkts"
+    },
+    {
+      "name": "pick_directory",
+      "calledFrom": [
+        "src/runtime/files.ts"
+      ],
+      "implementation": "unimplemented"
     },
     {
       "name": "pick_style_pack_zip",

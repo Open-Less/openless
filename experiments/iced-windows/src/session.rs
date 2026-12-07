@@ -1,4 +1,3 @@
-//! Mock pipeline contract; no Tauri or production state is linked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Idle,

@@ -27,7 +27,6 @@ pub(crate) fn capture(
             .filter(|end| *end <= total)
             .ok_or("range unavailable")?;
         let side = budget.min(super::super::MAX_BUDGET_CHARS) / 2;
-        // Native units only reach AX range APIs. Rust trimming uses characters.
         let before_start = start.saturating_sub(side.saturating_mul(2));
         let before = read_exact(control, before_start, start - before_start)?;
         let after = read_exact(control, end, (total - end).min(side.saturating_mul(2)))?;

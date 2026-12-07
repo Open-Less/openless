@@ -1,4 +1,3 @@
-/* The content zooms; floating positioners and backdrop coordinates stay in CSS viewport pixels. */
 .ol-app-viewport {
   position: relative;
   isolation: isolate;
@@ -17,7 +16,6 @@
   --ol-interface-scale: 1;
 }
 
-/* Keep the parent surface stationary while only page content transitions above it. */
 .ol-transition-viewport[data-ol-transition='page'] {
   isolation: isolate;
 }

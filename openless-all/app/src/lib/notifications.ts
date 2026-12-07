@@ -8,7 +8,6 @@ interface NotificationSink {
 let sink: NotificationSink | undefined;
 let sequence = 0;
 
-/** Non-React command producers publish through the mounted WebView's interaction controller. */
 export function bindNotificationSink(next: NotificationSink): () => void {
   sink = next;
   return () => {

@@ -13,7 +13,6 @@ void FillOpenLessInputDisplayAttribute(TF_DISPLAYATTRIBUTE *attribute) {
   attribute->crText.type = TF_CT_NONE;
   attribute->crBk.type = TF_CT_NONE;
   attribute->crLine.type = TF_CT_COLORREF;
-  // Matches the red composition underline in the issue mock.
   attribute->crLine.cr = RGB(220, 38, 38);
   attribute->lsStyle = TF_LS_SOLID;
   attribute->fBoldLine = TRUE;
@@ -130,7 +129,6 @@ STDMETHODIMP OpenLessDisplayAttributeInfo::GetAttributeInfo(TF_DISPLAYATTRIBUTE 
 
 STDMETHODIMP OpenLessDisplayAttributeInfo::SetAttributeInfo(const TF_DISPLAYATTRIBUTE *attribute) {
   UNREFERENCED_PARAMETER(attribute);
-  // Appearance is fixed to the issue mock; hosts may not customize it.
   return E_NOTIMPL;
 }
 

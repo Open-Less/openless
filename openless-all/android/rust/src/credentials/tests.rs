@@ -1,5 +1,3 @@
-//! Real Core + v2 protocol fixtures, with an in-memory substitute ONLY for the
-//! Android AES/Keystore boundary. No actual KeyStore/user files/device/network.
 use super::*;
 use disk::{Crypto, Stage, AAD};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -29,7 +27,6 @@ impl Crypto for FakeCrypto {
             pause.entered.send(()).unwrap();
             pause.resume.lock().unwrap().recv().unwrap();
         }
-        // Deliberately test-only codec, NOT an encryption implementation.
         let nonce = self.counter.fetch_add(1, Ordering::SeqCst) + 1;
         let mut packet = vec![12];
         packet.extend(nonce.to_le_bytes());
@@ -124,7 +121,6 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = self.host.runtime.block_on(self.host.backend.shutdown());
-        // Exact test-owned root only. Preserve it on failure for diagnosis.
         if !std::thread::panicking() {
             assert!(self.root.is_absolute());
             assert_eq!(self.root.parent(), Some(std::env::temp_dir().as_path()));
@@ -165,7 +161,6 @@ fn core_v2_secret_write_remove_status_restart_and_no_ui_secret_read() {
             json!({"account":"ark.api_key","provider":id})
         )
         .is_err());
-    // A new store instance opens the existing v2 bytes through the same vault.
     let reopened = AndroidCredentials::with_crypto(&f.root, f.crypto.clone());
     let secret = f
         .host

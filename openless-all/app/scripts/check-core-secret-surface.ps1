@@ -14,8 +14,8 @@ $violations = foreach ($file in $surfaceFiles) {
   Select-String -Path $file -Pattern $forbiddenPublicField -CaseSensitive:$false |
     Where-Object {
       # QA approval_token is a session-bound UI correlation handle, not a provider credential.
-      # It is intentionally serialized so the UI can submit an explicit approval.
-      $_.Line -notmatch '^\s*pub\s+approval_token\s*:'
+      # HistoryReference rendered_token is a dictation material display placeholder, not a credential.
+      $_.Line -notmatch '^\s*pub\s+(approval_token|rendered_token)\s*:'
     }
 }
 if ($violations) {

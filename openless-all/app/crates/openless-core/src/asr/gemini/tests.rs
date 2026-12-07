@@ -131,10 +131,8 @@ async fn transcribes_through_files_and_interactions_lifecycle() {
     server.join().unwrap();
 }
 
-/// Validate through the same service used by the settings Verify action.
 #[tokio::test]
 async fn verifies_completed_silence_without_transcript() {
-    // This is the shape returned by the live API for the 500 ms silence probe.
     let (endpoint, server) = transcription_server("200 OK", r#"{"id":"i-1","status":"completed"}"#);
     let (service, request) = validation_service(&endpoint).await;
     assert!(service.validate(request).await.unwrap().ok);
@@ -221,7 +219,6 @@ async fn asr_credentials(endpoint: &str) -> (Arc<InMemoryCredentialStore>, Strin
     (credentials, channel)
 }
 
-/// Record the upload, transcription and cleanup contract at the HTTP boundary.
 fn transcription_server(
     status: &'static str,
     body: &'static str,
@@ -234,7 +231,6 @@ fn transcription_server(
     })
 }
 
-/// Exercise either pipeline's request contract, including pending-request cancellation.
 fn transcription_server_check(
     status: &'static str,
     body: &'static str,
@@ -243,7 +239,6 @@ fn transcription_server_check(
     transcription_server_with_poll(status, body, check, || {})
 }
 
-/// Observe polling only after the provider has stored the active interaction ID.
 fn transcription_server_with_poll(
     status: &'static str,
     body: &'static str,
@@ -292,7 +287,6 @@ fn transcription_server_with_poll(
             let mut on_poll = Some(on_poll);
             loop {
                 request = accept_request(&listener);
-                // The cancellation task and worker cleanup may reach the server in either order.
                 if request
                     .0
                     .starts_with("DELETE /v1beta/files/file-1 HTTP/1.1")

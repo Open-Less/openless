@@ -128,7 +128,6 @@ try {
   await evaluate('window.choose("auto")');
   await until('!document.querySelector("select").disabled && !window.blocked');
   assert.equal(JSON.parse(await evaluate('window.read("a")')).bailianProtocol, undefined);
-  // A malformed configuration must not be overwritten or silently accepted on close.
   await evaluate('window.write("bad","invalid").then(()=>window.show("bad"))');
   await until('Boolean(document.querySelector("[role=alert]"))');
   assert.equal(await evaluate('window.finish()'), false);

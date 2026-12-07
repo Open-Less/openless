@@ -8,9 +8,6 @@
 
 #include "edit_session.h"
 
-// The text service owns no threads. OpenLess submits text by sending
-// WM_COPYDATA to the message-only window created on the TSF owner thread, so
-// Activate/Deactivate never wait on anything inside the host process.
 class OpenLessTextService final : public ITfTextInputProcessorEx,
                                   public ITfCompositionSink,
                                   public ITfDisplayAttributeProvider {
@@ -28,10 +25,8 @@ public:
   STDMETHODIMP Deactivate() override;
   STDMETHODIMP ActivateEx(ITfThreadMgr *thread_mgr, TfClientId client_id, DWORD flags) override;
 
-  // ITfCompositionSink: TSF ended our composition (for example the user clicked away).
   STDMETHODIMP OnCompositionTerminated(TfEditCookie edit_cookie, ITfComposition *composition) override;
 
-  // ITfDisplayAttributeProvider: hosts ask how to paint the live transcript underline.
   STDMETHODIMP EnumDisplayAttributeInfo(IEnumTfDisplayAttributeInfo **enum_info) override;
   STDMETHODIMP GetDisplayAttributeInfo(REFGUID guid, ITfDisplayAttributeInfo **info) override;
 
@@ -58,7 +53,6 @@ private:
   TfClientId client_id_ = TF_CLIENTID_NULL;
   HWND message_window_ = nullptr;
 
-  // At most one submit is tracked; a newer one supersedes it. Owner thread only.
   uint32_t submit_token_ = 0;
   uint32_t submit_composition_owner_ = 0;
   uint32_t submit_composition_process_id_ = 0;
@@ -68,6 +62,5 @@ private:
   OpenLessEditOp submit_op_ = OpenLessEditOp::kCommit;
   std::shared_ptr<OpenLessAsyncEditState> async_edit_;
 
-  // The live composition for the current dictation. Owner thread only.
   std::shared_ptr<OpenLessCompositionState> composition_ = std::make_shared<OpenLessCompositionState>();
 };

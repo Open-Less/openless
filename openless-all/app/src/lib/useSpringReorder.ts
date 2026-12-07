@@ -32,7 +32,6 @@ export function reorderRipple(index: number, slot: number) {
   return { offset: (index < slot ? -8 : 8) * 0.7 ** distance, delay: 24 * distance };
 }
 
-// Damping ratio .81 gives a small overshoot and settles in about a quarter second.
 function rippleProgress(seconds: number) {
   return 1 - Math.exp(-18 * seconds) * (Math.cos(13 * seconds) + (18 / 13) * Math.sin(13 * seconds));
 }
@@ -67,7 +66,6 @@ export function useSpringReorder<T extends { id: string }>(
   const cleanup = useRef<(() => void) | null>(null);
   const keyboardMotion = useRef(new Map<HTMLElement, Animation>());
 
-  // A refresh invalidates the gesture snapshot, so it cannot overwrite newer data.
   useLayoutEffect(() => () => cleanup.current?.(), [items]);
   useLayoutEffect(() => () => {
     for (const animation of keyboardMotion.current.values()) animation.cancel();
@@ -125,7 +123,6 @@ export function useSpringReorder<T extends { id: string }>(
     hint.className = 'ol-reorder-line';
     hint.setAttribute('aria-hidden', 'true');
     container.append(hint);
-    // Establish the hidden line before a fast pointer movement reveals it.
     getComputedStyle(hint, '::before').opacity;
 
     const oldCursor = document.body.style.cursor;
@@ -212,7 +209,6 @@ export function useSpringReorder<T extends { id: string }>(
       }
       if (!reduced) {
         others.forEach((pose, index) => {
-          // Close the original slot by laying out the compact stack with transforms.
           const target = releaseAt !== undefined && index >= destination ? slots[index] + active.height + gap : slots[index];
           [pose.y, pose.velocity] = advanceReorderSpring(pose.y, pose.velocity, target, dt);
           const elapsed = Math.max(0, (now - pose.rippleStart) / 1000);

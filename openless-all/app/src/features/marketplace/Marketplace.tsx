@@ -211,7 +211,6 @@ export function Marketplace() {
       {/* Card list / my packs */}
       <div style={{ flex: 1, overflow: 'auto' }} className="ol-thinscroll ol-scroll-fade">
         {(loading && items.length === 0) || (sort === 'liked' && !likesSettled) ? (
-          // Show card-grid skeleton immediately while remote marketplace data loads.
           <div
             className="ol-grid-auto-cards ol-grid-12 ol-grid-cards"
             data-columns={stackLayout ? '1' : undefined}

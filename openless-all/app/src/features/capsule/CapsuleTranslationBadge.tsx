@@ -23,7 +23,6 @@ import './CapsuleStyles.css';
 const setNativeMenu: CapsulePickerDeps['setNativeMenu'] = (open, { sessionId }) =>
   setCapsuleLanguageMenu(open, sessionId);
 
-/** The same Base UI menu as settings, with temporary native headroom above the capsule. */
 export const CapsuleTranslationBadge = memo(function CapsuleTranslationBadge({
   pickerController,
   visible = true,
@@ -48,8 +47,6 @@ export const CapsuleTranslationBadge = memo(function CapsuleTranslationBadge({
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
 
-  // Prefetch settings/target once on mount and keep one stable listener so the very
-  // first Shift press opens immediately with the right language width and zero lag.
   useEffect(() => {
     let disposed = false;
     const events = createCapsuleSubscriptions();
@@ -148,7 +145,6 @@ export const CapsuleTranslationBadge = memo(function CapsuleTranslationBadge({
     revision.current++;
     try {
       const updated = await selectDictationTranslationTarget(sessionId, value);
-      // A native dropdown may outlive the recording which opened it.
       if (pendingChange.current === request && current.current?.sessionId === updated.sessionId) {
         setSnapshot(updated);
         setSavedTarget(updated.targetLanguage);

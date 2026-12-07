@@ -1154,7 +1154,6 @@ async fn siwc_interrupted_disconnect_preserves_remote_revocation_warning() {
         .await
         .unwrap()
         .unwrap();
-    // Local sign-out is committed, but the remote revocation has not started.
     task.abort();
     let _ = task.await;
     assert_eq!(f.state.lock().unwrap().revocations, 0);

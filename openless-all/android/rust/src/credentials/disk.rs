@@ -1,6 +1,3 @@
-//! Existing Android v2 envelope protocol, with no key reset or legacy fallback.
-//! Journal/restore recovery is owned by Core; this module only promotes a verified
-//! v2 .json.pending candidate while an ordinary mutation permit is held.
 use base64::Engine;
 use openless_core::{BackendError, BackendErrorCode};
 use serde::{Deserialize, Serialize};
@@ -159,8 +156,6 @@ impl Disk {
         }
         Ok(None)
     }
-    /// Called only under the host storage mutex + Core ordinary mutation permit.
-    /// `changed` is set before uncertain durable effects, preventing abort-unmodified.
     pub fn recover(&self, changed: &mut bool) -> Result<(), BackendError> {
         if present_regular(&self.legacy())? {
             return Err(unsupported());
@@ -170,7 +165,6 @@ impl Disk {
             return Ok(());
         }
         let bytes = fs::read(&pending).map_err(|_| error())?;
-        // Validation of the decrypted root happens in Storage before this promotion.
         let _ = self.decrypt(&bytes)?;
         *changed = true;
         self.crypto.mark_migration_complete()?;
@@ -203,8 +197,6 @@ impl Disk {
         if present_regular(&self.pending())? {
             return Err(error());
         }
-        // Unverified .json.tmp is never an authority. Replace only this exact
-        // regular sibling file, never follow a symlink or erase the main vault.
         let temporary = self.temporary();
         if present_regular(&temporary)? {
             fs::remove_file(&temporary).map_err(|_| error())?;

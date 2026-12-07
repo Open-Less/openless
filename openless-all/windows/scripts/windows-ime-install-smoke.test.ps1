@@ -1,6 +1,5 @@
 $ErrorActionPreference = 'Stop'
 
-# Load only the actual helper definitions; never run installation or registry code.
 $tokens = $null
 $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile(

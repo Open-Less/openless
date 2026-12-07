@@ -153,8 +153,6 @@ pub async fn set_capsule_transcript_visible(
     window: tauri::WebviewWindow,
     visible: bool,
 ) -> Result<(), String> {
-    // The caller is injected by Tauri, not supplied in the IPC payload. Retained mirror
-    // webviews must not change the primary capsule's shared native layout state.
     if window.label() != "capsule" {
         return Ok(());
     }
@@ -188,10 +186,7 @@ pub async fn inject_hotkey_click_for_dev(coord: CoordinatorState<'_>) -> Result<
     coord.inject_hotkey_click_for_dev().await
 }
 
-/// Omitting `style_pack_id` = use the currently active style pack (history
-/// page "retry"); passing an id = trial-polish once with that style pack
-/// (history page "re-polish with another style") without changing the active
-/// one.
+/// Re-polishes text with `style_pack_id`, or the active style pack if `None`.
 #[tauri::command]
 pub async fn repolish(
     core: CoreState<'_>,
@@ -270,7 +265,6 @@ pub async fn set_capsule_style_menu(
     set_capsule_picker_menu_impl(window, coord, session_id, open, true, request_id, menu_id).await
 }
 
-/// Shared geometry, focus policy and session-bound lifecycle for both pickers.
 #[cfg(not(mobile))]
 async fn set_capsule_picker_menu_impl(
     window: Window,

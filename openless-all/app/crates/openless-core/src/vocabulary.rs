@@ -7,20 +7,15 @@ use std::sync::Mutex;
 use chrono::Utc;
 
 use crate::errors::{BackendError, BackendErrorCode};
-use crate::persistence::{atomic_write, persistence_error};
+use crate::persistence::persistence_error;
 use crate::shared_types::LEARNED_VOCAB_NOTE;
+use crate::store::{DocHandle, Scope};
 use crate::types::{DictionaryEntry, VocabPreset, VocabPresetStore};
 
-/// Number of recently added manual entries that are guaranteed ASR hotword
-/// seats before hit-count ranking is applied.
+/// Number of newest manual entries guaranteed ASR hotword seats before hit-count ranking.
 pub(crate) const FRESH_VOCAB_SEATS: usize = 5;
 
-/// Order enabled vocabulary entries for ASR hotword biasing.
-///
-/// The persisted dictionary keeps the newest manual entries first. Reserve a
-/// bounded number of those entries, rank the remainder by hit count, then
-/// collapse case variants while keeping the highest-hit spelling at the first
-/// position. This is a pure Core rule shared by every host.
+/// Orders enabled vocabulary entries for ASR hotword biasing (recent manual seats, then hit count).
 pub(crate) fn prioritize_vocabulary_for_asr(entries: Vec<DictionaryEntry>) -> Vec<String> {
     let mut fresh_manual = Vec::with_capacity(FRESH_VOCAB_SEATS.min(entries.len()));
     let mut ranked = Vec::with_capacity(entries.len());
@@ -64,35 +59,43 @@ pub(crate) fn prioritize_vocabulary_for_asr(entries: Vec<DictionaryEntry>) -> Ve
 }
 
 pub struct DictionaryStore {
-    path: PathBuf,
+    doc: DocHandle,
     lock: Mutex<()>,
 }
 
 impl DictionaryStore {
     pub fn at_data_dir(data_dir: impl AsRef<Path>) -> Self {
-        Self::at_path(data_dir.as_ref().join("dictionary.json"))
+        Self::at_scope(Scope::data_dir(data_dir.as_ref().to_path_buf()))
     }
 
     pub fn at_path(path: PathBuf) -> Self {
+        Self::at_scope(Scope::file(path))
+    }
+
+    fn at_scope(scope: Scope) -> Self {
         Self {
-            path,
+            doc: DocHandle::open(&scope, "dictionary.json"),
             lock: Mutex::new(()),
         }
     }
 
+    /// Sync-gate identity of the dictionary document.
+    fn path(&self) -> &Path {
+        self.doc.path()
+    }
+
     pub fn list(&self) -> Result<Vec<DictionaryEntry>, BackendError> {
         let _guard = self.lock_store()?;
-        crate::persistence::read_lossless_rows(&self.path, &["notes", "hitCount"])
+        self.read_locked()
     }
 
     pub(crate) fn selected_group(&self) -> Result<Option<VocabPreset>, BackendError> {
-        let Some(data_dir) = self
-            .path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-        else {
+        let directory = self.doc.directory();
+        if !self.doc.belongs_to_data_dir() || directory.as_os_str().is_empty() {
             return Ok(None);
-        };
+        }
+        let data_dir = directory.to_path_buf();
+        let data_dir = data_dir.as_path();
         match active_vocab_group_id(data_dir)? {
             Some(id) => Ok(list_vocab_presets(data_dir)?
                 .custom
@@ -116,22 +119,24 @@ impl DictionaryStore {
 
     pub(crate) fn append_phrases(&self, phrases: Vec<String>) -> Result<usize, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
-            &self.path,
+            self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let mut entries = self.read_locked()?;
-                let additions =
-                    unique_phrases(phrases, entries.iter().map(|entry| entry.phrase.as_str()));
-                let count = additions.len();
-                if count > 0 {
-                    entries.splice(
-                        0..0,
-                        additions.into_iter().map(|phrase| new_entry(phrase, None)),
-                    );
-                    self.write_locked(&entries)?;
-                }
-                Ok(count)
+                self.doc.store(|tx| {
+                    let entries = crate::store::dictionary_rows::load_all(tx)?;
+                    let additions =
+                        unique_phrases(phrases, entries.iter().map(|entry| entry.phrase.as_str()));
+                    let count = additions.len();
+                    if count > 0 {
+                        let added: Vec<DictionaryEntry> = additions
+                            .into_iter()
+                            .map(|phrase| new_entry(phrase, None))
+                            .collect();
+                        crate::store::dictionary_rows::insert_front(tx, &added)?;
+                    }
+                    Ok(count)
+                })
             },
         )
     }
@@ -140,9 +145,9 @@ impl DictionaryStore {
         &self,
         permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
     ) -> Result<Vec<DictionaryEntry>, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(&self.path, permit)?;
+        crate::cloud_sync_e2ee_store::gate::require_exclusive(self.path(), permit)?;
         let _guard = self.lock_store()?;
-        crate::persistence::read_lossless_rows(&self.path, &["notes", "hitCount"])
+        self.read_locked()
     }
 
     pub(crate) fn sync_replace_all(
@@ -150,35 +155,39 @@ impl DictionaryStore {
         records: &[DictionaryEntry],
         permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
     ) -> Result<(), BackendError> {
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(&self.path, permit)?;
+        crate::cloud_sync_e2ee_store::gate::require_exclusive(self.path(), permit)?;
         let _guard = self.lock_store()?;
-        let bytes = serde_json::to_vec_pretty(records)
-            .map_err(|_| persistence_error("encode restored dictionary"))?;
-        crate::persistence::atomic_write_for_sync(&self.path, &bytes, permit)
+        crate::persistence::guarded_write_for_sync(self.path(), permit, || {
+            self.doc
+                .store(|tx| crate::store::dictionary_rows::replace_all(tx, records))
+        })
     }
 
-    /// Cloud restore locks every participating store before preparing or replacing any file.
     pub(crate) fn cloud_sync_access(
         &self,
     ) -> Result<(std::sync::MutexGuard<'_, ()>, &Path), BackendError> {
-        Ok((self.lock_store()?, &self.path))
+        Ok((self.lock_store()?, self.path()))
     }
 
-    /// Manual entries are intentionally inserted at the front.
+    /// Records for the legacy coordinated capture; the caller holds the lock.
+    pub(crate) fn records_coordinated(&self) -> Result<Vec<DictionaryEntry>, BackendError> {
+        self.read_locked()
+    }
+
     pub fn add(
         &self,
         phrase: String,
         note: Option<String>,
     ) -> Result<DictionaryEntry, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
-            &self.path,
+            self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let mut entries = self.read_locked()?;
                 let entry = new_entry(phrase, note);
-                entries.insert(0, entry.clone());
-                self.write_locked(&entries)?;
+                self.doc.store(|tx| {
+                    crate::store::dictionary_rows::insert_front(tx, std::slice::from_ref(&entry))
+                })?;
                 Ok(entry)
             },
         )
@@ -191,7 +200,7 @@ impl DictionaryStore {
         note: Option<String>,
     ) -> Result<Option<DictionaryEntry>, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
-            &self.path,
+            self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let phrase = phrase.trim().to_string();
@@ -199,30 +208,27 @@ impl DictionaryStore {
                     return Ok(None);
                 }
                 let _guard = self.lock_store()?;
-                let mut entries = self.read_locked()?;
-                if entries.iter().any(|entry| entry.phrase == phrase) {
-                    return Ok(None);
-                }
-                let entry = new_entry(phrase, note);
-                entries.push(entry.clone());
-                self.write_locked(&entries)?;
-                Ok(Some(entry))
+                self.doc.store(|tx| {
+                    let entries = crate::store::dictionary_rows::load_all(tx)?;
+                    if entries.iter().any(|entry| entry.phrase == phrase) {
+                        return Ok(None);
+                    }
+                    let entry = new_entry(phrase, note);
+                    crate::store::dictionary_rows::push_back(tx, &entry)?;
+                    Ok(Some(entry))
+                })
             },
         )
     }
 
     pub fn remove(&self, id: &str) -> Result<(), BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
-            &self.path,
+            self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let mut entries = self.read_locked()?;
-                let before = entries.len();
-                entries.retain(|entry| entry.id != id);
-                if entries.len() != before {
-                    self.write_locked(&entries)?;
-                }
+                self.doc
+                    .store(|tx| crate::store::dictionary_rows::delete(tx, id))?;
                 Ok(())
             },
         )
@@ -230,34 +236,35 @@ impl DictionaryStore {
 
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
-            &self.path,
+            self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let mut entries = self.read_locked()?;
-                let entry = entries
-                    .iter_mut()
-                    .find(|entry| entry.id == id)
-                    .ok_or_else(|| {
-                        BackendError::new(
-                            BackendErrorCode::InvalidArgument,
-                            "dictionary entry not found",
-                        )
-                    })?;
-                if entry.enabled != enabled {
-                    entry.enabled = enabled;
-                    self.write_locked(&entries)?;
-                }
-                Ok(())
+                self.doc.store(|tx| {
+                    let mut entries = crate::store::dictionary_rows::load_all(tx)?;
+                    let entry =
+                        entries
+                            .iter_mut()
+                            .find(|entry| entry.id == id)
+                            .ok_or_else(|| {
+                                BackendError::new(
+                                    BackendErrorCode::InvalidArgument,
+                                    "dictionary entry not found",
+                                )
+                            })?;
+                    if entry.enabled != enabled {
+                        entry.enabled = enabled;
+                        crate::store::dictionary_rows::update(tx, entry)?;
+                    }
+                    Ok(())
+                })
             },
         )
     }
 
-    /// Rename an entry in place so its id / hits / enabled state survive the edit.
-    /// Empty phrases and phrases colliding with another entry are rejected.
     pub fn update_phrase(&self, id: &str, phrase: String) -> Result<(), BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
-            &self.path,
+            self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let phrase = phrase.trim().to_string();
@@ -268,30 +275,33 @@ impl DictionaryStore {
                     ));
                 }
                 let _guard = self.lock_store()?;
-                let mut entries = self.read_locked()?;
-                if entries
-                    .iter()
-                    .any(|entry| entry.id != id && entry.phrase == phrase)
-                {
-                    return Err(BackendError::new(
-                        BackendErrorCode::InvalidArgument,
-                        "dictionary phrase already exists",
-                    ));
-                }
-                let entry = entries
-                    .iter_mut()
-                    .find(|entry| entry.id == id)
-                    .ok_or_else(|| {
-                        BackendError::new(
+                self.doc.store(|tx| {
+                    let mut entries = crate::store::dictionary_rows::load_all(tx)?;
+                    if entries
+                        .iter()
+                        .any(|entry| entry.id != id && entry.phrase == phrase)
+                    {
+                        return Err(BackendError::new(
                             BackendErrorCode::InvalidArgument,
-                            "dictionary entry not found",
-                        )
-                    })?;
-                if entry.phrase != phrase {
-                    entry.phrase = phrase;
-                    self.write_locked(&entries)?;
-                }
-                Ok(())
+                            "dictionary phrase already exists",
+                        ));
+                    }
+                    let entry =
+                        entries
+                            .iter_mut()
+                            .find(|entry| entry.id == id)
+                            .ok_or_else(|| {
+                                BackendError::new(
+                                    BackendErrorCode::InvalidArgument,
+                                    "dictionary entry not found",
+                                )
+                            })?;
+                    if entry.phrase != phrase {
+                        entry.phrase = phrase;
+                        crate::store::dictionary_rows::update(tx, entry)?;
+                    }
+                    Ok(())
+                })
             },
         )
     }
@@ -299,30 +309,32 @@ impl DictionaryStore {
     /// Count case-insensitive, non-overlapping occurrences in final output.
     pub fn record_hits(&self, text: &str) -> Result<u64, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
-            &self.path,
+            self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 if text.is_empty() {
                     return Ok(0);
                 }
                 let _guard = self.lock_store()?;
-                let mut entries = self.read_locked()?;
-                let haystack = text.to_lowercase();
-                let mut total = 0_u64;
-                let mut changed = false;
-                for entry in entries.iter_mut().filter(|entry| entry.enabled) {
-                    let needle = entry.phrase.trim().to_lowercase();
-                    let count = count_occurrences(&haystack, &needle);
-                    if count > 0 {
-                        entry.hits = entry.hits.saturating_add(count);
-                        total = total.saturating_add(count);
-                        changed = true;
+                self.doc.store(|tx| {
+                    let mut entries = crate::store::dictionary_rows::load_all(tx)?;
+                    let haystack = text.to_lowercase();
+                    let mut total = 0_u64;
+                    let mut touched = Vec::new();
+                    for entry in entries.iter_mut().filter(|entry| entry.enabled) {
+                        let needle = entry.phrase.trim().to_lowercase();
+                        let count = count_occurrences(&haystack, &needle);
+                        if count > 0 {
+                            entry.hits = entry.hits.saturating_add(count);
+                            total = total.saturating_add(count);
+                            touched.push(entry.clone());
+                        }
                     }
-                }
-                if changed {
-                    self.write_locked(&entries)?;
-                }
-                Ok(total)
+                    for entry in &touched {
+                        crate::store::dictionary_rows::update(tx, entry)?;
+                    }
+                    Ok(total)
+                })
             },
         )
     }
@@ -334,13 +346,10 @@ impl DictionaryStore {
     }
 
     fn read_locked(&self) -> Result<Vec<DictionaryEntry>, BackendError> {
-        crate::persistence::read_lossless_rows(&self.path, &["notes", "hitCount"])
-    }
-
-    fn write_locked(&self, entries: &[DictionaryEntry]) -> Result<(), BackendError> {
-        let json = serde_json::to_vec_pretty(entries)
-            .map_err(|_| persistence_error("encode dictionary entries"))?;
-        atomic_write(&self.path, &json)
+        self.doc.load_rows(
+            crate::store::dictionary_rows::ALIASES,
+            crate::store::dictionary_rows::load_all,
+        )
     }
 }
 
@@ -371,15 +380,24 @@ fn count_occurrences(haystack: &str, needle: &str) -> u64 {
     count
 }
 
-pub fn list_vocab_presets(data_dir: &Path) -> Result<VocabPresetStore, BackendError> {
-    crate::persistence::read_lossless_object(&data_dir.join("vocab-presets.json"))
-}
-
+const VOCAB_PRESETS_FILE: &str = "vocab-presets.json";
 const ACTIVE_GROUP_FILE: &str = "active-vocab-group.json";
 static PRESET_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
+fn presets_doc(data_dir: &Path) -> DocHandle {
+    DocHandle::open(&Scope::data_dir(data_dir.to_path_buf()), VOCAB_PRESETS_FILE)
+}
+
+fn active_group_doc(data_dir: &Path) -> DocHandle {
+    DocHandle::open(&Scope::data_dir(data_dir.to_path_buf()), ACTIVE_GROUP_FILE)
+}
+
+pub fn list_vocab_presets(data_dir: &Path) -> Result<VocabPresetStore, BackendError> {
+    presets_doc(data_dir).load_object()
+}
+
 pub(crate) fn active_vocab_group_id(data_dir: &Path) -> Result<Option<String>, BackendError> {
-    crate::persistence::read_lossless_object(&data_dir.join(ACTIVE_GROUP_FILE))
+    active_group_doc(data_dir).load_object()
 }
 
 pub(crate) fn set_active_vocab_group(
@@ -396,9 +414,9 @@ pub(crate) fn set_active_vocab_group(
             return Err(group_missing());
         }
     }
-    let json =
-        serde_json::to_vec(&id).map_err(|_| persistence_error("encode active vocabulary group"))?;
-    atomic_write(&data_dir.join(ACTIVE_GROUP_FILE), &json)
+    let json = serde_json::to_string(&id)
+        .map_err(|_| persistence_error("encode active vocabulary group"))?;
+    active_group_doc(data_dir).write_document_text(&json)
 }
 
 pub(crate) fn write_vocab_group(
@@ -435,7 +453,6 @@ pub(crate) fn write_vocab_group(
     mutate_vocab_presets(data_dir, |store| {
         let current = store.custom.iter_mut().find(|group| group.id == draft.id);
         match (current, expected) {
-            // A retry can arrive after the previous attempt replaced the file.
             (Some(current), _) if *current == draft => Ok((draft, false)),
             (Some(current), Some(expected)) if *current == expected => {
                 *current = draft.clone();
@@ -541,22 +558,39 @@ fn mutate_vocab_presets<T>(
     data_dir: &Path,
     mutate: impl FnOnce(&mut VocabPresetStore) -> Result<(T, bool), BackendError>,
 ) -> Result<T, BackendError> {
-    let path = data_dir.join("vocab-presets.json");
+    let doc = presets_doc(data_dir);
     crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
-        &path,
+        doc.path(),
         crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
         || {
             let _guard = PRESET_WRITE_LOCK
                 .lock()
                 .map_err(|_| persistence_error("lock vocabulary presets"))?;
-            let mut store = list_vocab_presets(data_dir)?;
-            let (result, changed) = mutate(&mut store)?;
-            if changed {
-                let json = serde_json::to_vec_pretty(&store)
-                    .map_err(|_| persistence_error("encode vocabulary presets"))?;
-                atomic_write(&path, &json)?;
-            }
-            Ok(result)
+            doc.update_document(|previous| {
+                let mut store: VocabPresetStore = match previous.filter(|text| !text.is_empty()) {
+                    Some(text) => {
+                        let raw: serde_json::Value = serde_json::from_str(text)
+                            .map_err(|_| persistence_error("decode vocabulary presets"))?;
+                        let store = serde_json::from_value(raw.clone())
+                            .map_err(|_| persistence_error("decode vocabulary presets"))?;
+                        crate::persistence::ensure_lossless_value(
+                            &raw,
+                            &serde_json::to_value(&store)
+                                .map_err(|_| persistence_error("encode vocabulary presets"))?,
+                            &[],
+                        )?;
+                        store
+                    }
+                    None => VocabPresetStore::default(),
+                };
+                let (result, changed) = mutate(&mut store)?;
+                let payload = match previous {
+                    Some(previous) if !changed => previous.to_string(),
+                    _ => serde_json::to_string_pretty(&store)
+                        .map_err(|_| persistence_error("encode vocabulary presets"))?,
+                };
+                Ok((payload, result))
+            })
         },
     )
 }
@@ -566,10 +600,12 @@ pub(crate) fn save_vocab_presets_for_sync(
     store: &VocabPresetStore,
     permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
 ) -> Result<(), BackendError> {
-    let path = data_dir.join("vocab-presets.json");
-    let bytes = serde_json::to_vec_pretty(store)
+    let doc = presets_doc(data_dir);
+    let text = serde_json::to_string_pretty(store)
         .map_err(|_| persistence_error("encode restored vocabulary presets"))?;
-    crate::persistence::atomic_write_for_sync(&path, &bytes, permit)
+    crate::persistence::guarded_write_for_sync(doc.path(), permit, || {
+        doc.store_document(&text).map(|_| ())
+    })
 }
 
 #[cfg(test)]
@@ -578,8 +614,9 @@ mod tests {
     use crate::types::VocabPreset;
 
     fn temp_group_dir() -> PathBuf {
-        let path = std::env::temp_dir().join(format!("openless-vocab-groups-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&path).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("openless-vocab-groups-{}", uuid::Uuid::new_v4()));
+        crate::fs_ops::create_dir(&path).unwrap();
         path
     }
 
@@ -587,7 +624,7 @@ mod tests {
     fn vocabulary_groups_keep_legacy_data_and_detect_conflicting_edits() {
         let dir = temp_group_dir();
         let data_dir = dir.as_path();
-        std::fs::write(
+        crate::fs_ops::write(
             data_dir.join("vocab-presets.json"),
             r#"{"custom":[{"id":"user-1","name":"教育","phrases":["张宇晨","OpenLess"]}]}"#,
         )
@@ -649,7 +686,7 @@ mod tests {
             name: "空词库".into(),
             phrases: vec![],
         };
-        crate::persistence::fail_next_atomic_write(&data_dir.join("vocab-presets.json"), true);
+        crate::store::fail_next_write(&data_dir.join("vocab-presets.json"), true);
         let uncertain = write_vocab_group(data_dir, None, empty.clone()).unwrap_err();
         assert_eq!(uncertain.code, BackendErrorCode::OutcomeUnknown);
         let empty = write_vocab_group(data_dir, None, empty).unwrap();
@@ -659,7 +696,7 @@ mod tests {
         save_vocab_presets(data_dir, &VocabPresetStore::default()).unwrap();
         assert_eq!(reopened.effective_phrases().unwrap(), vec!["张雨辰"]);
         assert!(append_vocab_group_phrases(data_dir, &empty.id, vec!["新词".into()]).is_err());
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -672,7 +709,7 @@ mod tests {
         store.set_enabled(&previous.id, false).unwrap();
         let mut import: Vec<String> = (0..350).map(|index| format!("名单 {index}")).collect();
         import.extend([" openless ".into(), "".into(), "名单 0 ".into()]);
-        crate::persistence::fail_next_atomic_write(&dir.join("dictionary.json"), false);
+        crate::store::fail_next_write(&dir.join("dictionary.json"), false);
         assert!(store.append_phrases(import.clone()).is_err());
         assert_eq!(store.list().unwrap().len(), 1);
         assert_eq!(store.append_phrases(import.clone()).unwrap(), 350);
@@ -685,7 +722,7 @@ mod tests {
         assert_eq!(preserved.phrase, previous.phrase);
         assert_eq!(preserved.note, previous.note);
         assert!(!preserved.enabled);
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::fs_ops::remove_dir_all(dir).unwrap();
     }
 
     fn temp_store() -> (DictionaryStore, PathBuf) {
@@ -716,7 +753,7 @@ mod tests {
             .map(|entry| entry.phrase)
             .collect::<Vec<_>>();
         assert_eq!(phrases, vec!["手动二", "手动一", "学来的"]);
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]
@@ -743,7 +780,7 @@ mod tests {
                 .hits,
             0
         );
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]
@@ -763,7 +800,7 @@ mod tests {
         };
         save_vocab_presets(&dir, &store).unwrap();
         assert_eq!(list_vocab_presets(&dir).unwrap(), store);
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = crate::fs_ops::remove_dir_all(dir);
     }
 
     #[test]

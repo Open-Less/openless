@@ -1,21 +1,4 @@
-//! iFlytek (Xfyun Open Platform) realtime speech transcription (RTASR) streaming
-//! client.
-//!
-//! Official docs: https://www.xfyun.cn/doc/asr/rtasr/API.html
-//!
-//! Protocol notes (standard edition):
-//! - Endpoint: `wss://rtasr.xfyun.cn/v1/ws`; auth via query params
-//!   `appid` + `ts` + `signa`, where `signa = Base64(HmacSHA1(MD5(appid + ts), apiKey))`.
-//! - Audio: 16 kHz / 16-bit / mono PCM, exactly matching the OpenLess recorder output.
-//! - Recommended: send 1280 bytes every 40ms; sending faster may trigger engine errors.
-//! - End of upload: send the binary message `{"end": true}`.
-//! - Results: the server returns `{"action":"result","data":"<json string>"}` as text
-//!   messages; `data.cn.st.type` is `0` (final) / `1` (interim); after all results the
-//!   server disconnects.
-//!
-//! Known limits: standard RTASR has no request-level hotwords (personalized hotwords
-//! can only be uploaded in the Xfyun console); dialects/minor languages need console
-//! enablement plus a `lang` param; initially fixed to Mandarin Chinese (`cn`).
+//! iFlytek (Xfyun) realtime speech transcription (RTASR) WebSocket client.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -43,19 +26,12 @@ pub const PROVIDER_ID: &str = "iflytek";
 pub const DEFAULT_ENDPOINT: &str = "wss://rtasr.xfyun.cn/v1/ws";
 /// RTASR docs recommendation: 1280 bytes every 40ms (16k/16-bit/mono = 32000 B/s).
 pub const TARGET_AUDIO_CHUNK_BYTES: usize = 1_280;
-/// 16 kHz / 16-bit / mono = 32000 bytes/sec -> 32 bytes/ms.
 const BYTES_PER_MS: u64 = 32;
 const FRAME_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const FINAL_RESULT_TIMEOUT: Duration = Duration::from_secs(12);
-/// Cap on the WebSocket handshake (TCP + TLS + HTTP upgrade) so a poor network cannot
-/// hang the hotkey thread.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Cap on waiting for `action=started` during the handshake. Auth failures
-/// (10105/10110) should fail fast within this window instead of surfacing only at
-/// finish time.
+/// Timeout waiting for action=started during the WebSocket handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Default language: Mandarin Chinese. Dialects/minor languages require console
-/// enablement and a corresponding `lang` param.
 const DEFAULT_LANG: &str = "cn";
 
 enum SendItem {
@@ -65,9 +41,7 @@ enum SendItem {
 
 #[derive(Clone, Debug)]
 pub struct XfyunCredentials {
-    /// Xfyun Open Platform app ID.
     pub app_id: String,
-    /// API key for the realtime speech transcription service.
     pub api_key: String,
 }
 
@@ -83,8 +57,7 @@ pub enum XfyunASRError {
     CredentialsMissing,
     #[error("连接失败: {0}")]
     ConnectionFailed(String),
-    /// Handshake returned 10105 / 10110: wrong AppID / APIKey, IP allowlist not
-    /// configured, or the realtime transcription service not enabled.
+    /// Handshake error 10105/10110 (bad credentials, IP allowlist, or unenabled service).
     #[error("凭据被拒或未开通服务（{0}）")]
     AuthRejected(String),
     /// 10800: over the licensed connection count / concurrency limited.
@@ -111,15 +84,11 @@ struct SyncState {
     final_tx: Option<oneshot::Sender<Result<RawTranscript, XfyunASRError>>>,
     /// FIFO send queue shared across audio frames and the final end sentinel.
     send_tx: Option<mpsc::UnboundedSender<SendItem>>,
-    /// First send worker error, preserved so send_last_frame fails reliably instead
-    /// of sending an out-of-order end marker after an incomplete stream.
     send_error: Option<XfyunASRError>,
     cancel_tx: Option<watch::Sender<bool>>,
-    /// seg_id -> final (type=0) segment text. A later result for the same seg_id
-    /// overwrites the previous one.
+    /// Map from seg_id to finalized (type=0) segment text.
     final_segments: BTreeMap<i64, String>,
-    /// seg_id -> latest interim (type=1) segment text, used as a fallback when the
-    /// server disconnects before sending final.
+    /// Map from seg_id to latest interim (type=1) segment text.
     partial_segments: BTreeMap<i64, String>,
     last_result_text: String,
 }
@@ -132,8 +101,7 @@ pub struct XfyunStreamingASR {
     state: ParkingMutex<SyncState>,
     writer: SharedWriter,
     final_rx: ParkingMutex<Option<oneshot::Receiver<Result<RawTranscript, XfyunASRError>>>>,
-    /// Handshake result channel: the receive loop sends Ok on `action=started` and Err
-    /// on error. `open_session` awaits it to fail fast on auth rejection.
+    /// Oneshot channel signaled by the receive loop on action=started or error.
     handshake_tx: ParkingMutex<Option<oneshot::Sender<Result<(), XfyunASRError>>>>,
     partial_sink: ParkingMutex<Option<Arc<dyn TextStreamSink>>>,
 }
@@ -186,8 +154,7 @@ impl XfyunStreamingASR {
         *self.partial_sink.lock() = Some(sink);
     }
 
-    /// Builds the WebSocket URL with auth params:
-    /// `wss://rtasr.xfyun.cn/v1/ws?appid=..&ts=..&signa=..&lang=cn`.
+    /// Builds the authenticated RTASR WebSocket URL.
     pub fn connect_url(&self) -> String {
         connect_url_at(&self.endpoint, &self.credentials)
     }
@@ -228,8 +195,6 @@ impl XfyunStreamingASR {
         *self.final_rx.lock() = Some(final_rx);
         *self.handshake_tx.lock() = Some(handshake_tx);
 
-        // Send worker: drains audio chunks in strict FIFO order with realtime pacing
-        // before processing the end sentinel, so `{"end": true}` never overtakes audio.
         let writer_for_worker = Arc::clone(&self.writer);
         let weak_self_for_worker = Arc::downgrade(self);
         let frame_send_timeout = self.frame_send_timeout;
@@ -271,8 +236,6 @@ impl XfyunStreamingASR {
                             if let Some(this) = weak_self_for_worker.upgrade() {
                                 this.record_send_failure(err);
                             }
-                            // Stop immediately on failure so SendItem::End is never written
-                            // over an incomplete audio stream.
                             break;
                         }
                         if let Some(this) = weak_self_for_worker.upgrade() {
@@ -313,7 +276,6 @@ impl XfyunStreamingASR {
             }
         }));
 
-        // Receive loop: handles started / result / error, plus server disconnect.
         let weak_self = Arc::downgrade(self);
         let task_spawner = Arc::clone(&self.task_spawner);
         task_spawner.spawn(Box::pin(async move {
@@ -329,13 +291,10 @@ impl XfyunStreamingASR {
                         }
                     }
                     Ok(Message::Close(_)) => {
-                        // The server disconnects on its own after all results; also
-                        // covers interruptions like 37005 (15s without audio) —
-                        // finish_on_close falls back to whatever arrived.
                         this.finish_on_close();
                         break;
                     }
-                    Ok(_) => { /* ignore binary/ping/pong */ }
+                    Ok(_) => {  }
                     Err(e) => {
                         log::error!("[xfyun-asr] receive loop error: {e}");
                         this.finish_with_partial_or_error(XfyunASRError::ConnectionFailed(
@@ -347,8 +306,6 @@ impl XfyunStreamingASR {
             }
         }));
 
-        // Wait for the handshake result: auth errors / rejected connections fail fast
-        // here, without waiting for the user to finish speaking.
         match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake_rx).await {
             Ok(Ok(Ok(()))) => Ok(()),
             Ok(Ok(Err(e))) => {
@@ -446,14 +403,10 @@ impl XfyunStreamingASR {
                 let _ = tx.send(true);
             }
         }
-        // Release the handshake channel: if open_session is still waiting for started,
-        // it immediately receives Err and returns.
         *self.handshake_tx.lock() = None;
         self.close_writer();
         self.signal_error(XfyunASRError::NoFinalResult);
     }
-
-    // ---- internals ----
 
     fn handle_text_message(&self, text: &str) -> bool {
         let value: Value = match serde_json::from_str(text) {
@@ -489,8 +442,6 @@ impl XfyunStreamingASR {
                     .to_string();
                 log::error!("[xfyun-asr] server error code={code} desc={desc}");
                 let error = classify_server_error(&code, &desc);
-                // Error during the handshake: hand it directly to open_session's
-                // handshake waiter.
                 let handed = self.handshake_tx.lock().take();
                 if let Some(tx) = handed {
                     let _ = tx.send(Err(error.clone()));
@@ -524,11 +475,6 @@ impl XfyunStreamingASR {
         let Some(st) = data.get("cn").and_then(|c| c.get("st")) else {
             return;
         };
-        // The docs type the `type` field as a string ("0" final / "1" interim).
-        // Defensively accept the numeric form (0/1) too: if the server returned a
-        // number and only strings were accepted, all final results would degrade to
-        // interim and the close-out fallback would keep only the last sentence —
-        // losing the earlier ones.
         let is_final = st
             .get("type")
             .and_then(|v| {
@@ -564,9 +510,6 @@ impl XfyunStreamingASR {
         }
     }
 
-    /// Server disconnected: normal path (all results already sent) or abnormal
-    /// interruption. When closed before the handshake completes, hand the error to
-    /// open_session's waiter first.
     fn finish_on_close(&self) {
         let handshake = self.handshake_tx.lock().take();
         if let Some(tx) = handshake {
@@ -578,9 +521,7 @@ impl XfyunStreamingASR {
         self.finish_with_partial_or_error(XfyunASRError::NoFinalResult);
     }
 
-    /// If any recognized content (final or interim) exists, return it as a fallback;
-    /// otherwise error — consistent with the Volcengine / Bailian policy of "not
-    /// losing recognized text when the server disconnects before final".
+    /// Finishes with recognized final/interim text if present, otherwise returns error.
     fn finish_with_partial_or_error(&self, error: XfyunASRError) {
         self.finish_with_partial_or_error_inner(error, false);
     }
@@ -598,8 +539,6 @@ impl XfyunStreamingASR {
                 error: XfyunASRError,
             },
         }
-        // Resolve state, send_error, finished flag, and final_tx in one critical section so
-        // concurrent cancel() cannot intercept final_tx ahead of partial salvage.
         let outcome = {
             let mut st = self.state.lock();
             if is_send_failure && st.send_error.is_none() {
@@ -693,10 +632,6 @@ impl XfyunStreamingASR {
     }
 
     fn finish_error(&self, error: XfyunASRError) {
-        // If an error occurs before the handshake completes (receive-loop network
-        // interruption, server error message), it must reach open_session's handshake
-        // waiter — otherwise that side idles until HANDSHAKE_TIMEOUT (5s). Sessions
-        // past the handshake take None here and skip idempotently.
         let handshake = self.handshake_tx.lock().take();
         if let Some(tx) = handshake {
             let _ = tx.send(Err(error.clone()));
@@ -761,8 +696,7 @@ fn connect_url(credentials: &XfyunCredentials) -> String {
     connect_url_at(DEFAULT_ENDPOINT, credentials)
 }
 
-/// `signa = Base64(HmacSHA1(MD5(appid + ts), apiKey))`, matching the Xfyun Open
-/// Platform docs formula.
+/// Computes signa = Base64(HmacSHA1(MD5(appid + ts), apiKey)).
 pub fn compute_signa(app_id: &str, api_key: &str, ts: &str) -> String {
     let base = format!("{app_id}{ts}");
     let md5_hex = md5_hex(base.as_bytes());
@@ -780,8 +714,7 @@ fn md5_hex(input: &[u8]) -> String {
         .collect::<String>()
 }
 
-/// Extracts all words from the `cn.st` node: joins the first candidate's `w` across
-/// `rt[].ws[].cw[]` in order.
+/// Extracts and joins the first candidate words across rt[].ws[].cw[].
 fn extract_words(st: &Value) -> String {
     let mut out = String::new();
     let Some(rt) = st.get("rt").and_then(Value::as_array) else {
@@ -806,9 +739,6 @@ fn extract_words(st: &Value) -> String {
     out
 }
 
-/// Classifies iFlytek error codes into user-readable categories: auth/licensing and
-/// concurrency limits get their own variants; everything else is a generic task
-/// failure (keeps the capsule message from vaguely blaming the network).
 fn classify_server_error(code: &str, desc: &str) -> XfyunASRError {
     match code {
         "10105" | "10110" => XfyunASRError::AuthRejected(format!("{code} {desc}")),
@@ -854,15 +784,12 @@ mod tests {
 
     #[test]
     fn signa_matches_official_documentation_example() {
-        // Official docs example: appid=595f23df, ts=1512041814, apiKey=d9f4aa7ea6d94faca62cd88a28fd5234
-        // → signa = IrrzsJeOFk1NGfJHW6SkHUoN9CU=
         let signa = compute_signa("595f23df", "d9f4aa7ea6d94faca62cd88a28fd5234", "1512041814");
         assert_eq!(signa, "IrrzsJeOFk1NGfJHW6SkHUoN9CU=");
     }
 
     #[test]
     fn md5_hex_matches_known_vector() {
-        // MD5("595f23df1512041814") = 0829d4012497c14a30e7e72aeebe565e (documentation example)
         assert_eq!(
             md5_hex(b"595f23df1512041814"),
             "0829d4012497c14a30e7e72aeebe565e"
@@ -938,9 +865,6 @@ mod tests {
 
     #[test]
     fn record_result_accepts_numeric_type_for_final() {
-        // Defensively: if the server returns type as numbers 0/1 instead of the doc'd
-        // strings "0"/"1", final results must still land in final_segments instead of
-        // degrading to interim and losing sentences.
         let asr = XfyunStreamingASR::new(XfyunCredentials {
             app_id: "app".into(),
             api_key: "key".into(),
@@ -1030,9 +954,6 @@ mod tests {
 
     #[test]
     fn finish_error_notifies_pending_handshake_waiter() {
-        // An error before the handshake (e.g. network interruption) must wake
-        // open_session's handshake waiter, otherwise it idles out HANDSHAKE_TIMEOUT.
-        // Sessions past the handshake take None — idempotent.
         let asr = XfyunStreamingASR::new(XfyunCredentials {
             app_id: "app".into(),
             api_key: "key".into(),
@@ -1046,7 +967,6 @@ mod tests {
             Ok(Err(XfyunASRError::ConnectionFailed(_))) => {}
             other => panic!("handshake 等待方应收到错误，实际: {other:?}"),
         }
-        // Already taken: repeated calls neither panic nor notify again.
         asr.finish_error(XfyunASRError::ConnectionFailed("again".into()));
         assert!(asr.handshake_tx.lock().is_none());
     }
@@ -1190,7 +1110,6 @@ mod tests {
         let asr = loopback_asr(endpoint);
         asr.open_session().await.expect("open session");
 
-        // 25 full chunks + 320 B tail spans ~1,000 ms of realtime pacing (> old 800 ms cap).
         let payload = vec![0x22u8; TARGET_AUDIO_CHUNK_BYTES * 25 + 320];
         asr.consume_pcm_chunk(&payload);
         asr.send_last_frame().await.expect("send_last_frame");
@@ -1255,8 +1174,6 @@ mod tests {
             .await
             .expect("frame 0 arrives");
 
-        // Case A: fail during send_last_frame without partial text -> both send_last_frame and
-        // await_final_result error, and `{"end": true}` is never transmitted even after lock release.
         let writer_guard = asr.writer.lock().await;
         asr.consume_pcm_chunk(&vec![0x44u8; TARGET_AUDIO_CHUNK_BYTES + 256]);
         let send_err = asr
@@ -1279,8 +1196,6 @@ mod tests {
         shutdown_srv.notify_waiters();
         server_handle.await.expect("server join");
 
-        // Case B: when interim text already arrived before frame write failure, send_last_frame
-        // still returns Err (so long recordings replay) while await_final_result salvages partial.
         let frames_b = Arc::new(ParkingMutex::new(Vec::<Vec<u8>>::new()));
         let frame0_b = Arc::new(tokio::sync::Notify::new());
         let shutdown_b = Arc::new(tokio::sync::Notify::new());
@@ -1409,7 +1324,6 @@ mod tests {
         let asr = loopback_asr(endpoint);
         asr.open_session().await.expect("open session");
 
-        // 100 chunks = ~4,000 ms of paced audio queued; cancel must interrupt pacing promptly.
         asr.consume_pcm_chunk(&vec![0x77u8; TARGET_AUDIO_CHUNK_BYTES * 100]);
         tokio::time::timeout(Duration::from_secs(2), frame0_seen.notified())
             .await

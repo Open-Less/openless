@@ -5,9 +5,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * SDK-free JUnit4：只验证纯投影语义，不涉及 Android/Service/JNI/Gradle。
- */
 class ImeVoiceUiStateTest {
 
     private fun project(
@@ -33,8 +30,6 @@ class ImeVoiceUiStateTest {
         level = level,
         awaitingStart = awaitingStart,
     )
-
-    // --- 状态优先级 ---
 
     @Test
     fun recordingWinsOverProcessingAndCloudSubmitting() {
@@ -69,8 +64,6 @@ class ImeVoiceUiStateTest {
         assertFalse(snapshot.recording)
         assertFalse(snapshot.processing)
     }
-
-    // --- legacy 终态映射 ---
 
     @Test
     fun legacyTerminalStatesMapToTheirPhases() {
@@ -112,8 +105,6 @@ class ImeVoiceUiStateTest {
         assertEquals(ImeVoicePhase.entries.toSet(), phases)
     }
 
-    // --- 模式优先级 ---
-
     @Test
     fun modePriorityRawQuickCloudDictation() {
         assertEquals(ImeVoiceMode.RAW, project(raw = true, quickNote = true, cloud = true).mode)
@@ -126,8 +117,6 @@ class ImeVoiceUiStateTest {
             project(raw = true, cloudSubmitting = true).mode,
         )
     }
-
-    // --- 电平 ---
 
     @Test
     fun audioLevelIsOnlyExposedWhileRecording() {
@@ -146,8 +135,6 @@ class ImeVoiceUiStateTest {
         assertEquals(0f, project(recording = true, level = Float.NEGATIVE_INFINITY).audioLevel, 0f)
         assertEquals(0.5f, project(recording = true, level = 0.5f).audioLevel, 0f)
     }
-
-    // --- 文案与 flags ---
 
     @Test
     fun messageIsPreservedVerbatim() {
@@ -179,8 +166,6 @@ class ImeVoiceUiStateTest {
         assertTrue(processing.canCancel)
         assertFalse(processing.canStart)
     }
-
-    // --- 128 种 flags 组合不变式 ---
 
     @Test
     fun allFlagCombinationsRespectInvariants() {
@@ -241,7 +226,6 @@ class ImeVoiceUiStateTest {
                 0f,
             )
 
-            // 结构不变式：锁定 == 处于忙态；未锁定 == 终态/空闲；可取消只出现在采集/处理阶段。
             if (snapshot.editorLocked) {
                 assertTrue(
                     "locked implies busy phase ($label)",
@@ -276,8 +260,6 @@ class ImeVoiceUiStateTest {
             assertTrue("audio level range ($label)", snapshot.audioLevel in 0f..1f)
         }
     }
-
-    // --- 请求所有权 ---
 
     @Test
     fun ownerMatchesOnlyExactEpochAndRequestId() {

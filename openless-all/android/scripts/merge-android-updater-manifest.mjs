@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-/**
- * Merge REQUEST_INSTALL_PACKAGES + FileProvider for in-app APK updates.
- */
+/** Merges REQUEST_INSTALL_PACKAGES and FileProvider into the Android manifest. */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';

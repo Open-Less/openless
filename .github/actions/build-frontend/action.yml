@@ -1,0 +1,44 @@
+name: Build or restore shared frontend bundle
+description: Reuse the exact source commit's frontend bundle across GitHub workflow runs.
+inputs:
+  source-sha:
+    description: SHA of the checked-out source commit
+    required: true
+  artifact-name:
+    description: Artifact name for downstream jobs in this workflow
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Restore frontend bundle for this source commit
+      uses: actions/cache/restore@v5
+      id: dist
+      with:
+        path: openless-all/app/dist
+        key: ${{ format('{0}-v1-{1}-{2}-node22-{3}', 'frontend-dist', runner.os, runner.arch, inputs.source-sha) }}
+
+    - uses: ./.github/actions/setup-node-deps
+      if: steps.dist.outputs.cache-hit != 'true'
+
+    - name: Compile frontend bundle
+      if: steps.dist.outputs.cache-hit != 'true'
+      shell: bash
+      run: node scripts/cicd/cli.mjs frontend
+
+    - name: Save frontend bundle for this source commit
+      if: >-
+        steps.dist.outputs.cache-hit != 'true' && github.event_name != 'pull_request' &&
+        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta' ||
+         (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')))
+      uses: actions/cache/save@v5
+      with:
+        path: openless-all/app/dist
+        key: ${{ steps.dist.outputs.cache-primary-key }}
+
+    - name: Upload shared frontend bundle for downstream jobs
+      uses: actions/upload-artifact@v6
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: openless-all/app/dist/
+        if-no-files-found: error
+        retention-days: 3

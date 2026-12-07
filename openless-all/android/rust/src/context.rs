@@ -1,4 +1,3 @@
-//! Stable Application context and its class loader; no Activity/Tao lookup.
 use jni::{
     objects::{GlobalRef, JClass, JObject, JString, JValue},
     JNIEnv, JavaVM,
@@ -67,7 +66,6 @@ pub fn with<R>(
         .map_err(|_| "context lock poisoned")?
         .clone()
         .ok_or("application context not registered")?;
-    // Clone before calling Java: callbacks must not execute under the registry lock.
     let mut env = registered
         .vm
         .attach_current_thread()

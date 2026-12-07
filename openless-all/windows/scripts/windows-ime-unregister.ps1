@@ -33,8 +33,8 @@ function Test-IsAdministrator {
   return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-$appRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\app")).Path
-$registrationRoot = Join-Path $appRoot "src-tauri\target\windows-ime-register"
+$windowsRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$registrationRoot = Join-Path $windowsRoot "src-tauri\target\windows-ime-register"
 $registrationManifest = Join-Path $registrationRoot "active-registration.json"
 
 function Get-ManifestDllPath {
@@ -90,7 +90,7 @@ function Get-LegacyDllPath {
   )
 
   $legacyFolder = if ($Platform -eq "Win32") { "Win32" } else { $Platform }
-  return Join-Path $appRoot "..\windows\ime\$legacyFolder\$Configuration\OpenLessIme.dll"
+  return Join-Path $windowsRoot "ime\$legacyFolder\$Configuration\OpenLessIme.dll"
 }
 
 function Get-DllPath {

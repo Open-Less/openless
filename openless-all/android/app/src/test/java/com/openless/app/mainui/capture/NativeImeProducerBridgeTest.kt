@@ -166,7 +166,6 @@ class NativeImeProducerBridgeTest {
         assertTrue(f.command("stop", raw = true).getBoolean("ok"))
         f.promote(); f.ui.pump(); assertEquals(0, f.ui.count("capture_finish"))
         f.bound()
-        // Two same-owner STOPs before worker completion must be one Core finish.
         f.command("stop", session = sid, raw = true)
         f.ui.pump()
         assertEquals(1, f.ui.count("capture_finish"))
@@ -195,7 +194,6 @@ class NativeImeProducerBridgeTest {
 
     @Test fun cancellationBeforeBindingUsesExactAdmissionAndLateAcknowledgementCannotRevive() {
         val f = Fixture(); f.attach(); f.command("start"); f.promote()
-        // capture_start is queued but RPC/actual-bound has not returned yet.
         f.command("cancel")
         val cancel = f.control.calls.single { it.getString("op") == "cancel_admission" }
         assertEquals(f.request().admissionId, cancel.getLong("admissionId"))
@@ -242,7 +240,7 @@ class NativeImeProducerBridgeTest {
 
     @Test fun cloudChangeAfterStartDispatchButBeforeSessionAckMustReachCoreBeforeFinish() {
         val f = Fixture(); f.attach(); f.command("start"); f.promote()
-        f.ui.worker.one() // Core has received the original cloud=false start.
+        f.ui.worker.one()
         f.ui.delivery.one()
         f.command("cloud", cloud = true)
         f.command("stop")

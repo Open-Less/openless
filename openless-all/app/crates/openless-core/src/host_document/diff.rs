@@ -1,8 +1,6 @@
 use unicode_normalization::char::is_combining_mark;
 
 const MAX_EDIT_CHARS: usize = 64;
-// Expression edits can span several list items. Lexical LCS remains separately
-// capped at MAX_EDIT_CHARS; observation itself is a bounded linear diff.
 const MAX_OBSERVED_EDIT_CHARS: usize = 16_384;
 const CONTEXT_CHARS: usize = 256;
 const MIN_PATTERN_CHARS: usize = 2;
@@ -73,14 +71,10 @@ pub fn learned_rule(edit: &EditPair) -> Option<LearnedRule> {
 
 pub fn learned_rule_with_max_chars(edit: &EditPair, max_chars: usize) -> Option<LearnedRule> {
     let mut rules = learned_rules_with_max_chars(edit, max_chars);
-    // The singular API must not silently discard a second correction.
     (rules.len() == 1).then(|| rules.remove(0))
 }
 
-/// Split bounded character changes before recovering vocabulary boundaries.
-/// Formatting changes and continued typing must not swallow a word correction.
-/// This is deliberately local: CJK context remains a conservative two-character
-/// heuristic, not a claim to semantic word segmentation.
+/// Split bounded character edits and recover local vocabulary boundaries.
 pub fn learned_rules_with_max_chars(edit: &EditPair, max_chars: usize) -> Vec<LearnedRule> {
     let source: Vec<char> = edit.source.chars().collect();
     let target: Vec<char> = edit.target.chars().collect();
@@ -116,14 +110,12 @@ pub fn learned_rules_with_max_chars(edit: &EditPair, max_chars: usize) -> Vec<Le
             ),
             (Some((a, b)), None) => {
                 let Some((c, d)) = leading_word_span(&new, new_start, new_end) else {
-                    // Do not join a partial identifier to neighboring punctuation.
                     continue;
                 };
                 (old[a..b].iter().collect(), new[c..d].iter().collect())
             }
             (None, Some((c, d))) => {
                 let Some((a, b)) = leading_word_span(&old, old_start, old_end) else {
-                    // Do not join a partial identifier to neighboring punctuation.
                     continue;
                 };
                 (old[a..b].iter().collect(), new[c..d].iter().collect())
@@ -178,9 +170,7 @@ pub fn learned_rules_with_max_chars(edit: &EditPair, max_chars: usize) -> Vec<Le
     rules
 }
 
-/// LCS is quadratic only in the changed region, capped at 64 scalars per side.
-/// Equal runs separate independent edits; adjacent delete/insert steps form
-/// one replacement so a spelling correction is never learned as two fragments.
+/// Compute changed character index ranges via bounded LCS.
 fn changed_ranges(old: &[char], new: &[char]) -> Vec<(usize, usize, usize, usize)> {
     let mut lcs = vec![vec![0; new.len() + 1]; old.len() + 1];
     for i in (0..old.len()).rev() {
@@ -227,8 +217,6 @@ fn identifier_char(text: &[char], index: usize) -> bool {
 }
 
 fn identifier_span(text: &[char], start: usize, end: usize) -> Option<(usize, usize)> {
-    // An empty diff inside a word is a spelling insertion/deletion. At a word
-    // edge it could just be new typing, so require characters on both sides.
     if start == end {
         if start == 0
             || start == text.len()
@@ -247,13 +235,11 @@ fn identifier_span(text: &[char], start: usize, end: usize) -> Option<(usize, us
     while b < text.len() && identifier_char(text, b) {
         b += 1;
     }
-    // ASCII recovery must not truncate an accented/combining-script word.
     let non_ascii_word =
         |c: char| (!c.is_ascii() && c.is_alphanumeric() && !is_cjk(c)) || is_combining_mark(c);
     if (a > 0 && non_ascii_word(text[a - 1])) || (b < text.len() && non_ascii_word(text[b])) {
         return None;
     }
-    // A component of a URL, filesystem path or email is not a vocabulary word.
     if (a > 0 && matches!(text[a - 1], '/' | '\\' | '@' | ':'))
         || (b < text.len() && matches!(text[b], '/' | '\\' | '@' | ':'))
         || looks_like_host(&text[a..b])
@@ -292,8 +278,6 @@ fn looks_like_host(text: &[char]) -> bool {
 }
 
 fn trim_formatting(text: &[char], mut start: usize, mut end: usize) -> (usize, usize) {
-    // Strip only outer formatting. Internal dots/hyphens remain part of an
-    // identifier; internal sentence boundaries still reject a phrase rewrite.
     let formatting = |c: char| {
         c.is_whitespace()
             || matches!(

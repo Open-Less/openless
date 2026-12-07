@@ -1,4 +1,3 @@
-//! Adapted from PR #1399: prefer the Aliyun binary, retain the same signed bytes on GitHub.
 use std::time::Duration;
 const BUDGET: Duration = Duration::from_secs(8);
 
@@ -65,8 +64,6 @@ fn aliyun_for_github(raw: &str) -> Option<String> {
         encode(&asset)
     ))
 }
-/// A failed/forbidden HEAD is confirmed with a bounded range request. Redirects
-/// use the updater's existing origin allowlist; neither probe buffers the payload.
 async fn available(raw: &str) -> bool {
     let Ok(url) = url::Url::parse(raw) else {
         return false;

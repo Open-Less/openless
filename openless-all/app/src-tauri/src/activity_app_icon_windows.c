@@ -21,8 +21,6 @@ uint32_t openless_windows_activity_app_path(uint32_t pid, wchar_t *path, uint32_
 }
 
 void openless_windows_activity_app_icon(const wchar_t *path, void *output, OpenLessIconReceiver receive) {
-    // This is called on a blocking worker with an executable obtained from a local process.
-    // Never inspect icon resources on a UNC path or a mapped remote drive.
     if (!path[0] || path[1] != L':' || path[2] != L'\\') return;
     wchar_t drive[] = {path[0], L':', L'\\', 0};
     UINT driveType = GetDriveTypeW(drive);

@@ -61,8 +61,6 @@ function RollingDownloadPercent({ percent, locale }: { percent: number; locale?:
     const ghost = outgoing.current;
     if (reduced || prior === digits || !node?.animate || !ghost) return;
     ghost.dataset.previous = prior;
-    // Both values are fixed one line apart. One animation moves the entire reel,
-    // including inside the notification's smaller inherited line-height.
     const animation = node.animate(
       [{ transform: 'translateY(100%)' }, { transform: 'translateY(0)' }],
       { duration: motionDuration.sm, easing: motionEasing('move') },
@@ -84,7 +82,6 @@ function RollingDownloadPercent({ percent, locale }: { percent: number; locale?:
   );
 }
 
-/** Only the phase wording fades. The model and percentage have their own stable slots. */
 export function DownloadStatusText({ status }: { status: DownloadStatusContent }) {
   const { beforeName, modelName, afterName = '', percent, locale } = status;
   return (

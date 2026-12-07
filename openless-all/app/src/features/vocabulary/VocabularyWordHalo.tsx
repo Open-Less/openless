@@ -11,8 +11,6 @@ export function VocabularyWordHalo({ open }: { open: boolean }) {
     const grid = tile?.parentElement;
     if (!open || !tile || !grid || !layer) return;
 
-    // Mask a foreground blur instead of a backdrop filter: browser compositors
-    // can ignore the gradient mask on filtered backdrops and show a hard edge.
     const region = layer.getBoundingClientRect();
     const scale = region.width / parseFloat(getComputedStyle(layer).width);
     if (!Number.isFinite(scale) || scale <= 0) return;

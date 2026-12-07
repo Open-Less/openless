@@ -178,7 +178,6 @@ impl Owner {
     pub(crate) fn set_observer(&self, observer: Arc<dyn Fn() + Send + Sync>) {
         *self.0.shared.observer.lock() = Some(observer);
     }
-    /// Only value data crosses threads; no UIA interface leaves the owner.
     pub(crate) fn current(&self, scope: Scope) -> Option<(u64, u64, bool)> {
         let shared = &self.0.shared;
         if shared.stopped.load(Ordering::Acquire) {
@@ -213,8 +212,6 @@ impl Owner {
             proof.verified,
         ))
     }
-    /// Initial hotkey capture must complete on the owner before creating intent.
-    /// Neither the Tauri UI thread nor a keyboard hook waits on this job.
     pub(crate) fn submit(&self, scope: Scope, job: impl FnOnce() + Send + 'static) -> bool {
         if self.0.shared.stopped.load(Ordering::Acquire) {
             return false;
@@ -263,7 +260,6 @@ unsafe extern "system" fn focus_changed(
 struct Changed(Arc<AtomicU64>);
 impl IUIAutomationFocusChangedEventHandler_Impl for Changed_Impl {
     fn HandleFocusChangedEvent(&self, _: Option<&IUIAutomationElement>) -> WinResult<()> {
-        // Callback threads only invalidate; they never call back into UIA.
         self.0.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
@@ -283,8 +279,6 @@ struct Platform {
 impl Platform {
     fn new(events: Arc<AtomicU64>, allow_uia: bool) -> Option<Self> {
         unsafe {
-            // Only this freshly created thread initializes COM. Never change
-            // the apartment of a caller (especially Tauri's STA/OLE thread).
             CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
             let mut platform = Self {
                 uia: None,
@@ -308,8 +302,6 @@ impl Platform {
                 }
                 platform.hooks.push(hook);
             }
-            // UIA unavailable -> native HWND-bound mouse-only proof. This is
-            // permission/provider failure on the owner, never an STA error.
             let setup = || -> WinResult<(IUIAutomation, IUIAutomationFocusChangedEventHandler)> {
                 let uia: IUIAutomation =
                     CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
@@ -386,7 +378,6 @@ fn capture(
         return;
     };
     let element = platform.focused(native);
-    // Deliver queued WinEvents before comparing the before/after fence.
     platform.poll();
     if shared.stopped.load(Ordering::Acquire)
         || queried.elapsed() > PROOF_LIFETIME
@@ -396,9 +387,6 @@ fn capture(
         shared.clear();
         return;
     }
-    // A gap in proof validity is a new ownership generation even when the
-    // same HWND/control comes back. A prepared/active menu cannot revive just
-    // because no reader happened to observe the expired interval.
     let identity_same = captured.as_ref().is_some_and(|old| {
         old.native == native
             && old.event == event
@@ -434,7 +422,6 @@ fn capture(
         event,
         element,
     });
-    // No old-scope completion can publish over a newer submitted demand.
     if shared
         .demand
         .lock()
@@ -518,8 +505,6 @@ fn run(shared: &Shared, receiver: mpsc::Receiver<Request>, allow_uia: bool) {
             shared.clear();
             captured = None;
         }
-        // Reconcile on the owner too: a transient invalid view must not stop
-        // the main-thread watch and leave stale geometry/UI without cleanup.
         shared.notify();
         thread::park_timeout(TICK);
     }

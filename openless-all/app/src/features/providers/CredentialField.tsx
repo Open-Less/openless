@@ -40,11 +40,9 @@ interface CredentialFieldProps {
   defaultValue?: string;
   trailing?: ReactNode;
   onValueChange?: (value: string) => void;
-  /** Fires only when the user directly edits the field; initial read, copy, and show/hide do not trigger it. */
   onUserMutation?: () => void;
   /** When provided, renders a dropdown (preset selection) instead of an input; appends the current value as a custom item if not in the presets. */
   options?: SelectOption[];
-  /** Endpoint presets and manual input share one field and one save queue. */
   endpointPresets?: { label: string; options: SelectOption[] };
 }
 
@@ -91,7 +89,6 @@ export function CredentialField({
   useEffect(() => onValueChangeRef.current?.(draft.snapshot().value), [draft, loaded]);
   useEffect(() => {
     if (!pickerSaveRef) return;
-    // A fetched model uses the same draft and queue as a manually typed model.
     const save = (next: string) => {
       const { loaded, dirty } = draft.snapshot();
       if (!loaded || dirty || isBusy?.()) return Promise.resolve(false);
@@ -114,7 +111,6 @@ export function CredentialField({
     const notice = `credential:${fieldId}`;
     let previous = draft.snapshot().status;
     if (previous === 'saving') emitSaved('saving', t('common.saving'), notice);
-    // Publish field feedback before flush settles so it cannot replace a later form receipt.
     const unsubscribe = draft.subscribe(() => {
       const next = draft.snapshot().status;
       if (next === previous) return;
@@ -195,7 +191,6 @@ export function CredentialField({
               <SelectLite
                 value={value}
                 onChange={(v) => {
-                  // "Custom model…" escape hatch: switch back to the input to type any model name.
                   if (v === CUSTOM_MODEL_OPTION_VALUE) {
                     setCustomModelMode(true);
                     return;

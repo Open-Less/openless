@@ -7,7 +7,6 @@ import { Modal } from '../../ui/overlays/Modal';
 interface VocabularyDialogProps {
   title: string;
   desc?: string;
-  /** Keeps the closing card mounted until its exit finishes. */
   closing?: boolean;
   onClose: () => void;
   children: ReactNode;

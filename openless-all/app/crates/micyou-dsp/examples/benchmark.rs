@@ -1,4 +1,3 @@
-//! Synthetic throughput check; does not measure speech recognition accuracy.
 use micyou_dsp::{AudioDspSettings, DspProcessor};
 use std::sync::{Arc, RwLock};
 

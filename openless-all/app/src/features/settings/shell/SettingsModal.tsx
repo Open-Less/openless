@@ -1,7 +1,6 @@
 import { officialLinks } from '../../../lib/officialLinks';
 import { HeadingText } from '../../../ui/layout/HeadingText';
 import { TextField } from '../../../ui/controls/TextField';
-// Settings categories reuse the existing consumers; complex experiments open in the right pane.
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
@@ -48,7 +47,6 @@ interface SettingsModalProps {
   onClose: () => void;
   initialSettingsSection?: SettingsSectionId;
   initialServiceView?: ServiceViewId;
-  /** Keeps the closing surface mounted until its exit finishes. */
   closing?: boolean;
   onPaintedChange?: (ready: boolean) => void;
 }
@@ -71,8 +69,6 @@ export function SettingsModal({
   const resultDescriptionId = useId();
   const [sherpaStatus, setSherpaStatus] = useState<SherpaEngineStatus | null>(null);
   const [deletingSupportLib, setDeletingSupportLib] = useState(false);
-  // The provider form's writes settle before close/section switch (async saves don't
-  // lose drafts); the revision counter excludes credential content.
   const providerForm = useProviderForm();
   const mobile = useMobileLayout();
   const conservative = useConservativeLayout();
@@ -193,9 +189,6 @@ export function SettingsModal({
     onPaintedChange,
   });
 
-  // Search box: desktop puts it at the top of the sidebar (mirroring macOS System
-  // Settings' "search above the nav" layout); mobile keeps it full-width under the
-  // title bar.
   const searchBox = (
     <TextField
       ref={searchRef}
@@ -712,8 +705,6 @@ const navButtonStyle: CSSProperties = {
   cursor: 'pointer',
   textAlign: 'left',
 };
-/** Rail rows: layout only. Colour, weight and background belong to the state classes;
- * a `font` shorthand here would pin the weight and hide the selected state. */
 const railButtonStyle: CSSProperties = {
   display: 'flex',
   alignItems: 'center',

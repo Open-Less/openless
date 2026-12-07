@@ -1,8 +1,6 @@
 import { SelectLite } from '../../ui/controls/SelectLite';
 import { HeadingText } from '../../ui/layout/HeadingText';
-// Presentational sub-components for the Local ASR page, extracted from
-// LocalAsr/index.tsx. Native state/actions stay in the parent; the catalog owns
-// only its engine filter, narrow-layout navigation and keyboard focus.
+// Presentational sub-components for the Local ASR page.
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Modal } from '../../ui/overlays/Modal';
@@ -250,8 +248,6 @@ export function ModelRow({
   const downloadedBytes = progress?.bytesDownloaded ?? model.downloadedBytes;
   const totalBytes = progress?.bytesTotal ?? remoteSize?.totalBytes ?? 0;
   const ratio = totalBytes > 0 ? Math.min(1, downloadedBytes / totalBytes) : 0;
-  // Keep the progress bar: as long as partial bytes remain (downloadedBytes>0 but incomplete) it stays visible,
-  // so the user sees where the last download got to and resuming continues from there.
   const hasPartial = !model.isDownloaded && model.downloadedBytes > 0;
   const showProgress = isDownloading || progress?.phase === 'failed' || hasPartial;
 
@@ -472,37 +468,19 @@ export function TestResultBlock({ result }: { result: LocalAsrTestResult | { err
   );
 }
 
-// ─────────────────────────────────────────────────────────────────────
-// The two-pane model browser and download dialog share these view primitives.
-// Presentational components only; data and actions are assembled by LocalAsr/index.tsx.
-// ─────────────────────────────────────────────────────────────────────
-
-/** Unified sidebar entry: local engines (Qwen3 / Whisper / sherpa-onnx / foundry) normalized. */
 export interface SidebarModelEntry {
   id: string;
-  /** Display name (e.g. qwen3-asr-0.6b / whisper-small). */
   name: string;
-  /** Official display name from the catalog snapshot (Core descriptor); falls back to name. */
   displayName?: string;
-  /** Supported language short codes from the catalog snapshot (zh / en / ja…). */
   languages?: string[];
-  /** Full remote size from the catalog snapshot; displayable without hitting HuggingFace live. */
   sizeBytes?: number;
-  /** Downloaded bytes but not installed = interrupted leftovers; the staging directory can be cleaned with one click. */
   partialBytes?: number;
-  /** HF repo identifier (Qwen3 has one; sherpa/foundry may be empty). */
   repo?: string;
-  /** Downloaded byte count (real size fetched from HF). */
   remoteBytes?: number;
-  /** Downloaded (green check). */
   isDownloaded: boolean;
-  /** Downloading (progress bar / cancel entry). */
   isDownloading: boolean;
-  /** Live download percent (0-100; set only while isDownloading). */
   percent?: number | null;
-  /** Currently active (the local model set as default). */
   isActive: boolean;
-  /** Engine tag; decides which action buttons dispatch on the right. */
   engine: 'qwen3' | 'whisper' | 'sherpa' | 'foundry';
   runtimeLabel?: string;
   downloadError?: string | null;
@@ -536,7 +514,6 @@ function ModelStatus({ entry }: { entry: SidebarModelEntry }) {
   );
 }
 
-/** Names get their own line; engine, size and state remain readable in every language. */
 function ModelChoice({
   entry,
   selected,
@@ -665,7 +642,6 @@ function ModelFacts({
   );
 }
 
-/** Installed details never infer download activity from a terminal progress event. */
 export function ModelDetailPanel({
   entry,
   fileCount,
@@ -694,7 +670,6 @@ export function ModelDetailPanel({
   onReveal: () => void;
   showReveal?: boolean;
   onTest: () => void;
-  /** Clean up the staging directory of an interrupted download (shown only when leftovers exist and no download is running). */
   onCleanup?: () => void;
   showTest: boolean;
   testResult: LocalAsrTestResult | { error: string } | null;
@@ -777,7 +752,6 @@ export function ModelDetailPanel({
   );
 }
 
-/** Portal escapes the transformed window shell. The catalog and details scroll independently. */
 export function DownloadDialog({
   entries,
   selectedId,
@@ -813,7 +787,6 @@ export function DownloadDialog({
   onRetryCard: (id: string) => void;
   onStart: () => void;
   onClose: () => void;
-  /** Download source picker shown in the header, so the source is chosen where the download starts. */
   mirror?: {
     label: string;
     value: string;

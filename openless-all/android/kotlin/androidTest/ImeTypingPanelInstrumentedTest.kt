@@ -18,20 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/**
- * 真实 View 事件级别的仪器测试：不启动 Activity，不触达 native/Service/JNI。
- *
- * - 构造纯 `ImeTypingPanel`，伪造回调；固定 1080x900 测量/布局。
- * - 键盘按键通过 tag `ime-key-{id}` 定位，`offsetDescendantRectToMyCoords` 换算到面板坐标，
- *   再对 `panel.dispatchTouchEvent` 发送完整 DOWN/MOVE/UP/CANCEL 序列。
- * - 候选/展开是普通可点击 View，用 `performClick()`/`performLongClick()` 走 Android 自身的
- *   点击分发，不依赖源码字符串匹配。
- * - 不等待长按计时器（KeyGrid 的 hold/repeat 依赖 `isAttachedToWindow` 且测试不附着窗口），
- *   全程不使用 Thread.sleep。
- *
- * 断言覆盖：轻点单次提交、取消无输入、字母拖拽重定向、功能键拖拽取消、多指取消、
- * 候选点击/长按遗忘不误选、展开不改变面板高度、层切换替换按键、所有模型按键均渲染。
- */
+/** View-level MotionEvent tests for [ImeTypingPanel]. */
 @RunWith(AndroidJUnit4::class)
 class ImeTypingPanelInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -69,7 +56,6 @@ class ImeTypingPanelInstrumentedTest {
             View(context),
             onAction = { actions += it },
             onFeedback = { feedbackCount++ },
-            // 语音启动一律拒绝：本测试只验证键盘输入路径。
             onVoiceStart = { voiceStarts++; false },
             onVoiceEnd = { voiceEnds += it },
             onClearPreedit = { clearPreeditCount++ },
@@ -97,8 +83,6 @@ class ImeTypingPanelInstrumentedTest {
         )
         panel.layout(0, 0, width, height)
     }
-
-    // --- 视图查找与坐标 ---
 
     private fun findView(root: View, predicate: (View) -> Boolean): View? {
         if (predicate(root)) return root
@@ -130,8 +114,6 @@ class ImeTypingPanelInstrumentedTest {
         walk(panel)
         return count
     }
-
-    // --- 事件发送 ---
 
     private fun dispatch(action: Int, point: PointF) {
         val now = SystemClock.uptimeMillis()
@@ -204,8 +186,6 @@ class ImeTypingPanelInstrumentedTest {
         }
     }
 
-    // --- 键盘基本提交 ---
-
     @Test
     fun letterTapCommitsExactlyOnce() {
         onMain { buildPanel(); tapKey("letters_r1_c1") }
@@ -253,8 +233,6 @@ class ImeTypingPanelInstrumentedTest {
         onMain { buildPanel(); tapKey("shift") }
         assertEquals(listOf<ImeKeyAction>(ImeKeyAction.Shift), actions)
     }
-
-    // --- 取消与拖拽 ---
 
     @Test
     fun cancelActionProducesNoInput() {
@@ -399,8 +377,6 @@ class ImeTypingPanelInstrumentedTest {
         assertEquals(listOf<ImeKeyAction>(ImeKeyAction.Text("Q")), actions)
     }
 
-    // --- 候选 ---
-
     @Test
     fun candidateTapSelectsOnlyTheClickedCandidate() {
         var thirdCandidate: View? = null
@@ -492,8 +468,6 @@ class ImeTypingPanelInstrumentedTest {
         assertTrue(selections.isEmpty())
     }
 
-    // --- 展开候选 ---
-
     @Test
     fun expandingCandidatesKeepsPanelHeight() {
         var heightBefore = 0
@@ -531,8 +505,6 @@ class ImeTypingPanelInstrumentedTest {
         assertTrue("展开层应可见", expandedVisible)
         assertTrue("展开不应提交任何按键动作", actions.isEmpty())
     }
-
-    // --- 层切换与渲染完整性 ---
 
     @Test
     fun switchingToNumbersReplacesLetterKeys() {

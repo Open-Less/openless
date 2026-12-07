@@ -20,7 +20,6 @@ static NSRect OLGuideFrame(NSRect settings, NSRect visible, NSSize size) {
     size.height = MIN(size.height, MAX(1, visible.size.height - 2 * margin));
     CGFloat x = NSMidX(settings) - size.width / 2;
     CGFloat y = NSMinY(settings) - margin - size.height;
-    // Keep the helper reachable on small displays, preferring the free space above Settings.
     if (y < NSMinY(visible) + margin && NSMaxY(settings) + margin + size.height <= NSMaxY(visible) - margin) {
         y = NSMaxY(settings) + margin;
     }
@@ -32,7 +31,6 @@ static NSRect OLGuideFrame(NSRect settings, NSRect visible, NSSize size) {
 static BOOL OLSettingsWindowFrame(NSRect *frame) {
     NSArray<NSRunningApplication *> *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.systempreferences"];
     if (apps.count == 0) return NO;
-    // Required metadata (PID, layer and bounds) works without requesting screen recording.
     NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
     CGFloat primaryTop = NSScreen.screens.firstObject.frame.size.height;
     for (NSDictionary *window in windows) {
@@ -57,7 +55,6 @@ static BOOL OLSettingsWindowFrame(NSRect *frame) {
 @end
 
 @implementation OLAccessibilityGuidePanel
-// The file drag accepts the first mouse event without borrowing keyboard focus.
 - (BOOL)canBecomeKeyWindow { return NO; }
 - (BOOL)canBecomeMainWindow { return NO; }
 @end
@@ -94,7 +91,6 @@ static BOOL OLSettingsWindowFrame(NSRect *frame) {
     }];
 }
 - (NSDraggingItem *)applicationDraggingItem {
-    // NSURL writes the native file URL flavor expected by Finder and System Settings.
     NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:self.applicationURL];
     [item setDraggingFrame:NSMakeRect(0, 6, 40, 40) contents:self.applicationIcon];
     return item;
@@ -115,7 +111,6 @@ static BOOL OLSettingsWindowFrame(NSRect *frame) {
 }
 - (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
     (void)session; (void)context;
-    // The application itself must never be moved out of Applications.
     return NSDragOperationCopy;
 }
 - (BOOL)ignoreModifierKeysForDraggingSession:(NSDraggingSession *)session { (void)session; return YES; }
@@ -148,7 +143,6 @@ static OLAccessibilityGuideController *guideController;
     if (!self) return nil;
     _applicationURL = url;
     _startedAt = NSProcessInfo.processInfo.systemUptime;
-    // Set the nonactivating style at creation so mouse input doesn't activate the app.
     _window = [[OLAccessibilityGuidePanel alloc] initWithContentRect:NSMakeRect(0, 0, 420, 136)
         styleMask:OLGuideStyle backing:NSBackingStoreBuffered defer:NO];
     _window.hidesOnDeactivate = NO;
@@ -194,12 +188,9 @@ static OLAccessibilityGuideController *guideController;
     return self;
 }
 - (void)applyApplicationAppearance {
-    // Tauri maps the app's explicit Light/Dark preference to NSApp.appearance.
-    // Nil retains the app's System preference; do not force the desktop appearance.
     self.window.appearance = NSApp.appearance;
 }
 - (void)guideDragEnded {
-    // AppKit still owns the drag callback stack. Defer teardown to the next turn.
     __weak OLAccessibilityGuideController *weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         OLAccessibilityGuideController *controller = weakSelf;
@@ -233,7 +224,6 @@ static OLAccessibilityGuideController *guideController;
 }
 - (void)start {
     __weak OLAccessibilityGuideController *weakSelf = self;
-    // Default mode defers teardown until AppKit has completed an active file drag.
     self.timer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
         (void)timer;
         [weakSelf refresh];

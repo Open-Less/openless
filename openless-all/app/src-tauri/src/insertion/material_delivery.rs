@@ -1,13 +1,8 @@
-//! Ordered final clipboard transaction. Successful image paste omits its
-//! local-path fallback text; unavailable or unsent image pastes fall back to
-//! pasting that text so the reference is not lost.
+//! Ordered final clipboard transaction with text fallback for unsent images.
 use super::clipboard_delivery::{self, ClipboardDelivery, DispatchError};
 use crate::types::InsertStatus;
 use openless_core::dictation_references::DeliveryPart;
 
-/// The final-insertion gate runs before opening a clipboard transaction. A
-/// missing original target must propagate to Core's history settlement, rather
-/// than adopting a newer user copy as fallback clipboard ownership.
 pub(crate) fn prepare(
     parts: Vec<DeliveryPart>,
     reactivate: impl FnOnce() -> Result<(), openless_core::BackendError>,
@@ -53,10 +48,6 @@ impl<I: FnMut() -> bool, P: FnMut() -> Option<(u64, u64)>, E: FnMut() -> Option<
         };
         let observed = (self.position)();
         let valid = match (part, observed) {
-            // Zero physical user input + same foreground app/window already verified above.
-            // Tolerate rich/Electron/WebView editors that normalize whitespace/newlines or
-            // shift AX caret by >1 unit for image attachments, while still rejecting
-            // non-empty user reselections (`sel_len != 0`) or backward caret jumps.
             (DeliveryPart::Text(_), Some((pos, sel_len))) => sel_len == 0 && pos >= before.0,
             (DeliveryPart::Text(_), None) => true,
             (DeliveryPart::Image { .. }, Some((pos, sel_len))) => {
@@ -76,8 +67,6 @@ fn part_text(part: &DeliveryPart) -> &str {
 }
 fn recover(clipboard: &mut impl MaterialClipboard, parts: &[DeliveryPart], from: usize, receipt: Option<u64>) -> bool {
     let pending = parts[from..].iter().map(part_text).collect::<String>();
-    // Never replace a newer user copy. The complete result also remains in
-    // history; this clipboard recovery contains only the unsent remainder.
     !pending.is_empty() && clipboard.owns_write(receipt) && clipboard.set_text_if_revision(&pending, receipt).unwrap_or(false)
 }
 pub(crate) fn deliver(
@@ -136,7 +125,6 @@ pub(crate) fn deliver(
                                     return InsertStatus::PasteSent;
                                 }
                                 Err(DispatchError::NotSent) => {
-                                    // Definitely no image dispatch: fall back to pasting its text reference.
                                     Some(fallback.as_str())
                                 }
                             }

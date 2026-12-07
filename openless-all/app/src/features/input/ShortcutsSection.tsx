@@ -374,7 +374,6 @@ export function ShortcutsSection({ platform }: { platform: PlatformCapabilities 
                     label={stylePickerLabel}
                     on={prefs.skipAutoStylePickerEnabled ?? false}
                     onToggle={(skipAutoStylePickerEnabled) => {
-                      // The shared preference store handles rollback and error feedback.
                       void updatePrefs((current) => ({
                         ...current,
                         skipAutoStylePickerEnabled,

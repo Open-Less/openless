@@ -1,7 +1,3 @@
-// Each UI locale is a bundled local chunk. main.tsx waits for i18nReady so the
-// first frame already uses the saved language, without briefly showing fallback text.
-// The UI preference is independent from recognition and translation languages.
-
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import { zhCN } from './zh-CN';
@@ -49,7 +45,6 @@ function getStoredLocale(): SupportedLocale | null {
 
 const initialLng: SupportedLocale = getStoredLocale() ?? detectSystemLocale();
 
-// Language files remain separate local chunks; Node tests use the same explicit loaders.
 const localeLoaders: Record<Exclude<SupportedLocale, 'zh-CN'>, () => Promise<typeof zhCN>> = {
   'zh-TW': () => import('./zh-TW').then((module) => module.zhTW),
   en: () => import('./en').then((module) => module.en),
@@ -83,7 +78,6 @@ export async function ensureLocaleLoaded(lng: SupportedLocale): Promise<void> {
 }
 
 const initialReady = i18n.use(initReactI18next).init({
-  // Simplified Chinese is the canonical fallback; the selected chunk loads before rendering.
   resources: { 'zh-CN': { translation: localeResources(zhCN, 'zh-CN') } },
   lng: initialLng,
   fallbackLng: 'zh-CN',
@@ -113,7 +107,6 @@ export const i18nReady = initialReady.then(async () => {
   await applyLocale(getStoredLocale() ?? detectSystemLocale());
 });
 
-// Auxiliary WebViews stay in the same language when the main window changes it.
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
     if (event.key === null || event.key === LOCALE_STORAGE_KEY) {
@@ -124,19 +117,12 @@ if (typeof window !== 'undefined') {
 
 export default i18n;
 
-/**
- * The current persisted preference. 'system' means follow the system; a concrete
- * language tag means the user chose explicitly. Differs from i18n.language, which is
- * always the resolved concrete language.
- */
+/** Persisted UI locale preference ('system' or a concrete tag). */
 export function getLocalePreference(): SupportedLocale | typeof FOLLOW_SYSTEM_VALUE {
   return getStoredLocale() ?? FOLLOW_SYSTEM_VALUE;
 }
 
-/**
- * Writes the user preference and switches the i18n language immediately.
- * pref === 'system' clears the stored item and re-detects via navigator.
- */
+/** Persists the UI locale preference ('system' clears storage) and switches i18n. */
 export async function setLocalePreference(
   pref: SupportedLocale | typeof FOLLOW_SYSTEM_VALUE,
   source: 'user' | 'sync-restore' = 'user',
@@ -154,9 +140,6 @@ export async function setLocalePreference(
   return resolved;
 }
 
-// The remote-input H5 recording page follows the PC UI language: push the resolved
-// locale to the backend (it keeps only an in-memory mirror, used when the H5 page
-// requests its index). Non-Tauri (browser dev) hits a mock no-op; failures are silent.
 function syncRemoteLocale(resolved: SupportedLocale): void {
   void setRemoteLocale(resolved).catch(() => {});
 }

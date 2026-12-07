@@ -524,7 +524,6 @@ function PipelineStepChip({
   );
 }
 
-/** Auto-scrolls overflowing provider/model text horizontally and pauses cleanly on hover. */
 function OverflowMarqueeText({ text }: { text: string }) {
   const reduced = useReducedMotion();
   const viewportRef = useRef<HTMLSpanElement>(null);

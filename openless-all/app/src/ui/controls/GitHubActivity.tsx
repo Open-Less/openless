@@ -37,11 +37,9 @@ const WEEKS_PER_MONTH = 365.25 / 12 / 7;
 const STACK_LIMIT = 3;
 const MIN_CARD_WIDTH = 320;
 const MIN_LABEL_WEEKS = 3;
-// the 16px padding on the card, both sides; the width math below has to add it back
 const CARD_PADDING = 32;
 
 const gapFor = (cellSize: number) => Math.max(2, Math.round(cellSize / 4));
-// never zero: weeks.slice(-0) would hand back the whole history instead of nothing
 const weeksFor = (months: number) => Math.max(1, Math.ceil(months * WEEKS_PER_MONTH));
 
 const PANEL_DURATION_MS = motionDuration.lg;
@@ -75,7 +73,6 @@ function toMonthLabels(weeks: Contribution[][], monthNames: string[]) {
   let start = 0;
   for (let i = 1; i <= weeks.length; i++) {
     if (i < weeks.length && monthAt(i) === monthAt(start)) continue;
-    // a shorter run is narrower than the label itself, so it would sit under the next month
     if (i - start >= MIN_LABEL_WEEKS) {
       labels[start] = monthNames[Number(monthAt(start)) - 1] ?? null;
     }
@@ -412,27 +409,19 @@ export type GitHubActivityProps = {
   year?: number;
   accent?: string | string[];
   cellSize?: number;
-  /** Fit all visible weeks in the card while keeping the requested size as the upper bound. */
   fitToWidth?: boolean;
   months?: number;
   showMonths?: boolean;
-  /** Panel footer label, e.g. "Top apps by dictations". */
   label?: string;
-  /** Overrides the "${total} contributions in ${year}" heading. */
   heading?: React.ReactNode;
-  /** Optional annual summary, laid out with the heading by the consuming dashboard. */
   summary?: React.ReactNode;
   footer?: React.ReactNode;
-  /** On growing pages, expand in normal flow and leave vertical scrolling to the page. */
   inFlow?: boolean;
-  /** Keep the collapsed panel's space while the dashboard resolves its ranking. */
   reservePanel?: boolean;
   defaultOpen?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
-  /** Localized short month names, January first. */
   monthNames?: string[];
-  /** Tooltip text for one day. */
   formatDay?: (day: Contribution) => string;
   hideLabel?: string;
   showLabel?: string;
@@ -479,7 +468,6 @@ const GitHubActivity = ({
   React.useLayoutEffect(() => {
     const card = cardRef.current;
     if (!card || !fitToWidth) return;
-    // Fit before the first paint; ResizeObserver maintains fractional design pixels on resize.
     const css = getComputedStyle(card);
     const initial = card.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
     setContentWidth(initial);
@@ -513,7 +501,6 @@ const GitHubActivity = ({
 
     const measure = () => {
       const closed = header.offsetHeight;
-      // Reserve the measured collapsed header even when its translated label wraps.
       card.style.setProperty('--ol-gha-panel-height', `${closed}px`);
       const inset = Number.parseFloat(getComputedStyle(panel).bottom) || 0;
       const heading = headingRef.current;
@@ -522,11 +509,9 @@ const GitHubActivity = ({
         heading && summaryElement && getComputedStyle(summaryElement).position !== 'absolute'
           ? heading.offsetTop + heading.offsetHeight + 8
           : inset;
-      // An inline summary remains visible above an expanded app list.
       const next = open ? Math.max(closed, card.clientHeight - inset - reservedTop) : closed;
       if (next === target) return;
       target = next;
-      // The animated height is in design pixels even when the viewport zooms.
       const from = Number.parseFloat(getComputedStyle(panel).height) || closed;
       panelMotion.current?.cancel();
       panelMotion.current = null;

@@ -9,16 +9,12 @@ import com.openless.app.mainui.core.NativeCoreEvents
 import com.openless.app.mainui.core.NativeUiGateway
 import org.json.JSONObject
 
-/** Native-only owner of IME admissions. Shared Kotlin keeps its original JNI
- * fallback for the legacy application. No external editor APIs are called here:
- * scoped completed callbacks retain the IME's existing field/privacy gate. */
+/** Native-only owner of IME capture admissions. */
 class NativeImeProducerBridge(
     context:Context, private val ui:NativeUiGateway, private val capture:NativeCaptureGateway,
     private val permission:()->Boolean = {context.applicationContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED},
     private val promote:(CapturePromotionRequest)->CapturePromotionLauncher.Result = {CapturePromotionLauncher.request(context.applicationContext,it)},
     private val imeEvent:(String)->Unit = OpenLessOverlayBridge::onImeSessionEvent,
-    // Application mirrors all identified sessions, including other producers.
-    // Optional injected effect tests this producer's exact frame filtering.
     private val frame:(String,String?,Float,String?)->Unit = {_,_,_,_->},
     private val source:CaptureProducerSource=CaptureProducerSource.IME,
 ) : OpenLessProducerCaptureBridge,NativeCoreEvents.Listener {
@@ -80,7 +76,6 @@ class NativeImeProducerBridge(
                     check(source==CaptureProducerSource.OVERLAY){"Unsupported producer style gesture"}
                     val p=owned(owner,id,args);check(p.sid!=null&&!p.stopRequested&&!p.cancelled){"Recording style target unavailable"}
                     ui.invoke(scope,"capture_previous_style",leaseArgs(p),{it}) {result->
-                        // An auxiliary effect must never retire the owned mic request.
                         if(result.isFailure && !p.terminal && !p.cancelled)emit(p,JSONObject().put("kind","notice").put("requestId",p.id).put("sessionId",p.sid).put("error","StyleChangeFailed").put("terminal",false))
                     }
                 }
@@ -136,7 +131,7 @@ class NativeImeProducerBridge(
                 }
                 is CaptureServiceEvent.Quarantined->error(p,"Persistence")
                 is CaptureServiceEvent.UnboundAdmissionRetired->error(p,"Cancelled")
-                is CaptureServiceEvent.ReleaseConfirmed->Unit // not transcription completion
+                is CaptureServiceEvent.ReleaseConfirmed->Unit
             }
         }
         val args=JSONObject(p.args.toString()).put("admissionId",p.request.admissionId).put("undecided",source==CaptureProducerSource.OVERLAY)
@@ -161,7 +156,6 @@ class NativeImeProducerBridge(
         for(key in listOf("raw","quickNote","translation")) {
             if(args.has(key)) {check(args.opt(key) is Boolean);flags.put(key,args.getBoolean(key));p.args.put(key,args.getBoolean(key))}
         }
-        // Cloud note retention/destination is Core-owned, not a UI archive flag.
         if(p.args.optBoolean("cloud"))flags.remove("quickNote")
         ui.invoke(scope,"capture_finish",flags,{it as? JSONObject?:error("Missing dictation result")}){result->
             if(p.terminal||p.cancelled)return@invoke

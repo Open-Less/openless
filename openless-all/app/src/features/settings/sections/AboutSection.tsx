@@ -1,8 +1,3 @@
-// About → version info / check updates / website, docs and community links.
-// "Personalization" was once its own tab but was left with only font size, so it merged into "About".
-// "Join the Beta channel" moved to the bottom of the Advanced page (see BetaChannelSection); here the
-// icon area keeps only the stable-channel "check updates" button.
-
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Row } from '../../../components/ui/Row';
@@ -88,7 +83,9 @@ export function AboutSection() {
             </div>
           </div>
           {/* Top right of the icon: stable-channel check-updates button. The Beta section has its own channel check. */}
-          {platformCaps?.supportsAutoUpdate === true && (
+          {/* Linux installs deb/rpm packages, so there is no in-app installer: the
+              native host checks the same manifest and notifies instead. */}
+          {platformCaps?.supportsAutoUpdate === true && platformCaps.linuxHost !== true && (
             <CheckUpdateButton channel="stable" compact={compactLayout} />
           )}
         </div>

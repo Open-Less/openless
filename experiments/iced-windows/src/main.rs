@@ -41,7 +41,6 @@ enum Message {
     Copy(String),
 }
 
-/// Programmatic popup API owns creation, parameters, results and disposal.
 struct Popups {
     overlay: window::Id,
     raw: Option<usize>,

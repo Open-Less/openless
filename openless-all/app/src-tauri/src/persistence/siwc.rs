@@ -170,7 +170,6 @@ fn macos_update<T>(
         let payload = zeroize::Zeroizing::new(
             serde_json::to_string(&values).map_err(|_| error("storage_failed"))?,
         );
-        // Keep one stable Keychain item instead of prompting for every generation's chunks.
         entry("vault.v1")?
             .set_password(&payload)
             .map_err(|_| error("storage_failed"))?;

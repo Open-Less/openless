@@ -45,9 +45,6 @@ function Button({
   inert,
   ...props
 }: ButtonPrimitive.Props & VariantProps<typeof buttonVariants> & { inert?: boolean }) {
-  // React 18 compat: @shadcn/react passes a boolean inert as React 19 does; React 18
-  // renders false as inert="false" (attribute presence is what counts in HTML).
-  // Normalize to attribute present/absent.
   const inertAttr = inert ? ({ inert: '' } as Record<string, unknown>) : undefined;
   return (
     <ButtonPrimitive

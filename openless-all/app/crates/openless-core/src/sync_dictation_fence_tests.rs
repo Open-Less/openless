@@ -1,4 +1,3 @@
-// Included in api::tests: use the public stop path and its actual restore store.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn submitted_dictation_restore_fence_covers_final_history() {
     use crate::cloud_sync_e2ee_documents::{
@@ -136,9 +135,6 @@ async fn submitted_dictation_restore_fence_covers_final_history() {
         DocumentError::RuntimeBusy
     );
 
-    // Remove only this test's draft so final history creation calls the injected
-    // clock before taking a repository mutation permit. At that point both UI
-    // slots are empty, but the terminal history write has not happened yet.
     backend.delete_history(&id.to_string()).unwrap();
     clock.block_next.store(true, Ordering::Release);
     release.notify_one();

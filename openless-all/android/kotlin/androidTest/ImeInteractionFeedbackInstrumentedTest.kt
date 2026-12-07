@@ -12,16 +12,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/**
- * 反馈 / 互动策略的本地 View 级测试（不附着窗口、不 sleep、不跑定时器 tick）。
- *
- * 约定与假设：
- * - 只在主线程构造/measure/layout（尺寸由测试显式给定），事件用真实
- *   `dispatchTouchEvent(DOWN/MOVE/UP/CANCEL)`；
- * - `holdDelayMs` 故意设为 30s，测试期间不推进 looper，因此不会触发 hold/repeat 计时器；
- * - 不触达 Service/Native/真实 vibrator，也不读写用户偏好；
- * - 断言全部在主线程外执行（主线程内只做调用与计数采集）。
- */
+/** View-level tests for interaction policy and feedback without attached windows. */
 @RunWith(AndroidJUnit4::class)
 class ImeInteractionFeedbackInstrumentedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -86,8 +77,6 @@ class ImeInteractionFeedbackInstrumentedTest {
         return null
     }
 
-    // --- ImeActionButton：反馈不重复 ---
-
     @Test
     fun tapFeedsDownOnceAndUpDoesNotDoubleFeedback() {
         var actions = 0
@@ -137,8 +126,6 @@ class ImeInteractionFeedbackInstrumentedTest {
         assertEquals(1, feedback)
     }
 
-    // --- 互动策略 apply 语义 ---
-
     @Test
     fun samePolicyApplyDoesNotCancelInProgressTap() {
         var actions = 0
@@ -149,7 +136,6 @@ class ImeInteractionFeedbackInstrumentedTest {
             val x = centerX(button)
             val y = centerY(button)
             dispatch(button, MotionEvent.ACTION_DOWN, x, y)
-            // 与 DEFAULT 等值（都 60ms）：不得取消进行中的触摸。
             button.applyInteractionPolicy(ImeInteractionPolicy.fromStoredRepeat(60L))
             dispatch(button, MotionEvent.ACTION_MOVE, x + 2f, y + 1f)
             dispatch(button, MotionEvent.ACTION_UP, x, y)
@@ -208,12 +194,9 @@ class ImeInteractionFeedbackInstrumentedTest {
             clickHandled = button.performClick()
         }
         assertEquals(0, actions)
-        // 实现约定：disabled 的 DOWN 在反馈前即被拒绝，因此不应有任何震动。
         assertEquals(0, feedback)
         assertFalse("disabled 的 performClick 应返回 false", clickHandled)
     }
-
-    // --- Stroke / Clipboard 入口确实接上了 feedback/policy（非模型空参数） ---
 
     @Test
     fun strokePanelRoutesFeedbackAndCommandsToHostHooks() {
@@ -232,7 +215,6 @@ class ImeInteractionFeedbackInstrumentedTest {
                 onFeedback = { feedback++ },
             )
             layout(panel, width = 1080, height = 900)
-            // 不同策略下也应更新子按键，再验证点击仍把 feedback 送到宿主 hook。
             panel.applyInteractionPolicy(ImeInteractionPolicy.fromStoredRepeat(120L))
             val key = findButton(panel) { it.isEnabled && it.visibility == View.VISIBLE }
             found = key != null

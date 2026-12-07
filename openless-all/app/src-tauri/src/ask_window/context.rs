@@ -1,5 +1,4 @@
-//! Authorized, read-only Ask context. Foreground metadata always comes from the
-//! external invocation, never from whichever OpenLess window currently has focus.
+//! Authorized, read-only foreground context for Ask invocations.
 
 use chrono::{Local, Utc};
 use openless_core::ask::{AskCancellation, AskTurnKey};
@@ -145,8 +144,6 @@ impl DesktopContext {
         std::sync::Arc::new(move || browser_grant(&state.lock()) == grant && grant.app_metadata && grant.browser_metadata)
     }
 
-    /// Take once before submitting the external invocation's first Capture.
-    /// The guard always compares against this exact epoch, including regrants.
     pub(crate) fn capture_browser_authorization(&self) -> Option<super::browser_capture::CaptureAuthorization> {
         let grant = self.browser_authorization();
         let authorization = super::browser_capture::CaptureAuthorization::new(grant, self.browser_guard(grant));
@@ -219,8 +216,6 @@ impl DesktopContext {
             .then_some(state.app_grant_epoch)
     }
 
-    /// Use only Ask-specific grants. Neither OS permission nor the search
-    /// switch nor history settings convey permission to share App metadata.
     pub(crate) fn set_authorization(&self, authorization: ContextAuthorization) {
         let mut state = self.state.lock();
         if state.authorization.app_metadata != authorization.app_metadata {
@@ -293,9 +288,6 @@ impl DesktopContext {
         state.reference_epochs.remove(&conversation_id);
     }
 
-    /// Call only from the external native invocation path, synchronously
-    /// before activation. On macOS, use the AppKit/main thread while the
-    /// original focus is still current. Never call for Ask-internal turns.
     pub(crate) fn capture_before_activation(
         &self,
         invocation_id: Uuid,
@@ -330,8 +322,6 @@ impl DesktopContext {
         })
     }
 
-    /// Bind once to the conversation selected by this exact invocation.
-    /// A late completion cannot resurrect a closed conversation or old grant.
     pub(crate) fn record_invocation(
         &self,
         conversation_id: Uuid,
@@ -367,7 +357,6 @@ fn browser_grant(state: &ContextState) -> SceneAuthorization {
 impl ContextProvider for DesktopContext {
     fn begin_turn(&self, key: AskTurnKey) {
         let mut state = self.state.lock();
-        // A late admitted-turn callback cannot recreate context after close.
         if !state.conversations.contains_key(&key.conversation_id) {
             return;
         }
@@ -589,7 +578,6 @@ fn voice_rows(
             .then_some(openless_core::ask::AskVoiceContext {
                 text,
                 recorded_at: row.created_at,
-                // Durable history has no native control/range lease. Equal text alone is not proof.
                 matches_selection: false,
             })
         })
@@ -786,8 +774,6 @@ impl openless_core::ask::ContextProvider for DesktopContext {
         self.state.lock().reference_turns.get(&turn.conversation_id) == Some(&Some(turn))
     }
     fn begin_turn(&self, turn: AskTurnKey) {
-        // StandaloneQaService owns admission and the real key. Both provider
-        // contracts must reach the same grant/turn state, never a no-op shim.
         <Self as openless_core::ask_context::ContextProvider>::begin_turn(self, turn);
     }
 
@@ -929,8 +915,6 @@ mod tests {
             assert!(!state.conversations.contains_key(&key.conversation_id));
             assert!(!state.browser_turns.contains_key(&key.conversation_id));
         }
-        // Inspect immediately after the late real trait-object callback.
-        // Deleting the production close guard would reinsert this marker.
         standalone.begin_turn(key);
         let state = provider.state.lock();
         assert!(!state.browser_turns.contains_key(&key.conversation_id));

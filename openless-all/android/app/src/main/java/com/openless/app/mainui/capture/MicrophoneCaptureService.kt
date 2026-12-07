@@ -16,11 +16,7 @@ import android.os.IBinder
 import android.os.Looper
 import java.util.concurrent.atomic.AtomicLong
 
-/** Platform microphone-FGS admission only: never starts a recorder or Core.
- * Manifest owner must declare exported=false, microphone type, and FGS permissions.
- * https://developer.android.com/develop/background-work/services/fgs/service-types#microphone
- * https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start
- */
+/** Foreground service holding the platform microphone-FGS admission. */
 class MicrophoneCaptureService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private val serviceGeneration = nextGeneration()
@@ -42,7 +38,7 @@ class MicrophoneCaptureService : Service() {
         when (intent?.action) {
             CaptureServiceIntents.PROMOTE -> promote(intent, startId)
             CaptureServiceIntents.STOP, CaptureServiceIntents.CANCEL -> endRequest(intent, startId)
-            else -> stopIfIdle(startId) // null/sticky/SHOW can never authorize capture.
+            else -> stopIfIdle(startId)
         }
         return START_NOT_STICKY
     }
@@ -55,7 +51,7 @@ class MicrophoneCaptureService : Service() {
             if (current.lease.request != request) {
                 runCatching { bridge.promotionFailed(CaptureServiceLease(request, serviceGeneration), CapturePromotionFailure.SERVICE_BUSY) }
             }
-            return // Duplicate start must not re-promote or re-admit.
+            return
         }
         val lease = CaptureServiceLease(request, serviceGeneration)
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -72,9 +68,6 @@ class MicrophoneCaptureService : Service() {
         state = accepted
         try {
             val notification = notification(accepted)
-            // Three-argument startForeground exists at API29, but microphone
-            // type itself is API30+. Android10 must use the supported 2-arg API.
-            // https://developer.android.com/reference/android/content/pm/ServiceInfo#FOREGROUND_SERVICE_TYPE_MICROPHONE
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             } else {
@@ -82,7 +75,6 @@ class MicrophoneCaptureService : Service() {
             }
             platformPromoted = true
         } catch (_: RuntimeException) {
-            // No promotion acknowledgement, thus no Core/audio start was admitted.
             failBeforeAdmission(lease, CapturePromotionFailure.PLATFORM_PROMOTION_REJECTED, startId)
             return
         }
@@ -99,7 +91,6 @@ class MicrophoneCaptureService : Service() {
                 }
             }
         } catch (_: RuntimeException) {
-            // promoted() has not been called; callback contract cannot yet admit audio.
             failBeforeAdmission(lease, CapturePromotionFailure.OBSERVER_UNAVAILABLE, startId)
             return
         }
@@ -111,8 +102,6 @@ class MicrophoneCaptureService : Service() {
             accepted.admitPromotion()
             updateNotification(accepted)
         } catch (_: RuntimeException) {
-            // The gateway might have accepted the platform receipt before throwing.
-            // Never equate that error/timeout with recorder release.
             accepted.quarantineUncertainPromotion()
             updateNotification(accepted)
         }
@@ -124,7 +113,6 @@ class MicrophoneCaptureService : Service() {
         runCatching { subscription?.close() }
         subscription = null
         state = null
-        // Safe because no successful gateway admission was acknowledged.
         if (platformPromoted) stopForeground(STOP_FOREGROUND_REMOVE)
         platformPromoted = false
         notificationActions.forEach { it.cancel() }
@@ -140,8 +128,6 @@ class MicrophoneCaptureService : Service() {
         if (!current.acceptsAction(CaptureServiceLease(request, generation), session)) return
         current.markEndRequested()
         val action = if (intent.action == CaptureServiceIntents.STOP) CaptureEndAction.STOP else CaptureEndAction.CANCEL
-        // Returning true only means the identity-bound stop/cancel was enqueued.
-        // Notification and microphone lease remain until typed release confirmation.
         val enqueued = runCatching { gateway?.requestEnd(current.lease, session, action) == true }.getOrDefault(false)
         if (!enqueued) current.quarantineUncertainPromotion()
         updateNotification(current)
@@ -215,8 +201,6 @@ class MicrophoneCaptureService : Service() {
         if (current != null) runCatching { gateway?.revokeService(current.lease) }
         notificationActions.forEach { it.cancel() }
         notificationActions.clear()
-        // Forced system destruction is NOT a release permit. Gateway revocation
-        // must arrange same-session native teardown/quarantine; never assume release.
         main.removeCallbacksAndMessages(null)
         super.onDestroy()
     }

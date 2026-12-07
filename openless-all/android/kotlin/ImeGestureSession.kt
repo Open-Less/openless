@@ -2,15 +2,7 @@ package com.openless.app
 
 import kotlin.math.abs
 
-/**
- * One pointer sequence, one owner, at most one committed action.
- *
- * Android adapters own event delivery and hit testing; this class deliberately
- * has no View/Service dependency so cancellation and axis arbitration can be
- * replayed in JVM tests. A cancelled or multi-pointer sequence must call
- * [cancel], never [release]. Child scroll regions can disable either axis at
- * [begin], before an ancestor gets its first interception opportunity.
- */
+/** Pure single-pointer gesture arbiter tracking axis lock and release commit. */
 internal class ImeGestureSession(
     private val touchSlop: Float,
     private val axisDominance: Float = 1.5f,
@@ -49,7 +41,6 @@ internal class ImeGestureSession(
         downAllowed = down
     }
 
-    /** Once an axis wins, crossing a diagonal cannot transfer ownership. */
     fun move(x: Float, y: Float, allowDown: Boolean = true): Axis {
         if (!active) return Axis.NONE
         if (!x.isFinite() || !y.isFinite()) {
@@ -68,7 +59,6 @@ internal class ImeGestureSession(
         return axis
     }
 
-    /** Only a completed UP event may commit; release also ends ownership. */
     fun release(
         x: Float,
         y: Float,
