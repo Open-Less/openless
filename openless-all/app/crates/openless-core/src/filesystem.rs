@@ -13,6 +13,10 @@ pub trait FileHandle: Read + Write + Seek + Send + Sync + std::fmt::Debug {
     fn lock(&self) -> io::Result<()>;
     /// Contention must be reported as WouldBlock; dropping the handle releases the lock.
     fn try_lock(&self) -> io::Result<()>;
+    /// Acquire a shared, nonblocking reader lease, exclusive against maintenance.
+    fn try_lock_shared(&self) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 #[derive(Debug)]
@@ -35,6 +39,9 @@ impl File {
     }
     pub fn lock(&self) -> io::Result<()> {
         self.0.lock()
+    }
+    pub fn try_lock_shared(&self) -> io::Result<()> {
+        self.0.try_lock_shared()
     }
     pub fn try_lock(&self) -> io::Result<()> {
         self.0.try_lock()

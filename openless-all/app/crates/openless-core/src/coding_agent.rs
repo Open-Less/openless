@@ -2020,7 +2020,7 @@ mod tests {
             replacement.await.unwrap_err().code,
             BackendErrorCode::Cancelled
         );
-        crate::fs_ops::remove_file(path).unwrap();
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     struct ScriptedProcess(Vec<ProcessOutputLine>, Result<ProcessExit, BackendError>);

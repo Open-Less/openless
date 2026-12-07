@@ -95,6 +95,12 @@ impl FileHandle for NativeFile {
     fn lock(&self) -> io::Result<()> {
         self.0.lock()
     }
+    fn try_lock_shared(&self) -> io::Result<()> {
+        self.0.try_lock_shared().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
+            std::fs::TryLockError::Error(error) => error,
+        })
+    }
     fn try_lock(&self) -> io::Result<()> {
         self.0.try_lock().map_err(|error| match error {
             std::fs::TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),

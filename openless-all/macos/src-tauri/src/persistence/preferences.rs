@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use std::sync::Arc;
 
-use super::{data_dir, ensure_dir, fallback_store_path, PREFERENCES_FILE};
+use super::{data_dir, ensure_dir};
 use crate::types::UserPreferences;
 
 pub struct PreferencesStore {
@@ -14,8 +14,8 @@ impl PreferencesStore {
     pub fn new() -> Result<Self> {
         let directory = data_dir()?;
         ensure_dir(&directory)?;
-        let inner = openless_core::PreferencesStore::open_with_profile(
-            directory.join(PREFERENCES_FILE),
+        let inner = openless_core::PreferencesStore::at_data_dir_with_profile(
+            &directory,
             &crate::build_identity::platform_profile(),
         )
         .context("open preferences store")?;
@@ -26,8 +26,7 @@ impl PreferencesStore {
 
     pub(crate) fn new_fallback() -> Self {
         Self {
-            inner: Arc::new(openless_core::PreferencesStore::fallback_with_profile(
-                fallback_store_path("openless_prefs_fallback.json"),
+            inner: Arc::new(openless_core::PreferencesStore::in_memory_with_profile(
                 &crate::build_identity::platform_profile(),
             )),
         }

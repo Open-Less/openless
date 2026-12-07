@@ -1,7 +1,7 @@
 //! Application recognition data fetched from the public catalog API.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use crate::errors::{BackendError, BackendErrorCode};
 pub trait AppCatalogEnricher: Send + Sync + std::fmt::Debug {
     fn enrich(&self, catalog: &mut AppCatalog);
 }
-use crate::persistence::{atomic_write, read_or_default};
+use crate::store::{DocHandle, Scope};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,7 +102,7 @@ impl AppCatalog {
 }
 
 pub(crate) struct AppCatalogStore {
-    path: Option<PathBuf>,
+    doc: Option<DocHandle>,
     base_url: Option<reqwest::Url>,
     enricher: Option<Arc<dyn AppCatalogEnricher>>,
     current: RwLock<AppCatalog>,
@@ -120,13 +120,17 @@ impl AppCatalogStore {
         base_url: Option<reqwest::Url>,
         enricher: Option<Arc<dyn AppCatalogEnricher>>,
     ) -> Self {
-        let path = data_dir.join("input-app-catalog-cache.json");
-        let catalog = read_or_default::<AppCatalog>(&path)
+        let doc = DocHandle::open(
+            &Scope::data_dir(data_dir.to_path_buf()),
+            "input-app-catalog-cache.json",
+        );
+        let catalog = doc
+            .load_object::<AppCatalog>()
             .ok()
             .filter(|catalog| catalog.validate().is_ok())
             .unwrap_or_default();
         Self {
-            path: Some(path),
+            doc: Some(doc),
             base_url,
             enricher,
             current: RwLock::new(catalog),
@@ -136,7 +140,7 @@ impl AppCatalogStore {
 
     pub(crate) fn in_memory_with_enricher(enricher: Option<Arc<dyn AppCatalogEnricher>>) -> Self {
         Self {
-            path: None,
+            doc: None,
             base_url: None,
             enricher,
             current: RwLock::new(AppCatalog::default()),
@@ -172,10 +176,8 @@ impl AppCatalogStore {
             .await
             .map_err(|_| catalog_error("invalid application catalog response"))?;
         catalog.validate()?;
-        if let Some(path) = &self.path {
-            let bytes = serde_json::to_vec(&catalog)
-                .map_err(|_| catalog_error("encode application catalog"))?;
-            atomic_write(path, &bytes)?;
+        if let Some(doc) = &self.doc {
+            doc.write_object(&catalog)?;
         }
         *self.current.write().unwrap() = catalog.clone();
         Ok(self.snapshot())
@@ -254,7 +256,7 @@ mod tests {
         );
         let refreshed = store.refresh().await.unwrap();
         assert!(refreshed.reviewed_at.ends_with("-host"));
-        let cached: AppCatalog = serde_json::from_slice(&crate::fs_ops::read(directory.join("input-app-catalog-cache.json")).unwrap()).unwrap();
+        let cached: AppCatalog = serde_json::from_slice(&crate::store::debug_document_bytes(&directory, "input-app-catalog-cache.json").unwrap()).unwrap();
         assert!(!cached.reviewed_at.ends_with("-host"));
         server.await.unwrap();
         assert_eq!(

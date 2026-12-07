@@ -5,7 +5,6 @@ use crate::cloud_sync_types::*;
 use crate::cloud_sync_validation::validate_payload;
 use crate::credentials::SecretValue;
 use crate::marketplace::MarketplaceService;
-use crate::persistence::read_or_default;
 use crate::{
     BackendError, BackendErrorCode, BackendRepositories, CorrectionRule, DictionaryEntry,
     StylePack, StylePackKind, UserPreferences,
@@ -245,18 +244,20 @@ impl CloudSyncService {
     }
 
     fn capture(&self, ui: CloudSyncUiPreferences) -> Result<CloudSyncPayload, BackendError> {
+        crate::store::require_sync_ready(&self.config.data_dir)?;
         let _settings = self
             .settings_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (_dictionary_guard, dictionary_path) =
+        let (_dictionary_guard, _dictionary_path) =
             self.repositories.vocabulary.cloud_sync_access()?;
-        let (_corrections_guard, corrections_path) =
+        let (_corrections_guard, _corrections_path) =
             self.repositories.correction_rules.cloud_sync_access()?;
         let (packs, _, _) = self.repositories.style_packs.cloud_sync_access()?;
         let (preferences, _) = self.repositories.preferences.cloud_sync_access();
-        let dictionary: Vec<DictionaryEntry> = read_or_default(dictionary_path)?;
-        let corrections: Vec<CorrectionRule> = read_or_default(corrections_path)?;
+        // The guard above already serialises access; read the stored records.
+        let dictionary = self.repositories.vocabulary.records_coordinated()?;
+        let corrections = self.repositories.correction_rules.records_coordinated()?;
         let style_packs = packs
             .iter()
             .map(|pack| {
@@ -352,12 +353,13 @@ impl CloudSyncService {
             .settings_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (_dictionary_guard, dictionary_path) =
+        let (_dictionary_guard, _dictionary_path) =
             self.repositories.vocabulary.cloud_sync_access()?;
-        let (_corrections_guard, corrections_path) =
+        let (_corrections_guard, _corrections_path) =
             self.repositories.correction_rules.cloud_sync_access()?;
-        let (mut packs, packs_path, assets) = self.repositories.style_packs.cloud_sync_access()?;
-        let (mut preferences, preferences_path) = self.repositories.preferences.cloud_sync_access();
+        let (mut packs, _packs_path, assets) = self.repositories.style_packs.cloud_sync_access()?;
+        let (mut preferences, _preferences_path) =
+            self.repositories.preferences.cloud_sync_access();
         let mut next_preferences = preferences.clone();
         apply_preferences(&mut next_preferences, &payload.preferences);
         crate::sync_style_pack_preferences(&mut next_preferences, &next_packs);
@@ -383,21 +385,41 @@ impl CloudSyncService {
         }
         crate::style_pack_store::normalize_cloud_style_packs(&mut next_packs);
         crate::sync_style_pack_preferences(&mut next_preferences, &next_packs);
-        writes.extend([
-            (dictionary_path.to_path_buf(), encode(&dictionary)?),
-            (corrections_path.to_path_buf(), encode(&corrections)?),
-            (packs_path.to_path_buf(), encode(&next_packs)?),
+        // Keep asset backups until the single structured SQL transaction commits.
+        // A failed SQL write compensates all published assets; live caches change
+        // only after both stages succeed.
+        let documents = [
             (
-                preferences_path.to_path_buf(),
-                encode(
+                _dictionary_path,
+                "dictionary.json",
+                serde_json::to_vec(&dictionary),
+            ),
+            (
+                _corrections_path,
+                "correction-rules.json",
+                serde_json::to_vec(&corrections),
+            ),
+            (
+                _packs_path,
+                "style-packs.json",
+                serde_json::to_vec(&next_packs),
+            ),
+            (
+                _preferences_path,
+                "preferences.json",
+                serde_json::to_vec(
                     &self
                         .repositories
                         .preferences
                         .disk_value(&next_preferences)?,
-                )?,
+                ),
             ),
-        ]);
-        RestoreTransaction::prepare(writes)?.commit()?;
+        ]
+        .into_iter()
+        .map(|(path, name, bytes)| Ok((path, name, bytes.map_err(|_| invalid_remote())?)))
+        .collect::<Result<Vec<_>, BackendError>>()?;
+        RestoreTransaction::prepare(writes)?
+            .commit_with(|| crate::store::restore_documents(&documents))?;
         *packs = next_packs;
         *preferences = next_preferences;
         Ok(())
@@ -718,14 +740,6 @@ fn owned_icon_target(assets: &Path, id: &str) -> Result<PathBuf, BackendError> {
     Ok(directory.join(format!("icon-{}.png", uuid::Uuid::new_v4().simple())))
 }
 
-fn encode(value: &impl Serialize) -> Result<Vec<u8>, BackendError> {
-    serde_json::to_vec_pretty(value).map_err(|_| {
-        BackendError::new(
-            BackendErrorCode::Persistence,
-            "encode local cloud restore document",
-        )
-    })
-}
 fn invalid(message: &str) -> BackendError {
     BackendError::new(BackendErrorCode::InvalidArgument, message)
 }
@@ -802,8 +816,8 @@ mod encrypted_gate_tests {
                 created_at: "2026-09-26T00:00:00Z".into(),
             });
             let generation = gate.generation().unwrap();
-            let preferences = crate::fs_ops::read(temp.0.join("preferences.json")).ok();
-            let styles = crate::fs_ops::read(temp.0.join("style-packs.json")).unwrap();
+            let preferences = crate::store::debug_document_bytes(&temp.0, "preferences.json");
+            let styles = crate::store::document_fingerprint(&temp.0, "style-packs.json");
             let _permit = hold_exclusive.then(|| gate.try_exclusive().unwrap());
             assert_eq!(
                 sync.restore_local(&payload).unwrap_err().code,
@@ -811,11 +825,11 @@ mod encrypted_gate_tests {
             );
             assert!(repositories.vocabulary.list().unwrap().is_empty());
             assert_eq!(
-                crate::fs_ops::read(temp.0.join("preferences.json")).ok(),
+                crate::store::debug_document_bytes(&temp.0, "preferences.json"),
                 preferences
             );
             assert_eq!(
-                crate::fs_ops::read(temp.0.join("style-packs.json")).unwrap(),
+                crate::store::document_fingerprint(&temp.0, "style-packs.json"),
                 styles
             );
             assert_eq!(gate.generation().unwrap(), generation);
@@ -852,7 +866,7 @@ mod encrypted_gate_tests {
             .iter()
             .any(|pack| pack.id == intent.id && pack.prompt == "user-edited canonical prompt"));
 
-        let before = crate::fs_ops::read(temp.0.join("style-packs.json")).unwrap();
+        let before = crate::store::document_fingerprint(&temp.0, "style-packs.json");
         for (kind, id, mode) in [
             (
                 StylePackKind::Builtin,
@@ -883,7 +897,7 @@ mod encrypted_gate_tests {
             assert!(validated_native_packs(&forged).is_err());
             assert!(sync.restore_local(&forged).is_err());
             assert_eq!(
-                crate::fs_ops::read(temp.0.join("style-packs.json")).unwrap(),
+                crate::store::document_fingerprint(&temp.0, "style-packs.json"),
                 before
             );
         }

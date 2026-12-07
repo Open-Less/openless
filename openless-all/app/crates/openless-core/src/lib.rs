@@ -107,6 +107,7 @@ pub mod silence_auto_stop;
 pub mod siwc;
 pub mod streaming_insert;
 mod style_pack_archive;
+pub mod store;
 pub mod style_pack_store;
 pub mod style_packs;
 pub mod testing;

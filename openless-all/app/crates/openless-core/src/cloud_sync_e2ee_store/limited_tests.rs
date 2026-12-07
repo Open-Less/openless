@@ -437,8 +437,8 @@ async fn limited_wrong_journal_key_cannot_replay_or_clear_pending_local_recovery
         DocumentError::RecoveryRequired
     );
     let dictionary_path = f._temp.0.join("dictionary.json");
-    let dictionary_before = crate::fs_ops::read(&dictionary_path).unwrap();
-    let preferences_before = crate::fs_ops::read(f._temp.0.join("preferences.json")).unwrap();
+    let dictionary_before = disk_document(&dictionary_path);
+    let preferences_before = disk_document(&f._temp.0.join("preferences.json"));
     let pending_before = f.store.inner.gate.registered_recovery_scopes().unwrap();
     let wrong_extensions = Arc::new(Extensions {
         values: Mutex::new(f.extensions.values.lock().unwrap().clone()),
@@ -465,9 +465,9 @@ async fn limited_wrong_journal_key_cannot_replay_or_clear_pending_local_recovery
         .bind_runtime_effects(Arc::new(f.effects.clone()))
         .unwrap();
     assert!(wrong_store.recover_registered().await.is_err());
-    assert_eq!(crate::fs_ops::read(&dictionary_path).unwrap(), dictionary_before);
+    assert_eq!(disk_document(&dictionary_path), dictionary_before);
     assert_eq!(
-        crate::fs_ops::read(f._temp.0.join("preferences.json")).unwrap(),
+        disk_document(&f._temp.0.join("preferences.json")),
         preferences_before
     );
     assert_eq!(
