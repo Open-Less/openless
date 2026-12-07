@@ -7,6 +7,9 @@ name: Android APK (debug)
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   android:
     uses: ./.github/workflows/build.yml

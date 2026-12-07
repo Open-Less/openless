@@ -11,11 +11,82 @@ const actionsDir = join(REPO_ROOT, '.github', 'actions');
 const workflowFiles = readdirSync(workflowsDir)
   .filter((f) => f.endsWith('.yml'))
   .sort();
+const requiredWorkflowFiles = [
+  'build.yml',
+  'ci.yml',
+  'distribute.yml',
+  'ios-dev-ipa.yml',
+  'linux-packages.yml',
+  'release.yml',
+];
+const temporaryCompatibilityWorkflowFiles = ['android-apk.yml', 'release-tauri.yml'];
 assert.deepEqual(
-  workflowFiles,
-  ['build.yml', 'ci.yml', 'distribute.yml', 'ios-dev-ipa.yml', 'linux-packages.yml', 'release.yml'],
+  workflowFiles.filter((f) => requiredWorkflowFiles.includes(f)),
+  requiredWorkflowFiles,
   'Workflow topology must include the dedicated iOS development delivery entry point',
 );
+assert.deepEqual(
+  workflowFiles.filter(
+    (f) => !requiredWorkflowFiles.includes(f) && !temporaryCompatibilityWorkflowFiles.includes(f),
+  ),
+  [],
+  'Workflow topology contains an unexpected workflow file',
+);
+
+for (const compatibilityName of temporaryCompatibilityWorkflowFiles) {
+  const compatibilityDoc = yaml.load(
+    readFileSync(join(workflowsDir, compatibilityName), 'utf8'),
+  );
+  assert.deepEqual(
+    Object.keys(compatibilityDoc.on).sort(),
+    ['workflow_dispatch'],
+    `${compatibilityName} is a temporary dispatch-only compatibility entry point`,
+  );
+  assert.equal(
+    compatibilityDoc.permissions?.contents,
+    'read',
+    `${compatibilityName} must not grant write permissions`,
+  );
+  assert.deepEqual(
+    Object.keys(compatibilityDoc.permissions ?? {}).sort(),
+    ['contents'],
+    `${compatibilityName} must not grant any permission other than contents: read`,
+  );
+
+  const expectedJobs = compatibilityName === 'android-apk.yml'
+    ? {
+        android: {
+          uses: './.github/workflows/build.yml',
+          with: { platform: 'android', mode: 'fast', android_abis: 'all', smoke: false },
+          secrets: 'inherit',
+        },
+      }
+    : {
+        macos: {
+          uses: './.github/workflows/build.yml',
+          with: { platform: 'macos', mode: 'fast', smoke: true },
+          secrets: 'inherit',
+        },
+        windows: {
+          uses: './.github/workflows/build.yml',
+          with: { platform: 'windows', mode: 'fast', smoke: true },
+          secrets: 'inherit',
+        },
+      };
+  assert.deepEqual(
+    compatibilityDoc.jobs,
+    expectedJobs,
+    `${compatibilityName} must preserve its bounded artifact-only delegation shape`,
+  );
+
+  for (const job of Object.values(expectedJobs)) {
+    assert.equal(
+      job.uses,
+      './.github/workflows/build.yml',
+      `${compatibilityName} must delegate to the unified build workflow`,
+    );
+  }
+}
 
 const WRITE_ALLOWED_JOBS = new Set([
   'release.yml:preflight',

@@ -7,6 +7,9 @@ name: Release Tauri (cross-platform)
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   macos:
     uses: ./.github/workflows/build.yml
