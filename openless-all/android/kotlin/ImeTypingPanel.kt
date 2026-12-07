@@ -115,6 +115,27 @@ internal class ImeTypingPanel(
         }
     }
     fun renderStudio(state:ImeStudioState){aiText.text="AI 源文：${state.aiSource}\n结果预览：${state.aiPreview}\n${state.aiStatus}";aiInsert?.isEnabled=state.aiPreview.isNotEmpty()&&!state.aiBusy&&studioOwner?.blocked!=true;aiReplace?.isEnabled=state.aiPreview.isNotEmpty()&&state.aiSelection&&!state.aiBusy&&studioOwner?.blocked!=true;aiGenerate.forEach{it.isEnabled=!state.aiBusy&&studioOwner?.blocked!=true};studioText.text="${state.source} → ${state.target} · 源文：${state.raw.take(100)}\n译文：${state.preview?.take(100)?:"—"}  ${state.status}";studioCanvas?.setInk(state.ink);letterInk.setInk(state.ink)}
+    private var keyboardForm=ImeKeyboardForm.Normal
+    private var localFont=ImeLocalFont.System
+    private var floatingOffset=0.5f
+    private fun displayTypeface(bold:Boolean=false):Typeface = Typeface.create(localFont.family,if(bold)Typeface.BOLD else Typeface.NORMAL)
+    internal fun setKeyboardForm(form:ImeKeyboardForm) {
+        grid.cancelTouch();inkPointer=false;letterInk.reset();studioCanvas?.reset()
+        keyboardForm=form
+        val (left,right)=form.insets(width,floatingOffset)
+        setPadding(left,paddingTop,right,paddingBottom)
+        grid.requestLayout();requestLayout();invalidate()
+    }
+    internal fun setLocalFont(font:ImeLocalFont) {
+        grid.cancelTouch();localFont=font
+        fun apply(view:View) { if(view is TextView)view.typeface=displayTypeface();if(view is ViewGroup)for(i in 0 until view.childCount)apply(view.getChildAt(i)) }
+        apply(this);grid.refreshKeyVisuals();requestLayout();invalidate()
+    }
+    override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
+        super.onSizeChanged(w,h,oldw,oldh)
+        if(w!=oldw||h!=oldh){grid.cancelTouch();inkPointer=false;letterInk.reset();val (left,right)=keyboardForm.insets(w,floatingOffset);setPadding(left,paddingTop,right,paddingBottom);grid.requestLayout()}
+    }
+    var onLocalCard:((ImeLiveSession)->Unit)?=null
     private val experimentActions=LinearLayout(context).apply{visibility=GONE}
     private val experimentHistory=android.widget.ScrollView(context).apply{visibility=GONE;setBackgroundColor(palette.surface)}
     fun setExperimentalHistory(items:List<Candidate>) {
@@ -124,10 +145,12 @@ internal class ImeTypingPanel(
         (items+Candidate("返回键盘",{experimentHistory.visibility=GONE})).forEach{item->list.addView(label(item.label,16f).apply{setPadding(dp(12),dp(8),dp(12),dp(8));setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}},LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT))}
         experimentHistory.addView(list)
     }
-    fun clearExperiment() { grid.cancelTouch();inkPointer=false;symbolHeld=false;pendingT9=null;studioOwner=null;sidebarSymbols=listOf("，","。","？","！","、","；","：","…");pageSymbols=sidebarSymbols;symbolQuickRow.removeAllViews();symbolQuickRow.visibility=GONE;t9Panel.removeAllViews();letterInk.reset();studioControls.visibility=GONE;studioInkFrame.visibility=GONE;studioCanvas?.reset();studioCanvas=null;aiText.text="";aiInsert=null;aiReplace=null;aiGenerate.clear();aiPanelFrame.visibility=GONE;aiPanelFrame.removeAllViews();studioText.text="";studioInkFrame.removeAllViews();studioControls.removeAllViews();experimentActions.visibility=GONE;t9Panel.visibility=GONE;experimentHistory.visibility=GONE }
+    fun clearExperiment() { setKeyboardForm(ImeKeyboardForm.Normal);setLocalFont(ImeLocalFont.System);grid.cancelTouch();inkPointer=false;symbolHeld=false;pendingT9=null;studioOwner=null;sidebarSymbols=listOf("，","。","？","！","、","；","：","…");pageSymbols=sidebarSymbols;symbolQuickRow.removeAllViews();symbolQuickRow.visibility=GONE;t9Panel.removeAllViews();letterInk.reset();studioControls.visibility=GONE;studioInkFrame.visibility=GONE;studioCanvas?.reset();studioCanvas=null;aiText.text="";aiInsert=null;aiReplace=null;aiGenerate.clear();aiPanelFrame.visibility=GONE;aiPanelFrame.removeAllViews();studioText.text="";studioInkFrame.removeAllViews();studioControls.removeAllViews();experimentActions.visibility=GONE;t9Panel.visibility=GONE;experimentHistory.visibility=GONE }
     fun submitExperimentActions(model:ImeLiveSession, empty:Boolean, history:()->Unit, systemCode:(()->Unit)?=null) {
         experimentActions.removeAllViews();experimentActions.visibility=VISIBLE
-        listOf(Candidate("简 / 繁",{model.toggleScript()})).plus(if(empty&&model.clipboardEnabled)listOf(Candidate("导入 / 剪贴板历史",history))else emptyList()).plus(if(empty&&systemCode!=null)listOf(Candidate("系统验证码",systemCode))else emptyList()).forEach{item->experimentActions.addView(label(item.label,13f).apply{gravity=Gravity.CENTER;setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}},LayoutParams(0,LayoutParams.MATCH_PARENT,1f))}
+        experimentActions.addView(label(keyboardForm.title,12f).apply{tag="ime-form";gravity=Gravity.CENTER;setOnClickListener{if(!model.blocked&&!listening&&!processing){setKeyboardForm(keyboardForm.next());text=keyboardForm.title}};var down=0f;var origin=0.5f;setOnTouchListener{_,e->if(keyboardForm!=ImeKeyboardForm.Floating)false else {when(e.actionMasked){MotionEvent.ACTION_DOWN->{down=e.rawX;origin=floatingOffset};MotionEvent.ACTION_MOVE->{floatingOffset=(origin+(e.rawX-down)/(this@ImeTypingPanel.width*0.20f).coerceAtLeast(1f)).coerceIn(0f,1f);setKeyboardForm(keyboardForm)};MotionEvent.ACTION_UP->{if(abs(e.rawX-down)<dp(8))performClick()}};true}}},LayoutParams(0,LayoutParams.MATCH_PARENT,1f))
+        experimentActions.addView(label(localFont.title,12f).apply{tag="ime-font";gravity=Gravity.CENTER;setOnClickListener{if(!model.blocked&&!listening&&!processing){setLocalFont(localFont.next());text=localFont.title}}},LayoutParams(0,LayoutParams.MATCH_PARENT,1f))
+        listOf(Candidate("文字卡片",{if(!model.blocked)onLocalCard?.invoke(model)}),Candidate("简 / 繁",{model.toggleScript()})).plus(if(empty&&model.clipboardEnabled)listOf(Candidate("导入 / 剪贴板历史",history))else emptyList()).plus(if(empty&&systemCode!=null)listOf(Candidate("系统验证码",systemCode))else emptyList()).forEach{item->experimentActions.addView(label(item.label,13f).apply{gravity=Gravity.CENTER;setOnClickListener{if(isAttachedToWindow&&!listening&&!processing)item.select()}},LayoutParams(0,LayoutParams.MATCH_PARENT,1f))}
     }
     private var sidebarSymbols=listOf("，","。","？","！","、","；","：","…")
     private var pageSymbols=sidebarSymbols
@@ -625,7 +648,8 @@ internal class ImeTypingPanel(
                 cursorSlideActive && spec.action == ImeKeyAction.Space -> palette.accent
                 else -> palette.text
             }
-            primaryPaint.typeface = if (isEnter || spec.action == ImeKeyAction.Space) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            primaryPaint.typeface = displayTypeface(isEnter || spec.action == ImeKeyAction.Space)
+            secondaryPaint.typeface = displayTypeface()
             val isSingleChar = displayText.length == 1 && !spec.auxiliary && spec.action !is ImeKeyAction.Space
             val baseSize = when {
                 isSingleChar -> minOf(dpf(21f), h * 0.46f)
@@ -863,9 +887,10 @@ internal class ImeTypingPanel(
             val width = MeasureSpec.getSize(widthMeasureSpec)
             val height = MeasureSpec.getSize(heightMeasureSpec)
             val rowHeight = height.toFloat() / rows.size.coerceAtLeast(1)
+            val usableWidth = width - if(keyboardForm==ImeKeyboardForm.Split)width/7 else 0
             var index = 0
             rows.forEachIndexed { rowIndex, row ->
-                val unit = width.toFloat() / (row.sumOf { it.weight.toDouble() }.toFloat() + if (insetSecondRow && rowIndex == 1) 1f else 0f)
+                val unit = usableWidth.toFloat() / (row.sumOf { it.weight.toDouble() }.toFloat() + if (insetSecondRow && rowIndex == 1) 1f else 0f)
                 row.forEach { spec ->
                     val key = getChildAt(index++)
                     val keyWidth = (unit * spec.weight - dp(5)).toInt().coerceAtLeast(1)
@@ -880,13 +905,17 @@ internal class ImeTypingPanel(
         }
 
         override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            if(changed)cancelTouch()
             val rowHeight = height.toFloat() / rows.size.coerceAtLeast(1)
+            val splitGap=if(keyboardForm==ImeKeyboardForm.Split)width/7 else 0
+            val usableWidth=width-splitGap
             var index = 0
             rows.forEachIndexed { rowIndex, row ->
                 val inset = insetSecondRow && rowIndex == 1
-                val unit = width.toFloat() / (row.sumOf { it.weight.toDouble() }.toFloat() + if (inset) 1f else 0f)
+                val unit = usableWidth.toFloat() / (row.sumOf { it.weight.toDouble() }.toFloat() + if (inset) 1f else 0f)
                 var x = if (inset) unit / 2 else 0f
-                row.forEach { spec ->
+                row.forEachIndexed { column,spec ->
+                    if(column==row.size/2)x+=splitGap
                     val key = getChildAt(index++)
                     val keyLeft = (x + dp(2)).toInt()
                     val keyTop = (rowIndex * rowHeight + dp(3)).toInt()

@@ -183,6 +183,24 @@ class OpenLessImeService : InputMethodService(), OpenLessOverlayBridge.OverlaySt
         model.autoSpaceLetters=prefs.getBoolean("ime_auto_space_letters",false)
         model.autoSpaceDigits=prefs.getBoolean("ime_auto_space_digits",false)
         liveIme = model; liveImePort = port; liveImeDecoder = decoder
+        typingPanel?.onLocalCard={owner->if(liveIme===owner&&!owner.blocked)owner.localCardSource{text,snapshot->android.os.Handler(Looper.getMainLooper()).post {
+            val anchor=typingPanel?:return@post
+            val info=currentInputEditorInfo?:return@post
+            val alive={liveIme===owner&&!owner.blocked&&currentInputConnection===connection&&contactsLease.valid()}
+            if(!alive())return@post
+            val insert:((java.io.File)->String)?=if(ImeTextCard.accepts(info)&&owner.handoffIdle())({file->
+                val current=port.readNow()
+                if(!alive()||!owner.handoffIdle()||current?.state?.toString()!=snapshot.state.toString())"输入框已变化，请重新预览"
+                else {
+                    // Image writes have no textual readback. Revoke the actor before dispatch;
+                    // exception/false/Unknown never trigger legacy insertion or an automatic retry.
+                    liveQuarantined=true;stopLiveIme()
+                    runCatching{if(ImeTextCard.insert(this,connection,info,file))"已请求插入，请检查宿主" else "宿主拒绝图片；可保存或分享"}.getOrElse{"插入结果未知，请检查宿主；未重试"}
+                }
+            })else null
+            ImeTextCard.preview(anchor,text,alive,insert)
+        }}}
+
         val lexiconDir = java.io.File(filesDir, "ime-native-assets-v1")
         model.start(org.json.JSONObject().put("dataset", "11").put("replica", "auto")
             .put("asset_dir", lexiconDir.absolutePath).toString()) {

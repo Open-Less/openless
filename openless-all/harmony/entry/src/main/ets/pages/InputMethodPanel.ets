@@ -36,6 +36,9 @@ struct InputMethodPanel {
   private letterStartY:number=0;
   private letterCursor:number=0;
   private cancelLetterPointer():void{this.cancelSymbol(this.actorTouchId);this.resetActorTouch();this.letterConsumed=true;if(this.inkDrawing){this.inkStrokes.pop();this.inkDisplay.pop();}this.inkDrawing=false;this.drawInk();}
+  @State private actorLeftHand:boolean=false;
+  @State private actorFont:string='HarmonyOS Sans';
+  private presentationChanged():void{this.cancelLetterPointer();this.cancelSymbol(this.actorTouchId);this.glidePoints=[];this.glideOverflow=false;this.popupId='';this.popupText='';}
   @State private phraseQuery:string='';
   @State private phrasePrevious:string='';
   @State private phraseTrigger:string='';
@@ -143,7 +146,7 @@ struct InputMethodPanel {
   @LocalStorageLink('keyboardLayout') keyboardLayout: string = 'standard';
   @LocalStorageLink('keyHeight') keyHeight: number = 52;
   @LocalStorageLink('keyWidth') keyWidth: number = 52;
-  @LocalStorageLink('keyboardWidth') keyboardWidth: number = 574;
+  @LocalStorageLink('keyboardWidth') @Watch('presentationChanged') keyboardWidth: number = 574;
   @LocalStorageLink('showNumberRow') showNumberRow: boolean = true;
   @LocalStorageLink('numberRowEnabled') numberRowEnabled:boolean=true;
   @LocalStorageLink('secondaryPreview') secondaryPreview:boolean=true;
@@ -821,7 +824,12 @@ struct InputMethodPanel {
   @Builder
   fontPanel() {
     Column({ space: 16 }) {
-      Text('中英文 Aa').fontSize(this.keyFontSize).fontColor(INK)
+      Text('中英文 Aa').fontSize(this.keyFontSize).fontFamily(this.actorActive?this.actorFont:'HarmonyOS Sans').fontColor(INK)
+      if(this.actorActive){
+        Row(){ForEach(['HarmonyOS Sans','serif','monospace'],(family:string)=>{
+          Button(family==='HarmonyOS Sans'?'系统默认':family==='serif'?'衬线':'等宽').layoutWeight(1).height(42).fontFamily(family).onClick(()=>{this.presentationChanged();this.actorFont=family;})
+        })}.width('100%')
+      }
       Row() {
         ForEach([20, 22, 24, 26], (size: number, index: number) => {
           Button(['小', '标准', '大', '特大'][index]).layoutWeight(1).height(48)
@@ -915,7 +923,7 @@ struct InputMethodPanel {
       if (index === 1 && this.layer === 0 && this.keyboardLayout !== 'split') { Blank().layoutWeight(0.5) }
       if (index === 2) {
         Button(this.layer === 2 ? (this.symbolPage === 0 ? '更多' : '常用') : this.capsLock ? '⇪' : '⇧', { type: ButtonType.Normal })
-          .height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 1 : 1.5).fontSize(this.layer > 0 ? 15 : 25)
+          .height(this.keyHeight).layoutWeight(this.keyboardLayout === 'split' ? 1 : 1.5).fontSize(this.layer > 0 ? 15 : 25).fontFamily(this.actorActive?this.actorFont:'HarmonyOS Sans')
           .fontColor(this.uppercase && this.layer === 0 ? ACCENT : INK)
           .backgroundColor(FUNCTION_KEY).keySurface().padding(0).pressMotion().focusable(false).enabled(this.connected)
           .accessibilityText(this.layer > 0 ? '切换符号页' : '切换大写')
@@ -1053,7 +1061,7 @@ struct InputMethodPanel {
   }
 
   private selectLayout(mode: string): void {
-    this.layer = 0; this.expanded = false; this.utility = 0; panelLayout.select(mode);
+    this.presentationChanged();this.layer = 0; this.expanded = false; this.utility = 0; panelLayout.select(mode);
   }
 
   private menuTileSize(): number {
@@ -1431,6 +1439,9 @@ struct InputMethodPanel {
   build() {
     Column({ space: 6 }) {
       if (this.keyboardLayout === 'floating') { this.floatingHandle() }
+      if(this.actorActive&&this.keyboardLayout==='onehand'){
+        Button(this.actorLeftHand?'切换右单手':'切换左单手').height(28).onClick(()=>{this.presentationChanged();this.actorLeftHand=!this.actorLeftHand;})
+      }
       Column({ space: 6 }) {
       Column({ space: 0 }) {
         if (this.previewId || this.symbolFeedback || this.preedit || this.pendingCommit ||
@@ -1489,7 +1500,7 @@ struct InputMethodPanel {
       }
       }.width(this.keyboardWidth).layoutWeight(1)
     }.width('100%').height('100%').padding({ left: 6, right: 6, top: 4, bottom: 8 }).backgroundColor(BACKGROUND)
-      .alignItems(this.keyboardLayout === 'onehand' ? HorizontalAlign.End : HorizontalAlign.Center)
+      .alignItems(this.keyboardLayout === 'onehand' ? (this.actorActive&&this.actorLeftHand?HorizontalAlign.Start:HorizontalAlign.End) : HorizontalAlign.Center)
       .borderRadius(this.keyboardLayout === 'floating' ? 12 : 0).clip(true)
   }
 }

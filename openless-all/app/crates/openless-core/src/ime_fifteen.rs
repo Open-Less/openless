@@ -327,8 +327,18 @@ impl HandwritingEngine for GeometryEngine {
                 ],
             ),
         ];
+        // Finite, pen-order-sensitive local doodles, not a general image classifier.
+        let doodles: &[(&str, Shape)] = &[
+            ("❤️", &[&[(0.5,0.25),(0.3,0.05),(0.1,0.1),(0.0,0.3),(0.15,0.55),(0.5,0.95),(0.85,0.55),(1.0,0.3),(0.9,0.1),(0.7,0.05),(0.5,0.25)]]),
+            ("⭐", &[&[(0.5,0.0),(0.8,1.0),(0.0,0.38),(1.0,0.38),(0.2,1.0),(0.5,0.0)]]),
+            ("🙂", &[
+                &[(0.5,0.0),(0.85,0.15),(1.0,0.5),(0.85,0.85),(0.5,1.0),(0.15,0.85),(0.0,0.5),(0.15,0.15),(0.5,0.0)],
+                &[(0.3,0.3),(0.3,0.4)], &[(0.7,0.3),(0.7,0.4)],
+                &[(0.25,0.6),(0.4,0.75),(0.6,0.75),(0.75,0.6)],
+            ]),
+        ];
         let mut result = vec![];
-        for (text, shape) in shapes {
+        for (text, shape) in shapes.iter().chain(doodles) {
             if shape.len() != r.ink.strokes.len() {
                 continue;
             }
@@ -344,10 +354,12 @@ impl HandwritingEngine for GeometryEngine {
                 .map(|(a, b)| (a.x - b.x).hypot(a.y - b.y))
                 .sum::<f32>()
                 / (shape.len() * 16) as f32;
-            if cost < 0.32 {
+            let doodle = doodles.iter().any(|(emoji, _)| emoji == text);
+            if cost < if doodle { 0.12 } else { 0.32 } {
                 result.push(InkCandidate {
                     text: (*text).into(),
-                    confidence: (1.0 - cost * 2.0).clamp(0.0, 1.0),
+                    // Every accepted Han geometry outranks supplementary doodles.
+                    confidence: (1.0 - cost * 2.0).clamp(0.0, if doodle { 0.35 } else { 1.0 }),
                 });
             }
         }
@@ -384,6 +396,16 @@ mod tests {
             cloud: false
         })
         .is_none());
+    }
+    #[test]
+    fn doodles_are_unicode_supplements_not_han_overrides() {
+        let star = template(&[&[(0.5,0.0),(0.8,1.0),(0.0,0.38),(1.0,0.38),(0.2,1.0),(0.5,0.0)]]);
+        let found = GeometryEngine.recognize(&normalize(&star).unwrap());
+        assert!(found.iter().any(|c| c.text == "⭐" && c.confidence <= 0.35));
+        let heart = template(&[&[(0.5,0.25),(0.3,0.05),(0.1,0.1),(0.0,0.3),(0.15,0.55),(0.5,0.95),(0.85,0.55),(1.0,0.3),(0.9,0.1),(0.7,0.05),(0.5,0.25)]]);
+        assert!(GeometryEngine.recognize(&normalize(&heart).unwrap()).iter().any(|c|c.text=="❤️"));
+        let line = template(&[&[(0.0,0.5),(1.0,0.5)]]);
+        assert_eq!(GeometryEngine.recognize(&normalize(&line).unwrap())[0].text,"一");
     }
     #[test]
     fn geometry_and_bounds() {

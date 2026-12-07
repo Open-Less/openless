@@ -57,6 +57,17 @@ class ImeLiveSession(
         enqueue { command(JSONObject().put("command","configure_ux").put("auto_space_letters",letters).put("auto_space_digits",digits),paint=false) }
     }
     fun repaint() { enqueue { render(raw,lastRows,"事务候选") } }
+    /** Read-only bounded local export; ambiguous draft+selection is refused. */
+    fun localCardSource(done:(String,ImeLiveSnapshot)->Unit) { if(blocked)return;enqueue {
+        val snapshot=capture();val state=snapshot.state
+        if(state.optString("field")!="normal"||!state.optBoolean("verified"))return@enqueue
+        val doc=state.getString("document");val range=state.getJSONObject("selection")
+        val start=doc.offsetByCodePoints(0,range.getInt("start"));val end=doc.offsetByCodePoints(0,range.getInt("end"))
+        val selected=doc.substring(start,end)
+        if(raw.isNotEmpty()&&selected.isNotEmpty())return@enqueue
+        val text=selected.ifEmpty{raw}
+        if(text.isNotBlank()&&text.codePointCount(0,text.length)<=1024)done(text,snapshot)
+    } }
     fun setDraftCursor(position: Int) {
         if (blocked) return
         val event = invalidate()
