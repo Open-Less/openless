@@ -61,7 +61,11 @@ for (const wfName of workflowFiles) {
     }
     assert.doesNotMatch(raw, /\bneeds\.ios(?:-build)?\./);
     const harmonyCache = '${{ runner.temp }}/openless-harmony-cache';
-    assert.equal(jobs.harmony.env.OPENLESS_CACHE_ROOT, harmonyCache);
+    assert.equal(jobs.harmony.env?.OPENLESS_CACHE_ROOT, undefined,
+      'runner context must not be used in job-level env');
+    assert.ok(jobs.harmony.steps.some((step) =>
+      step.run === 'echo "OPENLESS_CACHE_ROOT=$RUNNER_TEMP/openless-harmony-cache" >> "$GITHUB_ENV"'),
+      'Harmony cache must be configured from the runner environment in a step');
     for (const step of jobs.harmony.steps.filter((step) => step.uses?.startsWith('actions/cache/'))) {
       assert.ok(
         step.with.path.split('\n').filter(Boolean).every((path) => path.startsWith(`${harmonyCache}/`)),

@@ -328,10 +328,12 @@ jobs:
     if: needs.plan.outputs.harmony == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      # Generated IME assets must remain outside the Git checkout.
-      OPENLESS_CACHE_ROOT: ${{ runner.temp }}/openless-harmony-cache
     steps:
+      # runner context is available in steps, not in job-level env.
+      # Generated IME assets must remain outside the Git checkout.
+      - name: Configure external HarmonyOS build cache
+        run: echo "OPENLESS_CACHE_ROOT=$RUNNER_TEMP/openless-harmony-cache" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v6
         with:
           submodules: false
