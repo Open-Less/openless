@@ -90,6 +90,8 @@ DEVECO_SDK_HOME="$DEVECO_CLI_CLT_PATH/sdk" \
 
 CLI 原生编译不能替代 Rust / Rime 准备或测试签名流程；最终交付包以仓库脚本输出为准。本地 debug 签名不代表 AppGallery 发布签名。
 
+**资源 ID / 颜色门禁**：新增颜色资源会使 restool 的数字 ID 重新分配；Hvigor 可能复用旧的 `$r` 内联 ID / protoBin。曾实机出现旧 `Palette.bg()` ID 指向翠绿强调色、`Palette.card()` 指向紫蓝强调色。仅复制源码或改颜色不能解决。原生入口每次 staging 清除 `entry/build`、`build`、`.hvigor`（不清 Cargo/Rime/oh_modules），并在签名前执行 `verify-harmony-resource-ids.py` 核对编译后的 Theme 与当前资源表。不得删除或跳过该门禁。颜色资源使用 **`#AARRGGBB`** 而非 CSS `#RRGGBBAA`；新增透明色须在 `harmony-color-integrity.test.mjs` 显式声明 RGB 和 alpha 语义。
+
 ### 提交前最终门禁
 
 ```sh

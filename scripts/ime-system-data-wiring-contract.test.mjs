@@ -12,7 +12,15 @@ test('Android system OTP uses sender-protected User Consent, not broad SMS permi
 });
 test('Contacts remain in separate local source files and stale source/permission revokes native write authority',()=>{
  const a=read(android+'kotlin/ImeContactNames.kt');const h=read(harmony+'ets/imeactor/HarmonyContactNames.ets');
- assert.match(a,/noBackupFilesDir/);assert.match(a,/arrayOf\(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY\)/);assert.match(h,/attributes:\[contact.Attribute.ATTR_NAME\]/);
+ assert.match(a,/noBackupFilesDir/);assert.match(a,/arrayOf\(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY\)/);
+ // Harmony uses the API-12+ user-selected Contacts Picker, not a privileged
+ // READ_CONTACTS address-book query. Keep name-only local projection and denial.
+ assert.match(h,/await contact.selectContacts\(\)/);
+ assert.match(h,/normalizeContactNames\(rows.slice\(0,2048\).map/);
+ assert.match(h,/row.name\?\.fullName\|\|''/);
+ assert.match(h,/contact_picker_cancelled/);
+ assert.doesNotMatch(h,/queryContacts|ATTR_PHONE|ATTR_EMAIL/);
+ assert.doesNotMatch(read(harmony+'module.json5'),/ohos.permission.READ_CONTACTS/);
  for(const source of [a,h]){assert.match(source,/contacts_local_v1/);assert.doesNotMatch(source,/nativeInvoke|invokeAsync|hotword|set_settings|set_credentials/);}
  assert.match(read(android+'kotlin/OpenLessImeService.kt'),/contactsLease.valid\(\)/);
  assert.match(read(harmony+'ets/inputmethod/InputSession.ets'),/contactsLease.valid\(\)/);

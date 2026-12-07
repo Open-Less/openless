@@ -76,9 +76,10 @@ PY
 BUILD_PROJECT="${OPENLESS_HARMONY_BUILD_PROJECT:-$CACHE_ROOT/harmony/openless-project}"
 export OPENLESS_RIME_PREFIX="${OPENLESS_RIME_PREFIX:-$CACHE_ROOT/mobile-rime/harmony/install}"
 export OPENLESS_HARMONY_RIME_DATA="${OPENLESS_HARMONY_RIME_DATA:-$CACHE_ROOT/mobile-rime/data}"
-if [ ! -f "$OPENLESS_RIME_PREFIX/openless-octagram.enabled" ] || [ ! -f "$OPENLESS_RIME_PREFIX/openless-predict.cmake" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/predict.db" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/emoji_word.txt" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/rime-double-pinyin-LICENSE" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/zh.tsv" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/en.tsv" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/openless_wubi98.schema.yaml" ] || [ ! -f "$OPENLESS_RIME_PREFIX/lib/librime.a" ] || [ ! -f "$OPENLESS_HARMONY_RIME_DATA/openless-data-version.txt" ] || ! grep -q 'verified-work-sources/boost' "$OPENLESS_RIME_PREFIX/openless-predict.cmake"; then
-  python3 "$APP_ROOT/scripts/build-mobile-rime.py" harmony
-fi
+# PR #1544: restored install/data caches do not prove that the working sources
+# referenced by openless-predict.cmake exist or match upstream integrity hashes.
+# Run the idempotent verifier/builder even when install markers are present.
+python3 "$APP_ROOT/scripts/build-mobile-rime.py" harmony
 mkdir -p "$BUILD_PROJECT" "$HVIGOR_USER_HOME" "$CACHE_ROOT/npm"
 # Share the exact output directory with the backend subprocess AND staging.
 # A caller-provided CARGO_TARGET_DIR must never compile one library and ship an older one.
@@ -96,6 +97,14 @@ from pathlib import Path
 import json, os, re, shutil, sys
 source, target = map(Path, sys.argv[1:])
 mobile_ime = Path(os.environ['OPENLESS_HARMONY_MOBILE_IME'])
+# restool assigns numeric IDs again when resources are added. Hvigor can reuse
+# unchanged ArkTS/protoBin with OLD inlined $r IDs against the NEW resource table
+# (c_bg -> c_accent_emerald, c_card -> c_accent_indigo). Source sync alone is not
+# invalidation. Never ship incremental ArkTS/resource artifacts across staging.
+# Keep Cargo/Rime/oh_modules caches; only disposable project build state is reset.
+for build_state in (target / 'entry/build', target / 'build', target / '.hvigor'):
+    if build_state.exists():
+        shutil.rmtree(build_state)
 # Replace the staged ArkTS source tree so deleted modules are not recompiled.
 staged_ets = target / 'entry/src/main/ets'
 if staged_ets.exists():
@@ -162,6 +171,7 @@ fi
 # ../harmony/scripts/sign-harmony-hap.py signs it afterwards with `hap-sign-tool`.
 "${HVIGOR[@]}" --mode module -p product=default -p module=entry@default -p buildMode=debug assembleHap --no-daemon
 printf '\nHAP output: %s/entry/build/default/outputs/default/\n' "$BUILD_PROJECT"
+python3 "$HARMONY_ROOT/scripts/verify-harmony-resource-ids.py" "$BUILD_PROJECT"
 
 if [ -n "${OPENLESS_HARMONY_STORE_SIGNING:-}" ]; then
   # `--mode project`: `assembleApp` is a project-level task and is invisible in
