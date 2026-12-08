@@ -71,8 +71,9 @@ export struct AppShell {
       if (this.usesRail()) {
         ProductRail({ route: this.route }).enabled(!this.overlayOpen)
       }
-      // Keep one Tabs host when resizing. Compact windows need a real TabBar
-      // for material; wide windows collapse that bar without remounting content.
+      // Keep the native TabBar and its shadow-bearing children at stable size.
+      // barOverlap means the hidden bar reserves no page space, even on wide
+      // windows. Collapsing it to zero re-lays out the shadow on L2 return.
       Tabs({ barPosition: BarPosition.End }) {
         TabContent() {
           Column() {
@@ -121,7 +122,7 @@ export struct AppShell {
       // content boundary; never add its measured inset again here.
       .clip(false)
       .barOverlap(true)
-      .barHeight(this.dockHidden() ? 0 : Layout.dockBarHeight(this.navBarBottomVp))
+      .barHeight(Layout.dockBarHeight(this.navBarBottomVp))
       .barWidth('100%')
       .barMode(BarMode.Fixed)
       .barBackgroundColor(Color.Transparent)
@@ -144,9 +145,8 @@ export struct AppShell {
   @Builder
   floatingDock() {
     Row() {
-      if (!this.usesRail()) {
-        ProductDock({ route: this.route, navBarBottomVp: this.navBarBottomVp })
-      }
+      // Retain the same platter, menu button and shadows across routes/resizes.
+      ProductDock({ route: this.route, navBarBottomVp: this.navBarBottomVp })
     }
     .width('100%')
     .justifyContent(FlexAlign.Center)

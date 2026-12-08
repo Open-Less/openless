@@ -778,7 +778,7 @@ export struct SettingSwitch {
         // Controlled by the committed prop; pressing never toggles optimistically.
         Button({ type: ButtonType.Normal }) {
           Stack({ alignContent: Alignment.Start }) {
-            Circle().width(27).height(27).fill(Color.White)
+            Circle().width(27).height(27).foregroundColor(Color.White)
               .shadow({ radius: 5, offsetY: 2, color: $r('app.color.c_settings_switch_thumb_shadow') })
               .translate({ x: this.thumbX })
           }.width(51).height(31).padding(2).borderRadius(999)
@@ -1089,7 +1089,9 @@ export struct SlidingSelection {
   private measured: boolean = false;
 
   private measureTrack(width: number): void {
-    if (!Number.isFinite(width) || width < 0) return;
+    // Position-only layout notifications and duplicate sizes must not reset an
+    // in-flight user selection animation (or rewrite state on route return).
+    if (!Number.isFinite(width) || width < 0 || width === this.trackWidth) return;
     this.trackWidth = width;
     this.thumbX = this.targetX();
     this.measured = width > 0;
@@ -1135,8 +1137,8 @@ export struct SlidingSelection {
         .hitTestBehavior(HitTestMode.None)
     }
     .width('100%').height(this.heightVp)
-    .onAreaChange((_old: Area, area: Area) => {
-      this.measureTrack(Number(area.width));
+    .onSizeChange((_old: SizeOptions, size: SizeOptions) => {
+      this.measureTrack(Number(size.width));
     })
     .hitTestBehavior(HitTestMode.None)
     .accessibilityLevel('no-hide-descendants')

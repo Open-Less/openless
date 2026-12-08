@@ -50,7 +50,8 @@ test('settings switches are native custom geometry and animate only Core-confirm
   const source = kit.slice(kit.indexOf('export struct SettingSwitch'), kit.indexOf('/** Back affordance'));
   assert.doesNotMatch(source, /\bToggle\(/, 'never use Harmony default switch styling');
   assert.match(source, /\.width\(51\)\.height\(31\)/);
-  assert.match(source, /Circle\(\)\.width\(27\)\.height\(27\)/);
+  assert.match(source, /Circle\(\)\.width\(27\)\.height\(27\)\.foregroundColor\(Color\.White\)/);
+  assert.doesNotMatch(source, /\.fill\(/, 'avoid the Circle.fill overload marked API 26 by the current SDK');
   assert.match(source, /accessibilityRole\(AccessibilityRoleType\.SWITCH\)/);
   assert.match(source, /duration: 220/);
   const controller = source.slice(0, source.indexOf('  build() {'))
