@@ -12,7 +12,6 @@ async fn recording_at_the_limit_reserves_room_for_its_tail_and_finish_marker() {
     assert_buffered_recording(32_000 * 600 - 2, 599_999).await;
 }
 
-/// On one executor thread, the network worker cannot drain the queue during consume.
 async fn assert_buffered_recording(byte_count: usize, expected_duration_ms: u64) {
     let pcm = (0..byte_count)
         .map(|index| (index % 251) as u8)

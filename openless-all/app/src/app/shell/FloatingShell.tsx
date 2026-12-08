@@ -1,5 +1,4 @@
-// Main window shell: sidebar navigation, page switching, mobile panels, and the
-// settings modal. Pages share preference state; business reads/writes go to Core via typed IPC.
+// Main window shell: sidebar navigation, page switching, and settings modal.
 
 import { Suspense, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { afterPaint } from '../../lib/startupMetrics';
@@ -19,7 +18,8 @@ import {
   shouldShowHotkeyModeMigrationPrompt,
 } from '../../lib/hotkeyMigration';
 import { useExitMount } from '../../lib/useExitMount';
-import { useOverlayMotion } from '../../lib/motion';
+import { SETTINGS_EXIT_MS } from '../../lib/motion';
+import { Modal } from '../../ui/overlays/Modal';
 import { TransitionViewport } from '../../ui/layout/TransitionViewport';
 import { getCredentials } from '../../api/providers';
 import {
@@ -40,7 +40,8 @@ import {
   useNavigation,
   type AppTab,
 } from './navigation';
-import { getPage, preloadPage, Overview, SelectionAsk } from './pages';
+import { getPage, preloadAllPages, preloadPage, Overview } from './pages';
+import { Button } from '../../ui/controls/Button';
 
 interface FloatingShellProps {
   os?: OS;
@@ -90,7 +91,7 @@ function FloatingShellBody({
   const [settingsInitialServiceView, setSettingsInitialServiceView] = useState<ServiceViewId>();
   const [providerPromptOpen, setProviderPromptOpen] = useState(false);
   const [hotkeyModePromptOpen, setHotkeyModePromptOpen] = useState(false);
-  const settingsMount = useExitMount(settingsOpen);
+  const settingsMount = useExitMount(settingsOpen, SETTINGS_EXIT_MS);
   const providerPromptMount = useExitMount(providerPromptOpen);
   const hotkeyPromptMount = useExitMount(hotkeyModePromptOpen);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -98,10 +99,23 @@ function FloatingShellBody({
   const pageRef = useRef<HTMLDivElement>(null);
   const displayTab = currentTab;
 
-  // Already applied before React mounts; no first-frame scale jump.
   useEffect(() => {
     if (prefs) return afterPaint('interactive');
   }, [!!prefs]);
+
+  useEffect(() => {
+    if (mobile) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(preloadAllPages, { timeout: 600 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(preloadAllPages, 250);
+    return () => window.clearTimeout(timer);
+  }, [mobile]);
 
   useEffect(() => {
     applyStackedLayoutFromPrefs(prefs?.stackedRowLayout);
@@ -122,7 +136,6 @@ function FloatingShellBody({
           setProviderPromptOpen(true);
         }
       } catch (error) {
-        // A locked/unavailable credential store is not an unconfigured provider.
         console.warn('[startup] credential status unavailable', error);
       }
     })();
@@ -138,10 +151,6 @@ function FloatingShellBody({
       setHotkeyModePromptOpen(true);
     }
   }, []);
-
-  // The old NAVIGATE_LOCAL_ASR_EVENT listener is obsolete: the standalone "model
-  // settings" tab is gone — model management now renders via <LocalAsr embedded /> in
-  // Settings → Services, all in one place.
 
   const rememberProviderPrompt = () => {
     window.sessionStorage.setItem(PROVIDER_SETUP_PROMPT_DEFERRED_KEY, '1');
@@ -161,7 +170,6 @@ function FloatingShellBody({
     setStyleOpen(false);
   };
 
-  // Platform-appropriate settings shortcut.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((isMac ? e.metaKey : e.ctrlKey) && e.key === ',') {
@@ -189,8 +197,6 @@ function FloatingShellBody({
   const styleTabActive = STYLE_TABS.some((tab) => tab.id === currentTab);
 
   return (
-    // Window content flush to the top; macOS reserves the traffic-light strip inside
-    // the sidebar only.
     <div
       style={{
         flex: 1,
@@ -268,8 +274,6 @@ function FloatingShellBody({
               scrollRef={pageRef}
               contentKey={displayTab}
               page={displayTab}
-              // Desktop overview and automatic styles use fixed dashboards.
-              // Mobile overview stays a growing column because its blocks stack.
               className={
                 (displayTab === 'overview' || displayTab === 'appStyles') && !mobile
                   ? 'ol-thinscroll ol-page-fixed'
@@ -285,10 +289,6 @@ function FloatingShellBody({
                     ? 'hidden'
                     : 'auto',
                 boxSizing: 'border-box',
-                // macOS: 26px title vs 15px wordmark, so the title starts 6px above the
-                // traffic-light clearance and lines up with "OpenLess". Other desktops
-                // keep a positive inset and never subtract the native caption height,
-                // so a Windows overlay title bar cannot cover the title.
                 padding: mobile
                   ? '16px var(--ol-grid-margin-compact) calc(16px + env(safe-area-inset-bottom, 0px) + 56px)'
                   : `${
@@ -296,9 +296,6 @@ function FloatingShellBody({
                         ? 'calc(var(--ol-shell-mac-top-inset) - 6px)'
                         : 'max(8px, calc(var(--ol-window-titlebar-height, 0px) / var(--ol-interface-scale, 1)))'
                     } var(--ol-grid-margin) ${displayTab === 'overview' ? 'var(--ol-grid-margin)' : '32px'}`,
-                // position:relative lets the page's "saved" toast anchor at absolute
-                // top:16 right:16 to this console card's corner instead of stretching
-                // across the page header as a full-width banner.
                 position: 'relative',
                 display: 'flex',
                 flexDirection: 'column',
@@ -315,17 +312,11 @@ function FloatingShellBody({
                   style={{
                     display: 'flex',
                     flexDirection: 'column',
-                    // Keep the usage-guide content height so the outer scroll area's
-                    // bottom-nav spacing applies.
-                    flex: displayTab === 'selectionAsk' ? '1 0 auto' : 1,
+                    flex: 1,
                     minHeight: 0,
                   }}
                 >
-                  {displayTab === 'selectionAsk' ? (
-                    <SelectionAsk onOpenShortcuts={() => openSettings('shortcuts')} />
-                  ) : (
-                    <Page />
-                  )}
+                  <Page />
                 </div>
               )}
             </TransitionViewport>
@@ -380,8 +371,6 @@ function FloatingShellBody({
       {/* Settings modal — rendered inside this window; settingsMount gates the exit animation */}
       {settingsMount.mounted && (
         <Suspense
-          // SettingsModal is eagerly loaded so the first open cannot flash a
-          // different placeholder surface while the settings chunk resolves.
           fallback={<div className="ol-settings-placeholder" aria-hidden="true" />}
         >
           <SettingsModal
@@ -628,39 +617,16 @@ function ProviderSetupPrompt({
   onRestore: () => void;
 }) {
   const { t } = useTranslation();
-  const overlayRef = useRef<HTMLDivElement>(null);
-  const cardRef = useRef<HTMLDivElement>(null);
-  useOverlayMotion(overlayRef, closing, 'backdrop');
-  useOverlayMotion(cardRef, closing);
   return (
-    <div
-      ref={overlayRef}
-      style={{
-        position: 'absolute',
-        inset: 0,
-        zIndex: 70,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 28,
-        background: 'var(--ol-dialog-backdrop)',
-        backdropFilter: 'blur(6px) saturate(140%)',
-        WebkitBackdropFilter: 'blur(6px) saturate(140%)',
-        pointerEvents: closing ? 'none' : undefined,
-      }}
+    <Modal
+      onClose={onLater}
+      closing={closing}
+      zIndex={70}
+      width="360px"
+      motionVariant="pop"
+      style={{ padding: 20 }}
     >
-      <div
-        ref={cardRef}
-        style={{
-          width: 360,
-          borderRadius: 'var(--ol-dialog-radius)',
-          background: 'var(--ol-surface)',
-          border: '1px solid var(--ol-dialog-border)',
-          boxShadow: 'var(--ol-dialog-shadow)',
-          padding: 20,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
           <div
             style={{
               width: 34,
@@ -689,56 +655,32 @@ function ProviderSetupPrompt({
         <div style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', lineHeight: 1.55 }}>
           {t('shell.providerPrompt.body')}
         </div>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="sm"
           className="ol-tool-button"
           onClick={onRestore}
           style={{ marginTop: 16, width: '100%' }}
         >
           {t('cloudSync.restore')}
-        </button>
+        </Button>
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
-          <button
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={onLater}
-            style={{
-              height: 32,
-              padding: '0 13px',
-              borderRadius: 8,
-              border: '0.5px solid var(--ol-line-strong)',
-              background: 'var(--ol-surface)',
-              color: 'var(--ol-ink-3)',
-              fontFamily: 'inherit',
-              fontSize: 12.5,
-              fontWeight: 'var(--ol-font-weight-medium)',
-              cursor: 'default',
-              transition:
-                'background 0.16s var(--ol-motion-quick), border-color 0.16s var(--ol-motion-quick)',
-            }}
           >
             {t('shell.providerPrompt.later')}
-          </button>
-          <button
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
             onClick={onOpenSettings}
-            style={{
-              height: 32,
-              padding: '0 14px',
-              borderRadius: 8,
-              border: 0,
-              background: 'var(--ol-primary-solid-bg)',
-              color: 'var(--ol-primary-solid-ink)',
-              fontFamily: 'inherit',
-              fontSize: 12.5,
-              fontWeight: 'var(--ol-font-weight-medium)',
-              cursor: 'default',
-              transition:
-                'background 0.16s var(--ol-motion-quick), transform 0.12s var(--ol-motion-quick)',
-            }}
           >
             {t('shell.providerPrompt.openSettings')}
-          </button>
+          </Button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -752,39 +694,16 @@ function HotkeyModeMigrationPrompt({
   onOpenSettings: () => void;
 }) {
   const { t } = useTranslation();
-  const overlayRef = useRef<HTMLDivElement>(null);
-  const cardRef = useRef<HTMLDivElement>(null);
-  useOverlayMotion(overlayRef, closing, 'backdrop');
-  useOverlayMotion(cardRef, closing);
   return (
-    <div
-      ref={overlayRef}
-      style={{
-        position: 'absolute',
-        inset: 0,
-        zIndex: 70,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 28,
-        background: 'var(--ol-dialog-backdrop)',
-        backdropFilter: 'blur(6px) saturate(140%)',
-        WebkitBackdropFilter: 'blur(6px) saturate(140%)',
-        pointerEvents: closing ? 'none' : undefined,
-      }}
+    <Modal
+      onClose={onLater}
+      closing={closing}
+      zIndex={70}
+      width="380px"
+      motionVariant="pop"
+      style={{ padding: 20 }}
     >
-      <div
-        ref={cardRef}
-        style={{
-          width: 380,
-          borderRadius: 'var(--ol-dialog-radius)',
-          background: 'var(--ol-surface)',
-          border: '1px solid var(--ol-dialog-border)',
-          boxShadow: 'var(--ol-dialog-shadow)',
-          padding: 20,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
           <div
             style={{
               width: 34,
@@ -814,46 +733,21 @@ function HotkeyModeMigrationPrompt({
           {t('shell.hotkeyModePrompt.body')}
         </div>
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
-          <button
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={onLater}
-            style={{
-              height: 32,
-              padding: '0 13px',
-              borderRadius: 8,
-              border: '0.5px solid var(--ol-line-strong)',
-              background: 'var(--ol-surface)',
-              color: 'var(--ol-ink-3)',
-              fontFamily: 'inherit',
-              fontSize: 12.5,
-              fontWeight: 'var(--ol-font-weight-medium)',
-              cursor: 'default',
-              transition:
-                'background 0.16s var(--ol-motion-quick), border-color 0.16s var(--ol-motion-quick)',
-            }}
           >
             {t('shell.hotkeyModePrompt.later')}
-          </button>
-          <button
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
             onClick={onOpenSettings}
-            style={{
-              height: 32,
-              padding: '0 14px',
-              borderRadius: 8,
-              border: 0,
-              background: 'var(--ol-primary-solid-bg)',
-              color: 'var(--ol-primary-solid-ink)',
-              fontFamily: 'inherit',
-              fontSize: 12.5,
-              fontWeight: 'var(--ol-font-weight-medium)',
-              cursor: 'default',
-              transition:
-                'background 0.16s var(--ol-motion-quick), transform 0.12s var(--ol-motion-quick)',
-            }}
           >
             {t('shell.hotkeyModePrompt.openSettings')}
-          </button>
+          </Button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

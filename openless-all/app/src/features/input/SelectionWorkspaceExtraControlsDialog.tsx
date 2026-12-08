@@ -1,4 +1,5 @@
 import { X } from 'lucide-react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import type { ReactNode } from 'react';
 import type { EditPlanFormat, UserPreferences } from '../../api/contracts';
@@ -7,6 +8,7 @@ import { Segmented } from '../../components/ui/Segmented';
 import { useMobileLayout } from '../../lib/useMobileLayout';
 import { Toggle } from '../../ui/controls/SettingRow';
 import { inputStyle } from '../../ui/controls/settingsFieldStyles';
+import { Button } from '../../ui/controls/Button';
 
 const editPlanFormatOptions: Array<{ value: EditPlanFormat }> = [
   { value: 'xml' },
@@ -60,7 +62,7 @@ export function SelectionWorkspaceExtraControlsDialog({
                 id="selection-extra-controls-title"
                 style={{ margin: 0, fontSize: 18, color: 'var(--ol-ink)' }}
               >
-                {t('settings.selectionWorkspace.extraControls')}
+                <HeadingText>{t('settings.selectionWorkspace.extraControls')}</HeadingText>
               </h2>
               <p
                 style={{
@@ -73,22 +75,15 @@ export function SelectionWorkspaceExtraControlsDialog({
                 {t('settings.selectionWorkspace.extraControlsDesc')}
               </p>
             </div>
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="sm"
+              iconOnly
               aria-label={t('common.close')}
               onClick={onClose}
-              style={{
-                border: 0,
-                background: 'transparent',
-                color: 'var(--ol-ink-3)',
-                cursor: 'pointer',
-                fontSize: 20,
-                lineHeight: 1,
-                padding: 4,
-              }}
             >
               <X size={18} />
-            </button>
+            </Button>
           </header>
 
           <div className="ol-thinscroll" style={{ overflowY: 'auto', padding: '4px 24px 18px' }}>
@@ -190,28 +185,19 @@ export function SelectionWorkspaceExtraControlsDialog({
                     padding: '9px 10px',
                   }}
                 />
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
                   onClick={() =>
                     void updatePrefs((current) => ({
                       ...current,
                       selectionVoiceEditSystemPrompt: '',
                     }))
                   }
-                  style={{
-                    alignSelf: 'flex-start',
-                    border: '0.5px solid var(--ol-line-strong)',
-                    borderRadius: 'var(--ol-control-radius)',
-                    background: 'var(--ol-control-solid)',
-                    color: 'var(--ol-ink-2)',
-                    padding: '6px 10px',
-                    fontSize: 12,
-                    fontFamily: 'inherit',
-                    cursor: 'pointer',
-                  }}
+                  style={{ alignSelf: 'flex-start' }}
                 >
                   {t('settings.selectionWorkspace.editSystemPromptReset')}
-                </button>
+                </Button>
               </div>
             </ControlBlock>
           </div>
@@ -229,22 +215,13 @@ export function SelectionWorkspaceExtraControlsDialog({
             <span style={{ color: 'var(--ol-ink-3)', fontSize: 12 }}>
               {t('settings.selectionWorkspace.extraControlsSaveHint')}
             </span>
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={onClose}
-              style={{
-                border: '0.5px solid var(--ol-line-strong)',
-                borderRadius: 'var(--ol-control-radius)',
-                background: 'var(--ol-control-solid)',
-                color: 'var(--ol-ink)',
-                padding: '7px 14px',
-                fontSize: 12.5,
-                fontFamily: 'inherit',
-                cursor: 'pointer',
-              }}
             >
               {t('settings.selectionWorkspace.extraControlsDone')}
-            </button>
+            </Button>
           </footer>
         </div>
       )}

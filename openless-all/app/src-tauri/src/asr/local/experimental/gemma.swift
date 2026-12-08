@@ -1,7 +1,4 @@
-// Openless Core ML adapter for the pinned English EG2 STT artifacts.
-// No dependency on the third-party application or its private Swift ABI.
-// Frontend: Gemma4AudioFeatureExtractor (16 kHz, semicausal Hann STFT,
-// magnitude mel, natural log + .001), with the artifact's supplied filters.
+// Openless Core ML adapter for EG2 STT using 16 kHz Gemma4AudioFeatureExtractor.
 import Foundation
 import CoreML
 import Accelerate
@@ -24,7 +21,6 @@ private final class GemmaRecognizer {
 
     init(folder: URL, checkpoint: () throws -> Void) throws {
         let config = MLModelConfiguration()
-        // Core ML chooses supported ANE/GPU/CPU partitions. Never claim ANE-only.
         config.computeUnits = .all
         func load(_ name: String) throws -> MLModel {
             try checkpoint()
@@ -76,7 +72,6 @@ private final class GemmaRecognizer {
         let features = try tensor([1, 2000, 128])
         let mask = try tensor([1, 2000])
         let input = Array(audio)
-        // A feature is valid only when its last real sample is available.
         let count = max(0, min(2000, (input.count - 1) / 160))
         var real = [Float](repeating: 0, count: 512)
         let imag = [Float](repeating: 0, count: 512)
@@ -180,14 +175,11 @@ private final class GemmaRecognizer {
         return text
     }
     func transcribe(_ samples: [Float], checkpoint: () throws -> Void) throws -> String {
-        // Limit only this caller's CPU BLAS work, never the whole app. Core ML
-        // remains .all so supported GPU/ANE partitions are still available.
         let threading = BLASGetThreading()
         BLASSetThreading(BLAS_THREADING_SINGLE_THREADED)
         defer { BLASSetThreading(threading) }
         try checkpoint()
         guard !samples.isEmpty else { return "" }
-        // Short-silence guard prevents turning empty recordings into words.
         guard samples.contains(where: { abs($0) > 0.0001 }) else { return "" }
         var ids = [Int](), previous = -1
         var start = 0
@@ -230,8 +222,6 @@ public func gemmaTranscribe(_ handle: UnsafeMutableRawPointer, _ samples: Unsafe
     guard #available(macOS 15.0, *) else { error.pointee = strdup("Gemma requires macOS 15 or later"); return nil }
     do {
         let model = Unmanaged<GemmaRecognizer>.fromOpaque(handle).takeUnretainedValue()
-        // This callback is synchronous, stays on this worker, and is never
-        // retained: Rust owns its context for the duration of this FFI call.
         let step = {
             guard checkpoint(checkpointContext) else { throw GemmaError.cancelled }
         }

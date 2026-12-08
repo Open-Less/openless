@@ -33,6 +33,13 @@ pub struct PreferenceField {
 }
 pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
     PreferenceField {
+        rust_name: "translation_shift_tap_count",
+        key: "translationShiftTapCount",
+        class: PreferenceClass::Portable,
+        shape: PreferenceShape::Unsigned8,
+        reason: "portable_setting",
+    },
+    PreferenceField {
         rust_name: "hotkey",
         key: "hotkey",
         class: PreferenceClass::DeviceProfile,
@@ -313,6 +320,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         reason: "local_consent_or_secret",
     },
     PreferenceField {
+        rust_name: "insert_at_current_cursor",
+        key: "insertAtCurrentCursor",
+        class: PreferenceClass::DeviceProfile,
+        shape: PreferenceShape::Boolean,
+        reason: "device_bound",
+    },
+    PreferenceField {
         rust_name: "restore_clipboard_after_paste",
         key: "restoreClipboardAfterPaste",
         class: PreferenceClass::DeviceProfile,
@@ -408,6 +422,13 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         key: "qaCompanionKey",
         class: PreferenceClass::DeviceProfile,
         shape: PreferenceShape::Text,
+        reason: "device_bound",
+    },
+    PreferenceField {
+        rust_name: "dictation_references_enabled",
+        key: "dictationReferencesEnabled",
+        class: PreferenceClass::DeviceProfile,
+        shape: PreferenceShape::Boolean,
         reason: "device_bound",
     },
     PreferenceField {
@@ -514,6 +535,20 @@ pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
         class: PreferenceClass::DeviceProfile,
         shape: PreferenceShape::Object,
         reason: "device_bound",
+    },
+    PreferenceField {
+        rust_name: "skip_auto_style_hotkey",
+        key: "skipAutoStyleHotkey",
+        class: PreferenceClass::DeviceProfile,
+        shape: PreferenceShape::Object,
+        reason: "device_bound",
+    },
+    PreferenceField {
+        rust_name: "skip_auto_style_picker_enabled",
+        key: "skipAutoStylePickerEnabled",
+        class: PreferenceClass::Portable,
+        shape: PreferenceShape::Boolean,
+        reason: "portable_setting",
     },
     PreferenceField {
         rust_name: "switch_style_hotkey",
@@ -1034,6 +1069,9 @@ pub fn excluded_extension_key(key: &str) -> bool {
 }
 
 pub fn validate_preference_value(field: &PreferenceField, value: &Value) -> DocumentResult<()> {
+    if field.key == "translationShiftTapCount" && value.as_u64() == Some(0) {
+        return Err(DocumentError::InvalidDocument);
+    }
     use PreferenceShape::*;
     let valid = match field.shape {
         Boolean => value.is_boolean(),
@@ -1129,6 +1167,7 @@ pub const OMNI_ACCOUNTS: &[&str] = &[
     "omni.model",
     "omni.extra_headers",
     "omni.temperature",
+    "omni.realtime_options",
 ];
 pub fn credential_accounts(namespace: SyncNamespace) -> &'static [&'static str] {
     match namespace {
@@ -1156,7 +1195,7 @@ pub fn public_credential_account(namespace: SyncNamespace, account: &str) -> boo
                 | "ark.service_tier"
         ) | (
             SyncNamespace::Omni,
-            "omni.endpoint" | "omni.model" | "omni.temperature"
+            "omni.endpoint" | "omni.model" | "omni.temperature" | "omni.realtime_options"
         )
     )
 }

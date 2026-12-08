@@ -1,8 +1,4 @@
-//! Session-scoped external PCM input.
-//!
-//! Network transports and native hosts own authentication and framing. This
-//! module only accepts the core's canonical 16 kHz / mono / signed 16-bit
-//! little-endian PCM contract and routes it to the active pipeline session.
+//! Session-scoped routing for canonical 16 kHz mono s16le external PCM input.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -124,8 +120,6 @@ impl AudioRecorder for ExternalAudioRecorder {
                 ))
             });
         }
-        // Check for duplicate sessions before archive creation/cleanup, so an
-        // in-progress recording's files are never deleted by mistake.
         let mut sessions = self
             .sessions
             .lock()
@@ -388,7 +382,7 @@ mod tests {
         assert!(directory.join(format!("{id}.raw.wav")).is_file());
         archive.discard().await.unwrap();
         assert!(!directory.join(format!("{id}.raw.wav")).exists());
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = crate::fs_ops::remove_dir_all(directory);
     }
 
     #[tokio::test]
@@ -434,7 +428,7 @@ mod tests {
         assert_eq!(archive.read_pcm().await.unwrap(), output);
         assert!(recorder.feed_pcm(id, &[0, 0]).is_err());
         archive.discard().await.unwrap();
-        let _ = std::fs::remove_dir(directory);
+        let _ = crate::fs_ops::remove_dir(directory);
     }
 
     #[derive(Default)]
@@ -504,7 +498,7 @@ mod tests {
         }
         let expected = consumer.0.lock().unwrap().clone();
         let path = directory.join(format!("{id}.wav"));
-        let wav = std::fs::read(&path).unwrap();
+        let wav = crate::fs_ops::read(&path).unwrap();
         assert_eq!(&wav[44..], expected);
         assert_eq!(
             u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize,
@@ -519,14 +513,14 @@ mod tests {
             )
             .await
             .is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), wav);
+        assert_eq!(crate::fs_ops::read(&path).unwrap(), wav);
         recording.stop().await.unwrap();
         assert!(archive.is_available());
         assert_eq!(archive.read_pcm().await.unwrap(), expected);
         archive.discard().await.unwrap();
         assert!(!archive.is_available());
         assert!(!path.exists());
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = crate::fs_ops::remove_dir_all(directory);
     }
 
     #[tokio::test]
@@ -537,7 +531,7 @@ mod tests {
         ));
         for enabled in [false, true] {
             if enabled {
-                std::fs::write(&directory, b"not a directory").unwrap();
+                crate::fs_ops::write(&directory, b"not a directory").unwrap();
             }
             let recorder = ExternalAudioRecorder::with_recordings_directory(directory.clone());
             let id = SessionId::new();
@@ -564,7 +558,7 @@ mod tests {
                 assert!(!directory.exists());
             }
         }
-        let _ = std::fs::remove_file(directory);
+        let _ = crate::fs_ops::remove_file(directory);
     }
 
     #[tokio::test]
@@ -573,8 +567,8 @@ mod tests {
             "openless-remote-retention-{}",
             uuid::Uuid::new_v4()
         ));
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join("user.wav"), b"keep").unwrap();
+        crate::fs_ops::create_dir_all(&directory).unwrap();
+        crate::fs_ops::write(directory.join("user.wav"), b"keep").unwrap();
         let recorder = ExternalAudioRecorder::with_recordings_directory(directory.clone());
         let mut context = DictationContext {
             audio_source: DictationAudioSource::External,
@@ -596,9 +590,9 @@ mod tests {
             recorder.feed_pcm(id, &[1, 0]).unwrap();
             recording.stop().await.unwrap();
         }
-        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 3);
-        assert_eq!(std::fs::read(directory.join("user.wav")).unwrap(), b"keep");
-        let _ = std::fs::remove_dir_all(directory);
+        assert_eq!(crate::fs_ops::read_dir(&directory).unwrap().count(), 3);
+        assert_eq!(crate::fs_ops::read(directory.join("user.wav")).unwrap(), b"keep");
+        let _ = crate::fs_ops::remove_dir_all(directory);
     }
 
     #[tokio::test]

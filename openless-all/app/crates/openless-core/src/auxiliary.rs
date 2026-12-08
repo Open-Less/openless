@@ -2,7 +2,7 @@
 //!
 //! Hosts own file selection and optional foreground-application capture. The
 //! core owns style selection, immutable provider snapshots, cancellation and
-//! attribution so Tauri and egui cannot drift in their business behaviour.
+//! attribution so the desktop host and the Linux host cannot drift in their business behaviour.
 
 use std::sync::Arc;
 
@@ -74,9 +74,25 @@ pub trait AuxiliaryApi: Send + Sync {
         &self,
         pcm: Vec<u8>,
     ) -> BoxFuture<'static, Result<RetranscriptionResult, RetranscriptionFailure>>;
+
+    fn retranscribe_archive(
+        &self,
+        _archive: Arc<dyn crate::ports::RecordingArchive>,
+    ) -> BoxFuture<'static, Result<RetranscriptionResult, RetranscriptionFailure>> {
+        Box::pin(async {
+            Err(RetranscriptionFailure {
+                error: BackendError::new(
+                    BackendErrorCode::Unsupported,
+                    "archive retranscription is not supported",
+                ),
+                attempted_asr: None,
+            })
+        })
+    }
 }
 
 pub(crate) struct AuxiliaryService {
+    config: Arc<crate::BackendConfig>,
     preferences: Arc<PreferencesStore>,
     style_packs: Arc<StylePackStore>,
     vocabulary: Arc<DictionaryStore>,
@@ -89,6 +105,7 @@ pub(crate) struct AuxiliaryService {
 impl AuxiliaryService {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
+        config: Arc<crate::BackendConfig>,
         preferences: Arc<PreferencesStore>,
         style_packs: Arc<StylePackStore>,
         vocabulary: Arc<DictionaryStore>,
@@ -98,6 +115,7 @@ impl AuxiliaryService {
         task_spawner: Arc<dyn TaskSpawner>,
     ) -> Self {
         Self {
+            config,
             preferences,
             style_packs,
             vocabulary,
@@ -171,25 +189,23 @@ impl AuxiliaryService {
                 .style_packs
                 .get_or_default_active(&preferences.active_style_pack_id)?,
         };
-        let hotwords = self
-            .vocabulary
-            .list()?
-            .into_iter()
-            .filter(|entry| entry.enabled)
-            .map(|entry| entry.phrase)
-            .collect();
+        let hotwords = self.vocabulary.effective_phrases()?;
         let options = DictationStartOptions {
             style_pack_id: Some(style_pack.id.clone()),
             front_app,
             ..DictationStartOptions::default()
         };
-        let mut context = DictationContext::capture(
+        let mut context = DictationContext::capture_with_policy(
             &preferences,
             &style_pack,
             providers,
             hotwords,
             Vec::new(),
             &options,
+            crate::dictation_context::DictationCapturePolicy::without_inserter(
+                &self.config.platform_profile,
+                &preferences,
+            ),
         );
         context.pipeline_mode = crate::shared_types::effective_pipeline_mode(
             preferences.multimodal_pipeline_enabled,
@@ -200,6 +216,7 @@ impl AuxiliaryService {
 
     fn clone_for_future(&self) -> Self {
         Self {
+            config: Arc::clone(&self.config),
             preferences: Arc::clone(&self.preferences),
             style_packs: Arc::clone(&self.style_packs),
             vocabulary: Arc::clone(&self.vocabulary),
@@ -223,6 +240,17 @@ impl AuxiliaryApi for AuxiliaryService {
                 .await?;
             if !context.uses_llm_polisher() {
                 return Ok(request.raw_text);
+            }
+            if request.raw_text.chars().count() > crate::long_recording::POLISH_CHUNK_CHARS {
+                let output = crate::dictation_engine::polish_long_recording(
+                    Arc::clone(&service.polisher),
+                    SessionId::new(),
+                    context,
+                    request.raw_text,
+                    &std::sync::atomic::AtomicBool::new(false),
+                )
+                .await?;
+                return Ok(output.text);
             }
             let output = service
                 .polisher
@@ -261,57 +289,175 @@ impl AuxiliaryApi for AuxiliaryService {
                 })?;
             let fallback_label =
                 AsrCallLabel::new(context.asr.provider_type.clone(), context.asr.model.clone());
-            let session_id = SessionId::new();
-            let pace_replay = context.asr.provider_type == "volcengine";
-            let session = service
-                .transcription
-                .start(session_id, context, Arc::new(DiscardTextStream))
+            let long_recording = crate::long_recording::duration_ms(pcm.len() as u64)
+                > crate::long_recording::THRESHOLD_MS;
+            let chunk_bytes = if long_recording {
+                crate::long_recording::RECOVERY_CHUNK_BYTES
+            } else {
+                pcm.len()
+            };
+            let mut combined = RetranscriptionResult {
+                text: String::new(),
+                duration_ms: 0,
+                asr: fallback_label.clone(),
+            };
+            for chunk in pcm.chunks(chunk_bytes) {
+                let output =
+                    retranscribe_segment(&service, &context, &fallback_label, chunk).await?;
+                if !combined.text.is_empty() && !output.text.is_empty() {
+                    combined.text.push('\n');
+                }
+                combined.text.push_str(&output.text);
+                combined.duration_ms += output.duration_ms;
+                combined.asr = output.asr;
+            }
+            if long_recording {
+                combined.duration_ms = crate::long_recording::duration_ms(pcm.len() as u64);
+            }
+            Ok(combined)
+        })
+    }
+
+    fn retranscribe_archive(
+        &self,
+        archive: Arc<dyn crate::ports::RecordingArchive>,
+    ) -> BoxFuture<'static, Result<RetranscriptionResult, RetranscriptionFailure>> {
+        let service = self.clone_for_future();
+        Box::pin(async move {
+            if let Some(error) = archive.write_error() {
+                return Err(RetranscriptionFailure {
+                    error: BackendError::new(BackendErrorCode::Persistence, error),
+                    attempted_asr: None,
+                });
+            }
+            let total_bytes =
+                archive
+                    .pcm_byte_len()
+                    .await
+                    .map_err(|error| RetranscriptionFailure {
+                        error,
+                        attempted_asr: None,
+                    })?;
+            if total_bytes == 0 || !total_bytes.is_multiple_of(2) {
+                return Err(RetranscriptionFailure {
+                    error: BackendError::new(
+                        BackendErrorCode::InvalidArgument,
+                        "PCM must contain 16-bit little-endian samples",
+                    ),
+                    attempted_asr: None,
+                });
+            }
+            let context = service
+                .capture_retranscription_context()
                 .await
-                .map_err(|mut error| {
-                    error.retryable = !is_terminal_foundry_error(&error);
-                    RetranscriptionFailure {
+                .map_err(|error| RetranscriptionFailure {
+                    error,
+                    attempted_asr: None,
+                })?;
+            let fallback_label =
+                AsrCallLabel::new(context.asr.provider_type.clone(), context.asr.model.clone());
+            let long_recording = crate::long_recording::duration_ms(total_bytes)
+                > crate::long_recording::THRESHOLD_MS;
+            let chunk_bytes = if long_recording {
+                crate::long_recording::RECOVERY_CHUNK_BYTES as u64
+            } else {
+                total_bytes
+            };
+            let mut combined = RetranscriptionResult {
+                text: String::new(),
+                duration_ms: 0,
+                asr: fallback_label.clone(),
+            };
+            let mut offset = 0u64;
+            while offset < total_bytes {
+                let seg_len = chunk_bytes.min(total_bytes - offset) as usize;
+                let pcm = archive
+                    .read_pcm_range(offset, seg_len)
+                    .await
+                    .map_err(|error| RetranscriptionFailure {
                         error,
                         attempted_asr: Some(fallback_label.clone()),
-                    }
-                })?;
-            let attempted_asr = session
-                .asr_call_label()
-                .unwrap_or_else(|| fallback_label.clone());
-            let mut guard = RetranscriptionCancelGuard::new(
-                Arc::clone(&session),
-                Arc::clone(&service.task_spawner),
-            );
-            if pace_replay {
-                // The realtime endpoint expects audio over time, including when
-                // playback is sourced from an archived recording.
-                let mut chunks = pcm.chunks(crate::asr::volcengine::TARGET_AUDIO_CHUNK_BYTES);
-                if let Some(first) = chunks.next() {
-                    session.consume_pcm_chunk(first);
+                    })?;
+                if pcm.len() != seg_len {
+                    return Err(RetranscriptionFailure {
+                        error: BackendError::new(
+                            BackendErrorCode::Persistence,
+                            "recording archive returned an incomplete segment",
+                        ),
+                        attempted_asr: Some(fallback_label.clone()),
+                    });
                 }
-                for chunk in chunks {
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                    session.consume_pcm_chunk(chunk);
+                let output =
+                    retranscribe_segment(&service, &context, &fallback_label, &pcm).await?;
+                if !combined.text.is_empty() && !output.text.is_empty() {
+                    combined.text.push('\n');
                 }
-            } else {
-                session.consume_pcm_chunk(&pcm);
+                combined.text.push_str(&output.text);
+                combined.duration_ms += output.duration_ms;
+                combined.asr = output.asr;
+                offset += seg_len as u64;
             }
-            let result = session.finish().await;
-            guard.disarm();
-            match result {
-                Ok(output) => Ok(RetranscriptionResult {
-                    text: output.text,
-                    duration_ms: output.duration_ms,
-                    asr: attempted_asr,
-                }),
-                Err(mut error) => {
-                    error.retryable = !is_terminal_foundry_error(&error);
-                    Err(RetranscriptionFailure {
-                        error,
-                        attempted_asr: Some(attempted_asr),
-                    })
-                }
+            if long_recording {
+                combined.duration_ms = crate::long_recording::duration_ms(total_bytes);
             }
+            Ok(combined)
         })
+    }
+}
+
+async fn retranscribe_segment(
+    service: &AuxiliaryService,
+    context: &Arc<DictationContext>,
+    fallback_label: &AsrCallLabel,
+    pcm: &[u8],
+) -> Result<RetranscriptionResult, RetranscriptionFailure> {
+    let session_id = SessionId::new();
+    let pace_replay = context.asr.provider_type == "volcengine";
+    let session = service
+        .transcription
+        .start(session_id, Arc::clone(context), Arc::new(DiscardTextStream))
+        .await
+        .map_err(|mut error| {
+            error.retryable = !is_terminal_foundry_error(&error);
+            RetranscriptionFailure {
+                error,
+                attempted_asr: Some(fallback_label.clone()),
+            }
+        })?;
+    let attempted_asr = session
+        .asr_call_label()
+        .unwrap_or_else(|| fallback_label.clone());
+    let mut guard =
+        RetranscriptionCancelGuard::new(Arc::clone(&session), Arc::clone(&service.task_spawner));
+    if pace_replay {
+        // The realtime endpoint expects audio over time, including when
+        // playback is sourced from an archived recording.
+        let mut chunks = pcm.chunks(crate::asr::volcengine::TARGET_AUDIO_CHUNK_BYTES);
+        if let Some(first) = chunks.next() {
+            session.consume_pcm_chunk(first);
+        }
+        for chunk in chunks {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            session.consume_pcm_chunk(chunk);
+        }
+    } else {
+        session.consume_pcm_chunk(pcm);
+    }
+    let result = session.finish().await;
+    guard.disarm();
+    match result {
+        Ok(output) => Ok(RetranscriptionResult {
+            text: output.text,
+            duration_ms: output.duration_ms,
+            asr: attempted_asr,
+        }),
+        Err(mut error) => {
+            error.retryable = !is_terminal_foundry_error(&error);
+            Err(RetranscriptionFailure {
+                error,
+                attempted_asr: Some(attempted_asr),
+            })
+        }
     }
 }
 
@@ -412,7 +558,10 @@ mod tests {
         ));
         (
             AuxiliaryService::new(
-                Arc::new(PreferencesStore::in_memory()),
+                Arc::new(crate::BackendConfig::default()),
+                Arc::new(PreferencesStore::in_memory(
+                    &crate::PlatformProfile::portable(),
+                )),
                 Arc::new(StylePackStore::in_memory()),
                 Arc::new(DictionaryStore::at_path(dictionary_path.clone())),
                 credential_store,
@@ -505,7 +654,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(result, "原样输出");
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
@@ -527,7 +676,62 @@ mod tests {
 
         assert_eq!(result, "指定风格结果");
         assert_eq!(service.preferences.get().active_style_pack_id, before);
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn long_recording_history_retranscription_uses_all_pcm_and_canonical_duration() {
+        let transcription = Arc::new(FixtureTranscriptionEngine::successful("recovered", 125));
+        let (mut service, path) = service(
+            Arc::new(FixtureTextPolisher::successful("unused")),
+            transcription.clone(),
+        );
+        let preferences_path = path.with_extension("preferences.json");
+        service.preferences = Arc::new(
+            PreferencesStore::open(
+                preferences_path.clone(),
+                &crate::PlatformProfile::portable(),
+            )
+            .unwrap(),
+        );
+        service
+            .preferences
+            .update(|prefs| prefs.active_asr_provider = "groq".into())
+            .unwrap();
+        let mut pcm = vec![1; 301 * crate::DICTATION_SAMPLE_RATE as usize * 2];
+        let len = pcm.len();
+        pcm[len - 4..].copy_from_slice(&[8, 0, 9, 0]);
+        let result = service.retranscribe_pcm(pcm.clone()).await.unwrap();
+        assert_eq!(transcription.pcm(), pcm);
+        assert_eq!(result.duration_ms, 301_000);
+        assert_eq!(result.text, ["recovered"; 6].join("\n"));
+        let _ = crate::fs_ops::remove_file(preferences_path);
+        let _ = crate::fs_ops::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn long_recording_history_repolish_sends_every_character_without_envelope_truncation() {
+        let polisher = Arc::new(FixtureTextPolisher::successful("completed part"));
+        let (service, path) = service(
+            polisher.clone(),
+            Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
+        );
+        let raw = format!("{}last detail", "完整原文。\n".repeat(4_000));
+        let result = service
+            .repolish(RepolishRequest {
+                raw_text: raw.clone(),
+                style_pack_id: Some(BUILTIN_STYLE_PACK_FORMAL_ID.into()),
+                front_app: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(polisher.inputs().concat(), raw);
+        assert!(polisher
+            .inputs()
+            .iter()
+            .all(|input| input.chars().count() <= 4_000));
+        assert!(!result.is_empty());
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
@@ -550,7 +754,7 @@ mod tests {
         assert_eq!(result.asr.provider, expected_provider);
         assert_eq!(transcription.pcm(), pcm);
         assert_eq!(transcription.cancel_count(), 0);
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
@@ -564,7 +768,7 @@ mod tests {
         let result = service.retranscribe_pcm(vec![1, 0]).await.unwrap();
 
         assert_eq!(result.text, "仅 ASR");
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
@@ -579,6 +783,92 @@ mod tests {
 
         assert_eq!(failure.error.code, BackendErrorCode::InvalidArgument);
         assert!(transcription.pcm().is_empty());
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn retranscribe_archive_reads_ranged_chunks_without_loading_whole_pcm() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct RangedArchive {
+            pcm: Vec<u8>,
+            read_pcm_calls: AtomicUsize,
+            range_calls: std::sync::Mutex<Vec<(u64, usize)>>,
+        }
+
+        impl crate::ports::RecordingArchive for RangedArchive {
+            fn is_available(&self) -> bool {
+                true
+            }
+
+            fn pcm_byte_len(&self) -> BoxFuture<'static, Result<u64, BackendError>> {
+                let len = self.pcm.len() as u64;
+                Box::pin(async move { Ok(len) })
+            }
+
+            fn read_pcm(&self) -> BoxFuture<'static, Result<Vec<u8>, BackendError>> {
+                self.read_pcm_calls.fetch_add(1, Ordering::AcqRel);
+                Box::pin(async {
+                    Err(BackendError::new(
+                        BackendErrorCode::Internal,
+                        "retranscribe_archive must use read_pcm_range instead of read_pcm",
+                    ))
+                })
+            }
+
+            fn read_pcm_range(
+                &self,
+                offset: u64,
+                len: usize,
+            ) -> BoxFuture<'static, Result<Vec<u8>, BackendError>> {
+                self.range_calls.lock().unwrap().push((offset, len));
+                let start = offset as usize;
+                let end = start.saturating_add(len).min(self.pcm.len());
+                let slice = self.pcm[start..end].to_vec();
+                Box::pin(async move { Ok(slice) })
+            }
+
+            fn discard(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let transcription = Arc::new(FixtureTranscriptionEngine::successful("chunk text", 500));
+        let (mut service, path) = service(
+            Arc::new(FixtureTextPolisher::successful("unused")),
+            transcription.clone(),
+        );
+        let preferences_path = path.with_extension("ranged-preferences.json");
+        service.preferences = Arc::new(
+            PreferencesStore::open(
+                preferences_path.clone(),
+                &crate::PlatformProfile::portable(),
+            )
+            .unwrap(),
+        );
+        service
+            .preferences
+            .update(|prefs| prefs.active_asr_provider = "groq".into())
+            .unwrap();
+
+        let total_bytes = 301 * crate::DICTATION_SAMPLE_RATE as usize * 2;
+        let mut pcm = vec![2u8; total_bytes];
+        pcm[total_bytes - 4..].copy_from_slice(&[7, 0, 8, 0]);
+        let archive = Arc::new(RangedArchive {
+            pcm: pcm.clone(),
+            read_pcm_calls: AtomicUsize::new(0),
+            range_calls: std::sync::Mutex::new(Vec::new()),
+        });
+        let result = service.retranscribe_archive(archive.clone()).await.unwrap();
+
+        assert_eq!(archive.read_pcm_calls.load(Ordering::Acquire), 0);
+        let calls = archive.range_calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 6);
+        assert_eq!(calls[0], (0, crate::long_recording::RECOVERY_CHUNK_BYTES));
+        assert_eq!(transcription.pcm(), pcm);
+        assert_eq!(result.duration_ms, 301_000);
+        assert_eq!(result.text, ["chunk text"; 6].join("\n"));
+        let _ = crate::fs_ops::remove_file(preferences_path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 }

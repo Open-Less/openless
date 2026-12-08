@@ -15,6 +15,21 @@ export function windowMouseHotkeyCode(button: number): string | null {
   return null;
 }
 
+const WINDOW_HOTKEY_MODIFIER_CODES = new Set([
+  'ControlLeft',
+  'ControlRight',
+  'AltLeft',
+  'AltRight',
+  'ShiftLeft',
+  'ShiftRight',
+  'MetaLeft',
+  'MetaRight',
+]);
+
+export function isWindowHotkeyModifierCode(code: string): boolean {
+  return WINDOW_HOTKEY_MODIFIER_CODES.has(code);
+}
+
 const SUPPORTED_WINDOW_HOTKEY_CODES = new Set([
   'ControlLeft',
   'ControlRight',

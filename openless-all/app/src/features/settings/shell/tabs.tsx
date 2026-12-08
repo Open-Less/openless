@@ -1,13 +1,12 @@
 import { TextField } from '../../../ui/controls/TextField';
-// Content page for each sidebar tab in the settings dialog. Each tab is a vertical stack of section cards;
-// the real logic lives in the *Section files — this only decides which sections belong to which tab.
 
 import { useTranslation } from 'react-i18next';
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import { AndroidPermissionsPanel } from '@android/components/AndroidPermissionsPanel';
 import { Icon } from '../../../components/Icon';
+import { HeadingText } from '../../../ui/layout/HeadingText';
 import { isRetiredMacAsrProvider } from '../../../lib/experimentalAsr';
-import { getRuntimeOS } from '../../../runtime/environment';
+import { getRuntimeOS, isTauriHost } from '../../../runtime/environment';
 import {
   ExperimentalAsrSection,
   type ExperimentalAsrController,
@@ -16,6 +15,7 @@ import { RecordingInputSection } from '../../input/RecordingInputSection';
 import { RemoteInputSection } from '../../remote-input/RemoteInputSection';
 import { ShortcutsSection } from '../../input/ShortcutsSection';
 import { SelectionWorkspaceSection } from '../../input/SelectionWorkspaceSection';
+import { ShiftTranslationSection } from '../sections/ShiftTranslationSection';
 import { LanguageSection } from '../sections/LanguageSection';
 import { TypographySection } from '../sections/TypographySection';
 import { ThemeSection } from '../sections/ThemeSection';
@@ -40,7 +40,10 @@ import { BetaChannelSection } from '../sections/BetaChannelSection';
 import { AutoUpdateSection } from '../sections/AutoUpdateSection';
 import { StartupDiagnostics } from '../sections/StartupDiagnostics';
 import { AboutSection } from '../sections/AboutSection';
+import { AskEntrySettingsSection, IntentRoutingSection } from '../sections/AskEntrySettingsSection';
 import { PolishStrategySection } from '../sections/PolishStrategySection';
+import { AskHistorySection } from '../sections/AskHistorySection';
+import { DictationReferencesSection } from '../sections/DictationReferencesSection';
 import { getPlatformCapabilities, getCachedPlatformCapabilities } from '../../../runtime/platform';
 import { listChannels, listenCredentialsChanges } from '../../../api/providers';
 import type { PipelineMode, PlatformCapabilities, PlatformKind } from '../../../api/contracts';
@@ -52,11 +55,13 @@ import { ExperimentalSectionTitle } from '../../../ui/layout/ExperimentalSection
 import { Segmented } from '../../../components/ui/Segmented';
 import { Card } from '../../../ui/layout/Card';
 import { TransitionViewport } from '../../../components/ui/TransitionViewport';
+import { Tooltip } from '../../../ui/overlays/Tooltip';
 import {
   availableServiceViews,
   isServiceViewInactive,
   resolveServiceView,
   showsCursorContextControl,
+  advancedPageDescriptionKey,
   visibleGeneralPages,
   type GeneralPageId,
   type ServiceViewId,
@@ -64,7 +69,6 @@ import {
   type AdvancedPageId,
 } from './navigation';
 
-// Platform capability query shared by all tabs (drives desktop/mobile and hotkey / auto-update gating).
 function usePlatformCaps(): PlatformCapabilities | null {
   const [platformCaps, setPlatformCaps] = useState(getCachedPlatformCapabilities);
 
@@ -75,9 +79,6 @@ function usePlatformCaps(): PlatformCapabilities | null {
   return platformCaps;
 }
 
-// General: microphone, capsule style, text insertion, and remote input.
-// Each category is one page. The settings shell owns the page id so its top bar can
-// render the subpage title and the shared back control.
 export function GeneralTab({
   os,
   platform,
@@ -91,8 +92,8 @@ export function GeneralTab({
   page: GeneralPageId | 'root';
   onPageChange: (page: GeneralPageId | 'root') => void;
 }) {
-  const categories = visibleGeneralPages(platform);
-  const activePage = page;
+  const categories = visibleGeneralPages(platform, os, isTauriHost());
+  const activePage = categories.some((category) => category.id === page) ? page : 'root';
   if (activePage !== 'root') {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -103,6 +104,14 @@ export function GeneralTab({
             surface="microphone"
           />
         )}
+        {activePage === 'translation' && <ShiftTranslationSection />}
+        {activePage === 'askEntry' && (
+          <>
+            <AskEntrySettingsSection />
+            <AskHistorySection compact />
+          </>
+        )}
+        {activePage === 'askHistory' && <AskHistorySection />}
         {activePage === 'capsule' && <RecordingInputSection forcedOs={os} surface="capsule" />}
         {activePage === 'textInput' && (
           <>
@@ -144,7 +153,7 @@ function SettingsCategoryEntry({
   general?: boolean;
   icon: string;
   title: string;
-  description: string;
+  description?: string;
   beta?: boolean;
   onClick: () => void;
 }) {
@@ -155,7 +164,7 @@ function SettingsCategoryEntry({
       type="button"
       className="ol-settings-category-entry"
       aria-label={t(title)}
-      aria-describedby={descriptionId}
+      aria-describedby={description ? descriptionId : undefined}
       data-ol-general-entry={general ? id : undefined}
       data-ol-advanced-entry={general ? undefined : id}
       onClick={onClick}
@@ -165,10 +174,12 @@ function SettingsCategoryEntry({
       </span>
       <span className="ol-settings-category-copy">
         <strong>
-          <span>{t(title)}</span>
+          <span><HeadingText>{t(title)}</HeadingText></span>
           {beta && <span className="ol-beta-tag">Beta</span>}
         </strong>
-        <span id={descriptionId}>{t(description)}</span>
+        {description && (
+          <span id={descriptionId} className="ol-text-description">{t(description)}</span>
+        )}
       </span>
       <Icon name="chevRight" size={17} />
     </button>
@@ -202,7 +213,7 @@ export function InputMethodTab() {
 export function ShortcutsTab() {
   const platformCaps = usePlatformCaps();
   if (!platformCaps?.supportsDesktopHotkey) return null;
-  return <ShortcutsSection />;
+  return <ShortcutsSection platform={platformCaps} />;
 }
 
 export function AppearanceTab() {
@@ -226,24 +237,29 @@ function UnavailableServiceView({
 }) {
   return (
     <span className="ol-service-view-slot">
-      <button
-        type="button"
-        disabled
-        data-retired-local-models={retired || undefined}
-        aria-label={`${label}。${hint}`}
+      <Tooltip
+        content={hint}
+        placement="bottom"
+        wrap
+        focusable
+        trigger={
+          <button
+            type="button"
+            aria-disabled="true"
+            data-retired-local-models={retired || undefined}
+            aria-label={`${label}。${hint}`}
+            onClick={(event) => event.preventDefault()}
+          />
+        }
       >
         <span className="ol-service-view-label">
           <span>{label}</span>
         </span>
-      </button>
-      <span className="ol-service-unavailable" aria-hidden>
-        {hint}
-      </span>
+      </Tooltip>
     </span>
   );
 }
 
-// AI services & models: organizes channels, local models, and network settings by current pipeline and platform capabilities.
 export function ServicesTab({
   asrNavigation = 0,
   initialView,
@@ -295,8 +311,6 @@ export function ServicesTab({
     setRequestedPipeline(mode);
     if (pipelineSwitch.current) return;
     pipelineSwitch.current = true;
-    // Keep the outgoing form until its writes finish. Rapid clicks replace only
-    // the queued destination; preference writes remain serialized.
     void changeService(async () => {
       while (pendingPipeline.current !== null) {
         const next = pendingPipeline.current;
@@ -561,7 +575,9 @@ function VoiceEnhancementSection() {
             <Icon name="mic" size={19} />
           </span>
           <span className="ol-advanced-entry-copy">
-            <span className="ol-advanced-entry-title">{t('settings.recording.dsp.title')}</span>
+            <span className="ol-advanced-entry-title">
+              <HeadingText>{t('settings.recording.dsp.title')}</HeadingText>
+            </span>
             <span className="ol-advanced-entry-description">
               {t('settings.recording.dsp.description')}
             </span>
@@ -579,7 +595,6 @@ function CursorContextSection() {
   const platformCaps = usePlatformCaps();
   if (!prefs) return null;
   const showCursor = showsCursorContextControl(platformCaps?.platform, getRuntimeOS());
-  // Empty input rolls back to off. 50 characters keeps the skip on short fragments.
   const onPolishSkipMaxCharsChange = (raw: string) => {
     const parsed = raw === '' ? 0 : Number.parseInt(raw, 10);
     if (Number.isNaN(parsed)) return;
@@ -651,7 +666,6 @@ function LiveInputSection() {
   );
 }
 
-// Privacy: local-first explanation + permission management · data storage.
 export function PrivacyTab() {
   return (
     <>
@@ -662,7 +676,6 @@ export function PrivacyTab() {
   );
 }
 
-// Experimental features each get a subpage in the right column; navigating back and forth preserves console drafts, test state, and streaming output.
 export function AdvancedTab({
   pages,
   page,
@@ -688,7 +701,7 @@ export function AdvancedTab({
           icon={item.icon}
           title={item.titleKey}
           beta={'beta' in item && item.beta}
-          description={`modal.advancedPages.${item.id}`}
+          description={advancedPageDescriptionKey(item.id)}
           onClick={() => onOpenPage(item.id)}
         />
       ))}
@@ -712,6 +725,7 @@ export function AdvancedTab({
             )}
             {item.id === 'voiceEnhancement' && <VoiceEnhancementSection />}
             {item.id === 'liveInput' && <LiveInputSection />}
+            {item.id === 'dictationReferences' && <DictationReferencesSection />}
             {item.id === 'cursorContext' && (
               <div
                 className="ol-awareness-sections"
@@ -729,6 +743,7 @@ export function AdvancedTab({
             )}
             {item.id === 'polishStrategy' && <PolishStrategySection />}
             {item.id === 'webSearch' && <WebSearchSection />}
+            {item.id === 'intentRouting' && <IntentRoutingSection />}
             {item.id === 'startupDiagnostics' && <StartupDiagnostics />}
             {item.id === 'customSyncServer' && page === item.id && <CustomSyncServerSection />}
             {item.id === 'debug' && <DebugToolsSection />}
@@ -738,7 +753,6 @@ export function AdvancedTab({
   );
 }
 
-// About: version info · update channel · auto-update — "which version am I on and how do I update" in one place.
 export function AboutTab() {
   const platformCaps = usePlatformCaps();
   const showUpdateControls = platformCaps?.supportsAutoUpdate === true;

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import type {
   AppStyleAssignment,
@@ -20,7 +21,9 @@ import { getStylePackPresentation } from '../../lib/stylePackPresentation';
 import { listenHistoryChanges } from '../../runtime/domain-events';
 import { getShortcutPlatform } from '../../runtime/environment';
 import { listenMainWindowFocus } from '../../runtime/windows/mainWindowFocus';
-import { Button } from '../../ui/controls/Button';
+import { KubaiLineIcon } from '../../components/KubaiLineIcon';
+import { ActionMenu } from '../../ui/controls/ActionMenu';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Select } from '../../ui/controls/Select';
 import { TextField } from '../../ui/controls/TextField';
 import { Card } from '../../ui/layout/Card';
@@ -189,7 +192,8 @@ export function AppStyleRouting() {
     const identifiable = platform.isMac
       ? ids.macosBundleIds.length ||
         (ids.macosBundlePrefixes?.length && ids.installedWebAppNames.length)
-      : platform.isWindows && ids.windowsExecutableStems.length;
+      : platform.isWindows ? ids.windowsExecutableStems.length
+      : (ids.linuxProgramNames?.length ?? 0) + (ids.linuxDesktopIds?.length ?? 0);
     if (!identifiable) continue;
     const id = `catalog:${client.id}`;
     const category =
@@ -247,18 +251,32 @@ export function AppStyleRouting() {
     }
   };
 
+  const catalogLoading = !routing || (refreshing && !routing.catalog.categories.length);
+  const appsLoading = !routing && !readError;
+
   return (
     <div className="ol-app-style-page">
       <PageHeader
         compact
         title={t('appStyles.title')}
         right={
-          <Button
-            disabled={busy || !routing?.apps.some((entry) => entry.seen)}
-            onClick={() => void clearHistory()}
-          >
-            {t('appStyles.clearHistory')}
-          </Button>
+          <ActionMenu
+            ariaLabel={t('common.more', '更多')}
+            triggerClassName="ol-app-style-more-trigger"
+            disabled={busy}
+            trigger={<KubaiLineIcon name="more-horizontal" size={16} />}
+            items={[
+              {
+                id: 'clear-history',
+                label: t('appStyles.clearHistory'),
+                icon: <KubaiLineIcon name="trash" size={15} />,
+                danger: true,
+                disabled: busy || !routing?.apps.some((entry) => entry.seen),
+                afterClose: true,
+                onSelect: () => void clearHistory(),
+              },
+            ]}
+          />
         }
       />
       <p
@@ -277,11 +295,13 @@ export function AppStyleRouting() {
       </p>
       <div className="ol-app-style-panels">
         <Card className="ol-app-style-panel">
-          <h2>{t('appStyles.byCategory')}</h2>
+          <h2><HeadingText>{t('appStyles.byCategory')}</HeadingText></h2>
           <div
             className="ol-app-style-panel-body ol-app-style-categories"
             style={{
-              gridTemplateRows: `repeat(${routing?.catalog.categories.length || 1}, minmax(0, 1fr))`,
+              gridTemplateRows: routing?.catalog.categories.length
+                ? `repeat(${routing.catalog.categories.length}, minmax(0, 1fr))`
+                : 'minmax(0, 1fr)',
             }}
           >
             {routing?.catalog.categories.map((category) => (
@@ -304,15 +324,51 @@ export function AppStyleRouting() {
                 )}
               </section>
             ))}
-            {!routing?.catalog.categories.length && (
-              <p role="status">
-                {t(refreshing ? 'common.loading' : 'appStyles.catalogUnavailable')}
-              </p>
-            )}
+            {!routing?.catalog.categories.length &&
+              (catalogLoading ? (
+                <div
+                  role="status"
+                  aria-busy="true"
+                  aria-label={t('common.loading')}
+                  className="ol-app-style-skeleton-list"
+                >
+                  {Array.from({ length: 5 }, (_, index) => (
+                    <div key={index} className="ol-app-style-group" aria-hidden="true">
+                      <div
+                        className="ol-skeleton"
+                        style={{
+                          height: 16,
+                          width: `${58 + ((index * 11) % 30)}%`,
+                          borderRadius: 6,
+                        }}
+                      />
+                      <div
+                        className="ol-skeleton"
+                        style={{ height: 32, width: '100%', borderRadius: 'var(--ol-r-md)' }}
+                      />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState
+                  size="page"
+                  kind="failed"
+                  icon="circle-alert"
+                  title={t('emptyStates.failed.appStyleCatalogTitle')}
+                  description={t('emptyStates.failed.appStyleCatalogDesc')}
+                  primaryAction={{
+                    label: t('emptyStates.tryAgain'),
+                    variant: 'secondary',
+                    retry: true,
+                    loading: refreshing,
+                    onClick: () => void refreshCatalog(),
+                  }}
+                />
+              ))}
           </div>
         </Card>
         <Card className="ol-app-style-panel">
-          <h2>{t('appStyles.byApp')}</h2>
+          <h2><HeadingText>{t('appStyles.byApp')}</HeadingText></h2>
           <div className="ol-app-style-app-search">
             <TextField
               aria-label={t('appStyles.searchApps')}
@@ -322,39 +378,105 @@ export function AppStyleRouting() {
             />
           </div>
           <div className="ol-app-style-panel-body ol-app-style-apps">
-            {apps.map(({ app, category, stylePackId }) => {
-              const categoryPack = category
-                ? packs?.find((pack) => pack.enabled && pack.id === routing?.categories[category])
-                : undefined;
-              const inherited = categoryPack
-                ? t('appStyles.inherit', { pack: packName(categoryPack) })
-                : t('appStyles.useCurrent');
-              return (
-                <div className="ol-app-style-row ol-app-style-row--app" key={app.id}>
-                  <span className="ol-app-style-name">
-                    {icons[app.id] && (
-                      <img
-                        className="ol-app-style-icon"
-                        alt=""
-                        src={icons[app.id]}
-                        onError={(event) => {
-                          event.currentTarget.hidden = true;
-                        }}
+            {appsLoading ? (
+              <div
+                role="status"
+                aria-busy="true"
+                aria-label={t('common.loading')}
+                className="ol-app-style-skeleton-apps"
+              >
+                {Array.from({ length: 3 }, (_, index) => (
+                  <div key={index} className="ol-app-style-row" aria-hidden="true">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      <div
+                        className="ol-skeleton"
+                        style={{ width: 20, height: 20, borderRadius: 5, flexShrink: 0 }}
                       />
-                    )}
-                    <span title={app.name}>
-                      {app.name}
-                      {category && <small>{categoryLabel(category)}</small>}
-                    </span>
-                  </span>
-                  {picker({ target: 'app', appId: app.id, stylePackId }, app.name, inherited)}
-                </div>
-              );
-            })}
-            {!apps.length && (
-              <p className="ol-app-style-hint">
-                {t(appSearch.trim() ? 'appStyles.noApps' : 'appStyles.empty')}
-              </p>
+                      <div style={{ display: 'grid', gap: 5, flex: 1, minWidth: 0 }}>
+                        <div
+                          className="ol-skeleton"
+                          style={{ height: 13, width: `${55 + ((index * 17) % 30)}%`, borderRadius: 5 }}
+                        />
+                        <div
+                          className="ol-skeleton"
+                          style={{ height: 10, width: '40%', borderRadius: 4, opacity: 0.7 }}
+                        />
+                      </div>
+                    </div>
+                    <div
+                      className="ol-skeleton"
+                      style={{ height: 32, width: '100%', borderRadius: 'var(--ol-r-md)' }}
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : !routing && readError ? (
+              <EmptyState
+                size="page"
+                kind="failed"
+                icon="circle-alert"
+                title={t('emptyStates.failed.appStyleAppsTitle')}
+                description={t('emptyStates.failed.appStyleAppsDesc')}
+                primaryAction={{
+                  label: t('emptyStates.tryAgain'),
+                  variant: 'secondary',
+                  retry: true,
+                  loading: refreshing,
+                  onClick: () => void query.refresh(),
+                }}
+              />
+            ) : (
+              <>
+                {apps.map(({ app, category, stylePackId }) => {
+                  const categoryPack = category
+                    ? packs?.find((pack) => pack.enabled && pack.id === routing?.categories[category])
+                    : undefined;
+                  const inherited = categoryPack
+                    ? t('appStyles.inherit', { pack: packName(categoryPack) })
+                    : t('appStyles.useCurrent');
+                  return (
+                    <div className="ol-app-style-row ol-app-style-row--app" key={app.id}>
+                      <span className="ol-app-style-name">
+                        {icons[app.id] && (
+                          <img
+                            className="ol-app-style-icon"
+                            alt=""
+                            src={icons[app.id]}
+                            onError={(event) => {
+                              event.currentTarget.hidden = true;
+                            }}
+                          />
+                        )}
+                        <span style={{ minWidth: 0, display: 'grid' }}>
+                          <span className="ol-text-ellipsis">{app.name}</span>
+                          {category && <small className="ol-text-ellipsis">{categoryLabel(category)}</small>}
+                        </span>
+                      </span>
+                      {picker({ target: 'app', appId: app.id, stylePackId }, app.name, inherited)}
+                    </div>
+                  );
+                })}
+                {!apps.length && (
+                  appSearch.trim() ? (
+                    <EmptyState
+                      size="row"
+                      kind="no-results"
+                      title={t('emptyStates.noResults.appsTitle', { query: appSearch.trim() })}
+                      primaryAction={{
+                        label: t('emptyStates.clearSearch'),
+                        onClick: () => setAppSearch(''),
+                      }}
+                    />
+                  ) : (
+                    <EmptyState
+                      size="card"
+                      kind="first-use"
+                      icon="app-window"
+                      title={t('emptyStates.firstUse.appRoutingTitle')}
+                    />
+                  )
+                )}
+              </>
             )}
           </div>
         </Card>

@@ -17,7 +17,13 @@ export const emptyValues: ProtocolValues = {
   'ark.service_tier': '',
 };
 
-/** Immediate UI hint; Core still validates the same rules for what is stored and sent. */
+export function showsFastMode(provider: string, format: string): boolean {
+  return (
+    provider === 'ark' ||
+    (provider === 'openai' && (format === 'chat_completions' || format === 'responses'))
+  );
+}
+
 export function protocolValidationError(
   values: ProtocolValues,
   defaultFormat: LlmRequestFormat,

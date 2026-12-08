@@ -9,25 +9,12 @@ export interface VoiceOrbStageProps {
   os: OS;
   state: CapsuleState;
   level: number;
-  /** Warming: the wave renders as a standby breathing form, ignoring the real level. See CapsulePayload.warming. */
   warming?: boolean;
-  /** Average warm→ready duration (ms), driving the predicted expand pace. See SiriGL warmupMs. */
   warmupMs?: number;
   message?: string;
 }
 
-/**
- * Pure light stage (full siri-glsl clone, no chrome, no buttons, no backdrop):
- *   - recording: a rainbow spectral voice wave spans the stage, amplitude following
- *     the real mic level;
- *   - transcribing / polishing: the wave collapses from both ends toward the center
- *     while a fluid dot ring fades in and spins faster;
- *   - done / cancelled: speed falls back to standard, the six dots merge into one
- *     center circle, and the outer capsule-out fades it away;
- *   - error: frozen light + a glowing red line explaining why (the only text kept).
- * Deliberately no underlay/dark vignette: on a white UI, weaker contrast beats a
- * black occlusion.
- */
+/** Pure light stage switching between SiriGL wave (recording) and orb (thinking/terminal). */
 export function VoiceOrbStage({
   os,
   state,
@@ -39,7 +26,6 @@ export function VoiceOrbStage({
   const { t } = useTranslation();
   const metrics = useMemo(() => getCapsulePillMetrics(os), [os]);
 
-  // done / cancelled / error freeze the last phase and fade out; no further switching.
   const lastPhaseRef = useRef<'wave' | 'orb'>('wave');
   let phase = lastPhaseRef.current;
   if (state === 'recording') phase = 'wave';
@@ -47,10 +33,6 @@ export function VoiceOrbStage({
   lastPhaseRef.current = phase;
   const isOrb = phase === 'orb';
 
-  // Perf: unmount the wave's draw loop after its fade fully ends (.55s delay + .6s
-  // duration) so thinking doesn't run fragments every frame for an invisible canvas.
-  // Remounts immediately on returning to recording (the driver caches the compiled
-  // shader; rebuild is near-zero cost).
   const [waveAlive, setWaveAlive] = useState(true);
   useEffect(() => {
     if (!isOrb) {
@@ -84,19 +66,14 @@ export function VoiceOrbStage({
             inset: 0,
             width: '100%',
             height: '100%',
-            // Keep the wave visible while it collapses; fade out once it becomes the
-            // center orb, overlapping the dot ring's fade-in.
             opacity: isOrb ? 0 : 1,
-            transition: isOrb ? 'opacity .6s ease-out .55s' : 'opacity .25s ease-out',
+            transition: isOrb ? 'opacity var(--duration-lg) var(--ease-in) .55s' : 'opacity var(--duration-exit-md) var(--ease-out)',
           }}
         />
       )}
       {isOrb && (
         <SiriGL
           mode="orb"
-          // Spin faster while thinking (LLM is receiving); on insert/cancel/error fall
-          // back to standard speed as the six dots merge into one center circle and
-          // vanish with the outer fade.
           speed={state === 'transcribing' || state === 'polishing' ? 1.5 : 1.0}
           merging={state !== 'transcribing' && state !== 'polishing'}
           style={{
@@ -107,7 +84,7 @@ export function VoiceOrbStage({
             height: 170,
             marginLeft: -85,
             marginTop: -85,
-            animation: 'siri-orb-in .7s ease-out .3s both',
+            animation: 'siri-orb-in var(--duration-lg) var(--ease-out) .3s both',
           }}
         />
       )}

@@ -79,12 +79,15 @@ export function parseTypography(text: string): Typography {
     width: value.width,
   };
 }
+let deviceTypography: Typography | undefined;
+let persistDevice: ((value: Typography) => Promise<Typography>) | undefined;
+
+function storedTypography(): Typography | null {
+  try { return parseTypography(localStorage.getItem(KEY) || ''); }
+  catch { return null; }
+}
 export function readTypography(): Typography {
-  try {
-    return parseTypography(localStorage.getItem(KEY) || '');
-  } catch {
-    return DEFAULT_TYPOGRAPHY;
-  }
+  return deviceTypography ?? storedTypography() ?? DEFAULT_TYPOGRAPHY;
 }
 export function fontFamily(id: FontId) {
   return FONT_CATALOG.find((font) => font.id === id)!.family;
@@ -102,10 +105,42 @@ export function applyTypography(value: Typography) {
     { narrow: '56ch', comfortable: '72ch', wide: '88ch' }[value.width],
   );
 }
-export function saveTypography(value: Typography) {
+function applyDeviceTypography(value: Typography) {
+  deviceTypography = value;
   applyTypography(value);
-  localStorage.setItem(KEY, JSON.stringify(value));
   window.dispatchEvent(new Event('openless:typography'));
+}
+
+export async function saveTypography(value: Typography): Promise<void> {
+  if (persistDevice) {
+    // The native file, not an origin-specific browser cache, owns Linux preferences.
+    applyDeviceTypography(await persistDevice(value));
+  } else {
+    localStorage.setItem(KEY, JSON.stringify(value));
+    applyTypography(value);
+    window.dispatchEvent(new Event('openless:typography'));
+  }
+}
+
+export async function initLinuxTypography(main: boolean) {
+  const { invokeOrPreview, listenTauriEvent } = await import('../runtime/transport');
+  const unavailable = (): never => { throw new Error('Linux typography bridge unavailable'); };
+  persistDevice = (typography) => invokeOrPreview('set_linux_typography', { typography }, unavailable);
+  let changed = false;
+  await listenTauriEvent<Typography>('linux:typography-changed', (value) => {
+    changed = true;
+    applyDeviceTypography(value);
+  });
+  try {
+    const saved = await invokeOrPreview<Typography | null>('get_linux_typography', undefined, unavailable);
+    if (changed) return;
+    const legacy = !saved && main ? storedTypography() : null;
+    if (legacy) await saveTypography(legacy);
+    else applyDeviceTypography(saved ?? DEFAULT_TYPOGRAPHY);
+  } catch (error) {
+    if (!changed) applyDeviceTypography(DEFAULT_TYPOGRAPHY);
+    console.warn('[typography] Could not load device preferences', error);
+  }
 }
 export function recentFonts(): FontId[] {
   try {

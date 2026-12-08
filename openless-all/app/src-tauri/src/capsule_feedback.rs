@@ -19,8 +19,6 @@ pub(crate) fn dictation_completion_payload(
     current: &DictationStateSnapshot,
     style: CapsuleStyle,
 ) -> Option<CapsulePayload> {
-    // The event can arrive after its session reset, but must never reclaim a
-    // successor's capsule while that successor is still starting or recording.
     if current
         .session_id
         .is_some_and(|session| session != result.session_id)
@@ -34,6 +32,8 @@ pub(crate) fn dictation_completion_payload(
         DictationInsertStatus::NotRequested => "处理完成",
     };
     Some(CapsulePayload {
+        reference_count: 0,
+        reference_notice: None,
         session_id: Some(result.session_id.to_string()),
         state: CapsuleState::Done,
         level: 0.0,
@@ -43,6 +43,9 @@ pub(crate) fn dictation_completion_payload(
             u32::try_from(result.polished_text.chars().count()).unwrap_or(u32::MAX),
         ),
         translation: false,
+        skip_auto_style: false,
+        style_pack_id: None,
+        style_pack_name: None,
         operating: false,
         warming: false,
         capsule_style: style,
@@ -118,6 +121,8 @@ pub(crate) fn can_present_feedback(
 
 pub(crate) fn voice_activation_payload(enabled: bool, style: CapsuleStyle) -> CapsulePayload {
     CapsulePayload {
+        reference_count: 0,
+        reference_notice: None,
         session_id: None,
         state: CapsuleState::Done,
         level: 0.0,
@@ -132,6 +137,9 @@ pub(crate) fn voice_activation_payload(enabled: bool, style: CapsuleStyle) -> Ca
         ),
         inserted_chars: None,
         translation: false,
+        skip_auto_style: false,
+        style_pack_id: None,
+        style_pack_name: None,
         operating: false,
         warming: false,
         capsule_style: style,
@@ -183,7 +191,6 @@ mod tests {
             );
             assert_eq!(feedback.complete(&done, Some(&done), intent), Some(enabled));
             assert_eq!(feedback.complete(&done, Some(&done), intent), None);
-            // An automatic rearm without another click cannot repeat the hint.
             assert_eq!(feedback.complete(&pending, Some(&pending), intent), None);
             assert_eq!(feedback.complete(&done, Some(&done), intent), None);
         }
@@ -214,7 +221,7 @@ mod tests {
             feedback.complete(&listening, Some(&paused), Some((true, 5))),
             None
         );
-        feedback.request(None); // Resync is not a new user operation.
+        feedback.request(None);
         assert_eq!(
             feedback.complete(&listening, Some(&listening), Some((true, 5))),
             None

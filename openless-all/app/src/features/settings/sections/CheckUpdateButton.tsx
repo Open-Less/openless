@@ -1,8 +1,7 @@
-// Callers select a release channel explicitly; transport selection stays within that channel.
-
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import { Button } from '../../../ui/controls/Button';
 import { UpdateDialog } from '../../updates/UpdateDialog';
 import { useAutoUpdate } from '../../updates/useAutoUpdate';
 import { useInteraction } from '../../../ui/overlays/InteractionProvider';
@@ -55,8 +54,10 @@ export function CheckUpdateButton({
 
   return (
     <>
-      <button
-        type="button"
+      <Button
+        variant={variant === 'flat' ? 'ghost' : 'secondary'}
+        size="sm"
+        iconOnly={compact}
         className="ol-check-update-button"
         data-variant={variant}
         data-compact={compact || undefined}
@@ -79,9 +80,6 @@ export function CheckUpdateButton({
             name={iconName}
             size={12}
             style={{
-              // Color transition when the status icon (check ↔ refresh ↔ error) switches;
-              // spin while checking (ol-spin) with the pivot at the icon container's center
-              // (width locked to 14).
               transition: 'color 0.18s var(--ol-motion-quick)',
               animation: checking ? 'ol-spin 0.8s linear infinite' : undefined,
             }}
@@ -90,7 +88,7 @@ export function CheckUpdateButton({
         <span key={label} className="ol-check-update-label">
           {label}
         </span>
-      </button>
+      </Button>
       <UpdateDialog
         status={status}
         currentVersion={updater.currentVersion}

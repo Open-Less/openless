@@ -243,6 +243,5 @@ export function getCloudSyncPreview(
       ),
     };
   }
-  // Scenario state belongs to this document only; no real credentials or backup data are stored.
   return preview?.adapter;
 }

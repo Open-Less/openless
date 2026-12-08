@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 
 const source = readFileSync(
-  new URL('../harmony/entry/src/main/ets/inputmethod/PanelLayout.ets', import.meta.url),
+  new URL('../../harmony/entry/src/main/ets/inputmethod/PanelLayout.ets', import.meta.url),
   'utf8',
 );
 const stripImports = (text) => text.replace(/\r\n/g, '\n').replace(/^import .*;\n/gm, '');
@@ -134,7 +134,6 @@ await h.layout.queue;
 assert.equal(h.panel.x, 0);
 assert.equal(h.panel.y + h.panel.height, h.screen.height);
 
-// Restore the actual mode, size, and position in a new extension instance.
 const restored = await host(Object.fromEntries(h.values));
 assert.equal(restored.panel.flag, 1);
 assert.equal(restored.panel.width, h.panel.width);
@@ -142,7 +141,6 @@ assert.equal(restored.panel.x, h.panel.x);
 assert.equal(restored.panel.y, h.panel.y);
 adaptiveGeometry(restored);
 
-// Landscape must fit keys without retaining an oversized portrait number row.
 Object.assign(h.screen, { width: 2560, height: 720 });
 h.layout.select('standard');
 await h.layout.queue;
@@ -159,7 +157,6 @@ assert.equal(h.panel.height, landscapeHeight);
 h.layout.select('standard');
 await h.layout.queue;
 
-// A native mode failure keeps the previous working mode and stored preference.
 h.panel.failFloating = true;
 h.layout.select('floating');
 await h.layout.queue;

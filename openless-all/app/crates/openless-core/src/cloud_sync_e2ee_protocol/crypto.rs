@@ -1,5 +1,4 @@
-//! v1 cryptography uses RustCrypto primitives, never a custom cipher/KDF.
-//! Argon2 is CPU/memory intensive: callers must run derivation off UI/async workers.
+//! v1 sync cryptography built on RustCrypto primitives (Argon2 + AEAD).
 
 use super::{types::*, Error, Result};
 use argon2::{Algorithm, Argon2, Block, Params, Version};
@@ -21,7 +20,6 @@ impl fmt::Debug for NormalizedPassword {
 impl NormalizedPassword {
     /// NFC only: neither trim nor case-fold changes the password sent to the KDF.
     pub(crate) fn new(input: SecretInput) -> Result<Self> {
-        // Bound work before Unicode normalization, then check the normative NFC limit.
         if input.expose().len() > 4096 {
             return Err(Error::WeakPassword);
         }
@@ -43,8 +41,7 @@ impl NormalizedPassword {
         }
         Ok(Self(text))
     }
-    /// Apply local password policy v1 only when creating/changing a password.
-    /// Unlock remains compatible if a later release expands the weak-password list.
+    /// Validate new/changed password strength against local policy v1.
     pub(crate) fn validate_new(&self) -> Result<()> {
         let lower = Zeroizing::new(self.0.to_ascii_lowercase());
         let signature = Zeroizing::new(
@@ -110,8 +107,7 @@ impl NormalizedPassword {
     }
 }
 
-/// Not serializable or implicitly cloneable. Secure-store/journal callers must bind
-/// exported bytes to service origin + GitHub ID + vault ID + key ID themselves.
+/// Non-serializable derived symmetric key.
 pub(crate) struct DerivedKey(Zeroizing<[u8; 32]>);
 impl DerivedKey {
     pub(crate) fn from_secret_bytes(bytes: Zeroizing<[u8; 32]>) -> Self {
@@ -135,7 +131,6 @@ pub(crate) fn derive_key(password: &NormalizedPassword, kdf: &Kdf) -> Result<Der
     let params = Params::new(65_536, 3, 4, Some(32)).map_err(|_| Error::UnsupportedProtocol)?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut key = Zeroizing::new([0; 32]);
-    // The caller-owned Argon2 working memory is also wiped on all exits.
     let mut memory = Zeroizing::new(vec![Block::default(); 65_536]);
     argon
         .hash_password_into_with_memory(
@@ -268,8 +263,7 @@ fn seal_frame(
     Ok(snapshot)
 }
 
-/// The authenticated account and the exact metadata read are mandatory, not an
-/// optional caller check. Authentication is verified before parsing any plaintext.
+/// Verify account and metadata, authenticate, and decrypt a snapshot upload.
 pub(crate) fn decrypt_snapshot(
     snapshot: &SnapshotUpload,
     metadata: &VaultMetadata,
@@ -291,8 +285,6 @@ pub(crate) fn decrypt_snapshot_with_password(
     owner: &GithubId,
     password: SecretInput,
 ) -> Result<(DerivedKey, DocumentSet)> {
-    // Validate fixed KDF parameters, ciphertext bounds/hash and identity before
-    // allocating Argon2's 64 MiB memory, even when a server supplied this header.
     snapshot.validate_against_metadata(metadata, owner)?;
     let password = NormalizedPassword::new(password)?;
     let key = derive_key(&password, &snapshot.kdf)?;
@@ -322,8 +314,6 @@ fn decode_frame(frame: &[u8]) -> Result<DocumentSet> {
     DocumentSet::from_json_bytes(&frame[4..4 + count])
 }
 
-// Two independently bounded 15 MiB snapshots plus transaction metadata fit here;
-// this local-only ceiling never changes the remote v1 15 MiB JSON limit.
 pub(crate) const MAX_LOCAL_PLAINTEXT_BYTES: usize = 40 * 1024 * 1024;
 const LOCAL_ENVELOPE_MAGIC: &[u8] = b"OL-E2EE-JOURNAL\x01";
 
@@ -332,16 +322,13 @@ fn local_aad(scope: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         return Err(Error::InvalidWire("local journal scope"));
     }
     let mut bytes = Zeroizing::new(Vec::with_capacity(64 + scope.len()));
-    // Separate domain: a network snapshot can never authenticate as a journal.
     bytes.extend_from_slice(b"openless-cloud-sync\0local-journal\0v1\0");
     bytes.extend_from_slice(&(scope.len() as u32).to_be_bytes());
     bytes.extend_from_slice(scope);
     Ok(bytes)
 }
 
-/// Local-only journal encryption. The caller supplies canonical scope bytes
-/// including service origin, owner, vault/key IDs and operation identity.
-/// No journal bytes may be submitted through the snapshot HTTP API.
+/// Seal a local-only journal payload with canonical scope AAD.
 pub(crate) fn seal_local(key: &DerivedKey, scope_aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
     if plaintext.len() > MAX_LOCAL_PLAINTEXT_BYTES {
         return Err(Error::PayloadTooLarge);

@@ -1,7 +1,104 @@
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
+import { KubaiLineIcon } from '../../components/KubaiLineIcon';
+import { ActionMenu, type ActionMenuItem } from '../../ui/controls/ActionMenu';
 import { Button } from '../../ui/controls/Button';
 import { useVocabularyLongPress } from './useVocabularyLongPress';
+
+export function VocabularyMoreMenu({
+  selecting = false,
+  disabled = false,
+  onToggleSelect,
+  onSelectAll,
+  onImport,
+  onEditGroup,
+  onDeleteGroup,
+}: {
+  selecting?: boolean;
+  disabled?: boolean;
+  onToggleSelect?: () => void;
+  onSelectAll?: () => void;
+  onImport?: () => void;
+  onEditGroup?: () => void;
+  onDeleteGroup?: () => void;
+}) {
+  const { t } = useTranslation();
+  const { handlers: hold } = useVocabularyLongPress(
+    !selecting || disabled || !onSelectAll,
+    onSelectAll ?? (() => {}),
+  );
+
+  if (selecting && onToggleSelect) {
+    return (
+      <div
+        {...hold}
+        className="ol-vocab-more-hold"
+        onContextMenu={(event) => event.preventDefault()}
+      >
+        <Button
+          variant="tertiary"
+          size="sm"
+          data-ol-round
+          iconOnly
+          className="ol-action-menu-trigger ol-vocab-more-trigger"
+          ariaLabel={t('vocab.doneSelecting')}
+          title={t('vocab.doneSelecting')}
+          disabled={disabled}
+          onClick={onToggleSelect}
+        >
+          <KubaiLineIcon name="x" size={16} />
+        </Button>
+      </div>
+    );
+  }
+
+  const items: ActionMenuItem[] = [];
+  if (onImport) {
+    items.push({
+      id: 'import',
+      label: t('vocabGroups.import'),
+      icon: <KubaiLineIcon name="import" size={15} />,
+      onSelect: onImport,
+    });
+  }
+  if (onToggleSelect) {
+    items.push({
+      id: 'select',
+      label: t('vocab.selecting'),
+      icon: <KubaiLineIcon name="list-checks" size={15} />,
+      onSelect: onToggleSelect,
+    });
+  }
+  if (onEditGroup) {
+    items.push({
+      id: 'edit-group',
+      label: t('vocabGroups.edit'),
+      icon: <KubaiLineIcon name="pencil" size={15} />,
+      onSelect: onEditGroup,
+    });
+  }
+  if (onDeleteGroup) {
+    items.push({
+      id: 'delete-group',
+      label: t('vocabGroups.delete'),
+      icon: <KubaiLineIcon name="trash" size={15} />,
+      danger: true,
+      dividerBefore: items.length > 0,
+      afterClose: true,
+      onSelect: onDeleteGroup,
+    });
+  }
+
+  return (
+    <ActionMenu
+      ariaLabel={t('common.more', '更多')}
+      triggerClassName="ol-vocab-more-trigger"
+      disabled={disabled}
+      trigger={<KubaiLineIcon name="more-horizontal" size={16} />}
+      items={items}
+    />
+  );
+}
 
 export function VocabularySelectionToggle({
   selecting,
@@ -30,6 +127,7 @@ export function VocabularySelectionToggle({
       </span>
       <Button
         size="sm"
+        data-ol-round={selecting || undefined}
         className="ol-vocab-select-mode"
         ariaLabel={selecting ? t('vocab.doneSelecting') : t('vocab.selecting')}
         style={{ padding: 0, transition: 'var(--ol-vocab-select-transition)' }}
@@ -77,13 +175,16 @@ export function VocabularySelectionFooter({
       </Button>
       <Button
         size="sm"
+        iconOnly
+        data-ol-round
         className="ol-vocab-batch-remove"
-        icon="trash"
         ariaLabel={removeLabel}
         title={removeLabel}
         disabled={!selecting || batchBusy || selectedCount === 0}
         onClick={onRemove}
-      />
+      >
+        <KubaiLineIcon name="trash" size={16} />
+      </Button>
     </div>
   );
 }

@@ -1,0 +1,20 @@
+.ol-button.ol-back-button[data-back-shape='circle'][data-button-icon-only] {
+  --ol-button-radius-override: 50%;
+  inline-size: calc(32 * var(--ol-button-unit));
+  block-size: calc(32 * var(--ol-button-unit));
+  min-block-size: calc(32 * var(--ol-button-unit));
+  aspect-ratio: 1;
+  padding: 0;
+  border-radius: 50%;
+  corner-shape: round;
+}
+
+.ol-button.ol-back-button[data-back-shape='circle'] > .ol-back-button-icon {
+  transform: translateX(-0.5px);
+}
+
+.ol-button.ol-back-button[data-back-shape='pill'] {
+  --ol-button-radius-override: 999px;
+  border-radius: 999px;
+  corner-shape: round;
+}

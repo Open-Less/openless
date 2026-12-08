@@ -1,30 +1,13 @@
-/* chat.css — 统一聊天面板（QA 划词追问 / Less Computer）的 Tailwind v4 入口。
- *
- * 官方 shadcn base-rhea 组件（ui/ 下 1:1 内嵌）需要 tailwind utilities + shadcn
- * 主题变量。为了不影响既有 UI：
- *   · 不引 preflight（全局 reset 会重置主窗口样式）；等效的最小 reset 圈在
- *     .olchat-shell 作用域内。
- *   · utilities 只扫描 chat/ 目录与两个面板文件（source(none) + @source）。
- *   · 主题变量固定浅色（背景米白，用户拍板：与思考动画的深色光点区分），
- *     不跟随 app 深色模式。
- */
+/* Tailwind v4 entry for the unified chat panel, scoped to .olchat-shell with fixed light theme. */
 
-/* utilities 不套 @layer：app 的 global.css 是无层样式（button/a 等全局 reset），
- * 无层规则永远压过任何 @layer 内的规则 —— utilities 也保持无层、且本文件随
- * 聊天 chunk 在 global.css 之后加载，同特异性冲突按出现顺序由 utilities 胜出。 */
 @layer theme, base;
 @import 'tailwindcss/theme.css' layer(theme);
 @import 'tailwindcss/utilities.css' source(none);
-/* 官方 base-rhea style 的两个 CSS 依赖（与 `shadcn init` 写入完全一致）：
- * tw-animate-css 动画 utilities + shadcn/tailwind.css（官方 shimmer /
- * scroll-fade / scrollbar 等 @utility 与 @custom-variant 定义，按需生成）。 */
 @import 'tw-animate-css';
 @import './vendor/shadcn-tailwind.css';
 
 @source './';
-@source '../QaPanel.tsx';
 
-/* ─── shadcn 主题变量（zinc，浅色固定；纯白 —— 用户拍板与官方 demo 卡片一致）── */
 :root {
   --background: oklch(1 0 0);
   --foreground: oklch(0.141 0.005 285.823);
@@ -74,7 +57,6 @@
   --radius-xl: calc(var(--radius) + 4px);
 }
 
-/* ─── 作用域最小 reset（preflight 的等效子集，只在聊天面板内生效）────── */
 @layer base {
   .olchat-shell,
   .olchat-shell *,
@@ -110,11 +92,9 @@
     text-decoration: inherit;
   }
 
-  /* 壳：固定浅色（color-scheme 锁 light，深色模式下也保持米白）。 */
   .olchat-shell {
     color-scheme: light;
     font-family: var(--ol-font-sans, system-ui, -apple-system, sans-serif);
-    /* 消息正文可读可选（body 全局 user-select:none 在面板内恢复）。 */
   }
   .olchat-shell [data-slot='bubble-content'],
   .olchat-shell .olchat-answer,
@@ -125,7 +105,6 @@
   }
 }
 
-/* ─── 动画（原 QA/LC 面板动画原样保留：入场 / 流式光标）──────────────── */
 @keyframes olchat-shell-in {
   from {
     opacity: 0;
@@ -137,12 +116,9 @@
   }
 }
 .olchat-shell-in {
-  animation: olchat-shell-in 0.34s var(--ol-motion-spring, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  animation: olchat-shell-in var(--duration-md) var(--ease-out) both;
 }
 
-/* 退场：关闭时后端先发 chat-panel:closing，前端加本类播 0.22s 退场，240ms 后
- * 窗口才真正 hide —— 「从哪里来回哪里去」，与入场对称。定义在 -in 之后，
- * 两类同时在场时以后者为准。 */
 @keyframes olchat-shell-out {
   from {
     opacity: 1;
@@ -154,7 +130,7 @@
   }
 }
 .olchat-shell-out {
-  animation: olchat-shell-out 0.22s cubic-bezier(0.4, 0, 1, 1) both;
+  animation: olchat-shell-out var(--duration-exit-sm) var(--ease-in) both;
 }
 
 @keyframes olchat-enter {
@@ -168,13 +144,10 @@
   }
 }
 .olchat-enter {
-  animation: olchat-enter 0.3s var(--ol-motion-soft, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  animation: olchat-enter var(--duration-page-enter) var(--ease-out) both;
 }
 
-/* ─── 输入组环形跑光（语音状态唯一指示位 —— 用户拍板：录音/思考不进面板上部）──
- * 录音 = 红光绕输入框一圈圈跑；转译思考 = 黑光；发送落定后停（去掉 data-ring）。
- * 做法：::after 盖在 InputGroup 边缘，conic-gradient 彗尾 + @property 角度动画，
- * mask 抠成 2px 环，只亮边不遮内容。 */
+/* Conic-gradient ring around InputGroup masked to a 2px border for recording/thinking states. */
 @property --olchat-ring-angle {
   syntax: '<angle>';
   inherits: false;
@@ -207,7 +180,7 @@
   pointer-events: none;
 }
 .olchat-ring[data-ring='recording'] {
-  --olchat-ring-color: oklch(0.637 0.237 25.331); /* red-500 */
+  --olchat-ring-color: oklch(0.637 0.237 25.331);
 }
 .olchat-ring[data-ring='thinking'] {
   --olchat-ring-color: var(--color-foreground);
@@ -241,21 +214,19 @@
   width: 6px;
   height: 12px;
   background: var(--color-foreground);
-  animation: olchat-pulse 0.9s ease-in-out infinite;
+  animation: olchat-pulse 0.9s var(--ease-in-out) infinite;
   border-radius: var(--ol-radius);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .olchat-shell-in,
-  .olchat-enter,
+  .olchat-enter { animation: ol-opacity-in var(--duration-reduced) var(--ease-out) both !important; }
+  .olchat-shell-out { animation: ol-opacity-out var(--duration-reduced) var(--ease-in) both !important; }
   .olchat-caret {
     animation: none;
   }
 }
 
-/* ─── 助手 markdown 正文（原 qa-answer / lc-answer 合并，token 换 shadcn）──
- * Inherit host color so History/QuickNote follow app light/dark ink tokens.
- * Inside .olchat-shell the shell still pins a light foreground (intentional). */
 .olchat-answer {
   font-family: var(--ol-font-body, var(--ol-font-sans));
   max-width: var(--ol-reading-width, 72ch);
@@ -266,11 +237,6 @@
   user-select: text;
   -webkit-user-select: text;
 }
-.olchat-answer :is(p, li) {
-  text-wrap: pretty;
-}
-/* Move the final pair as a unit; exceptionally long words may still wrap inside it
-   at the container width rather than causing horizontal overflow on narrow screens. */
 .olchat-answer .ol-prose-tail {
   display: inline-block;
   width: max-content;
@@ -358,9 +324,7 @@
   margin: 8px 0;
 }
 
-/* Opaque backing prevents desktop text from bleeding through the floating panel. */
 .olchat-shell {
-  /* This surface stays light even when the app is dark: do not thin its type. */
   --ol-font-weight-medium: 500;
   --ol-font-weight-semibold: 600;
   --ol-surface: #ffffff;
@@ -448,8 +412,8 @@
   background: #fff;
   box-shadow: 0 3px 12px rgba(25, 46, 80, 0.035);
   transition:
-    border-color 0.18s ease,
-    box-shadow 0.18s ease;
+    border-color var(--duration-hover) var(--ease-out),
+    box-shadow var(--duration-hover) var(--ease-out);
 }
 .olchat-composer[data-slot='input-group']:focus-within {
   border-color: #8ba9eb;
@@ -505,7 +469,6 @@
   line-height: 1.75;
 }
 @media (prefers-reduced-motion: reduce) {
-  .olchat-shell-out,
   .olchat-composer {
     animation: none;
     transition: none;

@@ -1,8 +1,12 @@
+import { useTranslation } from 'react-i18next';
 import type { buildUsageDashboard, UsageStageKind } from './model';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useUsageLabels } from './labels';
 import { Icon } from '../../components/Icon';
 import { Pill, type PillTone } from '../../ui/controls/Pill';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { Card } from '../../ui/layout/Card';
+import { Tooltip, TooltipGroup } from '../../ui/overlays/Tooltip';
 import { formatUsageNumber } from '../../lib/serviceUsageMetrics';
 
 type Dashboard = ReturnType<typeof buildUsageDashboard>;
@@ -56,7 +60,7 @@ export function UsageOverview({ dashboard }: { dashboard: Dashboard }) {
         <Card className="ol-usage-chart-card" padding={18}>
           <div className="ol-usage-chart-header">
             <div className="ol-usage-chart-title-group">
-              <h2 className="ol-usage-card-title">{text('每日记录', 'Daily records')}</h2>
+              <h2 className="ol-usage-card-title"><HeadingText>{text('每日记录', 'Daily records')}</HeadingText></h2>
               <span className="ol-usage-chart-summary">
                 {text(
                   `共 ${totalDaily} 条 · 日均 ${avgDisplay}`,
@@ -70,15 +74,24 @@ export function UsageOverview({ dashboard }: { dashboard: Dashboard }) {
               </span>
             )}
           </div>
-          <div className="ol-usage-chart" data-dense={dense || undefined}>
+          <TooltipGroup className="ol-usage-chart" data-dense={dense || undefined} placement="top">
             {daily.map(({ date, count }, index) => {
               const isToday = index === lastIndex;
               const pct = count === 0 ? 0 : Math.max(6, (count / maxDaily) * 100);
+              const barLabel = `${date.toLocaleDateString()}: ${count}`;
               return (
-                <div
+                <Tooltip
                   key={date.toISOString()}
-                  className="ol-usage-chart-col"
-                  title={`${date.toLocaleDateString()}: ${count}`}
+                  content={barLabel}
+                  placement="top"
+                  trigger={
+                    <div
+                      className="ol-usage-chart-col"
+                      tabIndex={0}
+                      role="img"
+                      aria-label={barLabel}
+                    />
+                  }
                 >
                   {!dense && (
                     <span
@@ -95,10 +108,10 @@ export function UsageOverview({ dashboard }: { dashboard: Dashboard }) {
                     data-active={count > 0 || undefined}
                     style={{ height: count > 0 ? `${pct}%` : '3px' }}
                   />
-                </div>
+                </Tooltip>
               );
             })}
-          </div>
+          </TooltipGroup>
           <div className="ol-usage-chart-dates">
             {dense ? (
               <>
@@ -124,7 +137,20 @@ function repeatsModelName(label: string, model: string | null) {
   return name === prefix || (prefix.startsWith('deepseek') && name.startsWith(prefix + '-'));
 }
 
-export function UsageServices({ dashboard }: { dashboard: Dashboard }) {
+export function UsageServices({
+  dashboard,
+  onRetryLedger,
+  onRetryHistory,
+  retryingLedger = false,
+  retryingHistory = false,
+}: {
+  dashboard: Dashboard;
+  onRetryLedger?: () => void;
+  onRetryHistory?: () => void;
+  retryingLedger?: boolean;
+  retryingHistory?: boolean;
+}) {
+  const { t } = useTranslation();
   const { text, protocolName, serviceName } = useUsageLabels();
   const {
     cacheGroups,
@@ -139,7 +165,7 @@ export function UsageServices({ dashboard }: { dashboard: Dashboard }) {
     <div className="ol-grid-12 ol-usage-services-grid">
       <Card className="ol-usage-panel-card" padding={14}>
         <div className="ol-usage-card-header">
-          <h2 className="ol-usage-card-title">{text('模型缓存报告', 'Model cache reports')}</h2>
+          <h2 className="ol-usage-card-title"><HeadingText>{text('模型缓存报告', 'Model cache reports')}</HeadingText></h2>
           {!ledgerUnavailable && cacheGroups.length > 0 && (
             <span className="ol-usage-count-chip">
               {text(`${cacheGroups.length} 个模型`, `${cacheGroups.length} models`)}
@@ -154,13 +180,32 @@ export function UsageServices({ dashboard }: { dashboard: Dashboard }) {
             tabIndex={0}
           >
             {ledgerUnavailable ? (
-              <div className="ol-usage-empty">
-                {text('本地账本暂不可用。', 'The local ledger is unavailable.')}
-              </div>
+              <EmptyState
+                size="card"
+                kind="failed"
+                icon="circle-alert"
+                title={t('emptyStates.failed.usageTitle')}
+                primaryAction={
+                  onRetryLedger
+                    ? {
+                        label: t('emptyStates.tryAgain'),
+                        onClick: onRetryLedger,
+                        retry: true,
+                        loading: retryingLedger,
+                      }
+                    : undefined
+                }
+                style={{ border: 'none', background: 'transparent' }}
+              />
             ) : cacheGroups.length === 0 ? (
-              <div className="ol-usage-empty">
-                {text('尚无模型缓存报告。', 'No model cache reports yet.')}
-              </div>
+              <EmptyState
+                size="card"
+                kind="first-use"
+                icon="chart-bar"
+                iconTone="neutral"
+                title={t('emptyStates.firstUse.usageCacheTitle')}
+                style={{ border: 'none', background: 'transparent' }}
+              />
             ) : (
               cacheGroups.map((group) => {
                 const metaParts = [...new Set([serviceName(group.service), group.channel])]
@@ -224,7 +269,7 @@ export function UsageServices({ dashboard }: { dashboard: Dashboard }) {
 
       <Card className="ol-usage-panel-card" padding={14}>
         <div className="ol-usage-card-header">
-          <h2 className="ol-usage-card-title">{text('服务与用途', 'Services and purposes')}</h2>
+          <h2 className="ol-usage-card-title"><HeadingText>{text('服务与用途', 'Services and purposes')}</HeadingText></h2>
           {!historyUnavailable && totalServiceCalls > 0 && (
             <span className="ol-usage-count-chip">
               {text(`${totalServiceCalls} 次调用`, `${totalServiceCalls} calls`)}
@@ -239,13 +284,32 @@ export function UsageServices({ dashboard }: { dashboard: Dashboard }) {
             tabIndex={0}
           >
             {historyUnavailable ? (
-              <div className="ol-usage-empty">
-                {text('历史记录暂不可用。', 'Retained history is unavailable.')}
-              </div>
+              <EmptyState
+                size="card"
+                kind="failed"
+                icon="circle-alert"
+                title={t('emptyStates.failed.usageHistoryTitle')}
+                primaryAction={
+                  onRetryHistory
+                    ? {
+                        label: t('emptyStates.tryAgain'),
+                        onClick: onRetryHistory,
+                        retry: true,
+                        loading: retryingHistory,
+                      }
+                    : undefined
+                }
+                style={{ border: 'none', background: 'transparent' }}
+              />
             ) : serviceItems.length === 0 ? (
-              <div className="ol-usage-empty">
-                {text('没有可归属服务的记录。', 'No attributable records.')}
-              </div>
+              <EmptyState
+                size="card"
+                kind="first-use"
+                icon="layers"
+                iconTone="neutral"
+                title={t('emptyStates.firstUse.usageServicesTitle')}
+                style={{ border: 'none', background: 'transparent' }}
+              />
             ) : (
               serviceItems.map((item) => {
                 const barPct = Math.max(4, item.share * 100);
@@ -294,21 +358,45 @@ export function UsageServices({ dashboard }: { dashboard: Dashboard }) {
   );
 }
 
-export function UsagePurpose({ dashboard }: { dashboard: Dashboard }) {
+export function UsagePurpose({
+  dashboard,
+  onRetryLedger,
+  retryingLedger = false,
+}: {
+  dashboard: Dashboard;
+  onRetryLedger?: () => void;
+  retryingLedger?: boolean;
+}) {
+  const { t } = useTranslation();
   const { text, purposeName } = useUsageLabels();
   const { cachePercent, modelPurposes, ledgerUnavailable } = dashboard;
 
   return (
     <section aria-label={text('已报告的模型用量', 'Reported model usage')}>
       {ledgerUnavailable && (
-        <p className="ol-usage-empty">
-          {text('本地账本暂不可用。', 'The local ledger is unavailable.')}
-        </p>
+        <div style={{ marginBottom: 12 }}>
+          <EmptyState
+            size="card"
+            kind="failed"
+            icon="circle-alert"
+            title={t('emptyStates.failed.usageTitle')}
+            primaryAction={
+              onRetryLedger
+                ? {
+                    label: t('emptyStates.tryAgain'),
+                    onClick: onRetryLedger,
+                    retry: true,
+                    loading: retryingLedger,
+                  }
+                : undefined
+            }
+          />
+        </div>
       )}
       <div className="ol-grid-12 ol-grid-stats ol-usage-metrics ol-usage-model-purposes">
         {modelPurposes.map(({ purpose, totalRecords, input, output, reads, writes, hitRate }) => (
           <Card key={purpose} className="ol-usage-metric-card" padding={14}>
-            <h2 className="ol-usage-card-title">{purposeName(purpose)}</h2>
+            <h2 className="ol-usage-card-title"><HeadingText>{purposeName(purpose)}</HeadingText></h2>
             <dl>
               {[
                 { label: text('输入 Token', 'Input tokens'), ...input },

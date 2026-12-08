@@ -3,7 +3,6 @@ import type { Interaction, NotificationOptions, ToastVariant } from '../../api/i
 type ToastOptions = Omit<NotificationOptions, 'message' | 'state' | 'severity' | 'variant'>;
 type Message<T> = string | ((value: T) => string);
 
-/** Presentation API over the window's existing notification lifetime and store. */
 export function createToast(notify: Interaction['notify']) {
   const variant =
     (type: ToastVariant) =>

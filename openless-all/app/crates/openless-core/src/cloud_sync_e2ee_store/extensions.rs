@@ -27,8 +27,7 @@ impl DeviceExtensionKey {
 }
 
 pub trait ProtectedExtensionStore: Send + Sync {
-    /// Scope storage is keyed by origin/owner/vault/device, not a mutable global current account.
-    /// Cloud key rotation must not strand OS-key-protected local extensions.
+    /// Read/write encrypted extension scopes keyed by origin, owner, vault, and device.
     fn read_scope(&self, scope: SyncScope) -> BoxFuture<'_, DocumentResult<Option<SecretJson>>>;
     fn write_scope(&self, scope: SyncScope, value: SecretJson)
         -> BoxFuture<'_, DocumentResult<()>>;
@@ -45,6 +44,5 @@ pub trait ProtectedExtensionStore: Send + Sync {
     fn read_ui_revision(&self) -> BoxFuture<'_, DocumentResult<Option<String>>> {
         Box::pin(async { Err(crate::cloud_sync_e2ee_documents::DocumentError::Unsupported) })
     }
-    /// Returns a real local AEAD protector after OS secure storage authorizes its key.
     fn journal_protector(&self) -> BoxFuture<'_, DocumentResult<Arc<dyn JournalProtector>>>;
 }

@@ -1,5 +1,3 @@
-/// UIA character units can contain control characters or multiple Unicode scalars.
-/// A saturated read may be a truncated prefix, which is unsafe for the before-caret side.
 pub(super) fn decode_bounded_utf16(units: &[u16], cap: usize) -> Result<String, &'static str> {
     if units.len() >= cap {
         return Err("caret range text may have been truncated");

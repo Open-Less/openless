@@ -1,33 +1,32 @@
 //! Shared style-pack repository and lifecycle rules.
 
 use base64::Engine;
-use std::fs;
+use crate::fs_ops as fs;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::errors::{BackendError, BackendErrorCode};
-use crate::persistence::{atomic_write, persistence_error};
+use crate::persistence::{atomic_write, guarded_write_for_sync, persistence_error};
 use crate::shared_types::UserPreferences;
+use crate::store::{DocHandle, Scope};
 use crate::style_pack_archive::{
     cleanup_style_pack_asset_dir, persist_style_pack_icon, read_style_pack_archive,
     read_style_pack_archive_bytes, validate_icon_content, ParsedStylePackArchive,
     StylePackArchiveManifest, MAX_ICON_BYTES,
 };
 use crate::style_packs::{
-    builtin_style_pack_for_mode, builtin_style_pack_id, builtin_style_packs,
-    default_active_style_pack_id, CustomStylePrompts, StylePack, StylePackExample, StylePackKind,
+    builtin_style_pack_id, builtin_style_packs, default_active_style_pack_id, CustomStylePrompts,
+    StylePack, StylePackExample, StylePackKind,
 };
 use crate::types::PolishMode;
 
 pub struct StylePackStore {
-    path: Option<PathBuf>,
+    doc: Option<DocHandle>,
     asset_root: Option<PathBuf>,
     state: Mutex<Vec<StylePack>>,
 }
 
-/// New asset paths have no live references until the index commits. Keep them only
-/// on a confirmed or uncertain index commit; all earlier errors clean them up.
 #[derive(Default)]
 struct UncommittedSyncIcons(Vec<PathBuf>);
 impl Drop for UncommittedSyncIcons {
@@ -42,6 +41,7 @@ impl StylePackStore {
     pub fn at_data_dir(data_dir: impl AsRef<Path>) -> Result<Self, BackendError> {
         let data_dir = data_dir.as_ref();
         Self::at_paths_internal(
+            Scope::data_dir(data_dir.to_path_buf()),
             data_dir.join("style-packs.json"),
             data_dir.join("style-pack-assets"),
             None,
@@ -54,6 +54,7 @@ impl StylePackStore {
     ) -> Result<Self, BackendError> {
         let data_dir = data_dir.as_ref();
         Self::at_paths_internal(
+            Scope::data_dir(data_dir.to_path_buf()),
             data_dir.join("style-packs.json"),
             data_dir.join("style-pack-assets"),
             Some(preferences),
@@ -69,19 +70,24 @@ impl StylePackStore {
     }
 
     pub fn at_paths(path: PathBuf, asset_root: PathBuf) -> Result<Self, BackendError> {
-        Self::at_paths_internal(path, asset_root, None)
+        let scope = Scope::file(path.clone());
+        Self::at_paths_internal(scope, path, asset_root, None)
     }
 
     fn at_paths_internal(
+        scope: Scope,
         path: PathBuf,
         asset_root: PathBuf,
         preferences: Option<&UserPreferences>,
     ) -> Result<Self, BackendError> {
+        let doc = DocHandle::open(&scope, "style-packs.json");
         let operation_path = path.clone();
-        if crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(&path) {
-            let packs = crate::persistence::read_lossless_rows(&path, &[])?;
+        if doc.is_readonly_json()
+            || crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(&path)
+        {
+            let packs = doc.load_rows(&[], crate::store::style_pack_rows::load_all)?;
             return Ok(Self {
-                path: Some(path),
+                doc: Some(doc),
                 asset_root: Some(asset_root),
                 state: Mutex::new(packs),
             });
@@ -90,14 +96,16 @@ impl StylePackStore {
             &operation_path,
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
-                let mut packs: Vec<StylePack> = crate::persistence::read_lossless_rows(&path, &[])?;
+                let mut packs: Vec<StylePack> =
+                    doc.load_rows(&[], crate::store::style_pack_rows::load_all)?;
                 if crate::cloud_sync_e2ee_store::gate::recovery_pending_for_path(&path) {
                     return Ok(Self {
-                        path: Some(path),
+                        doc: Some(doc),
                         asset_root: Some(asset_root),
                         state: Mutex::new(packs),
                     });
                 }
+                let expected = packs.clone();
                 let mut changed = preferences
                     .map(|preferences| {
                         migrate_style_packs_from_preferences(&mut packs, preferences)
@@ -107,10 +115,22 @@ impl StylePackStore {
                     reconcile_builtin_packs(&mut packs) | ensure_at_least_one_enabled(&mut packs);
                 sort_packs(&mut packs);
                 if changed {
-                    write_packs(&path, &packs)?;
+                    crate::store::automatic_mutation(|| {
+                        doc.store(|tx| {
+                            let current = crate::store::style_pack_rows::load_all(tx)?;
+                            if serde_json::to_value(&current).ok()
+                                != serde_json::to_value(&expected).ok()
+                            {
+                                return Err(persistence_error(
+                                    "style packs changed during normalization; retry open",
+                                ));
+                            }
+                            crate::store::style_pack_rows::replace_all(tx, &packs)
+                        })
+                    })?;
                 }
                 Ok(Self {
-                    path: Some(path),
+                    doc: Some(doc),
                     asset_root: Some(asset_root),
                     state: Mutex::new(packs),
                 })
@@ -122,7 +142,7 @@ impl StylePackStore {
         let mut packs = builtin_style_packs();
         ensure_at_least_one_enabled(&mut packs);
         Self {
-            path: None,
+            doc: None,
             asset_root: None,
             state: Mutex::new(packs),
         }
@@ -136,26 +156,26 @@ impl StylePackStore {
         &self,
         permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
     ) -> Result<Vec<crate::cloud_sync_e2ee_documents::StylePackRecord>, BackendError> {
-        let path = self
-            .path
-            .as_deref()
+        let doc = self
+            .doc
+            .as_ref()
             .ok_or_else(|| persistence_error("style pack persistence unavailable"))?;
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(path, permit)?;
+        crate::cloud_sync_e2ee_store::gate::require_exclusive(doc.path(), permit)?;
         self.sync_snapshot_readonly()
     }
 
     pub(crate) fn sync_snapshot_readonly(
         &self,
     ) -> Result<Vec<crate::cloud_sync_e2ee_documents::StylePackRecord>, BackendError> {
-        let path = self
-            .path
-            .as_deref()
+        let doc = self
+            .doc
+            .as_ref()
             .ok_or_else(|| persistence_error("style pack persistence unavailable"))?;
         let mut state = self
             .state
             .lock()
             .map_err(|_| persistence_error("style pack state poisoned"))?;
-        let packs: Vec<StylePack> = crate::persistence::read_lossless_rows(path, &[])?;
+        let packs: Vec<StylePack> = doc.load_rows(&[], crate::store::style_pack_rows::load_all)?;
         *state = packs.clone();
         packs
             .iter()
@@ -190,10 +210,11 @@ impl StylePackStore {
         records: &[crate::cloud_sync_e2ee_documents::StylePackRecord],
         permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
     ) -> Result<(), BackendError> {
-        let path = self
-            .path
-            .as_deref()
+        let doc = self
+            .doc
+            .as_ref()
             .ok_or_else(|| persistence_error("style pack persistence unavailable"))?;
+        let path = doc.path();
         let asset_root = self
             .asset_root
             .as_deref()
@@ -204,7 +225,6 @@ impl StylePackStore {
             .lock()
             .map_err(|_| persistence_error("style pack state poisoned"))?;
         let mut prepared = Vec::with_capacity(records.len());
-        // Validate all resource bytes before allocating paths or mutating the index.
         for record in records {
             let mut pack: StylePack = serde_json::from_value(record.pack.expose().clone())
                 .map_err(|_| persistence_error("decode restored style pack"))?;
@@ -249,9 +269,9 @@ impl StylePackStore {
             }
             restored.push(pack);
         }
-        let bytes = serde_json::to_vec_pretty(&restored)
-            .map_err(|_| persistence_error("encode restored styles"))?;
-        if let Err(error) = crate::persistence::atomic_write_for_sync(path, &bytes, permit) {
+        if let Err(error) = guarded_write_for_sync(path, permit, || {
+            doc.store(|tx| crate::store::style_pack_rows::replace_all(tx, &restored))
+        }) {
             if error.code == BackendErrorCode::OutcomeUnknown {
                 created.0.clear();
             }
@@ -266,8 +286,9 @@ impl StylePackStore {
         &self,
     ) -> Result<(std::sync::MutexGuard<'_, Vec<StylePack>>, &Path, &Path), BackendError> {
         let path = self
-            .path
-            .as_deref()
+            .doc
+            .as_ref()
+            .map(DocHandle::path)
             .ok_or_else(|| persistence_error("style pack store has no persistent path"))?;
         let assets = self
             .asset_root
@@ -296,6 +317,36 @@ impl StylePackStore {
         self.get_for_dictation([], active_id)
     }
 
+    pub(crate) fn capture_dictation_styles<'a>(
+        &self,
+        assigned_ids: impl IntoIterator<Item = &'a str>,
+        active_id: &'a str,
+        polish_id: &'a str,
+    ) -> Result<(StylePack, StylePack, Vec<StylePack>), BackendError> {
+        let packs = self.lock()?;
+        let resolve = |ids: Vec<&str>| {
+            ids.into_iter()
+                .find_map(|id| packs.iter().find(|pack| pack.id == id && pack.enabled))
+                .or_else(|| {
+                    packs
+                        .iter()
+                        .find(|pack| pack.id == default_active_style_pack_id() && pack.enabled)
+                })
+                .or_else(|| packs.iter().find(|pack| pack.enabled))
+                .cloned()
+                .ok_or_else(|| {
+                    BackendError::new(BackendErrorCode::InvalidState, "no enabled style pack")
+                })
+        };
+        let automatic = resolve(assigned_ids.into_iter().chain([active_id]).collect())?;
+        let polish = resolve(vec![polish_id])?;
+        Ok((
+            automatic,
+            polish,
+            packs.iter().filter(|pack| pack.enabled).cloned().collect(),
+        ))
+    }
+
     pub(crate) fn get_for_dictation<'a>(
         &self,
         assigned_ids: impl IntoIterator<Item = &'a str>,
@@ -320,7 +371,7 @@ impl StylePackStore {
 
     pub fn create(&self, mut pack: StylePack) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let mut live = self.lock_for_mutation()?;
@@ -342,7 +393,7 @@ impl StylePackStore {
                 pack.examples = normalized_examples(pack.examples);
                 pack.tags = normalized_tags(&pack.tags);
                 packs.push(pack.clone());
-                self.persist_locked(&packs)?;
+                self.persist_locked(&live, &packs)?;
                 *live = packs;
                 Ok(pack)
             },
@@ -351,7 +402,7 @@ impl StylePackStore {
 
     pub fn update(&self, incoming: StylePack) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let mut live = self.lock_for_mutation()?;
@@ -373,24 +424,17 @@ impl StylePackStore {
                 slot.compatible_app_version = normalized_optional(incoming.compatible_app_version);
                 slot.updated_at = Some(chrono::Utc::now().to_rfc3339());
                 let updated = slot.clone();
-                self.persist_locked(&packs)?;
+                self.persist_locked(&live, &packs)?;
                 *live = packs;
                 Ok(updated)
             },
         )
     }
 
-    /// Save a PNG icon in this pack's owned asset directory, or clear it with `None`.
-    ///
-    /// Metadata is committed before the old file is removed. A failed metadata
-    /// write leaves the previous image and in-memory pack unchanged.
-    ///
-    /// # Errors
-    /// Returns an error for an unknown/invalid pack ID, an invalid PNG, an image
-    /// over 64 KiB, an unavailable asset directory, or a failed filesystem write.
+    /// Saves or clears a style pack's PNG icon (max 64 KiB).
     pub fn update_icon(&self, id: &str, png: Option<&[u8]>) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 if id.is_empty()
@@ -420,21 +464,18 @@ impl StylePackStore {
                         .ok_or_else(|| invalid_icon("style pack asset root unavailable"))?;
                     fs::create_dir_all(root)
                         .map_err(|_| persistence_error("create style pack asset root"))?;
-                    let root = root
-                        .canonicalize()
+                    let root = crate::fs_ops::canonicalize(root)
                         .map_err(|_| persistence_error("resolve style pack asset root"))?;
                     let directory = root.join(id);
                     fs::create_dir_all(&directory)
                         .map_err(|_| persistence_error("create style pack icon directory"))?;
-                    let directory = directory
-                        .canonicalize()
+                    let directory = crate::fs_ops::canonicalize(&directory)
                         .map_err(|_| persistence_error("resolve style pack icon directory"))?;
                     if !directory.starts_with(&root) {
                         return Err(invalid_icon(
                             "style pack icon directory is outside its asset root",
                         ));
                     }
-                    // A new filename keeps the previous image valid until metadata commits.
                     let target =
                         directory.join(format!("icon-{}.png", uuid::Uuid::new_v4().simple()));
                     atomic_write(&target, bytes)?;
@@ -447,7 +488,7 @@ impl StylePackStore {
                     .as_ref()
                     .map(|path| path.to_string_lossy().into_owned());
                 next[index].updated_at = Some(chrono::Utc::now().to_rfc3339());
-                if let Err(error) = self.persist_locked(&next) {
+                if let Err(error) = self.persist_locked(&packs, &next) {
                     if error.code != BackendErrorCode::OutcomeUnknown {
                         if let Some(path) = new_path {
                             let _ = fs::remove_file(path);
@@ -459,9 +500,9 @@ impl StylePackStore {
                 *packs = next;
                 if let (Some(root), Some(old)) = (&self.asset_root, old_path) {
                     let old = Path::new(&old);
-                    if let (Ok(owned), Some(parent)) = (root.join(id).canonicalize(), old.parent())
+                    if let (Ok(owned), Some(parent)) = (crate::fs_ops::canonicalize(root.join(id)), old.parent())
                     {
-                        if parent.canonicalize().ok().as_ref() == Some(&owned) {
+                        if crate::fs_ops::canonicalize(parent).ok().as_ref() == Some(&owned) {
                             let _ = fs::remove_file(old);
                         }
                     }
@@ -471,13 +512,7 @@ impl StylePackStore {
         )
     }
 
-    /// Read a pack icon as a PNG/JPEG/WebP data URL without exposing filesystem access.
-    ///
-    /// Missing icons return `None`. Reads are limited to 64 KiB and must resolve
-    /// inside the repository's asset directory.
-    ///
-    /// # Errors
-    /// Returns an error for an unknown pack, an invalid image or path, or a read failure.
+    /// Reads a pack icon (max 64 KiB) as a data URL, or `None` if missing.
     pub fn icon_data_url(&self, id: &str) -> Result<Option<String>, BackendError> {
         let pack = self.get(id)?;
         self.icon_data_url_for_pack(&pack)
@@ -494,15 +529,14 @@ impl StylePackStore {
             .asset_root
             .as_ref()
             .ok_or_else(|| invalid_icon("style pack asset root unavailable"))?;
-        let root = root
-            .canonicalize()
+        let root = crate::fs_ops::canonicalize(root)
             .map_err(|_| persistence_error("resolve style pack asset root"))?;
-        let source = match Path::new(&path).canonicalize() {
+        let source = match crate::fs_ops::canonicalize(Path::new(&path)) {
             Ok(path) => path,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(persistence_error("resolve style pack icon")),
         };
-        if !source.starts_with(&root) || !source.is_file() {
+        if !source.starts_with(&root) || !crate::fs_ops::is_file(&source) {
             return Err(invalid_icon("style pack icon is outside its asset root"));
         }
         let extension = source
@@ -517,7 +551,7 @@ impl StylePackStore {
             _ => return Err(invalid_icon("unsupported style pack icon type")),
         };
         let mut bytes = Vec::new();
-        fs::File::open(&source)
+        fs::open_file(&source)
             .map_err(|_| persistence_error("open style pack icon"))?
             .take((MAX_ICON_BYTES + 1) as u64)
             .read_to_end(&mut bytes)
@@ -539,7 +573,7 @@ impl StylePackStore {
         origin_author_login: Option<String>,
     ) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let mut live = self.lock_for_mutation()?;
@@ -552,7 +586,7 @@ impl StylePackStore {
                 slot.origin_author_login = normalized_optional(origin_author_login);
                 slot.updated_at = Some(chrono::Utc::now().to_rfc3339());
                 let updated = slot.clone();
-                self.persist_locked(&packs)?;
+                self.persist_locked(&live, &packs)?;
                 *live = packs;
                 Ok(updated)
             },
@@ -561,7 +595,7 @@ impl StylePackStore {
 
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let mut live = self.lock_for_mutation()?;
@@ -574,7 +608,7 @@ impl StylePackStore {
                 packs[index].updated_at = Some(chrono::Utc::now().to_rfc3339());
                 ensure_at_least_one_enabled(&mut packs);
                 let updated = packs[index].clone();
-                self.persist_locked(&packs)?;
+                self.persist_locked(&live, &packs)?;
                 *live = packs;
                 Ok(updated)
             },
@@ -583,15 +617,9 @@ impl StylePackStore {
 
     pub fn reset_builtin(&self, id: &str) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
-                let mode = builtin_mode(id).ok_or_else(|| {
-                    BackendError::new(
-                        BackendErrorCode::InvalidArgument,
-                        "style pack is not builtin",
-                    )
-                })?;
                 let mut live = self.lock_for_mutation()?;
                 let mut packs = live.clone();
                 let index = packs
@@ -599,12 +627,26 @@ impl StylePackStore {
                     .position(|pack| pack.id == id)
                     .ok_or_else(|| not_found(id))?;
                 let existing = &packs[index];
-                let mut reset = builtin_style_pack_for_mode(mode);
+                let mut reset = builtin_style_packs()
+                    .into_iter()
+                    .find(|pack| {
+                        pack.id == id
+                            || (existing.kind == StylePackKind::Builtin
+                                && crate::style_packs::same_style_origin(existing, pack))
+                    })
+                    .ok_or_else(|| {
+                        BackendError::new(
+                            BackendErrorCode::InvalidArgument,
+                            "style pack is not builtin",
+                        )
+                    })?;
+                reset.id = existing.id.clone();
+                reset.active = existing.active;
                 reset.enabled = existing.enabled;
                 reset.created_at = existing.created_at.clone();
                 reset.updated_at = Some(chrono::Utc::now().to_rfc3339());
                 packs[index] = reset.clone();
-                self.persist_locked(&packs)?;
+                self.persist_locked(&live, &packs)?;
                 *live = packs;
                 Ok(reset)
             },
@@ -613,7 +655,7 @@ impl StylePackStore {
 
     pub fn remove_imported(&self, id: &str) -> Result<(), BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let mut live = self.lock_for_mutation()?;
@@ -630,7 +672,7 @@ impl StylePackStore {
                 }
                 let removed = packs.remove(index);
                 ensure_at_least_one_enabled(&mut packs);
-                self.persist_locked(&packs)?;
+                self.persist_locked(&live, &packs)?;
                 *live = packs;
                 if let Some(asset_root) = &self.asset_root {
                     cleanup_style_pack_asset_dir(asset_root, &removed.id);
@@ -642,7 +684,7 @@ impl StylePackStore {
 
     pub fn import_from_zip(&self, path: &Path) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let parsed = read_style_pack_archive(path).map_err(archive_error)?;
@@ -653,7 +695,7 @@ impl StylePackStore {
 
     pub fn import_from_zip_bytes(&self, bytes: &[u8]) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let parsed = read_style_pack_archive_bytes(bytes).map_err(archive_error)?;
@@ -662,10 +704,7 @@ impl StylePackStore {
         )
     }
 
-    /// Imports a validated Marketplace archive while committing its remote
-    /// origin in the same persisted style-pack document. Callers never observe
-    /// an imported pack without the origin required for later supersede/fork
-    /// decisions.
+    /// Imports a validated Marketplace ZIP archive together with its upstream origin metadata.
     pub fn import_from_zip_bytes_with_origin(
         &self,
         bytes: &[u8],
@@ -673,7 +712,7 @@ impl StylePackStore {
         origin_author_login: Option<String>,
     ) -> Result<StylePack, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
-            self.path.as_deref(),
+            self.doc.as_ref().map(|doc| doc.path()),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let mut parsed = read_style_pack_archive_bytes(bytes).map_err(archive_error)?;
@@ -729,7 +768,7 @@ impl StylePackStore {
         };
         let mut next = packs.clone();
         next.insert(0, pack.clone());
-        if let Err(error) = self.persist_locked(&next) {
+        if let Err(error) = self.persist_locked(&packs, &next) {
             if error.code != BackendErrorCode::OutcomeUnknown && pack.icon_path.is_some() {
                 if let Some(asset_root) = &self.asset_root {
                     cleanup_style_pack_asset_dir(asset_root, &pack.id);
@@ -798,7 +837,7 @@ impl StylePackStore {
 
         if let (Some(source_path), Some(entry_name)) = (&pack.icon_path, &icon_file) {
             let source_path = Path::new(source_path);
-            if source_path.is_file() {
+            if crate::fs_ops::is_file(source_path) {
                 zip.start_file(entry_name, options).map_err(archive_error)?;
                 let icon =
                     fs::read(source_path).map_err(|_| persistence_error("read style pack icon"))?;
@@ -815,24 +854,34 @@ impl StylePackStore {
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Vec<StylePack>>, BackendError> {
-        self.state.lock().map_err(|_| {
+        let mut state = self.state.lock().map_err(|_| {
             BackendError::new(BackendErrorCode::Internal, "style pack store lock poisoned")
-        })
-    }
-
-    fn lock_for_mutation(&self) -> Result<std::sync::MutexGuard<'_, Vec<StylePack>>, BackendError> {
-        let mut state = self.lock()?;
-        if let Some(path) = &self.path {
-            if path.exists() {
-                *state = crate::persistence::read_lossless_rows(path, &[])?;
-            }
+        })?;
+        if let Some(doc) = &self.doc {
+            *state = doc.load_rows(&[], crate::store::style_pack_rows::load_all)?;
         }
         Ok(state)
     }
 
-    fn persist_locked(&self, packs: &[StylePack]) -> Result<(), BackendError> {
-        match &self.path {
-            Some(path) => write_packs(path, packs),
+    fn lock_for_mutation(&self) -> Result<std::sync::MutexGuard<'_, Vec<StylePack>>, BackendError> {
+        self.lock()
+    }
+
+    fn persist_locked(
+        &self,
+        expected: &[StylePack],
+        packs: &[StylePack],
+    ) -> Result<(), BackendError> {
+        match &self.doc {
+            Some(doc) => doc.store(|tx| {
+                let current = crate::store::style_pack_rows::load_all(tx)?;
+                if serde_json::to_value(&current).ok() != serde_json::to_value(expected).ok() {
+                    return Err(persistence_error(
+                        "style packs changed in another process; retry the edit",
+                    ));
+                }
+                crate::store::style_pack_rows::replace_all(tx, packs)
+            }),
             None => Ok(()),
         }
     }
@@ -850,7 +899,10 @@ pub fn migrate_style_packs_from_preferences(
 ) -> bool {
     let mut changed = false;
     let legacy_prompts = preferences.style_system_prompts.clone();
-    for builtin in builtin_style_packs() {
+    for builtin in builtin_style_packs()
+        .into_iter()
+        .filter(|pack| builtin_mode(&pack.id).is_some())
+    {
         if let Some(index) = packs.iter().position(|pack| pack.id == builtin.id) {
             let pack = &mut packs[index];
             if pack.kind != StylePackKind::Builtin {
@@ -904,6 +956,9 @@ pub fn migrate_style_packs_from_preferences(
         } else {
             let mut pack = builtin;
             pack.prompt = legacy_prompts.for_mode(pack.base_mode).to_string();
+            if let Some(version) = crate::style_packs::released_dictation_version(&pack) {
+                pack.version = version.into();
+            }
             pack.enabled = preferences.enabled_modes.contains(&pack.base_mode);
             let now = chrono::Utc::now().to_rfc3339();
             pack.created_at = Some(now.clone());
@@ -916,21 +971,47 @@ pub fn migrate_style_packs_from_preferences(
     changed
 }
 
-fn write_packs(path: &Path, packs: &[StylePack]) -> Result<(), BackendError> {
-    let bytes =
-        serde_json::to_vec_pretty(packs).map_err(|_| persistence_error("encode style packs"))?;
-    atomic_write(path, &bytes)
-}
-
 fn reconcile_builtin_packs(packs: &mut Vec<StylePack>) -> bool {
+    use crate::style_packs::{
+        is_known_intent_release, normalize_synced_builtin_pack, released_dictation_version,
+        upgrade_shipped_builtin_metadata, BUILTIN_INTENT_ID,
+    };
     let mut changed = false;
     for builtin in builtin_style_packs() {
-        if let Some(local) = packs.iter_mut().find(|pack| pack.id == builtin.id) {
-            if version_newer(&builtin.version, &local.version) {
-                local.version = builtin.version;
-                local.prompt = builtin.prompt;
-                local.updated_at = Some(chrono::Utc::now().to_rfc3339());
-                changed = true;
+        let indices: Vec<usize> = packs
+            .iter()
+            .enumerate()
+            .filter(|(_, pack)| {
+                pack.id == builtin.id
+                    || builtin.id == BUILTIN_INTENT_ID && is_known_intent_release(pack)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if !indices.is_empty() {
+            for index in indices {
+                let local = &mut packs[index];
+                let intent = builtin.id == BUILTIN_INTENT_ID;
+                let released = if intent {
+                    is_known_intent_release(local)
+                } else {
+                    local.kind == StylePackKind::Builtin
+                        && released_dictation_version(local).is_some()
+                };
+                let before_kind = local.kind;
+                normalize_synced_builtin_pack(local);
+                changed |= before_kind != local.kind;
+                if version_newer(&builtin.version, &local.version) && released {
+                    local.version = builtin.version.clone();
+                    local.prompt = builtin.prompt.clone();
+                    if intent {
+                        local.selection_prompt = builtin.selection_prompt.clone();
+                        local.kind = StylePackKind::Builtin;
+                    } else {
+                        upgrade_shipped_builtin_metadata(local, &builtin);
+                    }
+                    local.updated_at = Some(chrono::Utc::now().to_rfc3339());
+                    changed = true;
+                }
             }
         } else {
             packs.push(builtin);
@@ -1057,10 +1138,9 @@ fn sync_builtin_style_prompt_preferences(
         PolishMode::Structured,
         PolishMode::Formal,
     ] {
-        let Some(pack) = packs
-            .iter()
-            .find(|pack| pack.kind == StylePackKind::Builtin && pack.base_mode == mode)
-        else {
+        let Some(pack) = packs.iter().find(|pack| {
+            pack.kind == StylePackKind::Builtin && pack.id == builtin_style_pack_id(mode)
+        }) else {
             continue;
         };
         saw_builtin = true;
@@ -1212,7 +1292,7 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         let store = StylePackStore::at_path(path.clone()).unwrap();
-        assert_eq!(store.list().unwrap().len(), 4);
+        assert_eq!(store.list().unwrap().len(), 5);
         let mut imported = StylePack {
             id: "Builtin.Custom Pack".to_string(),
             name: "  My Pack  ".to_string(),
@@ -1232,7 +1312,7 @@ mod tests {
                 .code,
             BackendErrorCode::InvalidArgument
         );
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]

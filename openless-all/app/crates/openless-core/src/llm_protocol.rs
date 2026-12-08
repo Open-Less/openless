@@ -66,8 +66,6 @@ impl LlmRequestFormat {
         let endpoint = endpoint_url(endpoint, suffix)?;
         let mut url = url::Url::parse(&endpoint)
             .map_err(|_| LLMError::ParseError("invalid LLM endpoint".into()))?;
-        // Volcengine plan Messages uses /api/{plan}; OpenAI-compatible formats use /v3.
-        // Only official plan paths are adapted; custom gateways and plain ark stay as-is.
         if url.scheme() == "https" && url.host_str() == Some("ark.cn-beijing.volces.com") {
             let prefix = url.path().strip_suffix(suffix).unwrap_or_default();
             let plan = prefix.strip_suffix("/v3").unwrap_or(prefix);
@@ -228,11 +226,40 @@ impl LlmProtocolConfig {
         Ok(())
     }
 
+    /// Ark accepts Fast on every format. Official OpenAI accepts it only on
+    /// Chat Completions and Responses; Messages and every other provider omit it.
     pub(crate) fn apply_service_tier(&self, provider_id: &str, body: &mut Value) {
-        if provider_id.trim() == "ark" && self.service_tier == LlmServiceTier::Fast {
+        if self.service_tier != LlmServiceTier::Fast {
+            return;
+        }
+        let provider_id = provider_id.trim();
+        let allowed = provider_id == "ark"
+            || (provider_id == "openai"
+                && matches!(
+                    self.format,
+                    LlmRequestFormat::ChatCompletions | LlmRequestFormat::Responses
+                ));
+        if allowed {
             body["service_tier"] = json!("fast");
         }
     }
+}
+
+/// Last non-empty tier from an SSE object: top-level `service_tier`, else `response.service_tier`.
+pub(crate) fn observed_response_service_tier(value: &Value) -> Option<&str> {
+    non_empty_tier(value.get("service_tier")).or_else(|| {
+        non_empty_tier(
+            value
+                .get("response")
+                .and_then(|response| response.get("service_tier")),
+        )
+    })
+}
+
+fn non_empty_tier(value: Option<&Value>) -> Option<&str> {
+    value
+        .and_then(Value::as_str)
+        .filter(|tier| !tier.is_empty())
 }
 
 fn positive_tokens(value: &str) -> Result<u32, BackendError> {
@@ -276,14 +303,11 @@ pub(crate) fn request_body(
                 .strip_prefix("openai/")
                 .unwrap_or(config.model.trim())
                 .to_ascii_lowercase();
-            // Known plain models don't accept reasoning; unknown gateway models declare it per the selected compatible protocol.
             if !(model.starts_with("gpt-4")
                 || model.starts_with("gpt-3.5")
                 || model.starts_with("chatgpt-4"))
             {
                 let effort = if crate::polish::openai_model_is_gpt5_pro(&model) {
-                    // gpt-5-pro only supports the high tier; a strategy must not
-                    // override this model capability with low/medium/none.
                     Some("high")
                 } else {
                     config.reasoning_effort.as_deref().or({
@@ -294,9 +318,6 @@ pub(crate) fn request_body(
                         }
                     })
                 };
-                // `none` is the portable way for a strategy to disable reasoning.
-                // Responses does not accept it as an effort value, so omit the
-                // reasoning object rather than sending an invalid request.
                 if !matches!(effort, Some("none")) {
                     if let Some(effort) = effort {
                         body["reasoning"] = json!({"effort": effort});
@@ -434,6 +455,7 @@ fn append_blocks(output: &mut String, blocks: &Value, kind: &str) {
 
 pub(crate) enum StreamEvent {
     Text(String),
+    Thinking,
     Done,
     Ignore,
 }
@@ -444,9 +466,15 @@ pub(crate) struct TextEventStream {
     buffer: String,
     pending: Vec<u8>,
     messages_complete: bool,
+    require_complete: bool,
+    ask: bool,
+    ask_gemini: bool,
+    ask_stop: bool,
     pub done: bool,
     siwc: bool,
     request_id: Option<String>,
+    /// Last non-empty `service_tier` seen on a parsed SSE object.
+    pub(crate) response_service_tier: Option<String>,
     reported_tokens: crate::usage_ledger::ReportedTokens,
 }
 
@@ -457,16 +485,32 @@ impl TextEventStream {
             buffer: String::new(),
             pending: Vec::new(),
             messages_complete: false,
+            require_complete: false,
+            ask: false,
+            ask_gemini: false,
+            ask_stop: false,
             done: false,
             siwc: false,
             request_id: None,
+            response_service_tier: None,
             reported_tokens: crate::usage_ledger::ReportedTokens::default(),
         }
+    }
+
+    pub(crate) fn require_complete(mut self, required: bool) -> Self {
+        self.require_complete = required;
+        self
     }
 
     pub(crate) fn for_siwc(mut self, request_id: Option<String>) -> Self {
         self.siwc = true;
         self.request_id = request_id;
+        self
+    }
+
+    pub(crate) fn for_ask(mut self, gemini: bool) -> Self {
+        self.ask = true;
+        self.ask_gemini = gemini;
         self
     }
 
@@ -479,6 +523,13 @@ impl TextEventStream {
     }
 
     pub fn next(&mut self) -> Result<Option<StreamEvent>, LLMError> {
+        self.next_with_observer(|_, _| Ok(false))
+    }
+
+    pub(crate) fn next_with_observer(
+        &mut self,
+        mut observe: impl FnMut(&Value, &str) -> Result<bool, LLMError>,
+    ) -> Result<Option<StreamEvent>, LLMError> {
         if self.done {
             return Ok(None);
         }
@@ -495,19 +546,33 @@ impl TextEventStream {
         if data.is_empty() {
             return Ok(Some(StreamEvent::Ignore));
         }
-        if self.format == LlmRequestFormat::ChatCompletions && data.trim() == "[DONE]" {
+        if !self.ask_gemini
+            && self.format == LlmRequestFormat::ChatCompletions
+            && data.trim() == "[DONE]"
+        {
+            if self.ask && !self.ask_stop {
+                return Err(response_error("llmResponseIncomplete"));
+            }
             self.done = true;
             return Ok(Some(StreamEvent::Done));
         }
         let value: Value = match serde_json::from_str(&data) {
             Ok(value) => value,
-            Err(_) if self.format == LlmRequestFormat::ChatCompletions => {
+            Err(_) if !self.ask && self.format == LlmRequestFormat::ChatCompletions && !self.require_complete => {
                 return Ok(Some(StreamEvent::Ignore))
             }
             Err(_) => return Err(response_error("invalid LLM SSE JSON")),
         };
+        if let Some(tier) = observed_response_service_tier(&value) {
+            self.response_service_tier = Some(tier.to_string());
+        }
         if let Some(reported) = crate::usage_ledger::ReportedTokens::from_response(&value) {
             self.reported_tokens.merge_report(reported);
+        }
+        if self.ask_gemini {
+            if let Some(thoughts) = value["usageMetadata"]["thoughtsTokenCount"].as_u64() {
+                self.reported_tokens.reasoning = Some(thoughts);
+            }
         }
         let kind = value["type"]
             .as_str()
@@ -533,11 +598,39 @@ impl TextEventStream {
         if kind == "error" || !value["error"].is_null() {
             return Err(response_error("llmStreamError"));
         }
+        if observe(&value, kind)? {
+            self.ask_stop = true;
+            if self.format == LlmRequestFormat::Messages {
+                self.messages_complete = true;
+            }
+            return Ok(Some(StreamEvent::Ignore));
+        }
+        if self.ask_gemini {
+            return self.next_ask_gemini(&value).map(Some);
+        }
+        let mut thinking = false;
         if self.format == LlmRequestFormat::ChatCompletions {
+            if value["choices"][0]["finish_reason"] == "length" {
+                return Err(response_error("llmResponseIncomplete"));
+            }
             if value["choices"][0]["finish_reason"] == "content_filter" {
                 return Err(response_error("llmContentFiltered"));
             }
-            if let Some(annotations) = value["choices"][0]["delta"]["annotations"].as_array() {
+            if self.ask {
+                let choice = &value["choices"][0];
+                if let Some(reason) = choice["finish_reason"].as_str() {
+                    if reason != "stop" {
+                        return Err(response_error("llmResponseIncomplete"));
+                    }
+                    self.ask_stop = true;
+                }
+                thinking = ["reasoning_content", "reasoning"].iter().any(|key| {
+                    choice["delta"][*key]
+                        .as_str()
+                        .is_some_and(|text| !text.is_empty())
+                });
+            } else if let Some(annotations) = value["choices"][0]["delta"]["annotations"].as_array()
+            {
                 let mut urls = std::collections::BTreeSet::new();
                 for annotation in annotations {
                     if let Some(raw) = annotation["url_citation"]["url"].as_str() {
@@ -572,6 +665,9 @@ impl TextEventStream {
             LlmRequestFormat::Responses => match kind {
                 "response.output_text.delta" => value["delta"].as_str(),
                 "response.completed" => {
+                    if self.ask && value["response"]["status"] != "completed" {
+                        return Err(response_error("llmResponseIncomplete"));
+                    }
                     if value["response"]["status"]
                         .as_str()
                         .is_some_and(|s| s != "completed")
@@ -586,6 +682,10 @@ impl TextEventStream {
                         return Err(LLMError::Siwc(crate::siwc::error("response_incomplete")));
                     }
                     return Err(response_error("llmResponseIncomplete"));
+                }
+                "response.output_item.added" if self.ask => {
+                    thinking = value["item"]["type"] == "reasoning";
+                    None
                 }
                 _ => None,
             },
@@ -609,6 +709,12 @@ impl TextEventStream {
                     self.done = true;
                     None
                 }
+                "content_block_start"
+                    if self.ask && value["content_block"]["type"] == "thinking" =>
+                {
+                    thinking = true;
+                    None
+                }
                 _ => None,
             },
         };
@@ -617,6 +723,8 @@ impl TextEventStream {
                 StreamEvent::Text(text.to_string())
             } else if self.done {
                 StreamEvent::Done
+            } else if thinking {
+                StreamEvent::Thinking
             } else {
                 StreamEvent::Ignore
             },
@@ -624,11 +732,59 @@ impl TextEventStream {
     }
 
     pub fn finish(&mut self) -> Result<(), LLMError> {
+        if self.ask && self.done {
+            return Ok(());
+        }
         crate::polish::finish_utf8_sse_chunks(&mut self.buffer, &mut self.pending)?;
-        if self.format != LlmRequestFormat::ChatCompletions && !self.done {
+        if self.ask {
+            let completed = if self.ask_gemini {
+                self.ask_stop
+            } else {
+                self.done
+            };
+            if !completed || !self.buffer.trim().is_empty() {
+                return Err(response_error("llmResponseIncomplete"));
+            }
+            return Ok(());
+        }
+        if (self.require_complete || self.format != LlmRequestFormat::ChatCompletions) && !self.done {
             return Err(response_error("llmResponseIncomplete"));
         }
         Ok(())
+    }
+
+    fn next_ask_gemini(&mut self, value: &Value) -> Result<StreamEvent, LLMError> {
+        let candidate = &value["candidates"][0];
+        if let Some(reason) = candidate["finishReason"].as_str() {
+            if reason != "STOP" {
+                return Err(response_error("llmResponseIncomplete"));
+            }
+            self.ask_stop = true;
+        }
+        if value["promptFeedback"]["blockReason"].as_str().is_some() {
+            return Err(response_error("llmContentFiltered"));
+        }
+        self.done = self.ask_stop && self.reported_tokens.input.is_some();
+        let mut text = String::new();
+        let mut thinking = false;
+        if let Some(parts) = candidate["content"]["parts"].as_array() {
+            for part in parts {
+                if part["thought"] == true {
+                    thinking = true;
+                } else if let Some(delta) = part["text"].as_str() {
+                    text.push_str(delta);
+                }
+            }
+        }
+        if !text.is_empty() {
+            Ok(StreamEvent::Text(text))
+        } else if thinking {
+            Ok(StreamEvent::Thinking)
+        } else if self.done {
+            Ok(StreamEvent::Done)
+        } else {
+            Ok(StreamEvent::Ignore)
+        }
     }
 }
 
@@ -789,7 +945,6 @@ mod tests {
                     "https://example.com/gateway/v1/models?tenant=1#local"
                 );
             }
-            // Plan Messages and OpenAI-compatible URLs use different version prefixes.
             for plan in ["plan", "coding"] {
                 for base in [format!("/api/{plan}"), format!("/api/{plan}/v3")] {
                     let prefix = if format == LlmRequestFormat::Messages {
@@ -919,8 +1074,6 @@ mod tests {
         .with_max_tokens_override(Some(321))
         .with_temperature(Some(0.4));
 
-        // Chat Completions is built by OpenAICompatibleLLMProvider::chat_body;
-        // request_body intentionally handles only the other protocol shapes.
         config.protocol.format = LlmRequestFormat::Responses;
         let responses = request_body(&config, true, messages.clone());
         assert_eq!(responses["max_output_tokens"], 321);
@@ -1029,7 +1182,15 @@ mod tests {
     #[test]
     fn service_tier_is_validated_and_applied_only_to_ark_requests() {
         let mut protocol = LlmProtocolConfig::default();
-        assert!(protocol.apply(SERVICE_TIER_ACCOUNT, "invalid").is_err());
+        assert!(protocol.apply(SERVICE_TIER_ACCOUNT, "").is_ok());
+        assert_eq!(protocol.service_tier, LlmServiceTier::Off);
+        assert_eq!(
+            protocol
+                .apply(SERVICE_TIER_ACCOUNT, "invalid")
+                .unwrap_err()
+                .message,
+            "llmServiceTierInvalid"
+        );
         protocol.apply(SERVICE_TIER_ACCOUNT, "fast").unwrap();
         assert_eq!(protocol.service_tier, LlmServiceTier::Fast);
 
@@ -1052,8 +1213,78 @@ mod tests {
 
             config.provider_id = "openai".into();
             let body = request_body(&config, false, messages.clone());
-            assert!(body.get("service_tier").is_none());
+            if format == LlmRequestFormat::Responses {
+                assert_eq!(body["service_tier"], "fast");
+            } else {
+                assert!(body.get("service_tier").is_none());
+            }
+
+            for provider in ["custom", "opencode", "openai-compatible"] {
+                config.provider_id = provider.into();
+                let body = request_body(&config, false, messages.clone());
+                assert!(
+                    body.get("service_tier").is_none(),
+                    "{provider} {format:?} must not send service_tier"
+                );
+            }
         }
+
+        let config = OpenAICompatibleConfig::new(
+            "openai",
+            "test",
+            "https://api.openai.com/v1",
+            "key",
+            "gpt-5.4",
+        )
+        .with_protocol(LlmProtocolConfig {
+            format: LlmRequestFormat::Responses,
+            service_tier: LlmServiceTier::Off,
+            ..Default::default()
+        });
+        assert!(request_body(&config, false, messages)
+            .get("service_tier")
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn fast_service_tier_loads_and_unknown_tier_is_rejected() {
+        let store = InMemoryCredentialStore::default();
+        let key = CredentialKey::new(
+            CredentialNamespace::Llm,
+            Some("openai-channel".into()),
+            SERVICE_TIER_ACCOUNT,
+        )
+        .unwrap();
+        store
+            .write(key.clone(), SecretValue::new("fast"))
+            .await
+            .unwrap();
+        assert_eq!(
+            LlmProtocolConfig::load(&store, "openai-channel", "openai")
+                .await
+                .unwrap()
+                .service_tier,
+            LlmServiceTier::Fast
+        );
+        store
+            .write(key.clone(), SecretValue::new("turbo"))
+            .await
+            .unwrap();
+        assert_eq!(
+            LlmProtocolConfig::load(&store, "openai-channel", "openai")
+                .await
+                .unwrap_err()
+                .message,
+            "llmServiceTierInvalid"
+        );
+        store.write(key, SecretValue::new("")).await.unwrap();
+        assert_eq!(
+            LlmProtocolConfig::load(&store, "openai-channel", "openai")
+                .await
+                .unwrap()
+                .service_tier,
+            LlmServiceTier::Off
+        );
     }
 
     #[test]

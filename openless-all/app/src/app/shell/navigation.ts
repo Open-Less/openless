@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { ASK_ANYTHING_AVAILABLE } from '../../lib/appVersion';
-import { getShortcutPlatform } from '../../runtime/environment';
+import { getShortcutPlatform, isLinuxHost, isNativeDesktopHost } from '../../runtime/environment';
 
 export type AppTab =
   | 'overview'
+  | 'ask'
   | 'history'
   | 'usage'
   | 'vocab'
@@ -11,17 +11,17 @@ export type AppTab =
   | 'appStyles'
   | 'marketplace'
   | 'translation'
-  | 'selectionAsk'
   | 'quickNote'
   | 'corrections'
   | 'localAsr';
 
 export function isTabAvailable(tab: AppTab): boolean {
+  if (tab === 'ask') return isNativeDesktopHost();
   if (tab === 'appStyles') {
     const platform = getShortcutPlatform();
-    return platform.isMac || platform.isWindows;
+    return platform.isMac || platform.isWindows || isLinuxHost();
   }
-  return tab !== 'selectionAsk' || ASK_ANYTHING_AVAILABLE;
+  return true;
 }
 
 export interface AppState {
@@ -46,8 +46,8 @@ export function useAppState(initialTab: AppTab = 'overview', initialSettings = f
   };
 }
 
-/** i18n key for a group's sub-item title: style → nav.polishMode, everything else nav.<id>. */
 export function subItemLabelKey(id: AppTab): string {
+  if (id === 'ask') return 'selectionAsk.title';
   if (id === 'style') return 'nav.polishMode';
   if (id === 'appStyles') return 'appStyles.title';
   return `nav.${id}`;
@@ -61,7 +61,6 @@ interface NavItem {
 export const MORE_TABS: NavItem[] = [
   { id: 'vocab', icon: 'vocab' },
   { id: 'translation', icon: 'translate' },
-  { id: 'selectionAsk', icon: 'selectionAsk' },
   { id: 'quickNote', icon: 'history' },
   { id: 'corrections', icon: 'filter' },
 ];
@@ -95,8 +94,8 @@ export const NAV_TREE: NavNode[] = [
     key: 'tools',
     icon: 'selectionAsk',
     children: [
+      { id: 'ask' },
       { id: 'corrections' },
-      { id: 'selectionAsk' },
       { id: 'translation' },
       { id: 'quickNote' },
     ],

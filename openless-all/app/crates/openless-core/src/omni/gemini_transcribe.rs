@@ -58,8 +58,7 @@ impl GeminiTranscribeOmni {
             .map_err(|error| LLMError::Network(error.to_string()))
     }
 
-    /// Smart mode supplies its own cleanup rules. The API rejects system instructions.
-    /// Reject text tasks locally so a transcript cannot be mistaken for a Q&A answer.
+    /// Run dedicated audio transcription (rejects text-only tasks).
     pub async fn complete(
         &self,
         user_text: &str,
@@ -89,7 +88,6 @@ impl GeminiTranscribeOmni {
                 .start_live(Arc::new(DiscardLivePreview))
                 .await?
                 .expect("Live model creates a Live session");
-            // The bounded queue also accepts a complete recording for Verify and retries.
             provider.consume_pcm_chunk(pcm);
             return provider
                 .finish()
@@ -114,8 +112,6 @@ impl GeminiTranscribeOmni {
         self.task_spawner.spawn(Box::pin(async move {
             let _ = result_sender.send(worker.transcribe_wav(&wav).await);
         }));
-        // The engine may drop this future on cancellation. Keep the worker alive
-        // long enough to cancel the interaction and delete its temporary file.
         let mut cleanup = CancelOnDrop {
             provider: Some(provider),
             task_spawner: Arc::clone(&self.task_spawner),

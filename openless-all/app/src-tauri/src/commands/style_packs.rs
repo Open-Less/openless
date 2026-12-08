@@ -91,8 +91,6 @@ pub(crate) fn activate_builtin_style_mode(
     Ok(())
 }
 
-// ─────────────────────────── style packs ───────────────────────────
-
 #[tauri::command]
 pub fn list_style_packs(core: CoreState<'_>) -> Result<Vec<StylePack>, String> {
     let prefs = core.get_preferences();
@@ -223,9 +221,6 @@ pub fn delete_style_pack(
     refresh_tray_menu_async(&app);
     if let Some(change) = &outcome.effects.hotkeys {
         if let Err(error) = coord.apply_hotkey_runtime_change(change) {
-            // The Core delete transaction is already committed; keep the new explicit target so
-            // the resident supervisor keeps converging instead of inferring the delete intent
-            // from the preferences document.
             log::warn!("[style-pack] refresh hotkeys after delete failed: {error}");
         }
     }
@@ -290,8 +285,6 @@ pub fn export_style_pack_to_zip(
         .map_err(|e| e.to_string())?;
     Ok(target_path)
 }
-
-// ─────────────────────────── style toggles (compat) ───────────────────────────
 
 #[tauri::command]
 pub fn set_default_polish_mode(

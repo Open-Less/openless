@@ -1,5 +1,39 @@
 use super::*;
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use crate::asr::local::sherpa_engine;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[tauri::command]
+pub(crate) async fn sherpa_engine_status(window: Window) -> Result<sherpa_engine::Status, String> {
+    ensure_main_window(&window)?;
+    Ok(sherpa_engine::status())
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[tauri::command]
+pub(crate) async fn sherpa_engine_prepare(window: Window) -> Result<sherpa_engine::Status, String> {
+    ensure_main_window(&window)?;
+    sherpa_engine::prepare().await.map_err(|e| format!("{e:#}"))?;
+    Ok(sherpa_engine::status())
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[tauri::command]
+pub(crate) async fn sherpa_engine_cancel(window: Window) -> Result<(), String> {
+    ensure_main_window(&window)?;
+    sherpa_engine::cancel();
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[tauri::command]
+pub(crate) async fn sherpa_engine_delete(window: Window) -> Result<sherpa_engine::Status, String> {
+    ensure_main_window(&window)?;
+    sherpa_engine::remove().await.map_err(|e| format!("{e:#}"))?;
+    Ok(sherpa_engine::status())
+}
+
 use openless_core::{LocalAsrMirror, LocalAsrRuntime, LocalAsrTarget};
 
 fn core_error(error: openless_core::BackendError) -> String {

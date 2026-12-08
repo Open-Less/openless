@@ -1,12 +1,10 @@
-// Recording surfaces under General. One mount owns the device listeners.
-// `microphone` is capture plus monitoring. `capsule` is the overlay style.
-// `text` is insertion, clipboard, and startup. Those pages stay expanded.
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CapsuleStylePreview } from '../../components/OpenLessCapsule';
 import { parseCapsuleStyle } from '../../lib/capsuleLayout';
 import { ShortcutRecorder } from '../../components/ShortcutRecorder';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { playRecordStartCue } from '../../lib/audioCue';
 import { defaultDictationHotkey } from '../../lib/hotkey';
 import { getSherpaOnnxAsrCatalog } from '../../api/local-asr';
@@ -16,7 +14,7 @@ import {
   isPlainTextInsertionActive,
   pasteShortcutForPlainTextToggle,
 } from '../../lib/plainTextInsertion';
-import { isTauriHost } from '../../runtime/environment';
+import { isNativeDesktopHost, isTauriHost } from '../../runtime/environment';
 import {
   getAutostartEnabled,
   getVoiceActivationState,
@@ -48,6 +46,7 @@ import { useHotkeySettings } from '../../data/preferences';
 import { SelectLite } from '../../components/ui/SelectLite';
 
 import { Card } from '../../ui/layout/Card';
+import { SettingsRowsSkeleton } from '../../ui/feedback/LoadingSkeleton';
 import { Button as Btn } from '../../ui/controls/Button';
 import { Segmented } from '../../components/ui/Segmented';
 import { SectionTitle } from '../../ui/layout/SectionTitle';
@@ -58,7 +57,6 @@ import { MicrophoneSelect } from './MicrophoneSelect';
 import { useMicrophoneAccess } from './useMicrophoneAccess';
 import { getRuntimeOS, type OS } from '../../runtime/environment';
 
-/** Selectable silence durations (seconds) for "auto-stop after silence"; see issue #860. */
 const silenceAutoStopOptions = [1, 1.5, 2, 3, 4, 5];
 
 export type RecordingSurface = 'microphone' | 'capsule' | 'text';
@@ -132,14 +130,18 @@ export function RecordingInputSection({
     void (async () => {
       try {
         const stop = await listenMicrophoneDeviceChanges(() => {
-          if (!signal.cancelled) void loadMicrophoneDevices(signal, { showLoading: false });
+          if (!signal.cancelled) {
+            void loadMicrophoneDevices(signal, { showLoading: false });
+          }
         });
         if (signal.cancelled) stop();
         else unlisten = stop;
       } catch (error) {
         console.warn('[settings] microphone device subscription failed', error);
       }
-      if (!signal.cancelled) await loadMicrophoneDevices(signal);
+      if (!signal.cancelled) {
+        await loadMicrophoneDevices(signal);
+      }
     })();
     return () => {
       signal.cancelled = true;
@@ -231,9 +233,6 @@ export function RecordingInputSection({
       try {
         await savePrefs(nextPrefs);
       } catch (error) {
-        // The shared settings provider already reports the save failure and
-        // rolls back its optimistic update; do not replace it with an obsolete
-        // keyboard-list error when changing the insertion method.
         console.error('[settings] Windows insertion pref save failed', error);
         await refresh();
       }
@@ -241,19 +240,21 @@ export function RecordingInputSection({
     [savePrefs, refresh],
   );
 
-  // Read from the cached platform capabilities so the recording controls don't
-  // disappear for a frame on return.
   const showDesktopHotkey = platformCaps?.supportsDesktopHotkey === true;
 
   if (!prefs || !capability) {
     return (
       <Card>
-        <div style={{ fontSize: 12, color: 'var(--ol-ink-4)' }}>{t('common.loading')}</div>
+        <SettingsRowsSkeleton rows={4} label={t('common.loading')} />
       </Card>
     );
   }
 
   const isAndroid = platformCaps?.platform === 'android';
+  // 「插入与剪贴板」整组在 Linux 上还没实现（要补「写剪贴板 → 模拟粘贴」通道），
+  // 按约定先显示、整块置灰并标注「即将支持」，而不是直接藏掉。
+  const clipboardInsertComingSoon =
+    platformCaps?.supportsClipboardPasteInsertion === false;
   const showDesktopInsert = showDesktopHotkey;
   const showDesktopStartup = showDesktopHotkey;
   const plainTextInsertionOn = isPlainTextInsertionActive(os === 'win', prefs.pasteShortcut);
@@ -277,6 +278,8 @@ export function RecordingInputSection({
     savePrefs({ ...prefs, lowLatencyDictationEnabled });
   const onMicrophoneDeviceChange = (microphoneDeviceName: string) =>
     savePrefs({ ...prefs, microphoneDeviceName });
+  const onInsertAtCurrentCursorChange = (insertAtCurrentCursor: boolean) =>
+    savePrefs({ ...prefs, insertAtCurrentCursor });
   const onRestoreClipboardChange = (restoreClipboardAfterPaste: boolean) =>
     savePrefs({ ...prefs, restoreClipboardAfterPaste });
   const onPasteShortcutChange = (pasteShortcut: PasteShortcut) =>
@@ -363,10 +366,6 @@ export function RecordingInputSection({
                 }}
                 onSave={async (binding) => {
                   await setDictationHotkey(binding);
-                  // setDictationHotkey has already persisted and broadcast the preference
-                  // change on the backend; refresh here to pull the latest, avoiding a full
-                  // overwrite from the local snapshot that would clobber other preference
-                  // changes made in the meantime.
                   await refresh();
                 }}
                 onReset={async () => {
@@ -391,13 +390,6 @@ export function RecordingInputSection({
             </SettingRow>
           )}
           {showDesktopHotkey && (
-            // "Auto-stop after silence" is only available in toggle mode. The outer container
-            // always renders: switching the mode from hold/auto to toggle pulls the whole
-            // group out from below, and switching away collapses it — the same grid 0fr→1fr
-            // animation as the toggle-controlled seconds row, no more "sudden pop-in". While
-            // collapsed the content stays in the DOM (overflow hidden), height animates to 0
-            // and takes no layout space; inert removes the collapsed controls from tab order
-            // and the a11y tree (same as Collapsible; pr_agent feedback).
             <div
               style={{
                 display: 'grid',
@@ -468,7 +460,13 @@ export function RecordingInputSection({
             desc={t('settings.recording.microphoneDesc')}
           >
             <div
-              style={{ display: 'flex', flexDirection: 'column', gap: 4, width: 200, maxWidth: '100%' }}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                width: microphoneAvailable ? 200 : 'min(100%, 360px)',
+                maxWidth: '100%',
+              }}
             >
               {microphoneAvailable ? (
                 <MicrophoneSelect
@@ -480,36 +478,57 @@ export function RecordingInputSection({
                   }}
                 />
               ) : (
-                <Btn
-                  variant="ghost"
-                  size="sm"
-                  style={{ minHeight: 32 }}
-                  disabled={microphoneAccess.status === 'loading' && !microphoneAccess.error}
-                  onClick={
-                    microphoneAccess.error || microphoneAccess.status === 'noDevice'
-                      ? microphoneAccess.refresh
-                      : microphoneAccess.request
+                <EmptyState
+                  size="row"
+                  kind={microphoneAccess.error ? 'failed' : 'no-access'}
+                  title={
+                    microphoneAccess.error
+                      ? toUserFacingError(microphoneAccess.error, 'generic').title
+                      : microphoneAccess.status === 'noDevice'
+                        ? t('emptyStates.noAccess.micMissingTitle')
+                        : t('emptyStates.noAccess.micDeniedTitle')
                   }
-                >
-                  {t(
-                    microphoneAccess.error || microphoneAccess.status === 'noDevice'
-                      ? 'common.retry'
-                      : microphoneAccess.status === 'loading'
-                        ? 'settings.permissions.checking'
-                        : microphoneAccess.status === 'denied' ||
-                            microphoneAccess.status === 'restricted'
-                          ? 'settings.permissions.openSystem'
-                          : 'settings.permissions.grant',
-                  )}
-                </Btn>
+                  details={microphoneAccess.error || null}
+                  primaryAction={{
+                    label:
+                      microphoneAccess.error || microphoneAccess.status === 'noDevice'
+                        ? t('emptyStates.tryAgain')
+                        : microphoneAccess.status === 'loading'
+                          ? t('settings.permissions.checking')
+                          : microphoneAccess.status === 'denied' ||
+                              microphoneAccess.status === 'restricted'
+                            ? t('emptyStates.noAccess.openSystemSettings')
+                            : t('emptyStates.noAccess.grantPermission'),
+                    disabled: microphoneAccess.status === 'loading' && !microphoneAccess.error,
+                    loading: microphoneAccess.status === 'loading' && !microphoneAccess.error,
+                    retry: Boolean(
+                      microphoneAccess.error || microphoneAccess.status === 'noDevice',
+                    ),
+                    onClick:
+                      microphoneAccess.error || microphoneAccess.status === 'noDevice'
+                        ? microphoneAccess.refresh
+                        : microphoneAccess.request,
+                  }}
+                />
               )}
-              {(microphoneAccess.error || microphoneDevicesError) && (
-                <div style={{ fontSize: 11, color: 'var(--ol-err)', lineHeight: 1.5 }}>
-                  {t('settings.recording.microphoneLoadError', {
-                    message: microphoneAccess.error || microphoneDevicesError,
-                  })}
-                </div>
-              )}
+              {microphoneAvailable &&
+                microphoneDevicesError &&
+                (() => {
+                  const friendly = toUserFacingError(microphoneDevicesError, 'generic');
+                  return (
+                    <EmptyState
+                      size="row"
+                      kind="failed"
+                      title={friendly.title}
+                      details={friendly.details}
+                      primaryAction={{
+                        label: t('emptyStates.tryAgain'),
+                        onClick: () => void loadMicrophoneDevices(),
+                        retry: true,
+                      }}
+                    />
+                  );
+                })()}
             </div>
           </SettingRow>
         </Card>
@@ -614,11 +633,12 @@ export function RecordingInputSection({
               onToggle={(next) => savePrefs({ ...prefs, stableTranscriptionEnabled: next })}
             />
           </SettingRow>
-          {showDesktopHotkey && os === 'win' && (
+          {/* 低延迟听写由 Windows 和 Linux 宿主实现；语音唤醒仍只在 Windows 可用。 */}
+          {showDesktopHotkey && (os === 'win' || os === 'linux') && (
             <>
               <SettingRow
                 label={t('settings.recording.lowLatencyDictationLabel')}
-                desc={t('settings.recording.lowLatencyDictationDesc')}
+                desc={t(os === 'linux' ? 'settings.recording.linuxEarlyCaptureDesc' : 'settings.recording.lowLatencyDictationDesc')}
               >
                 <Toggle
                   on={prefs.lowLatencyDictationEnabled ?? false}
@@ -626,6 +646,7 @@ export function RecordingInputSection({
                 />
               </SettingRow>
               <SettingRow
+                comingSoon={os !== 'win'}
                 label={t('settings.recording.voiceActivationLabel')}
                 desc={t('settings.recording.voiceActivationDesc')}
               >
@@ -634,7 +655,7 @@ export function RecordingInputSection({
                   onToggle={(next) => savePrefs({ ...prefs, voiceActivationEnabled: next })}
                 />
               </SettingRow>
-              {prefs.voiceActivationEnabled && (
+              {os === 'win' && prefs.voiceActivationEnabled && (
                 <div
                   style={{
                     margin: '4px 0 10px',
@@ -782,24 +803,9 @@ export function RecordingInputSection({
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <Toggle on={prefs.audioCueOnRecord} onToggle={onAudioCueChange} />
-              <button
-                type="button"
-                onClick={() => playRecordStartCue()}
-                style={{
-                  padding: '5px 12px',
-                  fontSize: 12,
-                  fontWeight: 'var(--ol-font-weight-medium)',
-                  fontFamily: 'inherit',
-                  border: '0.5px solid var(--ol-line-strong)',
-                  borderRadius: 'var(--ol-control-radius)',
-                  background: 'var(--ol-surface-2)',
-                  color: 'var(--ol-ink-2)',
-                  cursor: 'default',
-                  transition: 'background 0.16s var(--ol-motion-quick)',
-                }}
-              >
+              <Btn variant="secondary" size="sm" onClick={() => playRecordStartCue()}>
                 {t('settings.recording.audioCuePreview')}
-              </button>
+              </Btn>
             </div>
           </SettingRow>
         </Card>
@@ -809,8 +815,18 @@ export function RecordingInputSection({
         <Card>
           <SectionTitle>{t('settings.recording.insertGroupTitle')}</SectionTitle>
           <SettingRow
+            label={t('settings.recording.insertAtCurrentCursorLabel')}
+            desc={t('settings.recording.insertAtCurrentCursorDesc')}
+          >
+            <Toggle
+              on={Boolean(prefs.insertAtCurrentCursor)}
+              onToggle={onInsertAtCurrentCursorChange}
+            />
+          </SettingRow>
+          <SettingRow
             label={t('settings.recording.restoreClipboardLabel')}
             desc={t('settings.recording.restoreClipboardDesc')}
+            comingSoon={clipboardInsertComingSoon}
           >
             <Toggle on={prefs.restoreClipboardAfterPaste} onToggle={onRestoreClipboardChange} />
           </SettingRow>
@@ -818,11 +834,11 @@ export function RecordingInputSection({
             <SettingRow
               label={t('settings.recording.pasteShortcutLabel')}
               desc={t('settings.recording.pasteShortcutDesc')}
+              comingSoon={clipboardInsertComingSoon}
             >
               <SelectLite
                 value={prefs.pasteShortcut}
                 onChange={(next) => onPasteShortcutChange(next as PasteShortcut)}
-                // Plain-text insertion owns Shift+Insert, so this control stays read-only.
                 disabled={plainTextInsertionOn}
                 options={
                   plainTextInsertionOn
@@ -849,6 +865,7 @@ export function RecordingInputSection({
             <SettingRow
               label={t('settings.recording.plainTextInsertionLabel')}
               desc={t('settings.recording.plainTextInsertionDesc')}
+              comingSoon={platformCaps?.supportsClipboardPasteInsertion === false}
             >
               <Toggle
                 on={plainTextInsertionOn}
@@ -966,7 +983,10 @@ export function RecordingInputSection({
         <Card>
           <SectionTitle>{t('settings.recording.startupGroupTitle')}</SectionTitle>
           <AutostartRow />
-          <SettingRow label={t('settings.recording.startMinimizedLabel')}>
+          <SettingRow
+            label={t('settings.recording.startMinimizedLabel')}
+            desc={platformCaps?.linuxHost ? t('settings.recording.startMinimizedDescLinux') : undefined}
+          >
             <Toggle on={prefs.startMinimized} onToggle={onStartMinimizedChange} />
           </SettingRow>
           <SettingRow label={t('settings.recording.autoUpdateCheckLabel')}>
@@ -978,17 +998,14 @@ export function RecordingInputSection({
   );
 }
 
-// Autostart state is owned by the operating system; it is intentionally not mirrored in prefs.
 function AutostartRow() {
   const { t } = useTranslation();
   const [enabled, setEnabled] = useState(false);
   const [loaded, setLoaded] = useState(false);
-  // Error shown to the user when switching the plist / registry fails. null = no failure /
-  // the last operation succeeded.
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isTauriHost()) {
+    if (!isNativeDesktopHost()) {
       setLoaded(true);
       return;
     }
@@ -1002,7 +1019,7 @@ function AutostartRow() {
       })
       .catch((err: unknown) => {
         console.error('[autostart] isEnabled failed', err);
-        if (!cancelled) setLoaded(true);
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
       });
     return () => {
       cancelled = true;

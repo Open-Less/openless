@@ -1,7 +1,4 @@
 #![cfg(test)]
-//! Service-level fault tests use a loopback fake OAuth/sync service and an
-//! in-memory system vault. No user's data, account, or operating-system keychain.
-// Seam scanner looks for #[cfg(test)] (inner attr alone is not enough).
 #[cfg(test)]
 mod __runtime_seam_test_marker {}
 
@@ -139,6 +136,7 @@ struct Data {
     generation: AtomicU64,
     changes: tokio::sync::watch::Sender<SyncChange>,
     fail_restore: AtomicBool,
+    materialized_next_export: AtomicBool,
     capture_gate: Mutex<Option<Arc<crate::cloud_sync_e2ee_store::gate::SyncWriteGate>>>,
     export_attempts: AtomicU64,
     custom_origin: Mutex<Option<String>>,
@@ -190,6 +188,7 @@ impl Data {
             generation: AtomicU64::new(1),
             changes,
             fail_restore: AtomicBool::new(false),
+            materialized_next_export: AtomicBool::new(false),
             capture_gate: Mutex::new(None),
             export_attempts: AtomicU64::new(0),
             custom_origin: Mutex::new(None),
@@ -237,6 +236,7 @@ impl SyncServiceData for Data {
             Ok(ExportedDocuments {
                 generation: Revision::new(self.generation.load(Ordering::Acquire)),
                 documents,
+                materialized_preferences: self.materialized_next_export.swap(false, Ordering::AcqRel),
             })
         })
     }
@@ -261,6 +261,7 @@ impl SyncServiceData for Data {
             Ok(ExportedDocuments {
                 generation: Revision::new(generation),
                 documents: desired,
+                materialized_preferences: false,
             })
         })
     }
@@ -478,10 +479,6 @@ impl Server {
                         }
                         ("POST", "/v1/auth/token") => {
                             remote.token_auth_requests += 1;
-                            // Must report the same owner as every other endpoint here: the
-                            // server's vault-metadata-vs-session owner cross-check
-                            // (`validate_against_metadata`) would otherwise reject it as
-                            // `AccountMismatch`, regardless of which auth path was used.
                             json!({"protocolVersion":1,"accessToken":"b".repeat(43),"tokenType":"Bearer","expiresIn":900,"account":{"githubId":owner,"login":"fixture-token-user"}})
                         }
                         ("GET", "/v1/me/vault") => match &remote.snapshot {
@@ -562,21 +559,50 @@ impl Server {
 
 struct Fixture {
     service: EncryptedSyncService,
+    events: crate::events::BackendEventPublisher,
     marketplace: Arc<crate::marketplace::MarketplaceService>,
     data: Arc<Data>,
     vault: Arc<Vault>,
     root: std::path::PathBuf,
 }
+
+#[tokio::test]
+async fn materialized_preference_receipt_invalidates_ui_once() {
+    let server = Server::start().await;
+    let fixture = Fixture::new(&server).await;
+    fixture.prepare().await;
+    fixture
+        .data
+        .materialized_next_export
+        .store(true, Ordering::Release);
+    fixture.create(false).await.unwrap();
+    fixture.service.sync_now().await.unwrap();
+    let events = fixture.events.replay_after(0);
+    assert_eq!(
+        events
+            .events
+            .iter()
+            .filter(|event| matches!(
+                event.kind,
+                crate::events::BackendEventKind::CloudSyncRestoreCompleted(_)
+            ))
+            .count(),
+        1
+    );
+    fixture.service.shutdown().await;
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        let _ = crate::fs_ops::remove_dir_all(&self.root);
     }
 }
 impl Fixture {
     async fn new(server: &Server) -> Self {
         let root =
             std::env::temp_dir().join(format!("openless-e2ee-service-{}", uuid::Uuid::new_v4()));
-        let repos = crate::BackendRepositories::open(&root).unwrap();
+        let repos =
+            crate::BackendRepositories::open(&root, &crate::PlatformProfile::portable()).unwrap();
         let vault = Arc::new(Vault::default());
         vault
             .write(
@@ -617,10 +643,11 @@ impl Fixture {
             local,
             data.clone(),
             vault.clone(),
-            events,
+            events.clone(),
         );
         Self {
             service,
+            events,
             marketplace,
             data,
             vault,
@@ -720,8 +747,6 @@ async fn disabled_start_and_changes_make_no_network_requests_or_key_entries() {
 async fn cached_connection_rebuilds_after_captured_proxy_policy_changes() {
     let server = Server::start().await;
     let fixture = Fixture::new(&server).await;
-    // Inject only this connection's captured setting. No global proxy setting
-    // or environment variable changes, and every endpoint is loopback/direct.
     fixture
         .service
         .connect_with_proxy_setting_for_test(false)
@@ -998,6 +1023,100 @@ async fn auto_sync_local_retry_cannot_reconcile_a_later_manual_unknown_upload() 
     );
     assert_eq!(server.state.lock().unwrap().puts.len(), 2);
     fixture.service.shutdown().await;
+}
+
+#[tokio::test]
+async fn local_encrypted_sync_keeps_server_opaque_and_merges_upgrade_fields_on_client() {
+    let server = Server::start().await;
+    let first = Fixture::new(&server).await;
+    first.prepare().await;
+    first.create(false).await.unwrap();
+
+    let second = Fixture::new(&server).await;
+    second
+        .service
+        .prepare_enable(CONSENT_VERSION.into())
+        .await
+        .unwrap();
+    let before = second.data.documents.lock().unwrap().clone();
+    assert!(second
+        .service
+        .unlock("WrongPassword!9876".into(), false)
+        .await
+        .is_err());
+    assert_eq!(*second.data.documents.lock().unwrap(), before);
+    assert_eq!(server.state.lock().unwrap().revision, 1);
+    second.service.unlock(PASSWORD.into(), false).await.unwrap();
+    let preview = second.service.preview_restore("1".into()).await.unwrap();
+    second
+        .service
+        .apply_restore(preview.preview_id, RestoreMode::Replace, vec![])
+        .await
+        .unwrap();
+
+    first.data.documents.lock().unwrap().documents.extend([
+        LogicalDocument {
+            id: "translationShiftTapCount".into(),
+            kind: DocumentKind::Preferences,
+            schema_version: 1,
+            value: json!(3),
+        },
+        LogicalDocument {
+            id: "futureClientOnlySetting".into(),
+            kind: DocumentKind::Preferences,
+            schema_version: 1,
+            value: json!({"layout": "private-upgrade-layout", "version": 2}),
+        },
+    ]);
+    first.data.generation.fetch_add(1, Ordering::AcqRel);
+    first.service.sync_now().await.unwrap();
+
+    second.data.edit("private-local-edit-on-second-client");
+    second.service.sync_now().await.unwrap();
+    first.service.sync_now().await.unwrap();
+    for client in [&first, &second] {
+        let documents = client.data.documents.lock().unwrap();
+        for (id, expected) in [
+            ("translationShiftTapCount", json!(3)),
+            (
+                "futureClientOnlySetting",
+                json!({"layout": "private-upgrade-layout", "version": 2}),
+            ),
+            ("futureLayout", json!("private-local-edit-on-second-client")),
+        ] {
+            assert_eq!(
+                documents
+                    .documents
+                    .iter()
+                    .find(|doc| doc.id == id)
+                    .unwrap()
+                    .value,
+                expected
+            );
+        }
+    }
+    let remote = server.state.lock().unwrap();
+    assert_eq!(remote.revision, 3);
+    assert_eq!(remote.puts.len(), 3);
+    for request in &remote.puts {
+        let envelope: Value = serde_json::from_slice(request).unwrap();
+        assert_eq!(envelope["protocolVersion"], 1);
+        assert!(envelope["ciphertext"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()));
+        assert!(envelope.get("documents").is_none());
+        let text = std::str::from_utf8(request).unwrap();
+        for private in [
+            PASSWORD,
+            "sk-private-fixture-key",
+            "translationShiftTapCount",
+            "futureClientOnlySetting",
+            "private-upgrade-layout",
+            "private-local-edit-on-second-client",
+        ] {
+            assert!(!text.contains(private));
+        }
+    }
 }
 
 #[tokio::test]
@@ -1326,30 +1445,30 @@ async fn cancelled_local_write_cannot_overwrite_a_later_lock_record() {
     );
     let value: Value = store.read("device", "client").await.unwrap().unwrap();
     assert_eq!(value, json!({"enabled":false,"rememberKey":false}));
-    std::fs::remove_dir_all(root).unwrap();
+    crate::fs_ops::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn device_identity_is_create_only_and_never_replaced_over_existing_ciphertext() {
     let root =
         std::env::temp_dir().join(format!("openless-e2ee-device-id-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    crate::fs_ops::create_dir_all(&root).unwrap();
     let first = super::adapter::load_device_id(&root).unwrap();
     assert_eq!(first, super::adapter::load_device_id(&root).unwrap());
     assert!(!super::local::durable_create(&root.join("device-id"), b"replacement").unwrap());
     assert_eq!(
         first,
-        std::fs::read_to_string(root.join("device-id")).unwrap()
+        crate::fs_ops::read_to_string(root.join("device-id")).unwrap()
     );
-    std::fs::create_dir_all(root.join("protected")).unwrap();
-    std::fs::write(root.join("protected/state.enc"), b"existing ciphertext").unwrap();
-    std::fs::remove_file(root.join("device-id")).unwrap();
+    crate::fs_ops::create_dir_all(root.join("protected")).unwrap();
+    crate::fs_ops::write(root.join("protected/state.enc"), b"existing ciphertext").unwrap();
+    crate::fs_ops::remove_file(root.join("device-id")).unwrap();
     assert_eq!(
         super::adapter::load_device_id(&root).unwrap_err().message,
         "recovery_required"
     );
     assert!(!root.join("device-id").exists());
-    std::fs::remove_dir_all(root).unwrap();
+    crate::fs_ops::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -1555,8 +1674,6 @@ async fn round2_sync_key_deletion_failure_must_not_prevent_account_sign_out() {
 async fn custom_token_sign_in_takes_priority_over_github_and_never_calls_github_auth() {
     let server = Server::start().await;
     let fixture = Fixture::new(&server).await;
-    // Fixture::new already seeded a working GitHub marketplace token; a custom
-    // token must still win without ever touching the GitHub auth endpoint.
     fixture.set_custom_token("fixture-custom-token").await;
     let status = fixture.service.sign_in_with_custom_token().await.unwrap();
     assert_eq!(status.auth_state, AuthState::SignedIn);
@@ -1592,12 +1709,8 @@ async fn custom_token_credential_change_forces_reconnect_not_stale_cache() {
     fixture.set_custom_token("token-a").await;
     fixture.prepare().await;
     assert_eq!(server.state.lock().unwrap().token_auth_requests, 1);
-    // Same token, called again immediately: the cached connection is still
-    // valid and must not re-authenticate.
     fixture.prepare().await;
     assert_eq!(server.state.lock().unwrap().token_auth_requests, 1);
-    // The token value changes underneath the cached connection: this must be
-    // detected and force a fresh exchange, not silently reuse the old session.
     fixture.set_custom_token("token-b").await;
     fixture.prepare().await;
     assert_eq!(server.state.lock().unwrap().token_auth_requests, 2);
@@ -2449,8 +2562,6 @@ async fn confirmed_delete_preserves_an_unresolved_upload_without_resubmitting_it
         assert_eq!(remote.deletes, 0);
         remote.revision += 1;
     }
-    // A newer head makes the earlier CAS incapable of committing. Keep its journal
-    // as evidence while deleting only the newer revision the user has reviewed.
     let removed = reopened.delete_remote(vault, "2".into(), true).await.unwrap();
     assert_eq!(removed.has_cloud_snapshot, Some(false));
     let key = format!("reviewed-uncertain:{}", pending["operationId"].as_str().unwrap());
@@ -2565,4 +2676,43 @@ async fn create_requires_valid_confirmation_and_a_committed_remote_backup_to_ena
     let created = fixture.create(true).await.unwrap();
     assert!(created.enabled);
     assert_eq!(created.remote_revision.as_deref(), Some("1"));
+}
+
+#[tokio::test]
+async fn public_verified_account_facade_does_not_enable_or_authenticate_full_sync() {
+    use crate::domains::MarketplaceApi;
+    let server = Server::start().await;
+    let fixture = Fixture::new(&server).await;
+    let account = fixture.marketplace.verified_sync_account().await.unwrap();
+    assert_eq!(account.github_id(), OWNER);
+    assert_eq!(
+        serde_json::to_value(&account).unwrap(),
+        json!({"githubId": OWNER})
+    );
+    assert!(!fixture.service.status().enabled);
+    {
+        let state = server.state.lock().unwrap();
+        assert_eq!(
+            state.requests, 1,
+            "only the real account /user authority was contacted"
+        );
+        assert_eq!(state.github_auth_requests, 0);
+        assert_eq!(state.token_auth_requests, 0);
+        assert!(state.puts.is_empty());
+    }
+    server.state.lock().unwrap().owner = "999".into();
+    assert_eq!(
+        fixture
+            .marketplace
+            .verified_sync_account()
+            .await
+            .unwrap()
+            .github_id(),
+        "999"
+    );
+    assert_eq!(account.github_id(), OWNER);
+    fixture.marketplace.logout().await.unwrap();
+    let requests = server.state.lock().unwrap().requests;
+    assert!(fixture.marketplace.verified_sync_account().await.is_err());
+    assert_eq!(server.state.lock().unwrap().requests, requests);
 }

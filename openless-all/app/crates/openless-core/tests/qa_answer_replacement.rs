@@ -119,14 +119,10 @@ async fn delayed_preview_revert_cannot_replace_a_new_qa_turn_or_conversation() {
         qa.submit_text("first".into()).await.unwrap();
         qa.submit_text("second".into()).await.unwrap();
 
-        // The real Tauri command now carries the displayed turn straight to
-        // one Core transaction, before either the preview or answer can change.
         let captured = qa.snapshot().await.unwrap();
         let owner = captured.conversation_id;
         let delayed = qa.revert_edit_preview(captured.session_id.unwrap());
 
-        // Pause at the final await. The user can complete another turn either
-        // in this conversation or after closing and reopening the panel.
         if reopen {
             qa.dismiss().await.unwrap();
             qa.set_edit_instruction_mode(true).await.unwrap();
@@ -152,7 +148,6 @@ async fn delayed_preview_revert_cannot_replace_a_new_qa_turn_or_conversation() {
         );
         assert!(matches!(events.try_recv(), Err(EventRecvError::Empty)));
 
-        // The current turn still supports a normal single-step preview revert.
         qa.submit_text("fourth".into()).await.unwrap();
         let current = qa.snapshot().await.unwrap();
         qa.revert_edit_preview(current.session_id.unwrap())
@@ -233,8 +228,6 @@ async fn preview_revert_and_qa_answer_remain_atomic_at_the_selection_event_bound
             .poll(&mut std::task::Context::from_waker(&waker))
             .is_pending());
 
-        // Preempt A after its Selection preview changes, before the QA answer
-        // changes. This was the Host's second await boundary in the old chain.
         let executor = tokio::runtime::Handle::current();
         let revert = std::thread::spawn({
             let qa = qa.clone();
@@ -303,7 +296,6 @@ async fn delayed_preview_confirmation_must_not_apply_old_text_to_a_new_qa_turn()
         .unwrap()
         .text;
 
-    // The real command retains the original turn until the atomic Core begin.
     let pending = qa.begin_edit_preview_apply(captured.session_id.unwrap(), text);
     qa.submit_text("second".into()).await.unwrap();
     let current = qa.snapshot().await.unwrap();
@@ -313,8 +305,6 @@ async fn delayed_preview_confirmation_must_not_apply_old_text_to_a_new_qa_turn()
     assert_eq!(preview.as_ref().unwrap().text, "preview 2");
 
     let result = pending.await;
-    // Replace only the native write with a receipt. All owner/ticket/history
-    // decisions use the production services, as does the Tauri confirm command.
     let applied = if let Ok(ticket) = &result {
         voice
             .finish_preview_apply(
@@ -336,7 +326,7 @@ async fn delayed_preview_confirmation_must_not_apply_old_text_to_a_new_qa_turn()
         voice.preview(current.conversation_id).await.unwrap(),
         preview
     );
-    assert!(backend.list_history().unwrap().is_empty());
+    assert!(backend.list_history().unwrap().iter().all(|entry| entry.insert_status == openless_core::HistoryInsertStatus::NotRequested));
     qa.dismiss().await.unwrap();
     drop(backend);
     std::fs::remove_dir_all(data_dir).unwrap();
@@ -367,8 +357,6 @@ async fn completed_preview_confirmation_must_not_dismiss_a_reopened_qa_panel() {
             .await
             .unwrap();
 
-        // Native paste and Core finalization have succeeded. Pause before the
-        // command's unscoped dismiss; a user then closes A and completes a new B.
         let pending_close = qa.dismiss_session(captured.session_id.unwrap());
         qa.dismiss().await.unwrap();
         if complete_new_turn {
@@ -380,7 +368,6 @@ async fn completed_preview_confirmation_must_not_dismiss_a_reopened_qa_panel() {
         let current = qa.snapshot().await.unwrap();
         assert_ne!(current.conversation_id, captured.conversation_id);
         let actions = host.actions();
-        // The actual command preserves its native receipt when ownership changed.
         assert_eq!(
             pending_close.await.unwrap_err().code,
             BackendErrorCode::Cancelled
@@ -396,7 +383,7 @@ async fn completed_preview_confirmation_must_not_dismiss_a_reopened_qa_panel() {
             "old apply cleanup must not request HideQa for B"
         );
         assert_eq!(
-            backend.list_history().unwrap()[0].insert_status,
+            backend.list_history().unwrap().iter().find(|entry| entry.id == ticket.session_id.to_string()).unwrap().insert_status,
             openless_core::HistoryInsertStatus::PasteSent
         );
         qa.dismiss().await.unwrap();
@@ -433,7 +420,7 @@ async fn qa_preview_confirmation_retries_native_failure_and_closes_only_its_owne
         .await
         .unwrap()
         .is_some());
-    assert!(backend.list_history().unwrap().is_empty());
+    assert!(backend.list_history().unwrap().iter().all(|entry| entry.insert_status == openless_core::HistoryInsertStatus::NotRequested));
 
     let ticket = qa
         .begin_edit_preview_apply(turn, "replacement".into())

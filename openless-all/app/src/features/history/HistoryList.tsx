@@ -1,13 +1,16 @@
 import { TextField } from '../../ui/controls/TextField';
-import { memo, type RefObject } from 'react';
+import { memo, useId, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DictationSession } from '../../api/contracts';
 import { formatHistoryTime } from '../../lib/localeFormat';
 import { useInitialListRows } from '../../lib/useInitialListRows';
 import { Button as Btn } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { Card } from '../../ui/layout/Card';
 import { Pill } from '../../ui/controls/Pill';
 import { formatDuration, historyTitle, TRUNCATED_PILL_STYLE } from './presentation';
+import type { useHistoryOriginalSelection } from './useHistoryOriginalSelection';
 import './history.css';
 
 interface Props {
@@ -22,8 +25,10 @@ interface Props {
   trigger: string;
   loading: boolean;
   loadError: string | null;
+  quickNotesOnly?: boolean;
   refresh: (notify: boolean) => Promise<void>;
   styleLabel: (session: DictationSession) => string;
+  originals: ReturnType<typeof useHistoryOriginalSelection>;
 }
 
 export function HistoryList({
@@ -38,8 +43,10 @@ export function HistoryList({
   trigger,
   loading,
   loadError,
+  quickNotesOnly = false,
   refresh,
   styleLabel,
+  originals,
 }: Props) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage || i18n.language;
@@ -55,37 +62,105 @@ export function HistoryList({
         placeholder={t('history.searchPlaceholder', { shortcut: searchShortcut })}
         aria-label={t('history.searchPlaceholder', { shortcut: searchShortcut })}
       />
+      {(originals.active || originals.availableIds.size > 0) && (
+        <div
+          className="ol-history-original-actions"
+          role="group"
+          aria-label={t('history.selectOriginals')}
+        >
+          <Btn size="sm" disabled={originals.copying} onClick={originals.toggleMode}>
+            {originals.active ? t('common.cancel') : t('history.selectOriginals')}
+          </Btn>
+          {originals.active && (
+            <>
+              <Btn
+                size="sm"
+                disabled={
+                  originals.copying || originals.selectedIds.size === originals.availableIds.size
+                }
+                onClick={originals.selectAll}
+              >
+                {t('history.selectAllOriginals')}
+              </Btn>
+              <Btn
+                icon="copy"
+                size="sm"
+                variant="soft"
+                disabled={originals.copying || !originals.selectedIds.size}
+                onClick={() => void originals.copy()}
+              >
+                {t('history.copyOriginals')}
+              </Btn>
+            </>
+          )}
+        </div>
+      )}
       <div className="ol-thinscroll ol-history-list-scroll">
         <div className="ol-history-list-records">
           {loading && (
-            <div style={{ padding: 16, fontSize: 12, color: 'var(--ol-ink-4)' }}>
-              {t('common.loading')}
-            </div>
-          )}
-          {!loading && loadError && (
             <div
-              style={{
-                padding: 16,
-                fontSize: 12,
-                color: 'var(--ol-ink-4)',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'flex-start',
-                gap: 10,
-              }}
+              role="status"
+              aria-busy="true"
+              aria-label={t('common.loading')}
+              style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '6px 4px' }}
             >
-              <span>{t('history.loadFailed', { err: loadError })}</span>
-              <Btn size="sm" variant="ghost" onClick={() => void refresh(true)}>
-                {t('history.retry')}
-              </Btn>
+              {Array.from({ length: 5 }, (_, index) => (
+                <div
+                  key={index}
+                  className="ol-skeleton"
+                  aria-hidden="true"
+                  style={{ height: 58, borderRadius: 'var(--ol-r-md)' }}
+                />
+              ))}
             </div>
           )}
+          {!loading && loadError && (() => {
+            const friendly = toUserFacingError(loadError, 'history');
+            return (
+              <EmptyState
+                size="page"
+                kind="failed"
+                icon="circle-alert"
+                title={friendly.title}
+                description={friendly.description}
+                details={friendly.details}
+                primaryAction={{
+                  label: t('emptyStates.tryAgain'),
+                  onClick: () => void refresh(true),
+                  retry: true,
+                }}
+              />
+            );
+          })()}
           {!loading && !loadError && filtered.length === 0 && (
-            <div style={{ padding: 16, fontSize: 12, color: 'var(--ol-ink-4)' }}>
-              {debouncedQuery.trim()
-                ? t('history.searchNoMatch', { query: debouncedQuery.trim() })
-                : t('history.empty', { trigger })}
-            </div>
+            debouncedQuery.trim() ? (
+              <EmptyState
+                size="page"
+                kind="no-results"
+                wireframe="no-results"
+                title={t('emptyStates.noResults.historyTitle', { query: debouncedQuery.trim() })}
+                description={t('emptyStates.noResults.historyDesc')}
+                primaryAction={{
+                  label: t('emptyStates.clearSearch'),
+                  onClick: () => {
+                    onQuery('');
+                    searchInputRef.current?.focus();
+                  },
+                }}
+              />
+            ) : (
+              <EmptyState
+                size="page"
+                kind="first-use"
+                wireframe="history-list"
+                title={t(quickNotesOnly ? 'emptyStates.firstUse.quickNotesTitle' : 'emptyStates.firstUse.historyTitle')}
+                description={
+                  quickNotesOnly
+                    ? t('emptyStates.firstUse.quickNotesDesc')
+                    : t('emptyStates.firstUse.historyDesc', { trigger })
+                }
+              />
+            )
           )}
           {rows.map((session) => (
             <HistoryRow
@@ -96,6 +171,13 @@ export function HistoryList({
               styleLabel={styleLabel(session)}
               t={t}
               locale={locale}
+              toggleOriginal={
+                originals.active && originals.availableIds.has(session.id)
+                  ? originals.toggleEntry
+                  : undefined
+              }
+              originalSelected={originals.selectedIds.has(session.id)}
+              copyingOriginals={originals.copying}
             />
           ))}
         </div>
@@ -111,6 +193,9 @@ const HistoryRow = memo(function HistoryRow({
   styleLabel,
   t,
   locale,
+  toggleOriginal,
+  originalSelected,
+  copyingOriginals,
 }: {
   session: DictationSession;
   selected: boolean;
@@ -118,16 +203,22 @@ const HistoryRow = memo(function HistoryRow({
   styleLabel: string;
   t: ReturnType<typeof useTranslation>['t'];
   locale: string;
+  toggleOriginal?: (id: string) => void;
+  originalSelected: boolean;
+  copyingOriginals: boolean;
 }) {
-  return (
+  const recordId = useId();
+  const row = (
     <button
       type="button"
+      id={recordId}
       data-history-record={session.id}
       aria-current={selected ? 'true' : undefined}
       onClick={() => onSelect(session.id)}
       className="ol-history-list-record"
       style={{
         width: '100%',
+        minWidth: 0,
         padding: '10px 12px',
         textAlign: 'left',
         display: 'flex',
@@ -172,6 +263,7 @@ const HistoryRow = memo(function HistoryRow({
         </span>
       </div>
       <div
+        className="ol-text-description"
         style={{
           fontSize: 12,
           color: 'var(--ol-ink-2)',
@@ -182,10 +274,10 @@ const HistoryRow = memo(function HistoryRow({
           overflow: 'hidden',
         }}
       >
-        {historyTitle(session, t)}
+        {historyTitle(session, t, locale)}
       </div>
       {/* Keep the base-mode color and use the style pack's name as the label. */}
-      <div style={{ display: 'flex', minWidth: 0 }} title={styleLabel}>
+      <div style={{ display: 'flex', minWidth: 0 }}>
         <Pill
           size="sm"
           tone={session.mode === 'raw' ? 'outline' : 'default'}
@@ -195,5 +287,20 @@ const HistoryRow = memo(function HistoryRow({
         </Pill>
       </div>
     </button>
+  );
+  if (!toggleOriginal) return row;
+  return (
+    <div className="ol-history-selectable-record">
+      <label className="ol-history-original-check">
+        <input
+          type="checkbox"
+          aria-labelledby={recordId}
+          checked={originalSelected}
+          disabled={copyingOriginals}
+          onChange={() => toggleOriginal(session.id)}
+        />
+      </label>
+      {row}
+    </div>
   );
 });

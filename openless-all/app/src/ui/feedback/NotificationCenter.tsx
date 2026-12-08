@@ -4,30 +4,35 @@ import {
   motion,
   useIsPresent,
   usePresence,
-  type HTMLMotionProps,
 } from 'framer-motion';
-import { forwardRef, useSyncExternalStore } from 'react';
+import { forwardRef, useSyncExternalStore, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { useReducedMotion } from '../../lib/motion';
+import { springToFramerTransition } from '../../lib/motionSpring';
+import { motionCurve, motionDuration } from '../../lib/motionTiming';
+import { effectiveSpeed, useMotionTokens } from '../../lib/motionTokens';
 import { StatusNotice } from './StatusNotice';
 import { DownloadStatusText } from './DownloadStatusText';
 import { ToastIcon, ToastPanel } from './ToastPanel';
 import { toastVariant } from './toast';
 import { ViewportPortal, useAppViewport } from '../layout/AppViewport';
 import type { InteractionController, NotificationItem } from '../overlays/interactionController';
+import { Button } from '../controls/Button';
 
-function NotificationAction({ disabled, onClick, ...props }: HTMLMotionProps<'button'>) {
+const MotionButton = motion.create(Button);
+
+function NotificationAction({ disabled, onClick, ...props }: ComponentProps<typeof MotionButton>) {
   const present = useIsPresent();
   const reduced = useReducedMotion();
   return (
-    <motion.button
+    <MotionButton
       {...props}
       disabled={!present || disabled}
       data-action-disabled={disabled || undefined}
       aria-hidden={!present || undefined}
       exit={{ opacity: 0, x: reduced ? 0 : 4 }}
-      transition={{ duration: reduced ? 0 : 0.12, ease: 'easeOut' }}
+      transition={{ duration: (reduced ? motionDuration.reduced : motionDuration.exitSm) / 1000, ease: motionCurve.in }}
       onClick={present ? onClick : undefined}
     />
   );
@@ -40,6 +45,11 @@ const NotificationCard = forwardRef<
   const { t } = useTranslation();
   const [present, remove] = usePresence();
   const reduced = useReducedMotion();
+  const motionTokens = useMotionTokens();
+  const stackSpring = springToFramerTransition(
+    { stiffness: motionTokens.toast.stiffness, damping: motionTokens.toast.damping, mass: 1 },
+    effectiveSpeed('toast', motionTokens),
+  );
   const { modalStack } = useAppViewport();
   const top = useSyncExternalStore(modalStack.subscribe, modalStack.getTopOverlay);
   const variant = toastVariant(item);
@@ -56,7 +66,9 @@ const NotificationCard = forwardRef<
   const action = item.actionLabel && item.onAction && (
     <NotificationAction
       key="action"
-      type="button"
+      variant="secondary"
+      size="sm"
+      iconOnly={usesIcon}
       data-slot="toast-action"
       className="ol-notification-action"
       data-action-style={item.actionStyle}
@@ -78,7 +90,13 @@ const NotificationCard = forwardRef<
   );
 
   return (
-    <div ref={ref} className="ol-notification-slot" data-exiting={!present || undefined}>
+    <motion.div
+      ref={ref}
+      layout={reduced ? false : 'position'}
+      transition={{ layout: stackSpring }}
+      className="ol-notification-slot"
+      data-exiting={!present || undefined}
+    >
       <StatusNotice
         state={state}
         variant={variant}
@@ -110,9 +128,8 @@ const NotificationCard = forwardRef<
                     <motion.div
                       key={JSON.stringify([item.message, item.description])}
                       initial={{ opacity: 0, filter: reduced ? 'none' : 'blur(4px)' }}
-                      animate={{ opacity: 1, filter: 'none' }}
-                      exit={{ opacity: 0, filter: reduced ? 'none' : 'blur(4px)' }}
-                      transition={{ duration: reduced ? 0 : 0.12 }}
+                      animate={{ opacity: 1, filter: 'none', transition: { duration: (reduced ? motionDuration.reduced : motionDuration.sm) / 1000, ease: motionCurve.strong } }}
+                      exit={{ opacity: 0, filter: reduced ? 'none' : 'blur(4px)', transition: { duration: (reduced ? motionDuration.reduced : motionDuration.exitSm) / 1000, ease: motionCurve.in } }}
                     >
                       <span className="ol-notification-message" data-slot="toast-title">
                         {item.message}
@@ -147,8 +164,10 @@ const NotificationCard = forwardRef<
           </div>
         </ToastPanel>
         {variant !== 'loading' && !item.progress && (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
+            iconOnly
             className="ol-notification-close"
             data-slot="toast-close"
             aria-label={t('common.close')}
@@ -161,10 +180,10 @@ const NotificationCard = forwardRef<
             onClick={dismiss}
           >
             <Icon name="close" size={10} />
-          </button>
+          </Button>
         )}
       </StatusNotice>
-    </div>
+    </motion.div>
   );
 });
 

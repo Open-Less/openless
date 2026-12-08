@@ -1,15 +1,15 @@
 import { lazy, Suspense } from 'react';
-import { useTranslation } from 'react-i18next';
 import { HotkeySettingsProvider } from '../data/preferences';
 import { useReducedMotion } from '../lib/motion';
-import { IS_DEV_BUILD } from '../lib/appVersion';
+import { DESKTOP_GUIDE_TUTORIAL } from '../features/onboarding/tutorialManifest';
+import { deferPostGuidePrompts } from '../lib/desktopOnboarding';
 import { isTauriHost, type OS } from '../runtime/environment';
 import { CoreStartupScreen } from './CoreStartupScreen';
 import { MainWindowFirstFrame } from './MainWindowFirstFrame';
 import { useAndroidPanels } from './useAndroidPanels';
 import { useMainStartup } from './startup';
 import { useMainWindowHotkeys } from './windowHotkeys';
-import { Shell, QaPanel, VoiceEditPanel } from './destinations';
+import { Shell, VoiceEditPanel } from './destinations';
 import './main-window.css';
 
 const AutoUpdateGate = lazy(() =>
@@ -17,13 +17,17 @@ const AutoUpdateGate = lazy(() =>
     default: module.AutoUpdateGate,
   })),
 );
+const TutorialPlayer = lazy(() =>
+  import('../features/onboarding/TutorialPlayer').then((module) => ({
+    default: module.TutorialPlayer,
+  })),
+);
 const Onboarding = lazy(() =>
   import('../features/onboarding/Onboarding').then((module) => ({ default: module.Onboarding })),
 );
 
 export function MainWindow({ os, previewOnboarding }: { os: OS; previewOnboarding: boolean }) {
-  const { t } = useTranslation();
-  const { gate, caps, error, onboardingHandoff, completeOnboarding } = useMainStartup(
+  const { gate, caps, error, onboardingHandoff, tutorialOnly, completeOnboarding } = useMainStartup(
     os,
     previewOnboarding,
     useReducedMotion(),
@@ -43,20 +47,7 @@ export function MainWindow({ os, previewOnboarding }: { os: OS; previewOnboardin
     <HotkeySettingsProvider>
       <Suspense fallback={<CoreStartupScreen />}>
         <MainWindowFirstFrame os={os} />
-        {panel.kind === 'qa' ? (
-          <div key={panel.epoch} className="ol-embedded-panel">
-            <QaPanel
-              onRequestDismiss={() => close(panel)}
-              embedded
-              onRequestClose={() => didClose(panel)}
-            />
-            {panel.error && (
-              <div role="alert" className="ol-mobile-panel-error">
-                {t('qa.compact.closeError')} {panel.error}
-              </div>
-            )}
-          </div>
-        ) : panel.kind === 'voice-edit' ? (
+        {panel.kind === 'voice-edit' ? (
           <div key={panel.epoch} className="ol-embedded-panel">
             <VoiceEditPanel
               embedded
@@ -83,13 +74,23 @@ export function MainWindow({ os, previewOnboarding }: { os: OS; previewOnboardin
                   if (element) element.inert = onboardingHandoff;
                 }}
               >
-                <Onboarding onComplete={completeOnboarding} />
+                {tutorialOnly ? (
+                  <TutorialPlayer
+                    tutorial={DESKTOP_GUIDE_TUTORIAL}
+                    onComplete={async () => {
+                      deferPostGuidePrompts();
+                      await completeOnboarding();
+                    }}
+                  />
+                ) : (
+                  <Onboarding onComplete={completeOnboarding} />
+                )}
               </div>
             )}
           </div>
         )}
       </Suspense>
-      {gate === 'ready' && !IS_DEV_BUILD && caps?.supportsAutoUpdate === true && (
+      {gate === 'ready' && caps?.supportsAutoUpdate === true && (
         <Suspense fallback={null}>
           <AutoUpdateGate />
         </Suspense>

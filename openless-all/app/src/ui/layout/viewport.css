@@ -1,4 +1,3 @@
-/* The content zooms; floating positioners and backdrop coordinates stay in CSS viewport pixels. */
 .ol-app-viewport {
   position: relative;
   isolation: isolate;
@@ -17,9 +16,7 @@
   --ol-interface-scale: 1;
 }
 
-/* The page fades through its solid surface; portal feedback keeps its own layer. */
 .ol-transition-viewport[data-ol-transition='page'] {
-  background: var(--ol-surface);
   isolation: isolate;
 }
 

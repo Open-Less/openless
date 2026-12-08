@@ -1,5 +1,4 @@
-//! Optional Android system preprocessing, attached to the actual recording
-//! session. Inspired by MicYou's AudioRecord lifecycle; no playback capture.
+//! Optional Android `AudioRecord` capture with system audio preprocessing.
 use super::*;
 use crate::android::jni::android::with_android_env;
 use jni::{
@@ -11,7 +10,7 @@ use std::time::Duration;
 static OWNER: AtomicBool = AtomicBool::new(false);
 static STATUS: std::sync::Mutex<Option<serde_json::Value>> = std::sync::Mutex::new(None);
 const RATE: u32 = 48_000;
-const SAMPLES: usize = 960; // 20 ms; bounds JNI work and processing latency.
+const SAMPLES: usize = 960;
 static MONITOR_UNTIL: AtomicU64 = AtomicU64::new(0);
 static MONITOR_NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -154,7 +153,7 @@ impl AndroidCapture {
                     "android/media/AudioRecord",
                     "(IIIII)V",
                     &[
-                        JValue::Int(if requested[0] { 7 } else { 6 }), // communication / recognition
+                        JValue::Int(if requested[0] { 7 } else { 6 }),
                         JValue::Int(RATE as i32),
                         JValue::Int(16),
                         JValue::Int(2),
@@ -194,7 +193,6 @@ impl AndroidCapture {
                         }
                         continue;
                     }
-                    // Own it before enabling so failed setup also releases it.
                     record.effects.push(env.new_global_ref(&effect)?);
                     let code = env
                         .call_method(
@@ -279,7 +277,6 @@ fn read_audio(
     let mut samples = vec![0i16; SAMPLES];
     let result = (|| -> Result<(), jni::errors::Error> {
         while !stop.load(Ordering::Acquire) && state.accepting_audio.load(Ordering::Acquire) {
-            // Nonblocking reads keep stop independent of an OEM's blocking read.
             let count = env
                 .call_method(
                     record.recorder.as_obj(),
@@ -332,8 +329,6 @@ fn read_audio(
 impl Drop for AndroidCapture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        // Some OEMs block stop/release. Keep their owner gate held in that
-        // thread, but never make UI cancellation wait for native teardown.
         if self.done.recv_timeout(Duration::from_millis(250)).is_err() {
             log::warn!("[android-audio] AudioRecord teardown is still pending");
         }

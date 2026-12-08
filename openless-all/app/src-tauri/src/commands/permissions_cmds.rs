@@ -110,10 +110,6 @@ pub async fn check_accessibility_permission(
 pub async fn request_accessibility_permission(
     core: CoreState<'_>,
 ) -> Result<PermissionStatus, String> {
-    // Ad-hoc beta updates can leave an old code-signing identity checked in
-    // System Settings while AXIsProcessTrusted still returns false. Reset only
-    // when the user explicitly retries this authorization step, then issue the
-    // normal system request against the current app identity.
     #[cfg(target_os = "macos")]
     crate::reset_tcc_service_for_restart("Accessibility", "guided authorization retry");
     if let Err(error) = core
@@ -188,7 +184,6 @@ pub fn open_system_settings(pane: String) -> Result<(), String> {
             extern "C" {
                 fn openless_show_accessibility_guide();
             }
-            // The AppKit helper schedules its work on the main thread.
             unsafe { openless_show_accessibility_guide() };
         }
         Ok(())
@@ -236,9 +231,7 @@ pub fn open_system_settings(pane: String) -> Result<(), String> {
     }
 }
 
-/// Triggers macOS's "allow OpenLess to access the microphone" system dialog.
-/// Same semantics as Swift `MicrophonePermission.request()`: trust only the system
-/// permission callback, never fake the grant state from cpal stream success.
+/// Prompts for macOS microphone access using the system authorization callback.
 #[tauri::command]
 pub async fn trigger_microphone_prompt(core: CoreState<'_>) -> Result<(), String> {
     let status = request_microphone_permission(core).await?;

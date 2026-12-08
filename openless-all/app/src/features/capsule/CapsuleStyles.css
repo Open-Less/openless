@@ -1,12 +1,22 @@
-/* Shared by the recording pill and its translation badge in every host. */
 .ol-default-capsule,
-.ol-classic-translation {
+.ol-processing-satellite,
+.ol-classic-translation,
+.ol-capsule-style-badge,
+.ol-capsule-reference-badge {
   --ol-pill-scheme: light;
-  --ol-pill-fill: rgb(255 255 255 / 86%);
+  --ol-pill-fill: rgb(255 255 255 / 92%);
   --ol-pill-border: rgb(79 91 115 / 24%);
-  --ol-pill-highlight: rgb(255 255 255 / 82%);
+  --ol-pill-highlight: rgb(255 255 255 / 88%);
+  --ol-satellite-fill: rgb(230 235 243 / 92%);
+  --ol-satellite-border: rgb(79 91 115 / 22%);
+  --ol-satellite-ink: #475569;
   --ol-pill-ink: #1d4ed8;
+  --ol-pill-shimmer-peak: #2563eb;
+  --ol-pill-shimmer-glow: rgb(59 130 246 / 45%);
   --ol-pill-sweep: rgb(147 197 253 / 28%);
+  --ol-pill-wave-fill: rgb(59 130 246 / 14%);
+  --ol-pill-wave-edge: rgb(255 255 255 / 72%);
+  --ol-pill-wave-bubble: rgb(255 255 255 / 58%);
   --ol-pill-cancel: rgb(102 116 139 / 10%);
   --ol-pill-cancel-hover: rgb(102 116 139 / 18%);
   --ol-pill-cancel-ink: #525d6e;
@@ -16,13 +26,24 @@
   --ol-pill-shadow: rgb(15 23 42 / 18%);
 }
 [data-ol-theme='dark'] .ol-default-capsule,
-[data-ol-theme='dark'] .ol-classic-translation {
+[data-ol-theme='dark'] .ol-processing-satellite,
+[data-ol-theme='dark'] .ol-classic-translation,
+[data-ol-theme='dark'] .ol-capsule-style-badge,
+[data-ol-theme='dark'] .ol-capsule-reference-badge {
   --ol-pill-scheme: dark;
-  --ol-pill-fill: rgb(28 34 45 / 88%);
+  --ol-pill-fill: rgb(32 39 52 / 92%);
   --ol-pill-border: rgb(218 231 255 / 26%);
-  --ol-pill-highlight: rgb(235 244 255 / 13%);
+  --ol-pill-highlight: rgb(235 244 255 / 15%);
+  --ol-satellite-fill: rgb(20 25 34 / 90%);
+  --ol-satellite-border: rgb(218 231 255 / 18%);
+  --ol-satellite-ink: #94a3b8;
   --ol-pill-ink: #a7c7ff;
+  --ol-pill-shimmer-peak: #ffffff;
+  --ol-pill-shimmer-glow: rgb(147 197 253 / 60%);
   --ol-pill-sweep: rgb(90 145 240 / 22%);
+  --ol-pill-wave-fill: rgb(96 165 250 / 18%);
+  --ol-pill-wave-edge: rgb(219 234 254 / 52%);
+  --ol-pill-wave-bubble: rgb(219 234 254 / 42%);
   --ol-pill-cancel: rgb(225 235 255 / 10%);
   --ol-pill-cancel-hover: rgb(225 235 255 / 18%);
   --ol-pill-cancel-ink: #e2eaf7;
@@ -42,12 +63,10 @@
   --ol-typeless-confirm-ink: #18181b;
   position: relative;
   font-family: var(--ol-font-sans);
-  /* 整体缩放使药丸面积为原尺寸的 1/5（线性 1/√5≈0.447），与 206×57 的胶囊窗口配套；
-     尺寸基准见 src-tauri/src/lib.rs 的 capsule_window_bounds_for_style。 */
+  /* Scale pill by 1/√5 (~0.447) to match the 206x57 capsule window. */
   zoom: 0.447;
 }
 
-/* 黑色胶囊配白色波纹。 */
 .ol-typeless-capsule .ol-capsule-waveform > span {
   background: #ffffff;
 }
@@ -63,9 +82,6 @@
   z-index: 2;
 }
 
-/* Windows owns this rail in a separate transparent WebView window. Its HWND is
-   always cursor-through, so the full transcript/gutter can never intercept a
-   click destined for another process. */
 .ol-capsule-transcript-overlay {
   display: flex;
   flex-direction: column;
@@ -79,14 +95,32 @@
   gap: 8px;
 }
 
-.ol-classic-translation {
+.ol-capsule-status-lane {
+  position: absolute;
+  inset-inline: 8px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+.ol-capsule-status-lane[data-with-references='true'] {
+  flex-wrap: wrap;
+}
+.ol-capsule-status-lane:is([data-with-style='true'], [data-with-references='true'])[data-translating='false']
+  > :is(.ol-classic-translation, .ol-siri-translation-badge) {
+  position: absolute;
+}
+.ol-classic-translation,
+.ol-capsule-style-badge,
+.ol-capsule-reference-badge {
   display: inline-flex;
-  flex: 0 0 28px;
+  flex: 0 1 auto;
+  min-width: 0;
   height: 28px;
   box-sizing: border-box;
   align-items: center;
-  gap: 6px;
-  padding: 3px 4px 3px 8px;
+  padding: 3px 8px;
   border-radius: var(--ol-r-sm);
   font-size: 11px;
   color: var(--ol-pill-ink);
@@ -100,29 +134,177 @@
     inset 0 1px 0 var(--ol-pill-highlight);
   white-space: nowrap;
   transform-origin: center bottom;
+  will-change: transform, opacity;
+}
+.ol-classic-translation {
+  transition: padding-right var(--duration-sm) var(--ease-in-out);
+}
+.ol-capsule-reference-status {
+  min-width: 0;
+  max-width: 100%;
+  pointer-events: none;
+}
+.ol-capsule-reference-status:empty {
+  position: absolute;
+}
+.ol-capsule-reference-badge {
+  gap: 5px;
+  max-width: 100%;
+  font-weight: var(--ol-font-weight-medium);
+}
+.ol-capsule-reference-badge[data-warning='true'] {
+  color: var(--ol-pill-error);
+}
+.ol-capsule-reference-badge > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ol-capsule-style-badge {
+  flex: 0 0 auto;
+  gap: 5px;
+  height: auto;
+  min-height: 28px;
+  max-width: 100%;
+  font-size: 0.6875rem;
+  font-weight: var(--ol-font-weight-medium);
+}
+.ol-capsule-status-lane[data-translating='true'] .ol-capsule-style-badge {
+  max-width: max(42%, calc(100% - 250px));
+}
+.ol-capsule-style-badge > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ol-capsule-style-badge[data-error='true'] {
+  color: var(--ol-pill-error);
+}
+.ol-siri-translation-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: var(--ol-font-weight-semibold);
+  color: var(--ol-capsule-center-ink);
+  background: var(--ol-capsule-badge-bg);
+  border: 1px solid var(--ol-capsule-pill-border);
+  border-radius: 999px;
+  padding: 4px 10px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  transform-origin: center bottom;
+  transition: opacity var(--duration-exit-sm) var(--ease-out), transform var(--duration-sm) var(--ease-out);
+}
+.ol-siri-translation-badge[aria-hidden='true'] {
+  opacity: 0;
+  transform: translateY(40px) scale(0.88);
+}
+.ol-siri-translation-badge > span {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgb(150 185 255 / 95%);
+  box-shadow: 0 0 8px rgb(90 140 255 / 90%);
+}
+.ol-classic-translation[data-picker-open='true'] {
+  padding-right: 4px;
+}
+.ol-classic-translation-label {
+  flex: 0 0 auto;
+}
+.ol-capsule-status-lane[data-with-style='true'] .ol-classic-translation-label {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ol-translation-language-collapse {
+  display: inline-grid;
+  grid-template-columns: 0fr;
+  align-items: center;
+  margin-left: 0;
+  opacity: 0;
+  flex: 0 0 auto;
+  transition:
+    grid-template-columns var(--duration-sm) var(--ease-in-out),
+    margin-left var(--duration-sm) var(--ease-in-out),
+    opacity var(--duration-exit-sm) var(--ease-in);
+}
+.ol-translation-language-collapse[data-open='true'] {
+  transition-timing-function: var(--ease-in-out), var(--ease-in-out), var(--ease-out);
+  grid-template-columns: 1fr;
+  margin-left: 6px;
+  opacity: 1;
+}
+.ol-capsule-status-lane[data-with-style='true'] .ol-translation-language-collapse {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ol-translation-language-collapse {
+    transition: none;
+  }
+}
+.ol-translation-language-collapse-inner {
+  min-width: 0;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
 }
 .ol-translation-language {
   pointer-events: auto;
+  flex: 0 0 auto;
+  width: max-content;
   max-width: 174px;
 }
-.ol-select-popup.ol-capsule-language-popup {
+.ol-select-popup.ol-capsule-picker-popup {
   background: var(--ol-select-popover-bg);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   transition: none;
 }
-.ol-capsule-language-popup[data-ending-style] {
+.ol-capsule-picker-popup[data-ending-style] {
   pointer-events: none;
+}
+.ol-select-popup.ol-capsule-style-popup {
+  width: 19rem;
+  font-size: 0.8125rem;
+}
+.ol-select-item.ol-capsule-style-option {
+  width: 100%;
+  min-height: 2rem;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: start;
+  grid-template-columns: minmax(0, 1fr) 12px;
+}
+.ol-select-item.ol-capsule-style-option > :first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ol-capsule-style-option .ol-select-check {
+  grid-column: 2;
+}
+.ol-capsule-style-error {
+  padding: 6px 10px;
+  color: var(--ol-err);
+  overflow-wrap: anywhere;
 }
 .ol-translation-language .ol-select-trigger {
   height: 22px;
-  min-width: 92px;
+  min-width: 0;
   max-width: 174px;
-  width: auto;
-  padding: 0 7px;
+  width: max-content;
+  gap: 4px;
+  padding: 0 6px 0 8px;
   border-radius: var(--ol-radius);
   background: var(--ol-control-solid);
   font-size: 11px;
+}
+.ol-translation-language .ol-select-value {
+  flex: 0 1 auto;
 }
 .ol-translation-language[data-busy='true'] {
   opacity: 0.6;
@@ -179,6 +361,10 @@
   width: 460px;
 }
 
+.ol-classic-capsule-stack {
+  gap: 24px;
+}
+
 .ol-siri-capsule-stack .ol-capsule-transcript-rail {
   height: 40px;
 }
@@ -223,7 +409,7 @@
   box-shadow:
     0 5px 14px rgb(0 0 0 / 16%),
     inset 0 1px 0 rgb(255 255 255 / 5%);
-  transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: width var(--duration-sm) var(--ease-in-out);
 }
 
 .ol-typeless-capsule[data-recording='true'],
@@ -246,7 +432,7 @@
   box-sizing: border-box;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 120ms ease;
+  transition: opacity var(--duration-exit-sm) var(--ease-out);
 }
 
 .ol-typeless-recording {
@@ -279,19 +465,21 @@
   background: var(--ol-typeless-button-bg);
   color: var(--ol-typeless-ink);
   cursor: pointer;
-  transition: background 120ms ease;
+  transition: background var(--duration-hover) var(--ease-out);
 }
 
 .ol-typeless-confirm {
   background: var(--ol-typeless-confirm-bg);
   color: var(--ol-typeless-confirm-ink);
 }
-.ol-typeless-action:hover {
-  background: var(--ol-typeless-button-hover);
-}
-.ol-typeless-confirm:hover {
-  background: var(--ol-typeless-confirm-bg);
-  opacity: 0.85;
+@media (hover: hover) {
+  .ol-typeless-action:hover {
+    background: var(--ol-typeless-button-hover);
+  }
+  .ol-typeless-confirm:hover {
+    background: var(--ol-typeless-confirm-bg);
+    opacity: 0.85;
+  }
 }
 .ol-typeless-action:focus-visible,
 .ol-typeless-stop:focus-visible {
@@ -315,7 +503,7 @@
   border-radius: 999px;
   background: #3478f6;
   transform-origin: center;
-  transition: transform 100ms linear;
+  transition: transform 100ms var(--ease-in-out);
 }
 
 .ol-capsule-waveform[data-warming='true'] {
@@ -338,7 +526,7 @@
   color: var(--ol-err);
 }
 .ol-typeless-capsule[data-processing='true'] .ol-typeless-status > span {
-  animation: ol-typeless-thinking 1.8s ease-in-out infinite;
+  animation: ol-typeless-thinking 1.8s var(--ease-in-out) infinite;
 }
 .ol-typeless-stop {
   display: inline-flex;
@@ -412,7 +600,6 @@
   width: 60px;
   transform: scale(0.7);
 }
-/* Siri 预览 = 缩小的真实光效舞台（460×180 → ×0.5 = 230×90，正好放进 256×96 预览框）。 */
 .ol-siri-capsule-preview {
   display: flex;
   align-items: center;
@@ -592,10 +779,12 @@
   opacity: 0;
   transform: translateY(6px);
   transition:
-    opacity 180ms ease,
-    transform 220ms ease;
+    opacity var(--duration-exit-sm) var(--ease-in),
+    transform var(--duration-exit-sm) var(--ease-in);
 }
 .ol-qa-capsule-badge[data-visible='true'] {
+  transition-duration: var(--duration-sm);
+  transition-timing-function: var(--ease-out);
   opacity: 1;
   transform: translateY(0);
 }

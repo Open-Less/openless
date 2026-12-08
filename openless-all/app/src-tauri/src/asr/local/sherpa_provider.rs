@@ -1,15 +1,5 @@
 #![allow(dead_code, unused_imports, unused_variables)]
-//! sherpa-onnx local ASR provider (Windows offline batch + online streaming).
-//!
-//! Shaped to match `foundry_provider.rs`:
-//! - consumes PCM continuously as a `Recorder::AudioConsumer`
-//! - after recording stops, `transcribe(timeout)` returns a `RawTranscript`
-//! - `cancel()` ends any in-flight transcription early and clears cached PCM
-//!
-//! The offline model hands the whole 16kHz mono s16le PCM to
-//! `SherpaOnnxRuntime::transcribe_pcm` once recording stops. The online model consumes PCM
-//! in real time on a dedicated worker, surfaces partial tokens via callback, and returns
-//! the final `RawTranscript` after recording stops.
+//! sherpa-onnx local ASR provider (offline batch + online streaming).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -117,8 +107,6 @@ impl SherpaOnnxAsr {
         self.language_hint.as_deref()
     }
 
-    /// Duration of currently buffered audio (ms). Offline reads the PCM buffer; Online
-    /// reads the PCM bytes the worker has received. Does not consume the buffer.
     pub fn buffer_duration_ms(&self) -> u64 {
         match &self.mode {
             SherpaProviderMode::Offline { buffer } => pcm_duration_ms(&buffer.lock()),
@@ -171,8 +159,6 @@ impl SherpaOnnxAsr {
             anyhow::bail!("sherpa-onnx transcription cancelled");
         }
 
-        // Match Foundry behavior: clear the buffer once inference begins, so the next round
-        // doesn't consume it twice.
         buffer.lock().clear();
 
         let text = result?;
@@ -230,7 +216,6 @@ impl SherpaOnnxAsr {
 
     pub fn cancel(&self) {
         self.cancel_generation.fetch_add(1, Ordering::SeqCst);
-        self.runtime.request_cancel_prepare();
         match &self.mode {
             SherpaProviderMode::Offline { buffer } => buffer.lock().clear(),
             SherpaProviderMode::Online { worker } => {
@@ -290,7 +275,6 @@ impl OnlineWorker {
         let join_handle = std::thread::Builder::new()
             .name(format!("openless-sherpa-online-{alias}"))
             .spawn(move || {
-                // [DEBUG-VOICE-1003] P2 / H1,H2,H4: worker control-message lifecycle.
                 crate::recorder::voice_diagnostic("P2", &["H1", "H2", "H4"], "worker", "started", serde_json::json!({}));
                 let emit = |emission: &SherpaTokenEmission| {
                     if emission.text.is_empty() || worker_cancelled.load(Ordering::SeqCst) {
@@ -509,7 +493,7 @@ mod tests {
         provider.cancel();
         let after = provider.cancel_generation.load(Ordering::SeqCst);
         assert!(after > before);
-        assert!(runtime.cancel_prepare_requested_for_tests());
+        assert!(!runtime.cancel_prepare_requested_for_tests());
         match &provider.mode {
             SherpaProviderMode::Offline { buffer } => assert!(buffer.lock().is_empty()),
             SherpaProviderMode::Online { .. } => panic!("expected offline provider"),

@@ -13,7 +13,7 @@ use std::sync::Arc;
 mod capsule_hit_test;
 #[cfg(target_os = "windows")]
 use capsule_hit_test::{
-    install_capsule_card_hit_test_proc, install_capsule_hit_test_proc, set_capsule_no_activate,
+    install_capsule_card_hit_test_proc, install_capsule_hit_test_rects, set_capsule_no_activate,
     CapsuleHitTestRect,
 };
 
@@ -26,7 +26,6 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::types::{CapsuleDisplayMode, CapsulePayload, CapsuleState, CapsuleStyle};
 
-/// The Tauri event-loop thread, recorded by [`TauriCoordinatorHost::bind`].
 #[cfg(target_os = "windows")]
 static MAIN_THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
 
@@ -47,15 +46,13 @@ struct CapsuleTranscriptRailPosition {
     gap: f64,
 }
 
-/// Keep the standalone rail attached to the actual capsule body content. The
-/// capsule HWND contains transparent headroom for each style, so subtracting
-/// rail height from the HWND top puts Classic and Typeless rails too high.
+/// Computes the transcript rail origin above the capsule body content.
 fn capsule_transcript_rail_position(
     style: CapsuleStyle,
     translation_active: bool,
     transcript_visible: bool,
 ) -> Option<CapsuleTranscriptRailPosition> {
-    if !transcript_visible && (!translation_active || style == CapsuleStyle::Siri) {
+    if !transcript_visible && (!translation_active || matches!(style, CapsuleStyle::Siri | CapsuleStyle::Classic)) {
         return None;
     }
     match style {
@@ -75,17 +72,10 @@ fn capsule_transcript_rail_position(
             const BODY_BOTTOM_INSET: f64 = 16.0;
             const BODY_HEIGHT: f64 = 32.0;
             const RAIL_HEIGHT: f64 = 52.0;
-            const RAIL_GAP: f64 = 8.0;
-            const BADGE_HEIGHT: f64 = 28.0;
-            const BADGE_GAP: f64 = 8.0;
+            const RAIL_GAP: f64 = 24.0;
             let body_top = HOST_HEIGHT - BODY_BOTTOM_INSET - BODY_HEIGHT;
             let gap = RAIL_GAP;
-            let height = if transcript_visible { RAIL_HEIGHT } else { 0.0 }
-                + if translation_active {
-                    BADGE_HEIGHT + if transcript_visible { BADGE_GAP } else { 0.0 }
-                } else {
-                    0.0
-                };
+            let height = RAIL_HEIGHT;
             let top_offset = body_top - RAIL_GAP - height;
             Some(CapsuleTranscriptRailPosition {
                 width: 460.0,
@@ -113,9 +103,6 @@ fn capsule_transcript_rail_position(
     }
 }
 
-/// Places and shows (or hides) a transcript rail for the capsule whose outer origin is
-/// `capsule_origin`. Used for the primary rail and for every monitor's rail mirror, so the
-/// rail always sits on the same capsule it belongs to.
 #[cfg(target_os = "windows")]
 fn position_rail_for_capsule<R: tauri::Runtime>(
     app: &AppHandle<R>,
@@ -138,67 +125,259 @@ fn position_rail_for_capsule<R: tauri::Runtime>(
         capsule_origin.x,
         capsule_origin.y + (position.top_offset * scale).round() as i32,
     ))?;
-    // Positioning happens on every streaming frame, but presentation must happen only on a
-    // hidden-to-visible transition. Re-showing the dedicated rail for each transcript character
-    // restarts its WebView entrance animation even when the main capsule stays visible.
     if should_present_capsule_window(rail_visible_before) {
         show_capsule_window_for_recording(app, rail, false);
     }
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
-fn capsule_control_hit_rect(
-    style: CapsuleStyle,
-    transcript_visible: bool,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CapsuleClipSpec {
     translation_active: bool,
+    status_translation: bool,
+    references_visible: bool,
+    style_badge_visible: bool,
+    qa_visible: bool,
+    satellite_visible: bool,
+    error_wide: bool,
+}
+
+impl CapsuleClipSpec {
+    fn from_payload(payload: Option<&CapsulePayload>, processing_satellite: bool) -> Self {
+        let Some(payload) = payload else {
+            return Self::default();
+        };
+        let in_progress = !payload.selection_polish
+            && matches!(
+                payload.state,
+                CapsuleState::Recording | CapsuleState::Transcribing | CapsuleState::Polishing
+            );
+        Self {
+            translation_active: payload.translation,
+            status_translation: in_progress && payload.translation,
+            references_visible: in_progress
+                && (payload.reference_count > 0 || payload.reference_notice.is_some()),
+            style_badge_visible: in_progress
+                && payload.skip_auto_style
+                && !payload.qa
+                && !payload.operating,
+            qa_visible: in_progress && payload.qa,
+            satellite_visible: in_progress && processing_satellite,
+            error_wide: !payload.selection_polish && payload.state == CapsuleState::Error,
+        }
+    }
+
+    #[cfg(any(target_os = "windows", test))]
+    fn has_status_badge(self) -> bool {
+        self.status_translation
+            || self.references_visible
+            || self.style_badge_visible
+            || self.qa_visible
+    }
+
+    fn signature(self) -> u8 {
+        u8::from(self.translation_active)
+            | (u8::from(self.status_translation) << 1)
+            | (u8::from(self.references_visible) << 2)
+            | (u8::from(self.style_badge_visible) << 3)
+            | (u8::from(self.qa_visible) << 4)
+            | (u8::from(self.satellite_visible) << 5)
+            | (u8::from(self.error_wide) << 6)
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CapsuleRegionBand {
+    left: i32,
+    right: i32,
+    top: i32,
+    bottom: i32,
+    ellipse: i32,
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn centered_region_band(
     window_width: i32,
     window_height: i32,
-) -> Option<CapsuleHitTestRect> {
-    if style == CapsuleStyle::Siri || window_width <= 0 || window_height <= 0 {
+    scale: f64,
+    logical_width: f64,
+    logical_top: f64,
+    logical_bottom: f64,
+    logical_ellipse: f64,
+) -> Option<CapsuleRegionBand> {
+    let width_px = (logical_width * scale).round() as i32;
+    let left = (((window_width as f64 - width_px as f64) / 2.0).round() as i32).max(0);
+    let right = (left + width_px).min(window_width);
+    let top = ((logical_top * scale).round() as i32).max(0);
+    let bottom = ((logical_bottom * scale).round() as i32).min(window_height);
+    if right <= left || bottom <= top {
         return None;
     }
-    let (
-        logical_host_width,
-        logical_host_height,
-        logical_body_width,
-        logical_body_height,
-        logical_bottom_inset,
-    ) = match style {
-        // Classic transcript is hosted by the separate click-through rail HWND on
-        // Windows. The capsule HWND therefore owns only its 172px host, regardless
-        // of whether the rail is visible.
-        CapsuleStyle::Classic => (460.0, 172.0, 116.0, 32.0, 16.0),
-        // Typeless content is scaled by zoom: 64px CSS × 0.447. The native window may be
-        // 57px or 65px high when the dedicated translation row is present.
-        CapsuleStyle::Typeless => (
-            206.0,
-            if translation_active { 65.0 } else { 57.0 },
-            232.0 * 0.447,
-            64.0 * 0.447,
-            0.0,
-        ),
-        CapsuleStyle::Siri => unreachable!(),
-    };
-    let _ = transcript_visible;
-    let scale =
-        (window_width as f64 / logical_host_width).min(window_height as f64 / logical_host_height);
-    // Windows clips the native input region as well as CSS. Include the language
-    // picker only while translation is active; the transcript remains click-through.
-    let picker_visible = style == CapsuleStyle::Classic && translation_active;
-    let interactive_width = if picker_visible { 260.0 } else { logical_body_width };
-    let interactive_height = logical_body_height + if picker_visible { 36.0 } else { 0.0 };
-    let body_width = (interactive_width * scale).round() as i32;
-    let body_height = (interactive_height * scale).round() as i32;
-    let bottom_inset = (logical_bottom_inset * scale).round() as i32;
-    let control_left = ((window_width as f64 - body_width as f64) / 2.0).round() as i32;
-    let control_bottom = window_height - bottom_inset;
-    Some(CapsuleHitTestRect {
-        left: control_left.max(0),
-        right: (control_left + body_width).min(window_width),
-        top: (control_bottom - body_height).max(0),
-        bottom: control_bottom.max(0),
+    Some(CapsuleRegionBand {
+        left,
+        right,
+        top,
+        bottom,
+        ellipse: (logical_ellipse * scale).round().max(1.0) as i32,
     })
+}
+
+/// Computes rounded hit-test sub-regions for the Windows capsule HWND (sync with `capsuleLayout.ts`).
+#[cfg(any(target_os = "windows", test))]
+fn capsule_control_regions(
+    style: CapsuleStyle,
+    transcript_visible: bool,
+    spec: CapsuleClipSpec,
+    window_width: i32,
+    window_height: i32,
+) -> Vec<CapsuleRegionBand> {
+    if style == CapsuleStyle::Siri || window_width <= 0 || window_height <= 0 {
+        return Vec::new();
+    }
+    if style == CapsuleStyle::Typeless {
+        let logical_host_width = 206.0;
+        let logical_host_height = if spec.translation_active { 65.0 } else { 57.0 };
+        let logical_body_width = 232.0 * 0.447;
+        let logical_body_height = 64.0 * 0.447;
+        let scale = (window_width as f64 / logical_host_width)
+            .min(window_height as f64 / logical_host_height);
+        let top = logical_host_height - logical_body_height;
+        return centered_region_band(
+            window_width,
+            window_height,
+            scale,
+            logical_body_width,
+            top,
+            logical_host_height,
+            logical_body_height / 2.0,
+        )
+        .into_iter()
+        .collect();
+    }
+
+    let scale = (window_width as f64 / 460.0).min(window_height as f64 / 172.0);
+    let mut bands = Vec::with_capacity(3);
+    let pill_width = if spec.error_wide { 444.0 } else { 116.0 };
+    if let Some(pill) =
+        centered_region_band(window_width, window_height, scale, pill_width, 124.0, 156.0, 16.0)
+    {
+        bands.push(pill);
+    }
+    if spec.satellite_visible {
+        if let Some(satellite) =
+            centered_region_band(window_width, window_height, scale, 96.0, 104.0, 128.0, 12.0)
+        {
+            bands.push(satellite);
+        }
+    }
+    if spec.has_status_badge() {
+        let multi_badge = u8::from(spec.status_translation)
+            + u8::from(spec.references_visible)
+            + u8::from(spec.style_badge_visible)
+            + u8::from(spec.qa_visible)
+            > 1;
+        let can_wrap = spec.references_visible && multi_badge;
+        let lane_width = if spec.status_translation
+            && !spec.references_visible
+            && !spec.style_badge_visible
+            && !spec.qa_visible
+        {
+            260.0
+        } else {
+            444.0
+        };
+        let (lane_top, lane_bottom) = if transcript_visible {
+            (if can_wrap { 0.0 } else { 8.0 }, 44.0)
+        } else {
+            (if can_wrap { 34.0 } else { 68.0 }, 104.0)
+        };
+        if let Some(lane) = centered_region_band(
+            window_width,
+            window_height,
+            scale,
+            lane_width,
+            lane_top,
+            lane_bottom,
+            16.0,
+        ) {
+            bands.push(lane);
+        }
+    }
+    bands
+}
+
+#[cfg(target_os = "windows")]
+fn set_capsule_input_regions(
+    hwnd: windows::Win32::Foundation::HWND,
+    bands: &[CapsuleRegionBand],
+) -> tauri::Result<()> {
+    use windows::Win32::Foundation::BOOL;
+    use windows::Win32::Graphics::Gdi::{
+        CombineRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ, RGN_OR,
+    };
+
+    if hwnd.0.is_null() {
+        return Err(tauri::Error::Anyhow(anyhow::anyhow!(
+            "cannot set input region for a null HWND"
+        )));
+    }
+    let Some((first, rest)) = bands.split_first() else {
+        return Ok(());
+    };
+    let combined = unsafe {
+        CreateRoundRectRgn(
+            first.left,
+            first.top,
+            first.right,
+            first.bottom,
+            first.ellipse,
+            first.ellipse,
+        )
+    };
+    if combined.0.is_null() {
+        return Err(tauri::Error::Anyhow(anyhow::anyhow!(
+            "CreateRoundRectRgn returned a null region"
+        )));
+    }
+    for band in rest {
+        let part = unsafe {
+            CreateRoundRectRgn(
+                band.left,
+                band.top,
+                band.right,
+                band.bottom,
+                band.ellipse,
+                band.ellipse,
+            )
+        };
+        if part.0.is_null() {
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(combined.0));
+            }
+            return Err(tauri::Error::Anyhow(anyhow::anyhow!(
+                "CreateRoundRectRgn returned a null region"
+            )));
+        }
+        let status = unsafe { CombineRgn(combined, combined, part, RGN_OR) };
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(part.0));
+        }
+        if status.0 == 0 {
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(combined.0));
+            }
+            return Err(tauri::Error::Anyhow(anyhow::anyhow!("CombineRgn failed")));
+        }
+    }
+    let result = unsafe { SetWindowRgn(hwnd, combined, BOOL(1)) };
+    if result == 0 {
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(combined.0));
+        }
+        return Err(tauri::Error::Anyhow(anyhow::anyhow!("SetWindowRgn failed")));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -209,38 +388,6 @@ fn capsule_card_hit_rect(window_width: i32, window_height: i32) -> CapsuleHitTes
         top: 0,
         bottom: window_height.max(0),
     }
-}
-
-#[cfg(target_os = "windows")]
-fn set_capsule_input_region(
-    hwnd: windows::Win32::Foundation::HWND,
-    rect: CapsuleHitTestRect,
-) -> tauri::Result<()> {
-    use windows::Win32::Foundation::BOOL;
-    use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ};
-
-    if hwnd.0.is_null() {
-        return Err(tauri::Error::Anyhow(anyhow::anyhow!(
-            "cannot set input region for a null HWND"
-        )));
-    }
-
-    let radius = ((rect.bottom - rect.top) / 2).max(1);
-    let region =
-        unsafe { CreateRoundRectRgn(rect.left, rect.top, rect.right, rect.bottom, radius, radius) };
-    if region.0.is_null() {
-        return Err(tauri::Error::Anyhow(anyhow::anyhow!(
-            "CreateRoundRectRgn returned a null region"
-        )));
-    }
-    let result = unsafe { SetWindowRgn(hwnd, region, BOOL(1)) };
-    if result == 0 {
-        unsafe {
-            let _ = DeleteObject(HGDIOBJ(region.0));
-        }
-        return Err(tauri::Error::Anyhow(anyhow::anyhow!("SetWindowRgn failed")));
-    }
-    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -261,7 +408,7 @@ fn configure_capsule_hit_test<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     style: CapsuleStyle,
     transcript_visible: bool,
-    translation_active: bool,
+    clip_spec: CapsuleClipSpec,
 ) -> tauri::Result<()> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::Foundation::RECT;
@@ -283,17 +430,27 @@ fn configure_capsule_hit_test<R: tauri::Runtime>(
     unsafe {
         GetClientRect(hwnd, &mut client).map_err(|error| tauri::Error::Anyhow(error.into()))?;
     }
-    let Some(rect) = capsule_control_hit_rect(
+    let bands = capsule_control_regions(
         style,
         transcript_visible,
-        translation_active,
+        clip_spec,
         client.right - client.left,
         client.bottom - client.top,
-    ) else {
+    );
+    if bands.is_empty() {
         return Ok(());
-    };
-    set_capsule_input_region(hwnd, rect)?;
-    if let Err(error) = install_capsule_hit_test_proc(hwnd, rect) {
+    }
+    set_capsule_input_regions(hwnd, &bands)?;
+    let rects = bands
+        .into_iter()
+        .map(|band| CapsuleHitTestRect {
+            left: band.left,
+            right: band.right,
+            top: band.top,
+            bottom: band.bottom,
+        })
+        .collect();
+    if let Err(error) = install_capsule_hit_test_rects(hwnd, rects) {
         clear_capsule_input_region(hwnd);
         return Err(tauri::Error::Anyhow(error.into()));
     }
@@ -410,7 +567,7 @@ pub(crate) fn show_capsule_window_for_recording<R: tauri::Runtime>(
 }
 
 #[cfg(target_os = "windows")]
-fn set_capsule_window_topmost_no_activate<R: tauri::Runtime>(
+pub(crate) fn set_capsule_window_topmost_no_activate<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     show: bool,
 ) -> bool {
@@ -551,11 +708,7 @@ fn show_capsule_window_no_activate<R: tauri::Runtime>(
     false
 }
 
-/// Hide a capsule mirror through both Tauri and Win32 on Windows.
-///
-/// Mirrors are shown with a native `SetWindowPos(..., SWP_SHOWWINDOW)` path.
-/// Use the matching native hide path so a successful Tauri hide cannot leave
-/// the topmost mirror HWND visible after the target set becomes empty.
+/// Hides a Windows capsule mirror via Tauri and Win32 `ShowWindow`/`SetWindowPos`.
 #[cfg(target_os = "windows")]
 fn hide_capsule_mirror<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
@@ -664,18 +817,10 @@ fn capsule_window_action(
 enum CapsuleCursorUpdate {
     Keep,
     SetPassthrough(bool),
-    /// Close is still on screen (or just hidden). Do not enable passthrough yet.
     SuspendHitsUntilInteractive,
 }
 
-/// Cursor policy for one capsule frame.
-///
-/// Terminal frames stay visible for the exit animation. Enabling passthrough
-/// calls `set_ignore_cursor_events`, and on Windows tao reapplies `WS_CAPTION`
-/// plus `WS_EX_WINDOWEDGE` with `SWP_FRAMECHANGED`. That paints the classic
-/// non-client frame for one frame, and clearing the window region makes the
-/// full rectangle visible. Keep the undecorated styles and region; suspend
-/// hit testing instead until the next interactive frame.
+/// Computes the capsule cursor-passthrough and hit-test policy for one frame.
 fn capsule_cursor_update(
     style: CapsuleStyle,
     state: CapsuleState,
@@ -715,7 +860,7 @@ fn should_present_capsule_window(window_visible_before: bool) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CapsuleLayoutState {
-    translation_active: bool,
+    clip_spec: CapsuleClipSpec,
     transcript_visible: bool,
     style: CapsuleStyle,
     monitor_x: i32,
@@ -727,8 +872,6 @@ struct CapsuleLayoutState {
     work_width: u32,
     work_height: u32,
     scale_bits: u64,
-    /// Hash of every connected monitor (Windows). Plugging a display in or out changes it
-    /// even when the primary monitor is untouched, so cached placements are not reused.
     topology: u64,
 }
 
@@ -748,6 +891,7 @@ struct CapsuleMenuFrame {
     session_id: openless_core::SessionId,
     position: tauri::PhysicalPosition<i32>,
     size: tauri::PhysicalSize<u32>,
+    style_menu_id: Option<String>,
 }
 
 fn capsule_menu_geometry(y: i32, height: u32, work_top: i32, scale: f64) -> (i32, u32) {
@@ -761,7 +905,6 @@ struct CapsuleWindowState {
     qa_voice_active: AtomicBool,
     translation_menu: Mutex<Option<CapsuleMenuFrame>>,
     cursor_passthrough: AtomicBool,
-    /// Close suspended hit testing without changing native window styles.
     close_hits_suspended: AtomicBool,
     hit_test_mode: AtomicU8,
     transcript_visible: AtomicBool,
@@ -777,7 +920,6 @@ struct CapsuleWindowState {
     snapshot: Mutex<CapsuleSnapshotState>,
     layout_watch_active: AtomicBool,
     layout_watch_epoch: AtomicU64,
-    /// Native display topology and presentation cache; preference changes invalidate it.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     mirror_fingerprint: Mutex<Option<u64>>,
 }
@@ -1016,8 +1158,6 @@ impl TauriCapsuleWindow {
                     }
                 }
             }
-            // Keep Done/Cancelled/Error on the recording target for their visible terminal frame;
-            // Idle clears it after the terminal animation has been hidden.
             CapsuleState::Idle => self.state.clear_foreground_target(),
             CapsuleState::Done | CapsuleState::Cancelled | CapsuleState::Error => {}
             CapsuleState::Transcribing | CapsuleState::Polishing => {}
@@ -1115,28 +1255,75 @@ impl TauriCapsuleWindow {
     }
 
     fn restore_translation_menu(&self, owner: Option<(&str, openless_core::SessionId)>) -> Result<bool, String> {
+        self.restore_picker_menu(owner.map(|(label, session)| (label, session, None)))
+    }
+
+    fn has_processing_satellite(&self, payload: Option<&CapsulePayload>) -> bool {
+        let Some(payload) = payload else {
+            return false;
+        };
+        if payload.selection_polish
+            || !matches!(
+                payload.state,
+                CapsuleState::Recording | CapsuleState::Transcribing | CapsuleState::Polishing
+            )
+        {
+            return false;
+        }
+        self.app
+            .try_state::<Arc<crate::coordinator::Coordinator>>()
+            .is_some_and(|coordinator| {
+                coordinator
+                    .backend()
+                    .snapshot()
+                    .processing_dictations
+                    .iter()
+                    .any(|job| job.session_id.map(|id| id.to_string()) != payload.session_id)
+            })
+    }
+
+    fn clip_spec_for_payload(&self, payload: Option<&CapsulePayload>) -> CapsuleClipSpec {
+        CapsuleClipSpec::from_payload(payload, self.has_processing_satellite(payload))
+    }
+
+    fn current_clip_spec(&self) -> CapsuleClipSpec {
+        let payload = self.state.snapshot.lock().payload.clone();
+        self.clip_spec_for_payload(payload.as_ref())
+    }
+
+    fn restore_picker_menu(&self, owner: Option<(&str, openless_core::SessionId, Option<&str>)>) -> Result<bool, String> {
         let frame = {
             let mut slot = self.state.translation_menu.lock();
-            if let Some((label, session_id)) = owner {
-                if !slot.as_ref().is_some_and(|frame| frame.label == label && frame.session_id == session_id) { return Ok(false); }
+            if let Some((label, session_id, style_menu_id)) = owner {
+                if !slot.as_ref().is_some_and(|frame| frame.label == label && frame.session_id == session_id
+                    && frame.style_menu_id.as_deref() == style_menu_id) { return Ok(false); }
             }
             slot.take()
         };
         let Some(frame) = frame else { return Ok(false); };
         #[cfg(not(mobile))]
-        crate::hotkey::set_capsule_menu_open(false);
+        {
+            crate::hotkey::set_capsule_menu_open(false);
+            if let Some(menu_id) = &frame.style_menu_id {
+                crate::capsule_style_menu::close(&frame.label, frame.session_id, menu_id);
+            }
+        }
         self.invalidate_layout();
         if let Some(window) = self.app.get_webview_window(&frame.label) {
             window.set_size(frame.size).map_err(|error| error.to_string())?;
             window.set_position(frame.position).map_err(|error| error.to_string())?;
             #[cfg(target_os = "windows")]
-            configure_capsule_hit_test(&window, self.state.cached_style(),
-                self.state.transcript_visible.load(Ordering::SeqCst), true).map_err(|error| error.to_string())?;
+            configure_capsule_hit_test(
+                &window,
+                self.state.cached_style(),
+                self.state.transcript_visible.load(Ordering::SeqCst),
+                self.current_clip_spec(),
+            )
+            .map_err(|error| error.to_string())?;
         }
         Ok(true)
     }
 
-    /// Reserve room for the shared popup above the pill without moving its bottom anchor.
     pub(crate) fn set_translation_menu_open(&self, label: String, session_id: openless_core::SessionId, open: bool) -> Result<(), String> {
         if !open {
             if self.restore_translation_menu(Some((&label, session_id)))? && self.state.capsule_visible.load(Ordering::SeqCst) {
@@ -1146,19 +1333,29 @@ impl TauriCapsuleWindow {
             }
             return Ok(());
         }
+        self.reserve_picker_geometry(label, session_id, None)
+    }
+
+    fn reserve_picker_geometry(&self, label: String, session_id: openless_core::SessionId, style_menu_id: Option<String>) -> Result<(), String> {
         if self.state.qa_voice_active.load(Ordering::SeqCst) { return Err("qa_owns_voice_surface".into()); }
-        if self.state.translation_menu.lock().as_ref().is_some_and(|frame| frame.label == label && frame.session_id == session_id) { return Ok(()); }
+        if self.state.translation_menu.lock().as_ref().is_some_and(|frame| frame.label == label && frame.session_id == session_id
+            && frame.style_menu_id == style_menu_id) { return Ok(()); }
         self.restore_translation_menu(None)?;
         let window = self.app.get_webview_window(&label).ok_or("capsule_window_unavailable")?;
+        if style_menu_id.is_some() && !window.is_visible().map_err(|e| e.to_string())? {
+            return Err("capsule_window_hidden".into());
+        }
         let position = window.outer_position().map_err(|error| error.to_string())?;
         let size = window.inner_size().map_err(|error| error.to_string())?;
         let scale = window.scale_factor().map_err(|error| error.to_string())?;
         let work_top = window.current_monitor().map_err(|error| error.to_string())?
             .map(|monitor| monitor.work_area().position.y).unwrap_or(position.y - (320.0 * scale) as i32);
         let (top, height) = capsule_menu_geometry(position.y, size.height, work_top, scale);
-        *self.state.translation_menu.lock() = Some(CapsuleMenuFrame {label, session_id, position, size});
         #[cfg(not(mobile))]
-        crate::hotkey::set_capsule_menu_open(true);
+        let translation_menu = style_menu_id.is_none();
+        *self.state.translation_menu.lock() = Some(CapsuleMenuFrame {label, session_id, position, size, style_menu_id});
+        #[cfg(not(mobile))]
+        crate::hotkey::set_capsule_menu_open(translation_menu);
         self.stop_layout_watch();
         self.hide_transcript_overlay();
         let result = (|| -> tauri::Result<()> {
@@ -1178,8 +1375,53 @@ impl TauriCapsuleWindow {
         Ok(())
     }
 
+    #[cfg(not(mobile))]
+    pub(crate) fn set_style_menu_open(
+        &self, label: String, session_id: openless_core::SessionId, open: bool,
+        request_id: Option<String>, menu_id: Option<String>,
+    ) -> Result<Option<crate::capsule_style_menu::Owner>, String> {
+        use crate::capsule_style_menu as menu;
+        if !open {
+            let menu_id = menu_id.ok_or("capsule_style_menu_owner_required")?;
+            self.restore_style_menu_owner(&menu::ClosedEvent { session_id, menu_id, window_label: label })?;
+            return Ok(None);
+        }
+        let owner = menu::reservation(&label, session_id, request_id.as_deref())?;
+        let already_open = menu::owner_current(&owner);
+        self.reserve_picker_geometry(label, session_id, Some(owner.menu_id.clone()))?;
+        if let Err(error) = menu::commit(owner.clone(), request_id.as_deref()) {
+            let _ = self.restore_style_menu_owner(&menu::ClosedEvent { session_id,
+                menu_id: owner.menu_id.clone(), window_label: owner.window_label.clone() });
+            return Err(error);
+        }
+        if already_open { return Ok(Some(owner)); }
+        let owner_for_watch = owner.clone();
+        let host = self.app.state::<Arc<crate::coordinator::Coordinator>>().tauri_host();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+                if !menu::owner_current(&owner_for_watch) { break; }
+                if !host.queue_style_menu_event(menu::Event::Validate(owner_for_watch.clone())) { break; }
+            }
+        });
+        Ok(Some(owner))
+    }
+
+    #[cfg(not(mobile))]
+    fn restore_style_menu_owner(&self, owner: &crate::capsule_style_menu::ClosedEvent) -> Result<(), String> {
+        if self.restore_picker_menu(Some((&owner.window_label, owner.session_id, Some(&owner.menu_id))))?
+            && self.state.capsule_visible.load(Ordering::SeqCst) {
+            self.start_layout_watch();
+            self.refresh_style();
+            self.sync_capsule_mirrors();
+        }
+        Ok(())
+    }
+
     pub(crate) fn set_size(&self, width: f64, height: f64) -> tauri::Result<()> {
-        // Cards temporarily borrow this window; their geometry belongs to the card until released.
+        let _ = self.restore_translation_menu(None);
+        #[cfg(not(mobile))]
+        crate::capsule_style_menu::invalidate();
         self.stop_layout_watch();
         if let Some(window) = self.window() {
             window.set_size(tauri::LogicalSize::new(width, height))?;
@@ -1196,18 +1438,11 @@ impl TauriCapsuleWindow {
             } else if self.state.hit_test_mode.load(Ordering::SeqCst) == HIT_TEST_MODE_CARD {
                 configure_card_hit_test(&window)?;
             } else {
-                let translation_active = self
-                    .state
-                    .snapshot
-                    .lock()
-                    .payload
-                    .as_ref()
-                    .is_some_and(|payload| payload.translation);
                 configure_capsule_hit_test(
                     &window,
                     self.state.cached_style(),
                     self.state.transcript_visible.load(Ordering::SeqCst),
-                    translation_active,
+                    self.current_clip_spec(),
                 )?;
             }
             window.set_ignore_cursor_events(passthrough)?;
@@ -1219,9 +1454,7 @@ impl TauriCapsuleWindow {
         Ok(())
     }
 
-    /// Rebuild the real client hit region after a card resize. The card owns the
-    /// shared HWND, so its whole current client area must be interactive; using
-    /// the previous capsule region would make Copy/Dismiss intermittently miss.
+    /// Rebuilds the Windows client hit region after a card resize.
     pub(crate) fn refresh_card_hit_test(&self) -> tauri::Result<()> {
         if self.state.hit_test_mode.load(Ordering::SeqCst) != HIT_TEST_MODE_CARD {
             return Ok(());
@@ -1275,20 +1508,11 @@ impl TauriCapsuleWindow {
             .hit_test_mode
             .store(HIT_TEST_MODE_CAPSULE, Ordering::SeqCst);
         self.set_cursor_passthrough(true)?;
-        // Restoring a card must also restore the capsule geometry/rail state that
-        // was current before the card took ownership of the window.
         self.invalidate_layout();
         if let Some(window) = self.window() {
-            let translation = self
-                .state
-                .snapshot
-                .lock()
-                .payload
-                .as_ref()
-                .is_some_and(|payload| payload.translation);
             self.maybe_position_capsule_bottom_center(
                 &window,
-                translation,
+                self.current_clip_spec(),
                 self.state.cached_style(),
             );
         }
@@ -1303,7 +1527,6 @@ impl TauriCapsuleWindow {
         }
     }
 
-    /// Apply the user's display-target choice on the native main thread.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(crate) fn sync_capsule_mirrors(&self) {
         let _ = self.run_on_main_thread_observed(crate::issue1266_debug::Kind::MirrorDispatch,
@@ -1330,18 +1553,12 @@ impl TauriCapsuleWindow {
         };
         let monitors = crate::capsule_mirrors::all_monitor_rects(&primary);
         let card_mode = self.state.hit_test_mode.load(Ordering::SeqCst) == HIT_TEST_MODE_CARD;
-        // Card modes borrow the primary HWND; mirrors must not show a stale capsule over them.
         let visible = self.state.capsule_visible.load(Ordering::SeqCst)
             && !card_mode
             && !self.state.fallback_card_visible.load(Ordering::SeqCst);
         let style = self.state.cached_style();
-        let translation_active = self
-            .state
-            .snapshot
-            .lock()
-            .payload
-            .as_ref()
-            .is_some_and(|payload| payload.translation);
+        let clip_spec = self.current_clip_spec();
+        let translation_active = clip_spec.translation_active;
         let transcript_visible = self.state.transcript_visible.load(Ordering::SeqCst);
         let passthrough = self.state.cursor_passthrough.load(Ordering::SeqCst);
 
@@ -1356,6 +1573,7 @@ impl TauriCapsuleWindow {
             style_tag,
             translation_active,
             transcript_visible,
+            clip_spec.signature(),
             primary_rect,
             &monitors,
         );
@@ -1370,8 +1588,6 @@ impl TauriCapsuleWindow {
             Vec::new()
         };
 
-        // Reuse a bounded set of webviews. Recreating WKWebViews on every
-        // recording/mode switch accumulates native resources on macOS.
         let hidden_payload = self
             .state
             .snapshot
@@ -1395,8 +1611,6 @@ impl TauriCapsuleWindow {
                         log::warn!("[capsule] mirror hide failed: {error}");
                         complete = false;
                     }
-                    // Stop hidden shader/exit animations; future live frames are
-                    // routed only to visible mirror windows.
                     if let Some(payload) = &hidden_payload {
                         let _ = app.emit_to(window.label(), "capsule:state", payload);
                     }
@@ -1411,7 +1625,6 @@ impl TauriCapsuleWindow {
         );
         let bottom_gap = crate::capsule_bottom_gap(style);
 
-        // Only a fully applied sync may be cached; failed operations are retried.
         for (index, monitor) in targets.iter().enumerate() {
             let capsule_label = mirror_label(CAPSULE_MIRROR_PREFIX, index);
             let mirror = match ensure_capsule_mirror(&app, &capsule_label) {
@@ -1426,8 +1639,6 @@ impl TauriCapsuleWindow {
                 capsule_placement(bounds.width, bounds.height, bottom_gap, *monitor);
             #[cfg(target_os = "macos")]
             let _ = (phys_w, phys_h);
-            // Geometry failures must not be fingerprint-cached: a skipped retry would leave
-            // the mirror stuck at the wrong size/position after a monitor reconnect.
             #[cfg(target_os = "windows")]
             let size_result = mirror.set_size(tauri::PhysicalSize::new(phys_w, phys_h));
             #[cfg(target_os = "macos")]
@@ -1453,7 +1664,7 @@ impl TauriCapsuleWindow {
             let hit_test = if passthrough {
                 clear_capsule_input_region_for_window(&mirror)
             } else {
-                configure_capsule_hit_test(&mirror, style, transcript_visible, translation_active)
+                configure_capsule_hit_test(&mirror, style, transcript_visible, clip_spec)
             };
             #[cfg(target_os = "windows")]
             if let Err(error) = hit_test {
@@ -1500,6 +1711,8 @@ impl TauriCapsuleWindow {
     }
 
     pub(crate) fn hide(&self) -> tauri::Result<()> {
+        #[cfg(not(mobile))]
+        crate::capsule_style_menu::invalidate();
         let _ = self.restore_translation_menu(None);
         self.state.capsule_visible.store(false, Ordering::SeqCst);
         self.stop_layout_watch();
@@ -1612,7 +1825,6 @@ impl TauriCapsuleWindow {
                 let y = ((i64::from(a.top) + i64::from(a.bottom)) / 2) as i32;
                 crate::capsule_mirrors::monitor_at_point(&monitors, x, y)
             });
-            // A detached monitor cannot keep a stale near-input anchor alive.
             if anchor_monitor.is_none() {
                 anchor = None;
             }
@@ -1727,21 +1939,12 @@ impl TauriCapsuleWindow {
         Ok(())
     }
 
-    /// Restore the capsule window from the cached style and latest payload.
-    /// Card dismissal must not guess Siri geometry or discard the rail state.
     pub(crate) fn restore_capsule_geometry(&self) -> tauri::Result<()> {
         self.invalidate_layout();
         if let Some(window) = self.window() {
-            let translation = self
-                .state
-                .snapshot
-                .lock()
-                .payload
-                .as_ref()
-                .is_some_and(|payload| payload.translation);
             self.maybe_position_capsule_bottom_center(
                 &window,
-                translation,
+                self.current_clip_spec(),
                 self.state.cached_style(),
             );
         }
@@ -1758,23 +1961,15 @@ impl TauriCapsuleWindow {
             .transcript_visible
             .store(visible, Ordering::SeqCst);
         if self.state.hit_test_mode.load(Ordering::SeqCst) == HIT_TEST_MODE_CARD {
-            // Card geometry owns this shared window until dismissal. The card webview may
-            // report transcriptVisible=false, but that must not restore capsule bounds.
             self.hide_transcript_overlay();
             return Ok(());
         }
         self.state.layout.lock().take();
         if let Some(window) = self.window() {
-            let translation = self
-                .state
-                .snapshot
-                .lock()
-                .payload
-                .as_ref()
-                .is_some_and(|payload| payload.translation);
+            let clip_spec = self.current_clip_spec();
             self.maybe_position_capsule_bottom_center(
                 &window,
-                translation,
+                clip_spec,
                 self.state.cached_style(),
             );
             #[cfg(target_os = "windows")]
@@ -1785,7 +1980,7 @@ impl TauriCapsuleWindow {
                     &window,
                     self.state.cached_style(),
                     visible,
-                    translation,
+                    clip_spec,
                 )?;
             }
         }
@@ -1795,16 +1990,15 @@ impl TauriCapsuleWindow {
     fn layout_snapshot(
         &self,
         window: &tauri::WebviewWindow,
-        translation_active: bool,
+        clip_spec: CapsuleClipSpec,
         style: CapsuleStyle,
     ) -> Option<CapsuleLayoutState> {
         #[cfg(target_os = "windows")]
         {
-            // Use the same selected display as placement, including mixed-DPI layouts.
             if let Some(mon) = self.target_monitor_for_layout(window) {
                 let monitors = crate::capsule_mirrors::all_monitor_rects(window);
                 return Some(CapsuleLayoutState {
-                    translation_active,
+                    clip_spec,
                     transcript_visible: self.state.transcript_visible.load(Ordering::SeqCst),
                     style,
                     monitor_x: mon.left,
@@ -1824,7 +2018,7 @@ impl TauriCapsuleWindow {
         {
             if let Some(mon) = crate::capsule_target_monitor(window) {
                 return Some(CapsuleLayoutState {
-                    translation_active,
+                    clip_spec,
                     transcript_visible: self.state.transcript_visible.load(Ordering::SeqCst),
                     style,
                     monitor_x: mon.physical_x,
@@ -1842,7 +2036,7 @@ impl TauriCapsuleWindow {
         }
         let monitor = window.current_monitor().ok().flatten()?;
         Some(CapsuleLayoutState {
-            translation_active,
+            clip_spec,
             transcript_visible: self.state.transcript_visible.load(Ordering::SeqCst),
             style,
             monitor_x: monitor.position().x,
@@ -1861,13 +2055,14 @@ impl TauriCapsuleWindow {
     fn maybe_position_capsule_bottom_center(
         &self,
         window: &tauri::WebviewWindow,
-        translation_active: bool,
+        clip_spec: CapsuleClipSpec,
         style: CapsuleStyle,
     ) {
         if self.state.translation_menu.lock().is_some() { return; }
-        let Some(next) = self.layout_snapshot(window, translation_active, style) else {
+        let Some(next) = self.layout_snapshot(window, clip_spec, style) else {
             return;
         };
+        let translation_active = clip_spec.translation_active;
         let layout_changed = self.state.layout.lock().as_ref() != Some(&next);
         if layout_changed {
             #[cfg(target_os = "windows")]
@@ -1911,7 +2106,7 @@ impl TauriCapsuleWindow {
                 window,
                 style,
                 self.state.transcript_visible.load(Ordering::SeqCst),
-                translation_active,
+                clip_spec,
             ) {
                 log::warn!("[capsule] configure client-band hit testing failed: {error}");
             }
@@ -1956,7 +2151,6 @@ impl TauriCapsuleWindow {
         self.state.layout_watch_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Audio callbacks stop during remote processing, but Dock and monitor changes must still apply.
     fn start_layout_watch(&self) {
         if self.state.layout_watch_active.swap(true, Ordering::SeqCst) {
             return;
@@ -1967,8 +2161,6 @@ impl TauriCapsuleWindow {
             .fetch_add(1, Ordering::SeqCst)
             .wrapping_add(1);
         let state = Arc::clone(&self.state);
-        // The Windows timer must not own a Tauri handle: both cloning it on a Tokio
-        // worker and dropping it when the timer exits can race the event loop's Rc.
         #[cfg(target_os = "windows")]
         let host = self.host.clone();
         #[cfg(not(target_os = "windows"))]
@@ -1997,7 +2189,6 @@ impl TauriCapsuleWindow {
     }
 
     fn refresh_watched_layout(&self, epoch: u64) {
-        // A stopped/restarted watch can still have an old tick queued on the main thread.
         if self.state.layout_watch_epoch.load(Ordering::SeqCst) != epoch {
             return;
         }
@@ -2011,9 +2202,10 @@ impl TauriCapsuleWindow {
         }
         let payload = self.state.snapshot.lock().payload.clone();
         if let Some(payload) = payload {
+            let clip_spec = self.clip_spec_for_payload(Some(&payload));
             self.maybe_position_capsule_bottom_center(
                 &window,
-                payload.translation,
+                clip_spec,
                 self.state.cached_style(),
             );
         }
@@ -2043,9 +2235,6 @@ impl TauriCapsuleWindow {
                     if self.state.close_hits_suspended.swap(true, Ordering::SeqCst) {
                         return;
                     }
-                    // Windows: do not clear the region or call
-                    // set_ignore_cursor_events while the exit frame can be seen.
-                    // Other platforms have no classic non-client frame.
                     #[cfg(target_os = "windows")]
                     self.suspend_close_hit_testing();
                     #[cfg(not(target_os = "windows"))]
@@ -2057,10 +2246,7 @@ impl TauriCapsuleWindow {
         }
     }
 
-    /// Pass clicks through during close without changing window styles.
-    ///
-    /// `SetWindowRgn(NULL)` and tao's decoration refresh both paint the classic
-    /// frame. An empty hit rect keeps the existing undecorated region.
+    /// Suspends hit testing during close without altering window styles.
     #[cfg(target_os = "windows")]
     fn suspend_close_hit_testing(&self) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -2078,15 +2264,7 @@ impl TauriCapsuleWindow {
         if hwnd.0.is_null() {
             return;
         }
-        let _ = install_capsule_hit_test_proc(
-            hwnd,
-            CapsuleHitTestRect {
-                left: 0,
-                right: 0,
-                top: 0,
-                bottom: 0,
-            },
-        );
+        let _ = install_capsule_hit_test_rects(hwnd, Vec::new());
     }
 
     fn refresh_style(&self) {
@@ -2102,7 +2280,8 @@ impl TauriCapsuleWindow {
         let payload = self.state.snapshot.lock().payload.clone();
         if let Some(payload) = payload {
             let style = self.state.cached_style();
-            self.maybe_position_capsule_bottom_center(&window, payload.translation, style);
+            let clip_spec = self.clip_spec_for_payload(Some(&payload));
+            self.maybe_position_capsule_bottom_center(&window, clip_spec, style);
             self.update_cursor_for_payload(&payload, style);
         }
     }
@@ -2114,7 +2293,13 @@ impl TauriCapsuleWindow {
         style: CapsuleStyle,
         reassert_spaces: bool,
     ) {
-        if payload.state != CapsuleState::Recording || !payload.translation {
+        let style_menu = self.state.translation_menu.lock().as_ref()
+            .is_some_and(|frame| frame.style_menu_id.is_some());
+        let style_session_current = self.state.translation_menu.lock().as_ref().is_some_and(|frame|
+            payload.session_id.as_deref() == Some(frame.session_id.to_string().as_str()));
+        if if style_menu {
+            payload.state != CapsuleState::Recording || payload.selection_polish || !style_session_current
+        } else { payload.state != CapsuleState::Recording || !payload.translation } {
             let _ = self.restore_translation_menu(None);
         }
         self.state.cache_style(style);
@@ -2146,13 +2331,10 @@ impl TauriCapsuleWindow {
             }
 
             if action == CapsuleWindowAction::ShowCapsule && !window_visible_before {
-                // The OS can move a hidden window (e.g. when a monitor is unplugged), so a
-                // placement cached while it was visible must not be reused on the next show.
                 self.invalidate_layout();
             }
-            self.maybe_position_capsule_bottom_center(&window, payload.translation, style);
-            // Hide before any cursor or style change. The exit frames below
-            // must not enable passthrough while this HWND is still visible.
+            let clip_spec = self.clip_spec_for_payload(Some(payload));
+            self.maybe_position_capsule_bottom_center(&window, clip_spec, style);
             if action == CapsuleWindowAction::HideCapsule {
                 self.stop_layout_watch();
                 if !show_capsule
@@ -2183,10 +2365,6 @@ impl TauriCapsuleWindow {
                     if should_present_capsule_window(window_visible_before) {
                         show_capsule_window_for_recording(&self.app, &window, reassert_spaces);
                     } else {
-                        // On Windows, leave an already visible WebView untouched. Reasserting
-                        // HWND_TOPMOST for every streaming update can make the compositor replay
-                        // its entrance animation, which users perceive as the capsule reopening
-                        // for each character.
                         #[cfg(not(target_os = "windows"))]
                         {
                             show_capsule_window_for_recording(&self.app, &window, reassert_spaces);
@@ -2231,6 +2409,83 @@ pub(crate) struct TauriCoordinatorHost {
 }
 
 impl TauriCoordinatorHost {
+    #[cfg(not(mobile))]
+    pub(crate) fn style_menu_surface_available(&self, session: openless_core::SessionId) -> bool {
+        !crate::desktop_resources::active()
+            && self.capsule.capsule_visible.load(Ordering::SeqCst)
+            && !self.capsule.qa_voice_active.load(Ordering::SeqCst)
+            && !self.capsule.fallback_card_visible.load(Ordering::SeqCst)
+            && self.capsule.hit_test_mode.load(Ordering::SeqCst) != HIT_TEST_MODE_CARD
+            && self.capsule.snapshot.lock().payload.as_ref().is_some_and(|payload|
+                payload.state == CapsuleState::Recording && !payload.qa && !payload.selection_polish
+                    && payload.session_id.as_deref() == Some(session.to_string().as_str()))
+    }
+
+    #[cfg(not(mobile))]
+    pub(crate) fn queue_style_menu_event(&self, event: crate::capsule_style_menu::Event) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            if MAIN_THREAD.get() == Some(&std::thread::current().id()) {
+                self.deliver_style_menu_event(event);
+                return true;
+            }
+            let host = self.clone();
+            self.app.lock().as_ref().is_some_and(|app|
+                app.run_on_main_thread(move || host.deliver_style_menu_event(event)).is_ok())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let Some(app) = self.app() else { return false; };
+            let host = self.clone();
+            app.run_on_main_thread(move || host.deliver_style_menu_event(event)).is_ok()
+        }
+    }
+
+    #[cfg(not(mobile))]
+    fn deliver_style_menu_event(&self, event: crate::capsule_style_menu::Event) {
+        use crate::capsule_style_menu::{self as menu, Event};
+        let Some(app) = self.app() else { return; };
+        match event {
+            Event::Request(request) => {
+                if menu::pending("capsule").as_ref() == Some(&request) {
+                    let _ = app.emit_to("capsule", "capsule:style-menu-request", request);
+                }
+            }
+            Event::Closed(owner) => {
+                if let Some(capsule) = self.capsule_window() {
+                    if let Err(error) = capsule.restore_style_menu_owner(&owner) {
+                        log::warn!("[capsule] style menu geometry release failed: {error}");
+                    }
+                }
+                let _ = app.emit_to(owner.window_label.as_str(), "capsule:style-menu-closed", &owner);
+            }
+            Event::Key(key) => {
+                if !menu::is_owner(&key) { return; }
+                let frame_matches = self.capsule.translation_menu.lock().as_ref().is_some_and(|frame|
+                    frame.label == key.window_label && frame.session_id == key.session_id
+                        && frame.style_menu_id.as_deref() == Some(key.menu_id.as_str()));
+                if !frame_matches || !app.get_webview_window(&key.window_label)
+                    .is_some_and(|window| window.is_visible().unwrap_or(false)) {
+                    menu::window_lost(&key.window_label);
+                    return;
+                }
+                if app.emit_to(key.window_label.as_str(), "capsule:style-menu-key", &key).is_err() {
+                    menu::window_lost(&key.window_label);
+                }
+            }
+            Event::Validate(owner) => {
+                if !menu::owner_current(&owner) { return; }
+                let frame_matches = self.capsule.translation_menu.lock().as_ref().is_some_and(|frame|
+                    frame.label == owner.window_label && frame.session_id == owner.session_id
+                        && frame.style_menu_id.as_deref() == Some(owner.menu_id.as_str()));
+                if !frame_matches || !app.get_webview_window(&owner.window_label)
+                    .is_some_and(|window| window.is_visible().unwrap_or(false)) {
+                    menu::window_lost(&owner.window_label);
+                }
+            }
+        }
+    }
+
     pub(crate) fn new(
         app: crate::core_adapters::AppHandleSlot,
         qa_context: Arc<crate::qa_adapter::TauriQaHostContext>,
@@ -2246,7 +2501,6 @@ impl TauriCoordinatorHost {
 
     pub(crate) fn bind(&self, app: AppHandle) {
         app.manage(crate::core_adapters::VocabPlacementState::default());
-        // `bind` runs in Tauri's `setup`, on the event-loop thread.
         #[cfg(target_os = "windows")]
         let _ = MAIN_THREAD.set(std::thread::current().id());
         #[cfg(not(mobile))]
@@ -2263,12 +2517,7 @@ impl TauriCoordinatorHost {
         *self.app.lock() = Some(app);
     }
 
-    /// Runs `task` on the event-loop thread.
-    ///
-    /// Tauri handles (`AppHandle`, windows, `TauriCapsuleWindow`) share the event loop through a
-    /// non-atomic `Rc`, so cloning or dropping one off the main thread races the main thread's
-    /// refcount and eventually frees the event loop while it runs (heap corruption 0xc0000374).
-    /// This posts through the bound handle by reference instead of cloning it on the caller.
+    /// Queues `task` onto the Windows event-loop thread without cloning `Rc` Tauri handles off-thread.
     #[cfg(target_os = "windows")]
     pub(crate) fn on_main_thread<F>(&self, task: F)
     where
@@ -2295,8 +2544,6 @@ impl TauriCoordinatorHost {
             dispatch.dispatched(true);
             return;
         }
-        // Borrow, never clone, the bound handle. On a worker this only queues;
-        // the slot lock cannot re-enter on the same thread.
         let queued = if let Some(app) = self.app.lock().as_ref() {
             app.run_on_main_thread(task).is_ok()
         } else {
@@ -2390,6 +2637,8 @@ impl TauriCoordinatorHost {
     }
 
     pub(crate) fn set_qa_voice_active(&self, active: bool) {
+        #[cfg(not(mobile))]
+        if active { crate::capsule_style_menu::invalidate(); }
         self.capsule.qa_voice_active.store(active, Ordering::SeqCst);
     }
 
@@ -2402,8 +2651,6 @@ impl TauriCoordinatorHost {
         if snapshot.pending_payload_revision.is_some()
             || snapshot.payload_revision != snapshot.revision
         {
-            // A rail ready replay must never observe a payload from one
-            // revision together with transcript/session data from another.
             return None;
         }
         let mut payload = snapshot.payload?;
@@ -2417,9 +2664,6 @@ impl TauriCoordinatorHost {
         })
     }
 
-    /// Commit the replay frame before the webview/main-thread work is queued.
-    /// The rail snapshot is an IPC replay source, so it must not wait for a
-    /// window callback to become internally consistent.
     pub(crate) fn capsule_feedback_revision(&self) -> Option<u64> {
         let snapshot = self.capsule.snapshot.lock();
         snapshot.pending_payload_revision.is_none().then_some(snapshot.revision)
@@ -2444,8 +2688,19 @@ impl TauriCoordinatorHost {
         self.capsule.snapshot.lock().expire_terminal_capsule()
     }
 
-    /// Update replay state without waiting for the native window callback.
     pub(crate) fn record_backend_event(&self, event: &BackendEvent) {
+        #[cfg(not(mobile))]
+        crate::capsule_style_menu::refresh();
+        #[cfg(not(mobile))]
+        if self.ask_owns_capsule() {
+            return;
+        }
+        #[cfg(not(mobile))]
+        if let openless_core::BackendEventKind::DictationJobsChanged(jobs) = &event.kind {
+            if let Some(native) = self.native.lock().as_ref() {
+                native.update_processing_jobs(jobs);
+            }
+        }
         self.capsule.snapshot.lock().record_backend_event(event);
         #[cfg(not(mobile))]
         if crate::desktop_resources::active()
@@ -2454,7 +2709,6 @@ impl TauriCoordinatorHost {
                 openless_core::BackendEventKind::TranscriptDelta(_)
             )
         {
-            // Streaming text may arrive after capture stops, with no further level frames.
             let (session_id, text) = {
                 let snapshot = self.capsule.snapshot.lock();
                 (snapshot.session_id.clone(), snapshot.text.clone())
@@ -2463,6 +2717,19 @@ impl TauriCoordinatorHost {
                 native.update_transcript(&session_id, text);
             }
         }
+    }
+
+    #[cfg(not(mobile))]
+    pub(crate) fn claim_ask_capsule(&self, session_id: &str) -> u64 {
+        crate::capsule_style_menu::invalidate();
+        self.capsule.snapshot.lock().claim_ask(session_id)
+    }
+
+    #[cfg(not(mobile))]
+    pub(crate) fn ask_owns_capsule(&self) -> bool {
+        self.app().as_ref()
+            .and_then(|app| app.try_state::<Arc<crate::ask_window::Desktop>>())
+            .is_some_and(|ask| ask.owns_capsule())
     }
 
     pub(crate) fn cache_capsule_display_mode(&self, mode: CapsuleDisplayMode) {
@@ -2559,10 +2826,11 @@ impl TauriCoordinatorHost {
         }
     }
 
-    pub(crate) fn show_voice_edit(&self) {
-        if let Some(app) = self.app() {
-            crate::show_voice_edit_window(&app);
-        }
+    pub(crate) fn show_voice_edit(&self) -> Result<(), String> {
+        let app = self
+            .app()
+            .ok_or_else(|| "Tauri AppHandle is not bound yet".to_string())?;
+        crate::show_voice_edit_window(&app)
     }
 
     pub(crate) fn hide_voice_edit(&self) {
@@ -2820,7 +3088,7 @@ mod tests {
     #[test]
     fn capsule_layout_cache_notices_work_area_and_style_changes() {
         let initial = CapsuleLayoutState {
-            translation_active: false,
+            clip_spec: CapsuleClipSpec::default(),
             transcript_visible: false,
             style: CapsuleStyle::Classic,
             monitor_x: 0,
@@ -2841,8 +3109,6 @@ mod tests {
                 ..initial
             }
         );
-        // Plugging a monitor in/out must invalidate the cached placement even when the
-        // primary monitor itself is unchanged.
         assert_ne!(
             initial,
             CapsuleLayoutState {
@@ -2854,6 +3120,16 @@ mod tests {
             initial,
             CapsuleLayoutState {
                 style: CapsuleStyle::Typeless,
+                ..initial
+            }
+        );
+        assert_ne!(
+            initial,
+            CapsuleLayoutState {
+                clip_spec: CapsuleClipSpec {
+                    references_visible: true,
+                    ..CapsuleClipSpec::default()
+                },
                 ..initial
             }
         );
@@ -2925,8 +3201,6 @@ mod tests {
 
     #[test]
     fn closing_openless_capsule_does_not_enable_passthrough_while_visible() {
-        // Classic is the OpenLess default. It is interactive while recording, so
-        // close used to flip passthrough on and tao repainted the caption frame.
         for state in [
             CapsuleState::Done,
             CapsuleState::Cancelled,
@@ -2943,7 +3217,6 @@ mod tests {
                 CapsuleCursorUpdate::SuspendHitsUntilInteractive
             );
         }
-        // The next interactive frame restores hit testing without a passthrough edge.
         assert_eq!(
             capsule_cursor_update(
                 CapsuleStyle::Classic,
@@ -2954,12 +3227,10 @@ mod tests {
             ),
             CapsuleCursorUpdate::SetPassthrough(false)
         );
-        // Siri is already click-through, so close does not touch window styles.
         assert_eq!(
             capsule_cursor_update(CapsuleStyle::Siri, CapsuleState::Done, false, true, false),
             CapsuleCursorUpdate::Keep
         );
-        // Non-close transitions still update passthrough.
         assert_eq!(
             capsule_cursor_update(
                 CapsuleStyle::Classic,
@@ -3018,15 +3289,15 @@ mod tests {
                 classic.top_offset,
                 classic.gap
             ),
-            (460.0, 52.0, 64.0, 8.0)
+            (460.0, 52.0, 48.0, 24.0)
         );
         assert_eq!(
             capsule_transcript_rail_position(CapsuleStyle::Classic, true, true),
             Some(CapsuleTranscriptRailPosition {
                 width: 460.0,
-                height: 88.0,
-                top_offset: 28.0,
-                gap: 8.0,
+                height: 52.0,
+                top_offset: 48.0,
+                gap: 24.0,
             })
         );
 
@@ -3054,11 +3325,9 @@ mod tests {
         ] {
             assert_eq!(capsule_transcript_rail_position(style, false, false), None);
         }
-        let classic_badge =
-            capsule_transcript_rail_position(CapsuleStyle::Classic, true, false).unwrap();
         assert_eq!(
-            (classic_badge.height, classic_badge.top_offset),
-            (28.0, 88.0)
+            capsule_transcript_rail_position(CapsuleStyle::Classic, true, false),
+            None
         );
         let typeless_badge =
             capsule_transcript_rail_position(CapsuleStyle::Typeless, true, false).unwrap();
@@ -3070,41 +3339,179 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "windows")]
     #[test]
     fn windows_hit_test_uses_x_and_y_and_translation_bounds() {
+        let pill_only = capsule_control_regions(
+            CapsuleStyle::Classic,
+            true,
+            CapsuleClipSpec::default(),
+            460,
+            172,
+        );
         assert_eq!(
-            capsule_control_hit_rect(CapsuleStyle::Classic, true, false, 460, 172),
-            Some(CapsuleHitTestRect {
+            pill_only,
+            vec![CapsuleRegionBand {
                 left: 172,
                 right: 288,
                 top: 124,
                 bottom: 156,
-            })
+                ellipse: 16,
+            }]
+        );
+
+        let refs_no_transcript = capsule_control_regions(
+            CapsuleStyle::Classic,
+            false,
+            CapsuleClipSpec {
+                references_visible: true,
+                ..CapsuleClipSpec::default()
+            },
+            460,
+            172,
         );
         assert_eq!(
-            capsule_control_hit_rect(CapsuleStyle::Classic, false, false, 460, 172),
-            Some(CapsuleHitTestRect {
-                left: 172,
-                right: 288,
-                top: 124,
-                bottom: 156,
-            })
+            refs_no_transcript,
+            vec![
+                CapsuleRegionBand {
+                    left: 172,
+                    right: 288,
+                    top: 124,
+                    bottom: 156,
+                    ellipse: 16,
+                },
+                CapsuleRegionBand {
+                    left: 8,
+                    right: 452,
+                    top: 68,
+                    bottom: 104,
+                    ellipse: 16,
+                },
+            ]
         );
-        let typeless = capsule_control_hit_rect(CapsuleStyle::Typeless, true, true, 206, 65)
-            .expect("translation typeless hit rect");
-        assert_eq!((typeless.left, typeless.right), (51, 155));
-        assert_eq!((typeless.top, typeless.bottom), (36, 65));
-        assert!(typeless.left > 0 && typeless.right < 206);
-        assert!(typeless.top > 0 && typeless.bottom <= 65);
-        let typeless_compact =
-            capsule_control_hit_rect(CapsuleStyle::Typeless, false, false, 206, 57)
-                .expect("compact typeless hit rect");
-        assert_eq!((typeless_compact.top, typeless_compact.bottom), (28, 57));
+
+        let refs_with_transcript = capsule_control_regions(
+            CapsuleStyle::Classic,
+            true,
+            CapsuleClipSpec {
+                references_visible: true,
+                ..CapsuleClipSpec::default()
+            },
+            460,
+            172,
+        );
         assert_eq!(
-            capsule_control_hit_rect(CapsuleStyle::Siri, false, false, 460, 180),
-            None
+            refs_with_transcript,
+            vec![
+                CapsuleRegionBand {
+                    left: 172,
+                    right: 288,
+                    top: 124,
+                    bottom: 156,
+                    ellipse: 16,
+                },
+                CapsuleRegionBand {
+                    left: 8,
+                    right: 452,
+                    top: 8,
+                    bottom: 44,
+                    ellipse: 16,
+                },
+            ]
         );
+
+        let translation_only = capsule_control_regions(
+            CapsuleStyle::Classic,
+            true,
+            CapsuleClipSpec {
+                translation_active: true,
+                status_translation: true,
+                ..CapsuleClipSpec::default()
+            },
+            460,
+            172,
+        );
+        assert_eq!(
+            translation_only,
+            vec![
+                CapsuleRegionBand {
+                    left: 172,
+                    right: 288,
+                    top: 124,
+                    bottom: 156,
+                    ellipse: 16,
+                },
+                CapsuleRegionBand {
+                    left: 100,
+                    right: 360,
+                    top: 8,
+                    bottom: 44,
+                    ellipse: 16,
+                },
+            ]
+        );
+
+        let wrapped_with_satellite = capsule_control_regions(
+            CapsuleStyle::Classic,
+            false,
+            CapsuleClipSpec {
+                translation_active: true,
+                status_translation: true,
+                references_visible: true,
+                satellite_visible: true,
+                ..CapsuleClipSpec::default()
+            },
+            460,
+            172,
+        );
+        assert_eq!(wrapped_with_satellite.len(), 3);
+        assert_eq!(
+            wrapped_with_satellite[1],
+            CapsuleRegionBand {
+                left: 182,
+                right: 278,
+                top: 104,
+                bottom: 128,
+                ellipse: 12,
+            }
+        );
+        assert_eq!(
+            wrapped_with_satellite[2],
+            CapsuleRegionBand {
+                left: 8,
+                right: 452,
+                top: 34,
+                bottom: 104,
+                ellipse: 16,
+            }
+        );
+
+        let typeless = capsule_control_regions(
+            CapsuleStyle::Typeless,
+            true,
+            CapsuleClipSpec {
+                translation_active: true,
+                ..CapsuleClipSpec::default()
+            },
+            206,
+            65,
+        );
+        assert_eq!(typeless.len(), 1);
+        assert_eq!((typeless[0].left, typeless[0].right), (51, 155));
+        assert_eq!((typeless[0].top, typeless[0].bottom), (36, 65));
+
+        assert!(capsule_control_regions(
+            CapsuleStyle::Siri,
+            false,
+            CapsuleClipSpec::default(),
+            460,
+            180,
+        )
+        .is_empty());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_card_hit_rect_spans_client_area() {
         assert_eq!(
             capsule_card_hit_rect(320, 140),
             CapsuleHitTestRect {

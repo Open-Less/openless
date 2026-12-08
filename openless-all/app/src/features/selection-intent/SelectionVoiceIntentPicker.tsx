@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { MessageCircleQuestion, PencilLine, PenLine, Sparkles } from 'lucide-react';
+import { PencilLine, PenLine, Sparkles } from 'lucide-react';
 import { ToolWindowHeader } from '../../components/ui/ToolWindowHeader';
 import {
   cancelSelectionVoiceIntentPrompt,
@@ -9,7 +9,7 @@ import {
   listenSelectionVoiceIntentShown,
 } from '../../api/selection';
 import { useModalActive } from '../../ui/layout/AppViewport';
-import { ASK_ANYTHING_AVAILABLE } from '../../lib/appVersion';
+import { Button } from '../../ui/controls/Button';
 
 export function SelectionVoiceIntentPicker() {
   const { t } = useTranslation();
@@ -84,7 +84,7 @@ export function SelectionVoiceIntentPicker() {
       }
     }
   };
-  const choose = (intent: 'question' | 'edit' | 'compose') => {
+  const choose = (intent: 'edit' | 'compose') => {
     if (promptReady.current) return invoke(() => confirmSelectionVoiceIntentPrompt(intent));
   };
   const cancel = useRef<() => void>();
@@ -131,40 +131,36 @@ export function SelectionVoiceIntentPicker() {
       </section>
       <footer className="ol-intent-footer">
         <div className="ol-intent-options">
-          <button
-            className="ol-tool-button"
-            disabled={!ASK_ANYTHING_AVAILABLE || busy || !ready}
-            onClick={() => choose('question')}
-          >
-            <MessageCircleQuestion size={20} />
-            {t('selectionVoiceIntent.question')}
-          </button>
           {sourceText.trim() ? (
-            <button
+            <Button
+              variant="secondary"
               className="ol-tool-button"
               disabled={busy || !ready}
               onClick={() => choose('edit')}
             >
               <PencilLine size={20} />
               {t('selectionVoiceIntent.edit')}
-            </button>
+            </Button>
           ) : null}
-          <button
-            className="ol-tool-button is-primary"
+          <Button
+            variant="primary"
+            className="ol-tool-button"
             disabled={busy || !ready}
             onClick={() => choose('compose')}
           >
             <PenLine size={20} />
             {t('selectionVoiceIntent.compose')}
-          </button>
+          </Button>
         </div>
-        <button
+        <Button
+          variant="ghost"
+          size="sm"
           className="ol-tool-button ol-intent-cancel"
           disabled={busy}
           onClick={() => cancel.current?.()}
         >
           {t('selectionVoiceIntent.cancel')}
-        </button>
+        </Button>
       </footer>
     </main>
   );

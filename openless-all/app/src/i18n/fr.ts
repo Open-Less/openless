@@ -4,12 +4,25 @@ import type { zhCN } from './zh-CN';
 
 import { uiRefinementEn as uiRefinement } from './uiRefinement';
 import { experimentalAsrEn as experimentalAsr } from './experimentalAsr';
+import { askEntrySettingsEn as askEntrySettings } from './askEntrySettings';
 
 export const fr: typeof zhCN = {
+  shiftTranslation: {
+    title: 'Traduction de l’enregistrement',
+    description: 'Bascule Shift et nombre d’appuis',
+    count: 'Nombre d’appuis sur Shift',
+    scope:
+      'Pendant l’enregistrement, appuyez brièvement sur Shift seul autant de fois pour activer ou désactiver la traduction. S’applique au raccourci Shift par défaut ; désactivé si Shift est la touche d’enregistrement.',
+    times_one: '{{count}} appui',
+    times_other: '{{count}} appuis',
+  },
   desktopGuide,
   siwc,
   experimentalAsr,
+  askEntrySettings,
   uiRefinement,
+  voiceEditLinuxArm: 'Modifier la sélection',
+  voiceEditLinuxHint: 'Dans les 30 secondes, passez à l’application cible, sélectionnez le texte et utilisez le raccourci de reformulation de la sélection.',
   voiceEdit: {
     title: 'Session de modification vocale',
     description:
@@ -122,7 +135,7 @@ export const fr: typeof zhCN = {
     cancelRequested: 'Annulation demandée. Fin de la tâche en cours.',
     done: 'Paramètres de synchronisation mis à jour.',
     restored: 'Données cloud restaurées. Vérifiez les réglages propres à cet appareil.',
-    retryAfter: 'Réessayez dans {{seconds}} secondes.',
+    retryAfter: 'Réessayez dans {{seconds}} secondes.',
     passwordWarning:
       'Conservez votre mot de passe. Il est irrécupérable ; sa perte peut rendre les données cloud illisibles.',
     consentTitle: 'Activer la synchronisation chiffrée de bout en bout',
@@ -170,11 +183,18 @@ export const fr: typeof zhCN = {
     deviceReview:
       'Après restauration, vérifiez {{count}} réglages de l’appareil : raccourcis, chemins des modèles, microphones et autorisations système.',
     restoreMode: 'Mode de restauration',
+    keepLocal: 'Conserver les données locales et chiffrer vers le cloud',
+    keepLocalHint:
+      'Conserve les données de cet appareil, les chiffre pour remplacer le cloud et préserve les raccourcis des autres plateformes.',
+    latestTag: 'Plus récent',
+    platformKeysPreserved:
+      'Les raccourcis et boutons propres à cette plateforme sont conservés automatiquement.',
     merge: 'Fusionner et résoudre les conflits',
     replace: 'Remplacer les données locales synchronisées par le cloud',
     replaceWarning:
       'Les données locales du périmètre seront remplacées. Choisissez la fusion pour conserver vos modifications locales.',
-    mergeOverwriteDirection: 'En cas de conflit, la version locale remplace la donnée cloud lors de la synchronisation. La version cloud remplace la donnée locale.',
+    mergeOverwriteDirection:
+      'En cas de conflit, la version locale remplace la donnée cloud lors de la synchronisation. La version cloud remplace la donnée locale.',
     restoreCheck: 'J’ai vérifié le mode et mes choix pour les conflits.',
     applyRestore: 'Confirmer la restauration',
     conflictProgress: '{{selected}} conflits résolus sur {{total}}',
@@ -314,6 +334,8 @@ export const fr: typeof zhCN = {
     tagline: 'Parlez naturellement, écrivez avec précision',
   },
   common: {
+    // 尚未在 Linux 上实现的功能：整块置灰并标注，避免假开关。
+    comingSoon: 'Bientôt',
     loading: 'Chargement…',
     retry: 'Réessayer',
     settingsLoadFailed: 'Impossible de charger les réglages',
@@ -341,20 +363,31 @@ export const fr: typeof zhCN = {
     durationMinutes: '{{value}}min',
   },
   capsule: {
+    references: 'Pièces jointes',
+    referenceNotice: {
+      tooLarge: 'Élément trop volumineux',
+      captureFailed: 'Élément non capturé',
+    },
+    emptyTranscript: 'Vide · Aucune voix',
+    transcribing: 'Transcription',
     asking: 'Posez une question',
     thinking: 'réflexion',
+    slowConnection: 'Connexion plus lente que d’habitude',
     using: 'action',
     cancelled: 'Annulé',
     error: 'Une erreur s’est produite',
     inserted: '{{count}} insérés',
     translateTo: 'Traduire en',
     translationChangeFailed: 'Impossible de changer de langue. Veuillez réessayer.',
+    styleChoose: 'Choisir le style de sortie',
+    styleChangeFailed: 'Impossible de changer de style. Veuillez réessayer.',
+    styleStatus: 'Style de sortie',
     translating: 'Traduction',
     selectionPolish: {
-      polishing: 'Amélioration du texte…',
+      polishing: 'Amélioration…',
       replaced: 'Remplacé',
       noSelection: 'Aucun texte sélectionné',
-      failed: 'L’amélioration a échoué. Réessayez',
+      failed: 'Échec',
     },
   },
   selectionPolishPreview: {
@@ -400,8 +433,8 @@ export const fr: typeof zhCN = {
     title: 'Questions',
     headerHint: 'Posez une question à tout moment',
     thinking: 'Réflexion…',
-    thoughtLive: 'Réflexion ({{seconds}} s)',
-    thoughtDone: 'Réflexion terminée ({{seconds}} s)',
+    thoughtLive: 'Réflexion ({{seconds}} s)',
+    thoughtDone: 'Réflexion terminée ({{seconds}} s)',
     stop: 'Arrêter',
     error: 'Une erreur s’est produite. Réessayez.',
     errorRetry: 'Réessayer',
@@ -678,6 +711,8 @@ export const fr: typeof zhCN = {
     actions: {
       refresh: 'Réessayer',
       services: 'IA et modèles',
+      // Linux 宿主不提供本地模型，副标题不再提它。
+      servicesNoLocalModels: 'Choisissez les services de parole et de texte ; gérez les canaux et le proxy réseau.',
       general: 'Général',
       shortcuts: 'Raccourcis',
       privacy: 'Autorisations et données',
@@ -754,8 +789,8 @@ export const fr: typeof zhCN = {
       last7Days: '7 derniers jours',
       last30Days: '30 derniers jours',
       dailyAverage: '{{value}} / jour',
-      minutes: '{{value}} min',
-      hoursMinutes: '{{hours}} h {{minutes}} min',
+      minutes: '{{value}} min',
+      hoursMinutes: '{{hours}}\u00a0h {{minutes}}\u00a0min',
     },
     metricName: {
       ariaLabel: 'Indicateur',
@@ -786,6 +821,10 @@ export const fr: typeof zhCN = {
     },
   },
   history: {
+    selectionPolish: 'Reformulation de la sélection',
+    selectionPolishStyle: 'Reformulation de la sélection : {{style}}',
+    selectionVoiceEdit: 'Édition vocale de la sélection',
+    voiceEdit: 'Édition vocale',
     exportError: 'Impossible d’exporter l’enregistrement. Réessayez.',
     kicker: 'HISTORIQUE',
     title: 'Historique',
@@ -814,11 +853,47 @@ export const fr: typeof zhCN = {
     defaultSaveDirectory: 'Choisir à chaque export',
     saveDirectoryFailed: 'Impossible de modifier l’emplacement : {{err}}',
     retranscribe: 'Retranscrire',
+    retranscribeTab: 'Transcription',
     retranscribing: 'Transcription…',
     retranscribeFailed: 'Échec de la nouvelle transcription : {{err}}',
+    retranscribeErrors: {
+      NoSpeech: 'Le service n’a renvoyé aucun texte ; l’enregistrement original est conservé',
+      CaptureFiltered:
+        'L’audio d’entrée a été filtré ou coupé avant d’atteindre le pipeline de reconnaissance ; l’enregistrement original est conservé',
+      Missing: 'L’enregistrement original est introuvable',
+      InvalidAudio: 'L’enregistrement est vide ou endommagé',
+      Permission: 'Lecture impossible ; vérifiez les autorisations du fichier',
+      Active: 'Arrêtez d’abord cet enregistrement',
+      Busy: 'Le service vocal est occupé ; réessayez plus tard',
+      Unsupported: 'Le canal actuel ne permet pas de retranscrire',
+      Configuration: 'Vérifiez les paramètres du canal de reconnaissance',
+      Storage: 'Lecture ou sauvegarde de l’enregistrement ou de l’historique impossible',
+      Provider: 'Échec de la reconnaissance ; vérifiez le canal ou le réseau',
+      InvalidId: 'L’identifiant de l’enregistrement est invalide',
+    },
+    failedStatus: {
+      recordingFailed: 'Enregistrement interrompu',
+      emptyTranscript: 'Aucune parole reconnue',
+      transcribeFailed: 'Échec de la transcription',
+      polishFailed: 'Échec du traitement',
+      insertFailed: 'Échec de l’insertion',
+    },
+    audioRetranscribeHint:
+      'Enregistrement original conservé. Vous pouvez le réécouter ou le retranscrire.',
+    audioPlayableHint: 'Enregistrement original conservé.',
+    audioUnavailableHint: 'Aucun enregistrement exploitable conservé ; retranscription impossible.',
     showRaw: 'Afficher la transcription brute',
     hideRaw: 'Masquer la transcription brute',
     rawLabel: 'Brut',
+    copiedContent: 'Contenu copié',
+    copiedImageLabel: 'Image {{index}}',
+    deleteCopiedImage: 'Supprimer l’image',
+    confirmDeleteCopiedImage: 'Supprimer « {{label}} » ? Seul l’espace réservé restera.',
+    previewCopiedImage: 'Afficher {{label}}',
+    copyOriginal: 'Copier l’original',
+    selectOriginals: 'Sélectionner les originaux',
+    selectAllOriginals: 'Sélectionner tous les originaux',
+    copyOriginals: 'Copier les originaux sélectionnés',
     rawEmpty: '(vide)',
     selectHint: 'Sélectionnez une entrée à gauche pour afficher ses détails.',
     recorded: 'Enregistrement : {{duration}}',
@@ -840,6 +915,7 @@ export const fr: typeof zhCN = {
     backToList: 'Retour à la liste',
     repolish: {
       title: 'Améliorer à nouveau',
+      pendingTab: 'En attente',
       hint: 'Améliore à nouveau la transcription ci-dessus. Les résultats ne sont visibles que pendant cette visite et ne modifient pas l’entrée. Si le pack d’origine a été supprimé ou si l’entrée est antérieure aux packs de styles, le style actuel sera utilisé.',
       retry: 'Réessayer avec le même style',
       retrying: 'Nouvel essai…',
@@ -850,7 +926,7 @@ export const fr: typeof zhCN = {
       packsLoadFailed: 'Impossible de charger les packs de styles : {{err}}',
       failed: 'La nouvelle amélioration a échoué : {{err}}',
       timeout:
-        'Le fournisseur LLM n’a pas répondu sous 30 secondes. Choisissez un fournisseur plus rapide ou réessayez plus tard ; les modèles gratuits ont souvent une file d’attente.',
+        'Le fournisseur LLM n’a pas répondu sous 30 secondes. Choisissez un fournisseur plus rapide ou réessayez plus tard ; les modèles gratuits ont souvent une file d’attente.',
       resultTitle: 'Résultat de {{name}}',
       retryResultTitle: 'Résultat du nouvel essai',
       empty: '(le modèle a renvoyé un résultat vide)',
@@ -981,14 +1057,15 @@ export const fr: typeof zhCN = {
       },
       structured: {
         name: 'Structuré',
-        desc: 'Structure les échanges de programmation, le dépannage et les retours produit avec une terminologie précise.',
-        sample: '1. Premier sujet\na. Point\nb. Point\n2. Deuxième sujet\na. Point\nb. Point',
+        desc: 'Associe structuration complète et aide au code IA : corrige les erreurs et hiérarchise avec titres et numéros.',
+        sample:
+          '1. Objectif et mise à jour des modules\n   (a) Séparer le flux...\n   (b) Préserver les paramètres exacts...',
       },
       formal: {
         name: 'Formel',
-        desc: 'Un ton adapté aux courriels et au travail : plus complet et professionnel.',
+        desc: 'Allie clarté structurelle et registre soutenu avec vouvoiement et formules de politesse soignées.',
         sample:
-          'Détecte les salutations et les formules de clôture des courriels, sans ajouter de politesses inutiles.',
+          'Adopte un vouvoiement courtois et des tournures soignées pour des échanges professionnels mesurés.',
       },
     },
     pack: {
@@ -1186,6 +1263,14 @@ export const fr: typeof zhCN = {
     },
   },
   askAnything: {
+    shortcutBehavior: {
+      title: 'Action du raccourci de question',
+      desc: 'Utilise le raccourci d’enregistrement et la touche supplémentaire. Le raccourci seul dicte toujours à la position du curseur.',
+      record: 'Ouvrir et enregistrer immédiatement',
+      open: 'Ouvrir, puis appuyer à nouveau pour enregistrer',
+      draft: 'Ouvrir et placer le curseur dans le champ',
+      failed: 'Impossible d’enregistrer le comportement du raccourci.',
+    },
     dictation: 'Dicter',
     translation: 'Traduire',
     question: 'Poser une question',
@@ -1200,6 +1285,12 @@ export const fr: typeof zhCN = {
       'Le texte sélectionné sert de contexte. La sélection est facultative. Chaque combinaison commence une nouvelle question.',
   },
   selectionAsk: {
+    desktopContext: {
+      title: 'Partager les noms des applications avec Ask',
+      description:
+        'À l’ouverture d’Ask, relever le nom de l’application active et des applications ouvertes, puis les transmettre au modèle avec la question. Le contenu des fenêtres n’est pas lu.',
+      saveFailed: 'Impossible de mettre à jour l’autorisation de partage du contexte du bureau.',
+    },
     title: 'Poser une question',
     desc: 'Sélectionnez du texte et posez des questions à voix haute, puis poursuivez la conversation.',
     shortcutSettings: 'Réglages des raccourcis',
@@ -1260,6 +1351,11 @@ export const fr: typeof zhCN = {
       phoneTitle: 'Téléphone et saisie à distance',
       phoneDesc: 'Connecter un téléphone ou un autre appareil pour la saisie à distance.',
     },
+    dictationReferences: {
+      enabledLabel: 'Joindre des éléments pendant la dictée',
+      enabledDesc:
+        'Collecte les copies pendant l’enregistrement. Le texte est transmis au modèle de reformulation, qui choisit la position selon le sens et le moment de capture.',
+    },
     advancedPages: {
       polishStrategyTitle: 'Stratégie de reformulation',
       webSearch: 'Configure Q&A web search, free search and search APIs.',
@@ -1267,10 +1363,10 @@ export const fr: typeof zhCN = {
       liveInputTitle: 'Insertion de texte',
       experiments: 'Configurer les fonctions expérimentales et les extensions.',
       voiceEnhancementTitle: 'Amélioration vocale et suppression de lecture',
+      dictationReferencesTitle: 'Pièces jointes de dictée',
       cursorContextTitle: 'Perception',
       startupDiagnosticsTitle: 'Diagnostic de démarrage',
-      cursorContextHint:
-        'Activé par défaut.',
+      cursorContextHint: 'Activé par défaut.',
     },
     advancedGroups: {
       recording: 'Enregistrement',
@@ -1287,6 +1383,13 @@ export const fr: typeof zhCN = {
       title: 'Assistant de sélection',
       hint: 'Sélectionnez du texte, puis utilisez un seul raccourci : amélioration directe sans édition vocale ; sinon, maintenez et parlez, puis choisissez Question ou Modification.',
       polishHotkey: 'Raccourci de l’assistant de sélection',
+      // 选区助手：语音编辑与预览确认在 Linux 上还没做，先标注清楚。
+      voiceEditComingSoonDesc:
+        "La fenêtre d'édition vocale n'est pas encore disponible sous Linux. Une fois prête, vous pourrez maintenir le raccourci, dicter une consigne et le modèle réécrira la sélection.",
+      polishDeliveryComingSoonDesc:
+        'Pour le moment Linux remplace la sélection directement (la prévisualisation demande une interface de confirmation, en cours).',
+      previewConfirmComingSoonHint:
+        "La prévisualisation avec confirmation n'existe pas encore sous Linux : sans interface de confirmation, le résultat est remplacé directement.",
       polishHotkeyDesc:
         'Améliore directement le texte sans édition vocale ; sinon, maintenez pour parler. L’enregistrement suit les réglages généraux.',
       polishDelivery: 'Traitement du résultat',
@@ -1342,6 +1445,12 @@ export const fr: typeof zhCN = {
       exclamationsLess: 'Moins de points d’exclamation',
       terminalPunctuationMore: 'Utiliser la ponctuation finale',
       terminalPunctuationLess: 'Réduire la ponctuation finale',
+      listUsageMore: 'Préférer les listes',
+      listUsageLess: 'Préférer les lignes sans puces',
+      courteousToneMore: 'Préférer les salutations polies',
+      courteousToneLess: 'Préférer les salutations familières',
+      conciseWordingMore: 'Préférer les formulations concises',
+      conciseWordingLess: 'Préférer les formulations plus complètes',
 
       title: 'Habitudes d’expression',
       enabled: 'Apprendre les habitudes',
@@ -1361,14 +1470,14 @@ export const fr: typeof zhCN = {
         'Windows uniquement : près du curseur de texte ou du champ ; sinon, en bas à droite de l’écran de saisie d’origine. La position fixe utilise toujours la zone de travail de cet écran.',
       observationSeconds: 'Durée d’observation',
       observationSecondsHint:
-        'Observer le champ actuel pendant 10 à 60 secondes au maximum après la dictée.',
+        'Observer le champ actuel pendant 10 à 60 secondes au maximum après la dictée.',
       suggestionSeconds: 'Durée des suggestions',
       suggestionSecondsHint:
-        'Les suggestions non confirmées expirent après 5 à 60 secondes sans ajout au dictionnaire.',
+        'Les suggestions non confirmées expirent après 5 à 60 secondes sans ajout au dictionnaire.',
       maxPhraseChars: 'Longueur maximale',
       maxPhraseCharsHint:
         'Limiter le texte original et son remplacement à 2–32 caractères dans les suggestions automatiques. Les ajouts manuels ne sont pas concernés.',
-      seconds: '{{count}} s',
+      seconds: '{{count}} s',
       characters: '{{count}} caractères',
       reset: 'Réinitialiser les paramètres',
       saveError: 'Échec de l’enregistrement. Réessayez.',
@@ -1399,7 +1508,7 @@ export const fr: typeof zhCN = {
       cursorProbeLabel: 'Sonde du contexte du curseur',
       cursorProbeDesc:
         'Cliquez, puis passez à l’application cible et placez le curseur dans un champ avant la fin du décompte. La sonde lit le texte autour du curseur pour vérifier quelles applications sont lisibles et lesquelles sont bloquées par les protections. Une seule lecture, sans envoi à un fournisseur.',
-      cursorProbeBtn: 'Sonder dans 5 s',
+      cursorProbeBtn: 'Sonder dans 5 s',
       cursorProbeCountdown: 'Lecture dans {{n}}s…',
     },
     marketplace: {
@@ -1472,8 +1581,9 @@ export const fr: typeof zhCN = {
       stableTranscriptionDesc:
         'Une fois activé, l’ASR se connecte après l’arrêt et reçoit l’enregistrement complet. Le résultat arrive plus tard, mais la capture n’est pas perturbée par le délai de connexion ni par les variations du réseau pendant l’enregistrement.',
       lowLatencyDictationLabel: 'Capture à faible latence',
+      linuxEarlyCaptureDesc: 'Ouvre le microphone dès que vous appuyez sur le raccourci. Avant le début de l’enregistrement, le son reste en mémoire et est supprimé en cas d’annulation. Le microphone reste éteint au repos.',
       lowLatencyDictationDesc:
-        'Garde un flux microphone prêt et conserve jusqu’à 500 ms en mémoire afin de réduire les mots perdus juste après le raccourci. Aucun audio n’est enregistré ni envoyé avant confirmation ; ce mode consomme davantage et maintient l’indicateur du microphone actif.',
+        'Garde un flux microphone prêt et conserve jusqu’à 500 ms en mémoire afin de réduire les mots perdus juste après le raccourci. Aucun audio n’est enregistré ni envoyé avant confirmation ; ce mode consomme davantage et maintient l’indicateur du microphone actif.',
       dsp: {
         aec: 'System echo cancellation',
         systemNoise: 'System noise suppression',
@@ -1485,7 +1595,7 @@ export const fr: typeof zhCN = {
         spectrum: 'Input / processed spectrum',
         spectrumHint:
           'Compare le spectre de l’enregistrement avant et après traitement.',
-        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
+        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
         spectrumWaiting: 'En attente d’enregistrement',
         presets: 'Equalizer presets',
         choosePreset: 'Choose a preset',
@@ -1499,10 +1609,8 @@ export const fr: typeof zhCN = {
         aecOff: 'Désactivé',
         aecLight: 'Léger (CPU réduit)',
         aecModel: 'Modèle (plus fort)',
-        aecModelHint:
-          'Annulation d’écho renforcée avec une utilisation CPU plus élevée.',
-        aecHint:
-          'Réduit le son des haut-parleurs capté par le microphone.',
+        aecModelHint: 'Annulation d’écho renforcée avec une utilisation CPU plus élevée.',
+        aecHint: 'Réduit le son des haut-parleurs capté par le microphone.',
         buffer: 'Tampon de sortie',
         noise: 'Noise reduction',
         dereverb: 'Comb filter',
@@ -1511,20 +1619,17 @@ export const fr: typeof zhCN = {
         agc: 'Automatic gain',
         vad: 'Speech gate',
         title: 'Speech enhancement settings',
-        description:
-          'Règle la réduction du bruit, l’annulation d’écho, le volume et l’égaliseur.',
+        description: 'Règle la réduction du bruit, l’annulation d’écho, le volume et l’égaliseur.',
         off: 'Off',
         spectral: 'Spectral subtraction',
         strength: 'Noise reduction strength',
         target: 'Target level',
         attack: 'Attack speed',
         decay: 'Release speed',
-        vadHint:
-          'Réduit le volume des passages faibles.',
+        vadHint: 'Réduit le volume des passages faibles.',
         threshold: 'Speech gate threshold',
         tone: 'Tone and room adjustments',
-        combHint:
-          'Ajuste la résonance et le timbre de la voix.',
+        combHint: 'Ajuste la résonance et le timbre de la voix.',
         preamp: 'Equalizer preamp',
         order: 'Processing order',
         up: 'Move up',
@@ -1549,6 +1654,9 @@ export const fr: typeof zhCN = {
       recognitionGroupTitle: 'Surveillance et signaux',
       feedbackGroupTitle: 'Surveillance et signaux',
       insertGroupTitle: 'Insertion et presse-papiers',
+      insertAtCurrentCursorLabel: 'Ignorer la vérification du champ d’origine',
+      insertAtCurrentCursorDesc:
+        'Lorsque activé, insère le texte directement à la position du curseur à la fin de l’enregistrement.',
       restoreClipboardLabel: 'Restaurer le presse-papiers après insertion',
       restoreClipboardDesc:
         'Restaure le contenu initial du presse-papiers après un collage réussi (Windows / Linux uniquement).',
@@ -1668,6 +1776,8 @@ export const fr: typeof zhCN = {
       startMinimizedLabel: 'Démarrer réduit (sans fenêtre principale)',
       startMinimizedDesc:
         'Au lancement, seule la barre des menus ou la zone de notification est affichée, jamais la fenêtre principale.',
+      startMinimizedDescLinux:
+        "Ne concerne que le démarrage automatique : l'application reste en arrière-plan, mais une ouverture manuelle affiche toujours la fenêtre principale.",
       autoUpdateCheckLabel: 'Rechercher automatiquement les mises à jour',
       autoUpdateCheckDesc: 'Recherche les mises à jour au lancement, puis toutes les 60 minutes.',
       marketplaceGroupTitle: 'Catalogue de packs de styles',
@@ -1701,7 +1811,7 @@ export const fr: typeof zhCN = {
       failureKeepsEnabled:
         'Un échec ne désactive pas ce service. Les requêtes utilisent le premier service activé et ne passent pas automatiquement au suivant.',
       reverify: 'Vérifier à nouveau',
-      elapsed: 'Durée : {{ms}} ms',
+      elapsed: 'Durée : {{ms}}\u00a0ms',
       staleResult: 'Le résultat date de plus de 24 heures',
       connectionTitle: 'Connexion au service',
       modelTitle: 'Réglages du modèle',
@@ -1713,6 +1823,8 @@ export const fr: typeof zhCN = {
         'Envoyez manuellement une requête réelle pour vérifier cette configuration. Elle peut consommer des crédits du service. L’enregistrement des réglages ne lance pas de vérification.',
       validationHintOmni:
         'Envoie une requête de connexion textuelle. Elle peut utiliser des crédits du serveur.',
+      validationHintRealtime:
+        'Vérifie la connexion Realtime et la configuration du modèle sans envoyer d’audio, activer le microphone ni générer de réponse. Confirmez ensuite la qualité de dictée avec un court enregistrement.',
       autoSaveHint:
         'Les modifications sont enregistrées automatiquement. Une fois le service configuré, vous pouvez vérifier la connexion.',
       nameHint:
@@ -1770,7 +1882,49 @@ export const fr: typeof zhCN = {
         'Changer de fournisseur charge automatiquement les identifiants correspondants.',
       asrTitle: 'ASR (transcription)',
       asrDesc: 'Convertit la voix enregistrée en texte.',
+      realtimeOptions: {
+        bearer: 'Bearer (clé principale)',
+        apiKey: 'API-Key (clé principale)',
+        headers: 'Headers supplémentaires uniquement',
+        minimal: 'minimal (minimum documenté)',
+        low: 'low',
+        medium: 'medium',
+        high: 'high',
+        xhigh: 'xhigh',
+        authLabel: 'Authentification Realtime',
+        bearerHint:
+          'La clé principale fournit Authorization: Bearer. Les Headers supplémentaires ne remplacent pas cette authentification.',
+        apiKeyHint:
+          'La clé principale fournit le header api-key. Les Headers supplémentaires ne remplacent pas cette authentification.',
+        headersHint:
+          'Seuls les Headers saisis explicitement sont envoyés. La clé principale peut rester vide ; indiquez ci-dessous les en-têtes requis par le service.',
+        effortLabel: 'Niveau de raisonnement',
+        effortHint:
+          'Auto suit les capacités du modèle ; omit utilise le réglage du service. none est expérimental et absent de la liste publique. Un raisonnement faible ne désactive pas la réflexion.',
+        auto: 'Auto (selon les capacités, par défaut)',
+        omit: 'omit (réglage du service)',
+        none: 'none (expérimental)',
+        fallbackLabel: 'Revenir une fois à low si none est refusé',
+        fallbackHint:
+          'Uniquement après un rejet explicite de none par le protocole ou les paramètres. Un délai dépassé, le quota ou toute autre erreur ne change pas le niveau.',
+        configError:
+          'Impossible de lire ou enregistrer les options Realtime. Rechargez ou réinitialisez celles de ce fournisseur.',
+        retry: 'Recharger',
+        reset: 'Réinitialiser',
+        optionalKey: 'Clé API principale (facultative en mode Headers seuls)',
+        modelCandidates: 'Charger les modèles candidats',
+        modelCandidatesHint:
+          'Les candidats viennent du catalogue intégré ou du service, sans garantir tous les modèles accessibles au compte. Vérifiez la configuration choisie.',
+        openaiNotice:
+          'Protocole compatible OpenAI GA Realtime, sortie texte. Le son enregistré à 16 kHz est converti en continu à 24 kHz. Racine API par défaut : https://api.openai.com/v1. Le serveur doit utiliser le même protocole ; un WebSocket quelconque ne suffit pas.',
+        dashscopeNotice:
+          'Composition de texte Qwen 3.5 / 3.8 Realtime, PCM 16 kHz. Adresse publique par défaut : wss://dashscope.aliyuncs.com/api-ws/v1/realtime. Qwen 3.8 nécessite le domaine de votre espace de travail. Audio uniquement ; les fonctions texte utilisent le modèle configuré séparément.',
+        legacyNotice:
+          'Ancien protocole Qwen3 Realtime de composition texte, PCM 16 kHz. Adresse par défaut : wss://dashscope.aliyuncs.com/api-ws/v1/realtime. Aucun paramètre de raisonnement OpenAI. Les fonctions texte utilisent le modèle configuré séparément.',
+      },
       omniTitle: 'Modèle multimodal',
+      openaiRealtimeOmniNotice:
+        'Protocole compatible OpenAI GA Realtime, sortie texte. Le son enregistré à 16 kHz est converti en continu à 24 kHz. Racine API par défaut : https://api.openai.com/v1. Le serveur doit utiliser le même protocole ; un WebSocket quelconque ne suffit pas.',
       omniDesc:
         'Un modèle transforme directement l’audio et les instructions en texte final (flux expérimental).',
       pipelineModeLabel: 'Mode de traitement',
@@ -1836,6 +1990,9 @@ export const fr: typeof zhCN = {
         asrLocalQwen3C: 'Qwen3-ASR local (C / CPU)',
         asrAppleSpeech: 'Apple Speech (macOS)',
         omniOpenai: 'OpenAI (avec audio)',
+        omniOpenaiRealtime: 'Realtime compatible OpenAI GA',
+        omniDashscopeRealtime: 'DashScope Realtime (Qwen 3.5 / 3.8)',
+        omniDashscopeRealtimeLegacy: 'DashScope Realtime (ancien Qwen3)',
         omniGemini: 'Google Gemini',
         omniDashscope: 'Alibaba DashScope Omni',
       },
@@ -1881,12 +2038,12 @@ export const fr: typeof zhCN = {
       xfyunAppIdLabel: 'AppID',
       xfyunApiKeyLabel: 'Clé API',
       xfyunNote:
-        'Obtenez AppID et API Key sur la page du service ASR en temps réel d’iFlytek Open Platform. L’audio est en PCM mono 16 kHz / 16 bits. L’API standard n’accepte pas de paramètre de mots-clés ; configurez-les dans la console iFlytek. La langue par défaut est le chinois mandarin.',
+        'Obtenez AppID et API Key sur la page du service ASR en temps réel d’iFlytek Open Platform. L’audio est en PCM mono 16 kHz / 16 bits. L’API standard n’accepte pas de paramètre de mots-clés ; configurez-les dans la console iFlytek. La langue par défaut est le chinois mandarin.',
       tencentCloudAppIdLabel: 'AppID Tencent Cloud',
       tencentCloudSecretIdLabel: 'SecretID',
       tencentCloudSecretKeyLabel: 'SecretKey',
       tencentCloudNote:
-        'Utilise les identifiants du service de reconnaissance vocale de Tencent Cloud. Le modèle par défaut Hy-ASR-3.0-preview prend en charge le chinois, l’anglais et 20 dialectes ; Preview n’accepte que le PCM mono 16 kHz jusqu’à 60 secondes et ne gère pas encore le contexte ni le renforcement de mots-clés.',
+        'Utilise les identifiants du service de reconnaissance vocale de Tencent Cloud. Le modèle par défaut Hy-ASR-3.0-preview prend en charge le chinois, l’anglais et 20 dialectes ; Preview n’accepte que le PCM mono 16 kHz jusqu’à 60 secondes et ne gère pas encore le contexte ni le renforcement de mots-clés.',
       tencentTokenHubNote:
         'Seuls les modèles de langage disponibles en ligne sont listés. Certains modèles raisonnent toujours ; désactiver le raisonnement conserve le comportement fixe du modèle.',
       localAsrActiveNotice:
@@ -1931,6 +2088,9 @@ export const fr: typeof zhCN = {
       serviceTierLabel: 'Inférence Ark à faible latence (fast)',
       serviceTierHint:
         'Seuls les modèles Ark compatibles peuvent utiliser cette option ; les autres peuvent renvoyer 400.',
+      openaiServiceTierLabel: 'Mode Fast OpenAI',
+      openaiServiceTierHint:
+        'Le mode Fast coûte plus cher. Voir https://developers.openai.com/api/docs/pricing. Les modèles ou régions non pris en charge renvoient une erreur.',
       responsesThinkingHint:
         'Certains modèles permettent seulement de réduire le raisonnement, pas de le désactiver. Les requêtes de raisonnement omettent la température.',
       messagesThinkingHint:
@@ -1971,7 +2131,7 @@ export const fr: typeof zhCN = {
       },
       bailianModelRealtimeHint: 'Modèle en temps réel : transcrit pendant que vous parlez.',
       bailianModelSyncFileHint:
-        'Modèle d’enregistrement synchrone : transcrit une fois l’enregistrement terminé (5 min maximum).',
+        'Modèle d’enregistrement synchrone : transcrit une fois l’enregistrement terminé (5 min maximum).',
       bailianModelAsyncFileHint:
         'Modèle de fichiers asynchrone : envoie l’enregistrement et attend la fin de la transcription.',
       appIdLabel: 'App ID',
@@ -2001,6 +2161,8 @@ export const fr: typeof zhCN = {
       validateSuccess: 'Connexion vérifiée avec succès.',
       validateSuccessOmni:
         'Connectivité texte OK. Cela ne signifie pas que la dictée audio fonctionne — confirmez avec un court enregistrement.',
+      validateSuccessRealtime:
+        'Connexion à la session Realtime et configuration du modèle validées. Confirmez la qualité de dictée avec un court enregistrement.',
       validateFailed: 'Échec de la vérification de connexion.',
       providerHttpStatus:
         'Le fournisseur a renvoyé HTTP {{status}}. Vérifiez les autorisations de la clé API ou l’adresse.',
@@ -2036,6 +2198,9 @@ export const fr: typeof zhCN = {
       cancel: 'Annuler l’enregistrement actuel',
       confirm: 'Confirmer l’insertion de la capsule',
       switchStyle: 'Passer au style précédent',
+      skipAutoStyle: 'Ignorer le style automatique',
+      skipAutoStylePicker: 'Choisir le style après appui',
+      skipAutoStyleComboRequired: 'Utilisez une combinaison de touches.',
       openApp: 'Ouvrir OpenLess',
       stylePackTitle: 'Raccourcis de styles',
       stylePackDesc:
@@ -2092,6 +2257,12 @@ export const fr: typeof zhCN = {
       hotkeyStarting: 'Installation…',
       hotkeyFailed: 'Échec du détecteur',
       windowsImeLabel: 'Moteur de saisie Windows',
+      // Linux 的「输入法后端」是 fcitx5 插件，不是 Windows TSF。
+      imeBackendLabel: "Backend de méthode d'entrée",
+      imeBackendChecking: 'Vérification…',
+      imeBackendReady: 'Prêt (module fcitx5 chargé)',
+      imeBackendDaemonDown: 'fcitx5 ne tourne pas (démarre à la connexion)',
+      imeBackendPluginMissing: 'Module absent — réinstallez OpenLess',
       windowsImeDesc:
         'Insère le texte dicté via le service de texte TSF d’OpenLess, qui reste actif à côté de votre méthode de saisie, pour éviter les limites du presse-papiers.',
       windowsImeInstalled: 'Installé',
@@ -2303,12 +2474,16 @@ export const fr: typeof zhCN = {
       macosCompositionInputDesc:
         'Affiche la transcription dans le champ initial, puis la remplace par le résultat corrigé ou traduit. Nécessite les autorisations d’accessibilité et un éditeur compatible. Déplacer le curseur ou modifier le texte arrête le remplacement.',
       windowsCompositionInputLabel: 'Afficher la transcription en direct dans le champ',
+      liveInputComingSoonDesc:
+        "La composition en direct (le texte s'écrit dans le champ pendant que vous parlez) est en cours d'implémentation pour Linux. Une fois prêt, l'équivalent de l'option de composition Windows apparaîtra ici.",
       windowsCompositionInputDesc:
         "Pendant la dictée, le texte reconnu apparaît souligné dans le champ puis est remplacé par le résultat final. Nécessite le composant de saisie TSF d'OpenLess et une application compatible avec TSF.",
       streamingInsertSaveClipboardLabel: 'Copier dans le presse-papiers',
       streamingInsertSaveClipboardHint:
         'Après une insertion réussie, copie le texte final dans le presse-papiers pour pouvoir le recoller avec Cmd+V. Désactivé : le presse-papiers n’est jamais modifié.',
       localAsrTitle: 'Modèles ASR locaux (expérimentaux)',
+      localAsrComingSoonDesc:
+        "La reconnaissance vocale locale (sherpa-onnx / Whisper) est prévue pour Linux : le téléchargement des modèles et le moteur d'inférence sont en cours d'intégration. Une fois prêt, vous pourrez choisir un modèle et transcrire hors ligne ici.",
       localAsrDesc:
         'Remplace l’ASR dans le cloud par l’inférence sur l’appareil. Pour l’usage hors ligne ou les données sensibles.',
       localAsrWarningShort:
@@ -2372,7 +2547,7 @@ export const fr: typeof zhCN = {
       title: 'Saisie à distance',
       enableLabel: 'Activer la saisie à distance',
       enableDesc:
-        'Enregistrez depuis le navigateur d’un téléphone ou d’une tablette sur votre réseau local. Le texte est inséré au curseur de l’ordinateur. HTTPS est requis ; approuvez le certificat à la première visite.',
+        'Enregistrez depuis le navigateur d’un téléphone ou d’une tablette ; le texte est saisi au curseur de l’ordinateur.',
       portLabel: 'Port',
       defaultModeLabel: 'Mode d’enregistrement par défaut',
       modeToggle: 'Appuyer pour basculer',
@@ -2384,19 +2559,17 @@ export const fr: typeof zhCN = {
       startError: 'Impossible de démarrer la saisie à distance : {{reason}}',
       securityHint:
         'Accessible uniquement sur le même réseau local, avec le code d’association. Désactivez-la lorsque vous ne l’utilisez pas.',
-      certHint:
-        'Vérifiez l’empreinte du certificat racine avant de lui faire confiance la première fois. Les anciennes versions exigent un réglage unique ; ensuite la confiance est conservée après redémarrage ou changement d’adresse IP.',
+      certHint: 'Vérifiez l’empreinte du certificat avant de lui faire confiance la première fois.',
       certFingerprintLabel: 'SHA-256 de la CA racine de cet ordinateur',
       certFingerprintCopy: 'Copier l’empreinte complète',
       certFingerprintCopied: 'Empreinte copiée',
       certFingerprintUnavailable:
         'L’empreinte complète n’est pas disponible. N’installez et n’approuvez aucun certificat téléchargé.',
       certVerifyHint:
-        'Avant d’activer la confiance complète, retrouvez le SHA-256 dans les détails du certificat du système du téléphone et comparez les 64 caractères avec cette valeur (espaces et deux-points ignorés). Une page web, le nom du profil ou un identifiant ne prouvent pas l’identité. Si l’empreinte diffère ou n’est pas entièrement visible, arrêtez et supprimez le profil téléchargé ou installé.',
-      certProfileHint:
-        'Il ne doit y avoir exactement qu’un certificat racine. N’installez pas un profil contenant des certificats supplémentaires, un VPN ou des réglages de gestion d’appareils.',
+        'Comparez le SHA-256 des détails du certificat du téléphone avec les 64 caractères ci-dessus avant d’accorder votre confiance. En cas de différence ou si l’empreinte n’est pas affichée en entier, arrêtez et supprimez le certificat.',
+      certProfileHint: 'Le profil ne doit contenir que ce certificat racine.',
       certTrustWarning:
-        'Le téléchargement initial du certificat ne permet pas de vérifier l’identité de l’ordinateur : un appareil malveillant du réseau local pourrait remplacer le certificat racine par une attaque de l’homme du milieu. N’installez le certificat que sur un réseau domestique ou privé de confiance, jamais sur un réseau public ou partagé. La CA racine peut émettre des certificats et sa clé privée reste sur cet ordinateur ; supprimez-la de votre téléphone lorsque vous ne l’utilisez plus.',
+        'Installez-le uniquement sur un réseau privé de confiance et supprimez-le du téléphone quand vous n’en avez plus besoin.',
       certSetupLink: 'Copier le lien du certificat iPhone',
       waitingStart:
         'Le service ne fonctionne pas encore. Désactivez puis réactivez l’interrupteur, sans redémarrer l’application.',
@@ -2663,6 +2836,11 @@ export const fr: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: 'Moteur d’inférence local',
+    sherpaEnginePreparing: 'Préparation…',
+    sherpaEngineVerifying: 'Vérification du téléchargement…',
+    sherpaEngineExtracting: 'Extraction des bibliothèques…',
+    sherpaEngineReady: 'Prêt',
     kicker: 'ASR LOCAL',
     title: 'Modèles',
     desc: 'Gérez les modèles de reconnaissance vocale de cet appareil.',

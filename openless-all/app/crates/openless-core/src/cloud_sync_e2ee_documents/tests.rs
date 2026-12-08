@@ -107,6 +107,8 @@ fn all_current_preference_fields_have_an_explicit_registration() {
                 .and_then(|s| s.split_once(':'))
                 .map(|(name, _)| name)
         })
+        // The flattened map has no wire key. Its entries are classified by the host.
+        .filter(|name| *name != "host_extensions")
         .collect();
     let registered: std::collections::BTreeSet<_> = registry::PREFERENCE_FIELDS
         .iter()
@@ -117,6 +119,110 @@ fn all_current_preference_fields_have_an_explicit_registration() {
         "new persistent fields require a reviewed sync classification"
     );
     assert_eq!(registered.len(), registry::PREFERENCE_FIELDS.len());
+}
+
+#[test]
+fn frozen_v1_registry_keeps_composition_classification_and_exact_device_profile_keys() {
+    use registry::PreferenceClass::{DeviceProfile, Excluded, Portable};
+    assert_eq!(registry::preference_field("macosCompositionInput").unwrap().class, Excluded);
+    assert_eq!(registry::preference_field("windowsCompositionInput").unwrap().class, Portable);
+    // Copied from the v1 registry at 79a0d54b; no profile/target-dependent list.
+    let expected: std::collections::BTreeSet<_> = [
+        "hotkey", "dictationHotkey", "microphoneDeviceName", "useSystemProxy", "insertAtCurrentCursor",
+        "restoreClipboardAfterPaste", "pasteShortcut", "allowNonTsfInsertionFallback",
+        "windowsInsertionMode", "windowsSendInputNewlineMode", "macosNewlineMode",
+        "windowsSendInputInsertionOnly", "windowsShowOpenlessInKeyboardList",
+        concat!("qa", "Hotkey"), "qaCompanionKey", "dictationReferencesEnabled",
+        "qaShortcutBehavior", "quickNoteHotkey", "selectionPolishHotkey", "customComboHotkey",
+        "translationHotkey", "skipAutoStyleHotkey", "switchStyleHotkey", "openAppHotkey",
+        "stylePackHotkeys", "codingAgentProvider", "codingAgentModel", "codingAgentPermissionMode",
+        "codingAgentWorkdir", "codingAgentExe", "codingAgentVoiceHotkey", "codingAgentPanelHotkey",
+        "codingAgentQuickHotkey", "remoteInputPort", "remoteInputDefaultMode", "localAsrActiveModel",
+        "localWhisperActiveModel", "localAsrMirror", "localAsrKeepLoadedSecs", "localAsrModelsBaseDir",
+        "foundryLocalAsrModel", "foundryLocalRuntimeSource", "foundryLocalAsrLanguageHint",
+        "foundryLocalAsrKeepLoadedSecs", "sherpaOnnxModel", "sherpaOnnxLanguageHint",
+        "sherpaOnnxKeepLoadedSecs", "localAsrFallbackEnabled", "quickNoteExportDirectory",
+        "marketplaceBaseUrl", "androidInsertStrategy", "androidOverlayTrigger",
+        "androidOverlayActivationMode", "androidOverlayLeftSwipeAction",
+        "androidOverlayCancelSwipeDirection", "androidOverlayGestureActions", "androidOverlaySizeDp",
+    ].into_iter().collect();
+    let actual: std::collections::BTreeSet<_> = registry::PREFERENCE_FIELDS.iter()
+        .filter(|field| field.class == DeviceProfile).map(|field| field.key).collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn frozen_v1_composition_fields_export_only_the_portable_windows_setting() {
+    let mut data = snapshot();
+    data.preferences = SecretJson::new(json!({"macosCompositionInput":true,"windowsCompositionInput":true}));
+    let exported = export_snapshot(data).unwrap();
+    assert!(exported.documents.documents().documents.iter().any(|doc|
+        doc.kind == DocumentKind::Preferences && doc.id == "windowsCompositionInput" && doc.value == true));
+    assert!(!serde_json::to_string(exported.documents.documents()).unwrap().contains("macosCompositionInput"));
+    let mut invalid = exported.documents.documents().clone();
+    invalid.documents.push(LogicalDocument {id:"macosCompositionInput".into(),
+        kind:DocumentKind::Preferences,schema_version:1,value:json!(true)});
+    assert_eq!(validate_sync_documents(invalid, Revision::new(3)).unwrap_err(), DocumentError::ExcludedField);
+}
+
+#[test]
+fn references_legacy_encrypted_profile_ignores_retired_screenshot_key() {
+    let mut exported = sample().documents().clone();
+    let profile = exported.documents.iter_mut().find(|doc| doc.kind == DocumentKind::DeviceProfile).unwrap();
+    profile.value["preferences"]["dictationReferenceKey"] = json!({"obsolete": true});
+    profile.value["preferences"]["dictationReferencesEnabled"] = json!(true);
+    let prefs: crate::shared_types::UserPreferences = serde_json::from_value(profile.value["preferences"].clone()).unwrap();
+    assert!(prefs.dictation_references_enabled);
+    assert!(serde_json::to_value(prefs).unwrap().get("dictationReferenceKey").is_none());
+    validate_sync_documents(exported, Revision::new(3)).unwrap();
+}
+
+#[test]
+fn skip_auto_style_e2ee_device_profile_accepts_legacy_and_new_fields() {
+    let mut old = sample().documents().clone();
+    let profile = old.documents.iter_mut().find(|doc| doc.kind == DocumentKind::DeviceProfile).unwrap();
+    profile.value["preferences"].as_object_mut().unwrap().remove("skipAutoStyleHotkey");
+    profile.value["preferences"].as_object_mut().unwrap().remove("skipAutoStylePickerEnabled");
+    validate_sync_documents(old, Revision::new(3)).unwrap();
+    let mut data = snapshot();
+    data.preferences.expose_mut()["skipAutoStyleHotkey"] = json!({"primary":"","modifiers":[]});
+    data.preferences.expose_mut()["skipAutoStylePickerEnabled"] = json!(true);
+    let exported = export_snapshot(data).unwrap();
+    let documents = &exported.documents.documents().documents;
+    let profile = documents.iter().find(|doc| doc.kind == DocumentKind::DeviceProfile).unwrap();
+    assert_eq!(profile.value["preferences"]["skipAutoStyleHotkey"]["primary"], "");
+    let picker = documents.iter().find(|doc| doc.kind == DocumentKind::Preferences && doc.id == "skipAutoStylePickerEnabled").unwrap();
+    assert_eq!(picker.value, true);
+}
+
+#[test]
+fn new_optional_preference_distinguishes_untouched_from_explicit_default() {
+    let untouched = crate::shared_types::UserPreferences::default();
+    assert_eq!(untouched.translation_shift_tap_count(), 1);
+    assert!(serde_json::to_value(&untouched)
+        .unwrap()
+        .get("translationShiftTapCount")
+        .is_none());
+    for value in [1, 2, 255] {
+        let prefs: crate::shared_types::UserPreferences =
+            serde_json::from_value(json!({"translationShiftTapCount":value})).unwrap();
+        assert_eq!(prefs.translation_shift_tap_count(), value as u8);
+        assert_eq!(
+            serde_json::to_value(prefs).unwrap()["translationShiftTapCount"],
+            value
+        );
+    }
+    for value in [json!(0), json!(-1), json!(256), json!(1.5), json!("2")] {
+        let mut data = snapshot();
+        data.preferences.expose_mut()["translationShiftTapCount"] = value.clone();
+        assert!(export_snapshot(data).is_err());
+        assert!(
+            serde_json::from_value::<crate::shared_types::UserPreferences>(
+                json!({"translationShiftTapCount":value})
+            )
+            .is_err()
+        );
+    }
 }
 
 #[test]
@@ -372,6 +478,30 @@ fn credential_batch_validation_rejects_oauth_cookie_accounts_and_omni_id_aliases
     assert_eq!(
         export_snapshot(cookie).unwrap_err(),
         DocumentError::ExcludedField
+    );
+}
+
+#[test]
+fn realtime_options_are_allowed_as_typed_public_omni_configuration() {
+    let mut data = channel_snapshot();
+    data.channels[0].namespace = SyncNamespace::Omni;
+    data.channels[0].id = "openai-realtime".into();
+    data.channels[0].provider_type = "openai-realtime".into();
+    data.provider_credentials[0].namespace = SyncNamespace::Omni;
+    data.provider_credentials[0].channel_id = "openai-realtime".into();
+    data.provider_credentials[0].accounts.clear();
+    data.provider_credentials[0].accounts.insert(
+        crate::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT.into(),
+        r#"{"authMode":"headers","reasoningEffort":"none","reasoningFallback":true}"#.into(),
+    );
+    export_snapshot(data.clone()).unwrap();
+    data.provider_credentials[0].accounts.insert(
+        crate::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT.into(),
+        r#"{"unknown":"fixture-secret"}"#.into(),
+    );
+    assert_eq!(
+        export_snapshot(data).unwrap_err(),
+        DocumentError::InvalidDocument
     );
 }
 
@@ -830,7 +960,6 @@ fn history_row(id: &str, created_at: &str, text: &str) -> SecretJson {
     )
 }
 
-/// Newest first, the way the history store keeps its list.
 fn history_set(rows: &[(&str, &str, &str)]) -> ValidatedSyncDocuments {
     let mut data = snapshot();
     data.history = rows
@@ -886,8 +1015,6 @@ fn dictating_on_two_devices_between_syncs_is_not_a_conflict() {
         ("old-1", "2026-09-26T08:00:00Z", "first"),
     ];
     let base = history_set(&shared);
-    // Each new row lands at the front of its own device's list, pushing every shared row
-    // down by a different amount on the two devices.
     let local = history_set(&[
         ("a-2", "2026-09-27T12:00:00Z", "a later"),
         ("a-1", "2026-09-27T10:00:00Z", "a earlier"),
@@ -899,13 +1026,11 @@ fn dictating_on_two_devices_between_syncs_is_not_a_conflict() {
     let preview = diff_sync_documents(Some(&base), &local, &remote).unwrap();
     assert!(preview.conflicts().is_empty());
     let merged = preview.resolve(&[]).unwrap();
-    // Both devices' rows are kept, interleaved by when they were dictated.
     assert_eq!(
         ids_in_order(&merged, DocumentKind::History),
         ["a-2", "b-1", "a-1", "old-2", "old-1"]
     );
 
-    // The other device reaches the same result from its side.
     let mirrored = diff_sync_documents(Some(&base), &remote, &local)
         .unwrap()
         .resolve(&[])
@@ -1084,7 +1209,6 @@ fn dictionary_hits_keep_the_highest_count_instead_of_conflicting() {
     };
     let base = dictionary_set(vec![word(1, "OpenLess")]);
 
-    // Used on both devices, edited on neither.
     let preview = diff_sync_documents(
         Some(&base),
         &dictionary_set(vec![word(4, "OpenLess")]),
@@ -1094,8 +1218,6 @@ fn dictionary_hits_keep_the_highest_count_instead_of_conflicting() {
     assert!(preview.conflicts().is_empty());
     assert_eq!(word_of(&preview.resolve(&[]).unwrap())["hits"], 6);
 
-    // Renamed on the other device while this one kept using it: the rename wins, and
-    // this device's higher count is not thrown away with its old spelling.
     let preview = diff_sync_documents(
         Some(&base),
         &dictionary_set(vec![word(9, "OpenLess")]),
@@ -1107,8 +1229,6 @@ fn dictionary_hits_keep_the_highest_count_instead_of_conflicting() {
     assert_eq!(merged["phrase"], "OpenLess IME");
     assert_eq!(merged["hits"], 9);
 
-    // Renamed differently on both devices is a real conflict; either choice keeps the
-    // highest count.
     let local = dictionary_set(vec![word(9, "Open Less")]);
     let remote = dictionary_set(vec![word(2, "OpenLess IME")]);
     let preview = diff_sync_documents(Some(&base), &local, &remote).unwrap();
@@ -1126,7 +1246,6 @@ fn dictionary_hits_keep_the_highest_count_instead_of_conflicting() {
 fn collection_order_is_canonicalized_only_after_merge() {
     let learned = crate::shared_types::LEARNED_VOCAB_NOTE;
     let entry = |id: &str, note: Option<&str>, created_at: &str| json!({"id":id,"phrase":id,"note":note,"enabled":true,"hits":0,"createdAt":created_at});
-    // Direct validation preserves the order exported by the local store.
     let set = dictionary_set(vec![
         entry("learned-new", Some(learned), "2026-09-28T00:00:00Z"),
         entry("manual-old", None, "2026-09-28T17:00:00Z"),
@@ -1145,7 +1264,6 @@ fn collection_order_is_canonicalized_only_after_merge() {
         ]
     );
 
-    // Merge validation canonicalizes by record data, including the offset instant.
     let merged = diff_sync_documents(None, &set, &set)
         .unwrap()
         .resolve(&[])

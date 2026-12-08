@@ -1,49 +1,23 @@
-//! Host app document reading — the only place that touches "what the user is writing".
-//!
-//! Goal: let LLM polishing know what the user is writing. Chinese homophones are
-//! indistinguishable to the acoustic model but clear from context; this information is
-//! entirely missing from OpenLess today.
-//!
-//! ## Boundary
-//!
-//! Cursor context is available on macOS and Windows (UI Automation). Edit learning has
-//! separate local consent: macOS AX, Windows UIA and Android accessibility provide bounded
-//! observation. Linux retains explicit vocabulary entry.
-//!
-//! ## Three hard constraints (new code must not violate these, even though the old AX
-//! code in this repo does)
-//!
-//! 1. **AX calls must have a timeout**. Without `AXUIElementSetMessagingTimeout` they
-//!    inherit the ~6s default — a hung app means a 6-second freeze. The existing AX code
-//!    in `selection.rs` / `lib.rs` doesn't set it; that's a defect, don't copy it.
-//! 2. **Never call AX synchronously on a tokio worker**. Use `spawn_blocking` +
-//!    `tokio::time::timeout` as double protection (shaped after the native call boundary
-//!    in `windows_ime_ipc.rs`). The inner timeout protects the thread itself; the outer
-//!    one guarantees the async caller returns on time regardless.
-//! 3. **Pass the safety gate before reading text**. Reject password fields, Secure Input,
-//!    known password managers and terminals. Cursor context may enter authorized LLM
-//!    requests; edit observation remains local.
-//!
-//! ## Scope of this milestone
-//!
-//! Document context reading is invoked from explicit context entry points.
-//! `KeyboardDelivery` additionally serves macOS streaming input completion timing: it
-//! reuses the same focus/permission gates and reads only the selection range, never the
-//! host document body.
+//! Host app document cursor-context reading and manual-edit observation.
 
 #[cfg(target_os = "macos")]
-mod macos;
+pub(crate) mod macos;
 #[cfg(target_os = "windows")]
 mod uia_text;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
 pub(crate) use windows::insert_with_delivery_check;
+#[cfg(target_os = "windows")]
+pub(crate) use windows::focused_input_identity;
+#[cfg(target_os = "windows")]
+pub(crate) use windows::focused_input_position;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::focused_input_position;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{KeyboardDelivery, KeyboardDeliveryOutcome, LiveComposition};
 
-// `minimal_edit` is currently used only by the macOS observation callback; no consumer on non-macOS builds.
 #[allow(unused_imports)]
 pub use openless_core::host_document::{
     edit_is_within_typed_text, is_vocab_worthy, learned_rule, minimal_edit, plan_window,
@@ -53,12 +27,10 @@ pub use openless_core::host_document::{
 
 use serde::Serialize;
 
-/// Default context budget (chars) sent to the LLM. Covers a paragraph or two without
-/// significantly inflating the prompt.
+/// Default cursor-context budget in characters sent to the LLM.
 pub const DEFAULT_BUDGET_CHARS: usize = 600;
 
-/// Hard upper bound for all cursor-context reads, including the debug command. Keeping this
-/// bounded also makes conversions to UIA's signed `maxLength`/move-count parameters safe.
+/// Hard upper bound in characters for all cursor-context reads.
 pub const MAX_BUDGET_CHARS: usize = 4_000;
 
 /// The original control and its complete text, captured before the edit panel takes focus.
@@ -104,12 +76,39 @@ pub(crate) fn capture_voice_edit_target() -> Result<
     }
 }
 
-/// Restore the original app, compare the exact control, full text and selection, then write.
-/// Call only on the blocking native insertion thread.
+/// Replaces the live selection via the native control API (fails closed if unsupported).
+pub(crate) fn replace_selection_direct(
+    original: &str,
+    replacement: &str,
+    still_current: impl Fn() -> bool,
+    target: &crate::selection::SelectionInsertionTarget,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = still_current;
+        macos::replace_selection_direct(target, original, replacement)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::replace_selection_direct(original, replacement, still_current, || {
+            crate::selection::selection_write_identity_is_current(target)
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (original, replacement, still_current, target);
+        Err("selectionPolishTargetUnavailable".into())
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{selection_paste_is_safe, selection_replacement_confirmed};
+
+/// Revalidates the captured control, text, and selection, then applies the edit.
 pub(crate) fn apply_voice_edit_target(
     target: &NativeVoiceEditTarget,
     text: &str,
-    insert: impl FnOnce(&str) -> Result<(), String>,
+    insert: impl FnOnce(&str, &mut dyn FnMut() -> bool) -> Result<(), String>,
 ) -> Result<(), String> {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
@@ -128,8 +127,7 @@ pub(crate) fn apply_voice_edit_target(
     }
 }
 
-/// Restore only the selection we changed when a native write fails. Platform
-/// callbacks must revalidate the original control and unchanged text first.
+/// Restores the modified selection on native write failure.
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 fn write_with_selection_recovery(
     write: impl FnOnce() -> Result<(), String>,
@@ -142,51 +140,33 @@ fn write_with_selection_recovery(
     result
 }
 
-/// Timeout for a single AX message. 200ms is far above a normal AX round-trip (single-digit
-/// ms); it only catches hung apps.
+/// Per-call macOS AX messaging timeout in seconds.
 #[cfg(target_os = "macos")]
 const AX_MESSAGING_TIMEOUT_SECS: f32 = 0.2;
 
-/// Hard upper bound on the async side for a whole read (several AX round-trips).
-///
-/// Deliberately larger than `AX_MESSAGING_TIMEOUT_SECS`: one read sends 5-6 AX messages,
-/// each capped at 200ms. The timeout only stops the caller from waiting; the blocking thread
-/// winds down on its own AX timeout.
+/// Outer async timeout for a complete macOS cursor-context read.
 #[cfg(target_os = "macos")]
 const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1200);
 
-/// Outer timeout for one Windows UIA cursor-context read. UIA calls themselves are capped at
-/// 200ms each (`SetConnectionTimeout` / `SetTransactionTimeout` in `windows.rs`); this bounds
-/// the whole read (a handful of round-trips) per `windows_cursor_context开发方案.md` §11.
+/// Outer async timeout for a complete Windows UIA cursor-context read.
 #[cfg(target_os = "windows")]
 const WINDOWS_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1000);
 
-/// Outcome of one read. Every variant beyond `Ok` must explain why nothing was read —
-/// during installation verification this distinguishes "blocked" from "AX unsupported".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HostDocumentStatus {
-    /// Read successfully.
     Ok,
-    /// Blocked by the safety gate; not a single AX call was sent.
     Blocked,
-    /// Not implemented on this platform. (Unconstructible on macOS builds, hence the explicit allow.)
     #[allow(dead_code)]
     Unsupported,
-    /// AX reachable but no document available (no focus / control lacks text attributes / missing permission).
     Unavailable,
-    /// No response within [`READ_TIMEOUT`] — the target app is probably hung.
     Timeout,
 }
 
-/// Reason for a hard block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockReason {
-    /// macOS Secure Event Input is on (password fields, sudo prompts, etc.).
     SecureInput,
-    /// Focused control's AXRole/AXSubrole is `AXSecureTextField`.
     SecureTextField,
-    /// Foreground app is on the hardcoded blocklist (password managers / keychain / terminals).
     BlockedApp,
 }
 
@@ -200,12 +180,10 @@ impl BlockReason {
     }
 }
 
-/// Full result of one read; the debug command serializes it straight to the frontend.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostDocumentReadResult {
     pub status: HostDocumentStatus,
-    /// Machine-readable detail: `BlockReason::as_str()` or the unavailability reason.
     pub reason: Option<String>,
     pub window: Option<DocumentWindow>,
     pub app_name: Option<String>,
@@ -226,33 +204,17 @@ impl HostDocumentReadResult {
     }
 }
 
-/// Inputs to the safety gate. Modeled as a plain data structure so the decision logic is
-/// unit-testable without AX — a wrong gate decision means sending passwords to the LLM, so
-/// this path must have test coverage.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GateInputs {
-    /// Result of `unicode_keystroke::is_secure_input_enabled()`.
     pub secure_input: bool,
-    /// Foreground app bundle id (macOS).
     pub bundle_id: Option<String>,
-    /// Focused element's `AXRole`.
     pub role: Option<String>,
-    /// Focused element's `AXSubrole`.
     pub subrole: Option<String>,
 }
 
-/// AX role/subrole value denoting a secure text field.
 const AX_SECURE_TEXT_FIELD: &str = "axsecuretextfield";
 
-/// Sensitive apps that are never read (bundle id prefixes, lowercase comparison).
-///
-/// No UI for this — a blocklist UI creates the illusion "configure it once and you're safe",
-/// while the real defense is read-off-by-default plus this hardcoded list. The list covers only
-/// the two categories whose content is almost certainly sensitive:
-///
-/// - **Password managers / keychain**: the document body is the credential itself.
-/// Prefix matching, so `com.1password` covers both `com.1password.1password` and its helper
-/// processes.
+/// Lowercased bundle ID prefixes of sensitive apps never read.
 const SENSITIVE_BUNDLE_PREFIXES: &[&str] = &[
     "com.1password",
     "com.agilebits.onepassword",
@@ -267,9 +229,7 @@ const SENSITIVE_BUNDLE_PREFIXES: &[&str] = &[
     "com.apple.passwords",
 ];
 
-/// Terminal app bundle id prefixes. Besides forbidding scrollback reads, used for the macOS
-/// auto-wrap-mode decision: known terminals send U+000A, other apps conservatively send
-/// Shift+Return.
+/// Lowercased bundle ID prefixes of terminal apps.
 const TERMINAL_BUNDLE_PREFIXES: &[&str] = &[
     "com.apple.terminal",
     "com.googlecode.iterm2",
@@ -293,10 +253,6 @@ pub(crate) fn is_terminal_bundle_id(bundle_id: &str) -> bool {
     bundle_id_starts_with_any(bundle_id, TERMINAL_BUNDLE_PREFIXES)
 }
 
-/// Gate decision. Returns `Some(reason)` to block, `None` to allow.
-///
-/// Checks are ordered by cost: Secure Input and bundle prefixes need no AX and are decided
-/// first; role/subrole needs one AX read and is checked last.
 pub fn evaluate_gate(inputs: &GateInputs) -> Option<BlockReason> {
     if inputs.secure_input {
         return Some(BlockReason::SecureInput);
@@ -319,19 +275,14 @@ pub fn evaluate_gate(inputs: &GateInputs) -> Option<BlockReason> {
     None
 }
 
-/// Intermediate result returned by platform implementations to [`probe_around_cursor`].
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) enum ReadOutcome {
     Window(DocumentWindow),
     Blocked(BlockReason),
-    /// Carries a static reason so logs and the debug command can tell "no focus" from "unsupported".
     Unavailable(&'static str),
 }
 
-/// Read the context around the cursor; any failure degrades to `None`, never an error.
-///
-/// This is the production entry point (from milestone 2 on). To learn why nothing was read,
-/// use [`probe_around_cursor`].
+/// Reads cursor context around the insertion point, degrading to `None` on failure.
 pub async fn read_around_cursor(budget_chars: usize) -> Option<DocumentWindow> {
     probe_around_cursor(budget_chars).await.window
 }
@@ -355,8 +306,6 @@ pub(crate) async fn read_around_cursor_for_target(
     }
 }
 
-/// Read with diagnostics. Used by the debug command; during installation verification
-/// `status` / `reason` show the real per-app coverage.
 pub async fn probe_around_cursor(budget_chars: usize) -> HostDocumentReadResult {
     let budget_chars = budget_chars.min(MAX_BUDGET_CHARS);
     #[cfg(target_os = "macos")]
@@ -398,7 +347,6 @@ async fn macos_probe(
         result
     };
 
-    // First gate: decide the AX-free checks first; on a hit, not a single AX message is sent.
     let gate = GateInputs {
         secure_input: crate::unicode_keystroke::is_secure_input_enabled(),
         bundle_id: bundle_id.clone(),
@@ -409,7 +357,6 @@ async fn macos_probe(
         return finish(blocked_result(reason));
     }
 
-    // AX is a synchronous blocking API: it must leave the tokio worker, or one hung app stalls the whole runtime.
     let handle = tokio::task::spawn_blocking(move || {
         macos::read_around_cursor_blocking(budget_chars, gate, target)
     });
@@ -443,10 +390,6 @@ fn blocked_result(reason: BlockReason) -> HostDocumentReadResult {
     )
 }
 
-/// Windows counterpart of [`macos_probe`]. UIA is a synchronous COM API, so the real read runs
-/// on `spawn_blocking`; the gate itself (password field, process blocklist) lives in
-/// `windows::read_around_cursor_blocking` because it needs the live focused element, unlike
-/// macOS where the bundle-id-only pre-check can run before leaving the async worker.
 #[cfg(target_os = "windows")]
 async fn windows_probe(
     budget_chars: usize,
@@ -495,16 +438,7 @@ async fn windows_probe(
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Edit watcher
-// ═══════════════════════════════════════════════════════════════════════════
-
-/// An armed edit watch. **Drop disarms** — makes "forgot to disarm" unrepresentable at the type level.
-///
-/// An observer leak isn't just a resource issue: it means we keep holding another app's AX
-/// references and keep being woken by each of its keystrokes. Besides the RAII here, the
-/// observer thread itself has two more safeguards: a 60s hard timeout and self-termination
-/// when the foreground app changes.
+/// Armed edit watcher guard; disarms on `Drop`.
 pub struct EditWatcher {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -513,7 +447,6 @@ pub struct EditWatcher {
 }
 
 impl EditWatcher {
-    /// Disarm explicitly. Idempotent; also called automatically on drop.
     pub fn disarm(&self) {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -528,15 +461,7 @@ impl Drop for EditWatcher {
     }
 }
 
-/// Arm a watch for the user modifying the text we just inserted.
-///
-/// `typed_text` must be **the text the user actually saw land on screen**: on the streaming
-/// path that is what was really typed out, possibly shorter than the full LLM output (mid-stream
-/// failure, cancellation). Using the full output as the baseline would classify every unfinished
-/// session as "the user deleted a big chunk".
-///
-/// `on_edit` is called on the observer thread, possibly multiple times. Returns `None` on any
-/// failure — failing to learn is acceptable; breaking typing is not.
+/// Arms a watch for user edits to `typed_text`, invoking `on_edit` on the observer thread.
 pub fn watch_for_edits<F, E>(
     typed_text: String,
     lifetime: std::time::Duration,
@@ -590,15 +515,6 @@ where
 mod tests {
     use super::*;
 
-    /// Dropping `EditWatcher` must actually stop the observer thread.
-    ///
-    /// The stop chain spans two files and has been misread before: `spawn_edit_watcher` only
-    /// hands out the flag and nobody sets it — the `Drop` here does. The disarm site isn't an
-    /// explicit `disarm()` call either but `*slot = None` (`arm_edit_watch` / `begin_session_as`).
-    ///
-    /// If this chain breaks the symptom is silent: the observer lives until the 60s hard
-    /// timeout, keeps reading the user's document and reporting, and runs in parallel with the
-    /// newly armed one. Hence this pinning test.
     #[cfg(target_os = "macos")]
     #[test]
     fn dropping_the_watcher_stops_the_observer_thread() {
@@ -682,8 +598,6 @@ mod tests {
 
     #[test]
     fn secure_text_field_subrole_blocks() {
-        // Safari / Chrome password fields often have role=AXTextField, subrole=AXSecureTextField;
-        // checking role alone misses them.
         assert_eq!(
             evaluate_gate(&gate(
                 Some("com.google.Chrome"),
@@ -736,7 +650,6 @@ mod tests {
 
     #[test]
     fn bundle_match_is_case_insensitive_and_prefix_based() {
-        // NSWorkspace's casing isn't guaranteed to match the list; helper processes append suffixes.
         assert_eq!(
             evaluate_gate(&gate(Some("COM.APPLE.TERMINAL"), None, None)),
             Some(BlockReason::BlockedApp)
@@ -749,7 +662,6 @@ mod tests {
 
     #[test]
     fn a_bundle_that_merely_contains_a_blocked_name_is_not_blocked() {
-        // Prefix match, not substring match: another app whose name contains "terminal" must not be hit.
         assert_eq!(
             evaluate_gate(&gate(Some("com.example.terminalnotes"), None, None)),
             None
@@ -758,9 +670,6 @@ mod tests {
 
     #[test]
     fn missing_metadata_does_not_block_by_itself() {
-        // Missing bundle / role (AX permission not granted, non-macOS) must count neither as safe
-        // nor as dangerous — the gate only handles known danger signals; unreadable documents
-        // naturally end up as Unavailable.
         assert_eq!(evaluate_gate(&GateInputs::default()), None);
     }
 
@@ -792,9 +701,6 @@ mod tests {
         assert!(result.window.is_none());
     }
 
-    /// On a CI/build machine with no focused editable control, Windows UIA should degrade to
-    /// `Unavailable` or `Blocked`, never panic or hang past the outer timeout — this is the
-    /// same contract `debug_read_cursor_context` relies on for install verification.
     #[tokio::test]
     #[cfg(target_os = "windows")]
     async fn windows_probe_never_reports_unsupported() {
@@ -804,6 +710,14 @@ mod tests {
 }
 
 #[cfg(target_os = "windows")]
+pub(crate) use windows::{is_blocked_process_name, runtime_id as uia_runtime_id};
+
+#[cfg(target_os = "windows")]
 pub(crate) fn read_qa_selection() -> Option<String> {
     windows::read_qa_selection()
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn read_selection_full() -> Option<String> {
+    windows::read_selection_full()
 }

@@ -7,13 +7,11 @@
 //! 2. **macOS / Windows** Cmd+C / Ctrl+C：snapshot 用户原剪贴板 → 模拟复制 → 80ms
 //!    后读出新内容 → 还原原剪贴板。
 //!
-//! Truncation policy: selections over 4000 chars keep head 2000 + tail 2000 + the
-//! `[…truncated…]` marker for QA context only. `omits_middle` is set so selection
-//! polish and selection voice refuse to paste a rewrite of that stand-in over the
-//! real selection (the omitted middle would otherwise be deleted).
+//! Explicit selections are captured in full, including boundary whitespace.
+//! Prompt budgets for unrelated QA/cursor context remain at their own call sites.
 //!
 //! 模块依赖：`arboard`（跨平台剪贴板）+ libc + 平台 native 框架。
-//! Linux 桌面已改由 egui 前端（`openless-all/app/linux-egui`）承担，Tauri 版不再提供
+//! Linux 桌面已改由 Linux 原生宿主（`openless-all/linux/host`）承担，Tauri 版不再提供
 //! Linux 的选区读取路径。
 
 // 仅 macOS / Windows 的模拟复制路径用 sleep。
@@ -23,24 +21,24 @@ use std::time::Duration;
 #[cfg(any(target_os = "windows", test))]
 #[path = "selection/clipboard_capture.rs"]
 mod clipboard_capture;
+#[path = "selection/target_position.rs"]
+mod target_position;
+#[path = "selection/direct_delivery.rs"]
+mod direct_delivery;
+#[path = "selection/bound_native.rs"]
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod bound_native;
 #[cfg(target_os = "windows")]
 use clipboard_capture::ClipboardPollOutcome;
 
-const SELECTION_MAX_CHARS: usize = 4000;
-const SELECTION_TRUNCATE_HEAD: usize = 2000;
-const SELECTION_TRUNCATE_TAIL: usize = 2000;
-const SELECTION_TRUNCATED_MARKER: &str = "\n[…truncated…]\n";
-
 /// Selection context read from the foreground app.
-/// `text` may be a head/tail stand-in when `omits_middle` is set. Replacement
-/// flows must refuse those captures; QA may still use the stand-in as context.
+/// `text` is the complete selected range, including boundary whitespace.
 /// `source_app` is a human-readable label for the foreground app (optional).
 #[derive(Debug, Clone)]
 pub struct SelectionContext {
     pub text: String,
     pub source_app: Option<String>,
-    /// True when `text` dropped the middle of a selection longer than
-    /// [`SELECTION_MAX_CHARS`]. Pasting a rewrite of `text` would delete that middle.
+    /// Legacy capture metadata. Full-range capture always sets this to false.
     pub omits_middle: bool,
 }
 
@@ -54,14 +52,18 @@ pub struct SelectionContext {
 /// foreground window and the focused child control, plus their process/thread
 /// identities.
 ///
-/// On macOS we have no HWND equivalent; the closest robust fingerprint is the
-/// frontmost application (name + pid) plus the selected-text snapshot itself.
-/// Revalidation re-reads the current selection via AX (with the simulated
-/// Cmd+C fallback) and compares it to the captured text — if the user moved to
-/// another app or changed the selection during the cloud request, we refuse to
-/// paste.
+/// macOS retains the AX control identity and native window ID. Replacement
+/// validates the same control and re-reads the complete selection using native
+/// APIs without borrowing the clipboard during asynchronous validation.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SelectionInsertionTarget {
+    pub(crate) cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    strict_input_target: bool,
+    dictation_selection: Option<String>,
+    dictation_position: std::sync::Arc<parking_lot::Mutex<Option<(u64, u64)>>>,
+    pub(crate) original_clipboard: std::sync::Arc<parking_lot::Mutex<Option<u64>>>,
+    #[cfg(target_os = "windows")]
+    dictation_control: Option<Vec<i32>>,
     #[cfg(target_os = "windows")]
     windows: Option<WindowsSelectionTarget>,
     #[cfg(target_os = "windows")]
@@ -81,6 +83,27 @@ struct WindowsSelectionTarget {
     focused_thread_id: u32,
 }
 
+#[cfg(target_os = "windows")]
+impl SelectionInsertionTarget {
+    pub(crate) fn ime_submit_target(&self) -> Option<crate::windows_ime_ipc::ImeSubmitTarget> {
+        use crate::windows_ime_ipc::ImeSubmitTarget;
+
+        let target = self.windows?;
+        [
+            ImeSubmitTarget {
+                process_id: target.focused_process_id,
+                thread_id: target.focused_thread_id,
+                window_handle: target.focused_window,
+            },
+            ImeSubmitTarget {
+                process_id: target.foreground_process_id,
+                thread_id: target.foreground_thread_id,
+                window_handle: target.foreground_window,
+            },
+        ].into_iter().find(|id| id.process_id != 0 && id.thread_id != 0 && id.window_handle != 0)
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone)]
 struct MacosSelectionTarget {
@@ -93,6 +116,8 @@ struct MacosSelectionTarget {
     /// preview is confirmed.
     front_app_pid: Option<i32>,
     dictation_window: Option<u32>,
+    dictation_element: Option<std::sync::Arc<macos_ax::FocusedElement>>,
+    dictation_ax_window: Option<std::sync::Arc<macos_ax::FocusedElement>>,
 }
 
 /// Result of the final target/selection revalidation immediately before a
@@ -142,6 +167,7 @@ pub(crate) enum SelectionCaptureMissReason {
     ClipboardEmptyAfterCopy,
     ClipboardReadFailed,
     EmptyTrimmed,
+    TargetChanged,
     NoCapturePath,
 }
 
@@ -159,6 +185,7 @@ impl SelectionCaptureMissReason {
             Self::ClipboardEmptyAfterCopy => "clipboard_empty_after_copy",
             Self::ClipboardReadFailed => "clipboard_read_failed",
             Self::EmptyTrimmed => "empty_trimmed",
+            Self::TargetChanged => "target_changed",
             Self::NoCapturePath => "no_capture_path",
         }
     }
@@ -197,7 +224,7 @@ static PREFETCHED_SELECTION_WORKSPACE: std::sync::Mutex<Option<PrefetchedSelecti
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn prefetch_selection_workspace_capture() {
     let insertion_target = capture_selection_insertion_target();
-    let (capture, reason) = capture_selection_with_status_diag();
+    let (capture, reason) = capture_selection_for_target(&insertion_target);
     let mut guard = PREFETCHED_SELECTION_WORKSPACE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -275,7 +302,7 @@ pub(crate) fn resolve_selection_workspace_capture_with_diag() -> (
         return (Some(selection), insertion_target, diag);
     }
     let insertion_target = capture_selection_insertion_target();
-    let (capture, reason) = capture_selection_with_status_diag();
+    let (capture, reason) = capture_selection_for_target(&insertion_target);
     let target_captured = selection_insertion_target_is_captured(&insertion_target);
     let (front_app, char_count) = match &capture.selection {
         Some(selection) => (
@@ -338,6 +365,44 @@ fn capture_selection_source_app_hint() -> Option<String> {
     current_front_app()
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn capture_selection_for_target(
+    target: &SelectionInsertionTarget,
+) -> (SelectionCaptureOutcome, SelectionCaptureMissReason) {
+    let position = *target.dictation_position.lock();
+    let still_current = || {
+        native_input_target_is_current(target)
+            && position.is_none_or(|position| {
+                crate::host_document::focused_input_position() == Some(position)
+            })
+            && native_input_target_is_current(target)
+    };
+    if !still_current() {
+        return (SelectionCaptureOutcome { selection: None }, SelectionCaptureMissReason::TargetChanged);
+    }
+    // A replacement capture must not issue Copy before Core has durably saved
+    // the original. Unsupported native selection readers fail without touching
+    // the user's clipboard; legacy QA capture keeps its own compatibility path.
+    #[cfg(target_os = "macos")]
+    let text = read_selection_for_validation();
+    #[cfg(target_os = "windows")]
+    let text = crate::host_document::read_selection_full();
+    if !still_current() {
+        return (SelectionCaptureOutcome { selection: None }, SelectionCaptureMissReason::TargetChanged);
+    }
+    let selection = text.map(|text| SelectionContext {
+        text,
+        source_app: front_app_for_target(target),
+        omits_middle: false,
+    });
+    let reason = if selection.is_some() {
+        SelectionCaptureMissReason::Ok
+    } else {
+        SelectionCaptureMissReason::NoCapturePath
+    };
+    (SelectionCaptureOutcome { selection }, reason)
+}
+
 /// Snapshot the insertion target before starting an asynchronous Selection
 /// Polish request.  Windows is intentionally fail-closed when this cannot
 /// identify a concrete foreground target; macOS records the frontmost app so
@@ -354,7 +419,13 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
             || windows_app_for_window(foreground),
             |target| crate::activity_app_icons::app_for_pid(target.focused_process_id),
         );
-        return SelectionInsertionTarget { windows, windows_app };
+        return SelectionInsertionTarget {
+            windows,
+            windows_app,
+            dictation_control: crate::host_document::focused_input_identity(),
+            dictation_position: std::sync::Arc::new(parking_lot::Mutex::new(crate::host_document::focused_input_position())),
+            ..Default::default()
+        };
     }
 
     #[cfg(target_os = "macos")]
@@ -366,14 +437,20 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
             (None, Some(bundle)) => Some(bundle.to_string()),
             (None, None) => None,
         };
+        let element = macos_ax::capture_focused_element();
+        let ax_window = element.as_ref().and_then(|element| element.window());
         return SelectionInsertionTarget {
+            dictation_position: std::sync::Arc::new(parking_lot::Mutex::new(crate::host_document::focused_input_position())),
             macos: Some(MacosSelectionTarget {
                 front_app,
                 name: front_app_name,
                 bundle_id,
                 front_app_pid,
-                dictation_window: None,
+                dictation_window: front_app_pid.and_then(macos_front_window_id),
+                dictation_element: element,
+                dictation_ax_window: ax_window,
             }),
+            ..Default::default()
         };
     }
 
@@ -384,21 +461,273 @@ pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
 }
 
 pub(crate) fn capture_dictation_insertion_target() -> SelectionInsertionTarget {
-    let target = capture_selection_insertion_target();
-    #[cfg(target_os = "macos")]
+    let mut target = capture_selection_insertion_target();
+    target.strict_input_target = true;
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        let mut target = target;
-        if let Some(app) = target.macos.as_mut() {
-            app.dictation_window = app.front_app_pid.and_then(macos_front_window_id);
+        *target.dictation_position.lock() = crate::host_document::focused_input_position();
+        if target
+            .dictation_position
+            .lock()
+            .is_some_and(|(_, length)| length > 0)
+        {
+            #[cfg(target_os = "macos")]
+            {
+                target.dictation_selection = read_selection_for_validation();
+            }
+            #[cfg(target_os = "windows")]
+            {
+                target.dictation_selection = crate::host_document::read_selection_full();
+            }
         }
-        return target;
+        let mut last = LAST_DICTATION_TARGET.lock();
+        if let Some(previous) = last.as_ref() {
+            if selection_insertion_target_is_current(previous)
+                && same_native_target(previous, &target)
+            {
+                target.dictation_position = std::sync::Arc::clone(&previous.dictation_position);
+            }
+        }
+        *last = Some(target.clone());
     }
-    #[cfg(not(target_os = "macos"))]
     target
 }
 
+fn same_native_target(left: &SelectionInsertionTarget, right: &SelectionInsertionTarget) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        left.macos
+            .as_ref()
+            .zip(right.macos.as_ref())
+            .is_some_and(|(left, right)| {
+                left.front_app_pid == right.front_app_pid
+                    && left.dictation_window == right.dictation_window
+                    && left
+                        .dictation_element
+                        .as_ref()
+                        .zip(right.dictation_element.as_ref())
+                        .is_some_and(|(left, right)| left.same_as(right))
+            })
+    }
+    #[cfg(target_os = "windows")]
+    {
+        left.windows == right.windows
+            && left.dictation_control.is_some()
+            && left.dictation_control == right.dictation_control
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (left, right);
+        false
+    }
+}
+
+// Share only a still-current native anchor. Starting a recording is not a focus change.
+static LAST_DICTATION_TARGET: parking_lot::Mutex<Option<SelectionInsertionTarget>> =
+    parking_lot::Mutex::new(None);
+
+pub(crate) fn dictation_target_requires_position(target: &SelectionInsertionTarget) -> bool {
+    target.strict_input_target
+}
+
+/// Advance shared pending anchors only after confirmed delivery at the expected new caret.
+pub(crate) fn confirm_target_delivery(target: &SelectionInsertionTarget, text: &str) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if target.strict_input_target {
+        if !native_input_target_is_current(target) {
+            return false;
+        }
+        let mut position = target.dictation_position.lock();
+        if let Some(advanced) = target_position::advanced(
+            *position,
+            text.encode_utf16().count() as u64,
+            crate::host_document::focused_input_position(),
+        ) {
+            *position = Some(advanced);
+            return true;
+        }
+        return false;
+    }
+    true
+}
+
+pub(crate) fn protect_selection_original(
+    target: &SelectionInsertionTarget,
+    text: &str,
+) -> Result<(), String> {
+    if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("selection session cancelled".into());
+    }
+    let revision = crate::insertion::copy_text_to_clipboard_guarded(text, || {
+        !target.cancelled.load(std::sync::atomic::Ordering::Acquire)
+    })?;
+    *target.original_clipboard.lock() = revision;
+    if target.original_clipboard.lock().is_none() {
+        return Err("selectionOriginalCopyFailed".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn selection_result_fallback(
+    target: &SelectionInsertionTarget,
+    text: &str,
+) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
+    if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(openless_core::BackendError::new(
+            openless_core::BackendErrorCode::Cancelled,
+            "selection session cancelled",
+        ));
+    }
+    // A user copy after processing began owns the clipboard, even if its text is identical.
+    let expected = *target.original_clipboard.lock();
+    if crate::insertion::copy_text_to_clipboard_if_current(text, expected, || {
+        !target.cancelled.load(std::sync::atomic::Ordering::Acquire)
+    })
+    .map_err(|error| {
+        openless_core::BackendError::new(openless_core::BackendErrorCode::Platform, error)
+    })? {
+        Ok(openless_core::InsertOutcome::CopiedFallback)
+    } else {
+        Err(openless_core::BackendError::new(
+            openless_core::BackendErrorCode::InvalidState,
+            "selectionResultInHistory",
+        )
+        .target_unavailable())
+    }
+}
+
+#[path = "selection/recovery_notice.rs"]
+mod recovery_notice;
+pub(crate) use recovery_notice::{capacity_failure_message, no_selection_message, original_recovery_message, uncertain_write_message};
+
+/// Native handoff, followed on macOS by at most one paste into the still-bound
+/// original selection. No clipboard changes follow a confirmed replacement.
+pub(crate) fn insert_selection_result(
+    target: &SelectionInsertionTarget,
+    source_text: &str,
+    text: &str,
+) -> Result<openless_core::InsertOutcome, openless_core::BackendError> {
+    direct_delivery::deliver(
+        || {
+            // Serialize native delivery with other insertions, without borrowing
+            // or rewriting the clipboard. Drop the gate before fallback copies.
+            let _delivery = crate::insertion::clipboard_delivery::lock();
+            direct_delivery::native_result(crate::host_document::replace_selection_direct(
+                source_text,
+                text,
+                || selection_insertion_target_is_current(target),
+                target,
+            ))
+        },
+        |error| {
+            #[cfg(target_os = "macos")]
+            {
+                direct_delivery::recover_with_paste(
+                    error,
+                    || crate::host_document::selection_replacement_confirmed(target, text),
+                    || {
+                        let expected = *target.original_clipboard.lock();
+                        crate::insertion::TextInserter::new().insert_selection_guarded(
+                            text,
+                            expected,
+                            || crate::host_document::selection_paste_is_safe(target, source_text),
+                            || crate::host_document::selection_replacement_confirmed(target, text),
+                        )
+                    },
+                    || selection_result_fallback(target, text),
+                )
+            }
+            #[cfg(not(target_os = "macos"))]
+            direct_delivery::fallback_result(error, selection_result_fallback(target, text))
+        },
+    )
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn opaque_target_token(domain: &str, value: impl std::hash::Hash) -> String {
+    use std::hash::{Hash, Hasher};
+    static SALT: std::sync::OnceLock<uuid::Uuid> = std::sync::OnceLock::new();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    SALT.get_or_init(uuid::Uuid::new_v4).hash(&mut hasher);
+    domain.hash(&mut hasher);
+    value.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// Metadata from the frozen destination. No native reads, titles, document text
+/// or native handles escape through this interface.
+pub(crate) fn target_identity(
+    target: &SelectionInsertionTarget,
+) -> Option<openless_core::host_document::target::HostTargetIdentity> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    use openless_core::host_document::target::{
+        HostSelectionRange, HostTargetIdentity, HostTextUnit,
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let captured = target.macos.as_ref()?;
+        Some(HostTargetIdentity {
+            process_id: u32::try_from(captured.front_app_pid?).ok()?,
+            window_token: opaque_target_token("window", captured.dictation_window?),
+            control_token: opaque_target_token("control", captured.dictation_element.as_ref()?.identity_hash()),
+            selection: target.dictation_position.lock().map(|(start, length)| HostSelectionRange {
+                start, length, unit: HostTextUnit::Utf16,
+            }),
+        })
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let captured = target.windows.as_ref()?;
+        Some(HostTargetIdentity {
+            process_id: captured.focused_process_id,
+            window_token: opaque_target_token("window", captured.foreground_window),
+            control_token: opaque_target_token("control", target.dictation_control.as_ref()?),
+            selection: target.dictation_position.lock().map(|(start, length)| HostSelectionRange {
+                start, length, unit: HostTextUnit::Native,
+            }),
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = target;
+        None
+    }
+}
+
+pub(crate) fn validate_target(
+    target: &SelectionInsertionTarget,
+) -> openless_core::host_document::target::HostTargetValidation {
+    use openless_core::host_document::target::HostTargetValidation as Validation;
+    if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return Validation::Cancelled;
+    }
+    if target_identity(target).is_none() {
+        return Validation::Unavailable;
+    }
+    if !native_input_target_is_current(target) {
+        return Validation::TargetChanged;
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let Some(captured) = *target.dictation_position.lock() else {
+            return Validation::Unavailable;
+        };
+        let Some(current) = crate::host_document::focused_input_position() else {
+            return Validation::Unavailable;
+        };
+        if !target_position::unchanged(Some(captured), Some(current)) {
+            return Validation::PositionChanged;
+        }
+    }
+    if native_input_target_is_current(target) {
+        Validation::Current
+    } else {
+        Validation::TargetChanged
+    }
+}
+
 #[cfg(target_os = "macos")]
-fn macos_front_window_id(pid: i32) -> Option<u32> {
+pub(crate) fn macos_front_window_id(pid: i32) -> Option<u32> {
     use core_foundation::base::{CFType, TCFType};
     use core_foundation::dictionary::CFDictionary;
     use core_foundation::number::CFNumber;
@@ -428,9 +757,65 @@ fn macos_front_window_id(pid: i32) -> Option<u32> {
 #[cfg(target_os = "macos")]
 fn macos_target_is_current(target: &MacosSelectionTarget, pid: i32) -> bool {
     current_front_app_pid() == Some(pid)
-        && target.dictation_window.is_none_or(|window| {
-            macos_front_window_id(pid) == Some(window) && current_front_app_pid() == Some(pid)
+        && target.dictation_window.is_some_and(|window| {
+            macos_front_window_id(pid) == Some(window)
+                && current_front_app_pid() == Some(pid)
+                && target
+                    .dictation_element
+                    .as_ref()
+                    .is_some_and(|element| {
+                        element.is_current() && target.dictation_ax_window.as_ref()
+                            .is_some_and(|window| {
+                                element.belongs_to_window(window) && window.is_focused_window(pid)
+                            })
+                    })
         })
+}
+
+/// Host-private, non-Send borrow. Arc owners remain in SelectionInsertionTarget;
+/// neither Core, IPC nor a P5 caller can replace the borrowed native objects.
+#[cfg(target_os = "macos")]
+pub(crate) struct FrozenMacosTarget<'a> {
+    owner: &'a SelectionInsertionTarget,
+    control: &'a macos_ax::FocusedElement,
+    window: &'a macos_ax::FocusedElement,
+    pid: i32,
+    window_id: u32,
+    range: Option<(u64, u64)>,
+    _thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+#[cfg(target_os = "macos")]
+impl FrozenMacosTarget<'_> {
+    /// SAFETY: refs are borrowed only for the synchronous owner callback. The
+    /// caller must not release, retain, return or store them outside that callback.
+    pub(crate) unsafe fn ax_objects(&self) -> (*mut std::ffi::c_void, *mut std::ffi::c_void) {
+        (self.control.raw(), self.window.raw())
+    }
+    pub(crate) fn process_id(&self) -> i32 { self.pid }
+    pub(crate) fn window_id(&self) -> u32 { self.window_id }
+    pub(crate) fn range(&self) -> Option<(u64, u64)> { self.range }
+    pub(crate) fn is_current(&self) -> bool { native_input_target_is_current(self.owner) }
+}
+
+/// Only host_document should expose operations over this borrow: its read seam
+/// additionally enforces permissions/security and before/after identity fences.
+#[cfg(target_os = "macos")]
+pub(crate) fn borrow_frozen_macos_target<R>(
+    target: &SelectionInsertionTarget,
+    operation: impl for<'a> FnOnce(&FrozenMacosTarget<'a>) -> Result<R, String>,
+) -> Result<R, String> {
+    let captured = target.macos.as_ref().ok_or("selectionPolishTargetUnavailable")?;
+    let lease = FrozenMacosTarget {
+        owner: target,
+        control: captured.dictation_element.as_deref().ok_or("selectionPolishTargetUnavailable")?,
+        window: captured.dictation_ax_window.as_deref().ok_or("selectionPolishTargetUnavailable")?,
+        pid: captured.front_app_pid.ok_or("selectionPolishTargetUnavailable")?,
+        window_id: captured.dictation_window.ok_or("selectionPolishTargetUnavailable")?,
+        range: *target.dictation_position.lock(),
+        _thread_bound: std::marker::PhantomData,
+    };
+    operation(&lease)
 }
 
 /// Whether the target snapshot is sufficient to start a Selection Polish
@@ -462,18 +847,157 @@ pub(crate) fn selection_insertion_target_is_captured(target: &SelectionInsertion
 /// Check that the foreground/focused target fingerprint has not changed since capture.
 /// Windows callers use this as a document-read fence, before and after synchronous UIA calls.
 pub(crate) fn selection_insertion_target_is_current(target: &SelectionInsertionTarget) -> bool {
+    if target.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return false;
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    if !target_position::unchanged(
+            *target.dictation_position.lock(),
+            crate::host_document::focused_input_position(),
+        )
+    {
+        return false;
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    if target.strict_input_target
+        && target
+            .dictation_position
+            .lock()
+            .is_some_and(|(_, length)| length > 0)
+    {
+        #[cfg(target_os = "macos")]
+        let current_selection = read_selection_for_validation();
+        #[cfg(target_os = "windows")]
+        let current_selection = crate::host_document::read_selection_full();
+        if target.dictation_selection.is_none() || target.dictation_selection != current_selection {
+            return false;
+        }
+    }
+    native_input_target_is_current(target)
+}
+
+/// A successful SetValue may change the selection/caret. Its receipt must only
+/// fence cancellation and the original process/window/control, not the old range.
+#[cfg(target_os = "windows")]
+pub(crate) fn selection_write_identity_is_current(target: &SelectionInsertionTarget) -> bool {
+    native_input_target_is_current(target)
+}
+
+/// Read-only identity for a nonactivating picker. Unlike insertion validation,
+/// this never compares selection text or clipboard contents.
+pub(crate) fn capture_capsule_menu_input_target() -> Option<SelectionInsertionTarget> {
+    let mut target = capture_selection_insertion_target();
+    target.strict_input_target = true;
+    native_input_target_is_current(&target).then_some(target)
+}
+
+pub(crate) fn selection_insertion_target_is_cancelled(target: &SelectionInsertionTarget) -> bool {
+    target.cancelled.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_material_target_is_usable(
+    captured_pid: Option<i32>,
+    has_window_or_element: bool,
+    self_pid: i32,
+) -> bool {
+    match captured_pid {
+        Some(pid) if pid == self_pid => has_window_or_element,
+        Some(_) => true,
+        None => false,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_should_reactivate_target(
+    captured_pid: i32,
+    current_pid: Option<i32>,
+    self_pid: i32,
+) -> bool {
+    current_pid != Some(captured_pid) && captured_pid != self_pid
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_material_window_matches(
+    captured_pid: Option<i32>,
+    captured_window: Option<u32>,
+    current_pid: Option<i32>,
+    current_window: Option<u32>,
+) -> bool {
+    captured_pid.is_some_and(|pid| {
+        current_pid == Some(pid) && captured_window.is_none_or(|window| current_window == Some(window))
+    })
+}
+
+/// Target guard for ordered material dictation delivery after the user may have
+/// switched tabs/pages within the same top-level window (e.g. taking a screenshot
+/// in another browser tab and returning to the original tab). Still fences explicit
+/// cancellation and app or top-level window switches (including switching to a
+/// different window of the same PID) without rejecting recreated webview AX
+/// elements or shifted caret offsets within the original window.
+pub(crate) fn material_insertion_target_is_current(target: &SelectionInsertionTarget) -> bool {
+    if selection_insertion_target_is_cancelled(target) {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return target.windows.is_some_and(|captured| {
+            capture_windows_selection_target()
+                .is_some_and(|current| current.foreground_window == captured.foreground_window)
+        });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return target.macos.as_ref().is_some_and(|captured| {
+            let has_window_or_element =
+                captured.dictation_window.is_some() || captured.dictation_element.is_some();
+            if !macos_material_target_is_usable(
+                captured.front_app_pid,
+                has_window_or_element,
+                std::process::id() as i32,
+            ) {
+                return false;
+            }
+            let current_pid = current_front_app_pid();
+            let current_window = captured.front_app_pid.and_then(macos_front_window_id);
+            macos_material_window_matches(
+                captured.front_app_pid,
+                captured.dictation_window,
+                current_pid,
+                current_window,
+            )
+        });
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = target;
+        true
+    }
+}
+
+pub(crate) fn capsule_menu_input_target_is_current(target: &SelectionInsertionTarget) -> bool {
+    native_input_target_is_current(target)
+}
+
+fn native_input_target_is_current(target: &SelectionInsertionTarget) -> bool {
+    if target.cancelled.load(std::sync::atomic::Ordering::Acquire) { return false; }
     #[cfg(target_os = "windows")]
     {
         let Some(captured) = target.windows else {
             return false;
         };
-        return capture_windows_selection_target().as_ref() == Some(&captured);
+        return capture_windows_selection_target().as_ref() == Some(&captured)
+            && target_position::same_control(
+                target.dictation_control.as_deref(),
+                crate::host_document::focused_input_identity().as_deref(),
+            );
     }
 
     #[cfg(target_os = "macos")]
     {
         return target.macos.as_ref().is_some_and(|captured| {
-            captured.front_app_pid.is_some_and(|pid| macos_target_is_current(captured, pid))
+            (!target.strict_input_target || captured.dictation_window.is_some() && captured.dictation_element.is_some())
+                && captured.front_app_pid.is_some_and(|pid| macos_target_is_current(captured, pid))
         });
     }
 
@@ -486,14 +1010,15 @@ pub(crate) fn selection_insertion_target_is_current(target: &SelectionInsertionT
 
 /// Revalidate the target and the selected text immediately before insertion.
 ///
-/// The first and final HWND checks fence the temporary Ctrl+C used to read the
-/// current selection.  This keeps the race window down to the direct handoff
-/// to the inserter, while failing closed if the user moved to another app or
-/// another editor/control during the cloud request.
+/// Native text and position reads never borrow the clipboard. This can run inside the
+/// delivery gate immediately before paste, after an earlier caller-side validation.
 pub(crate) fn validate_selection_insertion_target(
     target: &SelectionInsertionTarget,
     expected_selection: &str,
 ) -> SelectionInsertionTargetValidation {
+    if !selection_insertion_target_is_current(target) {
+        return SelectionInsertionTargetValidation::TargetChanged;
+    }
     #[cfg(target_os = "windows")]
     {
         let Some(captured) = target.windows else {
@@ -506,7 +1031,7 @@ pub(crate) fn validate_selection_insertion_target(
             return SelectionInsertionTargetValidation::TargetChanged;
         }
 
-        let current_selection = selected_text_for_validation();
+        let current_selection = crate::host_document::read_selection_full();
         if !selection_text_matches(expected_selection, current_selection.as_deref()) {
             return SelectionInsertionTargetValidation::SelectionChanged;
         }
@@ -515,6 +1040,9 @@ pub(crate) fn validate_selection_insertion_target(
             return SelectionInsertionTargetValidation::TargetUnavailable;
         };
         if !windows_selection_targets_match(captured, current_after_copy) {
+            return SelectionInsertionTargetValidation::TargetChanged;
+        }
+        if !selection_insertion_target_is_current(target) {
             return SelectionInsertionTargetValidation::TargetChanged;
         }
         return SelectionInsertionTargetValidation::Valid;
@@ -536,11 +1064,13 @@ pub(crate) fn validate_selection_insertion_target(
         {
             return SelectionInsertionTargetValidation::TargetChanged;
         }
-        // Selection text consistency: AX direct read (same path as capture), falling back to
-        // simulated Cmd+C.
+        // Selection text consistency: read AX directly, without simulated Cmd+C.
         let current_selection = read_selection_for_validation();
         if !selection_text_matches(expected_selection, current_selection.as_deref()) {
             return SelectionInsertionTargetValidation::SelectionChanged;
+        }
+        if !selection_insertion_target_is_current(target) {
+            return SelectionInsertionTargetValidation::TargetChanged;
         }
         return SelectionInsertionTargetValidation::Valid;
     }
@@ -551,22 +1081,26 @@ pub(crate) fn validate_selection_insertion_target(
     }
 }
 
-/// macOS only: re-read the full current selection (trimmed, not head/tail truncated)
-/// for validate to compare against expected_selection. A truncated stand-in must not
-/// compare equal to the live selection, or paste would delete the omitted middle.
-/// Degrades to simulated Cmd+C + clipboard snapshot when AX is unauthorized or the
-/// direct read fails (same fallback as `capture_selection_with_status`).
+/// Read the complete live range for exact replacement validation. Missing native
+/// range/text capability refuses automatic replacement; it never uses Copy here.
 #[cfg(target_os = "macos")]
 fn read_selection_for_validation() -> Option<String> {
-    if let Some(text) = macos_ax::read_selected_text() {
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-    }
-    let text = simulate_copy_and_read()?;
-    let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+    macos_ax::read_selected_text()
+        .filter(|text| !text.trim().is_empty())
+        .or_else(macos_ax::read_explicit_qa_text)
+}
+
+/// Returns whether the original top-level Windows window and process remain in the foreground,
+/// even if a transient child focus HWND (e.g. WebView2/Electron) shifted during a long recording.
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_foreground_window_matches(target: &SelectionInsertionTarget) -> bool {
+    let Some(captured) = target.windows else {
+        return false;
+    };
+    capture_windows_selection_target().is_some_and(|current| {
+        current.foreground_window == captured.foreground_window
+            && current.foreground_process_id == captured.foreground_process_id
+    })
 }
 
 /// Return focus to the original selection target after the preview is confirmed. The preview
@@ -574,6 +1108,34 @@ fn read_selection_for_validation() -> Option<String> {
 /// foreground window; restore the original target first, then run the strict selection validation
 /// above, avoiding a blind paste.
 pub(crate) fn reactivate_selection_insertion_target(target: &SelectionInsertionTarget) -> bool {
+    reactivate_insertion_target(target, true)
+}
+
+/// Ordinary dictation retains stable app-level macOS activation; selection replacement
+/// continues to require its captured control before the full source/range validation.
+pub(crate) fn reactivate_dictation_insertion_target(target: &SelectionInsertionTarget) -> bool {
+    reactivate_insertion_target(target, false)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_target_matches_for_reactivation(
+    captured_window: usize,
+    captured_pid: u32,
+    current_window: usize,
+    current_pid: u32,
+    exact_match: bool,
+    strict_control: bool,
+) -> bool {
+    if strict_control {
+        exact_match
+    } else {
+        current_window == captured_window && current_pid == captured_pid
+    }
+}
+
+fn reactivate_insertion_target(target: &SelectionInsertionTarget, strict_control: bool) -> bool {
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = strict_control;
     #[cfg(target_os = "windows")]
     {
         use windows::Win32::Foundation::HWND;
@@ -584,6 +1146,25 @@ pub(crate) fn reactivate_selection_insertion_target(target: &SelectionInsertionT
         let Some(captured) = target.windows else {
             return false;
         };
+        // Ordinary dictation (strict_control = false) in WebView2 / Electron / Chromium apps
+        // (e.g. Magpie, VS Code) keeps the same top-level HWND while child focus HWNDs shift
+        // across renderer sub-windows. When the original window is already foreground, return
+        // immediately without calling SetForegroundWindow or sleeping 80ms.
+        if capture_windows_selection_target().is_some_and(|current| {
+            windows_target_matches_for_reactivation(
+                captured.foreground_window,
+                captured.foreground_process_id,
+                current.foreground_window,
+                current.foreground_process_id,
+                current == captured,
+                strict_control,
+            )
+        }) {
+            return true;
+        }
+        if captured.foreground_process_id == std::process::id() {
+            return false;
+        }
         unsafe {
             let foreground = HWND(captured.foreground_window as *mut _);
             if IsIconic(foreground).as_bool() {
@@ -593,6 +1174,14 @@ pub(crate) fn reactivate_selection_insertion_target(target: &SelectionInsertionT
             let _ = SetForegroundWindow(foreground);
         }
         std::thread::sleep(Duration::from_millis(80));
+        if !strict_control
+            && capture_windows_selection_target().is_some_and(|current| {
+                current.foreground_window == captured.foreground_window
+                    && current.foreground_process_id == captured.foreground_process_id
+            })
+        {
+            return true;
+        }
         // Windows' focus-stealing rules may reject SetForegroundWindow. Recovery counts only if
         // the exact same window/control fingerprint is re-captured; do not blindly paste into the
         // current app just because the activation call returned.
@@ -607,24 +1196,34 @@ pub(crate) fn reactivate_selection_insertion_target(target: &SelectionInsertionT
         let Some(pid) = captured.front_app_pid else {
             return false;
         };
+        let self_pid = std::process::id() as i32;
+        let has_window_or_element =
+            captured.dictation_window.is_some() || captured.dictation_element.is_some();
+        if !macos_material_target_is_usable(Some(pid), has_window_or_element, self_pid) {
+            return false;
+        }
         // Streaming writes usually already own the foreground application.
         // Do not reactivate it and sleep for 80ms on every delta; the caller
         // still validates the captured text control before posting keys.
-        if current_front_app_pid() == Some(pid) {
-            return macos_target_is_current(captured, pid);
+        let current_pid = current_front_app_pid();
+        if current_pid == Some(pid) {
+            return !strict_control || macos_target_is_current(captured, pid);
         }
-        // The preview window is OpenLess's own window; after confirm, focus must go back to the
-        // original app before pasting. NSRunningApplication activate is best-effort, and some
-        // apps (Electron, custom-drawn windows) need >120ms to restore their key window — a
-        // single fixed sleep followed by one pid check can misread "still restoring" as
-        // "restore failed". Use short polling instead: return as soon as the pid is stable, at
-        // most ~320ms.
-        for _attempt in 0..4 {
-            // Re-activate each round: NSRunningApplication activate may not take effect when the
-            // foreground was stolen by another app; repeated calls are idempotent.
-            activate_app_by_pid(pid);
-            std::thread::sleep(Duration::from_millis(80));
-            if macos_target_is_current(captured, pid) {
+        // Never yank focus away from another app back to OpenLess's own process.
+        if !macos_should_reactivate_target(pid, current_pid, self_pid) {
+            return false;
+        }
+        // The preview window is OpenLess's own window, or the user may have briefly
+        // switched apps during a long recording (e.g. to copy reference material).
+        // NSRunningApplication activate is best-effort and ignoringOtherApps is ignored
+        // from background processes on macOS 14+, so pair it with Accessibility
+        // AXFrontmost/AXRaise and poll briefly (at most ~480ms) for Space/Electron
+        // activation transitions to settle.
+        for _attempt in 0..8 {
+            activate_app_by_pid_with_window(pid, captured.dictation_ax_window.as_deref());
+            std::thread::sleep(Duration::from_millis(60));
+            if current_front_app_pid() == Some(pid)
+                && (!strict_control || macos_target_is_current(captured, pid)) {
                 return true;
             }
         }
@@ -640,24 +1239,25 @@ pub(crate) fn reactivate_selection_insertion_target(target: &SelectionInsertionT
     }
 }
 
-/// macOS only: bring the app with the given pid back to the foreground (NSRunningApplication
-/// activate, NSApplicationActivateIgnoringOtherApps = 1). Silent on failure — validate still
-/// falls back to selection-text consistency.
+/// macOS only: bring the app with the given pid (and optional captured window) back to the
+/// foreground. Combines `NSRunningApplication::activateWithOptions:` (`AllWindows |
+/// IgnoringOtherApps = 3`) with Accessibility `AXFrontmost` / `AXMain` / `AXRaise` so
+/// reactivation works reliably from a background OpenLess process on macOS 14+.
 #[cfg(target_os = "macos")]
-fn activate_app_by_pid(pid: i32) {
+fn activate_app_by_pid_with_window(pid: i32, window: Option<&macos_ax::FocusedElement>) {
     use objc2::msg_send;
     use objc2::runtime::AnyClass;
     unsafe {
-        let Some(cls) = AnyClass::get("NSRunningApplication") else {
-            return;
-        };
-        let app: *mut objc2::runtime::AnyObject =
-            msg_send![cls, runningApplicationWithProcessIdentifier: pid];
-        if app.is_null() {
-            return;
+        if let Some(cls) = AnyClass::get("NSRunningApplication") {
+            let app: *mut objc2::runtime::AnyObject =
+                msg_send![cls, runningApplicationWithProcessIdentifier: pid];
+            if !app.is_null() {
+                // NSApplicationActivateAllWindows (1 << 0) | NSApplicationActivateIgnoringOtherApps (1 << 1)
+                let _: bool = msg_send![app, activateWithOptions: 3u64];
+            }
         }
-        let _: bool = msg_send![app, activateWithOptions: 1u64]; // IgnoringOtherApps
     }
+    macos_ax::raise_app_and_window(pid, window);
 }
 
 /// macOS only: the last line of defense right before pasting. `validate_selection_insertion_target`'s
@@ -697,7 +1297,7 @@ pub(crate) fn capture_explicit_qa_selection() -> (Option<SelectionContext>, Sele
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let text: Option<String> = None;
     let selection = text.filter(|text| !text.trim().is_empty()).map(|text| {
-        let (text, omits_middle) = stored_selection_text(text.trim());
+        let (text, omits_middle) = stored_selection_text(&text);
         SelectionContext {
             text,
             omits_middle,
@@ -715,6 +1315,16 @@ pub fn capture_selection_with_status() -> SelectionCaptureOutcome {
 fn capture_selection_with_status_diag() -> (SelectionCaptureOutcome, SelectionCaptureMissReason) {
     let source_app = current_front_app();
 
+    #[cfg(target_os = "windows")]
+    if let Some(text) = crate::host_document::read_selection_full() {
+        return (
+            SelectionCaptureOutcome {
+                selection: Some(SelectionContext { text, source_app, omits_middle: false }),
+            },
+            SelectionCaptureMissReason::Ok,
+        );
+    }
+
     // 1. macOS AX direct read
     #[cfg(target_os = "macos")]
     if let Some(text) = macos_ax::read_selected_text() {
@@ -728,7 +1338,7 @@ fn capture_selection_with_status_diag() -> (SelectionCaptureOutcome, SelectionCa
                     .map(|a| format!(" front_app={a}"))
                     .unwrap_or_default()
             );
-            let (text, omits_middle) = stored_selection_text(trimmed);
+            let (text, omits_middle) = stored_selection_text(&text);
             return (
                 SelectionCaptureOutcome {
                     selection: Some(SelectionContext {
@@ -764,7 +1374,7 @@ fn capture_selection_with_status_diag() -> (SelectionCaptureOutcome, SelectionCa
                             .map(|a| format!(" front_app={a}"))
                             .unwrap_or_default()
                     );
-                    let (text, omits_middle) = stored_selection_text(trimmed);
+                    let (text, omits_middle) = stored_selection_text(&text);
                     return (
                         SelectionCaptureOutcome {
                             selection: Some(SelectionContext {
@@ -809,42 +1419,9 @@ fn capture_selection_with_status_diag() -> (SelectionCaptureOutcome, SelectionCa
     )
 }
 
-/// True when `text` is the head/tail stand-in produced for an over-long selection.
-/// The stand-in length is fixed, so ordinary text that merely mentions the marker
-/// is not treated as a truncated capture.
-pub(crate) fn is_truncated_selection_stand_in(text: &str) -> bool {
-    let marker_len = SELECTION_TRUNCATED_MARKER.chars().count();
-    text.contains(SELECTION_TRUNCATED_MARKER)
-        && text.chars().count() == SELECTION_TRUNCATE_HEAD + marker_len + SELECTION_TRUNCATE_TAIL
-}
-
-/// Store a trimmed selection. Over-long text keeps a head/tail stand-in for QA
-/// context and sets `omits_middle` so replacement flows can refuse to paste it.
-fn stored_selection_text(trimmed: &str) -> (String, bool) {
-    if trimmed.chars().count() > SELECTION_MAX_CHARS {
-        (truncate_selection(trimmed), true)
-    } else {
-        (trimmed.to_string(), false)
-    }
-}
-
-/// Truncate lengthwise to head + tail + marker.
-fn truncate_selection(text: &str) -> String {
-    let total: usize = text.chars().count();
-    if total <= SELECTION_MAX_CHARS {
-        return text.to_string();
-    }
-    let head: String = text.chars().take(SELECTION_TRUNCATE_HEAD).collect();
-    let tail_start = total.saturating_sub(SELECTION_TRUNCATE_TAIL);
-    let tail: String = text.chars().skip(tail_start).collect();
-    format!("{head}{SELECTION_TRUNCATED_MARKER}{tail}")
-}
-
-// ─────────────────────────── Simulated-copy fallback (mac/win) ───────────────────────────
-
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-fn simulate_copy_and_read() -> Option<String> {
-    simulate_copy_and_read_diag().ok()
+/// Preserve the explicit selection exactly; validation compares the same bytes.
+fn stored_selection_text(text: &str) -> (String, bool) {
+    (text.to_string(), false)
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -866,6 +1443,10 @@ fn simulate_copy_and_read_diag() -> Result<String, SelectionCaptureMissReason> {
 /// and keeps these internal markers out of the user's clipboard history.
 #[cfg(target_os = "windows")]
 fn windows_simulate_copy_and_read_diag() -> Result<String, SelectionCaptureMissReason> {
+    let _own_write = crate::dictation_references::self_write();
+    let Some(_delivery) = crate::insertion::clipboard_delivery::try_lock() else {
+        return Err(SelectionCaptureMissReason::ClipboardReadFailed);
+    };
     let mut clipboard = match arboard::Clipboard::new() {
         Ok(c) => c,
         Err(e) => {
@@ -909,7 +1490,7 @@ impl clipboard_capture::ClipboardCapture for arboard::Clipboard {
         }
     }
 
-    fn copy_selection(&mut self) -> (bool, ClipboardPollOutcome) {
+    fn copy_selection(&mut self) -> (bool, ClipboardPollOutcome, u64) {
         use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 
         let baseline_sequence = unsafe { GetClipboardSequenceNumber() };
@@ -918,13 +1499,28 @@ impl clipboard_capture::ClipboardCapture for arboard::Clipboard {
         if !post_ok {
             log::warn!("[selection] post_copy_shortcut failed");
         }
-        let outcome = windows_poll_clipboard_after_copy(self, baseline_sequence, &mut post_ok);
-        (post_ok, outcome)
+        let (outcome, sequence) =
+            windows_poll_clipboard_after_copy(self, baseline_sequence, &mut post_ok);
+        (post_ok, outcome, sequence)
+    }
+
+    fn sequence(&self) -> u64 {
+        unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() as u64 }
     }
 
     fn restore_text(&mut self, text: &str) {
-        if let Err(error) = self.set_text(text) {
-            log::warn!("[selection] clipboard restore failed: {error}");
+        let expected = clipboard_capture::ClipboardCapture::sequence(self);
+        clipboard_capture::ClipboardCapture::restore_text_if_current(self, text, expected);
+    }
+    fn restore_text_if_current(&mut self, text: &str, expected: u64) -> bool {
+        let own_write = crate::dictation_references::self_write();
+        match crate::insertion::owned_clipboard::write_text(text, Some(expected)) {
+            Ok(receipt) => { own_write.commit_revision(Some(receipt.revision)); true }
+            Err(error) => {
+                log::warn!("[selection] clipboard restore failed: {error}");
+                if crate::insertion::clipboard_sequence() == Some(expected) { crate::dictation_references::discard_capture_revision(expected); }
+                false
+            }
         }
     }
 }
@@ -933,6 +1529,10 @@ impl clipboard_capture::ClipboardCapture for arboard::Clipboard {
 /// selection, then restore the user's clipboard.
 #[cfg(target_os = "macos")]
 fn macos_simulate_copy_and_read_diag() -> Result<String, SelectionCaptureMissReason> {
+    let own_write = crate::dictation_references::self_write();
+    let Some(_delivery) = crate::insertion::clipboard_delivery::try_lock() else {
+        return Err(SelectionCaptureMissReason::ClipboardReadFailed);
+    };
     // a) Snapshot the current clipboard (backup used to restore the original state)
     let mut clipboard = match arboard::Clipboard::new() {
         Ok(c) => c,
@@ -943,9 +1543,10 @@ fn macos_simulate_copy_and_read_diag() -> Result<String, SelectionCaptureMissRea
     };
     let original = match clipboard.get_text() {
         Ok(t) => Some(t),
+        Err(arboard::Error::ContentNotAvailable) => None,
         Err(e) => {
-            log::info!("[selection] clipboard get_text returned err (likely empty): {e}");
-            None
+            log::warn!("[selection] clipboard backup failed; skipping simulated copy: {e}");
+            return Err(SelectionCaptureMissReason::ClipboardReadFailed);
         }
     };
 
@@ -953,10 +1554,9 @@ fn macos_simulate_copy_and_read_diag() -> Result<String, SelectionCaptureMissRea
     //    copy actually overwrote it (if it is still the sentinel, Cmd+C did not take effect or
     //    the target app has no selection).
     let sentinel = format!("__openless_qa_sentinel_{}__", uuid_like_token());
-    if let Err(e) = clipboard.set_text(sentinel.clone()) {
-        log::warn!("[selection] clipboard set_text(sentinel) failed: {e}");
-        return Err(SelectionCaptureMissReason::ClipboardSentinelWriteFailed);
-    }
+    let receipt = crate::insertion::owned_clipboard::write_text(&sentinel, None)
+        .map_err(|e| { log::warn!("[selection] clipboard set_text(sentinel) failed: {e}"); SelectionCaptureMissReason::ClipboardSentinelWriteFailed })?;
+    own_write.commit_revision(Some(receipt.revision));
 
     // c) Simulate Cmd+C
     let mut post_ok = post_copy_shortcut();
@@ -972,18 +1572,22 @@ fn macos_simulate_copy_and_read_diag() -> Result<String, SelectionCaptureMissRea
     }
 
     std::thread::sleep(Duration::from_millis(80));
+    let copied_sequence = crate::insertion::clipboard_sequence();
     let captured = clipboard.get_text().ok();
 
+    // A newer external copy takes priority over this temporary borrow.
+    if !crate::insertion::clipboard_revision_matches(
+        copied_sequence,
+        crate::insertion::clipboard_sequence(),
+    ) {
+        return Err(SelectionCaptureMissReason::ClipboardReadFailed);
+    }
     // d) Restore the original clipboard
-    if let Some(ref prev) = original {
-        if let Err(e) = clipboard.set_text(prev) {
+    match crate::insertion::owned_clipboard::write_text(original.as_deref().unwrap_or(""), copied_sequence) {
+        Ok(receipt) => own_write.commit_revision(Some(receipt.revision)),
+        Err(e) => {
             log::warn!("[selection] clipboard restore failed: {e}");
-        }
-    } else {
-        // The user's original clipboard was empty → clear the sentinel / selection to avoid
-        // polluting it.
-        if let Err(e) = clipboard.set_text("") {
-            log::warn!("[selection] clipboard clear failed: {e}");
+            if let Some(revision) = copied_sequence.filter(|r| crate::insertion::clipboard_sequence() == Some(*r)) { crate::dictation_references::discard_capture_revision(revision); }
         }
     }
 
@@ -1007,17 +1611,6 @@ fn classify_simulated_copy_result(
         return Err(SelectionCaptureMissReason::ClipboardEmptyAfterCopy);
     }
     Ok(captured)
-}
-
-/// Read the full current selection (trimmed, not head/tail truncated). This is
-/// used only by the Windows final safety check; the clipboard helper snapshots
-/// and restores the user's clipboard. Comparing against the untruncated text
-/// stops a head/tail stand-in from authorizing a paste over the omitted middle.
-#[cfg(target_os = "windows")]
-fn selected_text_for_validation() -> Option<String> {
-    let text = simulate_copy_and_read()?;
-    let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
@@ -1124,14 +1717,30 @@ mod macos_ax {
 
     const AX_ERROR_SUCCESS: AxError = 0;
 
+    #[repr(C)]
+    struct CfRange {
+        location: isize,
+        length: isize,
+    }
+
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
         fn AXUIElementCreateSystemWide() -> AxUiElementRef;
+        fn AXUIElementCreateApplication(pid: i32) -> AxUiElementRef;
+        fn AXUIElementGetTypeID() -> usize;
+        fn AXUIElementSetMessagingTimeout(element: AxUiElementRef, seconds: f32) -> AxError;
+        fn AXUIElementGetPid(element: AxUiElementRef, pid: *mut i32) -> AxError;
         fn AXUIElementCopyAttributeValue(
             element: AxUiElementRef,
             attribute: CFStringRef,
             value: *mut CFTypeRef,
         ) -> AxError;
+        fn AXUIElementSetAttributeValue(
+            element: AxUiElementRef,
+            attribute: CFStringRef,
+            value: CFTypeRef,
+        ) -> AxError;
+        fn AXUIElementPerformAction(element: AxUiElementRef, action: CFStringRef) -> AxError;
         fn AXUIElementCopyParameterizedAttributeValue(
             element: AxUiElementRef,
             attribute: CFStringRef,
@@ -1142,6 +1751,10 @@ mod macos_ax {
 
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
+        static kCFBooleanTrue: CFTypeRef;
+        fn CFEqual(left: CFTypeRef, right: CFTypeRef) -> u8;
+        fn CFHash(value: CFTypeRef) -> usize;
+        fn CFRetain(value: CFTypeRef) -> CFTypeRef;
         fn CFGetTypeID(value: CFTypeRef) -> usize;
         fn CFStringGetTypeID() -> usize;
         fn CFRelease(cf: CFTypeRef);
@@ -1150,28 +1763,110 @@ mod macos_ax {
             cstr: *const c_char,
             encoding: u32,
         ) -> CFStringRef;
-        fn CFStringGetCStringPtr(s: CFStringRef, encoding: u32) -> *const c_char;
-        fn CFStringGetCString(
-            s: CFStringRef,
-            buffer: *mut c_char,
-            buffer_size: isize,
-            encoding: u32,
-        ) -> u8;
         fn CFStringGetLength(s: CFStringRef) -> isize;
-        fn CFStringGetMaximumSizeForEncoding(length: isize, encoding: u32) -> isize;
+        fn CFStringGetCharacters(s: CFStringRef, range: CfRange, buffer: *mut u16);
     }
 
     const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+    /// A retained native identity, never an AX text snapshot. AX objects may be
+    /// compared from the insertion worker; ownership ends with the segment.
+    #[derive(Debug)]
+    pub(super) struct FocusedElement(usize);
+    impl Drop for FocusedElement {
+        fn drop(&mut self) {
+            unsafe {
+                CFRelease(self.0 as CFTypeRef);
+            }
+        }
+    }
+    impl FocusedElement {
+        pub(super) fn raw(&self) -> *mut c_void { self.0 as *mut c_void }
+        pub(super) fn window(&self) -> Option<std::sync::Arc<Self>> {
+            unsafe {
+                let value = element_attribute(self.0 as AxUiElementRef, b"AXWindow\0")?;
+                Some(std::sync::Arc::new(Self(value as usize)))
+            }
+        }
+        pub(super) fn belongs_to_window(&self, window: &Self) -> bool {
+            self.window().is_some_and(|current| current.same_as(window))
+        }
+        pub(super) fn is_focused_window(&self, pid: i32) -> bool {
+            unsafe {
+                let application = AXUIElementCreateApplication(pid);
+                if application.is_null() { return false; }
+                AXUIElementSetMessagingTimeout(application, 0.2);
+                let focused = element_attribute(application, b"AXFocusedWindow\0");
+                CFRelease(application as CFTypeRef);
+                focused.is_some_and(|focused| {
+                    let same = CFEqual(self.0 as CFTypeRef, focused) != 0;
+                    CFRelease(focused);
+                    same
+                })
+            }
+        }
+        pub(super) fn identity_hash(&self) -> usize {
+            unsafe { CFHash(self.0 as CFTypeRef) }
+        }
+        pub(super) fn same_as(&self, other: &Self) -> bool {
+            unsafe { CFEqual(self.0 as CFTypeRef, other.0 as CFTypeRef) != 0 }
+        }
+        pub(super) fn is_current(&self) -> bool {
+            capture_focused_element().is_some_and(|current| unsafe {
+                CFEqual(self.0 as CFTypeRef, current.0 as CFTypeRef) != 0
+            })
+        }
+    }
+    pub(super) fn raise_app_and_window(pid: i32, window: Option<&FocusedElement>) {
+        unsafe {
+            let application = AXUIElementCreateApplication(pid);
+            if !application.is_null() {
+                AXUIElementSetMessagingTimeout(application, 0.2);
+                if let Some(attr) = cfstring_from_static(b"AXFrontmost\0") {
+                    let _ = AXUIElementSetAttributeValue(application, attr, kCFBooleanTrue);
+                    CFRelease(attr);
+                }
+                CFRelease(application as CFTypeRef);
+            }
+            if let Some(window) = window {
+                let raw = window.0 as AxUiElementRef;
+                AXUIElementSetMessagingTimeout(raw, 0.2);
+                if let Some(attr) = cfstring_from_static(b"AXMain\0") {
+                    let _ = AXUIElementSetAttributeValue(raw, attr, kCFBooleanTrue);
+                    CFRelease(attr);
+                }
+                if let Some(action) = cfstring_from_static(b"AXRaise\0") {
+                    let _ = AXUIElementPerformAction(raw, action);
+                    CFRelease(action);
+                }
+            }
+        }
+    }
+
+    pub(super) fn capture_focused_element() -> Option<std::sync::Arc<FocusedElement>> {
+        unsafe {
+            let system = AXUIElementCreateSystemWide();
+            if system.is_null() { return None; }
+            AXUIElementSetMessagingTimeout(system, 0.2);
+            let element = element_attribute(system, b"AXFocusedUIElement\0");
+            CFRelease(system as CFTypeRef);
+            element.map(|element| std::sync::Arc::new(FocusedElement(element as usize)))
+        }
+    }
 
     /// Query the system-wide AX tree for the focused element, then read its selected text.
     /// Returns None on failure (missing permission / no focus / control lacks the selection
     /// attribute).
     pub fn read_selected_text() -> Option<String> {
+        if crate::unicode_keystroke::is_secure_input_enabled() {
+            return None;
+        }
         unsafe {
             let system = AXUIElementCreateSystemWide();
             if system.is_null() {
                 return None;
             }
+            AXUIElementSetMessagingTimeout(system, 0.2);
             // Note: the CFSTR macro is not available in Rust, so build the attribute key
             // temporarily with CFStringCreateWithCString.
             let focused_attr =
@@ -1195,7 +1890,18 @@ mod macos_ax {
             let err = AXUIElementCopyAttributeValue(system, focused_attr, &mut focused);
             CFRelease(system as CFTypeRef);
             CFRelease(focused_attr);
-            if err != AX_ERROR_SUCCESS || focused.is_null() {
+            if err != AX_ERROR_SUCCESS || focused.is_null()
+                || CFGetTypeID(focused) != AXUIElementGetTypeID()
+            {
+                if !focused.is_null() { CFRelease(focused); }
+                CFRelease(selected_attr);
+                return None;
+            }
+            AXUIElementSetMessagingTimeout(focused as AxUiElementRef, 0.2);
+            if [b"AXRole\0".as_slice(), b"AXSubrole\0".as_slice()].iter().any(|name| {
+                string_attribute(focused as AxUiElementRef, *name).as_deref() == Some("AXSecureTextField")
+            }) {
+                CFRelease(focused);
                 CFRelease(selected_attr);
                 return None;
             }
@@ -1212,7 +1918,11 @@ mod macos_ax {
                 return None;
             }
 
-            let result = cfstring_to_rust(selected);
+            let result = if CFGetTypeID(selected) == CFStringGetTypeID() {
+                cfstring_to_rust(selected)
+            } else {
+                None
+            };
             CFRelease(selected);
             result
         }
@@ -1232,6 +1942,16 @@ mod macos_ax {
             None
         }
     }
+    unsafe fn element_attribute(element: AxUiElementRef, name: &'static [u8]) -> Option<CFTypeRef> {
+        let value = attribute(element, name)?;
+        if CFGetTypeID(value) == AXUIElementGetTypeID() {
+            AXUIElementSetMessagingTimeout(value as AxUiElementRef, 0.2);
+            Some(value)
+        } else {
+            CFRelease(value);
+            None
+        }
+    }
     unsafe fn string_attribute(element: AxUiElementRef, name: &'static [u8]) -> Option<String> {
         let value = attribute(element, name)?;
         let text = if CFGetTypeID(value) == CFStringGetTypeID() {
@@ -1245,27 +1965,79 @@ mod macos_ax {
     /// Web content may expose its selection through text markers on an ancestor.
     /// This path reads selected ranges only and never falls back to document text or Copy.
     pub fn read_explicit_qa_text() -> Option<String> {
+        read_explicit_text(None).ok().flatten()
+    }
+
+    unsafe fn selected_string(value: CFTypeRef, bounded: bool) -> Result<Option<String>, ()> {
+        if CFGetTypeID(value) != CFStringGetTypeID() {
+            return Ok(None);
+        }
+        if !bounded {
+            return Ok(cfstring_to_rust(value));
+        }
+        let length = CFStringGetLength(value);
+        if length > 8_000 {
+            return Err(());
+        }
+        if length <= 0 {
+            return Ok(None);
+        }
+        let mut units = vec![0u16; length as usize];
+        CFStringGetCharacters(value, CfRange { location: 0, length }, units.as_mut_ptr());
+        Ok(String::from_utf16(&units).ok())
+    }
+
+    pub fn read_explicit_text(expected_pid: Option<i32>) -> Result<Option<String>, ()> {
+        if crate::unicode_keystroke::is_secure_input_enabled() {
+            return Ok(None);
+        }
         unsafe {
-            let system = AXUIElementCreateSystemWide();
+            let system = match expected_pid {
+                Some(pid) => AXUIElementCreateApplication(pid),
+                None => AXUIElementCreateSystemWide(),
+            };
             if system.is_null() {
-                return None;
+                return Ok(None);
             }
-            let focused = attribute(system, b"AXFocusedUIElement\0");
-            CFRelease(system as CFTypeRef);
-            let mut current = focused?;
-            if string_attribute(current as AxUiElementRef, b"AXSubrole\0").as_deref()
+            let _ = AXUIElementSetMessagingTimeout(system, 0.12);
+            let focused = element_attribute(system, b"AXFocusedUIElement\0");
+            let Some(focused) = focused else {
+                CFRelease(system as CFTypeRef);
+                return Ok(None);
+            };
+            let mut pid = 0;
+            if expected_pid.is_some_and(|expected| {
+                AXUIElementGetPid(focused as AxUiElementRef, &mut pid) != AX_ERROR_SUCCESS
+                    || pid != expected
+            }) || string_attribute(focused as AxUiElementRef, b"AXSubrole\0").as_deref()
                 == Some("AXSecureTextField")
+                || string_attribute(focused as AxUiElementRef, b"AXRole\0").as_deref()
+                    == Some("AXSecureTextField")
             {
-                CFRelease(current);
-                return None;
+                CFRelease(focused);
+                CFRelease(system as CFTypeRef);
+                return Ok(None);
             }
-            let mut result = None;
+            if expected_pid.is_some() {
+                CFRetain(focused);
+            }
+            let mut current = focused;
+            let mut result = Ok(None);
             for _ in 0..8 {
-                if let Some(text) = string_attribute(current as AxUiElementRef, b"AXSelectedText\0")
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    result = Some(text);
+                if expected_pid.is_some_and(|expected| {
+                    AXUIElementGetPid(current as AxUiElementRef, &mut pid) != AX_ERROR_SUCCESS
+                        || pid != expected
+                }) {
                     break;
+                }
+                let _ = AXUIElementSetMessagingTimeout(current as AxUiElementRef, 0.12);
+                if let Some(value) = attribute(current as AxUiElementRef, b"AXSelectedText\0") {
+                    result = selected_string(value, expected_pid.is_some())
+                        .map(|text| text.filter(|text| !text.trim().is_empty()));
+                    CFRelease(value);
+                    if !matches!(result, Ok(None)) {
+                        break;
+                    }
                 }
                 if let Some(range) =
                     attribute(current as AxUiElementRef, b"AXSelectedTextMarkerRange\0")
@@ -1280,19 +2052,18 @@ mod macos_ax {
                         ) == AX_ERROR_SUCCESS
                             && !value.is_null()
                         {
-                            if CFGetTypeID(value) == CFStringGetTypeID() {
-                                result = cfstring_to_rust(value).filter(|s| !s.trim().is_empty());
-                            }
+                            result = selected_string(value, expected_pid.is_some())
+                                .map(|text| text.filter(|text| !text.trim().is_empty()));
                             CFRelease(value);
                         }
                         CFRelease(key);
                     }
                     CFRelease(range);
-                    if result.is_some() {
+                    if !matches!(result, Ok(None)) {
                         break;
                     }
                 }
-                let Some(parent) = attribute(current as AxUiElementRef, b"AXParent\0") else {
+                let Some(parent) = element_attribute(current as AxUiElementRef, b"AXParent\0") else {
                     break;
                 };
                 if parent == current {
@@ -1303,6 +2074,18 @@ mod macos_ax {
                 current = parent;
             }
             CFRelease(current);
+            if expected_pid.is_some() {
+                let same = attribute(system, b"AXFocusedUIElement\0").is_some_and(|now| {
+                    let same = CFEqual(focused, now) != 0;
+                    CFRelease(now);
+                    same
+                });
+                CFRelease(focused);
+                if !same {
+                    result = Ok(None);
+                }
+            }
+            CFRelease(system as CFTypeRef);
             result
         }
     }
@@ -1319,29 +2102,14 @@ mod macos_ax {
     }
 
     unsafe fn cfstring_to_rust(s: CFStringRef) -> Option<String> {
-        let direct = CFStringGetCStringPtr(s, K_CF_STRING_ENCODING_UTF8);
-        if !direct.is_null() {
-            let cstr = CStr::from_ptr(direct);
-            return cstr.to_str().ok().map(|s| s.to_string());
-        }
         let length = CFStringGetLength(s);
-        if length <= 0 {
-            return Some(String::new());
-        }
-        let max_bytes = CFStringGetMaximumSizeForEncoding(length, K_CF_STRING_ENCODING_UTF8) + 1;
-        let mut buf: Vec<u8> = vec![0; max_bytes as usize];
-        let ok = CFStringGetCString(
-            s,
-            buf.as_mut_ptr() as *mut c_char,
-            max_bytes,
-            K_CF_STRING_ENCODING_UTF8,
-        );
-        // CoreFoundation's Boolean is an unsigned byte in the SDK ABI.
-        if ok == 0 {
+        if length < 0 {
             return None;
         }
-        let cstr = CStr::from_ptr(buf.as_ptr() as *const c_char);
-        cstr.to_str().ok().map(|s| s.to_string())
+        // Preserve embedded NULs as well as boundary whitespace.
+        let mut units = vec![0u16; length as usize];
+        CFStringGetCharacters(s, CfRange { location: 0, length }, units.as_mut_ptr());
+        String::from_utf16(&units).ok()
     }
 }
 
@@ -1429,7 +2197,7 @@ fn windows_poll_clipboard_after_copy(
     clipboard: &mut arboard::Clipboard,
     baseline_sequence: u32,
     post_ok: &mut bool,
-) -> ClipboardPollOutcome {
+) -> (ClipboardPollOutcome, u64) {
     use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 
     const MAX_MS: u64 = 450;
@@ -1438,10 +2206,12 @@ fn windows_poll_clipboard_after_copy(
     let mut attempts = 0u32;
     let mut resent_ctrl_c = false;
     let mut changed = false;
+    let mut last_sequence;
 
     loop {
         attempts += 1;
-        if unsafe { GetClipboardSequenceNumber() } != baseline_sequence {
+        last_sequence = unsafe { GetClipboardSequenceNumber() };
+        if last_sequence != baseline_sequence {
             changed = true;
             // The clipboard may be transiently held by another process (Clipboard History,
             // cloud clipboard). Keep polling until the deadline instead of failing immediately.
@@ -1452,7 +2222,9 @@ fn windows_poll_clipboard_after_copy(
                     attempts,
                     resent_ctrl_c
                 );
-                return ClipboardPollOutcome::Captured(text);
+                if unsafe { GetClipboardSequenceNumber() } == last_sequence {
+                    return (ClipboardPollOutcome::Captured(text), last_sequence as u64);
+                }
             }
         }
 
@@ -1478,9 +2250,9 @@ fn windows_poll_clipboard_after_copy(
         changed
     );
     if changed {
-        ClipboardPollOutcome::Unreadable
+        (ClipboardPollOutcome::Unreadable, last_sequence as u64)
     } else {
-        ClipboardPollOutcome::Unchanged
+        (ClipboardPollOutcome::Unchanged, last_sequence as u64)
     }
 }
 
@@ -1734,52 +2506,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn truncate_short_passes_through() {
-        let text = "hello world";
-        assert_eq!(truncate_selection(text), text);
-    }
-
-    #[test]
-    fn truncate_long_keeps_head_and_tail() {
-        let head: String = "a".repeat(SELECTION_TRUNCATE_HEAD);
-        let middle: String = "b".repeat(2_000);
-        let tail: String = "c".repeat(SELECTION_TRUNCATE_TAIL);
-        let combined = format!("{head}{middle}{tail}");
-        let out = truncate_selection(&combined);
-        assert!(out.contains("[…truncated…]"));
-        assert!(out.starts_with(&"a".repeat(50)));
-        assert!(out.ends_with(&"c".repeat(50)));
-        // The middle "b" run must be cut
-        assert!(!out.contains(&"b".repeat(20)));
-    }
-
-    #[test]
-    fn overlong_selection_is_flagged_and_does_not_match_the_live_text() {
-        let head: String = "a".repeat(SELECTION_TRUNCATE_HEAD);
-        let middle: String = "b".repeat(2_000);
-        let tail: String = "c".repeat(SELECTION_TRUNCATE_TAIL);
-        let live = format!("{head}{middle}{tail}");
-        let (stored, omits_middle) = stored_selection_text(&live);
-        assert!(omits_middle);
-        assert!(stored.contains("[…truncated…]"));
-        assert!(!stored.contains(&"b".repeat(20)));
-        // Final paste validation compares the stored stand-in with the full
-        // live selection. They must not match, or the paste deletes `middle`.
-        assert!(!selection_text_matches(&stored, Some(&live)));
-        assert!(is_truncated_selection_stand_in(&stored));
-        assert!(!is_truncated_selection_stand_in(&live));
-        assert!(!is_truncated_selection_stand_in(
-            "keep this\n[…truncated…]\nnote"
-        ));
-    }
-
-    #[test]
-    fn selection_at_the_replacement_limit_is_kept_whole() {
-        let live = "字".repeat(SELECTION_MAX_CHARS);
-        let (stored, omits_middle) = stored_selection_text(&live);
-        assert!(!omits_middle);
-        assert_eq!(stored, live);
-        assert!(selection_text_matches(&stored, Some(&live)));
+    fn captures_preserve_whitespace_and_the_middle_at_any_length() {
+        for length in [32, 4001, 16001, 48000] {
+            let live = format!(
+                " \n{} UNIQUE_MIDDLE_选区 {}\n\t",
+                "字".repeat(length / 2),
+                "尾".repeat(length / 2)
+            );
+            let (stored, omits_middle) = stored_selection_text(&live);
+            assert!(!omits_middle);
+            assert_eq!(stored, live);
+            assert!(selection_text_matches(&stored, Some(&live)));
+            assert!(!selection_text_matches(&stored, Some(live.trim())));
+        }
     }
 
     #[test]
@@ -1885,6 +2624,42 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
+    fn ime_submission_keeps_the_captured_control_after_focus_changes() {
+        use crate::windows_ime_ipc::{ImeSubmitRequest, ImeSubmitTarget};
+
+        let mut foreground = SelectionInsertionTarget {
+            windows: Some(windows_target(10)),
+            ..Default::default()
+        };
+        let captured = foreground.clone();
+        let child = ImeSubmitTarget {
+            process_id: 14,
+            thread_id: 15,
+            window_handle: 11,
+        };
+        let request = ImeSubmitRequest::plain_commit(
+            "session".into(), "spoken".into(), captured.ime_submit_target(), 1,
+        );
+        // Another child takes focus immediately after reactivation on each attempt.
+        for sibling in [21, 22] {
+            foreground.windows.as_mut().unwrap().focused_window = sibling;
+            let attempt = request.clone();
+            assert_eq!(attempt.op, crate::windows_ime_protocol::ImeSubmitOp::Commit);
+            assert_eq!(attempt.target, Some(child));
+            assert_ne!(attempt.target, foreground.ime_submit_target());
+            assert!(!attempt.allow_same_process_fallback);
+        }
+        foreground.windows.as_mut().unwrap().focused_thread_id = 0;
+        assert_eq!(foreground.ime_submit_target(), Some(ImeSubmitTarget {
+            process_id: 12, thread_id: 13, window_handle: 10,
+        }));
+        foreground.windows.as_mut().unwrap().foreground_window = 0;
+        assert_eq!(foreground.ime_submit_target(), None);
+        assert_eq!(SelectionInsertionTarget::default().ime_submit_target(), None);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
     fn windows_target_match_rejects_another_control_in_the_same_app() {
         let captured = windows_target(10);
         assert!(windows_selection_targets_match(captured, captured));
@@ -1904,7 +2679,78 @@ mod tests {
             &SelectionInsertionTarget {
                 windows: Some(windows_target(10)),
                 windows_app: None,
+                ..Default::default()
             }
+        ));
+    }
+
+    #[test]
+    fn macos_material_window_guard_rejects_sibling_window_in_same_process() {
+        // Same PID and same top-level window A passes (allows in-window AX control rebuild).
+        assert!(macos_material_window_matches(
+            Some(4242),
+            Some(1001),
+            Some(4242),
+            Some(1001),
+        ));
+        // Switching from Window A to Window B of the same PID must be rejected.
+        assert!(!macos_material_window_matches(
+            Some(4242),
+            Some(1001),
+            Some(4242),
+            Some(2002),
+        ));
+        // Losing window identity or switching apps must also be rejected.
+        assert!(!macos_material_window_matches(
+            Some(4242),
+            Some(1001),
+            Some(4242),
+            None,
+        ));
+        assert!(!macos_material_window_matches(
+            Some(4242),
+            Some(1001),
+            Some(9999),
+            Some(1001),
+        ));
+    }
+
+    #[test]
+    fn macos_self_process_guard_prevents_focus_steal_and_windowless_paste() {
+        let self_pid = 5813;
+        // Hidden/windowless OpenLess process (e.g. right after start_minimized launch)
+        // must never be treated as a usable paste target.
+        assert!(!macos_material_target_is_usable(Some(self_pid), false, self_pid));
+        // An explicit visible OpenLess window/input stays usable when already foreground.
+        assert!(macos_material_target_is_usable(Some(self_pid), true, self_pid));
+        // External apps remain usable even if window metadata was unavailable.
+        assert!(macos_material_target_is_usable(Some(1156), false, self_pid));
+        // Never steal focus away from another app (e.g. Orca) back to OpenLess itself.
+        assert!(!macos_should_reactivate_target(self_pid, Some(1156), self_pid));
+        // Reactivating an external app (e.g. Orca) after switching away stays allowed.
+        assert!(macos_should_reactivate_target(1156, Some(9999), self_pid));
+    }
+
+    #[test]
+    fn windows_reactivation_allows_same_top_level_window_for_dictation_only() {
+        // Ordinary dictation (strict_control = false) accepts child HWND focus shifts within
+        // the same top-level window (e.g. WebView2 / Electron apps like Magpie).
+        assert!(windows_target_matches_for_reactivation(
+            0x1001, 4242, 0x1001, 4242, false, false
+        ));
+        // Selection replacement (strict_control = true) still requires an exact fingerprint.
+        assert!(!windows_target_matches_for_reactivation(
+            0x1001, 4242, 0x1001, 4242, false, true
+        ));
+        assert!(windows_target_matches_for_reactivation(
+            0x1001, 4242, 0x1001, 4242, true, true
+        ));
+        // Different top-level window or PID is rejected in both modes.
+        assert!(!windows_target_matches_for_reactivation(
+            0x1001, 4242, 0x2002, 4242, false, false
+        ));
+        assert!(!windows_target_matches_for_reactivation(
+            0x1001, 4242, 0x1001, 9999, false, false
         ));
     }
 }

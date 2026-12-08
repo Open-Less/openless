@@ -1,8 +1,8 @@
 .ol-setting-row {
   display: grid;
-  grid-template-columns: minmax(0, var(--ol-row-label-width, 200px)) minmax(0, 1fr);
+  grid-template-columns: minmax(0, var(--ol-row-label-width, clamp(190px, 34%, 280px))) minmax(0, 1fr);
   gap: 16px;
-  padding: var(--ol-row-padding, 14px) 0;
+  padding: var(--ol-row-padding, 16px) 0;
   border-top: 0.5px solid var(--ol-line-soft);
   align-items: center;
 }

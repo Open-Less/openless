@@ -1,5 +1,4 @@
-//! Offline A/B tool. Input must be canonical 16 kHz mono PCM WAV.
-//! cargo run --release -p openless-core --example enhance_audio -- input.wav output.wav rnnoise
+//! Offline A/B audio enhancement tool for 16 kHz mono PCM WAV.
 use openless_core::{AudioDspConfig, AudioProcessingConfig, AudioProcessor, NoiseReduction};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -52,8 +51,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "enhancement changed recording duration"
     );
     let result = openless_core::encode_dictation_wav(&output)?;
-    // Create-new also rejects an existing output path and an alias/symlink to
-    // the input, preserving recordings used for comparison.
     use std::io::Write;
     std::fs::OpenOptions::new()
         .write(true)

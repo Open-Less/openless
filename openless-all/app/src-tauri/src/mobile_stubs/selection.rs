@@ -1,5 +1,3 @@
-//! Mobile selection capture.
-
 const SELECTION_MAX_CHARS: usize = 4000;
 const SELECTION_TRUNCATE_HEAD: usize = 2000;
 const SELECTION_TRUNCATE_TAIL: usize = 2000;
@@ -9,7 +7,6 @@ const SELECTION_TRUNCATED_MARKER: &str = "\n[…truncated…]\n";
 pub struct SelectionContext {
     pub text: String,
     pub source_app: Option<String>,
-    /// True when `text` dropped the middle of a selection longer than 4000 chars.
     pub omits_middle: bool,
 }
 
@@ -17,9 +14,6 @@ pub struct SelectionCaptureOutcome {
     pub selection: Option<SelectionContext>,
 }
 
-/// Mobile has no desktop insertion target.  Keep the type-level seam so the
-/// shared QA adapter can compile without carrying platform-specific branches
-/// through its session state.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SelectionInsertionTarget;
 
@@ -27,16 +21,15 @@ pub(crate) fn front_app_for_target(_target: &SelectionInsertionTarget) -> Option
     None
 }
 
-/// focus, so it only returns a stateless opaque token; actual text insertion remains up to the Android
-/// accessibility/Shizuku Adapter, and this token must not be treated as a verifiable Selection Polish target.
 pub(crate) fn capture_selection_insertion_target() -> SelectionInsertionTarget {
     SelectionInsertionTarget
 }
 
-/// Mobile plain insertion never needs to switch back to another desktop app, so restore is a successful
-/// no-op. Selection Polish stays unavailable via `selection_insertion_target_is_captured == false`;
-/// the two semantics must not be conflated.
 pub(crate) fn reactivate_selection_insertion_target(_target: &SelectionInsertionTarget) -> bool {
+    true
+}
+
+pub(crate) fn reactivate_dictation_insertion_target(_target: &SelectionInsertionTarget) -> bool {
     true
 }
 
@@ -45,13 +38,15 @@ pub(crate) fn resolve_selection_workspace_capture(
     (capture_selection(), SelectionInsertionTarget)
 }
 
-/// Android already reads an explicit accessibility range; other mobile hosts
-/// return no selection. This path never consults the clipboard.
 pub(crate) fn capture_explicit_qa_selection() -> (Option<SelectionContext>, SelectionInsertionTarget) {
     (capture_selection(), SelectionInsertionTarget)
 }
 
 pub(crate) fn selection_insertion_target_is_captured(_target: &SelectionInsertionTarget) -> bool {
+    false
+}
+
+pub(crate) fn selection_insertion_target_is_cancelled(_target: &SelectionInsertionTarget) -> bool {
     false
 }
 
@@ -94,9 +89,6 @@ pub fn capture_selection() -> Option<SelectionContext> {
     None
 }
 
-/// Same shape as the desktop `selection::current_front_app_parts`. Mobile has no "foreground app"
-/// concept (we are the foreground), so it always returns empty — this exists only so `capsule_focus`
-/// can keep one cross-platform implementation instead of a second platform branch.
 pub(crate) fn current_front_app_parts() -> (Option<String>, Option<String>) {
     (None, None)
 }

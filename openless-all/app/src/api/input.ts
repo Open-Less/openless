@@ -19,7 +19,6 @@ export interface RemoteInputStartError {
 }
 
 export function listenRemoteInputStatusChanges(onChange: () => void): Promise<() => void> {
-  // Pairing details belong to the explicit status snapshot, not the broadcast.
   return listenTauriEvent('remote-input:running', onChange);
 }
 
@@ -41,6 +40,10 @@ export function setAutostartEnabled(enabled: boolean): Promise<void> {
     undefined,
     () => undefined,
   );
+}
+
+export function renewLinuxMicrophoneLevelMonitor(): Promise<boolean> {
+  return invokeOrPreview('renew_microphone_level_monitor', undefined, () => false);
 }
 
 export function listenMicrophoneDeviceChanges(onChange: () => void): Promise<() => void> {

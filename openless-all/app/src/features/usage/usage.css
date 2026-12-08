@@ -2,7 +2,6 @@
   flex-shrink: 0;
 }
 
-/* Fill the viewport on desktop split-panel views so both plates keep crisp visible bottom corners. */
 .ol-usage-page[data-fill-viewport='true'] {
   display: flex;
   flex-direction: column;
@@ -16,7 +15,6 @@
   clip-path: none !important;
 }
 
-/* Unified top control bar: view tabs on the left, period & actions on the right. */
 .ol-usage-controls {
   display: flex;
   align-items: center;
@@ -46,12 +44,13 @@
   margin-left: auto;
 }
 
-.ol-usage-clear-btn:not(:disabled):hover {
-  color: var(--ol-err) !important;
-  background: color-mix(in srgb, var(--ol-err) 10%, var(--ol-surface-2)) !important;
+@media (hover: hover) {
+  .ol-usage-clear-btn:not(:disabled):hover {
+    color: var(--ol-err) !important;
+    background: color-mix(in srgb, var(--ol-err) 10%, var(--ol-surface-2)) !important;
+  }
 }
 
-/* Status & error banners */
 .ol-usage-banner {
   display: flex;
   align-items: center;
@@ -71,7 +70,6 @@
   background: color-mix(in srgb, var(--ol-err) 8%, var(--ol-surface));
 }
 
-/* Shared outer plate header + concentric inset rounded scroll container */
 .ol-usage-card-header {
   display: flex;
   align-items: center;
@@ -117,8 +115,6 @@
   color: var(--ol-ink-4);
 }
 
-/* Concentric inset frame inside the 28px outer plate: 28px - 12px inset = 16px radius,
-   clipping scrolled content cleanly within its own rounded border. */
 .ol-usage-inset-frame {
   flex: 1 1 0%;
   min-height: 0;
@@ -151,7 +147,6 @@
   color: var(--ol-ink-4);
 }
 
-/* Overview: metric tiles */
 .ol-usage-metric-card {
   min-width: 0;
   display: flex;
@@ -210,7 +205,6 @@
   font-weight: var(--ol-font-weight-medium);
 }
 
-/* Overview: daily bar chart */
 .ol-usage-chart-card {
   margin-top: 16px;
 }
@@ -284,8 +278,8 @@
   background: var(--ol-ink-4);
   opacity: 0.14;
   transition:
-    height 180ms var(--ol-motion-soft),
-    opacity 160ms var(--ol-motion-quick);
+    height var(--duration-sm) var(--ease-in-out),
+    opacity var(--duration-exit-sm) var(--ease-out);
 }
 
 .ol-usage-chart[data-dense='true'] .ol-usage-chart-bar {
@@ -301,8 +295,10 @@
   opacity: 1;
 }
 
-.ol-usage-chart-col:hover .ol-usage-chart-bar[data-active='true'] {
-  opacity: 1;
+@media (hover: hover) {
+  .ol-usage-chart-col:hover .ol-usage-chart-bar[data-active='true'] {
+    opacity: 1;
+  }
 }
 
 .ol-usage-chart-dates {
@@ -314,7 +310,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Services tab: balanced two-column panel layout filling the viewport */
 .ol-usage-services-grid {
   flex: 1 1 0%;
   min-height: 0;
@@ -349,15 +344,17 @@
   gap: 16px;
   padding: 13px 16px;
   border-bottom: 0.5px solid var(--ol-line);
-  transition: background 140ms var(--ol-motion-quick);
+  transition: background var(--duration-hover) var(--ease-out);
 }
 
 .ol-usage-cache-row:last-child {
   border-bottom: 0;
 }
 
-.ol-usage-cache-row:hover {
-  background: var(--ol-choice-hover-bg);
+@media (hover: hover) {
+  .ol-usage-cache-row:hover {
+    background: var(--ol-choice-hover-bg);
+  }
 }
 
 .ol-usage-cache-main {
@@ -426,7 +423,7 @@
   border-radius: 99px;
   background: var(--ol-ink-4);
   opacity: 0.25;
-  transition: width 220ms var(--ol-motion-soft);
+  transition: width var(--duration-sm) linear;
 }
 
 .ol-usage-meter-fill[data-active='true'] {
@@ -440,15 +437,17 @@
   gap: 8px;
   padding: 12px 16px;
   border-bottom: 0.5px solid var(--ol-line);
-  transition: background 140ms var(--ol-motion-quick);
+  transition: background var(--duration-hover) var(--ease-out);
 }
 
 .ol-usage-service-row:last-child {
   border-bottom: 0;
 }
 
-.ol-usage-service-row:hover {
-  background: var(--ol-choice-hover-bg);
+@media (hover: hover) {
+  .ol-usage-service-row:hover {
+    background: var(--ol-choice-hover-bg);
+  }
 }
 
 .ol-usage-service-top {
@@ -513,7 +512,6 @@
   text-align: right;
 }
 
-/* History tab: weighted 7 / 5 split filling the viewport */
 .ol-usage-history-grid {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
@@ -548,7 +546,6 @@
   overflow-wrap: anywhere;
 }
 
-/* Purpose summary tiles inside the inset Reported Model Usage tray */
 .ol-usage-purpose-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -594,7 +591,6 @@
   white-space: nowrap;
 }
 
-/* Individual reported model usage items */
 .ol-usage-report-list {
   display: flex;
   flex-direction: column;
@@ -603,7 +599,7 @@
 .ol-usage-report-item {
   padding: 14px 16px;
   border-bottom: 0.5px solid var(--ol-line);
-  transition: background 140ms var(--ol-motion-quick);
+  transition: background var(--duration-hover) var(--ease-out);
   container-type: inline-size;
 }
 
@@ -611,8 +607,10 @@
   border-bottom: 0;
 }
 
-.ol-usage-report-item:hover {
-  background: var(--ol-choice-hover-bg);
+@media (hover: hover) {
+  .ol-usage-report-item:hover {
+    background: var(--ol-choice-hover-bg);
+  }
 }
 
 .ol-usage-report-head {
@@ -693,7 +691,6 @@
   font-weight: var(--ol-font-weight-normal);
 }
 
-/* Recent records list inside the inset tray */
 .ol-usage-recent-row {
   display: flex;
   align-items: center;
@@ -701,15 +698,17 @@
   gap: 12px;
   padding: 12px 16px;
   border-bottom: 0.5px solid var(--ol-line);
-  transition: background 140ms var(--ol-motion-quick);
+  transition: background var(--duration-hover) var(--ease-out);
 }
 
 .ol-usage-recent-row:last-child {
   border-bottom: 0;
 }
 
-.ol-usage-recent-row:hover {
-  background: var(--ol-choice-hover-bg);
+@media (hover: hover) {
+  .ol-usage-recent-row:hover {
+    background: var(--ol-choice-hover-bg);
+  }
 }
 
 .ol-usage-recent-row > .ol-usage-time {

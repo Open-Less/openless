@@ -12,7 +12,7 @@ import type {
   AndroidOverlayLeftSwipeAction,
   AndroidOverlayStatus,
   AndroidOverlayTrigger,
-} from '../../android/frontend/lib/androidTypes';
+} from '../../../android/frontend/lib/androidTypes';
 
 export type {
   AndroidAccessibilityStatus,
@@ -36,7 +36,7 @@ export type PipelineMode = 'traditional' | 'multimodal' | 'deepseek';
 export type InsertStatus = 'inserted' | 'pasteSent' | 'copiedFallback' | 'failed' | 'notRequested';
 
 export type HistorySource =
-  'voice' | 'quick_note' | 'selection_polish' | 'selection_voice_edit' | 'voice_edit';
+  'voice' | 'qa' | 'quick_note' | 'selection_polish' | 'selection_voice_edit' | 'voice_edit';
 
 /** Per-day count for the Overview yearly activity heatmap (date = local date YYYY-MM-DD). */
 export interface ActivityDay {
@@ -46,6 +46,23 @@ export interface ActivityDay {
   chars?: number;
   /** Total recording duration that day (ms). Missing for dates written before the upgrade (reads as 0). */
   durationMs?: number;
+}
+
+export type HistoryReferenceKind = 'text' | 'link' | 'image' | 'file' | 'directory';
+
+export interface HistoryReference {
+  sequence: number;
+  kind: HistoryReferenceKind;
+  /** 1-based image number within this history entry (1 -> 图片一 / Image 1). */
+  imageIndex?: number | null;
+  name?: string | null;
+  text?: string | null;
+  url?: string | null;
+  /** Safe single-segment archived filename inside OpenLess when still stored locally. */
+  storedFile?: string | null;
+  /** Token embedded in `finalText` (e.g. `file:///.../copy1.png`) so UI renders numbered image labels. */
+  renderedToken?: string | null;
+  sizeBytes?: number | null;
 }
 
 export interface DictationSession {
@@ -85,6 +102,8 @@ export interface DictationSession {
   asrMs: number | null;
   /** Measured duration of the LLM polish/translate call (ms). Null when no LLM call. */
   polishMs: number | null;
+  /** Copied texts, links, images, and files captured during this session. */
+  references?: HistoryReference[];
 }
 
 export interface DictionaryEntry {
@@ -312,6 +331,8 @@ export interface CatalogClient {
     macosBundlePrefixes?: string[];
     windowsExecutableStems: string[];
     installedWebAppNames: string[];
+    linuxProgramNames?: string[];
+    linuxDesktopIds?: string[];
   };
 }
 
@@ -482,6 +503,8 @@ export interface UserPreferences {
   llmThinkingEnabled: boolean;
   /** Whether to use the system proxy (issue #869). On by default; when off, all requests connect directly and foreign services (GitHub login/updates, etc.) may be unreachable. */
   useSystemProxy: boolean;
+  /** Desktop: skip original input/window target checks on finish and insert wherever the cursor currently sits. */
+  insertAtCurrentCursor: boolean;
   /** Windows/Linux only: whether to restore the user's original clipboard after a successful paste. Default true. See issue #111. */
   restoreClipboardAfterPaste: boolean;
   /** Windows/Linux only: shortcut pressed for simulated paste. See issue #360: terminals like kitty/alacritty
@@ -503,6 +526,8 @@ export interface UserPreferences {
   workingLanguages: string[];
   /** Translation mode target language (single-select, native name); empty string = Shift translation disabled. See issue #4. */
   translationTargetLanguage: string;
+  /** Absent means untouched/default 1; an explicit 1 must remain persisted and synced. */
+  translationShiftTapCount?: number;
   /** Chinese output script preference: auto-synced from the UI language (simplified/traditional); not exposed as a separate setting. */
   chineseScriptPreference: 'auto' | 'simplified' | 'traditional';
   /** Final output language preference: auto-synced from the UI language; not exposed as a separate setting. */
@@ -510,6 +535,8 @@ export interface UserPreferences {
   /** Selection voice Q&A hotkey. null = not enabled. See issue #118. */
   qaHotkey: QaHotkeyBinding | null;
   qaCompanionKey: string;
+  dictationReferencesEnabled?: boolean;
+  qaShortcutBehavior?: QaShortcutBehavior;
   /** Standalone quick-note hotkey. null = not configured. */
   quickNoteHotkey: ShortcutBinding | null;
   /** Selection polish hotkey. null = disabled. */
@@ -538,6 +565,8 @@ export interface UserPreferences {
   customComboHotkey: ComboBinding | null;
   /** Global hotkey to trigger translation while recording. Default Shift. */
   translationHotkey: ShortcutBinding;
+  skipAutoStyleHotkey: ShortcutBinding;
+  skipAutoStylePickerEnabled: boolean;
   /** Global hotkey to switch to the previous polish style. null = disabled by user (issue #576). */
   switchStyleHotkey: ShortcutBinding | null;
   /** Global hotkey to open the OpenLess main window. null = disabled by user (issue #576). */
@@ -757,7 +786,10 @@ export interface QaActivity {
   toolName?: string;
 }
 
+export type QaShortcutBehavior = 'record' | 'open' | 'draft';
+
 export interface QaStatePayload {
+  panelOpen?: boolean;
   activity?: QaActivity;
   kind: QaStateKind;
   /** Backend session token; the frontend uses it to drop stale late-turn events after close/reopen. */
@@ -850,10 +882,32 @@ export type CapsuleState =
 /** Recording capsule style: 'siri' = flowing Siri light-effect version (default); 'classic' = Openless classic pill version. */
 export type CapsuleStyle = 'siri' | 'classic' | 'typeless';
 
+export interface CapsuleStyleMenuRequest {
+  sessionId: string;
+  requestId: string;
+}
+
+export interface CapsuleStyleMenuIdentity {
+  sessionId: string;
+  menuId: string;
+}
+
+export interface CapsuleStyleMenuOwner extends CapsuleStyleMenuIdentity {
+  windowLabel: string;
+  keyboardAvailable: boolean;
+}
+
+export interface CapsuleStyleMenuKey extends CapsuleStyleMenuIdentity {
+  key: 'ArrowUp' | 'ArrowDown' | 'Enter' | 'Escape';
+  repeat: boolean;
+}
+
 export interface CapsulePayload {
   qa?: boolean;
   /** Session generation that owns this capsule frame. */
   sessionId?: string | null;
+  referenceCount?: number;
+  referenceNotice?: 'tooLarge' | 'captureFailed' | null;
   state: CapsuleState;
   level: number; // 0..1 RMS
   elapsedMs: number;
@@ -861,6 +915,9 @@ export interface CapsulePayload {
   insertedChars: number | null;
   /** Whether the current session is in translation mode (the user pressed Shift). See issue #4. */
   translation: boolean;
+  skipAutoStyle?: boolean;
+  stylePackId?: string | null;
+  stylePackName?: string | null;
   /** Whether this is a Less Computer session: the processing label shows "using" instead of "thinking". */
   operating?: boolean;
   /**
@@ -933,9 +990,27 @@ export interface PlatformCapabilities {
   supportsTray: boolean;
   supportsOverlay: boolean;
   supportsImeInput: boolean;
+  /** 插入方式是否包含「写剪贴板 → 模拟粘贴」。Linux 走 fcitx5 commitString，不经过剪贴板。 */
+  supportsClipboardPasteInsertion?: boolean;
   supportsLocalAsr: boolean;
   supportsLocalQwen3Mlx: boolean;
   supportsInAppDictation: boolean;
   supportsAutoUpdate: boolean;
   supportsVoiceEdit: boolean;
+  /** 我们自己的 Linux 宿主（GTK+WebKit / Qt+CEF）。用于「Linux 版本」专属裁剪。 */
+  linuxHost?: boolean;
+}
+
+export type DictationStyleSelection =
+  { mode: 'automatic' } | { mode: 'skipAuto' } | { mode: 'stylePack'; stylePackId: string };
+
+export interface DictationStyleTarget {
+  sessionId: string;
+  selection: DictationStyleSelection;
+  skipAutoStyle: boolean;
+  stylePackId: string | null;
+  stylePackName: string | null;
+  polishStylePackId: string | null;
+  availableStyles: StylePack[];
+  mutable: boolean;
 }

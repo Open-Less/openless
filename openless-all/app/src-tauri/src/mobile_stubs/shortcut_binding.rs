@@ -1,5 +1,3 @@
-//! Mobile stub — shortcut binding validation is unavailable on mobile.
-
 use crate::types::ShortcutBinding;
 
 pub use openless_core::{

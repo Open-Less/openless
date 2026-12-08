@@ -21,7 +21,6 @@ impl Process {
     pub(super) fn stop(&self) {
         if let Some(mut child) = self.child.lock().unwrap().take() {
             if matches!(child.try_wait(), Ok(None)) {
-                // PID cannot be reused while our unreaped Child owns it.
                 unsafe {
                     libc::kill(-(child.id() as i32), libc::SIGKILL);
                 }
@@ -32,9 +31,6 @@ impl Process {
     }
     pub(super) fn completed(&self) -> Result<(), BackendError> {
         loop {
-            // Keep the owned Child visible to stop() while waiting. Taking it
-            // out and calling wait() made timeout/channel-disable unable to kill
-            // a worker that closed stdout before exiting.
             let status = {
                 let mut slot = self.child.lock().unwrap();
                 let child = slot

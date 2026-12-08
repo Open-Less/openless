@@ -1,8 +1,3 @@
-// Model usage page: embedded model picker for the channel editor's "local engine" branch.
-// The global active model and engine status come from the local ASR IPC — local models are not isolated
-// per channel, so this switches the globally active model; management actions like download / delete /
-// mirror stay in "Services → Local models" (jump via useLocalModelsNav).
-
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createDeletionBatch, IncompleteDeletion } from '../../../api/deletion-batch';
@@ -28,6 +23,7 @@ import {
 } from '../../../api/local-asr';
 import { emitSaved } from '../../../lib/savedEvent';
 import { useLocalModelsNav } from './modelsNav';
+import { EmptyState } from '../../../ui/feedback/EmptyState';
 import { isExperimentalAsrProvider, isRetiredMacAsrProvider } from '../../../lib/experimentalAsr';
 import { getRuntimeOS } from '../../../runtime/environment';
 
@@ -43,7 +39,6 @@ interface ModelOption {
   value: string;
   label: string;
   downloaded: boolean;
-  /** Downloaded bytes but not installed = interrupted leftovers available for cleanup. */
   partialBytes?: number;
 }
 
@@ -198,9 +193,19 @@ export function LocalModelPicker({ providerType }: { providerType: string }) {
         {options === null ? (
           <span style={{ fontSize: 12, color: 'var(--ol-ink-3)' }}>{t('common.loading')}</span>
         ) : downloadedCount === 0 ? (
-          <span style={{ fontSize: 12, color: 'var(--ol-ink-3)' }}>
-            {t('localAsr.pickerNoModelDownloaded')}
-          </span>
+          <EmptyState
+            size="row"
+            kind="first-use"
+            title={t('emptyStates.firstUse.localPickerTitle')}
+            primaryAction={
+              openModels
+                ? {
+                    label: t('emptyStates.firstUse.localPickerManage'),
+                    onClick: openModels,
+                  }
+                : undefined
+            }
+          />
         ) : (
           <SelectLite
             value={activeModel}

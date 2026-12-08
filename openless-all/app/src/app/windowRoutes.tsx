@@ -3,7 +3,9 @@ import { Capsule } from '../features/capsule/Capsule';
 import { CapsuleTranscriptOverlay } from '../features/capsule/LiveTranscriptPill';
 import { AudioCueListener } from '../features/capsule/AudioCue';
 import type { OS } from '../runtime/environment';
-import { loadMainShell, QaPanel, VoiceEditPanel } from './destinations';
+import { loadMainShell, VoiceEditPanel } from './destinations';
+import { isLinuxHost } from '../runtime/environment';
+const LinuxQaWindow = lazy(() => import('../features/qa/LinuxQaWindow').then((module) => ({ default: module.LinuxQaWindow })));
 
 const loadMainWindow = () => import('./MainWindow');
 const MainWindow = lazy(() => loadMainWindow().then((module) => ({ default: module.MainWindow })));
@@ -20,9 +22,9 @@ const SelectionVoiceIntentPicker = lazy(() =>
 
 export type WindowKind =
   | 'main'
+  | 'qa'
   | 'capsule'
   | 'capsule-rail'
-  | 'qa'
   | 'voice-edit'
   | 'selection-voice-intent'
   | 'less-computer'
@@ -31,9 +33,10 @@ export type WindowKind =
 export function resolveWindowKind(params: URLSearchParams): WindowKind {
   const kind = params.get('window');
   switch (kind) {
+    case 'qa':
+      return isLinuxHost() ? 'qa' : 'main';
     case 'capsule':
     case 'capsule-rail':
-    case 'qa':
     case 'voice-edit':
     case 'selection-voice-intent':
     case 'less-computer':
@@ -62,6 +65,8 @@ export function WindowRoutes({
   previewOnboarding: boolean;
 }) {
   switch (kind) {
+    case 'qa':
+      return <Suspense fallback={null}><LinuxQaWindow /></Suspense>;
     case 'capsule-rail':
       return <CapsuleTranscriptOverlay />;
     case 'capsule':
@@ -70,12 +75,6 @@ export function WindowRoutes({
           <Capsule os={os} />
           <AudioCueListener />
         </>
-      );
-    case 'qa':
-      return (
-        <Suspense fallback={null}>
-          <QaPanel />
-        </Suspense>
       );
     case 'selection-voice-intent':
       return (
