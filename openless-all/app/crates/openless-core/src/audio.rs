@@ -699,10 +699,13 @@ pub fn decode_dictation_wav(wav: &[u8]) -> Result<&[u8], crate::BackendError> {
     pcm.ok_or_else(invalid)
 }
 
-/// Inspect only the header and metadata of an app-generated canonical WAV.
-pub fn canonical_archive_pcm_len(file: &mut std::fs::File) -> Result<u64, crate::BackendError> {
-    use std::io::{Read, Seek, SeekFrom};
+/// Inspect a seekable canonical WAV without depending on a filesystem handle.
+pub fn canonical_archive_pcm_len<R: std::io::Read + std::io::Seek>(
+    file: &mut R,
+) -> Result<u64, crate::BackendError> {
+    use std::io::SeekFrom;
     let mut inspect = || -> std::io::Result<u64> {
+        let length = file.seek(SeekFrom::End(0))?;
         file.seek(SeekFrom::Start(0))?;
         let mut header = [0; 44];
         file.read_exact(&mut header)?;
@@ -719,7 +722,7 @@ pub fn canonical_archive_pcm_len(file: &mut std::fs::File) -> Result<u64, crate:
             || &header[36..40] != b"data"
             || !bytes.is_multiple_of(2)
             || bytes.checked_add(36) != Some(riff)
-            || file.metadata()?.len() != 44 + u64::from(bytes)
+            || length != 44 + u64::from(bytes)
         {
             return Err(std::io::Error::other(
                 "recording archive is not a complete canonical PCM WAV",
@@ -733,12 +736,12 @@ pub fn canonical_archive_pcm_len(file: &mut std::fs::File) -> Result<u64, crate:
 }
 
 /// Read one PCM range without allocating or scanning the rest of the archive.
-pub fn read_canonical_archive_pcm_range(
-    file: &mut std::fs::File,
+pub fn read_canonical_archive_pcm_range<R: std::io::Read + std::io::Seek>(
+    file: &mut R,
     offset: u64,
     len: usize,
 ) -> Result<Vec<u8>, crate::BackendError> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::SeekFrom;
     let bytes = canonical_archive_pcm_len(file)?;
     if !offset.is_multiple_of(2)
         || !len.is_multiple_of(2)
@@ -905,7 +908,7 @@ mod tests {
         let mut header = encode_dictation_wav(&[]).unwrap();
         header[4..8].copy_from_slice(&(36 + bytes).to_le_bytes());
         header[40..44].copy_from_slice(&bytes.to_le_bytes());
-        let mut file = std::fs::OpenOptions::new()
+        let mut file = crate::fs_ops::OpenOptions::new()
             .create_new(true)
             .read(true)
             .write(true)
@@ -928,7 +931,7 @@ mod tests {
         file.set_len(46).unwrap();
         assert!(canonical_archive_pcm_len(&mut file).is_err());
         drop(file);
-        std::fs::remove_file(path).unwrap();
+        crate::fs_ops::remove_file(path).unwrap();
     }
 
     #[test]

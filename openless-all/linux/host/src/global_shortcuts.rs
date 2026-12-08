@@ -126,11 +126,12 @@ struct Session {
     live: Arc<AtomicBool>, held: Arc<Mutex<HashMap<String,u64>>>, actions: Arc<HashMap<String,Action>>,
     closed: Arc<(Mutex<bool>, std::sync::Condvar)>,
     target: HotkeyRuntimeTarget, descriptions: serde_json::Value,
+    failure: Arc<Mutex<Option<&'static str>>>,
 }
 impl GlobalShortcuts {
     pub fn status(&self) -> serde_json::Value {
         let state = self.state.lock().unwrap();
-        serde_json::json!({ "enabled":state.session.as_ref().is_some_and(|session| session.live.load(Ordering::Acquire)), "authorizing":self.enabling.load(Ordering::Acquire), "shortcuts":state.session.as_ref().map(|session|session.descriptions.clone()).unwrap_or_else(||serde_json::json!([])), "error":state.last_error.clone().or_else(|| state.session.as_ref().filter(|session| !session.live.load(Ordering::Acquire)).map(|_| "Desktop shortcut session closed or changed; authorize it again".to_string())) })
+        serde_json::json!({ "enabled":state.session.as_ref().is_some_and(|session| session.live.load(Ordering::Acquire)), "authorizing":self.enabling.load(Ordering::Acquire), "reauthorizationRequired":state.session.as_ref().is_some_and(|session| !session.live.load(Ordering::Acquire)) || state.last_error.is_some(), "recoveryReason":state.session.as_ref().and_then(|session| *session.failure.lock().unwrap()), "shortcuts":state.session.as_ref().map(|session|session.descriptions.clone()).unwrap_or_else(||serde_json::json!([])), "error":state.last_error.clone().or_else(|| state.session.as_ref().filter(|session| !session.live.load(Ordering::Acquire)).map(|_| "Desktop shortcut session closed or changed; authorize it again".to_string())) })
     }
     pub fn set_waker(&self, thread: std::thread::Thread) { *self.waker.lock().unwrap() = Some(thread); }
     pub fn drain(&self) -> Vec<LinuxHotkeyEvent> { self.queue.lock().unwrap().drain(..).collect() }
@@ -182,9 +183,7 @@ impl GlobalShortcuts {
         if let Some(pending) = self.pending.lock().unwrap().as_ref() { pending.store(true, Ordering::Release); }
         if let Some(session) = self.state.lock().unwrap().session.take() {
             if !wait_closed { session.live.store(false, Ordering::Release); }
-            for (id,press_id) in session.held.lock().unwrap().drain() {
-                if let Some(event) = session.actions.get(&id).and_then(|action|action.release(press_id)) { self.queue.lock().unwrap().push_back(event); }
-            }
+            release_held(&session.held,&session.actions,&self.queue);
             close_session(&session.connection, &session.owner, &session.path);
         }
         wake(&self.waker);
@@ -208,7 +207,10 @@ impl GlobalShortcuts {
         );
         *self.pending.lock().unwrap() = None;
         self.enabling.store(false, Ordering::Release);
-        if let Err(failure) = &result { self.state.lock().unwrap().last_error = Some(failure.message.clone()); }
+        if let Err(failure) = &result {
+            self.state.lock().unwrap().last_error = Some(failure.message.clone());
+            crate::notifications::publish(crate::notifications::Notice::AuthorizationFailed);
+        }
         result
     }
     fn authorize(&self, target: HotkeyRuntimeTarget, cancelled: &AtomicBool) -> Result<(), BackendError> {
@@ -230,7 +232,7 @@ impl GlobalShortcuts {
                 if let Some(trigger) = &binding.trigger { properties.insert("preferred_trigger".into(), Variant(Box::new(trigger.clone()))); }
                 (binding.id.clone(),properties)
             }).collect();
-            let reply = request(&connection, &owner, cancelled, |handle| portal.method_call(API,"BindShortcuts",(path.clone(),shortcuts,"",options(&[("handle_token",handle)]))))?;
+            let reply = request(&connection, &owner, cancelled, |handle| portal.method_call(API,"BindShortcuts",(path.clone(),shortcuts,crate::portal_context::parent(),options(&[("handle_token",handle)]))))?;
             parse_bound(reply.get("shortcuts").ok_or_else(||error("No authorized shortcuts were returned"))?.0.as_ref())
         })();
         let bound = match registered { Ok(bound) => bound, Err(failure) => { close_session(&connection,&owner,&path); return Err(failure); } };
@@ -253,41 +255,88 @@ impl GlobalShortcuts {
                 true
             }).is_err() { live.store(false,Ordering::Release); close_session(&connection,&owner,&path); return Err(error("Could not subscribe to desktop shortcut events")); }
         }
+        let failure = Arc::new(Mutex::new(None));
         let closed = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         for (interface, member) in [("org.freedesktop.portal.Session", "Closed"), (API, "ShortcutsChanged")] {
             let closed = closed.clone();
+            let failure = failure.clone();
             let live = live.clone(); let held = held.clone(); let actions = actions.clone();
             let queue = self.queue.clone(); let waker = self.waker.clone(); let session = path.clone(); let portal_owner = owner.clone();
             let rule = dbus::message::MatchRule::new_signal(interface,member).with_sender(owner.clone())
                 .with_path(if member == "Closed" { path.clone() } else { dbus::Path::new(PATH).unwrap() });
             connection.add_match(rule, move |_: (), connection, message| {
                 if member == "ShortcutsChanged" && message.iter_init().read::<dbus::Path<'static>>().ok().as_ref() != Some(&session) { return true; }
+                *failure.lock().unwrap() = Some(if member == "Closed" { "session_closed" } else { "bindings_changed" });
                 live.store(false,Ordering::Release);
-                for (id,press_id) in held.lock().unwrap().drain() {
-                    if let Some(event) = actions.get(&id).and_then(|action|action.release(press_id)) { queue.lock().unwrap().push_back(event); }
-                }
+                release_held(&held,&actions,&queue);
                 if member == "ShortcutsChanged" { close_session(connection,&portal_owner,&session); }
                 else { *closed.0.lock().unwrap() = true; closed.1.notify_all(); }
                 wake(&waker); true
             }).map_err(|_| { close_session(&connection,&owner,&path); error("Could not monitor desktop shortcut session lifecycle") })?;
         }
+        let lost_live = live.clone(); let lost_held = held.clone(); let lost_actions = actions.clone();
+        let lost_queue = self.queue.clone(); let lost_waker = self.waker.clone(); let lost_failure = failure.clone(); let expected_owner = owner.clone();
+        connection.add_match(dbus::message::MatchRule::new_signal("org.freedesktop.DBus","NameOwnerChanged")
+            .with_sender("org.freedesktop.DBus").with_path("/org/freedesktop/DBus"),
+            move |(name,old,new):(String,String,String),_,_| {
+                if portal_owner_lost(&name,&old,&new,&expected_owner) {
+                    *lost_failure.lock().unwrap() = Some("owner_lost"); lost_live.store(false,Ordering::Release);
+                    release_held(&lost_held,&lost_actions,&lost_queue); wake(&lost_waker);
+                }
+                true
+            }).map_err(|_| { close_session(&connection,&owner,&path); error("Could not monitor portal ownership") })?;
         let descriptions = serde_json::json!(bound.iter().map(|(id,description)|serde_json::json!({"id":id,"trigger":description})).collect::<Vec<_>>());
         let worker = connection.clone(); let worker_live = live.clone(); let worker_waker = self.waker.clone();
         let worker_held = held.clone(); let worker_actions = actions.clone(); let worker_queue = self.queue.clone();
+        let worker_owner = owner.clone(); let worker_failure = failure.clone(); let worker_path = path.clone();
         std::thread::Builder::new().name("openless-desktop-shortcuts".into()).spawn(move || {
-            while worker_live.load(Ordering::Acquire) { if worker.process(Duration::from_secs(1)).is_err() { break; } }
+            let mut health = Instant::now();
+            while worker_live.load(Ordering::Acquire) {
+                if worker.process(Duration::from_millis(250)).is_err() {
+                    *worker_failure.lock().unwrap() = Some("transport_lost"); break;
+                }
+                if health.elapsed() >= Duration::from_secs(3) {
+                    health = Instant::now();
+                    let current: Result<(String,),_> = worker.with_proxy("org.freedesktop.DBus","/org/freedesktop/DBus",TIMEOUT)
+                        .method_call("org.freedesktop.DBus","GetNameOwner",(DEST,));
+                    if !current.is_ok_and(|(current,)| current == worker_owner) {
+                        *worker_failure.lock().unwrap() = Some("owner_lost"); break;
+                    }
+                }
+            }
             worker_live.store(false,Ordering::Release);
-            for (id,press_id) in worker_held.lock().unwrap().drain() {
-                if let Some(event) = worker_actions.get(&id).and_then(|action|action.release(press_id)) { worker_queue.lock().unwrap().push_back(event); }
+            release_held(&worker_held,&worker_actions,&worker_queue);
+            close_session(&worker,&worker_owner,&worker_path);
+            if matches!(*worker_failure.lock().unwrap(),Some("owner_lost" | "transport_lost" | "bindings_changed")) {
+                crate::notifications::publish(crate::notifications::Notice::AuthorizationFailed);
             }
             wake(&worker_waker);
         }).map_err(|_| { close_session(&connection,&owner,&path); error("Desktop shortcut listener could not start") })?;
         let mut state = self.state.lock().unwrap();
         if cancelled.load(Ordering::Acquire) { live.store(false,Ordering::Release); close_session(&connection,&owner,&path); return Err(error("Desktop shortcut authorization was cancelled")); }
-        *state = State { session:Some(Session { connection,owner,path,live,held,actions,closed,target,descriptions }),last_error:None };
+        *state = State { session:Some(Session { connection,owner,path,live,held,actions,closed,target,descriptions,failure }),last_error:None };
         drop(state);
         wake(&self.waker); Ok(())
     }
+}
+// Invalidation must cancel a held generation before releasing it; merely
+// emitting Release could latch a short Auto press into a recording.
+fn release_held(held: &Mutex<HashMap<String,u64>>, actions: &HashMap<String,Action>, queue: &Mutex<VecDeque<LinuxHotkeyEvent>>) {
+    let mut queue = queue.lock().unwrap();
+    for (id,press_id) in held.lock().unwrap().drain() {
+        if let Some(action) = actions.get(&id) {
+            if matches!(action,Action::Dictation) { queue.push_back(LinuxHotkeyEvent::DictationCombined { symbol:0,states:0,press_id,at:Instant::now() }); }
+            if let Some(event) = action.release(press_id) { queue.push_back(event); }
+        }
+    }
+}
+fn portal_owner_lost(name: &str, old: &str, new: &str, expected: &str) -> bool {
+    name == DEST && old == expected && new != expected
+}
+fn current_owner(connection: &SyncConnection, expected: &str) -> bool {
+    let owner: Result<(String,),_> = connection.with_proxy("org.freedesktop.DBus","/org/freedesktop/DBus",TIMEOUT)
+        .method_call("org.freedesktop.DBus","GetNameOwner",(DEST,));
+    owner.is_ok_and(|(owner,)| owner == expected)
 }
 fn wake(waker: &Mutex<Option<std::thread::Thread>>) { if let Some(thread) = waker.lock().unwrap().as_ref() { thread.unpark(); } }
 fn close_session(connection: &SyncConnection, owner: &str, path: &dbus::Path<'_>) {
@@ -307,6 +356,9 @@ fn request(connection: &SyncConnection, owner: &str, cancelled: &AtomicBool, cal
         if path.to_string()!=expected { return Err(error("Desktop returned an unexpected request handle")); }
         let deadline = Instant::now()+Duration::from_secs(90);
         loop {
+            // Authorization can outlive the old daemon without losing the bus
+            // connection. Do not wait 90 seconds or accept its stale response.
+            if !current_owner(connection,owner) { return Err(error("Desktop portal owner changed; authorize shortcuts again")); }
             if let Some((code,values)) = response.lock().unwrap().take() { return if code==0 { Ok(values) } else { Err(error("Desktop shortcut authorization was cancelled or denied")) }; }
             if cancelled.load(Ordering::Acquire) || Instant::now()>=deadline {
                 if let Ok(mut message)=dbus::Message::new_method_call(owner,path.clone(),"org.freedesktop.portal.Request","Close") { message.set_no_reply(true); let _=connection.send(message); }
@@ -333,6 +385,25 @@ fn parse_bound(value: &dyn RefArg) -> Result<Vec<(String,String)>,BackendError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn owner_loss_cancels_and_releases_each_held_generation_once() {
+        let held = Mutex::new(HashMap::from([("dictation".into(),42),("translation".into(),43)]));
+        let actions = HashMap::from([("dictation".into(),Action::Dictation),("translation".into(),Action::Translation)]);
+        let queue = Mutex::new(VecDeque::new());
+        release_held(&held,&actions,&queue); release_held(&held,&actions,&queue);
+        let events: Vec<_> = queue.lock().unwrap().drain(..).collect();
+        assert_eq!(events.len(),3);
+        let combined = events.iter().position(|event| matches!(event,LinuxHotkeyEvent::DictationCombined { press_id:42,.. })).unwrap();
+        let released = events.iter().position(|event| matches!(event,LinuxHotkeyEvent::DictationReleased { press_id:42,.. })).unwrap();
+        assert!(combined < released);
+        assert!(events.iter().any(|event| matches!(event,LinuxHotkeyEvent::TranslationPressed { pressed:false,.. })));
+        assert!(held.lock().unwrap().is_empty());
+        assert!(!GlobalShortcuts::default().status()["reauthorizationRequired"].as_bool().unwrap());
+        assert!(portal_owner_lost(DEST,":1.4",":1.5",":1.4"));
+        assert!(portal_owner_lost(DEST,":1.4","",":1.4"));
+        assert!(!portal_owner_lost("other.service",":1.4","",":1.4"));
+        assert!(!portal_owner_lost(DEST,":1.6","",":1.4"));
+    }
     #[test]
     fn portal_shortcuts_keep_ids_separate_from_desktop_owned_triggers() {
         let values = vec![("dictation".to_string(), options(&[("trigger_description", "Ctrl+Space")]))];

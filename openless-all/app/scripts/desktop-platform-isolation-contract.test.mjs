@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { load } from 'js-yaml';
 
@@ -19,20 +19,53 @@ const selectors = (source) => source.match(/\bcfg(?:_attr)?!?\s*\([^\]]*?\)/gs) 
 const core = join(all, 'app/crates/openless-core/src');
 for (const file of rustFiles(core)) {
   let source = read(file);
-  const name = relative(core, file);
-  if (name === 'fs_ops.rs') continue;
-  if (name === 'platform_profile.rs') {
-    source = source.replace(
-      /^[ \t]*pub fn current_host_transitional\([^\n]*\{\n[\s\S]*?^    }/m,
-      '',
-    );
+  assert.doesNotMatch(source, /\bcurrent_host_transitional\b/, file);
+  assert.doesNotMatch(source, /\b(?:is_retired_macos_asr_provider|retire_macos_local_asr|retired_macos_view|retire_macos_local_models)\b/, file);
+  assert.doesNotMatch(source, /\bstd::os\s*::/, `${file}: native APIs belong to hosts`);
+  assert.doesNotMatch(source, /\bFile::(?:open|create|create_new|options)\s*\(/, `${file}: open handles through the filesystem port`);
+  if (file !== join(core, 'fs_ops.rs')) {
+    assert.doesNotMatch(source, /\bstd::fs::(?:OpenOptions|DirBuilder)::/, `${file}: open handles through the filesystem port`);
+    assert.doesNotMatch(source, /\buse\s+std::(?:fs\b|\{[^;]*\bfs\b)/s, `${file}: import filesystem operations through the port`);
   }
-  if (name === 'shared_types.rs') {
-    // These target checks exercise platform expectations within the unit tests.
-    source = source.replace(/^#\[cfg\(test\)\]\nmod tests \{\n[\s\S]*?^}/m, '');
-  }
+  assert.doesNotMatch(source, /\bstd::fs::(?:File::(?:open|create)|(?:read|write|rename|metadata|symlink_metadata|create_dir|create_dir_all|remove_file|remove_dir|remove_dir_all|copy|hard_link|canonicalize|read_dir|read_to_string|set_permissions|exists)\s*\()/, `${file}: filesystem effects must use the port`);
+  // No exemptions: native filesystem and security fixtures belong to host adapters.
   for (const selector of selectors(source)) {
-    assert.doesNotMatch(selector, /\b(target_os|mobile)\b/, file);
+    assert.doesNotMatch(selector, /\b(target_os|target_env|target_arch|mobile|desktop|unix|windows)\b/, file);
+  }
+}
+// Every composition root must explicitly install the native adapter. Standalone
+// test binaries opt into a local adapter only via dev-dependencies, never in production.
+for (const [host, entry] of [
+  ['macos/src-tauri', 'lib.rs'],
+  ['windows/src-tauri', 'lib.rs'],
+  ['app/src-tauri', 'lib.rs'],
+  ['android/rust', 'lib.rs'],
+  ['harmony/rust', 'lib.rs'],
+  ['linux/host', 'backend.rs'],
+]) {
+  const source = read(join(all, host, 'src', entry));
+  assert.match(source, /filesystem::install\(\)/, host);
+  if (host === 'linux/host') {
+    assert.ok(source.indexOf('filesystem::install()') < source.indexOf('UsageLedger::at_data_dir'), 'Linux must install before the shared-provider factory opens stores');
+  }
+  const adapter = source.match(/#\[path = "([^"]*hosts\/filesystem\.rs)"\]\s*mod filesystem;/);
+  assert.ok(adapter, `${host}: missing explicit native filesystem adapter`);
+  assert.ok(existsSync(join(all, host, 'src', adapter[1])), host);
+}
+// linux-web tests also open Core directly, without running the host entry point.
+for (const host of ['macos/src-tauri', 'windows/src-tauri', 'app/src-tauri', 'android/rust', 'harmony/rust', 'linux/host', 'linux/web']) {
+  const manifest = read(join(all, host, 'Cargo.toml'));
+  const dev = manifest.split('[dev-dependencies]')[1]?.split(/\n\[/)[0];
+  assert.match(dev ?? '', /features = \["test-filesystem"\]/, host);
+  assert.equal((manifest.match(/"test-filesystem"/g) ?? []).length, 1, `${host}: test adapter must not be a production feature`);
+}
+
+// Cross-platform expectations must also run in Core integration tests on every OS.
+for (const file of rustFiles(join(all, 'app/crates/openless-core/tests'))) {
+  const source = read(file);
+  assert.doesNotMatch(source, /\bcurrent_host_transitional\b/, file);
+  for (const selector of selectors(source)) {
+    assert.doesNotMatch(selector, /\b(target_os|target_env|target_arch|mobile|desktop)\b/, file);
   }
 }
 for (const file of rustFiles(join(all, 'app/crates/openless-tauri-shared/src'))) {

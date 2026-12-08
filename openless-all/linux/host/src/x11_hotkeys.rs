@@ -515,9 +515,12 @@ mod tests {
             },
             ..Default::default()
         };
-        let specs = collect_grab_specs(&HotkeyRuntimeTarget::from(&prefs));
-        assert!(specs
-            .iter()
-            .any(|spec| spec.action == X11Action::SkipAuto && spec.symbol == 0x20 && spec.states == 12));
+        let specs = collect_grab_specs(&HotkeyRuntimeTarget::from_preferences(
+            &prefs,
+            &crate::default_linux_platform_profile(),
+        ));
+        assert!(specs.iter().any(|spec| spec.action == X11Action::SkipAuto
+            && spec.symbol == 0x20
+            && spec.states == 12));
     }
 }

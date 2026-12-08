@@ -2401,7 +2401,8 @@ fn is_window_modifier_key(key: &str, code: &str) -> bool {
 }
 
 pub(super) fn window_hotkey_fallback_enabled() -> bool {
-    crate::types::HotkeyCapability::current().explicit_fallback_available
+    crate::types::HotkeyCapability::for_profile(&crate::build_identity::platform_profile())
+        .explicit_fallback_available
 }
 
 pub(super) fn window_key_matches_trigger(
@@ -2493,7 +2494,10 @@ pub(crate) mod less_computer_test_support {
                 crate::core_adapters::app_handle_slot(),
                 qa_context,
             ),
-            hotkey_runtime_target: Mutex::new((&backend.get_preferences()).into()),
+            hotkey_runtime_target: Mutex::new(openless_core::HotkeyRuntimeTarget::from_preferences(
+                &backend.get_preferences(),
+                &crate::build_identity::platform_profile(),
+            )),
             backend,
             less_computer_voice: Mutex::new(None),
             settings_host_gate: Mutex::new(()),

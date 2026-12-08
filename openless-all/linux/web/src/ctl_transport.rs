@@ -320,6 +320,21 @@ mod tests {
     }
     #[test]
     fn stale_socket_recovers_but_cleanup_never_deletes_replacement() {
+        // A parallel test's fork can keep the listener alive until exec even
+        // after we drop it. Isolate the stale-socket lifecycle from those forks.
+        const CHILD: &str = "OPENLESS_TEST_STALE_SOCKET_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "ctl::transport::tests::stale_socket_recovers_but_cleanup_never_deletes_replacement",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
         let temp = Temp::new();
         fs::create_dir(&temp.0).unwrap();
         fs::set_permissions(&temp.0, fs::Permissions::from_mode(0o700)).unwrap();

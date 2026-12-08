@@ -42,6 +42,10 @@ export function setAutostartEnabled(enabled: boolean): Promise<void> {
   );
 }
 
+export function renewLinuxMicrophoneLevelMonitor(): Promise<boolean> {
+  return invokeOrPreview('renew_microphone_level_monitor', undefined, () => false);
+}
+
 export function listenMicrophoneDeviceChanges(onChange: () => void): Promise<() => void> {
   return listenTauriEvent('microphone:devices-changed', onChange);
 }

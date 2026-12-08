@@ -305,10 +305,13 @@ fn fixture_with_transcript(transcript: &str) -> (tempfile::TempDir, Arc<Inner>, 
         history_retention_days: 0,
         ..Default::default()
     };
-    openless_core::PreferencesStore::open(directory.path().join("preferences.json"))
-        .unwrap()
-        .set(preferences)
-        .unwrap();
+    openless_core::PreferencesStore::open(
+        directory.path().join("preferences.json"),
+        &openless_core::PlatformProfile::portable(),
+    )
+    .unwrap()
+    .set(preferences)
+    .unwrap();
     let engine = Arc::new(GatedEngine {
         fixture: FixtureDictationEngine::successful(transcript, transcript),
         start_gate: Mutex::new(None),

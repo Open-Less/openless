@@ -110,7 +110,8 @@ jobs:
 
       - name: Open or update the Homebrew cask PR
         env:
-          GH_TOKEN: ${{ github.token }}
+          # A scoped PR token is optional when repository policy disallows bot-created PRs.
+          GH_TOKEN: ${{ secrets.HOMEBREW_CASK_PR_TOKEN || github.token }}
           TARGET_TAG: ${{ inputs.tag || github.event.release.tag_name }}
         run: node scripts/cicd/cli.mjs release homebrew "$TARGET_TAG" --pr
 

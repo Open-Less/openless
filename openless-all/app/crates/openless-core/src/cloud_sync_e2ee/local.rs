@@ -1,8 +1,8 @@
 //! Encrypted local baselines and unresolved operations. The wrapping key lives
 //! only in the host's system vault, never beside these files.
 
+use crate::fs_ops as fs;
 use std::{
-    fs,
     io::Write,
     path::{Path, PathBuf},
     sync::Arc,
@@ -100,8 +100,7 @@ impl LocalStorage {
     }
 
     pub(crate) fn initialized(&self) -> SyncResult<bool> {
-        self.path("device", "client")
-            .try_exists()
+        fs::exists(self.path("device", "client"))
             .map_err(|_| error("local_storage_unavailable"))
     }
 
@@ -159,7 +158,7 @@ impl LocalStorage {
                     None => {
                         let root = self.root.clone();
                         let has_state = tokio::task::spawn_blocking(move || {
-                            if !root.exists() {
+                            if !crate::fs_ops::exists(&root).unwrap_or(false) {
                                 return Ok(false);
                             }
                             let files = fs::read_dir(root)
@@ -238,8 +237,7 @@ impl LocalStorage {
     ) -> SyncResult<Option<T>> {
         let io = self.io.clone().lock_owned().await;
         let path = self.path(owner, name);
-        if !path
-            .try_exists()
+        if !fs::exists(&path)
             .map_err(|_| error("local_storage_unavailable"))?
         {
             return Ok(None);
@@ -248,7 +246,7 @@ impl LocalStorage {
         let aad = self.aad(owner, name)?;
         tokio::task::spawn_blocking(move || {
             let _io = io;
-            let file = fs::File::open(path).map_err(|_| error("local_storage_unavailable"))?;
+            let file = fs::open_file(path).map_err(|_| error("local_storage_unavailable"))?;
             if file
                 .metadata()
                 .map_err(|_| error("local_storage_unavailable"))?
@@ -387,7 +385,7 @@ impl LocalStorage {
         let path = self.root.join("unlock-disabled");
         tokio::task::spawn_blocking(move || {
             let _io = io;
-            path.try_exists()
+            fs::exists(&path)
                 .map_err(|_| error("local_storage_unavailable"))
         })
         .await
@@ -543,13 +541,7 @@ pub(crate) fn durable_create(path: &Path, bytes: &[u8]) -> SyncResult<bool> {
 }
 
 fn hard_link_unsupported(err: &std::io::Error) -> bool {
-    matches!(
-        err.kind(),
-        std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
-    ) || matches!(
-        err.raw_os_error(),
-        Some(1 ) | Some(95 )
-    )
+    fs::hard_link_unsupported(err)
 }
 
 fn exclusive_create(path: &Path, bytes: &[u8]) -> SyncResult<bool> {

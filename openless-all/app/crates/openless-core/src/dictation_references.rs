@@ -1,6 +1,7 @@
 //! Session-owned reference collection and deterministic, platform-independent placement.
 use serde::{Deserialize, Serialize};
-use std::{collections::{BTreeMap, HashSet}, fs, io::{self, Read, Write}, path::{Path, PathBuf}, sync::Arc};
+use crate::fs_ops as fs;
+use std::{collections::{BTreeMap, HashSet}, io::{self, Read, Write}, path::{Path, PathBuf}, sync::Arc};
 
 pub const RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub const MAX_BYTES: u64 = 20 * 1024 * 1024;
@@ -333,7 +334,7 @@ impl ReferenceStore {
         if bytes.len() as u64 > MAX_BYTES || !extension.bytes().all(|c| c.is_ascii_alphanumeric()) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "reference too large or invalid extension"));
         }
-        if dir.join(COPY_MANIFEST).exists() {
+        if crate::fs_ops::exists(dir.join(COPY_MANIFEST)).unwrap_or(false) {
             let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
                 .open(dir.join(".startup.lock"))?;
             lock.lock()?;
@@ -369,12 +370,12 @@ impl ReferenceStore {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "reference too large or not a regular file"));
         }
         let mut bytes = Vec::new();
-        fs::File::open(source)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        fs::open_file(source)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
         let ext = source.extension().and_then(|v| v.to_str()).filter(|v| v.bytes().all(|c| c.is_ascii_alphanumeric())).unwrap_or("bin");
         Self::write_bytes(dir, sequence, ext, &bytes)
     }
     pub fn save_references(dir: &Path, references: &[Reference]) -> io::Result<()> {
-        if dir.join(COPY_MANIFEST).exists() {
+        if crate::fs_ops::exists(dir.join(COPY_MANIFEST)).unwrap_or(false) {
             if read_copy_manifest(dir).is_none() {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not an OpenLess copy directory"));
             }
@@ -427,7 +428,7 @@ impl ReferenceStore {
     }
 }
 
-pub fn expired(reference: &Reference) -> bool { reference.original_url.is_none() && !reference.original_only && !reference.path.exists() }
+pub fn expired(reference: &Reference) -> bool { reference.original_url.is_none() && !reference.original_only && !crate::fs_ops::exists(&reference.path).unwrap_or(false) }
 fn escaped(value: &str) -> String {
     value.replace('\\', "\\\\").replace('[', "\\[").replace(']', "\\]").replace(['\n', '\r'], " ")
 }
@@ -695,7 +696,7 @@ impl PreparedMaterials {
                 if reference.kind != ReferenceKind::File || reference.original_only { return None; }
                 let ext = reference.path.extension()?.to_str()?.to_ascii_lowercase();
                 if !["txt", "log", "md", "json", "yaml", "yml", "toml", "csv", "tsv", "xml", "rs", "js", "ts", "py", "sh"].contains(&ext.as_str()) { return None; }
-                let file = fs::File::open(&reference.path).ok()?;
+                let file = fs::open_file(&reference.path).ok()?;
                 let mut bytes = Vec::new();
                 file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
                 if bytes.len() as u64 > MAX_BYTES { return None; }
@@ -1118,8 +1119,13 @@ mod tests {
             let mut p: crate::shared_types::UserPreferences = serde_json::from_value(old.clone()).unwrap();
             assert!(p.dictation_references_enabled);
             p.dictation_references_enabled = false;
-            assert!(crate::reject_hotkey_collisions(&p).is_ok());
-            assert!(serde_json::to_value(p).unwrap().get("dictationReferenceKey").is_none());
+            assert!(
+                crate::reject_hotkey_collisions(&p, &crate::PlatformProfile::portable()).is_ok()
+            );
+            assert!(serde_json::to_value(p)
+                .unwrap()
+                .get("dictationReferenceKey")
+                .is_none());
         }
     }
     #[test]

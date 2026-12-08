@@ -12,6 +12,7 @@ mod events;
 mod local_asr;
 mod recording_events;
 mod voice_edit;
+mod ask;
 mod host;
 mod hotkeys;
 mod shortcut_capture;
@@ -42,6 +43,7 @@ struct Host {
     host_events: tokio::sync::broadcast::Sender<(String, String)>,
     /// core 处在「润色预览」模式时为 true；`get_selection_polish_preview` 用它做门禁。
     selection_preview_pending: std::sync::atomic::AtomicBool,
+    ask: Option<std::sync::Arc<ask::AskHost>>,
     voice_edit: std::sync::Arc<voice_edit::VoiceEdit>,
     text_access: std::sync::Arc<openless_linux_host::TextAccess>,
     global_shortcuts: std::sync::Arc<openless_linux_host::GlobalShortcuts>,
@@ -71,7 +73,10 @@ impl openless_core::config::RestoreRuntimeEffects for LinuxRestoreEffects {
             // 与监听线程按偏好生效，冲突项会被忽略，不影响其余配置落地。
             // （Tauri 在这里直接返回 Err 是因为它的桌面路径不支持 Linux，
             //   那条分支我们是唯一实现者，不能照抄。）
-            if let Err(reason) = openless_core::reject_hotkey_collisions(&target) {
+            if let Err(reason) = openless_core::reject_hotkey_collisions(
+                &target,
+                &openless_linux_host::default_linux_platform_profile(),
+            ) {
                 eprintln!("[linux-web] 恢复的快捷键有冲突，保留本机设置继续：{reason}");
             }
             openless_core::net::set_use_system_proxy(target.use_system_proxy);
@@ -98,6 +103,9 @@ impl log::Log for StderrLogger {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--ask-pdf-worker") {
+        std::process::exit(ask::pdf_worker());
+    }
     if args.get(1).map(String::as_str) == Some("--ctl") {
         std::process::exit(ctl::run_cli(&args[2..]));
     }
@@ -115,6 +123,7 @@ fn main() {
     // Keep file creation/rotation after ownership, but before any backend startup.
     initialize_logging(&data_dir());
     let host = std::sync::Arc::new(init_host(cli_headless));
+    lifecycle::watch_login(host.clone());
     let lifecycle_runtime = host.runtime.clone().unwrap_or_else(|| std::sync::Arc::new(tokio::runtime::Runtime::new().expect("lifecycle runtime")));
     let signals = {
         let _entered = lifecycle_runtime.enter();
@@ -189,6 +198,7 @@ fn main() {
             host.global_shortcuts.clone(),
             host.x11_hotkeys_active.clone(),
             host.shortcut_recording_active.clone(),
+            if host.headless { None } else { host.ask.clone() },
         );
     }
     // 托盘由这里负责（StatusNotifierItem），而不是渲染宿主：菜单项、本地化
@@ -446,11 +456,9 @@ fn spawn_host_actions(host: std::sync::Arc<Host>, wake: std::sync::mpsc::Receive
         .ok();
 }
 
-/// 麦克风热插拔：用 inotify 监视 `/dev/snd`，设备节点增删时立刻刷新。
-///
-/// 不轮询：`/dev/snd/controlC*` 一出现/消失就说明声卡变了（USB、蓝牙、HDMI 都走这里），
-/// 内核直接通知我们。inotify 初始化失败时才退回 5 秒轮询——那种情况基本只出现在
-/// 容器里没有 /dev/snd 的环境。
+/// Control-plane subscriptions cover PipeWire defaults and Bluetooth/profile
+/// hotplug without opening capture. Keep bounded reconciliation if optional
+/// helpers or the sound server are unavailable.
 fn spawn_device_watcher(host: std::sync::Arc<Host>) {
     std::thread::Builder::new()
         .name("openless-devices".into())
@@ -484,67 +492,19 @@ fn spawn_device_watcher(host: std::sync::Arc<Host>) {
 
             refresh(&host, true);
 
-            // inotify 钩子。`IN_CREATE|IN_DELETE|IN_ATTRIB` 覆盖声卡节点增删与权限变化。
-            const IN_CREATE: u32 = 0x0000_0100;
-            const IN_DELETE: u32 = 0x0000_0200;
-            const IN_ATTRIB: u32 = 0x0000_0004;
-            const IN_NONBLOCK: i32 = 0o4000;
-            unsafe {
-                let fd = libc::inotify_init1(IN_NONBLOCK);
-                if fd >= 0 {
-                    let dir = std::ffi::CString::new("/dev/snd").unwrap_or_default();
-                    let watch = libc::inotify_add_watch(
-                        fd,
-                        dir.as_ptr(),
-                        IN_CREATE | IN_DELETE | IN_ATTRIB,
-                    );
-                    if watch >= 0 {
-                        let mut buffer = [0u8; 4096];
-                        loop {
-                            // 阻塞读：没有事件时内核把线程挂住，等价于 hook。
-                            let mut pollfd = libc::pollfd {
-                                fd,
-                                events: libc::POLLIN,
-                                revents: 0,
-                            };
-                            // /dev/snd does not change when a PipeWire virtual
-                            // source, default source, Bluetooth profile, or
-                            // WirePlumber policy changes. Keep the kernel hook,
-                            // but wake periodically for a bounded reconciliation.
-                            let ready = libc::poll(&mut pollfd, 1, 5_000);
-                            if ready < 0 {
-                                continue;
-                            }
-                            if ready == 0 {
-                                refresh(&host, false);
-                                continue;
-                            }
-                            let read = libc::read(
-                                fd,
-                                buffer.as_mut_ptr() as *mut libc::c_void,
-                                buffer.len(),
-                            );
-                            if read <= 0 {
-                                continue;
-                            }
-                            // 内核可能一次给多个事件；合并去抖后刷一次。
-                            std::thread::sleep(std::time::Duration::from_millis(300));
-                            while libc::read(
-                                fd,
-                                buffer.as_mut_ptr() as *mut libc::c_void,
-                                buffer.len(),
-                            ) > 0 {}
-                            refresh(&host, false);
-                        }
-                    }
-                    libc::close(fd);
-                }
-            }
-
-            // 兜底：拿不到 inotify 时（无 /dev/snd 的容器）才用低频轮询。
+            let mut watcher = openless_linux_host::audio_devices::AudioDeviceWatcher::default();
+            let mut reconciled = std::time::Instant::now();
             loop {
-                std::thread::sleep(std::time::Duration::from_secs(5));
-                refresh(&host, false);
+                let changed = watcher.wait(std::time::Duration::from_millis(500));
+                if changed || reconciled.elapsed() >= std::time::Duration::from_secs(5) {
+                    if changed {
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                        // Drain coalesced policy events before one enumeration.
+                        let _ = watcher.wait(std::time::Duration::ZERO);
+                    }
+                    refresh(&host, false);
+                    reconciled = std::time::Instant::now();
+                }
             }
         })
         .ok();
@@ -575,6 +535,7 @@ fn init_host(headless: bool) -> Host {
         headless,
         shutdown: Default::default(),
         backend: None,
+        ask: None,
         runtime: None,
         settings_runtime: None,
         capsule_transcript_visible: std::sync::Mutex::new(false),
@@ -687,6 +648,59 @@ fn init_host(headless: bool) -> Host {
                     }
                 });
             }
+            if !headless {
+                let mut notification_events = runtime_parts.backend.subscribe();
+                runtime.spawn(async move {
+                    loop {
+                        match notification_events.recv().await {
+                            Ok(event) => { if let Some(notice) = openless_linux_host::notifications::from_backend_event(&event) { openless_linux_host::notifications::publish(notice); } },
+                            Err(openless_core::EventRecvError::Lagged(_) | openless_core::EventRecvError::Empty) => continue,
+                            Err(openless_core::EventRecvError::Closed) => break,
+                        }
+                    }
+                });
+            }
+            let ask = std::sync::Arc::new(ask::AskHost::new(runtime_parts.backend.clone(), data_dir(), host.text_access.clone(), runtime.handle().clone()));
+            let mut desktop_events = ask.desktop.subscribe();
+            let desktop_sink = host.host_events.clone();
+            runtime.spawn(async move {
+                loop {
+                    match desktop_events.recv().await {
+                        Ok(event) => { let _ = desktop_sink.send(event); },
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+            let mut ask_events = ask.subscribe();
+            let sink = host.host_events.clone();
+            runtime.spawn(async move {
+                loop {
+                    match ask_events.recv().await {
+                        Ok(event) => { let _ = sink.send(("ask:event".into(), ask::public_event(&event).to_string())); }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+            let ask_policy = ask.clone();
+            let backend_policy = runtime_parts.backend.clone();
+            let mut policy_events = backend_policy.subscribe();
+            runtime.spawn(async move {
+                let mut keep = backend_policy.get_preferences().qa_save_history;
+                loop {
+                    match policy_events.recv().await {
+                        Ok(event) if matches!(event.kind, openless_core::BackendEventKind::PreferencesChanged(_)) => {},
+                        Err(openless_core::EventRecvError::Lagged(_)) => {},
+                        Err(openless_core::EventRecvError::Closed) => break,
+                        _ => continue,
+                    }
+                    let next = backend_policy.get_preferences().qa_save_history;
+                    if keep && !next { ask_policy.revoke(); }
+                    keep = next;
+                }
+            });
+            host.ask = Some(ask);
             host.backend = Some(runtime_parts.backend);
             host.settings_runtime = Some(runtime_parts.settings_runtime);
             host.host_actions = Some(runtime_parts.host_actions);
@@ -708,9 +722,8 @@ fn persist_preferences(
         .settings_runtime
         .as_deref()
         .ok_or_else(|| "设置运行时未就绪".to_string())?;
-    let mut draft = backend.get_preferences();
+    let (mut draft, revision) = backend.settings_snapshot();
     mutate(&mut draft);
-    let revision = backend.snapshot().preferences_revision;
     backend
         .update_settings(
             draft,
@@ -754,8 +767,11 @@ fn shortcut_arg(args: &Value, optional: bool) -> Result<Option<openless_core::sh
     }
     let binding: openless_core::shared_types::ShortcutBinding =
         serde_json::from_value(raw).map_err(|error| error.to_string())?;
-    openless_core::validate_shortcut_binding(&binding)
-        .map_err(|error| format!("{error:?}"))?;
+    openless_core::validate_shortcut_binding(
+        &binding,
+        &openless_linux_host::default_linux_platform_profile(),
+    )
+    .map_err(|error| format!("{error:?}"))?;
     Ok(Some(binding))
 }
 
@@ -883,7 +899,11 @@ fn validate_combo(
     // 领域），再走 core 的通用校验。
     openless_core::reject_bare_shift_dictation_shortcut(&shortcut)
         .map_err(|error| error.to_string())?;
-    openless_core::validate_shortcut_binding(&shortcut).map_err(|error| error.to_string())
+    openless_core::validate_shortcut_binding(
+        &shortcut,
+        &openless_linux_host::default_linux_platform_profile(),
+    )
+    .map_err(|error| error.to_string())
 }
 
 fn arg_bool(args: &Value, key: &str) -> Result<bool, String> {
@@ -1014,6 +1034,7 @@ fn dispatch_control(host: &Host, command: &str, args: &Value) -> Result<Value, o
     use openless_core::{BackendError, BackendErrorCode};
     let invalid = |message: &str| BackendError::new(BackendErrorCode::InvalidState, message);
     if host.shutdown.is_requested() { return Err(invalid("Backend is shutting down")); }
+    if let Some(result) = ask::dispatch(host, command, args) { return result; }
     let backend = || host.backend.as_deref().ok_or_else(|| invalid("Backend unavailable"));
     let runtime = || host.runtime.as_ref().ok_or_else(|| invalid("Runtime unavailable"));
     match command {
@@ -1025,21 +1046,39 @@ fn dispatch_control(host: &Host, command: &str, args: &Value) -> Result<Value, o
             }
             Ok(json!({"copied":!text.is_empty()}))
         }
-        "stop_dictation" => {
-            runtime()?.block_on(backend()?.stop_dictation())?;
-            Ok(json!({"stopped":true}))
+        "stop_dictation" | "cancel_dictation" if host.ask.as_ref().is_some_and(|ask| ask.desktop.capsule_action(args.get("sessionId").and_then(Value::as_str), command == "cancel_dictation")) => {
+            Ok(Value::Null)
+        }
+        "stop_dictation" | "cancel_dictation" => {
+            let session: Option<openless_core::SessionId> = args.get("sessionId").map(|id| serde_json::from_value(id.clone()))
+                .transpose().map_err(|_| BackendError::new(BackendErrorCode::InvalidArgument,"Invalid recording session ID"))?;
+            if command == "cancel_dictation" {
+                runtime()?.block_on(backend()?.cancel_dictation(session))?;
+                Ok(json!({"cancelled":true}))
+            } else {
+                if let Some(session) = session { runtime()?.block_on(backend()?.stop_dictation_session(session))?; }
+                else { runtime()?.block_on(backend()?.stop_dictation())?; }
+                Ok(json!({"stopped":true}))
+            }
         }
         "finalize_voice_edit_dictation" | "start_voice_edit_instruction" | "stop_voice_edit_instruction"
-        | "finalize_voice_edit_instruction" | "commit_voice_edit" | "commit_voice_edit_session" | "cancel_voice_edit_session" => {
+        | "finalize_voice_edit_instruction" | "commit_voice_edit" | "commit_voice_edit_session" | "cancel_voice_edit_session" | "revert_voice_edit" => {
             let runtime = runtime()?;
             let Some(id) = args.get("sessionId").and_then(Value::as_str) else {
                 if command == "cancel_voice_edit_session" && runtime.block_on(host.voice_edit.snapshot()).is_none() {
+                    runtime.block_on(host.voice_edit.revoke(backend()?));
                     return Ok(Value::Null);
                 }
                 return Err(BackendError::new(BackendErrorCode::InvalidArgument, "Missing voice edit session ID"));
             };
             if command == "start_voice_edit_instruction" { hotkeys::stop_monitor(&host.mic_monitor); }
-            runtime.block_on(host.voice_edit.action(backend()?, command, id)).map(json_value)
+            if openless_linux_host::session_lifecycle::capture_blocked() && command != "cancel_voice_edit_session" {
+                return Err(invalid("Login session is suspended"));
+            }
+            let result = runtime.block_on(host.voice_edit.action(host.backend.as_ref().ok_or_else(||invalid("Backend unavailable"))?, command, id));
+            let snapshot = runtime.block_on(host.voice_edit.snapshot());
+            let _ = host.host_events.send(("voice-edit:state".into(), json_value(snapshot).to_string()));
+            result.map(json_value)
         }
         "confirm_selection_polish_preview" | "revert_selection_voice_preview" => {
             let runtime = runtime()?;
@@ -1062,12 +1101,16 @@ fn dispatch_control(host: &Host, command: &str, args: &Value) -> Result<Value, o
 
 fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> {
     if host.shutdown.is_requested() { return Err("Backend is shutting down; no new operation was accepted".into()); }
+    if let Some(result) = ask::dispatch(host, command, _args) { return result.map_err(|error| error.to_string()); }
     if let Some(result) = siwc_api::dispatch(host, command, _args) { return result; }
     if let Some(result) = local_asr::dispatch(host, command, _args) { return result; }
     let dir = data_dir();
     let backend = host.backend.as_deref();
     if let Some(result) = system::dispatch(host, command, _args) { return result; }
     match command {
+        "desktop_ready" => Ok(json!({
+            "requested": !host.headless && openless_linux_host::linux_access::request_desktop_unlock()
+        })),
         "get_startup_snapshot" => Ok(json!({
             "contractVersion": "2.0.0",
             "backend": { "running": backend.is_some() }
@@ -1088,9 +1131,10 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
         }
         "get_settings_snapshot" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
+            let (preferences, revision) = backend.settings_snapshot();
             Ok(json!({
-                "preferences": serde_json::to_value(backend.get_preferences()).unwrap_or(Value::Null),
-                "revision": backend.snapshot().preferences_revision,
+                "preferences": serde_json::to_value(preferences).unwrap_or(Value::Null),
+                "revision": revision,
             }))
         }
         "get_credentials" => {
@@ -1115,8 +1159,7 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 .get("edits")
                 .and_then(|value| serde_json::from_value(value.clone()).ok())
                 .unwrap_or_default();
-            let revision = backend.snapshot().preferences_revision;
-            let previous = backend.get_preferences();
+            let (previous, revision) = backend.settings_snapshot();
             let draft = openless_core::preference_patch::patch_preferences_with_profile(
                 &previous,
                 &edits,
@@ -1713,9 +1756,8 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             let hotkeys: Vec<openless_core::shared_types::StylePackHotkey> =
                 serde_json::from_value(_args.get("hotkeys").cloned().unwrap_or(Value::Null))
                     .map_err(|error| error.to_string())?;
-            let mut draft = backend.get_preferences();
+            let (mut draft, revision) = backend.settings_snapshot();
             draft.style_pack_hotkeys = hotkeys;
-            let revision = backend.snapshot().preferences_revision;
             backend
                 .update_settings(
                     draft,
@@ -2408,10 +2450,12 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             ))
         }
         "validate_shortcut_binding" => {
-            let binding = shortcut_arg(_args, false)?
-                .ok_or_else(|| "缺少 binding".to_string())?;
-            openless_core::validate_shortcut_binding(&binding)
-                .map_err(|error| error.to_string())?;
+            let binding = shortcut_arg(_args, false)?.ok_or_else(|| "缺少 binding".to_string())?;
+            openless_core::validate_shortcut_binding(
+                &binding,
+                &openless_linux_host::default_linux_platform_profile(),
+            )
+            .map_err(|error| error.to_string())?;
             Ok(json!({ "valid": true }))
         }
         // ── 偏好类小命令 + 少数纯搬运 ────────────────────────────────
@@ -2423,7 +2467,9 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             }
             Ok(json!(format!(
                 "{} + {}",
-                prefs.dictation_hotkey.display_label(),
+                prefs
+                    .dictation_hotkey
+                    .display_label(backend.platform_profile()),
                 prefs.qa_companion_key
             )))
         }
@@ -2695,6 +2741,7 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
         "voice_edit_window_open" => {
             let backend = backend.ok_or("Backend unavailable")?;
             let prefs = backend.get_preferences();
+            if openless_linux_host::session_lifecycle::capture_blocked() { return Err("Login session is suspended".into()); }
             if !prefs.voice_edit_enabled { return Err("Enable voice editing first".into()); }
             if host.text_access.status()["enabled"] == true {
                 let _ = host.host_events.send(("voice-edit:show".into(), "{}".into()));
@@ -2711,13 +2758,15 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             if snapshot.as_ref().is_some_and(|s| !voice_edit::terminal(s.phase)) {
                 return Err("Finish or cancel voice editing before closing".into());
             }
+            if snapshot.is_none() { runtime.block_on(host.voice_edit.revoke(backend.ok_or("Backend unavailable")?)); }
             let _ = host.host_events.send(("voice-edit:hide".into(), "{}".into()));
             Ok(Value::Null)
         }
         "start_voice_edit_session" | "capture_voice_edit_field" => {
-            let backend = backend.ok_or("Backend unavailable")?;
+            let backend = host.backend.as_ref().ok_or("Backend unavailable")?;
             let runtime = host.runtime.as_ref().ok_or("Runtime unavailable")?;
             hotkeys::stop_monitor(&host.mic_monitor);
+            if openless_linux_host::session_lifecycle::capture_blocked() { return Err("Login session is suspended".into()); }
             let snapshot = runtime.block_on(host.voice_edit.start_full_field(backend, host.text_access.clone(), command == "start_voice_edit_session"))?;
             let _ = host.host_events.send(("voice-edit:show".into(), "{}".into()));
             Ok(json_value(snapshot))
@@ -2776,10 +2825,11 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
                 .map_err(|error| error.to_string())?;
             Ok(Value::Null)
         }
+        "renew_microphone_level_monitor" => Ok(json!(host.mic_monitor.lock().unwrap().as_ref().is_some_and(|monitor|monitor.renew()))),
         "start_microphone_level_monitor" => {
             let backend = backend.ok_or("Backend unavailable")?;
             let mut slot = host.mic_monitor.lock().unwrap();
-            if backend.snapshot().dictation.session_id.is_some() {
+            if backend.snapshot().dictation.session_id.is_some() || host.ask.as_ref().is_some_and(|ask|ask.desktop.capsule().is_some()) {
                 return Err("Microphone is already recording".into());
             }
             drop(slot.take());
@@ -2794,11 +2844,20 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             hotkeys::stop_monitor(&host.mic_monitor);
             Ok(Value::Null)
         },
+        "set_linux_portal_context" => {
+            let token=_args.get("nativeToken").and_then(Value::as_str).unwrap_or_default();
+            if !std::env::var("OPENLESS_QT_NATIVE_TOKEN").ok().filter(|token|!token.is_empty()).is_some_and(|expected|expected==token){return Err("Native window identity required".into());}
+            Ok(json!(openless_linux_host::portal_context::update(_args.get("sequence").and_then(Value::as_u64).unwrap_or(0),_args.get("parent").and_then(Value::as_str).unwrap_or_default(),_args.get("activationToken").and_then(Value::as_str))))
+        }
+        "get_linux_capability_matrix" => Ok(openless_linux_host::capability_matrix(&host.text_access,&host.global_shortcuts)),
         "get_linux_global_shortcuts_status" => {
             if let Some(backend) = backend { host.global_shortcuts.check_preferences(&backend.get_preferences()); }
             Ok(host.global_shortcuts.status())
         }
         "enable_linux_global_shortcuts" => {
+            if host.x11_hotkeys_active.load(std::sync::atomic::Ordering::Acquire) {
+                return Err("X11 already owns the desktop shortcuts for this session".into());
+            }
             let backend = backend.ok_or("Backend unavailable")?;
             let idle = || matches!(backend.snapshot().dictation.phase, openless_core::DictationPhase::Idle | openless_core::DictationPhase::Completed | openless_core::DictationPhase::Failed | openless_core::DictationPhase::Cancelled);
             if !idle() { return Err("Stop recording before authorizing desktop shortcuts".into()); }
@@ -2807,6 +2866,17 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             Ok(host.global_shortcuts.status())
         }
         "disable_linux_global_shortcuts" => { host.global_shortcuts.disable(); Ok(host.global_shortcuts.status()) }
+        "get_linux_remote_desktop_status" => Ok(openless_linux_host::remote_desktop::status()),
+        "enable_linux_remote_desktop" => {
+            let backend=backend.ok_or("Backend unavailable")?;
+            if backend.snapshot().dictation.session_id.is_some() || host.ask.as_ref().is_some_and(|ask|ask.desktop.capsule().is_some()) { return Err("Stop recording before authorizing keyboard access".into()); }
+            openless_linux_host::remote_desktop::enable().map_err(|error|error.to_string())
+        },
+        "disable_linux_remote_desktop" => { openless_linux_host::remote_desktop::disable().map_err(|error|error.to_string())?; Ok(Value::Null) },
+        "get_linux_ibus_status" => Ok(openless_linux_host::ibus::status()),
+        "enable_linux_ibus" => openless_linux_host::ibus::enable().map_err(|error|error.to_string()),
+        "disable_linux_ibus" => { openless_linux_host::ibus::disable(); Ok(Value::Null) },
+        "get_linux_window_inventory" => Ok(json_value(openless_linux_host::window_inventory())),
         "get_linux_text_access_status" => Ok(host.text_access.status()),
         "enable_linux_text_access" => {
             host.text_access.enable().map_err(|error| error.to_string())?;
@@ -2843,13 +2913,6 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             Ok(json!({ "finished": finished }))
         }
         // ── QA / 胶囊窗口级命令 ──────────────────────────────────────
-        "ask_window_open" => {
-            let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
-            let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
-            runtime.block_on(backend.services().qa.show()).map_err(|error| error.to_string())?;
-            set_qa_expanded(host, true);
-            Ok(Value::Null)
-        }
         "qa_get_snapshot" => {
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             let runtime = host.runtime.clone().ok_or_else(|| "运行时未就绪".to_string())?;
@@ -2919,6 +2982,7 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             }))
         }
         "get_capsule_snapshot" => {
+            if let Some(payload) = host.ask.as_ref().and_then(|ask| ask.desktop.capsule()) { return Ok(payload); }
             let backend = backend.ok_or_else(|| "后端未就绪".to_string())?;
             let replay = backend.replay_events_after(0);
             let dictation = backend.snapshot().dictation;
@@ -2978,7 +3042,8 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
             // 只由用户动作触发解锁（会自动弹 kwallet 对话框）；
             // 自动启动路径永远不解锁，避免启动时弹窗。
             let timeout = openless_linux_host::linux_access::VAULT_UNLOCK_TIMEOUT;
-            match openless_linux_host::linux_access::unlock_default_vault(timeout) {
+            let runtime = host.runtime.as_ref().ok_or("Backend runtime is not ready")?;
+            match runtime.block_on(openless_linux_host::linux_access::unlock_default_vault_async(timeout)) {
                 Ok(()) => Ok(json!({ "unlocked": true })),
                 Err(error) => Err(error.to_string()),
             }
@@ -3015,7 +3080,11 @@ fn dispatch(host: &Host, command: &str, _args: &Value) -> Result<Value, String> 
         "get_hotkey_capability" => {
             // Linux 的能力描述 core 里已经写好了（adapter=Fcitx5 + 各触发键 +
             // evdev 权限提示），宿主不要再拼一份，否则两边会漂。
-            Ok(json_value(openless_core::shared_types::HotkeyCapability::current()))
+            Ok(json_value(
+                openless_core::shared_types::HotkeyCapability::for_profile(
+                    &openless_linux_host::default_linux_platform_profile(),
+                ),
+            ))
         }
         // ── 风格市场 + GitHub 设备码登录（全部走 core 的 MarketplaceApi）──
         "marketplace_list" => {
@@ -3346,9 +3415,19 @@ fn handle_request(mut stream: TcpStream, root: &static_assets::StaticAssets, hos
             dispatch_control(host, command, &args)
         })();
         // 全量命令日志：前端只显示友好文案，排障必须能看到到底调了什么。
-        println!("[cmd] {}", message_command(&body));
+        if !matches!(message_command(&body).as_str(), "ask_native_focus" | "ask_sync_editor") {
+            println!("[cmd] {}", message_command(&body));
+        }
         let payload = match reply {
             Ok(value) => json!({ "ok": true, "value": value }),
+            Err(error) if message_command(&body).starts_with("ask_") => {
+                // Provider errors can contain prompts/URLs/credentials; share
+                // Tauri's redaction policy, including a stable symbolic reason.
+                let quiet = message_command(&body) == "ask_native_focus" && error.code == openless_core::BackendErrorCode::InvalidState;
+                let public = ask::public_error(error);
+                if !quiet { log::warn!("[ask] command rejected: {}", public["code"]); }
+                json!({"ok":false,"error":public["message"],"errorCode":public["code"],"reason":public["reason"],"retryable":false})
+            }
             Err(error) => {
                 log::warn!("{}", command_failure_log(&body, &error));
                 control_error(error)
@@ -3524,11 +3603,36 @@ mod http_resource_tests {
             runtime: None, settings_runtime: None, qa_expanded: Default::default(),
             cloud_sync_status_cache: Default::default(), capsule_transcript_visible: Default::default(),
             capsule_language_menu: Default::default(), shortcut_recording_active: Default::default(),
-            host_events, selection_preview_pending: Default::default(), voice_edit: Default::default(),
+            host_events, selection_preview_pending: Default::default(), ask: None, voice_edit: Default::default(),
             text_access: Default::default(), global_shortcuts: Default::default(),
             x11_hotkeys_active: Default::default(), mic_monitor: Default::default(),
             host_actions: None, action_wake_rx: Default::default(),
         }
+    }
+
+    #[test]
+    fn cli_and_gui_share_local_preferences_without_cloud_or_wallet() {
+        let dir = std::env::temp_dir().join(format!("openless-local-config-{}", uuid::Uuid::new_v4()));
+        let mut host = test_host(&dir);
+        host.runtime = Some(Arc::new(tokio::runtime::Runtime::new().unwrap()));
+        host.settings_runtime = Some(Arc::new(openless_core::NoopSettingsRuntime));
+        let before = ctl::handle_request(&host, &json!({"cmd":"config_get"}));
+        assert_eq!(before["ok"], true);
+        assert_eq!(before["result"], dispatch(&host, "get_settings_snapshot", &json!({})).unwrap());
+        let enabled = !before["result"]["preferences"]["autoUpdateCheck"].as_bool().unwrap();
+        let written = ctl::handle_request(&host, &json!({"cmd":"config_set", "edits":{"/autoUpdateCheck":enabled}}));
+        assert_eq!(written["ok"], true, "{written}");
+        let after = dispatch(&host, "get_settings_snapshot", &json!({})).unwrap();
+        assert_eq!(after["preferences"]["autoUpdateCheck"], enabled);
+        assert_ne!(after["revision"], before["result"]["revision"]);
+        assert_eq!(dispatch(&host, "desktop_ready", &json!({})).unwrap(), json!({"requested":false}),
+            "headless/CLI requests cannot trigger a desktop unlock");
+        drop(host);
+        let reopened = test_host(&dir);
+        assert_eq!(dispatch(&reopened, "get_settings_snapshot", &json!({})).unwrap()["preferences"], after["preferences"],
+            "CLI edits must persist in the same standard local preferences GUI reads (revisions are process-local)");
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

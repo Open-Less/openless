@@ -7,14 +7,22 @@ publish = false
 
 [dependencies]
 serde_json = "1"
+base64 = "0.23.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+parking_lot = "0.12"
+tempfile = "3"
+anyhow = "1"
 uuid = { version = "1", features = ["v4"] }
 log = "0.4"
 libc = "0.2"
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "signal"] }
-openless-core = { path = "../../app/crates/openless-core" }
+openless-core = { path = "../../app/crates/openless-core", features = ["ask-attachments"] }
 openless-linux-host = { path = "../host", default-features = false }
+
+[dev-dependencies]
+openless-core = { path = "../../app/crates/openless-core", features = ["test-filesystem"] }
 
 [features]
 default = ["x11-clipboard", "local-asr"]

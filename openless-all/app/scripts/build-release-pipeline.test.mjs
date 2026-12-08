@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { planCachePruning } from '../../../scripts/cicd/lib/cache/prune.mjs';
 import { REPO_ROOT, resolvePythonCommand } from '../../../scripts/cicd/lib/context.mjs';
 import {
+  openCaskPullRequest,
   renderUpdatedCask,
   resolveCaskVersionFromDmgs,
 } from '../../../scripts/cicd/lib/release/homebrew.mjs';
@@ -94,6 +95,23 @@ try {
   });
   assert.match(updatedCask, /arch arm: "aarch64", intel: "x64"/);
   assert.match(updatedCask, /version "2\.0\.3\+build\.20261201"/);
+
+  const compare = 'https://example.invalid/cask/compare';
+  const prEnv = { GITHUB_STEP_SUMMARY: join(sandbox, 'cask-summary') };
+  const proposal = { head: 'automation/homebrew-cask', base: 'beta' };
+  assert.equal(openCaskPullRequest((path, method, data) => {
+    assert.equal(path, '/pulls');
+    assert.equal(method, 'POST');
+    assert.deepEqual(data, proposal);
+    return { html_url: 'created-pr' };
+  }, proposal, compare, prEnv), 'created-pr');
+  assert.equal(openCaskPullRequest(() => {
+    throw new Error('gh: GitHub Actions is not permitted to create or approve pull requests (HTTP 403)');
+  }, proposal, compare, prEnv), null);
+  assert.ok(readFileSync(prEnv.GITHUB_STEP_SUMMARY, 'utf8').includes(compare));
+  assert.throws(() => openCaskPullRequest(() => {
+    throw new Error('GitHub unavailable (HTTP 503)');
+  }, proposal, compare, prEnv), /HTTP 503/);
 
   const GB = 1024 * 1024 * 1024;
   const plan = planCachePruning(

@@ -77,6 +77,10 @@ int main() {
         fcitx::Instance instance(2, arguments);
         instance.initialize();
         fcitx::OpenLess plugin(&instance);
+        { fcitx::RawConfig malformed; malformed.setValueByPath("TriggerRawSym","not-a-number");
+          malformed.setValueByPath("StylePackHotkeyCount","999999999999999999999999");
+          fcitx::safeSaveAsIni(malformed,"conf/openless.conf"); plugin.reloadConfig(); }
+        assert(plugin.copySelectionFromClient("gedit").empty());
         // 选区读取只走 fcitx5 clipboard addon 的 PRIMARY（见 captureSelectionTarget
         // 的注释）。契约用例不接触真实剪贴板，用注入值代替 addon 的返回。
         fcitx::OpenLessInputTargetContract::setSelectionCacheReader(plugin, "foo");
@@ -113,6 +117,7 @@ int main() {
 
         RecordingInputContext second(instance.inputContextManager());
         fcitx::OpenLessInputTargetContract::type(plugin, first);
+        first.focusIn();
         assert(plugin.captureDictationTarget("dictation"));
         fcitx::OpenLessInputTargetContract::type(plugin, second);
         assert(plugin.commitDictationTarget("dictation", "original target"));
@@ -121,6 +126,14 @@ int main() {
         assert(plugin.cancelDictationTarget("dictation"));
         assert(!plugin.commitDictationTarget("dictation", "late write"));
         assert(!plugin.captureDictationTarget("dictation")); // A late capture cannot revive a cancelled ticket.
+        assert(plugin.captureFocusedDictationTarget("stale-focus"));
+        first.focusOut(); first.focusIn();
+        assert(!plugin.commitDictationTarget("stale-focus", "must not revive"));
+        assert(plugin.captureFocusedDictationTarget("sensitive-later"));
+        first.setCapabilityFlags(fcitx::CapabilityFlag::Sensitive);
+        assert(!plugin.commitDictationTarget("sensitive-later", "must not leak"));
+        first.setCapabilityFlags({});
+        plugin.cancelDictationTarget("stale-focus"); plugin.cancelDictationTarget("sensitive-later");
         // Material segments share an actual captured surrounding-text range,
         // not merely the same InputContext/window. Reselection must stop before
         // an image/path could replace unrelated text in this very same editor.
@@ -154,6 +167,40 @@ int main() {
         assert(plugin.materialTargetStatus("material-path") == 1);
         assert(plugin.cancelDictationTarget("material-path"));
         first.focusOut();
+
+        // Ask retains a checked invocation while its own composer has focus.
+        // Changing the currently focused IC must never redirect its delivery.
+        first.focusIn();
+        first.surroundingText().setText("aね🙂z", 3, 1);
+        assert(plugin.captureAskTarget("ask-selection"));
+        assert(plugin.askTargetSelection("ask-selection") == "ね🙂");
+        first.focusOut(); second.focusIn();
+        const auto secondBeforeAsk = second.committed.size();
+        assert(!plugin.commitAskTarget("ask-selection", "insert", false));
+        first.surroundingText().setCursor(4, 2);
+        assert(!plugin.commitAskTarget("ask-selection", "changed range", true));
+        first.surroundingText().setText("aね🙂z", 3, 1);
+        assert(plugin.commitAskTarget("ask-selection", "replacement", true));
+        assert(first.committed.back() == "replacement");
+        assert(plugin.askTargetStatus("ask-selection") == 0); // dispatch is not a client receipt
+        first.surroundingText().setText("areplacementz", 12, 12);
+        assert(plugin.askTargetStatus("ask-selection") == 1);
+        first.surroundingText().setText("unrelated user edit", 0, 0);
+        assert(plugin.askTargetStatus("ask-selection") == -1);
+        assert(!plugin.commitAskTarget("ask-selection", "duplicate", true));
+        assert(!plugin.captureAskTarget("ask-selection"));
+        assert(second.committed.size() == secondBeforeAsk);
+        second.focusOut(); first.focusIn();
+        first.surroundingText().setText("hello", 5, 5);
+        assert(plugin.captureAskTarget("ask-caret"));
+        assert(!plugin.commitAskTarget("ask-caret", "destructive", true));
+        first.focusOut();
+        assert(plugin.commitAskTarget("ask-caret", " insert", false));
+        assert(first.committed.back() == " insert");
+        assert(plugin.askTargetStatus("ask-caret") == 0);
+        first.surroundingText().setText("hello insert", 12, 12);
+        assert(plugin.askTargetStatus("ask-caret") == 1);
+        assert(!plugin.commitAskTarget("ask-caret", "late", false));
 
         // Password and Sensitive capability flags are both hard read/write
         // barriers. The application name is not a sufficient substitute:

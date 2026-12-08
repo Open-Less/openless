@@ -196,7 +196,10 @@ mod tests {
         for edition in ["cli", "cli-only", "headless"] {
             assert!(super::headless_mode(&args, Some(edition)));
         }
-        assert!(super::headless_mode(&["openless".into(), "--headless".into()], Some("desktop")));
+        assert!(super::headless_mode(
+            &["openless".into(), "--headless".into()],
+            Some("desktop")
+        ));
     }
 
     use super::*;
@@ -234,6 +237,21 @@ mod tests {
     }
     #[test]
     fn live_old_backend_is_never_unlinked_or_ignored() {
+        // A different test forking while the listener is live inherits its fd
+        // until exec. Isolate the fixture so drop() really closes the last fd.
+        const CHILD: &str = "OPENLESS_TEST_LEGACY_LISTENER_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "host::tests::live_old_backend_is_never_unlinked_or_ignored",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
         let root =
             std::env::temp_dir().join(format!("openless-legacy-socket-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
@@ -286,6 +304,23 @@ mod tests {
     }
     #[test]
     fn data_lock_excludes_concurrent_sessions_and_releases() {
+        // flock belongs to the open file description: a parallel test's fork
+        // can retain it after drop(first), until the child execs or exits.
+        // O_CLOEXEC only closes it at exec, not at fork. Run the lifecycle
+        // assertions alone so unrelated subprocess tests cannot inherit the fd.
+        const CHILD: &str = "OPENLESS_TEST_DATA_LOCK_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "host::tests::data_lock_excludes_concurrent_sessions_and_releases",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
         let root =
             std::env::temp_dir().join(format!("openless-data-lock-{}", uuid::Uuid::new_v4()));
         let first = lock_data_directory(&root).unwrap();

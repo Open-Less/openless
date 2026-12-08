@@ -94,6 +94,21 @@ function updateCaskBranch(api, baseCommit, nextCask, message) {
   else api('/git/refs', 'POST', { ref, sha });
 }
 
+// The branch already exists when this runs. A repository may intentionally forbid
+// the job token from opening PRs. Preserve that policy and distinguish it from a failed API call.
+export function openCaskPullRequest(api, proposal, compare, env) {
+  try {
+    return api('/pulls', 'POST', proposal).html_url;
+  } catch (error) {
+    writeStepSummary(`Homebrew branch ready. [Open the pull request manually](${compare}).`, env);
+    if (/GitHub Actions is not permitted to create or approve pull requests/i.test(error.message)) {
+      process.stdout.write(`::warning title=Homebrew PR needs a maintainer::Open the prepared pull request: ${compare}\n`);
+      return null;
+    }
+    throw new Error(`${error.message}\nHomebrew branch ready. Open the pull request manually: ${compare}`, { cause: error });
+  }
+}
+
 function proposeCaskUpdate({ repository, env, dmgDir, tag, version, armSha256, intelSha256 }) {
   const requestPath = join(dmgDir, 'github-request.json');
   function api(path, method = 'GET', body) {
@@ -128,12 +143,8 @@ function proposeCaskUpdate({ repository, env, dmgDir, tag, version, armSha256, i
   let url = pr?.html_url;
   if (!pr) {
     const compare = `https://github.com/${repository}/compare/${encodeURIComponent(base)}...${prBranch}?expand=1`;
-    try {
-      url = api('/pulls', 'POST', { title, body, head: prBranch, base }).html_url;
-    } catch (error) {
-      writeStepSummary(`Homebrew branch ready. [Open the pull request manually](${compare}).`, env);
-      throw new Error(`${error.message}\nHomebrew branch ready. Open the pull request manually: ${compare}`);
-    }
+    url = openCaskPullRequest(api, { title, body, head: prBranch, base }, compare, env);
+    if (!url) return { updated: true, pullRequest: null, manualUrl: compare, version, armSha256, intelSha256 };
   } else if (pr.title !== title || pr.body !== body) {
     api(`/pulls/${pr.number}`, 'PATCH', { title, body });
   }

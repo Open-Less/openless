@@ -16,6 +16,31 @@ use tokio::{
     net::TcpListener,
 };
 
+// Compile and exercise the actual production desktop adapters without requiring
+// GUI SDKs on the test host. Only OS path/profile discovery is supplied here.
+mod types {
+    pub use openless_core::UserPreferences;
+}
+mod build_identity {
+    pub fn platform_profile() -> openless_core::PlatformProfile {
+        openless_core::PlatformProfile::portable()
+    }
+}
+fn set_backend_preferences_for_test(
+    backend: &OpenLessBackend,
+    preferences: types::UserPreferences,
+) {
+    backend
+        .update_settings(
+            preferences,
+            openless_core::SettingsUpdateOptions::STRICT,
+            &openless_core::NoopSettingsRuntime,
+        )
+        .unwrap();
+}
+#[path = "fixtures/desktop_sqlite_adapters.rs"]
+mod desktop_sqlite_adapters;
+
 const ICON: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
@@ -179,7 +204,7 @@ impl Device {
         }
     }
 
-    fn documents(&self) -> Vec<Option<Vec<u8>>> {
+    fn documents(&self) -> Vec<Option<String>> {
         [
             "preferences.json",
             "dictionary.json",
@@ -187,7 +212,7 @@ impl Device {
             "style-packs.json",
         ]
         .iter()
-        .map(|name| std::fs::read(self.root.join(name)).ok())
+        .map(|name| openless_core::store::document_fingerprint(&self.root, name))
         .collect()
     }
 }
@@ -375,7 +400,11 @@ async fn portable_data_round_trips_without_uploading_credentials_or_device_setti
     let status_json = serde_json::to_value(result).unwrap();
     assert!(status_json.get("payload").is_none());
     assert!(!status_json.to_string().contains("OpenLess"));
-    let reopened = openless_core::BackendRepositories::open(&target.root).unwrap();
+    let reopened = openless_core::BackendRepositories::open(
+        &target.root,
+        &openless_core::PlatformProfile::portable(),
+    )
+    .unwrap();
     assert_eq!(
         reopened.preferences.get().active_style_pack_id,
         "custom.cloud"
@@ -501,10 +530,7 @@ async fn invalid_remote_data_and_write_preparation_failure_preserve_local_state(
     assert_eq!(device.documents(), before);
     server.state.lock().unwrap().payload = good;
     let path = device.root.join("preferences.json");
-    if path.exists() {
-        std::fs::remove_file(&path).unwrap();
-    }
-    std::fs::create_dir(&path).unwrap();
+    openless_core::store::fail_next_store_write(&path, false);
     let memory_before = serde_json::to_value(device.backend.get_preferences()).unwrap();
     let failing_before = device.documents();
     assert_eq!(

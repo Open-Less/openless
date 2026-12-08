@@ -164,8 +164,12 @@ pub(crate) fn set_backend_preferences_for_test(
         .expect("test preferences must satisfy the public settings contract");
 }
 
+#[path = "../../hosts/filesystem.rs"]
+mod filesystem;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    filesystem::install();
     #[cfg(not(mobile))]
     if let Some(code) = ask_window::attachment_files::run_pdf_worker_if_requested() {
         std::process::exit(code);

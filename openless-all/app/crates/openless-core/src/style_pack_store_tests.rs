@@ -1,4 +1,4 @@
-use std::fs;
+use crate::fs_ops as fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -8,6 +8,7 @@ use zip::write::SimpleFileOptions;
 
 use super::{migrate_style_packs_from_preferences, sync_style_pack_preferences, StylePackStore};
 use crate::shared_types::UserPreferences;
+use crate::store::{DocHandle, Scope};
 use crate::style_pack_archive::{
     MAX_ENTRY_UNCOMPRESSED_BYTES, MAX_EXAMPLES_BYTES, MAX_ICON_BYTES, MAX_MANIFEST_BYTES,
     MAX_PROMPT_BYTES, MAX_TOTAL_UNCOMPRESSED_BYTES, STYLE_PACK_ARCHIVE_MAX_COMPRESSED_BYTES,
@@ -51,8 +52,14 @@ impl Drop for TestDir {
 fn test_store(root: &Path, packs: Vec<StylePack>) -> StylePackStore {
     let asset_root = root.join("assets");
     fs::create_dir_all(&asset_root).expect("create asset root");
+    let doc = DocHandle::open(
+        &Scope::file(root.join("style-packs.json")),
+        "style-packs.json",
+    );
+    doc.store(|tx| crate::store::style_pack_rows::replace_all(tx, &packs))
+        .expect("persist fixture packs");
     StylePackStore {
-        path: Some(root.join("style-packs.json")),
+        doc: Some(doc),
         asset_root: Some(asset_root),
         state: Mutex::new(packs),
     }
@@ -76,7 +83,7 @@ fn manifest(prompt_file: &str, examples_file: &str, icon_file: Option<&str>) -> 
 }
 
 fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
-    let file = fs::File::create(path).expect("create zip");
+    let file = fs::create_file(path).expect("create zip");
     let mut writer = zip::ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     for (name, contents) in entries {
@@ -443,9 +450,14 @@ fn import_rolls_back_icon_and_state_when_store_persistence_fails() {
     let zip_path = root.path().join("valid.zip");
     valid_archive(&zip_path, Some(VALID_PNG_1X1));
     let mut store = test_store(root.path(), Vec::new());
-    let invalid_store_path = root.path().join("store-target-is-a-directory");
-    fs::create_dir_all(&invalid_store_path).expect("create invalid store target");
-    store.path = Some(invalid_store_path);
+    // A directory where the database file must be makes every write fail.
+    let invalid_store_path = root.path().join("blocked-store");
+    fs::create_dir_all(invalid_store_path.join("style-packs.json.sqlite3"))
+        .expect("create invalid store target");
+    store.doc = Some(DocHandle::open(
+        &Scope::file(invalid_store_path.join("style-packs.json")),
+        "style-packs.json",
+    ));
 
     let error = store
         .import_from_zip(&zip_path)
@@ -523,7 +535,10 @@ fn style_pack_archive_bytes_can_be_imported_from_a_document_provider() {
 #[test]
 fn migration_fills_empty_selection_prompts_with_style_defaults() {
     let mut packs = builtin_style_packs();
-    for pack in packs.iter_mut().filter(|pack| pack.id.starts_with("builtin.")) {
+    for pack in packs
+        .iter_mut()
+        .filter(|pack| pack.id.starts_with("builtin."))
+    {
         pack.selection_prompt.clear();
     }
 
@@ -636,12 +651,42 @@ fn reconcile_builtin_packs_upgrades_prompt_only_and_preserves_user_fields() {
 #[test]
 fn reconcile_builtin_packs_upgrades_light_structured_and_formal_from_prior_releases() {
     let cases = [
-        ("builtin.light", "2.0.0", crate::style_packs::legacy_light_v2_0_prompt().to_string(), "2.2.0"),
-        ("builtin.light", "2.1.0", crate::style_packs::legacy_light_v2_1_prompt(), "2.2.0"),
-        ("builtin.structured", "3.0.0", crate::style_packs::legacy_structured_prompt().to_string(), "4.0.0"),
-        ("builtin.structured", "3.1.0", crate::style_packs::legacy_structured_v3_1_prompt(), "4.0.0"),
-        ("builtin.formal", "2.0.0", crate::style_packs::legacy_formal_v2_0_prompt().to_string(), "3.0.0"),
-        ("builtin.formal", "2.1.0", crate::style_packs::legacy_formal_v2_1_prompt(), "3.0.0"),
+        (
+            "builtin.light",
+            "2.0.0",
+            crate::style_packs::legacy_light_v2_0_prompt().to_string(),
+            "2.2.0",
+        ),
+        (
+            "builtin.light",
+            "2.1.0",
+            crate::style_packs::legacy_light_v2_1_prompt(),
+            "2.2.0",
+        ),
+        (
+            "builtin.structured",
+            "3.0.0",
+            crate::style_packs::legacy_structured_prompt().to_string(),
+            "4.0.0",
+        ),
+        (
+            "builtin.structured",
+            "3.1.0",
+            crate::style_packs::legacy_structured_v3_1_prompt(),
+            "4.0.0",
+        ),
+        (
+            "builtin.formal",
+            "2.0.0",
+            crate::style_packs::legacy_formal_v2_0_prompt().to_string(),
+            "3.0.0",
+        ),
+        (
+            "builtin.formal",
+            "2.1.0",
+            crate::style_packs::legacy_formal_v2_1_prompt(),
+            "3.0.0",
+        ),
     ];
     for (id, old_version, old_prompt, expected_version) in cases {
         let mut packs = builtin_style_packs();
@@ -651,11 +696,17 @@ fn reconcile_builtin_packs_upgrades_light_structured_and_formal_from_prior_relea
         local.prompt = old_prompt;
         local.description = "用户自定义说明".into();
 
-        assert!(super::reconcile_builtin_packs(&mut packs), "{id} {old_version}");
+        assert!(
+            super::reconcile_builtin_packs(&mut packs),
+            "{id} {old_version}"
+        );
         let upgraded = packs.iter().find(|p| p.id == id).unwrap();
         assert_eq!(upgraded.version, expected_version, "{id} {old_version}");
         assert_eq!(upgraded.prompt, shipped.prompt, "{id} {old_version}");
-        assert_eq!(upgraded.description, "用户自定义说明", "{id} {old_version} must keep user description");
+        assert_eq!(
+            upgraded.description, "用户自定义说明",
+            "{id} {old_version} must keep user description"
+        );
     }
 }
 
@@ -674,7 +725,7 @@ fn reconcile_builtin_packs_skips_equal_version_and_adds_missing() {
 
 #[test]
 fn official_intent_adoption_preserves_identity_and_references() {
-    use crate::style_packs::{original_intent_pack, builtin_intent_pack, BUILTIN_INTENT_ID};
+    use crate::style_packs::{builtin_intent_pack, original_intent_pack, BUILTIN_INTENT_ID};
     let root = TestDir::new("intent-upgrade");
     let mut upstream = original_intent_pack();
     upstream.id = "imported.keep-this-id".into();
@@ -683,7 +734,11 @@ fn official_intent_adoption_preserves_identity_and_references() {
     let mut packs = builtin_style_packs();
     packs.retain(|pack| pack.id != BUILTIN_INTENT_ID);
     packs.push(upstream.clone());
-    fs::write(root.path().join("style-packs.json"), serde_json::to_vec(&packs).unwrap()).unwrap();
+    fs::write(
+        root.path().join("style-packs.json"),
+        serde_json::to_vec(&packs).unwrap(),
+    )
+    .unwrap();
     let store = StylePackStore::at_data_dir(root.path()).unwrap();
     let upgraded = store.list().unwrap();
     assert_eq!(upgraded.len(), 5);
@@ -693,11 +748,19 @@ fn official_intent_adoption_preserves_identity_and_references() {
     assert!(pack.active);
     assert_eq!(pack.origin_pack_id, upstream.origin_pack_id);
     assert!(!super::reconcile_builtin_packs(&mut upgraded.clone()));
-    assert_eq!(StylePackStore::at_data_dir(root.path()).unwrap().list().unwrap(), upgraded);
+    assert_eq!(
+        StylePackStore::at_data_dir(root.path())
+            .unwrap()
+            .list()
+            .unwrap(),
+        upgraded
+    );
     assert_eq!(store.reset_builtin(&upstream.id).unwrap().id, upstream.id);
     let mut restored = vec![upstream];
     super::normalize_cloud_style_packs(&mut restored);
-    assert!(restored.iter().any(|pack| pack.id == "imported.keep-this-id"));
+    assert!(restored
+        .iter()
+        .any(|pack| pack.id == "imported.keep-this-id"));
     assert!(!restored.iter().any(|pack| pack.id == BUILTIN_INTENT_ID));
 }
 
@@ -708,7 +771,10 @@ fn modified_and_namesake_packs_are_never_overwritten_or_adopted() {
     modified.prompt.push_str("\n用户要求只输出 OK");
     let mut packs = vec![modified.clone()];
     super::reconcile_builtin_packs(&mut packs);
-    assert_eq!(packs.iter().find(|pack| pack.id == modified.id), Some(&modified));
+    assert_eq!(
+        packs.iter().find(|pack| pack.id == modified.id),
+        Some(&modified)
+    );
     let mut namesake = modified.clone();
     namesake.id = "user.same-name".into();
     namesake.origin_pack_id = None;
@@ -716,14 +782,23 @@ fn modified_and_namesake_packs_are_never_overwritten_or_adopted() {
     packs = vec![namesake.clone()];
     super::reconcile_builtin_packs(&mut packs);
     assert!(packs.iter().any(|pack| pack.id == BUILTIN_INTENT_ID));
-    assert_eq!(packs.iter().find(|pack| pack.id == namesake.id), Some(&namesake));
+    assert_eq!(
+        packs.iter().find(|pack| pack.id == namesake.id),
+        Some(&namesake)
+    );
     let mut custom_builtin = builtin_style_packs();
-    let custom = custom_builtin.iter_mut().find(|pack| pack.id == "builtin.structured").unwrap();
+    let custom = custom_builtin
+        .iter_mut()
+        .find(|pack| pack.id == "builtin.structured")
+        .unwrap();
     custom.version = "3.0.0".into();
     custom.prompt = "用户自定义".into();
     let before = custom.clone();
     assert!(!super::reconcile_builtin_packs(&mut custom_builtin));
-    assert_eq!(custom_builtin.iter().find(|pack| pack.id == before.id), Some(&before));
+    assert_eq!(
+        custom_builtin.iter().find(|pack| pack.id == before.id),
+        Some(&before)
+    );
 }
 
 #[test]
@@ -738,7 +813,10 @@ fn newly_bundled_intent_does_not_replace_structured_preferences() {
     sync_style_pack_preferences(&mut prefs, &packs);
     assert_eq!(prefs.active_style_pack_id, "builtin.light");
     assert_eq!(prefs.selection_polish_style_pack_id, "builtin.formal");
-    assert_eq!(prefs.style_system_prompts.structured, crate::style_packs::default_style_system_prompt_for_mode(PolishMode::Structured));
+    assert_eq!(
+        prefs.style_system_prompts.structured,
+        crate::style_packs::default_style_system_prompt_for_mode(PolishMode::Structured)
+    );
 }
 
 #[test]
@@ -750,11 +828,21 @@ fn offline_install_and_legacy_preferences_upgrade_once_without_changing_choice()
     let store = StylePackStore::at_data_dir_with_preferences(root.path(), &prefs).unwrap();
     let mut packs = store.list().unwrap();
     assert_eq!(packs.len(), 5);
-    assert_eq!(packs.iter().find(|pack| pack.id == "builtin.structured").unwrap().version, "4.0.0");
+    assert_eq!(
+        packs
+            .iter()
+            .find(|pack| pack.id == "builtin.structured")
+            .unwrap()
+            .version,
+        "4.0.0"
+    );
     assert!(!super::reconcile_builtin_packs(&mut packs));
-    let bytes = fs::read(root.path().join("style-packs.json")).unwrap();
+    let before = crate::store::document_fingerprint(root.path(), "style-packs.json");
     StylePackStore::at_data_dir_with_preferences(root.path(), &prefs).unwrap();
-    assert_eq!(fs::read(root.path().join("style-packs.json")).unwrap(), bytes);
+    assert_eq!(
+        crate::store::document_fingerprint(root.path(), "style-packs.json"),
+        before
+    );
     sync_style_pack_preferences(&mut prefs, &packs);
     assert_eq!(prefs.active_style_pack_id, "builtin.structured");
     let mut original = crate::style_packs::original_intent_pack();
@@ -766,26 +854,47 @@ fn offline_install_and_legacy_preferences_upgrade_once_without_changing_choice()
     super::normalize_cloud_style_packs(&mut packs);
     sync_style_pack_preferences(&mut prefs, &packs);
     assert_eq!(prefs.active_style_pack_id, "imported.saved-selection");
-    assert_eq!(prefs.selection_polish_style_pack_id, "imported.saved-selection");
+    assert_eq!(
+        prefs.selection_polish_style_pack_id,
+        "imported.saved-selection"
+    );
 }
 
 #[test]
 fn v1_projection_fixture_matches_released_1_1_and_restores_only_equivalent_content() {
-    use crate::style_packs::{released_intent_v1_1_pack, normalize_synced_builtin_pack, StylePackKind};
-    let fixture: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/intent-reconstruction-v1-projection.json")).unwrap();
+    use crate::style_packs::{
+        normalize_synced_builtin_pack, released_intent_v1_1_pack, StylePackKind,
+    };
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/intent-reconstruction-v1-projection.json"
+    ))
+    .unwrap();
     let mut expected = serde_json::to_value(released_intent_v1_1_pack()).unwrap();
     let object = expected.as_object_mut().unwrap();
     object.remove("iconPath");
     object.remove("active");
     object.insert("kind".into(), "imported".into());
-    assert!(fixture == serde_json::json!({"pack":expected, "icon":null}), "fixture must equal shipped 1.1 projected serialization");
+    assert!(
+        fixture == serde_json::json!({"pack":expected, "icon":null}),
+        "fixture must equal shipped 1.1 projected serialization"
+    );
     let projected: StylePack = serde_json::from_value(fixture["pack"].clone()).unwrap();
     let mut adopted = projected.clone();
     normalize_synced_builtin_pack(&mut adopted);
     assert_eq!(adopted.kind, StylePackKind::Builtin);
     adopted.kind = StylePackKind::Imported;
     assert_eq!(adopted, projected, "normalization may change kind only");
-    for field in ["prompt", "selectionPrompt", "voiceEditPrompt", "version", "originPackId", "originAuthorLogin", "recommendedModel", "baseMode", "examples"] {
+    for field in [
+        "prompt",
+        "selectionPrompt",
+        "voiceEditPrompt",
+        "version",
+        "originPackId",
+        "originAuthorLogin",
+        "recommendedModel",
+        "baseMode",
+        "examples",
+    ] {
         let mut value = fixture["pack"].clone();
         value[field] = match field {
             "baseMode" => serde_json::json!("formal"),
@@ -798,7 +907,11 @@ fn v1_projection_fixture_matches_released_1_1_and_restores_only_equivalent_conte
         assert_eq!(edited, before, "edited {field} must remain imported");
         let mut packs = vec![edited.clone()];
         super::normalize_cloud_style_packs(&mut packs);
-        assert_eq!(packs.iter().find(|pack| pack.id == edited.id), Some(&before), "store must preserve edited {field}");
+        assert_eq!(
+            packs.iter().find(|pack| pack.id == edited.id),
+            Some(&before),
+            "store must preserve edited {field}"
+        );
     }
     let mut alias = projected;
     alias.id = "imported.preserved-reference".into();
@@ -810,7 +923,7 @@ fn v1_projection_fixture_matches_released_1_1_and_restores_only_equivalent_conte
 #[test]
 fn intent_repair_preserves_exact_upstream_prefix_with_one_final_suffix_and_installs_offline() {
     use crate::style_packs::{
-        released_intent_v1_2_pack, dictation_style_prompt, original_intent_pack, StylePackKind,
+        dictation_style_prompt, original_intent_pack, released_intent_v1_2_pack, StylePackKind,
         DICTATION_REVISION_RULES,
     };
     let original = original_intent_pack();
@@ -820,7 +933,10 @@ fn intent_repair_preserves_exact_upstream_prefix_with_one_final_suffix_and_insta
         (&repaired.prompt, &original.prompt),
         (&repaired.selection_prompt, &original.selection_prompt),
     ] {
-        assert_eq!(actual.strip_suffix(suffix.as_str()), Some(upstream.as_str()));
+        assert_eq!(
+            actual.strip_suffix(suffix.as_str()),
+            Some(upstream.as_str())
+        );
         assert_eq!(actual.matches(DICTATION_REVISION_RULES).count(), 1);
     }
     assert_eq!(dictation_style_prompt(&repaired), repaired.prompt);
@@ -845,8 +961,9 @@ fn intent_repair_preserves_exact_upstream_prefix_with_one_final_suffix_and_insta
 #[test]
 fn intent_repair_upgrades_known_releases_and_keeps_local_identity() {
     use crate::style_packs::{
-        builtin_intent_pack, original_intent_pack, released_intent_v1_1_pack, released_intent_v1_2_pack, released_intent_v1_3_pack, released_intent_v1_4_pack, StylePackKind,
-        BUILTIN_INTENT_ID,
+        builtin_intent_pack, original_intent_pack, released_intent_v1_1_pack,
+        released_intent_v1_2_pack, released_intent_v1_3_pack, released_intent_v1_4_pack,
+        StylePackKind, BUILTIN_INTENT_ID,
     };
     for release in [
         original_intent_pack(),
@@ -899,15 +1016,19 @@ fn intent_repair_upgrades_known_releases_and_keeps_local_identity() {
                 expected.updated_at = pack.updated_at.clone();
                 assert_eq!(pack, &expected);
                 let mut selectable = upgraded.clone();
-                selectable.iter_mut().find(|p| p.id == pack.id).unwrap().enabled = true;
+                selectable
+                    .iter_mut()
+                    .find(|p| p.id == pack.id)
+                    .unwrap()
+                    .enabled = true;
                 sync_style_pack_preferences(&mut prefs, &selectable);
                 assert_eq!(prefs.active_style_pack_id, pack.id);
                 assert_eq!(prefs.selection_polish_style_pack_id, pack.id);
-                let bytes = fs::read(root.path().join("style-packs.json")).unwrap();
+                let before = crate::store::document_fingerprint(root.path(), "style-packs.json");
                 StylePackStore::at_data_dir_with_preferences(root.path(), &prefs).unwrap();
                 assert_eq!(
-                    fs::read(root.path().join("style-packs.json")).unwrap(),
-                    bytes
+                    crate::store::document_fingerprint(root.path(), "style-packs.json"),
+                    before
                 );
                 let mut snapshot = vec![release.clone()];
                 snapshot[0].id = pack.id.clone();
@@ -926,7 +1047,9 @@ fn intent_repair_upgrades_known_releases_and_keeps_local_identity() {
 #[test]
 fn intent_repair_never_overwrites_edited_or_unproven_releases() {
     use crate::style_packs::{
-        builtin_intent_pack, original_intent_pack, released_intent_v1_1_pack, released_intent_v1_2_pack, released_intent_v1_3_pack, released_intent_v1_4_pack, StylePackKind,
+        builtin_intent_pack, original_intent_pack, released_intent_v1_1_pack,
+        released_intent_v1_2_pack, released_intent_v1_3_pack, released_intent_v1_4_pack,
+        StylePackKind,
     };
     for release in [
         original_intent_pack(),
@@ -989,16 +1112,22 @@ fn shared_intent_installs_for_independent_stores_and_keeps_one_final_revision_ta
     assert_eq!(expected.version, "1.6.0");
     assert_eq!(expected.prompt, expected.selection_prompt);
     let body = include_str!("builtin_styles/intent-reconstruction-shared-v1.md").trim_end();
-    assert_eq!(expected.prompt, format!("{body}\n\n{DICTATION_REVISION_RULES}"));
+    assert_eq!(
+        expected.prompt,
+        format!("{body}\n\n{DICTATION_REVISION_RULES}")
+    );
     assert_eq!(expected.prompt.matches(DICTATION_REVISION_RULES).count(), 1);
     assert!(body.contains("<raw_transcript>") && body.contains("<selected_text>"));
     for _ in 0..2 {
         let root = TestDir::new("shared-intent-new-user");
         let store = StylePackStore::at_data_dir(root.path()).unwrap();
         assert_eq!(store.get(&expected.id).unwrap(), expected);
-        let before = fs::read(root.path().join("style-packs.json")).unwrap();
+        let before = crate::store::document_fingerprint(root.path(), "style-packs.json");
         StylePackStore::at_data_dir(root.path()).unwrap();
-        assert_eq!(fs::read(root.path().join("style-packs.json")).unwrap(), before);
+        assert_eq!(
+            crate::store::document_fingerprint(root.path(), "style-packs.json"),
+            before
+        );
     }
 }
 
@@ -1013,12 +1142,19 @@ fn shared_intent_upgrades_all_proven_duplicates_without_remapping_bindings_or_ed
     alias.name = "Renamed market copy".into();
     let mut edited = alias.clone();
     edited.id = "market.user-edited".into();
-    edited.selection_prompt.push_str("\nUser-authored selection format");
+    edited
+        .selection_prompt
+        .push_str("\nUser-authored selection format");
     let source = vec![canonical.clone(), alias.clone(), edited.clone()];
-    fs::write(root.path().join("style-packs.json"), serde_json::to_vec(&source).unwrap()).unwrap();
+    fs::write(
+        root.path().join("style-packs.json"),
+        serde_json::to_vec(&source).unwrap(),
+    )
+    .unwrap();
     let routing = serde_json::json!({"categories":{"coding": alias.id}, "apps":{}});
     let routing_bytes = serde_json::to_vec(&routing).unwrap();
-    fs::write(root.path().join("app-style-routing.json"), &routing_bytes).unwrap();
+    crate::store::debug_write_document(root.path(), "app-style-routing.json", &routing_bytes)
+        .unwrap();
     let mut prefs = UserPreferences {
         active_style_pack_id: alias.id.clone(),
         selection_polish_style_pack_id: canonical.id.clone(),
@@ -1038,8 +1174,14 @@ fn shared_intent_upgrades_all_proven_duplicates_without_remapping_bindings_or_ed
     sync_style_pack_preferences(&mut prefs, &packs);
     assert_eq!(prefs.active_style_pack_id, alias.id);
     assert_eq!(prefs.selection_polish_style_pack_id, canonical.id);
-    assert_eq!(fs::read(root.path().join("app-style-routing.json")).unwrap(), routing_bytes);
-    let before = fs::read(root.path().join("style-packs.json")).unwrap();
+    assert_eq!(
+        crate::store::debug_document_bytes(root.path(), "app-style-routing.json"),
+        Some(routing_bytes.clone())
+    );
+    let before = crate::store::document_fingerprint(root.path(), "style-packs.json");
     StylePackStore::at_data_dir_with_preferences(root.path(), &prefs).unwrap();
-    assert_eq!(fs::read(root.path().join("style-packs.json")).unwrap(), before);
+    assert_eq!(
+        crate::store::document_fingerprint(root.path(), "style-packs.json"),
+        before
+    );
 }

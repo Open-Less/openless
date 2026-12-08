@@ -2039,8 +2039,11 @@ async fn routed_dictation_keeps_the_frozen_pack_and_restores_captured_app() {
         Some(chat.id.as_str())
     );
     assert_eq!(backend.get_preferences().active_style_pack_id, current.id);
-    let local_file =
-        std::fs::read_to_string(fixture.directory.join("app-style-routing.json")).unwrap();
+    let local_file = String::from_utf8(
+        openless_core::store::debug_document_bytes(&fixture.directory, "app-style-routing.json")
+            .expect("app style routing document"),
+    )
+    .unwrap();
     assert!(!local_file.contains(USER_EXAMPLE));
     assert!(!local_file.contains("polished"));
     let mut alias = backend

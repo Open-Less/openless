@@ -1790,21 +1790,18 @@ pub struct BackendRepositories {
 }
 
 impl BackendRepositories {
-    pub fn open(data_dir: &std::path::Path) -> Result<Self, BackendError> {
-        Self::open_with_profile(
-            data_dir,
-            &crate::PlatformProfile::current_host_transitional(),
-        )
+    pub fn open(
+        data_dir: &std::path::Path,
+        profile: &crate::PlatformProfile,
+    ) -> Result<Self, BackendError> {
+        Self::open_with_profile(data_dir, profile)
     }
 
     pub fn open_with_profile(
         data_dir: &std::path::Path,
         profile: &crate::PlatformProfile,
     ) -> Result<Self, BackendError> {
-        let preferences = Arc::new(PreferencesStore::open_with_profile(
-            data_dir.join("preferences.json"),
-            profile,
-        )?);
+        let preferences = Arc::new(PreferencesStore::at_data_dir_with_profile(data_dir, profile)?);
         let style_packs = Arc::new(
             StylePackStore::at_data_dir_with_preferences(data_dir, &preferences.get())
                 .unwrap_or_else(|_| StylePackStore::in_memory()),
@@ -1821,11 +1818,10 @@ impl BackendRepositories {
             history: Arc::new(HistoryStore::at_data_dir(data_dir)),
             activity: Arc::new(
                 ActivityStore::at_data_dir_with_apps_file(data_dir, &profile.activity_apps_file)
-                    .unwrap_or_else(|_| ActivityStore::in_memory()),
+                    .unwrap_or_else(|_| ActivityStore::in_memory(profile)),
             ),
-            expression_profile: crate::expression_observation::open_shared_expression_profile(
-                data_dir.join("expression-profile.json"),
-            ),
+            expression_profile:
+                crate::expression_observation::open_shared_expression_profile_at_data_dir(data_dir),
             vocabulary: Arc::new(DictionaryStore::at_data_dir(data_dir)),
             correction_rules: Arc::new(CorrectionRuleStore::at_data_dir(data_dir)),
             style_packs,
@@ -3452,7 +3448,7 @@ impl OpenLessBackend {
                 &config.platform_profile,
             )),
             history: Arc::new(HistoryStore::at_path(std::path::PathBuf::new())),
-            activity: Arc::new(ActivityStore::in_memory()),
+            activity: Arc::new(ActivityStore::in_memory(&config.platform_profile)),
             expression_profile: Arc::new(Mutex::new(None)),
             vocabulary: Arc::new(DictionaryStore::at_path(std::path::PathBuf::new())),
             correction_rules: Arc::new(CorrectionRuleStore::at_path(std::path::PathBuf::new())),
@@ -7856,6 +7852,14 @@ impl OpenLessBackend {
         self.preferences.get()
     }
 
+    /// Pair a settings document with the CAS revision under the same writer
+    /// gate used by update_settings. Hosts must not stamp an old draft with a
+    /// later revision obtained from an unrelated backend snapshot.
+    pub fn settings_snapshot(&self) -> (UserPreferences, u64) {
+        let _guard = self.settings_write_gate.lock().expect("settings writer gate poisoned");
+        (self.preferences.get(), self.preferences_revision.load(Ordering::Acquire))
+    }
+
     /// Consumes the "first launch of this major version" splash PV marker:
     /// returns false when the config's `splash_seen_version` matches the
     /// given current major (no replay); on mismatch it writes back the major
@@ -8732,9 +8736,10 @@ impl OpenLessBackend {
                 return Ok(());
             }
         }
-        let store = crate::expression_observation::ExpressionProfileStore::reset(
-            self.config.data_dir.join("expression-profile.json"),
-        )?;
+        let store =
+            crate::expression_observation::ExpressionProfileStore::reset_at_data_dir(
+                &self.config.data_dir,
+            )?;
         *profile = Some(Arc::new(store));
         Ok(())
     }
@@ -10496,7 +10501,7 @@ impl OpenLessBackend {
             if !matches!(
                 context.output_target,
                 DictationOutputTarget::CloudNote | DictationOutputTarget::AskComposer
-            ) && !marker.is_file()
+            ) && !crate::fs_ops::is_file(&marker)
             {
                 let row = recording_history_entry(&context, session_id, now.to_rfc3339());
                 match history.upsert_with_retention(
@@ -11795,6 +11800,7 @@ fn ensure_active_session(state: &MutableState, session_id: SessionId) -> Result<
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     include!("document_permission_tests.rs");
     include!("range_identity_tests.rs");
     include!("recording_overlap_tests.rs");
@@ -12033,11 +12039,17 @@ mod tests {
             assert!(!path.exists());
         }
         assert!(sink.publish(edit.clone()));
-        let saved = std::fs::read_to_string(&path).unwrap();
+        let saved =
+            crate::store::debug_file_document_bytes(&path, "expression-profile.json")
+                .expect("expression payload");
+        let saved = String::from_utf8(saved).unwrap();
         assert!(!saved.contains("今天"));
         generation.fetch_add(1, Ordering::AcqRel);
         assert!(!sink.publish(edit));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        assert_eq!(
+            crate::store::debug_file_document_text(&path, "expression-profile.json").unwrap(),
+            saved
+        );
     }
 
     #[tokio::test]
@@ -12184,8 +12196,8 @@ mod tests {
     fn expression_profile_corruption_requires_explicit_clear() {
         let directory = TestDataDir::new("expression-corruption");
         let path = directory.path().join("expression-profile.json");
-        std::fs::create_dir_all(directory.path()).unwrap();
-        std::fs::write(&path, b"unknown profile").unwrap();
+        crate::fs_ops::create_dir_all(directory.path()).unwrap();
+        crate::fs_ops::write(&path, b"unknown profile").unwrap();
         let backend = OpenLessBackend::new(
             BackendConfig {
                 data_dir: directory.path().to_path_buf(),
@@ -12195,7 +12207,11 @@ mod tests {
         )
         .unwrap();
         assert!(backend.expression_profile_directions().is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), b"unknown profile");
+        assert_eq!(
+            crate::store::debug_document_bytes(directory.path(), "expression-profile.json")
+                .as_deref(),
+            Some(&b"unknown profile"[..])
+        );
         backend.clear_expression_profile().unwrap();
         assert!(backend.expression_profile_directions().unwrap().is_empty());
     }
@@ -12473,7 +12489,7 @@ mod tests {
 
     impl Drop for TestDataDir {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
+            let _ = crate::fs_ops::remove_dir_all(&self.path);
         }
     }
 
@@ -12531,9 +12547,9 @@ mod tests {
             "sense-voice-small-zh",
         ).unwrap();
         let files = store.model_dir(&model).unwrap();
-        std::fs::create_dir_all(&files).unwrap();
+        crate::fs_ops::create_dir_all(&files).unwrap();
         for name in [crate::MODEL_READY_SENTINEL, "model.int8.onnx", "tokens.txt"] {
-            std::fs::write(files.join(name), b"fixture").unwrap();
+            crate::fs_ops::write(files.join(name), b"fixture").unwrap();
         }
         let mut deps = BackendDependencies::unsupported();
         deps.credential_store = Arc::new(crate::InMemoryCredentialStore::default());
@@ -14842,7 +14858,7 @@ mod tests {
                 last_local: Some(true)
             }
         );
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[test]
@@ -14895,7 +14911,7 @@ mod tests {
                 last_local: Some(true)
             }
         );
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[test]
@@ -14948,7 +14964,7 @@ mod tests {
         }
         assert_eq!(events.try_recv(), Err(crate::events::EventRecvError::Empty));
 
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[test]
@@ -15027,7 +15043,7 @@ mod tests {
         }
         assert_eq!(suggestion_events, MAX_PENDING_CORRECTIONS + 4);
         assert_eq!(vocabulary_events, 1);
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[test]
@@ -15117,7 +15133,7 @@ mod tests {
         }
         assert_eq!(events.try_recv(), Err(crate::events::EventRecvError::Empty));
 
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[test]
@@ -15210,7 +15226,7 @@ mod tests {
             }
         }
         assert_eq!(style_revisions, vec![1, 2, 3]);
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[test]
@@ -15253,7 +15269,7 @@ mod tests {
             BackendEventKind::StylePacksChanged(_)
         ));
         assert_eq!(events.try_recv(), Err(crate::events::EventRecvError::Empty));
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[test]
@@ -15312,7 +15328,7 @@ mod tests {
             .style_packs
             .iter()
             .all(|entry| entry.pack_id != pack.id));
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[test]
@@ -15357,9 +15373,12 @@ mod tests {
             events.try_recv().unwrap().kind,
             BackendEventKind::PreferencesChanged(PreferencesChange { revision: 1 })
         );
-        assert!(data_dir.join("preferences.json").is_file());
+        assert!(
+            crate::store::debug_document_bytes(&data_dir, "preferences.json").is_some(),
+            "preferences are persisted in the store"
+        );
 
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[test]
@@ -15725,8 +15744,12 @@ mod tests {
     fn settings_persistence_failure_restores_prepared_effects() {
         let host = Arc::new(FakeHost::default());
         let data_dir = TestDataDir::new("settings-persistence-failure");
-        let mut repositories = BackendRepositories::open(data_dir.path()).unwrap();
-        repositories.preferences = Arc::new(crate::PreferencesStore::in_memory());
+        let mut repositories =
+            BackendRepositories::open(data_dir.path(), &crate::PlatformProfile::portable())
+                .unwrap();
+        repositories.preferences = Arc::new(crate::PreferencesStore::in_memory(
+            &crate::PlatformProfile::portable(),
+        ));
         let backend = OpenLessBackend::new_with_repositories(
             BackendConfig {
                 data_dir: data_dir.path().to_path_buf(),
@@ -15806,7 +15829,7 @@ mod tests {
             outcome.preferences.active_style_pack_id,
             previous.active_style_pack_id
         );
-        crate::reject_hotkey_collisions(&outcome.preferences).unwrap();
+        crate::reject_hotkey_collisions(&outcome.preferences, backend.platform_profile()).unwrap();
         assert_eq!(backend.snapshot().preferences_revision, 1);
         assert!(matches!(
             events.try_recv().unwrap().kind,
@@ -16740,7 +16763,7 @@ mod tests {
         assert!(history[0].final_text.is_empty());
         assert_eq!(history[0].has_audio_recording, Some(true));
         let wav =
-            std::fs::read(data_dir.path().join("recordings").join(format!("{id}.wav"))).unwrap();
+            crate::fs_ops::read(data_dir.path().join("recordings").join(format!("{id}.wav"))).unwrap();
         assert_eq!(crate::audio::decode_dictation_wav(&wav).unwrap(), pcm);
 
         let next = backend.start_external_dictation().await.unwrap();
@@ -16871,8 +16894,9 @@ mod tests {
             after: "然后再讨论".into(),
         };
         observation.publish(0, edit.clone());
-        let path = data_dir.path().join("expression-profile.json");
-        let saved = std::fs::read_to_string(&path).unwrap();
+        let saved = crate::store::debug_document_bytes(data_dir.path(), "expression-profile.json")
+            .expect("expression payload");
+        let saved = String::from_utf8(saved).unwrap();
         assert!(!saved.contains(text));
         assert!(backend.pending_corrections().is_empty());
         let mut prefs = backend.get_preferences();
@@ -16885,7 +16909,11 @@ mod tests {
             )
             .unwrap();
         observation.publish(0, edit);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+        assert_eq!(
+            crate::store::debug_document_bytes(data_dir.path(), "expression-profile.json")
+                .expect("expression payload"),
+            saved.into_bytes()
+        );
         backend.shutdown().await.unwrap();
     }
 
@@ -17310,8 +17338,7 @@ mod tests {
             .await
             .unwrap();
         let file = backend.preferences.persistence_path().to_path_buf();
-        std::fs::remove_file(&file).unwrap();
-        std::fs::create_dir(&file).unwrap();
+        crate::store::fail_next_write(&file, false);
         assert!(backend
             .select_dictation_translation_target(session, "日本語".into())
             .is_err());
@@ -17326,7 +17353,6 @@ mod tests {
             backend.get_preferences().translation_target_language,
             "English"
         );
-        std::fs::remove_dir(&file).unwrap();
         backend.cancel_dictation(Some(session)).await.unwrap();
         backend.shutdown().await.unwrap();
     }
@@ -17513,7 +17539,7 @@ mod tests {
         assert_eq!(context.polish.translation_target_language, "English");
         assert!(context.polish.translation_active);
         backend.shutdown().await.unwrap();
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -17747,7 +17773,7 @@ mod tests {
         assert!(saw_translation_finalization);
 
         backend.shutdown().await.unwrap();
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -17787,7 +17813,7 @@ mod tests {
         assert!(!backend.list_history().unwrap()[0].translation_active);
 
         backend.shutdown().await.unwrap();
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -17834,7 +17860,7 @@ mod tests {
         assert!(backend.list_history().unwrap()[0].translation_active);
 
         backend.shutdown().await.unwrap();
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -18383,7 +18409,7 @@ mod tests {
         assert!(history[0].translation_active);
 
         backend.shutdown().await.unwrap();
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -18448,7 +18474,7 @@ mod tests {
         );
 
         backend.shutdown().await.unwrap();
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -18479,7 +18505,7 @@ mod tests {
             .await
             .unwrap();
         let blocked_path = data_dir.join("recordings").join(format!("{cloud}.wav"));
-        std::fs::create_dir_all(&blocked_path).unwrap();
+        crate::fs_ops::create_dir_all(&blocked_path).unwrap();
         assert_eq!(
             backend
                 .stop_dictation_session(cloud)
@@ -18493,7 +18519,7 @@ mod tests {
             .join("cloud-note-cleanup")
             .join(cloud.to_string())
             .exists());
-        std::fs::remove_dir(&blocked_path).unwrap();
+        crate::fs_ops::remove_dir(&blocked_path).unwrap();
         backend.shutdown().await.unwrap();
         backend.start().await.unwrap();
         assert!(!data_dir
@@ -18501,7 +18527,7 @@ mod tests {
             .join(cloud.to_string())
             .exists());
         backend.shutdown().await.unwrap();
-        std::fs::remove_dir_all(data_dir).unwrap();
+        crate::fs_ops::remove_dir_all(data_dir).unwrap();
     }
 
     #[tokio::test]
@@ -18581,17 +18607,17 @@ mod tests {
             assert!(backend.set_dictation_cloud_note(id, true).is_err());
             backend.shutdown().await.unwrap();
             // Crash recovery may only remove recordings with an explicit cleanup marker.
-            std::fs::create_dir_all(data_dir.join("cloud-note-cleanup")).unwrap();
-            std::fs::write(data_dir.join("cloud-note-cleanup").join(id.to_string()), "").unwrap();
+            crate::fs_ops::create_dir_all(data_dir.join("cloud-note-cleanup")).unwrap();
+            crate::fs_ops::write(data_dir.join("cloud-note-cleanup").join(id.to_string()), "").unwrap();
             let private_wav = data_dir.join("recordings").join(format!("{id}.wav"));
-            std::fs::write(&private_wav, "private").unwrap();
+            crate::fs_ops::write(&private_wav, "private").unwrap();
             let retained = data_dir.join("recordings/ordinary.wav");
-            std::fs::write(&retained, "ordinary").unwrap();
+            crate::fs_ops::write(&retained, "ordinary").unwrap();
             backend.start().await.unwrap();
             assert!(!private_wav.exists());
             assert!(retained.exists());
             backend.shutdown().await.unwrap();
-            std::fs::remove_dir_all(data_dir).unwrap();
+            crate::fs_ops::remove_dir_all(data_dir).unwrap();
         }
     }
 
@@ -18628,11 +18654,11 @@ mod tests {
             needle: &str,
             found: &mut Vec<std::path::PathBuf>,
         ) {
-            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            for entry in crate::fs_ops::read_dir(dir).unwrap().flatten() {
                 let path = entry.path();
-                if path.is_dir() {
+                if crate::fs_ops::is_dir(&path) {
                     files_containing(&path, needle, found);
-                } else if std::fs::read(&path)
+                } else if crate::fs_ops::read(&path)
                     .map(|bytes| bytes.windows(needle.len()).any(|w| w == needle.as_bytes()))
                     .unwrap_or(false)
                 {
@@ -18711,7 +18737,7 @@ mod tests {
             let mut stored = Vec::new();
             files_containing(&data_dir, "polished words", &mut stored);
             assert_eq!(stored.is_empty(), target == "cloud_note", "{target}");
-            std::fs::remove_dir_all(data_dir).unwrap();
+            crate::fs_ops::remove_dir_all(data_dir).unwrap();
         }
     }
 
@@ -18751,7 +18777,7 @@ mod tests {
                     .unwrap();
             }
             let expected = transcription.pcm();
-            assert_eq!(&std::fs::read(&path).unwrap()[44..], expected);
+            assert_eq!(&crate::fs_ops::read(&path).unwrap()[44..], expected);
             let result = backend.stop_dictation_session(session).await;
             assert_eq!(result.is_err(), fail);
             let history = backend.list_history().unwrap();
@@ -18760,13 +18786,13 @@ mod tests {
             assert_eq!(history[0].has_audio_recording, Some(fail));
             if fail {
                 assert_eq!(history[0].error_code.as_deref(), Some("transcribeFailed"));
-                assert_eq!(&std::fs::read(path).unwrap()[44..], expected);
+                assert_eq!(&crate::fs_ops::read(path).unwrap()[44..], expected);
             } else {
                 assert_eq!(history[0].final_text, "complete transcription");
                 assert!(!path.exists());
             }
             backend.shutdown().await.unwrap();
-            let _ = std::fs::remove_dir_all(data_dir);
+            let _ = crate::fs_ops::remove_dir_all(data_dir);
         }
     }
 
@@ -18896,7 +18922,7 @@ mod tests {
         assert_eq!(context.llm.provider_type, "deepseek");
         assert_eq!(context.llm.model.as_deref(), Some("llm-model-first"));
 
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -18989,7 +19015,7 @@ mod tests {
         );
         assert_eq!(activity[0].duration_ms, 1250);
 
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -19048,7 +19074,7 @@ mod tests {
             result.polished_text
         );
 
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -19157,7 +19183,7 @@ mod tests {
         assert_eq!(entry.llm_model.as_deref(), Some("omni-model"));
         assert!(entry.polish_ms.is_some());
 
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -19211,7 +19237,7 @@ mod tests {
         assert_eq!(entry.llm_provider.as_deref(), Some("omni-failure-channel"));
         assert_eq!(entry.polish_ms, Some(600));
 
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -19289,7 +19315,7 @@ mod tests {
         assert!(history[0].polish_ms.is_some());
         assert_eq!(history[0].has_audio_recording, Some(false));
 
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -19350,7 +19376,7 @@ mod tests {
         assert_eq!(history[0].error_code, None);
         assert_eq!(history[0].polish_ms, None);
 
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -19610,7 +19636,7 @@ mod tests {
         assert!(history[0].llm_provider.is_none());
         assert!(history[0].polish_ms.is_none());
 
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -19724,7 +19750,7 @@ mod tests {
         assert_eq!(retained[0].id, last.to_string());
         assert!(!retained.iter().any(|row| row.id == session_id.to_string()));
 
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -19824,13 +19850,13 @@ mod tests {
             .unwrap()
             .model_dir(&target)
             .unwrap();
-        std::fs::create_dir_all(&dir).unwrap();
+        crate::fs_ops::create_dir_all(&dir).unwrap();
         for (file, bytes) in [
             (crate::MODEL_READY_SENTINEL, "ready"),
             ("model.int8.onnx", "model"),
             ("tokens.txt", "tokens"),
         ] {
-            std::fs::write(dir.join(file), bytes).unwrap();
+            crate::fs_ops::write(dir.join(file), bytes).unwrap();
         }
         let local = capture().await.unwrap();
         assert_eq!(local.asr.provider_type, "sherpa-onnx-local");
@@ -20122,7 +20148,7 @@ mod tests {
         assert_eq!(history[0].has_audio_recording, Some(true));
         assert!(history[0].asr_ms.is_some());
 
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -20178,7 +20204,7 @@ mod tests {
         assert!(backend.start_dictation().await.is_err());
         assert_eq!(backend.list_history().unwrap().len(), 2);
 
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -20251,7 +20277,7 @@ mod tests {
         assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Idle);
         assert!(backend.list_activity().unwrap().is_empty());
 
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
 
     #[tokio::test]
@@ -23062,7 +23088,7 @@ mod tests {
         assert!(backend.list_history().unwrap()[0].translation_active);
 
         backend.shutdown().await.unwrap();
-        let _ = std::fs::remove_dir_all(data_dir);
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
     }
     fn runtime_restore_backend() -> TestBackend {
         runtime_restore_backend_with_polisher(Arc::new(
@@ -23132,7 +23158,7 @@ mod tests {
         let gate = crate::cloud_sync_e2ee_store::gate::open_for_data_dir(backend._data_dir.path())
             .unwrap();
         drop(gate.begin_mutation().unwrap()); // model an interrupted save that requires reconciliation
-        let before = std::fs::read(
+        let before = crate::fs_ops::read(
             backend
                 ._data_dir
                 .path()
@@ -23145,7 +23171,7 @@ mod tests {
             DocumentError::RuntimeBusy
         );
         assert_eq!(
-            std::fs::read(
+            crate::fs_ops::read(
                 backend
                     ._data_dir
                     .path()
@@ -23352,9 +23378,9 @@ mod tests {
     #[tokio::test]
     async fn blocked_startup_does_not_require_a_usable_temporary_directory() {
         let fixture = TestDataDir::new("blocked-no-temp");
-        std::fs::create_dir_all(fixture.path()).unwrap();
+        crate::fs_ops::create_dir_all(fixture.path()).unwrap();
         let file = fixture.path().join("not-a-directory");
-        std::fs::write(&file, b"untouched").unwrap();
+        crate::fs_ops::write(&file, b"untouched").unwrap();
         let original = fixture.path().join("original-user-data");
         let error = BackendError::new(BackendErrorCode::Persistence, "storage unavailable");
         let backend = OpenLessBackend::blocked_startup_at(
@@ -23373,7 +23399,7 @@ mod tests {
         assert_eq!(backend.start().await.unwrap_err().code, error.code);
         assert_eq!(backend.ensure_runtime_ready().unwrap_err().code, error.code);
         assert!(!original.exists());
-        assert_eq!(std::fs::read(file).unwrap(), b"untouched");
+        assert_eq!(crate::fs_ops::read(file).unwrap(), b"untouched");
     }
 
     #[tokio::test]
@@ -23664,7 +23690,11 @@ mod tests {
         assert!(retry.expression_recorded);
         let another = backend.begin_history_learning(&entry.id).unwrap();
         assert!(!backend.submit_history_learning(&another.token, corrected.into(), false, true).unwrap().expression_recorded);
-        let stored = std::fs::read_to_string(backend.config.data_dir.join("expression-profile.json")).unwrap();
+        let stored = String::from_utf8(
+            crate::store::debug_document_bytes(&backend.config.data_dir, "expression-profile.json")
+                .unwrap(),
+        )
+        .unwrap();
         assert!(!stored.contains(original));
         assert!(!stored.contains("今天"));
         let document: serde_json::Value = serde_json::from_str(&stored).unwrap();

@@ -397,12 +397,12 @@ mod tests {
         let current = UserPreferences {
             default_mode: PolishMode::Light,
             active_style_pack_id: builtin_style_pack_id(PolishMode::Light).to_string(),
-            ..UserPreferences::default()
+            ..UserPreferences::default_for_profile(&crate::build_identity::platform_profile())
         };
         let mut stale_settings_payload = UserPreferences {
             default_mode: PolishMode::Formal,
             active_style_pack_id: builtin_style_pack_id(PolishMode::Formal).to_string(),
-            ..UserPreferences::default()
+            ..UserPreferences::default_for_profile(&crate::build_identity::platform_profile())
         };
 
         stale_settings_payload.preserve_style_preferences_from(&current);
@@ -417,7 +417,8 @@ mod tests {
 
     #[test]
     fn update_channel_defaults_to_build_channel_until_user_selects_one() {
-        let mut prefs = UserPreferences::default();
+        let mut prefs =
+            UserPreferences::default_for_profile(&crate::build_identity::platform_profile());
 
         assert_eq!(
             effective_update_channel(None, &prefs, "2.0.0-Beta.1"),
@@ -430,7 +431,7 @@ mod tests {
         let legacy_beta = UserPreferences {
             update_channel: UpdateChannel::Beta,
             update_channel_explicit: true,
-            ..UserPreferences::default()
+            ..UserPreferences::default_for_profile(&crate::build_identity::platform_profile())
         };
         assert_eq!(
             effective_update_channel(None, &legacy_beta, "2.0.0"),
@@ -458,12 +459,12 @@ mod tests {
         let current = UserPreferences {
             update_channel: UpdateChannel::Stable,
             update_channel_explicit: true,
-            ..UserPreferences::default()
+            ..UserPreferences::default_for_profile(&crate::build_identity::platform_profile())
         };
         let mut stale_payload = UserPreferences {
             update_channel: UpdateChannel::Beta,
             update_channel_explicit: false,
-            ..UserPreferences::default()
+            ..UserPreferences::default_for_profile(&crate::build_identity::platform_profile())
         };
 
         preserve_update_channel_preferences(&mut stale_payload, &current);

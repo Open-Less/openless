@@ -17,7 +17,9 @@ fn dispatch_edge(
     runtime: &tokio::runtime::Runtime,
     edge: DictationHotkeyEdge,
     translation_requested: bool,
+    ask: Option<&Arc<crate::ask::AskHost>>,
 ) {
+    if ask.is_some_and(|ask| ask.desktop.route_edge(edge,backend.get_preferences().hotkey.mode)) { return; }
     let backend = backend.clone();
     let mut task = Box::pin(async move {
         if let Err(error) = backend
@@ -46,6 +48,9 @@ fn dispatch_edge(
 /// 起热键监听：快捷键 → 听写 / 语音提问。
 ///
 /// 多 API 回退顺序：XDG GlobalShortcuts Portal（显式授权）→ 纯 X11 XGrabKey（无 Fcitx5 时自动启用）→ Fcitx5 插件。
+// This composition boundary transfers the host's independent services into
+// the dedicated listener thread; keep their ownership explicit.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_headless(
     backend: Arc<OpenLessBackend>,
     runtime: Arc<tokio::runtime::Runtime>,
@@ -55,6 +60,7 @@ pub fn spawn_headless(
     global: Arc<openless_linux_host::GlobalShortcuts>,
     x11_active: Arc<std::sync::atomic::AtomicBool>,
     capture: Arc<crate::shortcut_capture::Control>,
+    ask: Option<Arc<crate::ask::AskHost>>,
 ) {
     std::thread::Builder::new()
         .name("openless-hotkeys".into())
@@ -74,6 +80,12 @@ pub fn spawn_headless(
                 // Fcitx5 was the selected source at startup, a bounded retry is
                 // safe and lets a restarted addon recover without restarting Core.
                 let allow_fcitx_retry = x11_listener.is_none();
+                if !allow_fcitx_retry {
+                    // The D-Bus listener can start before the addon exists. Drop it
+                    // (and join its worker) so a late Fcitx owner cannot register
+                    // or dispatch the same keys while this session owns XGrabKey.
+                    drop(listener.take());
+                }
                 let mut next_fcitx_retry = std::time::Instant::now()
                     + if listener.is_some() || !allow_fcitx_retry {
                         std::time::Duration::from_secs(365 * 24 * 60 * 60)
@@ -107,6 +119,8 @@ pub fn spawn_headless(
                 println!("[linux-web] 热键监听已启动（听写 / QA）");
                 let mut translation_at: Option<std::time::Instant> = None;
                 let quick_note_gate = Arc::new(tokio::sync::Mutex::new(()));
+                let mut registered_owner=None;
+                let mut registration_at=std::time::Instant::now();
                 let mut lease = crate::shortcut_capture::Lease::default();
                 let mut fcitx_lease = None;
                 let mut resume_x11 = false;
@@ -115,7 +129,7 @@ pub fn spawn_headless(
                     let mut release = None;
                     while let Ok(request) = requests.try_recv() {
                         let result = if request.active && lease.owner().is_none() {
-                            if backend.snapshot().dictation.session_id.is_some() {
+                            if backend.snapshot().dictation.session_id.is_some() || ask.as_ref().is_some_and(|ask| ask.desktop.capsule().is_some()) {
                                 Err("Stop dictation before recording a shortcut".to_string())
                             } else {
                                 openless_linux_host::shortcut_capture_lease().map_err(|e| e.to_string()).and_then(|guard| {
@@ -158,6 +172,19 @@ pub fn spawn_headless(
                         if let Some(reply) = release { let _ = reply.send(Ok(())); }
                     }
                     global.check_preferences(&prefs);
+                    if listener.is_some() && registration_at.elapsed()>=std::time::Duration::from_secs(2) {
+                        registration_at=std::time::Instant::now();
+                        let owner=openless_linux_host::fcitx5_owner();
+                        if owner!=registered_owner {
+                            registered_owner=None;
+                            if owner.is_some() {
+                                match openless_linux_host::LinuxSettingsRuntime::reapply_hotkeys(&prefs) {
+                                    Ok(())=>registered_owner=owner,
+                                    Err(error)=>log::warn!("[fcitx] deferred hotkey registration failed: {:?}",error.code),
+                                }
+                            }
+                        }
+                    }
                     if allow_fcitx_retry
                         && listener.is_none()
                         && std::time::Instant::now() >= next_fcitx_retry
@@ -201,6 +228,7 @@ pub fn spawn_headless(
                                     at.saturating_duration_since(armed)
                                         < std::time::Duration::from_secs(1)
                                 }),
+                                ask.as_ref(),
                             );
                         }
                         LinuxHotkeyEvent::DictationReleased { press_id, at, .. } => dispatch_edge(
@@ -208,12 +236,14 @@ pub fn spawn_headless(
                             &runtime,
                             DictationHotkeyEdge::Released { press_id, at },
                             false,
+                            ask.as_ref(),
                         ),
                         LinuxHotkeyEvent::DictationCombined { press_id, at, .. } => dispatch_edge(
                             &backend,
                             &runtime,
                             DictationHotkeyEdge::Combined { press_id, at },
                             false,
+                            ask.as_ref(),
                         ),
                         LinuxHotkeyEvent::SelectionPolishPressed => {
                             if voice_edit.take_arm() && backend.get_preferences().voice_edit_enabled
@@ -263,13 +293,20 @@ pub fn spawn_headless(
                         }
                         LinuxHotkeyEvent::QaPressed => {
                             stop_monitor(&mic_monitor);
-                            // 问答热键：开/关一次语音提问，状态通过 qa:state 推给宿主。
-                            let backend = Arc::clone(&backend);
-                            runtime.spawn(async move {
-                                if let Err(error) = backend.services().qa.toggle_recording().await {
-                                    eprintln!("[linux-web] QA 切换失败：{error}");
-                                }
-                            });
+                            // Open/capture before Qt takes focus. Inside Ask,
+                            // the same key toggles the no-insert voice owner.
+                            if std::env::var("OPENLESS_QT_NATIVE_TOKEN").ok().is_some_and(|token| !token.is_empty()) {
+                                if let Some(ask) = &ask { ask.hotkey(); }
+                            } else {
+                                // GTK has no Ask surface: retain its working QA
+                                // path instead of routing to an invisible window.
+                                let backend = backend.clone();
+                                runtime.spawn(async move {
+                                    if let Err(error) = backend.services().qa.toggle_recording().await {
+                                        log::warn!("[hotkey] QA failed: {error}");
+                                    }
+                                });
+                            }
                         }
                         LinuxHotkeyEvent::OpenAppPressed => {
                             let _ =

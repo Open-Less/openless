@@ -67,6 +67,7 @@ pub(super) fn error(error: BackendError) -> Value {
             BackendErrorCode::Unsupported => "This operation is not supported.",
             BackendErrorCode::Provider => "The model or tool request failed.",
             BackendErrorCode::Persistence => "The result could not be saved.",
+            BackendErrorCode::VaultLocked => "The system keyring is locked. Unlock it and retry.",
             BackendErrorCode::Platform => "The native operation failed.",
             BackendErrorCode::OutcomeUnknown => "The operation could not be confirmed.",
             BackendErrorCode::Internal => "The request could not be completed.",

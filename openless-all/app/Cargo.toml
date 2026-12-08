@@ -12,6 +12,7 @@ members = [
 exclude = [
     "crates/openless-tauri-shared",
     "vendor/cpal",
+    "vendor/cpal-linux",
     "vendor/tauri-runtime-wry",
     "src-tauri",
 ]
