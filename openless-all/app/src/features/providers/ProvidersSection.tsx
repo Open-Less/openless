@@ -1012,6 +1012,9 @@ function AsrAdvancedOptions({
       }
     } catch (err) {
       pendingSavesRef.current -= 1;
+      if (saveQueueRef.current === queued) {
+        saveQueueRef.current = Promise.resolve();
+      }
       if (pendingSavesRef.current === 0) {
         providerForm?.track('asr.advanced_config', false);
       }
