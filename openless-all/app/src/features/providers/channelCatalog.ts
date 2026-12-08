@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { type ProviderDescriptor } from '../../api/providers';
 import { isExperimentalAsrProvider, isRetiredMacAsrProvider } from '../../lib/experimentalAsr';
 import { type OS } from '../../runtime/environment';
+import { supportsSherpaRuntime } from '../../runtime/platform';
 import { ASR_LABELS, LLM_LABELS } from './labels';
 
 export type ChannelKind = 'llm' | 'asr';
@@ -50,9 +51,9 @@ export function presetsFor(
     if (p.id === 'local-qwen3-c') return os === 'mac';
     if (p.id === 'local-qwen3') return false;
     if (p.id === 'foundry-local-whisper') return os === 'win';
-    // sherpa-onnx also runs on arm64 Android; the capability is ABI-aware.
+    // Linux and Android availability depends on the installed build/ABI.
     if (p.id === 'sherpa-onnx-local') {
-      return os === 'win' || (os === 'android' && supportsLocalAsr);
+      return supportsSherpaRuntime(os, supportsLocalAsr);
     }
     // The two old Bailian ids are historical aliases; the unified entry is `bailian`, so new cards must not pick them.
     if (p.id === 'bailian-qwen3-realtime' || p.id === 'bailian-fun-asr-flash') return false;

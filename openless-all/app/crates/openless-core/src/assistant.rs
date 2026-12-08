@@ -21,8 +21,6 @@ mod tests;
 pub(crate) mod tools;
 pub mod web;
 
-/// Use the existing ConfiguredAskModels, WebSearchTool and services.usage_recorder.
-/// No history store, writer, native focus target or general-purpose execution port is accepted.
 pub struct AssistantDependencies {
     pub models: Arc<dyn AskModelFactory>,
     pub context: Arc<dyn AssistantContextProvider>,
@@ -67,8 +65,6 @@ impl PersonalAssistant {
         }
         let mut plan = budget::Plan::new(request, model.capabilities(), model.supports_tools())?;
         let mut answer = String::new();
-        // A finite loop prevents a faulty provider from issuing tools indefinitely. This is
-        // a request limit, not a keyword router or a one-search restriction.
         for _ in 0..24 {
             self.compact(&mut plan, model.as_ref(), &cancellation, &events)
                 .await?;
@@ -132,7 +128,6 @@ impl PersonalAssistant {
                             result.output
                         }
                         Err(err) => {
-                            // Raw platform/provider diagnostics are never exposed to the UI or model.
                             let public = error(err.code, "askToolFailed").retryable(err.retryable);
                             events.emit(AssistantEvent::Tool {
                                 tool_call_id: id,

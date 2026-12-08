@@ -5,7 +5,6 @@ import { addLearnedVocab } from '../../api/vocabulary';
 import { Button as Btn } from '../../ui/controls/Button';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 
-/** An explicit, cross-platform alternative when a host editor cannot be read. */
 export function LearnVocabulary() {
   const { t } = useTranslation();
   const { notify } = useInteraction();

@@ -1,5 +1,3 @@
-// General → Selection Assistant: merges selection polish and selection voice editing so users don't confuse the two jobs.
-
 import type { PlatformCapabilities } from '../../api/contracts';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -7,7 +5,9 @@ import { ShortcutRecorder } from '../../components/ShortcutRecorder';
 import { defaultSelectionPolishShortcut, getHotkeyStartStopLabel } from '../../lib/hotkey';
 import { ASK_ANYTHING_AVAILABLE } from '../../lib/appVersion';
 import { openVoiceEditWindow } from '../../api/voice-edit';
+import { getLinuxTextAccessStatus } from '../../api/permissions';
 import { setSelectionPolishHotkey } from '../../api/hotkeys';
+import { listenHostEvent } from '../../lib/hostEventBus';
 import { getPlatformCapabilities } from '../../runtime/platform';
 import { useHotkeySettings } from '../../data/preferences';
 import { Card } from '../../ui/layout/Card';
@@ -21,6 +21,8 @@ export function SelectionWorkspaceSection({ showShortcut = true }: { showShortcu
   const { prefs, capability, refresh, updatePrefs } = useHotkeySettings();
   const [platformCaps, setPlatformCaps] = useState<PlatformCapabilities | null>(null);
   const [extraControlsOpen, setExtraControlsOpen] = useState(false);
+  const [voiceEditNotice, setVoiceEditNotice] = useState('');
+  const [fullField, setFullField] = useState(false);
   const [openPanelBusy, setOpenPanelBusy] = useState(false);
   const [openPanelError, setOpenPanelError] = useState('');
 
@@ -29,7 +31,10 @@ export function SelectionWorkspaceSection({ showShortcut = true }: { showShortcu
     setOpenPanelBusy(true);
     setOpenPanelError('');
     try {
+      const access = platformCaps?.linuxHost ? await getLinuxTextAccessStatus() : null;
+      if (access) setFullField(access.enabled);
       await openVoiceEditWindow();
+      setVoiceEditNotice(platformCaps?.linuxHost && !access?.enabled ? t('voiceEditLinuxHint') : '');
     } catch (error) {
       setOpenPanelError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -38,8 +43,18 @@ export function SelectionWorkspaceSection({ showShortcut = true }: { showShortcu
   };
 
   useEffect(() => {
-    void getPlatformCapabilities().then(setPlatformCaps);
+    void getPlatformCapabilities().then((caps) => {
+      setPlatformCaps(caps);
+      if (caps.linuxHost) void getLinuxTextAccessStatus().then((status) => setFullField(status.enabled)).catch(() => {});
+    });
   }, []);
+
+  useEffect(() => {
+    if (!platformCaps?.linuxHost) return;
+    const show = listenHostEvent('voice-edit:show', () => setVoiceEditNotice(''));
+    const error = listenHostEvent('voice-edit:error', (message) => setOpenPanelError(String(message)));
+    return () => { show(); error(); };
+  }, [platformCaps?.linuxHost]);
 
   if (
     !prefs ||
@@ -84,12 +99,13 @@ export function SelectionWorkspaceSection({ showShortcut = true }: { showShortcu
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={voiceDisabled || !prefs.voiceEditEnabled || openPanelBusy}
+                disabled={voiceDisabled || !prefs.voiceEditEnabled || openPanelBusy || (platformCaps.linuxHost && !fullField && !prefs.selectionPolishHotkey)}
                 aria-busy={openPanelBusy}
                 onClick={() => void openPanel()}
               >
-                {openPanelBusy ? t('common.loading') : t('voiceEdit.openPanel')}
+                {openPanelBusy ? t('common.loading') : platformCaps.linuxHost && !fullField ? t('voiceEditLinuxArm') : t('voiceEdit.openPanel')}
               </Button>
+              {voiceEditNotice && <span role="status">{voiceEditNotice}</span>}
               {openPanelError ? (
                 <div role="alert" style={{ flexBasis: '100%', fontSize: 11, color: 'var(--ol-err)' }}>
                   {t('common.operationFailed')}: {openPanelError}

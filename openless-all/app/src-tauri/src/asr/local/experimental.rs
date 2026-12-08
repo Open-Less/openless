@@ -74,7 +74,6 @@ impl ExperimentalNativeRuntime {
             Model::EmbeddingGemma => {
                 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
                 {
-                    // The shipped model, not merely the App bundle, requires macOS 15.
                     static MAJOR: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
                     let major = MAJOR.get_or_init(|| {
                         std::process::Command::new("/usr/bin/sw_vers")
@@ -109,8 +108,6 @@ impl ExperimentalNativeRuntime {
             let timeout_cancelled = Arc::clone(&cancelled);
             let task = tokio::task::spawn_blocking(move || {
                 let _background = compute_policy::BackgroundScope::enter();
-                // A previous segment may still be finishing. Queue on the
-                // existing executor; this worker owns no microphone.
                 let _work = work.lock().map_err(failure)?;
                 let budget = compute_policy::Budget::capture();
                 let pacer = compute_policy::Pacer::new(budget);
@@ -145,7 +142,6 @@ impl ExperimentalNativeRuntime {
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
                     Engine::Sense(recognizer) => {
                         let mut parts = Vec::new();
-                        // Bound offline attention memory; the experiment does not claim native streaming.
                         for chunk in samples.chunks(16_000 * 20) {
                             check()?;
                             let stream = recognizer.create_stream().map_err(failure)?;
@@ -174,8 +170,6 @@ impl ExperimentalNativeRuntime {
                 check()?;
                 Ok(text)
             });
-            // The worker owns the lock/model even after timeout. Release waits
-            // for native work before deleting its mapped files.
             tokio::time::timeout(std::time::Duration::from_secs(180), task)
                 .await
                 .map_err(|_| {
@@ -239,8 +233,6 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
             engine_ready.await?;
             tokio::task::spawn_blocking(move || {
                 let _background = compute_policy::BackgroundScope::enter();
-                // Live startup can overlap the preceding segment's inference.
-                // Reuse the same executor rather than failing the new capture.
                 let _work = work.lock().map_err(failure)?;
                 let budget = compute_policy::Budget::capture();
                 let mut slot = loaded.lock().map_err(failure)?;
@@ -254,8 +246,6 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
                     return Ok(());
                 }
                 openless_core::experimental_asr::verify_package(model, &directory)?;
-                // A changed thread budget must not construct a second native model
-                // while the previous model/allocator is still resident.
                 *slot = None;
                 let loading = std::time::Instant::now();
                 let engine = match model {
@@ -424,7 +414,7 @@ impl TranscriptionSession for ExperimentalSession {
                     "Transcription cancelled",
                 ));
             }
-            models.check_lease(model, generation)?; // Disable/re-enable cannot leak stale text.
+            models.check_lease(model, generation)?;
             Ok(TranscriptOutput { text, duration_ms })
         })
     }

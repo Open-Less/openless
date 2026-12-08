@@ -11,7 +11,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.runner.RunWith
 
-/** Real packaged JNI + dictionary test, using a non-learning disposable session. */
 @RunWith(AndroidJUnit4::class)
 class RimeEngineIntegrationTest {
     @Before fun keepDictionaryTestsOffline() {
@@ -158,8 +157,6 @@ class RimeEngineIntegrationTest {
                 OpenLessRime.request("ack", session)
             } finally { OpenLessRime.request("destroy", session) }
         }
-        // Each preceding session was destroyed, closing its user dictionary.
-        // Private sessions neither consult nor update the personal ranking.
         repeat(6) {
             session = OpenLessRime.request("create", "", "private").getString("session")
             try {
@@ -222,7 +219,6 @@ class RimeEngineIntegrationTest {
         val incoming = java.io.File(context.cacheDir, "test-import-pinyin_simp.userdb.txt")
         try {
             assertTrue(OpenLessRime.exportUserDictionary(context, exported))
-            // Exporting closes every session so the dictionary can be read.
             try {
                 OpenLessRime.request("state", open)
                 fail("Sessions must be closed by an export")
@@ -230,10 +226,6 @@ class RimeEngineIntegrationTest {
             val text = exported.readText()
             assertTrue(RimeUserDictionaryFile.entryCount(text) > 0)
             assertTrue(text.lines().any { it.split('\t').getOrNull(1) == "拟蚝" })
-            // Another device's snapshot holding a word this one never learned —
-            // on a spelling no other test types, since the dictionary is shared,
-            // and made of rare characters that sentence composition (which
-            // builds 剖剖 from the common 剖) never puts together on its own.
             val header = text.lines().filter { it.startsWith("#") }.joinToString("\n")
             fun importRow(row: String) {
                 incoming.writeText("$header\n$row\n")
@@ -254,8 +246,6 @@ class RimeEngineIntegrationTest {
                 importRow("pou pou \t抔掊\tc=-10 d=0 t=1")
                 assertTrue("Importing a deletion marker must retain local words", "抔掊" in candidatesFor("poupou"))
             } finally {
-                // Fixture cleanup deliberately uses the raw native restore; the
-                // keyboard import API above filters tombstones before calling it.
                 incoming.writeText("$header\npou pou \t抔掊\tc=-10 d=0 t=1\n")
                 RimeTaskQueue.run { OpenLessRime.request("user_dict_import", "", incoming.absolutePath) }
             }
@@ -291,7 +281,6 @@ class RimeEngineIntegrationTest {
         drain(controller) { for (letter in "ni") controller.appendLetter(letter) {} }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         OpenLessRime.exportUserDictionary(context, java.io.File(context.cacheDir, "test-reset-pinyin_simp.userdb.txt").apply { deleteOnExit() })
-        // The half-typed "ni" went with the closed session; typing continues in a new one.
         drain(controller) {
             for (letter in "nihao") controller.appendLetter(letter) {}
             controller.space {}
@@ -372,8 +361,6 @@ class RimeEngineIntegrationTest {
                 scenario.onActivity { activity -> assertEquals(emptySet<KeyboardDataFile.Section>(), field.get(activity)) }
             }
         } finally {
-            // Each recreation queues a dictionary count/export. Finish those
-            // before later tests create disposable raw native sessions.
             val worker = OpenLessKeyboardSettingsActivity::class.java.getDeclaredField("rimeWorker").apply { isAccessible = true }
                 .get(null) as java.util.concurrent.ExecutorService
             worker.submit {}.get(30, TimeUnit.SECONDS)
@@ -382,8 +369,6 @@ class RimeEngineIntegrationTest {
 
     private fun withController(test: (RimePinyinController, StringBuilder) -> Unit) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        // Cold dictionary compilation is a one-time deployment, not input queue work.
-        // Complete it on the test thread before applying the queue's 30-second deadline.
         OpenLessRime.initialize(instrumentation.targetContext)
         val controller = RimePinyinController(instrumentation.targetContext)
         val committed = StringBuilder()
@@ -406,7 +391,6 @@ class RimeEngineIntegrationTest {
         drain(controller) {
             for (letter in "nihao") controller.appendLetter(letter) {}
             controller.space {}
-            // The second space must reach the editor, not the now-empty Rime session.
             controller.space {}
             controller.backspace({}, { deletions.incrementAndGet() })
         }

@@ -181,7 +181,6 @@ impl Desktop {
         }
         #[cfg(target_os = "macos")]
         macos_window::observe_spaces();
-        // The controller also arbitrates ordinary dictation shortcuts.
         hotkey::install(Arc::downgrade(&desktop));
         desktop
     }

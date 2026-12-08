@@ -387,6 +387,7 @@ impl EncryptedSyncService {
                 KeyState::Locked
             };
             s.consent_version = runtime.settings.consent_version.clone();
+            s.key_remembered = runtime.settings.remember_key;
             s.last_successful_sync_at = runtime.settings.last_success.clone();
             s.last_synced_local_generation = runtime.settings.last_generation.clone();
             if let Some(failure) = failure {
@@ -1097,16 +1098,19 @@ impl EncryptedSyncService {
         self.0.local.set_lockout(false).await
     }
 
-    async fn try_remembered(&self, runtime: &mut Runtime) -> SyncResult<()> {
+    async fn try_remembered(
+        &self,
+        runtime: &mut Runtime,
+    ) -> SyncResult<Option<(SnapshotUpload, ValidatedSyncDocuments)>> {
         if runtime.key.is_some()
             || !runtime.settings.remember_key
             || self.0.local.locked_out().await?
         {
-            return Ok(());
+            return Ok(None);
         }
         let metadata = self.metadata(runtime)?.value();
         if metadata.state != VaultState::Active {
-            return Ok(());
+            return Ok(None);
         }
         let vault = metadata
             .vault_id
@@ -1121,7 +1125,7 @@ impl EncryptedSyncService {
         if runtime.settings.vault_id.as_deref() != Some(vault)
             || runtime.settings.key_id.as_deref() != Some(key_id)
         {
-            return Ok(());
+            return Ok(None);
         }
         if let Some(key) = self
             .0
@@ -1132,12 +1136,13 @@ impl EncryptedSyncService {
             let snapshot = self.download(runtime).await?;
             let key = Arc::new(key);
             // Merely retrieving/deriving a key cannot set keyState=unlocked.
-            self.decrypt(runtime, snapshot.clone(), key.clone()).await?;
+            let decrypted = self.decrypt(runtime, snapshot.clone(), key.clone()).await?;
             self.current_account(runtime).await?;
-            runtime.snapshot = Some(snapshot);
+            runtime.snapshot = Some(snapshot.clone());
             runtime.key = Some(key);
+            return Ok(Some((snapshot, decrypted)));
         }
-        Ok(())
+        Ok(None)
     }
 
     pub(crate) async fn refresh_backup_metadata(&self) -> SyncResult<EncryptedSyncStatus> {
@@ -1145,9 +1150,9 @@ impl EncryptedSyncService {
         self.begin();
         let result = async {
             self.initialize(&mut runtime).await?;
-            if runtime.settings.consent_version.as_deref().is_none_or(|version| {
-                version.is_empty() || version == CONSENT_VERSION
-            }) {
+            if runtime.settings.consent_version.is_none()
+                || runtime.settings.consent_version.as_deref() == Some(CONSENT_VERSION)
+            {
                 return Err(error("consent_required"));
             }
             let owner = runtime
@@ -1843,9 +1848,15 @@ impl EncryptedSyncService {
             local.documents.observed_revision(),
         )?;
         let baseline = self.baseline_documents(runtime)?;
-        let merged =
-            documents::diff_sync_documents(baseline.as_ref(), &local_sync, &remote)
-                .map_err(document_error)?;
+        let merged = documents::diff_sync_documents(baseline.as_ref(), &local_sync, &remote)
+            .map_err(document_error)?;
+        // Only style names are displayable metadata. Do not forward document
+        // values (credentials, prompts, history or icon contents) to the review UI.
+        let style_label = |docs: &ValidatedSyncDocuments, id: &str| -> Option<String> {
+            let doc = docs.documents().documents.iter().find(|doc|
+                doc.kind == DocumentKind::StylePacks && doc.id == id)?;
+            style_review_label(doc.kind, &doc.value)
+        };
         let conflicts = merged
             .conflicts()
             .iter()
@@ -1853,6 +1864,8 @@ impl EncryptedSyncService {
                 id: conflict.conflict_id.clone(),
                 kind: wire_name(&conflict.kind),
                 reason: wire_name(&conflict.reason),
+                local_label: style_label(&local.documents, &conflict.document_id),
+                cloud_label: style_label(&remote, &conflict.document_id),
             })
             .collect();
         let mut counts = BTreeMap::new();
@@ -2177,10 +2190,16 @@ impl EncryptedSyncService {
             self.save_settings(runtime).await?;
             return Err(error("cloud_deleted"));
         }
-        self.try_remembered(runtime).await?;
+        let prefetched = self.try_remembered(runtime).await?;
         let key = self.unlocked(runtime)?;
-        let snapshot = self.download(runtime).await?;
-        let remote = self.decrypt(runtime, snapshot.clone(), key.clone()).await?;
+        let (snapshot, remote) = match prefetched {
+            Some(pair) => pair,
+            None => {
+                let snapshot = self.download(runtime).await?;
+                let remote = self.decrypt(runtime, snapshot.clone(), key.clone()).await?;
+                (snapshot, remote)
+            }
+        };
         let remote = strip_history_documents(
             remote.documents().clone(),
             remote.observed_revision(),
@@ -2648,7 +2667,10 @@ impl EncryptedSyncService {
                 Ok(EncryptedSyncSignInResult::Expired)
             }
             OAuthPollResult::Error { message }
-                if message.contains("拒绝") || message.contains("取消") =>
+                if message.contains("拒绝")
+                    || message.contains("取消")
+                    || message.to_ascii_lowercase().contains("denied")
+                    || message.to_ascii_lowercase().contains("cancel") =>
             {
                 Ok(EncryptedSyncSignInResult::Denied)
             }
@@ -3003,6 +3025,28 @@ fn recommended_restore_mode(
 fn same_documents(left: &DocumentSet, right: &DocumentSet) -> bool {
     // Device/time metadata describes an export, not a user edit.
     left.documents == right.documents && left.tombstones == right.tombstones
+}
+
+fn style_review_label(kind: DocumentKind, value: &serde_json::Value) -> Option<String> {
+    if kind != DocumentKind::StylePacks { return None; }
+    let name = value.pointer("/pack/name")?.as_str()?;
+    let name: String = name.chars().filter(|c| !c.is_control()).take(100).collect();
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+#[cfg(test)]
+mod conflict_labels_tests {
+    use super::*;
+    #[test]
+    fn review_only_exposes_bounded_style_names_not_document_contents() {
+        let value = serde_json::json!({ "pack": { "name": "My Style", "prompt": "PRIVATE PROMPT" }, "apiKey": "PRIVATE KEY", "icon": "PRIVATE ICON" });
+        assert_eq!(style_review_label(DocumentKind::StylePacks, &value).as_deref(), Some("My Style"));
+        assert!(style_review_label(DocumentKind::Channels, &value).is_none());
+        assert!(style_review_label(DocumentKind::History, &value).is_none());
+        let long = serde_json::json!({"pack": {"name": format!("\\n{}", "中".repeat(200))}});
+        assert_eq!(style_review_label(DocumentKind::StylePacks, &long).unwrap().chars().count(), 100);
+    }
 }
 
 fn definite_rejection(error: &crate::cloud_sync_e2ee_protocol::Error) -> bool {

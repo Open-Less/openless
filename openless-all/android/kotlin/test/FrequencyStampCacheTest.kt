@@ -65,7 +65,6 @@ class FrequencyStampCacheTest {
             Thread(refresh).start()
             assertTrue(snapshotRead.await(5, TimeUnit.SECONDS))
             writer.start()
-            // The old implementation finishes the write; the fixed one waits on the cache monitor.
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
             while (!write.isDone && writer.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
                 Thread.yield()

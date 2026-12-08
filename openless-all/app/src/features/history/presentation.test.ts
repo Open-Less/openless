@@ -10,7 +10,6 @@ import { fr } from '../../i18n/fr';
 import { es } from '../../i18n/es';
 import { styleLabelFor } from './presentation';
 
-// Tests live in the browser TypeScript project, which deliberately has no Node typings.
 const assert = {
   equal(actual: unknown, expected: unknown, message = 'values must be equal') {
     if (!Object.is(actual, expected)) throw new Error(`${message}: ${String(actual)} !== ${String(expected)}`);

@@ -1,7 +1,4 @@
-// GitHub login modal — the style marketplace and extension marketplace share one
-// login UI. GitHub OAuth Device Flow: start on open → show the user code and wait
-// for browser authorization → poll until authorized. All phases share one minHeight
-// container so the window size stays constant — no more small-then-larger jump.
+// Shared GitHub OAuth Device Flow login modal.
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { HeadingText } from '../../ui/layout/HeadingText';
@@ -40,9 +37,7 @@ type Phase =
 
 interface GithubLoginModalProps {
   onClose: () => void;
-  /** Called on successful authorization (receives the GitHub login). */
   onSuccess: (login: string) => void;
-  /** Exit animation driven by the caller's useExitMount. */
   closing?: boolean;
   overlayClassName?: string;
 }
@@ -60,8 +55,6 @@ export function GithubLoginModal({
   const cancelledRef = useRef(false);
   const beginGenerationRef = useRef(0);
   const activeFlowIdRef = useRef<string | undefined>(undefined);
-  // Hold callbacks in refs so the poll effect depends only on phase and doesn't
-  // restart on parent re-renders.
   const onSuccessRef = useRef(onSuccess);
   const onCloseRef = useRef(onClose);
   useEffect(() => {
@@ -100,7 +93,6 @@ export function GithubLoginModal({
         intervalMs: githubPollIntervalMs(start.interval),
         expiresAt: githubFlowExpiresAt(Date.now(), start.expiresIn),
       });
-      // Open the browser automatically; failure is non-fatal, the user can copy manually.
       try {
         await openExternal(start.verificationUri);
       } catch {
@@ -112,7 +104,6 @@ export function GithubLoginModal({
     }
   }, [cancelActiveFlow]);
 
-  // Start the login immediately on open.
   useEffect(() => {
     void begin();
     return () => {
@@ -122,7 +113,6 @@ export function GithubLoginModal({
     };
   }, [begin, cancelActiveFlow]);
 
-  // Poll the backend during the pending phase.
   useEffect(() => {
     if (phase.kind !== 'pending') return;
     let cancelled = false;

@@ -38,7 +38,6 @@ impl SiwcAccess {
                 .bearer_auth(token.expose_secret())
                 .header("Accept", "text/event-stream")
                 .json(body);
-            // Do not replay a possibly accepted inference or switch its billing source.
             crate::polish::check_document_dispatch()?;
             let mut response = tokio::time::timeout(timeouts.first_token, request.send())
                 .await

@@ -1,10 +1,4 @@
-/**
- * Shared hover-intent timing, pointer velocity tracking, and single-clock group coordination.
- *
- * The rule behind the defaults: the larger an overlay is, the more of the page it covers
- * and the more there is to click inside it, the longer it waits before opening and the
- * longer it stays when the pointer leaves.
- */
+/** Shared hover-intent timings and pointer velocity coordination. */
 
 export const HOVER_TIMING = {
   label: {
@@ -103,14 +97,7 @@ export interface HoverLabelItem<T = unknown> {
   instant?: boolean;
 }
 
-/**
- * Single-clock controller for a group of read-only labels (toolbar, nav rail, chart, heatmap).
- * - Waits 500ms on first trigger; moving to another trigger resets the timer.
- * - Checks pointer speed (< 0.1px/ms over 90ms) before opening on first rest.
- * - Once open inside the group (including gaps), moving to a neighbour swaps in place at 0ms.
- * - Leaving the group closes at 0ms and keeps a 400ms warm window.
- * - Pressing a trigger hides its label until the pointer leaves that trigger.
- */
+/** Single-clock hover-label controller with delay, velocity gate, and warm cooldown. */
 export class HoverLabelController<T = unknown> {
   private active: HoverLabelItem<T> | null = null;
   private pending: HoverLabelItem<T> | null = null;
@@ -149,7 +136,6 @@ export class HoverLabelController<T = unknown> {
     if (this.suppressedId === item.id) return;
 
     const now = performance.now();
-    // Already open in this group, or within the post-leave warm cooldown window.
     if (this.active !== null || now - this.closedAt <= this.cooldownMs) {
       this.clearTimer();
       this.pending = null;
@@ -158,7 +144,6 @@ export class HoverLabelController<T = unknown> {
       return;
     }
 
-    // Moving across triggers while still waiting resets the 500ms clock.
     this.pending = item;
     this.scheduleOpen(this.openDelayMs);
   }
@@ -226,7 +211,6 @@ export class HoverLabelController<T = unknown> {
       const next = this.pending;
       if (!next) return;
       if (this.options.checkVelocity !== false && this.speed.isFast()) {
-        // Pointer is still moving fast across triggers; re-check shortly.
         this.scheduleOpen(60);
         return;
       }

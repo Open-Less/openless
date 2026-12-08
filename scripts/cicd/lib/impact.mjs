@@ -5,16 +5,22 @@ import { REPO_ROOT, runCommand } from './context.mjs';
 const WORKSPACE_MANIFESTS = [
   'openless-all/app/Cargo.toml',
   'openless-all/app/src-tauri/Cargo.toml',
-  'openless-all/ios/CoreHost/Cargo.toml',
+  'openless-all/app/crates/openless-tauri-shared/Cargo.toml',
+  'openless-all/app/vendor/cpal/Cargo.toml',
+  'openless-all/macos/src-tauri/Cargo.toml',
+  'openless-all/macos/native-capsule/Cargo.toml',
+  'openless-all/windows/src-tauri/Cargo.toml',
+  'openless-all/windows/native-capsule/Cargo.toml',
 ];
 
-const PLATFORM_ROOT_PACKAGES = {
-  macos: ['openless', 'openless-native-capsule'],
-  windows: ['openless', 'openless-native-capsule'],
-  android: ['openless'],
-  linux: ['openless-linux-egui'],
-  harmony: ['openless-harmony-host'],
-  ios: ['openless-core', 'openless-ios-host'],
+// Root crate directories per platform (using directory keys avoids collisions
+// when split crates share a package name such as openless-native-capsule).
+const PLATFORM_ROOT_DIRS = {
+  macos: ['openless-all/macos/src-tauri', 'openless-all/macos/native-capsule'],
+  windows: ['openless-all/windows/src-tauri', 'openless-all/windows/native-capsule'],
+  android: ['openless-all/app/src-tauri'],
+  linux: ['openless-all/linux/host', 'openless-all/linux/web'],
+  harmony: ['openless-all/harmony/rust'],
 };
 
 const PLATFORM_TARGET_OS = {
@@ -23,7 +29,6 @@ const PLATFORM_TARGET_OS = {
   android: 'android',
   linux: 'linux',
   harmony: 'ohos',
-  ios: 'ios',
 };
 
 const CAPSULE_PACKAGES = new Set(['openless-capsule', 'openless-native-capsule']);
@@ -81,7 +86,6 @@ function evaluateCfgTri(expression, targetOs) {
   }
   const osMatch = /^target_os\s*=\s*"([^"]+)"$/.exec(body);
   if (osMatch) return osMatch[1] === targetOs;
-  // Unknown cfg predicate (e.g., target_arch or feature): propagate unknown so `not(...)` stays conservative.
   return 'unknown';
 }
 
@@ -139,7 +143,6 @@ function parseCargoPackageAndPathDeps(manifestRelPath, repoRoot) {
       targetGuard = targetMatch[1] || targetMatch[2] || targetMatch[3] || null;
     }
 
-    // Handle inline table spanning multiple lines if needed
     let combined = line;
     if (combined.includes('{') && !combined.includes('}')) {
       while (i + 1 < lines.length && !combined.includes('}')) {
@@ -183,55 +186,53 @@ export function buildRustWorkspaceGraph(repoRoot = REPO_ROOT) {
   }
 
   const packagesByDir = new Map();
-  const packages = new Map();
   for (const manifestRel of manifestPaths) {
     const parsed = parseCargoPackageAndPathDeps(manifestRel, repoRoot);
     if (!parsed) continue;
-    packages.set(parsed.name, parsed);
-    packagesByDir.set(parsed.dir, parsed.name);
+    packagesByDir.set(parsed.dir, parsed);
   }
 
-  const edges = new Map();
-  for (const [name, pkg] of packages) {
+  const edgesByDir = new Map();
+  for (const [dir, pkg] of packagesByDir) {
     const resolved = [];
     for (const dep of pkg.pathDeps) {
-      const depPkgName = packagesByDir.get(dep.depDir);
-      if (depPkgName) {
-        resolved.push({ name: depPkgName, target: dep.target });
+      if (packagesByDir.has(dep.depDir)) {
+        resolved.push({ dir: dep.depDir, target: dep.target });
       }
     }
-    edges.set(name, resolved);
+    edgesByDir.set(dir, resolved);
   }
 
   const closures = new Map();
-  for (const [platform, roots] of Object.entries(PLATFORM_ROOT_PACKAGES)) {
+  const closureDirs = new Map();
+  for (const [platform, rootDirs] of Object.entries(PLATFORM_ROOT_DIRS)) {
     const targetOs = PLATFORM_TARGET_OS[platform];
-    const visited = new Set();
-    const queue = [...roots];
+    const visitedDirs = new Set();
+    const visitedNames = new Set();
+    const queue = [...rootDirs];
     while (queue.length > 0) {
-      const current = queue.pop();
-      if (visited.has(current) || !packages.has(current)) continue;
-      visited.add(current);
-      for (const edge of edges.get(current) ?? []) {
-        if (!packages.has(edge.name)) continue;
+      const currentDir = queue.pop();
+      const pkg = packagesByDir.get(currentDir);
+      if (visitedDirs.has(currentDir) || !pkg) continue;
+      visitedDirs.add(currentDir);
+      visitedNames.add(pkg.name);
+      for (const edge of edgesByDir.get(currentDir) ?? []) {
+        if (!packagesByDir.has(edge.dir)) continue;
         if (!evaluateCfg(edge.target, targetOs)) continue;
-        queue.push(edge.name);
+        queue.push(edge.dir);
       }
     }
-    closures.set(platform, visited);
+    closureDirs.set(platform, visitedDirs);
+    closures.set(platform, visitedNames);
   }
 
-  return { packages, edges, closures };
+  return { packagesByDir, edgesByDir, closures, closureDirs };
 }
 
 function isProseOrMeta(file) {
   return (
     file.endsWith('.md') ||
     file.startsWith('docs/') ||
-    file === '.aoci/baseline.json' ||
-    file === 'aoci.code.txt' ||
-    file === 'aoci.meta.txt' ||
-    file === 'aoci.txt' ||
     file.startsWith('assets/people/') ||
     file.startsWith('.github/ISSUE_TEMPLATE/') ||
     /(^|\/)(LICENSE|NOTICE)$/.test(file)
@@ -247,8 +248,6 @@ function isGlobalBuildOrWorkflow(file) {
     file.startsWith('scripts/') ||
     file === 'openless-all/app/Cargo.toml' ||
     file === 'openless-all/app/Cargo.lock' ||
-    file === 'openless-all/app/src-tauri/Cargo.toml' ||
-    file === 'openless-all/app/src-tauri/Cargo.lock' ||
     file.startsWith('openless-all/app/contract/')
   );
 }
@@ -278,14 +277,14 @@ function isAndroidInstrumentationSurface(file) {
 
 function findOwnerPackage(file, graph) {
   let best = null;
-  for (const [name, pkg] of graph.packages) {
+  for (const pkg of graph.packagesByDir.values()) {
     if (file === pkg.manifest || file.startsWith(`${pkg.dir}/`)) {
       if (!best || pkg.dir.length > best.dir.length) {
-        best = { name, dir: pkg.dir };
+        best = pkg;
       }
     }
   }
-  return best?.name ?? null;
+  return best;
 }
 
 const ALL_CORE_AREAS = [
@@ -293,13 +292,16 @@ const ALL_CORE_AREAS = [
   'macos',
   'windows',
   'android',
-  'ios',
   'harmony',
   'linux',
   'capsule',
 ];
 
 export function classifyFileImpact(rawFile, graph) {
+  return classifyWithLazyGraph(rawFile, () => graph);
+}
+
+function classifyWithLazyGraph(rawFile, getGraph) {
   const file = toPosixPath(rawFile.trim());
   if (!file || isProseOrMeta(file)) return new Set();
   if (file === 'Casks/openless.rb') return new Set();
@@ -307,24 +309,38 @@ export function classifyFileImpact(rawFile, graph) {
   if (isGlobalBuildOrWorkflow(file)) {
     return new Set([...ALL_CORE_AREAS, 'android_emulator']);
   }
-  if (file.startsWith('openless-all/ios/')) {
-    return new Set(['ios']);
+  // These source modules are shared through Host assembly (including Core's
+  // cross-platform compatibility tests), not represented by Cargo path deps.
+  if (file.startsWith('openless-all/app/hosts/') ||
+      /^openless-all\/(macos\/src-tauri|windows\/src-tauri|linux\/host|android\/rust|harmony\/rust)\/src\/platform_profile\.rs$/.test(file) ||
+      /^openless-all\/linux\/host\/src\/app_catalog(?:_tests)?\.rs$/.test(file) ||
+      file === 'openless-all/macos/src-tauri/src/newline_policy.rs' ||
+      file === 'openless-all/windows/src-tauri/src/keyboard_policy.rs') {
+    return new Set([...ALL_CORE_AREAS, 'android_emulator']);
   }
-  if (
-    file.startsWith('openless-all/linux/fcitx5-plugin/') ||
-    file.startsWith('openless-all/linux/scripts/') ||
-    file.startsWith('openless-all/linux/egui/')
-  ) {
-    if (file === 'openless-all/linux/egui/package-revision') {
-      return new Set(['linux', 'harmony']);
+  // Keep iOS-only changes out of the general CI plan.
+  if (file.startsWith('openless-all/ios/')) {
+    return new Set();
+  }
+  if (file.startsWith('openless-all/linux/')) {
+    if (file === 'openless-all/linux/host/package-revision') {
+      return new Set(['linux', 'harmony', 'android']);
     }
     return new Set(['linux']);
   }
   if (file.startsWith('openless-all/macos/')) {
-    return new Set(['frontend', 'macos']);
+    const out = new Set(['frontend', 'macos']);
+    if (file.startsWith('openless-all/macos/native-capsule/')) {
+      out.add('capsule');
+    }
+    return out;
   }
   if (file.startsWith('openless-all/windows/')) {
-    return new Set(['frontend', 'windows']);
+    const out = new Set(['frontend', 'windows']);
+    if (file.startsWith('openless-all/windows/native-capsule/')) {
+      out.add('capsule');
+    }
+    return out;
   }
   if (file.startsWith('openless-all/harmony/')) {
     return new Set(['frontend', 'harmony']);
@@ -335,10 +351,13 @@ export function classifyFileImpact(rawFile, graph) {
   if (file.startsWith('openless-all/android/') && !isFrontendSurface(file)) {
     return new Set(['frontend', 'android', 'android_emulator']);
   }
+  if (file.startsWith('openless-all/app/vendor/tauri-runtime-wry/')) {
+    return new Set(['frontend', 'macos', 'windows', 'android']);
+  }
 
   const reached = new Set();
   if (isFrontendSurface(file)) {
-    for (const area of ['frontend', 'macos', 'windows', 'harmony', 'android']) {
+    for (const area of ['frontend', 'macos', 'windows', 'harmony', 'android', 'linux']) {
       reached.add(area);
     }
   }
@@ -347,11 +366,12 @@ export function classifyFileImpact(rawFile, graph) {
     reached.add('android_emulator');
   }
 
+  const graph = getGraph();
   const owner = findOwnerPackage(file, graph);
   if (owner) {
-    if (CAPSULE_PACKAGES.has(owner)) reached.add('capsule');
-    for (const [platform, pkgSet] of graph.closures) {
-      if (pkgSet.has(owner)) {
+    if (CAPSULE_PACKAGES.has(owner.name)) reached.add('capsule');
+    for (const [platform, dirSet] of graph.closureDirs) {
+      if (dirSet.has(owner.dir)) {
         reached.add(platform);
         if (['macos', 'windows', 'android', 'harmony'].includes(platform)) {
           reached.add('frontend');
@@ -361,13 +381,12 @@ export function classifyFileImpact(rawFile, graph) {
   }
 
   if (reached.size === 0) {
-    // Unknown file: fail-open conservatively so required checks are never silently skipped.
     return new Set([...ALL_CORE_AREAS, 'android_emulator']);
   }
   return reached;
 }
 
-export function resolveChangedFiles(baseRef, repoRoot = REPO_ROOT) {
+export function resolveChangedFiles(baseRef, repoRoot = REPO_ROOT, compareTrees = false) {
   if (!baseRef) return null;
   if (baseRef === 'WORKTREE') {
     const status = runCommand('git', ['status', '--porcelain', '-z', '-uall'], {
@@ -382,7 +401,8 @@ export function resolveChangedFiles(baseRef, repoRoot = REPO_ROOT) {
       .filter(Boolean);
     return entries.length > 0 ? [...new Set(entries)] : null;
   }
-  const diff = runCommand('git', ['diff', '--name-only', '-z', `${baseRef}...HEAD`], {
+  const revisions = compareTrees ? [baseRef, 'HEAD'] : [`${baseRef}...HEAD`];
+  const diff = runCommand('git', ['diff', '--name-only', '--no-renames', '-z', ...revisions, '--'], {
     cwd: repoRoot,
     capture: true,
     allowFailure: true,
@@ -392,12 +412,13 @@ export function resolveChangedFiles(baseRef, repoRoot = REPO_ROOT) {
     .split('\0')
     .map((line) => line.trim())
     .filter(Boolean);
-  return files.length > 0 ? files : null;
+  return files;
 }
 
 export function computeImpact({
   repoRoot = REPO_ROOT,
   baseRef = '',
+  compareTrees = false,
   changedFiles = null,
   platformFilter = 'auto',
   labels = [],
@@ -406,7 +427,6 @@ export function computeImpact({
   const desktopOnly = labelSet.has('ci:desktop-only');
   const validateLinux = labelSet.has('ci:validate-linux');
 
-  // Explicit single-platform override (e.g. workflow_dispatch platform=macos)
   if (platformFilter && platformFilter !== 'auto' && platformFilter !== 'all') {
     const selected = new Set(
       platformFilter
@@ -428,17 +448,17 @@ export function computeImpact({
       windows: selected.has('windows'),
       android: selected.has('android'),
       android_emulator: selected.has('android'),
-      ios: selected.has('ios'),
       harmony: selected.has('harmony'),
-      linux: selected.has('linux'),
+      linux: selected.has('linux') || selected.has('linux-x11'),
       capsule: selected.has('capsule'),
       iced_windows: selected.has('iced-windows') || selected.has('iced_windows'),
     };
   }
 
-  const files = changedFiles ?? (platformFilter === 'all' ? null : resolveChangedFiles(baseRef, repoRoot));
+  const files = platformFilter === 'all'
+    ? null
+    : changedFiles ?? resolveChangedFiles(baseRef, repoRoot, compareTrees);
   if (!files) {
-    // Full run (push to main/beta, manual platform=all, or unreadable diff -> fail-open)
     return {
       mode: 'full',
       files: [],
@@ -447,7 +467,6 @@ export function computeImpact({
       windows: true,
       android: !desktopOnly,
       android_emulator: !desktopOnly,
-      ios: !desktopOnly,
       harmony: !desktopOnly,
       linux: !desktopOnly || validateLinux,
       capsule: true,
@@ -455,10 +474,11 @@ export function computeImpact({
     };
   }
 
-  const graph = buildRustWorkspaceGraph(repoRoot);
+  let graph;
+  const getGraph = () => (graph ??= buildRustWorkspaceGraph(repoRoot));
   const reached = new Set();
   for (const file of files) {
-    for (const tag of classifyFileImpact(file, graph)) {
+    for (const tag of classifyWithLazyGraph(file, getGraph)) {
       reached.add(tag);
     }
   }
@@ -478,7 +498,6 @@ export function computeImpact({
     windows: reached.has('windows'),
     android: !desktopOnly && reached.has('android'),
     android_emulator: !desktopOnly && reached.has('android_emulator'),
-    ios: !desktopOnly && reached.has('ios'),
     harmony: !desktopOnly && reached.has('harmony'),
     linux: (!desktopOnly && reached.has('linux')) || validateLinux,
     capsule: reached.has('capsule'),

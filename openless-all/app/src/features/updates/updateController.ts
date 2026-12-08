@@ -121,8 +121,6 @@ export function createUpdateController(deps: UpdateDependencies) {
         await deps.selectStable();
       }
       if (task.android) {
-        // The Android event has no per-download ID. A single controller owns the
-        // subscription and starts the installer only after it is listening.
         stopProgress = await deps.listenAndroid((progress) => {
           if (task.io === 'install')
             commit(task, {
@@ -194,8 +192,6 @@ export function createUpdateController(deps: UpdateDependencies) {
         const task = operation;
         if (!task || task.owner !== owner) return;
         if (task.io === 'install') {
-          // A confirmed native install outlives a settings route. Only the
-          // presentation owner changes while native resources are still in use.
           task.owner = background ?? null;
           commit(task, {});
         } else {

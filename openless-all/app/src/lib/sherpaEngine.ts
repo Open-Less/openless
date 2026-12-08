@@ -26,7 +26,6 @@ interface EngineApi {
   listen(receive: (status: SherpaEngineStatus) => void): Promise<() => void>;
 }
 
-/** Subscribe before taking the snapshot. Other windows and model activation share the job. */
 export function observeSherpaEngine(
   api: EngineApi,
   retry: boolean,
@@ -53,7 +52,6 @@ export function observeSherpaEngine(
       try {
         accept(await api.prepare());
       } catch (error) {
-        // The terminal event and IPC rejection can arrive in either order.
         accept(await api.status());
         if (!latest || !['cancelled', 'error', 'ready'].includes(latest.phase)) throw error;
       }

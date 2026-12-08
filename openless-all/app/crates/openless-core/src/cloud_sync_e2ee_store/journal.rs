@@ -28,13 +28,7 @@ impl FileJournalStore {
 }
 
 fn sync_directory(path: &std::path::Path) -> DocumentResult<()> {
-    #[cfg(unix)]
-    std::fs::File::open(path)
-        .and_then(|file| file.sync_all())
-        .map_err(|_| DocumentError::JournalUnavailable)?;
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
+    crate::fs_ops::sync_directory(path).map_err(|_| DocumentError::JournalUnavailable)
 }
 
 impl JournalStore for FileJournalStore {
@@ -42,7 +36,7 @@ impl JournalStore for FileJournalStore {
         Box::pin(async move {
             let path = self.path(&scope)?;
             tokio::task::spawn_blocking(move || {
-                match std::fs::symlink_metadata(&path) {
+                match crate::fs_ops::symlink_metadata(&path) {
                     Ok(metadata) if metadata.file_type().is_symlink() => {
                         return Err(DocumentError::RecoveryRequired)
                     }
@@ -51,7 +45,7 @@ impl JournalStore for FileJournalStore {
                     _ => {}
                 }
                 let mut bytes = Vec::new();
-                std::fs::File::open(path)
+                crate::fs_ops::open_file(path)
                     .map_err(|_| DocumentError::JournalUnavailable)?
                     .take((MAX_JOURNAL_BYTES + 129 + 44) as u64)
                     .read_to_end(&mut bytes)
@@ -92,7 +86,6 @@ impl JournalStore for FileJournalStore {
                 return Err(DocumentError::JournalUnavailable);
             }
             tokio::task::spawn_blocking(move || {
-                // This clone keeps ordinary writes blocked even if the waiting future is dropped.
                 let _guard = guard;
                 let mut bytes = Vec::with_capacity(44 + journal.ciphertext.len());
                 bytes.extend_from_slice(MAGIC);
@@ -112,7 +105,7 @@ impl JournalStore for FileJournalStore {
             let scope_id = scope_id(&scope)?;
             let guard = self.gate.clone_exclusive_for_metadata()?;
             tokio::task::spawn_blocking(move || {
-                let operation = std::fs::File::open(&path).ok().and_then(|file| {
+                let operation = crate::fs_ops::open_file(&path).ok().and_then(|file| {
                     let mut bytes = Vec::new();
                     file.take(44).read_to_end(&mut bytes).ok()?;
                     bytes
@@ -120,7 +113,7 @@ impl JournalStore for FileJournalStore {
                         .and_then(|bytes| std::str::from_utf8(bytes).ok())
                         .map(str::to_owned)
                 });
-                match std::fs::remove_file(&path) {
+                match crate::fs_ops::remove_file(&path) {
                     Ok(()) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
                     Err(_) => return Err(DocumentError::JournalUnavailable),

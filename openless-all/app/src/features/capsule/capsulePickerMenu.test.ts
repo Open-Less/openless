@@ -29,7 +29,6 @@ const deps: CapsulePickerDeps = {
 await controller.open(language, deps);
 expect(controller.sessionForChoice('language'), 'first');
 controller.close('language');
-// Base UI can deliver the choice during the language popup's exit.
 expect(controller.sessionForChoice('language'), 'first');
 await controller.open(style, deps);
 controller.openChangeComplete('language', false);
@@ -82,7 +81,6 @@ for (const [error, stale] of [
     onFailure: () => events.push('error'),
     onStaleStyleRequest: (request) => events.push(`stale:${request.sessionId}:${request.requestId}`),
   });
-  // A subsequent reservation drains any queued cleanup before the assertion.
   await menu.open(language, deps);
   expect(
     events,
@@ -92,9 +90,6 @@ for (const [error, stale] of [
   );
 }
 
-// The host invalidates an outstanding reservation while a fresh hotkey
-// request in the same session arrives. Rejecting the old reply must leave
-// the fresh request and geometry untouched.
 const raceMenu = new CapsulePickerMenu();
 const raceEvents: string[] = [];
 let currentRequest: CapsuleStyleMenuRequest | null = style;
@@ -216,7 +211,6 @@ inputController.receiveStyleClose({ ...key, menuId: 'menu-old' });
 inputController.receiveStyleKey({ ...key, key: 'ArrowUp' });
 expect(received, ['ArrowDown', 'ArrowUp']);
 
-// A foreground move can revoke ownership without focusing or blurring the WebView.
 inputController.receiveStyleClose(nativeOwner);
 inputController.receiveStyleClose(nativeOwner);
 inputController.receiveStyleKey(key);

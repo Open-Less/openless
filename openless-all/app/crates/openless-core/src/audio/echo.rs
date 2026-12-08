@@ -13,8 +13,7 @@ struct ReferenceState {
     wait_for_callback: bool,
 }
 
-/// Two seconds of transient playback. Hosts map hardware capture timestamps to
-/// `Instant`; callback arrival order must never determine audio alignment.
+/// Two-second transient playback reference buffer indexed by capture timestamp.
 pub struct ReferenceAudioBuffer {
     sample_rate: u32,
     state: Mutex<ReferenceState>,
@@ -77,8 +76,7 @@ impl ReferenceAudioBuffer {
         state.wait_for_callback = false;
         self.ready.notify_one();
     }
-    /// Sample playback at microphone frame times, retaining fractional positions
-    /// rather than rounding up and consuming an extra source sample per callback.
+    /// Sample playback at microphone frame times using fractional positions.
     pub fn take_for_input_at(
         &self,
         frames: usize,
@@ -197,7 +195,6 @@ impl EchoProcessor {
         let microphone = self
             .microphone
             .resample(&microphone, rate, DICTATION_SAMPLE_RATE);
-        // Advance both resamplers through a gap, but never train on synthetic silence.
         let render = self
             .reference
             .resample(&render, rate, DICTATION_SAMPLE_RATE);
@@ -213,13 +210,7 @@ const ECHO_ADAPTATION_RATE: f32 = 0.12;
 const ECHO_DOUBLE_TALK_RATIO: f32 = 2.5;
 const ECHO_MIN_REFERENCE_POWER: f32 = 0.000_001;
 
-/// Conservative normalized-LMS echo canceller for a mono render reference.
-///
-/// The filter is intentionally bounded and stateful. It learns the acoustic path while
-/// the render signal is present, but pauses adaptation when near-end energy is clearly
-/// stronger than the estimated echo (double talk). It is not a replacement for a
-/// platform voice-processing stack; hosts therefore treat it as an optional best-effort
-/// processor and bypass it when the render reference is unavailable.
+/// Bounded normalized-LMS echo canceller for a mono render reference.
 #[derive(Debug, Clone)]
 struct EchoCanceller {
     coefficients: Vec<f32>,
@@ -251,9 +242,6 @@ impl EchoCanceller {
         let mut output = Vec::with_capacity(microphone.len());
         for (index, &sample) in microphone.iter().enumerate() {
             let Some(&reference_sample) = reference.get(index) else {
-                // A resampler may produce one fewer sample at a chunk boundary. Do not
-                // repeat the last render value across the missing tail; preserve the
-                // microphone sample and let the next reference chunk re-establish alignment.
                 output.push(sample);
                 continue;
             };
@@ -484,8 +472,6 @@ mod tests {
         let mut canceller = EchoCanceller::default();
         let mut reference = vec![0.0_f32; 12_000];
         for (index, sample) in reference.iter_mut().enumerate() {
-            // Deterministic broadband-ish reference gives the adaptive filter enough
-            // information to learn the delayed acoustic path.
             *sample = (((index as u32)
                 .wrapping_mul(1_103_515_245)
                 .wrapping_add(12_345)

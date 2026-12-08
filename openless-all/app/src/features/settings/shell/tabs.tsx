@@ -1,6 +1,4 @@
 import { TextField } from '../../../ui/controls/TextField';
-// Content page for each sidebar tab in the settings dialog. Each tab is a vertical stack of section cards;
-// the real logic lives in the *Section files — this only decides which sections belong to which tab.
 
 import { useTranslation } from 'react-i18next';
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
@@ -71,7 +69,6 @@ import {
   type AdvancedPageId,
 } from './navigation';
 
-// Platform capability query shared by all tabs (drives desktop/mobile and hotkey / auto-update gating).
 function usePlatformCaps(): PlatformCapabilities | null {
   const [platformCaps, setPlatformCaps] = useState(getCachedPlatformCapabilities);
 
@@ -82,9 +79,6 @@ function usePlatformCaps(): PlatformCapabilities | null {
   return platformCaps;
 }
 
-// General: microphone, capsule style, text insertion, and remote input.
-// Each category is one page. The settings shell owns the page id so its top bar can
-// render the subpage title and the shared back control.
 export function GeneralTab({
   os,
   platform,
@@ -266,7 +260,6 @@ function UnavailableServiceView({
   );
 }
 
-// AI services & models: organizes channels, local models, and network settings by current pipeline and platform capabilities.
 export function ServicesTab({
   asrNavigation = 0,
   initialView,
@@ -318,8 +311,6 @@ export function ServicesTab({
     setRequestedPipeline(mode);
     if (pipelineSwitch.current) return;
     pipelineSwitch.current = true;
-    // Keep the outgoing form until its writes finish. Rapid clicks replace only
-    // the queued destination; preference writes remain serialized.
     void changeService(async () => {
       while (pendingPipeline.current !== null) {
         const next = pendingPipeline.current;
@@ -604,7 +595,6 @@ function CursorContextSection() {
   const platformCaps = usePlatformCaps();
   if (!prefs) return null;
   const showCursor = showsCursorContextControl(platformCaps?.platform, getRuntimeOS());
-  // Empty input rolls back to off. 50 characters keeps the skip on short fragments.
   const onPolishSkipMaxCharsChange = (raw: string) => {
     const parsed = raw === '' ? 0 : Number.parseInt(raw, 10);
     if (Number.isNaN(parsed)) return;
@@ -676,7 +666,6 @@ function LiveInputSection() {
   );
 }
 
-// Privacy: local-first explanation + permission management · data storage.
 export function PrivacyTab() {
   return (
     <>
@@ -687,7 +676,6 @@ export function PrivacyTab() {
   );
 }
 
-// Experimental features each get a subpage in the right column; navigating back and forth preserves console drafts, test state, and streaming output.
 export function AdvancedTab({
   pages,
   page,
@@ -765,7 +753,6 @@ export function AdvancedTab({
   );
 }
 
-// About: version info · update channel · auto-update — "which version am I on and how do I update" in one place.
 export function AboutTab() {
   const platformCaps = usePlatformCaps();
   const showUpdateControls = platformCaps?.supportsAutoUpdate === true;

@@ -59,7 +59,6 @@ pub(crate) fn set_capsule_interactive_regions(
         start = true;
         Arc::new(Mutex::new(HashMap::new()))
     });
-    // Remove departed mirrors whenever a live document publishes a fresh frame.
     let live = window.app_handle().webview_windows();
     {
         let mut current = regions.lock();
@@ -72,7 +71,6 @@ pub(crate) fn set_capsule_interactive_regions(
         let app = window.app_handle().clone();
         tauri::async_runtime::spawn(async move {
             loop {
-                // Each mirror owns its own DOM geometry and coordinate space.
                 let labels: Vec<_> = regions.lock().keys().cloned().collect();
                 let mut visible = false;
                 for label in labels {
@@ -99,8 +97,6 @@ pub(crate) fn set_capsule_interactive_regions(
 fn update_native_input(window: &tauri::WebviewWindow, regions: Regions) {
     let owner = window.clone();
     let _ = window.run_on_main_thread(move || unsafe {
-        // Keep a press routed to its original window through mouse-up. Opening
-        // a language menu resizes the host before the DOM publishes new rectangles.
         let pressed: usize = msg_send![class!(NSEvent), pressedMouseButtons];
         if pressed != 0 {
             return;
@@ -113,8 +109,6 @@ fn update_native_input(window: &tauri::WebviewWindow, regions: Regions) {
         if view.is_null() {
             return;
         }
-        // AppKit converts screen points directly into this window's logical coordinates.
-        // Tauri's global cursor and window positions use different display scale factors.
         let screen: NSPoint = msg_send![class!(NSEvent), mouseLocation];
         let point: NSPoint = msg_send![native, convertPointFromScreen: screen];
         let local: NSPoint =

@@ -1,11 +1,57 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import {
   MACOS_ROOT,
   PINNED_ANDROID_NDK,
+  TAURI_ROOT,
   isCi,
 } from './context.mjs';
+
+const OPTIONAL_SIGNING_ENV_KEYS = [
+  'APPLE_CERTIFICATE',
+  'APPLE_CERTIFICATE_PASSWORD',
+  'APPLE_SIGNING_IDENTITY',
+  'APPLE_ID',
+  'APPLE_PASSWORD',
+  'APPLE_TEAM_ID',
+  'APPLE_PROVIDER_SHORT_NAME',
+  'APPLE_API_KEY',
+  'APPLE_API_ISSUER',
+  'APPLE_API_KEY_PATH',
+  'TAURI_SIGNING_PRIVATE_KEY',
+  'TAURI_SIGNING_PRIVATE_KEY_PASSWORD',
+  'ANDROID_KEYSTORE_BASE64',
+  'ANDROID_KEYSTORE_PASSWORD',
+  'ANDROID_KEY_ALIAS',
+  'ANDROID_KEY_PASSWORD',
+  'HARMONY_RELEASE_CERT_BASE64',
+  'HARMONY_RELEASE_PROFILE_BASE64',
+  'HARMONY_RELEASE_KEYSTORE_BASE64',
+  'HARMONY_RELEASE_KEYSTORE_PASSWORD',
+  'HARMONY_RELEASE_KEY_PASSWORD',
+  'HARMONY_TEST_CERT_BASE64',
+  'HARMONY_TEST_PROFILE_BASE64',
+  'HARMONY_TEST_KEYSTORE_BASE64',
+  'HARMONY_TEST_KEYSTORE_PASSWORD',
+  'HARMONY_TEST_KEY_PASSWORD',
+  'APPGALLERY_CLIENT_ID',
+  'APPGALLERY_CLIENT_SECRET',
+  'APPGALLERY_APP_ID',
+];
+
+export function sanitizeSigningEnv(baseEnv = process.env) {
+  const env = { ...baseEnv };
+  for (const key of OPTIONAL_SIGNING_ENV_KEYS) {
+    if (key in env && (env[key] === undefined || String(env[key]).trim() === '')) {
+      delete env[key];
+    }
+  }
+  if (!env.TAURI_SIGNING_PRIVATE_KEY) {
+    delete env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
+  }
+  return env;
+}
 
 export function buildNpmEnv(baseEnv = process.env) {
   return {
@@ -23,9 +69,10 @@ export function buildCargoEnv({
   platform = process.platform,
   mode = 'release',
 } = {}) {
+  const sanitized = sanitizeSigningEnv(baseEnv);
   const env = {
-    ...baseEnv,
-    CARGO_TERM_COLOR: baseEnv.CARGO_TERM_COLOR ?? 'always',
+    ...sanitized,
+    CARGO_TERM_COLOR: sanitized.CARGO_TERM_COLOR ?? 'always',
   };
 
   const memGib = Math.floor(totalmem() / 1024 ** 3);
@@ -40,7 +87,6 @@ export function buildCargoEnv({
   }
 
   if (mode === 'fast') {
-    // Fast branch/dev profile: keeps opt-level=3 speed without ThinLTO bottleneck.
     env.CARGO_PROFILE_RELEASE_LTO = 'false';
     env.CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '16';
   }
@@ -57,7 +103,6 @@ export function buildCargoEnv({
 
   if (platform === 'windows' || platform === 'win32') {
     if (mode === 'release' || mode === 'fast') {
-      // Preserve matching PDB symbols for Windows native diagnostics.
       env.CARGO_PROFILE_RELEASE_DEBUG =
         env.CARGO_PROFILE_RELEASE_DEBUG ?? 'line-tables-only';
       env.CARGO_PROFILE_RELEASE_STRIP = env.CARGO_PROFILE_RELEASE_STRIP ?? 'none';
@@ -106,15 +151,21 @@ export function resolveAndroidNdkEnv(baseEnv = process.env) {
     NDK_HOME: ndkHome,
   };
 
-  const targetClangMap = [
-    ['aarch64_linux_android', 'AARCH64_LINUX_ANDROID', 'aarch64-linux-android24'],
-    ['armv7_linux_androideabi', 'ARMV7_LINUX_ANDROIDEABI', 'armv7a-linux-androideabi24'],
-    ['i686_linux_android', 'I686_LINUX_ANDROID', 'i686-linux-android24'],
-    ['x86_64_linux_android', 'X86_64_LINUX_ANDROID', 'x86_64-linux-android24'],
-  ];
-
   if (existsSync(prebuiltBin)) {
-    for (const [ccSuffix, cargoSuffix, clangPrefix] of targetClangMap) {
+    const baseConfig = JSON.parse(readFileSync(join(TAURI_ROOT, 'tauri.conf.json'), 'utf8'));
+    const androidConfig = JSON.parse(readFileSync(join(TAURI_ROOT, 'tauri.android.conf.json'), 'utf8'));
+    // Tauri's initial build chooses this SDK for its linker. Gradle's Tauri
+    // subprocess restores the linker from the calling environment.
+    const minSdk = androidConfig.bundle?.android?.minSdkVersion ?? baseConfig.bundle.android.minSdkVersion;
+    const targetClangMap = [
+      ['aarch64_linux_android', 'aarch64-linux-android'],
+      ['armv7_linux_androideabi', 'armv7a-linux-androideabi'],
+      ['i686_linux_android', 'i686-linux-android'],
+      ['x86_64_linux_android', 'x86_64-linux-android'],
+    ];
+    for (const [ccSuffix, clangTarget] of targetClangMap) {
+      const cargoSuffix = ccSuffix.toUpperCase();
+      const clangPrefix = `${clangTarget}${minSdk}`;
       env[`CC_${ccSuffix}`] = join(prebuiltBin, `${clangPrefix}-clang${ext}`);
       env[`CXX_${ccSuffix}`] = join(prebuiltBin, `${clangPrefix}-clang++${ext}`);
       env[`AR_${ccSuffix}`] = join(prebuiltBin, `llvm-ar${arExt}`);

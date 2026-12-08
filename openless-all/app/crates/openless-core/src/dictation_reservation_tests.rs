@@ -1,4 +1,3 @@
-// Included by api::tests: real Core reservations, no native microphone.
 struct ReservationObservedEngine {
     bound: Arc<Mutex<Option<SessionId>>>,
     starts: Arc<std::sync::atomic::AtomicUsize>,

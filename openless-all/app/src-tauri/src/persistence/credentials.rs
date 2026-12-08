@@ -1,28 +1,4 @@
-//! Credentials vault.
-//!
-//! Normal reads/writes go through the system credential store; the legacy
-//! plaintext JSON is only a migration source. To keep the multi-provider
-//! schema and the active provider state, the vault stores one JSON payload.
-//! macOS uses a single stable entry to avoid per-chunk authorization prompts;
-//! Windows splits it because of the 2560-byte per-credential limit.
-//!
-//! v1 schema:
-//!   {
-//!     "version": 1,
-//!     "active": { "asr": "<id>", "llm": "<id>" },
-//!     "providers": {
-//!       "asr": { "<id>": { "appKey", "accessKey", "resourceId", "apiKey", "baseURL", "model", "vocabularyId" } },
-//!       "llm": { "<id>": { "displayName", "apiKey", "baseURL", "model", "temperature", "extraHeaders" } }
-//!     },
-//!     "marketplace": { "githubAccessToken": "<desktop-only secret>" }
-//!   }
-//!
-//! Android stores the same payload in a versioned AES-GCM envelope whose key is
-//! non-exportable from Android Keystore. Marketplace OAuth remains
-//! process-memory-only and is deliberately stripped from `credentials.enc.json`.
-//!
-//! Account names like "ark.api_key"/"volcengine.app_key" route to the active
-//! provider following Swift semantics.
+//! Platform-backed credentials vault (v1/v2 JSON envelope in OS credential store).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -49,13 +25,9 @@ fn macos_single_item_vault() -> &'static Mutex<macos_vault::SingleItemVault> {
 
 pub use openless_core::{ChannelKind, ChannelSummary, ChannelTestSummary};
 
-// `anyhow!` is only invoked from the keyring (non-Android) code paths; gating the
-// import keeps the Android build free of an unused-import warning.
 #[cfg(not(target_os = "android"))]
 use anyhow::anyhow;
 
-/// Legacy plaintext JSON credentials path. Migration source only; deleted
-/// once the system credential store write succeeds.
 const LEGACY_CREDS_DIR: &str = ".openless";
 const LEGACY_CREDS_FILE: &str = "credentials.json";
 
@@ -71,8 +43,6 @@ const RESERVED_EXTRA_HEADER_NAMES: &[&str] = &[
     "host",
     "content-length",
 ];
-// Windows Credential Manager caps one credential blob at 2560 bytes. keyring stores
-// passwords as UTF-16 on Windows, so keep each JSON chunk comfortably below that.
 #[cfg(any(not(any(target_os = "macos", target_os = "android")), test))]
 const KEYRING_CHUNK_MAX_UTF16_UNITS: usize = 1000;
 
@@ -81,8 +51,6 @@ static SYNC_WRITE_GATE: OnceLock<
     Mutex<Option<std::sync::Arc<openless_core::credentials::SyncWriteGate>>>,
 > = OnceLock::new();
 
-// Keychain access throttle: backfill/scan once per process to avoid repeated
-// authorization prompts.
 #[cfg(not(target_os = "android"))]
 static SINGLE_ITEM_MIGRATION_ATTEMPTED: AtomicBool = AtomicBool::new(false);
 #[cfg(not(target_os = "android"))]
@@ -90,10 +58,6 @@ static LEGACY_KEYRING_PROBE: OnceLock<Result<Option<CredsRoot>, String>> = OnceL
 #[cfg(any(not(target_os = "android"), test))]
 static VAULT_SOURCE_LOGGED: AtomicBool = AtomicBool::new(false);
 
-// A rejected Marketplace token must become unusable before best-effort durable
-// deletion starts. Keychain/credential-manager deletion can fail or prompt, so
-// this process-local tombstone is authoritative for every read until a newly
-// verified token has been saved successfully.
 static MARKETPLACE_TOKEN_REJECTED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_os = "android")]
@@ -149,8 +113,6 @@ fn sync_access_error(
     .into()
 }
 
-/// The lease precedes both the vault lock and the initial read. Cancellation of
-/// the async caller cannot release it: this entire function runs in its worker.
 fn mutate_credentials(
     origin: openless_core::credentials::ChangeOrigin,
     update: impl FnOnce(&mut CredsRoot) -> Result<bool>,
@@ -177,8 +139,6 @@ fn mutate_credentials_with(
         .transpose()
         .map_err(sync_access_error)?;
     let _guard = credentials_lock().lock();
-    // First binding may win the lock after this worker observed no gate.
-    // Such a worker must retry; it cannot write through a newly installed barrier.
     if was_unbound && sync_write_gate().is_some() {
         return Err(sync_access_error(
             openless_core::cloud_sync_e2ee_documents::DocumentError::SourceChanged,
@@ -205,8 +165,6 @@ fn mutate_credentials_with(
         return Ok(());
     }
     if let Err(error) = persist(&root) {
-        // The chunked writer can prove that the old manifest never changed.
-        // Other native failures remain uncertain and intentionally retain intent.
         if matches!(
             error.downcast_ref::<VaultCommitFailure>(),
             Some(VaultCommitFailure::Unchanged)
@@ -322,8 +280,6 @@ fn remove_sync_secret_raw(account: &openless_core::credentials::SyncSecretAccoun
 
 #[cfg(target_os = "macos")]
 fn bootstrap_macos_credentials() -> Result<String> {
-    // A first local-key write must preserve complete legacy credentials and never
-    // publish an empty v2 item over an unreadable older source. No channel backfill.
     let root = load_desktop_credentials_readonly_with(
         get_keyring_password_native,
         || {
@@ -387,14 +343,11 @@ impl<C: super::android_credentials::AndroidCredentialsCrypto>
     fn delete_key(
         &mut self,
     ) -> std::result::Result<(), super::android_credentials::CryptoErrorKind> {
-        // This namespace never owns the provider vault's shared master key.
         Ok(())
     }
     fn migration_complete(
         &mut self,
     ) -> std::result::Result<bool, super::android_credentials::CryptoErrorKind> {
-        // Sync keys have never had a plaintext format. Reject downgrade without
-        // reading or modifying the provider vault's independent migration marker.
         Ok(true)
     }
     fn mark_migration_complete(
@@ -523,7 +476,6 @@ fn write_sync_secret_raw(
 #[cfg(target_os = "android")]
 fn remove_sync_secret_raw(account: &openless_core::credentials::SyncSecretAccount) -> Result<()> {
     let path = android_sync_key_path(account)?;
-    // Remove only this binding, never the shared non-exportable Keystore master key.
     for item in [
         path.clone(),
         path.with_extension("json.tmp"),
@@ -545,9 +497,6 @@ fn android_marketplace_legacy_scrubbed() -> &'static Mutex<bool> {
     ANDROID_MARKETPLACE_LEGACY_SCRUBBED.get_or_init(|| Mutex::new(false))
 }
 
-/// Cache successful reads for this process and refresh only after durable writes.
-/// Failed reads remain retryable and must not become a cached empty configuration.
-/// External Keychain edits take effect on the next app launch.
 static CREDENTIALS_CACHE: OnceLock<Mutex<Option<CredsRoot>>> = OnceLock::new();
 static LAST_VAULT_READ_ERROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static LAST_VAULT_READ_ERROR_LOGGED: OnceLock<Mutex<Option<String>>> = OnceLock::new();
@@ -570,8 +519,6 @@ fn store_credentials_cache(root: &CredsRoot) {
 }
 
 fn record_vault_read_failure(error: &anyhow::Error) {
-    // Serde errors may echo a malformed field's raw string (including a secret).
-    // Preserve native Keystore error categories while keeping payload diagnostics local.
     let chain = if error.downcast_ref::<serde_json::Error>().is_some() {
         "credential payload could not be decoded".to_string()
     } else {
@@ -585,8 +532,6 @@ fn record_vault_read_failure(error: &anyhow::Error) {
     }
 }
 
-/// Mutations must not persist an empty default over an unreadable envelope.
-/// Returning `Err` lets Core surface Persistence after a real Keystore retry.
 #[cfg(any(target_os = "android", test))]
 fn android_credentials_root_for_update(
     loader: impl FnOnce() -> Result<Option<CredsRoot>>,
@@ -629,19 +574,12 @@ struct CredsRoot {
     active: CredsActive,
     #[serde(default)]
     providers: CredsProviders,
-    /// Credential namespace dedicated to the multimodal pipeline (issue #902),
-    /// fully isolated from asr/llm: read at runtime only when
-    /// `pipeline_mode == multimodal`; switching modes does not delete it.
     #[serde(default)]
     omni: CredsOmni,
     #[serde(default, skip_serializing_if = "is_zero")]
     metadata_revision: u64,
     #[serde(default, skip_serializing_if = "CredsMarketplace::is_empty")]
     marketplace: CredsMarketplace,
-    /// Static bearer token for a self-hosted `cloud_sync_e2ee` server (an
-    /// alternative to GitHub OAuth). Isolated from `marketplace` on purpose:
-    /// it authenticates a different, optional server and must never be
-    /// confused with the GitHub identity used for account-change detection.
     #[serde(default, skip_serializing_if = "CredsCloudSync::is_empty")]
     cloud_sync: CredsCloudSync,
 }
@@ -689,10 +627,6 @@ struct CredsProviders {
     llm: HashMap<String, CredsLlmEntry>,
 }
 
-/// Multimodal (Omni) model configuration: one active provider + per-provider
-/// entries. Entry fields mirror the LLM shape (API key / base URL / model /
-/// temperature / extra headers) but live in their own namespace, never sharing
-/// slots with `providers.llm`.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct CredsOmni {
     #[serde(default = "creds_default_omni")]
@@ -796,16 +730,7 @@ impl std::fmt::Debug for CloudSyncCustomToken {
     }
 }
 
-/// Common metadata for a channel card — ASR / LLM share the same semantics:
-///   - `providerType` is the **protocol routing key** (deepseek / volcengine /
-///     bailian ...) and must stay independent of the map key: one vendor can
-///     have several cards (several keys), where the map key is a uuid while
-///     providerType still points to the same vendor implementation.
-///     `None` = legacy v1 data, where the map key itself is the providerType
-///     (see `channel_provider_type`).
-///   - Lower `order` wins; the first enabled entry is "in use".
-///   - Disabled channels are automatically sorted to the end (see
-///     `commands::channels::toggle`).
+/// Channel card metadata (`providerType` routing key, ascending `order`, `enabled` flag).
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[allow(non_snake_case)]
 struct ChannelMeta {
@@ -813,18 +738,12 @@ struct ChannelMeta {
     providerType: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     order: Option<u32>,
-    /// Defaults to `true`: migrated v1 data is always treated as enabled.
     #[serde(default = "channel_default_enabled", skip_serializing_if = "is_true")]
     enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lastTest: Option<ChannelTest>,
 }
 
-/// Hand-written `Default` instead of derive: `bool::default()` is `false`,
-/// while `write_account` creates entries via `map.entry(id).or_default()` —
-/// deriving would make every newly written channel start disabled, the Core
-/// directory would ignore it, and the symptom is "key filled in but not
-/// effective".
 impl Default for ChannelMeta {
     fn default() -> Self {
         Self {
@@ -848,16 +767,12 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
-/// Result of a "test connection", persisted so the last test's latency
-/// survives restarts. `error` serves both the P0 test-failure and P2
-/// runtime-failure red flags.
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[allow(non_snake_case)]
 struct ChannelTest {
     ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     latencyMs: Option<u32>,
-    /// Unix seconds.
     at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
@@ -868,8 +783,6 @@ struct ChannelTest {
 struct CredsAsrEntry {
     #[serde(flatten)]
     channel: ChannelMeta,
-    /// Name the user gave this card; empty falls back to the preset display
-    /// name on the frontend.
     #[serde(skip_serializing_if = "Option::is_none")]
     displayName: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -888,52 +801,33 @@ struct CredsAsrEntry {
     authMode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     volcengineService: Option<String>,
-    /// ASR API key — used by plain service API key auth or Agent Plan,
-    /// isolated from the legacy Access Token slot (`accessKey`) so credentials
-    /// of different auth modes never contaminate each other.
     #[serde(skip_serializing_if = "Option::is_none")]
     volcengineApiKey: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     vocabularyId: Option<String>,
-    /// Advanced config JSON for the generic OpenAI-compatible ASR
-    /// (openai-compatible): `{"verboseJson": bool, "chunkDurationMs": number|null}`.
-    /// Read only by that preset; named vendors' quirk switches stay hardcoded
-    /// and ignore this field.
+    /// Advanced config JSON for `openai-compatible` ASR: `{"verboseJson": bool, "chunkDurationMs": number|null}`.
     #[serde(skip_serializing_if = "Option::is_none")]
     advancedConfig: Option<String>,
-    /// Xfyun (iFlytek) Open Platform app ID (for RTASR/IFASR auth).
     #[serde(skip_serializing_if = "Option::is_none")]
     xfyunAppId: Option<String>,
-    /// Xfyun real-time speech transcription API key.
     #[serde(skip_serializing_if = "Option::is_none")]
     xfyunApiKey: Option<String>,
-    /// Tencent Cloud account AppID (real-time ASR WebSocket path parameter).
     #[serde(skip_serializing_if = "Option::is_none")]
     tencentCloudAppId: Option<String>,
-    /// Tencent Cloud API key SecretID.
     #[serde(skip_serializing_if = "Option::is_none")]
     tencentCloudSecretId: Option<String>,
-    /// Tencent Cloud API key SecretKey.
     #[serde(skip_serializing_if = "Option::is_none")]
     tencentCloudSecretKey: Option<String>,
 }
 
 impl CredsAsrEntry {
     fn is_empty(&self) -> bool {
-        // A channel card (providerType written) never counts as empty: the
-        // user may have just clicked "add channel", named it, and not yet
-        // filled the key — clean_credentials' retain silently deleting it
-        // would look like "the card vanished on its own". Channels can only
-        // be deleted explicitly by the user (or a fully blank draft reclaimed
-        // by `delete_channel_if_blank`).
         if self.channel.providerType.is_some() {
             return false;
         }
         self.has_no_content()
     }
 
-    /// Whether the user left everything blank besides channel metadata. Used
-    /// for draft reclamation.
     fn has_no_content(&self) -> bool {
         self.displayName.as_deref().unwrap_or("").is_empty()
             && self.apiKey.as_deref().unwrap_or("").is_empty()
@@ -1006,16 +900,12 @@ impl CredsLlmEntry {
     }
 
     fn is_empty(&self) -> bool {
-        // Same as CredsAsrEntry::is_empty — a channel card can only be
-        // deleted explicitly by the user.
         if self.channel.providerType.is_some() {
             return false;
         }
         self.has_no_content()
     }
 
-    /// Whether the user left everything blank besides channel metadata. Used
-    /// for draft reclamation.
     fn has_no_content(&self) -> bool {
         self.displayName.as_deref().unwrap_or("").is_empty()
             && self.apiKey.as_deref().unwrap_or("").is_empty()
@@ -1035,13 +925,9 @@ impl CredsLlmEntry {
     }
 }
 
-/// Shared read/write access to channel metadata for both ASR / LLM entries, so
-/// migration and ordering logic is written once.
 trait HasChannelMeta {
     fn meta(&self) -> &ChannelMeta;
     fn meta_mut(&mut self) -> &mut ChannelMeta;
-    /// Whether the user ever filled anything into this card — used by
-    /// migration ordering to avoid ranking an empty card first.
     fn is_blank(&self) -> bool;
 }
 
@@ -1069,30 +955,12 @@ impl HasChannelMeta for CredsLlmEntry {
     }
 }
 
-/// The channel's protocol routing key. Legacy v1 data has no `providerType`;
-/// then the map key itself is the vendor id.
-///
-/// **The easiest thing to get wrong in the channel model**: dozens of
-/// `== PROVIDER_ID` comparisons in `coordinator::resolve_effective_asr_provider`
-/// and `commands/providers.rs` all depend on this; using the channel id (uuid)
-/// instead would break the entire ASR routing.
+/// Returns the channel's protocol routing key (`providerType`, falling back to map key for v1).
 fn channel_provider_type<'a, V: HasChannelMeta>(key: &'a str, entry: &'a V) -> &'a str {
     entry.meta().providerType.as_deref().unwrap_or(key)
 }
 
-/// v1 (one slot per preset) → v2 (channel cards).
-///
-/// Two pillars of idempotency:
-///   1. Migrated channels **reuse the original preset id as their id**, no
-///      uuid is generated — legacy users' map keys stay byte-identical and
-///      repeated runs produce identical results; new ids are assigned only by
-///      the Core directory.
-///   2. Entries that already carry `providerType` are always skipped.
-///
-/// `order` is assigned as "original active first, the rest by id
-/// alphabetical order". The migration reader never consults the current Core
-/// descriptor's display order; alphabetical order is deterministic for the
-/// same v1 data, keeping repeated migrations idempotent.
+/// Migrates v1 per-preset credential slots into v2 channel cards idempotently.
 fn migrate_channel_map<V: HasChannelMeta>(map: &mut HashMap<String, V>, active: &str) -> bool {
     if map.is_empty()
         || map
@@ -1103,15 +971,6 @@ fn migrate_channel_map<V: HasChannelMeta>(map: &mut HashMap<String, V>, active: 
     }
 
     let mut keys: Vec<String> = map.keys().cloned().collect();
-    // Sort priority (false < true, so "yes" sorts first):
-    //   1. The original active — what was used before the upgrade stays in use;
-    //   2. **Configured entries** — `active` pointing at a nonexistent entry
-    //      really happens (the frontend prefs and the vault's active are two
-    //      copies of data that can drift). Picking purely alphabetically could
-    //      rank an empty card first, showing "unconfigured" after upgrade while
-    //      the user's configured card sits further down the list;
-    //   3. Alphabetical — the tiebreaker, keeping results deterministic and
-    //      migrations idempotent.
     let is_blank: std::collections::HashMap<&String, bool> = map
         .iter()
         .map(|(key, entry)| (key, entry.is_blank()))
@@ -1146,13 +1005,8 @@ fn migrate_channel_map<V: HasChannelMeta>(map: &mut HashMap<String, V>, active: 
     changed
 }
 
-/// Channel schema version: 1 = one slot per preset; 2 = channel cards.
 const CHANNELS_SCHEMA_VERSION: u32 = 2;
 
-/// Early Omni vaults used derive(Default), bypassing the serde "custom" default.
-/// Legacy account imports could consequently write a complete provider under "".
-/// Normalize the loaded copy only; a later gated save owns persistence. Never
-/// combine two different endpoint/key/model configurations or discard either one.
 fn migrate_legacy_omni_slot(omni: &mut CredsOmni) -> bool {
     let Some(legacy) = omni.providers.get("") else {
         return false;
@@ -1183,8 +1037,6 @@ fn migrate_legacy_omni_slot(omni: &mut CredsOmni) -> bool {
     if omni.active.is_empty() {
         omni.active = creds_default_omni();
     }
-    // Readers normalize a copy of the same cache; emit this value-free evidence
-    // once per process, without logging the source configuration or identifiers.
     static RECOVERY_LOGGED: AtomicBool = AtomicBool::new(false);
     if !RECOVERY_LOGGED.swap(true, Ordering::Relaxed) {
         log::info!("[e2ee-capture] stage=legacy_omni_identity code=recovered");
@@ -1192,8 +1044,6 @@ fn migrate_legacy_omni_slot(omni: &mut CredsOmni) -> bool {
     true
 }
 
-/// Upgrades v1 data into channel cards in place. Returns whether anything
-/// actually changed (the caller decides whether to persist).
 fn migrate_channels(root: &mut CredsRoot) -> bool {
     let active_asr = root.active.asr.clone();
     let active_llm = root.active.llm.clone();
@@ -1208,10 +1058,6 @@ fn migrate_channels(root: &mut CredsRoot) -> bool {
         false
     };
 
-    // Reconcile on every successful load, including already-channelized vaults
-    // restored from disk/sync. Status and credential lookups must use the same
-    // first-enabled selection as Core and the settings list. This only changes
-    // the loaded copy; the next gated mutation owns durable persistence.
     let metadata = credential_metadata(root);
     root.active.asr = metadata.selected_provider(openless_core::ProviderSlot::Asr);
     root.active.llm = metadata.selected_provider(openless_core::ProviderSlot::Llm);
@@ -1220,22 +1066,10 @@ fn migrate_channels(root: &mut CredsRoot) -> bool {
         root.metadata_revision = root.metadata_revision.saturating_add(1);
     }
     let changed = asr_changed || llm_changed || seeded || selection_changed;
-    // Omni uses its own explicit provider selection.
     migrate_legacy_omni_slot(&mut root.omni) || changed
 }
 
-/// Platform presets for fresh installs.
-///
-/// 只有 Windows 需要：那里的默认 ASR 是本地 Foundry，无需任何 key、装上就能用
-/// （见 `creds_default_asr`）。渠道化后列表完全由用户添加，不预置的话 Windows 新用户
-/// 开箱会一个 ASR 都没有。macOS 的默认是要填 key 的云端厂商，预置一张空卡片
-/// 没有意义，交给新手引导。
-///
-/// `version < 2` distinguishes "fresh install" from "user deleted all
-/// channels": the latter already has version 2 and is never re-seeded. The
-/// version is persisted on the next real write (see the note in
-/// `load_credentials` about not writing proactively); until then every cold
-/// start re-seeds in memory, which is the desired behavior.
+/// Seeds default Foundry ASR channel on fresh Windows installs (`version < 2`).
 fn seed_default_channels(root: &mut CredsRoot) -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -1454,8 +1288,6 @@ fn is_reserved_extra_header_name(name: &str) -> bool {
 }
 
 fn credentials_path() -> Result<PathBuf> {
-    // macOS: ~/.openless/credentials.json (与 Swift 同源)
-    // Windows: %APPDATA%\OpenLess\credentials.json (Windows 没有标准 HOME 环境变量)
     #[cfg(target_os = "windows")]
     {
         let appdata = std::env::var("APPDATA").context("APPDATA not set")?;
@@ -1631,8 +1463,6 @@ fn ensure_android_marketplace_legacy_scrubbed_at(
     if *completed {
         return Ok(());
     }
-    // Mark completion only after the durable sanitized rewrite (or confirmed
-    // absence of a legacy file) succeeds. Any error remains retryable.
     let _ = load_android_credentials_from_path(path)?;
     *completed = true;
     Ok(())
@@ -1737,10 +1567,6 @@ fn marketplace_token_is_rejected() -> bool {
 }
 
 fn invalidate_marketplace_token_process_local() {
-    // Publish the tombstone first. All token reads happen under
-    // `credentials_lock`, so the subsequent cache/memory clear is atomic from
-    // the command layer's point of view; the atomic also prevents accidental
-    // direct readers from observing the rejected token.
     MARKETPLACE_TOKEN_REJECTED.store(true, Ordering::SeqCst);
     if let Some(root) = credentials_cache().lock().as_mut() {
         write_marketplace_github_token(root, None);
@@ -1777,7 +1603,6 @@ fn set_marketplace_token_with(
         },
         |root| {
             persist(root)?;
-            // Keep verification in the same vault critical section as publication.
             if value.trim().is_empty() {
                 invalidate_marketplace_token_process_local();
             } else {
@@ -1794,14 +1619,12 @@ fn remove_marketplace_token_with(
     load: impl FnOnce() -> Result<CredsRoot>,
     persist: impl FnOnce(&CredsRoot) -> Result<()>,
 ) -> Result<()> {
-    // Block new reads immediately, including when the gate is busy with restore.
     invalidate_marketplace_token_process_local();
     let result = mutate_credentials_with(
         gate,
         openless_core::credentials::ChangeOrigin::LocalOnly,
         load,
         |root| {
-            // A concurrent login could have finished while this worker waited for the lock.
             invalidate_marketplace_token_process_local();
             write_marketplace_github_token(root, None);
             Ok(true)
@@ -1809,8 +1632,6 @@ fn remove_marketplace_token_with(
         persist,
     );
     if result.is_err() {
-        // Read/gate failures happen before the update closure. Reassert the local
-        // revocation after any earlier in-flight login has left its vault section.
         let _guard = credentials_lock().lock();
         invalidate_marketplace_token_process_local();
     }
@@ -1858,8 +1679,6 @@ fn remove_legacy_credentials_file_best_effort() {
 struct CredsChunkManifest {
     openless_credentials_storage: String,
     version: u32,
-    /// Every new Windows write uses a private generation; old stable chunks remain
-    /// readable until one atomic manifest update commits the new complete payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     generation: Option<String>,
     chunks: usize,
@@ -1873,8 +1692,6 @@ pub(crate) enum VaultCommitFailure {
     Unknown,
 }
 
-/// Each candidate lives under a new UUID namespace. The single manifest is the
-/// only publication point: readers never guess a generation from orphan chunks.
 #[cfg(any(not(any(target_os = "macos", target_os = "android")), test))]
 fn save_chunked_credentials_with(
     json: &str,
@@ -1934,8 +1751,6 @@ fn save_chunked_credentials_with(
         return Err(VaultCommitFailure::Unchanged.into());
     }
 
-    // Even a failed native call may have committed. Confirm the exact head before
-    // deciding whether a candidate may be discarded, or old chunks may be pruned.
     let _publication = write(KEYRING_CREDENTIALS_ACCOUNT, &candidate_head);
     match read(KEYRING_CREDENTIALS_ACCOUNT) {
         Ok(Some(head)) if head == candidate_head => {}
@@ -1955,7 +1770,6 @@ fn save_chunked_credentials_with(
     Ok(())
 }
 
-/// Legacy UUID-prefixed and current stable chunk names share one reader.
 fn chunk_account(generation: Option<&str>, index: usize) -> String {
     match generation {
         Some(gen) => format!("{KEYRING_CREDENTIALS_CHUNK_PREFIX}{gen}.{index}"),
@@ -1992,21 +1806,6 @@ fn read_chunk_manifest(json: &str) -> Option<CredsChunkManifest> {
     }
 }
 
-/// Windows Credential Manager (`CredReadW`) can transiently fail right after
-/// login / under contention when we read the manifest entry plus every chunk
-/// entry in quick succession. A single failed read makes the whole credential
-/// set look empty → `load_keyring_credentials` returns `Err` → `load_credentials`
-/// falls back to an empty default → Overview shows "volcengine not
-/// configured" even though the
-/// secrets are present (the next dictation re-reads and succeeds, which is why the
-/// bug is *probabilistic* and the app "works fine in practice"). The more chunks a
-/// credential set spans, the more reads per load, the higher the odds at least
-/// one trips. Retry transient errors a few times with short backoff.
-///
-/// macOS keeps the original single-shot behavior on purpose: its read
-/// errors are ACL denials that won't heal on retry, and the un-cached error path
-/// already retries on the next call — adding sleeps there would only slow the
-/// macOS first-launch Keychain authorization flow.
 #[cfg(target_os = "windows")]
 const KEYRING_READ_RETRY_ATTEMPTS: usize = 4;
 #[cfg(target_os = "windows")]
@@ -2048,9 +1847,6 @@ fn get_keyring_password_native(account: &str) -> Result<Option<String>> {
         loop {
             match keyring_entry_for(account)?.get_password() {
                 Ok(value) => return Ok(Some(value)),
-                // NoEntry is a definitive "not stored" answer, never a transient
-                // failure — return immediately so genuinely-unconfigured providers
-                // don't pay the retry latency.
                 Err(keyring::Error::NoEntry) => return Ok(None),
                 Err(e) => {
                     attempt += 1;
@@ -2101,7 +1897,6 @@ fn load_keyring_credentials() -> Result<Option<CredsRoot>> {
     )
 }
 
-/// credentials.v2 backfill is attempted at most once per process.
 #[cfg(not(target_os = "android"))]
 fn set_keyring_password_for_migration(account: &str, value: &str) -> Result<()> {
     if SINGLE_ITEM_MIGRATION_ATTEMPTED.swap(true, Ordering::SeqCst) {
@@ -2110,8 +1905,6 @@ fn set_keyring_password_for_migration(account: &str, value: &str) -> Result<()> 
     set_keyring_password(account, value)
 }
 
-/// Log once on first successful vault-source identification, to diagnose
-/// spurious "unconfigured" reports.
 #[cfg(any(not(target_os = "android"), test))]
 fn log_vault_source_once(source: &str) {
     if !VAULT_SOURCE_LOGGED.swap(true, Ordering::SeqCst) {
@@ -2176,10 +1969,6 @@ fn load_keyring_credentials_with(
 
     let root = decode_single_credentials(&json)?;
     if consolidate {
-        // macOS has no Windows blob limit. Create one app-owned item after the
-        // complete old payload was read with the user's authorization. Retain the
-        // old manifest/chunks without changing their ACLs or asking to delete them.
-        // A denied migration does not invalidate the successfully read data.
         if let Err(error) = write(KEYRING_SINGLE_CREDENTIALS_ACCOUNT, &json) {
             log::warn!("[vault] single-item credential migration deferred: {error}");
         }
@@ -2188,7 +1977,6 @@ fn load_keyring_credentials_with(
 }
 
 fn decode_single_credentials(json: &str) -> Result<CredsRoot> {
-    // Serde defaults alone would accept unrelated JSON as an empty configuration.
     let payload: serde_json::Value =
         serde_json::from_str(json).context("decode system credential vault payload")?;
     anyhow::ensure!(
@@ -2250,8 +2038,6 @@ fn migrate_legacy_sources_for_update() -> Result<CredsRoot> {
 
     #[cfg(not(target_os = "android"))]
     {
-        // The legacy per-account scan runs once per process and is cached; on
-        // failure the same error is replayed, no rescan.
         let probe = LEGACY_KEYRING_PROBE.get_or_init(|| {
             migrate_legacy_keyring_accounts().map_err(|error| format!("{error:#}"))
         });
@@ -2266,8 +2052,6 @@ fn migrate_legacy_sources_for_update() -> Result<CredsRoot> {
     Ok(CredsRoot::default())
 }
 
-/// Scan legacy per-account Keychain entries and migrate them to the current
-/// store. `Some` = legacy credentials found.
 #[cfg(not(target_os = "android"))]
 fn migrate_legacy_keyring_accounts() -> Result<Option<CredsRoot>> {
     let legacy_vault = load_legacy_keyring_credentials_for_update()?;
@@ -2295,19 +2079,12 @@ fn load_credentials_into_cache_with(
             root
         }
         Err(e) => {
-            // Do not cache the fallback. In particular, a failed legacy-token
-            // scrub must be retried by the next startup/getter call rather than
-            // hidden for the rest of the process.
             record_vault_read_failure(&e);
             CredsRoot::default()
         }
     }
 }
 
-/// Channel metadata backfill only touches memory; it is persisted together
-/// with the next save instead of rewriting the vault on every startup.
-/// macOS's legacy chunked store is consolidated once by the underlying
-/// reader after a successful authorization.
 fn load_credentials() -> CredsRoot {
     let mut root = load_credentials_raw();
     migrate_channels(&mut root);
@@ -2320,9 +2097,6 @@ fn load_credentials_for_update() -> Result<CredsRoot> {
     Ok(root)
 }
 
-/// Pending restore startup may inspect existing sources, but the restore lease
-/// exclusively owns their eventual migration/replacement. Never synthesize an
-/// empty vault from a failed native read or a corrupt legacy source.
 fn load_credentials_for_recovery_readonly() -> Result<CredsRoot> {
     #[cfg(not(target_os = "android"))]
     let mut root = load_desktop_credentials_readonly_with(
@@ -2408,8 +2182,6 @@ fn load_android_credentials_readonly_at(
     let json =
         std::str::from_utf8(&bytes).context("invalid read-only Android credential encoding")?;
     let root = decode_single_credentials(json)?;
-    // Legacy OAuth remains excluded even while the encrypted restore barrier
-    // temporarily prevents rewriting its old source envelope.
     Ok(Some(android_persistable_credentials(&root)))
 }
 
@@ -2425,9 +2197,6 @@ fn load_credentials_for_sync_binding_with(
     }
 }
 
-/// Bound readers may run before recovery or while an exclusive restore is
-/// preparing. Only inspect complete sources; the next gated save can migrate
-/// legacy storage. A failed read leaves no default cache and remains retryable.
 fn load_credentials_readonly_into_cache_with(
     loader: impl FnOnce() -> Result<CredsRoot>,
 ) -> Result<CredsRoot> {
@@ -2464,8 +2233,6 @@ fn load_credentials_raw() -> CredsRoot {
 
     #[cfg(not(target_os = "android"))]
     load_credentials_into_cache_with(|| {
-        // Legacy accounts are probed only after a definitive NoEntry. Retrying
-        // them after an authorization error creates more prompts, not a fallback.
         match load_keyring_credentials()? {
             Some(root) => {
                 remove_legacy_credentials_file_best_effort();
@@ -2497,23 +2264,17 @@ fn load_credentials_for_update_unbound() -> Result<CredsRoot> {
     #[cfg(not(target_os = "android"))]
     match load_keyring_credentials() {
         Ok(Some(root)) => {
-            // Same as load_credentials: don't try to delete legacy keyring entries on every
-            // update, to avoid repeatedly triggering the macOS Keychain ACL prompt.
             remove_legacy_credentials_file_best_effort();
             clear_vault_read_error();
             store_credentials_cache(&root);
             Ok(root)
         }
         Ok(None) => {
-            // If migrate_legacy_sources_for_update actually migrates it calls save_credentials
-            // and the cache is refreshed; if it only returns the default root (no legacy data),
-            // defensively cache it here too.
             let root = migrate_legacy_sources_for_update()?;
             clear_vault_read_error();
             store_credentials_cache(&root);
             Ok(root)
         }
-        // Error path is not cached — see the load_credentials comment; let the next read retry the keyring.
         Err(e) => {
             record_vault_read_failure(&e);
             Err(e)
@@ -2528,8 +2289,6 @@ fn finish_credential_write(root: &CredsRoot, outcome: Result<()>) -> Result<()> 
             Ok(())
         }
         Err(error) => {
-            // A native write may have committed even though confirmation failed.
-            // Reconciliation must read the OS store rather than a stale process cache.
             if !matches!(
                 error.downcast_ref::<VaultCommitFailure>(),
                 Some(VaultCommitFailure::Unchanged)
@@ -2562,8 +2321,6 @@ fn save_credentials(root: &CredsRoot) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         let json = serde_json::to_string(&cleaned).context("encode credentials failed")?;
-        // Updating this stable item keeps the user's authorization attached to it.
-        // Do not recreate entries or rewrite/delete legacy chunks on each save.
         finish_credential_write(
             &cleaned,
             set_keyring_password(KEYRING_SINGLE_CREDENTIALS_ACCOUNT, &json),
@@ -2766,43 +2523,26 @@ pub enum CredentialAccount {
     VolcengineResourceId,
     VolcengineService,
     VolcengineAuthMode,
-    /// ASR API key (plain service API key auth or Agent Plan; separate from the legacy Access Token slot).
     VolcengineApiKey,
     ArkApiKey,
     ArkModelId,
     ArkEndpoint,
-    /// Active ASR provider's API key (used by Whisper-compatible providers).
     AsrApiKey,
-    /// Active ASR provider's base URL.
     AsrEndpoint,
-    /// Active ASR provider's model name.
     AsrModel,
-    /// Active ASR provider's optional hotword vocabulary ID.
     AsrVocabularyId,
-    /// Advanced config JSON for the generic OpenAI-compatible ASR (verboseJson / chunkDurationMs).
     AsrAdvancedConfig,
-    /// Xfyun Open Platform app ID.
     XfyunAppId,
-    /// Xfyun real-time speech transcription API key.
     XfyunApiKey,
-    /// Tencent Cloud account AppID.
     TencentCloudAppId,
-    /// Tencent Cloud API key SecretID.
     TencentCloudSecretId,
-    /// Tencent Cloud API key SecretKey.
     TencentCloudSecretKey,
-    /// Multimodal (Omni) model API key. Read only by the multimodal pipeline.
     OmniApiKey,
-    /// Multimodal (Omni) model base URL.
     OmniEndpoint,
-    /// Multimodal (Omni) model id.
     OmniModel,
 }
 
 impl CredentialAccount {
-    /// Account names match the Swift `CredentialAccount` constants exactly so
-    /// existing Keychain entries written by the macOS Swift app remain
-    /// readable after upgrade.
     pub fn keyring_account(&self) -> &'static str {
         match self {
             CredentialAccount::VolcengineAppKey => "volcengine.app_key",
@@ -2884,7 +2624,6 @@ pub struct CredentialsSnapshot {
     pub omni_model: Option<String>,
 }
 
-/// Provider identities and their fields from the same successful vault read.
 pub(crate) struct CredentialConfigurationSnapshot {
     pub active_asr_provider: String,
     pub active_llm_provider: String,
@@ -2989,7 +2728,6 @@ fn channel_summaries<V: HasChannelMeta>(
             }
         })
         .collect();
-    // Same ordering as Core channel selection: ascending order, ties broken by id alphabetical order.
     list.sort_by(|left, right| {
         left.order
             .cmp(&right.order)
@@ -3104,8 +2842,6 @@ fn sync_channel(
     }
 }
 
-/// Project actual storage fields, not lookup_account's compatibility fallbacks.
-/// In particular appKey=None must not become a duplicated apiKey after a restore.
 fn export_sync_credentials_root(
     root: &CredsRoot,
 ) -> Result<openless_core::credentials::SyncCredentials> {
@@ -3166,7 +2902,6 @@ fn export_sync_credentials_root(
         });
     }
     let mut omni_ids = root.omni.providers.keys().cloned().collect::<Vec<_>>();
-    // Omni has a fixed-provider selector, which may be persisted before any key.
     if !root.omni.active.is_empty() && !omni_ids.contains(&root.omni.active) {
         omni_ids.push(root.omni.active.clone());
     }
@@ -3206,8 +2941,6 @@ fn export_sync_credentials_root(
         .credentials
         .sort_by(|a, b| (a.namespace, &a.channel_id).cmp(&(b.namespace, &b.channel_id)));
     snapshot.validate().map_err(|error| {
-        // Recheck the pure validator only to retain its fixed, value-free cause.
-        // The original rejection and BackendError remain unchanged.
         if let Err(cause) = openless_core::cloud_sync_e2ee_documents::validate_credential_set(
             &snapshot.channels,
             &snapshot.credentials,
@@ -3219,7 +2952,6 @@ fn export_sync_credentials_root(
     Ok(snapshot)
 }
 
-/// Classify typed causes without formatting an error, credential attribute or blob.
 fn sync_capture_read_error_code(error: &anyhow::Error) -> &'static str {
     let mut fallback = "native_store_failed";
     for cause in error.chain() {
@@ -3318,8 +3050,6 @@ fn capture_sync_credentials_with(
         log::warn!("[e2ee-capture] stage=credential_load code={code}");
     })?;
     export_sync_credentials_root(&root).inspect_err(|_| {
-        // Metadata counts identify invalid legacy state without exposing channel names,
-        // accounts, secret values, provider IDs, endpoints, or underlying error bodies.
         let disabled_active = usize::from(root.providers.asr.get(&root.active.asr).is_some_and(|entry| !entry.channel.enabled))
             + usize::from(root.providers.llm.get(&root.active.llm).is_some_and(|entry| !entry.channel.enabled))
             + usize::from(root.omni.providers.get(&root.omni.active).is_some_and(|entry| !entry.channel.enabled));
@@ -3367,7 +3097,7 @@ fn apply_sync_credentials_root(
             )
         })
         .collect::<BTreeMap<_, _>>();
-    let mut next = root.clone(); // Preserve Marketplace OAuth and all unrelated local root state.
+    let mut next = root.clone();
     next.version = CHANNELS_SCHEMA_VERSION;
     next.providers = CredsProviders::default();
     next.omni.providers.clear();
@@ -3496,7 +3226,6 @@ fn apply_sync_credentials_root(
     Ok(next)
 }
 
-/// Credential vault — the system credential store; the legacy JSON file is a migration source only.
 pub struct CredentialsVault;
 
 fn deepseek_tts_credentials(root: &CredsRoot) -> Result<(openless_core::SecretValue, String)> {
@@ -3546,7 +3275,6 @@ impl CredentialsVault {
         })
     }
 
-    /// System credential store service name; maps to the Keychain service on macOS.
     pub const SERVICE_NAME: &'static str = crate::build_identity::BUNDLE_ID;
 
     pub(crate) fn bind_sync_gate(
@@ -3554,18 +3282,12 @@ impl CredentialsVault {
     ) -> Result<()> {
         let _guard = credentials_lock().lock();
         let mut installed = SYNC_WRITE_GATE.get_or_init(|| Mutex::new(None)).lock();
-        // Binding is deliberately independent of OS authorization and migration.
-        // Status/read/export lazily inspect the native store under this barrier;
-        // denial must remain retryable rather than disabling sync construction.
         install_sync_write_gate(&mut installed, gate)
     }
 
     pub(crate) fn export_sync_credentials_readonly(
     ) -> Result<openless_core::credentials::SyncCredentials> {
         let _guard = credentials_lock().lock();
-        // Cold capture uses the same strict read-only loader as bound getters.
-        // Legacy sources remain readable without migration, even before startup
-        // recovery. Failed OS access leaves the next capture free to retry.
         anyhow::ensure!(
             sync_write_gate().is_some(),
             "encrypted sync credential gate is not bound"
@@ -3594,7 +3316,6 @@ impl CredentialsVault {
         let _guard = credentials_lock().lock();
         let current = load_credentials_for_update()?;
         let replacement = apply_sync_credentials_root(&current, snapshot)?;
-        // The outer restore transaction owns the exclusive generation/receipt.
         save_credentials(&replacement)
     }
 
@@ -3634,34 +3355,37 @@ impl CredentialsVault {
         remove_sync_secret_raw(account)
     }
 
-    /// Last envelope/keyring read failure, if this process has not successfully
-    /// loaded credentials since. Distinguishes "vault unreadable" from
-    /// "user has not configured a provider" (empty default is volcengine).
     pub fn last_read_error() -> Option<String> {
         last_vault_read_error_slot().lock().clone()
     }
 
     #[cfg(target_os = "macos")]
     pub fn retire_macos_local_asr() -> Result<()> {
-        mutate_credentials(openless_core::credentials::ChangeOrigin::LocalOnly, |root| {
-            let mut metadata = credential_metadata(root);
-            let changed = metadata.retire_macos_local_asr();
-            if changed { apply_credential_metadata(root, metadata)?; }
-            Ok(changed)
-        })
+        mutate_credentials(
+            openless_core::credentials::ChangeOrigin::LocalOnly,
+            |root| {
+                let mut metadata = credential_metadata(root);
+                let changed =
+                    metadata.retire_asr_providers(crate::build_identity::RETIRED_ASR_PROVIDERS);
+                if changed {
+                    apply_credential_metadata(root, metadata)?;
+                }
+                Ok(changed)
+            },
+        )
     }
 
     pub fn load_metadata() -> Result<openless_core::CredentialMetadata> {
         let _guard = credentials_lock().lock();
         let metadata = credential_metadata(&load_credentials_for_update()?);
         #[cfg(target_os = "macos")]
-        let metadata = metadata.retired_macos_view();
+        let metadata = metadata.retired_asr_view(crate::build_identity::RETIRED_ASR_PROVIDERS);
         Ok(metadata)
     }
 
     pub fn save_metadata(metadata: openless_core::CredentialMetadata) -> Result<()> {
         #[cfg(target_os = "macos")]
-        let metadata = metadata.retired_macos_view();
+        let metadata = metadata.retired_asr_view(crate::build_identity::RETIRED_ASR_PROVIDERS);
         mutate_credentials(
             openless_core::credentials::ChangeOrigin::User,
             move |root| {
@@ -3724,10 +3448,6 @@ impl CredentialsVault {
         })
     }
 
-    /// GitHub OAuth token for authenticated marketplace operations.
-    ///
-    /// This credential deliberately has no generic `CredentialAccount` and is
-    /// excluded from `CredentialsSnapshot`, so frontend IPC can never read it.
     pub fn get_marketplace_github_token() -> Result<Option<String>> {
         let _guard = credentials_lock().lock();
         if marketplace_token_is_rejected() {
@@ -3786,10 +3506,6 @@ impl CredentialsVault {
         )
     }
 
-    /// Static bearer token for a self-hosted `cloud_sync_e2ee` server. Unlike
-    /// the GitHub token, this has no OAuth revocation/verification semantics
-    /// (no "rejected" tombstone) — it is a plain opaque secret, same tier as
-    /// an ASR/LLM API key.
     pub fn get_cloud_sync_custom_token() -> Result<Option<String>> {
         let _guard = credentials_lock().lock();
         Ok(lookup_cloud_sync_custom_token(
@@ -3838,13 +3554,7 @@ impl CredentialsVault {
         MARKETPLACE_TOKEN_REJECTED.store(false, Ordering::SeqCst);
     }
 
-    /// The current ASR channel's **vendor id (providerType)**, not the channel id.
-    ///
-    /// After channelization `active.asr` stores a channel id (a uuid with multiple keys), but the
-    /// dozens of comparisons like `get_active_asr() == crate::asr::bailian::PROVIDER_ID` across
-    /// the codebase and the protocol routing in `coordinator::resolve_effective_asr_provider` all
-    /// need the vendor id. Convert here so those call sites stay unchanged.
-    /// Use `get_active_asr_channel_id` when the channel id itself is needed.
+    /// Returns the active ASR channel's vendor id (`providerType`), not the channel id.
     pub fn get_active_asr() -> String {
         let _guard = credentials_lock().lock();
         let root = load_credentials();
@@ -3876,7 +3586,6 @@ impl CredentialsVault {
             .unwrap_or(id)
     }
 
-    /// Custom request headers for a specific LLM channel (used by connection tests; use `get_active_llm_extra_headers` when no channel is passed).
     pub fn get_llm_extra_headers_for_channel(id: &str) -> HashMap<String, String> {
         let _guard = credentials_lock().lock();
         let mut root = load_credentials();
@@ -3884,7 +3593,6 @@ impl CredentialsVault {
         active_llm_extra_headers(&root)
     }
 
-    /// Sampling temperature for a specific LLM channel.
     pub fn get_llm_temperature_for_channel(id: &str) -> Option<f32> {
         let _guard = credentials_lock().lock();
         let mut root = load_credentials();
@@ -3892,10 +3600,6 @@ impl CredentialsVault {
         active_llm_temperature(&root)
     }
 
-    /// Read LLM credentials by channel id (used when editing a non-active card).
-    ///
-    /// ASR has long had `get_for_asr_provider`; the LLM side could originally only read the
-    /// "current active" entry, and after channelization must read any card.
     pub fn get_for_llm_provider(id: &str, account: CredentialAccount) -> Result<Option<String>> {
         let _guard = credentials_lock().lock();
         let mut root = load_credentials_for_update()?;
@@ -4091,7 +3795,6 @@ impl CredentialsVault {
         })
     }
 
-    /// Write the sampling temperature for a specific LLM channel without changing the active channel.
     pub fn set_llm_temperature_for_provider(id: &str, value: &str) -> Result<()> {
         let temperature = parse_llm_temperature(value)?;
         mutate_credentials(openless_core::credentials::ChangeOrigin::User, |root| {
@@ -4112,7 +3815,6 @@ impl CredentialsVault {
         })
     }
 
-    /// Write extra request headers for a specific LLM channel without changing the active channel.
     pub fn set_llm_extra_headers_json_for_provider(id: &str, value: &str) -> Result<()> {
         let headers = parse_extra_headers_json(value)?;
         mutate_credentials(openless_core::credentials::ChangeOrigin::User, |root| {
@@ -4454,9 +4156,6 @@ mod tests {
 
     #[test]
     fn omni_accounts_route_to_omni_namespace_only() {
-        // Multimodal (Omni) credentials must be fully isolated from the LLM/ASR namespaces (issue #902):
-        // writing an omni slot doesn't touch the ark slot; after switching the omni active provider
-        // reads return that provider's own entry, never another provider's leftover values.
         let mut root = CredsRoot::default();
         root.active.llm = "ark".into();
         root.active.asr = "volcengine".into();
@@ -4482,11 +4181,9 @@ mod tests {
             lookup_account(&root, CredentialAccount::OmniApiKey).as_deref(),
             Some("omni-key")
         );
-        // Legacy LLM / ASR slots must stay empty.
         assert_eq!(lookup_account(&root, CredentialAccount::ArkApiKey), None);
         assert_eq!(lookup_account(&root, CredentialAccount::AsrApiKey), None);
 
-        // Switch to another omni provider: openai's entry is unreadable (per-provider isolation).
         root.omni.active = "custom".into();
         assert_eq!(lookup_account(&root, CredentialAccount::OmniApiKey), None);
         root.omni.active = "openai".into();
@@ -4495,7 +4192,6 @@ mod tests {
             Some("gpt-4o-audio-preview")
         );
 
-        // Runtime reads with an explicit provider id must neither depend on nor rewrite the active provider.
         write_omni_account(
             &mut root,
             "custom",
@@ -4621,7 +4317,6 @@ mod tests {
             Some(r#"{"verboseJson":true,"chunkDurationMs":30000}"#)
         );
 
-        // Clearing removes the field, and only from the matching provider's entry.
         write_account(&mut root, CredentialAccount::AsrAdvancedConfig, None);
         assert_eq!(
             lookup_account(&root, CredentialAccount::AsrAdvancedConfig),
@@ -4631,7 +4326,6 @@ mod tests {
             .advancedConfig
             .is_none());
 
-        // Old entries without the advancedConfig field deserialize as None, preserving existing data.
         let legacy: CredsAsrEntry = serde_json::from_str(r#"{"apiKey":"k"}"#).unwrap();
         assert!(legacy.advancedConfig.is_none());
         assert!(!legacy.is_empty());
@@ -4664,7 +4358,10 @@ mod tests {
         write_marketplace_github_token(&mut root, Some(token.to_string()));
 
         let credentials_json = serde_json::to_string(&root).expect("credentials should serialize");
-        let preferences_json = serde_json::to_string(&crate::types::UserPreferences::default())
+        let preferences_json =
+            serde_json::to_string(&crate::types::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            ))
             .expect("preferences should serialize");
 
         assert!(credentials_json.contains(token));
@@ -5014,8 +4711,6 @@ mod tests {
         );
     }
 
-    // ---- Channel cards (v1 → v2) ----
-
     fn v1_root_with_two_asr_providers() -> CredsRoot {
         let mut root = CredsRoot::default();
         root.active.asr = "volcengine".into();
@@ -5041,7 +4736,6 @@ mod tests {
         let mut root = v1_root_with_two_asr_providers();
         assert!(super::migrate_channels(&mut root));
 
-        // ids reuse the original preset ids — legacy users' map keys stay byte-identical.
         let volcengine = root
             .providers
             .asr
@@ -5054,10 +4748,8 @@ mod tests {
             Some("volcengine")
         );
         assert_eq!(groq.channel.providerType.as_deref(), Some("groq"));
-        // The original active channel ranks first.
         assert_eq!(volcengine.channel.order, Some(0));
         assert_eq!(groq.channel.order, Some(1));
-        // v1 data is always treated as enabled.
         assert!(volcengine.channel.enabled);
         assert!(groq.channel.enabled);
     }
@@ -5068,7 +4760,6 @@ mod tests {
         assert!(super::migrate_channels(&mut root));
         let after_first = serde_json::to_string(&root).expect("encode");
 
-        // The second run must be a no-op (returns false) with byte-identical results.
         assert!(!super::migrate_channels(&mut root));
         assert_eq!(serde_json::to_string(&root).expect("encode"), after_first);
     }
@@ -5160,21 +4851,16 @@ mod tests {
         let mut root = v1_root_with_two_asr_providers();
         super::migrate_channels(&mut root);
 
-        // Credential reads behave the same after migration — the baseline for a non-breaking legacy upgrade.
         assert_eq!(
             lookup_account(&root, CredentialAccount::VolcengineAppKey).as_deref(),
             Some("vk")
         );
     }
 
-    /// `active` pointing at a **missing entry** really happens: the frontend prefs'
-    /// `activeAsrProvider` and the vault's `active.asr` are two copies of data that can drift.
-    /// Migration must then pick a fallback but **never touch any credentials** — the user's keys
-    /// stay in their entries as-is, and reordering the desired card back to first restores it.
     #[test]
     fn migration_never_touches_credentials_even_when_active_points_at_a_missing_entry() {
         let mut root = CredsRoot::default();
-        root.active.asr = "stepfun".into(); // no such entry in the vault
+        root.active.asr = "stepfun".into();
         root.providers.asr.insert(
             "volcengine".into(),
             CredsAsrEntry {
@@ -5193,7 +4879,6 @@ mod tests {
 
         super::migrate_channels(&mut root);
 
-        // Migration writes only providerType / order; credentials are untouched byte for byte.
         assert_eq!(
             root.providers
                 .asr
@@ -5216,17 +4901,12 @@ mod tests {
             root.providers.asr.get("groq").unwrap().apiKey.as_deref(),
             Some("gk")
         );
-        // Both cards survive; the user can drag the desired one back to first.
         assert_eq!(root.providers.asr.len(), 2);
-        // active falls back to a real existing channel instead of pointing at nothing.
         assert!(root.providers.asr.contains_key(&root.active.asr));
     }
 
     #[test]
     fn migration_prefers_a_configured_channel_over_alphabetical_order() {
-        // active points at a missing entry; `aaa-empty` sorts earlier alphabetically but is
-        // completely blank, while `volcengine` is the one the user actually configured. Pure
-        // alphabetical order would show "unconfigured" after the upgrade.
         let mut root = CredsRoot::default();
         root.active.asr = "stepfun".into();
         root.providers.asr.insert(
@@ -5248,19 +4928,17 @@ mod tests {
         super::migrate_channels(&mut root);
 
         assert_eq!(root.active.asr, "volcengine");
-        // Credentials resolve through the normal read path — i.e. the UI shows "configured".
         assert_eq!(
             lookup_account(&root, CredentialAccount::VolcengineAppKey).as_deref(),
             Some("vk")
         );
     }
 
-    // 已渠道化的凭据也要修复误写为供应商类型的指针，不能依赖元数据迁移触发。
     #[test]
     fn channelized_vault_repairs_a_dangling_active_pointer() {
         let mut root = CredsRoot::default();
         root.version = super::CHANNELS_SCHEMA_VERSION;
-        root.active.asr = "bailian".into(); // 供应商类型，不是渠道 id
+        root.active.asr = "bailian".into();
         root.providers.asr.insert(
             "volcengine".into(),
             CredsAsrEntry {
@@ -5292,7 +4970,6 @@ mod tests {
         let providers = serde_json::to_value(&root.providers).unwrap();
         assert!(super::migrate_channels(&mut root));
 
-        // 指针回落到排序第一的已配置卡片，凭据一个字节都没动。
         assert_eq!(root.active.asr, "volcengine-2");
         assert_eq!(root.metadata_revision, 1);
         assert_eq!(serde_json::to_value(&root.providers).unwrap(), providers);
@@ -5309,18 +4986,15 @@ mod tests {
             lookup_account(&root, CredentialAccount::AsrApiKey).as_deref(),
             Some("bk")
         );
-        // 第二遍必须是幂等的：指针已经指向真实卡片，不再报改动。
         assert!(!super::migrate_channels(&mut root));
         assert_eq!(root.active.asr, "volcengine-2");
     }
 
-    /// LLM 侧同样需要这份校正：渠道 id 与供应商类型不同名时（`ark-2` vs `deepseek`），
-    /// 悬空指针会让润色整条链路取不到 key。
     #[test]
     fn channelized_vault_repairs_a_dangling_active_llm_pointer() {
         let mut root = CredsRoot::default();
         root.version = super::CHANNELS_SCHEMA_VERSION;
-        root.active.llm = "deepseek".into(); // 供应商类型，不是渠道 id
+        root.active.llm = "deepseek".into();
         root.providers.llm.insert(
             "ark-2".into(),
             CredsLlmEntry {
@@ -5349,7 +5023,6 @@ mod tests {
         assert!(!super::migrate_channels(&mut root));
     }
 
-    // 已配置渠道但全部停用时，不得回退到旧偏好或读取停用渠道的凭据。
     #[test]
     fn channelized_vault_clears_a_dangling_active_pointer_when_all_channels_are_disabled() {
         let mut root = CredsRoot::default();
@@ -5382,7 +5055,6 @@ mod tests {
     #[test]
     fn freshly_added_channel_survives_clean_credentials() {
         let mut root = CredsRoot::default();
-        // Just clicked "add channel": named but no key filled in yet.
         root.providers.asr.insert(
             "chan-uuid".into(),
             CredsAsrEntry {
@@ -5406,7 +5078,6 @@ mod tests {
 
     #[test]
     fn v1_payload_without_channel_fields_still_deserializes() {
-        // flatten'd ChannelMeta must not break deserialization of old payloads.
         let v1 = r#"{
             "version": 1,
             "active": { "asr": "volcengine", "llm": "ark" },
@@ -5425,11 +5096,9 @@ mod tests {
                 .as_deref(),
             Some("vk")
         );
-        // Default is enabled, and not yet channelized.
         let entry = root.providers.asr.get("volcengine").unwrap();
         assert!(entry.channel.enabled);
         assert_eq!(entry.channel.providerType, None);
-        // Before migration, providerType falls back to the map key.
         assert_eq!(
             super::channel_provider_type("volcengine", entry),
             "volcengine"
@@ -5502,7 +5171,6 @@ mod tests {
 
     #[test]
     fn provider_type_is_independent_of_channel_id_for_multi_key_setups() {
-        // Two keys from the same vendor: map keys are uuids, providerType points at deepseek for both.
         let mut root = CredsRoot::default();
         for (id, order) in [("uuid-a", 0u32), ("uuid-b", 1)] {
             root.providers.llm.insert(
@@ -5523,7 +5191,6 @@ mod tests {
         assert_eq!(root.active.llm, "uuid-a");
 
         let entry = root.providers.llm.get(&root.active.llm).unwrap();
-        // Protocol routing must get the vendor id, not the uuid.
         assert_eq!(
             super::channel_provider_type(&root.active.llm, entry),
             "deepseek"
@@ -5633,8 +5300,6 @@ mod encrypted_sync_tests {
         assert!(credentials_cache().lock().is_none());
         let recorded = CredentialsVault::last_read_error().unwrap();
 
-        // A cache hit itself is not a successful OS read. Seed only the cache
-        // slot, without the successful-load/save helper's error-latch update.
         *credentials_cache().lock() = Some(root_with_secret("fixture-cached"));
         let cached =
             load_credentials_readonly_into_cache_with(|| panic!("must use cache")).unwrap();
@@ -6455,7 +6120,6 @@ mod sync_capture_diagnostic_tests {
             root.omni.providers.insert(String::new(), expected.clone());
             let persisted_before = serde_json::to_value(&root).unwrap();
 
-            // Match a read-only capture: normalize the loaded copy, never the OS source.
             let mut loaded = decode_single_credentials(&persisted_before.to_string()).unwrap();
             assert!(migrate_channels(&mut loaded));
             expected.channel.providerType = Some("custom".into());

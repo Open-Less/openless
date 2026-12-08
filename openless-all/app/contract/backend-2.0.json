@@ -133,13 +133,19 @@
         "running": true,
         "processingDictations": [],
         "dictation": {
+          "skipAutoStyle": false,
+          "stylePackId": null,
+          "stylePackName": null,
           "phase": "idle",
           "sessionId": null,
           "elapsedMs": 0,
           "level": 0.0,
           "message": null,
           "translationActive": false,
-          "recordingReady": false
+          "recordingReady": false,
+          "skipAutoStyle": false,
+          "stylePackId": null,
+          "stylePackName": null
         },
         "vocabularyRevision": 0,
         "historyRevision": 0,
@@ -220,7 +226,10 @@
             "level": 0.0,
             "message": null,
             "translationActive": false,
-            "recordingReady": false
+            "recordingReady": false,
+            "skipAutoStyle": false,
+            "stylePackId": null,
+            "stylePackName": null
           }
         }
       },
@@ -339,6 +348,7 @@
               "enabled": false,
               "authState": "signed_out",
               "keyState": "locked",
+              "keyRemembered": false,
               "syncState": "disabled",
               "account": null,
               "vaultId": null,
@@ -354,7 +364,8 @@
               "taskId": null,
               "serviceOrigin": "https://apic.openless.top:9443",
               "consentVersion": null,
-              "backupRetentionDays": null
+              "backupRetentionDays": null,
+              "keyRemembered": false
             }
           }
         }
@@ -377,7 +388,12 @@
               "localGeneration": "1",
               "counts": {},
               "deviceSettingsToReview": [],
-              "conflicts": []
+              "conflicts": [],
+              "localDeviceOs": null,
+              "localUpdatedAt": null,
+              "recommendedMode": null,
+              "remoteDeviceOs": null,
+              "remoteUpdatedAt": null
             }
           }
         }
@@ -586,13 +602,19 @@
         "running": true,
         "processingDictations": [],
         "dictation": {
+          "skipAutoStyle": false,
+          "stylePackId": null,
+          "stylePackName": null,
           "phase": "idle",
           "sessionId": null,
           "elapsedMs": 0,
           "level": 0.0,
           "message": null,
           "translationActive": false,
-          "recordingReady": false
+          "recordingReady": false,
+          "skipAutoStyle": false,
+          "stylePackId": null,
+          "stylePackName": null
         },
         "vocabularyRevision": 0,
         "historyRevision": 0,

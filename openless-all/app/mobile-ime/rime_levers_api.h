@@ -1,5 +1,3 @@
-// Copied unchanged from librime 1.17.0 (src/rime_levers_api.h): its install step
-// only ships rime_api.h, and the user dictionary tools are declared here.
 /*
  * Copyright RIME Developers
  * Distributed under the BSD License
@@ -82,7 +80,6 @@ typedef struct RIME_FLAVORED(rime_levers_api_t) {
   int (*export_user_dict)(const char* dict_name, const char* text_file);
   int (*import_user_dict)(const char* dict_name, const char* text_file);
 
-  // patch a list or a map
   Bool (*customize_item)(RimeCustomSettings* settings,
                          const char* key,
                          RimeConfig* value);
@@ -93,4 +90,4 @@ typedef struct RIME_FLAVORED(rime_levers_api_t) {
 }
 #endif
 
-#endif  // RIME_LEVERS_API_H_
+#endif

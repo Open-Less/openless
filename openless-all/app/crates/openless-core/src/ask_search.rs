@@ -22,8 +22,6 @@ pub enum PublicQueryError {
     TooLong,
 }
 
-/// Construct once for a turn's validated tool query; never forward the user
-/// prompt, attachments, or private conversation context as search arguments.
 pub struct SearchTurn {
     conversation_id: Uuid,
     turn_id: Uuid,
@@ -130,8 +128,6 @@ pub struct SearchSource {
 }
 
 impl SearchSource {
-    /// Only call after resolving source_id in this conversation and turn's
-    /// actual search records. Never pass a URL from an IPC request here.
     pub fn browser_url(&self) -> Option<url::Url> {
         let url = url::Url::parse(&self.url).ok()?;
         (matches!(url.scheme(), "http" | "https")
@@ -167,8 +163,6 @@ pub struct SearchError {
     pub message: String,
 }
 
-/// Model-only content retrieved by the tool. `retrieved_at` is not the
-/// publication, observation, or forecast time. No bodies in events or history.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchEvidence {
@@ -577,8 +571,6 @@ fn relevant_title(title: &str, query: &str) -> bool {
 fn budgeted_evidence(entries: Vec<SearchEvidence>, budget: usize) -> String {
     let mut included = Vec::new();
     for mut entry in entries {
-        // Retain the returned URL and retrieval time. Bound excerpts separately so
-        // an extensive page can't crowd out all the other sources.
         if let Some(text) = &mut entry.excerpt {
             *text = text.chars().take(420).collect();
         }

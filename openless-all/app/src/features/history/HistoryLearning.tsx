@@ -183,7 +183,6 @@ function HistoryLearningEditor({
   function review() {
     if (!corrected.trim() || corrected === original || (!vocabulary && !expression)) return;
     void operate(async (token, isCurrent) => {
-      // A retry must submit the same payload once the backend may have received it.
       setLocked(true);
       const next = await submitHistoryLearning(token, corrected, vocabulary, expression);
       if (!isCurrent()) return;

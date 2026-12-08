@@ -1,7 +1,3 @@
-// mockData.ts — typed mirror of design_handoff_openless/data.js.
-// Values must remain identical to the source so the dev UI matches the
-// design canvas pixel-for-pixel.
-
 export interface MockProvider {
   name: string;
   subname: string;
@@ -58,7 +54,6 @@ export const OL_DATA: MockData = {
     vocabActive: 28,
     today: 100,
   },
-  // Last 7 days (Mon..Sun)
   weekly: [42, 28, 65, 38, 72, 88, 54],
   providers: {
     asr: { name: '火山引擎', subname: 'Volcengine · 实时流式', status: 'ok' },

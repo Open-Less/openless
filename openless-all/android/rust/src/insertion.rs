@@ -1,6 +1,4 @@
-//! Strict capture-time Android accessibility insertion. Only opaque target tokens
-//! cross JNI; document text stays in the accessibility process and is never prompt
-//! context. No current-focus recapture, clipboard or Shizuku fallback exists.
+//! Capture-time Android accessibility text insertion using opaque target tokens.
 use futures_util::future::BoxFuture;
 use openless_core::{
     BackendError, BackendErrorCode, CapturedTextTarget, DictationContext, InsertOutcome,
@@ -99,16 +97,12 @@ impl TargetBridge for JavaBridge {
     }
 }
 
-/// Install in BackendDependencies.text_inserter. MAIN/IME must continue to use
-/// insert_text=false; only admitted overlay ordinary dictation opts into this.
 pub fn make_inserter() -> Arc<dyn TextInserter> {
     Arc::new(NativeInserter {
         bridge: Arc::new(JavaBridge),
         captured: None,
     })
 }
-// Drop never invokes platform IPC on the dropping thread. Failed/shutdown
-// scheduling leaves only the bounded Java TTL fallback, never a new target write.
 static CLEANUPS: AtomicUsize = AtomicUsize::new(0);
 struct TokenLease {
     bridge: Arc<dyn TargetBridge>,
@@ -158,7 +152,6 @@ impl Drop for TokenLease {
         let permit = CleanupPermit;
         let bridge = self.bridge.clone();
         let token = std::mem::take(&mut self.token);
-        // Tokio shutdown may discard a queued closure; permit is still dropped.
         runtime.spawn_blocking(move || {
             let _permit = permit;
             bridge.abort(&token);
@@ -172,7 +165,6 @@ struct NativeInserter {
 fn begin_captured(
     token: Result<Arc<TokenLease>, BackendError>,
 ) -> BoxFuture<'static, Result<Arc<dyn TextInsertionSession>, BackendError>> {
-    // The future itself owns the lease before its first poll.
     Box::pin(async move {
         Ok(Arc::new(InsertionSession { lease: token? }) as Arc<dyn TextInsertionSession>)
     })
@@ -182,8 +174,6 @@ impl TextInserter for NativeInserter {
         true
     }
     fn capture_target(&self) -> Option<CapturedTextTarget> {
-        // Always return a frozen adapter, including an explicit failed capture.
-        // Returning None would permit fallback to a newly focused target later.
         let result = self
             .bridge
             .capture()
@@ -232,8 +222,6 @@ impl TextInsertionSession for InsertionSession {
     fn finish(&self, text: String) -> BoxFuture<'static, Result<InsertOutcome, BackendError>> {
         let lease = self.lease.clone();
         Box::pin(async move {
-            // Reserve only on first poll. An abandoned unpolled finish future
-            // must leave cancellation/Drop able to erase the captured target.
             if text.is_empty()
                 || lease
                     .state

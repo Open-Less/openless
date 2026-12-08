@@ -1,6 +1,4 @@
 import { FieldFrame } from './TextField';
-// Compatibility facade: every dropdown uses Base UI rather than maintaining a
-// second positioning, keyboard, focus, scroll and exit-animation implementation.
 import {
   useCallback,
   useEffect,
@@ -75,7 +73,6 @@ export function SelectLite({
   }, []);
   useEffect(
     () => () => {
-      // In particular, release microphone metering when its settings page is left.
       if (open.current) onOpenChangeRef.current?.(false);
     },
     [],
@@ -149,9 +146,6 @@ function SearchableSelect({
   const optionMap = new Map(options.map((option) => [option.value, option]));
   const optionMapRef = useRef(optionMap);
   optionMapRef.current = optionMap;
-  // Parents may recreate options on every progress/level/preferences update.
-  // Keep item identity tied to values, not those renders, so scrolling is never
-  // forced back to the selected item while the user is browsing a long list.
   const signature = JSON.stringify(options.map((option) => option.value));
   const items = useMemo<string[]>(() => JSON.parse(signature), [signature]);
   const filter = useCallback((item: string, input: string) => {

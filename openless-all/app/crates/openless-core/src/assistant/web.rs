@@ -1,5 +1,4 @@
-//! Shared, read-only public web capabilities. These can also be called by explicit voice
-//! questions without putting ordinary dictation through the assistant loop.
+//! Shared read-only public web capabilities.
 
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -79,8 +78,6 @@ pub async fn github_release(
         biased;
         _ = cancellation.cancelled() => return Err(super::cancelled()),
         result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
-            // The host is fixed and redirects are refused; no model-controlled endpoint,
-            // ambient cookies or credentials are sent, and no asset bodies are fetched.
             let response = crate::net::anonymous_no_redirect_http().get(url.clone())
                 .header(reqwest::header::USER_AGENT, "OpenLess-Assistant")
                 .header(reqwest::header::ACCEPT, "application/vnd.github+json")

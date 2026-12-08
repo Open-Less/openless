@@ -28,11 +28,7 @@ import com.openless.app.mainui.navigation.NativeEntryPoints
 import com.openless.app.mainui.screens.*
 import java.util.ArrayDeque
 
-/** Native Views entry. The Application owns Core; Activity owns only visible-screen scopes.
- * https://developer.android.com/reference/androidx/activity/ComponentActivity
- * https://developer.android.com/develop/ui/views/layout/sw-keyboard
- * https://developer.android.com/guide/navigation/navigation-custom-back
- */
+/** Native Views entry; Activity owns only visible-screen scopes. */
 class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     private val gateway: NativeUiGateway by lazy {
         (application as? NativeUiGatewayOwner)?.nativeUiGateway
@@ -48,7 +44,6 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
         screen?.bindRecordingPermission(allowed, false, if (allowed)
             t("已允许麦克风。请再次点按开始录音。", "Microphone allowed. Tap Start recording again.")
             else t("未允许麦克风。可在系统应用设置中开启，再返回手动开始。", "Microphone was not allowed. Enable it in Android app settings, then return and start manually."))
-        // Permission success is preparation only, never a replay of startFromUserGesture.
     }
     private val copy = MainUiCopy()
     private val main = Handler(Looper.getMainLooper())
@@ -127,7 +122,6 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
                     WindowCompat.getInsetsController(window, root).hide(WindowInsetsCompat.Type.ime())
                     return
                 }
-                // Dialog windows handle their own Back first. Busy dialogs are explicitly non-cancellable.
                 if (screen?.isBusy == true || screen?.hasModal == true) return
                 if (backStack.isNotEmpty()) {
                     restoreRoute(backStack.removeLast())
@@ -336,7 +330,6 @@ class MainActivity : ComponentActivity(), NativeCoreEvents.Listener {
     }
     override fun onCoreEvent(kind: String, payloadJson: String) {
         if (!active || capabilities == null) return
-        // Events are invalidation hints only; do not parse large JSON or assume recording ownership on main.
         main.removeCallbacks(refresh)
         main.postDelayed(refresh, 250)
     }

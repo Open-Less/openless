@@ -19,7 +19,6 @@ function formatError(error: unknown): string {
   return String(error);
 }
 
-/** Shared official presets list for both the default dictionary and custom groups. */
 export function useOfficialVocabPresets(officialOnly = true): VocabPreset[] {
   const [presets, setPresets] = useState<VocabPreset[]>(DEFAULT_VOCAB_PRESETS);
   useEffect(() => {
@@ -51,7 +50,6 @@ export interface AddWordDialogOptions {
   onApplyPresets: (selected: VocabPreset[]) => Promise<void>;
 }
 
-/** Programmatic API for the unified add-word + scrollable preset submenu dialog. */
 export function useAddVocabularyWordDialog() {
   const { t } = useTranslation();
   const { openDialog } = useInteraction('vocabulary');

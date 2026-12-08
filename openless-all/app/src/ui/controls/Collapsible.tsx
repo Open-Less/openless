@@ -1,29 +1,18 @@
 import { useState, type ReactNode } from 'react';
 import { Icon } from '../../components/Icon';
+import { useReducedMotion } from '../../lib/motion';
 import { HeadingText } from '../layout/HeadingText';
 
 interface CollapsibleProps {
-  /// Title row content (short text, left-aligned).
   title: ReactNode;
-  /// Optional subtitle / description (small text below the title).
   desc?: ReactNode;
-  /// Whether expanded by default. Default false (collapsed, matching the "title + right arrow only" default).
   defaultOpen?: boolean;
   /// Set true when nested in a Card padding=0 container: removes top/bottom margins, relying only on the Card's borderBottom to separate.
   embedded?: boolean;
   children: ReactNode;
 }
 
-/// Collapsible section: collapsed by default, a `›` arrow on the right of the title row toggles
-/// expand/collapse. The arrow rotates 90° when expanded. The content area transitions via
-/// `grid-template-rows: 0fr ↔ 1fr` — the browser resolves `1fr` to the content's actual height and
-/// transitions to it, avoiding the janky feel of a max-height animation where short content still plays
-/// the full animation / closes with a delay. Requires Chromium 117+ (bundled with Tauri); modern
-/// versions are fully supported.
-///
-/// `embedded=true`: for nesting inside a `<Card padding={0}>` sharing one Card with other Collapsibles;
-/// adds a 0.5px bottom separator.
-/// `embedded=false`: standalone block with the Card look (border / radius / shadow).
+/// Expandable section using CSS grid-template-rows 0fr/1fr transition.
 export function Collapsible({
   title,
   desc,
@@ -32,6 +21,10 @@ export function Collapsible({
   children,
 }: CollapsibleProps) {
   const [open, setOpen] = useState(defaultOpen);
+  const reduced = useReducedMotion();
+  const rowDuration = open
+    ? 'var(--ol-m-accordion-duration, 280ms)'
+    : 'var(--ol-m-accordion-collapse, 200ms)';
   return (
     <div
       data-ol-toggle-group=""
@@ -42,8 +35,6 @@ export function Collapsible({
         background: embedded ? 'transparent' : 'var(--ol-surface)',
         boxShadow: embedded ? 'none' : 'var(--ol-shadow-sm)',
         overflow: 'hidden',
-        // In a parent flex column with minHeight:0 + overflow:auto, flex children default to shrink:1
-        // and the header button would be squeezed to a line. Lock it from shrinking; overflow scrolls in the parent.
         flexShrink: 0,
       }}
     >
@@ -51,8 +42,6 @@ export function Collapsible({
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        // Announce the collapsed state to screen readers; keyboard focus keeps the browser's default outline
-        // instead of outline: 'none' so Tab navigation keeps a visual focus indicator (pr-agent #407).
         style={{
           width: '100%',
           padding: '16px',
@@ -91,7 +80,7 @@ export function Collapsible({
             height: 18,
             color: 'var(--ol-ink-4)',
             transform: open ? 'rotate(90deg)' : 'rotate(0deg)',
-            transition: 'transform 0.18s var(--ol-motion-quick)',
+            transition: reduced ? 'none' : `transform ${rowDuration} var(--ease-out-strong)`,
           }}
         >
           <Icon name="chevRight" size={14} />
@@ -100,21 +89,29 @@ export function Collapsible({
       <div
         style={{
           display: 'grid',
-          // grid-template-rows: 0fr → 1fr makes the browser resolve 1fr to the content's actual height.
           gridTemplateRows: open ? '1fr' : '0fr',
-          transition: 'grid-template-rows 0.22s var(--ol-motion-soft)',
+          transition: reduced ? 'none' : `grid-template-rows ${rowDuration} var(--ease-out-strong)`,
         }}
-        // inert removes internal interactive elements from tab order + the a11y tree so keyboard users
-        // can't tab into invisible inputs / buttons / toggles after collapsing (pr-agent #407).
-        // Support: Chromium 102+ (the Tauri WebView is far newer) / Safari 15.4+.
-        // React 18 types don't accept `inert`; pass the string-boolean via spread to bypass the compiler.
         {...(!open ? { inert: '' } : {})}
         aria-hidden={!open}
       >
         {/* minHeight: 0 is required: a grid item won't shrink below its content's intrinsic height by default;
             without this trick nothing animates and the row-height animation fails too. */}
         <div style={{ overflow: 'hidden', minHeight: 0 }}>
-          <div style={{ padding: '0 18px 18px' }}>{children}</div>
+          <div
+            style={{
+              padding: '0 18px 18px',
+              opacity: open ? 1 : 0,
+              transform: reduced || open ? 'none' : 'translate3d(0, calc(var(--ol-m-accordion-offset, 6px) * -1), 0)',
+              transition: reduced
+                ? `opacity var(--duration-reduced) var(--ease-out)`
+                : open
+                  ? 'opacity var(--ol-m-accordion-collapse, 200ms) ease-out var(--ol-m-accordion-content-delay, 40ms), transform var(--ol-m-accordion-duration, 280ms) var(--ease-out-strong) var(--ol-m-accordion-content-delay, 40ms)'
+                  : 'opacity 110ms var(--ease-in), transform 140ms var(--ease-in)',
+            }}
+          >
+            {children}
+          </div>
         </div>
       </div>
     </div>

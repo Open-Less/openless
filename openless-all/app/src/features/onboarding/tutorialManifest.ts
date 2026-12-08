@@ -3,27 +3,18 @@ import type { GuideVideoKey } from './guideVideos';
 
 export type TutorialIcon = 'keyboard' | 'sparkles' | 'textSelect' | 'clipboardPlus' | 'repeat';
 
-/** Values a tutorial can reference; resolved from the user's real settings at play time. */
 export interface TutorialLabels {
-  /** Formatted dictation shortcut, e.g. "Fn". */
   dictationKey: string;
-  /** Mode-specific usage sentence for the dictation shortcut; empty until preferences load. */
   usageHint: string;
-  /** Formatted selection-polish shortcut; null when the user disabled it. */
   selectionKey: string | null;
-  /** Navigation path to the auto-style page. */
   stylePath: string;
 }
 
 export interface TutorialPoint {
   icon: TutorialIcon;
-  /** i18n key; omitted when `label` supplies the text. */
   textKey?: string;
-  /** Use a resolved label verbatim as the text. */
   label?: keyof TutorialLabels;
-  /** i18n parameter name → label name. */
   params?: Record<string, keyof TutorialLabels>;
-  /** Hide the point while this label is empty. */
   when?: keyof TutorialLabels;
 }
 

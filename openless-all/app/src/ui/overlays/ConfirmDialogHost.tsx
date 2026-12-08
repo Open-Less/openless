@@ -38,7 +38,6 @@ export function ConfirmDialogHost({ controller }: { controller: InteractionContr
     setOperation({ id: active.id, busy: true });
     try {
       await active.options.onConfirm!();
-      // A replaced/disposed request resolves false through its controller owner.
       if (controller.getRequest()?.id === active.id) active.accept();
     } catch (error) {
       if (controller.getRequest()?.id === active.id)

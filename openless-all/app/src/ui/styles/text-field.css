@@ -59,7 +59,6 @@
   font: inherit;
   text-align: inherit;
 }
-/* The frame owns the focus indicator, including for comboboxes inside a dialog. */
 .ol-field > .ol-field-control:focus {
   outline: none !important;
   box-shadow: none !important;

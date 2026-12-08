@@ -1,11 +1,5 @@
 #!/usr/bin/env bash
-#
-# Build and optionally install the fcitx5 OpenLess plugin.
-#
-# Usage:
-#   ./build.sh            # build only, .so in build/libopenless.so
-#   ./build.sh install    # build + install to system fcitx5 dirs (requires sudo)
-#
+# Build and optionally install the fcitx5 OpenLess plugin (`./build.sh [install]`).
 set -euo pipefail
 
 cd "$(dirname "$0")"

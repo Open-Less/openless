@@ -1,6 +1,5 @@
 package com.openless.app
 
-/** Rank only candidates matching the current encoding, without changing the default commit. */
 internal object RimePrediction {
     private const val CONTEXT_LENGTH = 8
 

@@ -89,10 +89,6 @@ export function Translation() {
 
   const triggerLabel = formatComboLabel(prefs.dictationHotkey);
   const translationHotkeyLabel = translationShortcutLabel;
-  // "Enabled" = a target language is chosen **and** that target really triggers translation.
-  // When the target equals the only working language the backend does plain polishing, so the
-  // status light must not claim enabled (otherwise pressing Shift does nothing and gives the
-  // user no way to debug it).
   const redundantTarget = isTranslationTargetRedundant(
     prefs.translationTargetLanguage,
     prefs.workingLanguages,

@@ -1,5 +1,4 @@
-//! macOS smoke fixture: real correction-card frontend and production window policy.
-//! Run through ../macos/scripts/test-card-lifecycle-macos.py so the whole bundle is signed.
+//! macOS smoke fixture for correction-card frontend and window policy.
 #![allow(dead_code, unexpected_cfgs)]
 
 #[cfg(target_os = "macos")]
@@ -73,9 +72,6 @@ mod fixture {
                     webview.inner() as *mut objc2::runtime::AnyObject
                 )
                 .unwrap();
-                // Tauri 2.11.2 WithWebview hands out three +1 raw handles via
-                // Retained::into_raw. Consume all three instead of retaining
-                // them again, or the instrumentation itself keeps cards alive.
                 let _controller = objc2::rc::Retained::from_raw(
                     webview.controller() as *mut objc2::runtime::AnyObject
                 )

@@ -15,10 +15,26 @@ body,
   overflow: hidden;
 }
 
-html[data-ol-platform='linux'],
-html[data-ol-platform='linux'] body,
-html[data-ol-platform='linux'] #root {
+/* Only the main Linux window paints a full-page surface. Auxiliary windows
+   share a translucent native surface; painting html/body/root hides its alpha. */
+html[data-ol-platform='linux']:not([data-ol-aux]),
+html[data-ol-platform='linux']:not([data-ol-aux]) body,
+html[data-ol-platform='linux']:not([data-ol-aux]) #root {
   background: var(--ol-surface);
+}
+
+html[data-ol-platform='linux'][data-ol-aux] {
+  /* Prevent the WebEngine canvas from supplying its default white/dark backing. */
+  color-scheme: only light;
+}
+
+/* Native Qt/GTK decorations already provide the outer window corners. The
+   continuous-corners rule must not round the web content beneath the titlebar. */
+html[data-ol-platform='linux']:not([data-ol-aux]) .ol-winchrome {
+  border-radius: 0 !important;
+  corner-shape: round !important;
+  border: 0 !important;
+  box-shadow: none !important;
 }
 
 html[data-ol-platform='android'],
@@ -35,8 +51,6 @@ body {
   background: transparent;
   user-select: none;
   -webkit-user-select: none;
-  /* 全局基准字号 14px（此前未设 → 浏览器默认 16 但组件几乎全部
-     显式写 11–13px 小字，视觉偏小）。控件/正文的显式字号已同步上调到 13.5–14。 */
   font-size: 14px;
 }
 
@@ -52,11 +66,6 @@ button {
   background: transparent;
   color: inherit;
   padding: 0;
-  /* Windows Chromium / WebView2 默认 user-agent style 会给 <button> 加 OS-native
-     appearance（outset 边框 + 内阴影）、min-width / min-height（让 button 至少容下
-     系统外观）、:focus 时的实线 outline。这些在 Vocab 词条这种嵌套 button 上叠加
-     起来变成一圈灰色"大圈"。macOS WKWebView 处理较弱所以看不出来。一次性清掉。
-     键盘焦点指示统一走 .ol-focus-ring + :focus-visible 走 box-shadow（不受 outline:0 影响）。 */
   appearance: none;
   -webkit-appearance: none;
   outline: none;
@@ -76,7 +85,6 @@ button {
   }
 }
 
-/* SelectLite popover 关闭动画 —— 反向收缩 + 淡出 + 上移，跟入场对偶。 */
 @keyframes ol-select-pop-out {
   from {
     opacity: 1;
@@ -88,8 +96,6 @@ button {
   }
 }
 
-/* SelectLite 触发器选中值切换动画：值变化时 span 以 key 重挂载，重放这段
-   淡入微滑移 —— 录音方式/胶囊样式/粘贴快捷键等横向选框的「切换」反馈。 */
 @keyframes ol-select-value-in {
   from {
     opacity: 0.3;
@@ -101,9 +107,6 @@ button {
   }
 }
 
-/* 键盘焦点指示：鼠标点击 (:focus) 不显示，键盘 Tab (:focus-visible) 才显示。
-   用 box-shadow 而非 outline 是因为组件内联 style 可能用 outline:none
-   把默认 ring 干掉，box-shadow 不受影响仍能上色。配合 pr-agent #407 的 a11y 要求。 */
 .ol-focus-ring:focus-visible {
   box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.45);
 }
@@ -120,9 +123,6 @@ a {
   text-decoration: none;
 }
 
-/* 窗口入场 —— 纯 opacity / transform（无 blur）：WKWebView 对带 filter 的
-   常驻合成层（fill-mode: both 保留终帧）会反复重栅格化，整窗出现
-   「模糊→清晰」闪烁；去掉 blur 后即使动画被合成器重放也完全无感。 */
 @keyframes ol-window-enter {
   from {
     opacity: 0;
@@ -134,9 +134,6 @@ a {
   }
 }
 
-/* 弹窗动画统一入口 —— 纯 opacity / transform，合成器友好。
-   背景不再逐帧动画 backdrop-filter（会卡顿、闪烁）；模糊由宿主元素静态设定，
-   动画只负责淡入淡出。设置弹窗 / 各市场弹窗 / GitHub 登录弹窗共用这套。 */
 @keyframes ol-modal-backdrop-in {
   from {
     opacity: 0;
@@ -177,7 +174,6 @@ a {
   }
 }
 
-/* 设置弹窗切换 tab 时右侧内容的轻微淡入。 */
 @keyframes ol-tab-fade {
   from {
     opacity: 0;
@@ -189,8 +185,6 @@ a {
   }
 }
 
-/* 通用旋转 —— 「检查更新」按钮检查中的转圈动画等。
-   refresh uses RefreshCw; keep its motion clockwise. */
 @keyframes ol-spin {
   to {
     transform: rotate(360deg);
@@ -219,7 +213,6 @@ a {
   }
 }
 
-/* 风格市场全高抽屉从右缘滑入（MarketplaceModal 引用此名）。 */
 @keyframes ol-drawer-in-right {
   from {
     opacity: 0;
@@ -231,14 +224,7 @@ a {
   }
 }
 
-/* ── 假毛玻璃面（qa 追问框 / capsule 语音胶囊等透明浮窗）─────────────────────
-   webview 拿不到透明窗口背后的桌面像素 —— CSS backdrop-filter 模糊不了桌面，
-   是 Tauri 已知的上游限制（issue #2827 / #10064 / #6876）。所以这里**不做
-   真实高斯模糊**：宿主元素保留半透明白底，这层 ::before 叠一张细颗粒噪点纹理
-   （磨砂质感来源）；内描边高光与柔和阴影由宿主自带的 box-shadow 提供。
-   纯静态 CSS，零运行时 / 动画开销。Linux 主动禁用透明窗口后走纯不透明面。
-   宿主元素自带 border-radius 即可，::before 噪点层 inherit 圆角；宿主不要再设
-   backdrop-filter（死代码）。 */
+/* Simulated frosted-glass surface via translucent background and grain overlay. */
 .ol-frost {
   position: relative;
   isolation: isolate;
@@ -251,10 +237,7 @@ a {
   inset: 0;
   z-index: -1;
   border-radius: inherit;
-  /* 不透明灰度噪点，normal 混合 —— 这是"磨砂颗粒"的来源。opacity 直接等于颗粒
-     强度：0.1 几乎看不见，0.32 能明显看出磨砂质感又不脏。要更糙往 0.45 调。 */
   background-image: var(--ol-frost-grain);
-  /* tile 与 SVG 视口同尺寸（100），stitchTiles 的无缝拼接才成立 */
   background-size: 100px 100px;
   opacity: 0.32;
   pointer-events: none;
@@ -276,14 +259,11 @@ html[data-ol-platform='android'] .ol-frost::before {
   content: none;
 }
 
-/* Android WebView：modal 遮罩禁用 backdrop-filter，避免触摸迟滞与渲染异常。 */
 html[data-ol-platform='android'] .ol-modal-backdrop {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
 
-/* ── 易读布局（data-ol-stacked-layout）──────────────────────────────────────────
-   小屏或大字号时强制同行控件换行，避免横向溢出与 flex 压扁文字。 */
 .ol-flex-row {
   display: flex;
   min-width: 0;
@@ -315,8 +295,6 @@ html[data-ol-stacked-layout='true'] .ol-console-main {
   overflow-x: hidden;
 }
 
-/* ── 保守排版（data-ol-conservative-layout）──────────────────────────────────────
-   除首页、顶栏、底栏与胶囊窗外，内容区强制单列满宽。 */
 html[data-ol-conservative-layout='true'] .ol-conservative-scope {
   overflow-x: hidden;
 }
@@ -563,10 +541,6 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   }
 }
 
-/* Settings rail: the main sidebar's selection language. Categories sit idle in light
-   gray, hover darkens the label over a faint wash, and the open category is black on a
-   static, darker wash. The return button and help links share the hover, never the
-   selected state. */
 .ol-settings-rail-btn,
 .ol-settings-rail-link {
   color: var(--ol-choice-idle-ink);
@@ -588,8 +562,6 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   }
 }
 
-/* 翻译页顶部两栏：左栏略宽让语言 chips 每行 4 个，
-   与右栏卡片高度更接近；窄屏叠成单栏。 */
 .ol-translation-grid {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
@@ -611,8 +583,6 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   }
 }
 
-/* 语言/标签选择 chip：底色走 token 以兼容深色模式，
-   选中态走 [aria-pressed]，悬浮给描边+加深反馈。 */
 .ol-chip {
   min-width: 0;
   padding: 6px 10px;
@@ -650,9 +620,6 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   font-weight: var(--ol-font-weight-semibold);
 }
 
-/* ── 词典页────────────────────────────────────────────── */
-
-/* The inset item follows the curvature of the track. */
 .ol-seg {
   --ol-seg-radius: 32px;
   --ol-seg-inset: 3.5px;
@@ -697,9 +664,6 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   box-shadow: var(--ol-shadow-sm);
 }
 
-/* 圆形搜索：同一个胶囊容器原地变形 —— 收起 36px 圆钮，
-   展开 220px 搜索框；放大镜图标始终贴右缘不动，输入文字在左侧淡入。
-   展开/收起共用同一条 width 过渡，两个方向都有动画（从哪来回到哪去）。 */
 .ol-field.ol-search {
   width: var(--ol-field-icon-size);
   height: var(--ol-field-icon-size);
@@ -712,8 +676,8 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   border: 0;
   transform-origin: right center;
   transition:
-    width var(--duration-md) var(--ease-in-out),
-    transform var(--duration-sm) var(--ease-out-strong),
+    width var(--ol-m-toolbar-material, 240ms) var(--ease-out-strong),
+    transform var(--ol-m-toolbar-transform, 160ms) var(--ease-out-strong),
     background 0.16s var(--ol-motion-quick),
     border-color 0.16s var(--ol-motion-quick);
 }
@@ -728,8 +692,8 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
 .ol-search:not(.ol-search-open):active {
   transform: scale(0.93);
   transition:
-    width var(--duration-md) var(--ease-in-out),
-    transform var(--duration-sm) var(--ease-out-strong),
+    width var(--ol-m-toolbar-material, 240ms) var(--ease-out-strong),
+    transform var(--ol-m-toolbar-transform, 160ms) var(--ease-out-strong),
     background 0.16s var(--ol-motion-quick),
     border-color 0.16s var(--ol-motion-quick);
 }
@@ -742,23 +706,39 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   height: 100%;
   box-sizing: border-box;
   border: 0;
-  /* 收起态 padding 必须为 0：否则输入框虽然宽度塌成 0，左右 padding 仍占位，
-     会把 36px 的放大镜按钮顶出圆形容器、被 overflow 裁掉。 */
   padding: 0;
   opacity: 0;
+  transform: translate3d(var(--ol-m-toolbar-slide, 10px), 0, 0);
   transition:
-    opacity 0.16s var(--ol-motion-quick),
-    padding 0.28s var(--ol-motion-spring);
+    opacity var(--ol-m-toolbar-exit, 140ms) var(--ease-in),
+    transform var(--ol-m-toolbar-exit, 140ms) var(--ease-in),
+    padding var(--ol-m-toolbar-content-duration, 260ms) var(--ease-out-strong);
 }
 .ol-field.ol-search-open > .ol-search-field {
   opacity: 1;
+  transform: none;
   padding-inline: 12px 4px;
+  transition:
+    opacity var(--ol-m-toolbar-button-duration, 280ms) var(--ease-out-strong) var(--ol-m-toolbar-content-delay, 20ms),
+    transform var(--ol-m-toolbar-button-duration, 280ms) var(--ease-out-strong) var(--ol-m-toolbar-content-delay, 20ms),
+    padding var(--ol-m-toolbar-content-duration, 260ms) var(--ease-out-strong) var(--ol-m-toolbar-content-delay, 20ms);
 }
 .ol-field.ol-search-expand-right {
   transform-origin: left center;
 }
+.ol-field.ol-search-expand-right > .ol-search-field {
+  transform: translate3d(calc(var(--ol-m-toolbar-slide, 10px) * -1), 0, 0);
+}
 .ol-field.ol-search-expand-right.ol-search-open > .ol-search-field {
   padding-inline: 4px 12px;
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ol-field.ol-search,
+  .ol-field.ol-search > .ol-search-field {
+    transition: opacity var(--duration-reduced) var(--ease-out) !important;
+    transform: none !important;
+  }
 }
 .ol-search-icon {
   flex-shrink: 0;
@@ -944,7 +924,6 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   line-height: 1.5;
 }
 
-/* Segmented controls paint selection on the moving indicator. */
 .ol-segmented {
   position: relative;
   isolation: isolate;
@@ -1006,8 +985,6 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   transition: none;
 }
 .ol-segmented-option[aria-pressed='true'] {
-  /* Use the page's normal ink and a solid surface chip. The old translucent
-     selection tokens could resolve to a near-invisible label/wash in WebKit. */
   color: var(--ol-ink);
   -webkit-text-fill-color: var(--ol-ink);
   background: transparent;
@@ -1084,7 +1061,6 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   overflow-wrap: anywhere;
 }
 
-/* A missing required service is a corner badge. A configured one shows nothing. */
 .ol-service-status-dot {
   position: absolute;
   top: 6px;
@@ -1240,7 +1216,6 @@ html[data-ol-conservative-layout='true'] .ol-conservative-scope .ol-select-lite-
   }
 }
 @media (max-width: 720px) {
-  /* Avoid inflated grid intrinsic heights when WebKit resizes the six-tab row. */
   .ol-service-views {
     display: flex;
     gap: 2px;
@@ -1287,11 +1262,7 @@ html[data-ol-platform='android'] .ol-capsule-pill:not(.ol-default-capsule) {
   background: var(--ol-capsule-pill-bg) !important;
 }
 
-/* ── 滚动边缘渐隐（.ol-scroll-fade）──────────────────────────────────────────
-   参照 shadcn scroll-fade 工具的行为，纯 CSS scroll-driven animations 实现：
-   静止在顶部时顶缘清晰、底缘 28px 渐隐提示「下面还有内容」；滚动中双边渐隐；
-   滚到底部时底缘恢复清晰。两个注册的 <length> 自定义属性充当 mask 渐变里的
-   动画插值目标（初始值 = 静止在顶部的状态）。 */
+/* Scroll-driven edge fade masks using registered --ol-sf-t/--ol-sf-b lengths. */
 @property --ol-sf-t {
   syntax: '<length>';
   inherits: false;
@@ -1304,9 +1275,6 @@ html[data-ol-platform='android'] .ol-capsule-pill:not(.ol-default-capsule) {
   initial-value: 28px;
 }
 
-/* 三层 mask 取交集：顶缘渐隐层 ∩ 底缘渐隐层 ∩ 全黑兜底层。
-   -webkit-mask-composite: source-in 等价于标准 mask-composite: intersect；
-   两者都写、标准属性在后 —— 新引擎用标准值，老 WebKit 走前缀值。 */
 .ol-scroll-fade {
   -webkit-mask-image:
     linear-gradient(to bottom, transparent, black var(--ol-sf-t)),
@@ -1319,13 +1287,6 @@ html[data-ol-platform='android'] .ol-capsule-pill:not(.ol-default-capsule) {
 }
 
 @supports (animation-timeline: scroll(self y)) {
-  /* 滚动驱动：开头 96px 行程里顶缘渐隐 0 → 28px，末尾 96px 行程里底缘
-     渐隐 28px → 0，fill both 在行程外保持端点值。
-     注意：animation-timeline / animation-range 必须写在 animation 简写之后，
-     简写会把它们重置回初始值。
-     已知限制：内容不溢出时 scroll(self y) 时间线不激活，自定义属性回落到
-     初始值 —— 底缘仍有 28px 渐隐轻微作用在不可滚动容器的末端（通常落在
-     内边距上几乎不可见），与下方静态降级的限制一致，接受。 */
   .ol-scroll-fade {
     animation:
       ol-sf-top linear both,
@@ -1360,7 +1321,6 @@ html[data-ol-platform='android'] .ol-capsule-pill:not(.ol-default-capsule) {
   flex-wrap: wrap;
 }
 
-/* 渠道表单：中间区域容纳动态字段，标题与操作始终可见。 */
 .ol-channel-dialog.ol-channel-dialog-embedded {
   position: absolute;
   inset: 0;
@@ -1370,7 +1330,6 @@ html[data-ol-platform='android'] .ol-capsule-pill:not(.ol-default-capsule) {
   background: var(--ol-sidebar-bg);
 }
 .ol-channel-dialog-embedded .ol-channel-dialog-header {
-  /* The embedded editor starts at the window edge, beneath the native drag strip. */
   padding: calc(18px + var(--ol-window-titlebar-height, 0px) / var(--ol-interface-scale, 1)) 24px
     18px;
 }
@@ -1708,10 +1667,6 @@ html[data-ol-platform='android'] .ol-capsule-pill:not(.ol-default-capsule) {
   }
 }
 
-/* 降级（macOS 现行 WKWebView 尚无 scroll-driven animations）：静态双边渐隐，
-   不随滚动位置变化；单层 mask 无需分层合成，把 composite 重置回默认，
-   规避老 WebKit 单层 + source-in 的兼容怪癖。限制同上：不可滚动的容器
-   两缘也会有 28px 轻微渐隐。 */
 @supports not (animation-timeline: scroll(self y)) {
   .ol-scroll-fade {
     -webkit-mask-image: linear-gradient(
@@ -1829,7 +1784,6 @@ html:lang(de) {
   font-size: 13px;
 }
 .ol-cloud-sync-backup small {
-  /* Keep the actions stationary when the first sync timestamp arrives. */
   display: block;
   min-height: 1lh;
   color: var(--ol-ink-2);
@@ -1867,7 +1821,6 @@ html:lang(de) {
   animation: ol-spin 900ms linear infinite;
 }
 
-/* Retain final states and completion events while removing decorative motion. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1889,7 +1842,6 @@ html:lang(de) {
   }
 }
 
-/* Model retrieval and validation never insert new rows into a live form. */
 .ol-channel-model-tools {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1899,9 +1851,6 @@ html:lang(de) {
   width: 100%;
   min-height: 36px;
 }
-/* The model picker belongs to the same field column as endpoint / API key /
-   temperature; stacking the fetch control above it lets the picker use the full
-   field width instead of an arbitrary fraction. */
 .ol-channel-model-tools > :first-child,
 .ol-channel-model-tools > :last-child {
   grid-column: 1 / -1;
@@ -1991,7 +1940,6 @@ html:lang(de) {
   min-height: 0;
 }
 
-/* Surface luminance carries hierarchy; focus outlines remain explicit. */
 body {
   font-weight: var(--ol-font-weight-regular);
 }
@@ -2007,9 +1955,7 @@ body {
 .ol-advanced-settings-entry {
   border-radius: var(--ol-corner-radius);
 }
-/* Continuous corners degrade to the same radius scale on older WebKit. */
 
-/* Entry and exit paint the background; only the settled opaque workspace suspends it. */
 .ol-shell-depth[data-ol-settings-occluded='true'] {
   content-visibility: hidden;
 }
@@ -2050,9 +1996,6 @@ select {
   border-color: transparent !important;
   background-color: var(--ol-control-muted);
 }
-/* WebKit gives type=search an intrinsic width and a results decoration. Inside a
-   clipped card that width paints past the field, so the right edge looks cut off
-   and the column jumps a frame after navigation. */
 input[type='search'] {
   -webkit-appearance: none;
   appearance: none;

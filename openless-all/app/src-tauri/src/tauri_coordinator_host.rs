@@ -26,7 +26,6 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::types::{CapsuleDisplayMode, CapsulePayload, CapsuleState, CapsuleStyle};
 
-/// The Tauri event-loop thread, recorded by [`TauriCoordinatorHost::bind`].
 #[cfg(target_os = "windows")]
 static MAIN_THREAD: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
 
@@ -47,9 +46,7 @@ struct CapsuleTranscriptRailPosition {
     gap: f64,
 }
 
-/// Keep the standalone rail attached to the actual capsule body content. The
-/// capsule HWND contains transparent headroom for each style, so subtracting
-/// rail height from the HWND top puts Classic and Typeless rails too high.
+/// Computes the transcript rail origin above the capsule body content.
 fn capsule_transcript_rail_position(
     style: CapsuleStyle,
     translation_active: bool,
@@ -106,9 +103,6 @@ fn capsule_transcript_rail_position(
     }
 }
 
-/// Places and shows (or hides) a transcript rail for the capsule whose outer origin is
-/// `capsule_origin`. Used for the primary rail and for every monitor's rail mirror, so the
-/// rail always sits on the same capsule it belongs to.
 #[cfg(target_os = "windows")]
 fn position_rail_for_capsule<R: tauri::Runtime>(
     app: &AppHandle<R>,
@@ -131,9 +125,6 @@ fn position_rail_for_capsule<R: tauri::Runtime>(
         capsule_origin.x,
         capsule_origin.y + (position.top_offset * scale).round() as i32,
     ))?;
-    // Positioning happens on every streaming frame, but presentation must happen only on a
-    // hidden-to-visible transition. Re-showing the dedicated rail for each transcript character
-    // restarts its WebView entrance animation even when the main capsule stays visible.
     if should_present_capsule_window(rail_visible_before) {
         show_capsule_window_for_recording(app, rail, false);
     }
@@ -232,10 +223,7 @@ fn centered_region_band(
     })
 }
 
-/// Computes the exact rounded sub-regions of the Windows capsule HWND so
-/// non-interactive gaps stay transparent/click-through while badges (translation,
-/// references, output style, QA), processing satellites, and error pills remain
-/// unclipped. Keep bounds in sync with `capsuleLayout.ts` and `CapsuleStyles.css`.
+/// Computes rounded hit-test sub-regions for the Windows capsule HWND (sync with `capsuleLayout.ts`).
 #[cfg(any(target_os = "windows", test))]
 fn capsule_control_regions(
     style: CapsuleStyle,
@@ -248,8 +236,6 @@ fn capsule_control_regions(
         return Vec::new();
     }
     if style == CapsuleStyle::Typeless {
-        // Typeless content is scaled by zoom: 64px CSS × 0.447. The native window may be
-        // 57px or 65px high when the dedicated translation row is present.
         let logical_host_width = 206.0;
         let logical_host_height = if spec.translation_active { 65.0 } else { 57.0 };
         let logical_body_width = 232.0 * 0.447;
@@ -270,10 +256,6 @@ fn capsule_control_regions(
         .collect();
     }
 
-    // Classic transcript is hosted by the separate click-through rail HWND on
-    // Windows. The capsule HWND owns the 460×172 host and unions its bottom pill,
-    // optional processing satellite, and top status lane without clipping badges
-    // or bridging across the transparent rail gap.
     let scale = (window_width as f64 / 460.0).min(window_height as f64 / 172.0);
     let mut bands = Vec::with_capacity(3);
     let pill_width = if spec.error_wide { 444.0 } else { 116.0 };
@@ -726,11 +708,7 @@ fn show_capsule_window_no_activate<R: tauri::Runtime>(
     false
 }
 
-/// Hide a capsule mirror through both Tauri and Win32 on Windows.
-///
-/// Mirrors are shown with a native `SetWindowPos(..., SWP_SHOWWINDOW)` path.
-/// Use the matching native hide path so a successful Tauri hide cannot leave
-/// the topmost mirror HWND visible after the target set becomes empty.
+/// Hides a Windows capsule mirror via Tauri and Win32 `ShowWindow`/`SetWindowPos`.
 #[cfg(target_os = "windows")]
 fn hide_capsule_mirror<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
@@ -839,18 +817,10 @@ fn capsule_window_action(
 enum CapsuleCursorUpdate {
     Keep,
     SetPassthrough(bool),
-    /// Close is still on screen (or just hidden). Do not enable passthrough yet.
     SuspendHitsUntilInteractive,
 }
 
-/// Cursor policy for one capsule frame.
-///
-/// Terminal frames stay visible for the exit animation. Enabling passthrough
-/// calls `set_ignore_cursor_events`, and on Windows tao reapplies `WS_CAPTION`
-/// plus `WS_EX_WINDOWEDGE` with `SWP_FRAMECHANGED`. That paints the classic
-/// non-client frame for one frame, and clearing the window region makes the
-/// full rectangle visible. Keep the undecorated styles and region; suspend
-/// hit testing instead until the next interactive frame.
+/// Computes the capsule cursor-passthrough and hit-test policy for one frame.
 fn capsule_cursor_update(
     style: CapsuleStyle,
     state: CapsuleState,
@@ -902,8 +872,6 @@ struct CapsuleLayoutState {
     work_width: u32,
     work_height: u32,
     scale_bits: u64,
-    /// Hash of every connected monitor (Windows). Plugging a display in or out changes it
-    /// even when the primary monitor is untouched, so cached placements are not reused.
     topology: u64,
 }
 
@@ -937,7 +905,6 @@ struct CapsuleWindowState {
     qa_voice_active: AtomicBool,
     translation_menu: Mutex<Option<CapsuleMenuFrame>>,
     cursor_passthrough: AtomicBool,
-    /// Close suspended hit testing without changing native window styles.
     close_hits_suspended: AtomicBool,
     hit_test_mode: AtomicU8,
     transcript_visible: AtomicBool,
@@ -953,7 +920,6 @@ struct CapsuleWindowState {
     snapshot: Mutex<CapsuleSnapshotState>,
     layout_watch_active: AtomicBool,
     layout_watch_epoch: AtomicU64,
-    /// Native display topology and presentation cache; preference changes invalidate it.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     mirror_fingerprint: Mutex<Option<u64>>,
 }
@@ -1192,8 +1158,6 @@ impl TauriCapsuleWindow {
                     }
                 }
             }
-            // Keep Done/Cancelled/Error on the recording target for their visible terminal frame;
-            // Idle clears it after the terminal animation has been hidden.
             CapsuleState::Idle => self.state.clear_foreground_target(),
             CapsuleState::Done | CapsuleState::Cancelled | CapsuleState::Error => {}
             CapsuleState::Transcribing | CapsuleState::Polishing => {}
@@ -1360,7 +1324,6 @@ impl TauriCapsuleWindow {
         Ok(true)
     }
 
-    /// Reserve room for the shared popup above the pill without moving its bottom anchor.
     pub(crate) fn set_translation_menu_open(&self, label: String, session_id: openless_core::SessionId, open: bool) -> Result<(), String> {
         if !open {
             if self.restore_translation_menu(Some((&label, session_id)))? && self.state.capsule_visible.load(Ordering::SeqCst) {
@@ -1392,8 +1355,6 @@ impl TauriCapsuleWindow {
         let translation_menu = style_menu_id.is_none();
         *self.state.translation_menu.lock() = Some(CapsuleMenuFrame {label, session_id, position, size, style_menu_id});
         #[cfg(not(mobile))]
-        // The legacy Esc bypass belongs to translation only. Style uses its
-        // committed owner router, including recording/global-key precedence.
         crate::hotkey::set_capsule_menu_open(translation_menu);
         self.stop_layout_watch();
         self.hide_transcript_overlay();
@@ -1437,8 +1398,6 @@ impl TauriCapsuleWindow {
         let owner_for_watch = owner.clone();
         let host = self.app.state::<Arc<crate::coordinator::Coordinator>>().tauri_host();
         tauri::async_runtime::spawn(async move {
-            // No AppHandle/window crosses this timer's thread; validation and
-            // geometry restoration are queued to the native main thread.
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(75)).await;
                 if !menu::owner_current(&owner_for_watch) { break; }
@@ -1460,7 +1419,6 @@ impl TauriCapsuleWindow {
     }
 
     pub(crate) fn set_size(&self, width: f64, height: f64) -> tauri::Result<()> {
-        // Cards temporarily borrow this window; their geometry belongs to the card until released.
         let _ = self.restore_translation_menu(None);
         #[cfg(not(mobile))]
         crate::capsule_style_menu::invalidate();
@@ -1496,9 +1454,7 @@ impl TauriCapsuleWindow {
         Ok(())
     }
 
-    /// Rebuild the real client hit region after a card resize. The card owns the
-    /// shared HWND, so its whole current client area must be interactive; using
-    /// the previous capsule region would make Copy/Dismiss intermittently miss.
+    /// Rebuilds the Windows client hit region after a card resize.
     pub(crate) fn refresh_card_hit_test(&self) -> tauri::Result<()> {
         if self.state.hit_test_mode.load(Ordering::SeqCst) != HIT_TEST_MODE_CARD {
             return Ok(());
@@ -1552,8 +1508,6 @@ impl TauriCapsuleWindow {
             .hit_test_mode
             .store(HIT_TEST_MODE_CAPSULE, Ordering::SeqCst);
         self.set_cursor_passthrough(true)?;
-        // Restoring a card must also restore the capsule geometry/rail state that
-        // was current before the card took ownership of the window.
         self.invalidate_layout();
         if let Some(window) = self.window() {
             self.maybe_position_capsule_bottom_center(
@@ -1573,7 +1527,6 @@ impl TauriCapsuleWindow {
         }
     }
 
-    /// Apply the user's display-target choice on the native main thread.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(crate) fn sync_capsule_mirrors(&self) {
         let _ = self.run_on_main_thread_observed(crate::issue1266_debug::Kind::MirrorDispatch,
@@ -1600,7 +1553,6 @@ impl TauriCapsuleWindow {
         };
         let monitors = crate::capsule_mirrors::all_monitor_rects(&primary);
         let card_mode = self.state.hit_test_mode.load(Ordering::SeqCst) == HIT_TEST_MODE_CARD;
-        // Card modes borrow the primary HWND; mirrors must not show a stale capsule over them.
         let visible = self.state.capsule_visible.load(Ordering::SeqCst)
             && !card_mode
             && !self.state.fallback_card_visible.load(Ordering::SeqCst);
@@ -1636,8 +1588,6 @@ impl TauriCapsuleWindow {
             Vec::new()
         };
 
-        // Reuse a bounded set of webviews. Recreating WKWebViews on every
-        // recording/mode switch accumulates native resources on macOS.
         let hidden_payload = self
             .state
             .snapshot
@@ -1661,8 +1611,6 @@ impl TauriCapsuleWindow {
                         log::warn!("[capsule] mirror hide failed: {error}");
                         complete = false;
                     }
-                    // Stop hidden shader/exit animations; future live frames are
-                    // routed only to visible mirror windows.
                     if let Some(payload) = &hidden_payload {
                         let _ = app.emit_to(window.label(), "capsule:state", payload);
                     }
@@ -1677,7 +1625,6 @@ impl TauriCapsuleWindow {
         );
         let bottom_gap = crate::capsule_bottom_gap(style);
 
-        // Only a fully applied sync may be cached; failed operations are retried.
         for (index, monitor) in targets.iter().enumerate() {
             let capsule_label = mirror_label(CAPSULE_MIRROR_PREFIX, index);
             let mirror = match ensure_capsule_mirror(&app, &capsule_label) {
@@ -1692,8 +1639,6 @@ impl TauriCapsuleWindow {
                 capsule_placement(bounds.width, bounds.height, bottom_gap, *monitor);
             #[cfg(target_os = "macos")]
             let _ = (phys_w, phys_h);
-            // Geometry failures must not be fingerprint-cached: a skipped retry would leave
-            // the mirror stuck at the wrong size/position after a monitor reconnect.
             #[cfg(target_os = "windows")]
             let size_result = mirror.set_size(tauri::PhysicalSize::new(phys_w, phys_h));
             #[cfg(target_os = "macos")]
@@ -1880,7 +1825,6 @@ impl TauriCapsuleWindow {
                 let y = ((i64::from(a.top) + i64::from(a.bottom)) / 2) as i32;
                 crate::capsule_mirrors::monitor_at_point(&monitors, x, y)
             });
-            // A detached monitor cannot keep a stale near-input anchor alive.
             if anchor_monitor.is_none() {
                 anchor = None;
             }
@@ -1995,8 +1939,6 @@ impl TauriCapsuleWindow {
         Ok(())
     }
 
-    /// Restore the capsule window from the cached style and latest payload.
-    /// Card dismissal must not guess Siri geometry or discard the rail state.
     pub(crate) fn restore_capsule_geometry(&self) -> tauri::Result<()> {
         self.invalidate_layout();
         if let Some(window) = self.window() {
@@ -2019,8 +1961,6 @@ impl TauriCapsuleWindow {
             .transcript_visible
             .store(visible, Ordering::SeqCst);
         if self.state.hit_test_mode.load(Ordering::SeqCst) == HIT_TEST_MODE_CARD {
-            // Card geometry owns this shared window until dismissal. The card webview may
-            // report transcriptVisible=false, but that must not restore capsule bounds.
             self.hide_transcript_overlay();
             return Ok(());
         }
@@ -2055,7 +1995,6 @@ impl TauriCapsuleWindow {
     ) -> Option<CapsuleLayoutState> {
         #[cfg(target_os = "windows")]
         {
-            // Use the same selected display as placement, including mixed-DPI layouts.
             if let Some(mon) = self.target_monitor_for_layout(window) {
                 let monitors = crate::capsule_mirrors::all_monitor_rects(window);
                 return Some(CapsuleLayoutState {
@@ -2212,7 +2151,6 @@ impl TauriCapsuleWindow {
         self.state.layout_watch_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Audio callbacks stop during remote processing, but Dock and monitor changes must still apply.
     fn start_layout_watch(&self) {
         if self.state.layout_watch_active.swap(true, Ordering::SeqCst) {
             return;
@@ -2223,8 +2161,6 @@ impl TauriCapsuleWindow {
             .fetch_add(1, Ordering::SeqCst)
             .wrapping_add(1);
         let state = Arc::clone(&self.state);
-        // The Windows timer must not own a Tauri handle: both cloning it on a Tokio
-        // worker and dropping it when the timer exits can race the event loop's Rc.
         #[cfg(target_os = "windows")]
         let host = self.host.clone();
         #[cfg(not(target_os = "windows"))]
@@ -2253,7 +2189,6 @@ impl TauriCapsuleWindow {
     }
 
     fn refresh_watched_layout(&self, epoch: u64) {
-        // A stopped/restarted watch can still have an old tick queued on the main thread.
         if self.state.layout_watch_epoch.load(Ordering::SeqCst) != epoch {
             return;
         }
@@ -2300,9 +2235,6 @@ impl TauriCapsuleWindow {
                     if self.state.close_hits_suspended.swap(true, Ordering::SeqCst) {
                         return;
                     }
-                    // Windows: do not clear the region or call
-                    // set_ignore_cursor_events while the exit frame can be seen.
-                    // Other platforms have no classic non-client frame.
                     #[cfg(target_os = "windows")]
                     self.suspend_close_hit_testing();
                     #[cfg(not(target_os = "windows"))]
@@ -2314,10 +2246,7 @@ impl TauriCapsuleWindow {
         }
     }
 
-    /// Pass clicks through during close without changing window styles.
-    ///
-    /// `SetWindowRgn(NULL)` and tao's decoration refresh both paint the classic
-    /// frame. An empty hit rect keeps the existing undecorated region.
+    /// Suspends hit testing during close without altering window styles.
     #[cfg(target_os = "windows")]
     fn suspend_close_hit_testing(&self) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -2402,14 +2331,10 @@ impl TauriCapsuleWindow {
             }
 
             if action == CapsuleWindowAction::ShowCapsule && !window_visible_before {
-                // The OS can move a hidden window (e.g. when a monitor is unplugged), so a
-                // placement cached while it was visible must not be reused on the next show.
                 self.invalidate_layout();
             }
             let clip_spec = self.clip_spec_for_payload(Some(payload));
             self.maybe_position_capsule_bottom_center(&window, clip_spec, style);
-            // Hide before any cursor or style change. The exit frames below
-            // must not enable passthrough while this HWND is still visible.
             if action == CapsuleWindowAction::HideCapsule {
                 self.stop_layout_watch();
                 if !show_capsule
@@ -2440,10 +2365,6 @@ impl TauriCapsuleWindow {
                     if should_present_capsule_window(window_visible_before) {
                         show_capsule_window_for_recording(&self.app, &window, reassert_spaces);
                     } else {
-                        // On Windows, leave an already visible WebView untouched. Reasserting
-                        // HWND_TOPMOST for every streaming update can make the compositor replay
-                        // its entrance animation, which users perceive as the capsule reopening
-                        // for each character.
                         #[cfg(not(target_os = "windows"))]
                         {
                             show_capsule_window_for_recording(&self.app, &window, reassert_spaces);
@@ -2500,8 +2421,6 @@ impl TauriCoordinatorHost {
                     && payload.session_id.as_deref() == Some(session.to_string().as_str()))
     }
 
-    /// Accept into the native main-thread queue before the hook claims a down.
-    /// Windows borrows its AppHandle off-main instead of cloning native Rc state.
     #[cfg(not(mobile))]
     pub(crate) fn queue_style_menu_event(&self, event: crate::capsule_style_menu::Event) -> bool {
         #[cfg(target_os = "windows")]
@@ -2582,7 +2501,6 @@ impl TauriCoordinatorHost {
 
     pub(crate) fn bind(&self, app: AppHandle) {
         app.manage(crate::core_adapters::VocabPlacementState::default());
-        // `bind` runs in Tauri's `setup`, on the event-loop thread.
         #[cfg(target_os = "windows")]
         let _ = MAIN_THREAD.set(std::thread::current().id());
         #[cfg(not(mobile))]
@@ -2599,12 +2517,7 @@ impl TauriCoordinatorHost {
         *self.app.lock() = Some(app);
     }
 
-    /// Runs `task` on the event-loop thread.
-    ///
-    /// Tauri handles (`AppHandle`, windows, `TauriCapsuleWindow`) share the event loop through a
-    /// non-atomic `Rc`, so cloning or dropping one off the main thread races the main thread's
-    /// refcount and eventually frees the event loop while it runs (heap corruption 0xc0000374).
-    /// This posts through the bound handle by reference instead of cloning it on the caller.
+    /// Queues `task` onto the Windows event-loop thread without cloning `Rc` Tauri handles off-thread.
     #[cfg(target_os = "windows")]
     pub(crate) fn on_main_thread<F>(&self, task: F)
     where
@@ -2631,8 +2544,6 @@ impl TauriCoordinatorHost {
             dispatch.dispatched(true);
             return;
         }
-        // Borrow, never clone, the bound handle. On a worker this only queues;
-        // the slot lock cannot re-enter on the same thread.
         let queued = if let Some(app) = self.app.lock().as_ref() {
             app.run_on_main_thread(task).is_ok()
         } else {
@@ -2740,8 +2651,6 @@ impl TauriCoordinatorHost {
         if snapshot.pending_payload_revision.is_some()
             || snapshot.payload_revision != snapshot.revision
         {
-            // A rail ready replay must never observe a payload from one
-            // revision together with transcript/session data from another.
             return None;
         }
         let mut payload = snapshot.payload?;
@@ -2755,9 +2664,6 @@ impl TauriCoordinatorHost {
         })
     }
 
-    /// Commit the replay frame before the webview/main-thread work is queued.
-    /// The rail snapshot is an IPC replay source, so it must not wait for a
-    /// window callback to become internally consistent.
     pub(crate) fn capsule_feedback_revision(&self) -> Option<u64> {
         let snapshot = self.capsule.snapshot.lock();
         snapshot.pending_payload_revision.is_none().then_some(snapshot.revision)
@@ -2782,7 +2688,6 @@ impl TauriCoordinatorHost {
         self.capsule.snapshot.lock().expire_terminal_capsule()
     }
 
-    /// Update replay state without waiting for the native window callback.
     pub(crate) fn record_backend_event(&self, event: &BackendEvent) {
         #[cfg(not(mobile))]
         crate::capsule_style_menu::refresh();
@@ -2804,7 +2709,6 @@ impl TauriCoordinatorHost {
                 openless_core::BackendEventKind::TranscriptDelta(_)
             )
         {
-            // Streaming text may arrive after capture stops, with no further level frames.
             let (session_id, text) = {
                 let snapshot = self.capsule.snapshot.lock();
                 (snapshot.session_id.clone(), snapshot.text.clone())
@@ -3205,8 +3109,6 @@ mod tests {
                 ..initial
             }
         );
-        // Plugging a monitor in/out must invalidate the cached placement even when the
-        // primary monitor itself is unchanged.
         assert_ne!(
             initial,
             CapsuleLayoutState {
@@ -3299,8 +3201,6 @@ mod tests {
 
     #[test]
     fn closing_openless_capsule_does_not_enable_passthrough_while_visible() {
-        // Classic is the OpenLess default. It is interactive while recording, so
-        // close used to flip passthrough on and tao repainted the caption frame.
         for state in [
             CapsuleState::Done,
             CapsuleState::Cancelled,
@@ -3317,7 +3217,6 @@ mod tests {
                 CapsuleCursorUpdate::SuspendHitsUntilInteractive
             );
         }
-        // The next interactive frame restores hit testing without a passthrough edge.
         assert_eq!(
             capsule_cursor_update(
                 CapsuleStyle::Classic,
@@ -3328,12 +3227,10 @@ mod tests {
             ),
             CapsuleCursorUpdate::SetPassthrough(false)
         );
-        // Siri is already click-through, so close does not touch window styles.
         assert_eq!(
             capsule_cursor_update(CapsuleStyle::Siri, CapsuleState::Done, false, true, false),
             CapsuleCursorUpdate::Keep
         );
-        // Non-close transitions still update passthrough.
         assert_eq!(
             capsule_cursor_update(
                 CapsuleStyle::Classic,

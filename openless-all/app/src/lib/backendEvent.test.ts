@@ -95,8 +95,6 @@ state = applyTranscriptEvent(state, {
 });
 assertState(state, '帮我写', 10);
 
-// A UI recording edge must not reset the global watermark. Until the matching
-// backend start arrives, delayed events from the old session are ignored.
 state = clearTranscriptText(state);
 state = beginTranscriptGeneration(state);
 const generation = state.generation;
@@ -128,9 +126,6 @@ state = applyTranscriptEvent(state, {
 });
 assertState(state, '新会话', 14);
 
-// Tauri's real order is backend:event(starting) -> capsule:state(recording) ->
-// backend:event(transcript_delta). The recording edge must reuse the session
-// already established by the first event instead of reopening the gate.
 let orderedState: TranscriptViewState = createTranscriptViewState();
 orderedState = applyTranscriptEvent(orderedState, {
   sequence: 20,
@@ -161,9 +156,6 @@ orderedState = applyTranscriptEvent(orderedState, {
 });
 assertState(orderedState, '首个字', 21);
 
-// A delayed capsule:state(recording) can arrive after the backend has already
-// announced starting and delivered the first delta. The same session must be
-// reused without clearing the confirmed prefix.
 let lateRecordingState: TranscriptViewState = createTranscriptViewState();
 lateRecordingState = applyTranscriptEvent(lateRecordingState, {
   sequence: 30,
@@ -187,9 +179,6 @@ if (
   throw new Error('late recording edge must preserve the already-started session transcript');
 }
 
-// The rail ready handshake can resolve after a newer live event. Its older
-// snapshot must not roll that event back, while a current snapshot replays the
-// complete transcript and leaves the session open for a later recording edge.
 let replayState = applyTranscriptEvent(createTranscriptViewState(), {
   sequence: 40,
   sessionId: 'replay-session',
@@ -236,11 +225,6 @@ if (
 ) {
   throw new Error('rail must retry a current torn snapshot and accept a coherent one');
 }
-// Deterministic snapshot transaction ordering:
-// 1. payload commit before the backend event is already coherent;
-// 2. backend event before a queued payload is rejected only temporarily;
-// 3. the matching payload commit at the same revision is accepted and must
-//    not permanently lose a legal first frame.
 const payloadBeforeBackend = applyTranscriptSnapshot(replayState, {
   transcript: 'payload先提交',
   sessionId: 'replay-session',
@@ -266,9 +250,6 @@ const queuedPayloadCommit = applyTranscriptSnapshot(backendBeforeQueuedPayload, 
 });
 assertState(queuedPayloadCommit, 'backend先到', 61);
 
-// A Recording -> Recording state update is the first-PCM path. It must advance
-// the watermark without treating the previous Recording payload as the new
-// frame; the first delta after the update is still accepted for the same session.
 let repeatedRecording = applyTranscriptEvent(createTranscriptViewState(), {
   sequence: 70,
   sessionId: 'pcm-session',
@@ -298,9 +279,6 @@ repeatedRecording = applyTranscriptEvent(repeatedRecording, {
 });
 assertState(repeatedRecording, '首个 PCM 字', 73);
 
-// SessionId, rather than a Recording -> Recording state edge, is the
-// generation boundary. A new session arriving on the same state must clear
-// the old text, and a delayed old-session delta must remain rejected.
 let sameStateNewSession = applyTranscriptEvent(createTranscriptViewState(), {
   sequence: 80,
   sessionId: 'first-session',
@@ -359,9 +337,6 @@ if (
   throw new Error('current rail snapshot must keep its session eligible for the recording edge');
 }
 
-// Selection-voice can mount the rail midway through its session as well. Its
-// state replay must advance the same session/revision watermark so subsequent
-// deltas are accepted, while a delayed dictation delta is still rejected.
 let selectionReplay = applyTranscriptEvent(createTranscriptViewState(), {
   sequence: 50,
   sessionId: 'selection-session',
@@ -396,7 +371,6 @@ selectionReplay = applyTranscriptEvent(selectionReplay, {
 });
 assertState(selectionReplay, '选区语音后续', 52);
 
-// Cloud ASR snapshots must retain all preceding words and apply corrections.
 let cloudState: TranscriptViewState = createTranscriptViewState();
 for (const [index, text] of ['你', '你好', '您好', '您好。', '您好。世界'].entries()) {
   cloudState = applyTranscriptEvent(cloudState, {

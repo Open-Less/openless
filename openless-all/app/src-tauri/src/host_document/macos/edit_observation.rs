@@ -1,32 +1,20 @@
-//! macOS Accessibility manual edit watcher (restored from pre-P6 48aed29d~1).
+//! macOS Accessibility manual edit watcher.
 use super::*;
 
-/// How long a caret notification must trail the last text change to count as
-/// "the user actually moved the caret away".
-///
-/// The two notifications arrive as a **pair**: one keystroke yields
-/// `AXValueChanged` then `AXSelectedTextChanged` a few milliseconds apart.
-/// Without this threshold the second one is misread as "caret moved away",
-/// so every keystroke triggers a verdict that rejects all intermediate
-/// states — on real hardware this meant nothing was ever learned.
+/// Quiet period after a text change before a caret notification counts as caret movement.
 const CARET_MOVE_QUIET: Duration = Duration::from_millis(300);
 
-/// **Fallback** criterion for "this edit is finished": how long without
-/// activity before forcing a verdict. The primary criterion is semantic —
-/// the caret leaving this spot (see `value_changed_shim`).
+/// Inactivity timeout before forcing an edit verdict.
 const EDIT_SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long to wait for our own inserted text to land before anchoring the
-/// baseline to the current document state.
+/// Timeout waiting for inserted text to appear before anchoring the baseline.
 const BASELINE_ANCHOR_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// Largest document the observer will watch (UTF-16 code units).
 const EDIT_WATCH_MAX_UTF16: usize = 20_000;
 
-/// Retained as a no-op hook for the macOS event tap caller.
 pub(crate) fn record_key(_code: i64, _flags: u64, _hardware: bool) {}
 
-/// All state held by the watch thread. The callback receives it via `refcon`.
 struct WatchContext {
     element: SendableElement,
     stop: Arc<AtomicBool>,
@@ -42,7 +30,6 @@ struct WatchContext {
     notifications: std::cell::Cell<u64>,
 }
 
-/// `AXValueChanged` / `AXSelectedTextChanged` callback shim.
 unsafe extern "C" fn value_changed_shim(
     _observer: AxObserverRef,
     _element: AxUiElementRef,
@@ -61,7 +48,6 @@ unsafe extern "C" fn value_changed_shim(
         log::debug!("[cursor-context] notified but AXValue is unreadable");
         return;
     };
-    // Phase 1: wait for our own inserted text to land, then anchor the baseline.
     if !ctx.anchored.get() {
         let inserted = current.contains(&ctx.typed_text);
         if inserted || ctx.armed_at.elapsed() >= BASELINE_ANCHOR_TIMEOUT {
@@ -81,7 +67,6 @@ unsafe extern "C" fn value_changed_shim(
         return;
     }
 
-    // Phase 2: separate "typing" from "caret moved away" — record only, analyze at the boundary.
     if *ctx.last_text.borrow() != current {
         *ctx.last_text.borrow_mut() = current;
         ctx.last_value_change.set(Some(Instant::now()));
@@ -128,7 +113,6 @@ unsafe fn settle_pending_edit(ctx: &WatchContext, force: bool) {
         );
         return;
     };
-    // Keep the old baseline on rejection so delete-then-type merges into one replacement.
     if !(ctx.on_edit)(edit) {
         return;
     }

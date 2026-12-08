@@ -20,8 +20,6 @@ use crate::{PreferencesStore, StylePack, StylePackStore};
 
 pub const MARKETPLACE_GITHUB_TOKEN_ACCOUNT: &str = "github.oauth_token";
 pub const MARKETPLACE_BASE_URL: &str = "https://apic.openless.top";
-/// Cloud sync shares the marketplace host but runs on its own listener port;
-/// the sync service owner deploys TLS on this port.
 pub const CLOUD_SYNC_BASE_URL: &str = "https://apic.openless.top:9443";
 
 #[derive(Debug, Clone)]
@@ -36,9 +34,6 @@ pub struct MarketplaceConfig {
 }
 
 impl MarketplaceConfig {
-    /// The cloud sync endpoint defaults to the given base URL so contract tests
-    /// can point both services at one local mock; production pairs the
-    /// marketplace host with the dedicated [`CLOUD_SYNC_BASE_URL`].
     pub fn new(base_url: impl AsRef<str>) -> Result<Self, BackendError> {
         Self::with_cloud_sync_base_url(base_url, None)
     }
@@ -84,7 +79,6 @@ impl MarketplaceConfig {
             .expect("built-in Marketplace URLs are valid")
     }
 
-    /// Opt in after the host provides the controlled credential and UI bridges.
     pub fn with_encrypted_sync(
         mut self,
         config: crate::cloud_sync_e2ee::EncryptedSyncConfig,
@@ -332,9 +326,6 @@ impl MarketplaceService {
         url: reqwest::Url,
         timeout: Duration,
     ) -> Result<reqwest::Response, BackendError> {
-        // Resolve the cached client for every request so a saved or live proxy
-        // opt-out takes effect. Anonymous requests add no auth to this client;
-        // the shared no-redirect policy also protects OAuth/bearer requests.
         let response = self
             .send_with_retry(|| {
                 crate::net::credential_http_for_url(url.as_str())
@@ -460,8 +451,7 @@ impl MarketplaceService {
             .ok_or_else(Self::authentication_required)
     }
 
-    /// Establish the numeric identity used to bind encrypted snapshots. The
-    /// stored display login is never an authorization or account-isolation key.
+    /// Resolves the numeric GitHub account ID used to bind encrypted sync snapshots.
     pub(crate) async fn sync_identity(
         &self,
     ) -> Result<(SecretValue, crate::cloud_sync_e2ee_protocol::types::Account), BackendError> {
@@ -860,11 +850,13 @@ impl MarketplaceService {
                 });
             };
 
-            let mut flows = self.device_flows.lock().await;
-            if !flows.lease_is_active(&lease, Instant::now()) {
-                return Ok(OAuthPollResult::Error {
-                    message: OAUTH_FLOW_CANCELLED.into(),
-                });
+            {
+                let mut flows = self.device_flows.lock().await;
+                if !flows.lease_is_active(&lease, Instant::now()) {
+                    return Ok(OAuthPollResult::Error {
+                        message: OAUTH_FLOW_CANCELLED.into(),
+                    });
+                }
             }
             if self
                 .credential_store
@@ -876,10 +868,18 @@ impl MarketplaceService {
                     message: "save Marketplace credential failed".into(),
                 });
             }
+            let mut flows = self.device_flows.lock().await;
+            if !flows.lease_is_active(&lease, Instant::now()) {
+                return Ok(OAuthPollResult::Error {
+                    message: OAUTH_FLOW_CANCELLED.into(),
+                });
+            }
             self.auth_tombstoned.store(false, Ordering::Release);
-            let _ = self.preferences.update(|preferences| {
+            if let Err(err) = self.preferences.update(|preferences| {
                 preferences.marketplace_dev_login = login.clone();
-            });
+            }) {
+                log::warn!("[marketplace] failed to persist developer login: {}", err.message);
+            }
             flows.consume(&lease);
             return Ok(OAuthPollResult::Authorized { login });
         }
@@ -974,33 +974,10 @@ impl MarketplaceApi for MarketplaceService {
                 pairs.append_pair("limit", &limit.to_string());
             }
         }
+        let this = self.clone();
         Box::pin(async move {
-            let response = crate::net::credential_http_for_url(url.as_str())
-                .get(url)
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-                .map_err(|_| {
-                    BackendError::new(
-                        BackendErrorCode::Provider,
-                        "Marketplace list request failed",
-                    )
-                })?;
-            if response.status().is_redirection() {
-                return Err(BackendError::new(
-                    BackendErrorCode::Provider,
-                    "marketplace_public_redirect_rejected",
-                ));
-            }
-            if !response.status().is_success() {
-                return Err(BackendError::new(
-                    BackendErrorCode::Provider,
-                    format!("Marketplace list HTTP {}", response.status()),
-                ));
-            }
-            response.json().await.map_err(|_| {
-                BackendError::new(BackendErrorCode::Provider, "parse Marketplace list failed")
-            })
+            let response = this.public_get(url, Duration::from_secs(15)).await?;
+            read_bounded_json(response, 2 * 1024 * 1024, "parse Marketplace list failed").await
         })
     }
 
@@ -1018,12 +995,7 @@ impl MarketplaceApi for MarketplaceService {
             }
             let url = this.public_url(&format!("packs/{pack_id}"))?;
             let response = this.public_get(url, Duration::from_secs(15)).await?;
-            response.json().await.map_err(|_| {
-                BackendError::new(
-                    BackendErrorCode::Provider,
-                    "parse Marketplace detail failed",
-                )
-            })
+            read_bounded_json(response, 2 * 1024 * 1024, "parse Marketplace detail failed").await
         })
     }
 
@@ -1169,4 +1141,25 @@ impl MarketplaceApi for MarketplaceService {
         let this = self.clone();
         Box::pin(async move { this.clear_authentication().await })
     }
+}
+
+async fn read_bounded_json<T: serde::de::DeserializeOwned>(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    parse_error: &'static str,
+) -> Result<T, BackendError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| {
+        BackendError::new(BackendErrorCode::Provider, "Marketplace response read failed")
+    })? {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(BackendError::new(
+                BackendErrorCode::Provider,
+                "Marketplace response exceeded size limit",
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body)
+        .map_err(|_| BackendError::new(BackendErrorCode::Provider, parse_error))
 }

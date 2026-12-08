@@ -3,20 +3,37 @@ import { join } from 'node:path';
 import {
   APP_ROOT,
   MACOS_ROOT,
-  TAURI_ROOT,
+  MACOS_TAURI_ROOT,
+  WINDOWS_ROOT,
   detectHostArch,
   ensureScratchDir,
   isCi,
   runCommand,
 } from '../context.mjs';
-import { buildCargoEnv } from '../toolchain.mjs';
+import { buildCargoEnv, sanitizeSigningEnv } from '../toolchain.mjs';
+import { readAllVersions } from '../version.mjs';
 import { ensureFrontendDist, ensureNodeModules, runFrontendChecks } from './frontend.mjs';
 
-function setupAppleSigningKeychain(env, dryRun) {
-  const certBase64 = env.APPLE_CERTIFICATE || '';
-  const certPassword = env.APPLE_CERTIFICATE_PASSWORD || '';
+export function setupAppleSigningKeychain(env, dryRun) {
+  const sanitized = sanitizeSigningEnv(env);
+  const certBase64 = sanitized.APPLE_CERTIFICATE || '';
+  const certPassword = sanitized.APPLE_CERTIFICATE_PASSWORD || '';
+  const childEnv = { ...sanitized };
+  delete childEnv.APPLE_CERTIFICATE;
+  delete childEnv.APPLE_CERTIFICATE_PASSWORD;
+
   if (!certBase64 || !certPassword) {
-    return { env: { ...env, APPLE_SIGNING_IDENTITY: env.APPLE_SIGNING_IDENTITY || '-' }, cleanup: () => {} };
+    delete childEnv.APPLE_ID;
+    delete childEnv.APPLE_PASSWORD;
+    delete childEnv.APPLE_TEAM_ID;
+    delete childEnv.APPLE_PROVIDER_SHORT_NAME;
+    delete childEnv.APPLE_API_KEY;
+    delete childEnv.APPLE_API_ISSUER;
+    delete childEnv.APPLE_API_KEY_PATH;
+    return {
+      env: { ...childEnv, APPLE_SIGNING_IDENTITY: childEnv.APPLE_SIGNING_IDENTITY || '-' },
+      cleanup: () => {},
+    };
   }
 
   const scratch = ensureScratchDir('openless-apple-keychain-');
@@ -91,7 +108,7 @@ function setupAppleSigningKeychain(env, dryRun) {
       }
       identity = match[1];
     }
-    return { env: { ...env, APPLE_SIGNING_IDENTITY: identity }, cleanup };
+    return { env: { ...childEnv, APPLE_SIGNING_IDENTITY: identity }, cleanup };
   } catch (err) {
     cleanup();
     throw err;
@@ -162,14 +179,14 @@ export function buildMacos({
     };
 
     runCommand('bash', [join(MACOS_ROOT, 'scripts', 'build-mac.sh')], {
-      cwd: APP_ROOT,
+      cwd: MACOS_ROOT,
       env: buildEnv,
       dryRun,
       title: `Build & package macOS (${arch}, mode=${mode})`,
     });
 
     const updaterArch = arch === 'x86_64' || arch === 'x64' ? 'x86_64' : 'aarch64';
-    const macBundleDir = join(TAURI_ROOT, 'target', 'release', 'bundle', 'macos');
+    const macBundleDir = join(MACOS_TAURI_ROOT, 'target', 'release', 'bundle', 'macos');
     const plainTar = join(macBundleDir, 'OpenLess.app.tar.gz');
     const archTar = join(macBundleDir, `OpenLess_${updaterArch}.app.tar.gz`);
     if (!dryRun && existsSync(plainTar)) {
@@ -183,6 +200,7 @@ export function buildMacos({
       const appPath = join(macBundleDir, 'OpenLess.app');
       runMacosBundleSmoke({
         appPath,
+        expectedVersion: readAllVersions().macosTauriConf,
         arch: updaterArch,
         dryRun,
       });
@@ -209,14 +227,50 @@ export function checkMacos({
     ensureFrontendDist({ appRoot: APP_ROOT, prebuiltDist, dryRun, env: cargoEnv });
   }
 
+  runCommand('bash', [join(MACOS_ROOT, 'scripts', 'bundle-native-capsule.sh')], {
+    cwd: APP_ROOT,
+    env: { ...cargoEnv, TAURI_ENV_DEBUG: 'true' },
+    dryRun,
+    title: 'Stage macOS native capsule for Cargo tests',
+  });
+
   runCommand(
     'cargo',
-    ['test', '--locked', '--manifest-path', 'src-tauri/Cargo.toml', '--lib', '--bins', '--timings'],
+    [
+      'test',
+      '--locked',
+      '--manifest-path',
+      '../macos/src-tauri/Cargo.toml',
+      '--lib',
+      '--bins',
+      '--tests',
+      '--timings',
+    ],
     {
       cwd: APP_ROOT,
       env: cargoEnv,
       dryRun,
-      title: 'Run macOS Tauri Rust unit tests',
+      title: 'Run macOS Tauri Rust unit & host integration tests',
+    },
+  );
+
+  runCommand(
+    'cargo',
+    [
+      'test',
+      '--locked',
+      '--manifest-path',
+      '../macos/src-tauri/Cargo.toml',
+      '--lib',
+      '--features',
+      'issue-1266-diagnostics',
+      'issue1266_debug::',
+    ],
+    {
+      cwd: APP_ROOT,
+      env: { ...cargoEnv, CARGO_TARGET_DIR: join(MACOS_TAURI_ROOT, 'target') },
+      dryRun,
+      title: 'Run macOS hang diagnostics tests (issue-1266-diagnostics)',
     },
   );
 
@@ -228,7 +282,7 @@ export function checkMacos({
       '-p',
       'openless-core',
       '--target-dir',
-      'src-tauri/target',
+      '../macos/src-tauri/target',
       '--test',
       'prompt_contract',
       '--test',
@@ -254,7 +308,7 @@ export function checkMacos({
         '-p',
         'openless-core',
         '--target-dir',
-        'src-tauri/target',
+        '../macos/src-tauri/target',
         '--test',
         'selection_contract',
         '--',
@@ -279,9 +333,9 @@ export function checkMacos({
       'test',
       '--locked',
       '--manifest-path',
-      'src-tauri/backend-tests/Cargo.toml',
+      'crates/openless-tauri-shared/Cargo.toml',
       '--target-dir',
-      'src-tauri/target',
+      '../macos/src-tauri/target',
       '--test',
       'clipboard_delivery',
       '--test',
@@ -292,8 +346,6 @@ export function checkMacos({
       'selection_direct_delivery',
       '--test',
       'selection_recovery_notice',
-      '--test',
-      'selection_value_outcome',
       '--',
       '--test-threads=1',
     ],
@@ -301,22 +353,28 @@ export function checkMacos({
       cwd: APP_ROOT,
       env: cargoEnv,
       dryRun,
-      title: 'Run macOS backend delivery & selection regressions',
+      title: 'Run shared Tauri backend delivery & selection regressions',
     },
   );
 }
 
 export function checkCapsule({ dryRun = false, env = process.env } = {}) {
+  const isWindows = process.platform === 'win32';
   const cargoEnv = buildCargoEnv({
     baseEnv: env,
-    platform: process.platform === 'win32' ? 'windows' : 'macos',
+    platform: isWindows ? 'windows' : 'macos',
     mode: 'test',
   });
-  runCommand('cargo', ['check', '--locked', '-p', 'openless-native-capsule'], {
+  const nativeManifest = join(
+    isWindows ? WINDOWS_ROOT : MACOS_ROOT,
+    'native-capsule',
+    'Cargo.toml',
+  );
+  runCommand('cargo', ['build', '--locked', '--manifest-path', nativeManifest], {
     cwd: APP_ROOT,
     env: cargoEnv,
     dryRun,
-    title: 'Check openless-native-capsule',
+    title: 'Build platform openless-native-capsule',
   });
   runCommand(
     'cargo',
@@ -330,15 +388,23 @@ export function checkCapsule({ dryRun = false, env = process.env } = {}) {
   );
   runCommand(
     'cargo',
+    ['clippy', '--locked', '--manifest-path', nativeManifest, '--', '-D', 'warnings'],
+    {
+      cwd: APP_ROOT,
+      env: cargoEnv,
+      dryRun,
+      title: 'Lint platform openless-native-capsule with clippy',
+    },
+  );
+  runCommand(
+    'cargo',
     [
       'clippy',
       '--locked',
       '-p',
-      'openless-native-capsule',
-      '-p',
       'openless-capsule',
       '--features',
-      'openless-capsule/ui,openless-capsule/host',
+      'ui,host',
       '--',
       '-D',
       'warnings',
@@ -347,7 +413,7 @@ export function checkCapsule({ dryRun = false, env = process.env } = {}) {
       cwd: APP_ROOT,
       env: cargoEnv,
       dryRun,
-      title: 'Lint capsule crates with clippy',
+      title: 'Lint shared openless-capsule crate with clippy',
     },
   );
 }

@@ -1,5 +1,4 @@
-// Main window shell: sidebar navigation, page switching, mobile panels, and the
-// settings modal. Pages share preference state; business reads/writes go to Core via typed IPC.
+// Main window shell: sidebar navigation, page switching, and settings modal.
 
 import { Suspense, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { afterPaint } from '../../lib/startupMetrics';
@@ -100,7 +99,6 @@ function FloatingShellBody({
   const pageRef = useRef<HTMLDivElement>(null);
   const displayTab = currentTab;
 
-  // Already applied before React mounts; no first-frame scale jump.
   useEffect(() => {
     if (prefs) return afterPaint('interactive');
   }, [!!prefs]);
@@ -138,7 +136,6 @@ function FloatingShellBody({
           setProviderPromptOpen(true);
         }
       } catch (error) {
-        // A locked/unavailable credential store is not an unconfigured provider.
         console.warn('[startup] credential status unavailable', error);
       }
     })();
@@ -154,10 +151,6 @@ function FloatingShellBody({
       setHotkeyModePromptOpen(true);
     }
   }, []);
-
-  // The old NAVIGATE_LOCAL_ASR_EVENT listener is obsolete: the standalone "model
-  // settings" tab is gone — model management now renders via <LocalAsr embedded /> in
-  // Settings → Services, all in one place.
 
   const rememberProviderPrompt = () => {
     window.sessionStorage.setItem(PROVIDER_SETUP_PROMPT_DEFERRED_KEY, '1');
@@ -177,7 +170,6 @@ function FloatingShellBody({
     setStyleOpen(false);
   };
 
-  // Platform-appropriate settings shortcut.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((isMac ? e.metaKey : e.ctrlKey) && e.key === ',') {
@@ -205,8 +197,6 @@ function FloatingShellBody({
   const styleTabActive = STYLE_TABS.some((tab) => tab.id === currentTab);
 
   return (
-    // Window content flush to the top; macOS reserves the traffic-light strip inside
-    // the sidebar only.
     <div
       style={{
         flex: 1,
@@ -284,8 +274,6 @@ function FloatingShellBody({
               scrollRef={pageRef}
               contentKey={displayTab}
               page={displayTab}
-              // Desktop overview and automatic styles use fixed dashboards.
-              // Mobile overview stays a growing column because its blocks stack.
               className={
                 (displayTab === 'overview' || displayTab === 'appStyles') && !mobile
                   ? 'ol-thinscroll ol-page-fixed'
@@ -301,10 +289,6 @@ function FloatingShellBody({
                     ? 'hidden'
                     : 'auto',
                 boxSizing: 'border-box',
-                // macOS: 26px title vs 15px wordmark, so the title starts 6px above the
-                // traffic-light clearance and lines up with "OpenLess". Other desktops
-                // keep a positive inset and never subtract the native caption height,
-                // so a Windows overlay title bar cannot cover the title.
                 padding: mobile
                   ? '16px var(--ol-grid-margin-compact) calc(16px + env(safe-area-inset-bottom, 0px) + 56px)'
                   : `${
@@ -312,9 +296,6 @@ function FloatingShellBody({
                         ? 'calc(var(--ol-shell-mac-top-inset) - 6px)'
                         : 'max(8px, calc(var(--ol-window-titlebar-height, 0px) / var(--ol-interface-scale, 1)))'
                     } var(--ol-grid-margin) ${displayTab === 'overview' ? 'var(--ol-grid-margin)' : '32px'}`,
-                // position:relative lets the page's "saved" toast anchor at absolute
-                // top:16 right:16 to this console card's corner instead of stretching
-                // across the page header as a full-width banner.
                 position: 'relative',
                 display: 'flex',
                 flexDirection: 'column',
@@ -390,8 +371,6 @@ function FloatingShellBody({
       {/* Settings modal — rendered inside this window; settingsMount gates the exit animation */}
       {settingsMount.mounted && (
         <Suspense
-          // SettingsModal is eagerly loaded so the first open cannot flash a
-          // different placeholder surface while the settings chunk resolves.
           fallback={<div className="ol-settings-placeholder" aria-hidden="true" />}
         >
           <SettingsModal

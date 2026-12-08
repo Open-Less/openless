@@ -19,7 +19,6 @@ pub const MAX_DEPTH: usize = 64;
 pub const MAX_ICON_BYTES: usize = 64 * 1024;
 pub const MAX_JOURNAL_BYTES: usize = 33 * 1024 * 1024;
 
-/// Stable, value-free errors. Never include serde, provider, path, or secret error bodies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[serde(rename_all = "snake_case")]
 pub enum DocumentError {
@@ -59,7 +58,6 @@ pub enum DocumentError {
 
 pub type DocumentResult<T> = Result<T, DocumentError>;
 
-/// JSON may contain API keys or private history. Diagnostics expose neither keys nor values.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SecretJson(Value);
@@ -133,7 +131,6 @@ impl SyncNamespace {
     }
 }
 
-/// Local readiness/test results and OAuth login state are intentionally absent.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChannelRecord {
@@ -210,7 +207,6 @@ pub struct VocabularyPresetRecord {
     pub order: u32,
 }
 
-/// One source device/day contribution. Never export an imported aggregate as a new local one.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActivityRecord {
@@ -237,7 +233,6 @@ pub struct WindowPosition {
     pub height: u32,
 }
 
-/// These are data to preserve/review, never executable paths or permission grants.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeviceProfileRecord {
@@ -273,8 +268,7 @@ pub struct ExportSnapshot {
 }
 
 pub trait SyncDocumentSource: Send + Sync {
-    /// Capture all registered stores/credentials at one persisted generation.
-    /// Missing capabilities and failed credential reads must return an error, never an empty set.
+    /// Captures all registered stores and credentials at one persisted generation.
     fn capture(&self) -> BoxFuture<'_, DocumentResult<ExportSnapshot>>;
 }
 
@@ -337,8 +331,7 @@ pub struct RestoreContext {
     pub target_device: SourceDevice,
 }
 
-/// Exclusive lease blocks every normal repository/credential mutation until released.
-/// After a crash, startup must recover a pending journal before admitting ordinary writes.
+/// Exclusive backend lease for crash-safe restore and startup recovery.
 pub trait RestoreBackend: Send + Sync {
     fn acquire(
         &self,
@@ -348,6 +341,14 @@ pub trait RestoreBackend: Send + Sync {
 }
 
 pub trait RestoreLease: Send {
+    /// Project a validated journal image onto the receiving host's current sync policy.
+    fn normalize_recovery_documents(
+        &self,
+        documents: ValidatedSyncDocuments,
+    ) -> DocumentResult<ValidatedSyncDocuments> {
+        Ok(documents)
+    }
+
     /// Release a local Host fence after the durable Core receipt, before removing the journal.
     fn finish_local_state(&mut self) -> DocumentResult<()> {
         Ok(())
@@ -366,8 +367,6 @@ pub trait RestoreLease: Send {
     }
     fn capture(&mut self) -> BoxFuture<'_, DocumentResult<ExportSnapshot>>;
 
-    /// Local-only side effects never enter cloud documents. The encrypted journal may retain
-    /// the minimal receiving-device state needed to roll them back exactly.
     fn capture_rollback_state(&mut self) -> BoxFuture<'_, DocumentResult<SecretJson>> {
         Box::pin(async { Ok(SecretJson::default()) })
     }
@@ -393,23 +392,18 @@ pub trait RestoreLease: Send {
         Box::pin(async { Ok(()) })
     }
 
-    /// Replace registered logical data, preserving stable IDs and all history.
-    /// Do not import OAuth/permissions, execute device paths, or run retention trimming.
+    /// Replaces registered logical data while preserving stable IDs and history.
     fn replace(&mut self, documents: ValidatedSyncDocuments) -> BoxFuture<'_, DocumentResult<()>>;
 
     /// Reload file-backed caches and invalidate credential/test readiness before verification.
     fn reload(&mut self) -> BoxFuture<'_, DocumentResult<()>>;
 
-    /// Must persist the pending marker; dropping a cancelled future cannot admit ordinary writes.
     fn mark_recovery_pending(&mut self, operation_id: &str) -> DocumentResult<()>;
 
-    /// Persist this only after the encrypted journal is durable, before the first data write.
     fn mark_journal_ready(&mut self, operation_id: &str) -> DocumentResult<()>;
 
-    /// Missing journal is safe only for a pending Preparing marker; Applying must fail closed.
     fn recover_without_journal(&mut self) -> DocumentResult<()>;
 
-    /// A durable receipt prevents replaying an old committed journal over newer user changes.
     fn completed_restore(
         &self,
         operation_id: &str,

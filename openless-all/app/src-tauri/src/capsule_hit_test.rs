@@ -67,7 +67,6 @@ unsafe extern "system" fn capsule_hit_test_subclass_proc(
     DefSubclassProc(hwnd, msg, wparam, lparam)
 }
 
-/// Called on the window's owning thread by the capsule/card layout paths.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn install_capsule_hit_test_proc(
     hwnd: HWND,
@@ -90,7 +89,6 @@ pub(crate) fn install_capsule_card_hit_test_proc(
     install_capsule_hit_test_proc_with_activation(hwnd, vec![rect], true)
 }
 
-/// Release the card's activation policy without replacing its subclass chain.
 pub(crate) fn set_capsule_no_activate(hwnd: HWND, no_activate: bool) {
     let mut data = 0;
     unsafe {
@@ -120,7 +118,6 @@ fn install_capsule_hit_test_proc_with_activation(
 
     let mut data = 0;
     unsafe {
-        // A subclass can remain in the chain even when another callback is on top.
         if GetWindowSubclass(
             hwnd,
             Some(capsule_hit_test_subclass_proc),
@@ -208,7 +205,6 @@ mod tests {
         let probe = &*(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Probe);
         if msg == PROBE_MESSAGE {
             probe.upper_calls.set(probe.upper_calls.get() + 1);
-            // Bound the failing case instead of overflowing the test process stack.
             if probe.upper_calls.get() > 4 {
                 return LRESULT(-1);
             }

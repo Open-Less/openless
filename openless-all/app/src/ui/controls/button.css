@@ -1,5 +1,4 @@
 .ol-button {
-  /* One unit equals 1px at 14px, including when a caller overrides font-size. */
   --ol-button-unit: calc(1em / 14);
   --ol-button-radius: calc(20 * var(--ol-button-unit));
   --ol-button-hover-bg: var(--ol-surface-2);

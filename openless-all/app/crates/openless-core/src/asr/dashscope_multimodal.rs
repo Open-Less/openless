@@ -1,18 +1,4 @@
-//! Batch ASR client for Alibaba Bailian (DashScope) multimodal-generation
-//! synchronous API.
-//!
-//! `fun-asr-flash` and `qwen-audio-3.0-asr-flash` series are **non-realtime
-//! recorded-file recognition** models on DashScope's private
-//! `multimodal-generation/generation` HTTP API — neither the realtime
-//! WebSocket duplex (see `bailian.rs`) nor the OpenAI-compatible
-//! `/audio/transcriptions` (see `whisper.rs`). Hence a dedicated batch
-//! client: after recording ends, encode the whole PCM as WAV, base64 it into
-//! a JSON body, and POST once for the full text.
-//!
-//! Mirrors `mimo.rs` (same "accumulate PCM -> POST one audio blob -> parse
-//! private JSON" shape) and reuses its `split_pcm_by_duration` /
-//! `join_transcript_chunks` chunking and joining; only the request envelope
-//! and response parsing differ.
+//! Batch ASR client for Alibaba Bailian (DashScope) synchronous multimodal-generation API.
 
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -24,11 +10,7 @@ use crate::asr::mimo::{join_transcript_chunks, split_pcm_by_duration};
 use crate::asr::wav::encode_wav_16k_mono;
 use crate::asr::RawTranscript;
 
-// fun-asr-flash caps a single audio at 5 minutes, but the real hard
-// constraint is the request-body size from base64-in-JSON. Keep mimo's
-// proven 180s budget (~7.7MB after base64 for 16k/16-bit/mono WAV), safely
-// inside both the duration and common gateway size limits. Longer recordings
-// are split on this and transcribed segment by segment.
+// Split audio into 180s chunks to stay within request size limits.
 const DASHSCOPE_MAX_CHUNK_DURATION_MS: u64 = 180_000;
 const ASYNC_TASK_POLL_TIMEOUT_SECS: u64 = 600;
 const ASYNC_WORKFLOW_OVERHEAD_SECS: u64 = 60;
@@ -157,8 +139,6 @@ impl DashScopeMultimodalASR {
             .post(&url)
             .header("Authorization", format!("Bearer {}", self.api_key.trim()))
             .header("Content-Type", "application/json")
-            // multimodal-generation streams SSE by default; disable it
-            // explicitly for a one-shot JSON response.
             .header("X-DashScope-SSE", "disable")
             .json(&body)
             .timeout(request_timeout)
@@ -243,11 +223,7 @@ impl DashScopeMultimodalASR {
         .await
     }
 
-    /// Submits the async task and polls until done. `poll_timeout` is the
-    /// hard deadline for the polling phase: real transcription uses long
-    /// polling (default 600s) while connectivity checks use short polling to
-    /// return quickly, so the "verify" button never blocks for nearly 11
-    /// minutes in the worst case.
+    /// Submit the async task and poll until completion or `poll_timeout`.
     pub async fn transcribe_async_url_with_timeout(
         &self,
         file_url: &str,
@@ -275,10 +251,6 @@ impl DashScopeMultimodalASR {
         let task_url = api_url(&self.base_url, &format!("/api/v1/tasks/{task_id}"))?;
         let deadline = Instant::now() + poll_timeout;
         let completed = loop {
-            // The polling window can span up to 600s at one request per
-            // second: retry transient network failures with a bound so a
-            // single connection blip / 5xx mid-run doesn't discard the whole
-            // transcription.
             let task = get_json_with_retry(
                 crate::net::credential_http(),
                 task_url.clone(),
@@ -375,20 +347,14 @@ async fn download_async_result(raw_url: &str) -> Result<Value> {
     .await
 }
 
-/// Retry cap for transient GET JSON failures (exponential backoff 500ms / 1s / 2s / 4s).
+/// Retry cap for transient GET JSON failures (1s / 2s / 4s backoff).
 const ASYNC_HTTP_RETRY_ATTEMPTS: u32 = 3;
 
 fn retry_backoff(attempts: u32) -> Duration {
     Duration::from_millis((500u64 * 2u64.pow(attempts.min(3))).min(4000))
 }
 
-/// GET JSON with transient-failure retry.
-///
-/// Connect failures / timeouts / request-phase errors / 5xx / 429 count as
-/// transient: retry with exponential backoff up to `ASYNC_HTTP_RETRY_ATTEMPTS`
-/// times and never past `deadline` (GET is idempotent, retries are safe).
-/// 4xx and deterministic errors return immediately; with `api_key` = Some a
-/// Bearer header is attached.
+/// GET JSON with exponential-backoff retries on transient failures.
 async fn get_json_with_retry(
     client: reqwest::Client,
     url: reqwest::Url,
@@ -461,13 +427,7 @@ impl super::AudioConsumer for DashScopeMultimodalASR {
     }
 }
 
-/// Normalize to the full multimodal-generation endpoint.
-///
-/// Presets already ship the full URL and hit the first branch unchanged; if
-/// the user entered only a workspace-specific domain root
-/// (`https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com`), append the
-/// standard path. Otherwise conservatively append the standard suffix to the
-/// user-provided path.
+/// Normalize a base URL to the full multimodal-generation endpoint.
 pub fn generation_url(base_url: &str) -> Result<String> {
     const CANONICAL_PATH: &str = "/api/v1/services/aigc/multimodal-generation/generation";
     let trimmed = base_url.trim();
@@ -523,9 +483,6 @@ pub fn dashscope_multimodal_body_with_protocol(
             },
         });
     }
-    // qwen-audio-3.0-asr-flash also supports vocabulary and language_hints;
-    // this batch client doesn't map those settings into the request body yet,
-    // so it stays on auto language detection with no hotwords for now.
     serde_json::json!({
         "model": model,
         "input": {
@@ -596,28 +553,19 @@ pub fn extract_async_transcript_text(json: &Value) -> Result<String> {
             }
         }
     }
-    // Join segments with a space: Chinese recognition results contain almost
-    // no spaces, so concatenating reads seamlessly, while Latin-script words
-    // would fuse together without one. A space is safe for both cases.
     Ok(texts.join(" "))
 }
 
-/// fun-asr-flash's response envelope differs from the standard multimodal
-/// API, and field paths vary slightly across model versions
-/// (`output.text` / `output.output.sentence.text` / standard `choices`).
-/// Try each known path in order and return the first non-empty text, so a
-/// single-path assumption can't silently drop text on some version.
+/// Extract the first non-empty transcript across known DashScope response shapes.
 pub fn extract_dashscope_text(json: &Value) -> String {
     let output = json.get("output");
 
-    // 1) output.text — fun-asr-flash documented primary path
     if let Some(text) = output.and_then(|o| o.get("text")).and_then(Value::as_str) {
         if !text.trim().is_empty() {
             return text.trim().to_string();
         }
     }
 
-    // 2) output.output.sentence.text — another nested shape from the docs
     if let Some(text) = output
         .and_then(|o| o.get("output"))
         .and_then(|o| o.get("sentence"))
@@ -629,7 +577,6 @@ pub fn extract_dashscope_text(json: &Value) -> String {
         }
     }
 
-    // 3) output.sentence.text
     if let Some(text) = output
         .and_then(|o| o.get("sentence"))
         .and_then(|s| s.get("text"))
@@ -640,7 +587,6 @@ pub fn extract_dashscope_text(json: &Value) -> String {
         }
     }
 
-    // 4) standard multimodal output.choices[0].message.content (string or [{text}] array)
     if let Some(content) = output
         .and_then(|o| o.get("choices"))
         .and_then(|c| c.as_array())
@@ -770,7 +716,6 @@ mod tests {
             protocol_for_model("qwen3-asr-flash-2026-02-10"),
             Some(DashScopeBatchProtocol::Multimodal)
         );
-        // beta merge: the qwen-audio-3.0-asr-flash introduced by #876 goes through sync multimodal.
         assert_eq!(
             protocol_for_model("qwen-audio-3.0-asr-flash"),
             Some(DashScopeBatchProtocol::Multimodal)
@@ -782,9 +727,6 @@ mod tests {
                 "unexpected protocol for {model}"
             );
         }
-        // qwen3-asr-flash-filetrans only accepts public URLs, incompatible
-        // with the temporary OSS flow for local recordings: reject it
-        // explicitly; it must not route to the async protocol.
         assert_eq!(
             protocol_for_model("qwen3-asr-flash-filetrans-2025-11-17"),
             None

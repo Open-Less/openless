@@ -1,7 +1,5 @@
 #![allow(dead_code, unused_imports, unused_variables)]
-/// All languages (`0xFFFF`). The text service is registered under the TSF speech
-/// category, which TSF keeps active next to the user's keyboard IME, so dictation
-/// never switches the keyboard IME away and back.
+/// All languages (`0xFFFF`), registered under the TSF speech category.
 pub const OPENLESS_TSF_LANG_ID: u16 = 0xFFFF;
 pub const OPENLESS_TEXT_SERVICE_CLSID_BRACED: &str = "{6B9F3F4F-5EE7-42D6-9C61-9F80B03A5D7D}";
 pub const OPENLESS_PROFILE_GUID_BRACED: &str = "{9B5F5E04-23F6-47DA-9A26-D221F6C3F02E}";
@@ -74,17 +72,7 @@ pub fn is_openless_language_profile_enabled() -> WindowsImeProfileResult<bool> {
     ))
 }
 
-/// Short-circuit result for the "keyboard list visibility" preference when the TSF IME is not
-/// installed (or its registration is broken).
-///
-/// Returning `Some(result)` ends the operation without touching the registry; `None` means the
-/// IME is installed and the real `EnableLanguageProfile` change must run. Pure function so the
-/// "not installed" branch is testable on any platform (`apply_windows_openless_keyboard_list`
-/// depends on the Windows registry; macOS/CI can't reach its internal branches).
-///
-/// Both branches must be `Ok(())`: with the TSF IME not installed there is nothing to enable or
-/// hide. Returning `Err` here propagated through the settings.rs transaction and rolled back the
-/// whole settings save.
+/// Returns `Some(Ok(()))` when the TSF IME is absent/broken so registry updates are skipped.
 fn keyboard_list_pref_short_circuit(
     install_state: WindowsImeInstallState,
     _desired: bool,
@@ -96,12 +84,6 @@ fn keyboard_list_pref_short_circuit(
     }
 }
 
-/// Keep the current user's TSF language profile enabled.
-///
-/// The text service is a speech-category profile: it never appears in the keyboard
-/// list, and TSF only activates it while the profile is enabled. The "show in
-/// keyboard list" preference therefore no longer disables it; `desired` is kept
-/// so the not-installed short-circuit and the callers stay unchanged.
 pub fn apply_windows_openless_keyboard_list(desired: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
@@ -326,8 +308,6 @@ mod windows_impl {
         }
 
         if !speech_category_exists {
-            // Also the state right after upgrading the app while a DLL from a
-            // release that registered a keyboard profile is still in place.
             return RegistrationInspection::Broken {
                 dll_path: Some(dll_path),
                 reason: "OpenLess TSF speech category registration is missing; reinstall the IME"
@@ -380,11 +360,6 @@ mod windows_impl {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // ── The "keyboard list visibility" preference must not error when the TSF IME is not installed ──
-    // A not-installed state previously returned Err, which propagated through settings.rs's
-    // apply_keyboard_list(&prefs)? and rolled back the whole settings save transaction.
-    // Regression guard.
 
     #[test]
     fn uninstalled_hide_request_is_noop_ok() {

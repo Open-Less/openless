@@ -1,5 +1,4 @@
-//! Encrypted sync orchestration. All private data stays in Core; the UI receives
-//! only status, category counts and opaque conflict identifiers.
+//! Encrypted sync orchestration (private data stays in Core).
 
 mod adapter;
 mod dto;
@@ -89,7 +88,6 @@ pub(crate) fn protocol_error(value: protocol::Error) -> BackendError {
 pub(crate) fn document_error(
     value: crate::cloud_sync_e2ee_documents::DocumentError,
 ) -> BackendError {
-    // DocumentError's Display is a closed set of value-free protocol codes.
     let reason = value.to_string();
     let code = if matches!(
         value,

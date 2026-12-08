@@ -101,10 +101,6 @@ class OverlayProducerBindingTest {
     }
 }
 
-/** Real Service native branch with a fake process owner only. No permission,
- * real platform foreground service, recorder, Core or JNI is started. Retained
- * root tests use Robolectric's Activity window attachment only, never grant an
- * overlay permission or start actual capture. Platform admission is tested separately. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[29],manifest=Config.NONE,application=OverlayProducerServiceRoutingTest.TestApplication::class)
 class OverlayProducerServiceRoutingTest {
@@ -148,8 +144,6 @@ class OverlayProducerServiceRoutingTest {
     private fun setField(service:OpenLessOverlayService,name:String,value:Any?) {
         OpenLessOverlayService::class.java.getDeclaredField(name).apply { isAccessible=true }.set(service,value)
     }
-    /** Saved listener references model a framework event already queued before
-     * replacement; clearing listeners alone cannot make these closures safe. */
     private fun retainedRootCannotControlReplacement(nextState:String) {
         val controller=Robolectric.buildService(OpenLessOverlayService::class.java).create()
         val service=controller.get();val fake=(service.application as TestApplication).fake
@@ -175,7 +169,7 @@ class OverlayProducerServiceRoutingTest {
             call(service,"bindNativeRoot",b);call(service,"attachDragHandler",b,paramsB)
             val newOwner=fake.owner!!;assertNotEquals(oldOwner,newOwner)
             if(nextState!="idle") {
-                assertTrue(b.performClick()) // Prove the current live root is actionable.
+                assertTrue(b.performClick())
                 assertEquals("start",fake.commands.last().getString("action"))
                 if(nextState=="bound") fake.event("started",fake.commands.last().getLong("requestId"),sid)
             }
@@ -183,8 +177,6 @@ class OverlayProducerServiceRoutingTest {
             val currentBinding=field(service,"nativeBinding") as OverlayProducerBinding
             val requestBefore=currentBinding.requestId
             val sessionBefore=currentBinding.sessionId
-            // B stays actionable/attached. Sending saved A handlers must not
-            // stop, cancel, start, mutate global drag flags or move either root.
             oldClick.onClick(a)
             a.performClick()
             for(action in listOf(MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL,MotionEvent.ACTION_MOVE)) {

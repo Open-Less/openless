@@ -1,16 +1,22 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke as invokeTauri } from '@tauri-apps/api/core';
+import { invokeHttp, isHttpBridge } from '../src/lib/httpBridge';
+import { listenHostEvent } from '../src/lib/hostEventBus';
+
+const invoke: typeof invokeTauri = (command, args) => isHttpBridge
+  ? invokeHttp(command, args as Record<string, unknown> | undefined)
+  : invokeTauri(command, args);
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type { AskReferenceInvalidated } from '../src/api/ask-turn-reference';
 import type { AskClient, AskEvent, AskVoiceEvent, AskWindowEvent } from './client';
 
 async function onWindowMessage<Payload>(event: string, handler: (payload: Payload) => void) {
+  if (isHttpBridge) return listenHostEvent(event, (payload) => handler(payload as Payload));
   return getCurrentWebviewWindow().listen<Payload>(event, ({ payload }) => handler(payload));
 }
 
 export const tauriAskClient: AskClient = {
   current: () => invoke('ask_current'),
   newConversation: () => invoke('ask_new_conversation'),
-  // The isolated Ask window cannot call the main window's startup handshake.
   setTurnReference: (conversationId, text) => invoke('ask_set_turn_reference', { conversationId, text }),
   revokeTurnReference: (conversationId) => invoke('ask_revoke_turn_reference', { conversationId }),
   endConversation: (conversationId) => invoke('ask_end_conversation', { conversationId }),

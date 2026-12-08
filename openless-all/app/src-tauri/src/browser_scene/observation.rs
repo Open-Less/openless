@@ -47,12 +47,10 @@ mod tests {
             observed.last(),
             Some(&(Subject::TabGroup, "AXSelectedChildrenChanged"))
         );
-        // No certificate can be recovered by an event or permission change.
         let epoch = AtomicU64::new(9);
         transition(&epoch);
         transition(&epoch);
         assert!(result.is_none());
-        // A new original invocation must establish all required subscriptions.
         let mut registrations = 0;
         assert!(establish(|_, _| {
             registrations += 1;

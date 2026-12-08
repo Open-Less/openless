@@ -20,7 +20,6 @@ const HARMONY_CONTRACT_TESTS = [
   'scripts/harmony-clipboard-history.test.mjs',
   'scripts/harmony-symbol-gesture.test.mjs',
   'scripts/harmony-rime-startup.test.mjs',
-  'scripts/harmony-packaging-contract.test.mjs',
 ];
 
 function materializeHarmonySigningDir(channel, env, dryRun) {

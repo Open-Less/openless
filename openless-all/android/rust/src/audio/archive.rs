@@ -1,5 +1,3 @@
-//! Canonical session archives. No desktop persistence globals or Tauri runtime.
-//! Every read/write/move/discard shares one lock, including live WAV headers.
 use futures_util::future::BoxFuture;
 use openless_core::{BackendError, BackendErrorCode, RecordingArchive};
 use std::{
@@ -94,7 +92,6 @@ impl SessionArchive {
         processed: bool,
         raw: bool,
     ) -> Result<Self, BackendError> {
-        // SessionId normally is a UUID. Never turn a supplied id into a path.
         if session.is_empty() || !session.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
             return Err(persistence("invalid archive session identity"));
         }
@@ -229,8 +226,6 @@ impl SessionArchive {
             self.root.join("recordings")
         };
         std::fs::create_dir_all(&directory).map_err(persistence)?;
-        // Use hard-link + unlink rather than rename-overwrite: never clobber an
-        // existing session archive. Both directories are inside the same data root.
         let State { main, raw, .. } = &mut *state;
         for wav in [main, raw].into_iter().flatten() {
             let name = wav

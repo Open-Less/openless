@@ -25,9 +25,6 @@ export const LLM_LABELS = [
   ['custom_messages', 'customMessages'],
 ].map(([id, nameKey]) => ({ id, nameKey })) as readonly { id: string; nameKey: string }[];
 
-// React keeps only display labels here. endpoint, model, auth, probe, and capabilities all come from
-// the Core ProviderDescriptor so no Host owns a drifting copy of provider policy. Order and keys here
-// are only for localization fallback; protocol notes belong near Core provider_rules.
 export const ASR_LABELS = [
   { id: 'experimental-textstream', nameKey: 'asrExperimentalTextStream' },
   { id: 'experimental-sensevoice', nameKey: 'asrExperimentalSenseVoice' },

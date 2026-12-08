@@ -174,8 +174,6 @@ HRESULT RegisterKeyboardCategory() {
     return hr;
   }
 
-  // Drop the keyboard category older releases registered, so an upgrade moves
-  // the text service out of the keyboard list.
   category_mgr->UnregisterCategory(CLSID_OpenLessTextService, GUID_TFCAT_TIP_KEYBOARD,
                                    CLSID_OpenLessTextService);
   category_mgr->UnregisterCategory(CLSID_OpenLessTextService, GUID_TFCAT_TIP_SPEECH,
@@ -198,7 +196,6 @@ HRESULT RegisterKeyboardCategory() {
                                         CLSID_OpenLessTextService);
   }
   if (SUCCEEDED(hr)) {
-    // Lets hosts resolve the red underline style for the live transcript composition.
     hr = category_mgr->RegisterCategory(CLSID_OpenLessTextService,
                                         GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
                                         CLSID_OpenLessTextService);
@@ -265,7 +262,7 @@ HRESULT UnregisterKeyboardCategory() {
   return hr;
 }
 
-} // namespace
+}
 
 HRESULT RegisterOpenLessTextService(HINSTANCE module) {
   if (module == nullptr) {

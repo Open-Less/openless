@@ -37,7 +37,6 @@ export function useVocabularyWorkspace(officialPresetsOnly = false) {
   const [error, setError] = useState<string | null>(null);
   const [presets, setPresets] = useState<VocabPreset[]>(DEFAULT_VOCAB_PRESETS);
 
-  // State added by the dictionary redesign
   const [filter, setFilter] = useState<SourceFilter>('all');
   const [query, setQuery] = useState('');
   const [editingEntry, setEditingEntry] = useState<DictionaryEntry | null>(null);
@@ -158,9 +157,6 @@ export function useVocabularyWorkspace(officialPresetsOnly = false) {
 
   const onToggle = async (entry: DictionaryEntry) => {
     const next = !entry.enabled;
-    // Optimistically update the UI; on backend failure, roll back + surface the error.
-    // Otherwise the UI could show "disabled" while ASR/polish still injects the entry —
-    // a confusing state. issue #60.
     setEntries((prev) => prev.map((e) => (e.id === entry.id ? { ...e, enabled: next } : e)));
     try {
       await setVocabEnabled(entry.id, next);
@@ -191,8 +187,6 @@ export function useVocabularyWorkspace(officialPresetsOnly = false) {
     }
     try {
       await updateVocab(editingEntry.id, phrase);
-      // Optimistic rename: id / hits / enabled stay unchanged (backend update_vocab edits
-      // the phrase in place).
       setEntries((prev) => prev.map((e) => (e.id === editingEntry.id ? { ...e, phrase } : e)));
       setEditingEntry(null);
       flashSaved();
@@ -209,8 +203,7 @@ export function useVocabularyWorkspace(officialPresetsOnly = false) {
     flashSaved();
   };
 
-  /** Merges the selected templates' entries into the dictionary (enabling existing ones as
-      needed). Returns the number of failures. */
+  /** Merges selected preset entries into the dictionary and returns failure count. */
   const applyPresets = async (selected: VocabPreset[]) => {
     const byPhrase = new Map<string, DictionaryEntry[]>();
     const addedPhrases = new Set<string>();
@@ -259,16 +252,10 @@ export function useVocabularyWorkspace(officialPresetsOnly = false) {
     }
   };
 
-  // A separate section for auto-collected entries. No badge per entry — mixed in a crowd,
-  // each would have to be inspected one by one; the segment filter makes them scannable at
-  // a glance, and "delete all" naturally targets only the auto section.
-  // Users can always see clearly and undo in bulk — the prerequisite for trusting
-  // auto-collection.
   const sourceOf = (entry: DictionaryEntry): Exclude<SourceFilter, 'all'> =>
     entry.note === LEARNED_NOTE ? 'auto' : 'manual';
   const learnedEntries = entries.filter((e) => sourceOf(e) === 'auto');
 
-  /** Fade a card out after its deletion has been acknowledged. */
   const fadeOutCard = async (id: string) => {
     const element = cardRefs.current.get(id);
     if (!element) return;
@@ -329,8 +316,7 @@ export function useVocabularyWorkspace(officialPresetsOnly = false) {
     setSelecting(!selecting);
   };
 
-  // FLIP: measure layout position only (offsetTop); rect is polluted by in-flight
-  // animation transforms.
+  // Measure layout offsetTop directly to avoid in-flight animation transform distortion.
   useLayoutEffect(() => {
     const nextTops = new Map<string, number>();
     cardRefs.current.forEach((element, id) => nextTops.set(id, element.offsetTop));

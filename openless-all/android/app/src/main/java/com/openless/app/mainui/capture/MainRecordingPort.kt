@@ -1,6 +1,5 @@
 package com.openless.app.mainui.capture
 
-/** Immutable process-owned recording state. A backend lifecycle flag is not capture availability. */
 enum class MainRecordingPhase { IDLE, PREPARING, STARTING, RECORDING, PROCESSING, COMPLETED, ERROR }
 
 data class MainRecordingState(
@@ -13,12 +12,7 @@ data class MainRecordingState(
     val error: String = ""
 )
 
-/**
- * Process controller boundary, called on main. Only explicit gestures start/stop/cancel.
- * observe must deliver a current snapshot and future immutable snapshots on main;
- * closing one observer never cancels global recording. Visibility tokens are opaque
- * identities, not Activity references, and leaving visibility is not a cancel gesture.
- */
+/** Main-thread controller boundary for process-owned recording state and gestures. */
 interface MainRecordingPort {
     fun setVisible(uiToken: Any, visible: Boolean)
     fun startFromUserGesture()

@@ -1,9 +1,5 @@
 import type { CSSProperties } from 'react';
 
-/**
- * Shape-matched loading skeletons used while data is fetched so panels never
- * flash raw "Loading..." text or premature empty states before data arrives.
- */
 export function SettingsRowsSkeleton({
   rows = 3,
   label,

@@ -1,10 +1,8 @@
-/** Pull a short tail back onto the previous line. A wrapped line of one or two
- *  characters is harder to read than a slightly wider popup. */
+/** Widen popup slightly to avoid wrapping a short trailing word run onto its own line. */
 export function avoidShortLastLine(node: HTMLElement, minLast = 4): void {
   const text = node.textContent ?? '';
   const total = [...text].length;
   if (total <= minLast) return;
-  // offsetWidth is in the same design pixels as the inline width, even in a zoomed popup.
   const cap = 360;
   for (let attempt = 0; attempt < 24; attempt += 1) {
     const last = lastLineLength(node);

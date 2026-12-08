@@ -331,6 +331,8 @@ export interface CatalogClient {
     macosBundlePrefixes?: string[];
     windowsExecutableStems: string[];
     installedWebAppNames: string[];
+    linuxProgramNames?: string[];
+    linuxDesktopIds?: string[];
   };
 }
 
@@ -501,6 +503,8 @@ export interface UserPreferences {
   llmThinkingEnabled: boolean;
   /** Whether to use the system proxy (issue #869). On by default; when off, all requests connect directly and foreign services (GitHub login/updates, etc.) may be unreachable. */
   useSystemProxy: boolean;
+  /** Desktop: skip original input/window target checks on finish and insert wherever the cursor currently sits. */
+  insertAtCurrentCursor: boolean;
   /** Windows/Linux only: whether to restore the user's original clipboard after a successful paste. Default true. See issue #111. */
   restoreClipboardAfterPaste: boolean;
   /** Windows/Linux only: shortcut pressed for simulated paste. See issue #360: terminals like kitty/alacritty
@@ -986,11 +990,15 @@ export interface PlatformCapabilities {
   supportsTray: boolean;
   supportsOverlay: boolean;
   supportsImeInput: boolean;
+  /** 插入方式是否包含「写剪贴板 → 模拟粘贴」。Linux 走 fcitx5 commitString，不经过剪贴板。 */
+  supportsClipboardPasteInsertion?: boolean;
   supportsLocalAsr: boolean;
   supportsLocalQwen3Mlx: boolean;
   supportsInAppDictation: boolean;
   supportsAutoUpdate: boolean;
   supportsVoiceEdit: boolean;
+  /** 我们自己的 Linux 宿主（GTK+WebKit / Qt+CEF）。用于「Linux 版本」专属裁剪。 */
+  linuxHost?: boolean;
 }
 
 export type DictationStyleSelection =

@@ -1,5 +1,4 @@
-//! Revocable, process-local permission for request-only document data.
-//! It never changes the recording's frozen style/language or grants page access.
+//! Revocable process-local permission for request-only document data.
 
 use std::future::Future;
 use std::sync::{
@@ -11,8 +10,6 @@ tokio::task_local! {
     static DISPATCH_PERMISSION: DocumentPermit;
 }
 
-/// A last check at each actual transport send/retry. Outside a document-bound
-/// request this is a no-op, including ordinary translation fallback.
 pub(crate) fn check_dispatch() -> Result<(), crate::BackendError> {
     if DISPATCH_PERMISSION
         .try_with(DocumentPermit::is_valid)
@@ -36,7 +33,6 @@ impl DocumentAuthority {
         self.changed.notify_waiters();
     }
 
-    /// Called only while the PreferencesStore lock proves opt-in is enabled.
     pub(crate) fn permit(self: &Arc<Self>) -> DocumentPermit {
         DocumentPermit {
             authority: Arc::clone(self),
@@ -69,10 +65,7 @@ impl DocumentPermit {
     }
 }
 
-/// Use on the actual provider future containing document data. Check before
-/// every poll, so credentials/retries/transport awaits cannot revive a stale
-/// prepared payload. Only this request is cancelled; document-free calls and
-/// the plain-translation fallback have no such permit.
+/// Wraps a document-bearing provider future to abort if the document permit is revoked.
 pub(crate) async fn dispatch<T>(
     permit: Option<DocumentPermit>,
     future: impl Future<Output = T>,
@@ -147,7 +140,6 @@ mod tests {
             crate::BackendErrorCode::Cancelled
         );
         assert_eq!(sent.load(Ordering::Acquire), 0);
-        // No-document and plain translation requests do not use this grant.
         dispatch(None, async {
             sent.fetch_add(1, Ordering::AcqRel);
         })
@@ -162,8 +154,6 @@ mod tests {
         let permit = authority.permit();
         let sent = std::sync::atomic::AtomicUsize::new(0);
         let result = dispatch(Some(permit), async {
-            // A preparation future can be Ready without yielding to the outer
-            // poll guard. The actual send site must still check the same token.
             authority.invalidate();
             if check_dispatch().is_ok() {
                 sent.fetch_add(1, Ordering::AcqRel);

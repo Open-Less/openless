@@ -3,10 +3,6 @@ import { useTranslation } from 'react-i18next';
 import { KubaiLineIcon } from '../../components/KubaiLineIcon';
 import { Button } from './Button';
 
-/**
- * Icon-only copy button using Kubai linear icons:
- * shows `copy` at rest and switches to `clipboard-check` (with success tint) after copying.
- */
 export function CopyIconButton({
   copied,
   disabled = false,

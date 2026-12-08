@@ -22,7 +22,6 @@ pub enum ConflictReason {
     NoCommonBaseline,
 }
 
-/// No local/cloud values, value hashes, excerpts, channel names, or secret lengths reach UI.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RedactedConflict {
@@ -211,7 +210,6 @@ pub fn diff_sync_documents(
         let ancestor = base.as_ref().and_then(|map| map.get(&key));
         let local_unit = left.get(&key);
         let remote_unit = right.get(&key);
-        // v1 never garbage-collects tombstones. A missing baseline identity is not a delete.
         if ancestor.is_some() && (local_unit.is_none() || remote_unit.is_none()) {
             return Err(DocumentError::MissingTombstone);
         }
@@ -226,7 +224,6 @@ pub fn diff_sync_documents(
                 None
             }
         } else if is_deleted(ancestor) && (has_live(local_unit) || has_live(remote_unit)) {
-            // A stale device cannot revive a deletion already present in the common baseline.
             None
         } else if equivalent(local_unit, ancestor) {
             Some(remote_unit.cloned())
@@ -414,7 +411,6 @@ fn agreed_collection_order(
     }
     let mut order = Vec::new();
     let (mut local_start, mut remote_start) = (0, 0);
-    // Shared anchors keep one-sided inserts in place; gap order must not depend on the device.
     for anchor in local_common.iter().map(Some).chain(std::iter::once(None)) {
         let local_end = anchor.map_or(local_order.len(), |anchor| {
             local_start
@@ -467,10 +463,7 @@ fn unit_key(key: &DocumentKey) -> DocumentKey {
     }
 }
 
-/// Fields that record how one device listed or used a record, not what the record says.
-/// They never make two copies differ: validation re-derives `sortIndex` from the record
-/// itself, and `keep_highest_hits` reconciles the dictionary hit counter. Comparing them
-/// would turn ordinary use on two devices into a conflict on every shared record.
+/// Usage-only fields excluded from conflict comparison across devices.
 fn usage_fields(kind: DocumentKind) -> &'static [&'static str] {
     match kind {
         DocumentKind::Dictionary => &["sortIndex", "hits"],
@@ -499,8 +492,6 @@ fn same_content(left: &LogicalDocument, right: &LogicalDocument) -> bool {
         && content(left) == content(right)
 }
 
-/// A hit counter only grows, on whichever device used the word, so the larger copy is the
-/// better record of use. Neither side's count is a change the user has to pick between.
 fn keep_highest_hits(unit: &mut Unit, sides: [Option<&Unit>; 2]) {
     for (key, entry) in unit.iter_mut() {
         let Entry::Live(doc) = entry else { continue };
@@ -570,8 +561,7 @@ fn conflict_id(key: &DocumentKey) -> String {
     hex::encode(Sha256::digest(identity))
 }
 
-/// Materialize explicit local deletes relative to the last accepted baseline; keep all old marks.
-/// Call after a coherent capture, never use a remote snapshot as the local deletion baseline.
+/// Materializes local deletions as tombstones relative to the last accepted baseline.
 pub fn record_missing_tombstones(
     mut current: DocumentSet,
     baseline: &ValidatedSyncDocuments,

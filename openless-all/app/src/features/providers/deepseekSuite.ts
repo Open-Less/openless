@@ -14,7 +14,6 @@ interface Reader {
   listChannels: typeof listChannels;
   setCredential: typeof setCredential;
 }
-/** Seed a separate credential only once; later edits never follow a vendor channel. */
 export async function ensureDeepSeekSuiteConfig(
   api: Reader = { readCredential, listChannels, setCredential },
 ): Promise<DeepSeekSuiteConfig> {
@@ -28,8 +27,6 @@ export async function ensureDeepSeekSuiteConfig(
     if (!isOfficialDeepSeekEndpoint(endpoint)) continue;
     const key = (await api.readCredential('ark.api_key', channel.id))?.trim();
     if (!key) continue;
-    // The channel can be edited while the asynchronous credential reads settle.
-    // Check the identity and endpoint again before copying into the suite.
     const current = (await api.listChannels('llm')).find((item) => item.id === channel.id);
     if (
       !current?.enabled ||

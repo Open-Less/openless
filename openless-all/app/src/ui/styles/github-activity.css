@@ -7,7 +7,6 @@
   max-width: 100%;
   min-width: 0;
   border-radius: 28px;
-  /* Same floor as the overview metric cards. */
   background: var(--ol-surface-raised);
   box-shadow: inset 0 0 0 0.5px var(--ol-line);
   padding: 16px;
@@ -39,7 +38,6 @@
 .ol-gha-grid-inner {
   width: max-content;
 }
-/* Fitted calendars have no scrollport: integer client sizes can clip fractional cells. */
 .ol-gha-grid[data-fit] {
   overflow: visible;
 }
@@ -122,14 +120,9 @@
   bottom: 12px;
   display: flex;
   flex-direction: column;
-  /* Bottom-anchored. Height is written in pixels; growing it moves the top
-     edge up. Do not also set top: the two fight and WebKit drops the motion. */
   height: 52px;
   overflow: hidden;
   border-radius: 18px;
-  /* Opaque on purpose: over a 53-week grid the upstream 90% glass ghosted the cells
-     and the card heading through the panel text. Light mode matches the
-     segmented track (plain surface). Dark mode stays a step under the card. */
   background: var(--ol-gha-panel-surface);
   box-shadow: inset 0 0 0 0.5px var(--ol-line-strong);
 }

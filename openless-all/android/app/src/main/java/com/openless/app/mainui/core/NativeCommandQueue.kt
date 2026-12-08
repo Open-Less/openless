@@ -5,17 +5,7 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/**
- * Screen request lifetime, independent of the process-wide IME/overlay host.
- * Native work AND decoding run on [worker]; callbacks use [delivery] (Android's
- * main executor). Invokers/decoders must not capture Activity or View objects.
- * https://developer.android.com/topic/performance/threads
- *
- * Cancellation suppresses queued work/results, never rolls back an operation
- * already granted dispatch, and never retries. This UI gate does NOT replace
- * backend authorization/session checks at the actual privileged operation.
- * Arguments/results are never logged. Cancellation clears callback references.
- */
+/** Scoped command queue executing native work on a worker and delivering results on main. */
 class NativeCommandQueue(
     private val worker: Executor,
     private val delivery: Executor,
@@ -42,7 +32,6 @@ class NativeCommandQueue(
                 if (!closed) complete() else call.finishWithoutDelivery()
             }
         }
-        /** Closing one screen never shuts down another scope or the backend. */
         fun close() {
             val pending = synchronized(lock) {
                 if (closed) return
@@ -71,7 +60,6 @@ class NativeCommandQueue(
     }
 
     private class Request<T>(scope: Scope, onResult: (Result<T>) -> Unit) : Call(scope) {
-        // Workers retain this request, not the original screen callback itself.
         private val receiver = AtomicReference<((Result<T>) -> Unit)?>(onResult)
         override fun clearReceiver() { receiver.set(null) }
         fun complete(result: Result<T>) {
@@ -102,8 +90,6 @@ class NativeCommandQueue(
                 } catch (error: Exception) {
                     Result.failure(error)
                 } catch (error: LinkageError) {
-                    // Surface missing/ABI-incompatible bindings instead of
-                    // leaving an initial loading state stuck indefinitely.
                     Result.failure(error)
                 }
                 post(scope, request, result)

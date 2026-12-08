@@ -1,22 +1,6 @@
 #![allow(clippy::too_many_arguments)]
 
 //! Native Google Gemini generateContent / streamGenerateContent client.
-//!
-//! Constraints that rule out reusing `polish.rs::OpenAICompatibleLLMProvider`:
-//! 1. **Thinking-mode control** — Gemini's native `thinkingConfig` is more
-//!    direct than the OpenAI-compatible shim's provider-private fields;
-//!    OpenLess only exposes a channel-level switch, not a per-model table.
-//! 2. **Auth** — native uses the `x-goog-api-key` header (Bearer is not
-//!    recognized); OpenAICompatibleLLMProvider hardcodes Bearer Authorization.
-//! 3. **Request/response shape** — native `contents` uses `role: user|model`
-//!    with no chat-completions system role; the system prompt goes through
-//!    `systemInstruction`.
-//!
-//! Prompt assembly (system_prompt / user_prompt / qa system_prompt) reuses
-//! `polish.rs::compose_*` pub(crate) builders so the two LLM clients can't
-//! drift. `clean_polish_output` is reused too — the leading self-narration
-//! prefix banned by polish prompts is only stripped on the native path
-//! through it.
 
 use std::time::Duration;
 
@@ -43,12 +27,12 @@ pub struct GeminiConfig {
     pub base_url: String,
     pub temperature: f32,
     pub request_timeout_secs: u64,
-    /// true = omit the thinking-disabling thinkingConfig and let the model
-    /// think by its own default; false = send Gemini's native channel-level
-    /// minimal thinking config.
+    /// Whether native thinking is enabled (false sends `thinkingBudget = 0`).
     pub thinking_enabled: bool,
     /// Optional per-request output token cap selected by the polish strategy.
     pub max_output_tokens: Option<u32>,
+    /// Optional channel-configured extra HTTP headers.
+    pub extra_headers: Vec<(String, String)>,
 }
 
 impl GeminiConfig {
@@ -65,6 +49,7 @@ impl GeminiConfig {
             request_timeout_secs: DEFAULT_REQUEST_TIMEOUT_SECS,
             thinking_enabled: false,
             max_output_tokens: None,
+            extra_headers: Vec::new(),
         }
     }
 
@@ -82,6 +67,14 @@ impl GeminiConfig {
         self.max_output_tokens = max_tokens;
         self
     }
+
+    pub fn with_extra_headers(
+        mut self,
+        extra_headers: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        self.extra_headers = extra_headers.into_iter().collect();
+        self
+    }
 }
 
 pub struct GeminiProvider {
@@ -91,10 +84,6 @@ pub struct GeminiProvider {
 
 impl GeminiProvider {
     pub fn new(config: GeminiConfig) -> Self {
-        // Reuse a cached client keyed by timeout so the connection pool survives
-        // across utterances instead of re-handshaking every polish. The proxy
-        // switch clears the cache in net::set_use_system_proxy, so rebuild
-        // here under the new policy.
         let timeout = config.request_timeout_secs;
         let no_proxy =
             crate::net::should_bypass_proxy(&config.base_url, crate::net::use_system_proxy());
@@ -272,8 +261,6 @@ impl GeminiProvider {
     }
 
     /// Gemini Omni call with optional WAV audio in an `inlineData` part.
-    /// The Omni layer encodes PCM to WAV; absent audio uses a text-only request.
-    /// Both paths use the independent Omni credential namespace.
     pub(crate) async fn complete_omni(
         &self,
         system_prompt: &str,
@@ -296,10 +283,7 @@ impl GeminiProvider {
         Ok(clean_polish_output(&raw))
     }
 
-    /// Streaming answers for selection voice QA. Native Gemini SSE:
-    /// `:streamGenerateContent?alt=sse`; each `data: {...}` frame carries the
-    /// delta in `candidates[0].content.parts[0].text`. There is no `[DONE]`
-    /// sentinel at stream end; the stream just terminates.
+    /// Stream SSE answers for selection voice QA via `:streamGenerateContent?alt=sse`.
     pub async fn answer_chat_streaming<F, C>(
         &self,
         messages: &[QaChatMessage],
@@ -384,6 +368,9 @@ impl GeminiProvider {
         if !self.config.api_key.trim().is_empty() {
             request = request.header("x-goog-api-key", self.config.api_key.as_str());
         }
+        for (name, value) in &self.config.extra_headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
         request.json(body)
     }
 
@@ -400,10 +387,7 @@ impl GeminiProvider {
             .map_err(llm_error_from_reqwest)
     }
 
-    /// Whether a 400 came from the thinking-off config: Gemini rejects it
-    /// with the generic "Request contains an invalid argument."
-    /// (gemini-3.5-flash-lite), so only re-sending the request without
-    /// `thinkingConfig` tells it apart from other bad arguments.
+    /// Probe whether a 400 response was caused by `thinkingConfig`.
     async fn rejects_thinking_off(
         &self,
         url: &str,
@@ -468,7 +452,6 @@ impl GeminiProvider {
             if should_cancel() {
                 return Err(LLMError::Network("cancelled".into()));
             }
-            // Match the shared streaming client's cancellation while waiting on network data.
             let cancellation = async {
                 while !should_cancel() {
                     tokio::time::sleep(Duration::from_millis(25)).await;
@@ -485,20 +468,10 @@ impl GeminiProvider {
             return Err(error);
         }
 
-        // Byte-level buffering — `reqwest::chunk()` may split in the middle
-        // of a multi-byte UTF-8 character (CJK / emoji); calling from_utf8 on
-        // each chunk independently would treat a valid SSE stream as
-        // "non-utf8 SSE chunk" and fail (verified gap found by PR #398
-        // pr_agent). SSE frame delimiters `\n\n` are pure ASCII (0x0A) and
-        // never fall inside a multi-byte character, so locating complete
-        // events by bytes and decoding whole events is always safe.
         let mut byte_buffer: Vec<u8> = Vec::new();
         let mut full_text = String::new();
         let mut completed = false;
         loop {
-            // Same cancel flag as polish.rs streaming — break immediately on
-            // user cancel / popover close instead of draining the HTTP body
-            // and burning quota.
             if should_cancel() {
                 log::info!("[llm] gemini stream cancelled by caller; breaking SSE loop");
                 break;
@@ -535,7 +508,6 @@ impl GeminiProvider {
                         }
                         completed = true;
                     }
-                    // Gemini SSE: candidates[0].content.parts[*].text
                     if let Some(parts) = v["candidates"][0]["content"]["parts"].as_array() {
                         for part in parts {
                             if let Some(delta) = part["text"].as_str() {
@@ -568,8 +540,6 @@ impl GeminiProvider {
     }
 }
 
-// ─────────────────────── internal helpers ───────────────────────
-
 fn http_failure(status: reqwest::StatusCode, body_text: &str) -> LLMError {
     let preview_end = BODY_PREVIEW_LIMIT.min(body_text.len());
     let preview = safe_str_slice(body_text, preview_end);
@@ -592,25 +562,7 @@ fn system_instruction(system_prompt: &str) -> Value {
     json!({ "parts": [{ "text": system_prompt }] })
 }
 
-/// Drains all complete events from the byte buffer, delimited by SSE frame
-/// separators (`\n\n` or `\r\n\r\n`); incomplete trailing bytes stay in the
-/// buffer for the next chunk.
-///
-/// Invariant: every byte of both delimiters is ASCII (0x0A / 0x0D) and can
-/// never appear inside a UTF-8 multi-byte character, so
-/// 1. byte-level delimiter search is 100% safe;
-/// 2. from_utf8 over the complete event range (event_start..delim_start)
-///    can never fail from a chunk boundary splitting a multi-byte character;
-/// 3. CRLF and LF never both match at the same offset (\r\n\r\n contains no
-///    \n\n), so picking the earliest delimiter is unambiguous.
-///
-/// Fixes both SSE gaps reported by PR #398 pr_agent:
-/// (a) the old code ran from_utf8 per network chunk and killed the stream
-///     whenever CJK / emoji spanned a chunk boundary;
-/// (b) the old code only recognized `\n\n`, so servers using CRLF-style
-///     framing (some HTTP/2 intermediaries and CDNs normalize line endings)
-///     looked like an empty stream — the docs don't mandate LF-only, so both
-///     must be accepted.
+/// Drain all complete `\n\n` or `\r\n\r\n` SSE events from `buffer`, keeping any trailing partial bytes.
 fn drain_complete_sse_events(buffer: &mut Vec<u8>) -> Vec<String> {
     let mut events = Vec::new();
     loop {
@@ -631,9 +583,6 @@ fn drain_complete_sse_events(buffer: &mut Vec<u8>) -> Vec<String> {
         let event_str = match std::str::from_utf8(&buffer[..end]) {
             Ok(s) => s.to_string(),
             Err(e) => {
-                // The complete event itself is invalid UTF-8 (rare; likely
-                // dirty upstream data): drop this event instead of killing
-                // the stream.
                 log::warn!("[llm] gemini SSE event has invalid UTF-8 (skipping): {e}");
                 buffer.drain(..end + delim_len);
                 continue;
@@ -645,9 +594,7 @@ fn drain_complete_sse_events(buffer: &mut Vec<u8>) -> Vec<String> {
     events
 }
 
-/// Contents sequence for multi-turn polish.
-/// Input contract: `prior_turns` matches polish.rs (newest-first); chat
-/// chronological order is oldest-first, hence `iter().rev()` here.
+/// Build chronological `contents` from newest-first `prior_turns`.
 fn build_polish_history_contents(
     prior_turns: &[(String, String)],
     user_prompt: &str,
@@ -661,9 +608,7 @@ fn build_polish_history_contents(
     contents
 }
 
-/// One user turn for a Gemini multimodal call: the text part is always
-/// first, the audio part optional. `wav_bytes` holds encoded WAV file bytes,
-/// sent base64 via `inlineData(audio/wav)`.
+/// Build a Gemini multimodal turn with text and optional base64 WAV `inlineData`.
 fn omni_gemini_contents(user_text: &str, wav_bytes: Option<&[u8]>) -> Vec<Value> {
     let mut parts = vec![json!({ "text": user_text })];
     if let Some(wav) = wav_bytes {
@@ -678,10 +623,7 @@ fn omni_gemini_contents(user_text: &str, wav_bytes: Option<&[u8]>) -> Vec<Value>
     vec![json!({ "role": "user", "parts": parts })]
 }
 
-/// QA chat messages → Gemini contents: the assistant role is renamed to
-/// model. QaChatMessage.role is `"user" | "assistant"` on the polish.rs
-/// OpenAI path; `assistant` maps to Gemini's `model`, everything else passes
-/// through unchanged.
+/// Convert QA chat messages to Gemini `contents`, mapping `assistant` to `model`.
 fn qa_messages_to_contents(messages: &[QaChatMessage]) -> Vec<Value> {
     messages
         .iter()
@@ -696,21 +638,12 @@ fn qa_messages_to_contents(messages: &[QaChatMessage]) -> Vec<Value> {
         .collect()
 }
 
-/// Thinking-off / minimal-thinking request for the native Gemini channel.
-///
-/// OpenLess keeps no per-model adaptation table: when thinking is enabled,
-/// no thinkingConfig is sent; when disabled, it sends the official
-/// `thinkingBudget = 0` that expresses "no thinking". A model that rejects
-/// it (Gemini 3+ models only take `thinkingLevel`, some can't stop thinking)
-/// fails with `llmThinkingRequired`, which asks the user to turn thinking
-/// on — see `GeminiProvider::rejects_thinking_off`.
+/// Minimal `thinkingConfig` payload (`thinkingBudget: 0`) for disabled thinking.
 fn disabled_thinking_config() -> Value {
     json!({ "thinkingBudget": 0 })
 }
 
-/// The same request with `thinkingConfig` dropped, to probe a 400. `None`
-/// when the failure is anything else or the request carried no
-/// thinkingConfig.
+/// Return a copy of `body` without `thinkingConfig` to probe a 400 rejection.
 fn body_without_thinking_config(
     status: reqwest::StatusCode,
     request_body: &Value,
@@ -726,16 +659,12 @@ fn body_without_thinking_config(
     Some(probe_body)
 }
 
-/// Shown by the provider settings as "turn thinking on"
-/// (`settings.providers.llmThinkingRequired`).
+/// Return the `llmThinkingRequired` parse error.
 fn thinking_required_error() -> LLMError {
     LLMError::ParseError("llmThinkingRequired".to_string())
 }
 
-/// Base path with the API version defaulted like model listing and Gemini
-/// ASR (`asr::gemini::endpoint_url`): a bare
-/// `https://generativelanguage.googleapis.com` would otherwise POST to
-/// `/models/...` and 404.
+/// Return the base path with `/v1beta` defaulted when empty.
 fn api_base_path(url: &reqwest::Url) -> String {
     let path = url.path().trim_end_matches('/');
     if path.is_empty() {
@@ -801,9 +730,6 @@ fn extract_assistant_content(body: &str) -> Result<String, LLMError> {
         .and_then(|c| c.get("parts"))
         .and_then(|p| p.as_array())
         .ok_or_else(|| LLMError::ParseError("missing content.parts".into()))?;
-    // Concatenate all part.text. With thinking on, the model may emit several
-    // segments; joining per segment avoids future single-part vs multi-part
-    // differences breaking this.
     let mut buf = String::new();
     for part in parts {
         if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
@@ -854,8 +780,6 @@ mod tests {
 
     #[test]
     fn content_urls_default_bare_host_to_v1beta() {
-        // Model listing and Gemini ASR already default a bare host to
-        // /v1beta; the LLM call must too, or validation 404s.
         for base in [
             "https://generativelanguage.googleapis.com",
             "https://generativelanguage.googleapis.com/",
@@ -877,9 +801,6 @@ mod tests {
 
     const GENERIC_INVALID_ARGUMENT: &str = r#"{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}"#;
 
-    /// Answers each request on its own connection: Gemini's generic 400 when
-    /// `reject(body)` holds, else a one-word reply. Returns the base URL and
-    /// the request bodies seen so far.
     async fn gemini_server(
         reject: fn(&str) -> bool,
         probe_delay: Duration,
@@ -938,7 +859,6 @@ mod tests {
     }
 
     fn provider_for(base_url: &str, thinking_enabled: bool) -> GeminiProvider {
-        // Do not inherit machine-specific proxy settings or the global cache.
         GeminiProvider {
             config: GeminiConfig::new("k", "gemini-3.5-flash-lite", base_url)
                 .with_thinking_enabled(thinking_enabled),
@@ -952,8 +872,6 @@ mod tests {
 
     #[tokio::test]
     async fn rejected_thinking_off_asks_to_turn_thinking_on() {
-        // gemini-3.5-flash-lite answers thinkingBudget 0 with the generic
-        // INVALID_ARGUMENT and accepts the request without thinkingConfig.
         let (base_url, bodies) =
             gemini_server(|body| body.contains("thinkingConfig"), Duration::ZERO).await;
         let provider = provider_for(&base_url, false);
@@ -973,7 +891,6 @@ mod tests {
             .await;
         assert!(is_thinking_required(&streaming));
 
-        // Each call: the rejected request, then one probe without thinkingConfig.
         let bodies = bodies.lock().unwrap();
         assert_eq!(bodies.len(), 4);
         assert!(!bodies[1].contains("thinkingConfig"));
@@ -985,7 +902,6 @@ mod tests {
         let (base_url, bodies) = gemini_server(|_| true, Duration::ZERO).await;
         let url = generate_content_url(&base_url, "m");
 
-        // The probe fails too, so thinking is not the cause.
         let provider = provider_for(&base_url, false);
         let body = provider.build_generate_body("SYS", vec![user_content("hi")]);
         let result = provider.send_unary(&url, &body).await;
@@ -995,7 +911,6 @@ mod tests {
         ));
         assert_eq!(bodies.lock().unwrap().len(), 2);
 
-        // Thinking on sends no thinkingConfig, so there is nothing to probe.
         let provider = provider_for(&base_url, true);
         let body = provider.build_generate_body("SYS", vec![user_content("hi")]);
         let result = provider.send_unary(&url, &body).await;
@@ -1117,17 +1032,12 @@ mod tests {
 
     #[test]
     fn build_polish_history_contents_orders_oldest_to_newest_and_uses_model_role() {
-        // prior_turns arrives newest-first (same contract as
-        // polish.rs::build_polish_history_messages); reverse into chat
-        // chronological oldest-first order for Gemini.
-        // Polished history on the assistant role must map to Gemini's `model` role.
         let prior = vec![
             ("raw-newest".into(), "polished-newest".into()),
             ("raw-mid".into(), "polished-mid".into()),
             ("raw-oldest".into(), "polished-oldest".into()),
         ];
         let contents = build_polish_history_contents(&prior, "USER_NOW");
-        // 3x(user/model) + 1 current user = 7
         assert_eq!(contents.len(), 7);
         assert_eq!(contents[0]["role"], "user");
         assert!(contents[0]["parts"][0]["text"]
@@ -1211,21 +1121,13 @@ mod tests {
         let mut buf = b"data: {\"a\":1}\n\ndata: {\"b\":2}\n\ndata: incompl".to_vec();
         let events = drain_complete_sse_events(&mut buf);
         assert_eq!(events, vec!["data: {\"a\":1}", "data: {\"b\":2}"]);
-        // The incomplete tail stays in the buffer for the next chunk.
         assert_eq!(buf, b"data: incompl");
     }
 
     #[test]
     fn drain_complete_sse_events_handles_multibyte_split_across_chunks() {
-        // Regression for the PR #398 pr_agent UTF-8 SSE gap:
-        // The sample text is e4 bd a0 e5 a5 bd in UTF-8 (6 bytes). Simulate
-        // reqwest::chunk() cutting after e4 bd (a third of the way into the
-        // first character). The old code immediately ran from_utf8(&chunk),
-        // errored, and killed the whole stream; the new code accumulates
-        // bytes until a complete event (\n\n) arrives, then decodes — must
-        // be lossless.
         let event_bytes = b"data: {\"text\":\"\xe4\xbd\xa0\xe5\xa5\xbd\"}\n\n";
-        let cut = 17; // cuts after e4 bd, before a0 — inside a multi-byte character
+        let cut = 17;
         assert!(cut < event_bytes.len() && event_bytes[cut] == 0xa0);
 
         let mut buf = Vec::new();
@@ -1248,12 +1150,6 @@ mod tests {
 
     #[test]
     fn drain_complete_sse_events_handles_crlf_delimiter() {
-        // Regression for the PR #398 pr_agent advisory: some servers/CDNs
-        // delimit SSE frames with \r\n\r\n, and the old implementation only
-        // recognized \n\n, treating the whole stream as empty. The new one
-        // searches \r\n\r\n and \n\n byte-wise and takes the earliest offset.
-        // Rust str::lines() strips \r inside an event, so line handling needs
-        // no change.
         let mut buf = b"data: {\"a\":1}\r\n\r\ndata: {\"b\":2}\r\n\r\n".to_vec();
         let events = drain_complete_sse_events(&mut buf);
         assert_eq!(events, vec!["data: {\"a\":1}", "data: {\"b\":2}"]);
@@ -1262,8 +1158,6 @@ mod tests {
 
     #[test]
     fn drain_complete_sse_events_picks_earliest_delimiter_when_mixed() {
-        // The same buffer holds both LF- and CRLF-style frames — process in
-        // order of appearance so no event is lost.
         let mut buf = b"data: lf-event\n\ndata: crlf-event\r\n\r\nrest".to_vec();
         let events = drain_complete_sse_events(&mut buf);
         assert_eq!(events, vec!["data: lf-event", "data: crlf-event"]);
@@ -1272,11 +1166,8 @@ mod tests {
 
     #[test]
     fn drain_complete_sse_events_skips_invalid_utf8_event_without_failing_stream() {
-        // Edge case: the complete event's own byte sequence is invalid UTF-8
-        // (dirty upstream data). The old implementation's `?` would fail and
-        // kill the stream; the new one degrades to warn + skip.
         let mut buf: Vec<u8> = b"data: ok\n\n".to_vec();
-        buf.extend_from_slice(&[0xff, 0xfe, b'\n', b'\n']); // invalid event
+        buf.extend_from_slice(&[0xff, 0xfe, b'\n', b'\n']);
         buf.extend_from_slice(b"data: ok2\n\n");
         let events = drain_complete_sse_events(&mut buf);
         assert_eq!(events, vec!["data: ok", "data: ok2"]);

@@ -28,6 +28,11 @@ on:
         type: string
         required: false
         default: ''
+      macos_arm_runner:
+        description: Override the release ARM64 runner when the default queue is saturated
+        type: choice
+        options: [default, macos-latest, xcode-27]
+        default: default
 
 permissions:
   contents: read
@@ -129,6 +134,8 @@ jobs:
       upload_appgallery: true
       smoke: true
       source_ref: ${{ needs.preflight.outputs.tag_sha }}
+      macos_arm_runner: ${{ inputs.macos_arm_runner != 'default' && inputs.macos_arm_runner || vars.OPENLESS_MACOS_ARM_RUNNER || 'macos-latest' }}
+      release_signing: true
     secrets: inherit
 
   sign-promoted:
@@ -234,6 +241,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
           EXPECTED_PLATFORMS: ${{ inputs.platforms || 'all' }}
+          LINUX_ACCEPTED_RELEASE_TAG: ${{ vars.LINUX_ACCEPTED_RELEASE_TAG }}
         run: |
           set -euo pipefail
           node scripts/cicd/cli.mjs release publish "$RELEASE_TAG" \

@@ -138,10 +138,7 @@ export function exportStylePackToZip(id: string, targetPath: string): Promise<st
   return invokeOrMock('export_style_pack_to_zip', { id, targetPath }, () => targetPath);
 }
 
-/** Repolish an existing raw text with a style pack.
- *  `stylePackId` omitted = use the currently active pack (History "retry": rerun the same input);
- *  an id given = trial-run once with that pack (History "repolish in another style"), without
- *  changing the active pack. */
+/** Repolish raw text using the active pack or a specified stylePackId override. */
 export function repolish(rawText: string, mode: PolishMode, stylePackId?: string): Promise<string> {
   return invokeOrMock(
     'repolish',

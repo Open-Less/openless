@@ -91,7 +91,6 @@ export function AskHistorySection({ compact = false }: { compact?: boolean }) {
                 })
                 .catch(async () => {
                   notify({ state: 'failed', message: t('selectionAsk.desktopContext.saveFailed') });
-                  // Revocation may take effect in memory even if persistence fails.
                   const [context, permissions] = await Promise.allSettled([
                     invokeOrPreview('ask_get_context_permission', undefined, () => allowed ? contextAllowed : false),
                     readAskPermissions(),

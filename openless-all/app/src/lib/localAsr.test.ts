@@ -16,8 +16,6 @@ for (const os of ['mac', 'win', 'android'] as const) {
   assertEqual(isLocalAsrModelSupportedOnOs(foundry, os), os === 'win', `Foundry Whisper on ${os}`);
   assertEqual(isLocalAsrModelSupportedOnOs(sherpa, os), os === 'win', `Sherpa Qwen on ${os}`);
 }
-// Model names/families overlap across runtimes. A Windows Qwen must never be
-// treated as a generic macOS model merely because it has a qwen3-asr prefix.
 assertEqual(isLocalAsrModelSupportedOnOs(sherpa, 'mac'), false, 'Windows Qwen is not macOS MLX');
 assertEqual(
   isLocalAsrModelSupportedOnOs({ runtime: 'generic', family: 'unknown' }, 'mac'),

@@ -1,8 +1,4 @@
-// "Remember this word?" card, popping up at the bottom-right of the screen. A card
-// instead of a queue in the vocab page because suggestions matter at the moment of
-// correction; bottom-right because the capsule's centered spot covers the line being
-// edited. Per-item accept/reject only, no bulk accept: automatic collection measured
-// ~4 of 5 wrong on real devices, so eyeballing each one is the only reliable filter.
+// Floating per-item vocabulary suggestion card shown at bottom-right.
 
 import { Icon } from '../../components/Icon';
 import { useEffect, useRef, useState } from 'react';
@@ -17,12 +13,9 @@ interface VocabSuggestionCardProps {
 
 export function VocabSuggestionCard({ suggestions }: VocabSuggestionCardProps) {
   const { t } = useTranslation();
-  // Resolved items vanish from the card immediately — no waiting for a backend echo;
-  // a click must react.
   const [resolved, setResolved] = useState<Set<string>>(new Set());
   const timerRef = useRef<number | null>(null);
 
-  // Each suggestion has a Core deadline; new suggestions do not extend old ones.
   useEffect(() => {
     const active = suggestions.filter((suggestion) => !resolved.has(suggestion.id));
     if (active.length === 0) return;
@@ -49,8 +42,6 @@ export function VocabSuggestionCard({ suggestions }: VocabSuggestionCardProps) {
   if (visible.length === 0) return null;
   const fromObservedEdit = visible.every((suggestion) => suggestion.observationId != null);
 
-  // Accept and reject share one optimistic update: hide locally first, restore on
-  // failure so the user can retry.
   const resolve = async (id: string, commit: (id: string) => Promise<void>) => {
     setResolved((prev) => new Set(prev).add(id));
     try {
@@ -77,8 +68,6 @@ export function VocabSuggestionCard({ suggestions }: VocabSuggestionCardProps) {
         flexDirection: 'column',
         justifyContent: 'flex-end',
         padding: 12,
-        // The card is the only thing taking mouse input — the capsule itself stays
-        // pointerEvents:none at all times.
         pointerEvents: 'auto',
         boxSizing: 'border-box',
         animation: 'capsule-in var(--duration-md) var(--ease-out) both',
@@ -91,14 +80,10 @@ export function VocabSuggestionCard({ suggestions }: VocabSuggestionCardProps) {
           background: 'var(--ol-capsule-pill-bg)',
           backdropFilter: 'blur(20px)',
           WebkitBackdropFilter: 'blur(20px)',
-          // 1px solid border + spread shadow, same approach as the capsule itself.
-          // Earlier `0.5px solid` fell on half a physical pixel, making the rounded
-          // edges look blurry.
           border: '1px solid var(--ol-capsule-pill-border)',
           boxShadow: 'var(--ol-capsule-pill-shadow), var(--ol-capsule-pill-inset)',
           color: 'var(--ol-capsule-btn-ink)',
           fontFamily: 'var(--ol-font-sans)',
-          // Children must never overflow the rounded corners.
           overflow: 'hidden',
         }}
       >
@@ -181,8 +166,6 @@ export function VocabCorrectionRow({
   );
 }
 
-/// Accept/reject. Size, colors, and SVG paths copied from the capsule's confirm/cancel
-/// pair — the same gesture in one product shouldn't look like two.
 function CardButton({
   kind,
   label,
@@ -203,8 +186,6 @@ function CardButton({
       iconOnly
       onClick={onClick}
       disabled={disabled}
-      // The card floats over another app; pressing must not steal focus from where
-      // the user is typing.
       onMouseDown={inline ? undefined : (event) => {
         event.preventDefault();
         event.stopPropagation();

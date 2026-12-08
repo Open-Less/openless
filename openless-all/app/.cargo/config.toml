@@ -2,3 +2,10 @@
 # MinGW's PE linker auto-exports Rust symbols from the desktop-only cdylib,
 # which overflows the export ordinal table during GNU builds/tests.
 rustflags = ["-C", "link-arg=-Wl,--exclude-all-symbols"]
+
+[env]
+# The store ships SQLite compiled from the bundled amalgamation so Windows,
+# macOS, Linux, Android and HarmonyOS all read the same file format without a
+# system libsqlite3. These flags keep the library small and strict; see
+# docs/development/core-sqlite-store.md.
+LIBSQLITE3_FLAGS = "-DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DQS=0 -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_OMIT_DEPRECATED -DSQLITE_LIKE_DOESNT_MATCH_BLOBS"

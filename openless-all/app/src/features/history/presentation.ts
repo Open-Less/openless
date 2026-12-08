@@ -14,9 +14,6 @@ export function useModeLabel(): Record<PolishMode, string> {
   };
 }
 
-// Pill defaults to nowrap + flexShrink: 0; a long pack name would squeeze the buttons on the same
-// row out of shape (the "Copy" text wrapping vertically). Anywhere a pack name is shown, use a
-// shrinkable + ellipsis style so the shared hover handler can expose the full name.
 export const TRUNCATED_PILL_STYLE = {
   minWidth: 0,
   maxWidth: '100%',
@@ -26,12 +23,7 @@ export const TRUNCATED_PILL_STYLE = {
   flexShrink: 1,
 } as const;
 
-// Which style pack produced this text, shown on the history entry. session.mode is only the pack's
-// baseMode (one of four built-in categories) — all custom packs fall into those buckets, so mode
-// alone cannot identify the pack. Prefer resolving the real pack name via stylePackId, matching
-// the style naming in this page's repolish panel. Built-in pack exceptions and naming go through
-// packDisplayName; old history without stylePackId, or a deleted pack, falls back to the mode
-// name too.
+// Resolve display label from stylePackId, falling back to mode name.
 export function styleLabelFor(
   session: Pick<DictationSession, 'source' | 'stylePackId' | 'mode'>,
   allPacks: StylePack[] | null,
@@ -67,9 +59,7 @@ export function historyTitle(
   return t('quickNote.emptyTitle', 'Untitled recording');
 }
 
-/** Backend timeout errors degrade to bare strings at the IPC boundary (LLMError::Timeout →
- *  "timeout"). Only match whole-string common timeout shapes so other errors containing
- *  "timeout" are not misjudged as timeouts. */
+/** Match exact whole-string timeout error messages. */
 export function isTimeout(message: string): boolean {
   const trimmed = message.trim();
   return /^(timeout|timed out|request timed out)$/i.test(trimmed) || trimmed.includes('超时');

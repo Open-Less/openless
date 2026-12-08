@@ -82,8 +82,6 @@ async fn dispatch_edge(
         }
         return Ok(openless_core::CliDispatchOutcome::Noop);
     }
-    // Preserve FIFO through admission/device release, then let this segment's
-    // result continue in its owned task instead of blocking the hotkey reader.
     let previous = inner.backend.snapshot().dictation.session_id;
     let backend = Arc::clone(&inner.backend);
     let (send, mut receive) = tokio::sync::oneshot::channel();
@@ -148,18 +146,28 @@ pub(super) async fn handle_released_edge(
     }
 }
 
-pub(super) fn handle_trigger_combined(inner: &Arc<Inner>, edge: crate::hotkey::HotkeyCombinedEdge) {
-    let result = inner.host.block_on(dispatch(
+pub(super) async fn handle_trigger_combined_async(
+    inner: &Arc<Inner>,
+    edge: crate::hotkey::HotkeyCombinedEdge,
+) {
+    match dispatch(
         inner,
         openless_core::DictationHotkeyEdge::Combined {
             press_id: edge.press_id,
             at: edge.at,
         },
-    ));
-    match result {
+    )
+    .await
+    {
         Ok(_) => {}
         Err(error) => log::warn!("[coord] core dictation combo cancel failed: {error}"),
     }
+}
+
+pub(super) fn handle_trigger_combined(inner: &Arc<Inner>, edge: crate::hotkey::HotkeyCombinedEdge) {
+    inner
+        .host
+        .block_on(handle_trigger_combined_async(inner, edge));
 }
 
 #[cfg(any(debug_assertions, test))]

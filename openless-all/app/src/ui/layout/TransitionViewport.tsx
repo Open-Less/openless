@@ -10,17 +10,14 @@ import {
 } from 'react';
 import { useReducedMotion } from '../../lib/motion';
 import { motionDuration, motionEasing } from '../../lib/motionTiming';
+import { getMotionTokens, scaledDuration } from '../../lib/motionTokens';
 import { useSmoothWheelScroll } from '../../lib/useSmoothWheelScroll';
 import { PageSkeleton } from '../../components/ui/PageSkeleton';
 import './viewport.css';
 
 const PAGE_READY_WAIT_MS = 16;
-const PAGE_BLUR_FILTER = 'blur(12px)';
-const PAGE_SHARP_FILTER = 'blur(0px)';
 const settled = { opacity: 1, transform: 'none', filter: 'none' };
 const hidden = { ...settled, opacity: 0 };
-const blurred = { ...hidden, filter: PAGE_BLUR_FILTER };
-const normalizeBlurFilter = (value: string) => (!value || value === 'none' ? PAGE_SHARP_FILTER : value);
 
 interface Props {
   contentKey: string;
@@ -199,7 +196,8 @@ function TransitionSurface({
     let cancelled = false;
     let settleTimer = 0;
     let animation: Animation | null = null;
-    const useBlur = mode === 'page' && !reduced;
+    const tokens = getMotionTokens();
+    const offset = reduced ? 0 : tokens.page.offset;
     const target = phase === 'exit' || phase === 'waiting' ? hidden : settled;
     const apply = () => {
       node.style.opacity = String(target.opacity);
@@ -215,9 +213,9 @@ function TransitionSurface({
     ) {
       interruptedPose.current = null;
       apply();
-      if (phase === 'waiting' && useBlur) {
-        node.style.filter = PAGE_BLUR_FILTER;
-        node.style.willChange = 'opacity, filter';
+      if (phase === 'waiting' && !reduced) {
+        node.style.transform = `translate3d(0, ${offset}px, 0)`;
+        node.style.willChange = 'opacity, transform';
       }
       if (phase === 'enter' || phase === 'restore' || phase === 'exit') {
         // The parent records the accepted request in its own layout effect.
@@ -234,46 +232,70 @@ function TransitionSurface({
       return;
     }
     const leaving = phase === 'exit';
-    // Fresh incoming surfaces start hidden and blurred in page mode; skip
-    // getComputedStyle on mount to avoid forcing a layout flush over the new page.
+    // High-frequency navigation:
+    // - Outgoing surface blurs out rapidly (~35ms) on an accelerating curve.
+    // - Different pages (mode === 'page') snap in sharp (no blur) over ~35ms with subtle Q-spring curve.
+    // - Same-page crossfades (mode === 'crossfade') resolve from a light blur into focus (~50ms).
+    const crossfadeBlurEnter = !reduced && mode === 'crossfade';
     let from: { opacity: string; transform: string; filter: string };
     const freshEnter = phase === 'enter' && !interruptedPose.current && node.style.opacity === '0';
     if (interruptedPose.current) {
       from = {
         ...interruptedPose.current,
-        filter: useBlur ? normalizeBlurFilter(interruptedPose.current.filter) : 'none',
+        transform: reduced ? 'none' : interruptedPose.current.transform,
+        filter: crossfadeBlurEnter ? interruptedPose.current.filter : 'none',
       };
       interruptedPose.current = null;
     } else if (freshEnter) {
-      from = { opacity: '0', transform: 'none', filter: useBlur ? PAGE_BLUR_FILTER : 'none' };
+      from = {
+        opacity: '0',
+        transform: reduced ? 'none' : `translate3d(0, ${offset}px, 0) scale(0.992)`,
+        filter: crossfadeBlurEnter ? 'blur(4px)' : 'none',
+      };
     } else if (leaving && node.style.opacity === '1') {
-      from = { opacity: '1', transform: 'none', filter: useBlur ? PAGE_SHARP_FILTER : 'none' };
+      from = { opacity: '1', transform: 'none', filter: 'none' };
     } else {
       const current = getComputedStyle(node);
       from = {
         opacity: current.opacity,
         transform: reduced ? 'none' : current.transform,
-        filter: useBlur ? normalizeBlurFilter(current.filter) : 'none',
+        filter: reduced ? 'none' : current.filter === 'none' ? 'none' : current.filter,
       };
     }
     const to = leaving
-      ? useBlur
-        ? blurred
-        : hidden
-      : useBlur
-        ? { ...settled, filter: PAGE_SHARP_FILTER }
-        : settled;
-    node.style.willChange = useBlur ? 'opacity, filter' : 'opacity';
+      ? {
+          opacity: '0',
+          transform: reduced ? 'none' : `translate3d(0, ${-offset}px, 0) scale(0.992)`,
+          filter: reduced ? 'none' : mode === 'page' ? 'blur(6px)' : 'blur(5px)',
+        }
+      : { opacity: '1', transform: 'none', filter: 'none' };
+    node.style.willChange = reduced
+      ? 'opacity'
+      : leaving || crossfadeBlurEnter
+        ? 'opacity, transform, filter'
+        : 'opacity, transform';
     let done = false;
-    const anim = node.animate([from, to], {
-      duration: reduced
-        ? motionDuration.reduced
-        : leaving
-          ? motionDuration.pageExit
-          : motionDuration.pageEnter,
-      easing: motionEasing(leaving ? 'in' : 'strong'),
-      fill: 'both',
-    });
+    const enterBaseMs = mode === 'crossfade' ? Math.max(tokens.page.durationMs, 50) : tokens.page.durationMs;
+    const duration = reduced
+      ? motionDuration.reduced
+      : leaving
+        ? scaledDuration(tokens.page.exitMs, 'page', tokens)
+        : scaledDuration(enterBaseMs, 'page', tokens);
+    const enterCurve = 'cubic-bezier(0.2, 1.32, 0.36, 1)';
+    const exitCurve = 'cubic-bezier(0.32, 0, 0.67, 0)';
+    const anim = node.animate(
+      reduced
+        ? [{ opacity: from.opacity }, { opacity: to.opacity }]
+        : [
+            { opacity: from.opacity, transform: from.transform, filter: from.filter },
+            { opacity: to.opacity, transform: to.transform, filter: to.filter },
+          ],
+      {
+        duration,
+        easing: reduced ? motionEasing(leaving ? 'in' : 'out') : leaving ? exitCurve : enterCurve,
+        fill: 'both',
+      },
+    );
     animation = anim;
     anim.id = `ol-page-${phase}`;
     void anim.finished

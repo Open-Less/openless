@@ -35,8 +35,6 @@ export function ExperimentalAsrSection({
   const deleteRequest = useRef(false);
   const { models, error, pending, toggle, remove } = controller;
   const loading = models.length === 0;
-  // Reserve the three rows before the first host response. Recommendation and
-  // downstream controls must not suddenly appear below a one-line placeholder.
   const rows: ExperimentalAsrStatus[] = loading
     ? EXPERIMENTAL_ASR_MODELS.map((model) => ({
         model,

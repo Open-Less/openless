@@ -52,7 +52,16 @@
   min-height: 0;
 }
 .ol-dialog-flow > .ol-dialog-body {
-  flex: 1;
+  flex: 1 1 auto;
+}
+.ol-dialog-overlay:not(.is-closing) .ol-dialog-card :is(.ol-dialog-body, .ol-channel-dialog-body) {
+  animation: ol-content-lag-in var(--ol-m-page-duration, 240ms) var(--ease-out-strong)
+    var(--ol-m-content-lag, 25ms) backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ol-dialog-overlay:not(.is-closing) .ol-dialog-card :is(.ol-dialog-body, .ol-channel-dialog-body) {
+    animation: none;
+  }
 }
 .ol-dialog-error {
   color: var(--ol-err);
@@ -128,7 +137,6 @@
   margin-block: -4px;
 }
 
-/* Terms panels keep both separators fixed while a single middle pane scrolls. */
 .ol-dialog-overlay > .ol-dialog-card.ol-structured-dialog--terms {
   max-height: min(640px, 80dvh, 100%);
 }
@@ -163,12 +171,10 @@
   color: var(--ol-ink-3);
 }
 .ol-structured-dialog--channel .ol-channel-dialog {
-  /* Start from the form's height so older WebKit can size the auto-height card. */
   flex: 1 1 auto;
   min-height: 0;
 }
 
-/* Destructive decisions keep all copy left-aligned with icon beside title and actions at lower right. */
 .ol-dialog-overlay > .ol-dialog-card.ol-structured-dialog--decision {
   overflow: hidden;
   padding: 22px 24px 20px;

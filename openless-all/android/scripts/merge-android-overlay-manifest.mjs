@@ -14,7 +14,6 @@ const PERMISSIONS = [
   'android.permission.FOREGROUND_SERVICE_SPECIAL_USE',
   'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
   'android.permission.POST_NOTIFICATIONS',
-  // The keyboard's status dot shows pure-local raw output while offline.
   'android.permission.ACCESS_NETWORK_STATE',
 ];
 
@@ -81,8 +80,6 @@ const SERVICE_SNIPPETS = [
             android:noHistory="false"
             android:launchMode="singleTask"
             android:theme="@style/Theme.openless" />`, // launcher intent-filter attached by moveLauncherIntentFilterToWarmupActivity()
-  // IME long-press Logo → native keyboard settings. Must be declared or
-  // startActivity(OpenLessKeyboardSettingsActivity) fails with ActivityNotFound.
   `<activity
             android:name=".OpenLessKeyboardSettingsActivity"
             android:exported="false"
@@ -192,7 +189,6 @@ function updateRuntimeServicePurpose(manifestXml) {
   return { content, changed: content !== manifestXml };
 }
 
-/** Move only the launcher filter, including repair of previously generated manifests. */
 function moveLauncherIntentFilterToWarmupActivity(manifestXml) {
   const activities = /<activity\b([^>]*?)(?:\/>|>([\s\S]*?)<\/activity>)/g;
   const filters = /<intent-filter\b[^>]*>[\s\S]*?<\/intent-filter>/g;

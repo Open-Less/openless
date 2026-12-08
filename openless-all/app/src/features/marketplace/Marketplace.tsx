@@ -1,9 +1,11 @@
 import { TextField } from '../../ui/controls/TextField';
 import { HeadingText } from '../../ui/layout/HeadingText';
 import { AnimatePresence, motion } from 'framer-motion';
-import { useReducedMotion } from '../../lib/motion';
+import { useReducedMotion, type MotionPoint } from '../../lib/motion';
+import { staggerDelaySec } from '../../lib/motionStagger';
 import { motionCurve, motionDuration } from '../../lib/motionTiming';
-import { useId } from 'react';
+import { effectiveSpeed, scaledDuration, useMotionTokens } from '../../lib/motionTokens';
+import { useId, useState } from 'react';
 import { ExpandingSearch } from '../../components/ExpandingSearch';
 import { GithubLoginModal } from '../../components/GithubLoginModal';
 import { Icon } from '../../components/Icon';
@@ -25,6 +27,8 @@ import './marketplace.css';
 
 export function Marketplace() {
   const reducedMotion = useReducedMotion();
+  const motionTokens = useMotionTokens();
+  const [detailOrigin, setDetailOrigin] = useState<MotionPoint | null>(null);
   const uploadTitleId = useId();
   const {
     t,
@@ -207,7 +211,6 @@ export function Marketplace() {
       {/* Card list / my packs */}
       <div style={{ flex: 1, overflow: 'auto' }} className="ol-thinscroll ol-scroll-fade">
         {(loading && items.length === 0) || (sort === 'liked' && !likesSettled) ? (
-          // Show card-grid skeleton immediately while remote marketplace data loads.
           <div
             className="ol-grid-auto-cards ol-grid-12 ol-grid-cards"
             data-columns={stackLayout ? '1' : undefined}
@@ -291,20 +294,34 @@ export function Marketplace() {
             data-columns={stackLayout ? '1' : undefined}
           >
             <AnimatePresence mode="sync">
-              {visibleItems.map((p) => {
+              {visibleItems.map((p, index) => {
                 const isDownloading = downloadingPackId === p.id;
+                const enterDuration = reducedMotion
+                  ? motionDuration.reduced / 1000
+                  : scaledDuration(motionTokens.list.durationMs, 'list', motionTokens) / 1000;
+                const exitDuration = reducedMotion
+                  ? motionDuration.reduced / 1000
+                  : scaledDuration(motionTokens.list.exitMs, 'list', motionTokens) / 1000;
+                const delay = staggerDelaySec(
+                  index,
+                  motionTokens.list.staggerMs,
+                  motionTokens.list.staggerCap,
+                  effectiveSpeed('list', motionTokens),
+                  reducedMotion,
+                );
                 return (
                   <motion.article
-                    layout={false}
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
+                    layout={reducedMotion ? false : 'position'}
+                    initial={{ opacity: 0, y: reducedMotion ? 0 : motionTokens.list.offset }}
+                    animate={{ opacity: 1, y: 0 }}
                     exit={{
                       opacity: 0,
-                      transition: { duration: motionDuration.exitSm / 1000, ease: motionCurve.in },
+                      transition: { duration: exitDuration, ease: motionCurve.in },
                     }}
                     transition={{
-                      duration: (reducedMotion ? motionDuration.reduced : motionDuration.sm) / 1000,
-                      ease: motionCurve.strong,
+                      opacity: { duration: Math.min(enterDuration, enterDuration * 0.65), delay, ease: 'easeOut' },
+                      y: { duration: enterDuration, delay, ease: motionCurve.strong },
+                      layout: { duration: scaledDuration(motionTokens.list.collapseMs, 'list', motionTokens) / 1000, ease: motionCurve.strong },
                     }}
                     key={p.id}
                     className="ol-marketplace-card"
@@ -312,7 +329,15 @@ export function Marketplace() {
                     <button
                       type="button"
                       className="ol-marketplace-card-trigger"
-                      onClick={() => void openDetail(p.id)}
+                      onClick={(event) => {
+                        if (event.clientX || event.clientY) {
+                          setDetailOrigin({ x: event.clientX, y: event.clientY });
+                        } else {
+                          const rect = event.currentTarget.getBoundingClientRect();
+                          setDetailOrigin({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+                        }
+                        void openDetail(p.id);
+                      }}
                     >
                       <div
                         style={{
@@ -421,9 +446,11 @@ export function Marketplace() {
         )}
       </div>
 
-      {/* Detail dialog */}
+      {/* Detail dialog — 2d click-on-content preview growing from click origin */}
       <PresenceModal
         open={Boolean(selectedId)}
+        motionVariant="preview"
+        motionOrigin={detailOrigin}
         zIndex={mobile || stackLayout ? 70 : 50}
         onClose={closeDetail}
         render={() =>

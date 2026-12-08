@@ -1,7 +1,4 @@
-// markdown.tsx — assistant markdown body (deduped merge of QaPanel/LessComputerPanel's
-// AssistantText): frame-throttled, falls back to plain text on render failure, with
-// DOMPurify as a final sanitize pass; new streaming glyphs resolve from blur in 90ms.
-// Styled by .olchat-answer (chat.css).
+// Frame-throttled, sanitized assistant markdown renderer with plain-text fallback.
 
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import DOMPurify from 'dompurify';
@@ -23,10 +20,7 @@ interface AssistantMarkdownProps {
 }
 
 export function AssistantMarkdown({ markdown, streaming = false }: AssistantMarkdownProps) {
-  // Frame-throttled: full parse + DOMPurify per token while streaming is O(n²), and
-  // long replies get progressively jankier.
   const throttled = useRafThrottle(markdown);
-  // Completion/cancellation must flush the final answer even in a background webview.
   const content = streaming ? throttled : markdown;
   const reducedMotion = useReducedMotion();
   const body = useRef<HTMLDivElement>(null);
@@ -39,15 +33,12 @@ export function AssistantMarkdown({ markdown, streaming = false }: AssistantMark
       console.error('[chat] markdown render failed', error);
       rendered = renderQaPlainText(String(content ?? ''));
     }
-    // Extra sanitize pass: qaMarkdown already escapes raw HTML tokens; DOMPurify adds
-    // one more line of defense.
     return DOMPurify.sanitize(rendered, { ADD_ATTR: ['target', 'rel'] });
   }, [content]);
 
   useLayoutEffect(() => {
     const element = body.current;
     if (!element) return;
-    // This subtree is deliberately DOM-owned. Never decorate unsanitized markdown.
     element.innerHTML = html;
     for (const heading of element.querySelectorAll('h1, h2, h3')) {
       const lang = heading.closest('[lang]')?.getAttribute('lang') ?? '';

@@ -1,7 +1,3 @@
-// Channel list and editor shared by LLM and ASR.
-// Core picks the first enabled channel by sort order; each channel stores credentials
-// independently, supporting multiple accounts of the same provider.
-
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { HeadingText } from '../../ui/layout/HeadingText';
 import { EmptyState } from '../../ui/feedback/EmptyState';
@@ -67,7 +63,6 @@ export function ChannelList({
   autoCreateWhenEmpty = false,
 }: {
   kind: ChannelKind;
-  /** For onboarding: when the list is empty, open the add form directly instead of leaving new users staring at an empty list and a plus. */
   autoCreateWhenEmpty?: boolean;
 }) {
   const { t } = useTranslation();
@@ -76,9 +71,6 @@ export function ChannelList({
   const conservative = useConservativeLayout();
   const preferenceStack = readable || conservative;
   const os = getRuntimeOS();
-  // Initial false: the authoritative getPlatformCapabilities() value is architecture-aware (Apple Silicon /
-  // Intel); starting from os === 'mac' would flash the MLX preset once on Intel Macs when the dropdown
-  // opens, then remove it asynchronously. On Apple Silicon the MLX option appears one frame late — acceptable.
   const [supportsQwen3Mlx, setSupportsQwen3Mlx] = useState(false);
   const [supportsLocalAsr, setSupportsLocalAsr] = useState(false);
   const [descriptors, setDescriptors] = useState<ProviderDescriptor[]>([]);
@@ -89,12 +81,9 @@ export function ChannelList({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  /** A draft card is created up front when creating (credentials must be written per channel id); the dialog edits it directly. */
   const [draftId, setDraftId] = useState<string | null>(null);
-  /** Synced ref to avoid a state-scheduling race between blur-save and closing the dialog. */
   const draftTouchedRef = useRef(false);
   const [creatingBusy, setCreatingBusy] = useState(false);
-  // Auto-open only once: after the user cancels, the dialog must not keep chasing them.
   const autoOpenedRef = useRef(false);
 
   useEffect(() => {
@@ -117,11 +106,7 @@ export function ChannelList({
       setChannels(list);
       setLoadError(null);
       setLoaded(true);
-      // Broadcast to the service tabs: language models / speech recognition are required config, and the
-      // red/yellow status dots on the tabs must refresh after every add/remove/edit/enable toggle.
       window.dispatchEvent(new CustomEvent('ol-channels-changed', { detail: { kind } }));
-      // Each card shows its current model name — credentials are isolated per channel, so they are read one by one.
-      // Channel counts are single digits; the cost of one concurrent read round is negligible.
       const account = modelAccountFor(kind);
       const entries = await Promise.all(
         list.map(async (channel) => {
@@ -150,11 +135,6 @@ export function ChannelList({
       window.removeEventListener('ol-experimental-asr-channels-changed', onExperimentalChange);
   }, [refresh]);
 
-  // ── Add: one step ──
-  // Clicking "add channel" opens the edit dialog directly (provider, name, key, test all inside). The draft
-  // card is created in the background only because credentials must be persisted per channel id; it is recycled
-  // only if the user closed without any interaction. Once any field changed, keep it — an async blur/debounce
-  // save must not race the close flow into deleting the card.
   const startCreate = useCallback(async () => {
     if (creatingBusy) return;
     setCreatingBusy(true);
@@ -182,13 +162,8 @@ export function ChannelList({
 
   const isRetired = (channel: Channel) =>
     kind === 'asr' && os === 'mac' && isRetiredMacAsrProvider(channel.providerType);
-  // A legacy row can still arrive in imported data. Only eligible channels can be active.
   const activeId = channels.find((channel) => channel.enabled && !isRetired(channel))?.id ?? null;
 
-  // ── Card verification ──
-  // Runs only when the user clicks: verification is a real call (LLM sends one real polish request, cloud ASR
-  // sends a silent audio clip, local ASR loads and transcribes built-in audio). Auto-verifying all cards on
-  // settings open would burn quota per card count each time and easily trip rate limits.
   const [testingIds, setTestingIds] = useState<Record<string, boolean>>({});
 
   const runTest = async (channel: Channel) => {
@@ -231,9 +206,6 @@ export function ChannelList({
     const enabled = !channel.enabled;
     const notice = `channel-toggle:${kind}:${channel.id}`;
     emitSaved('saving', t('common.saving'), notice);
-    // Flip in place first. Core re-sorts the list (a disabled channel sinks to the end), and
-    // moving a row re-inserts its node, which cancels a running transition: the re-sorted
-    // list lands only once the knob has finished sliding.
     setChannels((list) =>
       list.map((item) => (item.id === channel.id ? { ...item, enabled } : item)),
     );
@@ -274,8 +246,6 @@ export function ChannelList({
   const editingChannel = channels.find((c) => c.id === (draftId ?? editingId)) ?? null;
   const isDraft = draftId != null;
 
-  // Dialog exit gating: keep the last opened channel/isDraft during the closing animation so content
-  // doesn't vanish mid-animation and the title doesn't flash from "add" back to "edit".
   const dialogMount = useExitMount(editingChannel !== null);
   const lastDialogRef = useRef<{ channel: Channel; isDraft: boolean } | null>(null);
   if (editingChannel) lastDialogRef.current = { channel: editingChannel, isDraft };
@@ -293,8 +263,6 @@ export function ChannelList({
     setEditingId(null);
     draftTouchedRef.current = false;
     if (shouldRecycleDraft(id, touched)) {
-      // Recycle only drafts that never saw user interaction; once the user changed anything, the async
-      // save — success or failure — must not race the close flow into deleting this card.
       try {
         await deleteChannelIfBlank(kind, id!);
       } catch (error) {
@@ -630,8 +598,6 @@ export function ChannelList({
   );
 }
 
-/** Selection and the last manual test are separate facts. The action keeps a
- * stable label; result, elapsed time and age remain readable alongside it. */
 function ChannelTestResult({
   channel,
   testing,
@@ -708,7 +674,6 @@ function ChannelTestResult({
   );
 }
 
-/** Provides the LLM/ASR channel lists for settings and onboarding. */
 export function ProvidersSection({
   kind = 'all',
   autoCreateWhenEmpty = false,
@@ -718,7 +683,6 @@ export function ProvidersSection({
 } = {}) {
   const { t } = useTranslation();
   const { prefs } = useHotkeySettings();
-  // Onboarding uses the active pipeline; settings can inspect either configuration at any time.
   const multimodalMode =
     prefs?.multimodalPipelineEnabled === true && prefs?.pipelineMode === 'multimodal';
   return (

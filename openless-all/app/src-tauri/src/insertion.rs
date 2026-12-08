@@ -1,8 +1,4 @@
-//! 跨平台光标位置文本插入。
-//!
-//! 通用步骤：先写剪贴板（模拟失败时用户能手动粘贴）→ 模拟粘贴快捷键。
-//! - macOS：用 CoreGraphics CGEvent 直接 post Cmd+V。
-//! - Windows：用 enigo 按 `PasteShortcut` 模拟。
+//! 跨平台光标位置文本插入（写剪贴板并模拟粘贴快捷键）。
 
 use crate::types::{InsertStatus, PasteShortcut};
 
@@ -14,11 +10,6 @@ pub(crate) mod material_delivery;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) mod owned_clipboard;
 
-/// Put a text into the clipboard; used by the "Copy" button on the insertion-failure fallback card.
-///
-/// A separate entry instead of letting the frontend call `navigator.clipboard`: the card floats
-/// above another app and its button does not take focus, and in an unfocused document that API
-/// throws `Document is not focused`.
 pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
     copy_text_to_clipboard_guarded(text, || true)
         .map(|_| ())
@@ -94,7 +85,6 @@ impl TextInserter {
         )
     }
 
-    /// Borrow the clipboard through dispatch, the consumption window and optional restore.
     #[cfg(target_os = "macos")]
     pub(crate) fn insert_selection_guarded(
         &self,
@@ -107,15 +97,11 @@ impl TextInserter {
             Ok(clipboard) => clipboard,
             Err(_) => return InsertStatus::Failed,
         };
-        // Successful selection delivery leaves the clipboard alone after paste;
-        // the protected original is already durable in history. An uncertain
-        // dispatch retains the result and must never be retried automatically.
         clipboard_delivery::insert_with_confirmation(
             &mut clipboard, text, false, expected_clipboard, still_current, Some(confirm),
         )
     }
 
-    /// Borrow the clipboard through dispatch, the consumption window and optional restore.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) fn insert_guarded(
         &self,
@@ -141,9 +127,7 @@ impl TextInserter {
         )
     }
 
-    /// Windows 路径：写剪贴板 + 模拟 `paste_shortcut`。
-    /// - `restore_clipboard_after_paste`：粘贴后是否恢复用户原剪贴板。
-    /// - `paste_shortcut`：模拟按下的粘贴快捷键（如终端可能要 Ctrl+Shift+V）。
+    /// Windows 路径：写剪贴板并模拟 `paste_shortcut` 粘贴。
     #[cfg(target_os = "windows")]
     pub fn insert(
         &self,
@@ -164,10 +148,32 @@ impl TextInserter {
         restore_clipboard_after_paste: bool,
         paste_shortcut: PasteShortcut,
     ) -> InsertStatus {
+        self.insert_via_clipboard_fallback_guarded(
+            text,
+            restore_clipboard_after_paste,
+            paste_shortcut,
+            || true,
+        )
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
+    pub(crate) fn insert_via_clipboard_fallback_guarded(
+        &self,
+        text: &str,
+        restore_clipboard_after_paste: bool,
+        paste_shortcut: PasteShortcut,
+        still_current: impl FnMut() -> bool,
+    ) -> InsertStatus {
         if text.is_empty() {
             return InsertStatus::CopiedFallback;
         }
-        insert_with_clipboard_restore(text, restore_clipboard_after_paste, paste_shortcut)
+        self.insert_guarded(
+            text,
+            restore_clipboard_after_paste,
+            paste_shortcut,
+            None,
+            still_current,
+        )
     }
 
     #[cfg(target_os = "windows")]
@@ -185,10 +191,7 @@ impl TextInserter {
         )
     }
 
-    /// macOS path: save the original clipboard -> write the transcribed text -> post Cmd+V ->
-    /// restore the original clipboard on demand.
-    /// `_paste_shortcut` is unused on macOS (fixed Cmd+V); it exists only to match the
-    /// cross-platform signature.
+    /// macOS path: write clipboard, post Cmd+V, and optionally restore the previous clipboard.
     #[cfg(target_os = "macos")]
     pub fn insert(
         &self,
@@ -208,8 +211,6 @@ impl TextInserter {
         )
     }
 
-    /// Android: cross-app input is handled by the dictation flow per user policy; generic
-    /// insertion only writes the clipboard as a fallback.
     #[cfg(target_os = "android")]
     pub fn insert(
         &self,
@@ -223,8 +224,6 @@ impl TextInserter {
         self.copy_fallback(text)
     }
 
-    /// 无原生粘贴快捷键实现的桌面构建：退回剪贴板兜底，与
-    /// [`Self::insert_via_clipboard_fallback`] 同语义（典型场景：终端/无合成键平台）。
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
     pub fn insert(
         &self,
@@ -262,12 +261,23 @@ fn map_sendinput_type_result(
     let expected = crate::unicode_keystroke::expected_sendinput_typed_chars(text);
     match result {
         Ok(typed_chars) if typed_chars == expected => InsertStatus::Inserted,
+        Ok(0) if expected > 0 => {
+            log::warn!("[insertion] Unicode SendInput typed 0/{expected} chars");
+            InsertStatus::Failed
+        }
         Ok(typed_chars) => {
             log::warn!("[insertion] Unicode SendInput typed only {typed_chars}/{expected} chars");
             InsertStatus::PasteSent
         }
+        Err(err) if err.typed_chars() == 0 => {
+            log::warn!("[insertion] Unicode SendInput failed before typing any chars: {err}");
+            InsertStatus::Failed
+        }
         Err(err) => {
-            log::warn!("[insertion] Unicode SendInput failed: {err}");
+            log::warn!(
+                "[insertion] Unicode SendInput failed after {} chars: {err}",
+                err.typed_chars()
+            );
             InsertStatus::PasteSent
         }
     }
@@ -307,6 +317,21 @@ impl NativeClipboardDelivery {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
     fn text(&mut self) -> Result<Option<String>, String> {
+        #[cfg(target_os = "windows")]
+        {
+            for attempt in 0..3 {
+                match self.clipboard.get_text() {
+                    Ok(text) => return Ok(Some(text)),
+                    Err(arboard::Error::ContentNotAvailable) => return Ok(None),
+                    Err(arboard::Error::ClipboardOccupied) if attempt < 2 => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+            Err("clipboard occupied".into())
+        }
+        #[cfg(not(target_os = "windows"))]
         match self.clipboard.get_text() {
             Ok(text) => Ok(Some(text)),
             Err(arboard::Error::ContentNotAvailable) => Ok(None),
@@ -352,22 +377,28 @@ impl clipboard_delivery::ClipboardDelivery for NativeClipboardDelivery {
     }
 
     fn paste(&mut self) -> Result<(), clipboard_delivery::DispatchError> {
-        #[cfg(target_os = "macos")]
-        let result = {
-            let _ = self.shortcut;
-            simulate_paste()
-        };
-        #[cfg(not(target_os = "macos"))]
-        let result = simulate_paste(self.shortcut);
-        result.map_err(|error| {
-            log::warn!("[insertion] simulated paste failed: {error}");
-            if cfg!(target_os = "macos") {
-                clipboard_delivery::DispatchError::NotSent
-            } else {
-                // Windows may have sent Ctrl+V before a key-up error.
-                clipboard_delivery::DispatchError::OutcomeUnknown
-            }
-        })
+        #[cfg(target_os = "windows")]
+        {
+            simulate_windows_paste(self.shortcut)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            #[cfg(target_os = "macos")]
+            let result = {
+                let _ = self.shortcut;
+                simulate_paste()
+            };
+            #[cfg(not(target_os = "macos"))]
+            let result = simulate_paste(self.shortcut);
+            result.map_err(|error| {
+                log::warn!("[insertion] simulated paste failed: {error}");
+                if cfg!(target_os = "macos") {
+                    clipboard_delivery::DispatchError::NotSent
+                } else {
+                    clipboard_delivery::DispatchError::OutcomeUnknown
+                }
+            })
+        }
     }
 
     fn wait_for_consumption(&mut self) {
@@ -433,7 +464,7 @@ fn copy_to_clipboard(text: &str) -> bool {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
+#[cfg(target_os = "windows")]
 fn insert_with_clipboard_restore(
     text: &str,
     restore_clipboard_after_paste: bool,
@@ -467,8 +498,6 @@ where
     if secure_input_active {
         return Err("secure input is active".into());
     }
-    // CoreGraphics can only confirm the synthetic event was constructed and delivered; it
-    // cannot confirm the foreground app accepted Cmd+V or actually inserted text.
     post_cmd_v()
 }
 
@@ -486,6 +515,7 @@ fn simulate_paste() -> Result<(), String> {
 
 /// Split `PasteShortcut` into `(modifiers, primary)`; the order defines press/release order.
 #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn paste_keys(shortcut: PasteShortcut) -> (Vec<enigo::Key>, enigo::Key) {
     use enigo::Key;
     match shortcut {
@@ -495,14 +525,92 @@ fn paste_keys(shortcut: PasteShortcut) -> (Vec<enigo::Key>, enigo::Key) {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
+/// Splits `PasteShortcut` into Windows virtual-key codes `(modifiers, primary, primary_extended)`.
+#[cfg(target_os = "windows")]
+fn windows_paste_vks(shortcut: PasteShortcut) -> (&'static [u16], u16, bool) {
+    const VK_SHIFT_CODE: u16 = 0x10;
+    const VK_CONTROL_CODE: u16 = 0x11;
+    const VK_INSERT_CODE: u16 = 0x2D;
+    const VK_V_CODE: u16 = 0x56;
+    match shortcut {
+        PasteShortcut::CtrlV => (&[VK_CONTROL_CODE], VK_V_CODE, false),
+        PasteShortcut::CtrlShiftV => (&[VK_CONTROL_CODE, VK_SHIFT_CODE], VK_V_CODE, false),
+        PasteShortcut::ShiftInsert => (&[VK_SHIFT_CODE], VK_INSERT_CODE, true),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn simulate_windows_paste(shortcut: PasteShortcut) -> Result<(), clipboard_delivery::DispatchError> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
+    };
+
+    const KEYEVENTF_EXTENDED: KEYBD_EVENT_FLAGS = KEYBD_EVENT_FLAGS(0x0001);
+
+    let key_input = |vk: u16, extended: bool, key_up: bool| {
+        let mut flags = KEYBD_EVENT_FLAGS(0);
+        if extended {
+            flags |= KEYEVENTF_EXTENDED;
+        }
+        if key_up {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    wScan: scan,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    };
+
+    let (modifiers, primary, primary_extended) = windows_paste_vks(shortcut);
+    let mut inputs = Vec::with_capacity(modifiers.len() * 2 + 2);
+    for &modifier in modifiers {
+        inputs.push(key_input(modifier, false, false));
+    }
+    inputs.push(key_input(primary, primary_extended, false));
+    inputs.push(key_input(primary, primary_extended, true));
+    for &modifier in modifiers.iter().rev() {
+        inputs.push(key_input(modifier, false, true));
+    }
+
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) } as usize;
+    if sent == inputs.len() {
+        return Ok(());
+    }
+    let os_error = std::io::Error::last_os_error();
+    log::warn!(
+        "[insertion] Windows SendInput paste sent {sent}/{} events (shortcut={shortcut:?}): {os_error}",
+        inputs.len()
+    );
+    if sent == 0 {
+        return Err(clipboard_delivery::DispatchError::NotSent);
+    }
+    let releases: Vec<INPUT> = modifiers
+        .iter()
+        .rev()
+        .map(|&modifier| key_input(modifier, false, true))
+        .collect();
+    if !releases.is_empty() {
+        let _ = unsafe { SendInput(&releases, std::mem::size_of::<INPUT>() as i32) };
+    }
+    Err(clipboard_delivery::DispatchError::OutcomeUnknown)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android", target_os = "ios")))]
 fn simulate_paste(shortcut: PasteShortcut) -> Result<(), String> {
     use enigo::{Direction, Enigo, Keyboard, Settings};
     let (modifiers, primary) = paste_keys(shortcut);
     let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
 
-    // Order: press modifiers -> tap the primary key -> release modifiers in reverse.
-    // If any step fails, release the already-pressed modifiers in reverse to avoid stuck keys.
     let mut pressed = 0usize;
     let mut first_err: Option<String> = None;
 
@@ -534,10 +642,6 @@ fn simulate_paste(shortcut: PasteShortcut) -> Result<(), String> {
     }
 }
 
-// ── macOS CGEvent paste ──
-// Call the CoreGraphics FFI directly to send Cmd+V, avoiding TSM assertions enigo triggers
-// off the main thread.
-
 #[cfg(target_os = "macos")]
 mod macos {
     use std::ffi::c_void;
@@ -558,7 +662,6 @@ mod macos {
     const KCG_HID_EVENT_TAP: CGEventTapLocation = 0;
     const KCG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE: CGEventSourceStateID = 1;
     const KCG_EVENT_FLAG_MASK_COMMAND: CGEventFlags = 0x00100000;
-    /// Virtual key code of "V" on a US/ANSI keyboard (kVK_ANSI_V).
     const KEY_V: CGKeyCode = 9;
 
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -578,11 +681,9 @@ mod macos {
         fn CFRelease(cf: *const c_void);
     }
 
-    /// Simulate Cmd+V: build V down/up events, add the Cmd flag, and post both to the HID event stream.
     pub fn post_cmd_v() -> Result<(), String> {
         unsafe {
             let source = CGEventSourceCreate(KCG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE);
-            // Posting is still legal when source is NULL (allowed by Apple's docs); not fatal.
             let down = CGEventCreateKeyboardEvent(source, KEY_V, true);
             let up = CGEventCreateKeyboardEvent(source, KEY_V, false);
             if down.is_null() || up.is_null() {
@@ -616,8 +717,6 @@ mod macos {
 mod tests {
     use super::*;
 
-    /// The configured shortcut must really map to the corresponding keys. Compares only the
-    /// modifier count + primary key, bypassing enigo's internal PartialEq.
     #[test]
     #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
     fn paste_keys_match_configured_shortcut() {
@@ -643,8 +742,6 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     fn crlf_sendinput_success_uses_expected_typed_count() {
-        // Includes the safely swallowed CR: the receipt reports the consumed source prefix,
-        // not the number of keystrokes sent.
         let text = "a\r\nb";
         let expected = crate::unicode_keystroke::expected_sendinput_typed_chars(text);
         let status = map_sendinput_type_result(text, Ok(expected));
@@ -655,14 +752,60 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     fn crlf_sendinput_partial_mismatch_remains_uncertain() {
-        // Only a + CR + LF were consumed; the trailing b was not, so the partial-failure
-        // semantics must hold.
         let text = "a\r\nb";
         let expected = crate::unicode_keystroke::expected_sendinput_typed_chars(text);
         let mismatched = 3;
         assert_ne!(mismatched, expected);
         let status = map_sendinput_type_result(text, Ok(mismatched));
         assert_eq!(status, InsertStatus::PasteSent);
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn sendinput_zero_chars_failure_returns_failed() {
+        let text = "hello";
+        assert_eq!(map_sendinput_type_result(text, Ok(0)), InsertStatus::Failed);
+        assert_eq!(
+            map_sendinput_type_result(
+                text,
+                Err(crate::unicode_keystroke::TypeError::SendInputFailed(
+                    "blocked".into()
+                )),
+            ),
+            InsertStatus::Failed
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn sendinput_partial_error_remains_uncertain() {
+        let text = "hello";
+        assert_eq!(
+            map_sendinput_type_result(
+                text,
+                Err(crate::unicode_keystroke::TypeError::Partial {
+                    typed_chars: 2,
+                    source: Box::new(crate::unicode_keystroke::TypeError::SendInputFailed(
+                        "interrupted".into()
+                    )),
+                }),
+            ),
+            InsertStatus::PasteSent
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn windows_paste_vks_match_configured_shortcut() {
+        assert_eq!(windows_paste_vks(PasteShortcut::CtrlV), (&[0x11][..], 0x56, false));
+        assert_eq!(
+            windows_paste_vks(PasteShortcut::CtrlShiftV),
+            (&[0x11, 0x10][..], 0x56, false)
+        );
+        assert_eq!(
+            windows_paste_vks(PasteShortcut::ShiftInsert),
+            (&[0x10][..], 0x2D, true)
+        );
     }
 
     #[test]
@@ -727,5 +870,47 @@ mod tests {
 
         assert_eq!(result, Ok(()));
         assert!(posted);
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn clipboard_fallback_guard_never_pastes_when_window_changes_inside_transaction() {
+        struct FakeClipboard {
+            text: Option<String>,
+            seq: u64,
+            paste_calls: usize,
+        }
+        impl clipboard_delivery::ClipboardDelivery for FakeClipboard {
+            fn text(&mut self) -> Result<Option<String>, String> {
+                Ok(self.text.clone())
+            }
+            fn set_text(&mut self, text: &str) -> Result<(), String> {
+                self.text = Some(text.to_string());
+                self.seq += 1;
+                Ok(())
+            }
+            fn sequence(&self) -> Option<u64> {
+                Some(self.seq)
+            }
+            fn paste(&mut self) -> Result<(), clipboard_delivery::DispatchError> {
+                self.paste_calls += 1;
+                Ok(())
+            }
+            fn wait_for_consumption(&mut self) {}
+        }
+
+        let mut board = FakeClipboard {
+            text: Some("before".into()),
+            seq: 1,
+            paste_calls: 0,
+        };
+        let mut checks = 0usize;
+        let status = clipboard_delivery::insert_with(&mut board, "hello", true, None, || {
+            checks += 1;
+            checks == 1
+        });
+        assert_eq!(status, InsertStatus::CopiedFallback);
+        assert_eq!(board.paste_calls, 0);
+        assert_eq!(board.text.as_deref(), Some("hello"));
     }
 }

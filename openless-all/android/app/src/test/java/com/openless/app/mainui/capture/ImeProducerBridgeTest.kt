@@ -7,7 +7,6 @@ import com.openless.app.OpenLessProducerCaptureBridge
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Pure adapter tests: no Application/JNI, recording, permission or target writes. */
 class ImeProducerBridgeTest {
     private class Bridge : OpenLessProducerCaptureBridge {
         data class Evidence(val owner: CaptureProducerOwner, val active: Boolean,
@@ -51,14 +50,13 @@ class ImeProducerBridgeTest {
         val bridge = Bridge()
         val binding = ImeProducerCaptureBinding(bridge)
         binding.bindTarget(true, true, false)
-        assertFalse(binding.canCapture()) // target alone is not a visible producer
+        assertFalse(binding.canCapture())
         binding.update(true, true, true, false)
         val raw = " {\"action\":\"start\",\"requestId\":42,\"raw\":true,\"quickNote\":false,\"cloud\":false} "
         assertEquals("{\"ok\":true,\"queued\":true}", binding.command("start", raw) { error("No JNI fallback") })
         assertEquals(raw, bridge.commands.single().second)
         assertEquals(CaptureProducerSource.IME, bridge.commands.single().first.source)
         assertTrue(bridge.commands.single().first.valid())
-        // Admission alone does not mutate owner evidence into a started microphone session.
         assertEquals(bridge.evidence.last().owner, bridge.commands.single().first)
     }
 
@@ -66,17 +64,16 @@ class ImeProducerBridgeTest {
         val bridge = Bridge()
         val binding = ImeProducerCaptureBinding(bridge)
         for (flags in listOf(
-            listOf(true, false, true, false), // unknown editor
-            listOf(true, true, true, true), // sensitive editor
-            listOf(true, true, false, false), // no input connection
-            listOf(false, true, true, false), // view not active
+            listOf(true, false, true, false),
+            listOf(true, true, true, true),
+            listOf(true, true, false, false),
+            listOf(false, true, true, false),
         )) {
             binding.update(flags[0], flags[1], flags[2], flags[3])
             assertFalse(binding.canCapture())
             assertTrue(binding.command("start", "rejected") { error("No fallback") }.contains("\"ok\":false"))
         }
         assertTrue(bridge.commands.isEmpty())
-        // A scoped cancel remains possible before owner revocation even if the target was lost.
         binding.command("cancel", "cancel-exact-owner") { error("No fallback") }
         assertEquals("cancel-exact-owner", bridge.commands.single().second)
     }
@@ -89,16 +86,16 @@ class ImeProducerBridgeTest {
         val first = bridge.evidence.last().owner
         binding.command("cancel", "cancel-before-revoke") { error("No fallback") }
         binding.revoke()
-        binding.revoke() // idempotent lifecycle cleanup
+        binding.revoke()
         assertEquals(listOf(first), bridge.revoked)
         assertEquals(first, bridge.commands.single().first)
         assertFalse(binding.canCapture())
         assertTrue(binding.command("start", "stale") { error("No fallback") }.contains("\"ok\":false"))
-        binding.update(true, true, true, false) // same InputConnection shown again gets a fresh owner
+        binding.update(true, true, true, false)
         val second = bridge.evidence.last().owner
         assertEquals(first.generation, second.generation)
         assertTrue(second.targetEpoch > first.targetEpoch)
-        binding.bindTarget(true, true, false) // onStartInput creates a new target
+        binding.bindTarget(true, true, false)
         val third = bridge.evidence.last().owner
         assertTrue(third.targetEpoch > second.targetEpoch)
         assertEquals(listOf(first, second), bridge.revoked)

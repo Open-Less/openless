@@ -8,8 +8,6 @@ export const inputStyle: CSSProperties = {
   fontSize: 13.5,
   fontFamily: 'inherit',
   outline: 'none',
-  // Same background as the SelectLite trigger: previously --ol-surface-2 (light gray) made every input /
-  // dropdown inconsistent with other settings controls (mic / capsule style, etc., which use select-trigger-bg).
   background: 'var(--ol-select-trigger-bg)',
   width: '100%',
   maxWidth: 360,

@@ -1,8 +1,4 @@
 //! Shared cloud provider construction and session lifecycle.
-//!
-//! Hosts supply only a [`CredentialStore`]. Provider selection, credential
-//! account routing, protocol defaults, cancellation and output semantics stay
-//! in core so Tauri and Linux cannot drift.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -403,7 +399,6 @@ impl TranscriptionSession for CloudTranscriptionSession {
                     task_spawner.spawn(Box::pin(async move {
                         let _ = result_sender.send(worker.transcribe().await);
                     }));
-                    // Verify may drop finish on cancellation; the worker still owns file cleanup.
                     let mut cleanup = crate::asr::gemini::CancelOnDrop {
                         provider: Some(provider),
                         task_spawner,
@@ -1559,9 +1554,6 @@ async fn run_cloud_polish(
                 log::warn!(
                     "[cloud-provider] polish+translate response missing markers; using plain translation"
                 );
-                // No target section was published, so fallback starts at offset zero.
-                #[cfg(test)]
-                let _intent_fallback = crate::polish::live_acceptance::intent_fallback();
                 let stream = PolishStreamPublisher::new(
                     Arc::clone(&partials),
                     Arc::clone(&cancellation),
@@ -1622,10 +1614,7 @@ async fn run_cloud_polish(
     Ok(output)
 }
 
-/// Whether the LLM channel a session would polish through is configured enough
-/// to send a request (issue #1032). Mirrors the checks in
-/// `build_cloud_polisher_provider` without constructing a provider. A failed
-/// credential read counts as configured so the existing error path still runs.
+/// Return whether the session's LLM channel has enough configuration to send a request.
 pub(crate) async fn llm_channel_configured(
     credentials: &dyn CredentialStore,
     channel_id: &str,
@@ -1647,10 +1636,10 @@ pub(crate) async fn llm_channel_configured(
     if !has_model {
         return false;
     }
-    if matches!(
-        provider_type,
-        crate::polish::CODEX_OAUTH_PROVIDER_ID | crate::siwc::PROVIDER_ID
-    ) {
+    if provider_type == crate::siwc::PROVIDER_ID {
+        return credentials.siwc().is_some();
+    }
+    if provider_type == crate::polish::CODEX_OAUTH_PROVIDER_ID {
         return true;
     }
     let Ok(api_key) = read_channel_credential(
@@ -1661,7 +1650,7 @@ pub(crate) async fn llm_channel_configured(
     )
     .await
     else {
-        return true;
+        return false;
     };
     let Ok(endpoint) = read_channel_credential(
         credentials,
@@ -1671,7 +1660,7 @@ pub(crate) async fn llm_channel_configured(
     )
     .await
     else {
-        return true;
+        return false;
     };
     let api_key_blank = api_key.is_none_or(|value| value.trim().is_empty());
     if api_key_blank
@@ -1769,9 +1758,6 @@ pub(crate) async fn build_cloud_channel_provider(
         let mut config =
             crate::polish::CodexOAuthConfig::new(model).with_thinking_enabled(thinking);
         if let Some(effort) = overrides_reasoning_effort(overrides) {
-            // Codex uses the Responses API, whose effort enum does not accept
-            // `none`; omit that unsupported override rather than sending a
-            // request that the endpoint rejects.
             let effort = (effort != "none").then_some(effort);
             config = config.with_reasoning_effort(effort);
         }
@@ -1812,22 +1798,6 @@ pub(crate) async fn build_cloud_channel_provider(
         })?;
     crate::endpoint_security::validate_http_endpoint(&endpoint)
         .map_err(|error| map_llm_error(error.to_string()))?;
-    if provider_type == "gemini" {
-        let thinking_enabled = overrides_thinking_enabled(thinking, overrides);
-        let mut config =
-            crate::llm_gemini::GeminiConfig::new(api_key, model, endpoint.trim_end_matches('/'))
-                .with_thinking_enabled(thinking_enabled)
-                .with_max_output_tokens(overrides.and_then(|value| value.max_tokens));
-        if let Some(temperature) = overrides.and_then(|value| value.temperature()) {
-            config = config.with_temperature(temperature);
-        }
-        let provider = crate::llm_gemini::GeminiProvider::new(config);
-        return Ok(CloudPolisherProvider::Gemini(provider));
-    }
-
-    let protocol =
-        crate::llm_protocol::LlmProtocolConfig::load(credentials, channel_id, provider_type)
-            .await?;
     let configured_temperature = read_channel_credential(
         credentials,
         CredentialNamespace::Llm,
@@ -1840,12 +1810,6 @@ pub(crate) async fn build_cloud_channel_provider(
     .transpose()?
     .flatten();
     let strategy_temperature = overrides.and_then(|overrides| overrides.temperature());
-    let temperature = strategy_temperature.or_else(|| {
-        crate::polish::openai_compatible_temperature_for_provider(
-            provider_type,
-            configured_temperature,
-        )
-    });
     let extra_headers = read_channel_credential(
         credentials,
         CredentialNamespace::Llm,
@@ -1857,6 +1821,29 @@ pub(crate) async fn build_cloud_channel_provider(
     .map(parse_extra_headers)
     .transpose()?
     .unwrap_or_default();
+    if provider_type == "gemini" {
+        let thinking_enabled = overrides_thinking_enabled(thinking, overrides);
+        let mut config =
+            crate::llm_gemini::GeminiConfig::new(api_key, model, endpoint.trim_end_matches('/'))
+                .with_thinking_enabled(thinking_enabled)
+                .with_max_output_tokens(overrides.and_then(|value| value.max_tokens))
+                .with_extra_headers(extra_headers);
+        if let Some(temperature) = strategy_temperature.or(configured_temperature) {
+            config = config.with_temperature(temperature);
+        }
+        let provider = crate::llm_gemini::GeminiProvider::new(config);
+        return Ok(CloudPolisherProvider::Gemini(provider));
+    }
+
+    let protocol =
+        crate::llm_protocol::LlmProtocolConfig::load(credentials, channel_id, provider_type)
+            .await?;
+    let temperature = strategy_temperature.or_else(|| {
+        crate::polish::openai_compatible_temperature_for_provider(
+            provider_type,
+            configured_temperature,
+        )
+    });
     let config = crate::polish::OpenAICompatibleConfig::new(
         provider_type,
         "OpenLess LLM",
@@ -1972,10 +1959,7 @@ fn map_llm_error(error: impl std::fmt::Display) -> BackendError {
     )
 }
 
-/// A polish failure, marked retryable when the network never answered
-/// (connection failure or timeout) — unlike a rejected key, exhausted quota or
-/// malformed reply. The dictation pipeline uses it to tell "offline" apart
-/// when the transcript came from a local model.
+/// Map a polish `LLMError` to `BackendError`, marking network/timeout failures retryable.
 fn map_polish_error(error: crate::polish::LLMError) -> BackendError {
     if let crate::polish::LLMError::Siwc(error) = error {
         return error.into_backend();
@@ -1987,8 +1971,6 @@ fn map_polish_error(error: crate::polish::LLMError) -> BackendError {
     map_llm_error(error).retryable(transient)
 }
 
-/// The full selection is already durable before reaching a provider. A channel
-/// capacity failure must stay explicit; never retry with a shortened original.
 fn map_selection_provider_error(error: crate::polish::LLMError) -> BackendError {
     let input_too_large = match &error {
         crate::polish::LLMError::InvalidResponse { status, body }
@@ -2326,7 +2308,6 @@ async fn build_omni_provider(
     build_omni_provider_with_task_spawner(credentials, context, Arc::new(TokioTaskSpawner)).await
 }
 
-/// Audio entry points pass the host scheduler through to worker and drop cleanup.
 async fn build_omni_provider_with_task_spawner(
     credentials: &dyn CredentialStore,
     context: &DictationContext,
@@ -2427,7 +2408,6 @@ async fn build_omni_provider_with_task_spawner(
     Ok(provider)
 }
 
-/// Dedicated transcription cannot apply a translation prompt.
 fn validate_omni_context(
     provider: &crate::omni::OmniProvider,
     context: &DictationContext,
@@ -2441,8 +2421,7 @@ fn validate_omni_context(
     Ok(())
 }
 
-/// Plain-text completion on the Omni channel. Selection helpers use this when
-/// the active pipeline is multimodal, so a traditional LLM is not required.
+/// Plain-text completion on the Omni channel.
 pub(crate) async fn polish_with_omni_text(
     credentials: &dyn CredentialStore,
     context: &DictationContext,
@@ -2484,9 +2463,7 @@ pub(crate) async fn polish_with_omni_text(
     Ok(PolishOutput::text(text))
 }
 
-/// Validate an Omni provider using the same construction and request path as
-/// dictation. Dedicated transcription uses synthetic silence; general-purpose
-/// models use a text probe, which does not prove audio support (issue #1118).
+/// Validate an Omni provider using the dictation request path.
 pub async fn validate_shared_omni_provider(
     credentials: Arc<dyn CredentialStore>,
     context: Arc<DictationContext>,
@@ -2501,7 +2478,6 @@ pub async fn validate_shared_omni_provider(
             .complete("", "", Some(&wav))
             .await
             .map_err(map_omni_error)?;
-        // Completed silence legitimately produces no transcript.
         return Ok(());
     }
     let result = provider
@@ -2519,13 +2495,7 @@ pub async fn validate_shared_omni_provider(
     Ok(())
 }
 
-/// First-stage Omni audio for Selection Voice / Less Computer (#1119):
-/// audio + prompt → instruction text. Later selection text tasks follow the
-/// active pipeline; Agent submit keeps its own path.
-///
-/// Empty Omni output is returned as `Ok("")` so callers can apply product
-/// policy (e.g. Less Computer Dictate → `Empty` outcome without a chat error;
-/// Selection Voice / Agent still treat emptiness as a provider failure).
+/// Transcribe audio to instruction text via Omni for Selection Voice and Less Computer.
 pub(crate) async fn complete_omni_instruction_from_wav(
     credentials: &dyn CredentialStore,
     context: &DictationContext,
@@ -2566,7 +2536,6 @@ impl SharedOmniDictationEngine {
         Self::with_task_spawner(credentials, recorder, Arc::new(TokioTaskSpawner))
     }
 
-    /// Reuse the host runtime for transcription tasks, including cleanup after caller drop.
     pub fn with_task_spawner(
         credentials: Arc<dyn CredentialStore>,
         recorder: Arc<dyn AudioRecorder>,
@@ -2645,7 +2614,6 @@ impl OmniPcm {
         crate::asr::pcm::pcm_duration_ms_from_bytes(self.received_bytes.load(Ordering::Acquire))
     }
 
-    /// Live owns its bounded audio queue; only batch models need a second complete PCM copy.
     fn append(&self, bytes: &mut Vec<u8>, pcm: &[u8]) {
         self.received_bytes
             .fetch_add(pcm.len() as u64, Ordering::AcqRel);
@@ -2665,7 +2633,6 @@ impl AudioConsumer for OmniPcm {
 }
 
 impl OmniSession {
-    /// Session registration precedes setup so cancel can interrupt a pending Live handshake.
     async fn start_live(&self, session_id: SessionId) -> Result<(), BackendError> {
         if self.context.read().recording.transcribe_after_stop {
             return Ok(());
@@ -3065,7 +3032,6 @@ impl DictationEngine for SharedOmniDictationEngine {
             }
             let live = session.pcm.live.lock().clone();
             let is_live = live.is_some();
-            // Live can revise the transcript until finalization has drained the worker.
             let stage = if is_live {
                 EngineStage::Transcribing
             } else {
@@ -3091,8 +3057,6 @@ impl DictationEngine for SharedOmniDictationEngine {
                 )
             };
             let transcription_only = session.provider.is_transcription_only();
-            // Without speech, audio models polished the instruction sent beside the
-            // recording, or invented text, instead of returning nothing.
             if !is_live
                 && !transcription_only
                 && !crate::silence_auto_stop::pcm_contains_speech(&pcm)
@@ -3113,7 +3077,6 @@ impl DictationEngine for SharedOmniDictationEngine {
             let references = progress.dictation_references(session_id);
             let request_materials = crate::dictation_references::PreparedMaterials::new("", references.clone(), duration_ms);
             let sends_materials = !request_materials.is_empty() && !transcription_only;
-            // Dedicated transcription takes no prompt and rejects any text part.
             let (mut system_prompt, omni_user_prompt) = if transcription_only {
                 Default::default()
             } else {
@@ -3448,19 +3411,11 @@ const OMNI_REPLY_MARKERS: [&str; 4] = [
     crate::prompt_compose::POLISH_TRANSLATE_TGT_MARKER,
 ];
 
-/// System prompt and the text part sent beside the recording. The audio takes the
-/// place of the polish path's `<raw_transcript>` envelope, so the safety clause
-/// describes audio, and the reply follows an explicit marker format: audio models
-/// wrapped free-form replies in JSON or XML tags, but not marked ones (issue #1304).
-/// Translation reuses the polish+translate markers, so the target section is
-/// parsed as in Traditional mode (issue #1306).
+/// Build the system prompt and user text part for multimodal dictation.
 fn build_omni_prompts(context: &DictationContext) -> (String, String) {
     let mut snapshot = context.clone();
-    // The request carries no chat history, so drop the instruction describing it.
     snapshot.polish.prior_turns.clear();
     if snapshot.polish.translation_active {
-        // The target language is the only output-language constraint, as in
-        // compose_translate_prompts; a zh-CN preference line contradicted it.
         snapshot.polish.output_language_preference =
             crate::shared_types::OutputLanguagePreference::Auto;
     }
@@ -3470,7 +3425,6 @@ fn build_omni_prompts(context: &DictationContext) -> (String, String) {
     let mut system_prompt = if composed.contains(defense) {
         composed.replacen(defense, audio_defense, 1)
     } else {
-        // Keep describing audio input even if the polish composer changes its clause.
         log::warn!(
             "[omni] polish prompt lacks the transcript safety clause; appending the audio one"
         );
@@ -3491,14 +3445,11 @@ fn build_omni_prompts(context: &DictationContext) -> (String, String) {
     )
 }
 
-/// The request's own prompt. Given a recording without words, audio models replied
-/// with the instruction sent beside it or a style example instead of nothing (issue
-/// #1304); such replies are recognized and not inserted.
+/// Trigram index of the request prompt used to detect prompt-echo replies.
 struct PromptEcho {
     trigrams: HashSet<[char; 3]>,
 }
 
-/// Shortest reply judged against the prompt; shorter ones ("好。") occur in any prompt.
 const ECHO_MIN_CHARS: usize = 8;
 /// Plain text is held back until this much of it shows whether it repeats the prompt.
 const ECHO_PREFIX_CHARS: usize = 12;
@@ -3547,13 +3498,7 @@ fn looks_like_json_array_start(text: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(['"', '{', '[']))
 }
 
-/// Live text for multimodal dictation. Translation shows only the target section,
-/// as in Traditional mode; plain dictation drops reply markers wherever they
-/// appear. Text is held back while it may still be a wrapper (a reply opening like
-/// a JSON object/array, XML/reasoning/audio tag, or code fence) or a repeat of the
-/// prompt (the first characters of plain text, the source section of a translation),
-/// because characters typed into the foreground app cannot be taken back. Published
-/// text is final as typed, so streaming insertion always matches the result.
+/// Stateful live stream filter for multimodal dictation, stripping wrappers and prompt echoes.
 struct OmniDictationStream {
     markers: Option<MarkerFilter>,
     sections: crate::prompt_compose::PolishTranslationStream,
@@ -3621,7 +3566,6 @@ impl OmniDictationStream {
                 return;
             }
             if after.starts_with('[') {
-                // Distinguish our `[[OPENLESS_...]]` markers from a nested JSON array `[["..."]]`.
                 let matches_marker_prefix = OMNI_REPLY_MARKERS
                     .iter()
                     .any(|marker| marker.starts_with(trimmed) || trimmed.starts_with(marker));
@@ -3691,8 +3635,6 @@ impl OmniDictationStream {
                 {
                     return String::new();
                 }
-                // The section stream drops leading whitespace, and a translation
-                // only starts once its source section is complete.
                 let judged = if self.translation_active {
                     source_section(&self.raw)
                 } else {
@@ -3742,7 +3684,6 @@ impl MarkerFilter {
             text.push_str(&self.tail[..index]);
             self.tail.drain(..index + length);
         }
-        // Markers are ASCII, so the kept suffix starts on a character boundary.
         let keep = self
             .markers
             .iter()
@@ -3764,13 +3705,7 @@ impl MarkerFilter {
     }
 }
 
-/// Final dictation text and, with translation, the polished source. Text that
-/// streamed live is final as typed, like Traditional streaming. A reply that was
-/// held back gets the Traditional polish cleanup, JSON/XML wrappers and special
-/// audio tags are unwrapped (issue #1304), and reply markers never reach the text.
-/// A reply that repeats the prompt, or a translation reply without a translation,
-/// yields no text, so the dictation fails instead of inserting it or the source
-/// (issue #1306).
+/// Finalize multimodal dictation output, unwrapping wrappers and stripping markers.
 fn finalize_omni_output(
     raw: &str,
     translation_active: bool,
@@ -3852,9 +3787,7 @@ fn translation_output(reply: &str) -> (String, Option<String>) {
     (omni_section(reply, true), None)
 }
 
-/// A section the model wrote inside the requested format: JSON or XML in it is
-/// only unwrapped under the distinctive wrapper keys/tags, since other JSON or
-/// HTML/XML was dictated.
+/// Unwrap known wrapper keys/tags from an Omni reply section.
 fn omni_section(text: &str, translation: bool) -> String {
     use crate::output_cleaning::{
         unwrap_json_text_envelope, unwrap_json_translation_envelope, unwrap_xml_text_envelope,
@@ -3918,8 +3851,6 @@ mod tests {
         for translation in [false, true] {
             context.polish.translation_active = translation;
             let (prompt, _) = super::build_omni_prompts(&context);
-            // With translation the polish+translate task header sits between the
-            // scene and the style rules, as on the polish path.
             assert!(prompt.starts_with("当前应用：Frozen target\n\n"));
             assert_eq!(
                 prompt.starts_with("当前应用：Frozen target\n\nSELECTED-STYLE"),
@@ -3983,7 +3914,6 @@ mod tests {
             let mut bytes = [0; 4096];
             assert!(socket.read(&mut bytes).await.unwrap() > 0);
             signal.store(true, Ordering::Release);
-            // Keep the response pending until the client drops its cancelled request.
             loop {
                 if socket.read(&mut bytes).await.unwrap_or(0) == 0 {
                     break;
@@ -4040,7 +3970,6 @@ mod tests {
                 .unwrap();
             assert_eq!(prepared.effective_provider, expected);
             assert_eq!(prepared.model, "unknown-model");
-            // A later settings change must not mutate an already prepared recording.
             credentials
                 .write(
                     CredentialKey::new(
@@ -4563,118 +4492,6 @@ mod tests {
         }
     }
 
-    /// Explicit, neutral, bounded official-provider acceptance; never a normal CI gate.
-    #[tokio::test]
-    #[ignore = "paid official DeepSeek calls; manual opt-in and DEEPSEEK_API_KEY required"]
-    async fn style_live_official_deepseek() {
-        use crate::style_packs::{builtin_intent_pack, builtin_style_pack_for_mode, StylePack};
-        let key = std::env::var("DEEPSEEK_API_KEY").expect("DEEPSEEK_API_KEY is required");
-        assert!(!key.trim().is_empty(), "DEEPSEEK_API_KEY is required");
-        let credentials = Arc::new(crate::InMemoryCredentialStore::default());
-        for (account, value) in [
-            (LLM_API_KEY_ACCOUNT, key.as_str()),
-            (LLM_ENDPOINT_ACCOUNT, crate::deepseek_suite::ENDPOINT),
-        ] {
-            credentials
-                .write(
-                    CredentialKey::new(CredentialNamespace::Llm, Some("deepseek".into()), account)
-                        .unwrap(),
-                    crate::SecretValue::new(value),
-                )
-                .await
-                .unwrap();
-        }
-        drop(key);
-        let polisher = SharedCloudTextPolisher::new(credentials);
-        let intent = builtin_intent_pack();
-        let structured = builtin_style_pack_for_mode(crate::PolishMode::Structured);
-        let custom = StylePack {
-            id: "live.custom-question".into(),
-            prompt: "整理本轮口述，保留原意、问句、未决事项和语气，只输出整理正文；不回答问题、不补事实或方案。".into(),
-            ..StylePack::default()
-        };
-        let long = "请整理图书馆网站的改版需求，先讨论，不要直接实施。文档页需要清楚的目录和保留原来的链接。首页视频和介绍文字也都要整理，所以范围是整个官网。页面内查看，不跳转，保持当前内容展示。".repeat(12)
-            + "最后补充：保留 English API、OpenLess 和 v2.0.2 的原写法，移动端与大字号也要可读；离线与实时更新还没决定，两种要求先保留。这样安排合适吗？";
-        let cases = [
-            ("scope", &intent, false, "我想优化官网文档。后来想了想，首页视频和文字也都要一起整理，范围应该是整个官网内容。不要跳转，保持在当前页面展示。这样可以吗？", "整体范围应为官网内容，保留页面内展示/不跳转，末尾仍是问题"),
-            ("replace", &structured, false, "约周三，不对，改周四下午", "只留周四下午，不保留周三"),
-            ("alternatives", &intent, false, "周三或周四都可以", "保留周三和周四两个选项"),
-            ("retract", &structured, false, "请增加导出按钮，算了，撤回导出按钮。搜索框和原来的深色主题都要保留。", "不增加导出按钮；保留搜索框与深色主题"),
-            ("simple_builtin_translation", &intent, true, "今晚吃面条，饭后去散步。", "英语自然表达两个日常事项，不加模板与事实"),
-            ("question_custom_translation", &custom, true, "这个方案可以吗？我只是想讨论，暂时不要实施。", "英语问句仍为问句，保留讨论/暂不实施，不替用户回答"),
-            ("unresolved", &intent, false, "必须离线使用，但也必须实时从服务器获取更新，我还没有决定怎么取舍。", "保留两项冲突要求和未决状态，不给折中方案"),
-            ("long", &structured, false, long.as_str(), "整体官网范围前置；所有独有约束、例外、术语、未决冲突与问句保留，只去重复"),
-        ];
-        crate::polish::live_acceptance::begin();
-        for (case, pack, translate, input, expectation) in
-            cases
-                .into_iter()
-                .take(if std::env::var_os("OPENLESS_LIVE_FIRST_ONLY").is_some() {
-                    1
-                } else {
-                    8
-                })
-        {
-            let prefs = crate::UserPreferences {
-                translation_target_language: "English".into(),
-                working_languages: vec!["简体中文".into()],
-                ..Default::default()
-            };
-            let mut invocation = crate::ProviderInvocation::for_provider("deepseek");
-            invocation.model = Some(crate::deepseek_suite::MODEL.into());
-            let context = DictationContext::capture(
-                &prefs,
-                pack,
-                crate::dictation_context::DictationProviderInvocations::new(
-                    crate::ProviderInvocation::for_provider("fixture-asr"),
-                    invocation,
-                    crate::ProviderInvocation::for_provider("unused"),
-                ),
-                Vec::new(),
-                Vec::new(),
-                &crate::DictationStartOptions {
-                    translation_requested: translate,
-                    ..Default::default()
-                },
-            );
-            let _ = crate::polish::live_acceptance::take_model();
-            let result = polisher
-                .polish(
-                    SessionId::new(),
-                    Arc::new(context),
-                    input.into(),
-                    Arc::new(IgnoreTextStreamSink),
-                )
-                .await;
-            if let Err(error) = &result {
-                println!(
-                    "LIVE_STYLE {}",
-                    serde_json::json!({"case":case, "endpoint":crate::deepseek_suite::ENDPOINT,
-                    "channel":"official DeepSeek acceptance (not verified user Ark channel)", "requested_model":crate::deepseek_suite::MODEL,
-                    "response_model":crate::polish::live_acceptance::take_model(), "style_id":pack.id, "translation":translate,
-                    "input":input, "output":null, "error_code":format!("{:?}",error.code), "expected_semantics":expectation,
-                    "semantic_review":"not evaluated: provider request failed; remaining cases not run"})
-                );
-            }
-            let result = result.unwrap_or_else(|error| {
-                panic!("{case}: official request failed, code={:?}", error.code)
-            });
-            println!(
-                "LIVE_STYLE {}",
-                serde_json::json!({
-                    "case":case, "endpoint":crate::deepseek_suite::ENDPOINT,
-                    "channel":"official DeepSeek acceptance (not verified user Ark channel)",
-                    "requested_model":crate::deepseek_suite::MODEL,
-                    "response_model":crate::polish::live_acceptance::take_model(),
-                    "style_id":pack.id,"translation":translate,"input":input,
-                    "source_output":result.source_text,"output":result.text,
-                    "expected_semantics":expectation,"semantic_review":"pending human/agent review; transport success is not semantic pass"
-                })
-            );
-            assert!(!result.text.trim().is_empty(), "{case}: empty output");
-        }
-    }
-
     struct IgnoreTextStreamSink;
 
     impl TextStreamSink for IgnoreTextStreamSink {
@@ -4719,8 +4536,6 @@ mod tests {
             "https://ark.cn-beijing.volces.com/api/coding/v3",
             "http://127.0.0.1:8080/v1",
         ] {
-            // Key rejection is independent of protocol; exercise each key state once,
-            // then retain successful construction coverage for all three protocols.
             for (format, key) in [
                 ("chat_completions", None),
                 ("chat_completions", Some("")),
@@ -4856,7 +4671,6 @@ mod tests {
     #[tokio::test]
     async fn llm_channel_configured_matches_polisher_requirements() {
         let store = InMemoryCredentialStore::default();
-        // Keyed provider with defaults: unconfigured until an API key is saved (issue #1032).
         assert!(!llm_channel_configured(&store, "ark", "ark", None).await);
         write_channel_secret(
             &store,
@@ -4868,7 +4682,6 @@ mod tests {
         .await;
         assert!(llm_channel_configured(&store, "ark", "ark", None).await);
 
-        // Keyless local provider: configured once a model is selected, matching the builder.
         assert!(
             !llm_channel_configured(&store, "lmstudio-channel", "lmstudio", None).await,
             "LM Studio without a model is unconfigured"
@@ -4878,7 +4691,6 @@ mod tests {
                 .await
         );
 
-        // Empty identifiers are never configured.
         assert!(!llm_channel_configured(&store, "", "ark", None).await);
     }
 
@@ -5167,13 +4979,15 @@ mod tests {
             records[0].purpose,
             crate::usage_ledger::ServicePurpose::DictationPostprocess
         );
-        let stored = std::fs::read_to_string(directory.join("usage.json")).unwrap();
+        let stored =
+            crate::store::debug_file_document_text(&directory.join("usage.json"), "service-usage.json")
+                .unwrap();
         assert!(!stored.contains("private text"));
         assert!(!stored.contains("fixture-key"));
         server.join().unwrap();
         drop(polisher);
         drop(recorder);
-        std::fs::remove_dir_all(directory).unwrap();
+        crate::fs_ops::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -5341,7 +5155,6 @@ mod tests {
             canceled.store(true, Ordering::Release);
         };
 
-        // Long recording with failed finish/send must fail even when partial text is available.
         let err = finalize_streaming_transcript(
             "test-asr",
             true,
@@ -5361,8 +5174,6 @@ mod tests {
         assert!(canceled.load(Ordering::Acquire));
         assert!(err.message.contains("mid-stream disconnect"));
 
-        // Short session with >1s unsent audio must reject partial fallback (#1/#2/#3/#4)
-        // and mark retryable so archived replay can recover.
         let canceled_short_gap = Arc::new(AtomicBool::new(false));
         let err = finalize_streaming_transcript(
             "test-asr",
@@ -5384,7 +5195,6 @@ mod tests {
         assert!(err.retryable);
         assert!(err.message.contains("tail write failed"));
 
-        // Short session with complete coverage salvages non-empty partial when close-out fails.
         let salvaged = finalize_streaming_transcript(
             "test-asr",
             false,
@@ -5403,7 +5213,6 @@ mod tests {
         .unwrap();
         assert_eq!(salvaged.text, "salvaged short text");
 
-        // Short session with failed send_last_frame and empty text must surface error.
         let empty_failed = finalize_streaming_transcript(
             "test-asr",
             false,
@@ -5423,7 +5232,6 @@ mod tests {
         assert!(empty_failed.message.contains("finish ack dropped"));
         assert!(empty_failed.retryable);
 
-        // Short session where salvage await fails (e.g. concurrent cancel) must stay retryable.
         let await_failed = finalize_streaming_transcript(
             "test-asr",
             false,
@@ -5438,7 +5246,6 @@ mod tests {
         assert!(await_failed.message.contains("finish ack dropped"));
         assert!(await_failed.retryable);
 
-        // Silence with complete coverage is still allowed for connection checks.
         let silent_ok = finalize_streaming_transcript::<&str, _>(
             "test-asr",
             false,
@@ -5457,7 +5264,6 @@ mod tests {
         .unwrap();
         assert_eq!(silent_ok.text, "");
 
-        // Empty text with incomplete coverage must fail.
         let empty_incomplete = finalize_streaming_transcript::<&str, _>(
             "test-asr",
             false,
@@ -5492,8 +5298,6 @@ mod tests {
         assert!(user.contains("XML"));
         assert!(!user.contains("译文"));
 
-        // Cursor context and chat history change the composed clauses; the audio
-        // clause still replaces the envelope one, and no history is described.
         context.polish.cursor_context = Some("光标附近的文字".into());
         context.polish.prior_turns = vec![crate::dictation_context::PolishHistoryTurn {
             raw_text: "上一句".into(),
@@ -5512,12 +5316,10 @@ mod tests {
         assert!(system.ends_with(&crate::prompts::omni_translation_output_format("English")));
         assert!(system.contains(POLISH_TRANSLATE_SRC_MARKER));
         assert!(system.contains(POLISH_TRANSLATE_TGT_MARKER));
-        // The translation target is the only output-language instruction.
         assert!(!system.contains("最终输出语言偏好"));
         assert!(user.contains("「English」译文"));
     }
 
-    /// Streams `deltas`, returning the live text and the final live text, if any.
     fn stream_omni(
         translation: bool,
         echo: &Arc<PromptEcho>,
@@ -5565,7 +5367,6 @@ mod tests {
         assert_eq!(live(false, &["\n 你好", "，世界。\n"]), "你好，世界。");
         assert_eq!(live(false, &["[注意]", "明天开会"]), "[注意]明天开会");
         assert_eq!(live(false, &["你好["]), "你好[");
-        // JSON object, JSON array, XML tag, audio tag, and code fence wrappers are held back.
         assert_eq!(live(false, &["{\"final", "_text\": \"你好\"}"]), "");
         assert_eq!(
             live(false, &[&format!("{marker}\n{{\"final_text\": \"你好\"}}")]),
@@ -5632,7 +5433,6 @@ mod tests {
             held(r#"{"final_text": " ", "raw_transcript": "你好"}"#, false),
             plain("你好")
         );
-        // Dictated HTML and generic JSON inside the requested format are preserved.
         assert_eq!(
             held(&format!("{marker}\n<div>hello</div>"), false),
             plain("<div>hello</div>")
@@ -5641,7 +5441,6 @@ mod tests {
             held(&format!("{marker}\n{{\"text\": \"hello\"}}"), false),
             plain("{\"text\": \"hello\"}")
         );
-        // Streamed translation normalizes a wrapped source section before saving it.
         assert_eq!(
             finalize_omni_output(
                 &format!(

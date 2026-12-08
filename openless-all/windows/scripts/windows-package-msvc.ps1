@@ -8,8 +8,11 @@
 $ErrorActionPreference = "Stop"
 
 $appRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\app")).Path
-$releaseRoot = Join-Path $appRoot "src-tauri\target\x86_64-pc-windows-msvc\release"
-$imeBuildRoot = Join-Path $appRoot "src-tauri\target\windows-ime-msvc"
+$windowsRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$releaseRoot = Join-Path $windowsRoot "src-tauri\target\x86_64-pc-windows-msvc\release"
+$capsuleTargetRoot = Join-Path $windowsRoot "native-capsule\target"
+$capsuleExe = Join-Path $capsuleTargetRoot "x86_64-pc-windows-msvc\release\openless-native-capsule.exe"
+$imeBuildRoot = Join-Path $windowsRoot "src-tauri\target\windows-ime-msvc"
 if ([string]::IsNullOrWhiteSpace($ArtifactsRoot)) {
   $ArtifactsRoot = Join-Path $appRoot ".artifacts\windows-msvc"
 }
@@ -159,7 +162,16 @@ function Invoke-MsvcBuild {
   # cmd expands %PATH% before executing `call VsDevCmd`, which would discard
   # the MSVC paths and select Git/MSYS `link.exe`. Delayed expansion keeps the
   # environment produced by VsDevCmd intact for Cargo and Tauri.
-  $buildCommand = "call `"$VsDevCmd`" -arch=x64 -host_arch=x64 && set `"PATH=$CargoBin;!PATH!`" && set `"OPENLESS_IME_DLL_X64=$env:OPENLESS_IME_DLL_X64`" && set `"OPENLESS_IME_DLL_X86=$env:OPENLESS_IME_DLL_X86`" && npm.cmd run tauri build -- --target x86_64-pc-windows-msvc --bundles msi"
+  $capsuleConfig = Join-Path $windowsRoot "src-tauri\target\package-msvc-capsule-bundle.json"
+  New-Item -ItemType Directory -Force -Path (Split-Path $capsuleConfig -Parent) | Out-Null
+  $capsuleResources = @{ "../native-capsule/target/x86_64-pc-windows-msvc/release/openless-native-capsule.exe" = "openless-native-capsule.exe" }
+  $configJson = @{ bundle = @{ resources = $capsuleResources } } | ConvertTo-Json -Depth 4
+  [IO.File]::WriteAllText($capsuleConfig, $configJson, [Text.UTF8Encoding]::new($false))
+  $buildEnvironment = "call `"$VsDevCmd`" -arch=x64 -host_arch=x64 && set `"PATH=$CargoBin;!PATH!`" && cd /d `"$windowsRoot`""
+  $capsuleBuild = "$buildEnvironment && cargo build --locked --release --target x86_64-pc-windows-msvc --manifest-path native-capsule\Cargo.toml --target-dir `"$capsuleTargetRoot`""
+  & cmd.exe /V:ON /d /c $capsuleBuild
+  if ($LASTEXITCODE -ne 0) { throw "Native capsule build failed with exit $LASTEXITCODE" }
+  $buildCommand = "$buildEnvironment && set `"OPENLESS_IME_DLL_X64=$env:OPENLESS_IME_DLL_X64`" && set `"OPENLESS_IME_DLL_X86=$env:OPENLESS_IME_DLL_X86`" && `"$appRoot\node_modules\.bin\tauri.cmd`" build --target x86_64-pc-windows-msvc --config `"$capsuleConfig`" --bundles msi -- --locked"
   & cmd.exe /V:ON /d /c $buildCommand
   if ($LASTEXITCODE -ne 0) {
     Write-Warning "Tauri Windows MSI build returned exit code $LASTEXITCODE. Trying to finish MSI linking from generated WiX objects."
@@ -186,7 +198,7 @@ function Repair-TauriMsiBundle {
       throw "Cannot repair Tauri MSI bundle because WiX fragment is missing: $wxs"
     }
     $candle = Find-WixTool "candle.exe"
-    $version = (Get-Content (Join-Path $appRoot "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json).version
+    $version = (Get-Content (Join-Path $windowsRoot "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json).version
     $renderedWxs = Join-Path $wixRoot "openless-ime.rendered.wxs"
     $wxsContent = (Get-Content -LiteralPath $wxs -Raw).Replace("{{version}}", $version)
     Set-Content -LiteralPath $renderedWxs -Value $wxsContent -Encoding utf8
@@ -301,6 +313,7 @@ function Copy-WindowsArtifacts {
   New-Item -ItemType Directory -Force -Path $portableImeX64Root | Out-Null
   New-Item -ItemType Directory -Force -Path $portableImeX86Root | Out-Null
   Copy-Item -LiteralPath $exePath -Destination (Join-Path $portableRoot "openless.exe") -Force
+  Copy-Item -LiteralPath $capsuleExe -Destination $portableRoot -Force
   Copy-Item -LiteralPath $webView2Loader.FullName -Destination (Join-Path $portableRoot "WebView2Loader.dll") -Force
   Copy-Item -LiteralPath $env:OPENLESS_IME_DLL_X64 -Destination (Join-Path $portableImeX64Root "OpenLessIme.dll") -Force
   Copy-Item -LiteralPath $env:OPENLESS_IME_DLL_X86 -Destination (Join-Path $portableImeX86Root "OpenLessIme.dll") -Force
@@ -337,6 +350,7 @@ try {
     Write-Host "[info] Skipping npm.cmd ci"
   } else {
     npm.cmd ci
+    if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit $LASTEXITCODE" }
   }
 
   $cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"

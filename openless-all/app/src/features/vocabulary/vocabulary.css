@@ -200,7 +200,6 @@
   padding-block-start: 4px;
 }
 
-/* Reserve the footer so entering selection mode does not move the grid. */
 .ol-vocab-selection-footer:not([data-selecting]) {
   visibility: hidden;
 }
@@ -363,7 +362,6 @@
   transform: scale(0.97);
 }
 
-/* Keep the original button hit area when its painted surface contracts. */
 .ol-word-card[data-pressing] .ol-word-card-text::after {
   content: '';
   position: absolute;
@@ -479,8 +477,6 @@
   inset-inline-end: 8px;
   translate: 0 -50%;
 }
-
-
 
 .ol-vocab-word-menu {
   inline-size: max-content;

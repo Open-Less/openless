@@ -27,9 +27,7 @@ use super::foundry_runtime::FoundryLocalRuntime;
 use super::foundry_runtime::FoundryRouteEpoch;
 use super::foundry_runtime::{FoundryFallbackNoticeCallback, FoundryPrimaryRecoveryToken};
 
-/// Foundry Local Whisper is a Whisper-family model with a ~30s native decode window. Each SDK
-/// request stays within that window and OpenLess merges the chunk texts afterwards, preventing
-/// long dictations from returning only the first chunk.
+/// Foundry Whisper native decode window limit (~30s per chunk).
 const FOUNDRY_WHISPER_CHUNK_LIMIT_MS: u64 = 30_000;
 
 #[must_use = "primary_recovery must be passed to Foundry release scheduling"]
@@ -90,19 +88,11 @@ impl FoundryLocalWhisperAsr {
         self.language_hint.as_deref()
     }
 
-    /// Duration of the currently buffered audio (ms). The Coordinator reads it before starting
-    /// transcription to compute a dynamic timeout for Foundry Local Whisper. Does not consume
-    /// the buffer.
     pub fn buffer_duration_ms(&self) -> u64 {
         pcm_duration_ms(&self.buffer.lock())
     }
 
-    /// Transcribe the current recording, syncing a minimal UI notice during Foundry's one-time
-    /// GPU→CPU fallback.
-    ///
-    /// The return value carries the primary recovery token; every caller must pass it to the
-    /// Coordinator's release scheduling, so a successful retranscription does not keep only the
-    /// text and lose the model lifecycle information.
+    /// Transcribes the current recording and emits fallback notices during GPU-to-CPU recovery.
     pub(crate) async fn transcribe_with_fallback_notice(
         &self,
         audio_timeout: std::time::Duration,
@@ -164,9 +154,6 @@ impl FoundryLocalWhisperAsr {
                 );
             }
 
-            // All temporary WAVs must outlive the single runtime call: on GPU failure the runtime
-            // can then let the CPU retry the failed chunks and continue with the rest, keeping a
-            // consistent execution path for the whole recording.
             let wav_files = chunks
                 .iter()
                 .map(|chunk| TempWavFile::create(chunk))
@@ -215,9 +202,6 @@ impl FoundryLocalWhisperAsr {
         self.cancel_generation.fetch_add(1, Ordering::SeqCst);
         #[cfg(target_os = "windows")]
         {
-            // An old provider must not cancel a new route; the runtime also returns the exact CPU
-            // lease for the current route, avoiding cross-session cancellation of the shared
-            // prepare flag or wrongly unloading a new recording's temporary model.
             if let Some(cancelled_lease) =
                 self.runtime.request_cancel_transcription(self.route_epoch)
             {

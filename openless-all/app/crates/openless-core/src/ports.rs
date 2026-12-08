@@ -1,3 +1,4 @@
+use crate::filesystem::{File, Metadata, OpenOptions, ReadDir};
 use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -25,6 +26,67 @@ pub enum HostAction {
     OpenSystemSettings(String),
     RequestRestart,
     Notify(String),
+}
+
+/// Host-owned blocking filesystem. Core retains publication, recovery and E2EE policy.
+/// Implementations must preserve create-new exclusivity, atomic same-volume rename,
+/// owner-only Unix secrets, and the host's directory durability semantics.
+pub trait FileSystemPort: Send + Sync {
+    fn open(&self, path: &Path, options: &OpenOptions) -> std::io::Result<File>;
+    fn read_dir(&self, path: &Path) -> std::io::Result<ReadDir>;
+    fn symlink_metadata(&self, path: &Path) -> std::io::Result<Metadata>;
+    fn create_dir_all(&self, path: &Path) -> std::io::Result<()>;
+    fn create_dir(&self, path: &Path) -> std::io::Result<()>;
+    fn remove_dir(&self, path: &Path) -> std::io::Result<()>;
+    fn remove_dir_all(&self, path: &Path) -> std::io::Result<()>;
+    fn hard_link(&self, from: &Path, to: &Path) -> std::io::Result<()>;
+    fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64>;
+    /// Materialize one validated regular archive member. The Host owns native
+    /// permissions and timestamps; Core owns path, size and entry-type validation.
+    fn write_archive_file(
+        &self,
+        path: &Path,
+        source: &mut dyn std::io::Read,
+        mode: u32,
+        modified_seconds: Option<u64>,
+    ) -> std::io::Result<()>;
+    fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf>;
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>>;
+    fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()>;
+    fn create_private_file(&self, path: &Path) -> std::io::Result<File>;
+    fn open_file_for_sync(&self, path: &Path) -> std::io::Result<File>;
+    fn create_private_directory(&self, path: &Path) -> std::io::Result<()>;
+    fn set_private_directory_permissions(&self, path: &Path) -> std::io::Result<()>;
+    fn set_private_file_permissions(&self, path: &Path) -> std::io::Result<()>;
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()>;
+    fn sync_directory(&self, path: &Path) -> std::io::Result<()>;
+    fn remove_file(&self, path: &Path) -> std::io::Result<()>;
+    fn metadata(&self, path: &Path) -> std::io::Result<Metadata>;
+    /// Classify native link failures without exposing errno knowledge to Core.
+    fn hard_link_unsupported(&self, error: &std::io::Error) -> bool {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+        )
+    }
+    /// Publish already-flushed bytes by atomic rename. The caller must treat a
+    /// subsequent directory-sync failure as an unknown publication outcome.
+    /// A supplied sibling temporary path keeps collision/recovery policy in Core.
+    fn atomic_write(&self, temporary: &Path, destination: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = self.create_private_file(temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        self.rename(temporary, destination)
+    }
+    fn exists(&self, path: &Path) -> std::io::Result<bool> {
+        match self.metadata(path) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 pub trait HostActions: Send + Sync {
@@ -919,7 +981,31 @@ pub trait TextPolisher: Send + Sync {
     fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>>;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InsertionSessionPolicy {
+    pub allow_streaming: bool,
+    pub composition_input: bool,
+}
+
+impl Default for InsertionSessionPolicy {
+    fn default() -> Self {
+        Self {
+            allow_streaming: true,
+            composition_input: false,
+        }
+    }
+}
+
 pub trait TextInserter: Send + Sync {
+    /// Core calls this on the captured inserter, or on the host inserter when capture returns None.
+    fn resolve_session_policy(
+        &self,
+        _preferences: &crate::shared_types::UserPreferences,
+        _front_app: Option<&str>,
+    ) -> InsertionSessionPolicy {
+        InsertionSessionPolicy::default()
+    }
+
     fn dictation_references(&self, _session_id: SessionId) -> Vec<crate::dictation_references::Reference> { Vec::new() }
     /// Optional desktop reference enrichment after all text processing, before history/delivery.
     /// Other hosts retain exact legacy behavior without implementing this hook.
@@ -930,8 +1016,10 @@ pub trait TextInserter: Send + Sync {
         false
     }
     /// Freeze the native destination and its matching host-context reader before context or
-    /// credentials can await. Only capture identity here; input-source changes belong to `begin`
-    /// and its existing cancellation cleanup. Target-independent adapters use None.
+    /// credentials can await. The returned `CapturedTextTarget.inserter` freezes native settings
+    /// (such as newline mode, TSF fallback or Android strategy) alongside that identity for
+    /// both `resolve_session_policy` and `begin`. Later focus and settings changes apply to new
+    /// captures. Input-source changes belong to `begin` and its cancellation cleanup.
     fn capture_target(&self) -> Option<CapturedTextTarget> {
         None
     }
@@ -939,6 +1027,15 @@ pub trait TextInserter: Send + Sync {
     /// Host-owned editors can bind feedback to this exact recording before Starting is emitted.
     fn capture_target_for_session(&self, _session_id: SessionId) -> Option<CapturedTextTarget> {
         self.capture_target()
+    }
+
+    /// Bind native insertion parameters to the same snapshot Core uses for this reservation.
+    fn capture_target_with_preferences(
+        &self,
+        session_id: SessionId,
+        _preferences: &crate::UserPreferences,
+    ) -> Option<CapturedTextTarget> {
+        self.capture_target_for_session(session_id)
     }
 
     fn begin(
@@ -949,12 +1046,24 @@ pub trait TextInserter: Send + Sync {
 }
 
 pub trait TextInsertionSession: Send + Sync {
+    /// Whether terminal delivery or cancellation errors leave native state requiring cleanup.
+    fn retains_cleanup_on_terminal_error(&self) -> bool {
+        false
+    }
+
     /// Native preparation can decline streaming while retaining final paste
     /// support (for example when macOS cannot switch the keyboard input source).
     /// Core owns the fallback decision; adapters must never acknowledge chunks
     /// they did not consume just to keep the stream alive.
     fn supports_streaming(&self) -> bool {
         true
+    }
+
+    /// Whether a zero-typed streaming session whose reconciliation requested
+    /// `CopyFallback` (without cancellation) should still run `finish`'s
+    /// final insertion/paste path on this host instead of copy-only fallback.
+    fn supports_zero_typed_final_fallback(&self) -> bool {
+        false
     }
 
     fn write(&self, text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>>;
@@ -1039,6 +1148,17 @@ pub struct InsertWriteResult {
 pub struct UnsupportedTextInserter;
 
 impl TextInserter for UnsupportedTextInserter {
+    fn resolve_session_policy(
+        &self,
+        _preferences: &crate::shared_types::UserPreferences,
+        _front_app: Option<&str>,
+    ) -> InsertionSessionPolicy {
+        InsertionSessionPolicy {
+            allow_streaming: false,
+            composition_input: false,
+        }
+    }
+
     fn begin(
         &self,
         _session_id: SessionId,
@@ -1093,11 +1213,7 @@ mod resource_tests {
             resolver.resolve(Path::new("../secret")).unwrap_err().code,
             crate::errors::BackendErrorCode::InvalidArgument
         );
-        let absolute = if cfg!(windows) {
-            PathBuf::from("C:/secret")
-        } else {
-            PathBuf::from("/secret")
-        };
+        let absolute = std::env::current_dir().unwrap().join("secret");
         assert_eq!(
             resolver.resolve(&absolute).unwrap_err().code,
             crate::errors::BackendErrorCode::InvalidArgument

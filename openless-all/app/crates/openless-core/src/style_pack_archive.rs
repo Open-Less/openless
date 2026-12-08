@@ -1,7 +1,7 @@
 //! Resource-bounded parser for the untrusted style-pack ZIP format.
 
 use std::collections::HashSet;
-use std::fs;
+use crate::fs_ops as fs;
 use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 
@@ -49,8 +49,6 @@ pub(super) struct StylePackArchiveManifest {
     pub(super) icon_file: Option<String>,
     pub(super) recommended_model: Option<String>,
     pub(super) compatible_app_version: Option<String>,
-    /// Marketplace upstream relation. Automatically None when older ZIPs lack the
-    /// field; aliases accept `orion*` field names from early misspelled packs.
     #[serde(
         default,
         alias = "orionPackId",
@@ -393,7 +391,7 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64> {
 }
 
 fn read_compressed_archive_bounded(zip_path: &Path) -> Result<Vec<u8>> {
-    let file = fs::File::open(zip_path)
+    let file = fs::open_file(zip_path)
         .with_context(|| format!("open style pack zip failed: {}", zip_path.display()))?;
     let declared_size = file
         .metadata()
@@ -896,7 +894,7 @@ mod tests {
 
     #[test]
     fn persist_style_pack_icon_rejects_empty_asset_root() {
-        use std::fs;
+        use crate::fs_ops as fs;
         use std::path::PathBuf;
 
         use super::persist_style_pack_icon;

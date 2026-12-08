@@ -1,9 +1,4 @@
-//! Construct disposable Tauri cards as NSPanels before AppKit installs KVO.
-//!
-//! Tao 0.37.1 allocates TaoWindow (NSWindow + one `focusable` ivar). Replacing
-//! its class after initialization loses AppKit's observation state and aborts
-//! when the card is destroyed. Keep Tao's layout/sendEvent implementation, but
-//! run NSPanel's initializer before the window, delegate or WebView is set up.
+//! Constructs disposable Tauri card windows as `NSPanel`s before AppKit KVO setup.
 use objc2::{
     msg_send,
     runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Imp, Sel},
@@ -37,7 +32,6 @@ unsafe extern "C" fn cannot_focus(_: &AnyObject, _: Sel) -> Bool {
 
 unsafe fn panel_class(tao: &'static AnyClass) -> Option<&'static AnyClass> {
     *PANEL_CLASS.get_or_init(|| {
-        // Fail closed if an SDK/Tao upgrade changes the allocation contract.
         let ivars = tao.instance_variables();
         if tao.superclass() != Some(NSWindow::class())
             || NSPanel::class().instance_size() != NSWindow::class().instance_size()
@@ -86,8 +80,6 @@ unsafe extern "C" fn init_window(
     let original = (&*window).class();
     if original.name() == "TaoWindow" && CONVERT_NEXT.replace(false) {
         if let Some(panel) = panel_class(original) {
-            // This is an allocated, uninitialized object. Never change its
-            // class again after NSPanel/AppKit have installed their observers.
             object_setClass(window, panel);
             return (init.panel)(window, selector, rect, style | (1 << 7), backing, deferred);
         }
@@ -95,8 +87,6 @@ unsafe extern "C" fn init_window(
     (init.window)(window, selector, rect, style, backing, deferred)
 }
 
-/// Main-thread-only scoped hook. Restore it on success, build error or unwind;
-/// other window classes always use the original initializer while it is active.
 pub(super) struct CardInitializer(PhantomData<Rc<()>>);
 
 impl CardInitializer {

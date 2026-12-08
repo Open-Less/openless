@@ -102,7 +102,6 @@ const SecretControl = forwardRef<HTMLInputElement, SecretControlProps>(function 
     const saved = selection.current;
     selection.current = null;
     if (saved && el && el.ownerDocument.activeElement === el) {
-      // Switching the native input type can reset the selection and scroll position.
       el.setSelectionRange(saved.start, saved.end, saved.direction ?? undefined);
       el.scrollLeft = saved.scrollLeft;
     }

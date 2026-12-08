@@ -5,6 +5,7 @@ import { Icon } from '../../components/Icon';
 import { VoiceOrbStage } from './VoiceOrbStage';
 import { useReducedMotion } from '../../lib/motion';
 import { motionCurve, motionDuration, motionEasing } from '../../lib/motionTiming';
+import { getMotionTokens, scaledDuration, useMotionTokens } from '../../lib/motionTokens';
 import type { OS } from '../../components/WindowChrome';
 import type { CapsuleState, CapsuleStyle } from '../../lib/types';
 import {
@@ -20,9 +21,7 @@ import {
 import './CapsuleStyles.css';
 import './OpenLessCapsule.css';
 
-// Measured from the 60 fps reference: 232×64 physical pixels at 2×.
 const ENVELOPE = [0.22, 0.34, 0.48, 0.65, 0.82, 1, 0.82, 0.65, 0.48, 0.34, 0.22];
-const MORPH = { duration: motionDuration.sm / 1000, ease: motionCurve.move };
 export const DEFAULT_CAPSULE_EXIT_MS = motionDuration.exitSm;
 
 const WAVE_BUBBLES = [
@@ -53,8 +52,6 @@ const CapsuleWaterWave = memo(function CapsuleWaterWave({
     const computed = getComputedStyle(progress).transform;
     const fromTransform =
       computed && computed !== 'none' ? computed : 'translate3d(-7%, 0, 0)';
-    // Hand off from the CSS deceleration keyframe at the exact rendered pixel to
-    // a fast ease-out surge to 100%, then dissolve cleanly once full.
     progress.style.animation = 'none';
     progress.style.transform = fromTransform;
 
@@ -97,8 +94,7 @@ const CapsuleWaterWave = memo(function CapsuleWaterWave({
     };
   }, [completing, onCompleteFinished]);
 
-  // Single unified path for body + gentle sinusoidal right crest: guarantees uniform
-  // translucency with zero alpha-overlap seam, looping seamlessly over a 32px period.
+  // Unified path for body and sinusoidal crest to avoid alpha-overlap seams.
   const waveCurve =
     'M 124 0 C 127.5 5.3, 127.5 10.7, 124 16 C 120.5 21.3, 120.5 26.7, 124 32 C 127.5 37.3, 127.5 42.7, 124 48 C 120.5 53.3, 120.5 58.7, 124 64';
   const fillPath = `M 0 0 L 124 0 C 127.5 5.3, 127.5 10.7, 124 16 C 120.5 21.3, 120.5 26.7, 124 32 C 127.5 37.3, 127.5 42.7, 124 48 C 120.5 53.3, 120.5 58.7, 124 64 L 0 64 Z`;
@@ -176,12 +172,11 @@ function useCapsulePresence(ref: RefObject<HTMLDivElement>, leaving: boolean, pr
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
-    // GPU-composited opacity + translate3d only (avoid animating filter: blur alongside
-    // backdrop-filter, which causes software repaints and flicker on Windows WebView2).
-    const visible = { opacity: 1, transform: 'translate3d(0, 0px, 0) scale(1)' };
+    const tokens = getMotionTokens();
+    const visible = { opacity: 1, transform: 'none' };
     const hidden = {
       opacity: 0,
-      transform: reduced ? visible.transform : 'translate3d(0, 44px, 0) scale(0.94)',
+      transform: reduced ? 'none' : 'translate3d(0, -3px, 0) scale(0.96)',
     };
     const target = leaving ? hidden : visible;
     const apply = () => {
@@ -193,14 +188,58 @@ function useCapsulePresence(ref: RefObject<HTMLDivElement>, leaving: boolean, pr
       return;
     }
     const painted = interrupted.current ?? (leaving ? visible : hidden);
-    const from = reduced ? { ...painted, transform: visible.transform } : painted;
+    const from = reduced ? { ...painted, transform: 'none' } : painted;
     interrupted.current = null;
-    node.style.willChange = 'opacity, transform';
-    const animation = node.animate([from, target], {
-      duration: reduced ? motionDuration.reduced : leaving ? DEFAULT_CAPSULE_EXIT_MS : motionDuration.sm,
-      easing: motionEasing(leaving ? 'in' : 'out'),
-      fill: 'both',
-    });
+    node.style.willChange = reduced ? 'opacity' : 'opacity, transform';
+    const transformDuration = reduced
+      ? motionDuration.reduced
+      : leaving
+        ? scaledDuration(tokens.toolbar.exitMs, 'toolbar', tokens)
+        : scaledDuration(tokens.toolbar.surfaceTransformMs, 'toolbar', tokens);
+    const animation = node.animate(
+      leaving || reduced
+        ? [from, target]
+        : [{ transform: from.transform }, { transform: target.transform }],
+      {
+        duration: transformDuration,
+        easing: leaving ? motionEasing('in') : 'cubic-bezier(0.2, 1.24, 0.36, 1)',
+        fill: 'both',
+      },
+    );
+    let opacityAnimation: Animation | null = null;
+    if (!leaving && !reduced) {
+      opacityAnimation = node.animate(
+        [{ opacity: from.opacity }, { opacity: target.opacity }],
+        {
+          duration: scaledDuration(tokens.toolbar.surfaceOpacityMs, 'toolbar', tokens),
+          easing: motionEasing('out'),
+          fill: 'both',
+        },
+      );
+    }
+    const buttonAnims: Animation[] = [];
+    if (!leaving && !reduced) {
+      const delay = scaledDuration(tokens.toolbar.lagMs, 'toolbar', tokens);
+      const btnDuration = scaledDuration(tokens.toolbar.buttonDurationMs, 'toolbar', tokens);
+      const slide = tokens.toolbar.slidePx;
+      node.querySelectorAll<HTMLElement>('.ol-default-action').forEach((btn) => {
+        if (typeof btn.animate !== 'function') return;
+        buttonAnims.push(
+          btn.animate(
+            [
+              { opacity: tokens.toolbar.buttonOpacityFrom, transform: `translate3d(${-slide}px, 0, 0)` },
+              { opacity: 1, transform: 'none' },
+            ],
+            {
+              delay,
+              duration: btnDuration,
+              easing: motionEasing('strong'),
+              fill: 'backwards',
+            },
+          ),
+        );
+      });
+    }
     animation.id = 'ol-capsule-presence';
     let cancelled = false;
     void animation.finished
@@ -208,17 +247,20 @@ function useCapsulePresence(ref: RefObject<HTMLDivElement>, leaving: boolean, pr
         if (cancelled) return;
         apply();
         animation.cancel();
+        opacityAnimation?.cancel();
       })
       .catch(() => {});
     return () => {
       cancelled = true;
-      const painted = getComputedStyle(node);
+      const paintedNow = getComputedStyle(node);
       interrupted.current = {
-        opacity: painted.opacity,
-        transform: painted.transform,
+        opacity: paintedNow.opacity,
+        transform: paintedNow.transform,
       };
       Object.assign(node.style, interrupted.current, { willChange: '' });
       animation.cancel();
+      opacityAnimation?.cancel();
+      for (const anim of buttonAnims) anim.cancel();
     };
   }, [ref, leaving, preview, reduced]);
 }
@@ -240,7 +282,6 @@ export function CapsuleWaveform({ level, active = true }: { level: number; activ
       const voice = active ? Math.min(1, Math.max(0, (input.current - 0.008) / 0.32)) : 0;
       smoothed += (voice - smoothed) * (1 - Math.exp(-dt / (voice > smoothed ? 35 : 90)));
       ENVELOPE.forEach((envelope, index) => {
-        // GPU transform scaleY avoids 60fps per-bar layout reflow on macOS and Windows.
         const ripple = reduced ? 1 : 0.86 + 0.14 * Math.sin(now / 85 + index * 0.8);
         const heightPx = 1.5 + 14.5 * Math.pow(smoothed, 0.6) * envelope * ripple;
         (bars[index] as HTMLElement).style.transform = `scaleY(${(heightPx / 16).toFixed(3)})`;
@@ -275,7 +316,6 @@ interface OpenLessPillProps {
   preview?: boolean;
 }
 
-/** A persistent shell clips the outgoing controls as it contracts. Content never scales. */
 export function OpenLessPill({
   sessionId = '',
   state,
@@ -292,7 +332,14 @@ export function OpenLessPill({
 }: OpenLessPillProps) {
   const { t } = useTranslation();
   const reduced = useReducedMotion();
+  const motionTokens = useMotionTokens();
   const root = useRef<HTMLDivElement>(null);
+  const morphTransition = reduced
+    ? { duration: 0 }
+    : {
+        duration: scaledDuration(motionTokens.toolbar.materialMs, 'toolbar', motionTokens) / 1000,
+        ease: motionCurve.strong,
+      };
   useCapsulePresence(root, leaving, preview);
   const recording = state === 'recording';
   const processing = state === 'transcribing' || state === 'polishing';
@@ -343,7 +390,6 @@ export function OpenLessPill({
   const labelRef = useRef<HTMLSpanElement>(null);
   const [statusWidth, setStatusWidth] = useState(116);
   useLayoutEffect(() => {
-    // Only error states expand beyond 116px; skip ResizeObserver during 60Hz recording/processing.
     if (state !== 'error') return;
     const element = labelRef.current;
     if (!element) return;
@@ -359,8 +405,6 @@ export function OpenLessPill({
     observer.observe(element);
     return () => observer.disconnect();
   }, [label, state, t]);
-  // Keep capsule width constant at 116px during recording, processing, done, and cancelled;
-  // processing copy is clipped inside the capsule instead of expanding it.
   const targetWidth =
     leaving || warming ? 68 : state === 'error' ? statusWidth : 116;
   return (
@@ -378,7 +422,7 @@ export function OpenLessPill({
       animate={{
         width: targetWidth,
       }}
-      transition={reduced ? { duration: 0 } : MORPH}
+      transition={morphTransition}
     >
       {showWave && (
         <CapsuleWaterWave

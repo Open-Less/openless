@@ -1,10 +1,4 @@
-// ThinkingDots.tsx — six-dot "thinking" indicator, the app-wide thinking visual language.
-//
-// Same imagery as the capsule's WebGL fluid dots (SiriGL orb): six colored dots
-// orbiting the center with a slight gather/scatter breathing. Panel/list indicators
-// are small (16~28px) where the WebGL orb's detail is unreadable and each instance
-// costs a GL context, so this is pure CSS — animating transform/opacity only
-// (compositor-friendly), sharp at any size, visible on light backgrounds (solid dots).
+// Six-dot animated thinking indicator using CSS transform/opacity.
 
 import type { CSSProperties } from 'react';
 
@@ -14,7 +8,6 @@ interface ThinkingDotsProps {
   style?: CSSProperties;
 }
 
-/** Six-dot palette: the low-saturation end of the Siri spectrum, readable in light and dark themes. */
 const DOT_COLORS = ['#5b8def', '#8b6ff2', '#c96fd6', '#e08787', '#d9a75f', '#5fb8a8'];
 
 export function ThinkingDots({ size = 20, style }: ThinkingDotsProps) {

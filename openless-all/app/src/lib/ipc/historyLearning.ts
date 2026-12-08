@@ -15,7 +15,6 @@ export type HistoryLearningErrorKey = 'learningNotEligible' | 'learningSourceExp
   | 'learningPermissionOff' | 'learningPayloadConflict' | 'learningEmpty'
   | 'learningLimit' | 'learningStoreFailed' | 'learningWindowDenied';
 
-// Preview deliberately supplies synthetic data, never an external observation.
 const preview = new Map<string, { source: HistoryLearningSource; request?: string; result?: HistoryLearningResult; accepted?: Set<string> }>();
 export function beginHistoryLearning(historyId: string): Promise<HistoryLearningSource> {
   return invokeOrMock('begin_history_learning', { historyId }, () => {

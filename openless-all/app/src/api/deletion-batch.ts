@@ -4,7 +4,6 @@ export class IncompleteDeletion extends Error {
   }
 }
 
-/** Retain the confirmed target set and never replay an acknowledged deletion. */
 export function createDeletionBatch(ids: string[], remove: (id: string) => Promise<void>) {
   const remaining = new Set(ids);
   return async (onRemoved: (ids: ReadonlySet<string>) => void | Promise<void>) => {

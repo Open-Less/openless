@@ -96,8 +96,8 @@ fn scoped_retirement(store: &ModelStore, root: &Path) -> Result<()> {
     std::fs::write(old.join("model.safetensors"), b"legacy fixture")?;
     std::fs::write(partial.join("part"), b"interrupted fixture")?;
     std::fs::write(&preserved, b"keep")?;
-    store.retire_macos_local_models(root)?;
-    store.retire_macos_local_models(root)?;
+    store.retire_generic_local_models(root)?;
+    store.retire_generic_local_models(root)?;
     ensure!(
         !old.exists() && !partial.exists() && preserved.is_file(),
         "upgrade cleanup scope violated"
@@ -113,7 +113,6 @@ fn scoped_retirement(store: &ModelStore, root: &Path) -> Result<()> {
 }
 
 pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<()> {
-    // Never accept the installed application's data directory or follow a supplied symlink.
     ensure!(
         root.is_absolute()
             && root.file_name().is_some_and(|name| name
@@ -143,8 +142,6 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
     let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::default());
     let runtime = ExperimentalNativeRuntime::new();
     let state = root.join("experimental-asr.json");
-    // This standalone acceptance process must use only its isolated cache. Fetching
-    // executable code, like model weights, requires the CLI's explicit --download.
     super::super::sherpa_engine::prepare_in(root.clone(), download).await?;
     let models = service(
         store.clone(),
@@ -153,7 +150,6 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
         state.clone(),
     )?;
     models.resume();
-    // Cold startup/status is file-only, even with saved enabled models.
     for _ in 0..3 {
         models.status()?;
     }
@@ -194,7 +190,9 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
     let backend = openless_core::OpenLessBackend::new(
         openless_core::BackendConfig {
             data_dir: root.join("backend"),
-            ..openless_core::BackendConfig::default()
+            ..openless_core::BackendConfig::for_profile(
+                crate::build_identity::platform_profile().with_capabilities(Default::default()),
+            )
         },
         deps,
     )?;
@@ -337,7 +335,6 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
                 "SSE remained after finish"
             );
         }
-        // Exercise the real public Core channel mutation, not a test-only release.
         backend
             .set_channel_enabled(ChannelKind::Asr, model.channel_id().into(), false)
             .await?;

@@ -1,12 +1,9 @@
-// Extracted from app/src-tauri/src/asr/local/blocking_decode.rs; retains the upstream native inference implementation.
 use anyhow::{Context, Result};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
 
-/// A timed-out native call cannot be forcibly stopped. Its worker owns the
-/// permit and model until it actually exits; later calls wait asynchronously.
 pub(super) async fn run_serialized_decode<T: Send + 'static>(
     gate: Arc<tokio::sync::Semaphore>,
     timeout: std::time::Duration,

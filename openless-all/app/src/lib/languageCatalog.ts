@@ -18,7 +18,6 @@ export interface LocalizedLanguage {
   searchText: string;
 }
 
-/** Core and the Apple Speech adapter read the same catalog; stored values remain native names. */
 export const LANGUAGE_CATALOG: readonly LanguageDefinition[] = catalog;
 export const SUPPORTED_LANGUAGES: readonly string[] = catalog.map(
   (language) => language.nativeName,
@@ -93,7 +92,6 @@ export function localizedLanguages(
     const nativeName = nativeLanguageName(value);
     if (!nativeName || known.has(nativeName)) continue;
     known.add(nativeName);
-    // Keep a previously saved custom name visible and removable instead of silently dropping it.
     extras.push({
       code: '',
       nativeName,

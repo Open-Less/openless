@@ -5,7 +5,6 @@ const { disposeAudioCue, playRecordStartCue, stopAudioCue } = await tsImport(
   '../src/lib/audioCue.ts',
   import.meta.url,
 );
-// Exercise the actual playback lifecycle, including promises that never resolve.
 let now = 0;
 mock.timers.enable({ apis: ['setTimeout'] });
 mock.method(performance, 'now', () => now);
@@ -83,7 +82,6 @@ try {
   releaseOldResume();
   await Promise.resolve();
   assert.equal(stuck.voices, 0, 'late resolution cannot play through a discarded context');
-  // Every request invalidates old work, including a new synchronous playback.
   healthy.state = 'suspended';
   let releaseSuperseded;
   healthy.resumeImpl = () => new Promise((resolve) => (releaseSuperseded = resolve));
@@ -99,7 +97,6 @@ try {
   const recovered = FakeContext.instances[2];
   assert.equal(healthy.closeCalls, 1, 'running with a frozen clock must recover');
   assert.equal(recovered.voices, 2);
-  // The original stop/time boundary survives recreation, so a late retry stays silent.
   recovered.state = 'suspended';
   playRecordStartCue();
   stopAudioCue();
@@ -119,7 +116,6 @@ try {
   assert.equal(FakeContext.instances.length, 5, 'recovery retries at most once per request');
   assert.equal(FakeContext.instances[4].closeCalls, 1, 'failed retry releases audio resources');
 
-  // The 400ms deadline belongs to the recording, not to each resume attempt.
   playRecordStartCue();
   let releaseRetry;
   FakeContext.initialResumeImpl = () => new Promise((resolve) => (releaseRetry = resolve));
@@ -148,8 +144,6 @@ try {
   tick(315);
   assert.equal(finalCue.closeCalls, 1, 'natural cue completion releases the output device');
 
-  // No startup priming: import/disposal does not create a context. Every new preview or
-  // recording can still play after the previous context was closed.
   const idleCount = FakeContext.instances.length;
   disposeAudioCue();
   tick(1000);
@@ -171,8 +165,6 @@ try {
   tick(295);
   assert.equal(rapid.closeCalls, 1, 'the newer cue also releases output when finished');
 
-  // Disabling the preference / unmounting is stronger than a recording stop: a pending
-  // resume must never revive audio or start a recovery retry after disposal.
   let releaseDisposed;
   FakeContext.initialState = 'suspended';
   FakeContext.initialResumeImpl = () => new Promise((resolve) => (releaseDisposed = resolve));
@@ -188,7 +180,6 @@ try {
   assert.equal(disposed.voices, 0, 'disabled/unmounted listeners cannot play a late cue');
   assert.equal(FakeContext.instances.length, disposedCount, 'disposal cancels recovery timers');
 
-  // A quick recording still gets feedback when resume settles within the original deadline.
   let releaseQuick;
   FakeContext.initialResumeImpl = () => new Promise((resolve) => (releaseQuick = resolve));
   playRecordStartCue();

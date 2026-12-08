@@ -1,7 +1,4 @@
 //! Platform-independent document-window and vocabulary-learning rules.
-//!
-//! AX/IME/clipboard reads stay in the host; the Core only provides testable
-//! pure functions.
 
 mod diff;
 mod context;
