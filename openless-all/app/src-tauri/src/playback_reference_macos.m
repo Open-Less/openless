@@ -1,4 +1,3 @@
-// Keep new tap APIs behind Clang availability checks; ordinary recording still runs on 14.0.
 #import <Foundation/Foundation.h>
 #import <CoreAudio/CoreAudio.h>
 #import <CoreAudio/AudioHardwareTapping.h>
@@ -56,8 +55,6 @@ void *openless_playback_create(uint32_t *rate, int32_t *status) {
             *status=AudioObjectGetPropertyData(output,&property,0,NULL,&size,&uid);
             if (*status!=noErr || !uid) {openless_playback_destroy(reference);return NULL;}
             NSString *device_uid=CFBridgingRelease(uid);
-            // Unlike CPAL's generic input path, this always taps output, even if
-            // the selected audio interface also has microphone input channels.
             CATapDescription *tap=[[CATapDescription alloc] initWithProcesses:@[] andDeviceUID:device_uid withStream:0];
             [tap setPrivate:YES];[tap setExclusive:YES];[tap setMuteBehavior:CATapUnmuted];
             *status=AudioHardwareCreateProcessTap(tap,&reference->tap);

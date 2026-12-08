@@ -25,7 +25,7 @@ while ($changed) {
     $changed = $false
     foreach ($file in $files) {
         $relative = Get-CoreRelativePath $file.FullName
-        if ($testOnly.Contains($relative)) { continue }
+        if ($testOnly.Contains($relative) -or $relative -match '_tests\.rs$') { continue }
         $stem = [System.IO.Path]::GetFileNameWithoutExtension($file.FullName)
         $declarations = @(Get-ChildItem -LiteralPath $file.DirectoryName -Filter "*.rs" -File)
         $parentDir = Split-Path -Parent $file.DirectoryName
@@ -66,7 +66,7 @@ foreach ($file in $files) {
 
     # Production code must submit background work to the injected TaskSpawner.
     # The test modules may use #[tokio::test]/tokio::spawn to orchestrate tests.
-    if ($testOnly.Contains($relative)) { continue }
+    if ($testOnly.Contains($relative) -or $relative -match '_tests\.rs$') { continue }
     $testMarker = $text.IndexOf("#[cfg(test)]", [System.StringComparison]::Ordinal)
     $production = if ($testMarker -ge 0) { $text.Substring(0, $testMarker) } else { $text }
     if ($production -match "tokio::spawn\s*\(") {

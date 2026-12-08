@@ -132,8 +132,6 @@ fn merge_sources(
     github: Result<UpdateCandidate, String>,
     cdn: Result<UpdateCandidate, String>,
 ) -> Result<Vec<UpdateCandidate>, String> {
-    // A known release with invalid/unavailable signature metadata is not proof
-    // that an older mirror is the newest release. Preserve the failure.
     if let Err(error) = &github {
         if error.starts_with("GitHub release candidate:") {
             let known_version = error
@@ -157,7 +155,6 @@ fn merge_sources(
     }
     let mut available = Vec::new();
     let mut errors = Vec::new();
-    // GitHub is canonical when release precedence is equal but build metadata differs.
     for (source, result) in [("GitHub", github), ("CDN", cdn)] {
         match result {
             Ok(candidate) => available.push(candidate),
@@ -179,8 +176,6 @@ fn check_sources(
     let update = updater_logic::newest_candidates(merge_sources(github, cdn)?)
         .into_iter()
         .find(|candidate| updater_logic::version_is_newer(&candidate.version, current));
-    // A rolling mirror can lag. An unavailable canonical source is not evidence
-    // that the installed version is current, even if the mirror is reachable.
     if update.is_none() && github_unavailable {
         return Err("Unable to confirm the latest version from GitHub. Please retry.".into());
     }
@@ -319,7 +314,6 @@ pub(crate) async fn download<P: Fn(u64, Option<u64>)>(
     .await
 }
 
-// Both discovery and the original candidate are validated before entering this transfer loop.
 async fn download_selected<Probe, ProbeFuture, Transfer, TransferFuture, Verify, P>(
     version: &str,
     original: UpdateCandidate,
@@ -348,7 +342,6 @@ where
     {
         available.push(original);
     }
-    // Every fallback is bound to the version the user selected; never install a downgrade.
     available.retain(|candidate| candidate.version == version);
     let known_size = available.iter().find_map(|candidate| candidate.size);
     for candidate in &mut available {
@@ -383,7 +376,6 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
-    // Public minisign-verify 0.3.0 test vector; no production or test private key is used.
     const TEST_PUBKEY: &str = "untrusted comment: minisign public key E7620F1842B4E81F\nRWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
     const TEST_SIGNATURE: &str = "untrusted comment: signature from minisign secret key\nRUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=\ntrusted comment: timestamp:1556193335\tfile:test\ny/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+bHwhEBg==";
     const VERSION: &str = "2.0.2-Beta.6+build.test";
@@ -497,7 +489,6 @@ mod tests {
 
     fn metadata_candidate(version: &str, abi: &str) -> UpdateCandidate {
         let mut candidate = candidate("dl.aeoform.com", version);
-        // Metadata validation precedes cryptographic validation of the downloaded bytes.
         candidate.signature = format!("untrusted comment: fixture\nnot-a-signature\ntrusted comment: timestamp:1\tfile:OpenLess_{version}_{abi}.apk\nnot-a-global-signature");
         candidate
     }

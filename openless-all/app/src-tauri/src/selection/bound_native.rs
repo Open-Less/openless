@@ -1,5 +1,4 @@
-//! A native transaction operates only on the immutable objects in its binding.
-//! Foreground checks can reject the operation, but can never supply its object.
+//! Native selection transaction operating strictly on bound immutable objects.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TextRange {
@@ -18,7 +17,6 @@ pub(crate) enum Failure {
     Unavailable,
     TargetChanged,
     SelectionChanged,
-    /// Submission has happened. Neither retries nor "nothing was written" are safe.
     WriteUnconfirmed,
 }
 
@@ -43,7 +41,7 @@ pub(crate) trait Native {
     fn submit(&self, control: &Self::Control, replacement: &str) -> Result<(), Failure>;
 }
 
-fn verify<N: Native>(
+pub(crate) fn verify<N: Native>(
     native: &N,
     binding: &Binding<N::Control, N::Window>,
     original: &str,
@@ -66,25 +64,31 @@ pub(crate) fn replace<N: Native>(
     if original.is_empty() || binding.range.length == 0 {
         return Err(Failure::Unavailable);
     }
-    let length =
-        u64::try_from(replacement.encode_utf16().count()).map_err(|_| Failure::Unavailable)?;
-    let caret = binding
-        .range
-        .start
-        .checked_add(length)
-        .ok_or(Failure::Unavailable)?;
+    replacement_range(binding.range, replacement).ok_or(Failure::Unavailable)?;
     verify(native, binding, original)?;
     native.writable(&binding.control)?;
     verify(native, binding, original)?;
-    // From this point every failure has an unknown write outcome. Readback
-    // always addresses the frozen control, even if focus changed in submit().
     native
         .submit(&binding.control, replacement)
         .map_err(|_| Failure::WriteUnconfirmed)?;
-    let inserted = TextRange {
-        start: binding.range.start,
-        length,
-    };
+    confirm_replacement(native, binding, replacement)
+}
+
+fn replacement_range(original: TextRange, replacement: &str) -> Option<(TextRange, u64)> {
+    let length = u64::try_from(replacement.encode_utf16().count()).ok()?;
+    let caret = original.start.checked_add(length)?;
+    Some((TextRange { start: original.start, length }, caret))
+}
+
+pub(crate) fn confirm_replacement<N: Native>(
+    native: &N,
+    binding: &Binding<N::Control, N::Window>,
+    replacement: &str,
+) -> Result<(), Failure> {
+    native.guard(&binding.control, &binding.window)
+        .map_err(|_| Failure::WriteUnconfirmed)?;
+    let (inserted, caret) = replacement_range(binding.range, replacement)
+        .ok_or(Failure::WriteUnconfirmed)?;
     let observed = native
         .text(&binding.control, inserted)
         .map_err(|_| Failure::WriteUnconfirmed)?;
@@ -105,8 +109,6 @@ pub(crate) fn replace<N: Native>(
         .map_err(|_| Failure::WriteUnconfirmed)
 }
 
-/// The decoder must not interpret an arbitrary CF object as an AXValue, nor an
-/// AXValue of another kind as a CFRange. Native callers release ownership after this call.
 pub(crate) fn checked_range<T>(
     is_ax_value: impl FnOnce() -> bool,
     is_cf_range: impl FnOnce() -> bool,

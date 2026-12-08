@@ -1,9 +1,4 @@
-/**
- * Prepare native Android dependencies and run `tauri android dev`.
- *
- * The direct Tauri dev command does not know about the verified Sherpa
- * libraries or the mobile Rime staging step used by the release wrapper.
- */
+/** Prepares native Android dependencies and runs tauri android dev. */
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -56,9 +51,6 @@ async function main() {
     console.log('[android-dev] generated Android project missing; initializing it');
     run(['tauri', 'android', 'init', '--ci'], env);
   }
-  // Keep direct development builds identical to the release wrapper: Tauri's
-  // generated project is only a base, so copy the keyboard sources and apply
-  // the manifest/Gradle integrations before starting Gradle.
   for (const script of [
     'copy-android-scaffolding.mjs',
     'merge-android-v1-manifest.mjs',

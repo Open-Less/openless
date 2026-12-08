@@ -1,4 +1,3 @@
-// Host jobs outlive settings and are mirrored to the same scoped Toast API as other operations.
 import { useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DownloadStatusContent, NotificationHandle } from '../../api/interaction';
@@ -16,7 +15,6 @@ export function GlobalDownloadProgress() {
     phase: 'downloading' | 'preparing' | 'ready',
     name: string,
   ): DownloadStatusContent => {
-    // Keep the model's slot mounted even when the wording changes around it.
     const [beforeName, afterName] = t(`modelDownloads.${phase}`, { name: '\0' }).split('\0');
     return { beforeName, modelName: name, afterName, locale: i18n.resolvedLanguage };
   };
@@ -29,7 +27,6 @@ export function GlobalDownloadProgress() {
     const description = finished ? undefined : item.name;
     const entry = handles.current.get(item.key);
     if (entry?.generation === item.generation) {
-      // Transfer the live handle before removing the job from the active projection.
       handles.current.delete(item.key);
       entry.handle.update({
         variant: finished ? 'success' : 'warning',
@@ -81,7 +78,6 @@ export function GlobalDownloadProgress() {
         actionOwner: () => getActionOwner(item),
       };
       const entry = handles.current.get(item.key);
-      // Dismissing the presentation keeps its handle for this job; only a fresh job reopens it.
       if (entry?.generation === item.generation) entry.handle.update({ ...options, message });
       else {
         entry?.handle.dismiss();

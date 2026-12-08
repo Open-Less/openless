@@ -5,7 +5,6 @@ use crate::cloud_sync_types::*;
 use crate::cloud_sync_validation::validate_payload;
 use crate::credentials::SecretValue;
 use crate::marketplace::MarketplaceService;
-use crate::persistence::read_or_default;
 use crate::{
     BackendError, BackendErrorCode, BackendRepositories, CorrectionRule, DictionaryEntry,
     StylePack, StylePackKind, UserPreferences,
@@ -56,6 +55,7 @@ pub struct CloudSyncRestoreResult {
 }
 
 pub(crate) struct CloudSyncService {
+    config: Arc<crate::BackendConfig>,
     marketplace: Arc<MarketplaceService>,
     repositories: BackendRepositories,
     settings_gate: Arc<Mutex<()>>,
@@ -65,12 +65,14 @@ pub(crate) struct CloudSyncService {
 
 impl CloudSyncService {
     pub(crate) fn new(
+        config: Arc<crate::BackendConfig>,
         marketplace: Arc<MarketplaceService>,
         repositories: BackendRepositories,
         settings_gate: Arc<Mutex<()>>,
         legacy_restore_allowed: bool,
     ) -> Self {
         Self {
+            config,
             marketplace,
             repositories,
             settings_gate,
@@ -128,7 +130,6 @@ impl CloudSyncService {
         let payload = snapshot.payload.as_ref().ok_or_else(|| {
             BackendError::new(BackendErrorCode::InvalidState, "云端还没有可恢复的备份。")
         })?;
-        // A sign-out or account switch while downloading must not apply the previous account's data.
         if self.marketplace.read_access_token().await? != token {
             return Err(BackendError::new(
                 BackendErrorCode::Cancelled,
@@ -181,7 +182,6 @@ impl CloudSyncService {
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(body);
         }
-        // Mutations are never retried automatically: a dropped response can follow a committed write.
         let response = request.send().await.map_err(|_| {
             BackendError::new(
                 if is_read {
@@ -244,19 +244,20 @@ impl CloudSyncService {
     }
 
     fn capture(&self, ui: CloudSyncUiPreferences) -> Result<CloudSyncPayload, BackendError> {
+        crate::store::require_sync_ready(&self.config.data_dir)?;
         let _settings = self
             .settings_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // This order is also used by restore; no store lock is held across a network await.
-        let (_dictionary_guard, dictionary_path) =
+        let (_dictionary_guard, _dictionary_path) =
             self.repositories.vocabulary.cloud_sync_access()?;
-        let (_corrections_guard, corrections_path) =
+        let (_corrections_guard, _corrections_path) =
             self.repositories.correction_rules.cloud_sync_access()?;
         let (packs, _, _) = self.repositories.style_packs.cloud_sync_access()?;
         let (preferences, _) = self.repositories.preferences.cloud_sync_access();
-        let dictionary: Vec<DictionaryEntry> = read_or_default(dictionary_path)?;
-        let corrections: Vec<CorrectionRule> = read_or_default(corrections_path)?;
+        // The guard above already serialises access; read the stored records.
+        let dictionary = self.repositories.vocabulary.records_coordinated()?;
+        let corrections = self.repositories.correction_rules.records_coordinated()?;
         let style_packs = packs
             .iter()
             .map(|pack| {
@@ -318,9 +319,6 @@ impl CloudSyncService {
     }
 
     fn restore_local_unchecked(&self, payload: &CloudSyncPayload) -> Result<(), BackendError> {
-        // The legacy protocol is still constrained by the same registered write barrier as
-        // encrypted sync and local migration. Validation and transaction logic below run inside
-        // the permit acquired by restore_local.
         validate_payload(payload).map_err(|_| invalid_remote())?;
         let mut next_packs = validated_native_packs(payload)?;
         let dictionary: Vec<DictionaryEntry> = payload
@@ -355,21 +353,27 @@ impl CloudSyncService {
             .settings_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (_dictionary_guard, dictionary_path) =
+        let (_dictionary_guard, _dictionary_path) =
             self.repositories.vocabulary.cloud_sync_access()?;
-        let (_corrections_guard, corrections_path) =
+        let (_corrections_guard, _corrections_path) =
             self.repositories.correction_rules.cloud_sync_access()?;
-        let (mut packs, packs_path, assets) = self.repositories.style_packs.cloud_sync_access()?;
-        let (mut preferences, preferences_path) = self.repositories.preferences.cloud_sync_access();
+        let (mut packs, _packs_path, assets) = self.repositories.style_packs.cloud_sync_access()?;
+        let (mut preferences, _preferences_path) =
+            self.repositories.preferences.cloud_sync_access();
         let mut next_preferences = preferences.clone();
         apply_preferences(&mut next_preferences, &payload.preferences);
         crate::sync_style_pack_preferences(&mut next_preferences, &next_packs);
-        if !crate::SettingsEffectPlan::between(&preferences, &next_preferences).is_empty() {
+        if !crate::SettingsEffectPlan::between_with_profile(
+            &preferences,
+            &next_preferences,
+            &self.config.platform_profile,
+        )
+        .is_empty()
+        {
             return Err(invalid("云端偏好包含不能跨设备还原的运行设置。"));
         }
         let mut writes = Vec::new();
         for (wire, pack) in payload.style_packs.iter().zip(next_packs.iter_mut()) {
-            // `validated_native_packs` retains source order; normalisation happens after icon assignment.
             if let Some(encoded) = &wire.icon_png_base64 {
                 let png = STANDARD.decode(encoded).map_err(|_| invalid_remote())?;
                 crate::style_pack_archive::validate_icon_content("png", &png)
@@ -381,13 +385,41 @@ impl CloudSyncService {
         }
         crate::style_pack_store::normalize_cloud_style_packs(&mut next_packs);
         crate::sync_style_pack_preferences(&mut next_preferences, &next_packs);
-        writes.extend([
-            (dictionary_path.to_path_buf(), encode(&dictionary)?),
-            (corrections_path.to_path_buf(), encode(&corrections)?),
-            (packs_path.to_path_buf(), encode(&next_packs)?),
-            (preferences_path.to_path_buf(), encode(&next_preferences)?),
-        ]);
-        RestoreTransaction::prepare(writes)?.commit()?;
+        // Keep asset backups until the single structured SQL transaction commits.
+        // A failed SQL write compensates all published assets; live caches change
+        // only after both stages succeed.
+        let documents = [
+            (
+                _dictionary_path,
+                "dictionary.json",
+                serde_json::to_vec(&dictionary),
+            ),
+            (
+                _corrections_path,
+                "correction-rules.json",
+                serde_json::to_vec(&corrections),
+            ),
+            (
+                _packs_path,
+                "style-packs.json",
+                serde_json::to_vec(&next_packs),
+            ),
+            (
+                _preferences_path,
+                "preferences.json",
+                serde_json::to_vec(
+                    &self
+                        .repositories
+                        .preferences
+                        .disk_value(&next_preferences)?,
+                ),
+            ),
+        ]
+        .into_iter()
+        .map(|(path, name, bytes)| Ok((path, name, bytes.map_err(|_| invalid_remote())?)))
+        .collect::<Result<Vec<_>, BackendError>>()?;
+        RestoreTransaction::prepare(writes)?
+            .commit_with(|| crate::store::restore_documents(&documents))?;
         *packs = next_packs;
         *preferences = next_preferences;
         Ok(())
@@ -677,26 +709,26 @@ fn apply_preferences(preferences: &mut UserPreferences, incoming: &SyncPreferenc
 }
 
 fn owned_icon_target(assets: &Path, id: &str) -> Result<PathBuf, BackendError> {
-    std::fs::create_dir_all(assets).map_err(|_| {
+    crate::fs_ops::create_dir_all(assets).map_err(|_| {
         BackendError::new(
             BackendErrorCode::Persistence,
             "create style pack asset root",
         )
     })?;
-    let root = assets.canonicalize().map_err(|_| {
+    let root = crate::fs_ops::canonicalize(assets).map_err(|_| {
         BackendError::new(
             BackendErrorCode::Persistence,
             "resolve style pack asset root",
         )
     })?;
     let directory = root.join(id);
-    std::fs::create_dir_all(&directory).map_err(|_| {
+    crate::fs_ops::create_dir_all(&directory).map_err(|_| {
         BackendError::new(
             BackendErrorCode::Persistence,
             "create style pack icon directory",
         )
     })?;
-    let directory = directory.canonicalize().map_err(|_| {
+    let directory = crate::fs_ops::canonicalize(&directory).map_err(|_| {
         BackendError::new(
             BackendErrorCode::Persistence,
             "resolve style pack icon directory",
@@ -708,14 +740,6 @@ fn owned_icon_target(assets: &Path, id: &str) -> Result<PathBuf, BackendError> {
     Ok(directory.join(format!("icon-{}.png", uuid::Uuid::new_v4().simple())))
 }
 
-fn encode(value: &impl Serialize) -> Result<Vec<u8>, BackendError> {
-    serde_json::to_vec_pretty(value).map_err(|_| {
-        BackendError::new(
-            BackendErrorCode::Persistence,
-            "encode local cloud restore document",
-        )
-    })
-}
 fn invalid(message: &str) -> BackendError {
     BackendError::new(BackendErrorCode::InvalidArgument, message)
 }
@@ -744,13 +768,13 @@ mod encrypted_gate_tests {
         fn new() -> Self {
             let path =
                 std::env::temp_dir().join(format!("legacy-sync-gate-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&path).unwrap();
+            crate::fs_ops::create_dir_all(&path).unwrap();
             Self(path)
         }
     }
     impl Drop for Temp {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = crate::fs_ops::remove_dir_all(&self.0);
         }
     }
     fn service(
@@ -767,6 +791,7 @@ mod encrypted_gate_tests {
         )
         .unwrap();
         CloudSyncService::new(
+            Arc::new(crate::BackendConfig::default()),
             Arc::new(marketplace),
             repositories,
             Arc::new(Mutex::new(())),
@@ -778,7 +803,8 @@ mod encrypted_gate_tests {
         for hold_exclusive in [false, true] {
             let temp = Temp::new();
             let gate = crate::cloud_sync_e2ee_store::gate::open_for_data_dir(&temp.0).unwrap();
-            let repositories = BackendRepositories::open(&temp.0).unwrap();
+            let repositories =
+                BackendRepositories::open(&temp.0, &crate::PlatformProfile::portable()).unwrap();
             let sync = service(repositories.clone(), false);
             let mut payload = sync.capture(CloudSyncUiPreferences::default()).unwrap();
             payload.dictionary.push(SyncDictionaryEntry {
@@ -790,8 +816,8 @@ mod encrypted_gate_tests {
                 created_at: "2026-09-26T00:00:00Z".into(),
             });
             let generation = gate.generation().unwrap();
-            let preferences = std::fs::read(temp.0.join("preferences.json")).ok();
-            let styles = std::fs::read(temp.0.join("style-packs.json")).unwrap();
+            let preferences = crate::store::debug_document_bytes(&temp.0, "preferences.json");
+            let styles = crate::store::document_fingerprint(&temp.0, "style-packs.json");
             let _permit = hold_exclusive.then(|| gate.try_exclusive().unwrap());
             assert_eq!(
                 sync.restore_local(&payload).unwrap_err().code,
@@ -799,11 +825,11 @@ mod encrypted_gate_tests {
             );
             assert!(repositories.vocabulary.list().unwrap().is_empty());
             assert_eq!(
-                std::fs::read(temp.0.join("preferences.json")).ok(),
+                crate::store::debug_document_bytes(&temp.0, "preferences.json"),
                 preferences
             );
             assert_eq!(
-                std::fs::read(temp.0.join("style-packs.json")).unwrap(),
+                crate::store::document_fingerprint(&temp.0, "style-packs.json"),
                 styles
             );
             assert_eq!(gate.generation().unwrap(), generation);
@@ -812,7 +838,8 @@ mod encrypted_gate_tests {
     #[test]
     fn legacy_builtin_catalogue_preserves_canonical_content_and_rejects_forgery() {
         let temp = Temp::new();
-        let repositories = BackendRepositories::open(&temp.0).unwrap();
+        let repositories =
+            BackendRepositories::open(&temp.0, &crate::PlatformProfile::portable()).unwrap();
         let sync = service(repositories.clone(), true);
         let mut payload = sync.capture(CloudSyncUiPreferences::default()).unwrap();
         let intent = crate::style_packs::builtin_intent_pack();
@@ -839,7 +866,7 @@ mod encrypted_gate_tests {
             .iter()
             .any(|pack| pack.id == intent.id && pack.prompt == "user-edited canonical prompt"));
 
-        let before = std::fs::read(temp.0.join("style-packs.json")).unwrap();
+        let before = crate::store::document_fingerprint(&temp.0, "style-packs.json");
         for (kind, id, mode) in [
             (
                 StylePackKind::Builtin,
@@ -870,7 +897,7 @@ mod encrypted_gate_tests {
             assert!(validated_native_packs(&forged).is_err());
             assert!(sync.restore_local(&forged).is_err());
             assert_eq!(
-                std::fs::read(temp.0.join("style-packs.json")).unwrap(),
+                crate::store::document_fingerprint(&temp.0, "style-packs.json"),
                 before
             );
         }
@@ -880,7 +907,8 @@ mod encrypted_gate_tests {
     fn legacy_restore_commits_the_shared_gate_generation() {
         let temp = Temp::new();
         let gate = crate::cloud_sync_e2ee_store::gate::open_for_data_dir(&temp.0).unwrap();
-        let repositories = BackendRepositories::open(&temp.0).unwrap();
+        let repositories =
+            BackendRepositories::open(&temp.0, &crate::PlatformProfile::portable()).unwrap();
         let sync = service(repositories, true);
         let mut payload = sync.capture(CloudSyncUiPreferences::default()).unwrap();
         payload.dictionary.push(SyncDictionaryEntry {
@@ -902,7 +930,8 @@ mod encrypted_gate_tests {
     #[test]
     fn standalone_legacy_repositories_without_an_encrypted_gate_keep_their_existing_restore() {
         let temp = Temp::new();
-        let repositories = BackendRepositories::open(&temp.0).unwrap();
+        let repositories =
+            BackendRepositories::open(&temp.0, &crate::PlatformProfile::portable()).unwrap();
         let sync = service(repositories.clone(), true);
         let mut payload = sync.capture(CloudSyncUiPreferences::default()).unwrap();
         payload.dictionary.push(SyncDictionaryEntry {

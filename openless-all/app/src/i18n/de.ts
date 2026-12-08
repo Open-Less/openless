@@ -21,6 +21,8 @@ export const de: typeof zhCN = {
   experimentalAsr,
   askEntrySettings,
   uiRefinement,
+  voiceEditLinuxArm: 'Auswahl bearbeiten',
+  voiceEditLinuxHint: 'Wechseln Sie innerhalb von 30 Sekunden zur Ziel-App, markieren Sie Text und drücken Sie das Kürzel zum Überarbeiten der Auswahl.',
   voiceEdit: {
     title: 'Sprachbearbeitung',
     description:
@@ -132,7 +134,7 @@ export const de: typeof zhCN = {
     cancelRequested: 'Abbruch angefordert. Der Vorgang wird beendet.',
     done: 'Synchronisierungseinstellungen aktualisiert.',
     restored: 'Cloud-Daten wiederhergestellt. Gerätespezifische Einstellungen prüfen.',
-    retryAfter: 'In {{seconds}} Sekunden erneut versuchen.',
+    retryAfter: 'In {{seconds}} Sekunden erneut versuchen.',
     passwordWarning:
       'Bewahre dein Sync-Passwort sicher auf. Es ist nicht wiederherstellbar; bei Verlust können Cloud-Daten unlesbar werden.',
     consentTitle: 'Ende-zu-Ende-verschlüsselte Synchronisierung aktivieren',
@@ -180,11 +182,18 @@ export const de: typeof zhCN = {
     deviceReview:
       'Nach der Wiederherstellung {{count}} Geräteeinstellungen prüfen, etwa Tastenkürzel, Modellpfade, Mikrofone und Systemrechte.',
     restoreMode: 'Wiederherstellungsart',
+    keepLocal: 'Lokale Daten behalten und verschlüsselt in die Cloud hochladen',
+    keepLocalHint:
+      'Behält die Daten dieses Geräts, verschlüsselt und ersetzt die Cloud-Kopie und bewahrt Tastenbelegungen anderer Plattformen.',
+    latestTag: 'Aktuellste',
+    platformKeysPreserved:
+      'Plattformspezifische Tastenkürzel und Tastenbelegungen dieses Geräts bleiben automatisch erhalten.',
     merge: 'Zusammenführen und Konflikte lösen',
     replace: 'Synchronisierte lokale Daten durch Cloud-Daten ersetzen',
     replaceWarning:
       'Lokale Daten im Sync-Umfang werden ersetzt. Zum Behalten lokaler Änderungen Zusammenführen wählen.',
-    mergeOverwriteDirection: 'Bei einem Konflikt überschreibt die lokale Version beim Synchronisieren den Cloud-Eintrag. Die Cloud-Version überschreibt den lokalen Eintrag.',
+    mergeOverwriteDirection:
+      'Bei einem Konflikt überschreibt die lokale Version beim Synchronisieren den Cloud-Eintrag. Die Cloud-Version überschreibt den lokalen Eintrag.',
     restoreCheck: 'Ich habe Wiederherstellungsart und Konfliktentscheidungen geprüft.',
     applyRestore: 'Wiederherstellung bestätigen',
     conflictProgress: '{{selected}} von {{total}} Konflikten gelöst',
@@ -322,6 +331,8 @@ export const de: typeof zhCN = {
     tagline: 'Natürlich sprechen, klar schreiben',
   },
   common: {
+    // 尚未在 Linux 上实现的功能：整块置灰并标注，避免假开关。
+    comingSoon: 'Demnächst',
     loading: 'Wird geladen…',
     retry: 'Erneut versuchen',
     settingsLoadFailed: 'Einstellungen konnten nicht geladen werden',
@@ -349,6 +360,11 @@ export const de: typeof zhCN = {
     durationMinutes: '{{value}}m',
   },
   capsule: {
+    references: 'Materialien',
+    referenceNotice: {
+      tooLarge: 'Anhang zu groß',
+      captureFailed: 'Anhang nicht erfasst',
+    },
     emptyTranscript: 'Leer · Keine Sprache',
     transcribing: 'Transkription',
     asking: 'Frag etwas',
@@ -414,8 +430,8 @@ export const de: typeof zhCN = {
     title: 'Nachfragen',
     headerHint: 'Jederzeit fragen',
     thinking: 'Denkt nach…',
-    thoughtLive: 'Denkt nach ({{seconds}} s)',
-    thoughtDone: 'Nachgedacht ({{seconds}} s)',
+    thoughtLive: 'Denkt nach ({{seconds}} s)',
+    thoughtDone: 'Nachgedacht ({{seconds}} s)',
     stop: 'Stopp',
     error: 'Ein Fehler ist aufgetreten. Versuche es erneut.',
     errorRetry: 'Erneut versuchen',
@@ -688,6 +704,8 @@ export const de: typeof zhCN = {
     actions: {
       refresh: 'Erneut versuchen',
       services: 'KI & Modelle',
+      // Linux 宿主不提供本地模型，副标题不再提它。
+      servicesNoLocalModels: 'Sprach- und Textdienste wählen; Kanäle und Netzwerk-Proxy verwalten.',
       general: 'Allgemein',
       shortcuts: 'Kurzbefehle',
       privacy: 'Berechtigungen und Daten',
@@ -766,7 +784,7 @@ export const de: typeof zhCN = {
       last30Days: 'Letzte 30 Tage',
       dailyAverage: '{{value}} / Tag',
       minutes: '{{value}} Min.',
-      hoursMinutes: '{{hours}} Std. {{minutes}} Min.',
+      hoursMinutes: '{{hours}}\u00a0Std. {{minutes}}\u00a0Min.',
     },
     metricName: {
       ariaLabel: 'Kennzahl',
@@ -796,6 +814,10 @@ export const de: typeof zhCN = {
     },
   },
   history: {
+    selectionPolish: 'Auswahl überarbeiten',
+    selectionPolishStyle: 'Auswahl überarbeiten: {{style}}',
+    selectionVoiceEdit: 'Auswahl per Sprache bearbeiten',
+    voiceEdit: 'Sprachbearbeitung',
     exportError: 'Die Aufnahme konnte nicht exportiert werden. Versuche es erneut.',
     kicker: 'VERLAUF',
     title: 'Verlauf',
@@ -824,10 +846,13 @@ export const de: typeof zhCN = {
     defaultSaveDirectory: 'Bei jedem Export wählen',
     saveDirectoryFailed: 'Speicherort konnte nicht aktualisiert werden: {{err}}',
     retranscribe: 'Erneut transkribieren',
+    retranscribeTab: 'Transkript',
     retranscribing: 'Wird transkribiert…',
     retranscribeFailed: 'Erneute Transkription fehlgeschlagen: {{err}}',
     retranscribeErrors: {
       NoSpeech: 'Der Erkennungsdienst hat keinen Text zurückgegeben; die Aufnahme bleibt erhalten',
+      CaptureFiltered:
+        'Eingabe-Audio wurde vor der Erkennungspipeline gefiltert oder stummgeschaltet; die Aufnahme bleibt erhalten',
       Missing: 'Die ursprüngliche Aufnahme fehlt',
       InvalidAudio: 'Die Aufnahme ist leer oder beschädigt',
       Permission: 'Aufnahme nicht lesbar; Dateiberechtigungen prüfen',
@@ -839,9 +864,26 @@ export const de: typeof zhCN = {
       Provider: 'Erkennungsanfrage fehlgeschlagen; Kanal oder Netzwerk prüfen',
       InvalidId: 'Ungültige Aufnahme-ID',
     },
+    failedStatus: {
+      recordingFailed: 'Aufnahme unterbrochen',
+      emptyTranscript: 'Keine Sprache erkannt',
+      transcribeFailed: 'Transkription fehlgeschlagen',
+      polishFailed: 'Verarbeitung fehlgeschlagen',
+      insertFailed: 'Einfügen fehlgeschlagen',
+    },
+    audioRetranscribeHint:
+      'Originalaufnahme gespeichert. Wiedergabe oder erneute Transkription möglich.',
+    audioPlayableHint: 'Originalaufnahme gespeichert.',
+    audioUnavailableHint:
+      'Keine nutzbare Aufnahme gespeichert; erneute Transkription nicht möglich.',
     showRaw: 'Rohtext anzeigen',
     hideRaw: 'Rohtext ausblenden',
     rawLabel: 'Rohtext',
+    copiedContent: 'Kopierte Inhalte',
+    copiedImageLabel: 'Bild {{index}}',
+    deleteCopiedImage: 'Bild löschen',
+    confirmDeleteCopiedImage: '„{{label}}“ löschen? Im Verlauf bleibt nur der Platzhalter.',
+    previewCopiedImage: '{{label}} ansehen',
     copyOriginal: 'Original kopieren',
     selectOriginals: 'Originale auswählen',
     selectAllOriginals: 'Alle Originale auswählen',
@@ -867,6 +909,7 @@ export const de: typeof zhCN = {
     backToList: 'Zurück zur Liste',
     repolish: {
       title: 'Erneut überarbeiten',
+      pendingTab: 'Ausstehend',
       hint: 'Überarbeitet das obige Transkript erneut. Die Ergebnisse werden nur für diesen Aufruf angezeigt und nicht im Eintrag gespeichert. Wurde das ursprüngliche Stilpaket gelöscht oder stammt der Eintrag aus der Zeit vor Stilpaketen, wird der aktuelle Stil verwendet.',
       retry: 'Mit demselben Stil wiederholen',
       retrying: 'Wird erneut versucht…',
@@ -877,7 +920,7 @@ export const de: typeof zhCN = {
       packsLoadFailed: 'Stilpakete konnten nicht geladen werden: {{err}}',
       failed: 'Erneute Überarbeitung fehlgeschlagen: {{err}}',
       timeout:
-        'Der aktuelle LLM-Dienst hat nicht innerhalb von 30 Sekunden geantwortet. Wähle einen schnelleren Dienst oder versuche es später erneut. Bei kostenlosen Modellangeboten entstehen häufig Wartezeiten.',
+        'Der aktuelle LLM-Dienst hat nicht innerhalb von 30 Sekunden geantwortet. Wähle einen schnelleren Dienst oder versuche es später erneut. Bei kostenlosen Modellangeboten entstehen häufig Wartezeiten.',
       resultTitle: 'Ergebnis von {{name}}',
       retryResultTitle: 'Ergebnis des erneuten Versuchs',
       empty: '(das Modell hat ein leeres Ergebnis zurückgegeben)',
@@ -1008,14 +1051,15 @@ export const de: typeof zhCN = {
       },
       structured: {
         name: 'Strukturiert',
-        desc: 'Strukturiert Programmierfragen, Fehleranalysen und Produktfeedback mit präziser Fachsprache.',
-        sample: '1. Erstes Thema\na. Punkt\nb. Punkt\n2. Zweites Thema\na. Punkt\nb. Punkt',
+        desc: 'Kombiniert vollständige Strukturierung mit KI-Coding-Fokus: korrigiert Fehler und gliedert in klare Überschriften und Nummerierung.',
+        sample:
+          '1. Kernziel und Modulanpassung\n   (a) Ablauf aufteilen...\n   (b) Exakte Parameter wahren...',
       },
       formal: {
         name: 'Formell',
-        desc: 'Passend für E-Mails und den Beruf: vollständiger und professioneller formuliert.',
+        desc: 'Verbindet klare Struktur mit höflichem, gehobenem Geschäftsstil und respektvollen Anredeformen.',
         sample:
-          'Erkennt Begrüßungen und Grußformeln in E-Mails und vermeidet leere Höflichkeitsfloskeln.',
+          'Nutzt respektvolle Sie-Anreden und höfliche Wendungen für klare, würdevolle Berufskommunikation.',
       },
     },
     pack: {
@@ -1034,7 +1078,7 @@ export const de: typeof zhCN = {
       uploadIcon: 'SVG-Symbol für {{name}} hochladen',
       resetIcon: 'Standardsymbol wiederherstellen',
       iconSaved: 'Symbol gespeichert',
-      iconInvalid: 'Wähle ein gültiges SVG-Symbol ohne externe Ressourcen (bis 256 KB).',
+      iconInvalid: 'Wähle ein gültiges SVG-Symbol ohne externe Ressourcen (bis 256 KB).',
       iconSaveFailed: 'Das Symbol konnte nicht gespeichert werden. Versuche es erneut.',
       selectionListTitle: 'Stile für ausgewählten Text',
       selectionListDesc:
@@ -1236,7 +1280,8 @@ export const de: typeof zhCN = {
   selectionAsk: {
     desktopContext: {
       title: 'App-Namen mit Ask teilen',
-      description: 'Beim Öffnen von Ask die Namen der aktiven und geöffneten Apps erfassen und beim Senden einer Frage an das Modell weitergeben. Fensterinhalte werden nicht gelesen.',
+      description:
+        'Beim Öffnen von Ask die Namen der aktiven und geöffneten Apps erfassen und beim Senden einer Frage an das Modell weitergeben. Fensterinhalte werden nicht gelesen.',
       saveFailed: 'Die Berechtigung zum Teilen des Desktop-Kontexts konnte nicht geändert werden.',
     },
     title: 'Alles fragen',
@@ -1297,6 +1342,11 @@ export const de: typeof zhCN = {
       phoneTitle: 'Telefon und Ferneingabe',
       phoneDesc: 'Ein Telefon oder ein anderes Gerät für die Ferneingabe verbinden.',
     },
+    dictationReferences: {
+      enabledLabel: 'Beim Diktieren Anhänge einfügen',
+      enabledDesc:
+        'Sammelt beim Aufnehmen Material aus der Zwischenablage. Text wird dem Schreibmodell übergeben, das die Position nach Bedeutung und Aufnahmezeit wählt.',
+    },
     advancedPages: {
       polishStrategyTitle: 'Überarbeitungsstrategie',
       webSearch: 'Configure Q&A web search, free search and search APIs.',
@@ -1304,10 +1354,10 @@ export const de: typeof zhCN = {
       liveInputTitle: 'Texteingabe',
       experiments: 'Experimentelle Funktionen und Erweiterungen konfigurieren.',
       voiceEnhancementTitle: 'Sprachverbesserung und Wiedergabeunterdrückung',
+      dictationReferencesTitle: 'Diktatanhänge',
       cursorContextTitle: 'Wahrnehmung',
       startupDiagnosticsTitle: 'Startdiagnose',
-      cursorContextHint:
-        'Standardmäßig aktiviert.',
+      cursorContextHint: 'Standardmäßig aktiviert.',
     },
     advancedGroups: {
       recording: 'Aufnahme',
@@ -1324,6 +1374,13 @@ export const de: typeof zhCN = {
       title: 'Assistent für Textauswahl',
       hint: 'Wähle Text aus und verwende einen Kurzbefehl: Ohne Sprachbearbeitung wird der Text direkt überarbeitet. Mit Sprachbearbeitung hältst du die Taste gedrückt und sprichst; danach wählst du „Fragen“ oder „Bearbeiten“.',
       polishHotkey: 'Kurzbefehl für den Auswahlassistenten',
+      // 选区助手：语音编辑与预览确认在 Linux 上还没做，先标注清楚。
+      voiceEditComingSoonDesc:
+        'Das Sprachbearbeitungsfenster gibt es unter Linux noch nicht. Danach lässt sich die Tastenkombination halten, eine Anweisung sprechen und das Modell schreibt die Auswahl um.',
+      polishDeliveryComingSoonDesc:
+        'Linux ersetzt die Auswahl derzeit direkt (die Vorschau braucht eine Bestätigungsoberfläche, daran wird gearbeitet).',
+      previewConfirmComingSoonHint:
+        'Vorschau mit Bestätigung gibt es unter Linux noch nicht: ohne Bestätigungsoberfläche wird das Ergebnis direkt ersetzt.',
       polishHotkeyDesc:
         'Überarbeitet direkt, wenn Sprachbearbeitung aus ist. Andernfalls zum Sprechen gedrückt halten. Für die Aufnahme gelten die globalen Einstellungen.',
       polishDelivery: 'Ergebnis anwenden',
@@ -1378,6 +1435,12 @@ export const de: typeof zhCN = {
       exclamationsLess: 'Weniger Ausrufezeichen',
       terminalPunctuationMore: 'Satzzeichen am Ende verwenden',
       terminalPunctuationLess: 'Weniger Satzzeichen am Ende',
+      listUsageMore: 'Listen bevorzugen',
+      listUsageLess: 'Einfache Zeilen bevorzugen',
+      courteousToneMore: 'Höfliche Anrede bevorzugen',
+      courteousToneLess: 'Lockere Anrede bevorzugen',
+      conciseWordingMore: 'Knappe Formulierungen bevorzugen',
+      conciseWordingLess: 'Ausführlichere Formulierungen bevorzugen',
 
       title: 'Ausdrucksgewohnheiten',
       enabled: 'Ausdrucksgewohnheiten lernen',
@@ -1397,14 +1460,14 @@ export const de: typeof zhCN = {
         'Nur Windows: bevorzugt beim Textcursor oder Eingabefeld; andernfalls unten rechts auf dem ursprünglichen Eingabebildschirm. Die feste Position nutzt immer dessen Arbeitsbereich.',
       observationSeconds: 'Beobachtungsdauer',
       observationSecondsHint:
-        'Das aktuelle Eingabefeld nach dem Diktat höchstens 10–60 Sekunden beobachten.',
+        'Das aktuelle Eingabefeld nach dem Diktat höchstens 10–60 Sekunden beobachten.',
       suggestionSeconds: 'Anzeigedauer der Vorschläge',
       suggestionSecondsHint:
-        'Unbestätigte Vorschläge verfallen nach 5–60 Sekunden ohne Wörterbucheintrag.',
+        'Unbestätigte Vorschläge verfallen nach 5–60 Sekunden ohne Wörterbucheintrag.',
       maxPhraseChars: 'Maximale Wortlänge',
       maxPhraseCharsHint:
         'Original und Ersatz in automatischen Vorschlägen auf 2–32 Zeichen begrenzen. Manuelle Einträge bleiben unverändert.',
-      seconds: '{{count}} s',
+      seconds: '{{count}} s',
       characters: '{{count}} Zeichen',
       reset: 'Parameter zurücksetzen',
       saveError: 'Speichern fehlgeschlagen. Bitte erneut versuchen.',
@@ -1415,8 +1478,7 @@ export const de: typeof zhCN = {
       title: 'Datenspeicherung',
       desc: 'Gesprächsverlauf und Kontext, die auf diesem Gerät gespeichert werden.',
       cursorContextLabel: 'Cursorkontext (experimentell)',
-      cursorContextDesc:
-        'Text am Cursor dem Modell als Referenz für die Textüberarbeitung senden.',
+      cursorContextDesc: 'Text am Cursor dem Modell als Referenz für die Textüberarbeitung senden.',
     },
     localMigration: {
       title: 'Lokale Konfigurationsmigration',
@@ -1510,8 +1572,9 @@ export const de: typeof zhCN = {
       stableTranscriptionDesc:
         'Wenn aktiviert, verbindet sich ASR erst nach dem Aufnahmestopp und erhält die gesamte Aufnahme. Das Ergebnis erscheint später, aber Verbindungsaufbau und Netzwerkschwankungen während der Aufnahme stören die Aufzeichnung nicht.',
       lowLatencyDictationLabel: 'Aufnahme mit niedriger Latenz',
+      linuxEarlyCaptureDesc: 'Öffnet das Mikrofon beim Drücken des Tastenkürzels. Bis zum Aufnahmestart bleiben Audiodaten nur im Arbeitsspeicher und werden beim Abbruch verworfen. Im Leerlauf bleibt das Mikrofon aus.',
       lowLatencyDictationDesc:
-        'Hält einen Mikrofonstream bereit und bewahrt bis zu 500 ms im Speicher, damit Sprache direkt nach dem Kurzbefehl seltener verloren geht. Vor der Bestätigung wird Audio weder gespeichert noch hochgeladen; der Stromverbrauch steigt und die Mikrofonanzeige bleibt aktiv.',
+        'Hält einen Mikrofonstream bereit und bewahrt bis zu 500 ms im Speicher, damit Sprache direkt nach dem Kurzbefehl seltener verloren geht. Vor der Bestätigung wird Audio weder gespeichert noch hochgeladen; der Stromverbrauch steigt und die Mikrofonanzeige bleibt aktiv.',
       dsp: {
         aec: 'System echo cancellation',
         systemNoise: 'System noise suppression',
@@ -1523,7 +1586,7 @@ export const de: typeof zhCN = {
         spectrum: 'Input / processed spectrum',
         spectrumHint:
           'Das Aufnahmespektrum vor und nach der Verarbeitung vergleichen.',
-        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
+        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
         spectrumWaiting: 'Warten auf Aufnahme',
         presets: 'Equalizer presets',
         choosePreset: 'Choose a preset',
@@ -1537,10 +1600,8 @@ export const de: typeof zhCN = {
         aecOff: 'Aus',
         aecLight: 'Leicht (wenig CPU)',
         aecModel: 'Modell (stärker)',
-        aecModelHint:
-          'Stärkere Echounterdrückung mit höherer CPU-Auslastung.',
-        aecHint:
-          'Vom Mikrofon erfasste Lautsprecherwiedergabe unterdrücken.',
+        aecModelHint: 'Stärkere Echounterdrückung mit höherer CPU-Auslastung.',
+        aecHint: 'Vom Mikrofon erfasste Lautsprecherwiedergabe unterdrücken.',
         buffer: 'Ausgabepuffer',
         noise: 'Noise reduction',
         dereverb: 'Comb filter',
@@ -1549,20 +1610,17 @@ export const de: typeof zhCN = {
         agc: 'Automatic gain',
         vad: 'Speech gate',
         title: 'Speech enhancement settings',
-        description:
-          'Rauschunterdrückung, Echounterdrückung, Lautstärke und Equalizer einstellen.',
+        description: 'Rauschunterdrückung, Echounterdrückung, Lautstärke und Equalizer einstellen.',
         off: 'Off',
         spectral: 'Spectral subtraction',
         strength: 'Noise reduction strength',
         target: 'Target level',
         attack: 'Attack speed',
         decay: 'Release speed',
-        vadHint:
-          'Die Lautstärke leiser Passagen absenken.',
+        vadHint: 'Die Lautstärke leiser Passagen absenken.',
         threshold: 'Speech gate threshold',
         tone: 'Tone and room adjustments',
-        combHint:
-          'Resonanz und Stimmklang anpassen.',
+        combHint: 'Resonanz und Stimmklang anpassen.',
         preamp: 'Equalizer preamp',
         order: 'Processing order',
         up: 'Move up',
@@ -1587,6 +1645,9 @@ export const de: typeof zhCN = {
       recognitionGroupTitle: 'Überwachung und Signale',
       feedbackGroupTitle: 'Überwachung und Signale',
       insertGroupTitle: 'Einfügen und Zwischenablage',
+      insertAtCurrentCursorLabel: 'Ursprüngliches Eingabefeld nicht prüfen',
+      insertAtCurrentCursorDesc:
+        'Fügt den Text beim Beenden der Aufnahme direkt an der aktuellen Cursorposition ein.',
       restoreClipboardLabel: 'Zwischenablage nach dem Einfügen wiederherstellen',
       restoreClipboardDesc:
         'Stellt die ursprüngliche Zwischenablage nach erfolgreichem Einfügen wieder her (nur Windows / Linux).',
@@ -1704,6 +1765,8 @@ export const de: typeof zhCN = {
       startMinimizedLabel: 'Minimiert starten (ohne Hauptfenster)',
       startMinimizedDesc:
         'Zeigt bei keinem Startweg das Hauptfenster an. Nur Menüleiste / Infobereich.',
+      startMinimizedDescLinux:
+        'Gilt nur für den Autostart: Beim Anmelden läuft die App im Hintergrund, ein manueller Start zeigt weiterhin das Hauptfenster.',
       autoUpdateCheckLabel: 'Automatisch nach Updates suchen',
       autoUpdateCheckDesc: 'Sucht beim Start und alle 60 Minuten nach Updates.',
       marketplaceGroupTitle: 'Stilpaket-Marktplatz',
@@ -1738,7 +1801,7 @@ export const de: typeof zhCN = {
       failureKeepsEnabled:
         'Eine fehlgeschlagene Prüfung schaltet den Dienst nicht ab. Anfragen nutzen weiter den ersten aktivierten Dienst und wechseln nicht automatisch.',
       reverify: 'Erneut prüfen',
-      elapsed: 'Dauer: {{ms}} ms',
+      elapsed: 'Dauer: {{ms}}\u00a0ms',
       staleResult: 'Das Ergebnis ist älter als 24 Stunden',
       connectionTitle: 'Dienstverbindung',
       modelTitle: 'Modelleinstellungen',
@@ -1918,12 +1981,12 @@ export const de: typeof zhCN = {
       xfyunAppIdLabel: 'AppID',
       xfyunApiKeyLabel: 'API-Schlüssel',
       xfyunNote:
-        'AppID und API-Schlüssel findest du auf der Dienstseite „Realtime ASR“ der iFlytek Open Platform. Audioformat: 16 kHz / 16 Bit / Mono-PCM. Die Standard-API hat keinen Begriffsparameter; persönliche Begriffe werden in der iFlytek-Konsole eingerichtet. Standardsprache ist Mandarin-Chinesisch.',
+        'AppID und API-Schlüssel findest du auf der Dienstseite „Realtime ASR“ der iFlytek Open Platform. Audioformat: 16 kHz / 16 Bit / Mono-PCM. Die Standard-API hat keinen Begriffsparameter; persönliche Begriffe werden in der iFlytek-Konsole eingerichtet. Standardsprache ist Mandarin-Chinesisch.',
       tencentCloudAppIdLabel: 'Tencent Cloud AppID',
       tencentCloudSecretIdLabel: 'SecretID',
       tencentCloudSecretKeyLabel: 'SecretKey',
       tencentCloudNote:
-        'Verwendet die Zugangsdaten der Tencent-Cloud-Spracherkennung. Das Standardmodell Hy-ASR-3.0-preview unterstützt Chinesisch, Englisch und 20 Dialekte; Preview nimmt nur Mono-PCM mit 16 kHz bis 60 Sekunden an und unterstützt noch keinen Kontext oder Hotword-Boosting.',
+        'Verwendet die Zugangsdaten der Tencent-Cloud-Spracherkennung. Das Standardmodell Hy-ASR-3.0-preview unterstützt Chinesisch, Englisch und 20 Dialekte; Preview nimmt nur Mono-PCM mit 16 kHz bis 60 Sekunden an und unterstützt noch keinen Kontext oder Hotword-Boosting.',
       tencentTokenHubNote:
         'Es werden nur aktuell verfügbare Sprachmodelle angezeigt. Einige Modelle nutzen immer Reasoning; das Ausschalten von Reasoning behält das feste Verhalten des jeweiligen Modells bei.',
       localAsrActiveNotice:
@@ -1968,6 +2031,9 @@ export const de: typeof zhCN = {
       serviceTierLabel: 'Ark-Inferenz mit niedriger Latenz (fast)',
       serviceTierHint:
         'Nur unterstützte Ark-Modelle können diese Option verwenden; andere Modelle geben möglicherweise 400 zurück.',
+      openaiServiceTierLabel: 'OpenAI Fast-Modus',
+      openaiServiceTierHint:
+        'Der Fast-Modus kostet mehr. Siehe https://developers.openai.com/api/docs/pricing. Nicht unterstützte Modelle oder Regionen geben einen Fehler zurück.',
       responsesThinkingHint:
         'Bei einigen Modellen lässt sich das Denken nur reduzieren, nicht abschalten. Anfragen mit Denken senden keinen Temperaturparameter.',
       messagesThinkingHint:
@@ -2128,6 +2194,12 @@ export const de: typeof zhCN = {
       hotkeyStarting: 'Wird installiert…',
       hotkeyFailed: 'Kurzbefehlüberwachung fehlgeschlagen',
       windowsImeLabel: 'Windows-Eingabemethode',
+      // Linux 的「输入法后端」是 fcitx5 插件，不是 Windows TSF。
+      imeBackendLabel: 'Eingabemethoden-Backend',
+      imeBackendChecking: 'Wird geprüft…',
+      imeBackendReady: 'Bereit (fcitx5-Addon geladen)',
+      imeBackendDaemonDown: 'fcitx5 läuft nicht (startet bei der Anmeldung)',
+      imeBackendPluginMissing: 'Addon fehlt — OpenLess neu installieren',
       windowsImeDesc:
         'Fügt diktierten Text über den OpenLess-TSF-Textdienst ein, der neben Ihrer Eingabemethode aktiv bleibt, um Einschränkungen der Zwischenablage zu umgehen.',
       windowsImeInstalled: 'Installiert',
@@ -2347,12 +2419,16 @@ export const de: typeof zhCN = {
       macosCompositionInputDesc:
         'Zeigt die Erkennung im ursprünglichen Eingabefeld und ersetzt sie anschließend durch den überarbeiteten oder übersetzten Text. Erfordert Bedienungshilfen und einen kompatiblen Editor. Cursorbewegungen oder manuelle Änderungen stoppen die Ersetzung.',
       windowsCompositionInputLabel: 'Live-Transkript im Eingabefeld anzeigen',
+      liveInputComingSoonDesc:
+        'Live-Komposition (Text erscheint beim Sprechen direkt im Feld) wird für Linux umgesetzt. Danach steht hier das Gegenstück zum Windows-Kompositionsschalter.',
       windowsCompositionInputDesc:
         'Während du sprichst, erscheint der erkannte Text unterstrichen im Eingabefeld und wird beim Beenden durch das Endergebnis ersetzt. Erfordert die OpenLess-TSF-Eingabekomponente und eine App mit Unterstützung für TSF.',
       streamingInsertSaveClipboardLabel: 'In Zwischenablage kopieren',
       streamingInsertSaveClipboardHint:
         'Kopiert nach erfolgreichem Einfügen den fertigen Text in die Zwischenablage, damit du ihn mit Cmd+V erneut einfügen kannst. Bei „Aus“ bleibt die Zwischenablage unberührt.',
       localAsrTitle: 'Lokale ASR-Modelle (experimentell)',
+      localAsrComingSoonDesc:
+        'Lokale Spracherkennung (sherpa-onnx / Whisper) ist für Linux geplant: Modell-Download und Inferenz-Runtime werden gerade angebunden. Danach lässt sich hier ein Modell wählen und offline transkribieren.',
       localAsrDesc:
         'Verlagert die Transkription von Cloud-ASR auf das Gerät. Für Offline-Nutzung oder sensible Daten.',
       localAsrWarningShort:
@@ -2414,7 +2490,7 @@ export const de: typeof zhCN = {
       title: 'Ferneingabe',
       enableLabel: 'Ferneingabe aktivieren',
       enableDesc:
-        'Nimm über den Browser eines Smartphones oder Tablets im lokalen Netzwerk auf. Der Text wird am Cursor deines Computers eingefügt (HTTPS erforderlich; dem Zertifikat beim ersten Besuch vertrauen).',
+        'Aufnahme über den Browser von Smartphone oder Tablet; der Text wird am Cursor des Computers eingegeben.',
       portLabel: 'Port',
       defaultModeLabel: 'Standard-Aufnahmemodus',
       modeToggle: 'Zum Umschalten tippen',
@@ -2426,19 +2502,17 @@ export const de: typeof zhCN = {
       startError: 'Der Ferneingabedienst konnte nicht gestartet werden: {{reason}}',
       securityHint:
         'Nur im selben lokalen Netzwerk erreichbar und durch den Kopplungscode geschützt. Bei Nichtgebrauch ausschalten.',
-      certHint:
-        'Prüfe vor der erstmaligen Vertrauensstellung den Fingerabdruck des Root-Zertifikats. Ältere Versionen erfordern eine einmalige Einrichtung; danach bleibt die Vertrauensstellung über Neustarts und IP-Wechsel hinweg erhalten.',
+      certHint: 'Prüfe beim ersten Mal den Fingerabdruck des Zertifikats, bevor du ihm vertraust.',
       certFingerprintLabel: 'Root-CA-SHA-256 dieses Computers',
       certFingerprintCopy: 'Vollständigen Fingerabdruck kopieren',
       certFingerprintCopied: 'Fingerabdruck kopiert',
       certFingerprintUnavailable:
         'Der vollständige Fingerabdruck ist nicht verfügbar. Installiere oder vertraue kein heruntergeladenes Zertifikat.',
       certVerifyHint:
-        'Suche vor dem Aktivieren der vollständigen Vertrauensstellung den SHA-256 in den Zertifikatdetails des Telefons und vergleiche alle 64 Zeichen mit diesem Wert (Leerzeichen und Doppelpunkte ignorieren). Webseite, Profilname oder Bezeichner können die Identität nicht beweisen. Weicht der Fingerabdruck ab oder ist nicht vollständig einsehbar, brich ab und entferne das heruntergeladene oder installierte Profil.',
-      certProfileHint:
-        'Erwarte genau ein Root-Zertifikat. Installiere kein Profil mit zusätzlichen Zertifikaten, VPN- oder Geräteverwaltungseinstellungen.',
+        'Vergleiche den SHA-256 in den Zertifikatdetails des Telefons mit den 64 Zeichen oben, bevor du vertraust. Weicht er ab oder ist er nicht vollständig sichtbar, brich ab und entferne das Zertifikat.',
+      certProfileHint: 'Das Profil sollte nur dieses eine Stammzertifikat enthalten.',
       certTrustWarning:
-        'Beim ersten Zertifikatsdownload kann die Identität des Computers nicht geprüft werden: Ein bösartiges Gerät im lokalen Netzwerk könnte das Root-Zertifikat in einem Man-in-the-Middle-Angriff ersetzen. Installiere es nur in einem vertrauenswürdigen Heim- oder Privatnetzwerk, niemals in öffentlichen oder geteilten Netzwerken. Die Root-CA kann Zertifikate ausstellen, ihr privater Schlüssel bleibt auf diesem Computer; entferne sie vom Smartphone, wenn du sie nicht mehr brauchst.',
+        'Nur in einem vertrauenswürdigen privaten Netzwerk installieren und vom Telefon entfernen, wenn es nicht mehr gebraucht wird.',
       certSetupLink: 'iPhone-Zertifikatslink kopieren',
       waitingStart:
         'Der Dienst läuft noch nicht. Schalte die Funktion aus und wieder ein. Ein App-Neustart ist nicht erforderlich.',
@@ -2581,8 +2655,7 @@ export const de: typeof zhCN = {
       debug: 'Diagnoseaufnahmen speichern, Cursorkontext prüfen und Protokolle exportieren.',
       voiceEnhancement:
         'Erweiterte Audioverarbeitung, Rauschunterdrückung und Unterdrückung von Wiedergabehall festlegen.',
-      cursorContext:
-        'Cursor-Kontext, Korrekturlernen und Ausdrucksgewohnheiten verwalten.',
+      cursorContext: 'Cursor-Kontext, Korrekturlernen und Ausdrucksgewohnheiten verwalten.',
       startupDiagnostics: 'Startzeiten, Backend-Verbindungen und verzögerte Prüfungen ansehen.',
     },
     descriptions: {
@@ -2701,6 +2774,11 @@ export const de: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: 'Lokale Inferenz-Engine',
+    sherpaEnginePreparing: 'Wird vorbereitet…',
+    sherpaEngineVerifying: 'Download wird geprüft…',
+    sherpaEngineExtracting: 'Bibliotheken werden entpackt…',
+    sherpaEngineReady: 'Bereit',
     kicker: 'LOKALE ASR',
     title: 'Modelle',
     desc: 'Spracherkennungsmodelle auf diesem Gerät verwalten.',
@@ -2770,7 +2848,7 @@ export const de: typeof zhCN = {
     foundryPrepareModelSkipped: 'Modell bereits heruntergeladen; Download übersprungen',
     foundryPrepareDone: 'Fertig',
     foundryPrepareWaiting: 'Wartet',
-    foundryApproxSizeMb: 'ca. {{mb}} MB',
+    foundryApproxSizeMb: 'ca. {{mb}} MB',
     foundryLanguageLabel: 'Erkennungssprache',
     foundryLanguageAuto: 'Automatisch',
     foundryLanguageZh: 'Chinesisch zh',

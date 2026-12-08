@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="openless_shizuku_permission_rationale">OEM 設定で手動切り替えが難しい場合にアクセシビリティを復旧するため、OpenLess には Shizuku 権限が必要です。</string>
+    <string name="openless_shizuku_permission_blocked">Shizuku 権限が拒否されました。Shizuku を開いて OpenLess を手動で許可してください。</string>
+    <string name="openless_shizuku_open_manager">Shizuku を開く</string>
+</resources>

@@ -1,6 +1,4 @@
-//! Host adapter for the core Voice Edit Session state machine (Issue #900).
-//! Core owns drafts and phases; Host binds every asynchronous operation to its
-//! originating session and keeps native writes behind the commit reservation.
+//! Host adapter for the core Voice Edit Session state machine.
 
 use super::Inner;
 use crate::types::InsertStatus;
@@ -436,8 +434,6 @@ pub(super) async fn cancel(
     };
     if let Some(recording_id) = recording_id {
         let result = inner.backend.cancel_dictation(Some(recording_id)).await;
-        // Core can release ownership before adapter cleanup reports an error.
-        // Keep a retry handle only while this exact backend session is still live.
         let still_owned = inner.backend.snapshot().dictation.session_id == Some(recording_id);
         let mut host = inner.voice_edit_host.lock();
         if !still_owned && host.dictation_session_id == Some(recording_id) {
@@ -532,10 +528,7 @@ fn parse_android_target(raw: &str) -> Result<(i64, String, u32, u32), String> {
     Ok((generation, text, start, end))
 }
 
-/// Android accessibility reports selection offsets in UTF-16 code units while
-/// the core session contract uses Unicode scalar-value offsets. Convert only at
-/// code-point boundaries and fail closed for malformed/surrogate-split input;
-/// never index a UTF-8 `str` with an Android `usize` offset.
+/// Converts Android UTF-16 selection offsets to Unicode scalar-value offsets.
 fn android_utf16_offset_to_char_offset(text: &str, utf16_offset: usize) -> Option<u32> {
     let mut units = 0usize;
     for (char_offset, character) in text.chars().enumerate() {
@@ -567,7 +560,6 @@ fn apply_native_target(
             if !backgrounded {
                 return Err("voiceEditTargetUnavailable".into());
             }
-            // Each accessibility request already has a 500 ms IPC timeout.
             let retry_deadline = std::time::Instant::now() + std::time::Duration::from_millis(1000);
             loop {
                 let result = crate::android::replace_voice_edit_target(*generation, text)
@@ -575,7 +567,6 @@ fn apply_native_target(
                 if result == crate::android::accessibility::PASTE_RESULT_SUCCESS {
                     return Ok(HistoryInsertStatus::Inserted);
                 }
-                // Only temporary panel focus is retryable; rejected writes are never repeated.
                 if result != "NO_FOCUSED_EDITOR" || std::time::Instant::now() >= retry_deadline {
                     return Err(format!("voiceEditReplaceFailed:{result}"));
                 }
@@ -610,7 +601,6 @@ fn apply_native_target(
     }
 }
 
-// Use the frozen capture/draft, never the spoken edit instructions.
 fn original_body(snapshot: &VoiceEditSnapshot) -> String {
     let Some(context) = snapshot.context.as_ref() else {
         return String::new();
@@ -659,6 +649,7 @@ fn persist_history(
         pipeline_mode: None,
         asr_ms: None,
         polish_ms: None,
+        references: Vec::new(),
     };
     backend.upsert_history(
         session,

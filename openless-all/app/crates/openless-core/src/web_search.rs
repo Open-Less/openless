@@ -47,7 +47,6 @@ impl WebSearchConfig {
                 )
             }),
             Ok(None) => Ok(Self::default()),
-            // Hosts without this optional credential account retain the free default.
             Err(e) if e.code == crate::BackendErrorCode::Unsupported => Ok(Self::default()),
             Err(e) => Err(e),
         }
@@ -376,9 +375,6 @@ async fn public_page_addresses(
         .await
         .map_err(|_| Failed)?
         .collect();
-    // TUN proxies may return only benchmark Fake-IPs. Resolve their real public
-    // addresses over the user's enabled proxy route, then pin those addresses as
-    // usual. Benchmark/private addresses themselves never become eligible targets.
     if !addresses.is_empty()
         && addresses
             .iter()
@@ -487,8 +483,6 @@ pub(crate) async fn fetch_public_page(
             return Err(Blocked);
         }
         let addrs = public_page_addresses(host, port).await?;
-        // Search results are untrusted: pin public DNS results, disable proxy DNS
-        // and redirects, and never attach credentials or ambient cookies.
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())

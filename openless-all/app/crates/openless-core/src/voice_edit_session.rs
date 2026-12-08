@@ -50,6 +50,8 @@ pub enum VoiceEditPhase {
     Applying,
     Preview,
     Committing,
+    /// A native mutation may have landed; the captured target must not be reused.
+    OutcomeUnknown,
     Completed,
     Cancelled,
 }
@@ -328,6 +330,12 @@ impl VoiceEditSession {
     }
 
     /// Keep the preview retryable when the host could not write to the target.
+    pub fn mark_commit_outcome_unknown(&mut self) -> Result<(), VoiceEditError> {
+        self.require_phase(VoiceEditPhase::Committing)?;
+        self.phase = VoiceEditPhase::OutcomeUnknown;
+        Ok(())
+    }
+
     pub fn recover_commit(&mut self) -> Result<(), VoiceEditError> {
         self.require_phase(VoiceEditPhase::Committing)?;
         self.restore_ready_phase()
@@ -336,7 +344,7 @@ impl VoiceEditSession {
     pub fn cancel(&mut self) -> Result<(), VoiceEditError> {
         if matches!(
             self.phase,
-            VoiceEditPhase::Committing | VoiceEditPhase::Completed | VoiceEditPhase::Cancelled
+            VoiceEditPhase::Committing | VoiceEditPhase::OutcomeUnknown | VoiceEditPhase::Completed | VoiceEditPhase::Cancelled
         ) {
             return Err(VoiceEditError::InvalidPhase { phase: self.phase });
         }

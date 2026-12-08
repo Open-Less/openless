@@ -1,6 +1,5 @@
 package com.openless.app
 
-/** Pure Android-side guardrails mirrored by the Rust bundle policy. */
 object OpenLessMigrationBundlePolicy {
     const val FORMAT = "openless.android.migration-bundle"
     const val MAX_BUNDLE_BYTES = 32 * 1024 * 1024

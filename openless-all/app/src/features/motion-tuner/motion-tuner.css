@@ -1,0 +1,139 @@
+.ol-motion-tuner {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 12000;
+  width: min(360px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--ol-line);
+  border-radius: var(--ol-r-lg);
+  background: var(--ol-surface);
+  color: var(--ol-ink);
+  box-shadow: var(--ol-shadow-lg);
+  font-size: 12px;
+}
+
+.ol-motion-tuner-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ol-motion-tuner-title {
+  font-weight: var(--ol-font-weight-semibold);
+  font-size: 12.5px;
+}
+
+.ol-motion-tuner-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.ol-motion-tuner-tabs {
+  width: 100%;
+}
+
+.ol-motion-tuner-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ol-motion-tuner-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr) 62px;
+  align-items: center;
+  gap: 8px;
+}
+
+.ol-motion-tuner-label {
+  color: var(--ol-ink-2);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ol-motion-tuner-value {
+  padding: 2px 6px;
+  border: 1px solid var(--ol-line);
+  border-radius: var(--ol-radius-min);
+  background: var(--ol-surface-2);
+  color: var(--ol-ink);
+  font-size: 11px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.ol-motion-tuner-footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 54px;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--ol-line);
+}
+
+.ol-motion-curve-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ol-motion-curve-svg {
+  width: 100%;
+  height: 76px;
+  border-radius: var(--ol-control-radius);
+  background: var(--ol-surface-2);
+}
+
+.ol-motion-curve-rest {
+  stroke: var(--ol-line-strong);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.ol-motion-curve-path {
+  fill: none;
+  stroke: var(--ol-blue);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ol-motion-curve-peak {
+  fill: var(--ol-blue);
+  stroke: var(--ol-surface);
+  stroke-width: 1.5;
+}
+
+.ol-motion-curve-meta {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ol-ink-3);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ol-motion-tuner-stage {
+  display: grid;
+  place-items: center;
+  height: 76px;
+  border-radius: var(--ol-control-radius);
+  background: var(--ol-surface-2);
+  overflow: hidden;
+}
+
+.ol-motion-tuner-sample {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--ol-blue);
+}

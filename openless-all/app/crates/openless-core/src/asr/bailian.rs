@@ -1,9 +1,4 @@
 //! Alibaba Cloud Bailian / DashScope realtime ASR client.
-//!
-//! Uses the classic DashScope realtime recognition WebSocket protocol
-//! (`/api-ws/v1/inference`) because it accepts raw 16 kHz mono PCM frames and
-//! matches OpenLess' recorder output directly. The Qwen OpenAI Realtime line is
-//! a different protocol and is intentionally left for a follow-up provider.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -37,15 +32,9 @@ const TARGET_AUDIO_CHUNK_BYTES_8K: usize = 1_600;
 const BYTES_PER_MS: u64 = 32;
 const FINAL_RESULT_TIMEOUT: Duration = Duration::from_secs(12);
 const FRAME_SEND_TIMEOUT: Duration = Duration::from_secs(5);
-/// Cap on the WebSocket handshake (TCP + TLS + HTTP upgrade) itself. Without it
-/// `connect_async` waits forever, and `open_session` is awaited with `block_on` on
-/// the serial hotkey bridge thread — a hang means hotkeys are completely dead
-/// (recording can neither start nor stop; the app must be restarted). See the same
-/// constant in stepfun_realtime.rs.
+/// Handshake timeout for the WebSocket connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// TCP cap per candidate address. On IPv6 black holes the whole 5s budget must not be
-/// spent on the first AAAA.
 const PER_ADDR_TCP_TIMEOUT: Duration = Duration::from_millis(1500);
 
 fn default_port_for_request(
@@ -161,12 +150,7 @@ impl BailianCredentials {
     }
 }
 
-/// Bailian realtime ASR uses the DashScope WebSocket gateway, which accepts only
-/// ws:// or wss:// endpoints. Users often paste the `https://` compatibility-mode /
-/// dedicated-domain URL from the Bailian console — a different HTTP protocol whose
-/// WebSocket handshake always fails, with an unreadable underlying error
-/// ("URL scheme not supported"). Intercept at validation entry points so the frontend
-/// can show an actionable hint via the `bailianEndpointSchemeInvalid` error code.
+/// Return whether `endpoint` uses a `ws://` or `wss://` WebSocket scheme.
 pub fn endpoint_scheme_is_websocket(endpoint: &str) -> bool {
     let lower = endpoint.trim().to_ascii_lowercase();
     lower.starts_with("wss://") || lower.starts_with("ws://")
@@ -210,13 +194,9 @@ struct SyncState {
     final_tx: Option<oneshot::Sender<Result<RawTranscript, BailianASRError>>>,
     send_tx: Option<mpsc::UnboundedSender<SendItem>>,
     cancel_tx: Option<watch::Sender<bool>>,
-    /// sentence_id -> text; joined in sentence_id order to form the final text. A
-    /// later result for the same sentence_id overwrites the previous one, eliminating
-    /// the duplication caused by cumulative text.
+    /// Finalized segments keyed by `sentence_id`.
     final_segments: BTreeMap<i64, String>,
-    /// sentence_id -> interim text, updated while sentence_end == false; when the
-    /// final result for that sentence_id arrives, the content moves into
-    /// final_segments.
+    /// Interim segments keyed by `sentence_id` while `sentence_end == false`.
     partial_segments: BTreeMap<i64, String>,
     last_result_text: String,
 }
@@ -353,7 +333,6 @@ impl BailianRealtimeASR {
                             if let Some(this) = weak_self_for_worker.upgrade() {
                                 this.record_send_failure(err);
                             }
-                            // Abort before finish-task can overtake incomplete audio.
                             break;
                         }
                         if let Some(this) = weak_self_for_worker.upgrade() {
@@ -615,7 +594,6 @@ impl BailianRealtimeASR {
             return;
         };
 
-        // Skip heartbeat events (no recognized text).
         if sentence
             .get("heartbeat")
             .and_then(Value::as_bool)
@@ -632,11 +610,6 @@ impl BailianRealtimeASR {
             return;
         }
 
-        // Use the API-documented sentence_end as the finality signal. end_time > 0 is
-        // only a compatibility fallback when the sentence_end field is entirely
-        // absent, because DashScope interim results also carry a positive end_time
-        // (growing with the audio); falling back unconditionally would misjudge
-        // interim results as final and re-create the cumulative-text duplication.
         let sentence_end_val = sentence.get("sentence_end");
         let sentence_end = sentence_end_val.and_then(Value::as_bool).unwrap_or(false);
         let end_time = sentence
@@ -873,10 +846,7 @@ fn model_is_8k(model: &str) -> bool {
 }
 
 fn downsample_pcm_16k_to_8k(pcm: &[u8]) -> Vec<u8> {
-    // 16 kHz -> 8 kHz: average adjacent samples (first-order low-pass). Compared with
-    // plain decimation (dropping every other sample), averaging suppresses aliasing of
-    // the 4-8 kHz band into 0-4 kHz, making recognition more stable. i32 summation
-    // avoids i16 overflow; output sample count is halved.
+    // Downsample 16 kHz to 8 kHz by averaging adjacent sample pairs.
     let mut out = Vec::with_capacity(pcm.len() / 2);
     for pair in pcm.as_chunks::<4>().0.iter() {
         let left = i16::from_le_bytes([pair[0], pair[1]]) as i32;
@@ -888,18 +858,10 @@ fn downsample_pcm_16k_to_8k(pcm: &[u8]) -> Vec<u8> {
 }
 
 fn clear_downsample_tail(remainder: &mut Vec<u8>) {
-    // Averaging downsample needs sample pairs: a remainder smaller than one pair at
-    // close-out (<= 1 16k sample, approx 0.0625ms) cannot be paired and is discarded,
-    // keeping later chunk alignment intact.
     remainder.clear();
 }
 
-/// Joins text segments with overlap detection: when the start of the next segment
-/// overlaps the end of the previous one, only the non-overlapping tail is appended,
-/// preventing cumulative-text duplication from API replays or duplicate events.
-///
-/// Minimum overlap length is 2 chars to avoid single-char coincidences.
-/// e.g. ["AB CD", "CD EF"] -> "AB CD EF"
+/// Join text segments while deduplicating overlapping boundaries (minimum 2 chars).
 fn merge_segments(segments: &[String]) -> String {
     let mut result = String::new();
     for seg in segments {
@@ -1013,8 +975,6 @@ mod tests {
         ]);
     }
 
-    // ---- helpers ----
-
     fn make_result_event(sentence_id: i64, text: &str, is_final: bool) -> Value {
         json!({
             "payload": {
@@ -1023,8 +983,6 @@ mod tests {
                         "sentence_id": sentence_id,
                         "text": text,
                         "sentence_end": is_final,
-                        // end_time is always positive, matching the real DashScope
-                        // API: interim and final both carry positive end_time.
                         "end_time": 1000 + sentence_id * 100
                     }
                 }
@@ -1151,8 +1109,6 @@ mod tests {
         );
     }
 
-    // ---- merge_segments ----
-
     #[test]
     fn merge_segments_dedupes_overlap() {
         let segments = vec!["你好吗".to_string(), "好吗我们".to_string()];
@@ -1193,8 +1149,6 @@ mod tests {
         assert_eq!(merge_segments(&segments), "今天天气真不错我们出去玩");
     }
 
-    // ---- record_result: heartbeat ----
-
     #[test]
     fn heartbeat_event_is_skipped() {
         let asr = create_test_asr();
@@ -1204,8 +1158,6 @@ mod tests {
         assert!(st.final_segments.is_empty());
         assert!(st.partial_segments.is_empty());
     }
-
-    // ---- record_result: partial / interim ----
 
     #[test]
     fn partial_results_same_sentence_id_overwrite() {
@@ -1233,8 +1185,6 @@ mod tests {
 
     #[test]
     fn interim_with_positive_end_time_not_mistaken_for_final() {
-        // In the real DashScope API, interim results carry both sentence_end: false
-        // and a positive end_time; verify this is not misjudged as final.
         let asr = create_test_asr();
         asr.record_result(&make_result_event(1, "中间结果", false));
         let st = asr.state.lock();
@@ -1245,8 +1195,6 @@ mod tests {
         assert_eq!(st.partial_segments.len(), 1);
         assert_eq!(st.partial_segments.get(&1).unwrap(), "中间结果");
     }
-
-    // ---- record_result: duplicate final ----
 
     #[test]
     fn duplicate_final_event_not_duplicated() {
@@ -1267,8 +1215,6 @@ mod tests {
         assert_eq!(st.final_segments.len(), 1);
         assert_eq!(st.final_segments.get(&1).unwrap(), "新版本");
     }
-
-    // ---- record_result: sentence_id == 0 ----
 
     #[test]
     fn final_with_zero_sentence_id_not_dropped() {
@@ -1291,8 +1237,6 @@ mod tests {
         assert_eq!(st.final_segments.get(&0).unwrap(), "短句");
     }
 
-    // ---- record_result: multiple sentence IDs ----
-
     #[test]
     fn multiple_sentence_ids_tracked_separately() {
         let asr = create_test_asr();
@@ -1301,7 +1245,6 @@ mod tests {
         asr.record_result(&make_result_event(3, "第三句", true));
         let st = asr.state.lock();
         assert_eq!(st.final_segments.len(), 3);
-        // BTreeMap keeps insertion order
         let texts: Vec<&String> = st.final_segments.values().collect();
         assert_eq!(texts, vec!["第一句", "第二句", "第三句"]);
     }
@@ -1309,15 +1252,11 @@ mod tests {
     #[test]
     fn mixed_partial_and_final_interleaved() {
         let asr = create_test_asr();
-        // sentence 1: interim updates
         asr.record_result(&make_result_event(1, "我", false));
         asr.record_result(&make_result_event(1, "我想", false));
-        // sentence 2: interim updates
         asr.record_result(&make_result_event(2, "测", false));
         asr.record_result(&make_result_event(2, "测试", false));
-        // sentence 1 final
         asr.record_result(&make_result_event(1, "我想吃饭", true));
-        // sentence 2 final
         asr.record_result(&make_result_event(2, "测试一下", true));
         let st = asr.state.lock();
         assert_eq!(st.final_segments.len(), 2);
@@ -1325,8 +1264,6 @@ mod tests {
         assert_eq!(st.final_segments.get(&2).unwrap(), "测试一下");
         assert!(st.partial_segments.is_empty(), "partials not cleaned up");
     }
-
-    // ---- finish_success ----
 
     #[test]
     fn finish_success_assembles_segments_with_merge_guard() {
@@ -1350,7 +1287,6 @@ mod tests {
     #[test]
     fn finish_success_fallback_to_last_result_text() {
         let asr = create_test_asr();
-        // interim only, no final segments
         asr.record_result(&make_result_event(1, "中间结果", false));
 
         let (tx, mut rx) = oneshot::channel();
@@ -1365,8 +1301,6 @@ mod tests {
         assert_eq!(result.text, "中间结果");
     }
 
-    // ---- existing tests kept ----
-
     #[test]
     fn endpoint_scheme_accepts_websocket_only() {
         assert!(endpoint_scheme_is_websocket(DEFAULT_ENDPOINT));
@@ -1374,8 +1308,6 @@ mod tests {
         assert!(endpoint_scheme_is_websocket(
             "  WSS://dashscope.aliyuncs.com/api-ws/v1/inference/  "
         ));
-        // The Bailian console's https compatibility-mode / dedicated-domain URLs are
-        // not WebSocket gateways.
         assert!(!endpoint_scheme_is_websocket(
             "https://llm-xxx.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
         ));
@@ -1437,9 +1369,6 @@ mod tests {
 
     #[test]
     fn downsample_flush_drops_lone_tail_sample() {
-        // 3 16k samples: the complete pair (1,2) is averaged; the leftover 3rd sample
-        // cannot be paired and is discarded at close (at most 0.0625ms lost,
-        // imperceptible).
         let mut remainder = [
             1_i16.to_le_bytes(),
             2_i16.to_le_bytes(),
@@ -1591,7 +1520,6 @@ mod tests {
         }));
         asr.open_session().await.unwrap();
 
-        // Feed 16 kHz PCM that downsamples cleanly + 2 lone tail bytes (<= 2 B allowance).
         let input_len = TARGET_AUDIO_CHUNK_BYTES * 5 + 2;
         asr.consume_pcm_chunk(&vec![0x22u8; input_len]);
         asr.send_last_frame().await.unwrap();

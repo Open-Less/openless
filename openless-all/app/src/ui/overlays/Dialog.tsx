@@ -1,10 +1,10 @@
-import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from 'react';
+import { forwardRef, type ButtonHTMLAttributes, type HTMLAttributes, type ReactNode } from 'react';
+import { Button } from '../controls/Button';
 import { Modal, type ModalProps } from './Modal';
 import './dialog.css';
 
 export type DialogLayout = 'standard' | 'terms' | 'decision';
 
-/** Structured dialogs share the viewport portal, stack, focus ownership and motion with Modal. */
 export function Dialog({
   children,
   layout = 'standard',
@@ -48,21 +48,26 @@ export function DialogFooter({ children, ...props }: HTMLAttributes<HTMLElement>
     </footer>
   );
 }
-export function DialogAction({
-  tone = 'primary',
-  children,
-  ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & {
+type DialogActionProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   tone?: 'primary' | 'danger' | 'neutral';
   children: ReactNode;
-}) {
+};
+
+export const DialogAction = forwardRef<HTMLButtonElement, DialogActionProps>(function DialogAction({
+  tone = 'primary',
+  children,
+  className,
+  ...props
+}, ref) {
   return (
-    <button
-      type="button"
+    <Button
       {...props}
-      className={`ol-pressable ol-action-button ol-dialog-action ol-dialog-action--${tone} ${props.className ?? ''}`}
+      ref={ref}
+      variant={tone === 'neutral' ? 'secondary' : 'primary'}
+      tone={tone === 'danger' ? 'danger' : undefined}
+      className={['ol-dialog-action', `ol-dialog-action--${tone}`, className].filter(Boolean).join(' ')}
     >
       {children}
-    </button>
+    </Button>
   );
-}
+});

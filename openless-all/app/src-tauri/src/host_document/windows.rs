@@ -1,5 +1,4 @@
-//! Short-lived UIA observation. All registration and COM objects belong to one
-//! MTA worker; callbacks only mark text dirty and never read document contents.
+//! Windows UIA document reader, selection replacer, and short-lived edit observer.
 use super::EditPair;
 use crate::vocab_card_placement::{AnchorSnapshot, Rect};
 use openless_core::host_document::ObservedInsertion;
@@ -78,7 +77,6 @@ fn with_voice_edit_uia<T>(
     }
 }
 
-/// Native focused-control identity only; never reads document or selection text.
 pub(crate) fn focused_input_identity() -> Option<Vec<i32>> {
     with_voice_edit_uia(|uia| unsafe {
         let element = uia.GetFocusedElement().map_err(|_| "inputTargetUnavailable".to_string())?;
@@ -86,9 +84,7 @@ pub(crate) fn focused_input_identity() -> Option<Vec<i32>> {
     }).ok().filter(|identity| !identity.is_empty())
 }
 
-/// EM_GETSEL exposes exact UTF-16 coordinates without reading document text.
-/// UIA identity alone cannot establish an insertion position in browser/custom
-/// controls. Those controls deliberately return None instead of a guessed caret.
+/// Returns exact UTF-16 selection coordinates via `EM_GETSEL` or UIA text endpoints.
 pub(crate) fn focused_input_position() -> Option<(u64, u64)> {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -119,7 +115,6 @@ pub(crate) fn focused_input_position() -> Option<(u64, u64)> {
     }
 }
 
-/// UIA character endpoints for browser/custom text controls; reads no document text.
 fn focused_uia_position() -> Option<(u64, u64)> {
     with_voice_edit_uia(|uia| unsafe {
         let element = uia
@@ -167,8 +162,6 @@ pub(super) fn read_qa_selection() -> Option<String> {
     read_selection_with_limit(16_000)
 }
 
-/// Explicit replacement owns the complete selection; QA's separate reference
-/// budget must not become a truncation boundary for editing or validation.
 pub(super) fn read_selection_full() -> Option<String> {
     read_selection_with_limit(-1)
 }
@@ -228,9 +221,7 @@ fn read_selection_with_limit(max_length: i32) -> Option<String> {
     .flatten()
 }
 
-/// Win32 Edit/RichEdit supports a true selected-range replacement. Other UIA
-/// controls are writable only when ValuePattern proves the entire field is the
-/// original selection. We never synthesize paste into the current focus.
+/// Replaces the selected range via Win32 Edit/RichEdit or whole-field `ValuePattern`.
 pub(super) fn replace_selection_direct(
     original: &str,
     replacement: &str,
@@ -267,7 +258,7 @@ pub(super) fn replace_selection_direct(
                 }
             };
             let read = || -> std::result::Result<Vec<u16>, String> {
-                let length = send(0x000e, WPARAM(0), LPARAM(0))?; // WM_GETTEXTLENGTH
+                let length = send(0x000e, WPARAM(0), LPARAM(0))?;
                 let capacity = length.checked_add(1).ok_or("selectionPolishTargetUnavailable")?;
                 let mut text = Vec::new();
                 text.try_reserve_exact(capacity).map_err(|_| "selectionPolishTargetUnavailable")?;
@@ -282,7 +273,7 @@ pub(super) fn replace_selection_direct(
             let selection = || -> std::result::Result<(usize, usize), String> {
                 let (mut start, mut end) = (u32::MAX, u32::MAX);
                 send(0x00b0, WPARAM(&mut start as *mut u32 as usize),
-                    LPARAM(&mut end as *mut u32 as isize))?; // EM_GETSEL
+                    LPARAM(&mut end as *mut u32 as isize))?;
                 if start == u32::MAX || end <= start {
                     return Err("selectionPolishSelectionChanged".into());
                 }
@@ -309,7 +300,7 @@ pub(super) fn replace_selection_direct(
             }
             return selection_value::submit_and_confirm(
                 &identity_current,
-                || send(0x00c2, WPARAM(1), LPARAM(value.as_ptr() as isize)).map(|_| ()), // EM_REPLACESEL
+                || send(0x00c2, WPARAM(1), LPARAM(value.as_ptr() as isize)).map(|_| ()),
                 || {
                     Ok(!element.CurrentIsPassword().map_err(unavailable)?.as_bool()
                         && allowed_process(&element).map_err(unavailable)?
@@ -339,8 +330,6 @@ pub(super) fn replace_selection_direct(
             &identity_current,
             || value.SetValue(&windows::core::BSTR::from(replacement)),
             || {
-                // Read only the pattern belonging to the original element. A
-                // lost target or unreadable value after submission is unknown.
                 Ok(!element.CurrentIsPassword()?.as_bool()
                     && allowed_process(&element)?
                     && !value.CurrentIsReadOnly()?.as_bool()
@@ -383,7 +372,6 @@ unsafe fn voice_edit_selection(
 ) -> Result<Option<(usize, usize)>> {
     let Ok(pattern) = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
     else {
-        // ValuePattern-only controls support complete-field SetValue, not a selected-range replacement.
         return Ok(None);
     };
     let selection = pattern.GetSelection()?;
@@ -505,7 +493,6 @@ pub(super) fn apply_voice_edit_target(
                 uia.GetFocusedElement()
                     .and_then(|focused| voice_edit_snapshot(&focused))
                     .is_ok_and(|mut current| {
-                        // UIA may omit the selection of an empty field, as allowed above.
                         if current.text.is_empty() && current.selection_utf16.is_none() {
                             current.selection_utf16 = Some((0, 0));
                         }
@@ -531,7 +518,6 @@ pub(super) fn apply_voice_edit_target(
                     {
                         return Err("voiceEditTargetUnavailable".into());
                     }
-                    // Recheck without selecting again after the delivery gate has been acquired.
                     insert(text, &mut || still_current())
                 },
                 || {
@@ -594,9 +580,7 @@ mod voice_edit_tests {
     }
 }
 
-/// The paste command itself remains authoritative on failures. UIA may only
-/// promote PasteSent after observing a change in the very same editor. Failure
-/// to read the host never retries, suppresses, or changes the actual paste.
+/// Runs paste and promotes to confirmed delivery only if the same editor changes.
 pub(crate) fn insert_with_delivery_check(
     text: &str,
     consent: impl Fn() -> bool,
@@ -767,13 +751,7 @@ pub(super) fn spawn_edit_watcher(
     Some(stop)
 }
 
-/// Sensitive process name fragments (password managers, terminals). Matched against the
-/// lowercased executable filename only (not the full path), substring match.
-///
-/// Pure function — no COM, so it is unit-testable without a live UIA element. The live lookup
-/// is [`allowed_process`], shared by the edit watcher and the cursor-context reader so both
-/// paths answer identically (see `openless-core`'s equivalent `SENSITIVE_BUNDLE_PREFIXES` note
-/// on macOS: one ungated path means no gate).
+/// Lowercased executable name fragments of password managers and terminals.
 const BLOCKED_PROCESS_NAME_FRAGMENTS: &[&str] = &[
     "keepass",
     "1password",
@@ -863,8 +841,6 @@ unsafe fn caret_screen_rect(element: &IUIAutomationElement) -> Option<Rect> {
     if array.is_null() {
         return None;
     }
-    // A collapsed range can legitimately have no rectangles. Never expand it into
-    // unrelated text merely to manufacture a precise-looking caret position.
     let rect = (|| {
         let first = SafeArrayGetLBound(array, 1).ok()?;
         let last = SafeArrayGetUBound(array, 1).ok()?;
@@ -917,8 +893,6 @@ unsafe fn capture_placement(
     } else {
         caret_screen_rect(element).or_else(|| {
             let rect = physical_rect(element.CurrentBoundingRectangle().ok()?)?;
-            // A whole document is not an insertion point. Large controls use the
-            // original monitor's corner instead of covering the editor itself.
             let screen = screen_rect?;
             let width = i64::from(rect.right) - i64::from(rect.left);
             let height = i64::from(rect.bottom) - i64::from(rect.top);
@@ -937,8 +911,6 @@ unsafe fn capture_placement(
 }
 
 unsafe fn composition_blocks(element: &IUIAutomationElement) -> bool {
-    // windows-rs 0.58 maps a successful null interface to Error::empty()
-    // (HRESULT 0). Actual provider failures are not evidence of an idle IME.
     match element.GetCurrentPatternAs::<IUIAutomationTextEditPattern>(UIA_TextEditPatternId) {
         Ok(pattern) => match pattern.GetActiveComposition() {
             Ok(_) => true,
@@ -991,7 +963,6 @@ unsafe fn observe(request: &Request) -> Result<()> {
     let focus: IUIAutomationFocusChangedEventHandler = handler.cast()?;
     let finalized: IUIAutomationTextEditTextChangedEventHandler = handler.cast()?;
     let text_edit_uia: IUIAutomation3 = uia.cast()?;
-    // Guard the last COM query against a focus switch inside the same HWND.
     uia.AddFocusChangedEventHandler(None, &focus)?;
     let text_registered = uia
         .AddAutomationEventHandler(
@@ -1020,8 +991,6 @@ unsafe fn observe(request: &Request) -> Result<()> {
             &finalized,
         )
         .is_ok();
-    // Always unregister, including provider errors and opt-out. Late callbacks
-    // only retain their own dirty flag; no host text or Core sink is accessible.
     let result = (|| -> Result<()> {
         if !has_edit_events(text_registered, value_registered, finalized_registered) {
             return Ok(());
@@ -1042,8 +1011,6 @@ unsafe fn observe(request: &Request) -> Result<()> {
                 if started.elapsed() >= request.lifetime || !active()? {
                     break;
                 }
-                // An IME can commit between the text read and the composition
-                // check, with its finalization event still in flight.
                 if settle.ready(Instant::now())
                     && !dirty.load(Ordering::Acquire)
                     && settle.confirm_snapshot(&current, &read_text(&element)?, Instant::now())
@@ -1087,42 +1054,13 @@ unsafe fn observe(request: &Request) -> Result<()> {
     result
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Cursor context reader
-// ═══════════════════════════════════════════════════════════════════════════
-//
-// A separate, read-only path from the edit watcher above: `read_text()` / `observe()`
-// serve insertion-delivery checks and local edit learning (full document, never leaves the
-// device). This path serves LLM cursor context — it only ever fetches a bounded span around
-// the caret, and the result may be sent to the configured LLM provider, so it goes through
-// its own safety gate ([`allowed_process`] + `CurrentIsPassword`) before a single UIA text
-// call is made. See `windows_cursor_context开发方案.md` §4.
-
-/// Outcome of locating a usable caret [`IUIAutomationTextRange`].
 enum CaretLookup {
-    /// A zero-length (collapsed) range at the insertion point, tagged with which pattern
-    /// produced it (diagnostic only — never logged with document content).
     Found(IUIAutomationTextRange, &'static str),
-    /// `TextPattern::GetSelection()` fallback found a real (non-collapsed) selection. Per
-    /// §8 of the design doc, the first version never guesses which end is the caret —
-    /// "selection rewrite" is a separate future feature, not folded into dictation context.
     NonCollapsedSelection,
     Unavailable(&'static str),
 }
 
-/// Finds the caret as a zero-length text range. **Only callable in a `spawn_blocking`
-/// context** (every call here is a synchronous COM round-trip).
-///
-/// Priority, matching §5/§8 of the design doc:
-/// 1. `IUIAutomationTextPattern2::GetCaretRange()`, only when `isActive == TRUE` — an inactive
-///    caret is unusable and short-circuits to `Unavailable` without trying the fallback (an
-///    inactive caret on this element is unlikely to become valid by asking a different pattern).
-/// 2. `IUIAutomationTextPattern::GetSelection()`, used only when it is exactly one collapsed
-///    range — this is the compatibility path for controls without `TextPattern2`.
-/// 3. Neither pattern exists (including controls that only expose `ValuePattern`, see §9):
-///    `Unavailable`. **Never** derived from `ValuePattern::CurrentValue()` — that pattern
-///    cannot report a caret offset, and guessing one (e.g. end-of-value) would silently inject
-///    wrong context when the user is editing mid-document.
+/// Locates the caret as a collapsed `IUIAutomationTextRange` via `TextPattern2` or `TextPattern`.
 unsafe fn find_caret_range(element: &IUIAutomationElement) -> CaretLookup {
     if let Ok(pattern2) =
         element.GetCurrentPatternAs::<IUIAutomationTextPattern2>(UIA_TextPattern2Id)
@@ -1131,8 +1069,6 @@ unsafe fn find_caret_range(element: &IUIAutomationElement) -> CaretLookup {
         match pattern2.GetCaretRange(&mut is_active) {
             Ok(range) if is_active.as_bool() => return CaretLookup::Found(range, "textPattern2"),
             Ok(_) => return CaretLookup::Unavailable("caret is not active"),
-            // GetCaretRange itself failed even though the pattern exists; fall through and
-            // try the TextPattern/GetSelection compatibility path below.
             Err(_) => {}
         }
     }
@@ -1155,8 +1091,6 @@ unsafe fn find_caret_range(element: &IUIAutomationElement) -> CaretLookup {
         return CaretLookup::Unavailable("selection length unavailable");
     };
     if count != 1 {
-        // 0 => no selection/caret reported at all; >1 => discontiguous selection. Neither is
-        // "a caret"; stay conservative rather than picking one range heuristically.
         return CaretLookup::Unavailable("no single caret-equivalent selection range");
     }
     let Ok(range) = selection.GetElement(0) else {
@@ -1186,7 +1120,6 @@ fn cursor_read_plan(budget_chars: usize) -> Option<(i32, i32, i32)> {
     Some((over_fetch, over_fetch, text_cap))
 }
 
-/// Keep endpoint checks separate from text length: UIA units are linguistic, not Unicode scalars.
 unsafe fn read_range_side(
     caret: &IUIAutomationTextRange,
     endpoint: TextPatternRangeEndpoint,
@@ -1230,9 +1163,7 @@ unsafe fn read_range_side(
     Ok(RangeText { text, moved })
 }
 
-/// Reads the document window around the caret. **Only callable in a `spawn_blocking`
-/// context.** Never reads the full document (��7 of the design doc): the range is expanded
-/// from the caret by `MoveEndpointByUnit`, not sliced out of `DocumentRange()`.
+/// Expands from the caret range to read a bounded document window without reading the full document.
 unsafe fn read_document(element: &IUIAutomationElement, budget_chars: usize) -> super::ReadOutcome {
     let (caret, source) = match find_caret_range(element) {
         CaretLookup::Found(range, source) => (range, source),
@@ -1267,7 +1198,6 @@ unsafe fn read_document(element: &IUIAutomationElement, budget_chars: usize) -> 
         Err(reason) => return super::ReadOutcome::Unavailable(reason),
     };
 
-    // Diagnostic only: no document content or application identity is logged.
     log::debug!(
         "[cursor-context] source={source} before_want={before_want} before_moved={} before_chars={} after_want={after_want} after_moved={} after_chars={}",
         before.moved,
@@ -1283,14 +1213,7 @@ unsafe fn read_document(element: &IUIAutomationElement, budget_chars: usize) -> 
     super::ReadOutcome::Window(super::window_around_cursor(&text, cursor, budget_chars))
 }
 
-/// Synchronously reads the document around the cursor. **Only callable in a `spawn_blocking`
-/// context** — see [`super::windows_probe`] for the async/timeout wrapper.
-///
-/// Gate order follows §15-17 of the design doc: password field and process blocklist are
-/// checked immediately after acquiring the focused element, before any text pattern is
-/// touched. Focus consistency (§12) is re-checked right before returning a successful window,
-/// so a focus change mid-read (Alt+Tab, OpenLess's own UI stealing focus, …) discards the
-/// result instead of mixing one app's text with another's dictation.
+/// Synchronously reads the document around the cursor after safety-gate and focus checks.
 pub(super) fn read_around_cursor_blocking(
     budget_chars: usize,
     target: Option<crate::selection::SelectionInsertionTarget>,
@@ -1343,8 +1266,6 @@ pub(super) fn read_around_cursor_blocking(
                 return Ok(outcome);
             }
 
-            // Focus must not have moved during the read above — otherwise this window's "before"
-            // text could belong to a different app than the dictation that is about to use it.
             if GetForegroundWindow() != initial_window
                 || !uia
                     .CompareElements(&element, &uia.GetFocusedElement()?)?
@@ -1406,9 +1327,6 @@ mod cursor_context_tests {
 
     #[test]
     fn a_name_that_merely_contains_a_blocked_fragment_is_still_blocked() {
-        // Substring match is intentional here (unlike the macOS bundle-id prefix match): Windows
-        // executable names have no reverse-DNS namespace to anchor a prefix check against, and
-        // helper/updater binaries commonly append suffixes to the vendor name.
         assert!(is_blocked_process_name("1password-updater.exe"));
     }
 }

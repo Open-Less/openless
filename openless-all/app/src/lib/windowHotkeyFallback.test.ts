@@ -1,4 +1,8 @@
-import { isWindowHotkeyKeyboardCandidate, windowMouseHotkeyCode } from './windowHotkeyFallback';
+import {
+  isWindowHotkeyKeyboardCandidate,
+  isWindowHotkeyModifierCode,
+  windowMouseHotkeyCode,
+} from './windowHotkeyFallback';
 
 function assertEqual<T>(actual: T, expected: T, name: string) {
   if (actual !== expected) {
@@ -37,3 +41,5 @@ assertEqual(
 assertEqual(windowMouseHotkeyCode(3), 'Mouse4', 'fallback maps Mouse4');
 assertEqual(windowMouseHotkeyCode(4), 'Mouse5', 'fallback maps Mouse5');
 assertEqual(windowMouseHotkeyCode(0), null, 'fallback ignores primary mouse button');
+assertEqual(isWindowHotkeyModifierCode('AltLeft'), true, 'modifier code recognizes AltLeft');
+assertEqual(isWindowHotkeyModifierCode('KeyK'), false, 'modifier code ignores letter keys');

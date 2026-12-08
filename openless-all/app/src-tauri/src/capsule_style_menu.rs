@@ -1,5 +1,4 @@
-//! Session-bound picker intent and keyboard ownership. No window activation or
-//! synthetic input: a captured down is drained with its own physical release.
+//! Session-bound style picker intent and keyboard ownership.
 use std::sync::{Arc, OnceLock};
 use parking_lot::{Mutex, RwLock};
 use openless_core::{DictationPhase, DictationStateSnapshot, DictationStyleSelection, DictationStyleTarget, SessionId};
@@ -123,8 +122,6 @@ impl State {
         if self.pending.as_ref().is_some_and(|p| p.style_epoch < epoch) { self.pending = None; }
         if self.prepared.as_ref().is_some_and(|p| p.style_epoch < epoch) { self.prepared = None; }
         if self.active.as_ref().is_some_and(|a| a.style_epoch < epoch) { self.revoke(); }
-        // This fence is authoritative even if the native view is unstable.
-        // Keep presses, and never revoke a record from the current/newer epoch.
     }
     fn reconcile(&mut self, context: Option<&Context>) {
         if self.prepared.as_ref().is_some_and(|prepared| !context.is_some_and(|c|
@@ -143,12 +140,9 @@ impl State {
                 && (!active.owner.keyboard_available || c.keyboard_available))) {
             self.revoke();
         }
-        // presses deliberately survive invalidation: previously swallowed downs
-        // still own their releases, while passed downs never acquire an owner.
     }
     fn hotkey_toggled(&mut self, target: &DictationStyleTarget, style_epoch: u64,
         context: Option<&Context>) -> Option<Request> {
-        // A delayed mutation receipt must never clear a newer request/owner.
         let c = context.filter(|c| c.session_id == target.session_id && c.style_epoch == style_epoch)?;
         if self.last_hotkey_epoch.is_some_and(|epoch| epoch >= style_epoch) { return None; }
         self.reconcile(context);
@@ -199,8 +193,6 @@ impl State {
         self.reconcile(context);
         if self.active.as_ref().is_some_and(|active| active.owner == owner
             && active.request_id.as_deref() == request) { return Ok(()); }
-        // A reservation that lost its original qualification is a cancellation,
-        // including when the Core session no longer supplies any Context.
         let prepared = self.prepared.as_ref().filter(|prepared| prepared.owner == owner)
             .ok_or("capsule_style_menu_reservation_stale")?;
         let c = context.filter(|c| c.session_id == owner.session_id && c.mutable
@@ -256,15 +248,12 @@ impl State {
         }
         if modified { return false; }
         let Some(event) = self.key_event(key, false, context) else { return false; };
-        // Queue acceptance is required before claiming a fresh physical down.
         let menu_id = event.menu_id.clone();
         if !sink(event) { return false; }
         self.presses[index].captured = true;
         self.presses[index].menu_id = Some(menu_id);
         true
     }
-    /// Without a stable Core view, decline fresh downs but retain the physical
-    /// pair decision already made for a held key. Never invalidate a newer owner.
     fn drain_key(&mut self, key: Key, down: bool) -> bool {
         let press = &mut self.presses[key.index()];
         let captured = press.captured;
@@ -285,8 +274,6 @@ pub(crate) fn capsule_label(label: &str) -> bool {
         .is_some_and(|suffix| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// A delayed Automatic frame must not hide the badge and close a newer picker.
-/// Preserve existing phase/audio/job and translation presentation semantics.
 pub(crate) fn project_current_style(frame: &mut DictationStateSnapshot, current: &DictationStateSnapshot) {
     if current.session_id.is_some() && frame.session_id == current.session_id
         && matches!(current.phase, DictationPhase::Starting | DictationPhase::Recording) {
@@ -351,9 +338,6 @@ fn with_state<T>(operation: impl FnOnce(&mut State, Option<&Context>) -> T,
     stale: impl FnOnce() -> T) -> T {
     let epoch = runtime().epoch.read().clone();
     let focus_revision = runtime().focus_revision.read().clone();
-    // Native focus checks stay outside the menu lock. Before applying their
-    // result, recheck cheap Core/focus revision fences *under* that lock. This also
-    // prevents an older absent view from revoking a newer session/menu.
     let before = epoch.as_ref().map(|source| source());
     let focus_before = focus_revision.as_ref().map(|source| source());
     let context = context();
@@ -366,8 +350,6 @@ fn with_state<T>(operation: impl FnOnce(&mut State, Option<&Context>) -> T,
         let closed = std::mem::take(&mut state.closed);
         drop(state);
         flush_closed(closed);
-        // Do not repeat a native focus query on a keyboard-hook deadline.
-        // Decline fresh input; only the existing physical pair may be drained.
         return stale();
     }
     let result = operation(&mut state, context.as_ref());
@@ -410,8 +392,6 @@ pub(crate) fn owner_current(owner: &Owner) -> bool {
     }, || false)
 }
 pub(crate) fn refresh() {
-    // Ordinary audio/state traffic must not query foreground windows when
-    // there is no picker intent or owner to validate.
     {
         let state = runtime().state.lock();
         if state.pending.is_none() && state.active.is_none() && state.prepared.is_none() { return; }
@@ -463,8 +443,6 @@ mod tests {
         let mut state = State::default();
         let mut c = context();
         c.mutable = false;
-        // State replay / skipAuto start / programmatic selection alone cannot
-        // create an intent; only the explicit native-provenance method can.
         state.reconcile(Some(&c));
         assert!(state.pending("capsule", Some(&c)).is_none());
         let request = state.hotkey_toggled(&target(&c, DictationStyleSelection::SkipAuto), c.style_epoch, Some(&c)).unwrap();
@@ -475,7 +453,6 @@ mod tests {
         assert!(state.reservation("capsule", c.session_id, Some(&request.request_id), Some(&c)).is_err());
         c.mutable = true;
         let owner = state.reservation("capsule", c.session_id, Some(&request.request_id), Some(&c)).unwrap();
-        // Geometry has not succeeded yet: no ownership or input consumption.
         assert!(!edge(&mut state, Some(&c), Key::Enter, true));
         assert!(!edge(&mut state, Some(&c), Key::Enter, false));
         assert_eq!(state.pending("capsule", Some(&c)), Some(request.clone()));
@@ -632,7 +609,12 @@ mod tests {
     fn all_plain_native_shortcut_owners_take_precedence_and_wire_ids_are_opaque_strings() {
         let binding = openless_core::shared_types::ShortcutBinding { primary: "Enter".into(), modifiers: vec![] };
         for field in 0..11 {
-            let mut target = openless_core::HotkeyRuntimeTarget::from(&openless_core::UserPreferences::default());
+            let mut target = openless_core::HotkeyRuntimeTarget::from_preferences(
+                &openless_core::UserPreferences::default_for_profile(
+                    &crate::build_identity::platform_profile(),
+                ),
+                &crate::build_identity::platform_profile(),
+            );
             match field {
                 0 => target.dictation = binding.clone(), 1 => target.translation = binding.clone(),
                 2 => target.skip_auto_style = binding.clone(), 3 => target.qa = Some(binding.clone()),

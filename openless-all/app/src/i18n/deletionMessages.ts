@@ -155,7 +155,6 @@ const zhHant: typeof en = {
 };
 
 export function withDeletionMessages(base: typeof zhCN, locale: SupportedLocale) {
-  // Preserve the existing English fallback for deletion copy in other languages.
   const messages = locale === 'zh-CN' ? zhHans : locale === 'zh-TW' ? zhHant : en;
   return {
     ...base,

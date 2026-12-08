@@ -1,0 +1,47 @@
+{
+  "id": "desktop-guide",
+  "revision": 1,
+  "maxAppVersion": "2.0.3-Beta.4",
+  "pages": [
+    {
+      "id": "tutorialShortcut",
+      "titleKey": "desktopGuide.tutorialShortcutTitle",
+      "video": "shortcut",
+      "points": [
+        { "icon": "keyboard", "label": "usageHint" },
+        { "icon": "sparkles", "textKey": "desktopGuide.tutorialShortcutBody" }
+      ]
+    },
+    {
+      "id": "tutorialAdvanced",
+      "titleKey": "desktopGuide.tutorialAdvancedTitle",
+      "video": "advanced",
+      "points": [
+        {
+          "icon": "textSelect",
+          "textKey": "desktopGuide.tutorialAdvancedSelection",
+          "params": { "key": "selectionKey" },
+          "when": "selectionKey"
+        },
+        {
+          "icon": "sparkles",
+          "textKey": "desktopGuide.tutorialAdvancedAutoStyle",
+          "params": { "path": "stylePath" }
+        }
+      ]
+    },
+    {
+      "id": "tutorialMaterials",
+      "titleKey": "desktopGuide.tutorialMaterialsTitle",
+      "video": "materials",
+      "points": [
+        { "icon": "clipboardPlus", "textKey": "desktopGuide.tutorialMaterialsBody" },
+        {
+          "icon": "repeat",
+          "textKey": "desktopGuide.tutorialMaterialsContinuous",
+          "params": { "key": "dictationKey" }
+        }
+      ]
+    }
+  ]
+}

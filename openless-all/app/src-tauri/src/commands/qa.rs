@@ -1,12 +1,10 @@
 use super::*;
 
-/// User clicks ✕ or presses Esc to close the Less Computer panel.
 #[tauri::command]
 pub async fn less_computer_window_dismiss(coord: CoordinatorState<'_>) -> Result<(), String> {
     coord.dismiss_less_computer().await
 }
 
-/// Gives the non-activating Less Computer panel keyboard focus.
 #[tauri::command]
 pub fn chat_panel_focus_keyboard(window: Window) -> Result<(), String> {
     let label = window.label();
@@ -18,9 +16,6 @@ pub fn chat_panel_focus_keyboard(window: Window) -> Result<(), String> {
         use tauri::Manager;
         let label = label.to_string();
         let app = window.app_handle().clone();
-        // NSWindow operations must run on the main thread (macOS 26 hard
-        // assertion); the exception guard keeps an AppKit raise from punching
-        // through.
         let _ = window.app_handle().run_on_main_thread(move || {
             use objc2::msg_send;
             use objc2::runtime::AnyObject;
@@ -35,9 +30,7 @@ pub fn chat_panel_focus_keyboard(window: Window) -> Result<(), String> {
             if ns.is_null() {
                 return;
             }
-            // SAFETY: the closure performs a single ObjC message send with no
-            // return value and runs no Rust destructors; unwinding past the
-            // closure frame preserves memory safety.
+            // SAFETY: closure performs a single void ObjC message send with no Rust destructors.
             let result = unsafe {
                 objc2::exception::catch(std::panic::AssertUnwindSafe(|| {
                     let nil: *mut AnyObject = std::ptr::null_mut();
@@ -56,8 +49,6 @@ pub fn chat_panel_focus_keyboard(window: Window) -> Result<(), String> {
     }
 }
 
-/// Panel typed input: a text instruction goes straight into the Less Computer
-/// execution chain (skipping recording and ASR).
 #[tauri::command]
 pub fn less_computer_submit_text(core: CoreState<'_>, coord: CoordinatorState<'_>, text: String) {
     let text = text.trim().to_string();
@@ -80,9 +71,7 @@ fn require_less_computer_window(window: &Window) -> Result<(), String> {
     Ok(())
 }
 
-/// Input-box microphone (dictate: transcription only fills the input box) /
-/// voice-mode button (submit: same as the hotkey). Start failures return
-/// directly to the panel as an inline hint, not into the conversation stream.
+/// Starts Less Computer voice capture in dictate or submit mode.
 #[tauri::command]
 pub async fn less_computer_voice_start(
     window: Window,
@@ -93,8 +82,6 @@ pub async fn less_computer_voice_start(
     coord.start_less_computer_voice_from_panel(mode).await
 }
 
-/// Ends the current recording and finalizes per the session's own mode; the
-/// finalize runs in the background without waiting for the Agent to finish.
 #[tauri::command]
 pub fn less_computer_voice_stop(
     window: Window,
@@ -105,7 +92,6 @@ pub fn less_computer_voice_stop(
     coord.stop_less_computer_voice_from_panel(session_id)
 }
 
-/// Cancels only the recording the panel names.
 #[tauri::command]
 pub async fn less_computer_voice_cancel(
     window: Window,
@@ -118,7 +104,6 @@ pub async fn less_computer_voice_cancel(
         .await
 }
 
-/// Stops the running Agent task; the panel stays open.
 #[tauri::command]
 pub async fn less_computer_task_cancel(
     window: Window,
@@ -128,8 +113,6 @@ pub async fn less_computer_task_cancel(
     coord.cancel_less_computer_task().await
 }
 
-/// Text testing entry from the main settings page. The panel itself neither
-/// needs nor is allowed to call this command in reverse.
 #[tauri::command]
 pub async fn less_computer_window_open(
     window: Window,
@@ -143,23 +126,12 @@ pub async fn less_computer_window_open(
         .ensure_testing_features_enabled()
         .map_err(|error| error.message)?;
     let host = coord.tauri_host();
-    // Windows WebView creation deadlocks inside a synchronous IPC handler.
     tauri::async_runtime::spawn_blocking(move || host.show_less_computer())
         .await
         .map_err(|error| format!("Less Computer window task failed: {error}"))?
 }
 
-/// Pulls the current session's event buffer (seq ascending) when the panel
-/// mounts.
-///
-/// The panel's webview cold-loads on first creation, so backend events
-/// (especially the first `user` — what the user said) are dropped before the
-/// frontend registers its listener, showing "the AI is working but the panel
-/// lacks what I said". After mounting, the frontend registers the listener
-/// first and then calls this command to replay the backlog, deduplicating by
-/// seq to join the live stream.
-/// Session content is sensitive; only the less-computer window may call this
-/// (same tightening as less_computer_approve).
+/// Returns the current session's event buffer in ascending `seq` order (less-computer window only).
 #[tauri::command]
 pub fn less_computer_sync(
     window: Window,
@@ -175,13 +147,7 @@ pub fn less_computer_sync(
     ))
 }
 
-/// Approve / Deny receipt of the inline approval card. The token is bound to
-/// the pending interception action.
-///
-/// Security: the approval UI renders in the less-computer window
-/// (LessComputerPanel), so only that window may submit, blocking main /
-/// capsule / qa / glow and other windows from forging approvals — narrowing
-/// the callable windows from 5 to 1.
+/// Submits an approval/denial decision for a pending action (less-computer window only).
 #[tauri::command]
 pub async fn less_computer_approve(
     window: Window,

@@ -141,8 +141,6 @@ pub fn resolve_selection_voice_intent_heuristic(
     question_keywords: &[String],
     selection_empty: bool,
 ) -> SelectionVoiceIntent {
-    // Strong compose cues win even when the instruction also looks like a question
-    // (e.g. 「能帮我写一封邮件吗？」) and even with a non-empty selection.
     if looks_like_compose_instruction(instruction_polished) {
         return SelectionVoiceIntent::Compose;
     }
@@ -168,8 +166,6 @@ pub fn looks_like_edit_instruction(instruction: &str) -> bool {
         && !looks_like_compose_instruction(instruction)
 }
 
-/// Resolve the selection-voice intent without accepting a host-specific
-/// preferences object.
 pub fn classify_selection_voice_intent(
     mode: SelectionVoiceIntentMode,
     manual_intent: SelectionVoiceManualIntent,

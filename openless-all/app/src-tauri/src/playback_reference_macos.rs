@@ -26,7 +26,6 @@ pub(in super::super) struct PlaybackReference {
 }
 impl Drop for PlaybackReference {
     fn drop(&mut self) {
-        // Stop and destroy the IOProc before freeing its Rust callback context.
         unsafe {
             openless_playback_destroy(self.handle);
         }

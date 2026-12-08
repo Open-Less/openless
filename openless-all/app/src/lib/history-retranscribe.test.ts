@@ -38,11 +38,11 @@ assert(
   'legacy entries without recording metadata should not show retranscription',
 );
 assert(
-  !canRetranscribeHistoryEntry({
+  canRetranscribeHistoryEntry({
     ...archivedEntry,
     pipelineMode: 'multimodal',
   }),
-  'multimodal entries should not show an unsupported retranscription action',
+  'multimodal entries with archived audio should allow retranscription with the current ASR',
 );
 assert(
   canRetranscribeHistoryEntry({
@@ -58,6 +58,11 @@ console.log('history-retranscribe: all assertions passed');
 assert(
   retranscriptionErrorKey('historyRetranscribeNoSpeech') === 'history.retranscribeErrors.NoSpeech',
   'empty ASR must retain its reason',
+);
+assert(
+  retranscriptionErrorKey('historyRetranscribeCaptureFiltered') ===
+    'history.retranscribeErrors.CaptureFiltered',
+  'upstream capture suppression must surface a distinct reason instead of blaming ASR',
 );
 assert(
   retranscriptionErrorKey('raw body with a secret') === 'history.retranscribeErrors.Provider',

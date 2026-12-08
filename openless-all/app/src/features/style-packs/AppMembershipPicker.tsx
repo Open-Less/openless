@@ -1,17 +1,11 @@
-import { useId, useState, type CSSProperties } from 'react';
+import { useId, useState } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { Button } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { TextField } from '../../ui/controls/TextField';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../../ui/overlays/Dialog';
-
-const iconButtonStyle: CSSProperties = {
-  display: 'grid',
-  placeItems: 'center',
-  padding: 0,
-  width: 30,
-  height: 30,
-};
 
 export interface AppMemberOption {
   id: string;
@@ -77,12 +71,13 @@ export function AppMembershipPicker({
           cardClassName="ol-app-members-dialog"
         >
           <DialogHeader>
-            <h2 id={title}>{t('appStyles.chooseApps')}</h2>
+            <h2 id={title}><HeadingText>{t('appStyles.chooseApps')}</HeadingText></h2>
             <div className="ol-app-members-heading">
               <span>{categoryName}</span>
               <Button
                 icon="close"
-                style={{ ...iconButtonStyle, borderRadius: '50%' }}
+                size="sm"
+                iconOnly
                 ariaLabel={t('common.close')}
                 disabled={busy}
                 onClick={() => setOpen(false)}
@@ -123,7 +118,27 @@ export function AppMembershipPicker({
                   </button>
                 );
               })}
-              {!visible.length && <p className="ol-app-style-hint">{t('appStyles.noApps')}</p>}
+              {!visible.length && (
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <EmptyState
+                    size="row"
+                    kind="no-results"
+                    title={
+                      search.trim()
+                        ? t('emptyStates.noResults.appsTitle', { query: search.trim() })
+                        : t('emptyStates.firstUse.appRoutingTitle')
+                    }
+                    primaryAction={
+                      search.trim()
+                        ? {
+                            label: t('emptyStates.clearSearch'),
+                            onClick: () => setSearch(''),
+                          }
+                        : undefined
+                    }
+                  />
+                </div>
+              )}
             </div>
           </DialogBody>
           <DialogFooter>

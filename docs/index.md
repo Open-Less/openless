@@ -22,8 +22,9 @@
 | --- | --- |
 | 三层架构、全平台客户端形态、验收进度与模块/子文档索引 | [架构、全平台形态与模块索引](architecture.md) · [客户端架构图与 Mermaid 源码](images/client-diagrams/README.md) |
 | 开发者全平台构建指南（macOS / Windows / Linux / Android / HarmonyOS / iOS） | [中文全平台构建指南](../openless-all/README.zh.md) · [English Build Guide](../openless-all/README.md) |
-| 命令与事件兼容基线 | [命令与事件兼容基线 JSON](linux-egui-command-event-baseline.json) |
-| iOS 原生应用、键盘扩展、构建与签名指南 | [iOS 中文构建指南](../openless-all/ios/README.zh.md) · [iOS English Guide](../openless-all/ios/README.md) |
+| 统一构建入口（`./build`）、缓存策略、CI/CD 工作流与发版分发体系 | [构建、缓存与 CI/CD 工程指南](development/cicd-and-releasing.md) |
+| Linux CLI 模式、多协议回退与宿主说明 | [Linux CLI 与回退链路](linux-cli-and-fallbacks.md) |
+| iOS 重写架构、前后端 PRD 与键盘规格 | [iOS 新架构设计](design/ios-ui-architecture-redesign.md) · [键盘规格](../openless-all/ios/KEYBOARD.md) · [外部材料清单](../openless-all/ios/MATERIALS.md) |
 | Android 构建与输入法说明 | [Android 中文说明](../openless-all/android/README.zh.md) · [Android English Guide](../openless-all/android/README.md) |
 | 移动端共享输入法核心（Android / HarmonyOS） | [Mobile IME 中文说明](../openless-all/app/mobile-ime/README.zh.md) · [Mobile IME English](../openless-all/app/mobile-ime/README.md) |
 
@@ -31,6 +32,5 @@
 
 | 主题 | 文档入口 |
 | --- | --- |
-| 维护者发布流程、版本同步闸门、签名与更新清单 | [中文发布清单](../RELEASING.zh.md) · [English Release Checklist](../RELEASING.md) |
 | 第三方 UI 组件与 Open Runde 字体署名 | [组件与字体署名说明](ATTRIBUTION.md) |
 | 开源许可证（OpenLess 2.0 为 AGPL-3.0-only；已发布 1.x 为 MIT） | [LICENSE](../LICENSE) |

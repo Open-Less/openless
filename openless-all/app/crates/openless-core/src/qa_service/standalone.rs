@@ -139,6 +139,9 @@ pub struct AskMissingFact {
 }
 
 pub trait ContextProvider: Send + Sync {
+    fn has_turn_reference(&self, _turn: AskTurnKey) -> bool { false }
+    fn begin_turn(&self, _turn: AskTurnKey) {}
+
     fn context(
         &self,
         turn: AskTurnKey,
@@ -1225,6 +1228,9 @@ impl StandaloneQaService {
             service: service.clone(),
             key,
         };
+        if !lifetime.is_cancelled() && !cancellation.is_cancelled() {
+            self.0.deps.context.begin_turn(key);
+        }
         self.0.deps.spawner.spawn(Box::pin(async move {
             let _guard = guard;
             let result = tokio::select! {
@@ -1635,7 +1641,6 @@ impl StandaloneQaService {
                         source,
                     })
                 }
-                // The runtime records each real call; the entry only mirrors public usage.
                 AssistantEvent::Usage(usage) => {
                     if let Some(saved) = turn
                         .snapshot
@@ -1727,7 +1732,6 @@ impl StandaloneQaService {
                 .flatten();
             let text = material.question().to_owned();
             let attachments = material.into_attachments();
-            // Retain only submitted text, never ambient App/browser metadata.
             let mut references = Vec::new();
             if let Some(selection) = &selection {
                 references.push(AssistantReference::Selection {

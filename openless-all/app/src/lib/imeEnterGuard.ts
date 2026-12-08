@@ -1,4 +1,3 @@
-/** Keep IME confirmation Enter away from form submission and shortcut handlers. */
 export function installImeEnterGuard(doc: Document = document) {
   const composing = new WeakSet<EventTarget>();
   const ended = new WeakMap<EventTarget, number>();
@@ -18,7 +17,6 @@ export function installImeEnterGuard(doc: Document = document) {
     const active = composing.has(event.target) || event.isComposing || event.keyCode === 229;
     const recent = performance.now() - (ended.get(event.target) ?? -Infinity) < 500;
     if (!active && !recent) return;
-    // The IME must receive its confirmation key as the browser default action.
     if (!active) event.preventDefault();
     event.stopPropagation();
   };

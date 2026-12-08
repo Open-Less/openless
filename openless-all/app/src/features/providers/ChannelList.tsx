@@ -1,8 +1,7 @@
-// Channel list and editor shared by LLM and ASR.
-// Core picks the first enabled channel by sort order; each channel stores credentials
-// independently, supporting multiple accounts of the same provider.
-
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { useTranslation } from 'react-i18next';
 import { testLocalAsrChannel } from '../../api/local-asr';
 import {
@@ -64,7 +63,6 @@ export function ChannelList({
   autoCreateWhenEmpty = false,
 }: {
   kind: ChannelKind;
-  /** For onboarding: when the list is empty, open the add form directly instead of leaving new users staring at an empty list and a plus. */
   autoCreateWhenEmpty?: boolean;
 }) {
   const { t } = useTranslation();
@@ -73,9 +71,6 @@ export function ChannelList({
   const conservative = useConservativeLayout();
   const preferenceStack = readable || conservative;
   const os = getRuntimeOS();
-  // Initial false: the authoritative getPlatformCapabilities() value is architecture-aware (Apple Silicon /
-  // Intel); starting from os === 'mac' would flash the MLX preset once on Intel Macs when the dropdown
-  // opens, then remove it asynchronously. On Apple Silicon the MLX option appears one frame late — acceptable.
   const [supportsQwen3Mlx, setSupportsQwen3Mlx] = useState(false);
   const [supportsLocalAsr, setSupportsLocalAsr] = useState(false);
   const [descriptors, setDescriptors] = useState<ProviderDescriptor[]>([]);
@@ -83,13 +78,12 @@ export function ChannelList({
   const [channels, setChannels] = useState<Channel[]>([]);
   const [models, setModels] = useState<Record<string, string>>({});
   const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloading, setReloading] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  /** A draft card is created up front when creating (credentials must be written per channel id); the dialog edits it directly. */
   const [draftId, setDraftId] = useState<string | null>(null);
-  /** Synced ref to avoid a state-scheduling race between blur-save and closing the dialog. */
   const draftTouchedRef = useRef(false);
   const [creatingBusy, setCreatingBusy] = useState(false);
-  // Auto-open only once: after the user cancels, the dialog must not keep chasing them.
   const autoOpenedRef = useRef(false);
 
   useEffect(() => {
@@ -106,15 +100,13 @@ export function ChannelList({
   }, [kind]);
 
   const refresh = useCallback(async () => {
+    setReloading(true);
     try {
       const list = await listChannels(kind);
       setChannels(list);
+      setLoadError(null);
       setLoaded(true);
-      // Broadcast to the service tabs: language models / speech recognition are required config, and the
-      // red/yellow status dots on the tabs must refresh after every add/remove/edit/enable toggle.
       window.dispatchEvent(new CustomEvent('ol-channels-changed', { detail: { kind } }));
-      // Each card shows its current model name — credentials are isolated per channel, so they are read one by one.
-      // Channel counts are single digits; the cost of one concurrent read round is negligible.
       const account = modelAccountFor(kind);
       const entries = await Promise.all(
         list.map(async (channel) => {
@@ -128,7 +120,10 @@ export function ChannelList({
       setModels(Object.fromEntries(entries));
     } catch (error) {
       console.error('[channels] failed to load', error);
+      setLoadError(error instanceof Error ? error.message : String(error));
       setLoaded(true);
+    } finally {
+      setReloading(false);
     }
   }, [kind]);
 
@@ -140,11 +135,6 @@ export function ChannelList({
       window.removeEventListener('ol-experimental-asr-channels-changed', onExperimentalChange);
   }, [refresh]);
 
-  // ── Add: one step ──
-  // Clicking "add channel" opens the edit dialog directly (provider, name, key, test all inside). The draft
-  // card is created in the background only because credentials must be persisted per channel id; it is recycled
-  // only if the user closed without any interaction. Once any field changed, keep it — an async blur/debounce
-  // save must not race the close flow into deleting the card.
   const startCreate = useCallback(async () => {
     if (creatingBusy) return;
     setCreatingBusy(true);
@@ -172,13 +162,8 @@ export function ChannelList({
 
   const isRetired = (channel: Channel) =>
     kind === 'asr' && os === 'mac' && isRetiredMacAsrProvider(channel.providerType);
-  // A legacy row can still arrive in imported data. Only eligible channels can be active.
   const activeId = channels.find((channel) => channel.enabled && !isRetired(channel))?.id ?? null;
 
-  // ── Card verification ──
-  // Runs only when the user clicks: verification is a real call (LLM sends one real polish request, cloud ASR
-  // sends a silent audio clip, local ASR loads and transcribes built-in audio). Auto-verifying all cards on
-  // settings open would burn quota per card count each time and easily trip rate limits.
   const [testingIds, setTestingIds] = useState<Record<string, boolean>>({});
 
   const runTest = async (channel: Channel) => {
@@ -221,9 +206,6 @@ export function ChannelList({
     const enabled = !channel.enabled;
     const notice = `channel-toggle:${kind}:${channel.id}`;
     emitSaved('saving', t('common.saving'), notice);
-    // Flip in place first. Core re-sorts the list (a disabled channel sinks to the end), and
-    // moving a row re-inserts its node, which cancels a running transition: the re-sorted
-    // list lands only once the knob has finished sliding.
     setChannels((list) =>
       list.map((item) => (item.id === channel.id ? { ...item, enabled } : item)),
     );
@@ -241,27 +223,29 @@ export function ChannelList({
   };
 
   const [orderNotice, setOrderNotice] = useState('');
-  const reorder = useSpringReorder(channels, (next) => {
-    setChannels(next);
-    setOrderNotice(t('uiRefinement.reordered'));
-    void reorderChannels(
-      kind,
-      next.map((channel) => channel.id),
-    )
-      .then(refresh)
-      .then(() => emitSaved('saved', t('common.saved')))
-      .catch((error) => {
-        console.error('[channels] reorder failed', error);
-        emitSaved('failed', t('common.operationFailed'));
-        void refresh();
-      });
-  });
+  const savingOrder = useRef(false);
+  const reorder = useSpringReorder(
+    channels,
+    (next) => {
+      savingOrder.current = true;
+      setChannels(next);
+      setOrderNotice(t('uiRefinement.reordered'));
+      void reorderChannels(kind, next.map((channel) => channel.id))
+        .then(refresh)
+        .then(() => emitSaved('saved', t('common.saved')))
+        .catch(async (error) => {
+          console.error('[channels] reorder failed', error);
+          emitSaved('failed', t('common.operationFailed'));
+          await refresh();
+        })
+        .finally(() => { savingOrder.current = false; });
+    },
+    (channel, neighbor) => !savingOrder.current && channel.enabled === neighbor.enabled,
+  );
 
   const editingChannel = channels.find((c) => c.id === (draftId ?? editingId)) ?? null;
   const isDraft = draftId != null;
 
-  // Dialog exit gating: keep the last opened channel/isDraft during the closing animation so content
-  // doesn't vanish mid-animation and the title doesn't flash from "add" back to "edit".
   const dialogMount = useExitMount(editingChannel !== null);
   const lastDialogRef = useRef<{ channel: Channel; isDraft: boolean } | null>(null);
   if (editingChannel) lastDialogRef.current = { channel: editingChannel, isDraft };
@@ -279,8 +263,6 @@ export function ChannelList({
     setEditingId(null);
     draftTouchedRef.current = false;
     if (shouldRecycleDraft(id, touched)) {
-      // Recycle only drafts that never saw user interaction; once the user changed anything, the async
-      // save — success or failure — must not race the close flow into deleting this card.
       try {
         await deleteChannelIfBlank(kind, id!);
       } catch (error) {
@@ -314,7 +296,7 @@ export function ChannelList({
               fontWeight: 'var(--ol-font-weight-semibold)',
             }}
           >
-            {t(`settings.channels.${kind}Title`)}
+            <HeadingText>{t(`settings.channels.${kind}Title`)}</HeadingText>
           </h2>
           <p
             style={{ margin: '7px 0 0', fontSize: 12, color: 'var(--ol-ink-3)', lineHeight: 1.65 }}
@@ -336,14 +318,40 @@ export function ChannelList({
       <span className="ol-sr-only" aria-live="polite">
         {orderNotice}
       </span>
-      {loaded && channels.length === 0 && (
-        <div style={emptyStyle}>
-          <Icon
-            name={kind === 'llm' ? 'sparkle' : 'mic'}
-            size={24}
-            style={{ color: 'var(--ol-blue)', marginBottom: 10 }}
+      {loaded && loadError && channels.length === 0 && (() => {
+        const friendly = toUserFacingError(loadError, 'channels');
+        return (
+          <div style={{ paddingTop: 12 }}>
+            <EmptyState
+              size="card"
+              kind="failed"
+              icon="circle-alert"
+              title={friendly.title}
+              details={friendly.details}
+              primaryAction={{
+                label: t('emptyStates.tryAgain'),
+                onClick: () => void refresh(),
+                retry: true,
+                loading: reloading,
+              }}
+            />
+          </div>
+        );
+      })()}
+      {loaded && !loadError && channels.length === 0 && (
+        <div style={{ paddingTop: 12 }}>
+          <EmptyState
+            size="card"
+            kind="first-use"
+            icon={kind === 'llm' ? 'sparkles' : 'mic'}
+            title={t('emptyStates.firstUse.channelsTitle')}
+            primaryAction={{
+              label: t('emptyStates.firstUse.channelsAdd'),
+              icon: 'plus',
+              disabled: creatingBusy || presets.length === 0,
+              onClick: () => void startCreate(),
+            }}
           />
-          <div>{t('settings.channels.empty')}</div>
         </div>
       )}
 
@@ -356,7 +364,7 @@ export function ChannelList({
         style={{
           display: 'flex',
           flexDirection: 'column',
-          gap: 6,
+          gap: 8,
           paddingTop: channels.length ? 12 : 0,
         }}
       >
@@ -425,6 +433,7 @@ export function ChannelList({
                   }}
                   onClick={(event) => event.stopPropagation()}
                   title={t('uiRefinement.reorderHint')}
+                  aria-keyshortcuts="ArrowUp ArrowDown"
                   aria-label={`${label} · ${t('settings.channels.dragHint')}`}
                 >
                   ⠿
@@ -508,54 +517,59 @@ export function ChannelList({
                     )}
                   </Btn>
                 )}
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={!retired && channel.enabled}
-                  disabled={retired}
-                  aria-label={t('settings.channels.enabledFor', { name: label })}
-                  onClick={(event) => {
-                    void onToggle(channel, event.currentTarget);
-                  }}
-                  style={{ ...ghostBtn, display: 'inline-flex', alignItems: 'center', gap: 7 }}
-                >
-                  {/* Same track, knob and timing as the settings Toggle, in its small size. */}
-                  <span
-                    aria-hidden="true"
-                    className="ol-switch"
-                    data-size="sm"
-                    data-checked={channel.enabled && !retired ? '' : undefined}
+                {retired ? (
+                  <Tooltip content={t('experimentalAsr.retiredHint')} placement="bottom" wrap>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={false}
+                      disabled
+                      aria-label={t('settings.channels.enabledFor', { name: label })}
+                      style={{ ...ghostBtn, display: 'inline-flex', alignItems: 'center', gap: 7 }}
+                    >
+                      <span aria-hidden="true" className="ol-switch" data-size="sm">
+                        <span className="ol-switch-thumb" />
+                      </span>
+                      {t('settings.channels.enabled')}
+                    </button>
+                  </Tooltip>
+                ) : (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={channel.enabled}
+                    aria-label={t('settings.channels.enabledFor', { name: label })}
+                    onClick={(event) => {
+                      void onToggle(channel, event.currentTarget);
+                    }}
+                    style={{ ...ghostBtn, display: 'inline-flex', alignItems: 'center', gap: 7 }}
                   >
-                    <span className="ol-switch-thumb" />
-                  </span>
-                  {t('settings.channels.enabled')}
-                </button>
-                <button
-                  type="button"
+                    {/* Same track, knob and timing as the settings Toggle, in its small size. */}
+                    <span
+                      aria-hidden="true"
+                      className="ol-switch"
+                      data-size="sm"
+                      data-checked={channel.enabled ? '' : undefined}
+                    >
+                      <span className="ol-switch-thumb" />
+                    </span>
+                    {t('settings.channels.enabled')}
+                  </button>
+                )}
+                <Btn
+                  variant="secondary"
+                  size="sm"
                   className="ol-channel-edit-button"
                   onClick={() => setEditingId(channel.id)}
                 >
                   <Icon name="pencil" size={14} />
                   {t('settings.channels.edit')}
                   <Icon name="chevRight" size={14} />
-                </button>
+                </Btn>
               </div>
             </div>
           );
-          return retired ? (
-            <Tooltip
-              key={channel.id}
-              content={t('experimentalAsr.retiredHint')}
-              placement="bottom"
-              wrap
-              focusable
-              trigger={<span />}
-            >
-              {content}
-            </Tooltip>
-          ) : (
-            content
-          );
+          return content;
         })}
       </div>
 
@@ -584,8 +598,6 @@ export function ChannelList({
   );
 }
 
-/** Selection and the last manual test are separate facts. The action keeps a
- * stable label; result, elapsed time and age remain readable alongside it. */
 function ChannelTestResult({
   channel,
   testing,
@@ -662,7 +674,6 @@ function ChannelTestResult({
   );
 }
 
-/** Provides the LLM/ASR channel lists for settings and onboarding. */
 export function ProvidersSection({
   kind = 'all',
   autoCreateWhenEmpty = false,
@@ -672,7 +683,6 @@ export function ProvidersSection({
 } = {}) {
   const { t } = useTranslation();
   const { prefs } = useHotkeySettings();
-  // Onboarding uses the active pipeline; settings can inspect either configuration at any time.
   const multimodalMode =
     prefs?.multimodalPipelineEnabled === true && prefs?.pipelineMode === 'multimodal';
   return (
@@ -694,16 +704,6 @@ export function ProvidersSection({
     </>
   );
 }
-
-const emptyStyle: CSSProperties = {
-  padding: '28px 20px',
-  textAlign: 'center',
-  fontSize: 13,
-  color: 'var(--ol-ink-3)',
-  lineHeight: 1.7,
-  borderTop: '1px solid var(--ol-line)',
-  borderBottom: '1px solid var(--ol-line)',
-};
 
 const ghostBtn: CSSProperties = {
   height: 32,

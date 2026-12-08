@@ -244,7 +244,6 @@ async fn core_streams_polish_deltas_through_one_insertion_session() {
         uuid::Uuid::new_v4().simple()
     ));
     let inserter = FixtureTextInserter::with_outcome(InsertOutcome::Inserted);
-    // Streaming polish only runs with a configured LLM channel (issue #1032).
     let credential_store = Arc::new(InMemoryCredentialStore::default());
     openless_core::CredentialStore::write(
         credential_store.as_ref(),

@@ -44,8 +44,6 @@ class InputPanelState {
 
 export const imeStorage: LocalStorage = new LocalStorage(new InputPanelState());
 
-// Only the system-provided client may edit the target app. Never retain a
-// queued operation across inputStop/inputStart or inspect another app's text.
 class InputSession {
   private client?: inputMethodEngine.InputClient;
   private keyboard?: inputMethodEngine.KeyboardController;
@@ -164,8 +162,6 @@ class InputSession {
       imeStorage.setOrCreate('enterLabel', label);
     }).catch((error: BusinessError) => {
       if (this.client !== client || generation !== this.generation) return;
-      // Compatibility runtimes may not implement editor attributes. Keep
-      // typing available, but never learn or record audio in an unknown field.
       console.warn('[OpenLess IME] editor attributes unavailable code=' + error.code);
       imeStorage.setOrCreate('password', false);
       imeStorage.setOrCreate('chinese', true);
@@ -213,7 +209,6 @@ class InputSession {
     this.context = undefined;
     const session = this.rimeSession;
     this.rimeSession = '';
-    // A compatibility client's unfinished IPC must not block the next field.
     this.queueEpoch++;
     this.writeId++;
     this.queue = Promise.resolve();
@@ -266,8 +261,6 @@ class InputSession {
 
   observeText(text: string): void {
     if (!this.client || !imeStorage.get<boolean>('editorVerified') || imeStorage.get<boolean>('password')) return;
-    // Only a bounded, transient copy of the active editor's notification is
-    // retained. Never log text or infer success from cursor movement alone.
     if (this.expectedText !== undefined && text === this.expectedText) this.confirmWrite?.();
     this.observedText = text.length <= 4096 ? text : undefined;
   }
@@ -275,9 +268,6 @@ class InputSession {
   private async writeText(client: inputMethodEngine.InputClient, text: string): Promise<boolean> {
     if (this.compatibilityEditor &&
       imeStorage.get<boolean>('editorVerified') && !imeStorage.get<boolean>('password')) {
-      // Advancing Rime means the commit was dispatched, not that the host
-      // acknowledged it. A missing bridge reply must not lock composition.
-      // Dispatch once and never replay a late or failed operation.
       this.observeDispatched(client, client.insertText(text), 'write');
       console.info('[OpenLess IME] compatibility write dispatched without acknowledgement');
       return true;
@@ -295,8 +285,6 @@ class InputSession {
     const deadline = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 800); });
     imeStorage.setOrCreate('writeInFlight', true);
     try {
-      // Send once. The bridge may apply the edit without returning its IPC
-      // acknowledgement. Exact text notifications can independently confirm it.
       const sent = Promise.resolve().then(() => client.insertText(text)).then((ok: boolean) => {
         if (ok) return true;
         return observed;
@@ -341,8 +329,6 @@ class InputSession {
         imeStorage.setOrCreate('status', '兼容编辑框未确认操作，请检查输入框');
       }
     }).catch((error: BusinessError) => {
-      // This bridge reports 12800003 even for edits the user confirmed were
-      // applied. Do not replay them or let a missing reply stall the queue.
       console.warn('[OpenLess IME] compatibility ' + kind + ' reply unavailable code=' + error.code);
       if (error.code !== 12800003 && this.client === client && generation === this.generation && epoch === this.queueEpoch) {
         imeStorage.setOrCreate('status', '兼容编辑框操作失败，请检查输入框');
@@ -395,7 +381,6 @@ class InputSession {
 
   backspace(): void {
     this.playKeySound();
-    // Check encoding inside the serial queue; fast typing may still be pending.
     this.rimeOperation('backspace', '');
   }
 
@@ -432,7 +417,6 @@ class InputSession {
     imeStorage.setOrCreate('page', state.page);
     imeStorage.setOrCreate('hasNext', state.hasNext);
     imeStorage.setOrCreate('pendingCommit', !!state.commit);
-    // A normal asynchronous commit is not an error recovery screen.
     imeStorage.setOrCreate('commitNeedsConfirmation', false);
     imeStorage.setOrCreate('status', 'Rime 拼音');
     this.scheduleCloud();
@@ -765,8 +749,6 @@ class InputSession {
     this.expectedText = undefined;
     this.confirmWrite = undefined;
     imeStorage.setOrCreate('writeInFlight', false);
-    // Only these explicit user decisions can release an uncertain submission.
-    // They never resend text, and late IPC results cannot ack a newer word.
     this.queue = rimeRequest(operation, session).then((state: RimeState): void => {
       if (generation === this.generation && session === this.rimeSession && epoch === this.queueEpoch) this.publish(state);
     }).catch(() => {
@@ -791,7 +773,6 @@ class InputSession {
     imeStorage.setOrCreate('voiceText', '');
     imeStorage.setOrCreate('status', '正在准备麦克风');
     try {
-      // Clear the composition in the same queue as normal keyboard operations.
       await this.queue;
       if (generation !== this.generation || voiceGeneration !== this.voiceGeneration) return;
       if (this.rimeSession) this.publish(await rimeRequest('clear', this.rimeSession));

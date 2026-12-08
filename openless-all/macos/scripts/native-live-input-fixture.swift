@@ -1,8 +1,5 @@
-// Disposable editor fixture for AX live input acceptance. Contains no user data.
 import AppKit
 
-// --ask-ab <directory> exposes a file protocol exclusively for this disposable
-// fixture. It never discovers, reads, or writes another application's windows.
 final class AskABFixture {
     let directory: URL
     let windows: [NSWindow]

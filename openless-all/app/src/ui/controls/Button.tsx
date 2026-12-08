@@ -1,94 +1,59 @@
-import type { CSSProperties, ReactNode } from 'react';
+import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { Icon } from '../../components/Icon';
+import './button.css';
 
-export type ButtonVariant = 'primary' | 'blue' | 'ghost' | 'soft';
-export type ButtonSize = 'sm' | 'md';
+export type ButtonVariant = 'primary' | 'secondary' | 'tertiary' | 'ghost' | 'text' | 'blue' | 'soft';
+export type ButtonSize = 'sm' | 'md' | 'lg';
 
-export interface ButtonProps {
-  children?: ReactNode;
+export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
   size?: ButtonSize;
+  iconOnly?: boolean;
+  tone?: 'danger';
   icon?: string;
+  trailingIcon?: ReactNode;
   ariaLabel?: string;
-  className?: string;
   ariaExpanded?: boolean;
-  title?: string;
-  style?: CSSProperties;
-  onClick?: () => void;
-  disabled?: boolean;
 }
 
-export function Button({
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button({
   children,
   variant = 'ghost',
   size = 'md',
+  iconOnly,
+  tone,
   icon,
-  ariaLabel,
+  trailingIcon,
+  ariaLabel: label,
+  'aria-label': ariaLabel = label,
   className,
-  ariaExpanded,
-  title,
-  style,
-  onClick,
-  disabled = false,
-}: ButtonProps) {
-  const variants: Record<ButtonVariant, { bg: string; color: string; bd: string; sh: string }> = {
-    primary: {
-      bg: 'var(--ol-primary-solid-bg)',
-      color: 'var(--ol-primary-solid-ink)',
-      bd: 'transparent',
-      sh: 'var(--ol-shadow-sm)',
-    },
-    blue: {
-      bg: 'var(--ol-accent-solid-bg)',
-      color: 'var(--ol-accent-solid-ink)',
-      bd: 'transparent',
-      sh: 'var(--ol-shadow-sm)',
-    },
-    ghost: { bg: 'var(--ol-surface-2)', color: 'var(--ol-ink-2)', bd: 'transparent', sh: 'none' },
-    soft: {
-      bg: 'var(--ol-control-muted)',
-      color: 'var(--ol-ink-2)',
-      bd: 'transparent',
-      sh: 'none',
-    },
-  };
-  const v = variants[variant];
-  const sizes: Record<ButtonSize, { padding: string; fontSize: number }> = {
-    sm: { padding: '5px 10px', fontSize: 13 },
-    md: { padding: '7px 14px', fontSize: 13.5 },
-  };
-  // When the primary button is disabled, switch to light gray — translucent dark would still look clickable.
-  const muted = disabled && (variant === 'primary' || variant === 'blue');
+  ariaExpanded: expanded,
+  'aria-expanded': ariaExpanded = expanded,
+  type = 'button',
+  ...props
+}, ref) {
+  const material = variant === 'blue' ? 'primary' : variant === 'soft' ? 'tertiary' : variant;
   return (
     <button
-      type="button"
-      className={['ol-pressable', 'ol-action-button', className].filter(Boolean).join(' ')}
-      onClick={disabled ? undefined : onClick}
-      disabled={disabled}
+      {...props}
+      ref={ref}
+      type={type}
+      className={['ol-button', 'ol-action-button', className].filter(Boolean).join(' ')}
+      data-button-variant={material}
+      data-button-accent={variant === 'blue' ? 'blue' : undefined}
+      data-button-size={size}
+      data-button-icon-only={iconOnly || undefined}
+      data-button-tone={tone}
       aria-label={ariaLabel}
       aria-expanded={ariaExpanded}
-      title={title}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 6,
-        background: muted ? 'var(--ol-control-muted)' : v.bg,
-        color: muted ? 'var(--ol-ink-3)' : v.color,
-        border: 0,
-        borderRadius: 'var(--ol-button-radius)',
-        boxShadow: muted ? 'none' : v.sh,
-        fontFamily: 'inherit',
-        fontWeight: 'var(--ol-font-weight-medium)',
-        cursor: disabled ? 'not-allowed' : 'pointer',
-        opacity: disabled && !muted ? 0.55 : 1,
-        transition:
-          'background 0.16s var(--ol-motion-quick), color 0.16s var(--ol-motion-quick), border-color 0.16s var(--ol-motion-quick), box-shadow 0.18s var(--ol-motion-soft), transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1)',
-        ...sizes[size],
-        ...style,
-      }}
     >
-      {icon && <Icon name={icon} size={13} />}
-      {children}
+      {icon && <Icon name={icon} className="ol-button-icon" />}
+      {typeof children === 'string' || material === 'text' ? (
+        <span className="ol-button-label">{children}</span>
+      ) : children}
+      {trailingIcon !== undefined ? trailingIcon : material === 'text' && (
+        <Icon name="arrowRight" className="ol-button-icon ol-button-arrow" />
+      )}
     </button>
   );
-}
+});

@@ -21,8 +21,6 @@ export function useModelMetadata(
   refreshGenerationRef: MutableRefObject<number>,
 ) {
   const [remoteSizes, setRemoteSizes] = useState<Record<string, RemoteSize>>({});
-  // HF model cards (downloads/stars/description) shown on the right of the dialog; successful
-  // results are cached, failures record { loading:false, error } to allow retry.
   const [hfCards, setHfCards] = useState<
     Record<string, HfModelCard | { loading: boolean; error: string | null }>
   >({});
@@ -35,7 +33,6 @@ export function useModelMetadata(
     return () =>
       generation === refreshGenerationRef.current && mirror === metadataMirrorRef.current;
   };
-  // Changing the source invalidates displayed metadata, not the local catalog.
   useEffect(() => {
     setRemoteSizes({});
     setSherpaRemoteSizes({});
@@ -85,7 +82,6 @@ export function useModelMetadata(
     }
   };
 
-  // HF model cards are fetched on demand (when a model is selected in the dialog); successful results are cached.
   const ensureHfCard = async (modelId: string, mirror: string) => {
     const isCurrent = makeMetadataGuard();
     setHfCards((prev) => ({

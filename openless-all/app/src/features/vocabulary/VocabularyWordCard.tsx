@@ -1,12 +1,14 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DictionaryEntry } from '../../api/contracts';
 import { Icon } from '../../components/Icon';
 import { Tooltip } from '../../components/Tooltip';
+import { PointerSpeedTracker } from '../../lib/hoverIntent';
 import { useReducedMotion } from '../../lib/motion';
 import { useVocabularyLongPress } from './useVocabularyLongPress';
 import { VocabularyWordHalo } from './VocabularyWordHalo';
 import { VocabularyWordMenu } from './VocabularyWordMenu';
+import { Button } from '../../ui/controls/Button';
 
 interface WordCardProps {
   entry: DictionaryEntry;
@@ -43,6 +45,15 @@ export function VocabularyWordCard({
   const [pointerInside, setPointerInside] = useState(false);
   const [focused, setFocused] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pointerSpeed = useRef(new PointerSpeedTracker());
+  const clearHoverTimer = () => {
+    if (hoverTimer.current !== null) {
+      clearTimeout(hoverTimer.current);
+      hoverTimer.current = null;
+    }
+  };
+  useEffect(() => () => clearHoverTimer(), []);
   const lifted = menuOpen && !removing;
   const { pressing, handlers: press } = useVocabularyLongPress(
     removing || lifted,
@@ -65,7 +76,6 @@ export function VocabularyWordCard({
       delete viewport.dataset.scrolling;
     };
     const measure = () => {
-      // Measure in local CSS pixels so interface zoom never shortens the reveal.
       const width = value.offsetWidth;
       if (width <= viewport.clientWidth + 1 || viewport.clientWidth === 0) {
         lastWidth = -1;
@@ -78,7 +88,6 @@ export function VocabularyWordCard({
       viewport.dataset.scrolling = '';
       const gap = parseFloat(getComputedStyle(track).columnGap) || 0;
       const sign = getComputedStyle(viewport).direction === 'rtl' ? 1 : -1;
-      // Half the track plus half the gap lines up the second copy exactly with the first.
       const end = `translateX(calc(${sign * 50}% + ${(sign * gap) / 2}px))`;
       animation = track.animate([{ transform: 'translateX(0px)' }, { transform: end }], {
         duration: ((width + gap) / 55) * 1000,
@@ -111,9 +120,27 @@ export function VocabularyWordCard({
         data-pressing={pressing && !removing ? '' : undefined}
         data-lifted={lifted ? '' : undefined}
         onPointerEnter={(event) => {
-          if (event.pointerType !== 'touch') setPointerInside(true);
+          if (event.pointerType === 'touch') return;
+          pointerSpeed.current.record(event.clientX, event.clientY);
+          clearHoverTimer();
+          const check = () => {
+            if (pointerSpeed.current.isFast()) {
+              hoverTimer.current = setTimeout(check, 60);
+              return;
+            }
+            hoverTimer.current = null;
+            setPointerInside(true);
+          };
+          hoverTimer.current = setTimeout(check, 300);
+        }}
+        onPointerMove={(event) => {
+          if (event.pointerType !== 'touch') {
+            pointerSpeed.current.record(event.clientX, event.clientY);
+          }
         }}
         onPointerLeave={() => {
+          clearHoverTimer();
+          pointerSpeed.current.reset();
           press.onPointerLeave();
           setPointerInside(false);
         }}
@@ -171,16 +198,23 @@ export function VocabularyWordCard({
             <span className="ol-word-card-hits">{entry.hits}</span>
           </button>
           {!selecting && (
-            <Tooltip content={t('vocab.edit')} placement="top" className="ol-word-card-edit">
-              <button
-                type="button"
-                className="ol-word-card-action"
-                aria-label={t('vocab.edit')}
-                disabled={removing}
-                onClick={onEdit}
-              >
-                <Icon name="pencil" size={14} />
-              </button>
+            <Tooltip
+              content={t('vocab.edit')}
+              placement="top"
+              className="ol-word-card-edit"
+              trigger={
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  iconOnly
+                  className="ol-word-card-action"
+                  aria-label={t('vocab.edit')}
+                  disabled={removing}
+                  onClick={onEdit}
+                />
+              }
+            >
+              <Icon name="pencil" size={14} />
             </Tooltip>
           )}
           {selected && (

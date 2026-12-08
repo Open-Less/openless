@@ -4,7 +4,6 @@
 #include <cstring>
 static std::string read(JNIEnv* env, jstring value) {
     if (!value) return {};
-    // Convert using Java UTF-8, not JNI modified UTF-8 (emoji and embedded NUL).
     auto bytes = static_cast<jbyteArray>(env->CallObjectMethod(value,
         env->GetMethodID(env->FindClass("java/lang/String"), "getBytes", "(Ljava/lang/String;)[B"), env->NewStringUTF("UTF-8")));
     if (!bytes || env->ExceptionCheck()) return {};

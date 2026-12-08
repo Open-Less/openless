@@ -56,7 +56,6 @@ pub(super) fn record(root: &Path, alias: &str, model_dir: &Path) -> Result<()> {
     );
     let path = receipt_path(root, alias)?;
     std::fs::create_dir_all(path.parent().context("receipt parent")?)?;
-    // An interrupted write is treated as not installed, never as permission to load.
     std::fs::write(
         path,
         serde_json::to_vec(&Receipt {
@@ -88,8 +87,6 @@ pub(super) fn forget(root: &Path, alias: &str) -> Result<()> {
     }
 }
 
-/// Resolve even a missing model directory through its existing ancestors, so
-/// incomplete caches can be removed without granting authority through symlinks.
 fn managed_model_path(root: &Path, path: &Path) -> Result<PathBuf> {
     anyhow::ensure!(path.is_absolute(), "native model path must be absolute");
     let root = root.canonicalize()?;
@@ -123,15 +120,12 @@ fn managed_model_path(root: &Path, path: &Path) -> Result<PathBuf> {
     Ok(canonical)
 }
 
-/// Cold deletion is file-only; never create an SDK manager to remove a model.
 pub(super) fn remove(root: &Path, alias: &str) -> Result<()> {
     let bytes = match std::fs::read(receipt_path(root, alias)?) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    // Loading requires complete files; deletion only requires a safely owned
-    // path. Keep the receipt on parse/path/delete failure so cleanup is retryable.
     let receipt: Receipt =
         serde_json::from_slice(&bytes).context("invalid native model receipt")?;
     let path = managed_model_path(root, &receipt.model_dir)?;

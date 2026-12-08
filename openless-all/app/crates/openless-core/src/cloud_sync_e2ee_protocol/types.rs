@@ -305,8 +305,6 @@ impl<'de> Deserialize<'de> for Sha256Digest {
     }
 }
 
-/// Intentionally neither serializable nor cloneable. Moving an IPC String here
-/// transfers ownership; all copies created by normalization are also zeroizing.
 pub(crate) struct SecretInput(Zeroizing<String>);
 impl SecretInput {
     pub(crate) fn new(value: String) -> Self {
@@ -761,7 +759,6 @@ pub(crate) struct ErrorEnvelope {
 pub(crate) struct ErrorBody {
     pub(crate) code: RemoteErrorCode,
     pub(crate) message: String,
-    // Parse the required UUID, but never include a remote body in diagnostics.
     #[serde(rename = "requestId")]
     _request_id: UuidV4,
     #[serde(default, deserialize_with = "optional_present_nonnull")]
@@ -913,8 +910,6 @@ impl DocumentSet {
     }
     pub(crate) fn from_json_bytes(bytes: &[u8]) -> Result<Self> {
         let mut value = parse_strict_json(bytes, MAX_PLAINTEXT_JSON_BYTES)?;
-        // Future document kinds/versions require an upgrade; never erase them as
-        // an empty successful restore. This preflight does not inspect value keys.
         if value
             .0
             .get("schemaVersion")
@@ -1005,8 +1000,6 @@ fn validate_value_depth(value: &Value, depth: usize) -> Result<()> {
 }
 
 fn bounded_secret_json<T: Serialize>(value: &T, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
-    // Count with a hard ceiling first, so serialization never grows a secret
-    // buffer beyond the limit or leaves old plaintext allocations after realloc.
     struct Counter {
         size: usize,
         limit: usize,
@@ -1169,7 +1162,6 @@ fn parse_strict_json(bytes: &[u8], limit: usize) -> Result<StrictValue> {
     Ok(value)
 }
 pub(crate) fn validate_secret_json(bytes: &[u8], limit: usize) -> Result<()> {
-    // StrictValue erases the validation tree on every return path.
     parse_strict_json(bytes, limit).map(|_| ())
 }
 
@@ -1177,8 +1169,6 @@ pub(crate) fn parse_wire<T: DeserializeOwned + Validate>(bytes: &[u8], limit: us
     if bytes.len() > limit {
         return Err(Error::PayloadTooLarge);
     }
-    // Validate syntax without constructing an attacker-chosen Value tree (for
-    // example millions of `null`s where ciphertext must actually be a string).
     let mut parser = serde_json::Deserializer::from_slice(bytes);
     SyntaxSeed(0)
         .deserialize(&mut parser)

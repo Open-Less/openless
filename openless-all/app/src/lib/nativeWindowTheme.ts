@@ -24,8 +24,6 @@ export function syncMacOSWindowTheme(preference: ThemeMode): Promise<boolean> {
         import('@tauri-apps/api/app'),
       ]);
       if (getCurrentWindow().label !== 'main' || requestedRevision !== revision) return false;
-      // Passing the resolved system color would pin NSApplication's appearance
-      // and prevent future OS changes from reaching prefers-color-scheme.
       await setTheme(preference === 'system' ? null : preference);
       return requestedRevision === revision;
     })

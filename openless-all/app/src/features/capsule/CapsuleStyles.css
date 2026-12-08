@@ -1,8 +1,8 @@
-/* Shared by the recording pill and its translation badge in every host. */
 .ol-default-capsule,
 .ol-processing-satellite,
 .ol-classic-translation,
-.ol-capsule-style-badge {
+.ol-capsule-style-badge,
+.ol-capsule-reference-badge {
   --ol-pill-scheme: light;
   --ol-pill-fill: rgb(255 255 255 / 92%);
   --ol-pill-border: rgb(79 91 115 / 24%);
@@ -28,7 +28,8 @@
 [data-ol-theme='dark'] .ol-default-capsule,
 [data-ol-theme='dark'] .ol-processing-satellite,
 [data-ol-theme='dark'] .ol-classic-translation,
-[data-ol-theme='dark'] .ol-capsule-style-badge {
+[data-ol-theme='dark'] .ol-capsule-style-badge,
+[data-ol-theme='dark'] .ol-capsule-reference-badge {
   --ol-pill-scheme: dark;
   --ol-pill-fill: rgb(32 39 52 / 92%);
   --ol-pill-border: rgb(218 231 255 / 26%);
@@ -62,12 +63,10 @@
   --ol-typeless-confirm-ink: #18181b;
   position: relative;
   font-family: var(--ol-font-sans);
-  /* 整体缩放使药丸面积为原尺寸的 1/5（线性 1/√5≈0.447），与 206×57 的胶囊窗口配套；
-     尺寸基准见 src-tauri/src/lib.rs 的 capsule_window_bounds_for_style。 */
+  /* Scale pill by 1/√5 (~0.447) to match the 206x57 capsule window. */
   zoom: 0.447;
 }
 
-/* 黑色胶囊配白色波纹。 */
 .ol-typeless-capsule .ol-capsule-waveform > span {
   background: #ffffff;
 }
@@ -83,9 +82,6 @@
   z-index: 2;
 }
 
-/* Windows owns this rail in a separate transparent WebView window. Its HWND is
-   always cursor-through, so the full transcript/gutter can never intercept a
-   click destined for another process. */
 .ol-capsule-transcript-overlay {
   display: flex;
   flex-direction: column;
@@ -108,12 +104,16 @@
   gap: 6px;
   pointer-events: none;
 }
-.ol-capsule-status-lane[data-with-style='true'][data-translating='false']
+.ol-capsule-status-lane[data-with-references='true'] {
+  flex-wrap: wrap;
+}
+.ol-capsule-status-lane:is([data-with-style='true'], [data-with-references='true'])[data-translating='false']
   > :is(.ol-classic-translation, .ol-siri-translation-badge) {
   position: absolute;
 }
 .ol-classic-translation,
-.ol-capsule-style-badge {
+.ol-capsule-style-badge,
+.ol-capsule-reference-badge {
   display: inline-flex;
   flex: 0 1 auto;
   min-width: 0;
@@ -137,7 +137,28 @@
   will-change: transform, opacity;
 }
 .ol-classic-translation {
-  transition: padding-right 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: padding-right var(--duration-sm) var(--ease-in-out);
+}
+.ol-capsule-reference-status {
+  min-width: 0;
+  max-width: 100%;
+  pointer-events: none;
+}
+.ol-capsule-reference-status:empty {
+  position: absolute;
+}
+.ol-capsule-reference-badge {
+  gap: 5px;
+  max-width: 100%;
+  font-weight: var(--ol-font-weight-medium);
+}
+.ol-capsule-reference-badge[data-warning='true'] {
+  color: var(--ol-pill-error);
+}
+.ol-capsule-reference-badge > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ol-capsule-style-badge {
   flex: 0 0 auto;
@@ -173,7 +194,7 @@
   letter-spacing: 0.02em;
   white-space: nowrap;
   transform-origin: center bottom;
-  transition: opacity 0.24s ease-out, transform 0.34s cubic-bezier(0.2, 0.9, 0.3, 1.1);
+  transition: opacity var(--duration-exit-sm) var(--ease-out), transform var(--duration-sm) var(--ease-out);
 }
 .ol-siri-translation-badge[aria-hidden='true'] {
   opacity: 0;
@@ -197,8 +218,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* Pure CSS grid-template-columns 0fr -> 1fr avoids Framer Motion width:'auto' JS
-   layout measurement stalls on first Shift press and after long idle. */
 .ol-translation-language-collapse {
   display: inline-grid;
   grid-template-columns: 0fr;
@@ -207,11 +226,12 @@
   opacity: 0;
   flex: 0 0 auto;
   transition:
-    grid-template-columns 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    margin-left 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 160ms ease;
+    grid-template-columns var(--duration-sm) var(--ease-in-out),
+    margin-left var(--duration-sm) var(--ease-in-out),
+    opacity var(--duration-exit-sm) var(--ease-in);
 }
 .ol-translation-language-collapse[data-open='true'] {
+  transition-timing-function: var(--ease-in-out), var(--ease-in-out), var(--ease-out);
   grid-template-columns: 1fr;
   margin-left: 6px;
   opacity: 1;
@@ -389,7 +409,7 @@
   box-shadow:
     0 5px 14px rgb(0 0 0 / 16%),
     inset 0 1px 0 rgb(255 255 255 / 5%);
-  transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: width var(--duration-sm) var(--ease-in-out);
 }
 
 .ol-typeless-capsule[data-recording='true'],
@@ -412,7 +432,7 @@
   box-sizing: border-box;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 120ms ease;
+  transition: opacity var(--duration-exit-sm) var(--ease-out);
 }
 
 .ol-typeless-recording {
@@ -445,19 +465,21 @@
   background: var(--ol-typeless-button-bg);
   color: var(--ol-typeless-ink);
   cursor: pointer;
-  transition: background 120ms ease;
+  transition: background var(--duration-hover) var(--ease-out);
 }
 
 .ol-typeless-confirm {
   background: var(--ol-typeless-confirm-bg);
   color: var(--ol-typeless-confirm-ink);
 }
-.ol-typeless-action:hover {
-  background: var(--ol-typeless-button-hover);
-}
-.ol-typeless-confirm:hover {
-  background: var(--ol-typeless-confirm-bg);
-  opacity: 0.85;
+@media (hover: hover) {
+  .ol-typeless-action:hover {
+    background: var(--ol-typeless-button-hover);
+  }
+  .ol-typeless-confirm:hover {
+    background: var(--ol-typeless-confirm-bg);
+    opacity: 0.85;
+  }
 }
 .ol-typeless-action:focus-visible,
 .ol-typeless-stop:focus-visible {
@@ -481,7 +503,7 @@
   border-radius: 999px;
   background: #3478f6;
   transform-origin: center;
-  transition: transform 100ms linear;
+  transition: transform 100ms var(--ease-in-out);
 }
 
 .ol-capsule-waveform[data-warming='true'] {
@@ -504,7 +526,7 @@
   color: var(--ol-err);
 }
 .ol-typeless-capsule[data-processing='true'] .ol-typeless-status > span {
-  animation: ol-typeless-thinking 1.8s ease-in-out infinite;
+  animation: ol-typeless-thinking 1.8s var(--ease-in-out) infinite;
 }
 .ol-typeless-stop {
   display: inline-flex;
@@ -578,7 +600,6 @@
   width: 60px;
   transform: scale(0.7);
 }
-/* Siri 预览 = 缩小的真实光效舞台（460×180 → ×0.5 = 230×90，正好放进 256×96 预览框）。 */
 .ol-siri-capsule-preview {
   display: flex;
   align-items: center;
@@ -758,10 +779,12 @@
   opacity: 0;
   transform: translateY(6px);
   transition:
-    opacity 180ms ease,
-    transform 220ms ease;
+    opacity var(--duration-exit-sm) var(--ease-in),
+    transform var(--duration-exit-sm) var(--ease-in);
 }
 .ol-qa-capsule-badge[data-visible='true'] {
+  transition-duration: var(--duration-sm);
+  transition-timing-function: var(--ease-out);
   opacity: 1;
   transform: translateY(0);
 }

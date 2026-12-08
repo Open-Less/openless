@@ -14,6 +14,7 @@ import {
   updateDictationStyle,
 } from '../../api/dictation';
 import { Icon } from '../../components/Icon';
+import { EmptyState } from '../../ui/feedback/EmptyState';
 import { stylePackDisplayName } from '../../lib/stylePackPresentation';
 import { getRuntimeEnvironment } from '../../runtime/environment';
 import { usePopupViewport } from '../../ui/layout/AppViewport';
@@ -157,7 +158,6 @@ export const CapsuleStyleBadge = memo(function CapsuleStyleBadge({
         const next = await getDictationStyleTarget();
         if (disposed) return;
         if (!next || (next.sessionId === sessionId && !next.mutable)) {
-          // The host can announce a tap during Starting, before the style context freezes.
           retry = setTimeout(() => void loadTarget(), 120);
           return;
         }
@@ -319,6 +319,13 @@ export const CapsuleStyleBadge = memo(function CapsuleStyleBadge({
                 aria-busy={saving}
                 aria-describedby={error ? failureId : undefined}
               >
+                {!target?.availableStyles?.length && (
+                  <EmptyState
+                    size="menu"
+                    kind="no-results"
+                    title={t('emptyStates.noOptionsAvailable')}
+                  />
+                )}
                 {target?.availableStyles.map((pack) => {
                   const selected = pack.id === selectedId;
                   const highlighted = pack.id === highlightedId;

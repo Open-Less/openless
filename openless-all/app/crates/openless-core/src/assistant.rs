@@ -21,8 +21,6 @@ mod tests;
 pub(crate) mod tools;
 pub mod web;
 
-/// Use the existing ConfiguredAskModels, WebSearchTool and services.usage_recorder.
-/// No history store, writer, native focus target or general-purpose execution port is accepted.
 pub struct AssistantDependencies {
     pub models: Arc<dyn AskModelFactory>,
     pub context: Arc<dyn AssistantContextProvider>,
@@ -41,7 +39,7 @@ impl PersonalAssistant {
 
     async fn execute(
         &self,
-        request: AssistantRequest,
+        mut request: AssistantRequest,
         cancellation: AskCancellation,
         events: AssistantEventSink,
     ) -> Result<AssistantResponse, BackendError> {
@@ -55,10 +53,18 @@ impl PersonalAssistant {
         };
         check_cancelled(&cancellation)?;
         let key = request.key;
+        if let Some(reference) = self.deps.context.turn_reference(key, cancellation.clone()).await? {
+            check_cancelled(&cancellation)?;
+            request.messages.push(crate::assistant_api::AssistantMessage {
+                role: crate::assistant_api::AssistantRole::User,
+                text: String::new(),
+                references: vec![crate::assistant_api::AssistantReference::TurnReference {
+                    data: serde_json::to_value(reference).map_err(|_| error(BackendErrorCode::InvalidState, "askReferenceUnavailable"))?,
+                }],
+            });
+        }
         let mut plan = budget::Plan::new(request, model.capabilities(), model.supports_tools())?;
         let mut answer = String::new();
-        // A finite loop prevents a faulty provider from issuing tools indefinitely. This is
-        // a request limit, not a keyword router or a one-search restriction.
         for _ in 0..24 {
             self.compact(&mut plan, model.as_ref(), &cancellation, &events)
                 .await?;
@@ -122,7 +128,6 @@ impl PersonalAssistant {
                             result.output
                         }
                         Err(err) => {
-                            // Raw platform/provider diagnostics are never exposed to the UI or model.
                             let public = error(err.code, "askToolFailed").retryable(err.retryable);
                             events.emit(AssistantEvent::Tool {
                                 tool_call_id: id,

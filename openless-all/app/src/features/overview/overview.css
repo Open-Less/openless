@@ -1,4 +1,3 @@
-/* Desktop keeps finite rows; only the two content lists own vertical scrolling. */
 .ol-overview-dashboard {
   display: flex;
   flex: 1 1 0%;
@@ -45,11 +44,6 @@
   color: var(--ol-ink-3);
 }
 
-/* The dashboard radius must not clip card controls or focus rings. */
-.ol-overview-dashboard .ol-card {
-  border-radius: 28px !important;
-  clip-path: none !important;
-}
 .ol-overview-heatmap {
   width: 100%;
   min-width: 0;
@@ -59,7 +53,7 @@
 }
 .ol-overview-activity :is(.ol-gha-heading-row, .ol-gha-months, .ol-gha-panel-header) {
   opacity: 1;
-  transition: opacity 160ms ease-out 40ms;
+  transition: opacity var(--duration-exit-sm) var(--ease-out-strong) 40ms;
 }
 html[data-ol-main-content-covered]
   .ol-overview-activity
@@ -174,7 +168,6 @@ html[data-ol-main-content-covered]
   display: none;
 }
 
-/* A side summary needs both axes. Inline-size mobile containers keep the summary in flow. */
 @container overview (min-width: 956px) and (min-height: 600px) {
   .ol-overview-activity {
     min-height: 246px;
@@ -216,7 +209,6 @@ html[data-ol-main-content-covered]
   }
 }
 
-/* Density follows the measured unzoomed dashboard height, including host chrome. */
 @container overview (max-height: 599px) {
   .ol-overview-metric {
     padding: 8px 12px !important;
@@ -234,7 +226,7 @@ html[data-ol-main-content-covered]
   }
   .ol-overview-period {
     grid-column: span 7;
-    padding: 8px !important;
+    --ol-card-padding: 8px !important;
   }
   .ol-overview-recent-card {
     grid-column: span 5;
@@ -244,7 +236,7 @@ html[data-ol-main-content-covered]
     margin-bottom: 4px;
   }
   .ol-overview-period .ol-segmented-option {
-    padding: 2px 5px;
+    padding: 4px 8px;
     font-size: 11px;
   }
   .ol-overview-period-summary {
@@ -278,7 +270,6 @@ html[data-ol-main-content-covered]
   }
 }
 
-/* Wide enough short windows can keep both independent option groups in one row. */
 @container overview (min-width: 600px) and (max-height: 599px) {
   .ol-overview-period-controls,
   .ol-overview-period-controls > .ol-segmented {
@@ -289,7 +280,6 @@ html[data-ol-main-content-covered]
   }
 }
 
-/* Narrow desktop previews share the shell's growing mobile page and scroll owner. */
 .ol-overview-dashboard[data-mobile] {
   flex: 1 0 auto;
   height: auto;
@@ -332,22 +322,13 @@ html[data-ol-main-content-covered]
 }
 .ol-overview-service-icon {
   position: relative;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  cursor: pointer;
-  color: var(--ol-ok);
+  --ol-button-ink: var(--ol-ok);
 }
 .ol-overview-service[data-status='missing'] .ol-overview-service-icon {
-  color: var(--ol-warn);
+  --ol-button-ink: var(--ol-warn);
 }
 .ol-overview-service[data-status='failed'] .ol-overview-service-icon {
-  color: var(--ol-err);
-}
-.ol-overview-service-icon:disabled {
-  cursor: default;
-  opacity: 0.45;
+  --ol-button-ink: var(--ol-err);
 }
 .ol-overview-service-badge {
   position: absolute;

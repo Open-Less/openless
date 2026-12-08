@@ -14,7 +14,9 @@ use crate::cloud_sync_e2ee_protocol::{
 
 use super::export::export_snapshot;
 use super::types::*;
-use super::validate::{uuid_v4, validate_scope, validate_sync_documents};
+use super::validate::{
+    excluded_preference_document, uuid_v4, validate_scope, validate_sync_documents,
+};
 
 pub struct RestorePlan {
     desired: ValidatedSyncDocuments,
@@ -63,7 +65,6 @@ impl fmt::Debug for SealedJournal {
 
 pub trait JournalStore: Send + Sync {
     fn load(&self, scope: SyncScope) -> BoxFuture<'_, DocumentResult<Option<SealedJournal>>>;
-    /// Save atomically and durably before returning. Never accept a plaintext journal DTO here.
     fn save(&self, scope: SyncScope, journal: SealedJournal) -> BoxFuture<'_, DocumentResult<()>>;
     fn clear(&self, scope: SyncScope) -> BoxFuture<'_, DocumentResult<()>>;
 }
@@ -83,7 +84,6 @@ pub trait JournalProtector: Send + Sync {
     ) -> DocumentResult<Zeroizing<Vec<u8>>>;
 }
 
-/// The key is a separate OS-protected local key, not a password or ordinary file secret.
 pub struct CryptoJournalProtector {
     key: Arc<DerivedKey>,
 }
@@ -165,8 +165,6 @@ pub fn prepare_sync_restore(
     })
 }
 
-/// No caller cancellation branch is allowed after the durable journal exists.
-/// If the task/process nevertheless dies, recovery chooses the durable decision below.
 pub async fn apply_sync_restore(
     plan: RestorePlan,
     backend: &dyn RestoreBackend,
@@ -188,8 +186,6 @@ pub async fn apply_sync_restore(
         return Err(DocumentError::StalePreview);
     }
     let mut after = plan.desired.set.clone();
-    // Foreign device profiles are preserved, but importing them cannot erase the receiving
-    // device's own profile or make its paths/programs active.
     let local_profile = before.documents.set.documents.iter().find(|doc| {
         doc.kind == crate::cloud_sync_e2ee_protocol::types::DocumentKind::DeviceProfile
             && doc.id == plan.context.target_device.id
@@ -245,7 +241,6 @@ pub async fn apply_sync_restore(
         return Err(DocumentError::RestoreRolledBack);
     }
     journal.phase = Phase::Committed;
-    // A failed/unknown commit-decision write cannot safely be reinterpreted as rollback.
     save_journal(&journal, storage, protector)
         .await
         .map_err(|_| DocumentError::RecoveryRequired)?;
@@ -280,6 +275,7 @@ fn materialize_receiver_fields(
         if deleted {
             let native_required = old.kind == DocumentKind::Preferences
                 && super::registry::preference_field(&old.id).is_some()
+                && !super::is_optional_portable_preference(&old.id)
                 || old.kind == DocumentKind::UiPreferences
                     && matches!(old.id.as_str(), "locale" | "fontScale")
                 || old.kind == DocumentKind::VocabularyPresets
@@ -411,6 +407,20 @@ fn preserve_applicable_asr_selection(
     Ok(())
 }
 
+fn normalize_recovery_image(
+    lease: &dyn RestoreLease,
+    mut set: DocumentSet,
+    observed_revision: Revision,
+) -> DocumentResult<ValidatedSyncDocuments> {
+    // Older writers accepted these deletion markers. Ignore them only when reopening
+    // an authenticated local journal, before applying today's document validation.
+    set.tombstones
+        .retain(|mark| !excluded_preference_document(mark.kind, &mark.id));
+    validate_sync_documents(set, observed_revision)
+        .and_then(|documents| lease.normalize_recovery_documents(documents))
+        .map_err(|_| DocumentError::RecoveryRequired)
+}
+
 pub async fn recover_sync_restore(
     scope: SyncScope,
     backend: &dyn RestoreBackend,
@@ -439,12 +449,17 @@ pub async fn recover_sync_restore(
     {
         return Err(DocumentError::RecoveryRequired);
     }
-    let before = validate_sync_documents(journal.before.clone(), journal.observed_revision)
-        .map_err(|_| DocumentError::RecoveryRequired)?;
-    let after = validate_sync_documents(journal.after.clone(), journal.observed_revision)
-        .map_err(|_| DocumentError::RecoveryRequired)?;
+    let before = normalize_recovery_image(
+        lease.as_ref(),
+        journal.before.clone(),
+        journal.observed_revision,
+    )?;
+    let after = normalize_recovery_image(
+        lease.as_ref(),
+        journal.after.clone(),
+        journal.observed_revision,
+    )?;
     if let Some(mut receipt) = lease.completed_restore(&journal.operation_id)? {
-        // New user mutations may exist after this receipt. Never replay an obsolete image.
         lease.prepare_target(if receipt.committed { &after } else { &before }, None)?;
         lease.finish_local_state()?;
         receipt.journal_cleanup_pending = storage.clear(scope).await.is_err();
@@ -521,7 +536,6 @@ async fn replace_and_verify(
     lease.replace(expected.clone()).await?;
     lease.reload().await?;
     let actual = export_snapshot(lease.capture().await?)?.documents;
-    // Source metadata and capture time differ; logical records and deletions must not.
     if actual.set.documents != expected.set.documents
         || actual.set.tombstones != expected.set.tombstones
     {

@@ -10,7 +10,6 @@ interface ExpandingSearchProps {
   expandTo?: 'left' | 'right';
 }
 
-/** Keep the magnifier on the anchored side while the input grows. */
 export function ExpandingSearch({
   value,
   onChange,

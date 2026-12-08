@@ -40,12 +40,25 @@
   --ol-confirm-soft: var(--ol-warn-soft);
 }
 
+.ol-confirm-dialog-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  text-align: start;
+}
+
+.ol-confirm-dialog-title {
+  text-align: start;
+}
+
 .ol-confirm-dialog-icon {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--ol-radius);
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
   color: var(--ol-confirm-ink);
   background: var(--ol-confirm-soft);
 }
@@ -60,40 +73,18 @@
   align-items: center;
 }
 
-.ol-confirm-dialog-actions button {
-  max-width: 100%;
-  padding: 7px 14px;
-  min-height: 34px;
-  border-radius: var(--ol-button-radius);
-  --ol-corner-radius: var(--ol-button-radius);
-  font-size: 13.5px;
-  font-weight: var(--ol-font-weight-medium);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
-.ol-confirm-primary {
-  color: var(--ol-accent-solid-ink);
-  background: var(--ol-accent-solid-bg);
-}
-.ol-confirm-danger {
-  color: var(--ol-danger-solid-ink);
-  background: var(--ol-danger-solid-bg);
-}
-.ol-confirm-cancel {
-  color: var(--ol-ink-2);
-  background: var(--ol-control-solid);
-  border: 0.5px solid var(--ol-line-strong);
-}
-
 .ol-structured-dialog .ol-confirm-dialog {
   align-items: stretch;
   gap: 0;
 }
 .ol-structured-dialog .ol-confirm-dialog-icon {
-  margin-bottom: 12px;
+  margin-bottom: 0;
+}
+.ol-confirm-danger {
+  gap: 6px;
 }
 .ol-confirm-dialog-error {
   margin: 12px 0 0;
   color: var(--ol-err);
+  text-align: start;
 }

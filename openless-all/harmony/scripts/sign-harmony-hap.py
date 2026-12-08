@@ -33,7 +33,6 @@ while rest:
             sys.exit('--prefix needs a value')
         prefix_override = rest.pop(0)
     elif argument == '--skip-hap':
-        # The second pass only signs the App Pack in its own output directory.
         skip_hap = True
     elif argument.startswith('--'):
         continue
@@ -68,9 +67,6 @@ jar = toolchain / 'sdk/default/openharmony/toolchains/lib/hap-sign-tool.jar'
 if not jar.is_file():
     sys.exit(f'missing hap-sign-tool.jar under {toolchain}')
 
-# `hap-sign-tool sign-app` also signs an App Pack (`.app`), which is what
-# AppGallery accepts: a bare HAP is rejected with 204144641 "The suffix name of
-# the software package is incorrect". Both inputs are signed the same way.
 hap_candidates = [] if skip_hap else sorted(output.glob('*-unsigned.hap'))
 app_candidates = sorted(output.glob('*-unsigned.app'))
 if not skip_hap and len(hap_candidates) != 1:
@@ -92,15 +88,11 @@ def sign_package(source, target):
             '-outFile', str(target),
             '-compatibleVersion', '12', '-signCode', '1']
     result = subprocess.run(argv, capture_output=True, text=True)
-    # Never echo the passwords back, even on failure.
     print((result.stdout + result.stderr).replace(password, '[redacted]').replace(key_password, '[redacted]'))
     if result.returncode:
         sys.exit(result.returncode)
     print('Signed:', target)
 
-
-# Keep the name the build scripts already reference; `--release` only swaps the
-# signing material, not the artifact name.
 if hap_candidates:
     signed = output / 'entry-default-signed.hap'
     sign_package(hap_candidates[0], signed)

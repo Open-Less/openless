@@ -1,0 +1,8 @@
+package com.openless.app
+
+internal object ImeEditorFieldPolicy {
+    fun prefersNumeric(inputType: Int): Boolean = when (inputType and 0x0000000f) {
+        0x2, 0x3, 0x4 -> true // TYPE_CLASS_NUMBER / PHONE / DATETIME
+        else -> false
+    }
+}

@@ -2,6 +2,7 @@ import { Menu } from '@base-ui/react/menu';
 import { useEffect, useRef, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
+import { Button } from '../../ui/controls/Button';
 import { usePopupViewport } from '../../ui/layout/AppViewport';
 
 export function VocabularyWordMenu({
@@ -42,7 +43,6 @@ export function VocabularyWordMenu({
       onOpenChangeComplete={(isOpen) => {
         if (isOpen || !removalRequested.current) return;
         removalRequested.current = false;
-        // The confirmation restores focus to the card if the user cancels.
         focusTarget.current?.focus({ preventScroll: true });
         onRemove();
       }}
@@ -64,6 +64,8 @@ export function VocabularyWordMenu({
             finalFocus={focusTarget}
           >
             <Menu.Item
+              nativeButton
+              render={<Button variant="ghost" size="sm" tone="danger" />}
               className="ol-vocab-word-menu-delete"
               onClick={() => {
                 removalRequested.current = true;

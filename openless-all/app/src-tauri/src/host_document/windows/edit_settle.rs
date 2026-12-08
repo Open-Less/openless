@@ -1,7 +1,5 @@
 use std::time::{Duration, Instant};
 
-// UIA hosts without a TextEdit pattern only expose changes, not IME state.
-// Give users a longer pause to finish their edits in those hosts too.
 const QUIET_PERIOD: Duration = Duration::from_secs(2);
 
 pub(crate) struct EditSettle {
@@ -54,8 +52,6 @@ pub(crate) fn has_edit_events(text: bool, value: bool, composition_finalized: bo
     text || value || composition_finalized
 }
 
-/// Finish focus checks before sampling composition: reconversion can begin
-/// without changing the text. Sample local vetoes after both provider calls.
 pub(crate) fn can_publish(
     editor_is_current: impl FnOnce() -> bool,
     is_composing: impl FnOnce() -> bool,
@@ -101,7 +97,6 @@ mod tests {
         assert!(settle.should_probe());
         settle.observe_composition(true, at(8000));
         assert!(!settle.ready(at(8000)));
-        // The user confirms the candidate, but the editor sends no text event.
         settle.observe_composition(false, at(8100));
         assert!(!settle.ready(at(10099)));
         assert!(settle.ready(at(10100)));
@@ -126,8 +121,6 @@ mod tests {
         assert!(settle.ready(at(2000)));
 
         let snapshot = "我要bu'ji";
-        // The first read captured preedit text. The IME has since committed,
-        // but the watcher has received no finalization event.
         settle.observe_composition(false, at(2001));
         assert!(settle.ready(at(2001)));
         assert!(!settle.confirm_snapshot(snapshot, "我要补给", at(2002)));

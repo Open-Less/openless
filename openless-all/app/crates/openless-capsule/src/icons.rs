@@ -1,4 +1,3 @@
-//! Lucide outlines (`Icon.tsx`), rasterized at the device size and tinted.
 use resvg::{tiny_skia, usvg};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -9,15 +8,12 @@ pub enum IconName {
 
 fn paths(icon: IconName) -> &'static str {
     match icon {
-        // lucide `x`
         IconName::Close => r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#,
-        // lucide `check`
         IconName::Check => r#"<path d="M20 6 9 17l-5-5"/>"#,
     }
 }
 
-/// White coverage mask for `size` points. As in lucide-react, `stroke_width`
-/// is in the icon's 24-unit space and scales with `size`.
+/// Rasterizes a white coverage mask for `size` points (24-unit stroke space).
 pub fn texture(
     ctx: &egui::Context,
     icon: IconName,

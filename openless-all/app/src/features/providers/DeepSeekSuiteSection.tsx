@@ -1,5 +1,6 @@
 import { TextField } from '../../ui/controls/TextField';
-import { useEffect, useRef, useState } from 'react';
+import { HeadingText } from '../../ui/layout/HeadingText';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ensureDeepSeekSuiteConfig,
@@ -8,6 +9,8 @@ import {
 } from './deepseekSuite';
 import { useInteraction } from '../../ui/overlays/InteractionProvider';
 import { Button as Btn } from '../../ui/controls/Button';
+import { EmptyState } from '../../ui/feedback/EmptyState';
+import { toUserFacingError } from '../../lib/userFacingError';
 import { Card } from '../../ui/layout/Card';
 import { SelectLite } from '../../ui/controls/SelectLite';
 import { SettingRow } from '../../ui/controls/SettingRow';
@@ -16,38 +19,73 @@ export function DeepSeekSuiteSection() {
   const { t, i18n } = useTranslation();
   const text = (zh: string, en: string) => (i18n.language.startsWith('zh') ? zh : en);
   const [config, setConfig] = useState<DeepSeekSuiteConfig | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
   const alive = useRef(false);
   const { notify } = useInteraction('deepseek-suite');
+
+  const loadConfig = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const value = await ensureDeepSeekSuiteConfig();
+      if (alive.current) setConfig(value);
+    } catch (err) {
+      if (alive.current) {
+        setLoadError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (alive.current) setLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
-    let active = true;
     alive.current = true;
-    void ensureDeepSeekSuiteConfig()
-      .then((value) => {
-        if (active) setConfig(value);
-      })
-      .catch(() => {
-        if (active)
-          notify({
-            state: 'failed',
-            message: text('读取配置失败，请重试。', 'Could not load configuration.'),
-          });
-      });
+    void loadConfig();
     return () => {
-      active = false;
       alive.current = false;
     };
-  }, []);
+  }, [loadConfig]);
   return (
     <Card>
-      <h3>{text('DeepSeek 大统一', 'DeepSeek suite')}</h3>
+      <h3><HeadingText>{text('DeepSeek 大统一', 'DeepSeek suite')}</HeadingText></h3>
       <p>
         {text(
           '使用 DeepSeek 进行语音识别、对话、联网搜索和朗读。录音会发送至 DeepSeek，联网与语音按官方标准计费。',
           'Use DeepSeek for speech recognition, conversation, web search and read aloud. Recordings are sent to DeepSeek; search and speech are billed by DeepSeek.',
         )}
       </p>
+      {!config && loading && (
+        <div
+          role="status"
+          aria-busy="true"
+          aria-label={t('common.loading')}
+          style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 10 }}
+        >
+          <div className="ol-skeleton" aria-hidden="true" style={{ height: 42, borderRadius: 'var(--ol-control-radius)' }} />
+          <div className="ol-skeleton" aria-hidden="true" style={{ height: 42, borderRadius: 'var(--ol-control-radius)' }} />
+        </div>
+      )}
+      {!config && !loading && loadError && (() => {
+        const friendly = toUserFacingError(loadError, 'settings');
+        return (
+          <EmptyState
+            size="card"
+            kind="failed"
+            icon="circle-alert"
+            title={friendly.title}
+            details={friendly.details}
+            primaryAction={{
+              label: t('emptyStates.tryAgain'),
+              onClick: () => void loadConfig(),
+              retry: true,
+              loading,
+            }}
+          />
+        );
+      })()}
       {config && (
         <>
           <SettingRow label="DeepSeek API Key">

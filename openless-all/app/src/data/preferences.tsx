@@ -58,7 +58,6 @@ export function HotkeySettingsProvider({ children }: { children: ReactNode }) {
     applyConservativeLayout(value.conservativeLayout === true);
   }, []);
 
-  // Events invalidate the snapshot; values alone cannot identify who wrote them.
   const reloadPreferences = useCallback((): Promise<void> => {
     readAgain.current = true;
     if (readRequest.current) return readRequest.current;
