@@ -758,6 +758,7 @@ export struct SettingsPage {
     this.sheetError = '';
     this.clearSyncSecrets();
     this.passwordStep = 'create';
+    this.conflictSide = 0;
     this.passwordOpen = true;
     try {
       this.encrypted = await EncryptedSync.status();
@@ -773,6 +774,7 @@ export struct SettingsPage {
 
   private async saveSyncPassword(): Promise<void> {
     if (this.syncing || this.encrypted === null) return;
+    const restoring: boolean = this.passwordStep === 'review';
     this.syncing = true;
     this.sheetError = '';
     try {
@@ -781,11 +783,16 @@ export struct SettingsPage {
         this.encrypted = preparation.status;
         this.passwordStep = preparation.nextStep === 'create' ? 'create' : 'unlock';
       }
-      if (this.passwordStep === 'review' && this.syncPreview !== null) {
-        this.encrypted = await EncryptedSync.status('cloud_sync_e2ee_apply_restore', JSON.stringify({
-          previewId: this.syncPreview.previewId, mode: 'merge',
-          conflictChoices: this.syncPreview.conflicts.map((item: SyncConflict): SyncChoice => ({ id: item.id, side: this.conflictSide === 0 ? 'local' : 'cloud' }))
-        }));
+      if (this.passwordStep === 'review') {
+        if (this.syncPreview !== null) {
+          this.encrypted = await EncryptedSync.status('cloud_sync_e2ee_apply_restore', JSON.stringify({
+            previewId: this.syncPreview.previewId, mode: 'merge',
+            conflictChoices: this.syncPreview.conflicts.map((item: SyncConflict): SyncChoice => ({ id: item.id, side: this.conflictSide === 0 ? 'local' : 'cloud' }))
+          }));
+          // The preview is single-use. If enabling fails, retry only enable,
+          // never apply the already committed restore or unlock with an empty password.
+          this.syncPreview = null;
+        }
       } else if (this.passwordStep === 'create') {
         this.encrypted = await EncryptedSync.status('cloud_sync_e2ee_create', JSON.stringify({
           password: this.syncPassword, passwordConfirmation: this.syncConfirmation, rememberKey: true,
@@ -813,6 +820,9 @@ export struct SettingsPage {
       this.passwordOpen = false;
       this.clearSyncSecrets();
       notify('已开启端到端加密云同步');
+      // A backend revision notification alone does not reload this page's
+      // settings snapshot. Do not leave stale preferences/CAS revision visible.
+      if (restoring) await this.reload();
     } catch (error) { this.sheetError = (error as Error).message; }
     finally { this.syncing = false; }
   }

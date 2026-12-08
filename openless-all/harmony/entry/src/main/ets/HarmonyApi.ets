@@ -124,6 +124,10 @@ export class HarmonyApi {
 
   private revisions?: Revisions;
   private nativeQueue: Promise<void> = Promise.resolve();
+  // Keep only the value-free restore request/status receipt while Asset is
+  // unavailable. Core preview tokens are single-use after a committed restore.
+  private pendingRestoreArgs: string = '';
+  private pendingRestoreReply: string = '';
 
   private async notifyBackendChange(): Promise<void> {
     const snapshot: RevisionReply = JSON.parse(await nativeHost.invokeAsync('__revision_snapshot', '{}'));
@@ -170,12 +174,46 @@ export class HarmonyApi {
       // Retry pending durable key writes BEFORE repeating a remote mutation.
       // A failed Asset write must not make a successful create execute twice.
       await this.flushCredentialWrites();
-      const wire = await nativeHost.invokeAsync(command, args);
+      // A fresh review or account/key transition supersedes any old receipt.
+      if (command === 'cloud_sync_e2ee_preview_restore' || command === 'cloud_sync_e2ee_lock' ||
+        command === 'cloud_sync_e2ee_configure_server' || command === 'cloud_sync_e2ee_sign_out' ||
+        command === 'marketplace_logout') {
+        this.pendingRestoreArgs = '';
+        this.pendingRestoreReply = '';
+      }
+      let wire: string;
+      if (command === 'cloud_sync_e2ee_apply_restore' && this.pendingRestoreReply.length > 0) {
+        if (args !== this.pendingRestoreArgs) return '{"ok":false,"error":"e2ee:stale_preview"}';
+        wire = this.pendingRestoreReply;
+      } else {
+        wire = await nativeHost.invokeAsync(command, args);
+        if (command === 'cloud_sync_e2ee_apply_restore') {
+          const restored: Reply = JSON.parse(wire);
+          if (restored.ok) {
+            this.pendingRestoreArgs = args;
+            this.pendingRestoreReply = wire;
+          }
+        }
+      }
       await this.flushCredentialWrites();
       await this.notifyBackendChange();
+      if (command === 'cloud_sync_e2ee_apply_restore') {
+        this.pendingRestoreArgs = '';
+        this.pendingRestoreReply = '';
+      }
       // Login has no voice configuration mutation. An unrelated voice snapshot
       // must not turn an already-durable authorization into a reported failure.
       if (!command.startsWith('github_device_flow_') && !command.startsWith('cloud_sync_e2ee_')) await publishVoiceConfiguration();
+      // A cloud restore changes provider settings too. Refresh the IME mirror
+      // after credentials are durable; mirror failure must not misreport an
+      // already committed restore as failed (its preview is now consumed).
+      if (command === 'cloud_sync_e2ee_apply_restore' || command === 'cloud_sync_e2ee_set_enabled') {
+        const reply: Reply = JSON.parse(wire);
+        if (reply.ok) {
+          try { await publishVoiceConfiguration(); }
+          catch (_) { console.warn('[OpenLess Voice Config] restored snapshot publication deferred'); }
+        }
+      }
       return wire;
     });
     this.nativeQueue = task.then(() => {}, () => {});

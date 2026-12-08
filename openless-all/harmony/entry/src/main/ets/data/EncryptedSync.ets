@@ -42,6 +42,7 @@ export class EncryptedSync {
       case 'invalid_response': message = '同步服务器协议或 GitHub OAuth 应用配置不匹配'; break;
       case 'service_unavailable': message = '此服务器未开放加密同步服务，请检查服务器地址'; break;
       case 'revision_conflict': message = '云端版本已变化，请刷新后重新审阅'; break;
+      case 'stale_preview': message = '恢复预览已过期，请关闭弹窗后重新开启同步并审阅'; break;
       case 'secure_storage_denied': message = '无法访问系统密钥库，请解锁设备后重试'; break;
       case 'recovery_required': message = '本机加密存储需要恢复，请勿清除应用数据'; break;
       case 'restore_review_required': message = '请先审阅并确认云端恢复'; break;

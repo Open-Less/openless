@@ -199,6 +199,13 @@ fn build_unstarted_host(
         )
         .map_err(|e| e.to_string())?,
     );
+    // Bind before __credentials_ready starts journal recovery. A restore is
+    // deliberately rejected by Core when a host has no convergence hook.
+    backend
+        .bind_restore_runtime_effects(Arc::new(encrypted_sync::HarmonyRestoreEffects {
+            backend: Arc::downgrade(&backend),
+        }))
+        .map_err(|e| e.to_string())?;
     Ok(Host {
         runtime,
         backend,

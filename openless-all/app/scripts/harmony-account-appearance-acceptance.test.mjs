@@ -34,6 +34,7 @@ function pageHarness() {
     });
   const page = new exports.SettingsPage();
   page.encrypted = status;
+  page.reload = async () => { calls.push(['reload']); };
   return { page, calls, service, setStatus: next => { status = next; page.encrypted = next; } };
 }
 

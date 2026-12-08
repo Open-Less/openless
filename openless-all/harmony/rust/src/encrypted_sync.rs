@@ -1,6 +1,33 @@
 use super::{required, Host};
 use serde_json::{json, Value};
 
+pub(super) struct HarmonyRestoreEffects {
+    pub backend: std::sync::Weak<openless_core::OpenLessBackend>,
+}
+
+impl openless_core::config::RestoreRuntimeEffects for HarmonyRestoreEffects {
+    fn apply_target(
+        &self,
+        target: openless_core::UserPreferences,
+    ) -> futures_util::future::BoxFuture<'static, Result<(), openless_core::BackendError>> {
+        let backend = self.backend.clone();
+        Box::pin(async move {
+            let backend = backend.upgrade().ok_or_else(|| {
+                openless_core::BackendError::new(
+                    openless_core::BackendErrorCode::InvalidState,
+                    "restore backend is unavailable",
+                )
+            })?;
+            // Harmony has no desktop hotkey registration. Core has already
+            // installed the target repositories under the exclusive lease;
+            // converge ephemeral state without re-entering a settings write.
+            openless_core::net::set_use_system_proxy(target.use_system_proxy);
+            backend.reset_restored_runtime_preferences();
+            Ok(())
+        })
+    }
+}
+
 /// Runs on the N-API async worker, never the ArkUI thread. Core owns consent,
 /// password validation, authenticated encryption, durable keys and server scope.
 pub(super) fn dispatch(host: &Host, command: &str, args: &Value) -> Result<Value, String> {
@@ -100,6 +127,10 @@ fn sync_error(error: openless_core::BackendError) -> String {
         "e2ee:sync_failed".into()
     }
 }
+
+#[cfg(test)]
+#[path = "encrypted_sync_tests.rs"]
+mod restore_tests;
 
 #[cfg(test)]
 mod tests {
