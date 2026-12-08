@@ -1,3 +1,4 @@
+import { Nav } from '../components/Nav';
 import { LengthMetrics } from '@kit.ArkUI';
 import { MarketSearchBar } from '../components/library/MarketSearchBar';
 import { HistoryDateFilter } from '../components/history/HistoryDateFilter';
@@ -80,6 +81,7 @@ export struct HistoryPage {
   @StorageLink('dictPhase') phase: string = 'idle';
   @StorageLink('dictError') dictError: string = '';
 
+  @State private presentedDetailId: string = '';
   @State private tab: number = 0;
   @State private entries: HistoryEntry[] = [];
   @State private styles: StylePack[] = [];
@@ -109,7 +111,8 @@ export struct HistoryPage {
   private readGeneration: number = 0;
   private confirmController: CustomDialogController = new CustomDialogController({
     builder: ConfirmDialog({ title: this.confirmTitle, message: this.confirmMessage,
-      onCancel: () => this.dismissConfirm(), onConfirm: () => this.confirmDelete() }),
+      onCancel: () => this.dismissConfirm(), onConfirm: () => this.confirmDelete(),
+      onGone: () => Nav.releaseOverlay('history-confirm') }),
     customStyle: true, alignment: DialogAlignment.Center, autoCancel: true,
     openAnimation: { duration: AppStorage.get<boolean>('reduceMotion') === true ? 0 : Motion.base, curve: Curve.Friction },
     closeAnimation: { duration: AppStorage.get<boolean>('reduceMotion') === true ? 0 : Motion.quick, curve: Curve.EaseIn },
@@ -136,6 +139,7 @@ export struct HistoryPage {
 
   aboutToAppear(): void {
     this.pageActive = true;
+    this.presentedDetailId = this.detailId;
     const now: Date = new Date();
     this.endDate = now;
     this.startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -159,6 +163,11 @@ export struct HistoryPage {
 
   /** A different record was opened: stale polish output must not follow it. */
   private onDetailChange(): void {
+    if (this.presentedDetailId !== this.detailId) {
+      this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : Motion.base, curve: Curve.Friction }, () => {
+        this.presentedDetailId = this.detailId;
+      });
+    }
     this.invalidateDetailActions();
     this.styleOpen = false;
     this.dismissConfirm();
@@ -352,9 +361,9 @@ export struct HistoryPage {
   }
 
   private activeEntry(): HistoryEntry | undefined {
-    if (this.detailId.length === 0) return undefined;
+    if (this.presentedDetailId.length === 0) return undefined;
     for (let index = 0; index < this.entries.length; index++) {
-      if (this.entries[index].id === this.detailId) return this.entries[index];
+      if (this.entries[index].id === this.presentedDetailId) return this.entries[index];
     }
     return undefined;
   }
@@ -483,11 +492,10 @@ export struct HistoryPage {
     this.deleteId = '';
     this.clearTarget = false;
     this.deleteIds = [];
-    Store.put<boolean>('overlayOpen', false);
   }
 
   private requestDelete(id: string, clear: boolean = false): void {
-    if (this.busy || this.mutationBusy || !this.pageActive) return;
+    if (this.busy || this.mutationBusy || !this.pageActive || Nav.ownsOverlay('history-confirm')) return;
     if (!clear && !this.entries.some((entry: HistoryEntry) => entry.id === id)) return;
     if (clear && this.entries.length === 0) return;
     this.deleteId = id;
@@ -496,7 +504,7 @@ export struct HistoryPage {
     this.confirmMessage = clear ? '本机所有识别记录及其录音将被删除，词典和活动统计不受影响。此操作不可撤销。' :
       '这条记录及其录音将从本机删除。此操作不可撤销。';
     this.deleteOpen = true;
-    Store.put<boolean>('overlayOpen', true);
+    Nav.acquireOverlay('history-confirm');
     this.confirmController.open();
   }
 
@@ -520,20 +528,20 @@ export struct HistoryPage {
     this.readGeneration++;
     this.loading = false;
     this.dismissConfirm();
+    const confirmedIds: string[] = [];
     try {
       await this.audio.stop();
       this.playing = false;
-      if (clear) await Api.clearHistory();
-      else if (ids.length === 1) await Api.deleteHistoryEntry(id);
-      else {
+      if (clear) {
+        await Api.clearHistory();
+        confirmedIds.push(...ids);
+      } else {
         for (const target of ids) {
           await Api.deleteHistoryEntry(target);
-          if (this.pageActive) await this.applyConfirmedRemoval([target]);
+          confirmedIds.push(target);
         }
       }
       if (!this.pageActive) return;
-      if (clear || ids.indexOf(this.detailId) >= 0) Store.put<string>('detailId', '');
-      await this.applyConfirmedRemoval(ids);
       this.selectedIds = [];
       this.selecting = false;
       notify(clear ? '已清空历史' : '已删除');
@@ -543,6 +551,12 @@ export struct HistoryPage {
         this.detailError = this.error;
       }
     } finally {
+      // Even a partially failed batch removes only Core-confirmed IDs, in one exit.
+      if (this.pageActive && confirmedIds.length > 0) {
+        if (confirmedIds.indexOf(this.detailId) >= 0) Store.put<string>('detailId', '');
+        await this.applyConfirmedRemoval(confirmedIds);
+        this.selectedIds = this.selectedIds.filter((target: string) => confirmedIds.indexOf(target) < 0);
+      }
       this.mutationBusy = false;
       if (this.pageActive) this.busy = false;
     }
@@ -988,7 +1002,7 @@ export struct HistoryPage {
               failed: this.hasError(entry),
               selected: this.selecting ? this.selectedIds.indexOf(entry.id) >= 0 : this.detailId === entry.id,
               onSelect: () => this.selectEntry(entry)
-            })
+            }).geometryTransition(this.isWide() || this.reduceMotion ? '' : 'history-record-' + entry.id)
             }.width('100%')
           }
           .opacity(this.fadingIds.indexOf(entry.id) >= 0 ? 0 : 1)
@@ -1028,7 +1042,7 @@ export struct HistoryPage {
   @Builder
   detailComponent() {
     HistoryDetail({
-      recordId: this.detailId,
+      recordId: this.presentedDetailId,
       appName: this.activeEntry()?.appName ?? '',
       failed: this.activeEntry() !== undefined && this.hasError(this.activeEntry()!),
       correctedText: this.activeEntry()?.rawTranscript ?? '',
@@ -1066,7 +1080,7 @@ export struct HistoryPage {
       onPickStyle: () => {
         this.openStyleMenu();
       }
-    })
+    }).geometryTransition(this.isWide() || this.reduceMotion ? '' : 'history-record-' + this.presentedDetailId)
   }
 
   @Builder

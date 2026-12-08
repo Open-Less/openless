@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { navigationGlobals, uiTestGlobals } from './harmony-ui-test-globals.mjs';
 const ets = (name) =>
   readFileSync(new URL('../../harmony/entry/src/main/ets/' + name, import.meta.url), 'utf8');
 function load(source, globals) {
@@ -17,7 +18,7 @@ function load(source, globals) {
   const result = ts.transpileModule(clean, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   });
-  vm.runInNewContext(result.outputText, { exports, console, ...globals });
+  vm.runInNewContext(result.outputText, { exports, console, ...uiTestGlobals, ...globals });
   return exports;
 }
 const deferred = () => {
@@ -70,7 +71,9 @@ function history() {
       return d.promise;
     },
   };
+  const Store = { put: (key, value) => stored.set(key, value) };
   const { HistoryPage } = load(methods, {
+    ...navigationGlobals(Store),
     AudioPlayback: class {
       constructor() {
         return audio;
@@ -79,12 +82,13 @@ function history() {
     Api,
     ConfirmDialog: (props) => props,
     CustomDialogController: class {
+      constructor(options) { this.props = options.builder; }
       open() { this.opened = true; }
-      close() { this.opened = false; }
+      close() { this.opened = false; this.props.onGone(); }
     },
     DialogAlignment: { Center: 0 },
     AppStorage: { get: () => false },
-    Store: { put: (key, value) => stored.set(key, value) },
+    Store,
     Motion: { base: 340, quick: 160 },
     Curve: { Friction: 0, EaseIn: 0, EaseOut: 0, EaseInOut: 0 },
     notify: (text) => notices.push(text),
@@ -94,6 +98,10 @@ function history() {
   const page = new HistoryPage();
   page.pageActive = true;
   page.entries = [A, B];
+  Object.defineProperty(page, 'detailId', {
+    get() { return this.presentedDetailId; },
+    set(value) { this.presentedDetailId = value; },
+  });
   page.detailId = 'A';
   const animations = [];
   page.getUIContext = () => ({

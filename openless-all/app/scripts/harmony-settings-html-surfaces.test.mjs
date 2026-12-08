@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { navigationGlobals } from './harmony-ui-test-globals.mjs';
 
 const read = (file) => readFileSync(new URL(`../../harmony/entry/src/main/ets/${file}`, import.meta.url), 'utf8');
 const html = readFileSync(new URL('../../../docs/design/mobile-ui-wireframe.html', import.meta.url), 'utf8');
@@ -17,7 +18,7 @@ function choices() {
   }, reportDiagnostics: true });
   assert.deepEqual(result.diagnostics, []);
   const exports = {};
-  vm.runInNewContext(result.outputText, { exports });
+  vm.runInNewContext(result.outputText, { exports, ...navigationGlobals() });
   return new exports.SettingsChoiceRow();
 }
 

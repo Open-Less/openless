@@ -156,6 +156,28 @@ export class Nav {
       (id === AppStorage.get<string>('route') && Nav.settingsTrail.length > 0);
   }
 
+  private static overlayOwners: string[] = [];
+  private static overlaySerial: number = 0;
+
+  static newOverlayOwner(prefix: string): string {
+    return prefix + '-' + (++Nav.overlaySerial).toString();
+  }
+
+  /** Each native surface retains its lease until its actual disappearance. */
+  static ownsOverlay(owner: string): boolean {
+    return Nav.overlayOwners.indexOf(owner) >= 0;
+  }
+
+  static acquireOverlay(owner: string): void {
+    if (Nav.overlayOwners.indexOf(owner) < 0) Nav.overlayOwners.push(owner);
+    Store.put<boolean>('overlayOpen', Nav.overlayOwners.length > 0);
+  }
+
+  static releaseOverlay(owner: string): void {
+    Nav.overlayOwners = Nav.overlayOwners.filter((value: string) => value !== owner);
+    Store.put<boolean>('overlayOpen', Nav.overlayOwners.length > 0);
+  }
+
   /** A custom modal blocks every navigation entry, including deep links. */
   static blocked(): boolean {
     return AppStorage.get<boolean>('overlayOpen') === true || AppStorage.get<boolean>('vocabBatchBusy') === true;

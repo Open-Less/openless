@@ -37,6 +37,7 @@ function harness(Api = {}) {
   }
   const { SettingsPage } = compile(controller, {
     Nav, Layout, Scroller, Api,
+    AppStorage: { get: key => state.get(key), setOrCreate: (key, value) => state.set(key, value) },
     PcShortcuts: { defaults: () => ({ dictation: 0, tabs: 0 }) },
     notify() {},
   });

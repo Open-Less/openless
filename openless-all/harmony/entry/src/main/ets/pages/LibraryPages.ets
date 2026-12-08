@@ -110,7 +110,10 @@ export struct VocabPage {
   @State private loading: boolean = false;
   @State private busy: boolean = false;
   @State private selectedId: string = '';
-  @State private sheetOpen: boolean = false;
+  @State @Watch('onSheetOwnership') private sheetOpen: boolean = false;
+  private onSheetOwnership(): void {
+    if (this.sheetOpen) Nav.acquireOverlay('library-sheet');
+  }
   @State private sheetMode: string = SHEET_ADD;
   @State private draft: string = '';
   @State private editDraft: string = '';
@@ -123,7 +126,8 @@ export struct VocabPage {
   private confirmKind: string = '';
   private confirmController: CustomDialogController = new CustomDialogController({
     builder: ConfirmDialog({ title: this.confirmTitle, message: this.confirmMessage, confirmLabel: this.confirmLabel,
-      onCancel: () => this.dismissConfirm(), onConfirm: () => this.acceptConfirm() }),
+      onCancel: () => this.dismissConfirm(), onConfirm: () => this.acceptConfirm(),
+      onGone: () => Nav.releaseOverlay('vocab-confirm') }),
     customStyle: true,
     alignment: DialogAlignment.Center,
     autoCancel: true,
@@ -148,12 +152,12 @@ export struct VocabPage {
     this.viewActive = false;
     this.readGeneration++;
     this.confirmController.close();
-    Store.put<boolean>('overlayOpen', false);
     Store.put<boolean>('vocabSelecting', false);
   }
 
   private onOverlayBack(): void {
     if (this.deleteConfirmOpen) this.dismissConfirm();
+    else if (!this.busy) this.closeSheet();
   }
 
   private isWide(): boolean {
@@ -244,6 +248,7 @@ export struct VocabPage {
   }
 
   private openSheet(mode: string): void {
+    if (!this.sheetOpen && Nav.ownsOverlay('library-sheet')) return;
     this.sheetMode = mode;
     this.sheetOpen = true;
   }
@@ -344,14 +349,14 @@ export struct VocabPage {
   private deleteConfirmOpen: boolean = false;
 
   private openConfirmation(kind: string, ids: string[], title: string, message: string): void {
-    if (this.busy || this.deleteConfirmOpen || ids.length === 0) return;
+    if (this.busy || this.deleteConfirmOpen || Nav.ownsOverlay('vocab-confirm') || ids.length === 0) return;
     this.confirmKind = kind;
     this.confirmIds = ids.slice();
     this.confirmTitle = title;
     this.confirmMessage = message;
     this.confirmLabel = kind === 'all' ? '清空词典' : '删除';
     this.deleteConfirmOpen = true;
-    Store.put<boolean>('overlayOpen', true);
+    Nav.acquireOverlay('vocab-confirm');
     this.confirmController.open();
   }
 
@@ -360,7 +365,7 @@ export struct VocabPage {
     this.confirmIds = [];
     this.confirmKind = '';
     this.confirmController.close();
-    Store.put<boolean>('overlayOpen', false);
+    // Release only from ConfirmDialog's disappearance callback.
   }
 
   private acceptConfirm(): void {
@@ -870,6 +875,7 @@ export struct VocabPage {
         radius: LengthMetrics.vp(Radius.sheet),
         onDisappear: () => {
           this.sheetOpen = false;
+          Nav.releaseOverlay('library-sheet');
         }
       })
   }
@@ -942,7 +948,12 @@ export struct CorrectionsPage {
   @State private loading: boolean = false;
   @State private busy: boolean = false;
   @State private selectedId: string = '';
-  @State private sheetOpen: boolean = false;
+  @State @Watch('onSheetOwnership') private sheetOpen: boolean = false;
+  private onSheetOwnership(): void {
+    if (this.sheetOpen) Nav.acquireOverlay('library-sheet');
+  }
+  @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
+  private onOverlayBack(): void { if (!this.busy) this.closeSheet(); }
   @State private sheetMode: string = SHEET_ADD;
 
   aboutToAppear(): void {
@@ -1015,6 +1026,7 @@ export struct CorrectionsPage {
   }
 
   private openSheet(mode: string): void {
+    if (!this.sheetOpen && Nav.ownsOverlay('library-sheet')) return;
     this.sheetMode = mode;
     this.sheetOpen = true;
   }
@@ -1513,6 +1525,7 @@ export struct CorrectionsPage {
         radius: LengthMetrics.vp(Radius.sheet),
         onDisappear: () => {
           this.sheetOpen = false;
+          Nav.releaseOverlay('library-sheet');
         }
       })
   }
@@ -1595,7 +1608,12 @@ export struct StylePage {
   @State private likedIds: string[] = [];
 
   // ── 两段共用的半模态：一个锚点 + sheetMode 决定内容 ───────────────────────
-  @State private sheetOpen: boolean = false;
+  @State @Watch('onSheetOwnership') private sheetOpen: boolean = false;
+  private onSheetOwnership(): void {
+    if (this.sheetOpen) Nav.acquireOverlay('library-sheet');
+  }
+  @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
+  private onOverlayBack(): void { if (!this.busy) this.closeSheet(); }
   @State private sheetMode: string = SHEET_CREATE;
 
   aboutToAppear(): void {
@@ -1747,7 +1765,7 @@ export struct StylePage {
   }
 
   private openSheet(mode: string): void {
-    if (this.busy) return;
+    if (this.busy || (!this.sheetOpen && Nav.ownsOverlay('library-sheet'))) return;
     this.sheetMode = mode;
     this.sheetOpen = true;
   }
@@ -2906,6 +2924,7 @@ export struct StylePage {
         radius: LengthMetrics.vp(Radius.sheet),
         onDisappear: () => {
           this.sheetOpen = false;
+          Nav.releaseOverlay('library-sheet');
         }
       })
   }

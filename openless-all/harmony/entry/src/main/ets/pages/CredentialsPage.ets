@@ -2,6 +2,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { I18n } from '../common/I18n';
 import { usesSystemDictation } from '../common/DictationRoute';
 import { ModelConfiguration } from '../data/ModelConfiguration';
+import { Nav } from '../components/Nav';
 import { ModelFormField } from '../components/models/ModelFormField';
 import { AppearanceSegment } from '../components/settings/AppearanceSegment';
 import { SettingsActionSheet, SettingsSheetHeader } from '../components/settings/SettingsOverlays';
@@ -365,12 +366,12 @@ export struct CredentialsPage {
   }
 
   private beginEditor(kind: string): boolean {
-    if (this.editorOpen || this.pageBusy || this.loading) return false;
+    if (this.editorOpen || Nav.blocked() || this.pageBusy || this.loading) return false;
     this.editorGeneration++;
     this.resetEditor();
     this.editorKind = kind;
     this.editorOpen = true;
-    Store.put<boolean>('overlayOpen', true);
+    Nav.acquireOverlay('credentials-editor');
     return true;
   }
 
@@ -443,8 +444,13 @@ export struct CredentialsPage {
   private finishClose(): void {
     this.editorGeneration++;
     this.editorOpen = false;
-    Store.put<boolean>('overlayOpen', false);
+    // Invalidate requests now; keep the visible snapshot throughout native exit.
+  }
+
+  private editorDisappeared(): void {
+    if (this.editorOpen) return;
     this.resetEditor();
+    Nav.releaseOverlay('credentials-editor');
   }
 
   // Picking only updates the local form. A new channel has no ID until Save.
@@ -892,7 +898,8 @@ export struct CredentialsPage {
       maskColor: Palette.scrim(),
       radius: LengthMetrics.vp(this.editorStep === 'delete' ? 0 : Radius.settingsSheet), dragBar: false, showClose: false,
       enableOutsideInteractive: false,
-      onWillDismiss: () => this.closeEditor()
+      onWillDismiss: () => this.closeEditor(),
+      onDisappear: () => this.editorDisappeared()
     })
 
   }

@@ -1,10 +1,11 @@
 import { cardShadow, Palette } from '../../common/Theme';
-import { activateOnKey, CardPressModifier, stopButtonKeyBubbling } from '../Kit';
+import { activateOnKey, PressFeedback, stopButtonKeyBubbling } from '../Kit';
 
 /** mobile-ui-wireframe renderNav2HistoryCardHTML: metadata and right-aligned
  * copy/delete ABOVE the transcript, with no navigation chevron or audio footer. */
 @Component
 export struct HistoryPreviewCard {
+  @State private press: PressFeedback = new PressFeedback();
   @Prop timestamp: string = '';
   @Prop duration: string = '';
   @Prop text: string = '';
@@ -52,13 +53,15 @@ export struct HistoryPreviewCard {
           Button({ type: ButtonType.Circle }) {
             Image($r('app.media.history_copy')).width(14).height(14).fillColor(Palette.text2())
           }.width(30).height(30).backgroundColor(Palette.cardAlt()).stateEffect(false)
-            .attributeModifier(new CardPressModifier(1, false, 0.88, 0.88))
+            .scale({ x: this.press.value('copy'), y: this.press.value('copy') })
+            .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, 'copy', 0.88))
             .enabled(this.usable).accessibilityText('复制记录').onKeyEvent(stopButtonKeyBubbling)
             .onClick(() => this.onCopy())
           Button({ type: ButtonType.Circle }) {
             Image($r('app.media.history_delete')).width(14).height(14).fillColor(Palette.danger())
           }.width(30).height(30).backgroundColor(Palette.cardAlt()).stateEffect(false)
-            .attributeModifier(new CardPressModifier(1, false, 0.88, 0.88))
+            .scale({ x: this.press.value('delete'), y: this.press.value('delete') })
+            .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, 'delete', 0.88))
             .enabled(this.usable).accessibilityText('删除记录').onKeyEvent(stopButtonKeyBubbling)
             .onClick(() => this.onDelete())
         }
@@ -72,7 +75,8 @@ export struct HistoryPreviewCard {
     }.width('100%').padding({ left: 16, right: 16, top: 14, bottom: 14 }).alignItems(HorizontalAlign.Start)
       .backgroundColor(this.selected ? Palette.accentSoft() : Palette.card()).borderRadius(22)
       .shadow(cardShadow()).border({ width: 0.5, color: this.selected ? Palette.accent() : Palette.line() })
-      .attributeModifier(new CardPressModifier(1, false, 0.98, 0.98)).focusable(true)
+      .scale({ x: this.press.value('card'), y: this.press.value('card') })
+      .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event, 'card', 0.98)).focusable(true)
       .onKeyEvent((event: KeyEvent) => activateOnKey(event, () => this.onSelect()))
       .onClick(() => this.onSelect())
       .bindContextMenu(this.contextMenu, ResponseType.LongPress)

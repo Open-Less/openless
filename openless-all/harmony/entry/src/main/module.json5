@@ -65,6 +65,7 @@
         "name": "OpenLessInputMethod",
         "srcEntry": "./ets/inputmethod/OpenLessInputMethod.ets",
         "type": "inputMethod",
+        "dataGroupIds": ["group.1516753898738609157"],
         "label": "$string:ime_name",
         "description": "$string:ime_description",
         "icon": "$media:openless_layered_icon",
@@ -72,6 +73,14 @@
       }
     ],
     "requestPermissions": [
+      {
+        "name": "ohos.permission.READ_PASTEBOARD",
+        "reason": "$string:clipboard_reason",
+        "usedScene": {
+          "abilities": ["EntryAbility", "OpenLessInputMethod"],
+          "when": "inuse"
+        }
+      },
       {
         "name": "ohos.permission.INTERNET"
       },

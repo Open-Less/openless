@@ -1,3 +1,4 @@
+import { Nav } from '../Nav';
 import { LengthMetrics } from '@kit.ArkUI';
 import { Leading, Palette, Radius, Size, Space, Type } from '../../common/Theme';
 import { activateOnKey, RowItem } from '../Kit';
@@ -14,12 +15,14 @@ export struct SettingsChoiceRow {
   @Prop selected: number = 0;
   @Prop showDivider: boolean = true;
   @State @Watch('onOpenChange') private open: boolean = false;
-  @StorageLink('overlayOpen') overlayFlag: boolean = false;
+  @State overlayFlag: boolean = false;
+  private readonly modalOwner: string = Nav.newOverlayOwner('settings-choice');
   @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
   onSelect: (index: number) => void = (index: number) => {};
 
   private onOpenChange(): void {
     this.overlayFlag = this.open;
+    if (this.open) Nav.acquireOverlay(this.modalOwner);
   }
 
   private choose(index: number): void {
@@ -54,7 +57,7 @@ export struct SettingsChoiceRow {
       radius: LengthMetrics.vp(Radius.settingsSheet), dragBar: false, showClose: false,
       backgroundColor: Palette.bgElevated(), maskColor: Palette.scrim(),
       onWillDismiss: () => { this.open = false; },
-      onDisappear: () => { this.open = false; }
+      onDisappear: () => { this.open = false; Nav.releaseOverlay(this.modalOwner); }
     })
   }
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
-import { uiTestGlobals } from './harmony-ui-test-globals.mjs';
+import { uiTestGlobals, navigationGlobals } from './harmony-ui-test-globals.mjs';
 import ts from 'typescript';
 const read = (file) => readFileSync(new URL('../../harmony/entry/src/main/ets/' + file, import.meta.url), 'utf8');
 function compile(source, globals = {}) {
@@ -11,7 +11,7 @@ function compile(source, globals = {}) {
     .replace(/@(StorageLink|Watch)\('[^']*'\)\s*/g, '').replace(/@State\s+/g, '');
   const result = ts.transpileModule(clean, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }, reportDiagnostics: true });
   assert.equal(result.diagnostics.length, 0);
-  vm.runInNewContext(result.outputText, { exports, console, ...uiTestGlobals, ...globals });
+  vm.runInNewContext(result.outputText, { exports, console, ...uiTestGlobals, ...navigationGlobals(globals.Store, globals.AppStorage), ...globals });
   return exports;
 }
 const overview = read('pages/OverviewPage.ets');
@@ -32,7 +32,7 @@ function vocabulary(Api = {}) {
     CustomDialogController: class {
       constructor(options) { this.options = options; }
       open() { this.visible = true; }
-      close() { this.visible = false; }
+      close() { this.visible = false; this.options.builder.onGone(); }
     },
     DialogAlignment: { Center: 0 }, AppStorage: { get: () => false },
     Motion: { base: 340, quick: 160 }, Curve: { EaseInOut: 0, EaseIn: 1, Friction: 2 },

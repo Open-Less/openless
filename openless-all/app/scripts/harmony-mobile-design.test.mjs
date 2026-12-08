@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import vm from 'node:vm';
-import { uiTestGlobals } from './harmony-ui-test-globals.mjs';
+import { uiTestGlobals, navigationGlobals } from './harmony-ui-test-globals.mjs';
 import ts from 'typescript';
 
 const root = new URL('../../harmony/entry/src/main/ets/', import.meta.url);
@@ -26,7 +26,7 @@ function compile(source, globals = {}) {
   const exports = {};
   vm.runInNewContext(ts.transpileModule(source, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-  }).outputText, { exports, ...uiTestGlobals, ...globals });
+  }).outputText, { exports, ...uiTestGlobals, ...navigationGlobals(globals.Store, globals.AppStorage), ...globals });
   return exports;
 }
 
@@ -142,10 +142,11 @@ test('vocabulary deletion requires native confirmation; cancel, stale selection,
   const calls = [];
   let finish;
   let fail = false;
+  const { Nav } = navigationGlobals();
   const { Vocabulary } = compile('export class Vocabulary { ' +
     ['openConfirmation', 'dismissConfirm', 'acceptConfirm', 'confirmRemoveSelected', 'removeSelected', 'finishRemoval', 'applyConfirmedRemoval']
       .map((name) => method(source, name)).join('\n') + ' }', {
-    Store: { put() {} }, Motion: { base: 340, quick: 160 }, Curve: { EaseInOut: 0, EaseOut: 1 },
+    Nav, Store: { put() {} }, Motion: { base: 340, quick: 160 }, Curve: { EaseInOut: 0, EaseOut: 1 },
     notify: () => {},
     Api: { removeVocabulary: async (id) => {
       calls.push(id);
@@ -164,7 +165,7 @@ test('vocabulary deletion requires native confirmation; cancel, stale selection,
   vocab.closeSheet = () => calls.push('close');
   vocab.reload = async () => calls.push('reload');
   let dialogs = 0;
-  vocab.confirmController = { open() { dialogs++; }, close() {} };
+  vocab.confirmController = { open() { dialogs++; }, close() { Nav.releaseOverlay('vocab-confirm'); } };
   vocab.confirmRemoveSelected();
   assert.equal(calls.length, 0, 'opening the dialog never persists a deletion');
   vocab.confirmRemoveSelected();

@@ -1,5 +1,5 @@
-import { Layout, Leading, Palette, Space, Type } from '../../common/Theme';
-import { CardPressModifier, ErrorNote, Surface, Tag, TextButton, TonalButton } from '../Kit';
+import { Layout, Leading, Motion, Palette, Space, Type } from '../../common/Theme';
+import { PressFeedback, ErrorNote, Surface, Tag, TextButton, TonalButton } from '../Kit';
 import { symbolOf } from '../Icons';
 import { HistoryTextCard } from './HistoryTextCard';
 
@@ -11,6 +11,8 @@ import { HistoryTextCard } from './HistoryTextCard';
 @Component
 export struct HistoryDetail {
   @StorageLink('bp') bp: string = Layout.MD;
+  @StorageLink('reduceMotion') reduceMotion: boolean = false;
+  @State private press: PressFeedback = new PressFeedback();
   @StorageLink('navBarBottomVp') navBarBottomVp: number = 0;
   @Prop recordId: string = '';
   @Prop status: string = '';
@@ -37,6 +39,12 @@ export struct HistoryDetail {
   onCopyRepolished: () => void = () => {};
   onRetranscribe: () => void = () => {};
   onPickStyle: () => void = () => {};
+
+  private toggleComparison(): void {
+    this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : Motion.base, curve: Curve.EaseInOut }, () => {
+      this.expandedId = this.expandedId === this.recordId ? '' : this.recordId;
+    });
+  }
 
   private resultText(): string {
     return this.finalText.length > 0 ? this.finalText : this.originalText;
@@ -143,7 +151,8 @@ export struct HistoryDetail {
           Button({ type: ButtonType.Circle }) {
             SymbolGlyph(symbolOf(this.playing ? 'stop' : 'play')).fontSize(20).fontColor([Palette.accent()])
           }.width(48).height(48).backgroundColor(Palette.accentSoft())
-            .attributeModifier(new CardPressModifier()).enabled(!this.busy)
+            .stateEffect(false).scale({ x: this.press.value(), y: this.press.value() })
+            .onTouch((event: TouchEvent) => this.press.touch(this.getUIContext(), event)).enabled(!this.busy)
             .accessibilityText(this.playing ? '停止播放' : '播放录音').onClick(() => this.onPlay())
           Column({ space: Space.xxs }) {
             Text(this.playing ? '正在播放' : '原始录音').fontSize(Type.label).fontWeight(FontWeight.Medium)
@@ -166,9 +175,10 @@ export struct HistoryDetail {
           .fontColor(Palette.text2()).layoutWeight(1)
         TextButton({ label: this.expandedId === this.recordId ? '收起' : '展开',
           symbol: this.expandedId === this.recordId ? '' : 'chevron_down',
-          onTap: () => { this.expandedId = this.expandedId === this.recordId ? '' : this.recordId; } })
+          onTap: () => this.toggleComparison() })
       }.width('100%')
       if (this.expandedId === this.recordId) {
+        Column({ space: Space.sm }) {
         if (this.originalText.length > 0) {
           HistoryTextCard({ title: '原始转写', hint: '语音识别得到的原文', text: this.originalText,
             onCopy: () => this.onCopyOriginal() })
@@ -178,6 +188,8 @@ export struct HistoryDetail {
           HistoryTextCard({ title: '纠错后文本', hint: '应用纠正规则后的文本', text: this.correctedText,
             onCopy: () => this.onCopyCorrected() })
         }
+        }.width('100%').transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -8 }))
+          .animation({ duration: this.reduceMotion ? 0 : Motion.base, curve: Curve.EaseInOut }))
       }
     }.width('100%')
   }

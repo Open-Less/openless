@@ -144,6 +144,8 @@ export struct SettingsPage {
   @State private settingsRevision: number = -1;
   @State private dictation: DictationRouting = { pipelineMode: '', speech: '读取中…' };
   @State private themeMode: string = 'system';
+  private themeGeneration: number = 0;
+  private themeChanging: boolean = false;
   @StorageLink('accentIndex') accentIndex: number = 0;
   @State private appearanceSaving: boolean = false;
   @State private accentPress: PressFeedback = new PressFeedback();
@@ -193,7 +195,11 @@ export struct SettingsPage {
   @State private detailQuery: string = '';
   private rootScroller: Scroller = new Scroller();
   private detailScroller: Scroller = new Scroller();
-  @StorageLink('overlayOpen') overlayFlag: boolean = false;
+  @State @Watch('syncModalOwnership') overlayFlag: boolean = false;
+  private syncModalOwnership(): void {
+    if (this.overlayFlag) Nav.acquireOverlay('settings-page');
+    else Nav.releaseOverlay('settings-page');
+  }
   @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
   @State @Watch('onSettingsOverlay') private micOpen: boolean = false;
   @State @Watch('onSettingsOverlay') private captureOpen: boolean = false;
@@ -239,6 +245,9 @@ export struct SettingsPage {
 
   aboutToDisappear(): void {
     this.viewActive = false;
+    this.themeGeneration++;
+    this.themeChanging = false;
+    AppStorage.setOrCreate<number>('appearanceOpacity', 1);
     this.overlayFlag = false;
     this.clearSyncSecrets();
     this.serverToken = '';
@@ -286,6 +295,9 @@ export struct SettingsPage {
   }
 
   private onSettingsRoute(): void {
+    this.themeGeneration++;
+    this.themeChanging = false;
+    AppStorage.setOrCreate<number>('appearanceOpacity', 1);
     // Category changes do not remount this component. Release only page-local
     // microphone resources; OAuth belongs to the process-wide durable owner.
     this.detailQuery = '';
@@ -546,21 +558,34 @@ export struct SettingsPage {
    * application context so light/dark follows the user instead of the system.
    */
   private async applyTheme(theme: string): Promise<void> {
-    if (this.themeMode === theme) return;
+    if (!this.viewActive || this.themeChanging || this.themeMode === theme) return;
+    this.themeChanging = true;
+    const generation: number = ++this.themeGeneration;
     const previous = this.themeMode;
     this.themeMode = theme;
     const saved: boolean = await this.writeString('/themeMode', theme);
+    if (!this.viewActive || generation !== this.themeGeneration) return;
     if (!saved) {
+      this.themeChanging = false;
       this.themeMode = previous;
       notify('外观切换失败');
       return;
     }
-    this.getUIContext().animateTo({ duration: 120, curve: Curve.EaseOut, onFinish: () => {
-      this.applyCurrentAppearance();
-      this.getUIContext().animateTo({ duration: 240, curve: Curve.EaseInOut }, () => {
-        AppStorage.setOrCreate<number>('appearanceOpacity', 1);
+    const reduced: boolean = AppStorage.get<boolean>('reduceMotion') === true;
+    this.getUIContext().animateTo({ duration: reduced ? 0 : 120, curve: Curve.EaseOut, onFinish: () => {
+      if (!this.viewActive || generation !== this.themeGeneration) return;
+      const context = this.getUIContext().getHostContext();
+      if (context !== undefined) Appearance.apply(context as common.UIAbilityContext, theme);
+      this.getUIContext().animateTo({ duration: reduced ? 0 : 240, curve: Curve.EaseInOut,
+        onFinish: () => {
+          if (!this.viewActive || generation !== this.themeGeneration) return;
+          this.themeChanging = false;
+        } }, () => {
+        if (this.viewActive && generation === this.themeGeneration) AppStorage.setOrCreate<number>('appearanceOpacity', 1);
       });
-    } }, () => { AppStorage.setOrCreate<number>('appearanceOpacity', 0.45); });
+    } }, () => {
+      if (this.viewActive && generation === this.themeGeneration) AppStorage.setOrCreate<number>('appearanceOpacity', reduced ? 1 : 0.45);
+    });
     if (this.getUIContext().getHostContext() !== undefined) {
       notify('外观已切换为' + this.themeLabel(theme));
     } else {

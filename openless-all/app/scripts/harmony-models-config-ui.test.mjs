@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { navigationGlobals } from './harmony-ui-test-globals.mjs';
 import { I18n, ModelConfiguration, MODEL_COPY, descriptor } from './harmony-models-fixture.mjs';
 
 const root = new URL('../../harmony/entry/src/main/ets/', import.meta.url);
@@ -56,7 +57,7 @@ async function harness(mode = 'traditional') {
   };
   const exports = {};
   vm.runInNewContext(compiled.outputText, {
-    exports, Api, I18n, ModelConfiguration, Motion: { quick: 0 }, Curve: { EaseOut: 0 }, UNSUPPORTED_PROVIDERS: unsupported, Store: { put() {} }, Labels: { provider: (id) => id }, notify() {},
+    exports, Api, I18n, ModelConfiguration, ...navigationGlobals(), Motion: { quick: 0 }, Curve: { EaseOut: 0 }, UNSUPPORTED_PROVIDERS: unsupported, Store: { put() {} }, Labels: { provider: (id) => id }, notify() {},
   });
   const page = new exports.CredentialsPage();
   page.getUIContext = () => ({ animateTo: (_options, apply) => apply() });

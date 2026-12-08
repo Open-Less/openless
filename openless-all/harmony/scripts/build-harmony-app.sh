@@ -129,11 +129,15 @@ if not desktop_profile or clipboard:
             if 'floating' in ability.get('supportWindowMode', []):
                 ability['supportWindowMode'].remove('floating')
     if clipboard:
-        module['module']['requestPermissions'].append({
-            'name': 'ohos.permission.READ_PASTEBOARD',
-            'reason': '$string:clipboard_reason',
-            'usedScene': {'abilities': ['EntryAbility', 'OpenLessInputMethod'], 'when': 'inuse'},
-        })
+        # The release manifest already declares the approved permission. Keep
+        # staging idempotent; this switch only enables the guarded read feature.
+        permissions = module['module']['requestPermissions']
+        if not any(item['name'] == 'ohos.permission.READ_PASTEBOARD' for item in permissions):
+            permissions.append({
+                'name': 'ohos.permission.READ_PASTEBOARD',
+                'reason': '$string:clipboard_reason',
+                'usedScene': {'abilities': ['EntryAbility', 'OpenLessInputMethod'], 'when': 'inuse'},
+            })
         flags = target / 'entry/src/main/resources/base/element/boolean.json'
         flags.write_text(json.dumps({'boolean': [{'name': 'ime_clipboard_auto_read', 'value': True}]}))
     manifest.write_text(json.dumps(module, ensure_ascii=False, indent=2) + '\n')

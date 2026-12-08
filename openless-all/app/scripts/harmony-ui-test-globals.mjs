@@ -11,7 +11,16 @@ const exports = {};
 vm.runInNewContext(ts.transpileModule(snapshot + press, { compilerOptions: {
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
 } }).outputText, { exports });
+export function navigationGlobals(Store = { put() {} }, AppStorage = { get() {} }) {
+  const exports = {};
+  const source = readFileSync(new URL('components/Nav.ets', root), 'utf8').replace(/^import .*;\n/gm, '');
+  vm.runInNewContext(ts.transpileModule(source, { compilerOptions: {
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
+  } }).outputText, { exports, Store, AppStorage });
+  return exports;
+}
 export const uiTestGlobals = {
+  ...navigationGlobals(),
   ...exports,
   // Unrelated page tests do not own OAuth timers; the real process controller
   // is exercised independently in harmony-login-session.test.mjs.

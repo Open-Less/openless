@@ -101,7 +101,7 @@ function harness() {
     };
   }
   const { CredentialsPage } = compile(controllerSource, {
-    Store,
+    Nav, Store,
     AppStorage,
     Api,
     UNSUPPORTED_PROVIDERS: [], I18n, ModelConfiguration, Motion: { quick: 0 }, Curve: { EaseOut: 0 },
@@ -109,6 +109,10 @@ function harness() {
     notify() {},
   });
   page = new CredentialsPage();
+  // These action tests complete the native exit synchronously. The Pass 2
+  // lifecycle tests below separately hold onDisappear to exercise the snapshot.
+  const finishClose = page.finishClose.bind(page);
+  page.finishClose = () => { finishClose(); page.editorDisappeared(); };
   page.getUIContext = () => ({ animateTo: (_options, apply) => apply() });
   page.aboutToAppear();
   const { Index } = compile('export class Index {' + method(index, 'onBackPress') + '}', { Nav });

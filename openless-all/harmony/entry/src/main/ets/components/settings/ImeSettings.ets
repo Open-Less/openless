@@ -1,3 +1,4 @@
+import { Nav } from '../Nav';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { LengthMetrics } from '@kit.ArkUI';
@@ -26,9 +27,13 @@ export struct ImeSettings {
   @State private busy: boolean = false;
   @State private values: Map<string, preferences.ValueType> = new Map();
   @State @Watch('syncOverlay') private sheet: boolean = false;
-  @StorageLink('overlayOpen') overlayOpen: boolean = false;
+  @State overlayOpen: boolean = false;
+  private readonly modalOwner: string = Nav.newOverlayOwner('ime-settings');
   @StorageLink('overlayBackRequest') @Watch('closeOverlay') overlayBackRequest: number = 0;
-  private syncOverlay(): void { this.overlayOpen = this.sheet; }
+  private syncOverlay(): void {
+    this.overlayOpen = this.sheet;
+    if (this.sheet) Nav.acquireOverlay(this.modalOwner);
+  }
   private closeOverlay(): void { if (!this.busy) this.sheet = false; }
   @State private choice: string = '';
   @State private title: string = '';
@@ -288,7 +293,7 @@ export struct ImeSettings {
         preferType: SheetType.BOTTOM, height: this.choice.startsWith('delete') ? 240 : '75%', showClose: false, dragBar: false,
         radius: LengthMetrics.vp(Radius.settingsSheet),
         backgroundColor: this.choice.startsWith('delete') ? Color.Transparent : Palette.bgElevated(), maskColor: Palette.scrim(),
-        onDisappear: () => { this.sheet = false; }
+        onDisappear: () => { this.sheet = false; Nav.releaseOverlay(this.modalOwner); }
       })
   }
 }
