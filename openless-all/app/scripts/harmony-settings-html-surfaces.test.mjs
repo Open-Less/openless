@@ -122,7 +122,7 @@ test('developer mode is the real pipeline/provider editor within the retained se
     assert.ok(editor.includes(text), `${text} is rendered natively`);
   }
   assert.match(editor, /showHeader: this\.route !== 'settings-advanced'/);
-  assert.match(editor, /AppearanceSegment\(\{ items: \['传统模式', '多模态模型'\]/);
+  assert.match(editor, /AppearanceSegment\(\{ items: \[this\.t\('传统模式'\), this\.t\('多模态模型'\)\]/);
   assert.match(settings, /Nav\.go\('settings-diagnostics'\)/, 'diagnostics remain reachable from help');
 });
 

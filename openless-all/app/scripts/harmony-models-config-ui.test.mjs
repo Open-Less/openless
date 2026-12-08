@@ -3,10 +3,12 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { I18n, ModelConfiguration, MODEL_COPY, descriptor } from './harmony-models-fixture.mjs';
 
 const root = new URL('../../harmony/entry/src/main/ets/', import.meta.url);
 const read = (path) => readFileSync(new URL(path, root), 'utf8');
 const credentials = read('pages/CredentialsPage.ets');
+const unsupported = JSON.parse(credentials.match(/const UNSUPPORTED_PROVIDERS: string\[\] = (\[[\s\S]*?\]);/)[1].replaceAll("'", '"'));
 const controller = credentials
   .slice(credentials.indexOf('export struct CredentialsPage'), credentials.indexOf('  // ── Page'))
   .replace('export struct', 'export class')
@@ -54,9 +56,10 @@ async function harness(mode = 'traditional') {
   };
   const exports = {};
   vm.runInNewContext(compiled.outputText, {
-    exports, Api, Store: { put() {} }, Labels: { provider: (id) => id }, notify() {},
+    exports, Api, I18n, ModelConfiguration, Motion: { quick: 0 }, Curve: { EaseOut: 0 }, UNSUPPORTED_PROVIDERS: unsupported, Store: { put() {} }, Labels: { provider: (id) => id }, notify() {},
   });
   const page = new exports.CredentialsPage();
+  page.getUIContext = () => ({ animateTo: (_options, apply) => apply() });
   page.pageActive = true;
   await page.reload();
   return { Api, page, calls, values };
@@ -86,7 +89,7 @@ test('settings and the speech trial both link to native model configuration', ()
 
 test('channel rendering and add actions are scoped to the effective pipeline; raw mode is persisted', async () => {
   assert.match(credentials, /if \(this\.isMultimodal\(\)\) \{\s*this\.channelGroup\('omni'\)\s*\} else if \(this\.status\.pipelineMode === 'traditional'\) \{\s*this\.channelGroup\('asr'\)\s*this\.channelGroup\('llm'\)/);
-  assert.match(credentials, /label: '自动润色'/);
+  assert.match(credentials, /label: this\.t\('自动润色'\)/);
   const { page, calls } = await harness();
   page.openCreate('omni');
   assert.equal(page.editorOpen, false);
@@ -120,11 +123,18 @@ for (const [kind, provider, account] of [
 
     page.openCreate(kind);
     page.chooseProvider(provider);
+    page.descriptorsOf(kind).push(descriptor(kind, provider));
+    page.updateDraft(page.modelAccountOf(kind), 'fixture-model');
+    page.updateDraft(kind === 'llm' ? 'ark.api_key' : kind === 'omni' ? 'omni.api_key' : 'volcengine.access_key', 'fixture-key');
+    if (kind === 'asr') page.updateDraft('volcengine.app_key', 'fixture-app');
     page.editorName = 'My channel';
     page.updateDraft(account, 'https://fixture.invalid');
     await page.saveEditor();
     assert.deepEqual(calls, [
       ['create', kind, provider, 'My channel'],
+      ['write', kind === 'llm' ? 'ark.api_key' : kind === 'omni' ? 'omni.api_key' : 'volcengine.app_key', kind === 'asr' ? 'fixture-app' : 'fixture-key', 'new-channel'],
+      ...(kind === 'asr' ? [['write', 'volcengine.access_key', 'fixture-key', 'new-channel']] : []),
+      ['write', page.modelAccountOf(kind), 'fixture-model', 'new-channel'],
       ['write', account, 'https://fixture.invalid', 'new-channel'],
     ]);
   });
@@ -137,6 +147,7 @@ test('edits seed saved non-secret fields by channel ID; secrets are presence-onl
     'volcengine.resource_id': 'saved-resource', 'volcengine.service': 'agent_plan',
     'volcengine.auth_mode': 'api_key', 'volcengine.api_key': 'do-not-read',
   })) values.set(account, value);
+  page.asrDescriptors.push(descriptor('asr', 'volcengine'));
   await page.openEdit('asr', { id: 'volc-1', providerType: 'volcengine', name: 'Saved', enabled: true });
   const seed = (account) => page.fieldSeed(page.fieldSpecs('asr', 'volcengine').find((s) => s.account === account));
   assert.equal(seed('asr.endpoint'), values.get('asr.endpoint'));
@@ -154,4 +165,182 @@ test('edits seed saved non-secret fields by channel ID; secrets are presence-onl
   assert.deepEqual(calls.filter(([verb]) => !['read', 'presence'].includes(verb)), [
     ['write', 'asr.endpoint', '', 'volc-1'],
   ]);
+});
+
+// These execute the real ArkTS methods, not a second implementation of validation.
+test('LM Studio requires a real model and valid URL, but no API key; Save is channel-scoped', async () => {
+  const { page, calls } = await harness();
+  page.llmDescriptors = [descriptor('llm', 'lmstudio')];
+  page.openCreate('llm');
+  assert.equal(page.validationMessage(), '模型名称不能为空');
+  await page.saveEditor();
+  assert.equal(calls.length, 0);
+  page.updateDraft('ark.model_id', 'qwen3-local');
+  page.updateDraft('ark.endpoint', 'file:///models');
+  await page.saveEditor();
+  assert.equal(calls.length, 0);
+  page.updateDraft('ark.endpoint', 'http://192.168.1.2:1234/v1');
+  assert.equal(page.validationMessage(), '');
+  await page.saveEditor();
+  assert.deepEqual(calls, [
+    ['create', 'llm', 'lmstudio', 'lmstudio'],
+    ['write', 'ark.model_id', 'qwen3-local', 'new-channel'],
+    ['write', 'ark.endpoint', 'http://192.168.1.2:1234/v1', 'new-channel'],
+  ]);
+});
+
+test('cloud credentials are required on official endpoints, optional on custom OpenAI-compatible servers', async () => {
+  const { page, calls } = await harness();
+  page.llmDescriptors = [descriptor('llm', 'openai')];
+  page.openCreate('llm');
+  assert.equal(page.validationMessage(), '请填写 API Key');
+  await page.saveEditor();
+  assert.equal(calls.length, 0);
+  page.updateDraft('ark.endpoint', 'http://192.168.1.2:8080/v1');
+  assert.equal(page.validationMessage(), '');
+  page.updateDraft('ark.endpoint', 'https://api.fixture.invalid/v1/chat/completions/');
+  assert.equal(page.validationMessage(), '请填写 API Key');
+  page.updateDraft('ark.api_key', ' fixture-key ');
+  assert.equal(page.validationMessage(), '');
+  await page.saveEditor();
+  assert.ok(calls.some((call) => call[0] === 'write' && call[1] === 'ark.api_key' && call[2] === 'fixture-key'));
+});
+
+test('endpoint validation rejects unsafe schemes, credentials, fragments, whitespace and malformed ports', () => {
+  for (const value of ['file:///models', 'https://u:p@host/v1', 'http://host:99999', 'http://host/#key',
+    'http://host/a b', 'https://', 'javascript:alert(1)', 'http://[invalid]:1234']) {
+    assert.equal(ModelConfiguration.validEndpoint(value, 'llm'), false, value);
+  }
+  for (const value of ['http://localhost:1234/v1', 'https://api.example.com/v1', 'http://[::1]:1234/v1']) {
+    assert.equal(ModelConfiguration.validEndpoint(value, 'llm'), true, value);
+  }
+  assert.equal(ModelConfiguration.validEndpoint('wss://speech.example.com/v3', 'asr'), true);
+  assert.equal(ModelConfiguration.validEndpoint('wss://speech.example.com/v3', 'llm'), false);
+});
+
+test('native ASR credentials follow the chosen auth mode; inactive fields are hidden without clearing saved secrets', async () => {
+  const { page } = await harness();
+  page.asrDescriptors = [{ ...descriptor('asr', 'volcengine'), defaultEndpoint: null, defaultModel: null }];
+  page.openCreate('asr');
+  assert.equal(page.validationMessage(), '请填写所需凭据');
+  page.updateDraft('volcengine.app_key', 'fixture-app');
+  page.updateDraft('volcengine.access_key', 'fixture-token');
+  assert.equal(page.validationMessage(), '');
+  const visible = () => Array.from(page.visibleFields(), (field) => field.account);
+  assert.equal(visible().includes('volcengine.api_key'), false);
+  page.updateDraft('volcengine.service', 'agent_plan');
+  assert.equal(page.validationMessage(), '请填写所需凭据');
+  assert.equal(visible().includes('volcengine.app_key'), false);
+  assert.equal(visible().includes('volcengine.api_key'), true);
+  page.savedSecrets.add('volcengine.api_key');
+  page.updateDraft('volcengine.api_key', ' ');
+  assert.equal(page.validationMessage(), '');
+  assert.equal(page.fieldEdits().some((edit) => edit.account === 'volcengine.api_key'), false);
+});
+
+for (const [provider, fields] of [
+  ['iflytek', ['xfyun.app_id', 'xfyun.api_key']],
+  ['tencent-cloud', ['tencent_cloud.app_id', 'tencent_cloud.secret_id', 'tencent_cloud.secret_key']],
+]) {
+  test(`${provider}: all native credential fields are required before any create/write`, async () => {
+    const { page, calls } = await harness();
+    page.asrDescriptors = [{ ...descriptor('asr', provider), defaultEndpoint: null, defaultModel: null }];
+    page.openCreate('asr');
+    for (const account of fields) {
+      assert.equal(page.validationMessage(), '请填写所需凭据');
+      await page.saveEditor();
+      assert.equal(calls.length, 0);
+      page.updateDraft(account, 'fixture-value');
+    }
+    assert.equal(page.validationMessage(), '');
+  });
+}
+
+test('model discovery permits an empty LM Studio model, while generation validation does not', async () => {
+  const { page, Api, calls } = await harness();
+  page.llmDescriptors = [descriptor('llm', 'lmstudio')];
+  await page.openEdit('llm', { id: 'local-1', name: 'Local', providerType: 'lmstudio', enabled: true });
+  Api.listModels = async (kind, id) => { calls.push(['models', kind, id]); return ['qwen3', 'llama']; };
+  assert.equal(page.validationMessage(), '模型名称不能为空');
+  await page.fetchModels();
+  assert.ok(calls.some((call) => call[0] === 'models' && call[2] === 'local-1'));
+  assert.deepEqual(Array.from(page.editorModels), ['qwen3', 'llama']);
+  assert.equal(page.editorModelSeed, '', 'discovery never silently picks the first model');
+  page.selectModel(0);
+  assert.equal(page.editorModelSeed, 'qwen3');
+});
+
+test('native ASR and cloud ASR selections persist real routing, without optimistic success on failure', async () => {
+  const { page, Api, calls } = await harness();
+  let preferences = {};
+  Api.settings = async () => ({ preferences });
+  Api.writeBool = async (pointer, enabled) => {
+    calls.push(['setting', pointer, enabled]);
+    preferences = { harmonySystemSpeechEnabled: enabled };
+    return { preferences };
+  };
+  Api.activateAsrProvider = async (id) => calls.push(['activate', id]);
+  await page.selectSystemSpeech();
+  assert.equal(page.prefs.harmonySystemSpeechEnabled, true);
+  await page.activateChannel('asr', { id: 'cloud-asr', enabled: true });
+  assert.equal(page.prefs.harmonySystemSpeechEnabled, false);
+  assert.deepEqual(calls, [['setting', '/harmonySystemSpeechEnabled', true], ['activate', 'cloud-asr'],
+    ['setting', '/harmonySystemSpeechEnabled', false]]);
+  Api.writeBool = async () => { throw new Error('fixture persistence failure'); };
+  await page.selectSystemSpeech();
+  assert.equal(page.prefs.harmonySystemSpeechEnabled, false);
+  assert.match(page.error, /persistence failure/);
+});
+
+test('list-level delete fixes the target ID, cancels without writes and retains a failed confirmation', async () => {
+  const { page, Api, calls } = await harness();
+  page.openDelete('llm', { id: 'fixed-id', name: 'Local', providerType: 'lmstudio' });
+  assert.equal(page.editorStep, 'delete');
+  page.closeEditor();
+  await page.reload();
+  assert.equal(calls.length, 0);
+  page.openDelete('llm', { id: 'fixed-id', name: 'Local', providerType: 'lmstudio' });
+  Api.deleteChannel = async (kind, id) => { calls.push(['delete', kind, id]); throw new Error('fixture delete failed'); };
+  await page.deleteEditorChannel();
+  assert.deepEqual(calls, [['delete', 'llm', 'fixed-id']]);
+  assert.equal(page.editorOpen, true);
+  assert.equal(page.editorChannelId, 'fixed-id');
+  assert.equal(page.editorSaving, false);
+  assert.match(page.editorError, /delete failed/);
+});
+
+test('local and cloud lists partition supported channels without mutating cross-platform metadata', async () => {
+  const { page } = await harness();
+  page.llmChannels = [
+    { id: 'local', providerType: 'lmstudio', name: 'Local' },
+    { id: 'cloud', providerType: 'openai', name: 'Cloud' },
+    { id: 'desktop', providerType: 'local-qwen3', name: 'Desktop only' },
+  ];
+  assert.deepEqual(Array.from(page.localChannels(), (channel) => channel.id), ['local']);
+  assert.deepEqual(Array.from(page.cloudChannels('llm'), (channel) => channel.id), ['cloud']);
+  assert.equal(page.llmChannels.length, 3, 'unsupported channels are not deleted from synced data');
+  page.uiLanguage = 'ja';
+  assert.equal(page.displayName({ providerType: 'openai', name: 'My custom channel' }), 'My custom channel');
+});
+
+test('wireframe grouping, full-width aligned fields, symmetric sheets and all three languages are native', () => {
+  assert.match(credentials, /cloudChannels\(kind\)/);
+  assert.match(credentials, /localModelGroup\(\)/);
+  assert.match(credentials, /SettingsSheetHeader\(/);
+  assert.match(credentials, /height: '50%'/);
+  assert.doesNotMatch(credentials, /流式输出|降低首字响应延迟|WebView|ArkWeb|AttributeModifier/);
+  const field = read('components/models/ModelFormField.ets');
+  assert.match(field, /TextInput\(/);
+  assert.match(field, /showPasswordIcon\(this.secret\)/);
+  assert.match(field, /alignItems\(HorizontalAlign.Start\)/);
+  for (const copy of MODEL_COPY) {
+    assert.ok(copy.en.length > 0 && copy.ja.length > 0);
+    assert.equal(I18n.t(copy.zh, 'en'), copy.en, copy.zh);
+    assert.equal(I18n.t(copy.zh, 'ja'), copy.ja, copy.zh);
+    assert.equal(I18n.t(copy.zh, 'zh-CN'), copy.zh);
+  }
+  for (const match of credentials.matchAll(/this\.t\('([^']*[\u4e00-\u9fff][^']*)'\)/g)) {
+    assert.notEqual(I18n.t(match[1], 'en'), match[1], match[1]);
+    assert.notEqual(I18n.t(match[1], 'ja'), match[1], match[1]);
+  }
 });

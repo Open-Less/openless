@@ -1,4 +1,6 @@
 mod sync;
+#[cfg(test)]
+mod model_configuration_tests;
 use crate::omni_channels::OmniDirectory;
 use futures_util::future::BoxFuture;
 use openless_core::{

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { I18n, ModelConfiguration, descriptor } from './harmony-models-fixture.mjs';
 
 const base = new URL('../../harmony/entry/src/main/ets/', import.meta.url);
 const read = (name) => readFileSync(new URL(name, base), 'utf8');
@@ -73,9 +74,9 @@ function harness() {
     }),
     credentialStatus: async () => ({ pipelineMode: 'traditional', activeLlmProvider: active.llm, activeAsrProvider: active.asr }),
     channels: async () => [],
-    providerDescriptors: async () => [],
+    providerDescriptors: async (kind) => [descriptor(kind, 'openai')],
     readCredential: async () => null,
-    hasCredential: async () => false,
+    hasCredential: async () => true,
   };
   for (const name of [
     'createChannel',
@@ -103,11 +104,12 @@ function harness() {
     Store,
     AppStorage,
     Api,
-    UNSUPPORTED_PROVIDERS: [],
+    UNSUPPORTED_PROVIDERS: [], I18n, ModelConfiguration, Motion: { quick: 0 }, Curve: { EaseOut: 0 },
     Labels: { provider: (id) => id },
     notify() {},
   });
   page = new CredentialsPage();
+  page.getUIContext = () => ({ animateTo: (_options, apply) => apply() });
   page.aboutToAppear();
   const { Index } = compile('export class Index {' + method(index, 'onBackPress') + '}', { Nav });
   const { AppShell } = compile('export class AppShell { private heldKeys = new Set<number>(); ' + method(shell, 'handleKey') + '}', {
@@ -126,7 +128,11 @@ function harness() {
     back: () => new Index().onBackPress(),
     shortcut: () => new AppShell().handleKey(event),
     count: (name) => calls.filter((call) => call[0] === name).length,
-    openCreate: () => page.openCreate('llm'),
+    openCreate: () => {
+      page.openCreate('llm');
+      // New cloud-channel fixture: cancellation must discard this required key.
+      page.updateDraft('ark.api_key', 'fixture-key');
+    },
     openEdit: () => page.openEdit('llm', { id: 'existing', name: 'Existing', providerType: 'openai' }),
     activate: () => page.activateChannel('llm', { id: 'draft-channel', enabled: true }),
     wait(name) {
@@ -204,7 +210,7 @@ for (const close of ['close', 'back', 'disappear']) {
   h.openCreate();
   h.page.chooseProvider('openai');
   h.page.editorName = 'Saved';
-  h.page.updateDraft('ark.endpoint', 'saved-endpoint');
+  h.page.updateDraft('ark.endpoint', 'https://saved-endpoint.invalid');
   const creating = h.wait('createChannel');
   const work = h.page.saveEditor();
   await h.page.saveEditor();
@@ -224,11 +230,11 @@ for (const close of ['close', 'back', 'disappear']) {
   const h = harness();
   await tick();
   await h.openEdit();
-  h.page.updateDraft('ark.endpoint', 'pending-endpoint');
+  h.page.updateDraft('ark.endpoint', 'https://pending-endpoint.invalid');
   h.page.updateDraft('ark.model_id', 'discarded-model');
   const saving = h.wait('setCredential');
   const work = h.page.fetchModels();
-  assert.deepEqual(h.calls, [['setCredential', 'ark.endpoint', 'pending-endpoint', 'existing']]);
+  assert.deepEqual(h.calls, [['setCredential', 'ark.model_id', 'discarded-model', 'existing']]);
   h.page.closeEditor();
   await tick();
   await h.openEdit();
@@ -262,7 +268,7 @@ for (const close of ['close', 'back', 'disappear']) {
   testing.resolve(true);
   await work;
   assert.equal(h.count('recordChannelTest'), 0);
-  assert.equal(h.page.editorStep, 'pick');
+  assert.equal(h.page.editorStep, 'edit');
   assert.equal(h.page.editorTest, 'idle');
   assert.equal(h.storage.get('overlayOpen'), true);
 }
@@ -461,10 +467,10 @@ assert.match(credentials, /maxWidth: Layout\.contentMax\(this\.bp\)/);
   h.openCreate();
   fetching.resolve(['late-result']);
   await work;
-  assert.equal(h.page.editorStep, 'pick');
+  assert.equal(h.page.editorStep, 'edit');
   assert.deepEqual(Array.from(h.page.editorModels), []);
   assert.equal(h.page.editorLoadingModels, false);
-  assert.equal(h.page.editorModelSeed, '');
+  assert.equal(h.page.editorModelSeed, 'fixture-model');
 }
 {
   const h = harness();
@@ -487,7 +493,7 @@ for (const edited of [true, false]) {
   await tick();
   await h.page.openEdit('llm', { id: 'existing', name: 'Existing', providerType: 'openai', lastTest: { ok: true } });
   h.page.editorTestNote = 'Previous connection passed';
-  if (edited) h.page.updateDraft('ark.endpoint', 'different-endpoint');
+  if (edited) h.page.updateDraft('ark.endpoint', 'https://different-endpoint.invalid');
   const fetching = h.wait('listModels');
   const work = h.page.fetchModels();
   await tick();

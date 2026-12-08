@@ -63,7 +63,8 @@ test('HTML confirmation and form sheet primitives have distinct silhouettes and 
   assert.match(overlays, /symbol: 'close'/);
   assert.match(overlays, /symbol: 'check'/);
   const credentials = read('pages/CredentialsPage.ets');
-  assert.match(credentials, /\.bindPopup\(this\.providerPickerOpen/);
+  assert.match(credentials, /\.bindSheet\(\$\$this\.providerPickerOpen, this\.providerPicker/);
+  assert.match(credentials, /height: '50%'/, 'prototype provider selection is a half sheet');
   assert.match(credentials, /SettingsSheetHeader\([\s\S]*onConfirm: \(\) => this\.saveEditor\(\)/);
   assert.match(credentials, /\.bindSheet\(\$\$this\.editorConfirmDelete, this\.deleteSheet/);
   const settings = read('pages/SettingsPage.ets');

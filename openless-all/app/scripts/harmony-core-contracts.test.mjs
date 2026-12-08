@@ -1,5 +1,6 @@
 // Verify real HarmonyOS ArkTS API & page controllers against strict openless-core wire contracts.
 import assert from 'node:assert/strict';
+import { I18n, ModelConfiguration } from './harmony-models-fixture.mjs';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { uiTestGlobals } from './harmony-ui-test-globals.mjs';
@@ -424,7 +425,7 @@ function compile(source, globals = {}) {
     credentialStatus: async () => ({ pipelineMode, omniConfigured: true }),
     channels: async (kind) => (kind === 'omni' ? omniChannels : []),
     readCredential: async () => null,
-    hasCredential: async () => false,
+    hasCredential: async () => true,
     providerDescriptors: async (kind) =>
       kind === 'omni'
         ? [
@@ -432,6 +433,7 @@ function compile(source, globals = {}) {
               kind: 'omni',
               providerType: 'gemini',
               labelKey: 'omniGemini',
+              defaultEndpoint: 'https://fixture.invalid/v1', defaultModel: 'gemini-fixture',
               authRequirement: 'api_key',
             },
             {
@@ -461,7 +463,7 @@ function compile(source, globals = {}) {
     deleteChannel: async (...args) => calls.push(['delete', ...args]),
   };
   const { CredentialsPage } = compile(controller, {
-    Api,
+    Api, I18n, ModelConfiguration, Motion: { quick: 0 }, Curve: { EaseOut: 0 },
     Store: { put() {} },
     AppStorage: { get: () => undefined },
     UNSUPPORTED_PROVIDERS: [],
@@ -469,6 +471,7 @@ function compile(source, globals = {}) {
     notify() {},
   });
   const page = new CredentialsPage();
+  page.getUIContext = () => ({ animateTo: (_options, apply) => apply() });
   page.pageActive = true;
   await page.reload();
   assert.equal(page.omniChannels.length, 0, 'provider catalogue is not an added-channel list');
@@ -479,7 +482,7 @@ function compile(source, globals = {}) {
   assert.equal(page.omniDescriptors.length, 2, 'unconfigured providers remain in the add picker');
   assert.deepEqual(
     Array.from(page.fieldSpecs('asr', 'iflytek'), (s) => s.account),
-    ['xfyun.app_id', 'xfyun.api_key', 'asr.endpoint', 'asr.model'],
+    ['xfyun.app_id', 'xfyun.api_key', 'asr.model', 'asr.endpoint'],
   );
   assert.deepEqual(
     Array.from(page.fieldSpecs('asr', 'tencent-cloud'), (s) => s.account),
@@ -487,13 +490,13 @@ function compile(source, globals = {}) {
       'tencent_cloud.app_id',
       'tencent_cloud.secret_id',
       'tencent_cloud.secret_key',
-      'asr.endpoint',
       'asr.model',
+      'asr.endpoint',
     ],
   );
   assert.deepEqual(
     Array.from(page.fieldSpecs('omni', 'gemini'), (s) => s.account),
-    ['omni.api_key', 'omni.endpoint', 'omni.model'],
+    ['omni.api_key', 'omni.model', 'omni.endpoint'],
   );
   await page.switchPipeline(true);
   assert.deepEqual(calls[0], ['pipeline', 'multimodal']);

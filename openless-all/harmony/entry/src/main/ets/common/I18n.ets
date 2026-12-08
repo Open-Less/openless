@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { MODEL_COPY } from './ModelCopy';
 import { preferences } from '@kit.ArkData';
 
 interface Translation { zh: string; en: string; ja: string; }
@@ -161,6 +162,9 @@ export class I18n {
     if (language === 'zh-CN') return text;
     for (let index = 0; index < COPY.length; index++) {
       if (COPY[index].zh === text) return language === 'ja' ? COPY[index].ja : COPY[index].en;
+    }
+    for (const copy of MODEL_COPY) {
+      if (copy.zh === text) return language === 'ja' ? copy.ja : copy.en;
     }
     return text;
   }

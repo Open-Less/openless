@@ -1,12 +1,15 @@
 import { LengthMetrics } from '@kit.ArkUI';
+import { I18n } from '../common/I18n';
+import { ModelConfiguration } from '../data/ModelConfiguration';
+import { ModelFormField } from '../components/models/ModelFormField';
 import { AppearanceSegment } from '../components/settings/AppearanceSegment';
 import { SettingsActionSheet, SettingsSheetHeader } from '../components/settings/SettingsOverlays';
 import { Labels } from '../common/Labels';
 import { SettingsSection } from '../components/settings/SettingsSection';
 import { Store } from '../common/Store';
-import { Layout, Leading, Palette, Radius, Space, Type } from '../common/Theme';
+import { Layout, Leading, Motion, Palette, Radius, Space, Type } from '../common/Theme';
 import {
-  EmptyHint, ErrorNote, Group, IconButton, InputField, PageScaffold, PrimaryButton,
+  EmptyHint, ErrorNote, Group, IconButton, PageScaffold,
   RowItem, SectionTitle, Segmented, SettingSwitch, Tag, TextButton, TonalButton, notify
 } from '../components/Kit';
 import { Api, CredentialStatus } from '../data/Api';
@@ -17,6 +20,12 @@ const UNSUPPORTED_PROVIDERS: string[] = [
   'local-qwen3', 'local-qwen3-mlx', 'local-qwen3-c', 'experimental-textstream',
   'experimental-sensevoice', 'experimental-embedding-gemma'
 ];
+
+interface ChannelSummary {
+  id: string;
+  model: string;
+  hasKey: boolean;
+}
 
 interface FieldSpec {
   label: string;
@@ -35,6 +44,7 @@ interface FieldEdit {
 @Component
 struct CredentialInput {
   @Prop label: string;
+  @Prop hint: string = '';
   @Prop placeholder: string = '';
   @Prop secret: boolean = true;
   @Prop @Watch('onSeed') seed: string = '';
@@ -50,7 +60,7 @@ struct CredentialInput {
   }
 
   build() {
-    InputField({ label: this.label, placeholder: this.placeholder, value: this.draft, password: this.secret,
+    ModelFormField({ label: this.label, hint: this.hint, placeholder: this.placeholder, value: this.draft, secret: this.secret,
       onInput: (value: string) => {
         this.draft = value;
         this.onInput(value);
@@ -60,6 +70,9 @@ struct CredentialInput {
 
 @Component
 export struct CredentialsPage {
+  @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
+  @StorageLink('reduceMotion') reduceMotion: boolean = false;
+  @State private draftRevision: number = 0;
   @StorageLink('route') route: string = 'credentials';
   @StorageLink('bp') bp: string = 'md';
   @State private prefs: UserPreferences = {};
@@ -70,6 +83,7 @@ export struct CredentialsPage {
   @State private asrDescriptors: ProviderDescriptor[] = [];
   @State private llmDescriptors: ProviderDescriptor[] = [];
   @State private omniDescriptors: ProviderDescriptor[] = [];
+  @State private summaries: ChannelSummary[] = [];
   @State private error: string = '';
   @State private loading: boolean = false;
   @State private pageBusy: boolean = false;
@@ -131,6 +145,21 @@ export struct CredentialsPage {
       const asrDescriptors: ProviderDescriptor[] = await Api.providerDescriptors('asr');
       const llmDescriptors: ProviderDescriptor[] = await Api.providerDescriptors('llm');
       const omniDescriptors: ProviderDescriptor[] = await Api.providerDescriptors('omni');
+      const summaries: ChannelSummary[] = [];
+      for (const kind of ['asr', 'llm', 'omni']) {
+        const channels: Channel[] = kind === 'asr' ? asr : (kind === 'llm' ? llm : omni);
+        const descriptors: ProviderDescriptor[] = kind === 'asr' ? asrDescriptors : (kind === 'llm' ? llmDescriptors : omniDescriptors);
+        for (const channel of channels) {
+          const descriptor: ProviderDescriptor | undefined = descriptors.find((item: ProviderDescriptor) => item.providerType === channel.providerType);
+          const model: string = (await Api.readCredential(this.modelAccountOf(kind), channel.id)) || descriptor?.defaultModel || '';
+          const account: string = channel.providerType === 'volcengine' ? 'volcengine.access_key' :
+            channel.providerType === 'iflytek' ? 'xfyun.api_key' : channel.providerType === 'tencent-cloud' ? 'tencent_cloud.secret_key' :
+              kind === 'llm' ? 'ark.api_key' : kind + '.api_key';
+          const hasKey: boolean = await Api.hasCredential(account, channel.id) ||
+            (channel.providerType === 'volcengine' && await Api.hasCredential('volcengine.api_key', channel.id));
+          summaries.push({ id: channel.id, model: model, hasKey: hasKey });
+        }
+      }
       if (!this.pageActive || generation !== this.loadGeneration) return;
       this.prefs = snapshot.preferences;
       this.status = status;
@@ -140,6 +169,7 @@ export struct CredentialsPage {
       this.asrDescriptors = asrDescriptors;
       this.llmDescriptors = llmDescriptors;
       this.omniDescriptors = omniDescriptors;
+      this.summaries = summaries;
       this.error = '';
     } catch (error) {
       if (generation === this.loadGeneration) this.error = (error as Error).message;
@@ -161,7 +191,7 @@ export struct CredentialsPage {
       this.prefs = snapshot.preferences;
       this.status = await Api.credentialStatus();
       this.error = '';
-      notify(multimodal ? '已切换为全模态管线' : '已切换为两段式管线');
+      notify(this.t(multimodal ? '已切换为全模态管线' : '已切换为两段式管线'));
     } catch (error) {
       this.error = (error as Error).message;
     } finally {
@@ -208,15 +238,18 @@ export struct CredentialsPage {
   }
 
   private kindLabel(kind: string): string {
-    if (kind === 'asr') return '语音识别 (ASR)';
-    if (kind === 'omni') return '全模态模型 (Omni)';
-    return '润色模型 (LLM)';
+    if (kind === 'asr') return this.t('语音识别');
+    if (kind === 'omni') return this.t('多模态模型');
+    return this.t('文字处理');
   }
 
   private channelSubtitle(channel: Channel): string {
     const test: ChannelTest | null | undefined = channel.lastTest;
-    const status: string = test ? (test.ok ? '连接测试通过' : '连接测试失败') : '未测试';
-    return Labels.provider(channel.providerType) + ' · ' + status + (channel.enabled ? '' : ' · 已停用');
+    const status: string = this.t(test ? (test.ok ? '连接测试通过' : '连接测试失败') : '未测试');
+    const summary: ChannelSummary | undefined = this.summaries.find((item: ChannelSummary) => item.id === channel.id);
+    const model: string = summary?.model || this.t(Labels.provider(channel.providerType));
+    return model + (summary?.hasKey ? ' · ' + this.t('已配置 Key') : '') + ' · ' + status +
+      (channel.enabled ? '' : ' · ' + this.t('已停用'));
   }
 
   private providerOptions(kind: string): ProviderDescriptor[] {
@@ -229,9 +262,9 @@ export struct CredentialsPage {
   }
 
   private fieldSpecs(kind: string, providerType: string): FieldSpec[] {
-    const endpoint: FieldSpec = { label: '接入点', account: this.endpointAccountOf(kind), secret: false,
+    const endpoint: FieldSpec = { label: '接口地址（Base URL）', account: this.endpointAccountOf(kind), secret: false,
       placeholder: '可选，留空使用服务商默认接入点' };
-    const model: FieldSpec = { label: '模型 ID', account: this.modelAccountOf(kind), secret: false,
+    const model: FieldSpec = { label: '模型名称', account: this.modelAccountOf(kind), secret: false,
       placeholder: '可选，留空使用服务商默认模型' };
     const keyHint: string = '保存到系统密钥库';
     if (kind === 'asr' && providerType === 'volcengine') {
@@ -243,25 +276,25 @@ export struct CredentialsPage {
         { label: 'API Key（单密钥）', account: 'volcengine.api_key', secret: true, placeholder: keyHint },
         { label: 'Resource ID', account: 'volcengine.resource_id', secret: false,
           placeholder: '可选，留空使用服务默认资源' },
-        endpoint, model
+        model, endpoint
       ];
     }
     if (kind === 'asr' && (providerType === 'iflytek' || providerType === 'xfyun')) {
       return [
         { label: 'App ID', account: 'xfyun.app_id', secret: false, placeholder: '讯飞开放平台 App ID' },
-        { label: 'API Key', account: 'xfyun.api_key', secret: true, placeholder: keyHint }, endpoint, model
+        { label: 'API Key', account: 'xfyun.api_key', secret: true, placeholder: keyHint }, model, endpoint
       ];
     }
     if (kind === 'asr' && (providerType === 'tencent-cloud' || providerType === 'tencent')) {
       return [
         { label: 'App ID', account: 'tencent_cloud.app_id', secret: false, placeholder: '腾讯云 AppID' },
         { label: 'SecretId', account: 'tencent_cloud.secret_id', secret: false, placeholder: '腾讯云 API SecretId' },
-        { label: 'SecretKey', account: 'tencent_cloud.secret_key', secret: true, placeholder: keyHint }, endpoint, model
+        { label: 'SecretKey', account: 'tencent_cloud.secret_key', secret: true, placeholder: keyHint }, model, endpoint
       ];
     }
     return [
       { label: 'API Key', account: kind === 'llm' ? 'ark.api_key' : kind + '.api_key', secret: true, placeholder: keyHint },
-      endpoint, model
+      model, endpoint
     ];
   }
 
@@ -437,6 +470,8 @@ export struct CredentialsPage {
     const kind: string = this.editorKind;
     const provider: string = this.editorProviderType;
     const name: string = this.editorName.trim() || Labels.provider(provider);
+    const validation: string = this.validationMessage();
+    if (validation.length > 0) { this.editorError = validation; return; }
     const edits: FieldEdit[] = this.fieldEdits();
     let id: string = this.editorChannelId;
     this.editorSaving = true;
@@ -457,7 +492,7 @@ export struct CredentialsPage {
       await this.writeFields(id, edits, generation);
       if (!this.currentEditor(generation)) return;
       this.finishClose();
-      notify('已保存渠道配置');
+      notify(this.t('已保存渠道配置'));
       await this.reload();
     } catch (error) {
       if (this.currentEditor(generation)) this.editorError = (error as Error).message;
@@ -473,6 +508,8 @@ export struct CredentialsPage {
   /** Tests the saved channel, applying any changed connection fields first. */
   private async runTest(): Promise<void> {
     if (!this.canUseSavedChannel()) return;
+    const validation: string = this.validationMessage();
+    if (validation.length > 0) { this.editorError = validation; return; }
     const generation: number = this.editorGeneration;
     const kind: string = this.editorKind;
     const id: string = this.editorChannelId;
@@ -496,8 +533,8 @@ export struct CredentialsPage {
       await Api.recordChannelTest(kind, id, ok, latency, ok ? '' : '校验未通过');
       if (!this.currentEditor(generation)) return;
       this.editorTest = ok ? 'ok' : 'fail';
-      this.editorTestNote = ok ? '连接通过 · ' + latency.toString() + ' ms'
-        : (detail.length > 0 ? detail : '连接失败：请检查密钥、接入点与模型名');
+      this.editorTestNote = ok ? this.t('连接通过') + ' · ' + latency.toString() + ' ms'
+        : (detail.length > 0 ? detail : this.t('连接失败：请检查密钥、接入点与模型名'));
       await this.reload();
     } catch (error) {
       if (this.currentEditor(generation)) {
@@ -510,13 +547,17 @@ export struct CredentialsPage {
   }
 
   private async activateChannel(kind: string, channel: Channel): Promise<void> {
-    if (this.pageBusy || this.loading || this.editorOpen || !channel.enabled || channel.id === this.activeOf(kind)) return;
+    if (this.pageBusy || this.loading || this.editorOpen || !channel.enabled ||
+      (channel.id === this.activeOf(kind) && (kind !== 'asr' || this.prefs.harmonySystemSpeechEnabled === false))) return;
     this.pageBusy = true;
     try {
-      if (kind === 'asr') await Api.activateAsrProvider(channel.id);
+      if (kind === 'asr') {
+        await Api.activateAsrProvider(channel.id);
+        this.prefs = (await Api.writeBool('/harmonySystemSpeechEnabled', false)).preferences;
+      }
       else if (kind === 'omni') await Api.activateOmniProvider(channel.id);
       else await Api.activateLlmProvider(channel.id);
-      notify('已设为当前使用');
+      notify(this.t('已设为当前使用'));
       await this.reload();
     } catch (error) {
       this.error = (error as Error).message;
@@ -560,6 +601,10 @@ export struct CredentialsPage {
 
   private updateDraft(account: string, value: string): void {
     this.drafts.set(account, value);
+    this.draftRevision++;
+    this.editorError = '';
+    this.editorTest = 'idle';
+    this.editorTestNote = '';
     if (account === this.modelAccountOf(this.editorKind)) this.editorModelSeed = value;
     if (account === this.endpointAccountOf(this.editorKind)) this.editorEndpointSeed = value;
     if (account === 'volcengine.service') this.editorService = value;
@@ -583,6 +628,8 @@ export struct CredentialsPage {
 
   private async fetchModels(): Promise<void> {
     if (!this.canUseSavedChannel()) return;
+    const validation: string = this.validationMessage(true);
+    if (validation.length > 0) { this.editorError = validation; return; }
     const generation: number = this.editorGeneration;
     const kind: string = this.editorKind;
     const id: string = this.editorChannelId;
@@ -600,7 +647,7 @@ export struct CredentialsPage {
       const models: string[] = await Api.listModels(kind, id);
       if (!this.currentEditor(generation)) return;
       this.editorModels = models;
-      notify(models.length > 0 ? '已拉取 ' + models.length.toString() + ' 个模型' : '该服务商未返回可选模型');
+      notify(models.length > 0 ? this.t('已拉取模型') + ' · ' + models.length.toString() : this.t('该服务商未返回可选模型'));
       await this.reload();
     } catch (error) {
       if (this.currentEditor(generation)) this.editorError = (error as Error).message;
@@ -618,7 +665,7 @@ export struct CredentialsPage {
       await Api.setChannelEnabled(this.editorKind, this.editorChannelId, enabled);
       if (!this.currentEditor(generation)) return;
       this.editorEnabled = enabled;
-      notify(enabled ? '已启用该渠道' : '已停用该渠道');
+      notify(this.t(enabled ? '已启用该渠道' : '已停用该渠道'));
       await this.reload();
     } catch (error) {
       if (this.currentEditor(generation)) this.editorError = (error as Error).message;
@@ -633,10 +680,18 @@ export struct CredentialsPage {
     this.editorSaving = true;
     this.editorError = '';
     try {
-      await Api.deleteChannel(this.editorKind, this.editorChannelId);
+      const kind: string = this.editorKind;
+      const id: string = this.editorChannelId;
+      await Api.deleteChannel(kind, id);
       if (!this.currentEditor(generation)) return;
+      // Animate only after Core + the system vault acknowledge the fixed deletion target.
+      this.getUIContext().animateTo({ duration: this.reduceMotion ? 0 : Motion.quick, curve: Curve.EaseOut }, () => {
+        if (kind === 'asr') this.asrChannels = this.asrChannels.filter((channel: Channel) => channel.id !== id);
+        else if (kind === 'omni') this.omniChannels = this.omniChannels.filter((channel: Channel) => channel.id !== id);
+        else this.llmChannels = this.llmChannels.filter((channel: Channel) => channel.id !== id);
+      });
       this.finishClose();
-      notify('已删除渠道');
+      notify(this.t('已删除渠道'));
       await this.reload();
     } catch (error) {
       if (this.currentEditor(generation)) this.editorError = (error as Error).message;
@@ -645,13 +700,96 @@ export struct CredentialsPage {
     }
   }
 
+  private t(text: string): string { return I18n.t(text, this.uiLanguage); }
+
+  private displayName(channel: Channel): string {
+    const provider: string = Labels.provider(channel.providerType);
+    return channel.name.length === 0 || channel.name === provider ? this.t(provider) : channel.name;
+  }
+
+  private effectiveField(account: string): string {
+    return (this.drafts.get(account) ?? this.savedFields.get(account) ?? '').trim();
+  }
+
+  private hasField(account: string): boolean {
+    return this.effectiveField(account).length > 0 || this.savedSecrets.has(account);
+  }
+
+  private validationMessage(discovery: boolean = false): string {
+    // Reading the revision makes Map-backed drafts reactive in ArkUI.
+    if (this.draftRevision < 0) return '';
+    const descriptor: ProviderDescriptor | undefined = this.currentDescriptor();
+    if (descriptor === undefined) return this.t('请选择提供商');
+    const endpoint: string = this.effectiveField(this.endpointAccountOf(this.editorKind)) || descriptor.defaultEndpoint || '';
+    const model: string = this.effectiveField(this.modelAccountOf(this.editorKind)) || descriptor.defaultModel || '';
+    const auth: string = descriptor.authRequirement;
+    // Native ASR adapters derive their protocol/model internally; endpoint/model overrides are optional.
+    const nativeAsr: boolean = this.editorKind === 'asr' && ['volcengine', 'xfyun', 'tencent_cloud'].includes(auth);
+    if ((!nativeAsr && endpoint.length === 0) ||
+      (endpoint.length > 0 && !ModelConfiguration.validEndpoint(endpoint, this.editorKind))) {
+      return this.t('请输入有效的接口地址');
+    }
+    if (!nativeAsr && !discovery && model.length === 0) return this.t('模型名称不能为空');
+    if (auth === 'volcengine') {
+      const single: boolean = this.editorService === 'agent_plan' || this.editorAuthMode === 'api_key';
+      if (single ? !this.hasField('volcengine.api_key') :
+        (!this.hasField('volcengine.app_key') || !this.hasField('volcengine.access_key'))) return this.t('请填写所需凭据');
+    } else if (auth === 'xfyun') {
+      if (!this.hasField('xfyun.app_id') || !this.hasField('xfyun.api_key')) return this.t('请填写所需凭据');
+    } else if (auth === 'tencent_cloud') {
+      if (!this.hasField('tencent_cloud.app_id') || !this.hasField('tencent_cloud.secret_id') ||
+        !this.hasField('tencent_cloud.secret_key')) return this.t('请填写所需凭据');
+    } else if (ModelConfiguration.keyRequired(descriptor, endpoint) &&
+      !this.hasField(this.editorKind === 'llm' ? 'ark.api_key' : this.editorKind + '.api_key')) {
+      return this.t('请填写 API Key');
+    }
+    return '';
+  }
+
+  private visibleFields(): FieldSpec[] {
+    return this.fieldSpecs(this.editorKind, this.editorProviderType).filter((spec: FieldSpec) => {
+      const single: boolean = this.editorService === 'agent_plan' || this.editorAuthMode === 'api_key';
+      if (spec.account === 'volcengine.api_key') return single;
+      if (spec.account === 'volcengine.app_key' || spec.account === 'volcengine.access_key') return !single;
+      return true;
+    });
+  }
+
+  private localChannels(): Channel[] {
+    return this.llmChannels.filter((channel: Channel) => channel.providerType === 'lmstudio');
+  }
+
+  private cloudChannels(kind: string): Channel[] {
+    return this.channelsOf(kind).filter((channel: Channel) => !UNSUPPORTED_PROVIDERS.includes(channel.providerType) &&
+      (kind !== 'llm' || channel.providerType !== 'lmstudio'));
+  }
+
+  private async selectSystemSpeech(): Promise<void> {
+    if (this.pageBusy || this.loading || this.editorOpen) return;
+    this.pageBusy = true;
+    try {
+      this.prefs = (await Api.writeBool('/harmonySystemSpeechEnabled', true)).preferences;
+      this.error = '';
+    } catch (error) { this.error = (error as Error).message; }
+    finally { this.pageBusy = false; }
+  }
+
+  private openDelete(kind: string, channel: Channel): void {
+    if (!this.beginEditor(kind)) return;
+    this.editorChannelId = channel.id;
+    this.editorKind = kind;
+    this.editorName = channel.name;
+    this.editorFieldsReady = true;
+    this.editorStep = 'delete';
+  }
+
   // ── Page ───────────────────────────────────────────────────────────────────
 
   build() {
     Stack({ alignContent: Alignment.Center }) {
       Column() {
-        PageScaffold({ title: '模型与供应商', showHeader: this.route !== 'settings-advanced',
-          subtitle: '密钥保存在系统密钥库', actionLabel: '刷新',
+        PageScaffold({ title: this.t('大模型配置'), showHeader: this.route !== 'settings-advanced',
+          subtitle: '', gap: Space.md, actionLabel: this.t('刷新'),
           actionSymbol: 'refresh', onAction: () => {
             if (!this.pageBusy && !this.loading && !this.editorOpen) this.reload();
           } }) {
@@ -665,6 +803,9 @@ export struct CredentialsPage {
             this.channelGroup('asr')
             this.channelGroup('llm')
           }
+          if (this.status.pipelineMode === 'traditional') {
+            this.localModelGroup()
+          }
         }
       }
       .width('100%')
@@ -677,8 +818,11 @@ export struct CredentialsPage {
     .height('100%')
     .bindSheet($$this.editorOpen, this.editorCard, {
       preferType: Layout.isWide(this.bp) ? SheetType.CENTER : SheetType.BOTTOM,
-      width: Layout.isWide(this.bp) ? 560 : '100%', height: '90%',
-      radius: LengthMetrics.vp(Radius.settingsSheet), dragBar: false, showClose: false,
+      width: Layout.isWide(this.bp) ? 560 : '100%',
+      height: this.editorStep === 'delete' ? SheetSize.FIT_CONTENT : '90%',
+      backgroundColor: this.editorStep === 'delete' ? Color.Transparent : Palette.bgElevated(),
+      maskColor: Palette.scrim(),
+      radius: LengthMetrics.vp(this.editorStep === 'delete' ? 0 : Radius.settingsSheet), dragBar: false, showClose: false,
       enableOutsideInteractive: false,
       onWillDismiss: () => this.closeEditor()
     })
@@ -687,18 +831,19 @@ export struct CredentialsPage {
 
   @Builder
   statusCard() {
-    SettingsSection({ title: '处理管线' }) {
+    SettingsSection({ title: this.t('处理管线') }) {
       Column({ space: 14 }) {
         if (this.status.pipelineMode === 'deepseek') {
-          Text('当前为 DeepSeek 管线，请先选择传统模式或多模态模型以切换。')
+          Text(this.t('当前为 DeepSeek 管线，请先选择传统模式或多模态模型以切换。'))
             .fontSize(Type.caption).fontColor(Palette.text2())
         }
-        AppearanceSegment({ items: ['传统模式', '多模态模型'], selected: this.isMultimodal() ? 1 :
+        AppearanceSegment({ items: [this.t('传统模式'), this.t('多模态模型')], selected: this.isMultimodal() ? 1 :
           (this.status.pipelineMode === 'traditional' ? 0 : -1), onSelect: (index: number) => this.switchPipeline(index === 1) })
           .enabled(!this.pageBusy && !this.loading)
           .id('credentials-pipeline-mode')
         if (this.status.pipelineMode === 'traditional') {
-          SettingSwitch({ label: '自动润色', hint: '语音转写后自动优化表达',
+          Divider().color(Palette.line()).strokeWidth(0.5).opacity(0.55)
+          SettingSwitch({ label: this.t('自动润色'), hint: this.t('语音转写后自动优化表达'),
             checked: this.autoPolish(), showDivider: false, onToggle: (value: boolean) => this.toggleAutoPolish(value) })
             .enabled(!this.pageBusy && !this.loading)
         }
@@ -706,11 +851,11 @@ export struct CredentialsPage {
       .width('100%').padding(16)
     }
     if (this.isMultimodal()) {
-      SettingsSection({ title: '多模态音频直出' }) {
+      SettingsSection({ title: this.t('多模态音频直出') }) {
         Column({ space: 6 }) {
-          Text('端到端音频理解与润色').fontSize(Type.label).fontWeight(600).fontColor(Palette.text1())
+          Text(this.t('端到端音频理解与润色')).fontSize(Type.label).fontWeight(600).fontColor(Palette.text1())
             .width('100%')
-          Text('音频直接输入下方多模态模型完成转写与风格润色，无需独立语音识别阶段。')
+          Text(this.t('音频直接输入下方多模态模型完成转写与风格润色，无需独立语音识别阶段。'))
             .fontSize(Type.caption).fontColor(Palette.text2()).width('100%')
         }.padding(16).width('100%')
       }
@@ -721,57 +866,98 @@ export struct CredentialsPage {
   channelGroup(kind: string) {
     SettingsSection({ title: this.kindLabel(kind) }) {
       Column() {
-        Row({ space: Space.sm }) {
-          Column() {
-            SectionTitle({ title: this.kindLabel(kind), hint: this.channelsOf(kind).length.toString() + ' 个渠道' })
-          }
-          .layoutWeight(1)
-          TextButton({ label: '添加渠道', symbol: 'add', usable: !this.loading && !this.pageBusy,
-            onTap: () => this.openCreate(kind) })
-            .id('credentials-add-' + kind)
+        if (kind === 'asr') {
+          RowItem({ title: this.t('本机语音输入'), subtitle: this.t('鸿蒙原生 ASR · 无需密钥'),
+            value: this.prefs.harmonySystemSpeechEnabled !== false ? '✓' : '', valueAccent: true,
+            showChevron: false, onTap: () => this.selectSystemSpeech() })
         }
-        .width('100%')
-        .padding({ left: Space.md, right: Space.md, top: Space.sm, bottom: Space.xxs })
-
-        if (this.channelsOf(kind).length === 0) {
-          EmptyHint({ symbol: 'add', title: this.loading ? '读取中…' : '还没有渠道', hint: '添加一个服务商并保存配置。' })
+        if (this.cloudChannels(kind).length === 0 && kind !== 'asr') {
+          RowItem({ title: this.loading ? this.t('读取中…') : this.t('还没有提供商'),
+            subtitle: this.t('添加一个服务商并保存配置。'), showDivider: true })
         }
-        ForEach(this.channelsOf(kind), (channel: Channel, index: number) => {
+        ForEach(this.cloudChannels(kind), (channel: Channel, index: number) => {
           Column() {
             Row() {
               Column() {
-                RowItem({ symbol: kind === 'asr' ? 'localasr' : (kind === 'omni' ? 'sparkles' : 'style'),
-                  title: channel.name.length > 0 ? channel.name : Labels.provider(channel.providerType),
+                RowItem({ localize: false,
+                  title: this.displayName(channel),
                   subtitle: this.channelSubtitle(channel),
-                  value: channel.id === this.activeOf(kind) && channel.enabled ? '✓' : '', valueAccent: true,
+                  value: channel.id === this.activeOf(kind) && channel.enabled &&
+                    (kind !== 'asr' || this.prefs.harmonySystemSpeechEnabled === false) ? '✓' : '', valueAccent: true,
                   showChevron: false, showDivider: false,
                   onTap: () => { if (channel.enabled && !this.pageBusy && !this.loading) this.activateChannel(kind, channel); } })
               }
               .layoutWeight(1)
               IconButton({ symbol: 'edit', onTap: () => this.openEdit(kind, channel) })
                 .enabled(!this.pageBusy && !this.loading)
-                .accessibilityText('配置' + channel.name)
+                .accessibilityText(this.t('配置提供商') + ': ' + channel.name)
                 .id('credentials-edit-' + kind + '-' + channel.id)
+              IconButton({ symbol: 'close', onTap: () => this.openDelete(kind, channel) })
+                .enabled(!this.pageBusy && !this.loading)
+                .accessibilityText(this.t('删除提供商') + ': ' + channel.name)
             }
             .width('100%')
             .padding({ right: Space.sm })
-            if (index < this.channelsOf(kind).length - 1) {
+            if (index < this.cloudChannels(kind).length) {
               Divider().color(Palette.line()).strokeWidth(0.5).margin({ left: Space.md, right: Space.md })
             }
           }
           .width('100%')
-        }, (channel: Channel, index: number) => kind + '-' + index.toString() + '-' + JSON.stringify(channel))
+          .transition(TransitionEffect.OPACITY)
+        }, (channel: Channel) => kind + '-' + channel.id)
+        Button({ type: ButtonType.Normal }) {
+          Row() {
+            Text(this.t('+ 添加提供商')).fontSize(Type.formValue).fontWeight(500).fontColor(Palette.accent()).layoutWeight(1)
+            Text('›').fontSize(Type.cardTitle).fontColor(Palette.text3())
+          }.width('100%').padding({ left: 16, right: 16, top: 14, bottom: 14 })
+        }.width('100%').backgroundColor(Color.Transparent).borderRadius(0)
+          .id('credentials-add-' + kind).enabled(!this.pageBusy && !this.loading)
+          .onClick(() => this.openCreate(kind))
       }
       .width('100%')
     }
   }
 
   @Builder
+  localModelGroup() {
+    SettingsSection({ title: this.t('本地语言模型'), footer: this.t('连接运行 LM Studio 的电脑；手机上的 localhost 指向手机自身。') }) {
+      Column() {
+        ForEach(this.localChannels(), (channel: Channel) => {
+          Row() {
+            RowItem({ localize: false, title: this.displayName(channel), subtitle: 'LM Studio · ' + this.channelSubtitle(channel),
+              value: channel.id === this.activeOf('llm') && channel.enabled ? '✓' : '', valueAccent: true,
+              showDivider: false, onTap: () => this.activateChannel('llm', channel) }).layoutWeight(1)
+            IconButton({ symbol: 'edit', onTap: () => this.openEdit('llm', channel) })
+              .accessibilityText(this.t('配置提供商') + ': ' + channel.name)
+            IconButton({ symbol: 'close', onTap: () => this.openDelete('llm', channel) })
+              .accessibilityText(this.t('删除提供商') + ': ' + channel.name)
+          }.width('100%').padding({ right: 8 }).transition(TransitionEffect.OPACITY)
+          Divider().color(Palette.line()).strokeWidth(0.5).margin({ left: 16 })
+        }, (channel: Channel) => channel.id)
+        RowItem({ title: this.t('+ 配置 LM Studio'), subtitle: this.t('接口地址、模型名称；API Key 可选'),
+          showDivider: false, showChevron: true, onTap: () => {
+            this.openCreate('llm');
+            if (this.editorOpen) this.chooseProvider('lmstudio');
+          } }).enabled(!this.loading && !this.pageBusy)
+      }.width('100%')
+    }
+  }
+
+  @Builder
   editorCard() {
+    if (this.editorStep === 'delete') {
+      SettingsActionSheet({ title: this.t('删除提供商？'), message: this.editorName + '\n' + this.t('将删除这个渠道及其本机凭据，此操作不可撤销。'),
+        label: this.t('删除'), busy: this.editorBusy(), onConfirm: () => this.deleteEditorChannel(),
+        onCancel: () => this.closeEditor() })
+      if (this.editorError.length > 0) {
+        Text(this.editorError).fontSize(Type.caption).fontColor(Palette.danger()).padding(16)
+      }
+    } else {
     Column() {
-      SettingsSheetHeader({ title: this.editorChannelId.length > 0 ? '配置提供商' :
-        (this.editorKind === 'asr' ? '添加语音识别提供商' : '添加文字处理提供商'),
-        confirm: this.editorStep === 'edit', usable: !this.editorBusy(), confirmUsable: this.editorFieldsReady,
+      SettingsSheetHeader({ title: this.editorChannelId.length > 0 ? this.t('配置提供商') :
+        (this.editorKind === 'asr' ? this.t('添加语音识别提供商') : this.t('添加文字处理提供商')),
+        confirm: this.editorStep === 'edit', usable: !this.editorBusy(),
+        confirmUsable: this.editorFieldsReady && this.validationMessage().length === 0,
         onClose: () => this.closeEditor(), onConfirm: () => this.saveEditor() })
 
       Scroll() {
@@ -779,7 +965,7 @@ export struct CredentialsPage {
           if (this.editorStep === 'pick') {
             this.pickStep()
           } else if (this.editorLoadingFields) {
-            Text('正在读取渠道配置…').fontSize(Type.label).fontColor(Palette.text2())
+            Text(this.t('正在读取渠道配置…')).fontSize(Type.label).fontColor(Palette.text2())
           } else if (this.editorFieldsReady) {
             this.editStep()
           } else {
@@ -807,25 +993,24 @@ export struct CredentialsPage {
     .padding({ left: 16, right: 16, top: 8, bottom: 24 })
     .backgroundColor(Palette.bgElevated())
     .alignItems(HorizontalAlign.Start)
+    }
   }
 
   @Builder
   deleteSheet() {
-    SettingsActionSheet({ title: '删除提供商？', message: '将删除这个渠道及其本机凭据，此操作不可撤销。',
-      label: this.editorSaving ? '正在删除…' : '删除', busy: this.editorBusy(),
+    SettingsActionSheet({ title: this.t('删除提供商？'), message: this.t('将删除这个渠道及其本机凭据，此操作不可撤销。'),
+      label: this.editorSaving ? this.t('正在删除…') : this.t('删除'), busy: this.editorBusy(),
       onConfirm: () => this.deleteEditorChannel(), onCancel: () => { this.editorConfirmDelete = false; } })
   }
 
   @Builder
   providerPicker() {
     Column() {
-      Text('选择' + this.kindLabel(this.editorKind) + '提供商')
-        .fontSize(Type.actionMessage).fontWeight(600).fontColor(Palette.text2())
-        .width('100%').padding({ left: 10, top: 4, bottom: 8 })
+      SettingsSheetHeader({ title: this.t('选择提供商'), onClose: () => { this.providerPickerOpen = false; } })
       Scroll() {
         Column() {
           ForEach(this.providerOptions(this.editorKind), (descriptor: ProviderDescriptor) => {
-            RowItem({ title: Labels.provider(descriptor.providerType),
+            RowItem({ title: this.t(Labels.provider(descriptor.providerType)),
               subtitle: (descriptor.defaultModel ?? '') + ' · ' + (descriptor.defaultEndpoint ?? ''),
               value: descriptor.providerType === this.editorProviderType ? '✓' : '', valueAccent: true,
               showDivider: false, onTap: () => this.chooseProvider(descriptor.providerType) })
@@ -837,16 +1022,16 @@ export struct CredentialsPage {
 
   @Builder
   pickStep() {
-    SectionTitle({ title: '选择服务商', hint: this.editorKind === 'omni'
+    SectionTitle({ title: this.t('选择服务商'), hint: this.t(this.editorKind === 'omni'
       ? '每个服务商可配置一个全模态渠道。'
-      : '选好服务商后填写名称、接入点和密钥。' })
+      : '选好服务商后填写名称、接入点和密钥。') })
     if (this.providerOptions(this.editorKind).length === 0) {
-      EmptyHint({ symbol: 'list', title: '没有可添加的服务商', hint: '可以返回编辑已有渠道，或刷新服务商列表。' })
+      EmptyHint({ symbol: 'list', title: this.t('没有可添加的服务商'), hint: this.t('可以返回编辑已有渠道，或刷新服务商列表。') })
     } else {
       Group() {
         Column() {
           ForEach(this.providerOptions(this.editorKind), (descriptor: ProviderDescriptor, index: number) => {
-            RowItem({ title: Labels.provider(descriptor.providerType), subtitle: descriptor.defaultModel ?? '',
+            RowItem({ title: this.t(Labels.provider(descriptor.providerType)), subtitle: descriptor.defaultModel ?? '',
               showChevron: true, showDivider: index < this.providerOptions(this.editorKind).length - 1,
               onTap: () => this.chooseProvider(descriptor.providerType) })
           }, (descriptor: ProviderDescriptor) => this.editorKind + '-pick-' + descriptor.providerType)
@@ -859,16 +1044,16 @@ export struct CredentialsPage {
   @Builder
   modelPicker() {
     Column({ space: Space.xs }) {
-      SectionTitle({ title: '可用模型', hint: this.editorChannelId.length === 0 ? '保存渠道后可拉取模型。'
-        : '拉取会保存已修改的连接字段；选择模型后可继续编辑模型 ID。' })
+      SectionTitle({ title: this.t('可用模型'), hint: this.t(this.editorChannelId.length === 0 ? '保存渠道后可拉取模型。'
+        : '拉取会保存已修改的连接字段；选择模型后可继续编辑模型 ID。') })
       Row({ space: Space.sm }) {
-        TextButton({ label: this.editorLoadingModels ? '拉取中…' : '拉取模型', symbol: 'refresh',
+        TextButton({ label: this.editorLoadingModels ? this.t('拉取中…') : this.t('拉取模型'), symbol: 'refresh',
           usable: this.canUseSavedChannel(), onTap: () => this.fetchModels() })
           .id('credentials-model-fetch')
         Select(this.modelOptions())
           .id('credentials-model-select')
           .selected(this.selectedModelIndex())
-          .value(this.editorModelSeed.length > 0 ? this.editorModelSeed : '选择模型')
+          .value(this.editorModelSeed.length > 0 ? this.editorModelSeed : this.t('选择模型'))
           .font({ size: Type.label })
           .fontColor(Palette.text1())
           .backgroundColor(Palette.bgElevated())
@@ -884,53 +1069,51 @@ export struct CredentialsPage {
 
   @Builder
   editStep() {
-    Column({ space: Space.md }) {
+    Column({ space: Space.sm }) {
       Column({ space: 6 }) {
-        Text('提供商').fontSize(Type.caption).fontColor(Palette.text2()).width('100%')
+        Text(this.t('提供商')).fontSize(Type.actionMessage).fontWeight(600).fontColor(Palette.text2()).width('100%').padding({ left: 4 })
         Button({ type: ButtonType.Normal }) {
           Row({ space: 8 }) {
-            Text(Labels.provider(this.editorProviderType)).fontSize(Type.formValue).fontWeight(600)
-              .fontColor(Palette.text1()).layoutWeight(1)
-            Text(this.editorChannelId.length > 0 ? '已配置' : '选择 ﹀').fontSize(Type.formHint).fontColor(Palette.accent())
-          }.width('100%').padding(14)
-        }.width('100%').borderRadius(14).backgroundColor(Palette.bgElevated())
+            Column({ space: 3 }) {
+              Text(this.t(Labels.provider(this.editorProviderType))).fontSize(Type.formValue).fontWeight(600).fontColor(Palette.text1())
+              Text(this.currentDescriptor()?.defaultModel ?? '').fontSize(Type.caption2).fontFamily('monospace').fontColor(Palette.text3())
+            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+            Text(this.editorChannelId.length > 0 ? this.t('已配置') : this.t('选择 ﹀')).fontSize(Type.formHint).fontColor(Palette.accent())
+          }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 14, right: 14, top: 10, bottom: 10 })
+        }.width('100%').borderRadius(16).backgroundColor(Palette.cardAlt())
+          .border({ width: 0.75, color: Palette.line() })
           .enabled(this.editorChannelId.length === 0 && !this.editorBusy())
           .onClick(() => { this.providerPickerOpen = true; })
-          .bindPopup(this.providerPickerOpen, {
-            builder: this.providerPicker, placement: Placement.Bottom, width: 320,
-            popupColor: Palette.bgElevated(), radius: 18, enableArrow: false,
-            onStateChange: (event: PopupStateChangeParam) => { this.providerPickerOpen = event.isVisible; }
+          .bindSheet($$this.providerPickerOpen, this.providerPicker, {
+            preferType: Layout.isWide(this.bp) ? SheetType.CENTER : SheetType.BOTTOM,
+            width: Layout.isWide(this.bp) ? 480 : '100%', height: '50%',
+            backgroundColor: Palette.bgElevated(), radius: LengthMetrics.vp(Radius.settingsSheet),
+            dragBar: false, showClose: false, enableOutsideInteractive: false,
+            onWillDismiss: () => { this.providerPickerOpen = false; }
           })
       }.width('100%')
-      InputField({ label: '名称', placeholder: '给这个渠道起个名字', value: this.editorName,
-        onInput: (value: string) => { this.editorName = value; } })
-      if (this.editorChannelId.length > 0) {
-        SettingSwitch({ label: '启用该渠道', hint: '停用后保留凭据，不用于听写。', checked: this.editorEnabled,
-          showDivider: false, onToggle: (value: boolean) => this.toggleEditorEnabled(value) })
-      }
-
-      SectionTitle({ title: '凭据与接入点', hint: '密钥仅保存在本机，已保存的密钥不会回显。' })
-      ForEach(this.fieldSpecs(this.editorKind, this.editorProviderType), (spec: FieldSpec) => {
+      ForEach(this.visibleFields(), (spec: FieldSpec) => {
         if (spec.account === 'volcengine.service') {
-          SectionTitle({ title: spec.label, hint: 'Agent Plan 仅使用 API Key。' })
-          Segmented({ items: ['标准服务', 'Agent Plan'], selected: this.editorService === 'agent_plan' ? 1 : 0,
+          SectionTitle({ title: this.t(spec.label), hint: this.t('Agent Plan 仅使用 API Key。') })
+          Segmented({ items: [this.t('标准服务'), 'Agent Plan'], selected: this.editorService === 'agent_plan' ? 1 : 0,
             onSelect: (index: number) => this.updateDraft(spec.account, index === 1 ? 'agent_plan' : 'standard') })
         } else if (spec.account === 'volcengine.auth_mode') {
           if (this.editorService !== 'agent_plan') {
-            SectionTitle({ title: spec.label })
+            SectionTitle({ title: this.t(spec.label) })
             Segmented({ items: ['App ID + Token', 'API Key'], selected: this.editorAuthMode === 'api_key' ? 1 : 0,
               onSelect: (index: number) => this.updateDraft(spec.account, index === 1 ? 'api_key' : 'app_id_token') })
           }
         } else {
-          CredentialInput({ label: spec.label,
-            placeholder: spec.secret && this.savedSecrets.has(spec.account) ? '已保存，留空保留' : spec.placeholder,
+          CredentialInput({ label: this.t(spec.label),
+            hint: spec.secret ? this.t(this.editorProviderType === 'lmstudio' ? '本地部署可留空' : '保存到系统密钥库') : '',
+            placeholder: this.t(spec.secret && this.savedSecrets.has(spec.account) ? '已保存，留空保留' : spec.placeholder),
             secret: spec.secret, seed: this.fieldSeed(spec),
             onInput: (value: string) => this.updateDraft(spec.account, value) })
         }
       }, (spec: FieldSpec) => spec.account)
 
       if (this.presetEndpoints().length > 0) {
-        SectionTitle({ title: '常用接入点' })
+        SectionTitle({ title: this.t('常用接入点') })
         Flex({ wrap: FlexWrap.Wrap }) {
           ForEach(this.presetEndpoints(), (preset: EndpointPreset) => {
             TextButton({ label: preset.name, tone: 'quiet',
@@ -940,14 +1123,26 @@ export struct CredentialsPage {
         .width('100%')
       }
       this.modelPicker()
+      if (this.validationMessage().length > 0) {
+        Text(this.validationMessage()).fontSize(Type.actionMessage).fontColor(Palette.danger()).width('100%')
+      }
 
+      if (this.editorProviderType === 'lmstudio') {
+        Text(this.t('连接运行 LM Studio 的电脑；手机上的 localhost 指向手机自身。'))
+          .fontSize(Type.actionMessage).fontColor(Palette.text3()).width('100%')
+      }
       if (this.editorChannelId.length > 0) {
+        Divider().strokeWidth(0.5).color(Palette.line())
+        ModelFormField({ label: this.t('名称'), placeholder: this.t('给这个渠道起个名字'), value: this.editorName,
+          onInput: (value: string) => { this.editorName = value; } })
+        SettingSwitch({ label: this.t('启用该渠道'), hint: this.t('停用后保留凭据，不用于听写。'), checked: this.editorEnabled,
+          showDivider: false, onToggle: (value: boolean) => this.toggleEditorEnabled(value) })
         Row({ space: Space.sm }) {
-          TonalButton({ label: this.editorTesting ? '检测中…' : '测试连接', symbol: 'play',
+          TonalButton({ label: this.editorTesting ? this.t('检测中…') : this.t('测试连接'), symbol: 'play',
             usable: this.canUseSavedChannel(), onTap: () => this.runTest() })
             .id('credentials-test')
-          Tag({ text: this.editorTesting ? '测试中' : (this.editorTest === 'ok' ? '通过' :
-            (this.editorTest === 'fail' ? '失败' : '未测试')),
+          Tag({ text: this.t(this.editorTesting ? '测试中' : (this.editorTest === 'ok' ? '通过' :
+            (this.editorTest === 'fail' ? '失败' : '未测试'))),
             tone: this.editorTest === 'ok' ? 'success' : (this.editorTest === 'fail' ? 'danger' : 'neutral') })
         }
         .width('100%')
@@ -955,9 +1150,9 @@ export struct CredentialsPage {
           Text(this.editorTestNote).fontSize(Type.label).lineHeight(Leading.label)
             .fontColor(this.editorTest === 'fail' ? Palette.danger() : Palette.text2()).width('100%')
         }
-        Text('测试使用当前连接字段，并保存已修改的字段。')
+        Text(this.t('测试使用当前连接字段，并保存已修改的字段。'))
           .fontSize(Type.caption).lineHeight(Leading.caption).fontColor(Palette.text3())
-        TextButton({ label: '删除这个渠道', symbol: 'trash', tone: 'danger',
+        TextButton({ label: this.t('删除这个渠道'), symbol: 'trash', tone: 'danger',
           onTap: () => { this.editorConfirmDelete = true; } })
           .bindSheet($$this.editorConfirmDelete, this.deleteSheet, {
             preferType: Layout.isWide(this.bp) ? SheetType.CENTER : SheetType.BOTTOM,
