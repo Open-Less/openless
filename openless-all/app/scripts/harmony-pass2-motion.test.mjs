@@ -103,18 +103,18 @@ for (const name of ['VocabPage', 'CorrectionsPage', 'StylePage']) {
   });
 }
 
-test('theme generation owns the whole fade, binds a fixed target and restores opacity on leave', async () => {
+test('theme generation owns animations, never saved commits, and reconciles on leave', async () => {
   const source = read('pages/SettingsPage.ets');
   const { AppStorage, storage } = navHarness();
   const animations = [], applied = [];
   let releaseSave;
-  const page = controller(source, ['applyTheme', 'aboutToDisappear'], {
+  const page = controller(source, ['applyTheme', 'aboutToDisappear', 'reconcileTheme'], {
     AppStorage, notify() {}, Curve: { EaseOut: 0, EaseInOut: 0 }, Appearance: { apply: (_context, theme) => applied.push(theme) },
   });
   Object.assign(page, {
-    viewActive: true, themeGeneration: 0, themeChanging: false, themeMode: 'system', micGeneration: 0,
-    writeString: () => new Promise(resolve => { releaseSave = resolve; }), themeLabel: value => value,
-    clearSyncSecrets() {}, stopMicTest() {},
+    viewActive: true, themeGeneration: 0, themeChanging: false, themeMode: 'system', micGeneration: 0, prefs: { themeMode: 'system' },
+    writeString: (_pointer, theme) => new Promise(resolve => { releaseSave = saved => { if (saved) page.prefs.themeMode = theme; resolve(saved); }; }), themeLabel: value => value,
+    clearSyncSecrets() {}, stopMicTest() {}, onOverlayBack() {},
     getUIContext: () => ({ getHostContext: () => ({}), animateTo(options, change) { change(); animations.push(options); } }),
   });
   const pending = page.applyTheme('dark');
@@ -129,7 +129,7 @@ test('theme generation owns the whole fade, binds a fixed target and restores op
   animations[1].onFinish(); assert.equal(page.themeChanging, false);
   page.aboutToDisappear(); assert.equal(storage.get('appearanceOpacity'), 1);
   page.viewActive = true; page.themeMode = 'dark';
-  page.writeString = async () => true;
+  page.writeString = async (_pointer, theme) => { page.prefs.themeMode = theme; return true; };
   await page.applyTheme('light');
   assert.equal(storage.get('appearanceOpacity'), 0.45);
   staleFadeOut();
@@ -138,7 +138,15 @@ test('theme generation owns the whole fade, binds a fixed target and restores op
   page.aboutToDisappear();
   currentFadeOut();
   assert.equal(storage.get('appearanceOpacity'), 1);
-  assert.deepEqual(applied, ['dark'], 'callbacks after teardown cannot apply a theme');
+  assert.deepEqual(applied, ['dark', 'light', 'light'], 'saved theme commits immediately and cancellation reconciles it; stale callbacks do nothing');
+  page.viewActive = true;
+  page.writeString = (_pointer, theme) => new Promise(resolve => { releaseSave = saved => { if (saved) page.prefs.themeMode = theme; resolve(saved); }; });
+  const late = page.applyTheme('dark');
+  page.aboutToDisappear();
+  releaseSave(true);
+  await late;
+  assert.equal(applied.at(-1), 'dark', 'save resolving after teardown must still apply the persisted preference');
+  assert.equal(storage.get('appearanceOpacity'), 1);
 });
 
 test('credential exit invalidates requests immediately but preserves form until native disappearance', () => {

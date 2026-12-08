@@ -562,20 +562,20 @@ export class Api {
   }
 
   // ── Dictation (ArkTS audio capture + shared pipeline) ──────────────────────
-  static async startDictation(): Promise<void> {
-    await Api.value('start_dictation', '{}');
+  static async startDictation(owner: string = 'pc'): Promise<void> {
+    await Api.value('start_dictation', JSON.stringify({ owner: owner }));
   }
 
-  static async takeDictationCompletion(): Promise<VoiceResult> {
-    return JSON.parse(await Api.value('take_dictation_completion', '{}')) as VoiceResult;
+  static async takeDictationCompletion(owner: string): Promise<VoiceResult> {
+    return JSON.parse(await Api.value('take_dictation_completion', JSON.stringify({ owner: owner }))) as VoiceResult;
   }
 
-  static async stopDictation(): Promise<VoiceResult> {
-    return JSON.parse(await Api.value('stop_dictation', '{}')) as VoiceResult;
+  static async stopDictation(owner: string = 'pc'): Promise<VoiceResult> {
+    return JSON.parse(await Api.value('stop_dictation', JSON.stringify({ owner: owner }))) as VoiceResult;
   }
 
-  static async cancelDictation(): Promise<void> {
-    await Api.value('cancel_dictation', '{}');
+  static async cancelDictation(owner: string = 'pc'): Promise<void> {
+    await Api.value('cancel_dictation', JSON.stringify({ owner: owner }));
   }
 
   static async copyText(text: string): Promise<void> {

@@ -146,6 +146,7 @@ export struct SettingsPage {
   @State private themeMode: string = 'system';
   private themeGeneration: number = 0;
   private themeChanging: boolean = false;
+  private themePersisting: boolean = false;
   @StorageLink('accentIndex') accentIndex: number = 0;
   @State private appearanceSaving: boolean = false;
   @State private accentPress: PressFeedback = new PressFeedback();
@@ -195,11 +196,7 @@ export struct SettingsPage {
   @State private detailQuery: string = '';
   private rootScroller: Scroller = new Scroller();
   private detailScroller: Scroller = new Scroller();
-  @State @Watch('syncModalOwnership') overlayFlag: boolean = false;
-  private syncModalOwnership(): void {
-    if (this.overlayFlag) Nav.acquireOverlay('settings-page');
-    else Nav.releaseOverlay('settings-page');
-  }
+  @State overlayFlag: boolean = false;
   @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
   @State @Watch('onSettingsOverlay') private micOpen: boolean = false;
   @State @Watch('onSettingsOverlay') private captureOpen: boolean = false;
@@ -246,9 +243,12 @@ export struct SettingsPage {
   aboutToDisappear(): void {
     this.viewActive = false;
     this.themeGeneration++;
+    if (this.themeChanging || this.themePersisting) {
+      this.reconcileTheme(this.getUIContext().getHostContext() as common.UIAbilityContext);
+    }
     this.themeChanging = false;
     AppStorage.setOrCreate<number>('appearanceOpacity', 1);
-    this.overlayFlag = false;
+    this.onOverlayBack();
     this.clearSyncSecrets();
     this.serverToken = '';
     this.micGeneration++;
@@ -277,10 +277,20 @@ export struct SettingsPage {
 
   private onSettingsOverlay(): void {
     this.overlayFlag = this.languageOpen || this.micOpen || this.captureOpen || this.clearOpen || this.syncDeleteOpen || this.logoutOpen || this.restoreOpen || this.serverOpen || this.passwordOpen;
+    if (this.languageOpen) Nav.acquireOverlay('settings-language');
+    if (this.micOpen) Nav.acquireOverlay('settings-mic');
+    if (this.clearOpen) Nav.acquireOverlay('settings-clear');
+    if (this.syncDeleteOpen) Nav.acquireOverlay('settings-syncDelete');
+    if (this.logoutOpen) Nav.acquireOverlay('settings-logout');
+    if (this.restoreOpen) Nav.acquireOverlay('settings-restore');
+    if (this.serverOpen) Nav.acquireOverlay('settings-server');
+    if (this.passwordOpen) Nav.acquireOverlay('settings-password');
+    if (this.captureOpen) Nav.acquireOverlay('settings-capture');
+    else Nav.releaseOverlay('settings-capture');
   }
 
   private onOverlayBack(): void {
-    if (this.syncing || this.clearing || this.loginBusy || this.languageSaving) return;
+    if (this.viewActive && (this.syncing || this.clearing || this.loginBusy || this.languageSaving)) return;
     this.languageOpen = false;
     this.micOpen = false;
     this.captureOpen = false;
@@ -296,6 +306,9 @@ export struct SettingsPage {
 
   private onSettingsRoute(): void {
     this.themeGeneration++;
+    if (this.themeChanging || this.themePersisting) {
+      this.reconcileTheme(this.getUIContext().getHostContext() as common.UIAbilityContext);
+    }
     this.themeChanging = false;
     AppStorage.setOrCreate<number>('appearanceOpacity', 1);
     // Category changes do not remount this component. Release only page-local
@@ -558,13 +571,22 @@ export struct SettingsPage {
    * application context so light/dark follows the user instead of the system.
    */
   private async applyTheme(theme: string): Promise<void> {
-    if (!this.viewActive || this.themeChanging || this.themeMode === theme) return;
+    if (!this.viewActive || this.themeChanging || this.themePersisting || this.themeMode === theme) return;
     this.themeChanging = true;
     const generation: number = ++this.themeGeneration;
     const previous = this.themeMode;
     this.themeMode = theme;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    this.themePersisting = true;
     const saved: boolean = await this.writeString('/themeMode', theme);
-    if (!this.viewActive || generation !== this.themeGeneration) return;
+    this.themePersisting = false;
+    // Persistence is not an animation: even a departed page must commit it.
+    if (saved && context !== undefined) Appearance.apply(context, theme);
+    if (!this.viewActive || generation !== this.themeGeneration) {
+      this.themeChanging = false;
+      this.reconcileTheme(context);
+      return;
+    }
     if (!saved) {
       this.themeChanging = false;
       this.themeMode = previous;
@@ -574,8 +596,6 @@ export struct SettingsPage {
     const reduced: boolean = AppStorage.get<boolean>('reduceMotion') === true;
     this.getUIContext().animateTo({ duration: reduced ? 0 : 120, curve: Curve.EaseOut, onFinish: () => {
       if (!this.viewActive || generation !== this.themeGeneration) return;
-      const context = this.getUIContext().getHostContext();
-      if (context !== undefined) Appearance.apply(context as common.UIAbilityContext, theme);
       this.getUIContext().animateTo({ duration: reduced ? 0 : 240, curve: Curve.EaseInOut,
         onFinish: () => {
           if (!this.viewActive || generation !== this.themeGeneration) return;
@@ -591,6 +611,13 @@ export struct SettingsPage {
     } else {
       notify('外观已保存，重启后生效');
     }
+  }
+
+  /** Cancellation reconciles from persisted preferences, never optimistic UI. */
+  private reconcileTheme(context: common.UIAbilityContext | undefined): void {
+    const mode = this.prefs.themeMode ?? 'system';
+    if (context !== undefined) Appearance.apply(context as common.UIAbilityContext, mode);
+    this.themeMode = mode;
   }
 
   /** Pushes the saved 跟随系统/浅色/深色 preference into the ability context. */
@@ -1843,7 +1870,7 @@ export struct SettingsPage {
     Column() {}.bindSheet($$this.languageOpen, this.languageSheet(), {
       preferType: SheetType.BOTTOM, height: 340, showClose: false, dragBar: false,
       radius: LengthMetrics.vp(Radius.settingsSheet), backgroundColor: Palette.bgElevated(), maskColor: Palette.scrim(),
-      onDisappear: () => { this.languageOpen = false; }
+      onDisappear: () => { this.languageOpen = false; Nav.releaseOverlay('settings-language'); }
     })
   }
 
@@ -2020,6 +2047,7 @@ export struct SettingsPage {
         showClose: false,
         onDisappear: () => {
           this.micOpen = false;
+          Nav.releaseOverlay('settings-mic');
         }
       })
 
@@ -2038,6 +2066,7 @@ export struct SettingsPage {
         onWillDismiss: () => { if (!this.clearing) this.clearOpen = false; },
         onDisappear: () => {
           this.clearOpen = false;
+          Nav.releaseOverlay('settings-clear');
         }
       })
 
@@ -2056,6 +2085,7 @@ export struct SettingsPage {
         onWillDismiss: () => { if (!this.syncing) this.syncDeleteOpen = false; },
         onDisappear: () => {
           this.syncDeleteOpen = false;
+          Nav.releaseOverlay('settings-syncDelete');
         }
       })
 
@@ -2064,14 +2094,14 @@ export struct SettingsPage {
         preferType: SheetType.BOTTOM, height: SheetSize.FIT_CONTENT, showClose: false,
         radius: LengthMetrics.vp(Radius.settingsSheet),
         onWillDismiss: () => { if (!this.syncing) this.serverOpen = false; },
-        onDisappear: () => { this.serverToken = ''; this.serverOpen = false; }
+        onDisappear: () => { this.serverToken = ''; this.serverOpen = false; Nav.releaseOverlay('settings-server'); }
       })
     Row().width(0).height(0)
       .bindSheet($$this.passwordOpen, this.passwordSheet, {
         preferType: SheetType.BOTTOM, height: SheetSize.FIT_CONTENT, showClose: false,
         radius: LengthMetrics.vp(Radius.settingsSheet),
         onWillDismiss: () => { if (!this.syncing) this.passwordOpen = false; },
-        onDisappear: () => { this.clearSyncSecrets(); this.passwordOpen = false; }
+        onDisappear: () => { this.clearSyncSecrets(); this.passwordOpen = false; Nav.releaseOverlay('settings-password'); }
       })
     Row().width(0).height(0)
       .bindSheet($$this.logoutOpen, this.logoutSheet, {
@@ -2080,7 +2110,7 @@ export struct SettingsPage {
         dragBar: false, showClose: false, backgroundColor: Color.Transparent,
         maskColor: Palette.scrim(), radius: LengthMetrics.vp(0),
         onWillDismiss: () => { if (!this.loginBusy) this.logoutOpen = false; },
-        onDisappear: () => { this.logoutOpen = false; }
+        onDisappear: () => { this.logoutOpen = false; Nav.releaseOverlay('settings-logout'); }
       })
     Row().width(0).height(0)
       .bindSheet($$this.restoreOpen, this.restoreSheet, {
@@ -2088,7 +2118,7 @@ export struct SettingsPage {
         width: this.isWide() ? 480 : '100%', height: SheetSize.FIT_CONTENT,
         dragBar: false, showClose: false, radius: LengthMetrics.vp(Radius.settingsSheet),
         onWillDismiss: () => { if (!this.syncing) this.restoreOpen = false; },
-        onDisappear: () => { this.restoreOpen = false; }
+        onDisappear: () => { this.restoreOpen = false; Nav.releaseOverlay('settings-restore'); }
       })
   }
 

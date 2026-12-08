@@ -33,9 +33,16 @@ for (const page of ['HistoryPage', 'QaPage']) {
       takeDictationCompletion: () => completion.promise,
       stopDictation: async () => { finishes++; completion.resolve({ rawText: 'raw', polishedText: 'manual' }); instance.phase = 'idle'; return { rawText: 'raw', polishedText: 'manual' }; },
     };
-    const { Page } = compile(`export class Page { ${methods} }`, { Api: api, notify: () => {} });
+    const mail = new Map();
+    let sequence = 0;
+    const DictationInbox = {
+      session: owner => `${owner}-${++sequence}`,
+      append: async (_context, owner, text) => { mail.set(owner, (mail.has(owner) ? mail.get(owner) + '\n' : '') + text); },
+      accept: async (_context, owner, accept) => { if (mail.has(owner) && accept(mail.get(owner))) mail.delete(owner); },
+    };
+    const { Page } = compile(`export class Page { ${methods} }`, { Api: api, DictationInbox, notify: () => {} });
     const instance = new Page();
-    Object.assign(instance, { phase: 'idle', dictError: '', note: 'draft', question: 'draft', noteBusy: false, busy: false, turns: [], scheduleDraftSave: () => { saves++; } });
+    Object.assign(instance, { pageActive: true, pageGeneration: 1, dictationSession: '', draftContext: () => ({}), getUIContext: () => ({ getHostContext: () => ({}) }), phase: 'idle', dictError: '', note: 'draft', question: 'draft', noteBusy: false, busy: false, turns: [], scheduleDraftSave: () => { saves++; } });
     await instance.dictate();
     completion.resolve({ rawText: 'natural', polishedText: '' }); instance.phase = 'idle';
     await tick();

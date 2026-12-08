@@ -7,6 +7,7 @@ import { HistoryNoteComposer } from '../components/history/HistoryNoteComposer';
 import { HistoryPreviewCard } from '../components/history/HistoryPreviewCard';
 import { common } from '@kit.AbilityKit';
 import { AudioPlayback } from '../common/AudioPlayback';
+import { DictationInbox } from '../common/DictationInbox';
 import { Draft } from '../common/Draft';
 import { Store } from '../common/Store';
 import { Layout, Motion, Palette, Radius, Space, Type } from '../common/Theme';
@@ -95,9 +96,9 @@ export struct HistoryPage {
   @State private dateFilter: boolean = false;
   @State private startDate: Date = new Date();
   @State private endDate: Date = new Date();
-  @State private menuOpen: boolean = false;
+  @State @Watch('onSheetOpen') private menuOpen: boolean = false;
   @State private menuMode: string = MENU_MORE;
-  @State private styleOpen: boolean = false;
+  @State @Watch('onSheetOpen') private styleOpen: boolean = false;
   @StorageLink('reduceMotion') reduceMotion: boolean = false;
   @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
   @State private deleteOpen: boolean = false;
@@ -134,11 +135,14 @@ export struct HistoryPage {
   private draftTimer: number = -1;
   private searchTimer: number = -1;
   private pageActive: boolean = false;
+  private dictationSession: string = '';
+  private pageGeneration: number = 0;
   private detailGeneration: number = 0;
   private playbackGeneration: number = 0;
 
   aboutToAppear(): void {
     this.pageActive = true;
+    this.pageGeneration++;
     this.presentedDetailId = this.detailId;
     const now: Date = new Date();
     this.endDate = now;
@@ -149,6 +153,12 @@ export struct HistoryPage {
 
   aboutToDisappear(): void {
     this.pageActive = false;
+    this.pageGeneration++;
+    if (this.dictationSession.length > 0) Api.cancelDictation(this.dictationSession).catch(() => {});
+    this.dictationSession = '';
+    this.noteBusy = false;
+    this.menuOpen = false;
+    this.styleOpen = false;
     this.readGeneration++;
     this.dismissConfirm();
     this.invalidateDetailActions();
@@ -482,8 +492,15 @@ export struct HistoryPage {
     await this.reload();
   }
 
+  private onSheetOpen(): void {
+    if (this.menuOpen) Nav.acquireOverlay('history-menu');
+    if (this.styleOpen) Nav.acquireOverlay('history-style');
+  }
+
   private onOverlayBack(): void {
     if (this.deleteOpen) this.dismissConfirm();
+    else if (this.styleOpen) this.styleOpen = false;
+    else if (this.menuOpen) this.menuOpen = false;
   }
 
   private dismissConfirm(): void {
@@ -664,33 +681,53 @@ export struct HistoryPage {
   // ── 速记 (quick note) ──────────────────────────────────────────────────────
 
   private async dictate(): Promise<void> {
-    if (this.noteBusy) return;
+    if (this.noteBusy || !this.pageActive) return;
+    const generation = this.pageGeneration;
     this.noteBusy = true;
     this.noteError = '';
     try {
       if (this.phase === 'idle' || this.dictError.length > 0) {
-        await Api.startDictation();
-        this.receiveDictation();
+        const session = DictationInbox.session('history');
+        this.dictationSession = session;
+        const context = this.draftContext();
+        if (context === undefined) throw new Error('应用上下文未就绪');
+        const starting = Api.startDictation(session);
+        this.receiveDictation(session, generation, context);
+        await starting;
       } else {
-        await Api.stopDictation();
+        await Api.stopDictation(this.dictationSession);
       }
     } catch (error) {
-      this.noteError = (error as Error).message;
+      if (this.pageActive && generation === this.pageGeneration) this.noteError = (error as Error).message;
     } finally {
-      this.noteBusy = false;
+      if (this.pageActive && generation === this.pageGeneration) this.noteBusy = false;
     }
   }
 
-  private async receiveDictation(): Promise<void> {
+  private async receiveDictation(session: string, generation: number, context: common.UIAbilityContext): Promise<void> {
     try {
-      const voice = await Api.takeDictationCompletion();
+      const voice = await Api.takeDictationCompletion(session);
       const text: string = voice.polishedText || voice.rawText;
-      if (text.length > 0) {
-        this.note = this.note.length > 0 ? this.note + '\n' + text : text;
-        this.scheduleDraftSave();
-        notify('已追加一段');
+      if (text.length === 0) return;
+      await DictationInbox.append(context, 'history', text);
+      if (this.pageActive && generation === this.pageGeneration && session === this.dictationSession) {
+        await this.acceptDictation(generation);
       }
-    } catch (error) { this.noteError = (error as Error).message; }
+    } catch (error) {
+      if (this.pageActive && generation === this.pageGeneration && session === this.dictationSession) this.noteError = (error as Error).message;
+    }
+  }
+
+  private async acceptDictation(generation: number): Promise<void> {
+    const context = this.draftContext();
+    if (context === undefined) return;
+    await DictationInbox.accept(context, 'history', (text: string): boolean => {
+      if (!this.pageActive || generation !== this.pageGeneration) return false;
+      this.note = this.note.length > 0 ? this.note + '\n' + text : text;
+      this.scheduleDraftSave();
+      notify('已追加一段');
+      return true;
+    });
   }
 
   private onNoteInput(value: string): void {
@@ -743,10 +780,13 @@ export struct HistoryPage {
   private async restoreDraft(): Promise<void> {
     const context: common.UIAbilityContext | undefined = this.draftContext();
     if (context === undefined) return;
+    const generation = this.pageGeneration;
     try {
       const stored: string = await Draft.load(context);
+      if (!this.pageActive || generation !== this.pageGeneration) return;
       // A keystroke that beat the disk wins: never overwrite a fresh edit.
       if (stored.length > 0 && this.note.length === 0) this.note = stored;
+      await this.acceptDictation(generation);
     } catch (error) {
       console.warn('[OpenLess History] draft restore failed');
     }
@@ -1149,6 +1189,7 @@ export struct HistoryPage {
         onDisappear: () => {
           this.menuOpen = false;
           this.menuMode = MENU_MORE;
+          Nav.releaseOverlay('history-menu');
         }
       })
 
@@ -1164,6 +1205,7 @@ export struct HistoryPage {
         showClose: true,
         onDisappear: () => {
           this.styleOpen = false;
+          Nav.releaseOverlay('history-style');
         }
       })
 

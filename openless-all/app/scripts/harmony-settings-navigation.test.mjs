@@ -42,6 +42,7 @@ function harness(Api = {}) {
     notify() {},
   });
   const page = new SettingsPage();
+  page.getUIContext = () => ({ getHostContext: () => undefined });
   const syncRoute = () => {
     const next = state.get('route');
     if (next !== page.route) { page.route = next; page.onSettingsRoute(); }

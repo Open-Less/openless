@@ -46,7 +46,7 @@ function publishBackendChanged(): void {
   AppStorage.setOrCreate<number>('backendRevision', current + 1);
 }
 
-class CommandArgs { channelId: string = ''; action: string = ''; registrationId: string = '';  deviceName: string = ''; pane: string = ''; account: string = ''; provider?: string; value: string = ''; fileName: string = ''; message: string = ''; url: string = ''; id: string = ''; zipPath: string = ''; targetPath: string = ''; text: string = ''; }
+class CommandArgs { owner: string = 'pc'; channelId: string = ''; action: string = ''; registrationId: string = '';  deviceName: string = ''; pane: string = ''; account: string = ''; provider?: string; value: string = ''; fileName: string = ''; message: string = ''; url: string = ''; id: string = ''; zipPath: string = ''; targetPath: string = ''; text: string = ''; }
 
 export class HarmonyApi {
   private logs: string[] = [];
@@ -286,11 +286,13 @@ export class HarmonyApi {
   private finishSystem?: (result: VoiceResult) => void;
   private failSystem?: (error: Error) => void;
 
+  private completionOwner: string = '';
   private completion?: Promise<VoiceResult>;
   private resolveCompletion?: (result: VoiceResult) => void;
   private rejectCompletion?: (error: Error) => void;
 
-  private takeDictationCompletion(): Promise<VoiceResult> {
+  private takeDictationCompletion(owner: string): Promise<VoiceResult> {
+    if (owner !== this.completionOwner) throw new Error('听写会话不属于当前页面');
     const completion = this.completion;
     if (completion === undefined) throw new Error('没有待消费的听写结果');
     this.completion = undefined;
@@ -349,11 +351,12 @@ export class HarmonyApi {
     AppStorage.setOrCreate<string>('dictError', error);
   }
 
-  private async startDictation(): Promise<void> {
+  private async startDictation(owner: string): Promise<void> {
     if (!this.context) throw new Error('应用上下文未就绪');
     if (this.voicePhase !== 'idle') throw new Error('请先结束当前录音');
     if (AppStorage.get<boolean>('systemSpeechBusy') === true) throw new Error('请先结束端侧语音试用');
     const epoch = ++this.voiceEpoch;
+    this.completionOwner = owner;
     this.rejectCompletion?.(new Error('听写已被替换'));
     this.completion = new Promise<VoiceResult>((resolve, reject) => {
       this.resolveCompletion = resolve; this.rejectCompletion = reject;
@@ -401,7 +404,8 @@ export class HarmonyApi {
     }
   }
 
-  private async stopDictation(): Promise<VoiceResult> {
+  private async stopDictation(owner: string): Promise<VoiceResult> {
+    if (owner !== this.completionOwner) throw new Error('听写会话不属于当前页面');
     if (this.systemVoice !== undefined) {
       this.systemVoice.finish();
       return await this.systemResult;
@@ -427,7 +431,9 @@ export class HarmonyApi {
     }
   }
 
-  private async cancelDictation(): Promise<void> {
+  private async cancelDictation(owner?: string): Promise<void> {
+    if (owner !== undefined && owner !== this.completionOwner) return;
+    this.completionOwner = '';
     const epoch = ++this.voiceEpoch;
     this.rejectCompletion?.(new Error('录音已取消')); this.completion = undefined;
     this.systemVoice?.dispose(); this.systemVoice = undefined;
@@ -587,10 +593,10 @@ export class HarmonyApi {
         case 'marketplace_detail':
         case 'marketplace_auth_status':
         case 'get_native_translation_config': return await nativeHost.invokeAsync(command, argsJson);
-        case 'start_dictation': await this.startDictation(); break;
-        case 'stop_dictation': value = await this.stopDictation(); break;
-        case 'take_dictation_completion': value = await this.takeDictationCompletion(); break;
-        case 'cancel_dictation': await this.cancelDictation(); break;
+        case 'start_dictation': await this.startDictation(args.owner ?? 'pc'); break;
+        case 'stop_dictation': value = await this.stopDictation(args.owner ?? 'pc'); break;
+        case 'take_dictation_completion': value = await this.takeDictationCompletion(args.owner ?? 'pc'); break;
+        case 'cancel_dictation': await this.cancelDictation(args.owner ?? 'pc'); break;
         case 'check_network': {
           const wire = await this.native('check_network', '{}');
           const reply: NetworkReply = JSON.parse(wire);

@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { LengthMetrics } from '@kit.ArkUI';
+import { DictationInbox } from '../common/DictationInbox';
 import { TranslationTargets } from '../common/TranslationTargets';
 import { Fmt } from '../common/Format';
 import { Labels } from '../common/Labels';
@@ -441,9 +442,23 @@ export struct QaPage {
   @State private busy: boolean = false;
   @State private capabilities: PlatformCapabilities = { platform: 'harmony' };
   @State private turns: QaTurn[] = [];
+  private pageActive: boolean = false;
+  private pageGeneration: number = 0;
+  private dictationSession: string = '';
 
   aboutToAppear(): void {
+    this.pageActive = true;
+    this.pageGeneration++;
     this.loadCapabilities();
+    this.acceptDictation(this.pageGeneration);
+  }
+
+  aboutToDisappear(): void {
+    this.pageActive = false;
+    this.pageGeneration++;
+    if (this.dictationSession.length > 0) Api.cancelDictation(this.dictationSession).catch(() => {});
+    this.dictationSession = '';
+    this.busy = false;
   }
 
   private isWide(): boolean {
@@ -461,30 +476,56 @@ export struct QaPage {
   }
 
   private async dictate(): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || !this.pageActive) return;
+    const generation = this.pageGeneration;
     this.busy = true;
     this.error = '';
     try {
       if (this.phase === 'idle' || this.dictError.length > 0) {
-        await Api.startDictation();
-        this.receiveDictation();
+        const session = DictationInbox.session('qa');
+        this.dictationSession = session;
+        const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+        if (context === undefined) throw new Error('应用上下文未就绪');
+        const starting = Api.startDictation(session);
+        this.receiveDictation(session, generation, context);
+        await starting;
       } else {
-        await Api.stopDictation();
+        await Api.stopDictation(this.dictationSession);
       }
     } catch (error) {
-      this.error = (error as Error).message;
+      if (this.pageActive && generation === this.pageGeneration) this.error = (error as Error).message;
     } finally {
-      this.busy = false;
+      if (this.pageActive && generation === this.pageGeneration) this.busy = false;
     }
   }
 
-  private async receiveDictation(): Promise<void> {
+  private async receiveDictation(session: string, generation: number, context: common.UIAbilityContext): Promise<void> {
     try {
-      const voice = await Api.takeDictationCompletion();
+      const voice = await Api.takeDictationCompletion(session);
       const text: string = voice.polishedText || voice.rawText;
-      this.question = this.question.length > 0 && text.length > 0 ? this.question + '\n' + text : this.question + text;
-      this.pushTurn(text);
-    } catch (error) { this.error = (error as Error).message; }
+      if (text.length === 0) return;
+      await DictationInbox.append(context, 'qa', text);
+      if (this.pageActive && generation === this.pageGeneration && session === this.dictationSession) {
+        await this.acceptDictation(generation);
+      }
+    } catch (error) {
+      if (this.pageActive && generation === this.pageGeneration && session === this.dictationSession) this.error = (error as Error).message;
+    }
+  }
+
+  private async acceptDictation(generation: number): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    if (context === undefined) return;
+    try {
+      await DictationInbox.accept(context, 'qa', (text: string): boolean => {
+        if (!this.pageActive || generation !== this.pageGeneration) return false;
+        this.question = this.question.length > 0 ? this.question + '\n' + text : text;
+        this.pushTurn(text);
+        return true;
+      });
+    } catch (error) {
+      if (this.pageActive && generation === this.pageGeneration) this.error = (error as Error).message;
+    }
   }
 
   /** Newest first, capped: this is a scratch pad, not persisted history. */
