@@ -1883,6 +1883,12 @@ export const ja: typeof zhCN = {
       asrAdvancedEnableItnLabel: '数字正規化 (enable_itn)',
       asrAdvancedEnableItnHint:
         '口頭の数字・単位を算用数字に正規化します（例：「にせんにじゅうろく」→「2026」）。オフにすると元の表記を保持します。',
+      asrAdvancedEnableDdcLabel: '言い淀み除去 (enable_ddc)',
+      asrAdvancedEnableDdcHint:
+        'Volcengine ASR の認識段階でフィラー語・言い淀み・どもりを自動的にフィルタリングします。',
+      asrAdvancedEnableNonstreamLabel: '2パス認識 (enable_nonstream)',
+      asrAdvancedEnableNonstreamHint:
+        'ポーズや発話末尾で非ストリーミングの高精度再認識を行い、認識精度を高めます（発話末尾にわずかな遅延が生じます）。',
       volcengineAppKeyLabel: 'APP ID',
       volcengineAccessKeyLabel: 'Access Token',
       volcengineApiKeyLabel: 'API Key',
