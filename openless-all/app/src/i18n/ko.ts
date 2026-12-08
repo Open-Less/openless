@@ -1932,6 +1932,12 @@ export const ko: typeof zhCN = {
       asrAdvancedEnableItnLabel: '숫자 정규화 (enable_itn)',
       asrAdvancedEnableItnHint:
         '구어 숫자/단위를 아라비아 숫자로 정규화합니다(예: "이천이십육" → "2026"). 끄면 원문을 유지합니다.',
+      asrAdvancedEnableDdcLabel: '간투사 제거 (enable_ddc)',
+      asrAdvancedEnableDdcHint:
+        'Volcengine ASR 인식 단계에서 군말, 망설임, 말더듬을 자동으로 필터링합니다.',
+      asrAdvancedEnableNonstreamLabel: '2패스 인식 (enable_nonstream)',
+      asrAdvancedEnableNonstreamHint:
+        '휴지 구간이나 발화 끝에서 비스트리밍 고정밀 재인식을 실행해 정확도를 높입니다(발화 끝에 약간의 지연이 발생할 수 있습니다).',
       volcengineAppKeyLabel: 'APP ID',
       volcengineAccessKeyLabel: 'Access Token',
       volcengineApiKeyLabel: 'API Key',
