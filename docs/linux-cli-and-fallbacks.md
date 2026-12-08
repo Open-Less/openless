@@ -111,7 +111,7 @@ recording does not start unless `--no-cues` was explicitly selected. The existin
 native CPAL audio path is reused. `--manual` selects the old interactive path;
 TTY detection defaults to quiet mode when stdin is a terminal and neither DISPLAY
 nor WAYLAND_DISPLAY is set. Generated shell/editor bindings explicitly use
-`--tty`. The management dashboard below is a separate, explicitly opened view.
+`--tty`. Recording presentation is supplied only by an external event consumer.
 
 Client disconnect cancels its owned session. Five seconds without capture
 progress cancels as an audio fault, not silence; a thirty-minute session deadline
@@ -125,8 +125,8 @@ paste. Fully verified automatic tmux delivery remains follow-up work.
 
 **OpenLess does not ship built-in terminal recording-indicator UI.** Quiet terminal
 capture remains quiet; users may build an indicator in their own shell, tmux status
-line, bar or notification service using this opt-in stream. The separately opened
-management TUI is not an automatic terminal recording indicator.
+line, bar or notification service using this opt-in stream. There is no built-in
+recording dashboard or transient recording/transcribing redraw.
 
 ```sh
 openless ctl events --json
@@ -220,27 +220,19 @@ already completed. A signal cannot retract a write or remote request completed
 before shutdown. SIGKILL cannot perform graceful cleanup; the next start still
 uses the existing safe stale-socket checks. These paths do not require systemd.
 
-### Low-memory interactive TTY dashboard
+### Recording state events and external hooks (no built-in indicator UI)
 
 ```sh
-openless ctl tui
+openless ctl events --json
 ```
 
-Connects to an already-running backend (`openless --headless` is sufficient),
-without starting another recorder, GUI, model runtime, or background polling loop.
-Type a letter and press Enter: `r` records, `h` shows the ten most recent history
-entries, `s` refreshes status, `p` selects a style, `m` selects a microphone, and
-`q` exits **only the client**, leaving the backend running. Lists display at most
-32 entries and recording-result previews at most 4096 characters; full results
-remain in backend history. This bounds the client view, not the backend history
-store's total memory. Ask/chat is not part of this first dashboard.
-
-Recording uses a session owned by this client, with direct application insertion
-disabled. Enter/Space finishes, Esc/Ctrl+C/q cancels; cancellation and terminal EOF
-never commit a recording. Terminal control characters in displayed backend text
-are filtered. There is no automatic permission request or daemon startup just
-from opening this dashboard. Scripted callers should use the existing CLI/JSON
-commands instead of `tui`.
+The CLI exposes flushed NDJSON state events to external consumers. It does not
+render a recording indicator, meter or terminal dashboard. The previous `ctl tui`
+entry has been retired; it returns a usage error pointing to the event stream.
+Existing explicit/scripted recording and configuration commands remain available.
+A status consumer does not start capture or launch a daemon, and disconnecting a
+hook does not finalize or replay audio. Presentation belongs to the user's
+external hook, not the backend process.
 
 ### Local control transport safeguards
 
@@ -316,17 +308,67 @@ read-only status interface, and their output must not be logged casually.
 Credential reads now use bounded Secret Service `SearchItems`/`OpenSession`/
 `GetSecrets` calls without `Unlock`, `Prompt`, collection creation or implicit
 keyring-library unlock. Locked collections/items, including an item locking
-between search and read, return an error. `plain` is the standard authenticated
-local-bus session algorithm, not a plaintext-disk fallback. Explicit unlock
-remains a separate user action; writes/removals retain their existing keyring
-adapter and passive persistent-vault guard.
+between search and read, return retryable `VaultLocked` immediately after the
+passive lock check. `plain` is the standard authenticated local-bus session
+algorithm, not a plaintext-disk fallback. Startup and initial credential reads
+never initialize the keyring adapter or show a dialog. After the native desktop
+document loads, one fire-and-forget worker may request the standard
+`Secret.Service.Unlock(ao)` for the persistent default collection. Explicit
+`wallet unlock` uses the same asynchronous worker. Both have bounded D-Bus calls,
+a 120-second dialog deadline and prompt dismissal on cancellation/error/timeout;
+no UI thread or HTTP startup waits for a user. Writes/removals retain their
+keyring adapter, mutation barrier and passive persistent-vault guard.
 
-Cloud-password fallback is **not implemented yet**. The current sync service also
-needs authentication and a Wallet-protected local key; a sync password alone does
-not bypass those dependencies. No plaintext fallback, silent cloud restore,
-automatic migration, or false successful cloud save has been added. An opt-in
-memory-only credential mode, encrypted cloud write/receipt handling and explicit
-Wallet-return migration remain required before enabling that feature.
+CLI and GUI share the **standard local configuration and credential store**.
+Cloud backup settings are not a CLI configuration source or credential fallback.
+The configuration directory's `credential-backend` file durably binds all
+provider, E2EE and SIWC secret operations to one backend. This identity survives
+restart and deletion of the last secret. A temporarily unreachable bound backend
+returns an error; a different startup environment never silently selects another
+store. Backend changes require an explicit offline credential migration, not
+removal of the binding as a troubleshooting step. See
+[PR #1540 review fixes](linux/pr1540-review-fixes.md) for legacy-store handling.
+The only local credential routes are:
+
+- **Secret Service / system Keyring** when present, including a locked wallet.
+  A locked, temporary, missing-default or malfunctioning wallet does not switch
+  to a different store. Unlock/repair the existing wallet instead.
+- **systemd machine-key credentials** for an already bound machine store, or
+  an unbound new store only when successful Session Bus queries confirm neither
+  an owner nor an activatable Secret Service, and user-scoped host-key encryption
+  and decryption pass a pipe-only preflight. Availability is rechecked after the
+  preflight before binding. An idle activatable or delayed-starting wallet stays
+  on Keyring. Failed Session Bus connections/queries or failed machine encryption
+  are errors, not permission to pin an unusable fallback.
+  `systemd-creds encrypt --user --with-key=host` and `decrypt --user`
+  exchange secrets only through stdin/stdout pipes. Ciphertext is atomically
+  stored under the profile's `credentials.encrypted/` directory. The installed
+  systemd version must support user-scoped host-key credentials; the machine key
+  must be provisioned by the administrator (see `systemd-creds setup` and the
+  local systemd manual). Missing tools, unsupported versions, inaccessible
+  machine keys, corrupt ciphertext and five-second helper timeouts are explicit
+  storage errors, never a plaintext downgrade. This route requires no memorized
+  password and ciphertext is bound to its account name and local machine/user.
+
+For systemd services, `LoadCredentialEncrypted=NAME:/path/to/ciphertext` can
+provision credentials instead. Provision a new service profile's
+`credential-backend` with the single line `systemd-creds` (and a final newline)
+before its first launch if there is no Session Bus. Do not overwrite an existing
+Keyring binding: migrate its secrets explicitly while hosts are stopped. `NAME` is the `openless-<sha256>` filename created
+by the local machine-key store (service and account identities are length-prefixed
+before hashing). Use the same name when encrypting/provisioning it, and a
+matching `User=`/user-scoped encryption policy. OpenLess reads the resulting
+systemd-managed `$CREDENTIALS_DIRECTORY/NAME` runtime mount without copying it
+to an application file. Loaded credentials are read-only for that invocation:
+change the encrypted service credential and restart to replace/remove one.
+The environment variable identifies only systemd's protected directory; it never
+contains a key or password. The encrypted profile files are machine-bound, not a
+portable backup; retain access to the original machine key when recovering them.
+
+No master-password vault, environment-variable secrets, application-owned
+plaintext credential files (including mode 0600), or cloud-password fallback are
+supported. No automatic migration between Keyring and machine credentials is
+performed; provider credentials and sync/SIWC secrets use the same routing policy.
 
 Fcitx hotkey configuration does not auto-activate an absent IME. When the addon is
 unavailable, desired settings can still be persisted; this does not mean those

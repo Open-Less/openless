@@ -1,0 +1,478 @@
+[
+  {
+    "activityFile": "activity-apps.json",
+    "bundleLabel": true,
+    "capabilities": {
+      "platform": "desktop",
+      "supportsAutoUpdate": true,
+      "supportsDesktopHotkey": true,
+      "supportsImeInput": false,
+      "supportsInAppDictation": false,
+      "supportsLocalAsr": false,
+      "supportsLocalQwen3Mlx": false,
+      "supportsOverlay": true,
+      "supportsTray": true,
+      "supportsVoiceEdit": true
+    },
+    "catalogEnricher": false,
+    "deprecatedKeys": [],
+    "fallback": false,
+    "hotkeys": {
+      "capability": {
+        "adapter": "macEventTap",
+        "availableTriggers": [
+          "rightOption",
+          "leftOption",
+          "rightControl",
+          "leftControl",
+          "rightCommand",
+          "leftCommand",
+          "leftShift",
+          "rightShift",
+          "fn",
+          "custom"
+        ],
+        "explicitFallbackAvailable": false,
+        "requiresAccessibilityPermission": true,
+        "statusHint": "授权辅助功能后，通常需要完全退出并重新打开 OpenLess。",
+        "supportsModifierOnlyTrigger": true,
+        "supportsSideSpecificModifiers": true
+      },
+      "legacyTrigger": "fn",
+      "migrateControl": false,
+      "nativeRelease": true,
+      "qa": false,
+      "selection": null,
+      "skipStyle": {
+        "modifiers": [],
+        "primary": "LeftOption"
+      },
+      "tapGrace": false
+    },
+    "namespace": "OpenLess",
+    "provider": "volcengine",
+    "rules": {
+      "altLabel": "Option",
+      "appModifiers": [
+        "cmd",
+        "shift"
+      ],
+      "cmdLabel": "Cmd",
+      "cmdToCtrl": false,
+      "dictationTrigger": true,
+      "legacyFn": "Fn",
+      "rejectSingleModifier": false
+    }
+  },
+  {
+    "activityFile": "activity-apps.json",
+    "bundleLabel": true,
+    "capabilities": {
+      "platform": "desktop",
+      "supportsAutoUpdate": true,
+      "supportsDesktopHotkey": true,
+      "supportsImeInput": false,
+      "supportsInAppDictation": false,
+      "supportsLocalAsr": false,
+      "supportsLocalQwen3Mlx": false,
+      "supportsOverlay": true,
+      "supportsTray": true,
+      "supportsVoiceEdit": true
+    },
+    "catalogEnricher": false,
+    "deprecatedKeys": [],
+    "fallback": false,
+    "hotkeys": {
+      "capability": {
+        "adapter": "macEventTap",
+        "availableTriggers": [
+          "rightOption",
+          "leftOption",
+          "rightControl",
+          "leftControl",
+          "rightCommand",
+          "leftCommand",
+          "leftShift",
+          "rightShift",
+          "fn",
+          "custom"
+        ],
+        "explicitFallbackAvailable": false,
+        "requiresAccessibilityPermission": true,
+        "statusHint": "授权辅助功能后，通常需要完全退出并重新打开 OpenLess。",
+        "supportsModifierOnlyTrigger": true,
+        "supportsSideSpecificModifiers": true
+      },
+      "legacyTrigger": "fn",
+      "migrateControl": false,
+      "nativeRelease": true,
+      "qa": false,
+      "selection": null,
+      "skipStyle": {
+        "modifiers": [],
+        "primary": "LeftOption"
+      },
+      "tapGrace": false
+    },
+    "namespace": "OpenLess Dev",
+    "provider": "volcengine",
+    "rules": {
+      "altLabel": "Option",
+      "appModifiers": [
+        "cmd",
+        "shift"
+      ],
+      "cmdLabel": "Cmd",
+      "cmdToCtrl": false,
+      "dictationTrigger": true,
+      "legacyFn": "Fn",
+      "rejectSingleModifier": false
+    }
+  },
+  {
+    "activityFile": "activity-apps-v2.json",
+    "bundleLabel": false,
+    "capabilities": {
+      "platform": "desktop",
+      "supportsAutoUpdate": true,
+      "supportsDesktopHotkey": true,
+      "supportsImeInput": true,
+      "supportsInAppDictation": false,
+      "supportsLocalAsr": true,
+      "supportsLocalQwen3Mlx": false,
+      "supportsOverlay": true,
+      "supportsTray": true,
+      "supportsVoiceEdit": true
+    },
+    "catalogEnricher": false,
+    "deprecatedKeys": [
+      "windowsSendinputInsertionOnly",
+      "windowsSendinputNewlineMode"
+    ],
+    "fallback": true,
+    "hotkeys": {
+      "capability": {
+        "adapter": "windowsLowLevel",
+        "availableTriggers": [
+          "rightControl",
+          "rightAlt",
+          "leftControl",
+          "leftShift",
+          "rightShift",
+          "mediaPlayPause",
+          "custom"
+        ],
+        "explicitFallbackAvailable": false,
+        "requiresAccessibilityPermission": false,
+        "statusHint": "默认建议使用“右Ctrl + 单击”；若更习惯按住说话，可在录音设置里切回“按住”。若无响应，可在权限页查看 hook 安装状态。",
+        "supportsModifierOnlyTrigger": true,
+        "supportsSideSpecificModifiers": true
+      },
+      "legacyTrigger": "rightControl",
+      "migrateControl": true,
+      "nativeRelease": false,
+      "qa": false,
+      "selection": {
+        "modifiers": [],
+        "primary": "RightAlt"
+      },
+      "skipStyle": {
+        "modifiers": [],
+        "primary": ""
+      },
+      "tapGrace": true
+    },
+    "namespace": "OpenLess",
+    "provider": "foundry-local-whisper",
+    "rules": {
+      "altLabel": "Alt",
+      "appModifiers": [
+        "ctrl",
+        "shift"
+      ],
+      "cmdLabel": "Ctrl",
+      "cmdToCtrl": true,
+      "dictationTrigger": false,
+      "legacyFn": "ControlRight",
+      "rejectSingleModifier": true
+    }
+  },
+  {
+    "activityFile": "activity-apps.json",
+    "bundleLabel": false,
+    "capabilities": {
+      "platform": "desktop",
+      "supportsAutoUpdate": true,
+      "supportsDesktopHotkey": true,
+      "supportsImeInput": false,
+      "supportsInAppDictation": false,
+      "supportsLocalAsr": false,
+      "supportsLocalQwen3Mlx": false,
+      "supportsOverlay": true,
+      "supportsTray": true,
+      "supportsVoiceEdit": true
+    },
+    "catalogEnricher": true,
+    "deprecatedKeys": [],
+    "fallback": false,
+    "hotkeys": {
+      "capability": {
+        "adapter": "fcitx5",
+        "availableTriggers": [
+          "rightAlt",
+          "rightControl",
+          "leftControl",
+          "leftCommand",
+          "leftShift",
+          "rightShift",
+          "custom"
+        ],
+        "explicitFallbackAvailable": false,
+        "requiresAccessibilityPermission": false,
+        "statusHint": "Linux 使用 fcitx5 插件监听热键和提交文字。鼠标/侧别组合键需 evdev 读取 /dev/input/event*；若无权限请将用户加入 input 组（sudo usermod -aG input $USER）后重新登录。",
+        "supportsModifierOnlyTrigger": true,
+        "supportsSideSpecificModifiers": true
+      },
+      "legacyTrigger": "rightOption",
+      "migrateControl": false,
+      "nativeRelease": false,
+      "qa": true,
+      "selection": null,
+      "skipStyle": {
+        "modifiers": [],
+        "primary": "LeftAlt"
+      },
+      "tapGrace": true
+    },
+    "namespace": "OpenLess",
+    "provider": "volcengine",
+    "rules": {
+      "altLabel": "Alt",
+      "appModifiers": [
+        "ctrl",
+        "shift"
+      ],
+      "cmdLabel": "Super",
+      "cmdToCtrl": false,
+      "dictationTrigger": false,
+      "legacyFn": "Fn",
+      "rejectSingleModifier": false
+    }
+  },
+  {
+    "activityFile": "activity-apps.json",
+    "bundleLabel": false,
+    "capabilities": {
+      "platform": "android",
+      "supportsAutoUpdate": true,
+      "supportsDesktopHotkey": false,
+      "supportsImeInput": false,
+      "supportsInAppDictation": true,
+      "supportsLocalAsr": false,
+      "supportsLocalQwen3Mlx": false,
+      "supportsOverlay": true,
+      "supportsTray": false,
+      "supportsVoiceEdit": true
+    },
+    "catalogEnricher": false,
+    "deprecatedKeys": [],
+    "fallback": false,
+    "hotkeys": {
+      "capability": {
+        "adapter": "unavailable",
+        "availableTriggers": [],
+        "explicitFallbackAvailable": false,
+        "requiresAccessibilityPermission": false,
+        "statusHint": "移动端不支持全局热键；请使用应用内录音按钮或悬浮窗（需授权）。",
+        "supportsModifierOnlyTrigger": false,
+        "supportsSideSpecificModifiers": false
+      },
+      "legacyTrigger": "rightOption",
+      "migrateControl": false,
+      "nativeRelease": false,
+      "qa": false,
+      "selection": null,
+      "skipStyle": {
+        "modifiers": [],
+        "primary": "LeftAlt"
+      },
+      "tapGrace": true
+    },
+    "namespace": "OpenLess",
+    "provider": "volcengine",
+    "rules": {
+      "altLabel": "Alt",
+      "appModifiers": [
+        "ctrl",
+        "shift"
+      ],
+      "cmdLabel": "Super",
+      "cmdToCtrl": false,
+      "dictationTrigger": false,
+      "legacyFn": "Fn",
+      "rejectSingleModifier": false
+    }
+  },
+  {
+    "activityFile": "activity-apps.json",
+    "bundleLabel": false,
+    "capabilities": {
+      "platform": "android",
+      "supportsAutoUpdate": true,
+      "supportsDesktopHotkey": false,
+      "supportsImeInput": false,
+      "supportsInAppDictation": true,
+      "supportsLocalAsr": true,
+      "supportsLocalQwen3Mlx": false,
+      "supportsOverlay": true,
+      "supportsTray": false,
+      "supportsVoiceEdit": true
+    },
+    "catalogEnricher": false,
+    "deprecatedKeys": [],
+    "fallback": true,
+    "hotkeys": {
+      "capability": {
+        "adapter": "unavailable",
+        "availableTriggers": [],
+        "explicitFallbackAvailable": false,
+        "requiresAccessibilityPermission": false,
+        "statusHint": "移动端不支持全局热键；请使用应用内录音按钮或悬浮窗（需授权）。",
+        "supportsModifierOnlyTrigger": false,
+        "supportsSideSpecificModifiers": false
+      },
+      "legacyTrigger": "rightOption",
+      "migrateControl": false,
+      "nativeRelease": false,
+      "qa": false,
+      "selection": null,
+      "skipStyle": {
+        "modifiers": [],
+        "primary": "LeftAlt"
+      },
+      "tapGrace": true
+    },
+    "namespace": "OpenLess",
+    "provider": "volcengine",
+    "rules": {
+      "altLabel": "Alt",
+      "appModifiers": [
+        "ctrl",
+        "shift"
+      ],
+      "cmdLabel": "Super",
+      "cmdToCtrl": false,
+      "dictationTrigger": false,
+      "legacyFn": "Fn",
+      "rejectSingleModifier": false
+    }
+  },
+  {
+    "activityFile": "activity-apps.json",
+    "bundleLabel": false,
+    "capabilities": {
+      "platform": "ios",
+      "supportsAutoUpdate": false,
+      "supportsDesktopHotkey": false,
+      "supportsImeInput": true,
+      "supportsInAppDictation": true,
+      "supportsLocalAsr": true,
+      "supportsLocalQwen3Mlx": false,
+      "supportsOverlay": false,
+      "supportsTray": false,
+      "supportsVoiceEdit": false
+    },
+    "catalogEnricher": false,
+    "deprecatedKeys": [],
+    "fallback": false,
+    "hotkeys": {
+      "capability": {
+        "adapter": "unavailable",
+        "availableTriggers": [],
+        "explicitFallbackAvailable": false,
+        "requiresAccessibilityPermission": false,
+        "statusHint": "移动端不支持全局热键；请使用应用内录音按钮或悬浮窗（需授权）。",
+        "supportsModifierOnlyTrigger": false,
+        "supportsSideSpecificModifiers": false
+      },
+      "legacyTrigger": "rightOption",
+      "migrateControl": false,
+      "nativeRelease": false,
+      "qa": false,
+      "selection": null,
+      "skipStyle": {
+        "modifiers": [],
+        "primary": "LeftAlt"
+      },
+      "tapGrace": true
+    },
+    "namespace": "OpenLess",
+    "provider": "volcengine",
+    "rules": {
+      "altLabel": "Alt",
+      "appModifiers": [
+        "ctrl",
+        "shift"
+      ],
+      "cmdLabel": "Super",
+      "cmdToCtrl": false,
+      "dictationTrigger": false,
+      "legacyFn": "Fn",
+      "rejectSingleModifier": false
+    }
+  },
+  {
+    "activityFile": "activity-apps.json",
+    "bundleLabel": false,
+    "capabilities": {
+      "platform": "harmony",
+      "supportsAutoUpdate": false,
+      "supportsDesktopHotkey": false,
+      "supportsImeInput": true,
+      "supportsInAppDictation": true,
+      "supportsLocalAsr": false,
+      "supportsLocalQwen3Mlx": false,
+      "supportsOverlay": false,
+      "supportsTray": false,
+      "supportsVoiceEdit": false
+    },
+    "catalogEnricher": false,
+    "deprecatedKeys": [],
+    "fallback": false,
+    "hotkeys": {
+      "capability": {
+        "adapter": "unavailable",
+        "availableTriggers": [],
+        "explicitFallbackAvailable": false,
+        "requiresAccessibilityPermission": false,
+        "statusHint": "移动端不支持全局热键；请使用应用内录音按钮或悬浮窗（需授权）。",
+        "supportsModifierOnlyTrigger": false,
+        "supportsSideSpecificModifiers": false
+      },
+      "legacyTrigger": "rightOption",
+      "migrateControl": false,
+      "nativeRelease": false,
+      "qa": false,
+      "selection": null,
+      "skipStyle": {
+        "modifiers": [],
+        "primary": "LeftAlt"
+      },
+      "tapGrace": true
+    },
+    "namespace": "OpenLess",
+    "provider": "volcengine",
+    "rules": {
+      "altLabel": "Alt",
+      "appModifiers": [
+        "ctrl",
+        "shift"
+      ],
+      "cmdLabel": "Super",
+      "cmdToCtrl": false,
+      "dictationTrigger": false,
+      "legacyFn": "Fn",
+      "rejectSingleModifier": false
+    }
+  }
+]

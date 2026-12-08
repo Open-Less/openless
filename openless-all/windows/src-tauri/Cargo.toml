@@ -20,6 +20,9 @@ path = "src/main.rs"
 tauri-build = { version = "=2.7.3", features = [] }
 cc = "1.1"
 
+[dev-dependencies]
+openless-core = { path = "../../app/crates/openless-core", features = ["test-filesystem"] }
+
 [dependencies]
 zeroize = "1"
 openless-core = { path = "../../app/crates/openless-core", features = ["ask-attachments"] }

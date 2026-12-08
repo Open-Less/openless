@@ -203,7 +203,9 @@ fn run_listener(
                     .dictation
                     .swap(0, std::sync::atomic::Ordering::AcqRel);
                 if press_id != 0 {
-                    // Match the held generation, never invent a new toggle press.
+                    // Cancel before release: Auto short releases must not latch
+                    // a recording after the addon loses its owner.
+                    let _=owner_events.send(LinuxHotkeyEvent::DictationCombined{symbol:0,states:0,press_id,at:std::time::Instant::now()});
                     let _ = owner_events.send(LinuxHotkeyEvent::DictationReleased {
                         symbol: 0,
                         states: 0,
@@ -211,6 +213,7 @@ fn run_listener(
                         at: std::time::Instant::now(),
                     });
                 }
+                let _=owner_events.send(LinuxHotkeyEvent::TranslationPressed{symbol:0,states:0,pressed:false});
                 if let Some(thread) = owner_waker
                     .lock()
                     .expect("hotkey waker lock poisoned")
@@ -427,19 +430,23 @@ mod tests {
             listener.drain(|_| panic!("untrusted signal was delivered")),
             0
         );
+        // Retain extra events from one drain; an owner-change emits several
+        // edges back-to-back and dropping them would hide a real regression.
+        let pending = std::cell::RefCell::new(std::collections::VecDeque::new());
         let next = || {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
             loop {
-                let mut events = Vec::new();
-                listener.drain(|event| events.push(event));
-                if let Some(event) = events.into_iter().next() {
+                if let Some(event) = pending.borrow_mut().pop_front() {
                     return event;
                 }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "missing private-bus event"
-                );
-                std::thread::park_timeout(std::time::Duration::from_millis(20));
+                listener.drain(|event| pending.borrow_mut().push_back(event));
+                if pending.borrow().is_empty() {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "missing private-bus event"
+                    );
+                    std::thread::park_timeout(std::time::Duration::from_millis(20));
+                }
             }
         };
         emit(&owner, crate::fcitx5::OBJECT_PATH, true);
@@ -450,12 +457,15 @@ mod tests {
             panic!("expected trusted press")
         };
         owner.release_name(crate::fcitx5::DESTINATION).unwrap();
+        assert!(matches!(next(),LinuxHotkeyEvent::DictationCombined{press_id,..} if press_id==first));
         assert!(
             matches!(next(), LinuxHotkeyEvent::DictationReleased { press_id, .. } if press_id==first)
         );
+        assert!(matches!(next(),LinuxHotkeyEvent::TranslationPressed{pressed:false,..}));
         other
             .request_name(crate::fcitx5::DESTINATION, false, true, false)
             .unwrap();
+        assert!(matches!(next(),LinuxHotkeyEvent::TranslationPressed{pressed:false,..}));
         emit(&other, crate::fcitx5::OBJECT_PATH, true);
         assert!(
             matches!(next(), LinuxHotkeyEvent::DictationPressed { press_id, .. } if press_id!=0 && press_id!=first)

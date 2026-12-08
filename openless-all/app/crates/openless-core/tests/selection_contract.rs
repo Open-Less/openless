@@ -96,7 +96,8 @@ impl SelectionRuntimeAdapter for RecordingSelectionRuntime {
         let path = self.history_path.lock().unwrap().clone().unwrap();
         let gate = self.protection_gate.clone();
         Box::pin(async move {
-            let history = openless_core::HistoryStore::at_path(path).list()?;
+            let data_dir = path.parent().unwrap_or(std::path::Path::new("")).to_path_buf();
+            let history = openless_core::HistoryStore::at_data_dir(data_dir).list()?;
             assert!(
                 history.iter().any(|row| row.raw_transcript == text),
                 "the full original must already be durable before clipboard protection"
@@ -1056,7 +1057,7 @@ async fn original_persistence_failure_never_copies_calls_the_model_or_writes() {
         Arc::new(UnsupportedCredentialStore),
     );
     backend.start().await.unwrap();
-    std::fs::create_dir(directory.join("history.json")).unwrap();
+    openless_core::store::fail_next_store_write(&directory.join("history.json"), false);
     assert!(backend
         .services()
         .selection

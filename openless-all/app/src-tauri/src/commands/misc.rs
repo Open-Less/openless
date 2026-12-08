@@ -96,7 +96,7 @@ pub fn get_hotkey_capability(coord: CoordinatorState<'_>) -> HotkeyCapability {
     #[cfg(mobile)]
     {
         let _ = coord;
-        return HotkeyCapability::current();
+        return HotkeyCapability::for_profile(&crate::build_identity::platform_profile());
     }
     #[cfg(not(mobile))]
     coord.hotkey_capability()

@@ -1327,7 +1327,7 @@ impl CodexOAuthCredentials {
     }
 
     pub fn load_from_path(path: &Path) -> Result<Self, LLMError> {
-        let body = std::fs::read_to_string(path).map_err(|e| {
+        let body = crate::fs_ops::read_to_string(path).map_err(|e| {
             LLMError::CodexAuth(format!("无法读取 Codex 登录文件 {}: {}", path.display(), e))
         })?;
         let json: Value = serde_json::from_str(&body)
@@ -2484,7 +2484,7 @@ mod tests {
     fn write_codex_auth_fixture(account_id: &str, exp: u64) -> PathBuf {
         let path = unique_codex_auth_path(&format!("auth-{account_id}"));
         let token = fixture_access_token(account_id, exp);
-        std::fs::write(
+        crate::fs_ops::write(
             &path,
             format!(
                 r#"{{"tokens":{{"access_token":"{}","account_id":"{}"}}}}"#,
@@ -5217,7 +5217,7 @@ mod tests {
         assert_eq!(creds.account_id, "acct-openless");
         assert!(creds.expires_at_unix_secs > unix_now_secs());
 
-        let _ = std::fs::remove_file(auth_path);
+        let _ = crate::fs_ops::remove_file(auth_path);
     }
 
     #[test]
@@ -5225,7 +5225,7 @@ mod tests {
         let path = unique_codex_auth_path("auth-no-claim");
         let exp = unix_now_secs() + 3600;
         let token = fixture_access_token_without_account_claim(exp);
-        std::fs::write(
+        crate::fs_ops::write(
             &path,
             format!(
                 r#"{{"tokens":{{"access_token":"{}","account_id":"acct-openless"}}}}"#,
@@ -5238,14 +5238,14 @@ mod tests {
 
         assert_eq!(creds.account_id, "acct-openless");
         assert_eq!(creds.expires_at_unix_secs, exp);
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]
     fn codex_oauth_rejects_mismatched_account_claim() {
         let path = unique_codex_auth_path("auth-mismatch");
         let token = fixture_access_token("acct-a", unix_now_secs() + 3600);
-        std::fs::write(
+        crate::fs_ops::write(
             &path,
             format!(
                 r#"{{"tokens":{{"access_token":"{}","account_id":"acct-b"}}}}"#,
@@ -5257,7 +5257,7 @@ mod tests {
         let err = CodexOAuthCredentials::load_from_path(&path).unwrap_err();
 
         assert!(matches!(err, LLMError::CodexAuth(_)));
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[test]
@@ -5385,7 +5385,7 @@ mod tests {
         assert_eq!(output, "最终🙂文本。");
         assert_eq!(*deltas.lock().unwrap(), output);
         server.join().unwrap();
-        let _ = std::fs::remove_file(auth_path);
+        let _ = crate::fs_ops::remove_file(auth_path);
     }
 
     #[tokio::test]

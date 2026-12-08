@@ -3000,7 +3000,8 @@ impl CredentialsVault {
             openless_core::credentials::ChangeOrigin::LocalOnly,
             |root| {
                 let mut metadata = credential_metadata(root);
-                let changed = metadata.retire_macos_local_asr();
+                let changed =
+                    metadata.retire_asr_providers(crate::build_identity::RETIRED_ASR_PROVIDERS);
                 if changed {
                     apply_credential_metadata(root, metadata)?;
                 }
@@ -3013,12 +3014,12 @@ impl CredentialsVault {
         let _guard = credentials_lock().lock();
         let metadata = credential_metadata(&load_credentials_for_update()?);
 
-        let metadata = metadata.retired_macos_view();
+        let metadata = metadata.retired_asr_view(crate::build_identity::RETIRED_ASR_PROVIDERS);
         Ok(metadata)
     }
 
     pub fn save_metadata(metadata: openless_core::CredentialMetadata) -> Result<()> {
-        let metadata = metadata.retired_macos_view();
+        let metadata = metadata.retired_asr_view(crate::build_identity::RETIRED_ASR_PROVIDERS);
         mutate_credentials(
             openless_core::credentials::ChangeOrigin::User,
             move |root| {
@@ -3988,7 +3989,10 @@ mod tests {
         write_marketplace_github_token(&mut root, Some(token.to_string()));
 
         let credentials_json = serde_json::to_string(&root).expect("credentials should serialize");
-        let preferences_json = serde_json::to_string(&crate::types::UserPreferences::default())
+        let preferences_json =
+            serde_json::to_string(&crate::types::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            ))
             .expect("preferences should serialize");
 
         assert!(credentials_json.contains(token));

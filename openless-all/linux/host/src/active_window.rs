@@ -227,6 +227,9 @@ fn desktop_name(text: &str) -> Option<String> {
     None
 }
 
+/// Inventory is deliberately separate from active-app routing: the ext list
+/// has no activation state, even when exactly one toplevel exists.
+pub fn window_inventory() -> Option<Vec<crate::foreign_toplevel::WindowIdentity>> { crate::foreign_toplevel::inventory() }
 pub fn detect_active_program() -> Option<String> {
     detect_active_input_app().and_then(|app| app.id.strip_prefix("linux:").map(str::to_owned))
 }
@@ -273,6 +276,11 @@ fn detect_compositor(include_title: bool) -> Option<ActiveApp> {
             {
                 return Some(app);
             }
+        }
+    }
+    if has_env("NIRI_SOCKET") {
+        if let Some(output) = bounded_probe(Command::new("niri").args(["msg","-j","focused-window"]),PROBE_TIMEOUT,PROBE_MAX_BYTES) {
+            if let Some(app) = serde_json::from_slice(&output).ok().and_then(|window| parse_niri(window,include_title,exe_name_for_pid)) { return Some(app); }
         }
     }
     if has_env("SWAYSOCK") {
@@ -339,6 +347,14 @@ fn parse_hyprland(
         None,
         title.then(|| value["title"].as_str()).flatten(),
     )
+}
+fn parse_niri(value: Value, title: bool, lookup: impl Fn(u32) -> Option<String>) -> Option<ActiveApp> {
+    if !value.is_object() || value["is_focused"].as_bool() == Some(false) { return None; }
+    // The command is a focused-window snapshot, not a window enumeration. Null
+    // or an unidentifiable app is Unknown; never cache the previous window.
+    let program = window_program(&value,lookup);
+    ActiveApp::from_metadata(value["app_id"].as_str(),program.as_deref(),None,
+        title.then(|| value["title"].as_str()).flatten())
 }
 fn parse_sway(
     value: Value,
@@ -426,6 +442,20 @@ fn gnome_focused_window<'a>(
     ActiveApp::from_metadata(get("app-id"), get("wm-class"), None, get("title"))
 }
 
+#[cfg(test)]
+mod niri_tests {
+    use super::*;
+    #[test]
+    fn focused_niri_identity_is_bounded_and_title_is_opt_in() {
+        let value = serde_json::json!({"id":9,"app_id":"org.gnome.TextEditor","pid":42,"title":"private document","is_focused":true});
+        let app = parse_niri(value.clone(),false,|_|Some("editor".into())).unwrap();
+        assert_eq!(app.app_id,"linux:org.gnome.texteditor"); assert!(app.window_title.is_none());
+        assert_eq!(parse_niri(value,true,|_|None).unwrap().window_title.as_deref(),Some("private document"));
+        for value in [serde_json::json!(null),serde_json::json!({}),serde_json::json!({"app_id":"electron"}),serde_json::json!({"app_id":"org.editor","is_focused":false}),serde_json::json!({"app_id":"OpenLess"})] {
+            assert!(parse_niri(value,false,|_|None).is_none());
+        }
+    }
+}
 #[cfg(feature = "x11-clipboard")]
 fn detect_x11(title: bool) -> Option<ActiveApp> {
     use x11rb::connection::Connection;
@@ -539,7 +569,9 @@ mod tests {
         assert_eq!(
             bounded_probe(
                 Command::new("/bin/sh").args(["-c", "printf ok"]),
-                timeout,
+                // Allow shell scheduling on a loaded CI host. The negative
+                // cases below still exercise the strict 100 ms deadline.
+                Duration::from_secs(2),
                 64
             )
             .unwrap(),

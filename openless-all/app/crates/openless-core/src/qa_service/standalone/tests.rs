@@ -1570,7 +1570,7 @@ fn composer_budget_does_not_start_compaction_or_exceed_total_cap() {
 async fn routing_and_composition_record_separate_calls_and_merge_partial_usage() {
     let mut f = Fixture::new(32_000);
     let root = std::env::temp_dir().join(format!("openless-entry-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    crate::fs_ops::create_dir_all(&root).unwrap();
     let notifications = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let changed = notifications.clone();
     let recorder = Arc::new(
@@ -1621,7 +1621,7 @@ async fn routing_and_composition_record_separate_calls_and_merge_partial_usage()
     assert_eq!(view.usage[0].output, Some(7));
     drop(f);
     drop(recorder);
-    std::fs::remove_dir_all(root).unwrap();
+    crate::fs_ops::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -2190,7 +2190,7 @@ async fn host_factory_selected_search(provider: crate::web_search::SearchProvide
     server.await.unwrap();
     service.end_all();
     drop(backend);
-    std::fs::remove_dir_all(dir).unwrap();
+    crate::fs_ops::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(feature = "ask-attachments")]

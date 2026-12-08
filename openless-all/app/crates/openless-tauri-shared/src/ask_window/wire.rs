@@ -66,6 +66,7 @@ pub fn error(error: BackendError) -> Value {
             BackendErrorCode::Busy => "Another request is in progress.",
             BackendErrorCode::Cancelled => "This request was cancelled.",
             BackendErrorCode::PermissionDenied => "Permission was not granted.",
+            BackendErrorCode::VaultLocked => "The system credential store is locked or unavailable.",
             BackendErrorCode::Unsupported => "This operation is not supported.",
             BackendErrorCode::Provider => "The model or tool request failed.",
             BackendErrorCode::Persistence => "The result could not be saved.",
@@ -293,6 +294,17 @@ mod tests {
         assert_eq!(result["code"], "provider");
         assert!(!result.to_string().contains("secret"));
         assert!(result.get("details").is_none());
+    }
+
+    #[test]
+    fn locked_credential_store_errors_never_expose_private_details() {
+        let mut cause = BackendError::new(BackendErrorCode::VaultLocked, "secret keyring diagnostic");
+        cause.details = Some(json!({"token": "secret", "path": "/private/credential"}));
+        assert_eq!(error(cause), json!({
+            "code": "vault_locked",
+            "reason": "vault_locked",
+            "message": "The system credential store is locked or unavailable.",
+        }));
     }
 
     #[test]

@@ -1,52 +1,183 @@
-//! Selection-only voice editing. Capture occurs on the fcitx5 hotkey, before showing Qt.
+//! Epoch-fenced Voice Edit. Locks only protect local state transitions; native
+//! IO, ASR and model work run outside them and cannot republish after revoke.
 use openless_core::domains::{SelectionRuntimeAdapter, VoiceEditPlanRequest};
 use openless_core::{
-    BackendError, BackendErrorCode, DictationOutputTarget, DictationStartOptions, OpenLessBackend,
-    SessionId, TextSelection, VoiceEditPhase, VoiceEditSession, VoiceEditSnapshot,
+    BackendError, BackendErrorCode, CancellationToken, DictationOutputTarget,
+    DictationStartOptions, OpenLessBackend, SessionId, TextSelection, VoiceEditPhase,
+    VoiceEditSession, VoiceEditSnapshot,
 };
 use openless_linux_host::LinuxSelectionRuntime;
 use std::{
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
 pub struct VoiceEdit {
     armed: Mutex<Option<Instant>>,
-    state: tokio::sync::Mutex<Option<Active>>,
-    selection: LinuxSelectionRuntime,
+    state: Mutex<State>,
+    epoch: Arc<AtomicU64>,
+    access: Option<Arc<openless_linux_host::TextAccess>>,
 }
-
+#[derive(Default)]
+struct State {
+    active: Option<Active>,
+    pending: Option<Pending>,
+    last: Option<VoiceEditSnapshot>,
+}
 struct Active {
     session: VoiceEditSession,
-    ticket: SessionId,
     source: String,
-    recording: Option<SessionId>,
-    field: Option<std::sync::Arc<openless_linux_host::EditableField>>,
+    recording: Option<Arc<Recording>>,
+    committed: Option<String>,
+    field: Option<Arc<openless_linux_host::EditableField>>,
+    selection: Option<Arc<Selection>>,
 }
-
+struct Recording {
+    id: SessionId,
+    backend: Arc<OpenLessBackend>,
+    runtime: tokio::runtime::Handle,
+    cancelled: AtomicBool,
+}
+impl Recording {
+    fn new(id: SessionId, backend: Arc<OpenLessBackend>) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            backend,
+            runtime: tokio::runtime::Handle::current(),
+            cancelled: AtomicBool::new(false),
+        })
+    }
+    fn cancel(&self) {
+        if !self.cancelled.swap(true, Ordering::AcqRel) {
+            let backend = self.backend.clone();
+            let id = self.id;
+            self.runtime.spawn(async move {
+                let snapshot=backend.snapshot();
+                if snapshot.dictation.session_id==Some(id)||snapshot.processing_dictations.iter().any(|job|job.session_id==Some(id)){
+                    let _ = backend.cancel_dictation(Some(id)).await;
+                }
+            });
+        }
+    }
+}
+impl Drop for Recording {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+struct Selection {
+    runtime: Arc<LinuxSelectionRuntime>,
+    ticket: SessionId,
+    executor: tokio::runtime::Handle,
+    cancelled: AtomicBool,
+}
+impl Selection {
+    fn cancel(&self) {
+        if !self.cancelled.swap(true, Ordering::AcqRel) {
+            let runtime = self.runtime.clone();
+            let ticket = self.ticket;
+            self.executor.spawn(async move {
+                let _ = runtime.cancel(ticket).await;
+            });
+        }
+    }
+}
+impl Drop for Selection {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+#[derive(Clone)]
+struct Ticket {
+    epoch: Arc<AtomicU64>,
+    generation: u64,
+    cancel: CancellationToken,
+    claimed: Arc<AtomicBool>,
+}
+impl Ticket {
+    fn current(&self) -> bool {
+        self.epoch.load(Ordering::Acquire) == self.generation && !self.cancel.is_cancelled()
+    }
+    fn error(&self) -> BackendError {
+        BackendError::new(
+            if self.claimed.load(Ordering::Acquire) {
+                BackendErrorCode::OutcomeUnknown
+            } else {
+                BackendErrorCode::Cancelled
+            },
+            "Voice edit operation was revoked; no result may be replayed",
+        )
+    }
+    fn claim(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
+        let ticket = self.clone();
+        Arc::new(move || {
+            if !ticket.current() {
+                return false;
+            }
+            ticket.claimed.store(true, Ordering::Release);
+            ticket.current()
+        })
+    }
+}
+struct Pending {
+    ticket: Ticket,
+    snapshot: Option<VoiceEditSnapshot>,
+    recording: Option<Arc<Recording>>,
+    selection: Option<Arc<Selection>>,
+}
+impl Pending {
+    fn cancel(&self) {
+        self.ticket.cancel.cancel();
+        if let Some(recording) = &self.recording {
+            recording.cancel();
+        }
+        if let Some(selection) = &self.selection {
+            selection.cancel();
+        }
+    }
+}
+struct Operation<'a> {
+    owner: &'a VoiceEdit,
+    ticket: Ticket,
+    finished: bool,
+}
+impl Drop for Operation<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.owner.abandon(&self.ticket);
+        }
+    }
+}
+enum Work {
+    Finalize(Arc<Recording>),
+    Start,
+    Instruction(Arc<Recording>),
+    Commit(String),
+    Undo(String),
+}
 impl Default for VoiceEdit {
     fn default() -> Self {
         Self {
             armed: Mutex::new(None),
-            state: tokio::sync::Mutex::new(None),
-            selection: LinuxSelectionRuntime::focused_only(),
+            state: Mutex::new(State::default()),
+            epoch: Arc::new(AtomicU64::new(0)),
+            access: None,
         }
     }
 }
-
 impl VoiceEdit {
-    pub fn with_text_access(text_access: std::sync::Arc<openless_linux_host::TextAccess>) -> Self {
+    pub fn with_text_access(access: Arc<openless_linux_host::TextAccess>) -> Self {
         Self {
-            armed: Mutex::new(None),
-            state: tokio::sync::Mutex::new(None),
-            selection: LinuxSelectionRuntime::focused_with_text_access(text_access),
+            access: Some(access),
+            ..Default::default()
         }
     }
-
     pub fn arm(&self) {
         *self.armed.lock().unwrap() = Some(Instant::now() + Duration::from_secs(30));
     }
-
     pub fn take_arm(&self) -> bool {
         self.armed
             .lock()
@@ -54,227 +185,97 @@ impl VoiceEdit {
             .take()
             .is_some_and(|deadline| Instant::now() <= deadline)
     }
-
-    pub async fn capture(&self) -> Result<(), String> {
-        let mut state = self.state.try_lock().map_err(|_| "Voice edit is busy")?;
-        if state
-            .as_ref()
-            .is_some_and(|active| !terminal(active.session.snapshot().phase))
-        {
-            return Err("A voice edit session is already active".into());
-        }
-        if let Some(previous) = state.take() {
-            if previous.field.is_none() {
-                let _ = self.selection.cancel(previous.ticket).await;
-            }
-        }
-        let ticket = SessionId::new();
-        let source = self
-            .selection
-            .capture(ticket, None)
-            .await
-            .map_err(text)?
-            .text;
-        let result = (|| {
-            let end = u32::try_from(source.chars().count()).map_err(text)?;
-            let mut session =
-                VoiceEditSession::start(source.clone(), Some(TextSelection { start: 0, end }))
-                    .map_err(text)?;
-            // Seed the editable draft with the selected text, without inserting it.
-            session.finish_dictation(source.clone()).map_err(text)?;
-            Ok(Active {
-                session,
-                ticket,
-                source,
-                recording: None,
-                field: None,
-            })
-        })();
-        match result {
-            Ok(active) => {
-                *state = Some(active);
-                Ok(())
-            }
-            Err(error) => {
-                let _ = self.selection.cancel(ticket).await;
-                Err(error)
-            }
-        }
-    }
-
-    pub async fn start_full_field(
+    fn reserve(
         &self,
-        backend: &OpenLessBackend,
-        access: std::sync::Arc<openless_linux_host::TextAccess>,
-        record: bool,
-    ) -> Result<VoiceEditSnapshot, String> {
-        if !backend.get_preferences().voice_edit_enabled {
-            return Err("Voice edit is disabled".into());
-        }
-        let mut state = self.state.try_lock().map_err(|_| "Voice edit is busy")?;
-        if state
-            .as_ref()
-            .is_some_and(|active| !terminal(active.session.snapshot().phase))
-        {
-            return Err("A voice edit session is already active".into());
-        }
-        let field = std::sync::Arc::new(
-            tokio::task::spawn_blocking(move || access.capture_field())
-                .await
-                .map_err(text)?
-                .map_err(text)?,
-        );
-        let source = field.original().to_string();
-        let mut session = VoiceEditSession::start(source.clone(), None).map_err(text)?;
-        let recording = if record {
-            Some(
-                backend
-                    .start_dictation_with_options(DictationStartOptions {
-                        insert_text: false,
-                        output_target: DictationOutputTarget::VoiceEdit,
-                        ..Default::default()
-                    })
-                    .await
-                    .map_err(text)?,
-            )
-        } else {
-            session.finish_dictation(String::new()).map_err(text)?;
-            None
+        state: &mut State,
+        snapshot: Option<VoiceEditSnapshot>,
+        recording: Option<Arc<Recording>>,
+        selection: Option<Arc<Selection>>,
+    ) -> Operation<'_> {
+        let ticket = Ticket {
+            epoch: self.epoch.clone(),
+            generation: self.epoch.fetch_add(1, Ordering::AcqRel) + 1,
+            cancel: CancellationToken::default(),
+            claimed: Arc::new(AtomicBool::new(false)),
         };
-        if let Some(previous) = state.take() {
-            if previous.field.is_none() {
-                let _ = self.selection.cancel(previous.ticket).await;
-            }
-        }
-        *state = Some(Active {
-            ticket: SessionId::new(),
-            session,
-            source,
+        state.last = None;
+        state.pending = Some(Pending {
+            ticket: ticket.clone(),
+            snapshot,
             recording,
-            field: Some(field),
+            selection,
         });
-        Ok(state.as_ref().unwrap().session.snapshot())
+        Operation {
+            owner: self,
+            ticket,
+            finished: false,
+        }
     }
-
-    pub async fn snapshot(&self) -> Option<VoiceEditSnapshot> {
-        self.state
-            .lock()
-            .await
-            .as_ref()
-            .map(|active| active.session.snapshot())
+    fn new_operation(&self) -> Result<Operation<'_>, BackendError> {
+        let mut state = self.state.lock().unwrap();
+        if state.pending.is_some()
+            || state
+                .active
+                .as_ref()
+                .is_some_and(|active| !terminal(active.session.snapshot().phase))
+        {
+            return Err(busy());
+        }
+        // Old terminal leases have no in-flight work. Dropping them only queues
+        // cleanup; it never calls native IO while this mutex is held.
+        state.active = None;
+        Ok(self.reserve(&mut state, None, None, None))
     }
-
-    pub async fn action(
+    fn prepare(
         &self,
-        backend: &OpenLessBackend,
-        command: &str,
         id: &str,
-    ) -> Result<VoiceEditSnapshot, BackendError> {
-        let mut state = self
-            .state
-            .try_lock()
-            .map_err(|_| BackendError::new(BackendErrorCode::Busy, "Voice edit is busy"))?;
+        command: &str,
+    ) -> Result<(Operation<'_>, Active, Work), BackendError> {
+        let mut state = self.state.lock().unwrap();
+        if state.pending.is_some() {
+            return Err(busy());
+        }
         let active = state
+            .active
             .as_mut()
             .filter(|active| active.session.session_id().to_string() == id)
             .ok_or_else(|| invalid("Voice edit session is stale"))?;
-        match command {
-            "finalize_voice_edit_dictation" => {
-                let recording = active
+        let work = match command {
+            "finalize_voice_edit_dictation" => Work::Finalize(
+                active
                     .recording
                     .take()
-                    .ok_or_else(|| invalid("No draft dictation is recording"))?;
-                let result = match backend.stop_dictation_session(recording).await {
-                    Ok(result) => result,
-                    Err(error) => {
-                        let _ = backend.cancel_dictation(Some(recording)).await;
-                        return Err(error);
-                    }
-                };
-                let draft = if result.polished_text.trim().is_empty() {
-                    result.raw_text
-                } else {
-                    result.polished_text
-                };
-                active.session.finish_dictation(draft).map_err(invalid)?;
-            }
+                    .ok_or_else(|| invalid("No draft dictation is recording"))?,
+            ),
             "start_voice_edit_instruction" => {
-                if !backend.get_preferences().voice_edit_enabled {
-                    return Err(invalid("Voice edit is disabled"));
-                }
                 active.session.enter_editing().map_err(invalid)?;
-                match backend
-                    .start_dictation_with_options(DictationStartOptions {
-                        insert_text: false,
-                        output_target: DictationOutputTarget::VoiceEdit,
-                        ..Default::default()
-                    })
-                    .await
-                {
-                    Ok(recording) => active.recording = Some(recording),
-                    Err(error) => {
-                        let _ = active.session.recover_instruction();
-                        return Err(error);
-                    }
-                }
+                Work::Start
             }
             "stop_voice_edit_instruction" | "finalize_voice_edit_instruction" => {
                 let recording = active
                     .recording
-                    .take()
-                    .ok_or_else(|| invalid("No voice instruction is recording"))?;
+                    .as_ref()
+                    .ok_or_else(|| invalid("No voice instruction is recording"))?
+                    .clone();
                 active.session.begin_applying().map_err(invalid)?;
-                if let Err(error) = apply_instruction(active, backend, recording).await {
-                    if backend.snapshot().dictation.session_id == Some(recording) {
-                        let _ = backend.cancel_dictation(Some(recording)).await;
-                    }
-                    let _ = active.session.recover_instruction();
-                    return Err(invalid(error));
-                }
+                active.recording = None;
+                Work::Instruction(recording)
             }
             "commit_voice_edit" | "commit_voice_edit_session" => {
-                let commit = active.session.begin_commit().map_err(invalid)?;
-                if commit.text != active.source {
-                    let result = if let Some(field) = active.field.clone() {
-                        let expected = active.source.clone();
-                        tokio::task::spawn_blocking(move || field.replace(&expected, &commit.text))
-                            .await
-                            .unwrap_or_else(|_| {
-                                Err(BackendError::new(
-                                    BackendErrorCode::OutcomeUnknown,
-                                    "Text write result is unknown; inspect the original field",
-                                ))
-                            })
-                    } else {
-                        self.selection
-                            .apply(active.ticket, active.source.clone(), commit.text)
-                            .await
-                            .map(|_| ())
-                    };
-                    if let Err(error) = result {
-                        failed_commit(&mut active.session, &error);
-                        if terminal(active.session.snapshot().phase) && active.field.is_none() {
-                            let _ = self.selection.cancel(active.ticket).await;
-                        }
-                        return Err(error);
-                    }
-                }
-                active.session.complete_commit().map_err(invalid)?;
-                if active.field.is_none() {
-                    let _ = self.selection.cancel(active.ticket).await;
-                }
+                Work::Commit(active.session.begin_commit().map_err(invalid)?.text)
             }
-            "cancel_voice_edit_session" => {
-                if let Some(recording) = active.recording {
-                    backend.cancel_dictation(Some(recording)).await?;
-                    active.recording = None;
+            "revert_voice_edit" => {
+                if active.session.snapshot().phase != VoiceEditPhase::Completed
+                    || active.field.is_none()
+                {
+                    return Err(invalid("Only a completed full-field edit can be reverted"));
                 }
-                if !terminal(active.session.snapshot().phase) {
-                    active.session.cancel().map_err(invalid)?;
-                }
-                if active.field.is_none() {
-                    let _ = self.selection.cancel(active.ticket).await;
-                }
+                Work::Undo(
+                    active
+                        .committed
+                        .clone()
+                        .ok_or_else(|| invalid("No full-field replacement to undo"))?,
+                )
             }
             _ => {
                 return Err(BackendError::new(
@@ -282,11 +283,385 @@ impl VoiceEdit {
                     "Unsupported voice edit command",
                 ))
             }
+        };
+        let recording = match &work {
+            Work::Finalize(recording) | Work::Instruction(recording) => Some(recording.clone()),
+            _ => active.recording.clone(),
+        };
+        let snapshot = active.session.snapshot();
+        let selection = active.selection.clone();
+        let active = state.active.take().unwrap();
+        let operation = self.reserve(&mut state, Some(snapshot), recording, selection);
+        Ok((operation, active, work))
+    }
+    fn abandon(&self, ticket: &Ticket) {
+        let mut state = self.state.lock().unwrap();
+        if state
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.ticket.generation == ticket.generation)
+        {
+            self.epoch.fetch_add(1, Ordering::AcqRel);
+            let pending = state.pending.take().unwrap();
+            pending.ticket.cancel.cancel();
+            state.last = pending.snapshot.clone().map(|mut snapshot| {
+                snapshot.phase = if ticket.claimed.load(Ordering::Acquire) {
+                    VoiceEditPhase::OutcomeUnknown
+                } else {
+                    VoiceEditPhase::Cancelled
+                };
+                snapshot
+            });
+            drop(state);
+            pending.cancel();
         }
-        Ok(active.session.snapshot())
+    }
+    fn invalidate(
+        &self,
+        id: Option<&str>,
+        preserve: bool,
+    ) -> Result<Option<VoiceEditSnapshot>, BackendError> {
+        *self.armed.lock().unwrap() = None;
+        let mut state = self.state.lock().unwrap();
+        let snapshot = state
+            .active
+            .as_ref()
+            .map(|active| active.session.snapshot())
+            .or_else(|| {
+                state
+                    .pending
+                    .as_ref()
+                    .and_then(|pending| pending.snapshot.clone())
+            })
+            .or_else(|| state.last.clone());
+        if id.is_some_and(|id| {
+            snapshot
+                .as_ref()
+                .is_none_or(|snapshot| snapshot.session_id.to_string() != id)
+        }) {
+            return Err(invalid("Voice edit session is stale"));
+        }
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        let pending = state.pending.take();
+        let active = state.active.take();
+        if let Some(pending) = &pending {
+            pending.ticket.cancel.cancel();
+        }
+        state.last = if preserve {
+            snapshot.map(|mut snapshot| {
+                if !terminal(snapshot.phase) {
+                    snapshot.phase = if pending
+                        .as_ref()
+                        .is_some_and(|pending| pending.ticket.claimed.load(Ordering::Acquire))
+                    {
+                        VoiceEditPhase::OutcomeUnknown
+                    } else {
+                        VoiceEditPhase::Cancelled
+                    };
+                }
+                snapshot
+            })
+        } else {
+            None
+        };
+        let result = state.last.clone();
+        drop(state);
+        if let Some(pending) = pending {
+            pending.cancel();
+        }
+        if let Some(active) = active {
+            if let Some(recording) = &active.recording {
+                recording.cancel();
+            }
+            if let Some(selection) = &active.selection {
+                selection.cancel();
+            }
+        }
+        Ok(result)
+    }
+    pub async fn revoke(&self, _backend: &OpenLessBackend) {
+        let _ = self.invalidate(None, false);
+    }
+    pub async fn snapshot(&self) -> Option<VoiceEditSnapshot> {
+        let state = self.state.lock().unwrap();
+        state
+            .active
+            .as_ref()
+            .map(|active| active.session.snapshot())
+            .or_else(|| {
+                state
+                    .pending
+                    .as_ref()
+                    .and_then(|pending| pending.snapshot.clone())
+            })
+            .or_else(|| state.last.clone())
+    }
+    fn finish(
+        &self,
+        mut operation: Operation<'_>,
+        active: Option<Active>,
+        error: Option<BackendError>,
+    ) -> Result<VoiceEditSnapshot, BackendError> {
+        let mut state = self.state.lock().unwrap();
+        if !operation.ticket.current()
+            || !state
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.ticket.generation == operation.ticket.generation)
+        {
+            return Err(operation.ticket.error());
+        }
+        operation.finished = true;
+        state.pending = None;
+        state.active = active;
+        if let Some(error) = error {
+            return Err(error);
+        }
+        state
+            .active
+            .as_ref()
+            .map(|active| active.session.snapshot())
+            .ok_or_else(|| invalid("Voice edit result is unavailable"))
+    }
+    async fn run(
+        &self,
+        operation: Operation<'_>,
+        work: impl std::future::Future<Output = (Active, Result<(), BackendError>)>,
+    ) -> Result<VoiceEditSnapshot, BackendError> {
+        let result = tokio::select! {biased;_=operation.ticket.cancel.cancelled()=>return Err(operation.ticket.error()),result=work=>result};
+        self.finish(operation, Some(result.0), result.1.err())
+    }
+    pub async fn capture(&self) -> Result<(), String> {
+        let operation = self.new_operation().map_err(text)?;
+        let ticket = operation.ticket.clone();
+        let access = self.access.clone();
+        // An owned startup task releases a late selection even when its waiter
+        // is cancelled. Each session gets an independent selection runtime.
+        let job = tokio::spawn(async move {
+            let runtime = Arc::new(match access {
+                Some(access) => LinuxSelectionRuntime::focused_with_text_access(access),
+                None => LinuxSelectionRuntime::focused_only(),
+            });
+            let selection = Arc::new(Selection {
+                runtime,
+                ticket: SessionId::new(),
+                executor: tokio::runtime::Handle::current(),
+                cancelled: AtomicBool::new(false),
+            });
+            let source = selection
+                .runtime
+                .capture(selection.ticket, None)
+                .await?
+                .text;
+            let end = u32::try_from(source.chars().count()).map_err(invalid)?;
+            let mut session =
+                VoiceEditSession::start(source.clone(), Some(TextSelection { start: 0, end }))
+                    .map_err(invalid)?;
+            session.finish_dictation(source.clone()).map_err(invalid)?;
+            if !ticket.current() {
+                return Err(ticket.error());
+            }
+            Ok::<_, BackendError>(Active {
+                session,
+                source,
+                recording: None,
+                committed: None,
+                field: None,
+                selection: Some(selection),
+            })
+        });
+        let result = tokio::select! {biased;_=operation.ticket.cancel.cancelled()=>return Err(text(operation.ticket.error())),result=job=>result.map_err(invalid).and_then(|result|result)};
+        match result {
+            Ok(active) => self
+                .finish(operation, Some(active), None)
+                .map(|_| ())
+                .map_err(text),
+            Err(error) => self
+                .finish(operation, None, Some(error))
+                .map(|_| ())
+                .map_err(text),
+        }
+    }
+    pub async fn start_full_field(
+        &self,
+        backend: &Arc<OpenLessBackend>,
+        access: Arc<openless_linux_host::TextAccess>,
+        record: bool,
+    ) -> Result<VoiceEditSnapshot, String> {
+        if !backend.get_preferences().voice_edit_enabled {
+            return Err("Voice edit is disabled".into());
+        }
+        let operation = self.new_operation().map_err(text)?;
+        let ticket = operation.ticket.clone();
+        let backend = backend.clone();
+        let job = tokio::spawn(async move {
+            let field = Arc::new(
+                tokio::task::spawn_blocking(move || access.capture_field())
+                    .await
+                    .map_err(invalid)??,
+            );
+            if !ticket.current() {
+                return Err(ticket.error());
+            }
+            let source = field.original().to_owned();
+            let mut session = VoiceEditSession::start(source.clone(), None).map_err(invalid)?;
+            let recording = if record {
+                Some(start_recording(backend, &ticket).await?)
+            } else {
+                session.finish_dictation(String::new()).map_err(invalid)?;
+                None
+            };
+            Ok::<_, BackendError>(Active {
+                session,
+                source,
+                recording,
+                committed: None,
+                field: Some(field),
+                selection: None,
+            })
+        });
+        let result = tokio::select! {biased;_=operation.ticket.cancel.cancelled()=>return Err(text(operation.ticket.error())),result=job=>result.map_err(invalid).and_then(|result|result)};
+        match result {
+            Ok(active) => self.finish(operation, Some(active), None).map_err(text),
+            Err(error) => self.finish(operation, None, Some(error)).map_err(text),
+        }
+    }
+    pub async fn action(
+        &self,
+        backend: &Arc<OpenLessBackend>,
+        command: &str,
+        id: &str,
+    ) -> Result<VoiceEditSnapshot, BackendError> {
+        if command == "cancel_voice_edit_session" {
+            return self
+                .invalidate(Some(id), true)?
+                .ok_or_else(|| invalid("Voice edit session is stale"));
+        }
+        if command == "start_voice_edit_instruction"
+            && !backend.get_preferences().voice_edit_enabled
+        {
+            return Err(invalid("Voice edit is disabled"));
+        }
+        let (operation, mut active, work) = self.prepare(id, command)?;
+        let ticket = operation.ticket.clone();
+        let backend = backend.clone();
+        self.run(operation, async move {
+            let result = perform(&mut active, work, backend, &ticket).await;
+            (active, result)
+        })
+        .await
     }
 }
-
+async fn start_recording(
+    backend: Arc<OpenLessBackend>,
+    ticket: &Ticket,
+) -> Result<Arc<Recording>, BackendError> {
+    let current = ticket.clone();
+    // The returned RAII lease is dropped/cancelled even if this JoinHandle's
+    // receiver disappears during native startup or just before handoff.
+    tokio::spawn(async move {
+        if !current.current() {
+            return Err(current.error());
+        }
+        let id = backend
+            .start_dictation_with_options(DictationStartOptions {
+                insert_text: false,
+                output_target: DictationOutputTarget::VoiceEdit,
+                ..Default::default()
+            })
+            .await?;
+        let recording = Recording::new(id, backend);
+        if !current.current() {
+            recording.cancel();
+            return Err(current.error());
+        }
+        Ok(recording)
+    })
+    .await
+    .map_err(invalid)?
+}
+async fn perform(
+    active: &mut Active,
+    work: Work,
+    backend: Arc<OpenLessBackend>,
+    ticket: &Ticket,
+) -> Result<(), BackendError> {
+    match work {
+        Work::Finalize(recording) => match backend.stop_dictation_session(recording.id).await {
+            Ok(result) => {
+                let draft = if result.polished_text.trim().is_empty() {
+                    result.raw_text
+                } else {
+                    result.polished_text
+                };
+                active.session.finish_dictation(draft).map_err(invalid)?;
+            }
+            Err(error) => {
+                recording.cancel();
+                let _ = active.session.cancel();
+                return Err(error);
+            }
+        },
+        Work::Start => match start_recording(backend, ticket).await {
+            Ok(recording) => active.recording = Some(recording),
+            Err(error) => {
+                let _ = active.session.recover_instruction();
+                return Err(error);
+            }
+        },
+        Work::Instruction(recording) => {
+            if let Err(error) = apply_instruction(active, &backend, recording.id).await {
+                recording.cancel();
+                let _ = active.session.recover_instruction();
+                return Err(invalid(error));
+            }
+        }
+        Work::Undo(expected) => {
+            let field = active
+                .field
+                .clone()
+                .ok_or_else(|| invalid("Undo requires a full-field target"))?;
+            let claim = ticket.claim();
+            tokio::task::spawn_blocking(move || field.revert_guarded(&expected, claim))
+                .await
+                .map_err(|_| unknown())??;
+            active.field = None;
+            active.committed = None;
+        }
+        Work::Commit(text) => {
+            if text != active.source {
+                let committed = text.clone();
+                let claim = ticket.claim();
+                let result = if let Some(field) = active.field.clone() {
+                    let source = active.source.clone();
+                    tokio::task::spawn_blocking(move || {
+                        field.replace_guarded(&source, &text, claim)
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err(unknown()))
+                } else if let Some(selection) = &active.selection {
+                    selection
+                        .runtime
+                        .apply_guarded(selection.ticket, active.source.clone(), text, claim)
+                        .await
+                        .map(|_| ())
+                } else {
+                    Err(invalid("Voice edit target is unavailable"))
+                };
+                if let Err(error) = result {
+                    failed_commit(&mut active.session, &error);
+                    return Err(error);
+                }
+                active.committed = Some(committed);
+            }
+            active.session.complete_commit().map_err(invalid)?;
+            if let Some(selection) = &active.selection {
+                selection.cancel();
+            }
+        }
+    }
+    Ok(())
+}
 async fn apply_instruction(
     active: &mut Active,
     backend: &OpenLessBackend,
@@ -324,18 +699,24 @@ async fn apply_instruction(
         .apply_instruction(raw, plan.instruction_polished, plan.plan)
         .map_err(text)
 }
-
 pub fn terminal(phase: VoiceEditPhase) -> bool {
     matches!(
         phase,
         VoiceEditPhase::Completed | VoiceEditPhase::Cancelled | VoiceEditPhase::OutcomeUnknown
     )
 }
-
 fn invalid(error: impl std::fmt::Display) -> BackendError {
     BackendError::new(BackendErrorCode::InvalidState, error.to_string())
 }
-
+fn busy() -> BackendError {
+    BackendError::new(BackendErrorCode::Busy, "Voice edit is busy")
+}
+fn unknown() -> BackendError {
+    BackendError::new(
+        BackendErrorCode::OutcomeUnknown,
+        "Native write result is unknown; inspect the original field",
+    )
+}
 fn failed_commit(session: &mut VoiceEditSession, error: &BackendError) {
     if error.code == BackendErrorCode::OutcomeUnknown {
         let _ = session.mark_commit_outcome_unknown();
@@ -343,54 +724,8 @@ fn failed_commit(session: &mut VoiceEditSession, error: &BackendError) {
         let _ = session.recover_commit();
     }
 }
-
 fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unknown_commit_is_terminal_and_keeps_its_wire_code() {
-        let mut session = VoiceEditSession::start("original", None).unwrap();
-        session.finish_dictation("edited").unwrap();
-        session.begin_commit().unwrap();
-        let error = BackendError::new(BackendErrorCode::OutcomeUnknown, "Lost write reply");
-        failed_commit(&mut session, &error);
-        assert!(terminal(session.snapshot().phase));
-        assert_eq!(session.snapshot().phase, VoiceEditPhase::OutcomeUnknown);
-        assert!(session.begin_commit().is_err());
-        assert!(session.recover_commit().is_err());
-        let wire = crate::control_error(error);
-        assert_eq!(wire["errorCode"], "outcome_unknown");
-        assert_eq!(wire["retryable"], false);
-        assert_eq!(
-            serde_json::to_value(session.snapshot()).unwrap()["phase"],
-            "outcome_unknown"
-        );
-    }
-
-    #[test]
-    fn definite_prewrite_rejection_can_return_to_draft() {
-        let mut session = VoiceEditSession::start("original", None).unwrap();
-        session.finish_dictation("edited").unwrap();
-        session.begin_commit().unwrap();
-        failed_commit(&mut session, &invalid("selection changed"));
-        assert!(!terminal(session.snapshot().phase));
-        assert!(session.begin_commit().is_ok());
-    }
-
-    #[test]
-    fn arm_is_one_shot_and_expired_arm_does_not_consume_polish() {
-        let edit = VoiceEdit::default();
-        assert!(!edit.take_arm());
-        edit.arm();
-        assert!(edit.take_arm());
-        assert!(!edit.take_arm());
-        *edit.armed.lock().unwrap() = Some(Instant::now() - Duration::from_secs(1));
-        assert!(!edit.take_arm());
-        assert!(edit.armed.lock().unwrap().is_none());
-    }
-}
+mod tests;

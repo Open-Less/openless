@@ -6,26 +6,35 @@ use std::sync::Mutex;
 use chrono::Utc;
 
 use crate::errors::{BackendError, BackendErrorCode};
-use crate::persistence::{atomic_write, persistence_error};
+use crate::store::{DocHandle, Scope};
 use crate::types::{CorrectionRule, RuleSource};
 
 const NUM_TOKEN: &str = "{num}";
 
 pub struct CorrectionRuleStore {
-    path: PathBuf,
+    doc: DocHandle,
     lock: Mutex<()>,
 }
 
 impl CorrectionRuleStore {
     pub fn at_data_dir(data_dir: impl AsRef<Path>) -> Self {
-        Self::at_path(data_dir.as_ref().join("correction-rules.json"))
+        Self::at_scope(Scope::data_dir(data_dir.as_ref().to_path_buf()))
     }
 
     pub fn at_path(path: PathBuf) -> Self {
+        Self::at_scope(Scope::file(path))
+    }
+
+    fn at_scope(scope: Scope) -> Self {
         Self {
-            path,
+            doc: DocHandle::open(&scope, "correction-rules.json"),
             lock: Mutex::new(()),
         }
+    }
+
+    /// Sync-gate identity of the correction-rule document.
+    fn path(&self) -> &Path {
+        self.doc.path()
     }
 
     pub fn list(&self) -> Result<Vec<CorrectionRule>, BackendError> {
@@ -37,9 +46,9 @@ impl CorrectionRuleStore {
         &self,
         permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
     ) -> Result<Vec<CorrectionRule>, BackendError> {
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(&self.path, permit)?;
+        crate::cloud_sync_e2ee_store::gate::require_exclusive(self.path(), permit)?;
         let _guard = self.lock_store()?;
-        crate::persistence::read_lossless_rows(&self.path, &[])
+        self.read_locked()
     }
 
     pub(crate) fn sync_replace_all(
@@ -47,17 +56,23 @@ impl CorrectionRuleStore {
         records: &[CorrectionRule],
         permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
     ) -> Result<(), BackendError> {
-        crate::cloud_sync_e2ee_store::gate::require_exclusive(&self.path, permit)?;
+        crate::cloud_sync_e2ee_store::gate::require_exclusive(self.path(), permit)?;
         let _guard = self.lock_store()?;
-        let bytes = serde_json::to_vec_pretty(records)
-            .map_err(|_| persistence_error("encode restored corrections"))?;
-        crate::persistence::atomic_write_for_sync(&self.path, &bytes, permit)
+        crate::persistence::guarded_write_for_sync(self.path(), permit, || {
+            self.doc
+                .store(|tx| crate::store::correction_rows::replace_all(tx, records))
+        })
     }
 
     pub(crate) fn cloud_sync_access(
         &self,
     ) -> Result<(std::sync::MutexGuard<'_, ()>, &Path), BackendError> {
-        Ok((self.lock_store()?, &self.path))
+        Ok((self.lock_store()?, self.path()))
+    }
+
+    /// Records for the legacy coordinated capture; the caller holds the lock.
+    pub(crate) fn records_coordinated(&self) -> Result<Vec<CorrectionRule>, BackendError> {
+        self.read_locked()
     }
 
     pub fn add(
@@ -66,7 +81,7 @@ impl CorrectionRuleStore {
         replacement: String,
     ) -> Result<CorrectionRule, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
-            &self.path,
+            self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || self.add_with_source(pattern, replacement, RuleSource::Manual),
         )
@@ -79,14 +94,13 @@ impl CorrectionRuleStore {
         source: RuleSource,
     ) -> Result<CorrectionRule, BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
-            &self.path,
+            self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let pattern = pattern.trim().to_string();
                 let replacement = replacement.trim().to_string();
                 validate_correction_rule_syntax(&pattern, &replacement)?;
                 let _guard = self.lock_store()?;
-                let mut rules = self.read_locked()?;
                 let rule = CorrectionRule {
                     id: uuid::Uuid::new_v4().to_string(),
                     pattern,
@@ -95,8 +109,8 @@ impl CorrectionRuleStore {
                     created_at: Utc::now().to_rfc3339(),
                     source,
                 };
-                rules.insert(0, rule.clone());
-                self.write_locked(&rules)?;
+                self.doc
+                    .store(|tx| crate::store::correction_rows::insert_front(tx, &rule))?;
                 Ok(rule)
             },
         )
@@ -104,16 +118,12 @@ impl CorrectionRuleStore {
 
     pub fn remove(&self, id: &str) -> Result<(), BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
-            &self.path,
+            self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let mut rules = self.read_locked()?;
-                let before = rules.len();
-                rules.retain(|rule| rule.id != id);
-                if rules.len() != before {
-                    self.write_locked(&rules)?;
-                }
+                self.doc
+                    .store(|tx| crate::store::correction_rows::delete(tx, id))?;
                 Ok(())
             },
         )
@@ -121,22 +131,24 @@ impl CorrectionRuleStore {
 
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), BackendError> {
         crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
-            &self.path,
+            self.path(),
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
                 let _guard = self.lock_store()?;
-                let mut rules = self.read_locked()?;
-                let rule = rules.iter_mut().find(|rule| rule.id == id).ok_or_else(|| {
-                    BackendError::new(
-                        BackendErrorCode::InvalidArgument,
-                        "correction rule not found",
-                    )
-                })?;
-                if rule.enabled != enabled {
-                    rule.enabled = enabled;
-                    self.write_locked(&rules)?;
-                }
-                Ok(())
+                self.doc.store(|tx| {
+                    let mut rules = crate::store::correction_rows::load_all(tx)?;
+                    let rule = rules.iter_mut().find(|rule| rule.id == id).ok_or_else(|| {
+                        BackendError::new(
+                            BackendErrorCode::InvalidArgument,
+                            "correction rule not found",
+                        )
+                    })?;
+                    if rule.enabled != enabled {
+                        rule.enabled = enabled;
+                        crate::store::correction_rows::update(tx, rule)?;
+                    }
+                    Ok(())
+                })
             },
         )
     }
@@ -151,13 +163,14 @@ impl CorrectionRuleStore {
     }
 
     fn read_locked(&self) -> Result<Vec<CorrectionRule>, BackendError> {
-        crate::persistence::read_lossless_rows(&self.path, &[])
+        self.doc
+            .load_rows(&[], crate::store::correction_rows::load_all)
     }
 
+    #[allow(dead_code)]
     fn write_locked(&self, rules: &[CorrectionRule]) -> Result<(), BackendError> {
-        let json = serde_json::to_vec_pretty(rules)
-            .map_err(|_| persistence_error("encode correction rules"))?;
-        atomic_write(&self.path, &json)
+        self.doc
+            .store(|tx| crate::store::correction_rows::replace_all(tx, rules))
     }
 }
 
@@ -430,6 +443,6 @@ mod tests {
         store.remove(&rule.id).unwrap();
         assert!(store.list().unwrap().is_empty());
 
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 }

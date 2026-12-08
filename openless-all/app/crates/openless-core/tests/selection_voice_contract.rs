@@ -112,7 +112,8 @@ fn backend_with_model(
         "openless-selection-voice-workflow-contract-{}",
         uuid::Uuid::new_v4().simple()
     ));
-    let repositories = BackendRepositories::open(&data_dir).unwrap();
+    let repositories =
+        BackendRepositories::open(&data_dir, &openless_core::PlatformProfile::portable()).unwrap();
     repositories.preferences.set(preferences).unwrap();
     let capture = SelectionCapture {
         text: "fixture selection".to_string(),

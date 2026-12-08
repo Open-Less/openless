@@ -469,8 +469,8 @@ fn shared_backend_from_stores(
         preferences: prefs.core(),
         history: history.core(),
         activity: activity.core(),
-        expression_profile: openless_core::expression_observation::open_shared_expression_profile(
-            config.data_dir.join("expression-profile.json"),
+        expression_profile: openless_core::expression_observation::open_shared_expression_profile_at_data_dir(
+            &config.data_dir,
         ),
         vocabulary: vocab.core(),
         correction_rules: correction_rules.core(),
@@ -482,9 +482,7 @@ fn shared_backend_from_stores(
         let notify_usage_changed = move || {
             crate::tauri_coordinator_host::notify_service_usage_changed(&usage_app);
         };
-        match openless_core::usage_ledger::UsageLedger::open(
-            config.data_dir.join("service-usage.json"),
-        )
+        match openless_core::usage_ledger::UsageLedger::at_data_dir(&config.data_dir)
         .and_then(|ledger| {
             openless_core::usage_ledger::UsageRecorder::start_with_change_listener(
                 Arc::new(ledger),
@@ -695,7 +693,9 @@ impl Coordinator {
 
             let app = crate::core_adapters::app_handle_slot();
 
-            let hotkey_status = Arc::new(Mutex::new(HotkeyStatus::default()));
+            let hotkey_status = Arc::new(Mutex::new(HotkeyStatus::for_profile(
+                &crate::build_identity::platform_profile(),
+            )));
             let qa_context = Arc::new(TauriQaHostContext::default());
             let backend = shared_backend_from_stores(
                 &history,
@@ -718,7 +718,10 @@ impl Coordinator {
             qa_context.bind_voice_surface_owner(Arc::new(move |active| {
                 voice_surface_host.set_qa_voice_active(active)
             }));
-            let hotkey_runtime_target = (&backend.get_preferences()).into();
+            let hotkey_runtime_target = openless_core::HotkeyRuntimeTarget::from_preferences(
+                &backend.get_preferences(),
+                &crate::build_identity::platform_profile(),
+            );
             let inner = Arc::new(Inner {
                 host,
                 backend,
@@ -1643,7 +1646,9 @@ mod startup_restore_tests {
         );
         assert_eq!(second, 9);
         let backend = openless_core::OpenLessBackend::blocked_startup(
-            openless_core::BackendConfig::default(),
+            openless_core::BackendConfig::for_profile(
+                crate::build_identity::platform_profile().with_capabilities(Default::default()),
+            ),
             failure.unwrap(),
         );
         assert!(backend.startup_error().is_some());

@@ -25,10 +25,8 @@ impl crate::LinuxHost {
         update_fields_with_profile(
             edits,
             || {
-                (
-                    self.snapshot().preferences_revision,
-                    self.backend().get_preferences(),
-                )
+                let (preferences,revision)=self.backend().settings_snapshot();
+                (revision,preferences)
             },
             |draft, revision| self.update_settings_strict(draft, revision),
             self.backend().platform_profile(),
@@ -39,6 +37,7 @@ impl crate::LinuxHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use openless_core::preference_patch::revision_conflict;
     use openless_core::BackendErrorCode;
 
@@ -66,6 +65,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn consistent_settings_snapshot_blocks_old_draft_from_overwriting_concurrent_fields(){
+        let directory=tempfile::tempdir().unwrap();
+        let backend=Arc::new(openless_core::OpenLessBackend::new(openless_core::BackendConfig{data_dir:directory.path().to_owned(),..Default::default()},openless_core::BackendDependencies::unsupported()).unwrap());
+        let (mut stale,revision)=backend.settings_snapshot();
+        let worker=backend.clone();std::thread::spawn(move||{
+            let (mut draft,revision)=worker.settings_snapshot();draft.show_capsule = !draft.show_capsule;
+            worker.update_settings(draft,openless_core::SettingsUpdateOptions{expected_preferences_revision:Some(revision),..openless_core::SettingsUpdateOptions::STRICT},&crate::LinuxSettingsRuntime::hotkeys_only()).unwrap();
+        }).join().unwrap();
+        stale.launch_at_login = !stale.launch_at_login;
+        let result=backend.update_settings(stale,openless_core::SettingsUpdateOptions{expected_preferences_revision:Some(revision),..openless_core::SettingsUpdateOptions::STRICT},&crate::LinuxSettingsRuntime::hotkeys_only());
+        assert!(result.is_err());let (_,next)=backend.settings_snapshot();assert!(next>revision);
+    }
     #[test]
     fn only_revision_conflicts_are_retried() {
         let mut error = BackendError::new(BackendErrorCode::Busy, "native resource busy");
@@ -142,10 +154,8 @@ mod tests {
             update_fields_with_profile(
                 &patch,
                 || {
-                    (
-                        host.snapshot().preferences_revision,
-                        backend.get_preferences(),
-                    )
+                    let (preferences,revision)=backend.settings_snapshot();
+                    (revision,preferences)
                 },
                 |draft, revision| {
                     attempts += 1;

@@ -189,20 +189,6 @@ pub fn is_retired_asr_provider(provider: &str, retired_types: &[&str]) -> bool {
     retired_types.contains(&provider)
 }
 
-const RETIRED_MACOS_ASR_TYPES: &[&str] = &[
-    "local-qwen3",
-    "local-qwen3-mlx",
-    "local-qwen3-c",
-    "local-whisper",
-    "apple-whisper",
-];
-
-/// Legacy macOS engines retained only as disabled channel metadata.
-// Step 5: remove this wrapper after the macOS host migrates.
-pub fn is_retired_macos_asr_provider(provider: &str) -> bool {
-    is_retired_asr_provider(provider, RETIRED_MACOS_ASR_TYPES)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelSummary {
@@ -635,15 +621,6 @@ impl CredentialMetadata {
         self.retire_asr_providers(retired_types);
         self.revision = revision;
         self
-    }
-
-    // Step 5: remove these wrappers after the macOS host migrates.
-    pub fn retire_macos_local_asr(&mut self) -> bool {
-        self.retire_asr_providers(RETIRED_MACOS_ASR_TYPES)
-    }
-
-    pub fn retired_macos_view(self) -> Self {
-        self.retired_asr_view(RETIRED_MACOS_ASR_TYPES)
     }
 
     pub fn revision(&self) -> u64 {

@@ -59,7 +59,9 @@ mod tests {
 
     fn shared_with_held_latches() -> Shared {
         Shared {
-            binding: RwLock::new(HotkeyBinding::default()),
+            binding: RwLock::new(HotkeyBinding::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )),
             trigger_held: AtomicBool::new(true),
             trigger_press_id: AtomicU64::new(42),
             trigger_companion_seen: AtomicU64::new(42),
@@ -237,7 +239,7 @@ impl HotkeyMonitor {
     }
 
     pub fn capability() -> HotkeyCapability {
-        HotkeyCapability::current()
+        HotkeyCapability::for_profile(&crate::build_identity::platform_profile())
     }
 }
 

@@ -4244,7 +4244,9 @@ mod frozen_native_insertion_tests {
                 let captured = crate::types::UserPreferences {
                     windows_insertion_mode: mode,
                     windows_composition_input: composition,
-                    ..Default::default()
+                    ..openless_core::UserPreferences::default_for_profile(
+                        &crate::build_identity::platform_profile(),
+                    )
                 };
                 let mut inserter = TauriTextInserter::new(app_handle_slot(), backend_slot());
                 inserter.frozen_params = Some(FrozenNativeInsertionParams::from_preferences(
@@ -4293,7 +4295,9 @@ mod frozen_native_insertion_tests {
             allow_non_tsf_insertion_fallback: false,
             restore_clipboard_after_paste: false,
             paste_shortcut: PasteShortcut::ShiftInsert,
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
         let frozen = FrozenNativeInsertionParams::from_preferences(
             &captured, Some("Terminal (com.apple.Terminal)"),

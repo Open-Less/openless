@@ -559,7 +559,9 @@ mod tests {
         (
             AuxiliaryService::new(
                 Arc::new(crate::BackendConfig::default()),
-                Arc::new(PreferencesStore::in_memory()),
+                Arc::new(PreferencesStore::in_memory(
+                    &crate::PlatformProfile::portable(),
+                )),
                 Arc::new(StylePackStore::in_memory()),
                 Arc::new(DictionaryStore::at_path(dictionary_path.clone())),
                 credential_store,
@@ -652,7 +654,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(result, "原样输出");
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
@@ -674,7 +676,7 @@ mod tests {
 
         assert_eq!(result, "指定风格结果");
         assert_eq!(service.preferences.get().active_style_pack_id, before);
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
@@ -685,7 +687,13 @@ mod tests {
             transcription.clone(),
         );
         let preferences_path = path.with_extension("preferences.json");
-        service.preferences = Arc::new(PreferencesStore::open(preferences_path.clone()).unwrap());
+        service.preferences = Arc::new(
+            PreferencesStore::open(
+                preferences_path.clone(),
+                &crate::PlatformProfile::portable(),
+            )
+            .unwrap(),
+        );
         service
             .preferences
             .update(|prefs| prefs.active_asr_provider = "groq".into())
@@ -697,8 +705,8 @@ mod tests {
         assert_eq!(transcription.pcm(), pcm);
         assert_eq!(result.duration_ms, 301_000);
         assert_eq!(result.text, ["recovered"; 6].join("\n"));
-        let _ = std::fs::remove_file(preferences_path);
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(preferences_path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
@@ -723,7 +731,7 @@ mod tests {
             .iter()
             .all(|input| input.chars().count() <= 4_000));
         assert!(!result.is_empty());
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
@@ -746,7 +754,7 @@ mod tests {
         assert_eq!(result.asr.provider, expected_provider);
         assert_eq!(transcription.pcm(), pcm);
         assert_eq!(transcription.cancel_count(), 0);
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
@@ -760,7 +768,7 @@ mod tests {
         let result = service.retranscribe_pcm(vec![1, 0]).await.unwrap();
 
         assert_eq!(result.text, "仅 ASR");
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
@@ -775,7 +783,7 @@ mod tests {
 
         assert_eq!(failure.error.code, BackendErrorCode::InvalidArgument);
         assert!(transcription.pcm().is_empty());
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 
     #[tokio::test]
@@ -831,7 +839,13 @@ mod tests {
             transcription.clone(),
         );
         let preferences_path = path.with_extension("ranged-preferences.json");
-        service.preferences = Arc::new(PreferencesStore::open(preferences_path.clone()).unwrap());
+        service.preferences = Arc::new(
+            PreferencesStore::open(
+                preferences_path.clone(),
+                &crate::PlatformProfile::portable(),
+            )
+            .unwrap(),
+        );
         service
             .preferences
             .update(|prefs| prefs.active_asr_provider = "groq".into())
@@ -854,7 +868,7 @@ mod tests {
         assert_eq!(transcription.pcm(), pcm);
         assert_eq!(result.duration_ms, 301_000);
         assert_eq!(result.text, ["chunk text"; 6].join("\n"));
-        let _ = std::fs::remove_file(preferences_path);
-        let _ = std::fs::remove_file(path);
+        let _ = crate::fs_ops::remove_file(preferences_path);
+        let _ = crate::fs_ops::remove_file(path);
     }
 }

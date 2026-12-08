@@ -362,7 +362,7 @@ async fn denied_and_unsupported_context_are_explicit_data_and_failed_tool_states
 async fn cancellation_drops_generation_blocks_late_text_and_records_shared_usage() {
     let model = Arc::new(Model::new(vec![Step::Wait]));
     let root = std::env::temp_dir().join(format!("openless-assistant-{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    crate::fs_ops::create_dir_all(&root).unwrap();
     let notifications = Arc::new(AtomicUsize::new(0));
     let changed = notifications.clone();
     let recorder = Arc::new(
@@ -403,7 +403,7 @@ async fn cancellation_drops_generation_blocks_late_text_and_records_shared_usage
     assert_eq!(usage[0].input_tokens, Some(123));
     assert_eq!(notifications.load(Ordering::SeqCst), 1);
     drop(recorder);
-    std::fs::remove_dir_all(root).unwrap();
+    crate::fs_ops::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]

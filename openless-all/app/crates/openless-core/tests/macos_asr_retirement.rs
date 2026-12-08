@@ -1,13 +1,25 @@
 use openless_core::{
-    credentials::{is_retired_asr_provider, is_retired_macos_asr_provider},
-    BackendConfig, BackendDependencies, ChannelKind, ChannelSummary, CredentialMetadata,
-    InMemoryCredentialStore, LocalAsrActivationRequest, LocalAsrRuntime, LocalAsrTarget,
-    ModelRuntimeAdapter, ModelStore, ModelStoreConfig, OpenLessBackend, ProviderSlot,
+    credentials::is_retired_asr_provider, BackendConfig, BackendDependencies, ChannelKind,
+    ChannelSummary, CredentialMetadata, InMemoryCredentialStore, LocalAsrActivationRequest,
+    LocalAsrRuntime, LocalAsrTarget, ModelRuntimeAdapter, ModelStore, ModelStoreConfig,
+    OpenLessBackend, ProviderSlot,
 };
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+#[path = "../../../hosts/filesystem.rs"]
+mod native;
+
+// Historical macOS policy fixture; production ownership is in the macOS Host.
+const RETIRED: &[&str] = &[
+    "local-qwen3",
+    "local-qwen3-mlx",
+    "local-qwen3-c",
+    "local-whisper",
+    "apple-whisper",
+];
 
 struct Temp(PathBuf);
 impl Temp {
@@ -115,12 +127,12 @@ fn retirement_disables_renamed_legacy_channels_but_preserves_cloud_windows_and_e
         "omni",
         8,
     );
-    assert!(metadata.retire_macos_local_asr());
+    assert!(metadata.retire_asr_providers(RETIRED));
     let channels = metadata.list_channels(ChannelKind::Asr);
     for channel in &channels {
         assert_eq!(
             channel.enabled,
-            !is_retired_macos_asr_provider(&channel.provider_type)
+            !is_retired_asr_provider(&channel.provider_type, RETIRED)
         );
     }
     assert_eq!(
@@ -131,7 +143,7 @@ fn retirement_disables_renamed_legacy_channels_but_preserves_cloud_windows_and_e
     assert_eq!(metadata.active_provider(ProviderSlot::Llm), "llm");
     assert_eq!(metadata.active_provider(ProviderSlot::Omni), "omni");
     let revision = metadata.revision();
-    assert!(!metadata.retire_macos_local_asr());
+    assert!(!metadata.retire_asr_providers(RETIRED));
     assert_eq!(metadata.revision(), revision);
 }
 
@@ -148,13 +160,13 @@ fn apple_system_recognition_is_not_retired_or_deselected() {
         "",
         4,
     );
-    assert!(metadata.retire_macos_local_asr());
+    assert!(metadata.retire_asr_providers(RETIRED));
     assert_eq!(metadata.active_provider(ProviderSlot::Asr), "apple");
     let channels = metadata.list_channels(ChannelKind::Asr);
     assert!(channels.iter().find(|c| c.id == "apple").unwrap().enabled);
     assert!(!channels.iter().find(|c| c.id == "legacy").unwrap().enabled);
     assert!(
-        !metadata.retire_macos_local_asr(),
+        !metadata.retire_asr_providers(RETIRED),
         "migration remains idempotent"
     );
 }
@@ -172,7 +184,7 @@ fn retirement_does_not_turn_on_a_disabled_cloud_channel_or_break_metadata_revisi
         "",
         4,
     );
-    let view = metadata.clone().retired_macos_view();
+    let view = metadata.clone().retired_asr_view(RETIRED);
     assert_eq!(view.revision(), metadata.revision());
     assert_eq!(view.active_provider(ProviderSlot::Asr), "");
     assert!(view
@@ -204,16 +216,16 @@ fn cleanup_removes_only_known_legacy_paths_and_is_repeatable() {
         write(path);
     }
     store.retire_generic_local_models(&root).unwrap();
-    store.retire_macos_local_models(&root).unwrap();
+    store.retire_generic_local_models(&root).unwrap();
     assert!(old.iter().all(|path| !path.exists()));
     assert!(preserved.iter().all(|path| path.exists()));
     assert!(root.is_dir());
 }
 
-#[cfg(unix)]
 #[test]
 fn cleanup_never_follows_model_or_parent_symlinks() {
-    use std::os::unix::fs::symlink;
+    if !native::supports_symlinks() { return; }
+    use native::symlink;
     let temp = Temp::new();
     let root = temp.0.join("models");
     let outside = temp.0.join("other-app");
@@ -230,10 +242,10 @@ fn cleanup_never_follows_model_or_parent_symlinks() {
     assert!(std::fs::symlink_metadata(root.join("whisper-small")).is_err());
 }
 
-#[cfg(unix)]
 #[test]
 fn cleanup_never_follows_a_symlinked_models_root() {
-    use std::os::unix::fs::symlink;
+    if !native::supports_symlinks() { return; }
+    use native::symlink;
     let temp = Temp::new();
     let outside = temp.0.join("other-app");
     write(&outside.join("whisper-small/weights"));
