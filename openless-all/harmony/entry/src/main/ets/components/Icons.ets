@@ -38,16 +38,20 @@ export function symbolOf(id: string): Resource {
   if (id === 'search') return $r('sys.symbol.magnifyingglass');
   if (id === 'close') return $r('sys.symbol.xmark');
   if (id === 'check') return $r('sys.symbol.checkmark');
-  if (id === 'chevron') return $r('sys.symbol.chevron_right');
+  if (id === 'chevron' || id === 'chevron_right') return $r('sys.symbol.chevron_right');
+  if (id === 'edit') return $r('sys.symbol.square_and_pencil');
+  if (id === 'square_grid_2x2') return $r('sys.symbol.square_grid_2x2');
   if (id === 'chevron_left') return $r('sys.symbol.chevron_left');
   if (id === 'chevron_down') return $r('sys.symbol.chevron_down');
   if (id === 'list') return $r('sys.symbol.list_bullet');
-  if (id === 'trash') return $r('sys.symbol.trash');
+  if (id === 'trash' || id === 'delete') return $r('sys.symbol.trash');
+  if (id === 'help') return $r('sys.symbol.questionmark_circle');
   if (id === 'add') return $r('sys.symbol.plus');
   if (id === 'refresh') return $r('sys.symbol.arrow_clockwise');
   if (id === 'copy') return $r('sys.symbol.doc_plaintext');
   if (id === 'play') return $r('sys.symbol.play_fill');
-  if (id === 'more') return $r('sys.symbol.ellipsis_message');
+  // SDK's plain three-dot ellipsis (not ellipsis_message / a speech bubble).
+  if (id === 'more') return $r('sys.symbol.more_fill');
   if (id === 'stop') return $r('sys.symbol.square_fill');
   if (id === 'sparkles') return $r('sys.symbol.star');
   if (id === 'person') return $r('sys.symbol.person');

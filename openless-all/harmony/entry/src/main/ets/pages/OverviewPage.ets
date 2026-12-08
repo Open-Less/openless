@@ -161,37 +161,15 @@ export struct OverviewPage {
   @Builder
   heroIllustration(index: number) {
     Column() {
-      Column({ space: Space.sm }) {
-        Row({ space: Space.xs }) {
-          Image($r('app.media.openless_icon')).width(24).height(24).objectFit(ImageFit.Contain)
-          Text('OpenLess').fontSize(HomeDesign.caption).fontWeight(FontWeight.Bold).fontColor(Palette.text1())
-        }.width('100%')
-        if (index === 0) {
-          Row({ space: Space.xs }) {
-            SymbolGlyph(symbolOf('mic')).fontSize(Size.iconLarge).fontColor([Palette.accent()])
-            Text('把想法，自然说出来').fontSize(Type.label).fontColor(Palette.text1()).layoutWeight(1)
-          }.width('100%').padding(Space.sm).backgroundColor(Palette.cardAlt()).borderRadius(16)
-          ForEach(['Q W E R T Y', 'A S D F G H', 'Z X C V B N'], (row: string) => {
-            Text(row).fontSize(HomeDesign.caption).fontColor(Palette.text2()).width('100%')
-              .height(24).textAlign(TextAlign.Center).backgroundColor(Palette.cardAlt()).borderRadius(6)
-          }, (row: string) => row)
-        } else if (index === 1) {
-          ForEach(['原文', '自然润色', '商务沟通'], (label: string) => {
-            Row() {
-              Text(label).fontSize(Type.label).fontColor(Palette.text1()).layoutWeight(1)
-              if (label === '自然润色') {
-                SymbolGlyph(symbolOf('check')).fontSize(Size.iconSmall).fontColor([Palette.accent()])
-              }
-            }.width('100%').padding(Space.xs).backgroundColor(Palette.cardAlt()).borderRadius(12)
-          }, (label: string) => label)
-        } else {
-          SymbolGlyph(symbolOf('person')).fontSize(Type.metric).fontColor([Palette.accent()])
-          Text('你的词典与表达风格').fontSize(Type.label).fontColor(Palette.text1())
-          Text('安全连接，多端随行').fontSize(HomeDesign.caption).fontColor(Palette.text2())
-        }
+      // Original vector resources follow the final prototype's real-kb-shell:
+      // individual keycaps, toolbar, nested voice halo and blue return key.
+      if (index === 0) {
+        Image($r('app.media.home_hero_0')).width('94%').height('100%').objectFit(ImageFit.Contain)
+      } else if (index === 1) {
+        Image($r('app.media.home_hero_1')).width('94%').height('100%').objectFit(ImageFit.Contain)
+      } else {
+        Image($r('app.media.home_hero_2')).width('94%').height('100%').objectFit(ImageFit.Contain)
       }
-      .width('82%').constraintSize({ maxWidth: 244 }).padding(Space.sm)
-      .backgroundColor(Palette.card()).borderRadius(22).alignItems(HorizontalAlign.Center)
     }
     .width('100%').height(HomeDesign.heroStage).justifyContent(FlexAlign.Center)
     .linearGradient({ angle: 180, colors: [[Palette.hero(index), 0], [Palette.card(), 1]] })

@@ -99,8 +99,9 @@ test('language tap only opens a cancellable native sheet; sky stops follow all f
   assert.match(settings, /await I18n.save[\s\S]*this.languageOpen = false/);
   assert.match(settings, /this.overlayFlag = this.languageOpen \|\|/);
   assert.doesNotMatch(settings, /cycle.*[Ll]ang/);
-  const shell = read('components/AppShell.ets');
-  assert.match(shell, /Palette.canvasAccent\(this.accentIndex\)/);
+  const canvas = read('pages/Index.ets');
+  assert.match(canvas, /Palette.canvasAccent\(this.accentIndex\)/);
+  assert.doesNotMatch(read('components/AppShell.ets'), /linearGradient/);
   const root = new URL('../../harmony/entry/src/main/resources/', import.meta.url);
   const light = JSON.parse(readFileSync(new URL('base/element/color.json', root))).color;
   const dark = JSON.parse(readFileSync(new URL('dark/element/color.json', root))).color;

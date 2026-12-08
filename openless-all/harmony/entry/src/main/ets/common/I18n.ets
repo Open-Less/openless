@@ -6,6 +6,10 @@ interface Translation { zh: string; en: string; ja: string; }
 
 // Product copy, not backend identifiers. Persist only after the native store acknowledges flush.
 const COPY: Translation[] = [
+  { zh: '历史文本按所选同步范围端到端加密同步；录音文件仅保存在本机。', en: 'History text is end-to-end encrypted and synced according to the selected sync scope. Audio recordings stay on this device only.', ja: '履歴のテキストは選択した同期範囲に従ってエンドツーエンド暗号化で同期されます。録音ファイルはこの端末にのみ保存されます。' },
+  { zh: '启用同步后，历史文本按所选同步范围端到端加密同步；录音文件仅保存在本机，密钥不上传。', en: 'When sync is enabled, history text is end-to-end encrypted and synced within the selected scope. Recordings stay on this device; keys are not uploaded.', ja: '同期を有効にすると、履歴のテキストは選択した範囲でエンドツーエンド暗号化して同期されます。録音はこの端末にのみ保存され、鍵はアップロードされません。' },
+  { zh: '历史文本按所选同步范围端到端加密同步；录音文件仅保存在本机。清空仅删除本机数据，不影响云端快照，且不可撤销。', en: 'History text is end-to-end encrypted and synced according to the selected scope. Recordings stay on this device only. Clearing deletes local data irreversibly without affecting cloud snapshots.', ja: '履歴のテキストは選択した範囲でエンドツーエンド暗号化して同期されます。録音はこの端末にのみ保存されます。消去はローカルデータのみが対象で、クラウドのスナップショットには影響せず、取り消せません。' },
+  { zh: '4. 账户与云同步', en: '4. Account & Cloud Sync', ja: '4. アカウントとクラウド同期' },
   { zh: '概览', en: 'Home', ja: 'ホーム' },
   { zh: '历史', en: 'History', ja: '履歴' },
   { zh: '词典', en: 'Vocabulary', ja: '辞書' },

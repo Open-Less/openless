@@ -1,3 +1,4 @@
+import { I18n } from '../../common/I18n';
 import { Layout, Leading, Motion, Palette, Space, Type } from '../../common/Theme';
 import { PressFeedback, ErrorNote, Surface, Tag, TextButton, TonalButton } from '../Kit';
 import { symbolOf } from '../Icons';
@@ -10,6 +11,7 @@ import { HistoryTextCard } from './HistoryTextCard';
  */
 @Component
 export struct HistoryDetail {
+  @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
   @StorageLink('bp') bp: string = Layout.MD;
   @StorageLink('reduceMotion') reduceMotion: boolean = false;
   @State private press: PressFeedback = new PressFeedback();
@@ -114,7 +116,7 @@ export struct HistoryDetail {
             HistoryTextCard({ title: '新的润色结果', hint: this.styleLabel, text: this.repolished,
               onCopy: () => this.onCopyRepolished() })
           }
-          Text('记录与录音仅保存在本机').fontSize(Type.caption2).fontColor(Palette.text3())
+          Text(I18n.t('历史文本按所选同步范围端到端加密同步；录音文件仅保存在本机。', this.uiLanguage)).fontSize(Type.caption2).fontColor(Palette.text3())
             .width('100%').textAlign(TextAlign.Center).padding({ top: Space.xs })
         }.width('100%').alignItems(HorizontalAlign.Start)
           .padding({ top: Space.xxs, bottom: Layout.dockClearance(this.navBarBottomVp, this.bp) })

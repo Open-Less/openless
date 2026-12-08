@@ -36,6 +36,8 @@ struct Index {
   private watcher: WindowWatcher = new WindowWatcher();
   private keyboardWindow?: window.Window;
   private keyboardListener?: (height: number) => void;
+  @StorageLink('accentIndex') accentIndex: number = 0;
+  @StorageLink('canvasStyle') canvasStyle: string = 'sky';
   @StorageLink('route') route: string = Nav.OVERVIEW;
   @StorageLink('detailId') detailId: string = '';
   @StorageLink('bp') bp: string = 'md';
@@ -205,22 +207,30 @@ struct Index {
   }
 
   build() {
-    Column() {
-      if (this.startupError.length > 0) {
-        this.failure()
-      } else if (!this.ready) {
-        this.loading()
-      } else {
-        AppShell()
+    Stack() {
+      // A persistent full-window canvas; routes and their opacity never own it.
+      Column() {}
+        .width('100%').height('100%')
+        .backgroundColor(Palette.bg())
+        .linearGradient({ angle: 180, colors: [[this.canvasStyle === 'sky' ? Palette.canvasAccent(this.accentIndex) : Palette.bg(), 0], [Palette.bg(), 0.85]] })
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+        .hitTestBehavior(HitTestMode.None)
+      Column() {
+        if (this.startupError.length > 0) {
+          this.failure()
+        } else if (!this.ready) {
+          this.loading()
+        } else {
+          AppShell()
+        }
       }
+      .width('100%')
+      .height('100%')
+      // Only foreground content is inset, exactly once.
+      .padding({ top: this.immersiveLayout ? this.systemTopVp : 0,
+        bottom: this.immersiveLayout && !this.keyboardVisible ? Math.max(this.systemBottomVp, this.navBarBottomVp) : 0 })
     }
-    .width('100%')
-    .height('100%')
-    // The background expands beneath both system bars. Only this content root
-    // applies physical insets; ProductDock has zero extra bottom padding.
-    .padding({ top: this.immersiveLayout ? this.systemTopVp : 0,
-      bottom: this.immersiveLayout && !this.keyboardVisible ? Math.max(this.systemBottomVp, this.navBarBottomVp) : 0 })
-    .backgroundColor(Palette.bg())
+    .width('100%').height('100%')
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 

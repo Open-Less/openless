@@ -1631,12 +1631,11 @@ export struct SettingsPage {
     return target <= 20 ? '轻度' : target <= 35 ? '中等' : '强';
   }
 
-  private async cycleAudioLeveler(): Promise<void> {
+  private async selectAudioLeveler(index: number): Promise<void> {
     if (this.busy) return;
     this.busy = true;
     try {
-      const label = this.audioLevelerLabel();
-      const snapshot = await Api.saveAudioLeveler(label !== '强', label === '关闭' ? 20 : label === '轻度' ? 35 : 50, this.settingsRevision);
+      const snapshot = await Api.saveAudioLeveler(index > 0, index === 1 ? 20 : index === 2 ? 35 : 50, this.settingsRevision);
       this.prefs = snapshot.preferences; this.settingsRevision = snapshot.revision;
     } catch (error) { notify((error as Error).message); }
     finally { this.busy = false; }
@@ -1653,22 +1652,48 @@ export struct SettingsPage {
   }
 
   @Builder
+  audioSlider(title: string, pointer: string, value: number, minimum: number, maximum: number) {
+    Column({ space: Space.xs }) {
+      Text(title + ' · ' + value.toString() + ' dB').fontSize(Type.body).fontColor(Palette.text1()).width('100%')
+      Slider({ value: value, min: minimum, max: maximum, step: 1 })
+        .showTips(true).width('100%')
+        .accessibilityText(title + '，' + minimum.toString() + ' 至 ' + maximum.toString() + ' dB')
+        .onChange((next: number, mode: SliderChangeMode) => {
+          // Commit only completed interactions, not every intermediate drag frame.
+          if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+            this.writeAudioNumber(pointer, Math.round(Math.max(minimum, Math.min(maximum, next))));
+          }
+        })
+      Text(minimum.toString() + ' dB — ' + maximum.toString() + ' dB')
+        .fontSize(Type.caption2).fontColor(Palette.text2()).width('100%')
+    }.width('100%').padding(Space.md).enabled(!this.busy)
+  }
+
+  @Builder
   audioGroup() {
     SettingsSection({ footer: '修改后自动保存，下一次 Core 音频采集生效。系统语音由系统管理音频处理。' }) {
       SettingSwitch({ label: '语音增强', checked: this.prefs.audioEnhancementEnabled === true,
         onToggle: (value: boolean) => { this.writeBool('/audioEnhancementEnabled', value); } }).enabled(!this.busy)
       SettingSwitch({ label: '背景降噪', checked: (this.prefs.audioDsp?.noiseReduction ?? 'rnnoise') !== 'off',
         onToggle: (value: boolean) => { this.writeString('/audioDsp/noiseReduction', value ? 'rnnoise' : 'off'); } }).enabled(!this.busy)
-      RowItem({ title: '音量均衡', value: this.audioLevelerLabel(), subtitle: '点按切换：关闭、轻度、中等、强',
-        onTap: () => { this.cycleAudioLeveler(); } }).enabled(!this.busy)
-      RowItem({ title: '去混响', value: (this.prefs.audioDsp?.dereverbLevel ?? 0) > 0 ? '轻度' : '关闭',
-        onTap: () => { this.writeAudioNumber('/audioDsp/dereverbLevel', (this.prefs.audioDsp?.dereverbLevel ?? 0) > 0 ? 0 : 30); } }).enabled(!this.busy)
-      RowItem({ title: '增益', value: (this.prefs.audioDsp?.gainDb ?? 0).toString() + ' dB',
-        onTap: () => { this.writeAudioNumber('/audioDsp/gainDb', (this.prefs.audioDsp?.gainDb ?? 0) >= 12 ? 0 : (this.prefs.audioDsp?.gainDb ?? 0) + 3); } }).enabled(!this.busy)
+      Row({ space: Space.sm }) {
+        Text('音量均衡').fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
+        Select([{ value: '关闭' }, { value: '轻度' }, { value: '中等' }, { value: '强' }])
+          .selected(['关闭', '轻度', '中等', '强'].indexOf(this.audioLevelerLabel()))
+          .value(this.audioLevelerLabel()).accessibilityText('音量均衡')
+          .onSelect((index: number) => { this.selectAudioLeveler(index); })
+      }.width('100%').padding(Space.md).enabled(!this.busy)
+      Row({ space: Space.sm }) {
+        Text('去混响').fontSize(Type.body).fontColor(Palette.text1()).layoutWeight(1)
+        Select([{ value: '关闭' }, { value: '轻度' }])
+          .selected((this.prefs.audioDsp?.dereverbLevel ?? 0) > 0 ? 1 : 0)
+          .value((this.prefs.audioDsp?.dereverbLevel ?? 0) > 0 ? '轻度' : '关闭').accessibilityText('去混响')
+          .onSelect((index: number) => { this.writeAudioNumber('/audioDsp/dereverbLevel', index === 1 ? 30 : 0); })
+      }.width('100%').padding(Space.md).enabled(!this.busy)
+      this.audioSlider('增益', '/audioDsp/gainDb', this.prefs.audioDsp?.gainDb ?? 0, -50, 50)
       SettingSwitch({ label: '语音活动检测（VAD）', hint: '抑制非语音的低电平片段', checked: this.prefs.audioDsp?.vadEnabled === true,
         onToggle: (value: boolean) => { this.writeBool('/audioDsp/vadEnabled', value); } }).enabled(!this.busy)
-      RowItem({ title: 'VAD 阈值', value: (this.prefs.audioDsp?.vadThresholdDb ?? -50).toString() + ' dB', showDivider: false,
-        onTap: () => { this.writeAudioNumber('/audioDsp/vadThresholdDb', (this.prefs.audioDsp?.vadThresholdDb ?? -50) >= -20 ? -70 : (this.prefs.audioDsp?.vadThresholdDb ?? -50) + 10); } }).enabled(!this.busy)
+      this.audioSlider('VAD 阈值', '/audioDsp/vadThresholdDb', this.prefs.audioDsp?.vadThresholdDb ?? -50, -100, 0)
     }
     SettingsSection() {
       SettingsActionRow({ label: '恢复默认', usable: !this.busy, showDivider: false, onTap: () => this.resetAudio() })
@@ -1687,7 +1712,7 @@ export struct SettingsPage {
         showChevron: true, onTap: () => Nav.go(Nav.CREDENTIALS) })
       RowItem({ title: '3. 授权麦克风', subtitle: '仅在主动录音时采集；权限被拒绝时可到系统设置修改。',
         showChevron: true, onTap: () => this.requestMic() })
-      RowItem({ title: '4. 账户与云同步', subtitle: '登录后可手动上传和恢复云端快照；密钥不上传。',
+      RowItem({ title: '4. 账户与云同步', subtitle: '启用同步后，历史文本按所选同步范围端到端加密同步；录音文件仅保存在本机，密钥不上传。',
         showChevron: true, showDivider: false, onTap: () => Nav.go('settings-account') })
     }
     SettingsSection({ title: '文档与反馈' }) {
@@ -1833,7 +1858,7 @@ export struct SettingsPage {
     }
     SettingsSection({
       title: '本机数据',
-      footer: this.busy ? '正在保存…' : '历史与录音只留在本机；清空后不可恢复。'
+      footer: this.busy ? '正在保存…' : I18n.t('历史文本按所选同步范围端到端加密同步；录音文件仅保存在本机。清空仅删除本机数据，不影响云端快照，且不可撤销。', this.uiLanguage)
     }) {
       SettingsChoiceRow({ title: '历史保留期限', items: ['永久保留', '7 天', '30 天', '90 天'],
         selected: this.retentionIndex(), onSelect: (index: number) => { this.saveRetention(index); } }).enabled(!this.busy)

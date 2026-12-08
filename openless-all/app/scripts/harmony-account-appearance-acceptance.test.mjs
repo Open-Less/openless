@@ -50,7 +50,8 @@ test('all nine acceptance surfaces are native, actionable, and in prototype grou
   let offset = -1;
   for (const group of groups) { const next = appearance.indexOf(group); assert.ok(next > offset, group); offset = next; }
   assert.match(read('components/settings/AppearanceSegment.ets'), /animateTo\(/);
-  assert.match(read('components/AppShell.ets'), /canvasStyle === 'sky'/);
+  assert.match(read('pages/Index.ets'), /canvasStyle === 'sky'/);
+  assert.doesNotMatch(read('components/AppShell.ets'), /linearGradient/);
 });
 
 test('enable always prompts for a password; create forwards confirmation, observed revision and consent before enable', async () => {

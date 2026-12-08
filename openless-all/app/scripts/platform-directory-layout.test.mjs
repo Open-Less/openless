@@ -16,8 +16,11 @@ const required = [
   'android/aidl',
   'harmony/entry/src/main/cpp/CMakeLists.txt',
   'harmony/rust/Cargo.toml',
-  'linux/egui/Cargo.toml',
-  'linux/egui/package-revision',
+  'linux/host/Cargo.toml',
+  'linux/host/package-revision',
+  'linux/gtk/CMakeLists.txt',
+  'linux/qt/CMakeLists.txt',
+  'linux/web/Cargo.toml',
   'linux/fcitx5-plugin/CMakeLists.txt',
   'windows/ime/OpenLessIme.sln',
   'windows/nsis/openless-ime-hooks.nsh',
@@ -46,7 +49,8 @@ for (const path of [
 ]) {
   assert.ok(existsSync(resolve(app, 'src-tauri', path)), `Tauri asset: ${path}`);
 }
-for (const member of ['linux/egui', 'harmony/rust']) {
+// The retired egui package was split into shared host adapters and native GTK/Qt hosts.
+for (const member of ['linux/host', 'linux/web', 'harmony/rust']) {
   assert.match(read(`${member}/Cargo.toml`), /workspace = "\.\.\/\.\.\/app"/);
   assert.match(read(`${member}/Cargo.toml`), /path = "\.\.\/\.\.\/app\/crates\/openless-core"/);
   assert.ok(read('app/Cargo.toml').includes(`"../${member}"`));
@@ -86,10 +90,12 @@ for (const path of movedScripts) {
     `duplicate app script: ${path}`,
   );
 }
-assert.ok(
-  files.filter((path) => /^openless-all\/app\/scripts\/[^/]+\.test\.mjs$/.test(path)).length >= 105,
-  'remaining script contracts and this layout contract remain discoverable',
-);
+// Assert discovery of live contracts rather than the retired egui-era test count.
+const runner = read('app/scripts/frontend-test-runner.mjs');
+assert.match(runner, /name\.endsWith\('\.test\.mjs'\)/);
+for (const name of ['platform-directory-layout', 'harmony-entry-startup', 'android-ipc-import-boundary']) {
+  assert.ok(files.includes(`openless-all/app/scripts/${name}.test.mjs`), `discoverable contract: ${name}`);
+}
 
 const oldPlatform = new RegExp(
   ['openless-all', 'app', '(?:android|harmony|linux-egui|windows-ime)(?:/|\\b)'].join('/'),
@@ -128,7 +134,7 @@ for (const path of files) {
 
 // These are Android JVM class names, never filesystem paths. Keep the vendored
 // JNI contract exact even though "android/" is now outside the app directory.
-const androidMedia = read('app/src-tauri/vendor/cpal/src/host/oboe/android_media.rs');
+const androidMedia = read('app/vendor/cpal/src/host/oboe/android_media.rs');
 for (const name of ['AudioTrack', 'AudioRecord']) {
   assert.ok(androidMedia.includes(`"android/media/${name}"`));
 }
@@ -136,7 +142,8 @@ assert.ok(!androidMedia.includes('"../android/media/'));
 
 const mirror = read('windows/scripts/windows-build-gnu.ps1');
 assert.match(mirror, /git -c core\.quotePath=false ls-files --cached --others --exclude-standard/);
-assert.match(mirror, /Join-Path \$MirrorRoot "app"/);
+assert.match(mirror, /Join-Path \$MirrorRoot "windows"/);
+assert.match(mirror, /Join-Path \$buildRoot "\.\.\\app"/);
 assert.match(mirror, /Copy-Item -LiteralPath \(Join-Path \$allRoot \$relative\)/);
 const harmonyBuild = read('harmony/scripts/build-harmony-app.sh');
 assert.match(harmonyBuild, /OPENLESS_HARMONY_MOBILE_IME:-\$APP_ROOT\/mobile-ime/);

@@ -59,7 +59,7 @@ test('pending Asset keys are persisted and acknowledged before any E2EE remote m
 
 test('audio L3 numeric edits and reset use the current revision and reload Core-confirmed preferences', async () => {
   const settings = read('pages/SettingsPage.ets');
-  const methods = settings.slice(settings.indexOf('  private async writeAudioNumber('), settings.indexOf('  @Builder\n  audioGroup()'));
+  const methods = settings.slice(settings.indexOf('  private async writeAudioNumber('), settings.indexOf('  @Builder\n  audioSlider('));
   const calls = [], notices = [];
   let fail = false;
   const snapshot = { revision: 8, preferences: { audioDsp: { gainDb: 6 } } };

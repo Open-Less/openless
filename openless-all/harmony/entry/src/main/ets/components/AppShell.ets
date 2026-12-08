@@ -24,8 +24,6 @@ import { LocalAsrPage } from '../pages/ModelsPage';
 @Component
 export struct AppShell {
   @StorageLink('uiLanguage') uiLanguage: string = 'zh-CN';
-  @StorageLink('accentIndex') accentIndex: number = 0;
-  @StorageLink('canvasStyle') canvasStyle: string = 'sky';
   @StorageLink('appearanceOpacity') appearanceOpacity: number = 1;
   @StorageLink('bp') bp: string = 'sm';
   @StorageLink('route') route: string = 'overview';
@@ -134,8 +132,7 @@ export struct AppShell {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(Palette.bg())
-    .linearGradient({ angle: 180, colors: [[this.canvasStyle === 'sky' ? Palette.canvasAccent(this.accentIndex) : Palette.bg(), 0], [Palette.bg(), 0.85]] })
+    .backgroundColor(Color.Transparent)
     .opacity(this.appearanceOpacity)
     .focusable(true)
     .defaultFocus(true)
