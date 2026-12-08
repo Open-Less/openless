@@ -45,6 +45,7 @@ export class EncryptedSync {
       case 'stale_preview': message = '恢复预览已过期，请关闭弹窗后重新开启同步并审阅'; break;
       case 'secure_storage_denied': message = '无法访问系统密钥库，请解锁设备后重试'; break;
       case 'recovery_required': message = '本机加密存储需要恢复，请勿清除应用数据'; break;
+      case 'sync_restore_rolled_back': message = '云端恢复未通过完整性校验，已安全还原本机数据。请重新审阅后再试'; break;
       case 'restore_review_required': message = '请先审阅并确认云端恢复'; break;
       case 'busy': message = '同步操作正在进行，请稍后重试'; break;
       case 'rate_limited': message = '同步请求过于频繁，请稍后重试'; break;

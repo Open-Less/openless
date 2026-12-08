@@ -3,6 +3,7 @@ pub mod host_profiles;
 use host_profiles::HostProfileFactories as _;
 mod credentials;
 mod encrypted_sync;
+mod sync_log;
 mod history;
 mod omni_channels;
 pub mod ime_actor;
@@ -73,6 +74,7 @@ unsafe fn text(ptr: *const c_char) -> Result<String, String> {
 #[no_mangle]
 pub unsafe extern "C" fn openless_init(data: *const c_char, cache: *const c_char) -> *mut c_char {
     filesystem::install();
+    sync_log::initialize();
     response(
         std::panic::catch_unwind(|| {
             if HOST.get().is_some() {

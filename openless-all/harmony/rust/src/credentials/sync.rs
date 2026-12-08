@@ -89,13 +89,13 @@ impl HarmonyCredentials {
             (
                 SyncNamespace::Asr,
                 CredentialNamespace::Asr,
-                metadata.list_channels(ChannelKind::Asr),
+                metadata.sync_channels(ChannelKind::Asr),
                 metadata.active_provider(ProviderSlot::Asr),
             ),
             (
                 SyncNamespace::Llm,
                 CredentialNamespace::Llm,
-                metadata.list_channels(ChannelKind::Llm),
+                metadata.sync_channels(ChannelKind::Llm),
                 metadata.active_provider(ProviderSlot::Llm),
             ),
             (
@@ -251,6 +251,35 @@ impl HarmonyCredentials {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sync_round_trip_preserves_gapped_disabled_duplicate_orders_and_active_channel() {
+        let dir = std::env::temp_dir().join(format!("harmony-channel-order-{}", uuid_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault = HarmonyCredentials::new(dir.join("channels.json"));
+        let gate = openless_core::cloud_sync_e2ee_store::gate::open_for_data_dir(&dir).unwrap();
+        vault.bind_sync_gate(gate.clone()).unwrap();
+        let permit = gate.try_exclusive().unwrap();
+        let channels: Vec<_> = [SyncNamespace::Asr, SyncNamespace::Llm, SyncNamespace::Omni].into_iter()
+            .flat_map(|namespace| [("disabled", false, 1), ("enabled", true, 9), ("tie", true, 9)].into_iter().map(move |(id, enabled, order)| SyncChannel {
+                id: id.into(), namespace, provider_type: if namespace == SyncNamespace::Omni { id.into() } else { "openai".into() }, name: id.into(), enabled, order,
+                active: id == "tie", configuration: BTreeMap::new(),
+            })).collect();
+        let credentials = channels.iter().map(|channel| SyncCredentialRecord {
+            channel_id: channel.id.clone(), namespace: channel.namespace, accounts: BTreeMap::new(),
+        }).collect();
+        let snapshot = SyncCredentials { channels, credentials };
+        vault.restore_sync_credentials(snapshot.clone()).unwrap();
+        let captured = vault.capture_sync_credentials().unwrap();
+        for expected in &snapshot.channels {
+            let actual = captured.channels.iter().find(|channel| channel.id == expected.id && channel.namespace == expected.namespace).unwrap();
+            assert!(actual == expected);
+        }
+        drop(permit); drop(vault);
+        let cold = HarmonyCredentials::new(dir.join("channels.json"));
+        assert!(cold.capture_sync_credentials().unwrap().channels == captured.channels);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn provider_snapshot_restores_real_secrets_but_never_exports_account_or_wrapping_keys() {
         let dir = std::env::temp_dir().join(format!("harmony-sync-provider-{}", uuid_suffix()));

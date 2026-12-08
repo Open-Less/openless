@@ -633,6 +633,13 @@ impl CredentialMetadata {
         channels
     }
 
+    /// Lossless snapshot projection. UI `list_channels` intentionally moves
+    /// disabled rows and compacts order; neither transformation is permitted
+    /// during restore verification (portable channels can have order gaps).
+    pub fn sync_channels(&self, kind: ChannelKind) -> Vec<ChannelSummary> {
+        self.channels.get(&kind).cloned().unwrap_or_default()
+    }
+
     pub fn active_provider(&self, slot: ProviderSlot) -> String {
         self.active_providers
             .get(&slot)

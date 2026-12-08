@@ -5,6 +5,8 @@ mod limited_tests;
 mod __runtime_seam_test_marker {}
 
 mod v1_compat;
+#[path = "native_roundtrip_tests.rs"]
+mod native_roundtrip_tests;
 
 use super::*;
 use crate::host_profiles::HostProfileFactories as _;

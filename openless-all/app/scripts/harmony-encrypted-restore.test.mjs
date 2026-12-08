@@ -162,7 +162,7 @@ for (const [side, index] of [['cloud', 1], ['local', 0]]) {
     assert.ok(page.encrypted.lastSuccessfulSyncAt);
   });
 }
-for (const reason of ['stale_preview', 'recovery_required', 'sync_documents_unsupported']) {
+for (const reason of ['stale_preview', 'recovery_required', 'sync_documents_unsupported', 'sync_restore_rolled_back']) {
   test(`restore failure ${reason} never enables or dismisses review`, async () => {
     const { page, calls } = harness('cloud', reason);
     await page.toggleEncrypted(true);

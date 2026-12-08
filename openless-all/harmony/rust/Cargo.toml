@@ -17,3 +17,4 @@ serde_json = "1"
 futures-util = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }
 base64 = "0.22"
+log = "0.4"

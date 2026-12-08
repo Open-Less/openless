@@ -6,6 +6,7 @@ mod limited;
 mod merge;
 pub mod registry;
 mod restore;
+mod restore_diagnostics;
 mod types;
 mod validate;
 
