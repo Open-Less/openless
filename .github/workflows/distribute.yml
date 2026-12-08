@@ -2,7 +2,7 @@ name: Distribute & Maintenance
 
 # Post-publish distribution & repository hygiene:
 #   - Mirror verified GitHub Release assets + rolling updater manifests to Aliyun OSS
-#   - Sync Homebrew cask (Casks/openless.rb) on published Stable releases
+#   - Open or update a Homebrew cask PR on published Stable releases
 #   - Enforce the 8 GiB Actions cache budget and prune closed-PR caches every 6 hours
 #   - On-demand upstream MicYou DSP sync check
 
@@ -93,6 +93,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      pull-requests: write
     concurrency:
       group: openless-homebrew-cask-sync
       cancel-in-progress: false
@@ -101,18 +102,18 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           submodules: false
-          token: ${{ secrets.HOMEBREW_CASK_ADMIN_TOKEN || secrets.GITHUB_TOKEN }}
+          persist-credentials: false
 
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
 
-      - name: Update & push Casks/openless.rb
+      - name: Open or update the Homebrew cask PR
         env:
-          GH_TOKEN: ${{ github.token }}
-          HOMEBREW_CASK_ADMIN_TOKEN: ${{ secrets.HOMEBREW_CASK_ADMIN_TOKEN }}
+          # A scoped PR token is optional when repository policy disallows bot-created PRs.
+          GH_TOKEN: ${{ secrets.HOMEBREW_CASK_PR_TOKEN || github.token }}
           TARGET_TAG: ${{ inputs.tag || github.event.release.tag_name }}
-        run: node scripts/cicd/cli.mjs release homebrew "$TARGET_TAG" --push
+        run: node scripts/cicd/cli.mjs release homebrew "$TARGET_TAG" --pr
 
   cache-prune:
     name: Enforce Cache Budget
