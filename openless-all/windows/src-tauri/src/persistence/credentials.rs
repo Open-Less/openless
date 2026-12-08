@@ -1142,7 +1142,7 @@ fn credentials_path() -> Result<PathBuf> {
     {
         let appdata = std::env::var("APPDATA").context("APPDATA not set")?;
         return Ok(PathBuf::from(appdata)
-            .join("OpenLess")
+            .join(crate::build_identity::DIRECTORY)
             .join(LEGACY_CREDS_FILE));
     }
 }

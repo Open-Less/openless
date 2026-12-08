@@ -52,7 +52,7 @@ use anyhow::anyhow;
 
 /// Legacy plaintext JSON credentials path. Migration source only; deleted
 /// once the system credential store write succeeds.
-const LEGACY_CREDS_DIR: &str = ".openless";
+const LEGACY_CREDS_DIR: &str = env!("OPENLESS_BUILD_LEGACY_DIR");
 const LEGACY_CREDS_FILE: &str = "credentials.json";
 
 const KEYRING_CREDENTIALS_ACCOUNT: &str = "credentials.v1";

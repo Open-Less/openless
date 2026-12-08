@@ -1568,7 +1568,7 @@ pub fn log_dir_path() -> std::path::PathBuf {
     {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             return std::path::PathBuf::from(local)
-                .join("OpenLess")
+                .join(build_identity::DIRECTORY)
                 .join("Logs");
         }
     }

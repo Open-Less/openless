@@ -2,9 +2,9 @@
 #[path = "../../hosts/profiles/mod.rs"]
 mod host_profiles;
 use host_profiles::HostProfileFactories as _;
-pub(crate) const DIRECTORY: &str = "OpenLess";
-pub(crate) const BUNDLE_ID: &str = "com.openless.app";
-pub(crate) const SIWC_SERVICE: &str = "com.openless.app.siwc";
+pub(crate) const DIRECTORY: &str = env!("OPENLESS_BUILD_DIRECTORY");
+pub(crate) const BUNDLE_ID: &str = env!("OPENLESS_BUILD_BUNDLE_ID");
+pub(crate) const SIWC_SERVICE: &str = concat!(env!("OPENLESS_BUILD_BUNDLE_ID"), ".siwc");
 
 /// Only the legacy macOS adapter applies this retirement policy.
 pub(crate) const RETIRED_ASR_PROVIDERS: &[&str] = &[
@@ -47,6 +47,8 @@ pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
     let profile = openless_core::PlatformProfile::ios();
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android", target_os = "ios")))]
     let profile = openless_core::PlatformProfile::linux();
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let profile = openless_core::PlatformProfile { local_asr_storage_namespace: DIRECTORY.into(), ..profile };
     profile
 }
 

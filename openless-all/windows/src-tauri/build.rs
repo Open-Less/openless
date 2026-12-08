@@ -1,4 +1,8 @@
+#[path = "../../app/hosts/build_namespace.rs"]
+mod build_namespace;
+
 fn main() {
+    build_namespace::emit("com.openless.app", true);
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         link_windows_common_controls_v6_manifest_dependency();
     }

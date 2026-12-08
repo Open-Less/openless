@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 fn backend_error(message: &str) -> BackendError { BackendError::new(BackendErrorCode::InvalidArgument,message) }
 const METADATA_VERSION: u32 = 1;
 #[cfg(target_os = "linux")]
-pub(crate) const KEYRING_SERVICE: &str = "top.openless.linux";
+pub(crate) const KEYRING_SERVICE: &str = env!("OPENLESS_BUILD_BUNDLE_ID");
 
 /// 一个 Omni 渠道的非敏感记录（与云端 `ChannelRecord` 的字段对齐）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,6 +184,8 @@ impl LinuxCredentialStore {
     /// separate from committing, so locked/missing chunks never look like an
     /// empty successful migration. Old sources remain available for rollback.
     pub(crate) fn migrate_legacy(&self, home_dir: &Path) -> Result<(), BackendError> {
+        // Historical keys and ~/.openless belong only to the official installation.
+        if env!("OPENLESS_BUILD_LEGACY_DIR") != ".openless" { return Ok(()); }
         #[cfg(target_os = "linux")]
         self.migrate_legacy_with(
             Some(home_dir),
@@ -1219,7 +1221,7 @@ fn read_legacy_secret(account: &str) -> Result<Option<SecretValue>, BackendError
 
 #[cfg(any(target_os = "linux", test))]
 fn read_legacy_file(home_dir: &Path) -> Result<Option<SecretValue>, BackendError> {
-    let path = home_dir.join(".openless").join("credentials.json");
+    let path = home_dir.join(env!("OPENLESS_BUILD_LEGACY_DIR")).join("credentials.json");
     match std::fs::read_to_string(path) {
         Ok(payload) => Ok(Some(SecretValue::new(payload))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),

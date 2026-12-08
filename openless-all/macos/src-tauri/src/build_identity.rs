@@ -2,9 +2,9 @@
 #[path = "../../../app/hosts/profiles/mod.rs"]
 mod host_profiles;
 use host_profiles::HostProfileFactories as _;
-pub(crate) const DIRECTORY: &str = "OpenLess";
-pub(crate) const BUNDLE_ID: &str = "com.openless.app";
-pub(crate) const SIWC_SERVICE: &str = "com.openless.app.siwc";
+pub(crate) const DIRECTORY: &str = env!("OPENLESS_BUILD_DIRECTORY");
+pub(crate) const BUNDLE_ID: &str = env!("OPENLESS_BUILD_BUNDLE_ID");
+pub(crate) const SIWC_SERVICE: &str = concat!(env!("OPENLESS_BUILD_BUNDLE_ID"), ".siwc");
 
 /// Legacy engines remain in the user's channels file, disabled by macOS host policy.
 pub(crate) const RETIRED_ASR_PROVIDERS: &[&str] = &[
@@ -38,11 +38,24 @@ pub(crate) fn platform_capabilities() -> openless_core::PlatformCapabilities {
 }
 
 pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
-    openless_core::PlatformProfile::macos(false)
+    let mut profile = openless_core::PlatformProfile::macos(false);
+    profile.local_asr_storage_namespace = DIRECTORY.into();
+    profile
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn compiled_installation_and_login_namespaces_follow_the_build() {
+        let bundle = option_env!("OPENLESS_BUNDLE_ID").unwrap_or("com.openless.app");
+        let directory = option_env!("OPENLESS_APP_DIR_NAME").unwrap_or("OpenLess");
+        assert_eq!(super::BUNDLE_ID, bundle);
+        assert_eq!(super::DIRECTORY, directory);
+        assert_eq!(super::SIWC_SERVICE, format!("{bundle}.siwc"));
+        assert_eq!(super::platform_profile().local_asr_storage_namespace, directory);
+        assert_eq!(env!("OPENLESS_BUILD_LEGACY_DIR") == ".openless", bundle == "com.openless.app");
+    }
+
     #[test]
     fn shipped_profile_can_use_left_control_without_clearing_retired_bindings() {
         let profile = super::platform_profile();
