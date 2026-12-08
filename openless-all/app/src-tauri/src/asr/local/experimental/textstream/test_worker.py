@@ -21,7 +21,6 @@ spec = importlib.util.spec_from_file_location(
 worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
 
-
 class FakeAudio(list):
     @property
     def data(self):
@@ -36,7 +35,6 @@ class FakeAudio(list):
     def __getitem__(self, key):
         result = super().__getitem__(key)
         return FakeAudio(result) if isinstance(key, slice) else result
-
 
 class FakeSession:
     calls: ClassVar[list[tuple[object, ...]]] = []
@@ -55,7 +53,6 @@ class FakeSession:
     def finish_streaming(self, _state):
         self.calls.append(("finish",))
         return SimpleNamespace(stable_text="你好，世界。", text="你好，世界。")
-
 
 class WorkerTests(unittest.TestCase):
     def test_import_does_not_initialize_inference_or_capture(self):
@@ -78,7 +75,7 @@ class WorkerTests(unittest.TestCase):
             clock.update(cpu=0.5, wall=0.1)
             budget.checkpoint()
             self.assertAlmostEqual(clock["wall"], 1.0, places=3)
-            clock["wall"] = 5.0  # GPU/IO wait is not charged as CPU work.
+            clock["wall"] = 5.0
             budget.checkpoint()
             self.assertEqual(clock["wall"], 5.0)
 
@@ -87,7 +84,7 @@ class WorkerTests(unittest.TestCase):
 
         def sleep(seconds: float) -> None:
             clock["wall"] += seconds
-            clock["cpu"] += seconds * 2  # Other child threads are busy.
+            clock["cpu"] += seconds * 2
             self.assertLess(clock["wall"], 2.0, "inference must not wait forever")
 
         with patch.object(
@@ -136,8 +133,14 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(snapshots.update("你好", "你好")["draft"], "")
         final = snapshots.update("你好", "你好！", terminal=True)
         self.assertEqual((final["finalized"], final["draft"]), ("你好！", ""))
-        with self.assertRaises(ValueError):
-            snapshots.update("cannot match", "different")
+        recovered = snapshots.update("cannot match", "different")
+        self.assertEqual(recovered["finalized"], "")
+        self.assertEqual(recovered["finalized"] + recovered["draft"], "different")
+        partial = snapshots.update("我们去了Co", "我们去了科蒂纳。")
+        self.assertEqual(
+            (partial["finalized"], partial["draft"]), ("我们去了", "科蒂纳。")
+        )
+        self.assertNotEqual(snapshots.sequence, 0)
 
     def run_fake(self, finish=True, gpu_available=True):
         FakeSession.calls = []
@@ -283,7 +286,6 @@ class WorkerTests(unittest.TestCase):
             events.closed.set()
             server.shutdown()
             server.server_close()
-
 
 if __name__ == "__main__":
     unittest.main()

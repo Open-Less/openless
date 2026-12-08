@@ -1,0 +1,26 @@
+.ol-check-update-button {
+  min-width: min(160px, 100%);
+}
+.ol-check-update-button[data-compact] {
+  min-width: 32px;
+}
+.ol-button.ol-check-update-button[data-result='current'] {
+  --ol-button-ink: var(--ol-ok);
+}
+.ol-button.ol-check-update-button[data-result='error'] {
+  --ol-button-ink: var(--ol-err);
+}
+.ol-check-update-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+.ol-check-update-label {
+  animation: ol-select-value-in var(--duration-page-enter) var(--ease-out-strong);
+}
+.ol-check-update-button[data-compact] .ol-check-update-label {
+  display: none;
+}

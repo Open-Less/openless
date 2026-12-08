@@ -1,7 +1,4 @@
 //! Shared display names and provider language identifiers.
-//!
-//! A locale identifier is a routing hint, not a promise that the current provider, model or OS
-//! supports recognition in that language. Provider availability is still checked at runtime.
 
 use once_cell::sync::Lazy;
 use serde::Deserialize;
@@ -32,6 +29,15 @@ fn language(name: &str) -> Option<&'static Language> {
                 .iter()
                 .any(|alias| alias.eq_ignore_ascii_case(name))
     })
+}
+
+pub fn native_language_name(value: &str) -> Option<String> {
+    language(value).map(|language| language.native_name.clone())
+}
+
+/// The catalog code (`zh-Hans`, `en`, ...) used to name a language in a locale.
+pub fn language_code(value: &str) -> Option<String> {
+    language(value).map(|language| language.code.clone())
 }
 
 pub fn asr_language_code(native_name: &str) -> Option<String> {

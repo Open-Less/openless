@@ -1,5 +1,3 @@
-//! Regression coverage for the dedicated transcription route in Multimodal mode.
-
 use super::*;
 use crate::credentials::{OMNI_API_KEY_ACCOUNT, OMNI_ENDPOINT_ACCOUNT, OMNI_MODEL_ACCOUNT};
 use crate::omni::{OmniConfig, OmniProvider};
@@ -17,6 +15,8 @@ fn omni_provider(endpoint: String) -> OmniProvider {
         extra_headers: Default::default(),
         temperature: Some(0.3),
         thinking_enabled: true,
+        max_tokens_override: None,
+        reasoning_effort: None,
     })
 }
 
@@ -140,7 +140,6 @@ impl EngineProgressSink for Progress {
     }
 }
 
-/// Drive the real engine with only Omni credentials, including structured language hints.
 #[tokio::test]
 async fn omni_engine_returns_smart_text_without_a_second_llm_call() {
     let (endpoint, server) = transcription_server_check(
@@ -176,7 +175,6 @@ async fn omni_engine_returns_smart_text_without_a_second_llm_call() {
         .await
         .unwrap();
 
-    // A finish-time translation gesture must not silently return untranslated text.
     let mut translation = (*context).clone();
     translation.polish.translation_active = true;
     assert!(engine
@@ -259,7 +257,6 @@ async fn smart_stream_never_delivers_text_after_cancellation() {
         .unwrap();
 }
 
-/// Queue work for the host runtime even when called from a foreign thread.
 struct HostSpawner {
     tasks: tokio::sync::mpsc::UnboundedSender<futures_util::future::BoxFuture<'static, ()>>,
     spawned: std::sync::atomic::AtomicUsize,
@@ -335,7 +332,6 @@ async fn smart_audio_entrypoints_keep_host_scheduler_on_foreign_thread_drop() {
             _ = &mut request => panic!("transcription finished before cancellation"),
             result = received => result.unwrap(),
         }
-        // A fresh OS thread has no entered Tokio runtime.
         thread::spawn(move || drop(request)).join().unwrap();
         tokio::task::spawn_blocking(move || server.join().unwrap())
             .await

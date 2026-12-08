@@ -1,13 +1,20 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'react';
 
 import { keyboardInteraction } from './interactionMode';
+import { motionDuration, motionEasing } from './motionTiming';
+import {
+  getMotionTokens,
+  resolvePanelEasing,
+  resolvePreviewEasing,
+  scaledDuration,
+  shouldSkipDelayedEntrance,
+} from './motionTokens';
 
-export const OVERLAY_EXIT_MS = 180;
-const ENTER_MS = 240;
-const SETTINGS_ENTER_MS = 240;
-const SETTINGS_BACKDROP_MS = 220;
-const CONTENT_MS = 160;
-const CONTENT_EXIT_MS = 120;
+// Presence leaves room for the browser to paint the last frame before removal.
+export const OVERLAY_EXIT_MS = motionDuration.exitLg + 36;
+export const SETTINGS_EXIT_MS = motionDuration.settingsExit + 36;
+export type OverlayMotionVariant = 'card' | 'backdrop' | 'sheet' | 'drawer' | 'side-panel' | 'pop' | 'preview';
+export type MotionPoint = { x: number; y: number };
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 let media: MediaQueryList | undefined;
 
@@ -30,13 +37,14 @@ export function useReducedMotion() {
   );
 }
 
-type Frame = { opacity: string | number; transform: string };
-const VISIBLE: Frame = { opacity: 1, transform: 'none' };
-const FADED: Frame = { opacity: 0, transform: 'none' };
+type Frame = { opacity: string | number; transform: string; filter?: string };
+const VISIBLE: Frame = { opacity: 1, transform: 'none', filter: 'none' };
+const FADED: Frame = { opacity: 0, transform: 'none', filter: 'none' };
+const SETTINGS_HIDDEN: Frame = { opacity: 0, transform: 'none', filter: 'blur(10px)' };
 
 function currentFrame(element: HTMLElement): Frame {
   const style = getComputedStyle(element);
-  return { opacity: style.opacity, transform: style.transform };
+  return { opacity: style.opacity, transform: style.transform, filter: style.filter };
 }
 
 function animate(
@@ -45,21 +53,62 @@ function animate(
   to: Frame,
   duration: number,
   exiting: boolean,
-  easingToken = exiting ? '--ol-motion-exit' : '--ol-motion-spring',
+  easing = motionEasing(exiting ? 'in' : 'out'),
+  options?: { composite?: CompositeOperation; opacityDuration?: number; opacityEasing?: string },
 ) {
-  const style = getComputedStyle(element);
-  const easing = style.getPropertyValue(easingToken).trim();
   const previousWillChange = element.style.willChange;
-  // A flat page/backdrop fade must not create a transform containing block or
-  // promote its text as if it were scaling. Cards/indicators still need both.
-  element.style.willChange =
-    from.transform === 'none' && to.transform === 'none' ? 'opacity' : 'opacity, transform';
-  const animation = element.animate([from, to], {
+  const usesTransform = from.transform !== 'none' || to.transform !== 'none';
+  const usesFilter =
+    (from.filter !== undefined && from.filter !== 'none') ||
+    (to.filter !== undefined && to.filter !== 'none');
+  // A flat fade must not create a transform containing block; only declare properties actually animated.
+  element.style.willChange = [
+    'opacity',
+    usesTransform ? 'transform' : '',
+    usesFilter ? 'filter' : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  const splitOpacity =
+    !exiting &&
+    options?.opacityDuration !== undefined &&
+    options.opacityDuration > 0 &&
+    options.opacityDuration < duration &&
+    usesTransform &&
+    !usesFilter;
+
+  const keyframe = (frame: Frame): Keyframe => {
+    if (splitOpacity) {
+      return { transform: frame.transform };
+    }
+    return usesFilter
+      ? {
+          opacity: frame.opacity,
+          transform: frame.transform,
+          filter: !frame.filter || frame.filter === 'none' ? 'blur(0px)' : frame.filter,
+        }
+      : { opacity: frame.opacity, transform: frame.transform };
+  };
+
+  const animation = element.animate([keyframe(from), keyframe(to)], {
     duration,
-    easing: easing || 'cubic-bezier(0.23, 1, 0.32, 1)',
+    easing,
     fill: 'both',
+    ...(options?.composite ? { composite: options.composite } : undefined),
   });
   animation.id = exiting ? 'ol-surface-exit' : 'ol-surface-enter';
+
+  let opacityAnim: Animation | null = null;
+  if (splitOpacity) {
+    opacityAnim = element.animate([{ opacity: from.opacity }, { opacity: to.opacity }], {
+      duration: options.opacityDuration,
+      easing: options.opacityEasing ?? 'ease-out',
+      fill: 'both',
+    });
+    opacityAnim.id = 'ol-surface-enter-opacity';
+  }
+
   let released = false;
   const releaseLayer = () => {
     if (released) return;
@@ -68,95 +117,217 @@ function animate(
   };
   return {
     animation,
+    opacityAnim,
     releaseLayer,
     cancel: () => {
       animation.cancel();
+      opacityAnim?.cancel();
       releaseLayer();
     },
   };
+}
+
+function clampOriginToElement(element: HTMLElement, origin: MotionPoint): string {
+  const rect = element.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return 'center center';
+  const x = Math.max(0, Math.min(rect.width, origin.x - rect.left));
+  const y = Math.max(0, Math.min(rect.height, origin.y - rect.top));
+  return `${Math.round(x)}px ${Math.round(y)}px`;
 }
 
 /** Interrupted overlays resume from their painted pose; no reversed-keyframe restart. */
 export function useOverlayMotion(
   ref: RefObject<HTMLElement>,
   closing: boolean,
-  variant: 'card' | 'backdrop' | 'sheet' | 'drawer' = 'card',
+  variant: OverlayMotionVariant = 'card',
   enabled = true,
   entrance: 'default' | 'settings' = 'default',
+  origin?: MotionPoint | null,
 ) {
   const reduced = useReducedMotion();
   const interrupted = useRef<{ element: HTMLElement; frame: Frame } | null>(null);
+  const originX = origin?.x;
+  const originY = origin?.y;
   useLayoutEffect(() => {
     const element = ref.current;
-    if (!element || !enabled || reduced || typeof element.animate !== 'function') {
+    if (!element || !enabled || typeof element.animate !== 'function') {
       interrupted.current = null;
       return;
     }
+    const tokens = getMotionTokens();
     const settingsEntrance = entrance === 'settings';
-    const hidden =
-      variant === 'backdrop'
-        ? FADED
-        : {
-            opacity: 0,
-            transform:
-              variant === 'drawer'
-                ? 'translate3d(12px, 0, 0)'
-                : variant === 'sheet'
-                  ? 'translate3d(0, 16px, 0)'
-                  : settingsEntrance
-                    ? 'translate3d(0, 20px, 0) scale(0.96)'
-                    : 'translate3d(0, 8px, 0) scale(0.985)',
-          };
-    const from =
-      interrupted.current?.element === element
-        ? interrupted.current.frame
-        : closing
-          ? currentFrame(element)
-          : hidden;
+    const isCentredPanel = !settingsEntrance && (variant === 'pop' || variant === 'card');
+    const isPreview = !settingsEntrance && variant === 'preview';
+
+    // Section 2c: if a centred panel opens >280ms after its shortcut trigger, show immediately.
+    if (!closing && isCentredPanel && !interrupted.current && shouldSkipDelayedEntrance(performance.now(), tokens)) {
+      element.style.opacity = '';
+      element.style.transform = '';
+      return;
+    }
+
+    const previousOrigin = element.style.transformOrigin;
+    if (!reduced) {
+      if (isPreview && originX !== undefined && originY !== undefined) {
+        element.style.transformOrigin = clampOriginToElement(element, { x: originX, y: originY });
+      } else if (isCentredPanel) {
+        element.style.transformOrigin = 'center center';
+      }
+    }
+
+    const hidden: Frame = reduced
+      ? FADED
+      : isPreview
+        ? { opacity: 0, transform: `scale(${tokens.preview.startScale})` }
+        : isCentredPanel
+          ? {
+              opacity: 0,
+              transform: `translate3d(0, ${tokens.panel.offsetY}px, 0) scale(${tokens.panel.startScale})`,
+            }
+          : variant === 'backdrop'
+            ? settingsEntrance
+              ? SETTINGS_HIDDEN
+              : FADED
+            : {
+                opacity: 0,
+                transform:
+                  variant === 'side-panel'
+                    ? 'translate3d(calc(100% + 16px), 0, 0)'
+                    : variant === 'drawer'
+                      ? `translate3d(${tokens.page.offset}px, 0, 0)`
+                      : variant === 'sheet'
+                        ? 'translate3d(0, 24px, 0)'
+                        : settingsEntrance
+                          ? 'none'
+                          : `translate3d(0, ${tokens.panel.offsetY}px, 0) scale(${tokens.panel.startScale})`,
+                ...(settingsEntrance ? { filter: 'blur(10px)' } : undefined),
+              };
+
+    const wasInterrupted = interrupted.current?.element === element;
+    const painted = wasInterrupted
+      ? interrupted.current!.frame
+      : closing
+        ? currentFrame(element)
+        : hidden;
     interrupted.current = null;
+
+    let duration: number;
+    let easing: string;
+    let opacityDuration: number | undefined;
+    let opacityEasing: string | undefined;
+
+    if (reduced) {
+      duration = motionDuration.reduced;
+      easing = motionEasing(closing ? 'in' : 'out');
+    } else if (closing) {
+      duration = settingsEntrance
+        ? scaledDuration(motionDuration.settingsExit, 'page', tokens)
+        : isPreview
+          ? scaledDuration(tokens.preview.exitMs, 'preview', tokens)
+          : isCentredPanel
+            ? scaledDuration(tokens.panel.exitMs, 'panel', tokens)
+            : variant === 'backdrop'
+              ? scaledDuration(tokens.panel.exitMs, 'panel', tokens)
+              : scaledDuration(tokens.page.exitMs, 'page', tokens);
+      easing = motionEasing('in');
+    } else if (isPreview) {
+      const resolved = resolvePreviewEasing(tokens);
+      duration = resolved.durationMs;
+      easing = resolved.easing;
+      opacityDuration = scaledDuration(tokens.preview.opacityMs, 'preview', tokens);
+      opacityEasing = motionEasing('out');
+    } else if (isCentredPanel) {
+      const resolved = resolvePanelEasing(tokens);
+      duration = resolved.durationMs;
+      easing = resolved.easing;
+      opacityDuration = scaledDuration(tokens.panel.opacityMs, 'panel', tokens);
+      opacityEasing = motionEasing('out');
+    } else if (variant === 'backdrop') {
+      duration = settingsEntrance
+        ? scaledDuration(motionDuration.settingsEnter, 'panel', tokens)
+        : scaledDuration(tokens.panel.opacityMs * 2, 'panel', tokens);
+      easing = motionEasing('strong');
+    } else {
+      // Sheet, drawer, side-panel slide from edge with deliberate curved deceleration.
+      duration = scaledDuration(motionDuration.md, 'panel', tokens);
+      easing = motionEasing('strong');
+      opacityDuration = scaledDuration(Math.round(motionDuration.md * 0.65), 'panel', tokens);
+      opacityEasing = motionEasing('out');
+    }
+
+    // Rule 3: if element already carries a positioning transform (e.g. translate(-50%)), compose additively.
+    const existingTransform = !closing && !reduced ? getComputedStyle(element).transform : 'none';
+    const useCompositeAdd =
+      !closing &&
+      !reduced &&
+      existingTransform !== 'none' &&
+      !wasInterrupted &&
+      !settingsEntrance &&
+      variant !== 'backdrop';
+
     const motion = animate(
       element,
-      from,
+      reduced ? { ...painted, transform: 'none', filter: 'none' } : painted,
       closing ? hidden : VISIBLE,
-      closing
-        ? OVERLAY_EXIT_MS
-        : settingsEntrance
-          ? variant === 'backdrop'
-            ? SETTINGS_BACKDROP_MS
-            : SETTINGS_ENTER_MS
-          : variant === 'backdrop'
-            ? CONTENT_MS
-            : ENTER_MS,
+      duration,
       closing,
-      closing ? '--ol-motion-exit' : settingsEntrance ? '--ol-motion-soft' : '--ol-motion-spring',
+      easing,
+      {
+        composite: useCompositeAdd ? 'add' : undefined,
+        opacityDuration,
+        opacityEasing,
+      },
     );
-    let cancelled = false;
-    let entryFrame: number | undefined;
-    if (settingsEntrance && !closing) {
-      // Paint the mounted dialog at its starting pose before advancing the entrance clock.
-      motion.animation.pause();
-      motion.animation.currentTime = 0;
-      entryFrame = window.requestAnimationFrame(() => {
-        if (cancelled) return;
-        entryFrame = window.requestAnimationFrame(() => {
-          if (!cancelled) motion.animation.play();
-        });
+
+    // 2d: Preview window's own action buttons follow 60ms later from scale(0.7) on spring 640/38.
+    const buttonAnims: Animation[] = [];
+    if (isPreview && !closing && !reduced) {
+      const resolved = resolvePreviewEasing(tokens);
+      const delay = scaledDuration(tokens.preview.buttonDelayMs, 'preview', tokens);
+      const buttons = element.querySelectorAll<HTMLElement>(
+        '.ol-dialog-footer button, .ol-preview-actions button, header button',
+      );
+      buttons.forEach((btn) => {
+        if (typeof btn.animate !== 'function') return;
+        const anim = btn.animate(
+          [
+            { opacity: 0, transform: `scale(${tokens.preview.buttonStartScale})` },
+            { opacity: 1, transform: 'none' },
+          ],
+          {
+            delay,
+            duration: resolved.buttonDurationMs,
+            easing: resolved.buttonEasing,
+            fill: 'backwards',
+          },
+        );
+        buttonAnims.push(anim);
       });
     }
+
+    let cancelled = false;
     void motion.animation.finished
       .then(() => {
         if (cancelled) return;
         motion.releaseLayer();
-        if (!closing) motion.animation.cancel();
+        if (!closing) {
+          motion.animation.cancel();
+          motion.opacityAnim?.cancel();
+          element.style.transformOrigin = previousOrigin;
+        }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
-      if (entryFrame !== undefined) window.cancelAnimationFrame(entryFrame);
-      interrupted.current = { element, frame: currentFrame(element) };
+      interrupted.current =
+        motion.animation.playState === 'running' || motion.animation.playState === 'paused'
+          ? { element, frame: currentFrame(element) }
+          : null;
       motion.cancel();
+      for (const anim of buttonAnims) anim.cancel();
+      element.style.transformOrigin = previousOrigin;
     };
-  }, [ref, closing, variant, enabled, entrance, reduced]);
+  }, [ref, closing, variant, enabled, entrance, originX, originY, reduced]);
 }
 
 /** Reveal replaced content once; a dialog's first content shares its parent's entrance. */
@@ -168,17 +339,31 @@ export function useContentMotion(ref: RefObject<HTMLElement>, key: string) {
     const changed = previous.current !== key;
     previous.current = key;
     const element = ref.current;
-    if (!element || reduced || keyboardInteraction() || typeof element.animate !== 'function') {
+    if (!element || keyboardInteraction() || typeof element.animate !== 'function') {
       interrupted.current = null;
       return;
     }
     if (!changed) return;
+    const tokens = getMotionTokens();
     const from =
       interrupted.current?.element === element
         ? interrupted.current.frame
-        : { opacity: 0, transform: 'translate3d(0, 6px, 0)' };
+        : { opacity: 0, transform: `translate3d(0, ${tokens.page.offset}px, 0)` };
     interrupted.current = null;
-    const motion = animate(element, from, VISIBLE, ENTER_MS, false);
+    const duration = reduced
+      ? motionDuration.reduced
+      : scaledDuration(tokens.page.durationMs, 'page', tokens);
+    const motion = animate(
+      element,
+      reduced ? { ...from, transform: 'none' } : from,
+      VISIBLE,
+      duration,
+      false,
+      motionEasing('strong'),
+      reduced
+        ? undefined
+        : { opacityDuration: scaledDuration(tokens.page.opacityMs, 'page', tokens), opacityEasing: 'ease-out' },
+    );
     void motion.animation.finished.then(motion.cancel).catch(() => {});
     return () => {
       interrupted.current =
@@ -191,106 +376,147 @@ export function useContentMotion(ref: RefObject<HTMLElement>, key: string) {
 }
 
 /** A shared highlight moves between selected controls without animating their layout. */
+const SELECTION_MEMORY_TTL_MS = 1500;
+const selectionMemory = new Map<
+  string,
+  { selection: string | null; at: number; geometry: { x: number; y: number; width: number } }
+>();
+
+/**
+ * `persistKey` lets a control that is remounted by a parent (for example a page that swaps
+ * its whole subtree when the selection changes) keep sliding from the previously painted chip
+ * position instead of snapping to the new one.
+ */
 export function useSelectionMotion(
   groupRef: RefObject<HTMLElement>,
   indicatorRef: RefObject<HTMLElement>,
-  selection: string,
+  selection: string | null,
   underline = false,
+  layoutKey?: string,
+  persistKey?: string,
 ) {
   const reduced = useReducedMotion();
   const previous = useRef<string | null>(null);
-  const interrupted = useRef<Frame | null>(null);
+  const interrupted = useRef<{ x: number; y: number; width: number } | null>(null);
+  // True while a move is running; an effect re-run (layout change, StrictMode) resumes it.
+  const inFlight = useRef(false);
   useLayoutEffect(() => {
     const group = groupRef.current;
     const indicator = indicatorRef.current;
     if (!group || !indicator) return;
     let motion: ReturnType<typeof animate> | undefined;
     let lastTarget = '';
+    const paintedIndicator = () => {
+      const style = getComputedStyle(indicator);
+      const matrix = new DOMMatrixReadOnly(style.transform === 'none' ? undefined : style.transform);
+      return { x: matrix.e, y: matrix.f, width: parseFloat(style.width) * matrix.a };
+    };
     const position = (moving: boolean) => {
       const button = group.querySelector<HTMLElement>(':scope > button[aria-pressed="true"]');
       if (!button) {
         indicator.style.visibility = 'hidden';
         return;
       }
-      // Layout offsets stay correct while the parent dialog is scaled on entry.
-      const y = underline ? group.clientHeight - 2 : button.offsetTop;
-      const target = `translate3d(${button.offsetLeft}px, ${y}px, 0) scaleX(${button.offsetWidth / 100})`;
-      if (target === lastTarget) return;
-      const from = interrupted.current ?? currentFrame(indicator);
+      // Preserve fractional layout coordinates under CSS zoom and dialog transforms.
+      // offsetTop/offsetWidth round half-pixel padding and visibly uncenter the chip.
+      const outer = group.getBoundingClientRect();
+      const inner = button.getBoundingClientRect();
+      const style = getComputedStyle(group);
+      const borderX = parseFloat(style.borderLeftWidth) || 0;
+      const borderY = parseFloat(style.borderTopWidth) || 0;
+      const boxWidth =
+        parseFloat(style.width) +
+        (style.boxSizing === 'border-box'
+          ? 0
+          : (parseFloat(style.paddingLeft) || 0) +
+            (parseFloat(style.paddingRight) || 0) +
+            borderX +
+            (parseFloat(style.borderRightWidth) || 0));
+      const boxHeight =
+        parseFloat(style.height) +
+        (style.boxSizing === 'border-box'
+          ? 0
+          : (parseFloat(style.paddingTop) || 0) +
+            (parseFloat(style.paddingBottom) || 0) +
+            borderY +
+            (parseFloat(style.borderBottomWidth) || 0));
+      const scaleX = outer.width / boxWidth || 1;
+      const scaleY = outer.height / boxHeight || 1;
+      const x = (inner.left - outer.left) / scaleX + group.scrollLeft - borderX;
+      const y = underline
+        ? boxHeight - borderY - (parseFloat(style.borderBottomWidth) || 0) - 2
+        : (inner.top - outer.top) / scaleY + group.scrollTop - borderY;
+      const height = underline ? 2 : inner.height / scaleY;
+      const target = `translate3d(${x}px, ${y}px, 0)`;
+      const width = `${inner.width / scaleX}px`;
+      const targetKey = `${target}:${width}:${height}`;
+      if (targetKey === lastTarget) return;
+      const from = interrupted.current ?? paintedIndicator();
       interrupted.current = null;
       motion?.cancel();
       indicator.style.transform = target;
-      indicator.style.height = `${underline ? 2 : button.offsetHeight}px`;
+      indicator.style.transformOrigin = 'left center';
+      indicator.style.width = width;
+      indicator.style.height = `${height}px`;
       indicator.style.visibility = 'visible';
-      lastTarget = target;
+      lastTarget = targetKey;
+      inFlight.current = false;
       if (moving && !reduced && !keyboardInteraction() && typeof indicator.animate === 'function') {
-        motion = animate(indicator, from, { opacity: 1, transform: target }, ENTER_MS, false);
+        motion = animate(
+          indicator,
+          { opacity: 1, transform: `translate3d(${from.x}px, ${from.y}px, 0) scaleX(${from.width / (inner.width / scaleX || 1)})` },
+          { opacity: 1, transform: `${target} scaleX(1)` },
+          motionDuration.sm,
+          false,
+          motionEasing('move'),
+        );
         motion.animation.id = 'ol-selection-move';
-        void motion.animation.finished.then(motion.cancel).catch(() => {});
+        inFlight.current = true;
+        void motion.animation.finished
+          .then(() => {
+            inFlight.current = false;
+            motion?.cancel();
+          })
+          .catch(() => {});
       }
     };
-    position(previous.current !== null && previous.current !== selection);
+    let continuing = false;
+    if (persistKey && previous.current === null) {
+      const remembered = selectionMemory.get(persistKey);
+      selectionMemory.delete(persistKey);
+      if (
+        remembered &&
+        selection !== null &&
+        performance.now() - remembered.at < SELECTION_MEMORY_TTL_MS
+      ) {
+        interrupted.current = remembered.geometry;
+        continuing = true;
+      }
+    }
+    position(
+      continuing ||
+        inFlight.current ||
+        (selection !== null && previous.current !== null && previous.current !== selection),
+    );
     previous.current = selection;
-    const observer = new ResizeObserver(() => position(false));
+    let resizeFrame = 0;
+    const observer = new ResizeObserver(() => {
+      if (resizeFrame) return;
+      resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = 0;
+        position(false);
+      });
+    });
     observer.observe(group);
+    const activeButton = group.querySelector<HTMLElement>(':scope > button[aria-pressed="true"]');
+    if (activeButton) observer.observe(activeButton);
     return () => {
-      interrupted.current = currentFrame(indicator);
+      const painted = paintedIndicator();
+      interrupted.current = painted;
+      if (persistKey) selectionMemory.set(persistKey, { selection, at: performance.now(), geometry: painted });
       observer.disconnect();
+      cancelAnimationFrame(resizeFrame);
       motion?.cancel();
     };
-  }, [groupRef, indicatorRef, selection, underline, reduced]);
-}
-
-/** Keep the outgoing page alive for its fade. Rapid navigation always settles on
- * the latest destination; text is never scaled or translated during a page change. */
-export function usePageTransition<T extends string>(
-  requested: T,
-  ref: RefObject<HTMLElement>,
-  _mobile: boolean,
-) {
-  const [displayed, setDisplayed] = useState(requested);
-  const painted = useRef(displayed);
-  const interrupted = useRef<{ element: HTMLElement; frame: Frame } | null>(null);
-  const reduced = useReducedMotion();
-  useLayoutEffect(() => {
-    const element = ref.current;
-    const entering = displayed === requested;
-    const changed = painted.current !== displayed;
-    painted.current = displayed;
-    if (!element || reduced || typeof element.animate !== 'function') {
-      interrupted.current = null;
-      if (!entering) setDisplayed(requested);
-      return;
-    }
-    const resume = interrupted.current?.element === element ? interrupted.current.frame : null;
-    interrupted.current = null;
-    if (entering && !changed && !resume) return;
-    const motion = animate(
-      element,
-      resume ?? (entering ? FADED : currentFrame(element)),
-      entering ? VISIBLE : FADED,
-      entering ? CONTENT_MS : CONTENT_EXIT_MS,
-      !entering,
-    );
-    element.inert = !entering;
-    let cancelled = false;
-    void motion.animation.finished
-      .then(() => {
-        if (cancelled) return;
-        motion.releaseLayer();
-        if (entering) motion.cancel();
-        else setDisplayed(requested);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-      interrupted.current =
-        motion.animation.playState === 'running' || motion.animation.playState === 'paused'
-          ? { element, frame: currentFrame(element) }
-          : null;
-      element.inert = false;
-      motion.cancel();
-    };
-  }, [requested, displayed, ref, reduced]);
-  return displayed;
+  }, [groupRef, indicatorRef, selection, underline, reduced, layoutKey, persistKey]);
 }

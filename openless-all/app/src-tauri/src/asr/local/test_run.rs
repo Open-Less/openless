@@ -1,8 +1,6 @@
 //! File-only WAV decoding for explicit experimental acceptance.
 use anyhow::Result;
 
-/// Walk the RIFF chunk chain strictly to find "data" — both jfk.wav and test_speech.wav carry
-/// LIST/INFO metadata after the fmt chunk, so a hardcoded +44 offset reads garbage.
 pub(crate) fn decode_wav_16k_mono(bytes: &[u8]) -> Result<Vec<f32>> {
     if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         anyhow::bail!("不是有效的 RIFF/WAVE 文件");
@@ -42,9 +40,8 @@ pub(crate) fn decode_wav_16k_mono(bytes: &[u8]) -> Result<Vec<f32>> {
                 data_size = size;
                 break;
             }
-            _ => { /* LIST / INFO / other metadata — skip */ }
+            _ => {  }
         }
-        // Chunk body length must be even-aligned.
         let advance = size + (size & 1);
         cursor = body_start + advance;
     }

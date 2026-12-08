@@ -1,9 +1,4 @@
-//! Tauri IPC 命令入口，按设置、凭据、历史等领域拆分子模块。
-//!
-//! Submodule commands and their macro-generated companions are glob
-//! re-exported for registration by `lib.rs`'s `generate_handler!` as
-//! `commands::<name>`. Platform conditions must stay consistent with the
-//! registration list.
+//! Tauri IPC command entrypoints re-exported for `lib.rs` handler registration.
 
 use std::sync::Arc;
 
@@ -13,9 +8,7 @@ use parking_lot::Mutex;
 use tauri::Manager;
 use tauri::State;
 
-// Submodules access the shared Host state, DTOs, and dependency types via use super::*.
 pub(crate) use serde::Serialize;
-pub(crate) use serde_json::Value;
 pub(crate) use tauri::{AppHandle, Emitter, Window};
 
 #[cfg(not(mobile))]
@@ -53,6 +46,8 @@ mod cloud_sync;
 mod cloud_sync_e2ee;
 mod credentials;
 mod dictation;
+#[cfg(not(mobile))]
+mod dictation_references;
 mod dictionary;
 #[cfg(not(mobile))]
 mod experimental_asr;
@@ -61,8 +56,6 @@ mod foundry_asr;
 mod github_oauth;
 mod history;
 mod hotkeys;
-// Local ASR commands also exist on arm64 Android, which links sherpa-onnx
-// (build.rs `local_asr_sherpa`).
 #[cfg(any(not(mobile), local_asr_sherpa))]
 mod local_asr;
 mod marketplace;
@@ -74,13 +67,12 @@ mod qa;
 mod remote_input;
 #[cfg(all(not(mobile), debug_assertions))]
 mod selection_polish;
-#[cfg(not(mobile))]
-mod selection_polish_preview;
 #[cfg(all(not(mobile), target_os = "windows"))]
 mod selection_voice;
 mod settings;
 #[cfg(any(not(mobile), local_asr_sherpa))]
 mod sherpa_asr;
+mod siwc;
 mod style_packs;
 mod voice_edit;
 
@@ -89,6 +81,8 @@ pub use cloud_sync::*;
 pub use cloud_sync_e2ee::*;
 pub use credentials::*;
 pub use dictation::*;
+#[cfg(not(mobile))]
+pub use dictation_references::*;
 pub use dictionary::*;
 #[cfg(not(mobile))]
 pub use experimental_asr::*;
@@ -108,17 +102,14 @@ pub use qa::*;
 pub use remote_input::*;
 #[cfg(all(not(mobile), debug_assertions))]
 pub use selection_polish::*;
-#[cfg(not(mobile))]
-pub use selection_polish_preview::*;
 #[cfg(all(not(mobile), target_os = "windows"))]
 pub use selection_voice::*;
-pub use settings::*;
 pub(crate) use settings::sync_low_latency_capture_preferences;
+pub use settings::*;
 #[cfg(any(not(mobile), local_asr_sherpa))]
-// Sherpa commands are registered on Windows and arm64 Android; other desktop
-// targets keep an empty re-export.
 #[allow(unused_imports)]
 pub use sherpa_asr::*;
+pub use siwc::*;
 pub use style_packs::*;
 pub use voice_edit::*;
 
@@ -164,12 +155,7 @@ impl AudioConsumer for LevelProbeConsumer {
     fn consume_pcm_chunk(&self, _pcm: &[u8]) {}
 }
 
-// ─────────────────────────── shared cross-domain validation helpers ───────────────────────────
-
-/// UUID-v4 literal validation: 36 chars + 4 `-` separators (8-4-4-4-12) +
-/// ASCII hex only.
-/// Used by install/detail/like — pack_id comes from the remote server and must
-/// be a UUID it issued.
+/// Validates an ASCII UUID-v4 literal (`8-4-4-4-12` hex with `-`).
 pub(crate) fn is_valid_session_id(s: &str) -> bool {
     if s.len() != 36 {
         return false;
@@ -188,11 +174,7 @@ pub(crate) fn is_valid_session_id(s: &str) -> bool {
     true
 }
 
-/// Local style pack id whitelist: `[A-Za-z0-9._-]`, length 1..=128.
-/// Uploads use local ids (`builtin.light` / a user-chosen slug / a UUID are
-/// all fine), not remote UUIDs.
-/// Still blocks `..` / `/` / `\` / control characters to keep path traversal
-/// out of temp zip file names.
+/// Validates a local style pack id (`[A-Za-z0-9._-]`, length `1..=128`).
 pub(crate) fn is_valid_local_pack_id(s: &str) -> bool {
     if s.is_empty() || s.len() > 128 {
         return false;
@@ -200,8 +182,6 @@ pub(crate) fn is_valid_local_pack_id(s: &str) -> bool {
     s.bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
 }
-
-// ─── Open a path in the system file manager (shared by the three ASR modules, cfg per platform) ───
 
 #[cfg(target_os = "windows")]
 pub(crate) fn open_path_in_file_manager(path: &std::path::Path) -> Result<(), String> {
@@ -250,8 +230,6 @@ pub(crate) fn open_path_in_file_manager(path: &std::path::Path) -> Result<(), St
         .map_err(|e| e.to_string())
 }
 
-/// Model folders live in app-private storage on Android, which no file
-/// manager can open; the local ASR "reveal" commands report that instead.
 #[cfg(all(target_os = "android", local_asr_sherpa))]
 pub(crate) fn open_path_in_file_manager(_path: &std::path::Path) -> Result<(), String> {
     Err("Opening the model folder is not supported on Android".to_string())
@@ -288,13 +266,11 @@ mod tests {
             volcengine_app_key: Some("app".into()),
             volcengine_access_key: Some("access".into()),
             volcengine_resource_id: Some("resource".into()),
-            volcengine_auth_mode: None, // defaults to AppIdToken mode
+            volcengine_auth_mode: None,
             ..snapshot()
         };
         assert!(asr_configured_for_provider("volcengine", &volcengine));
 
-        // AppIdToken mode without access_key -> unconfigured (even with
-        // app_key / resource_id filled).
         let volcengine_no_access = CredentialsSnapshot {
             volcengine_app_key: Some("app".into()),
             volcengine_resource_id: Some("resource".into()),
@@ -305,8 +281,6 @@ mod tests {
             &volcengine_no_access
         ));
 
-        // ApiKey mode: only the standalone api_key slot + resource_id are
-        // needed, no app_key.
         let volcengine_api_key = CredentialsSnapshot {
             volcengine_api_key: Some("key".into()),
             volcengine_resource_id: Some("resource".into()),
@@ -317,8 +291,6 @@ mod tests {
             "volcengine",
             &volcengine_api_key
         ));
-        // ApiKey mode missing api_key (even with the old access_key slot set) ->
-        // unconfigured.
         let volcengine_api_key_missing = CredentialsSnapshot {
             volcengine_access_key: Some("old-access-token".into()),
             volcengine_resource_id: Some("resource".into()),
@@ -334,9 +306,6 @@ mod tests {
             asr_api_key: Some("key".into()),
             ..snapshot()
         };
-        // endpoint/model defaults now come from the Core descriptor, so the
-        // public Whisper channel counts as configured with just the required
-        // key.
         assert!(asr_configured_for_provider("whisper", &whisper_key_only));
         assert!(asr_configured_for_provider(
             crate::asr::bailian::PROVIDER_ID,
@@ -348,8 +317,6 @@ mod tests {
             asr_model: Some("whisper-1".into()),
             ..snapshot()
         };
-        // An explicit endpoint/model does not waive the public Whisper
-        // provider's key; only `openai-compatible` allows optional auth.
         assert!(!asr_configured_for_provider(
             "whisper",
             &whisper_keyless_ready
@@ -359,7 +326,6 @@ mod tests {
             &whisper_keyless_ready
         ));
 
-        // Retired metadata IDs can never count as a configured native runtime.
         for provider in [
             crate::asr::local::PROVIDER_ID,
             crate::asr::local::LOCAL_QWEN3_C_PROVIDER_ID,
@@ -371,8 +337,6 @@ mod tests {
         for provider in ["local-whisper", "apple-whisper"] {
             assert!(!asr_configured_for_provider(provider, &snapshot()));
         }
-        // System recognition needs no cloud credential, but only the macOS
-        // host registers its native engine. Retired models remain unavailable.
         assert_eq!(
             asr_configured_for_provider("apple-speech", &snapshot()),
             cfg!(target_os = "macos")
@@ -506,7 +470,9 @@ mod tests {
     fn foundry_active_model_pref_falls_back_to_default_for_unknown_alias() {
         let prefs = UserPreferences {
             foundry_local_asr_model: "whisper-large".to_string(),
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
 
         assert_eq!(
@@ -520,7 +486,9 @@ mod tests {
         for alias in ["whisper-medium", "whisper-large-v3-turbo"] {
             let prefs = UserPreferences {
                 foundry_local_asr_model: alias.to_string(),
-                ..Default::default()
+                ..openless_core::UserPreferences::default_for_profile(
+                    &crate::build_identity::platform_profile(),
+                )
             };
 
             assert_eq!(active_foundry_model_from_prefs(&prefs), alias);
@@ -561,7 +529,9 @@ mod tests {
     fn sherpa_active_model_pref_falls_back_to_default_for_unknown_alias() {
         let prefs = UserPreferences {
             sherpa_onnx_model: "zipformer-zh-streaming".to_string(),
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
 
         assert_eq!(
@@ -654,7 +624,9 @@ mod tests {
                 primary: "RightControl".into(),
                 modifiers: vec![],
             },
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
 
         super::sync_dictation_hotkey_legacy_fields(&mut prefs);
@@ -675,7 +647,9 @@ mod tests {
                 primary: "D".into(),
                 modifiers: vec!["cmd".into(), "shift".into()],
             },
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
 
         super::sync_dictation_hotkey_legacy_fields(&mut prefs);
@@ -705,7 +679,9 @@ mod tests {
                 primary: " ".into(),
                 modifiers: vec!["cmd".into()],
             },
-            ..Default::default()
+            ..openless_core::UserPreferences::default_for_profile(
+                &crate::build_identity::platform_profile(),
+            )
         };
 
         super::sync_dictation_hotkey_legacy_fields(&mut prefs);
@@ -745,7 +721,11 @@ mod tests {
         };
 
         assert_eq!(
-            super::reject_dictation_qa_hotkey_overlap(&binding, &binding),
+            super::reject_dictation_qa_hotkey_overlap(
+                &binding,
+                &binding,
+                &crate::build_identity::platform_profile()
+            ),
             Err("QA 快捷键不能和听写快捷键相同".into())
         );
     }
@@ -762,7 +742,11 @@ mod tests {
         };
 
         assert_eq!(
-            super::reject_dictation_qa_hotkey_overlap(&dictation, &qa),
+            super::reject_dictation_qa_hotkey_overlap(
+                &dictation,
+                &qa,
+                &crate::build_identity::platform_profile()
+            ),
             Err("QA 快捷键不能和听写快捷键相同".into())
         );
     }
@@ -778,7 +762,12 @@ mod tests {
             modifiers: vec!["ctrl".into(), "shift".into()],
         };
 
-        assert!(super::reject_dictation_qa_hotkey_overlap(&dictation, &qa).is_ok());
+        assert!(super::reject_dictation_qa_hotkey_overlap(
+            &dictation,
+            &qa,
+            &crate::build_identity::platform_profile()
+        )
+        .is_ok());
     }
 
     #[test]
@@ -789,7 +778,11 @@ mod tests {
         };
 
         assert_eq!(
-            super::reject_dictation_translation_hotkey_overlap(&binding, &binding),
+            super::reject_dictation_translation_hotkey_overlap(
+                &binding,
+                &binding,
+                &crate::build_identity::platform_profile()
+            ),
             Err("翻译快捷键不能和听写快捷键相同".into())
         );
     }
@@ -806,7 +799,11 @@ mod tests {
         };
 
         assert_eq!(
-            super::reject_dictation_translation_hotkey_overlap(&dictation, &translation),
+            super::reject_dictation_translation_hotkey_overlap(
+                &dictation,
+                &translation,
+                &crate::build_identity::platform_profile()
+            ),
             Err("翻译快捷键不能和听写快捷键相同".into())
         );
     }
@@ -822,16 +819,16 @@ mod tests {
             modifiers: vec![],
         };
 
-        assert!(
-            super::reject_dictation_translation_hotkey_overlap(&dictation, &translation).is_ok()
-        );
+        assert!(super::reject_dictation_translation_hotkey_overlap(
+            &dictation,
+            &translation,
+            &crate::build_identity::platform_profile()
+        )
+        .is_ok());
     }
 
     #[test]
     fn parse_latest_beta_from_atom_picks_first_beta_tagged_entry() {
-        // Fixture trimmed from a real `releases.atom`: one stable + one Beta
-        // entry. Parsing must skip the stable entry (tag not ending in
-        // -beta-tauri) and return the Beta.
         let body = r#"<?xml version="1.0"?>
 <feed>
   <entry>
@@ -920,8 +917,6 @@ mod tests {
 
     #[test]
     fn is_valid_session_id_accepts_canonical_uuid_v4() {
-        // Canonical UUID-v4 literal: 8-4-4-4-12; lowercase, uppercase, and
-        // mixed all accepted.
         assert!(is_valid_session_id("550e8400-e29b-41d4-a716-446655440000"));
         assert!(is_valid_session_id("550E8400-E29B-41D4-A716-446655440000"));
         assert!(is_valid_session_id("Abc12345-6789-abcd-EF01-234567890abc"));
@@ -932,22 +927,16 @@ mod tests {
         assert!(!is_valid_session_id(""));
         assert!(!is_valid_session_id("../../etc/passwd"));
         assert!(!is_valid_session_id("..\\..\\windows\\system32"));
-        // Right length but contains `/`: wrong dash positions or non-hex chars
-        // are both rejected
         assert!(!is_valid_session_id("550e8400-e29b-41d4-a716-44665544/000"));
-        assert!(!is_valid_session_id("550e8400_e29b_41d4_a716_446655440000")); // uses _ for -
-                                                                               // non-hex char
+        assert!(!is_valid_session_id("550e8400_e29b_41d4_a716_446655440000"));
         assert!(!is_valid_session_id("550e8400-e29b-41d4-a716-44665544000g"));
-        // Wrong length (35 / 37)
         assert!(!is_valid_session_id("550e8400-e29b-41d4-a716-44665544000"));
         assert!(!is_valid_session_id(
             "550e8400-e29b-41d4-a716-4466554400000"
         ));
-        // NUL byte
         assert!(!is_valid_session_id(
             "550e8400-e29b-41d4-a716-44665544\x00000"
         ));
-        // Percent-encoding and absolute paths
         assert!(!is_valid_session_id("%2e%2e/recordings/x"));
         assert!(!is_valid_session_id("/Users/attacker/secret.wav"));
     }

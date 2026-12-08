@@ -95,8 +95,6 @@ state = applyTranscriptEvent(state, {
 });
 assertState(state, '帮我写', 10);
 
-// A UI recording edge must not reset the global watermark. Until the matching
-// backend start arrives, delayed events from the old session are ignored.
 state = clearTranscriptText(state);
 state = beginTranscriptGeneration(state);
 const generation = state.generation;
@@ -128,9 +126,6 @@ state = applyTranscriptEvent(state, {
 });
 assertState(state, '新会话', 14);
 
-// Tauri's real order is backend:event(starting) -> capsule:state(recording) ->
-// backend:event(transcript_delta). The recording edge must reuse the session
-// already established by the first event instead of reopening the gate.
 let orderedState: TranscriptViewState = createTranscriptViewState();
 orderedState = applyTranscriptEvent(orderedState, {
   sequence: 20,
@@ -161,9 +156,6 @@ orderedState = applyTranscriptEvent(orderedState, {
 });
 assertState(orderedState, '首个字', 21);
 
-// A delayed capsule:state(recording) can arrive after the backend has already
-// announced starting and delivered the first delta. The same session must be
-// reused without clearing the confirmed prefix.
 let lateRecordingState: TranscriptViewState = createTranscriptViewState();
 lateRecordingState = applyTranscriptEvent(lateRecordingState, {
   sequence: 30,
@@ -180,13 +172,13 @@ lateRecordingState = applyTranscriptEvent(lateRecordingState, {
 });
 lateRecordingState = beginTranscriptGeneration(lateRecordingState);
 assertState(lateRecordingState, '已确认', 31);
-if (lateRecordingState.awaitingSessionStart || lateRecordingState.sessionId !== 'late-recording-session') {
+if (
+  lateRecordingState.awaitingSessionStart ||
+  lateRecordingState.sessionId !== 'late-recording-session'
+) {
   throw new Error('late recording edge must preserve the already-started session transcript');
 }
 
-// The rail ready handshake can resolve after a newer live event. Its older
-// snapshot must not roll that event back, while a current snapshot replays the
-// complete transcript and leaves the session open for a later recording edge.
 let replayState = applyTranscriptEvent(createTranscriptViewState(), {
   sequence: 40,
   sessionId: 'replay-session',
@@ -201,50 +193,63 @@ replayState = applyTranscriptEvent(replayState, {
   kind: { type: 'transcript_delta', payload: { text: '更新后的原文', offset: 0, isFinal: false } },
 });
 const staleReplay = applyTranscriptSnapshot(replayState, {
-  transcript: '旧快照', sessionId: 'replay-session', sequence: 40, revision: 40,
+  transcript: '旧快照',
+  sessionId: 'replay-session',
+  sequence: 40,
+  revision: 40,
 });
 assertState(staleReplay, '更新后的原文', 41);
 const tornReplay = applyTranscriptSnapshot(replayState, {
-  transcript: '撕裂帧', sessionId: 'replay-session', sequence: 42, revision: 42,
+  transcript: '撕裂帧',
+  sessionId: 'replay-session',
+  sequence: 42,
+  revision: 42,
   payloadRevision: 41,
 });
 assertState(tornReplay, '更新后的原文', 41);
 if (
   !shouldRetryTranscriptSnapshot(replayState, {
-    transcript: '撕裂帧', sessionId: 'replay-session', sequence: 42, revision: 42,
+    transcript: '撕裂帧',
+    sessionId: 'replay-session',
+    sequence: 42,
+    revision: 42,
     payloadRevision: 41,
   }) ||
   !isTranscriptSnapshotCoherent({
-    transcript: '一致帧', sessionId: 'replay-session', sequence: 42, revision: 42,
+    transcript: '一致帧',
+    sessionId: 'replay-session',
+    sequence: 42,
+    revision: 42,
     payloadRevision: 42,
   })
 ) {
   throw new Error('rail must retry a current torn snapshot and accept a coherent one');
 }
-// Deterministic snapshot transaction ordering:
-// 1. payload commit before the backend event is already coherent;
-// 2. backend event before a queued payload is rejected only temporarily;
-// 3. the matching payload commit at the same revision is accepted and must
-//    not permanently lose a legal first frame.
 const payloadBeforeBackend = applyTranscriptSnapshot(replayState, {
-  transcript: 'payload先提交', sessionId: 'replay-session', sequence: 60, revision: 60,
+  transcript: 'payload先提交',
+  sessionId: 'replay-session',
+  sequence: 60,
+  revision: 60,
   payloadRevision: 60,
 });
 assertState(payloadBeforeBackend, 'payload先提交', 60);
 const backendBeforeQueuedPayload = applyTranscriptSnapshot(payloadBeforeBackend, {
-  transcript: 'backend先到', sessionId: 'replay-session', sequence: 61, revision: 61,
+  transcript: 'backend先到',
+  sessionId: 'replay-session',
+  sequence: 61,
+  revision: 61,
   payloadRevision: 60,
 });
 assertState(backendBeforeQueuedPayload, 'payload先提交', 60);
 const queuedPayloadCommit = applyTranscriptSnapshot(backendBeforeQueuedPayload, {
-  transcript: 'backend先到', sessionId: 'replay-session', sequence: 61, revision: 61,
+  transcript: 'backend先到',
+  sessionId: 'replay-session',
+  sequence: 61,
+  revision: 61,
   payloadRevision: 61,
 });
 assertState(queuedPayloadCommit, 'backend先到', 61);
 
-// A Recording -> Recording state update is the first-PCM path. It must advance
-// the watermark without treating the previous Recording payload as the new
-// frame; the first delta after the update is still accepted for the same session.
 let repeatedRecording = applyTranscriptEvent(createTranscriptViewState(), {
   sequence: 70,
   sessionId: 'pcm-session',
@@ -274,9 +279,6 @@ repeatedRecording = applyTranscriptEvent(repeatedRecording, {
 });
 assertState(repeatedRecording, '首个 PCM 字', 73);
 
-// SessionId, rather than a Recording -> Recording state edge, is the
-// generation boundary. A new session arriving on the same state must clear
-// the old text, and a delayed old-session delta must remain rejected.
 let sameStateNewSession = applyTranscriptEvent(createTranscriptViewState(), {
   sequence: 80,
   sessionId: 'first-session',
@@ -304,7 +306,9 @@ if (
   sameStateNewSession.generation !== firstGeneration + 1 ||
   sameStateNewSession.sessionId !== 'second-session'
 ) {
-  throw new Error('Recording -> Recording with a new sessionId must start a new transcript generation');
+  throw new Error(
+    'Recording -> Recording with a new sessionId must start a new transcript generation',
+  );
 }
 sameStateNewSession = applyTranscriptEvent(sameStateNewSession, {
   sequence: 83,
@@ -319,7 +323,10 @@ sameStateNewSession = applyTranscriptEvent(sameStateNewSession, {
 });
 assertState(sameStateNewSession, '新文本', 84);
 const currentReplay = applyTranscriptSnapshot(replayState, {
-  transcript: '完整原文回放', sessionId: 'replay-session', sequence: 42, revision: 42,
+  transcript: '完整原文回放',
+  sessionId: 'replay-session',
+  sequence: 42,
+  revision: 42,
 });
 assertState(currentReplay, '完整原文回放', 42);
 if (
@@ -330,9 +337,6 @@ if (
   throw new Error('current rail snapshot must keep its session eligible for the recording edge');
 }
 
-// Selection-voice can mount the rail midway through its session as well. Its
-// state replay must advance the same session/revision watermark so subsequent
-// deltas are accepted, while a delayed dictation delta is still rejected.
 let selectionReplay = applyTranscriptEvent(createTranscriptViewState(), {
   sequence: 50,
   sessionId: 'selection-session',
@@ -367,11 +371,11 @@ selectionReplay = applyTranscriptEvent(selectionReplay, {
 });
 assertState(selectionReplay, '选区语音后续', 52);
 
-// Cloud ASR snapshots must retain all preceding words and apply corrections.
 let cloudState: TranscriptViewState = createTranscriptViewState();
 for (const [index, text] of ['你', '你好', '您好', '您好。', '您好。世界'].entries()) {
   cloudState = applyTranscriptEvent(cloudState, {
-    sequence: index + 1, sessionId: 'cloud',
+    sequence: index + 1,
+    sessionId: 'cloud',
     kind: { type: 'transcript_delta', payload: { text, offset: 0, isFinal: false } },
   });
   assertState(cloudState, text, index + 1);

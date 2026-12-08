@@ -54,7 +54,6 @@ pub(crate) fn encrypt(
     fill(&mut nonce).map_err(|_| BundleError::InvalidPassword)?;
     let key = derive_key(password, &salt)?;
     let cipher = XChaCha20Poly1305::new((&*key.0).into());
-    // `cipher` 0.5 把 `from_slice` 标成 deprecated：`&[u8; N]` 直接转 `&Array`。
     let nonce_ref: &XNonce = (&nonce).into();
     let ciphertext = cipher
         .encrypt(

@@ -1,8 +1,4 @@
-//! Android app-private storage roots.
-//!
-//! Honor / Huawei devices reject writes under `/data/local/tmp`. Persistence and
-//! file logging must use `Context.getFilesDir()` (or Tauri's
-//! `TAURI_ANDROID_APP_DATA_DIR`) and never fall back to `std::env::temp_dir()`.
+//! Android app-private storage roots using `Context.getFilesDir()`.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -18,8 +14,6 @@ static ANDROID_LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 const INIT_ATTEMPTS: usize = 5;
 const INIT_RETRY_DELAY: Duration = Duration::from_millis(40);
 
-/// Pure resolution used by runtime and unit tests. Prefers JNI `filesDir`, then env.
-/// Never returns a temp-dir path.
 pub(crate) fn resolve_android_app_files_dir(
     jni_path: Option<&str>,
     env_path: Option<&str>,
@@ -47,8 +41,6 @@ fn env_app_data_dir() -> Option<String> {
     std::env::var("TAURI_ANDROID_APP_DATA_DIR").ok()
 }
 
-/// Resolve and cache `filesDir`, `{filesDir}/OpenLess`, and `{filesDir}/logs`.
-/// Safe to call multiple times; subsequent calls are no-ops once initialized.
 pub fn init_android_storage_roots() -> Result<()> {
     if ANDROID_DATA_DIR.get().is_some() {
         return Ok(());
@@ -136,7 +128,6 @@ pub(crate) fn android_log_dir() -> Result<PathBuf> {
     Ok(logs)
 }
 
-/// Candidate paths for `openless.log` (export + ADB dump).
 pub(crate) fn android_openless_log_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(files) = android_app_files_dir() {

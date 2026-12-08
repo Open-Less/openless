@@ -8,14 +8,11 @@ const MARKETPLACE_GITHUB_TOKEN_ACCOUNT: &str = "github.oauth_token";
 const CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT: &str =
     openless_core::credentials::CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT;
 
-/// Tauri host adapter for the framework-independent core credential port.
-///
-/// The implementation keeps the existing system vault format while Core's
-/// [`openless_core::credentials::CredentialDirectory`] owns channel policy.
-/// Secrets cross the boundary only as [`openless_core::SecretValue`].
+/// Tauri host adapter for the core credential store.
 pub(crate) struct SystemCredentialStore {
     model_store: Option<std::sync::Arc<openless_core::ModelStore>>,
     directory: openless_core::credentials::CredentialDirectory,
+    siwc: std::sync::Arc<openless_core::siwc::SiwcService>,
 }
 
 impl SystemCredentialStore {
@@ -25,6 +22,7 @@ impl SystemCredentialStore {
         > = std::sync::Arc::new(SystemCredentialMetadataStore);
         Self {
             model_store,
+            siwc: crate::persistence::siwc::siwc_service(),
             directory: openless_core::credentials::CredentialDirectory::new(metadata_store),
         }
     }
@@ -64,8 +62,10 @@ impl openless_core::credentials::CredentialMetadataStore for SystemCredentialMet
 
 pub(crate) fn sync_active_asr_provider_to_vault(provider: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    if openless_core::credentials::is_retired_macos_asr_provider(provider) {
-        return Err("Legacy macOS local ASR is retired; use Experimental local speech models".into());
+    if crate::build_identity::is_retired_asr_provider(provider) {
+        return Err(
+            "Legacy macOS local ASR is retired; use Experimental local speech models".into(),
+        );
     }
     if CredentialsVault::get_active_asr() == provider {
         return Ok(());
@@ -90,6 +90,10 @@ pub(crate) fn active_sherpa_asr_is_supported(provider: &str) -> bool {
 }
 
 impl openless_core::CredentialStore for SystemCredentialStore {
+    fn siwc(&self) -> Option<std::sync::Arc<openless_core::siwc::SiwcService>> {
+        Some(self.siwc.clone())
+    }
+
     fn bind_sync_gate(
         &self,
         gate: std::sync::Arc<openless_core::credentials::SyncWriteGate>,
@@ -232,17 +236,39 @@ impl openless_core::CredentialStore for SystemCredentialStore {
             {
                 use openless_core::{ChannelKind, ChannelMutation};
                 let provider = match &mutation {
-                    ChannelMutation::Create { kind: ChannelKind::Asr, provider_type, .. }
-                    | ChannelMutation::SetProviderType { kind: ChannelKind::Asr, provider_type, .. }
-                    | ChannelMutation::ActivateLocalAsr { provider_type, .. } => Some(provider_type.clone()),
-                    ChannelMutation::SetEnabled { kind: ChannelKind::Asr, id, enabled: true } =>
-                        directory.list_channels(ChannelKind::Asr).await?.into_iter()
-                            .find(|c| &c.id == id).map(|c| c.provider_type),
+                    ChannelMutation::Create {
+                        kind: ChannelKind::Asr,
+                        provider_type,
+                        ..
+                    }
+                    | ChannelMutation::SetProviderType {
+                        kind: ChannelKind::Asr,
+                        provider_type,
+                        ..
+                    }
+                    | ChannelMutation::ActivateLocalAsr { provider_type, .. } => {
+                        Some(provider_type.clone())
+                    }
+                    ChannelMutation::SetEnabled {
+                        kind: ChannelKind::Asr,
+                        id,
+                        enabled: true,
+                    } => directory
+                        .list_channels(ChannelKind::Asr)
+                        .await?
+                        .into_iter()
+                        .find(|c| &c.id == id)
+                        .map(|c| c.provider_type),
                     _ => None,
                 };
-                if provider.as_deref().is_some_and(openless_core::credentials::is_retired_macos_asr_provider) {
-                    return Err(openless_core::BackendError::new(openless_core::BackendErrorCode::Unsupported,
-                        "Legacy macOS local ASR is retired; use Experimental local speech models"));
+                if provider
+                    .as_deref()
+                    .is_some_and(crate::build_identity::is_retired_asr_provider)
+                {
+                    return Err(openless_core::BackendError::new(
+                        openless_core::BackendErrorCode::Unsupported,
+                        "Legacy macOS local ASR is retired; use Experimental local speech models",
+                    ));
                 }
             }
             directory.mutate_channel(mutation).await
@@ -266,12 +292,18 @@ impl openless_core::CredentialStore for SystemCredentialStore {
         Box::pin(async move {
             #[cfg(target_os = "macos")]
             if slot == openless_core::ProviderSlot::Asr {
-                let provider = directory.list_channels(openless_core::ChannelKind::Asr).await?
-                    .into_iter().find(|c| c.id == provider_id)
-                    .map(|c| c.provider_type).unwrap_or_else(|| provider_id.clone());
-                if openless_core::credentials::is_retired_macos_asr_provider(&provider) {
-                    return Err(openless_core::BackendError::new(openless_core::BackendErrorCode::Unsupported,
-                        "Legacy macOS local ASR is retired; use Experimental local speech models"));
+                let provider = directory
+                    .list_channels(openless_core::ChannelKind::Asr)
+                    .await?
+                    .into_iter()
+                    .find(|c| c.id == provider_id)
+                    .map(|c| c.provider_type)
+                    .unwrap_or_else(|| provider_id.clone());
+                if crate::build_identity::is_retired_asr_provider(&provider) {
+                    return Err(openless_core::BackendError::new(
+                        openless_core::BackendErrorCode::Unsupported,
+                        "Legacy macOS local ASR is retired; use Experimental local speech models",
+                    ));
                 }
             }
             directory.set_active_provider(slot, provider_id).await
@@ -312,7 +344,8 @@ fn credentials_status(
     let configuration = credential_configuration(
         &snap,
         &active_llm_provider,
-        CodexOAuthCredentials::load_default().is_ok(),
+        active_llm_provider == openless_core::polish::CODEX_OAUTH_PROVIDER_ID
+            && CodexOAuthCredentials::load_default().is_ok(),
     );
     let volcengine_configured =
         openless_core::provider_rules::volcengine_configured(&configuration);
@@ -391,6 +424,12 @@ fn read_vault_credential(
         }
         (openless_core::CredentialNamespace::Application, CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT) => {
             CredentialsVault::get_cloud_sync_custom_token()
+        }
+        (openless_core::CredentialNamespace::Application, "web_search.config") => {
+            CredentialsVault::get_web_search_config()
+        }
+        (openless_core::CredentialNamespace::Application, "deepseek_suite.config") => {
+            CredentialsVault::get_deepseek_suite_config()
         }
         (openless_core::CredentialNamespace::Application, _) => {
             return Err(invalid_credential_key(key));
@@ -473,6 +512,12 @@ fn write_vault_credential(
                 CredentialsVault::set_cloud_sync_custom_token(value)
             }
         }
+        (openless_core::CredentialNamespace::Application, "web_search.config") => {
+            CredentialsVault::set_web_search_config(value)
+        }
+        (openless_core::CredentialNamespace::Application, "deepseek_suite.config") => {
+            CredentialsVault::set_deepseek_suite_config(value)
+        }
         (openless_core::CredentialNamespace::Application, _) => {
             return Err(invalid_credential_key(key));
         }
@@ -551,8 +596,6 @@ fn require_readable_vault() -> Result<(), openless_core::BackendError> {
     }
 }
 
-/// Call after a real vault load/retry. Surfaces the recorded Keystore chain
-/// instead of a generic English anyhow mapping, and never short-circuits first.
 fn after_vault_attempt<T>(
     result: Result<T, anyhow::Error>,
 ) -> Result<T, openless_core::BackendError> {
@@ -599,7 +642,9 @@ fn local_asr_configured(
     if provider == "apple-speech" {
         return Some(cfg!(target_os = "macos"));
     }
-    if openless_core::credentials::is_retired_macos_asr_provider(provider) { return Some(false); }
+    if crate::build_identity::is_retired_asr_provider(provider) {
+        return Some(false);
+    }
     if let Some(model) =
         openless_core::experimental_asr::ExperimentalAsrModel::from_provider(provider)
     {
@@ -632,7 +677,8 @@ pub(crate) fn llm_configured_for_provider(provider: &str, snap: &CredentialsSnap
         &credential_configuration(
             snap,
             provider,
-            CodexOAuthCredentials::load_default().is_ok(),
+            provider == openless_core::polish::CODEX_OAUTH_PROVIDER_ID
+                && CodexOAuthCredentials::load_default().is_ok(),
         ),
     )
 }
@@ -644,9 +690,6 @@ fn configured(field: &Option<String>) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether the multimodal (Omni) model is configured: the OpenAI-compatible channel requires
-/// API Key + Base URL + Model; the Gemini channel requires API Key + Model (empty Base URL falls
-/// back to the backend's official default).
 pub(crate) fn omni_configured_for_active_provider(snap: &CredentialsSnapshot) -> bool {
     openless_core::provider_rules::omni_configured(
         &snap.active_omni_provider,
@@ -791,7 +834,7 @@ pub async fn set_active_asr_provider(core: CoreState<'_>, provider: String) -> R
 #[cfg(not(mobile))]
 #[tauri::command]
 pub async fn set_active_asr_provider(core: CoreState<'_>, provider: String) -> Result<(), String> {
-    if openless_core::credentials::is_retired_macos_asr_provider(&provider) {
+    if crate::build_identity::is_retired_asr_provider(&provider) {
         return Err("该功能已下架，请去实验性与扩展里面".into());
     }
     if provider == FOUNDRY_LOCAL_PROVIDER_ID && !active_foundry_asr_is_supported(&provider) {
@@ -835,8 +878,6 @@ pub async fn set_active_asr_provider(core: CoreState<'_>, provider: String) -> R
             .await
             .map_err(|error| error.to_string())?;
     }
-    // Selecting a provider must never start local inference. The first recording
-    // (or an explicit model test/load action) owns runtime initialization.
     Ok(())
 }
 
@@ -856,9 +897,7 @@ pub async fn set_active_omni_provider(core: CoreState<'_>, provider: String) -> 
         .map_err(|error| error.to_string())
 }
 
-/// Read an account's actual value (used to pre-fill settings forms).
-/// Credentials come from the system keychain; only the main settings window may read raw secrets,
-/// keeping auxiliary windows (capsule / QA etc.) from exposing them by default.
+/// Reads a credential value from the system keychain (main window only).
 #[tauri::command]
 pub async fn read_credential(
     core: CoreState<'_>,
@@ -888,7 +927,9 @@ fn credential_key(
             openless_core::CredentialNamespace::Omni
         }
         MARKETPLACE_GITHUB_TOKEN_ACCOUNT => openless_core::CredentialNamespace::Marketplace,
-        CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT => openless_core::CredentialNamespace::Application,
+        CLOUD_SYNC_CUSTOM_TOKEN_ACCOUNT | "web_search.config" | "deepseek_suite.config" => {
+            openless_core::CredentialNamespace::Application
+        }
         _ => {
             let parsed = parse_account(account)?;
             match parsed {
@@ -913,8 +954,6 @@ enum CredentialProviderKind {
     Omni,
 }
 
-/// Which provider map a credential account belongs to — decides which namespace an explicit
-/// provider id routes to.
 fn account_provider_kind(account: CredentialAccount) -> CredentialProviderKind {
     match account {
         CredentialAccount::ArkApiKey
@@ -1058,11 +1097,9 @@ mod tests {
             local_asr_configured(provider, Some(&store), Some(model)),
             Some(false)
         );
-        let target = openless_core::LocalAsrTarget::parse(
-            openless_core::LocalAsrRuntime::SherpaOnnx,
-            model,
-        )
-        .unwrap();
+        let target =
+            openless_core::LocalAsrTarget::parse(openless_core::LocalAsrRuntime::SherpaOnnx, model)
+                .unwrap();
         let model_dir = store.model_dir(&target).unwrap();
         std::fs::create_dir_all(&model_dir).unwrap();
         std::fs::write(

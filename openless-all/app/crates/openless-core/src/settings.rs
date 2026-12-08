@@ -1,9 +1,84 @@
 use serde::{Deserialize, Serialize};
 
 use crate::errors::BackendError;
+use crate::platform_profile::PlatformProfile;
 use crate::shared_types::{
-    HotkeyMode, ShortcutBinding, StylePackHotkey, UserPreferences, WindowsInsertionMode,
+    AndroidInsertStrategy, HotkeyMode, MacosNewlineMode, PasteShortcut, ShortcutBinding,
+    StylePackHotkey, UserPreferences, WindowsInsertionMode, WindowsSendInputNewlineMode,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DictationInsertionContext {
+    pub enabled: bool,
+    pub allow_streaming: bool,
+    pub observe_edits: bool,
+    pub streaming: bool,
+    pub save_streamed_text_to_clipboard: bool,
+    /// Show the live transcript as an underlined composition in the target (Windows TSF).
+    pub composition_input: bool,
+    pub insert_at_current_cursor: bool,
+    pub restore_clipboard_after_paste: bool,
+    pub paste_shortcut: PasteShortcut,
+    pub windows_insertion_mode: WindowsInsertionMode,
+    pub windows_sendinput_newline_mode: WindowsSendInputNewlineMode,
+    pub macos_newline_mode: MacosNewlineMode,
+    pub allow_non_tsf_fallback: bool,
+    pub android_insert_strategy: AndroidInsertStrategy,
+}
+
+impl DictationInsertionContext {
+    pub(crate) fn from_preferences(
+        preferences: &UserPreferences,
+        insertion_preferences: &UserPreferences,
+        options: &crate::DictationStartOptions,
+        insertion: crate::InsertionSessionPolicy,
+    ) -> Self {
+        use crate::DictationOutputTarget;
+        Self {
+            allow_streaming: insertion.allow_streaming,
+            enabled: options.insert_text
+                && !matches!(
+                    options.output_target,
+                    DictationOutputTarget::QuickNote
+                        | DictationOutputTarget::Qa
+                        | DictationOutputTarget::VoiceEdit
+                        | DictationOutputTarget::AskComposer
+                ),
+            observe_edits: preferences.vocabulary_learning_enabled
+                || preferences.expression_learning_enabled,
+            // An undecided Android capture must not stream text into the
+            // foreground app before the terminal gesture classifies it.
+            streaming: !matches!(
+                options.output_target,
+                DictationOutputTarget::Undecided
+                    | DictationOutputTarget::QuickNote
+                    | DictationOutputTarget::Qa
+                    | DictationOutputTarget::VoiceEdit
+                    | DictationOutputTarget::AskComposer
+            ) && insertion_preferences.streaming_insert,
+            save_streamed_text_to_clipboard: insertion_preferences.streaming_insert_save_clipboard,
+            composition_input: insertion.composition_input,
+            insert_at_current_cursor: insertion_preferences.insert_at_current_cursor,
+            restore_clipboard_after_paste: insertion_preferences.restore_clipboard_after_paste,
+            paste_shortcut: insertion_preferences.paste_shortcut,
+            windows_insertion_mode: insertion_preferences.windows_insertion_mode,
+            windows_sendinput_newline_mode: insertion_preferences.windows_sendinput_newline_mode,
+            macos_newline_mode: resolve_macos_newline_mode(
+                insertion_preferences.macos_newline_mode,
+                options.front_app.as_deref(),
+            ),
+            allow_non_tsf_fallback: insertion_preferences.allow_non_tsf_insertion_fallback,
+            android_insert_strategy: insertion_preferences.android_insert_strategy,
+        }
+    }
+}
+
+pub fn resolve_macos_newline_mode(
+    configured: MacosNewlineMode,
+    front_app: Option<&str>,
+) -> MacosNewlineMode {
+    crate::platform_policy::policy().insertion_newline(configured, front_app)
+}
 
 pub(crate) fn ensure_testing_features_enabled(
     preferences: &UserPreferences,
@@ -60,8 +135,12 @@ pub struct HotkeyRuntimeTarget {
     pub dictation: ShortcutBinding,
     pub dictation_mode: HotkeyMode,
     pub qa: Option<ShortcutBinding>,
+    #[serde(default)]
+    pub qa_companion_key: String,
     pub quick_note: Option<ShortcutBinding>,
     pub translation: ShortcutBinding,
+    #[serde(default = "crate::shared_types::default_skip_auto_style_hotkey")]
+    pub skip_auto_style: ShortcutBinding,
     pub switch_style: Option<ShortcutBinding>,
     pub open_app: Option<ShortcutBinding>,
     pub selection_polish: Option<ShortcutBinding>,
@@ -74,14 +153,20 @@ pub struct HotkeyRuntimeTarget {
     pub style_packs: Vec<StylePackHotkey>,
 }
 
-impl From<&UserPreferences> for HotkeyRuntimeTarget {
-    fn from(preferences: &UserPreferences) -> Self {
+impl HotkeyRuntimeTarget {
+    pub fn from_preferences(preferences: &UserPreferences, profile: &PlatformProfile) -> Self {
         Self {
             dictation: preferences.dictation_hotkey.clone(),
             dictation_mode: preferences.hotkey.mode,
-            qa: preferences.qa_hotkey.clone(),
+            qa: if profile.hotkeys.supports_qa_hotkey {
+                preferences.qa_hotkey.clone()
+            } else {
+                None
+            },
+            qa_companion_key: preferences.qa_companion_key.clone(),
             quick_note: preferences.quick_note_hotkey.clone(),
             translation: preferences.translation_hotkey.clone(),
+            skip_auto_style: preferences.skip_auto_style_hotkey.clone(),
             switch_style: preferences.switch_style_hotkey.clone(),
             open_app: preferences.open_app_hotkey.clone(),
             selection_polish: preferences.selection_polish_hotkey.clone(),
@@ -102,13 +187,7 @@ pub struct WindowsKeyboardRuntimeTarget {
 
 impl From<&UserPreferences> for WindowsKeyboardRuntimeTarget {
     fn from(preferences: &UserPreferences) -> Self {
-        Self {
-            openless_language_profile_enabled: !matches!(
-                preferences.windows_insertion_mode,
-                WindowsInsertionMode::SendInput | WindowsInsertionMode::Paste
-            ) || preferences
-                .windows_show_openless_in_keyboard_list,
-        }
+        crate::platform_policy::policy().keyboard_target(preferences)
     }
 }
 
@@ -133,13 +212,28 @@ pub struct SettingsEffectPlan {
 }
 
 impl SettingsEffectPlan {
-    pub fn between(previous: &UserPreferences, next: &UserPreferences) -> Self {
+    pub fn between(
+        previous: &UserPreferences,
+        next: &UserPreferences,
+        profile: &PlatformProfile,
+    ) -> Self {
+        Self::between_with_profile(previous, next, profile)
+    }
+
+    pub fn between_with_profile(
+        previous: &UserPreferences,
+        next: &UserPreferences,
+        profile: &PlatformProfile,
+    ) -> Self {
         fn changed<T: PartialEq>(previous: T, next: T) -> Option<SettingsValueChange<T>> {
             (previous != next).then_some(SettingsValueChange { previous, next })
         }
 
         Self {
-            hotkeys: changed(previous.into(), next.into()),
+            hotkeys: changed(
+                HotkeyRuntimeTarget::from_preferences(previous, profile),
+                HotkeyRuntimeTarget::from_preferences(next, profile),
+            ),
             active_asr_provider: changed(
                 previous.active_asr_provider.clone(),
                 next.active_asr_provider.clone(),
@@ -192,11 +286,6 @@ impl SettingsEffectFailure {
 }
 
 /// Platform adapter for the settings transaction.
-///
-/// `prepare` and `commit` both run before preferences are persisted. Adapters
-/// must consume only the explicit targets in `SettingsEffectPlan`; they must not
-/// read a staged settings document. `restore` must be idempotent and restore only
-/// the effects named by the receipt.
 pub trait SettingsRuntime: Send + Sync {
     fn prepare(
         &self,
@@ -243,6 +332,7 @@ pub struct StylePackRemovalOutcome {
 
 #[cfg(test)]
 mod tests {
+    use crate::host_profiles::HostProfileFactories as _;
     use super::*;
 
     fn preferences(mode: WindowsInsertionMode, show: bool) -> UserPreferences {
@@ -256,36 +346,68 @@ mod tests {
 
     #[test]
     fn windows_keyboard_effect_tracks_the_effective_profile_state() {
-        for (mode, show, enabled) in [
+        let profile = PlatformProfile::windows();
+        let cases = [
             (WindowsInsertionMode::Tsf, true, true),
             (WindowsInsertionMode::Tsf, false, true),
             (WindowsInsertionMode::SendInput, true, true),
             (WindowsInsertionMode::SendInput, false, false),
             (WindowsInsertionMode::Paste, true, true),
             (WindowsInsertionMode::Paste, false, false),
-        ] {
+        ];
+        for (mode, show, enabled) in cases {
+            let previous = preferences(mode, show);
             assert_eq!(
-                WindowsKeyboardRuntimeTarget::from(&preferences(mode, show))
-                    .openless_language_profile_enabled,
+                WindowsKeyboardRuntimeTarget::from(&previous).openless_language_profile_enabled,
                 enabled,
                 "mode={mode:?} show={show}"
             );
+            for (next_mode, next_show, next_enabled) in cases {
+                let next = preferences(next_mode, next_show);
+                let plan = SettingsEffectPlan::between_with_profile(&previous, &next, &profile);
+                assert_eq!(
+                    plan.windows_keyboard.map(|change| (
+                        change.previous.openless_language_profile_enabled,
+                        change.next.openless_language_profile_enabled,
+                    )),
+                    (enabled != next_enabled).then_some((enabled, next_enabled))
+                );
+            }
         }
+    }
 
-        let send_input_hidden = preferences(WindowsInsertionMode::SendInput, false);
-        let paste_hidden = preferences(WindowsInsertionMode::Paste, false);
-        assert!(
-            SettingsEffectPlan::between(&send_input_hidden, &paste_hidden)
-                .windows_keyboard
-                .is_none()
-        );
-
-        let tsf_with_hidden_pref = preferences(WindowsInsertionMode::Tsf, false);
-        let change = SettingsEffectPlan::between(&paste_hidden, &tsf_with_hidden_pref)
-            .windows_keyboard
-            .expect("returning to TSF must re-enable its language profile");
-        assert!(!change.previous.openless_language_profile_enabled);
-        assert!(change.next.openless_language_profile_enabled);
-        assert!(!tsf_with_hidden_pref.windows_show_openless_in_keyboard_list);
+    #[test]
+    fn qa_registration_uses_the_host_profile() {
+        let previous = UserPreferences {
+            qa_hotkey: None,
+            ..UserPreferences::default()
+        };
+        let next = UserPreferences {
+            qa_hotkey: Some(ShortcutBinding::default_qa(
+                &crate::PlatformProfile::portable(),
+            )),
+            ..previous.clone()
+        };
+        for (profile, registers) in [
+            (PlatformProfile::linux(), true),
+            (PlatformProfile::macos(false), false),
+            (PlatformProfile::windows(), false),
+        ] {
+            let target = HotkeyRuntimeTarget::from_preferences(&next, &profile);
+            assert_eq!(
+                target.qa,
+                if registers {
+                    next.qa_hotkey.clone()
+                } else {
+                    None
+                }
+            );
+            assert_eq!(
+                SettingsEffectPlan::between_with_profile(&previous, &next, &profile)
+                    .hotkeys
+                    .is_some(),
+                registers
+            );
+        }
     }
 }

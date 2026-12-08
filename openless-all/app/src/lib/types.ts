@@ -12,7 +12,7 @@ import type {
   AndroidOverlayLeftSwipeAction,
   AndroidOverlayStatus,
   AndroidOverlayTrigger,
-} from '../../android/frontend/lib/androidTypes';
+} from '../../../android/frontend/lib/androidTypes';
 
 export type {
   AndroidAccessibilityStatus,
@@ -31,12 +31,12 @@ export type PolishMode = 'raw' | 'light' | 'structured' | 'formal';
 /** Recognition pipeline mode (issue #902): traditional = two-stage ASR + LLM;
  *  multimodal = one multimodal model turns audio + prompt into final text in a single step.
  *  The two configurations are fully isolated in the credentials vault; runtime reads only the current mode. */
-export type PipelineMode = 'traditional' | 'multimodal';
+export type PipelineMode = 'traditional' | 'multimodal' | 'deepseek';
 
 export type InsertStatus = 'inserted' | 'pasteSent' | 'copiedFallback' | 'failed' | 'notRequested';
 
 export type HistorySource =
-  'voice' | 'quick_note' | 'selection_polish' | 'selection_voice_edit' | 'voice_edit';
+  'voice' | 'qa' | 'quick_note' | 'selection_polish' | 'selection_voice_edit' | 'voice_edit';
 
 /** Per-day count for the Overview yearly activity heatmap (date = local date YYYY-MM-DD). */
 export interface ActivityDay {
@@ -46,6 +46,23 @@ export interface ActivityDay {
   chars?: number;
   /** Total recording duration that day (ms). Missing for dates written before the upgrade (reads as 0). */
   durationMs?: number;
+}
+
+export type HistoryReferenceKind = 'text' | 'link' | 'image' | 'file' | 'directory';
+
+export interface HistoryReference {
+  sequence: number;
+  kind: HistoryReferenceKind;
+  /** 1-based image number within this history entry (1 -> 图片一 / Image 1). */
+  imageIndex?: number | null;
+  name?: string | null;
+  text?: string | null;
+  url?: string | null;
+  /** Safe single-segment archived filename inside OpenLess when still stored locally. */
+  storedFile?: string | null;
+  /** Token embedded in `finalText` (e.g. `file:///.../copy1.png`) so UI renders numbered image labels. */
+  renderedToken?: string | null;
+  sizeBytes?: number | null;
 }
 
 export interface DictationSession {
@@ -85,6 +102,8 @@ export interface DictationSession {
   asrMs: number | null;
   /** Measured duration of the LLM polish/translate call (ms). Null when no LLM call. */
   polishMs: number | null;
+  /** Copied texts, links, images, and files captured during this session. */
+  references?: HistoryReference[];
 }
 
 export interface DictionaryEntry {
@@ -124,6 +143,7 @@ export interface HostDocumentReadResult {
 /** A correction suggestion awaiting user confirmation (Tier2). The backend keeps it only in memory
  *  and it is lost on restart — suggestions are ephemeral; repeating the same mistake regenerates one. */
 export interface PendingCorrection {
+  observationId?: number;
   expiresAtMs: number;
   id: string;
   pattern: string;
@@ -289,6 +309,60 @@ export interface StylePackExample {
   output: string;
 }
 
+export type AppCategory = string;
+
+export interface CatalogCategory {
+  id: AppCategory;
+  name: string;
+  labels?: Record<string, string>;
+  promptGuidance?: string;
+}
+
+export interface CatalogClient {
+  id: string;
+  name: string;
+  role: string;
+  category: AppCategory;
+  platforms: string[];
+  canonicalClientId?: string | null;
+  promptGuidance?: string;
+  identifiers: {
+    macosBundleIds: string[];
+    macosBundlePrefixes?: string[];
+    windowsExecutableStems: string[];
+    installedWebAppNames: string[];
+    linuxProgramNames?: string[];
+    linuxDesktopIds?: string[];
+  };
+}
+
+export interface InputAppCatalog {
+  schemaVersion: number;
+  reviewedAt: string;
+  categories: CatalogCategory[];
+  clients: CatalogClient[];
+}
+
+export interface AppStyleEntry {
+  app: { id: string; name: string };
+  memberId: string;
+  category: AppCategory | null;
+  seen: boolean;
+  stylePackId: string | null;
+}
+
+export interface AppStyleRouting {
+  catalog: InputAppCatalog;
+  memberships: Record<string, AppCategory | null>;
+  categories: Partial<Record<AppCategory, string>>;
+  apps: AppStyleEntry[];
+}
+
+export type AppStyleAssignment =
+  | { target: 'category'; category: AppCategory; stylePackId: string | null }
+  | { target: 'app'; appId: string; stylePackId: string | null }
+  | { target: 'membership'; memberId: string; category: AppCategory | null };
+
 export interface StylePack {
   id: string;
   name: string;
@@ -340,13 +414,34 @@ export interface StylePackRuntimeDiagnostics {
   previewOmitsFrontApp: boolean;
 }
 
-/** Runtime health of the disposable native capsule sidecar (desktop only). */
-export interface NativeCapsuleStatus {
-  /** Whether the launch-time low-memory background switch is active. */
-  active: boolean;
-  /** False when the sidecar helper is missing or failed to initialize. */
-  available: boolean;
-  error: string | null;
+export type AudioDspStage =
+  | 'acousticEchoCancellation'
+  | 'noiseReduction'
+  | 'dereverb'
+  | 'equalizer'
+  | 'amplifier'
+  | 'agc'
+  | 'vad';
+export interface AudioDspConfig {
+  /** 回声消除算法：轻量 NLMS 省 CPU，aec7 模型抑制更强但约 3 倍开销。 */
+  aecMode: 'off' | 'light' | 'model';
+  androidAecEnabled?: boolean;
+  androidNoiseSuppressionEnabled?: boolean;
+  androidAgcEnabled?: boolean;
+  noiseReduction: 'off' | 'rnnoise' | 'purevox' | 'spectral';
+  noiseStrength: number;
+  gainDb: number;
+  agcEnabled: boolean;
+  agcTarget: number;
+  agcAttack: number;
+  agcDecay: number;
+  vadEnabled: boolean;
+  vadThresholdDb: number;
+  dereverbLevel: number;
+  equalizerEnabled: boolean;
+  equalizerPreampDb: number;
+  equalizerBandsDb: number[];
+  processingOrder: AudioDspStage[];
 }
 
 export interface UserPreferences {
@@ -371,12 +466,15 @@ export interface UserPreferences {
   stableTranscriptionEnabled: boolean;
   /** Keep a bounded microphone pre-roll in memory to reduce the delay before first speech is captured. */
   lowLatencyDictationEnabled: boolean;
-  /** Desktop resource policy, applied after restarting the application. */
-  lowMemoryBackgroundEnabled: boolean;
-  /** Apply conservative noise suppression, lightweight gain, and soft limiting to local microphone input. Disabled by default. */
+  /** Enable the session-frozen speech enhancement chain. Disabled by default. */
   audioEnhancementEnabled: boolean;
+  /** Use a local playback reference for optional echo cancellation. Off by default. */
+  echoCancellationEnabled: boolean;
+  audioDsp?: AudioDspConfig;
+  /** Desktop resource policy, applied after restarting the application. */
   /** Enable local-only voice activation while idle (Windows desktop only). */
   voiceActivationEnabled: boolean;
+  voiceActivationHotkeyLinked: boolean;
   voiceActivationWakeEnabled: boolean;
   voiceActivationFinishEnabled: boolean;
   voiceActivationWakePhrase: string;
@@ -405,6 +503,8 @@ export interface UserPreferences {
   llmThinkingEnabled: boolean;
   /** Whether to use the system proxy (issue #869). On by default; when off, all requests connect directly and foreign services (GitHub login/updates, etc.) may be unreachable. */
   useSystemProxy: boolean;
+  /** Desktop: skip original input/window target checks on finish and insert wherever the cursor currently sits. */
+  insertAtCurrentCursor: boolean;
   /** Windows/Linux only: whether to restore the user's original clipboard after a successful paste. Default true. See issue #111. */
   restoreClipboardAfterPaste: boolean;
   /** Windows/Linux only: shortcut pressed for simulated paste. See issue #360: terminals like kitty/alacritty
@@ -420,18 +520,23 @@ export interface UserPreferences {
   macosNewlineMode: MacosNewlineMode;
   /** Legacy compat: `true` is equivalent to `windowsInsertionMode === 'sendInput'`. */
   windowsSendInputInsertionOnly: boolean;
-  /** Windows: whether to show OpenLess in the system keyboard list (Win+Space) for non-TSF insertion. */
+  /** Legacy wire compatibility only; the Windows speech TIP never appears in Win+Space. */
   windowsShowOpenlessInKeyboardList: boolean;
   /** User's working languages (multi-select, native names); injected as a premise at the head of LLM polish/translate prompts. */
   workingLanguages: string[];
   /** Translation mode target language (single-select, native name); empty string = Shift translation disabled. See issue #4. */
   translationTargetLanguage: string;
+  /** Absent means untouched/default 1; an explicit 1 must remain persisted and synced. */
+  translationShiftTapCount?: number;
   /** Chinese output script preference: auto-synced from the UI language (simplified/traditional); not exposed as a separate setting. */
   chineseScriptPreference: 'auto' | 'simplified' | 'traditional';
   /** Final output language preference: auto-synced from the UI language; not exposed as a separate setting. */
   outputLanguagePreference: 'auto' | 'zhCn' | 'zhTw' | 'en' | 'ja' | 'ko';
   /** Selection voice Q&A hotkey. null = not enabled. See issue #118. */
   qaHotkey: QaHotkeyBinding | null;
+  qaCompanionKey: string;
+  dictationReferencesEnabled?: boolean;
+  qaShortcutBehavior?: QaShortcutBehavior;
   /** Standalone quick-note hotkey. null = not configured. */
   quickNoteHotkey: ShortcutBinding | null;
   /** Selection polish hotkey. null = disabled. */
@@ -460,6 +565,8 @@ export interface UserPreferences {
   customComboHotkey: ComboBinding | null;
   /** Global hotkey to trigger translation while recording. Default Shift. */
   translationHotkey: ShortcutBinding;
+  skipAutoStyleHotkey: ShortcutBinding;
+  skipAutoStylePickerEnabled: boolean;
   /** Global hotkey to switch to the previous polish style. null = disabled by user (issue #576). */
   switchStyleHotkey: ShortcutBinding | null;
   /** Global hotkey to open the OpenLess main window. null = disabled by user (issue #576). */
@@ -521,6 +628,10 @@ export interface UserPreferences {
   polishContextWindowMinutes: number;
   /** Skip LLM polish when the transcript has at most N non-whitespace chars (issue #1032). 0 = off. */
   polishSkipMaxChars: number;
+  /** Enable the bounded post-ASR polish strategy hook (issue #1225). */
+  polishStrategyEnabled: boolean;
+  /** Rhai source evaluated by Core after corrected ASR and before polish. */
+  polishStrategyScript: string;
   /** Run silently at startup (no main window). Common for Windows auto-start — background + tray only,
    *  without the main window popping up. When on, no startup path shows the window; open it from the menu bar / tray. Default false. */
   startMinimized: boolean;
@@ -543,6 +654,7 @@ export interface UserPreferences {
   streamingInsertSaveClipboard: boolean;
   /** Windows TSF: show the live transcript as an underlined composition in the target. */
   windowsCompositionInput: boolean;
+  macosCompositionInput: boolean;
   /** Whether to send the text near the cursor in the document the user is writing to LLM polish as context.
    *  Default false — when on, every dictation reads cursor-local text for the configured LLM provider.
    *  Available on macOS, Windows and Android (IME); password fields / Secure Input (macOS) /
@@ -550,10 +662,12 @@ export interface UserPreferences {
    *  managers / terminals are always hard-blocked. */
   cursorContextEnabled: boolean;
   vocabularyLearningEnabled: boolean;
+  expressionLearningEnabled: boolean;
   vocabularyLearningSettings: {
     observationSeconds: number;
     suggestionSeconds: number;
     maxPhraseChars: number;
+    suggestionPosition: 'nearInput' | 'bottomRight';
   };
   /** Whether Overview shows the yearly activity heatmap card. Default true; turning it off only hides the card, activity counting continues. */
   showOverviewActivityHeatmap: boolean;
@@ -571,6 +685,10 @@ export interface UserPreferences {
   /** Whether to keep the raw microphone audio file (wav) per session, for debugging ASR misrecognition / mic sensitivity.
    *  Default false. When on, it uses disk space and follows the same cleanup policy as historyRetentionDays. */
   recordAudioForDebug: boolean;
+  /** 调试录音：追加保存「处理后」的音频（主档案 `<session>.wav`）。 */
+  debugArchiveProcessed: boolean;
+  /** 调试录音：额外保存「处理前」的 `<session>.raw.wav`，用于 A/B 对照。 */
+  debugArchiveRaw: boolean;
   /** Number of recent wav files kept in recordings/. null = follows the 200 hard cap; 1..=200 for user-defined values.
    *  Decoupled from historyMaxEntries — many text entries with only the 5 most recent wavs is a valid combination. */
   audioRecordingMaxEntries: number | null;
@@ -645,6 +763,7 @@ export interface MicrophoneDevice {
  *  v2 (issue #118 v2): multi-turn support; the backend sends the whole messages array each time (single source of truth).
  *  v2.1: enables `stream:true`, pushing LLM answer chunks to the frontend via `answer_delta` events for streaming render. */
 export type QaStateKind =
+  | 'activity'
   | 'idle'
   | 'recording'
   | 'loading'
@@ -662,7 +781,16 @@ export interface QaChatMessage {
   selectionText?: string;
 }
 
+export interface QaActivity {
+  kind: 'thinking' | 'searching_web' | 'reading_web' | 'using_tool';
+  toolName?: string;
+}
+
+export type QaShortcutBehavior = 'record' | 'open' | 'draft';
+
 export interface QaStatePayload {
+  panelOpen?: boolean;
+  activity?: QaActivity;
   kind: QaStateKind;
   /** Backend session token; the frontend uses it to drop stale late-turn events after close/reopen. */
   sessionId?: string;
@@ -754,9 +882,32 @@ export type CapsuleState =
 /** Recording capsule style: 'siri' = flowing Siri light-effect version (default); 'classic' = Openless classic pill version. */
 export type CapsuleStyle = 'siri' | 'classic' | 'typeless';
 
+export interface CapsuleStyleMenuRequest {
+  sessionId: string;
+  requestId: string;
+}
+
+export interface CapsuleStyleMenuIdentity {
+  sessionId: string;
+  menuId: string;
+}
+
+export interface CapsuleStyleMenuOwner extends CapsuleStyleMenuIdentity {
+  windowLabel: string;
+  keyboardAvailable: boolean;
+}
+
+export interface CapsuleStyleMenuKey extends CapsuleStyleMenuIdentity {
+  key: 'ArrowUp' | 'ArrowDown' | 'Enter' | 'Escape';
+  repeat: boolean;
+}
+
 export interface CapsulePayload {
+  qa?: boolean;
   /** Session generation that owns this capsule frame. */
   sessionId?: string | null;
+  referenceCount?: number;
+  referenceNotice?: 'tooLarge' | 'captureFailed' | null;
   state: CapsuleState;
   level: number; // 0..1 RMS
   elapsedMs: number;
@@ -764,6 +915,9 @@ export interface CapsulePayload {
   insertedChars: number | null;
   /** Whether the current session is in translation mode (the user pressed Shift). See issue #4. */
   translation: boolean;
+  skipAutoStyle?: boolean;
+  stylePackId?: string | null;
+  stylePackName?: string | null;
   /** Whether this is a Less Computer session: the processing label shows "using" instead of "thinking". */
   operating?: boolean;
   /**
@@ -836,9 +990,27 @@ export interface PlatformCapabilities {
   supportsTray: boolean;
   supportsOverlay: boolean;
   supportsImeInput: boolean;
+  /** 插入方式是否包含「写剪贴板 → 模拟粘贴」。Linux 走 fcitx5 commitString，不经过剪贴板。 */
+  supportsClipboardPasteInsertion?: boolean;
   supportsLocalAsr: boolean;
   supportsLocalQwen3Mlx: boolean;
   supportsInAppDictation: boolean;
   supportsAutoUpdate: boolean;
   supportsVoiceEdit: boolean;
+  /** 我们自己的 Linux 宿主（GTK+WebKit / Qt+CEF）。用于「Linux 版本」专属裁剪。 */
+  linuxHost?: boolean;
+}
+
+export type DictationStyleSelection =
+  { mode: 'automatic' } | { mode: 'skipAuto' } | { mode: 'stylePack'; stylePackId: string };
+
+export interface DictationStyleTarget {
+  sessionId: string;
+  selection: DictationStyleSelection;
+  skipAutoStyle: boolean;
+  stylePackId: string | null;
+  stylePackName: string | null;
+  polishStylePackId: string | null;
+  availableStyles: StylePack[];
+  mutable: boolean;
 }

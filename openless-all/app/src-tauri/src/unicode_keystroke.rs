@@ -1,38 +1,4 @@
-//! 跨平台 Unicode keystroke 合成（流式输入用）。
-//!
-//! 公开 API 三件套：
-//! - `type_unicode_chunk(text)` —— 阻塞地把一段文字逐 codepoint 当作键盘事件发出去，
-//!   不动剪贴板。各平台用各自的原语；返回确认成功发送的字符数。
-//! - `switch_to_ascii(app)` —— 仅 macOS 有效；切到 ABC 输入源以绕过 CJK / 日文 IME
-//!   对 Unicode 字符串事件的拦截。Windows 上是 no-op。
-//! - `restore_input_source(app, prev)` —— 配对调用，恢复 macOS 上的原输入源。
-//!
-//! ## Platform differences
-//!
-//! - **macOS**：手写 CGEvent FFI（与 `insertion.rs::macos` 的 Cmd+V 同源）。
-//!   `CGEventKeyboardSetUnicodeString` 在 CJK / 日文 IME 激活时被拦截 ——
-//!   必须 `switch_to_ascii` 切到 ABC，session 结束再 `restore_input_source` 切回。
-//! - **Windows**：`SendInput(KEYEVENTF_UNICODE)` 直接发 UTF-16 scancode。TSF 不拦
-//!   Unicode 事件（与 keyboard layout / IME 解耦），所以不需要切输入法。
-//!
-//! ## Known pitfalls (macOS)
-//!
-//! - Under Secure Event Input (password fields, 1Password, ...) CGEventPost
-//!   fails silently; `type_unicode_chunk` probes with
-//!   `IsSecureEventInputEnabled` up front and returns
-//!   `TypeError::SecureInputActive` when set.
-//! - Modifier state inheritance — a held Shift maps characters to uppercase;
-//!   every event sets `CGEventSetFlags(_, 0)` explicitly.
-//! - Chromium / Electron / Tauri themselves drop characters when
-//!   keyDown/keyUp have no delay; sleeps 1ms per codepoint.
-//!
-//! ## Thread safety (macOS)
-//!
-//! - `type_unicode_chunk` (CGEventPost) is callable from any thread, matching
-//!   the current state of `insertion.rs::macos::simulate_paste`.
-//! - TIS (`switch_to_ascii` / `restore_input_source`) dispatches to the main
-//!   thread to avoid the macOS 14+ `dispatch_assert_queue_fail` SIGTRAP on
-//!   TSM/TIS main-thread checks.
+//! Platform-specific Unicode text injection and ASCII input-source management for streaming insertion.
 
 #[allow(unused_imports)]
 use tauri::{AppHandle, Runtime};
@@ -79,9 +45,6 @@ pub enum TisError {
     SelectFailed(i32),
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// macOS implementation
-// ═══════════════════════════════════════════════════════════════════════════
 #[cfg(target_os = "macos")]
 mod macos_impl {
     use super::{TisError, TypeError};
@@ -92,41 +55,16 @@ mod macos_impl {
 
     const INTER_KEYSTROKE_DELAY: Duration = Duration::from_millis(1);
 
-    /// How a single char is sent when typing text character by character.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) enum MacKeystroke {
-        /// Newline: send a real Shift+Return keystroke (soft newline in chat boxes).
         ShiftReturn,
-        /// Newline: send Unicode U+000A (soft newline as Ctrl+J in terminals/TUIs).
         LineFeed,
-        /// Newline: send a real Return keystroke (equals "send" in chat boxes).
         Return,
-        /// CR: send nothing. In `\r\n` it is only a prefix of `\n`; sending it
-        /// would produce two newlines, and LLM output never uses the old Mac
-        /// "bare `\r` means newline" format. Swallowing is the safest choice
-        /// and keeps `\r` / `\n` split across delta boundaries from each
-        /// adding an extra newline.
         Swallow,
-        /// Regular character: `CGEventKeyboardSetUnicodeString`.
         Unicode,
     }
 
-    /// **Newlines must go through real keystrokes, not plain Unicode chars.**
-    ///
-    /// macOS text input treats U+000A as Return — in chat boxes like
-    /// WeChat / Slack / Telegram that equals "send". A two-paragraph text with
-    /// a blank line once had its first half sent out by the first `\n`, leaving
-    /// the rest in the input box.
-    ///
-    /// Default is Shift+Return: a soft newline in chat boxes and a plain
-    /// newline in editors / terminals / web textareas — correct in both.
-    /// Windows reached the same conclusion earlier (see
-    /// `WindowsSendInputNewlineMode::ShiftEnter`; the settings copy says "pick
-    /// this for chat boxes").
-    ///
-    /// Users can switch to `Return` in settings: style packs in the market
-    /// split a passage into multiple messages via newlines, which needs a real
-    /// Return.
+    /// Maps a character to its macOS keystroke representation according to `mode`.
     pub(super) fn classify_mac_keystroke(ch: char, mode: MacosNewlineMode) -> MacKeystroke {
         match ch {
             '\n' => match mode {
@@ -140,9 +78,7 @@ mod macos_impl {
         }
     }
 
-    /// Token for the previously active input source. Held as a raw pointer in a
-    /// usize; all dereferences happen on the main thread via
-    /// `restore_input_source`. `Send + Sync` implemented manually.
+    /// Token holding the previous macOS input source pointer for main-thread restoration.
     pub struct PreviousInputSource {
         raw: usize,
     }
@@ -163,28 +99,124 @@ mod macos_impl {
         if is_secure_input_enabled() {
             return Err(TypeError::SecureInputActive);
         }
+        run_ascii_guard();
+        type_unicode_chunk_with_sender(text, newline_mode, |chunk, kind| match kind {
+            MacKeystroke::ShiftReturn => send_shift_return(),
+            MacKeystroke::LineFeed => send_line_feed(),
+            MacKeystroke::Return => send_return(),
+            MacKeystroke::Swallow => Ok(()),
+            MacKeystroke::Unicode => send_unicode_text(chunk),
+        })
+    }
+
+    pub(super) fn type_unicode_chunk_with_sender(
+        text: &str,
+        newline_mode: MacosNewlineMode,
+        mut send: impl FnMut(&str, MacKeystroke) -> Result<(), TypeError>,
+    ) -> Result<usize, TypeError> {
         let mut typed_chars = 0;
-        for ch in text.chars() {
-            let sent = match classify_mac_keystroke(ch, newline_mode) {
-                MacKeystroke::ShiftReturn => send_shift_return(),
-                MacKeystroke::LineFeed => send_line_feed(),
-                MacKeystroke::Return => send_return(),
-                // Swallowed chars still count: the caller
-                // (`flush_streaming_insert_buffer_with`) compares `typed_chars`
-                // against `delta.chars().count()`, and any shortfall is judged
-                // a partial failure that drops all later deltas. The count
-                // means "this char was processed", not "one more character on
-                // screen".
-                MacKeystroke::Swallow => Ok(()),
-                MacKeystroke::Unicode => send_one_codepoint(ch),
-            };
-            if let Err(e) = sent {
+        let mut remaining = text;
+        while let Some(ch) = remaining.chars().next() {
+            let kind = classify_mac_keystroke(ch, newline_mode);
+            let mut end = ch.len_utf8();
+            if kind == MacKeystroke::Unicode {
+                let run_end = remaining.find(['\r', '\n']).unwrap_or(remaining.len());
+                let run = &remaining[..run_end];
+                let mut units = 0;
+                end = 0;
+                for ch in run.chars() {
+                    if units + ch.len_utf16() > MAX_UNICODE_EVENT_UNITS {
+                        break;
+                    }
+                    units += ch.len_utf16();
+                    end += ch.len_utf8();
+                }
+                if &run[end..] == " " {
+                    let last = run[..end].chars().next_back().expect("nonempty Unicode chunk");
+                    end -= last.len_utf8();
+                }
+            }
+            let chunk = &remaining[..end];
+            if let Err(e) = send(chunk, kind) {
                 return Err(partial_or_original(typed_chars, e));
             }
-            typed_chars += 1;
-            std::thread::sleep(INTER_KEYSTROKE_DELAY);
+            typed_chars += chunk.chars().count();
+            remaining = &remaining[end..];
+            std::thread::sleep(if chunk == " " {
+                Duration::from_millis(25)
+            } else {
+                INTER_KEYSTROKE_DELAY
+            });
         }
         Ok(typed_chars)
+    }
+
+    const MAX_UNICODE_EVENT_UNITS: usize = 20;
+
+    static ASCII_GUARD: parking_lot::Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>> =
+        parking_lot::Mutex::new(None);
+
+    pub(super) fn run_ascii_guard() {
+        let guard = ASCII_GUARD.lock().clone();
+        if let Some(guard) = guard {
+            guard();
+        }
+    }
+
+    pub fn set_streaming_ascii_guard<R: Runtime>(app: Option<AppHandle<R>>) {
+        install_guard(app.map(|app| {
+            std::sync::Arc::new(move || ensure_ascii_blocking(&app))
+                as std::sync::Arc<dyn Fn() + Send + Sync>
+        }));
+    }
+
+    pub(super) fn install_guard(guard: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
+        *ASCII_GUARD.lock() = guard;
+    }
+
+    fn ensure_ascii_blocking<R: Runtime>(app: &AppHandle<R>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if app
+            .run_on_main_thread(move || {
+                let _ = tx.send(unsafe { ensure_ascii_on_main() });
+            })
+            .is_err()
+        {
+            return;
+        }
+        if let Ok(true) = rx.recv_timeout(Duration::from_millis(250)) {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+
+    unsafe fn ensure_ascii_on_main() -> bool {
+        let current = TISCopyCurrentKeyboardInputSource();
+        if current.is_null() {
+            return false;
+        }
+        let ascii = {
+            let value = TISGetInputSourceProperty(current, kTISPropertyInputSourceIsASCIICapable);
+            !value.is_null() && CFBooleanGetValue(value) != 0
+        };
+        CFRelease(current as _);
+        if ascii {
+            return false;
+        }
+        match switch_to_ascii_on_main() {
+            Ok(prev) => {
+                if let Some(p) = prev {
+                    CFRelease(p.raw as *const _);
+                }
+                log::warn!(
+                    "[unicode-keystroke] input source drifted off ASCII during streaming; re-selected ABC"
+                );
+                true
+            }
+            Err(error) => {
+                log::warn!("[unicode-keystroke] ASCII input source re-select failed: {error}");
+                false
+            }
+        }
     }
 
     fn partial_or_original(typed_chars: usize, source: TypeError) -> TypeError {
@@ -198,39 +230,29 @@ mod macos_impl {
         }
     }
 
-    fn send_one_codepoint(ch: char) -> Result<(), TypeError> {
-        let mut buf = [0u16; 2];
-        let utf16 = ch.encode_utf16(&mut buf);
-        // Virtual keycode 0 + Unicode string override: the character is fully
-        // determined by the unicode string, the keycode is irrelevant.
-        // Flags are explicitly cleared — a held Shift would otherwise map the
-        // character to uppercase.
-        post_key_event(0, 0, Some(utf16))
+    fn send_unicode_text(text: &str) -> Result<(), TypeError> {
+        let mut buf = [0u16; MAX_UNICODE_EVENT_UNITS];
+        let mut len = 0;
+        for unit in text.encode_utf16() {
+            buf[len] = unit;
+            len += 1;
+        }
+        post_key_event(0, 0, Some(&buf[..len]))
     }
 
-    /// Sends one Shift+Return. Uses the real Return virtual keycode
-    /// (`kVK_Return`) instead of U+000A; see [`classify_mac_keystroke`].
     fn send_shift_return() -> Result<(), TypeError> {
         post_key_event(KEY_RETURN, KCG_EVENT_FLAG_MASK_SHIFT, None)
     }
 
     fn send_line_feed() -> Result<(), TypeError> {
-        send_one_codepoint('\n')
+        send_unicode_text("\n")
     }
 
-    /// Sends one Return with no modifiers. This equals "send" in chat boxes —
-    /// only reached when the user explicitly picked
-    /// [`MacosNewlineMode::Return`] in settings.
     fn send_return() -> Result<(), TypeError> {
         post_key_event(KEY_RETURN, 0, None)
     }
 
-    /// Constructs and posts a down/up keyboard event pair; owns all CF resource
-    /// release.
-    ///
-    /// When `unicode` is `Some`, `CGEventKeyboardSetUnicodeString` overrides the
-    /// character content (`virtual_key` is then meaningless); when `None`, the
-    /// event presses the physical `virtual_key`.
+    /// Constructs and posts a down/up `CGEvent` keyboard pair.
     fn post_key_event(
         virtual_key: CGKeyCode,
         flags: CGEventFlags,
@@ -268,13 +290,6 @@ mod macos_impl {
         Ok(())
     }
 
-    /// Whether Secure Event Input is on (password fields, sudo prompts,
-    /// 1Password, ... enable it).
-    ///
-    /// The write path uses it to decide "would synthetic keystrokes be silently
-    /// dropped"; `host_document` uses it as the first hard gate before reading —
-    /// when this signal is on, credentials are being typed on screen and
-    /// nothing may be read.
     pub fn is_secure_input_enabled() -> bool {
         unsafe { IsSecureEventInputEnabled() != 0 }
     }
@@ -357,7 +372,6 @@ mod macos_impl {
         Ok(())
     }
 
-    // ─── FFI ───
     type CGEventTapLocation = u32;
     type CGEventSourceStateID = i32;
     type CGKeyCode = u16;
@@ -371,7 +385,6 @@ mod macos_impl {
     const KCG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE: CGEventSourceStateID = 1;
     const K_CF_STRING_ENCODING_ASCII: CFStringEncoding = 0x0600;
     const KCG_EVENT_FLAG_MASK_SHIFT: CGEventFlags = 0x00020000;
-    /// Virtual keycode of Return on a US/ANSI keyboard (`kVK_Return`).
     const KEY_RETURN: CGKeyCode = 36;
 
     #[repr(C)]
@@ -401,6 +414,7 @@ mod macos_impl {
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
         fn CFRelease(cf: *const c_void);
+        fn CFBooleanGetValue(boolean: *const c_void) -> u8;
         fn CFStringCreateWithCString(
             alloc: CFAllocatorRef,
             c_str: *const i8,
@@ -414,12 +428,11 @@ mod macos_impl {
         fn TISCopyCurrentKeyboardInputSource() -> TISInputSourceRef;
         fn TISCopyInputSourceForLanguage(lang: CFStringRef) -> TISInputSourceRef;
         fn TISSelectInputSource(source: TISInputSourceRef) -> i32;
+        fn TISGetInputSourceProperty(source: TISInputSourceRef, key: CFStringRef) -> *const c_void;
+        static kTISPropertyInputSourceIsASCIICapable: CFStringRef;
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Windows implementation
-// ═══════════════════════════════════════════════════════════════════════════
 #[cfg(target_os = "windows")]
 mod windows_impl {
     use super::{TisError, TypeError};
@@ -433,19 +446,8 @@ mod windows_impl {
 
     const SENDINPUT_CHUNK_CHARS: usize = 16;
     const SENDINPUT_CHUNK_DELAY: Duration = Duration::from_millis(12);
-    /// Gap after every synthetic keystroke, not just at chunk boundaries.
-    ///
-    /// Mirrors macOS's `INTER_KEYSTROKE_DELAY` (see that module's comment: "Chromium /
-    /// Electron / Tauri themselves drop characters when keyDown/keyUp have no delay"). Windows
-    /// had no such gap — characters within a chunk were sent back-to-back with zero spacing,
-    /// only pausing every [`SENDINPUT_CHUNK_CHARS`]. Observed on hardware: dictating mixed
-    /// Chinese/English text ("我要把这个 open list...") dropped the leading character(s) of the
-    /// Latin-script word right after the CJK→ASCII transition (e.g. "open" arrived as "pen").
-    /// 1ms is inaudible/invisible to the user but gives the target app's message loop room to
-    /// process each keystroke before the next one lands.
     const INTER_KEYSTROKE_DELAY: Duration = Duration::from_millis(1);
 
-    /// Windows 上没有 input source 概念，token 留空。Send/Sync 自动派生。
     pub struct PreviousInputSource;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -493,11 +495,6 @@ mod windows_impl {
         let mut sent_in_chunk = 0usize;
         let mut chars = text.chars().peekable();
         while let Some(ch) = chars.next() {
-            // typed_chars is the consumed prefix of source Unicode scalars, not
-            // a system keystroke count. A safely swallowed CR is also consumed,
-            // otherwise Core would misjudge complete CRLF input as a partial
-            // failure; on a send failure the current char is not consumed,
-            // preserving the exact completed prefix for final reconciliation.
             match super::classify_sendinput_char(ch) {
                 super::SendInputCharKind::Skip => {
                     typed_chars += 1;
@@ -511,8 +508,6 @@ mod windows_impl {
             }
             typed_chars += 1;
             sent_in_chunk += 1;
-            // Sleep after every event, including the final event in this write. The latter is
-            // what preserves a gap when streaming reconciliation starts the next write later.
             sleep(INTER_KEYSTROKE_DELAY);
 
             if sent_in_chunk >= SENDINPUT_CHUNK_CHARS && chars.peek().is_some() {
@@ -714,9 +709,6 @@ mod windows_impl {
         }
     }
 
-    /// Windows SendInput Unicode bypasses TSF and the IME, so no input-method
-    /// switch is needed. Returns `Ok(None)`; `restore_input_source` is also a
-    /// no-op.
     pub async fn switch_to_ascii<R: Runtime>(
         _app: &AppHandle<R>,
     ) -> Result<Option<PreviousInputSource>, TisError> {
@@ -731,23 +723,12 @@ mod windows_impl {
     }
 }
 
-/// Per-character send classification for SendInput. Consumption counting and
-/// send method are separate: even a Skip sends no system event, the Unicode
-/// scalar passed in by the caller has been processed and must count toward the
-/// consumed prefix.
 #[cfg(target_os = "windows")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SendInputCharKind {
-    /// `\r`: no system event (CRLF produces one newline), but counts toward the
-    /// consumed source prefix.
     Skip,
-    /// `\n`: sent as a newline (mode chosen by
-    /// `WindowsSendInputOptions::newline_mode`).
     Newline,
-    /// `\t`: sent as a Tab keystroke.
     Tab,
-    /// All other characters: sent as UTF-16 Unicode events, code unit by code
-    /// unit.
     Unicode,
 }
 
@@ -768,14 +749,9 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn swallowed_carriage_returns_are_consumed_without_sending_input() {
-        // This input produces no system keystrokes; verifies the consumption
-        // count of the production API directly.
         assert_eq!(super::type_unicode_chunk("\r\r").unwrap(), 2);
     }
 
-    /// With the default mode, newlines go through Shift+Return — macOS treats
-    /// U+000A as Return, which equals "send" in chat boxes, so a two-paragraph
-    /// text with a blank line would be split and sent apart.
     #[test]
     #[cfg(target_os = "macos")]
     fn newline_defaults_to_safe_auto_fallback() {
@@ -788,8 +764,6 @@ mod tests {
             classify_mac_keystroke('\n', mode),
             MacKeystroke::ShiftReturn
         );
-        // `\r` is swallowed: in CRLF it is only a prefix of LF; sending it
-        // would produce two newlines.
         assert_eq!(classify_mac_keystroke('\r', mode), MacKeystroke::Swallow);
         for ch in ['a', '中', '，', ' ', '\t', '😀'] {
             assert_eq!(
@@ -800,9 +774,6 @@ mod tests {
         }
     }
 
-    /// Return mode must send a real Return — style packs in the market split a
-    /// passage into multiple messages via newlines, and that effect needs
-    /// "Return = send".
     #[test]
     #[cfg(target_os = "macos")]
     fn return_mode_sends_a_plain_return_for_style_packs_that_want_it() {
@@ -813,7 +784,6 @@ mod tests {
             classify_mac_keystroke('\n', MacosNewlineMode::Return),
             MacKeystroke::Return
         );
-        // The newline mode only affects newlines; all other chars unchanged.
         assert_eq!(
             classify_mac_keystroke('中', MacosNewlineMode::Return),
             MacKeystroke::Unicode
@@ -832,10 +802,6 @@ mod tests {
         );
     }
 
-    /// Counting contract: the typed_chars returned by `type_unicode_chunk`
-    /// must equal the input char count, including swallowed `\r`s — the caller
-    /// compares it against `delta.chars().count()`, and any shortfall is judged
-    /// a partial failure that drops all later deltas.
     #[test]
     #[cfg(target_os = "macos")]
     fn every_char_counts_toward_typed_chars_including_swallowed_ones() {
@@ -849,14 +815,99 @@ mod tests {
             MacosNewlineMode::Return,
         ] {
             let text = "上半句\r\n\r\n下半句";
-            // Every char is classified into exactly one handling path; none can
-            // escape.
             let counted = text
                 .chars()
                 .map(|ch| classify_mac_keystroke(ch, mode))
                 .count();
             assert_eq!(counted, text.chars().count(), "{mode:?} 下计数必须守恒");
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn mac_sender_seam_reports_consumed_prefix() {
+        use super::macos_impl::{type_unicode_chunk_with_sender, MacKeystroke};
+        use crate::types::MacosNewlineMode;
+
+        let mut sent = Vec::new();
+        let n = type_unicode_chunk_with_sender("胶囊\r样式", MacosNewlineMode::Auto, |ch, kind| {
+            if kind != MacKeystroke::Swallow {
+                sent.push(ch.to_string());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(n, 5);
+        assert_eq!(sent.concat(), "胶囊样式");
+
+        let mut calls = 0;
+        let err = type_unicode_chunk_with_sender("胶\r囊样式", MacosNewlineMode::Auto, |_, _| {
+            calls += 1;
+            if calls == 3 {
+                Err(TypeError::SecureInputActive)
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+        assert_eq!(err.typed_chars(), 2);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn unicode_runs_preserve_indentation_and_utf16_boundaries() {
+        use super::macos_impl::{type_unicode_chunk_with_sender, MacKeystroke};
+        use crate::types::MacosNewlineMode;
+        for text in [
+            "1. 变更说明\n   (a) 相比上一个 Beta 版本",
+            "1234567890123456789😀  尾部",
+            "12345678901234567890 ",
+            "                     ",
+        ] {
+            let mut received = String::new();
+            let count = type_unicode_chunk_with_sender(text, MacosNewlineMode::Auto, |chunk, kind| {
+                assert!(chunk.encode_utf16().count() <= 20);
+                assert_ne!(chunk, " ", "do not isolate spaces from their text run");
+                if kind == MacKeystroke::Unicode { assert!(!chunk.contains('\n')); }
+                received.push_str(chunk);
+                Ok(())
+            }).unwrap();
+            assert_eq!(received, text);
+            assert_eq!(count, text.chars().count());
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn partial_unicode_run_counts_scalars_not_utf16_units() {
+        use super::macos_impl::type_unicode_chunk_with_sender;
+        use crate::types::MacosNewlineMode;
+        let text = format!("{}tail", "😀".repeat(10));
+        let mut calls = 0;
+        let error = type_unicode_chunk_with_sender(&text, MacosNewlineMode::Auto, |_, _| {
+            calls += 1;
+            if calls == 2 { Err(TypeError::EventAllocFailed) } else { Ok(()) }
+        }).unwrap_err();
+        assert_eq!(error.typed_chars(), 10);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn streaming_ascii_guard_runs_only_while_installed() {
+        use super::macos_impl::{install_guard, run_ascii_guard};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&hits);
+        install_guard(Some(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        })));
+        run_ascii_guard();
+        run_ascii_guard();
+        install_guard(None);
+        run_ascii_guard();
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -926,23 +977,17 @@ mod tests {
     }
 }
 
-/// Number of Unicode scalars consumed when Windows SendInput successfully
-/// consumes the whole input, including CRs that send no keystroke. Matches the
-/// Core streaming-insertion written_chars contract; must not become a UTF-16
-/// unit count or a keystroke event count.
+/// Returns the consumed Unicode scalar count for `text` under Windows `SendInput`.
 #[cfg(target_os = "windows")]
 pub fn expected_sendinput_typed_chars(text: &str) -> usize {
     text.chars().count()
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Public re-exports (cfg-dispatched to the matching implementation)
-// ═══════════════════════════════════════════════════════════════════════════
 #[cfg(target_os = "macos")]
 #[allow(unused_imports)]
 pub use macos_impl::{
-    is_secure_input_enabled, restore_input_source, switch_to_ascii, type_unicode_chunk,
-    type_unicode_chunk_with_options, PreviousInputSource,
+    is_secure_input_enabled, restore_input_source, set_streaming_ascii_guard, switch_to_ascii,
+    type_unicode_chunk, type_unicode_chunk_with_options, PreviousInputSource,
 };
 
 #[cfg(target_os = "windows")]

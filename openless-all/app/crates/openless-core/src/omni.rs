@@ -1,14 +1,4 @@
-//! Model channel of the multimodal (Omni) recognition pipeline (issue #902).
-//!
-//! Produces text from a system prompt, user text, and optional audio in one call.
-//! Credentials use the independent `omni` namespace.
-//!
-//! Channels:
-//! - OpenAI-compatible chat completions: the user content carries base64 WAV
-//!   in an `input_audio` part;
-//! - Gemini native generateContent: an `inlineData(audio/wav)` part
-//!   (reuses `llm_gemini.rs`);
-//! - Gemini Transcribe: Files + Interactions with Smart transcription.
+//! Multimodal (Omni) recognition model clients (OpenAI-compatible, Gemini, Gemini Transcribe).
 
 mod gemini_transcribe;
 
@@ -19,14 +9,13 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 use crate::polish::{
-    append_utf8_sse_chunk, apply_openai_compatible_thinking_control, chat_completions_url,
-    extract_assistant_content, finish_utf8_sse_chunks, http_client_builder,
-    openai_model_omits_custom_temperature, safe_str_slice, send_with_transient_retry, LLMError,
+    append_utf8_sse_chunk, apply_openai_compatible_thinking_control_with_effort,
+    chat_completions_url, extract_assistant_content, finish_utf8_sse_chunks, http_client_builder,
+    openai_model_omits_custom_temperature, openai_model_uses_max_completion_tokens, safe_str_slice,
+    send_with_transient_retry, LLMError,
 };
 
 pub const OMNI_GEMINI_PROVIDER_ID: &str = "gemini";
-/// Omni request default timeout (seconds). Longer than plain text polish:
-/// base64 WAV upload plus audio-model generation.
 const OMNI_DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 90;
 const BODY_PREVIEW_LIMIT: usize = 200;
 
@@ -39,6 +28,8 @@ pub struct OmniConfig {
     pub extra_headers: HashMap<String, String>,
     pub temperature: Option<f32>,
     pub thinking_enabled: bool,
+    pub max_tokens_override: Option<u32>,
+    pub reasoning_effort: Option<String>,
 }
 
 impl OmniConfig {
@@ -47,8 +38,7 @@ impl OmniConfig {
             || self.base_url.contains("generativelanguage.googleapis.com")
     }
 
-    /// DashScope Omni requires a MIME-free data URL and a separate audio format.
-    /// Match the parsed hostname so unrelated compatible endpoints retain bare Base64.
+    /// Returns true for DashScope hosts that require data:;base64 URLs.
     fn audio_requires_data_url(&self) -> bool {
         reqwest::Url::parse(self.base_url.trim())
             .ok()
@@ -64,7 +54,6 @@ pub struct OmniCallLabel {
     pub model: String,
 }
 
-/// OpenAI-compatible chat completions channel (`input_audio` audio part).
 pub struct OpenAICompatibleOmni {
     config: OmniConfig,
     client: reqwest::Client,
@@ -72,9 +61,6 @@ pub struct OpenAICompatibleOmni {
 
 impl OpenAICompatibleOmni {
     pub fn new(config: OmniConfig) -> Self {
-        // Same as OpenAICompatibleLLMProvider: cache the connection pool by
-        // (timeout, proxy-bypass) to reuse TLS handshakes across sentences.
-        // Toggling the proxy switch clears and rebuilds the net cache.
         let timeout = OMNI_DEFAULT_REQUEST_TIMEOUT_SECS;
         let no_proxy =
             crate::net::should_bypass_proxy(&config.base_url, crate::net::use_system_proxy());
@@ -94,23 +80,32 @@ impl OpenAICompatibleOmni {
             "messages": messages,
         });
         if let Some(temperature) = self.config.temperature {
-            // OpenAI 官方 gpt-5 / gpt-6 只接受默认 temperature=1（#857 / #1101），同润色路径。
             if !(self.config.provider_id.trim() == "openai"
                 && openai_model_omits_custom_temperature(&self.config.model))
             {
                 body["temperature"] = json!(temperature);
             }
         }
-        // DashScope Omni requests text-only output.
+        if let Some(max_tokens) = self.config.max_tokens_override {
+            let field = if self.config.provider_id.trim() == "openai"
+                && openai_model_uses_max_completion_tokens(&self.config.model)
+            {
+                "max_completion_tokens"
+            } else {
+                "max_tokens"
+            };
+            body[field] = json!(max_tokens);
+        }
         if self.config.audio_requires_data_url() {
             body["modalities"] = json!(["text"]);
         }
-        apply_openai_compatible_thinking_control(
+        apply_openai_compatible_thinking_control_with_effort(
             &mut body,
             &self.config.provider_id,
             &self.config.base_url,
             &self.config.model,
             self.config.thinking_enabled,
+            self.config.reasoning_effort.as_deref(),
         );
         body
     }
@@ -124,7 +119,6 @@ impl OpenAICompatibleOmni {
         let user_content = match wav_bytes {
             Some(wav) => {
                 let encoded = base64::engine::general_purpose::STANDARD.encode(wav);
-                // DashScope Omni uses data:;base64 plus the separate format field.
                 let data = if self.config.audio_requires_data_url() {
                     format!("data:;base64,{encoded}")
                 } else {
@@ -216,21 +210,20 @@ impl OpenAICompatibleOmni {
             });
         }
 
-        // Shared UTF-8 decoding normalizes CRLF to LF; one frame = several
-        // lines separated by `\n\n`, each line `data: {...}` / `data: [DONE]`.
         let mut response = response;
         let mut buffer = String::new();
         let mut utf8_pending: Vec<u8> = Vec::new();
         let mut full_text = String::new();
         let mut cancelled = false;
+        let mut finish_reason: Option<String> = None;
+        let mut refusal_chars = 0usize;
+        let mut event_count = 0usize;
         'stream: loop {
             if should_cancel() {
                 log::info!("[omni] stream cancelled by caller; breaking SSE loop");
                 cancelled = true;
                 break;
             }
-            // A silent/half-open SSE connection must not prevent caller cancellation.
-            // Keep the read future alive while polling; do not restart body reads.
             let read = response.chunk();
             tokio::pin!(read);
             let chunk_opt = loop {
@@ -261,9 +254,6 @@ impl OpenAICompatibleOmni {
                         continue;
                     }
                     if payload == "[DONE]" {
-                        // SSE completion is authoritative. Compatible gateways may
-                        // keep HTTP alive after this marker; waiting for EOF can leave
-                        // Processing active until the 90-second request timeout.
                         break 'stream;
                     }
                     let value: Value = match serde_json::from_str(payload) {
@@ -276,6 +266,13 @@ impl OpenAICompatibleOmni {
                             continue;
                         }
                     };
+                    event_count += 1;
+                    if let Some(reason) = value["choices"][0]["finish_reason"].as_str() {
+                        finish_reason = Some(reason.to_string());
+                    }
+                    if let Some(text) = value["choices"][0]["delta"]["refusal"].as_str() {
+                        refusal_chars += text.chars().count();
+                    }
                     if let Some(delta) = value["choices"][0]["delta"]["content"].as_str() {
                         if !delta.is_empty() {
                             full_text.push_str(delta);
@@ -293,6 +290,12 @@ impl OpenAICompatibleOmni {
             full_text.chars().count()
         );
         if full_text.is_empty() {
+            log::warn!(
+                "[omni] empty stream: events={} finish_reason={:?} refusal_chars={}",
+                event_count,
+                finish_reason,
+                refusal_chars
+            );
             return Err(LLMError::InvalidResponse {
                 status: 200,
                 body: "empty omni stream".to_string(),
@@ -347,8 +350,7 @@ impl OpenAICompatibleOmni {
     }
 }
 
-/// Unified multimodal-channel entry point: routes by config to the Gemini
-/// native or OpenAI-compatible client.
+/// Multimodal provider router across OpenAI-compatible, Gemini, and Gemini Transcribe.
 pub enum OmniProvider {
     GeminiTranscribe {
         provider: gemini_transcribe::GeminiTranscribeOmni,
@@ -366,7 +368,6 @@ impl OmniProvider {
         Self::with_task_spawner(config, Arc::new(crate::config::TokioTaskSpawner))
     }
 
-    /// Use the host scheduler for both transcription work and asynchronous cleanup.
     pub fn with_task_spawner(
         config: OmniConfig,
         task_spawner: Arc<dyn crate::config::TaskSpawner>,
@@ -388,13 +389,18 @@ impl OmniProvider {
                     label,
                 };
             }
-            let gemini_config = crate::llm_gemini::GeminiConfig::new(
+            let thinking_enabled = config
+                .reasoning_effort
+                .as_deref()
+                .map(|effort| effort != "none")
+                .unwrap_or(config.thinking_enabled);
+            let mut gemini_config = crate::llm_gemini::GeminiConfig::new(
                 config.api_key.clone(),
                 config.model.clone(),
                 config.base_url.clone(),
             )
-            .with_thinking_enabled(config.thinking_enabled);
-            let mut gemini_config = gemini_config;
+            .with_thinking_enabled(thinking_enabled)
+            .with_max_output_tokens(config.max_tokens_override);
             if let Some(temperature) = config.temperature {
                 gemini_config.temperature = temperature;
             }
@@ -407,7 +413,6 @@ impl OmniProvider {
         }
     }
 
-    /// Forward structured hints to dedicated transcription without injecting prompts.
     pub fn with_transcription_hints(mut self, languages: &[String], hotwords: &[String]) -> Self {
         if let Self::GeminiTranscribe { provider, .. } = &mut self {
             provider.set_hints(languages, hotwords);
@@ -419,7 +424,6 @@ impl OmniProvider {
         matches!(self, Self::GeminiTranscribe { .. })
     }
 
-    /// Open a real-time audio session when the selected dedicated model supports it.
     pub(crate) async fn start_live_transcription(
         &self,
         partials: std::sync::Arc<dyn crate::ports::TextStreamSink>,
@@ -440,8 +444,7 @@ impl OmniProvider {
         }
     }
 
-    /// One-shot call: audio + prompt produce final text in a single step;
-    /// without audio it's plain text (reused by text pipelines).
+    /// Runs one-shot multimodal completion from system prompt, user text, and optional audio.
     pub async fn complete(
         &self,
         system_prompt: &str,
@@ -461,10 +464,7 @@ impl OmniProvider {
         }
     }
 
-    /// Streaming output. The OpenAI-compatible channel calls back per SSE
-    /// delta; the Gemini channel v1 returns in one shot and delivers the
-    /// full text via a single `on_delta` (matches the approved "Gemini
-    /// falls back to one-shot" plan).
+    /// Streams multimodal completion via on_delta (one-shot fallback on Gemini).
     pub async fn complete_streaming<F, C>(
         &self,
         system_prompt: &str,
@@ -518,11 +518,11 @@ mod tests {
             extra_headers: HashMap::new(),
             temperature: Some(0.3),
             thinking_enabled: false,
+            max_tokens_override: None,
+            reasoning_effort: None,
         }
     }
 
-    // Keeps the HTTP body open until the test explicitly releases it. This
-    // reproduces compatible gateways that send [DONE] without closing TCP.
     async fn open_sse(
         payload: &str,
     ) -> (
@@ -565,7 +565,6 @@ mod tests {
         });
         let mut cfg = config();
         cfg.base_url = format!("http://{address}/v1");
-        // Do not inherit machine-specific proxy settings or the global cache.
         let provider = OpenAICompatibleOmni {
             config: cfg,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
@@ -620,7 +619,6 @@ mod tests {
         let (seen, mut received) = tokio::sync::mpsc::unbounded_channel();
         let cancel = async move {
             received.recv().await.expect("first delta");
-            // Let the next body read become pending before cancellation.
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             flag.store(true, Ordering::Release);
         };
@@ -684,7 +682,6 @@ mod tests {
             .decode(data)
             .expect("valid base64");
         assert_eq!(decoded, vec![1u8, 2, 3, 4]);
-        // No extra text part when user_text is empty.
         assert_eq!(parts.len(), 1);
     }
 
@@ -747,7 +744,6 @@ mod tests {
         let mut maas = config();
         maas.base_url = "https://LLM-EXAMPLE.cn-beijing.maas.aliyuncs.com/v1".into();
         assert!(maas.audio_requires_data_url());
-        // Keywords outside the host (a path that happens to contain dashscope) must not trigger.
         let mut path_only = config();
         path_only.base_url = "https://example.com/proxy/dashscope/v1".into();
         assert!(!path_only.audio_requires_data_url());
@@ -779,9 +775,22 @@ mod tests {
         let body = provider.omni_body(true, vec![json!({"role": "user", "content": "x"})]);
         assert_eq!(body["stream"], true);
         assert_eq!(body["model"], "gpt-4o-audio-preview");
-        // temperature is stored as f32 (0.3f32 serializes as 0.30000001192092896); compare with tolerance.
         assert!((body["temperature"].as_f64().unwrap() - 0.3).abs() < 1e-6);
         assert!(body.get("modalities").is_none());
+    }
+
+    #[test]
+    fn omni_body_applies_strategy_request_overrides() {
+        let mut omni = config();
+        omni.model = "gpt-5-mini".into();
+        omni.max_tokens_override = Some(321);
+        omni.reasoning_effort = Some("high".into());
+        let provider = OpenAICompatibleOmni::new(omni);
+        let body = provider.omni_body(false, vec![json!({"role": "user", "content": "x"})]);
+
+        assert_eq!(body["max_completion_tokens"], 321);
+        assert_eq!(body["reasoning_effort"], "high");
+        assert!(body.get("max_tokens").is_none());
     }
 
     #[test]

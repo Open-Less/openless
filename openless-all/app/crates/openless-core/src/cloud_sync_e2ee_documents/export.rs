@@ -20,7 +20,6 @@ pub async fn export_sync_documents(
     export_snapshot(source.capture().await?)
 }
 
-/// Export an already coherent capture. The caller must not substitute empty stores on errors.
 pub fn export_snapshot(mut snapshot: ExportSnapshot) -> DocumentResult<ExportedDocuments> {
     let mut documents = Vec::new();
     let mut device_preferences = Map::new();
@@ -159,6 +158,11 @@ pub fn export_snapshot(mut snapshot: ExportSnapshot) -> DocumentResult<ExportedD
             .ok_or(DocumentError::InvalidDocument)?;
         pack.remove("iconPath");
         pack.remove("active");
+        if pack.get("kind").and_then(Value::as_str) == Some("builtin")
+            && !legacy_builtin_style_id(&id)
+        {
+            pack.insert("kind".into(), json!("imported"));
+        }
         documents.push(document(DocumentKind::StylePacks, id, to_value(&entry)?));
     }
     for (sort_index, mut entry) in std::mem::take(&mut snapshot.history)
@@ -171,12 +175,18 @@ pub fn export_snapshot(mut snapshot: ExportSnapshot) -> DocumentResult<ExportedD
             .ok_or(DocumentError::InvalidDocument)?
             .insert("sortIndex".into(), json!(sort_index));
         let id = record_id(entry.expose())?;
-        // Media never travels. Availability is recomputed against this device's recordings.
         let history = entry
             .expose_mut()
             .as_object_mut()
             .ok_or(DocumentError::InvalidDocument)?;
         history.insert("hasAudioRecording".into(), Value::Bool(false));
+        if let Some(references) = history.get_mut("references").and_then(Value::as_array_mut) {
+            for reference in references {
+                if let Some(obj) = reference.as_object_mut() {
+                    obj.remove("storedFile");
+                }
+            }
+        }
         documents.push(document(DocumentKind::History, id, entry.into_value()));
     }
     for entry in std::mem::take(&mut snapshot.activity) {
@@ -199,9 +209,17 @@ pub fn export_snapshot(mut snapshot: ExportSnapshot) -> DocumentResult<ExportedD
         to_value(&profile)?,
     ));
 
-    // Retained documents must be explicit source profiles or unknown preferences. Never let
-    // an archive silently replace live source fields or resurrect a deleted record.
     for retained in std::mem::take(&mut snapshot.retained_documents) {
+        if retained.kind == DocumentKind::Preferences
+            && preference_field(&retained.id)
+                .is_some_and(|field| field.class == PreferenceClass::Portable)
+            && retained.id != "capsuleDisplayModeV2"
+        {
+            if !preferences.contains_key(&retained.id) {
+                documents.push(retained);
+            }
+            continue;
+        }
         let capsule_v2 =
             retained.kind == DocumentKind::Preferences && retained.id == "capsuleDisplayModeV2";
         if capsule_v2
@@ -213,10 +231,10 @@ pub fn export_snapshot(mut snapshot: ExportSnapshot) -> DocumentResult<ExportedD
                     Some("primaryScreen" | "foregroundWindowScreen")
                 ))
         {
-            // Explicit native V2 settings supersede an extension retained by an older client.
             continue;
         }
         let permitted = retained.kind == DocumentKind::DeviceProfile
+            || retained.kind == DocumentKind::VocabularyPresets && retained.id == "builtin:ai-research"
             || capsule_v2
             || retained.kind == DocumentKind::Preferences
                 && preference_field(&retained.id).is_none()
@@ -246,11 +264,18 @@ pub fn export_snapshot(mut snapshot: ExportSnapshot) -> DocumentResult<ExportedD
     Ok(ExportedDocuments {
         generation: snapshot.generation,
         documents: validate_sync_documents(set, snapshot.base_revision)?,
+        materialized_preferences: false,
     })
 }
 
-/// Reads only registered logical accounts. Each error aborts the entire export.
-/// Omni IDs must enumerate every stored provider entry; None would read only the active one.
+pub(crate) fn legacy_builtin_style_id(id: &str) -> bool {
+    matches!(
+        id,
+        "builtin.raw" | "builtin.light" | "builtin.structured" | "builtin.formal"
+    )
+}
+
+/// Export registered logical provider credentials for sync.
 pub async fn export_provider_credentials_for_sync(
     store: &dyn CredentialStore,
     channels: &[ChannelRecord],
@@ -403,7 +428,6 @@ pub fn activity_record(
     }
 }
 
-/// Convenience for UI bridges; unrelated localStorage keys must never be passed here.
 pub fn ui_preferences(locale: &str, font_scale: &str) -> SecretJson {
     SecretJson::new(json!({"locale": locale, "fontScale": font_scale}))
 }

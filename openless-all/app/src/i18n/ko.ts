@@ -1,16 +1,28 @@
+import { desktopGuideKo as desktopGuide } from './desktopGuide';
+import { siwcKo as siwc } from './siwc';
 import type { zhCN } from './zh-CN';
 import { en } from './en';
 
-// 한국어 (Beta) — AI 기계 번역 기반. 원어민 검토를 권장합니다.
-// 구조는 zh-CN.ts 를 따릅니다. 새 key 를 추가할 때 ja.ts / ko.ts 도 동시에
-// 갱신해 주세요(갱신되지 않은 key 는 ...en 으로 영어로 fallback 됩니다).
 import { uiRefinementKo as uiRefinement } from './uiRefinement';
 import { experimentalAsrEn as experimentalAsr } from './experimentalAsr';
 
 export const ko: typeof zhCN = {
   ...en,
+  shiftTranslation: {
+    title: '녹음 번역',
+    description: 'Shift 전환 및 연속 누르기 횟수',
+    count: 'Shift 연속 누르기 횟수',
+    scope:
+      '녹음 중 Shift만 같은 횟수만큼 짧게 누르면 번역을 켜거나 끕니다. 기본 Shift 번역 단축키에만 적용되며 Shift가 녹음 키이면 비활성화됩니다.',
+    times_one: '{{count}}회',
+    times_other: '{{count}}회',
+  },
+  desktopGuide,
+  siwc,
   experimentalAsr,
   uiRefinement,
+  voiceEditLinuxArm: '선택한 텍스트 편집',
+  voiceEditLinuxHint: '30초 안에 대상 앱으로 전환해 텍스트를 선택하고 선택 영역 다듬기 단축키를 누르세요.',
   voiceEdit: {
     title: '음성 편집 세션',
     description:
@@ -106,6 +118,8 @@ export const ko: typeof zhCN = {
     noSnapshot: '아직 암호화된 클라우드 백업이 없습니다.',
     snapshotUnknown: '클라우드 백업을 아직 확인하지 않았습니다.',
     lastSync: '마지막 동기화: {{time}}',
+    synced: '동기화 완료',
+    syncing: '최신 클라우드 데이터를 동기화하는 중…',
     syncNow: '지금 동기화',
     checkPending: '확인 대기 결과 조회',
     unlock: '잠금 해제',
@@ -115,6 +129,7 @@ export const ko: typeof zhCN = {
     delete: '클라우드 백업 삭제',
     working: '처리 중…',
     cancelTask: '현재 작업 취소',
+    cancelSync: '동기화 취소',
     cancelRequested: '취소를 요청했습니다. 작업이 종료되기를 기다립니다.',
     done: '동기화 설정을 업데이트했습니다.',
     restored: '클라우드 데이터를 복원했습니다. 이 기기의 전용 설정을 확인하세요.',
@@ -135,12 +150,22 @@ export const ko: typeof zhCN = {
     newPassword: '새 동기화 비밀번호',
     currentPassword: '현재 동기화 비밀번호',
     confirmPassword: '새 비밀번호 확인',
+    setSyncPasswordTitle: '동기화 비밀번호 설정',
+    setSyncPasswordDescription:
+      'OpenLess는 이 비밀번호로 기기에서 데이터를 암호화하고 클라우드 백업을 만듭니다. 백업 생성이 완료되면 동기화가 켜집니다.',
+    confirmSyncPassword: '동기화 비밀번호 확인',
+    confirmAndContinue: '확인하고 계속',
+    revealPassword: '비밀번호 표시 ({{field}})',
+    concealPassword: '비밀번호 숨기기 ({{field}})',
+    previewNotice:
+      '클라우드 동기화 미리보기입니다. 예시 비밀번호를 사용하세요. 서버에 연결하거나 인증 정보를 저장하지 않습니다.',
     passwordPolicy: '12~128자로 영문 대문자, 소문자, 숫자를 포함하세요. 흔한 비밀번호는 피하세요.',
     rememberKey: '이 기기의 보안 저장소에 잠금 해제 키 기억',
     disableTitle: '암호화 동기화를 끌까요?',
     disableDescription:
       '이후 동기화를 중지합니다. 클라우드 백업과 로컬 데이터는 유지됩니다. 백업 삭제는 별도 작업입니다.',
     confirmDisable: '동기화 끄기',
+    refreshBackup: '클라우드 백업 보기',
     deleteTitle: '암호화된 클라우드 백업을 삭제할까요?',
     deleteDescription:
       '이 계정의 클라우드 백업만 삭제합니다. 로컬 데이터는 유지됩니다. 다른 기기에서 복원하려면 새 백업이 필요합니다.',
@@ -153,10 +178,18 @@ export const ko: typeof zhCN = {
     deviceReview:
       '복원 후 단축키, 모델 경로, 마이크, 시스템 권한 등 기기 설정 {{count}}개를 확인하세요.',
     restoreMode: '복원 방식',
+    keepLocal: '로컬 데이터 유지 및 암호화 업로드로 클라우드 덮어쓰기',
+    keepLocalHint:
+      '이 기기의 현재 데이터를 유지하고 암호화하여 클라우드를 덮어씁니다. 다른 플랫폼의 단축키 설정은 유지됩니다.',
+    latestTag: '최신',
+    platformKeysPreserved:
+      '플랫폼 간 동기화 시 이 기기 플랫폼의 단축키와 버튼 설정은 자동으로 유지됩니다.',
     merge: '병합하고 충돌 해결',
     replace: '동기화 대상 로컬 데이터를 클라우드 데이터로 교체',
     replaceWarning:
       '동기화 범위의 로컬 데이터를 교체합니다. 로컬 변경을 유지하려면 병합을 선택하세요.',
+    mergeOverwriteDirection:
+      '충돌 시 기기 버전을 선택하면 병합 동기화 때 클라우드 항목을 덮어쓰고, 클라우드 버전을 선택하면 기기 항목을 덮어씁니다.',
     restoreCheck: '복원 방식과 충돌 선택을 확인했습니다.',
     applyRestore: '복원 확인',
     conflictProgress: '충돌 {{selected}} / {{total}}개 해결',
@@ -225,6 +258,8 @@ export const ko: typeof zhCN = {
       cancelled: '작업이 취소되었습니다.',
       network: '동기화 서비스에 연결할 수 없습니다. 네트워크를 확인한 후 다시 시도하세요.',
       rateLimited: '요청이 너무 많습니다. 잠시 후 다시 시도하세요.',
+      deletePendingOperation:
+        '이전 클라우드 작업의 결과가 확인되지 않았습니다. 나중에 상태를 새로 고친 뒤 다시 삭제하세요.',
       outcomeUnknown:
         '클라우드 결과가 확인되지 않았습니다. 새 백업을 만들기 전에 대기 중인 결과를 확인하세요.',
       recovery:
@@ -274,6 +309,8 @@ export const ko: typeof zhCN = {
     tagline: '자연스럽게 말하고, 정확하게 작성하세요',
   },
   common: {
+    // 尚未在 Linux 上实现的功能：整块置灰并标注，避免假开关。
+    comingSoon: '곧 지원',
     loading: '로딩 중…',
     retry: '다시 시도',
     settingsLoadFailed: '설정 로드 실패',
@@ -283,10 +320,14 @@ export const ko: typeof zhCN = {
     delete: '삭제',
     later: '나중에',
     cancel: '취소',
+    confirmAction: '확인',
     close: '닫기',
     show: '표시',
     hide: '숨기기',
+    apiKeySaved: 'API 키가 저장되었습니다',
     saved: '저장됨',
+    deleted: '삭제됨',
+    refreshed: '새로고침했습니다',
     saving: '저장 중',
     experimental: '실험적',
     copied: '복사됨',
@@ -297,17 +338,31 @@ export const ko: typeof zhCN = {
     durationMinutes: '{{value}}분',
   },
   capsule: {
+    references: '자료',
+    referenceNotice: {
+      tooLarge: '항목이 너무 큼',
+      captureFailed: '항목을 가져오지 못함',
+    },
+    emptyTranscript: '빈 초안 · 음성 없음',
+    transcribing: '변환 중',
+    asking: '무엇이든 질문',
     thinking: 'thinking',
+    slowConnection: '평소보다 연결이 느립니다',
     using: 'using',
     cancelled: '취소됨',
     error: '오류 발생',
     inserted: '{{count}}자 입력됨',
+    translateTo: '번역 언어',
+    translationChangeFailed: '언어를 변경하지 못했습니다. 다시 선택해 주세요.',
+    styleChoose: '출력 스타일 선택',
+    styleChangeFailed: '스타일을 변경하지 못했습니다. 다시 선택해 주세요.',
+    styleStatus: '출력 스타일',
     translating: '번역 중',
     selectionPolish: {
-      polishing: '다듬는 중...',
+      polishing: '다듬는 중…',
       replaced: '교체됨',
-      noSelection: '선택된 내용 없음',
-      failed: '다듬기 실패, 다시 시도하세요',
+      noSelection: '선택된 텍스트 없음',
+      failed: '다듬기 실패',
     },
   },
   selectionPolishPreview: {
@@ -331,6 +386,12 @@ export const ko: typeof zhCN = {
     cancel: '취소',
   },
   qa: {
+    activity: {
+      searchingWeb: '웹 검색 중',
+      readingWeb: '웹 페이지 읽는 중',
+      usingTool: '{{tool}} 사용 중',
+      tool: '도구',
+    },
     compact: {
       closeError: '닫지 못했습니다. 다시 시도하세요.',
       sendError: '전송하지 못했습니다. 입력 내용은 유지됩니다. 다시 시도하세요.',
@@ -346,6 +407,9 @@ export const ko: typeof zhCN = {
     title: '질문',
     headerHint: '언제든 질문하세요',
     thinking: '생각 중…',
+    thoughtLive: '생각 중 ({{seconds}}초)',
+    thoughtDone: '생각함 ({{seconds}}초)',
+    stop: '중지',
     error: '오류가 발생했습니다. 잠시 후 다시 시도해 주세요.',
     errorRetry: '재시도',
     errorRetryHint: '다시 시도해 주세요.',
@@ -363,6 +427,7 @@ export const ko: typeof zhCN = {
     mobileRecordStart: '녹음 시작',
     mobileRecordStop: '종료하고 제출',
     composerPlaceholder: '질문을 입력하세요. Enter로 보내기',
+    voiceInputPlaceholder: '음성으로 입력 중입니다',
     composerSend: '보내기',
     statusIdle: '{{recordHotkey}} 로 질문',
     statusRecording: '녹음 중',
@@ -374,109 +439,6 @@ export const ko: typeof zhCN = {
     editRevertPrevious: '이전 버전 유지',
     editInstructionMode: '편집 지시',
   },
-  lessComputer: {
-    activity: {
-      process: '처리 과정',
-      count: '활동 {{count}}개',
-      count_one: '활동 {{count}}개',
-      count_other: '활동 {{count}}개',
-      finished: '완료',
-      stopped: '중지됨',
-      search: '검색',
-      searchRunning: '검색 중…',
-      read: '읽기',
-      readRunning: '읽는 중…',
-      command: '명령',
-      commandRunning: '명령 실행 중…',
-      edit: '편집',
-      editRunning: '편집 중…',
-      web: '웹',
-      webRunning: '웹페이지 확인 중…',
-      other: '도구',
-      otherRunning: '처리 중…',
-    },
-    desktop: {
-      approvedSubmitted: '허용을 제출했습니다',
-      deniedSubmitted: '거부를 제출했습니다',
-      agents: '내 에이전트',
-      configured: '현재 설정',
-      agentSettings: '설정에서 선택',
-      sessionUnavailable: '새 대화 · 아직 지원 안 함',
-      signedIn: '로그인됨',
-      signIn: '로그인',
-      currentSession: '현재 대화',
-      minimize: '최소화',
-      maximize: '최대화 / 복원',
-      windowError: '창 작업에 실패했습니다. 다시 시도하세요.',
-      idle: '지시 대기 중',
-      waitingApproval: '승인 대기 중',
-      submittingApproval: '제출 중…',
-      approvalError: '승인이 제출되지 않았습니다. 다시 시도하세요.',
-      approvalExpired: '이 차례는 종료되어 더 이상 승인할 수 없습니다.',
-      sendError: '전송하지 못했습니다. 입력 내용은 유지됩니다. 다시 시도하세요.',
-      browserUnavailable:
-        '브라우저 미리보기에서는 명령을 실행할 수 없습니다. 데스크톱 앱을 사용하세요.',
-      inputHint: 'Enter로 전송 · Shift + Enter로 줄 바꿈',
-      apiCost: '이번 API 비용',
-      emptyHint: '작업을 입력하거나, 마이크를 누르거나, 음성 단축키로 시작하세요.',
-      showInspector: '작업 패널 보기',
-      hideInspector: '작업 패널 숨기기',
-      inspectorTitle: '작업 공간',
-      inspectorStatus: '상태',
-      inspectorTurn: '이번 턴',
-      toolCalls: '도구 호출',
-      pendingApprovals: '확인 대기',
-      inspectorVoice: '음성 입력',
-      voiceShortcutOff: '음성 단축키가 설정되지 않았습니다. 설정에서 켤 수 있습니다.',
-      voiceModesHint:
-        '마이크: 말한 내용이 입력창에 들어가 수정한 뒤 보낼 수 있습니다. 음성 버튼: 말을 멈추면 바로 에이전트에 보냅니다.',
-      copy: '복사',
-      copied: '복사됨',
-      messagePlaceholder: '{{agent}}에게 메시지',
-    },
-    voice: {
-      dictate: '입력창에 받아쓰기',
-      voiceMode: '음성 모드(멈추면 전송)',
-      stopTask: '작업 중지',
-      cancel: '녹음 취소',
-      confirmDictation: '받아쓰기 완료',
-      stopAndSend: '멈추고 보내기',
-      listening: '듣는 중…',
-      starting: '마이크 준비 중…',
-      transcribing: '받아쓰는 중…',
-      empty: '들린 내용이 없습니다. 다시 말씀해 주세요.',
-      failed: '음성 인식에 실패했습니다. 다시 시도해 주세요.',
-      startFailed: '녹음을 시작할 수 없습니다: {{message}}',
-      taskCancelFailed: '작업이 중지되지 않았습니다. 다시 시도해 주세요.',
-      dictateCaption:
-        '다 말했으면 ✓를 누르세요. 텍스트가 입력창에 들어가 수정할 수 있습니다 · Esc로 취소',
-      submitCaption: '↑를 누르면 바로 에이전트에 보냅니다 · Esc로 취소',
-      stopHint: '작업 실행 중: ■를 눌러 중지',
-      holdHint: '{{key}}를 누른 채 말하기',
-      toggleHint: '{{key}}를 눌러 시작 또는 종료',
-      autoHint: '{{key}}를 길게 또는 짧게 눌러 말하기',
-    },
-    title: 'Less Computer',
-    subtitle: '컴퓨터로 무엇을 할까요?',
-    you: '나',
-    working: '조작 중…',
-    tool: '{{name}} 사용',
-    compaction: '컨텍스트가 압축되었습니다',
-    done: '완료',
-    cost: '${{cost}}',
-    error: '실패했습니다. 다시 시도하세요.',
-    closeTooltip: '닫기',
-    jumpToLatest: '최신으로 이동',
-    inputPlaceholder: '명령을 입력하고 Enter로 전송',
-    send: '전송',
-    approvalTitle: '차단된 명령을 실행할까요?',
-    approvalRerunWarning:
-      '주의: 승인하면 이미 수정된 작업 공간에서 다시 실행되어 멱등하지 않은 작업에 부작용이 생길 수 있습니다.',
-    approve: '허용',
-    deny: '거부',
-    approved: '허용됨',
-    denied: '거부됨',
-  },
   nav: {
     overview: '개요',
     history: '기록',
@@ -484,7 +446,7 @@ export const ko: typeof zhCN = {
     style: '스타일',
     marketplace: '마켓',
     translation: '번역',
-    selectionAsk: '선택 질문',
+    selectionAsk: '무엇이든 질문',
     quickNote: '속기',
     corrections: '교정 규칙',
     polishMode: '다듬기 모드',
@@ -531,7 +493,7 @@ export const ko: typeof zhCN = {
     },
     sortLiked: '좋아요한 팩',
     likedEmpty: '아직 좋아요한 팩이 없습니다',
-    likedEmptyHint: '팩을 열고 별을 누르면 여기에 표시됩니다',
+    likedEmptyHint: '팩을 열고 하트를 누르면 여기에 표시됩니다',
     derivativeBadge: '@{{login}}에서 파생',
     detail: {
       withdrawBtn: '게시 취소',
@@ -554,7 +516,7 @@ export const ko: typeof zhCN = {
       versionDate: 'v{{version}} · {{date}}',
       stats: '★ {{likes}} · ↓ {{downloads}}',
       actions: {
-        update: '업데이트',
+        update: '팩 업데이트',
         withdraw: '내리기',
       },
       loadFailed: '내 게시물 불러오기 실패: {{err}}',
@@ -604,6 +566,7 @@ export const ko: typeof zhCN = {
   shell: {
     shortcutLabel: '녹음 단축키',
     shortcutHint: '시작 / 정지',
+    homeLabel: '개요로 돌아가기',
     betaTag: 'BETA',
     betaNote: '로컬 저장, 선택적 클라우드 백업',
     navHint: {
@@ -617,6 +580,7 @@ export const ko: typeof zhCN = {
       settings: '환경설정: 단축키, 제공자, 개인정보 및 업데이트',
     },
     footer: {
+      usage: '사용량',
       account: '계정',
       feedback: '피드백',
       settings: '설정',
@@ -626,6 +590,7 @@ export const ko: typeof zhCN = {
         tagline: '로컬 기반 음성 입력 레이어',
         releaseNotes: '릴리스 노트 보기 ↗',
         docs: '도움말 센터 ↗',
+        credits: '컴포넌트',
       },
     },
     providerPrompt: {
@@ -705,8 +670,10 @@ export const ko: typeof zhCN = {
     },
     actions: {
       refresh: '다시 불러오기',
-      services: 'AI 서비스 및 모델',
-      general: '녹음 및 입력',
+      services: 'AI와 모델',
+      // Linux 宿主不提供本地模型，副标题不再提它。
+      servicesNoLocalModels: '음성 인식과 텍스트 처리 서비스를 선택하고 채널과 네트워크 프록시를 관리합니다.',
+      general: '일반',
       shortcuts: '단축키',
       privacy: '권한 및 데이터',
     },
@@ -715,7 +682,7 @@ export const ko: typeof zhCN = {
       loadingTitle: '설정을 불러오고 있어요',
       loadingDesc: '잠시 후 현재 서비스와 다음 할 일을 보여 드릴게요.',
       unavailableTitle: '서비스 상태를 불러올 수 없어요',
-      unavailableDesc: '다시 불러오거나 AI 서비스에서 설정을 확인해 주세요.',
+      unavailableDesc: '다시 불러오거나 AI와 모델에서 설정을 확인해 주세요.',
       servicesTitle: '먼저 음성 서비스를 설정하세요',
       servicesDesc:
         '여기서 시작하는 것을 추천해요. 음성 인식과 텍스트 처리 서비스를 선택하세요. Omni 모드에서는 사용할 멀티모달 모델만 설정하면 됩니다.',
@@ -745,6 +712,12 @@ export const ko: typeof zhCN = {
     llmConfigured: '활성 LLM 구성됨',
     llmNotConfigured: '구성되지 않음',
     statusConfigured: '구성됨',
+    statusFailed: '실패',
+    serviceHint: {
+      asr: '음성 인식: 구성 상태를 보고, 클릭하면 서비스 설정으로 이동',
+      llm: '문자 처리: 구성 상태를 보고, 클릭하면 서비스 설정으로 이동',
+      omni: '멀티모달 음성: 구성 상태를 보고, 클릭하면 서비스 설정으로 이동',
+    },
     statusNotConfigured: '구성되지 않음',
     statusUnknown: '읽을 수 없음',
     credentialsLoadError: '자격 증명 상태를 읽을 수 없습니다',
@@ -759,6 +732,15 @@ export const ko: typeof zhCN = {
     metricTotalTrend: '로컬 보관(상한 200)',
     activityTitle: '연간 활동',
     activityCount: '{{count}}회 받아쓰기',
+    activityAppsLabel: '음성 입력이 많은 앱',
+    activityAppsShow: '자주 쓰는 앱 표시',
+    activityAppsHide: '자주 쓰는 앱 숨기기',
+    activityAppsUnavailable: '이 플랫폼은 앱별 연간 활동을 지원하지 않습니다.',
+    activityAppsError: '앱별 연간 활동을 불러올 수 없습니다.',
+    activityYearTitle: '올해',
+    activityActiveDays: '활동 일수',
+    activityPeakDay: '하루 최다',
+    activityDailyAverage: '일평균',
     activityLoadError: '활동 데이터 로드 실패',
     period: {
       ariaLabel: '집계 기간',
@@ -796,6 +778,10 @@ export const ko: typeof zhCN = {
     },
   },
   history: {
+    selectionPolish: '선택 영역 다듬기',
+    selectionPolishStyle: '선택 영역 다듬기: {{style}}',
+    selectionVoiceEdit: '선택 영역 음성 편집',
+    voiceEdit: '음성 편집',
     exportError: '녹음을 내보내지 못했습니다. 다시 시도해 주세요.',
     kicker: '기록',
     title: '기록',
@@ -824,11 +810,46 @@ export const ko: typeof zhCN = {
     defaultSaveDirectory: '내보낼 때마다 선택',
     saveDirectoryFailed: '저장 위치 업데이트 실패: {{err}}',
     retranscribe: '다시 인식',
+    retranscribeTab: '전사',
     retranscribing: '인식 중…',
     retranscribeFailed: '다시 인식 실패: {{err}}',
+    retranscribeErrors: {
+      NoSpeech: '인식 서비스가 텍스트를 반환하지 않았습니다. 원본 녹음은 보존됩니다',
+      CaptureFiltered:
+        '입력 오디오가 인식 파이프라인에 도달하기 전에 차단되거나 감쇠되었습니다. 원본 녹음은 보존됩니다',
+      Missing: '원본 녹음 파일이 없습니다',
+      InvalidAudio: '녹음이 비어 있거나 손상되었습니다',
+      Permission: '녹음을 읽을 수 없습니다. 파일 권한을 확인하세요',
+      Active: '먼저 이 녹음을 중지하세요',
+      Busy: '음성 서비스가 사용 중입니다. 나중에 다시 시도하세요',
+      Unsupported: '현재 채널은 재전사를 지원하지 않습니다',
+      Configuration: '인식 채널 설정을 확인하세요',
+      Storage: '녹음 또는 기록을 읽거나 저장할 수 없습니다',
+      Provider: '인식 요청에 실패했습니다. 채널 또는 네트워크를 확인하세요',
+      InvalidId: '녹음 식별자가 올바르지 않습니다',
+    },
+    failedStatus: {
+      recordingFailed: '녹음이 중단됨',
+      emptyTranscript: '음성이 인식되지 않음',
+      transcribeFailed: '인식 실패',
+      polishFailed: '처리 실패',
+      insertFailed: '삽입 실패',
+    },
+    audioRetranscribeHint: '원본 녹음이 보존되어 재생하거나 다시 인식할 수 있습니다.',
+    audioPlayableHint: '원본 녹음이 보존되었습니다.',
+    audioUnavailableHint: '사용 가능한 녹음이 없어 다시 인식할 수 없습니다.',
     showRaw: '원문 보기',
     hideRaw: '원문 숨기기',
     rawLabel: '원문',
+    copiedContent: '복사한 내용',
+    copiedImageLabel: '이미지 {{index}}',
+    deleteCopiedImage: '이미지 삭제',
+    confirmDeleteCopiedImage: '“{{label}}”을(를) 삭제할까요? 기록에는 번호 자리만 남습니다.',
+    previewCopiedImage: '{{label}} 보기',
+    copyOriginal: '원문 복사',
+    selectOriginals: '원문 선택',
+    selectAllOriginals: '모든 원문 선택',
+    copyOriginals: '선택한 원문 복사',
     rawEmpty: '(비어 있음)',
     selectHint: '왼쪽에서 하나를 선택하여 자세히 보기.',
     recorded: '녹음 {{duration}}',
@@ -849,6 +870,7 @@ export const ko: typeof zhCN = {
     backToList: '목록으로',
     repolish: {
       title: '다시 다듬기',
+      pendingTab: '미확정',
       hint: '위 원문으로 다듬기를 다시 실행합니다. 결과는 이번 조회에만 표시되며 기록에 반영되지 않습니다. 원래 스타일 팩이 삭제되었거나 오래된 기록인 경우, 다시 시도 시 현재 스타일을 사용합니다.',
       retry: '같은 스타일로 재시도',
       retrying: '재시도 중…',
@@ -885,7 +907,7 @@ export const ko: typeof zhCN = {
     dismiss: '닫기',
   },
   vocab: {
-    selectAllVisible: '현재 결과 선택',
+    selectAllVisible: '모든 결과 선택',
     selecting: '선택',
     doneSelecting: '완료',
     disabledWord: '꺼짐',
@@ -984,13 +1006,15 @@ export const ko: typeof zhCN = {
       },
       structured: {
         name: '명확한 구조',
-        desc: '개발 협업, 기술 문제 해결, 제품 피드백을 정확한 용어와 명확한 구조로 정리합니다.',
-        sample: '1. 주제 1\na. 포인트\nb. 포인트\n2. 주제 2\na. 포인트\nb. 포인트',
+        desc: '완전한 구조화와 AI 코딩 지원을 결합해 오류를 교정하고 제목·번호 계층으로 정리합니다.',
+        sample:
+          '1. 핵심 목표 및 모듈 변경\n   (a) 실행 흐름 분리...\n   (b) 정확한 파라미터 유지...',
       },
       formal: {
         name: '정식 표현',
-        desc: '업무 커뮤니케이션과 메일에 적합. 더 전문적이고 완성도 높은 문체.',
-        sample: '메일 시나리오에서 인사말과 맺음말을 자동 인식. 공허한 상투어는 추가하지 않습니다.',
+        desc: '명확한 정리와 격식 있는 경어 문체를 결합해 높임말과 예의를 갖춘 공식 문장으로 다듬습니다.',
+        sample:
+          '정중한 높임말과 공손한 경어 표현을 적용해 단정하고 명확한 업무 보고·소통문을 작성합니다.',
       },
     },
     pack: {
@@ -1009,7 +1033,7 @@ export const ko: typeof zhCN = {
       uploadIcon: '{{name}}의 SVG 아이콘 업로드',
       resetIcon: '기본 아이콘 복원',
       iconSaved: '아이콘이 저장되었습니다',
-      iconInvalid: '외부 리소스가 없는 유효한 SVG 아이콘을 선택하세요(최대 256 KB).',
+      iconInvalid: '외부 리소스가 없는 유효한 SVG 아이콘을 선택하세요(최대 256 KB).',
       iconSaveFailed: '아이콘을 저장하지 못했습니다. 다시 시도하세요.',
 
       selectionListTitle: '선택 영역 다듬기 스타일',
@@ -1156,9 +1180,9 @@ export const ko: typeof zhCN = {
     target: {
       title: '번역 대상 언어',
       desc: '녹음 중 Shift 로 번역 실행. "비활성화" 시 Shift 무효.',
-      disabled: '비활성화 (Shift 로 번역 발동 안 함)',
+      disabled: '비활성화 ({{shortcut}} 로 번역 발동 안 함)',
       sameAsWorking:
-        '대상 언어가 유일한 작업 언어와 같아 번역이 실행되지 않습니다. Shift 를 눌러도 일반 정리로 처리됩니다. 다른 대상 언어를 고르거나 위에서 작업 언어를 추가하세요.',
+        '대상 언어가 유일한 작업 언어와 같아 번역이 실행되지 않습니다. {{shortcut}} 를 눌러도 일반 정리로 처리됩니다. 다른 대상 언어를 고르거나 위에서 작업 언어를 추가하세요.',
     },
     style: {
       title: '번역 스타일',
@@ -1179,13 +1203,40 @@ export const ko: typeof zhCN = {
       step4: '다시 {{trigger}} 를 눌러 정지.',
       step5: '번역 결과가 커서 위치에 삽입됩니다.',
       indicatorTitle: '번역 모드 활성화 확인 방법',
-      indicatorDesc: 'Shift 를 누르면 화면 하단에 파란색 "번역 중" 표시가 나타납니다.',
+      indicatorDesc: '{{shortcut}} 를 누르면 화면 하단에 파란색 "번역 중" 표시가 나타납니다.',
       fallbackTitle: '안전 폴백',
       fallbackDesc: '번역 실패 시 원본 전사가 삽입됩니다.',
     },
   },
+  askAnything: {
+    shortcutBehavior: {
+      title: '질문 단축키 동작',
+      desc: '녹음 단축키와 보조 키를 함께 사용합니다. 녹음 단축키만 누르면 커서 위치에 받아씁니다.',
+      record: '열고 즉시 녹음',
+      open: '열기만 하고 다시 눌러 녹음',
+      draft: '열고 텍스트 입력란에 포커스',
+      failed: '단축키 동작을 저장하지 못했습니다.',
+    },
+    dictation: '받아쓰기',
+    translation: '번역',
+    question: '무엇이든 질문',
+    dictationHint: '말한 내용을 텍스트로 입력',
+    translationHint: '녹음 중 번역 언어 선택',
+    questionHint: '텍스트를 선택하거나 바로 질문',
+    description: '조합 키를 눌러 질문하고 다시 눌러 전송하세요. 답변은 화면 아래에 표시됩니다.',
+    auxiliaryKey: '질문 추가 키',
+    auxiliaryHint: '{{key}} 키와 함께 누르세요. 녹음 키 변경이 자동 반영됩니다.',
+    selectionHint:
+      '선택한 텍스트를 문맥으로 사용합니다. 선택 없이도 질문할 수 있으며 매번 새 질문을 시작합니다.',
+  },
   selectionAsk: {
-    title: '선택 질문',
+    desktopContext: {
+      title: 'Ask에 데스크톱 앱 이름 공유',
+      description:
+        'Ask를 열 때 활성 앱과 열려 있는 앱의 이름을 기록하고, 질문을 보낼 때 모델에 전달합니다. 창의 내용은 읽지 않습니다.',
+      saveFailed: 'Ask의 데스크톱 정보 공유 설정을 업데이트하지 못했습니다.',
+    },
+    title: '무엇이든 질문',
     desc: '텍스트 선택 후 음성으로 질문. 다중 라운드 후속 질문 지원.',
     shortcutSettings: '단축키 설정',
     guide: {
@@ -1206,7 +1257,7 @@ export const ko: typeof zhCN = {
     },
     history: {
       title: '기록 저장',
-      desc: '활성화 시 Q&A 기록을 로컬에 저장. 기본 OFF.',
+      desc: '이 기기에 ‘무엇이든 질문’ 기록을 저장합니다. 기본값은 꺼짐입니다.',
     },
     howto: {
       title: '사용 방법',
@@ -1231,17 +1282,55 @@ export const ko: typeof zhCN = {
     cancelledTitle: '녹음이 취소됨',
   },
   settings: {
-    testingFeatures: {
-      title: '테스트 중인 기능',
-      enable: '테스트 중인 기능 활성화',
-      description:
-        '지원되는 플랫폼에서 Less Computer와 Claude 콘솔을 표시하고 설정 및 사용할 수 있습니다. 끄면 실행 중인 작업을 중지하고 항목을 숨기지만 설정은 유지됩니다. 이 기기에만 적용됩니다.',
-      unavailable: '이 플랫폼에서는 아직 사용 가능한 테스트 기능이 없습니다.',
+    generalPages: {
+      recordingTitle: '마이크와 녹음',
+      recordingDesc: '마이크를 선택하고 녹음과 알림음을 설정합니다.',
+      capsuleTitle: '캡슐 스타일',
+      capsuleDesc: '캡슐 스위치, 여러 화면 표시, 스타일, 원문 스트리밍 표시.',
+      textInputTitle: '텍스트 삽입',
+      textInputDesc: '선택 도우미, 삽입과 클립보드, 시작.',
+      phoneTitle: '휴대폰과 원격 입력',
+      phoneDesc: '휴대폰이나 다른 기기를 연결해 원격으로 입력합니다.',
+    },
+    dictationReferences: {
+      enabledLabel: '받아쓰는 중에 첨부',
+      enabledDesc:
+        '녹음 중 클립보드 자료를 수집합니다. 텍스트 자료를 다듬기 모델에 전달하고 의미와 수집 시점을 바탕으로 삽입 위치를 정합니다.',
+    },
+    advancedPages: {
+      polishStrategyTitle: '다듬기 전략',
+      webSearch: 'Configure Q&A web search, free search and search APIs.',
+      webSearchTitle: 'Web Search',
+      liveInputTitle: '텍스트 삽입',
+      experiments: '실험 기능과 확장 옵션을 설정합니다.',
+      voiceEnhancementTitle: '음성 향상과 재생 억제',
+      dictationReferencesTitle: '받아쓰기 첨부',
+      cursorContextTitle: '인식',
+      startupDiagnosticsTitle: '시작 진단',
+      cursorContextHint: '기본으로 켜져 있습니다.',
+    },
+    advancedGroups: {
+      recording: '녹음',
+      text: '텍스트와 문맥',
+      diagnostics: '진단',
     },
     selectionWorkspace: {
+      extraControls: '추가 설정',
+      extraControlsDesc:
+        '질문/편집 판단과 모델 출력 형식을 설정합니다. 일반적으로 변경할 필요가 없습니다.',
+      openExtraControls: '더보기',
+      extraControlsSaveHint: '변경 사항은 자동 저장됩니다.',
+      extraControlsDone: '완료',
       title: '선택 영역 도우미',
       hint: '텍스트 선택 후 같은 단축키: 음성 편집 끄면 바로 다듬기, 켜면 누른 채 말한 뒤 「질문」 또는 「편집」 선택.',
       polishHotkey: '선택 영역 도우미 단축키',
+      // 选区助手：语音编辑与预览确认在 Linux 上还没做，先标注清楚。
+      voiceEditComingSoonDesc:
+        '음성 편집 창은 아직 Linux에서 구현되지 않았습니다. 지원되면 단축키를 누른 채 지시를 말해 모델이 선택 영역을 다시 씁니다.',
+      polishDeliveryComingSoonDesc:
+        'Linux는 현재 선택 영역을 바로 교체합니다(미리보기 확인에는 확인 UI가 필요해 준비 중입니다).',
+      previewConfirmComingSoonHint:
+        '미리보기 확인은 아직 Linux에서 지원되지 않습니다. 확인 UI가 없어 지금은 바로 교체합니다.',
       polishHotkeyDesc:
         '음성 편집 끄면 바로 다듬기, 켜면 누른 채 말하기(녹음 방식은 전역 설정 따름).',
       polishDelivery: '결과 처리',
@@ -1286,9 +1375,35 @@ export const ko: typeof zhCN = {
       useSystemProxyDesc:
         '켜면 요청이 시스템 프록시를 따릅니다. 끄면 모든 요청이 직결됩니다(국내 서비스는 보통 더 빠름). GitHub 로그인·업데이트 등 해외 서비스는 연결되지 않을 수 있습니다. 실시간 음성 스트림과 Less Computer는 영향을 받지 않습니다.',
     },
+    expressionLearning: {
+      lineBreaksMore: '줄바꿈 늘리기',
+      lineBreaksLess: '줄바꿈 줄이기',
+      exclamationsMore: '느낌표 늘리기',
+      exclamationsLess: '느낌표 줄이기',
+      terminalPunctuationMore: '문장 끝 구두점 사용',
+      terminalPunctuationLess: '문장 끝 구두점 줄이기',
+      listUsageMore: '목록 선호',
+      listUsageLess: '줄바꿈만 사용',
+      courteousToneMore: '정중한 호칭 선호',
+      courteousToneLess: '일상적인 호칭 선호',
+      conciseWordingMore: '간결한 표현 선호',
+      conciseWordingLess: '생략을 줄인 표현 선호',
+
+      title: '표현 습관',
+      enabled: '표현 습관 학습',
+      description: '줄바꿈과 문장부호 선호를 학습해 이후 문장 다듬기에 사용합니다.',
+      status: '안정된 선호 {{count}}개',
+      clear: '표현 습관 지우기',
+      error: '표현 습관을 읽거나 저장하지 못했습니다.',
+    },
     vocabularyLearning: {
       title: '수정으로 단어 학습',
       enabled: '수정 학습 사용',
+      suggestionPosition: '제안 카드 위치',
+      positionNearInput: '입력 위치 근처',
+      positionBottomRight: '오른쪽 아래 고정',
+      suggestionPositionHint:
+        'Windows 전용: 텍스트 커서나 입력란 근처에 표시하며, 위치를 알 수 없으면 원래 입력 화면의 오른쪽 아래에 표시합니다. 고정 위치는 항상 해당 화면의 작업 영역을 사용합니다.',
       observationSeconds: '관찰 시간',
       observationSecondsHint: '음성 입력 후 현재 입력란을 관찰하는 최대 시간입니다(10~60초).',
       suggestionSeconds: '제안 유지 시간',
@@ -1298,19 +1413,15 @@ export const ko: typeof zhCN = {
         '자동 제안의 원문과 대체 문구를 2~32자로 제한합니다. 수동 추가에는 영향을 주지 않습니다.',
       seconds: '{{count}}초',
       characters: '{{count}}자',
-      changeHint:
-        '설정을 변경하면 현재 관찰을 중지하고 대기 중인 제안을 지웁니다. 다음 음성 입력부터 적용됩니다. 초기화해도 사용 스위치는 바뀌지 않습니다.',
       reset: '매개변수 초기화',
       saveError: '저장하지 못했습니다. 다시 시도하세요.',
-      description:
-        '입력 후 최대 60초 동안 기기에서 해당 입력란의 수정을 감지하고 확인 후 사전에 추가합니다. 관찰한 텍스트는 모델에 보내지 않습니다. 비밀번호 입력란과 알려진 민감한 앱은 제외됩니다. Windows 및 Android는 편집기에 따라 지원이 다르며 Android는 접근성 서비스가 필요합니다. 끄면 관찰을 중지합니다.',
+      description: '받아쓰기 후 수동으로 고친 단어를 학습하고 확인한 단어를 사전에 추가합니다.',
     },
     dataStorage: {
       title: '데이터 저장',
       desc: '이 기기에 보관되는 대화 기록과 컨텍스트.',
       cursorContextLabel: '커서 문맥 (실험적)',
-      cursorContextDesc:
-        '다듬기 요청 시 커서 주변의 짧은 텍스트를 참고 자료로 모델에 보내 고유명사, 동음이의어, 지시어 판단에 사용합니다(macOS / Windows / Android). 받아쓰기, 빠른 메모, 클라우드 메모 모두 참고하지만 컨텍스트 자체는 메모, 기록, 로그에 저장되지 않습니다. 클라우드 모델을 사용하면 다듬기 요청과 함께 해당 제공업체로 전송됩니다. 기기 내 단어 학습과 별도 설정입니다. 비밀번호 입력란, 터미널, 알려진 민감한 앱은 제외됩니다.',
+      cursorContextDesc: '문장을 다듬을 때 커서 주변의 텍스트를 모델에 참고 자료로 보냅니다.',
     },
     localMigration: {
       title: '로컬 구성 마이그레이션',
@@ -1321,98 +1432,6 @@ export const ko: typeof zhCN = {
       open: '로컬 마이그레이션 열기',
       opening: '여는 중…',
       openFailed: '로컬 마이그레이션을 열 수 없습니다. 설정에서 다시 시도하세요.',
-    },
-    codingConsole: {
-      title: 'Claude 콘솔',
-      desc: '로컬 Claude Code 와 MCP(computer use) 상태를 감지하고, 가드레일 아래에서 Claude 를 헤드리스로 실행하여 출력과 비용을 스트리밍으로 확인합니다.',
-      guardNote:
-        '복구 가능한 작업은 기본 허용; rm -rf / sudo / 강제 푸시 등 고위험 명령은 차단; 작업 디렉터리가 git 저장소이면 실행 전 스냅샷을 만들어 되돌릴 수 있습니다.',
-      status: '상태',
-      detect: '감지',
-      detecting: '감지 중…',
-      installed: 'Claude 감지됨',
-      notInstalled: 'claude 를 찾을 수 없음',
-      notInstalledHint:
-        '먼저 Claude Code 를 설치하세요(docs.anthropic.com/claude-code 참고). 또는 아래에 실행 파일 전체 경로를 입력하세요.',
-      mcpServers: 'MCP 서버 {{count}}개 구성됨',
-      computerUsePresent: '데스크톱 제어(computer use) MCP 구성됨',
-      computerUseAbsent:
-        '데스크톱 제어 MCP 없음(복사/붙여넣기 같은 가벼운 작업은 Bash 로 가능, 불필요)',
-      exePath: '실행 파일',
-      workdir: '작업 디렉터리',
-      workdirDesc:
-        '선택 사항. Claude 가 이 디렉터리에서 실행됩니다. git 저장소이면 실행 전 스냅샷으로 되돌릴 수 있습니다.',
-      workdirPlaceholder: '비우면 임시 디렉터리에서 실행',
-      permissionMode: '권한 모드',
-      mode: {
-        acceptEdits: '허용(복구 가능)',
-        plan: '읽기 전용 / 계획',
-        default: '기본(매번 확인)',
-        bypassPermissions: '완전 허용(위험)',
-      },
-      promptPlaceholder: 'Claude 에게 작업 지시, 예: 현재 디렉터리 파일 목록',
-      run: '실행',
-      running: '실행 중…',
-      cancel: '취소',
-      clear: '지우기',
-      riskWarn: '고위험 의도 감지: {{reason}}. 가드레일이 실행 시 고위험 명령을 차단합니다.',
-      toolUse: '도구 {{name}}',
-      done: '완료',
-      doneCost: '완료 · 비용 ${{cost}}',
-      cancelled: '취소됨',
-      outputPlaceholder: '출력이 여기에 스트리밍됩니다…',
-    },
-    codingAgent: {
-      title: 'Less Computer',
-      desc: '키를 누르고 말하면 선택한 Agent가 PC를 조작합니다. macOS 전용.',
-      enable: 'Less Computer 켜기',
-      comingSoonNote:
-        '설정은 즉시 저장됩니다. 단축키 트리거와 실행 흐름은 이후 버전에서 제공됩니다.',
-      hotkeyHint: '켜면 단축키를 누른 채 말하고, 놓으면 선택한 Agent 결과가 캡슐에 표시됩니다.',
-      voiceHotkey: '누르고 말하기 키',
-      voiceHotkeyDesc:
-        '누르고 말하고 놓으면 실행. Ctrl/Option/Fn 단일 키 지원. 기능 설명은 「고급」 설정 페이지 참조.',
-      provider: 'Agent 백엔드',
-      opencodeReady: 'OpenCode v{{version}} 감지됨.',
-      opencodeMissing:
-        'opencode 명령을 찾을 수 없습니다. 먼저 설치(npm i -g opencode-ai)하고 opencode auth login으로 로그인하세요.',
-      cliReady: '{{name}} v{{version}}을(를) 감지했습니다.',
-      cliMissing:
-        '{{name}} 명령을 찾을 수 없습니다. 먼저 설치하고 로그인하거나, 아래 "실행 파일"에 절대 경로를 입력하세요.',
-      sandboxGuardHint:
-        '이 백엔드는 명령 단위 고위험 목록 없이 큰 단위의 샌드박스 등급만 제공합니다. 제한에 걸리면 "이 명령 승인" 카드를 띄우지 않고 실패를 그대로 알립니다.',
-      codexModelHint:
-        'Codex 모델 이름(예: gpt-5)을 입력하세요. 비워 두면 ~/.codex/config.toml 설정을 사용합니다.',
-      codexBudgetHint:
-        'Codex에는 실행별 달러 예산 상한이 없습니다. 비용은 구성한 제공자에 따라 달라집니다.',
-      codexMode: {
-        plan: '읽기 전용 / 계획',
-        workspaceWrite: '워크스페이스 쓰기 허용',
-      },
-      codexModelPlaceholder: '비워 두면 Codex 기본값',
-      dshModelHint:
-        'dsh의 headless 프로필에는 모델 전환이 없습니다. 모델은 dsh 자체 프로필에서 결정되며 여기서는 바꿀 수 없습니다.',
-      panelHotkey: '패널 키(음성 Agent)',
-      panelHotkeyDesc: '녹음 → ASR → Claude → 패널에 스트리밍. 기본 Cmd/Ctrl+Shift+Enter.',
-      quickHotkey: '빠른 가져오기 키',
-      quickHotkeyDesc: '선택한 텍스트 → Claude → 결과를 커서 위치로. 패널 없이 더 빠름.',
-      model: '모델',
-      modelPlaceholder: '기본: sonnet',
-      modelDefault: '기본(자동 sonnet)',
-      modelHint: 'Haiku = 가장 빠름 · Sonnet = 균형 · Opus = 최강',
-      opencodeModelDefault: 'OpenCode 기본 모델 사용',
-      opencodeModelHint:
-        '현재 OpenCode 계정에서 사용 가능한 provider/model을 자동으로 가져오고 선택 즉시 저장합니다.',
-      opencodeModelsRefresh: '모델 다시 가져오기',
-      opencodeModelsRefreshing: 'OpenCode 모델을 가져오는 중…',
-      opencodeModelsLoaded: '모델 {{count}}개를 가져왔습니다.',
-      opencodeModelsEmpty:
-        '사용 가능한 모델이 반환되지 않았습니다. OpenCode에 로그인하거나 모델 제공자를 설정하세요.',
-      opencodeModelsError: '모델 가져오기 실패: {{message}}',
-      exe: '실행 파일 경로',
-      openPanel: '텍스트 테스트',
-      openPanelHint: 'Less Computer 패널을 열어 현재 Agent와 모델 설정을 텍스트로 확인합니다.',
-      openPanelAction: 'Less Computer 열기',
     },
     debug: {
       cursorLabel: '커서',
@@ -1440,7 +1459,7 @@ export const ko: typeof zhCN = {
       },
     },
     recording: {
-      title: '녹음 및 입력',
+      title: '일반',
       desc: '전역 녹음의 단축키와 트리거 방식을 정의합니다.',
       hotkeyLabel: '녹음 단축키',
       hotkeyDescAcc: '누르면 음성 캡처 시작(전역). 접근성 권한이 필요합니다.',
@@ -1473,7 +1492,6 @@ export const ko: typeof zhCN = {
       microphoneMonitorError: '입력 레벨 모니터링 실패: {{message}}',
       capsuleLabel: '녹음 캡슐',
       capsuleDesc: '녹음 / 전사 중 화면 하단에 반투명 캡슐을 표시합니다.',
-      capsuleStyleTypeless: 'Typeless 컴팩트 스타일',
       capsuleTranscriptLabel: '실시간 원문 표시',
       capsuleTranscriptDesc:
         '오디오 막대 대신 인식된 원문을 표시합니다. 끄면 기존 표시로 돌아갑니다. 비스트리밍 인식은 결과 수신 후 표시됩니다.',
@@ -1490,16 +1508,70 @@ export const ko: typeof zhCN = {
         '모든 화면 표시에서 전환하려면 이전 캡슐 창을 정리하기 위해 다시 시작해야 합니다. 지금 다시 시작할까요?',
       capsuleStyleLabel: '캡슐 스타일',
       capsuleStyleSiri: '시리 광선 스타일',
-      capsuleStyleClassic: 'Openless 기본 스타일',
+      capsuleStyleClassic: '기본 스타일',
       stableTranscriptionLabel: '안정 모드 (녹음 후 전사)',
       stableTranscriptionDesc:
         '켜면 녹음 중에는 ASR에 연결하지 않고 중지한 뒤 전체 오디오를 전송합니다. 결과는 늦게 표시되지만 연결 지연이나 녹음 중 네트워크 불안정이 녹음에 영향을 주지 않습니다.',
       lowLatencyDictationLabel: '저지연 캡처',
+      linuxEarlyCaptureDesc: '단축키를 누르는 즉시 마이크를 켭니다. 녹음이 시작되기 전에는 오디오를 메모리에만 보관하며, 취소하면 삭제됩니다. 대기 중에는 마이크를 사용하지 않습니다.',
       lowLatencyDictationDesc:
         '마이크 스트림을 준비하고 최대 500ms를 메모리에 보관해 단축키 직후의 음성이 누락될 가능성을 줄입니다. 녹음을 확정하기 전에는 오디오를 저장하거나 업로드하지 않습니다. 전력 사용량이 늘고 마이크 표시가 계속 켜져 있습니다.',
-      audioEnhancementLabel: '가벼운 마이크 향상',
-      audioEnhancementDesc:
-        '로컬 마이크에 가벼운 소음 억제, 게인과 소프트 리미터를 적용합니다. 에코 제거는 포함하지 않으며 기본값은 꺼짐입니다.',
+      dsp: {
+        aec: 'System echo cancellation',
+        systemNoise: 'System noise suppression',
+        systemAgc: 'System automatic gain',
+        unavailable: 'Unavailable on this device',
+        androidEffectsHint: '기기의 에코 제거, 소음 억제와 자동 게인을 사용합니다.',
+        effectsActive: 'System effects are active for this recording.',
+        spectrum: 'Input / processed spectrum',
+        spectrumHint:
+          '처리 전후의 녹음 스펙트럼을 비교합니다.',
+        spectrumLegend: 'Gray: input · Color: processed · 20 Hz–24 kHz',
+        spectrumWaiting: '녹음 대기 중',
+        presets: 'Equalizer presets',
+        choosePreset: 'Choose a preset',
+        preset_normal: 'Flat',
+        preset_brightVocal: 'Bright vocal',
+        preset_deepVoice: 'Deep voice',
+        preset_podcast: 'Podcast',
+        preset_vocalClarity: 'Vocal clarity',
+        preset_warmVocal: 'Warm vocal',
+
+        aecOff: '끄기',
+        aecLight: '경량(저 CPU)',
+        aecModel: '모델(강화)',
+        aecModelHint: '에코 억제를 강화하며 CPU 사용량이 늘어납니다.',
+        aecHint: '마이크에 들어오는 스피커 재생음을 억제합니다.',
+        buffer: '출력 버퍼',
+        noise: 'Noise reduction',
+        dereverb: 'Comb filter',
+        equalizer: 'Equalizer',
+        gain: 'Input gain',
+        agc: 'Automatic gain',
+        vad: 'Speech gate',
+        title: 'Speech enhancement settings',
+        description: '소음 제거, 에코 억제, 음량과 이퀄라이저를 조절합니다.',
+        off: 'Off',
+        spectral: 'Spectral subtraction',
+        strength: 'Noise reduction strength',
+        target: 'Target level',
+        attack: 'Attack speed',
+        decay: 'Release speed',
+        vadHint: '작은 소리 구간의 음량을 낮춥니다.',
+        threshold: 'Speech gate threshold',
+        tone: 'Tone and room adjustments',
+        combHint: '공명과 음색을 조절합니다.',
+        preamp: 'Equalizer preamp',
+        order: 'Processing order',
+        up: 'Move up',
+        down: 'Move down',
+        reset: 'Reset enhancement settings',
+      },
+      echoCancellationLabel: '재생 에코 제거',
+      echoCancellationDesc:
+        '기기의 재생음을 참고해 녹음의 에코를 줄입니다. 다음 녹음부터 적용됩니다.',
+      audioEnhancementLabel: '음성 향상',
+      audioEnhancementDesc: '배경 소음을 줄이고 음량을 자동 조절합니다. 다음 녹음부터 적용됩니다.',
       muteDuringRecordingLabel: '녹음 중 음소거',
       muteDuringRecordingDesc:
         '녹음 중 시스템 출력을 일시적으로 음소거하여 스피커 에코를 방지합니다.',
@@ -1507,7 +1579,14 @@ export const ko: typeof zhCN = {
       audioCueDesc:
         '단축키로 녹음을 시작할 때 합성된 짧은 알림음을 재생합니다. 캡슐이 숨겨져 있어도 재생됩니다.',
       audioCuePreview: '미리듣기',
+      captureGroupTitle: '마이크 모니터링 및 인식',
+      capsuleGroupTitle: '캡슐 스타일',
+      recognitionGroupTitle: '모니터링과 알림음',
+      feedbackGroupTitle: '모니터링과 알림음',
       insertGroupTitle: '삽입 및 클립보드',
+      insertAtCurrentCursorLabel: '이전 입력란 확인 안 함',
+      insertAtCurrentCursorDesc:
+        '켜면 녹음이 끝날 때 커서가 있는 위치에 바로 텍스트를 삽입합니다.',
       restoreClipboardLabel: '입력 후 클립보드 복원',
       restoreClipboardDesc:
         '붙여넣기 성공 후 원래 클립보드 내용을 복원합니다 (Windows / Linux 만).',
@@ -1557,11 +1636,6 @@ export const ko: typeof zhCN = {
       windowsSendInputNewlineModeEnter: 'Enter(대부분 편집기)',
       windowsSendInputNewlineModeShiftEnter: 'Shift+Enter(채팅 입력창)',
       windowsSendInputNewlineModeCrLf: 'CR+LF Unicode',
-      windowsShowOpenlessInKeyboardListLabel: '키보드 목록에 OpenLess 표시',
-      windowsShowOpenlessInKeyboardListDesc:
-        '끄면 Win+Space로 OpenLess에 전환되지 않습니다. SendInput 및 클립보드 붙여넣기 삽입에는 영향 없습니다. 다시 켜면 목록에 복원됩니다.',
-      windowsShowOpenlessInKeyboardListError:
-        '키보드 목록을 업데이트할 수 없습니다: 시스템이 OpenLess 언어 프로필 변경을 거부했습니다.',
       historyGroupTitle: '기록 및 컨텍스트',
       historyRetentionLabel: '기록 보관 기간(일)',
       historyRetentionDesc:
@@ -1571,9 +1645,28 @@ export const ko: typeof zhCN = {
       polishSkipMaxCharsLabel: '짧은 입력은 다듬기 건너뛰기(최대 글자 수)',
       polishSkipMaxCharsDesc:
         '공백을 제외하고 N자 이하의 인식 결과는 LLM 호출 없이 원문 그대로 삽입합니다. 0 = 끔. 번역은 항상 다듬습니다.',
+      polishStrategyEnabledLabel: '사용자 정의 전략 사용',
+      polishStrategyEnabledDesc:
+        'ASR 후 제한된 로컬 전략을 실행합니다. 오류는 일반 다듬기로 되돌아가며 파일·네트워크·자격 증명에 접근하지 않습니다.',
+      polishStrategyEdit: '수정',
+      polishStrategyEditorTitle: '다듬기 전략 수정',
+      polishStrategyScriptLabel: '스크립트',
+      polishStrategyScriptDesc:
+        'strategy(input)을 정의하고 skip, polish 또는 request를 반환합니다. 없는 언어·신뢰도·모델 값은 ()입니다.',
+      polishStrategyScriptPlaceholder:
+        'fn strategy(input) {\n  if input["charCount"] <= 3 {\n    #{ action: "skip" }\n  } else {\n    #{ action: "polish" }\n  }\n}',
+      polishStrategySkillCopy: 'Agent용 스킬 복사',
+      polishStrategySkillCopied: 'Agent용 스킬을 복사했습니다',
+      polishStrategySkillCopyFailed: '복사하지 못했습니다. 클립보드 권한을 확인하세요',
       polishContextWindowLabel: '대화 컨텍스트 윈도(분)',
       polishContextWindowDesc:
         '최근 N 분간 정리된 전사를 멀티턴 컨텍스트로 전달합니다. 0 = 비활성화.',
+      debugArchiveProcessedLabel: '처리된 오디오 저장',
+      debugArchiveProcessedDesc:
+        '노이즈 감소와 게인 적용 후의 오디오로, 기존 녹음 파일에 저장됩니다.',
+      debugArchiveRawLabel: '처리 전 오디오도 저장',
+      debugArchiveRawDesc:
+        '같은 폴더에 <session>.raw.wav를 함께 저장합니다. 이것만 켜면 원본이 기본 파일에 저장됩니다.',
       recordAudioForDebugLabel: '원본 녹음 보관(디버그)',
       recordAudioForDebugDesc: '원시 마이크 오디오를 wav 로 저장하여 인식 문제 진단.',
       audioRecordingMaxEntriesLabel: '원본 녹음 보관 개수',
@@ -1582,6 +1675,16 @@ export const ko: typeof zhCN = {
       voiceActivationDesc: '받아쓰기 시작 구문을 로컬에서 감지합니다.',
       voiceActivationLocalOnly:
         '인식은 이 기기에서만 수행되며 대기 오디오는 업로드하거나 보관하지 않습니다.',
+      voiceActivationHotkeyLinked: '녹음 단축키와 연동',
+      voiceActivationHotkeyLinkedDesc:
+        '기존 녹음 동작 대신 한 번 눌러 깨우기 대기를 시작하거나 일시 중지합니다. 앱 시작 시에는 중지됩니다. 중지하면 대기 마이크 예열을 끄지만 다른 녹음은 중단하지 않습니다. 깨우기는 로컬에서 처리하며 받아쓰기는 현재 서비스를 사용합니다.',
+      voiceActivationDisabled: '음성 활성화 꺼짐',
+      voiceActivationPaused: '깨우기 대기 일시 중지됨',
+      voiceActivationPausing: '깨우기 대기 중지 중…',
+      voiceActivationStarting: '깨우기 대기 시작 중…',
+      voiceActivationListening: '깨우기 명령 대기 중',
+      voiceActivationDictating: '받아쓰기 또는 마무리 중',
+      voiceActivationError: '대기를 시작할 수 없습니다. 모델, 마이크 권한 및 장치를 확인하세요.',
       voiceActivationMultimodalModels:
         '여기에서 음성 활성화 모델을 준비합니다. 받아쓰기는 현재 멀티모달 서비스를 계속 사용합니다.',
       voiceActivationModelMissing: '로컬 Zipformer 모델이 설치되지 않았습니다.',
@@ -1593,19 +1696,11 @@ export const ko: typeof zhCN = {
       voiceActivationTimeoutEnabled: '시간 초과 후 중지',
       voiceActivationTimeoutSeconds: '시간 초과(초)',
       startupGroupTitle: '시작',
-      lowMemoryBackgroundLabel: '저메모리 백그라운드 모드',
-      lowMemoryBackgroundDesc:
-        '재시작 후 적용됩니다. 메인 창을 닫으면 해제하고 녹음 시에만 네이티브 캡슐을 표시합니다. 대기 중 마이크 사전 실행을 끕니다. 로컬 모델 해제 설정은 유지됩니다.',
-      lowMemoryRestartLabel: '재시작 후 적용',
-      lowMemoryRestartDesc:
-        '저메모리 백그라운드 모드 설정이 저장되었습니다. 실행 모드는 앱을 재시작해야 전환됩니다.',
-      lowMemoryRestartNow: '지금 재시작',
-      lowMemoryCapsuleErrorLabel: '네이티브 캡슐을 사용할 수 없음',
-      lowMemoryCapsuleErrorDesc:
-        '받아쓰기는 계속 사용할 수 있지만 플로팅 캡슐이 표시되지 않습니다. 헬퍼가 없거나 차단되었을 수 있습니다. 앱을 다시 설치해 주세요.',
       startMinimizedLabel: '시작 시 메인 창 숨기기',
       startMinimizedDesc:
         '모든 시작 경로에서 메인 창을 열지 않고 메뉴 막대 / 트레이에서만 실행합니다.',
+      startMinimizedDescLinux:
+        '로그인 시 자동 실행에만 적용됩니다. 직접 실행하면 기본 창이 표시됩니다.',
       autoUpdateCheckLabel: '자동 업데이트 확인',
       autoUpdateCheckDesc: '시작 시 및 60 분마다 자동 확인.',
       marketplaceGroupTitle: '스타일 팩 마켓플레이스',
@@ -1638,7 +1733,7 @@ export const ko: typeof zhCN = {
       failureKeepsEnabled:
         '확인에 실패해도 이 서비스는 자동으로 꺼지지 않습니다. 요청은 켜진 목록의 첫 항목을 쓰며, 다음 항목으로 자동 전환되지 않습니다.',
       reverify: '다시 확인',
-      elapsed: '소요 시간 {{ms}} ms',
+      elapsed: '소요 시간 {{ms}}\u00a0ms',
       staleResult: '24시간이 지난 결과',
       connectionTitle: '서비스 연결',
       modelTitle: '모델 설정',
@@ -1648,12 +1743,13 @@ export const ko: typeof zhCN = {
       validationHint:
         '실제 요청을 보내 현재 설정을 확인합니다. 서비스 사용량이 차감될 수 있습니다. 설정을 저장해도 자동으로 확인하지 않습니다.',
       validationHintOmni:
-        '텍스트 연결만 수동으로 확인합니다(녹음 없음). 통과해도 오디오 받아쓰기가 된다는 뜻은 아닙니다. 짧은 녹음으로 다시 확인하세요. 서비스 사용량이 차감될 수 있습니다.',
+        '텍스트 연결 요청을 수동으로 보내며, 서버 사용량 한도를 소모할 수 있습니다.',
       autoSaveHint:
         '변경 사항은 자동으로 저장됩니다. 설정을 마친 후 연결을 직접 확인할 수 있습니다.',
       nameHint:
         '같은 제공업체의 여러 채널을 구분하는 이름입니다. 모델이나 연결에는 영향을 주지 않습니다.',
       errModel: '모델',
+      errThinking: '사고 켜기 필요',
       verify: '검증',
       verifyHint: '실제로 API를 한 번 호출해 이 채널이 지금 되는지 확인합니다',
       errTimeout: '시간 초과',
@@ -1679,7 +1775,7 @@ export const ko: typeof zhCN = {
       minutesAgo: '{{count}}분 전',
       hoursAgo: '{{count}}시간 전',
       daysAgo: '{{count}}일 전',
-      localEngineModelHint: 'AI 서비스 및 모델 → 로컬 모델에서 모델을 내려받고 전환할 수 있습니다.',
+      localEngineModelHint: 'AI와 모델 → 로컬 모델에서 모델을 내려받고 전환할 수 있습니다.',
     },
     providers: {
       localEngineNoCredentials: '로컬 엔진은 API 키나 엔드포인트가 필요 없습니다.',
@@ -1706,10 +1802,11 @@ export const ko: typeof zhCN = {
       pipelineModeLabel: '인식 파이프라인',
       pipelineModeHint:
         '전통 = ASR 전사 + LLM 다듬기 2단계. 멀티모달 = 오디오 지원 모델이 한 번에 처리.',
+      pipelineModeDeepseek: 'DeepSeek suite',
       pipelineModeTraditional: '전통 모드',
       pipelineModeMultimodal: '멀티모달 모드',
       pipelineIsolationNotice:
-        '두 모드는 완전히 분리된 자격 증명을 사용합니다. 전환해도 다른 쪽 설정은 삭제되지 않으며, 다시 전환하면 복원됩니다.',
+        '세 파이프라인은 설정을 각각 저장합니다. 설정이나 창을 닫고 앱을 다시 시작해도 선택은 유지되며, 다시 전환하면 기존 설정을 사용합니다.',
       presets: {
         lmstudio: 'LM Studio',
         ark: 'ARK (Volcengine Ark)',
@@ -1719,6 +1816,7 @@ export const ko: typeof zhCN = {
         openai: 'OpenAI',
         gemini: 'Google Gemini',
         codexOAuth: 'Codex OAuth',
+        chatgptSiwc: 'ChatGPT Plan',
         mimo: 'Xiaomi MiMo',
         cometapi: 'CometAPI',
         openrouterFree: 'OpenRouter(무료 모델)',
@@ -1803,8 +1901,9 @@ export const ko: typeof zhCN = {
       volcengineAuthModeApiKey: '새 콘솔 API Key',
       volcengineMappingNote:
         'Secret Key 는 현재 입력 불필요. Resource ID 기본값은 volc.seedasr.sauc.duration.',
-      volcengineApiKeyNote:
-        '새 음성 콘솔에서 만든 API Key로 인증하며 APP ID는 필요 없습니다. API Key는 음성 콘솔의 "API Key 관리"에서 생성합니다: console.volcengine.com/speech/new/setting/apikeys. Resource ID 기본값은 volc.seedasr.sauc.duration입니다.',
+      volcengineApiKeyConsole: 'Doubao Speech · API Key 관리',
+      volcengineApiKeyNote: '여기서 만든 음성 API Key로 인증하세요. Ark 키는 사용할 수 없습니다.',
+      volcengineResourceIdNote: 'Resource ID 기본값은 {{resourceId}}입니다.',
       xfyunAppIdLabel: 'AppID',
       xfyunApiKeyLabel: 'API Key',
       xfyunNote:
@@ -1861,6 +1960,9 @@ export const ko: typeof zhCN = {
       serviceTierLabel: 'Ark 저지연 추론(fast)',
       serviceTierHint:
         '지원되는 Ark 모델에서만 사용할 수 있으며, 지원되지 않는 모델은 400을 반환할 수 있습니다.',
+      openaiServiceTierLabel: 'OpenAI Fast 모드',
+      openaiServiceTierHint:
+        'Fast 모드는 요금이 더 높습니다. https://developers.openai.com/api/docs/pricing 를 참고하세요. 지원하지 않는 모델이나 지역은 오류를 반환합니다.',
       responsesThinkingHint:
         '일부 모델은 사고를 줄일 수만 있으며 완전히 끌 수 없습니다. 추론 요청에는 온도를 보내지 않습니다.',
       messagesThinkingHint:
@@ -1876,6 +1978,8 @@ export const ko: typeof zhCN = {
       llmProtocolHeaderConflict:
         'Messages 인증 및 버전 헤더는 자동 설정됩니다. 추가 헤더에서 x-api-key와 anthropic-version을 제거하세요.',
       llmStreamError: '서버가 스트림 오류를 반환했습니다. 모델과 요청 설정을 확인하세요.',
+      llmThinkingRequired:
+        '이 모델은 사고를 끌 수 없습니다. 모델 옆의 "사고"를 켠 뒤 다시 검증하세요.',
       saveProtocol: '프로토콜 설정 저장',
       thinkingModeHint:
         '선택한 요청 형식과 모델이 지원하는 매개변수로 사고를 켜거나 끄거나 줄입니다. 프롬프트에 제어 지시를 추가하지 않습니다.',
@@ -1949,6 +2053,9 @@ export const ko: typeof zhCN = {
       cancel: '이번 녹음 취소',
       confirm: '캡슐 입력 확정',
       switchStyle: '이전 스타일로 전환',
+      skipAutoStyle: '자동 스타일 건너뛰기',
+      skipAutoStylePicker: '누른 후 스타일 선택',
+      skipAutoStyleComboRequired: '키 조합을 사용해 주세요.',
       openApp: 'OpenLess 열기',
       stylePackTitle: '스타일 바로가기 단축키',
       stylePackDesc:
@@ -2002,6 +2109,12 @@ export const ko: typeof zhCN = {
       hotkeyStarting: '설치 중…',
       hotkeyFailed: '감지 실패',
       windowsImeLabel: 'Windows 입력기 백엔드',
+      // Linux 的「输入法后端」是 fcitx5 插件，不是 Windows TSF。
+      imeBackendLabel: '입력기 백엔드',
+      imeBackendChecking: '확인 중…',
+      imeBackendReady: '준비됨(fcitx5 애드온 로드됨)',
+      imeBackendDaemonDown: 'fcitx5가 실행되지 않음(로그인 시 자동 시작)',
+      imeBackendPluginMissing: '애드온이 설치되지 않았습니다. OpenLess를 다시 설치하세요',
       windowsImeDesc:
         '입력기와 함께 동작하는 OpenLess TSF 텍스트 서비스로 텍스트를 삽입하여, 입력기를 전환하지 않고 클립보드 입력 제한을 회피합니다.',
       windowsImeInstalled: '설치됨',
@@ -2185,13 +2298,20 @@ export const ko: typeof zhCN = {
       streamingInsertHintWindows: 'SendInput Unicode 로 TSF / IME 를 우회. 입력 소스 전환 불필요.',
       streamingInsertHintLinux:
         'fcitx5 플러그인으로 텍스트 전송. 스트리밍 입력은 enigo + XTest 키 합성 사용.',
-      windowsCompositionInputLabel: '실시간 원문을 입력창에 표시 (Windows)',
+      macosCompositionInputLabel: '입력란에 실시간 원문 표시',
+      macosCompositionInputDesc:
+        '녹음 중 인식한 원문을 원래 입력란에 표시하고 완료 후 정리하거나 번역한 결과로 바꿉니다. 손쉬운 사용 권한과 지원되는 편집기가 필요합니다. 커서를 이동하거나 직접 편집하면 실시간 교체를 중지합니다.',
+      windowsCompositionInputLabel: '실시간 원문을 입력창에 표시',
+      liveInputComingSoonDesc:
+        'Linux 버전은 실시간 입력(말하는 동안 입력란에 글자가 들어가는 기능)을 준비 중입니다. 완료되면 여기에 Windows 컴포지션 입력에 해당하는 스위치가 표시됩니다.',
       windowsCompositionInputDesc:
         '녹음 중 인식된 텍스트를 밑줄이 그어진 조합 텍스트로 입력창에 표시하고, 완료되면 최종 결과로 바꿉니다. OpenLess TSF 입력 구성 요소와 TSF를 지원하는 앱이 필요합니다.',
       streamingInsertSaveClipboardLabel: '클립보드에 저장',
       streamingInsertSaveClipboardHint:
         '삽입 성공 후 최종 텍스트를 클립보드에 기록하여 Cmd+V 로 다시 붙여넣을 수 있게 합니다. 끄면 클립보드를 건드리지 않습니다.',
       localAsrTitle: '로컬 ASR 모델 ',
+      localAsrComingSoonDesc:
+        'Linux 버전의 로컬 음성 인식(sherpa-onnx / Whisper)은 준비 중입니다. 모델 다운로드와 추론 런타임을 연결하고 있으며, 완료되면 여기서 모델을 선택해 오프라인으로 인식할 수 있습니다.',
       localAsrDesc:
         '전사를 클라우드에서 로컬 추론으로 전환합니다. 오프라인 / 프라이버시용에만 권장됩니다.',
       localAsrWarningShort: '로컬 추론은 느리며, 사양 부족 시 글자 누락이 발생할 수 있습니다.',
@@ -2248,8 +2368,7 @@ export const ko: typeof zhCN = {
     remoteInput: {
       title: '원격 입력',
       enableLabel: '원격 입력 활성화',
-      enableDesc:
-        '휴대폰/태블릿 브라우저를 PC에 연결해 녹음하고, 음성을 PC 커서 위치에 실시간으로 입력합니다(HTTPS 필요, 첫 접속 시 인증서를 신뢰해야 함)',
+      enableDesc: '휴대폰이나 태블릿 브라우저로 녹음하면 텍스트가 컴퓨터 커서 위치에 입력됩니다.',
       portLabel: '수신 포트',
       defaultModeLabel: '기본 녹음 방식',
       modeToggle: '탭하여 전환',
@@ -2261,19 +2380,17 @@ export const ko: typeof zhCN = {
       startError: '원격 입력 서비스 시작에 실패했습니다: {{reason}}',
       securityHint:
         '같은 LAN에서만 접속 가능하며 페어링 코드 입력이 필요합니다. 사용하지 않을 때는 끄는 것을 권장합니다.',
-      certHint:
-        '처음 연결할 때 루트 인증서 지문을 확인한 후 신뢰하세요. 이전 버전에서는 한 번 설정해야 하며, 이후 재시작과 IP 변경 시 신뢰가 유지됩니다.',
+      certHint: '처음 연결할 때는 인증서 지문을 확인한 뒤 신뢰하세요.',
       certFingerprintLabel: '이 컴퓨터의 루트 CA SHA-256',
       certFingerprintCopy: '전체 지문 복사',
       certFingerprintCopied: '지문 복사됨',
       certFingerprintUnavailable:
         '전체 지문을 확인할 수 없습니다. 다운로드한 인증서를 설치하거나 신뢰하지 마세요.',
       certVerifyHint:
-        '휴대폰 시스템의 인증서 상세 정보에서 SHA-256을 찾아, 완전한 신뢰를 켜기 전에 공백과 콜론을 제외한 64자 전체를 이 값과 비교하세요. 웹 페이지, 프로파일 이름이나 식별자는 신원 증명이 아닙니다. 일치하지 않거나 전체 지문을 볼 수 없으면 중단하고 다운로드했거나 설치한 프로파일을 제거하세요.',
-      certProfileHint:
-        '프로파일에는 루트 인증서 한 개만 있어야 합니다. 추가 인증서, VPN 또는 기기 관리 설정이 있으면 설치하지 마세요.',
+        '휴대폰 인증서 상세 정보의 SHA-256이 위의 64자와 완전히 일치하는지 확인한 뒤 신뢰하세요. 다르거나 전체를 볼 수 없으면 중단하고 인증서를 제거하세요.',
+      certProfileHint: '프로파일에는 이 루트 인증서 한 개만 있어야 합니다.',
       certTrustWarning:
-        '최초 인증서 다운로드에서는 컴퓨터의 신원을 확인할 수 없으며, LAN의 악성 기기가 중간자 공격으로 루트 인증서를 바꿀 수 있습니다. 신뢰할 수 있는 가정용 또는 사설 네트워크에서만 설치하고 공용 또는 공유 네트워크에서는 진행하지 마세요. 루트 CA는 인증서를 발급할 수 있고 개인 키는 이 컴퓨터에 저장됩니다. 더 이상 사용하지 않으면 휴대폰에서 제거하세요.',
+        '신뢰할 수 있는 개인 네트워크에서만 설치하고, 사용하지 않으면 휴대폰에서 제거하세요.',
       certSetupLink: 'iPhone 인증서 링크 복사',
       waitingStart:
         '서비스가 아직 시작되지 않았습니다. 스위치를 끈 다음 다시 켜세요. 앱을 다시 시작하지 마세요.',
@@ -2371,7 +2488,10 @@ export const ko: typeof zhCN = {
     details: '오류 세부 정보',
   },
   modal: {
+    experimentsTitle: '실험 및 확장',
+    experimentsDescription: '실험 기능과 확장 옵션을 설정합니다.',
     serviceViews: {
+      deepseek: 'DeepSeek suite',
       label: '서비스 설정',
       llm: '언어 모델',
       asr: '음성 인식',
@@ -2379,9 +2499,10 @@ export const ko: typeof zhCN = {
       models: '로컬 모델',
       connections: '연결 및 확장',
       inactive: '현재 모드에서 사용 안 함',
+      unavailable: '사용할 수 없음',
       inactiveDetail: '이 설정은 저장되지만 현재 인식 파이프라인에서는 사용되지 않습니다.',
-      statusConfigured: '초록 점: 켜진 서비스가 있습니다. 요청은 켜진 목록의 첫 항목을 사용합니다.',
-      statusMissing: '빨간 점: 아직 켜진 서비스가 없습니다.',
+      statusConfigured: '켜진 서비스가 있습니다. 요청은 켜진 목록의 첫 항목을 사용합니다.',
+      statusMissing: '아직 켜진 서비스가 없습니다.',
     },
     searchPlaceholder: '설정 카테고리 찾기…',
     clearSearch: '검색 지우기',
@@ -2390,27 +2511,33 @@ export const ko: typeof zhCN = {
     searchCount: '관련 카테고리 {{count}}개',
     noResults: '일치하는 카테고리가 없습니다. “마이크”, “모델” 또는 “테마”를 검색해 보세요.',
     autoSaveHint: '변경 사항이 자동 저장됩니다',
-    backToAdvanced: '실험 및 확장으로 돌아가기',
-    backToTestingFeatures: '테스트 중인 기능으로 돌아가기',
+    backToAdvanced: '고급 기능으로 돌아가기',
+    back: '뒤로',
     advancedPages: {
+      polishStrategy: '인식 결과에 따라 다듬기를 제어합니다.',
+      webSearch: 'Configure Q&A web search, free search and search APIs.',
+      webSearchTitle: 'Web Search',
+      liveInput: '입력란의 실시간 원문 표시를 설정합니다.',
+      experiments: '실험 기능과 확장 옵션을 설정합니다.',
       customSyncServer: '자체 호스팅 서비스 전용입니다. 공식 동기화는 설정이 필요하지 않습니다.',
       localModels: experimentalAsr.description,
-      testingFeatures: '필요할 때 테스트 중인 기능을 활성화합니다.',
       vocabularyLearning:
         '음성 입력 후 수동 수정으로 학습하고 관찰 시간, 확인 시간, 글자 수를 설정합니다.',
-      lessComputer: 'Agent를 선택하고 모델, 권한, 작업 디렉터리를 설정합니다.',
-      claudeConsole: 'Claude Code를 감지하고 테스트 작업의 실행 출력을 확인합니다.',
       multimodal: '실험적 멀티모달 인식 기능의 사용 여부를 설정합니다.',
       debug: '디버그 녹음을 보관하고 커서 문맥을 확인하며 로그를 내보냅니다.',
+      voiceEnhancement: '고급 오디오 처리, 소음 감소, 재생 에코 억제를 설정합니다.',
+      cursorContext: '커서 문맥, 수정 학습과 표현 습관을 관리합니다.',
+      startupDiagnostics: '시작 시간, 백엔드 연결, 지연 검사를 확인합니다.',
     },
     descriptions: {
-      general: '마이크, 녹음 방식, 텍스트 입력을 설정하고 휴대폰 입력을 연결합니다.',
+      general: '마이크 모니터링, 캡슐 스타일, 텍스트 삽입, 원격 입력.',
       inputMethod: 'Android 오버레이와 입력 방법을 설정합니다.',
       shortcuts: '기능별 단축키와 텍스트 선택 후 동작을 설정합니다.',
       services: '음성 인식과 텍스트 처리 서비스, 채널, 로컬 모델 및 연결을 관리합니다.',
+      cloudServices: '확장 마켓, GitHub 로그인, 암호화된 클라우드 동기화를 관리합니다.',
       appearance: '테마, 페이지 배치, 인터페이스 언어를 편하게 읽도록 조정합니다.',
       privacy: '시스템 권한과 연결을 확인하고 기록, 녹음 및 로컬 데이터를 관리합니다.',
-      advanced: '테스트 기능, 어휘 학습 및 디버깅 도구를 설정합니다.',
+      advanced: '실험 기능과 확장 옵션을 설정합니다.',
       about: '현재 버전, 업데이트 채널 및 자동 업데이트 설정을 확인합니다.',
     },
     searchKeywords: {
@@ -2419,21 +2546,23 @@ export const ko: typeof zhCN = {
       shortcuts: '단축키 핫키 키 조합 선택 다듬기 음성 편집',
       services:
         'ASR LLM API 채널 모델 클라우드 로컬 네트워크 프록시 마켓 멀티모달 인식 파이프라인 Omni',
+      cloudServices: '클라우드 동기화 암호화 마켓 GitHub 로그인 공식',
       appearance: '테마 다크 라이트 언어 글꼴 글자 크기 배치 레이아웃 히트맵',
       privacy: '권한 마이크 접근성 기록 녹음 저장 개인정보 내보내기',
       advanced:
-        'Less Computer Claude Agent 멀티모달 Omni 디버그 로그 실험 수정으로 단어 학습 vocabulary learning',
+        'Less Computer Claude Agent 멀티모달 Omni 디버그 로그 실험 수정으로 단어 학습 vocabulary learning manual edits vocabulary learning Beta 다듬기 전략 Rhai script',
       about: '버전 Beta 안정 업데이트 업그레이드',
     },
 
     sections: {
       appearance: '모양 및 언어',
       shortcuts: '단축키 및 선택',
-      general: '녹음 및 입력',
+      general: '일반',
       inputMethod: '입력 방법',
-      services: 'AI 서비스 및 모델',
+      services: 'AI와 모델',
+      cloudServices: '클라우드 서비스',
       privacy: '권한 및 데이터',
-      advanced: '실험 기능 및 확장',
+      advanced: '고급 기능',
       personalize: '개인 설정',
       about: '정보 및 업데이트',
       helpCenter: '도움말 센터',
@@ -2510,6 +2639,11 @@ export const ko: typeof zhCN = {
     },
   },
   localAsr: {
+    sherpaEngineTitle: '로컬 추론 엔진',
+    sherpaEnginePreparing: '준비 중…',
+    sherpaEngineVerifying: '다운로드 파일 확인 중…',
+    sherpaEngineExtracting: '라이브러리 압축 해제 중…',
+    sherpaEngineReady: '준비 완료',
     kicker: '로컬 ASR',
     title: '모델 설정',
     desc: '기기 내 음성 인식 모델 관리.',
@@ -2575,7 +2709,7 @@ export const ko: typeof zhCN = {
     foundryPrepareModelSkipped: '모델이 이미 다운로드되어 다운로드 단계를 건너뜀',
     foundryPrepareDone: '완료',
     foundryPrepareWaiting: '대기 중',
-    foundryApproxSizeMb: '약 {{mb}} MB',
+    foundryApproxSizeMb: '약 {{mb}} MB',
     foundryLanguageLabel: '인식 언어',
     foundryLanguageAuto: '자동',
     foundryLanguageZh: '중국어 zh',
@@ -2657,7 +2791,7 @@ export const ko: typeof zhCN = {
       '오디오 길이 {{audio}}s · 로드 {{load}}s · 추론 {{transcribe}}s · 백엔드 {{backend}}',
     testFailed: '테스트 실패',
     engineStatusLabel: '메모리에 있는 엔진',
-    engineLoaded: '로드됨: {{model}}(약 1.2-3.4 GB 메모리 사용)',
+    engineLoaded: '로드됨: {{model}}(약 1.2-3.4 GB 메모리 사용)',
     engineUnloaded: '로드되지 않음(첫 받아쓰기 시 약 3-5 초 로드 필요)',
     loadNow: '지금 로드',
     releaseNow: '지금 해제',
@@ -2673,6 +2807,10 @@ export const ko: typeof zhCN = {
     activePill: '현재 사용 중',
     setDefault: '기본값으로 설정',
     downloading: '다운로드 중',
+    cancelDownload: '다운로드 취소',
+    cancelDownloadTitle: '{{name}} 다운로드 취소',
+    cancellingDownload: '다운로드를 취소하는 중…',
+    downloadFailed: '모델 다운로드 실패',
     startDownload: '다운로드 시작',
     downloadNewModel: '새 모델 다운로드',
     activeModelLabel: '사용 중인 모델',

@@ -1,8 +1,4 @@
-//! Xiaomi MiMo ASR client.
-//!
-//! MiMo ASR uses the official OpenAI-compatible `/chat/completions` endpoint
-//! with `messages[].content[].input_audio`, not Whisper's
-//! `/audio/transcriptions` protocol.
+//! Xiaomi MiMo ASR client using OpenAI-compatible /chat/completions with input_audio.
 
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -14,9 +10,6 @@ use crate::asr::RawTranscript;
 
 const PCM_SAMPLE_RATE_HZ: u64 = 16_000;
 const PCM_BYTES_PER_SAMPLE: usize = 2;
-// Official limit: Base64-encoded audio data must not exceed 10MB. A 180s
-// 16k/16-bit/mono WAV is ~7.7MB after Base64, leaving margin for the JSON/data-url
-// prefix and vendor-side MB accounting differences.
 const MIMO_MAX_CHUNK_DURATION_MS: u64 = 180_000;
 pub const PROVIDER_ID: &str = "xiaomi-mimo-asr";
 pub const DEFAULT_ENDPOINT: &str = "https://api.xiaomimimo.com/v1";
@@ -230,9 +223,7 @@ fn pcm_duration_ms(pcm: &[u8]) -> u64 {
     super::pcm::pcm_duration_ms(pcm)
 }
 
-/// Splits PCM into segments by duration (batch ASR over base64-in-JSON is limited by
-/// per-request size/duration). `dashscope_multimodal` reuses the same splitting, hence
-/// `pub(crate)`.
+/// Splits PCM into segments by duration.
 pub(crate) fn split_pcm_by_duration(pcm: &[u8], max_chunk_duration_ms: u64) -> Vec<&[u8]> {
     if max_chunk_duration_ms == 0 {
         return vec![pcm];
@@ -247,9 +238,7 @@ pub(crate) fn split_pcm_by_duration(pcm: &[u8], max_chunk_duration_ms: u64) -> V
     pcm.chunks(bytes_per_chunk).collect()
 }
 
-/// Joins the segmented transcript chunks back into one text using CJK/punctuation
-/// rules (space inserted between segments when needed).
-/// `dashscope_multimodal` reuses the same joining, hence `pub(crate)`.
+/// Joins segmented transcript chunks with CJK/punctuation spacing rules.
 pub(crate) fn join_transcript_chunks(chunks: &[String]) -> String {
     let mut joined = String::new();
     for chunk in chunks.iter().map(|chunk| chunk.trim()) {

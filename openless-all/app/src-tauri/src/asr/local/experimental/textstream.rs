@@ -31,7 +31,7 @@ use tokio::sync::oneshot;
 
 pub use install::{install, installed};
 const MAX_LINE: u64 = protocol::MAX_EVENT_BYTES as u64;
-const MAX_QUEUED_BYTES: usize = 32_000 * 600; // Ten-minute capture/retranscribe cap; no dropped speech.
+const MAX_QUEUED_BYTES: usize = 32_000 * 600;
 fn error(message: impl std::fmt::Display) -> BackendError {
     BackendError::new(BackendErrorCode::Provider, message.to_string())
 }
@@ -73,8 +73,6 @@ impl Runtime {
     }
 
     pub fn stop(&self) -> BoxFuture<'static, Result<(), BackendError>> {
-        // A channel release also invalidates file preflight that has not yet
-        // spawned a child, even when the experiment itself remains opted in.
         self.generation.fetch_add(1, Ordering::AcqRel);
         let process = self
             .active
@@ -166,7 +164,6 @@ impl Runtime {
             *active = Some(Arc::downgrade(&process));
             (process, stdin, stdout)
         };
-        // Dropping a cancelled/timed-out startup kills even a still-loading worker.
         let mut guard = StartupGuard(Some(process.clone()));
         let (ready_tx, ready_rx) = oneshot::channel();
         let (result_tx, result_rx) = oneshot::channel();
@@ -197,8 +194,6 @@ impl Runtime {
                 partials.as_ref(),
                 &mut ready,
             );
-            // EOF, failed loading, cancellation and channel disable must also
-            // wake the idle writer; killing a process alone leaves it parked.
             reader_queue.cancel();
             if let Some(ready) = ready {
                 let message = result
@@ -333,16 +328,14 @@ fn read_events(
                 let _ = ready.take().unwrap().send(Ok(()));
             }
             protocol::Update::Preview { finalized, draft } => {
-                // Offset zero is a replacement: drafts may be corrected/shrunk.
                 partials.publish(TextStreamChunk {
-                    text: finalized + &draft,
+                    text: finalized + draft.as_str(),
                     offset: 0,
                 })?;
             }
             protocol::Update::Finalized => {}
         }
     }
-    // Wait for successful worker shutdown/SSE drain, not merely a last draft.
     process.completed()?;
     decoder.finish()
 }

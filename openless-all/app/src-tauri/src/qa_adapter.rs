@@ -1,8 +1,4 @@
-//! Tauri-owned resources for the framework-independent QA service.
-//!
-//! Session phase, cancellation semantics and the message log belong to
-//! `openless-core::QaService`. This module only captures host context, owns the
-//! selection/focus handles and translates Core results.
+//! Tauri-owned host context and window resources for `openless_core::QaService`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -33,6 +29,7 @@ pub(crate) struct TauriQaHostContext {
     external_focus_target: Mutex<Option<usize>>,
     front_app: Mutex<Option<String>>,
     panel_visible: AtomicBool,
+    voice_surface_owner: Mutex<Option<Arc<dyn Fn(bool) + Send + Sync>>>,
     selection_voice_target_binder: Mutex<Option<SelectionVoiceTargetBinder>>,
 }
 
@@ -45,6 +42,15 @@ fn retain_external_focus_target(
 }
 
 impl TauriQaHostContext {
+    pub(crate) fn bind_voice_surface_owner(&self, owner: Arc<dyn Fn(bool) + Send + Sync>) {
+        *self.voice_surface_owner.lock() = Some(owner);
+    }
+
+    pub(crate) fn set_voice_surface_active(&self, active: bool) {
+        let owner = self.voice_surface_owner.lock().clone();
+        if let Some(owner) = owner { owner(active); }
+    }
+
     pub(crate) fn is_panel_visible(&self) -> bool {
         self.panel_visible.load(Ordering::Acquire)
     }
@@ -81,10 +87,6 @@ impl TauriQaHostContext {
         *self.external_focus_target.lock()
     }
 
-    /// Bind the narrow host operation needed to attach an opaque selection
-    /// insertion target to a Core-owned preview. The QA adapter must not look
-    /// up `Coordinator` through Tauri managed state; the coordinator installs
-    /// this host-scoped callback over shared opaque-target state during setup.
     pub(crate) fn set_selection_voice_target_binder(&self, binder: SelectionVoiceTargetBinder) {
         *self.selection_voice_target_binder.lock() = Some(binder);
     }
@@ -113,10 +115,11 @@ impl TauriQaHostContext {
             *self.focus_target.lock() = Some(target);
         }
         let _ = crate::coordinator::restore_focus_target_if_possible(*self.focus_target.lock());
-        let (selection, selection_target) = crate::selection::resolve_selection_workspace_capture();
-        if let Some(app) = app.lock().clone() {
-            crate::refocus_qa_window(&app);
+        if let Some(front) = crate::coordinator::capture_frontmost_app() {
+            *self.front_app.lock() = Some(front);
         }
+        let (selection, selection_target) = crate::selection::capture_explicit_qa_selection();
+        let _ = app;
         let selection_text = selection.as_ref().map(|selection| selection.text.clone());
         let front_app = selection
             .and_then(|selection| selection.source_app)
@@ -145,14 +148,10 @@ pub(crate) struct TauriQaRuntimeAdapter {
 
 struct TauriQaRuntimeSession {
     context: Mutex<Option<Arc<DictationContext>>>,
-    // Keep the cancellation handle reachable while finish awaits the provider.
     voice_capture: Mutex<Option<Arc<openless_core::QaVoiceCaptureSession>>>,
     audio_wav: Mutex<Option<Vec<u8>>>,
     selection_text: Option<String>,
     selection_target: Mutex<Option<crate::selection::SelectionInsertionTarget>>,
-    /// Selection Voice already bound this turn's opaque target before opening
-    /// QA. In that path QA must preserve the target instead of recapturing the
-    /// now-focused panel.
     prebound_selection_voice_session_id: Option<SessionId>,
     front_app: Option<String>,
     duration_ms: AtomicU64,
@@ -261,8 +260,6 @@ impl TauriQaRuntimeAdapter {
             voice_turn: false,
             cancelled: Arc::new(AtomicBool::new(false)),
         });
-        // Publish the owner before context capture can yield. Cancellation
-        // must be able to revoke this turn even before any resource is ready.
         Self::insert_session(&self.sessions, session_id, Arc::clone(&session))?;
         self.prepare_context(session_id, &session).await?;
         Ok(session)
@@ -281,8 +278,6 @@ impl TauriQaRuntimeAdapter {
                     ..DictationStartOptions::default()
                 })
                 .await?;
-            // Checking identity and installing under the same registry lock
-            // prevents a late await from resurrecting a removed/replaced turn.
             let sessions = self.sessions.lock();
             if session.cancelled.load(Ordering::Acquire)
                 || !sessions
@@ -360,9 +355,6 @@ impl QaRuntimeAdapter for TauriQaRuntimeAdapter {
     ) -> BoxFuture<'static, Result<QaInput, BackendError>> {
         let adapter = self.clone();
         Box::pin(async move {
-            // Do not call `capture_turn`: opening QA has already changed focus,
-            // while Selection Voice still owns the original opaque insertion
-            // target in the coordinator's host state.
             let session = Arc::new(TauriQaRuntimeSession {
                 context: Mutex::new(None),
                 voice_capture: Mutex::new(None),
@@ -456,14 +448,9 @@ impl QaRuntimeAdapter for TauriQaRuntimeAdapter {
                 }
             };
             if !installed {
-                // Cancel can win while cpal/provider startup is awaiting. The
-                // returned capture was never installed, so this path owns it.
                 let _ = voice_capture.cancel().await;
                 return Err(Self::cancelled_error());
             }
-            // Core may have queued an immediate device fault while cpal was
-            // starting. Arm only after the capture is reachable by cancel or
-            // finish, otherwise the terminal action could race this install.
             voice_capture.arm_recording_progress();
             if session.cancelled.load(Ordering::Acquire) {
                 let _ = voice_capture.cancel().await;
@@ -486,8 +473,6 @@ impl QaRuntimeAdapter for TauriQaRuntimeAdapter {
                     "QA runtime session is no longer active",
                 )
             })?;
-            // Retain an Arc in the registry until complete/cancel; finishing
-            // the microphone is not the end of the provider request's lease.
             let voice_capture = session.voice_capture.lock().clone().ok_or_else(|| {
                 BackendError::new(BackendErrorCode::InvalidState, "QA recording is not ready")
             })?;
@@ -626,8 +611,6 @@ impl QaRuntimeAdapter for TauriQaRuntimeAdapter {
             let Some(session) = session else {
                 return Ok(());
             };
-            // Clear host-only data as soon as cancellation wins, even when a
-            // prepare/finish future still retains this session Arc.
             session.context.lock().take();
             session.audio_wav.lock().take();
             session.selection_target.lock().take();

@@ -76,8 +76,6 @@ impl From<openless_core::LocalAsrStorageSettings> for LocalAsrStorageSettings {
     }
 }
 
-/// Aligned with Sherpa's `SherpaCatalogWire`: exposes display name, family, mode, languages and
-/// remote sizes so the frontend no longer hits HuggingFace at runtime for basic metadata.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalAsrModelStatus {
@@ -289,7 +287,6 @@ pub async fn local_asr_list_models(
         .map_err(core_error)
 }
 
-/// Fetch the model file list and total size live, so the frontend never hardcodes remote metadata.
 #[tauri::command]
 pub async fn local_asr_fetch_remote_info(
     backend: CoreState<'_>,
@@ -369,7 +366,6 @@ pub async fn local_asr_delete_model(
         .map_err(core_error)
 }
 
-/// Clean up staging directories left by interrupted downloads of a model; installed models are untouched.
 #[tauri::command]
 pub async fn local_asr_cleanup_incomplete(
     backend: CoreState<'_>,
@@ -438,9 +434,7 @@ pub async fn local_asr_test_model(
         .map_err(core_error)
 }
 
-/// Verify a local channel from the settings page. Unlike generic cloud provider verification,
-/// this must actually load the channel's local model and run a built-in audio sample, and it
-/// must never silently switch the global active channel.
+/// Loads and tests a local ASR channel with a built-in audio sample without changing the active channel.
 #[tauri::command]
 pub async fn local_asr_test_channel(
     backend: CoreState<'_>,

@@ -1,17 +1,7 @@
-/* ============================================================
- * OpenLess Remote Input — phone-side recording page
- * Pure static, no external dependencies. Streams 16kHz/mono/16-bit LE PCM
- * to the PC-side Rust service over WSS in real time.
- *
- * Display language follows the PC UI language: Rust injects window.__OL_LANG__
- * with the PC locale when serving the page (synced via the set_remote_locale command).
- * ========================================================== */
+/* OpenLess Remote Input — streams 16kHz mono 16-bit LE PCM over WSS. */
 (function () {
   'use strict';
 
-  // ============================================================
-  // i18n — string dictionary (8 languages, aligned with PC-side src/i18n)
-  // ============================================================
   var I18N = {
     'zh-CN': {
       wakeLockLabel: '录音时保持亮屏',
@@ -287,7 +277,8 @@
         'El navegador o el sistema no permitió mantener la pantalla encendida; el audio recibido se procesará igualmente.',
       recovering: 'El ordenador está procesando tu última grabación…',
       interrupted: 'Grabación interrumpida. El ordenador procesa el audio ya recibido…',
-      offlineRecording: 'Conexión perdida; el ordenador seguirá procesando la grabación recibida. Reconecta para ver el resultado.',
+      offlineRecording:
+        'Conexión perdida; el ordenador sLinux hostrá procesando la grabación recibida. Reconecta para ver el resultado.',
       recovered: 'Última transcripción recuperada',
       recoveryRetry:
         'La transcripción falló. La grabación está guardada en el historial del ordenador y puede reintentarse.',
@@ -366,7 +357,8 @@
         'Le navigateur ou le système n’a pas permis de garder l’écran allumé ; l’audio déjà reçu sera quand même traité.',
       recovering: 'L’ordinateur traite votre dernier enregistrement…',
       interrupted: 'Enregistrement interrompu. L’ordinateur traite l’audio déjà reçu…',
-      offlineRecording: 'Connexion perdue ; l’ordinateur continuera de traiter l’enregistrement reçu. Reconnectez-vous pour voir le résultat.',
+      offlineRecording:
+        'Connexion perdue ; l’ordinateur continuera de traiter l’enregistrement reçu. Reconnectez-vous pour voir le résultat.',
       recovered: 'Dernière transcription récupérée',
       recoveryRetry:
         'La transcription a échoué. L’enregistrement est conservé dans l’historique de l’ordinateur et peut être relancé.',
@@ -443,7 +435,8 @@
         'Browser oder System erlaubten das Wachhalten nicht; die empfangenen Audiodaten werden dennoch verarbeitet.',
       recovering: 'Der Computer verarbeitet deine letzte Aufnahme…',
       interrupted: 'Aufnahme unterbrochen. Der Computer verarbeitet die bereits empfangenen Daten…',
-      offlineRecording: 'Verbindung getrennt; der Computer verarbeitet die empfangene Aufnahme weiter. Zum Ansehen des Ergebnisses neu verbinden.',
+      offlineRecording:
+        'Verbindung getrennt; der Computer verarbeitet die empfangene Aufnahme weiter. Zum Ansehen des Ergebnisses neu verbinden.',
       recovered: 'Letzte Transkription wiederhergestellt',
       recoveryRetry:
         'Die Transkription ist fehlgeschlagen. Die Aufnahme liegt im Verlauf des Computers und kann erneut versucht werden.',
@@ -618,7 +611,6 @@
     },
   };
 
-  // Resolve display language: prefer PC-injected window.__OL_LANG__, fall back to the phone system language.
   var LANG = (function () {
     var injected = (window.__OL_LANG__ || '').trim();
     if (Object.prototype.hasOwnProperty.call(I18N, injected)) return injected;
@@ -639,15 +631,14 @@
   })();
   var L = I18N[LANG] || I18N['zh-CN'];
 
-  // Minimal interpolation: replace "{n}" / "{reason}" / "{name}" with the matching values.
   function fmt(tpl, vars) {
     return String(tpl).replace(/\{(\w+)\}/g, function (_, k) {
       return vars && vars[k] != null ? vars[k] : '';
     });
   }
 
-  // Render static strings in index.html marked with data-i18n in the current language.
   function applyStaticI18n() {
+    if (document.documentElement) document.documentElement.lang = LANG;
     try {
       document.title = L.title;
     } catch (e) {}
@@ -658,17 +649,15 @@
     }
   }
 
-  // ---------- Constants ----------
-  var TARGET_SR = 16000; // target sample rate; must match the PC side
-  var MODE_KEY = 'ol_remote_mode'; // localStorage key: recording mode
-  var PIN_KEY = 'ol_remote_pin'; // localStorage key: last successful pairing code
-  var INSERT_KEY = 'ol_remote_insert'; // localStorage key: insert-on-PC toggle (default on)
+  var TARGET_SR = 16000;
+  var MODE_KEY = 'ol_remote_mode';
+  var PIN_KEY = 'ol_remote_pin';
+  var INSERT_KEY = 'ol_remote_insert';
   var WAKE_LOCK_KEY = 'ol_remote_wake_lock';
   var RECOVERY_KEY = 'ol_remote_recovery_session';
-  var MIC_PREP_TIMEOUT_MS = 10000; // mic preparation timeout: past it, fail and let the user retry instead of sticking on "preparing"
+  var MIC_PREP_TIMEOUT_MS = 10000;
   var PCM_QUEUE_MAX_BYTES = 128 * 1024;
 
-  // ---------- DOM ----------
   var $ = function (id) {
     return document.getElementById(id);
   };
@@ -700,13 +689,12 @@
   var offlineReason = $('offline-reason');
   var copyCertBtn = $('copy-cert-link');
 
-  // ---------- State ----------
   var ws = null;
   var authed = false;
-  var recording = false; // whether a recording is active (decides whether to send audio)
-  var startSent = false; // whether {type:'start'} for this recording has actually been sent (only after ensureAudio resolves)
-  var busy = false; // PC is busy; disable this session
-  var mode = readMode(); // 'toggle' | 'hold'
+  var recording = false;
+  var startSent = false;
+  var busy = false;
+  var mode = readMode();
   var lastPin = '';
   var remoteSessionId = '';
   var remoteSequence = 0;
@@ -722,7 +710,6 @@
   var wakeLockGeneration = 0;
   var wakeLockPending = null;
 
-  // Audio state
   var audioCtx = null;
   var mediaStream = null;
   var sourceNode = null;
@@ -730,16 +717,10 @@
   var scriptNode = null;
   var workletUrl = null;
   var usingWorklet = false;
-  // Audio generation counter: incremented on every reset/release. getUserMedia may resolve
-  // late, after the withTimeout timeout; without a generation check the late stream would leak
-  // live mic tracks or clobber the new stream from a successful retry.
+  // Monotonic counter to discard stale getUserMedia resolutions.
   var audioGen = 0;
-  // Resample state for the ScriptProcessor fallback (kept across chunks)
   var resampleState = { phase: 0, last: 0, hasLast: false };
 
-  // ============================================================
-  // Pairing code persistence (localStorage)
-  // ============================================================
   function readPin() {
     try {
       var p = localStorage.getItem(PIN_KEY);
@@ -760,7 +741,6 @@
     saveRecoverySession('');
   }
 
-  // Recovery credentials apply to this random session only; they never request the computer's history list.
   function readRecoverySession() {
     try {
       var saved = JSON.parse(localStorage.getItem(RECOVERY_KEY) || 'null');
@@ -796,7 +776,6 @@
     clearRecoveryTimer();
     if (!authed || document.hidden || recording || startSent || !recoverySessionId) return;
     wsSendJSON({ type: 'recover', sessionId: recoverySessionId, recoveryKey: recoveryKey });
-    // A stale connection after wake-up may still show OPEN but never receives data; re-authenticate on timeout.
     recoveryTimer = setTimeout(function () {
       recoveryTimer = null;
       if (!recording && authed && !document.hidden) {
@@ -885,21 +864,12 @@
     });
   }
 
-  // ============================================================
-  // Screen switching
-  // ============================================================
   function showScreen(which) {
     screenPin.classList.toggle('active', which === 'pin');
     screenRec.classList.toggle('active', which === 'rec');
     screenOffline.classList.toggle('active', which === 'offline');
   }
 
-  // ============================================================
-  // Mode (toggle / hold)
-  // ============================================================
-  // ============================================================
-  // Insert-on-PC toggle (off = only return text to the phone, don't type at the PC cursor)
-  // ============================================================
   function readInsert() {
     try {
       return localStorage.getItem(INSERT_KEY) !== '0';
@@ -912,7 +882,6 @@
       localStorage.setItem(INSERT_KEY, v ? '1' : '0');
     } catch (e) {}
   }
-  // Send the current toggle value to the PC (only while connected): once when entering the recording screen, then immediately on every change.
   function sendInsertConfig() {
     wsSendJSON({ type: 'set_insert', value: insertSwitch ? insertSwitch.checked : true });
   }
@@ -930,9 +899,6 @@
     try {
       m = localStorage.getItem(MODE_KEY);
     } catch (e) {}
-    // An explicitly saved phone-side mode wins; on first visit, corrupted value or disabled
-    // storage, follow the PC's current default. Never write the inherited value back, or later
-    // PC-side changes would stop taking effect.
     if (m === 'hold' || m === 'toggle') return m;
     return window.__OL_DEFAULT_MODE__ === 'hold' ? 'hold' : 'toggle';
   }
@@ -951,7 +917,7 @@
     if (mode === 'hold') {
       recTip.textContent = L.tipHold;
       recordLabel.textContent = recording ? L.labelHoldRec : L.labelHoldIdle;
-      recordBtn.style.touchAction = 'none'; // prevent scrolling in hold mode
+      recordBtn.style.touchAction = 'none';
     } else {
       recTip.textContent = L.tipToggle;
       recordLabel.textContent = recording ? L.labelToggleRec : L.labelToggleIdle;
@@ -959,23 +925,17 @@
     }
   }
 
-  // A manual switch on the phone is saved as a local preference and keeps taking precedence over the PC default.
   modeSwitch.addEventListener('click', function (e) {
     var t = e.target.closest('.mode-btn');
     if (!t) return;
     var m = t.getAttribute('data-mode');
     if (m === mode) return;
-    // When switching mode while recording, stop safely first (cancel this take to avoid inconsistent state)
     if (recording) cancelRecording();
     writeMode(m);
   });
 
-  // ============================================================
-  // Status text / level
-  // ============================================================
   function setStatus(text, kind) {
     statusText.textContent = text;
-    // Clear the icon/three-dot animation on every status change; the caller (applyStatusKind) re-enables them as needed.
     if (statusIcon) statusIcon.hidden = true;
     if (statusDots) statusDots.hidden = true;
     statusBar.classList.remove('is-error', 'is-ok', 'is-work');
@@ -989,12 +949,10 @@
     levelBar.style.width = (v * 100).toFixed(1) + '%';
   }
 
-  // Strip the leading emoji icon from status strings (e.g. '🎤 Recording' → 'Recording'); the DOM icon/animation renders it instead.
   function stripLeadingIcon(s) {
     return String(s).replace(/^\S+\s+/, '');
   }
 
-  // Final text returned by the PC after insertion, shown below the status area; cleared when a new recording starts.
   function showResult(text) {
     if (!resultWrap) return;
     if (!text) {
@@ -1014,7 +972,6 @@
     }
   }
 
-  // A few seconds after done, return to "ready" automatically so the next recording can start right away.
   var readyTimer = null;
   function scheduleReady() {
     if (readyTimer) clearTimeout(readyTimer);
@@ -1023,8 +980,6 @@
       if (!recording && authed) setStatus(L.ready, null);
     }, 2500);
   }
-  // Every record/stop/cancel entry point must clear readyTimer, otherwise the late
-  // return-to-ready timer from the previous done would overwrite newer states like "transcribing…".
   function clearReadyTimer() {
     if (readyTimer) {
       clearTimeout(readyTimer);
@@ -1032,12 +987,8 @@
     }
   }
 
-  // Timer that clears the busy state: tracked so a new status clears it, preventing stacked
-  // busy timers or a late timer from overwriting the new state.
   var busyTimer = null;
 
-  // Client-side fallback timeout for transcribe/polish: if the server never replies done/error
-  // (orphaned session, crashed process), show a generic error after 30s and return to ready.
   var workTimer = null;
   function armWorkTimeout() {
     clearWorkTimeout();
@@ -1063,9 +1014,6 @@
     }
   }
 
-  // ============================================================
-  // WebSocket
-  // ============================================================
   function wsSendJSON(obj) {
     if (ws && ws.readyState === 1) {
       try {
@@ -1074,10 +1022,6 @@
     }
   }
 
-  // Connect watchdog: if the wss handshake or auth doesn't finish within 12s, it is almost
-  // always the phone not trusting the computer certificate (iOS Safari doesn't reuse the
-  // page-level certificate exception for wss). Return to the pairing screen with a clear
-  // message instead of spinning on "connecting" forever.
   var connectTimer = null;
   function armConnectTimeout() {
     clearConnectTimeout();
@@ -1100,7 +1044,7 @@
 
   function connect(pin) {
     lastPin = pin;
-    closeWS(); // tear down the old connection
+    closeWS();
     authed = false;
     busy = false;
     awaitingResult = false;
@@ -1114,15 +1058,14 @@
       return;
     }
     ws.binaryType = 'arraybuffer';
-    armConnectTimeout(); // watchdog: a stalled handshake/auth usually means the certificate isn't trusted
+    armConnectTimeout();
 
     ws.onopen = function () {
-      // Handshake immediately after connecting
       wsSendJSON({ type: 'hello', pin: pin, prefer: mode });
     };
 
     ws.onmessage = function (ev) {
-      if (typeof ev.data !== 'string') return; // downstream messages are text only
+      if (typeof ev.data !== 'string') return;
       var msg;
       try {
         msg = JSON.parse(ev.data);
@@ -1153,14 +1096,9 @@
       resetRemoteStreamState();
       teardownAudio();
       if (wasAuthed) {
-        // Disconnected after entering the recording screen → offline screen
         offlineReason.textContent = recoverySessionId ? L.offlineRecording : L.offlineSub;
         showScreen('offline');
       } else {
-        // Closed before auth (handshake rejected / untrusted certificate / network drop).
-        // Always show a clear message — otherwise (especially Android Chrome, which fires
-        // onclose immediately for untrusted self-signed wss) the user just sees the button
-        // flash back to "Connect" with no idea what happened.
         showScreen('pin');
         showPinError(L.errConnFail);
       }
@@ -1200,12 +1138,12 @@
           authed = true;
           busy = false;
           clearConnectTimeout();
-          writePin(lastPin); // pairing succeeded → remember the code so refreshes skip retyping
+          writePin(lastPin);
           enterRecScreen();
           requestRecovery();
         } else {
           authed = false;
-          clearPin(); // pairing code invalid (wrong/locked) → clear it so auto-reconnect doesn't fail again
+          clearPin();
           var reason = msg.reason === 'locked' ? L.errPinLocked : L.errPinWrong;
           closeWS();
           showScreen('pin');
@@ -1236,10 +1174,9 @@
         recording = false;
         awaitingResult = false;
         resetRemoteStreamState();
-        teardownAudioCapture(); // stop capture but keep the ctx
+        teardownAudioCapture();
         updateRecordBtnUI();
         setStatus(fmt(L.busy, { reason: msg.reason || L.busyDefault }), 'error');
-        // Clear the busy state shortly so retries are possible. Track the timer in busyTimer and clear on re-entry to avoid stacking.
         if (busyTimer) clearTimeout(busyTimer);
         busyTimer = setTimeout(function () {
           busyTimer = null;
@@ -1250,7 +1187,6 @@
         break;
 
       case 'result':
-        // Final text returned by the PC after insertion; shows this run's result to the phone user.
         showResult(msg.text);
         awaitingResult = false;
         clearRecoveryTimer();
@@ -1260,7 +1196,6 @@
   }
 
   function applyStatusKind(msg) {
-    // A real status clears the busy fallback timer so a late fire can't overwrite it with "ready".
     if (busyTimer) {
       clearTimeout(busyTimer);
       busyTimer = null;
@@ -1281,30 +1216,30 @@
         awaitingResult = true;
         updateRecordBtnUI();
         setStatus(stripLeadingIcon(L.statusTranscribing), 'work');
-        if (statusDots) statusDots.hidden = false; // transcribing: three-dot loader
-        armWorkTimeout(); // re-arm the fallback timeout while working, in case the server goes silent
+        if (statusDots) statusDots.hidden = false;
+        armWorkTimeout();
         break;
       case 'polishing':
-        setStatus(L.statusPolishing, 'work'); // keep ✨ while polishing
-        armWorkTimeout(); // same as above
+        setStatus(L.statusPolishing, 'work');
+        armWorkTimeout();
         break;
       case 'done':
         awaitingResult = false;
         updateRecordBtnUI();
-        clearWorkTimeout(); // normal completion, clear the fallback timeout
+        clearWorkTimeout();
         var n = typeof msg.insertedChars === 'number' ? msg.insertedChars : 0;
         setStatus(stripLeadingIcon(fmt(L.statusDone, { n: n })), 'ok');
         if (statusIcon) {
           statusIcon.src = '/done.png';
           statusIcon.hidden = false;
-        } // done: checkmark image
+        }
         setLevel(0);
         scheduleReady();
         break;
       case 'error':
         awaitingResult = false;
         updateRecordBtnUI();
-        clearWorkTimeout(); // server reported an error explicitly, clear the fallback timeout
+        clearWorkTimeout();
         if (recording || startSent) failRecording('❌ ' + (msg.message || L.errGeneric), true);
         else {
           resetRemoteStreamState();
@@ -1317,9 +1252,6 @@
     }
   }
 
-  // ============================================================
-  // Screen state helpers
-  // ============================================================
   function isPinScreen() {
     return screenPin.classList.contains('active');
   }
@@ -1331,14 +1263,10 @@
     updateRecordBtnUI();
     setStatus(L.ready, null);
     setLevel(0);
-    sendInsertConfig(); // sync the insert-on-PC toggle to the computer when entering the recording screen
+    sendInsertConfig();
   }
 
-  // ============================================================
-  // PIN screen interactions
-  // ============================================================
   pinInput.addEventListener('input', function () {
-    // Keep digits only
     var v = pinInput.value.replace(/\D+/g, '').slice(0, 6);
     if (v !== pinInput.value) pinInput.value = v;
     showPinError('');
@@ -1374,7 +1302,6 @@
     btnConnect.textContent = L.btnConnect;
   }
 
-  // Reconnect
   btnReconnect.addEventListener('click', function () {
     showScreen('pin');
     showPinError('');
@@ -1382,11 +1309,10 @@
     var p = lastPin || readPin();
     if (p) {
       pinInput.value = p;
-      doConnect(); // reconnect directly with the saved code, no extra tap
+      doConnect();
     }
   });
 
-  // Copy the certificate download link — handy for opening in another browser or sending to yourself.
   function fallbackCopyText(text, cb) {
     try {
       var ta = document.createElement('textarea');
@@ -1419,8 +1345,6 @@
     });
   }
 
-  // One-tap copy of the result text: prefer navigator.clipboard (needs a secure context;
-  // this page is HTTPS), fall back to execCommand for old browsers (see fallbackCopyText).
   if (resultCopy) {
     resultCopy.addEventListener('click', function () {
       var text = resultText.textContent || '';
@@ -1443,9 +1367,6 @@
     });
   }
 
-  // ============================================================
-  // Record button interactions (toggle / hold)
-  // ============================================================
   function updateRecordBtnUI() {
     recordBtn.classList.toggle('recording', recording);
     recordBtn.classList.toggle('busy', (busy || awaitingResult) && !recording);
@@ -1457,7 +1378,6 @@
     }
   }
 
-  // Toggle mode: click to switch
   recordBtn.addEventListener('click', function () {
     if (mode !== 'toggle') return;
     if (!authed || busy || awaitingResult) return;
@@ -1465,18 +1385,13 @@
     else startRecording();
   });
 
-  // Hold mode: press to start; release/cancel to stop.
-  // Key point: a document-level listener backs up the "release" event. On mobile,
-  // setPointerCapture can be lost during animations/reflows/system permission dialogs, so
-  // recordBtn's own pointerup never fires — the recording keeps running after the finger
-  // lifts. Instead, attach one-shot document-level pointerup/pointercancel on press so the
-  // recording ends wherever the pointer is released.
+  // Hold mode: attach document-level pointerup/cancel listeners on press.
   var holdEndHandler = null;
   function attachHoldEnd() {
     if (holdEndHandler) return;
     holdEndHandler = function () {
       if (recording)
-        stopRecording(); // stopRecording detaches it internally
+        stopRecording();
       else detachHoldEnd();
     };
     document.addEventListener('pointerup', holdEndHandler, true);
@@ -1497,14 +1412,6 @@
     if (!recording) startRecording();
   });
 
-  // ============================================================
-  // Recording flow
-  // ============================================================
-  // Fallback timeout for Promises that may stay "pending forever". On mobile, audioCtx.resume()
-  // / getUserMedia() may neither resolve nor reject when the screen locks, the app backgrounds,
-  // or the mic is busy, leaving the whole ensureAudio chain stuck — no start command, no capsule
-  // on the PC, and the page stuck on "preparing microphone…". On timeout, fail, reset state and
-  // prompt a retry instead of waiting forever.
   function withTimeout(promise, ms, tag) {
     return new Promise(function (resolve, reject) {
       var timer = setTimeout(function () {
@@ -1531,37 +1438,32 @@
       setStatus(L.connLost, 'error');
       return;
     }
-    // Set state optimistically so iOS calls resume() within the gesture's synchronous stack
     recording = true;
     clearRecoveryTimer();
     acquireWakeLock();
     resetRemoteStreamState();
-    clearReadyTimer(); // keep the previous done's late return-to-ready timer from overwriting this run
-    clearWorkTimeout(); // new recording started; invalidate the previous run's fallback timeout
+    clearReadyTimer();
+    clearWorkTimeout();
     updateRecordBtnUI();
     setStatus(L.preparingMic, 'work');
-    clearResult(); // clear the previous result so the new recording doesn't show old text
+    clearResult();
 
     var gen = audioGen;
     withTimeout(ensureAudio(), MIC_PREP_TIMEOUT_MS, 'TIMEOUT')
       .then(function () {
         if (gen !== audioGen) return;
         if (!recording) {
-          // Cancelled/released while preparing
           teardownAudioCapture();
           return;
         }
         wsSendJSON({ type: 'start' });
-        startSent = true; // start is out; only now does stopRecording need to send a matching stop
+        startSent = true;
         setStatus(L.preparingBackend, 'work');
       })
       .catch(function (err) {
         if (gen !== audioGen) return;
         recording = false;
         resetRemoteStreamState();
-        // A timeout usually means the audioCtx is wedged (resume never settles); rebuild it
-        // from scratch or the next retry sticks on the same broken ctx. Other errors only
-        // need the capture chain stopped.
         if (err && err.name === 'TIMEOUT') resetAudioContext();
         else teardownAudioCapture();
         updateRecordBtnUI();
@@ -1572,13 +1474,10 @@
   function stopRecording() {
     detachHoldEnd();
     if (!recording) return;
-    clearReadyTimer(); // keep a late return-to-ready timer from overwriting "transcribing…"
+    clearReadyTimer();
     recording = false;
     updateRecordBtnUI();
     teardownAudioCapture();
-    // start not yet sent (hold released before ensureAudio finished) → treat as a local cancel:
-    // don't send an orphan stop, or the PC has no session, never replies done/error, and the UI
-    // sticks on "transcribing…" forever.
     if (!startSent) {
       resetRemoteStreamState();
       setStatus(L.ready, null);
@@ -1643,19 +1542,12 @@
     return fmt(L.micUnknown, { name: name ? '(' + name + ')' : '' });
   }
 
-  // ============================================================
-  // Audio: acquire devices + build the capture chain
-  // ============================================================
-  // Ensure AudioContext / getUserMedia / capture nodes are ready and start streaming.
-  // Must be called from within a user-gesture stack (startRecording is gesture-triggered).
   function ensureAudio() {
     var gen = audioGen;
-    // getUserMedia unsupported
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       return Promise.reject(new Error('UNSUPPORTED:浏览器不支持录音,请升级或换浏览器'));
     }
 
-    // 1) AudioContext (iOS needs resume within a gesture)
     if (!audioCtx) {
       var AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) {
@@ -1669,18 +1561,14 @@
       };
     }
 
-    // Note: after a call/Siri, iOS Safari puts the ctx in a private 'interrupted' state that a
-    // 'suspended'-only check misses, leaving recordings silently silent — try resume for any
-    // non-running state.
+    // Resume any non-running state (including Safari's 'interrupted').
     var resumeP =
       audioCtx.state !== 'running' ? audioCtx.resume().catch(function () {}) : Promise.resolve();
 
     return resumeP
       .then(function () {
         if (gen !== audioGen) return null;
-        // 2) Mic stream (reuse if present)
         if (mediaStream) return mediaStream;
-        // Use the generation captured when preparation began; a late stream after stop/cancel must be released, never overwrite the next recording.
         return navigator.mediaDevices
           .getUserMedia({
             audio: {
@@ -1698,7 +1586,7 @@
                   t.stop();
                 });
               } catch (e) {}
-              return null; // the next step's null check drops it
+              return null;
             }
             mediaStream = stream;
             stream.getTracks().forEach(function (track) {
@@ -1710,21 +1598,16 @@
           });
       })
       .then(function (stream) {
-        // 3) Build the capture graph (skip if already built). audioCtx may have been nulled by
-        // resetAudioContext after a prep timeout (this getUserMedia resolved late); bail out to
-        // avoid building on a null ctx.
         if (gen !== audioGen || sourceNode || !audioCtx || !stream) return;
         sourceNode = audioCtx.createMediaStreamSource(stream);
         return buildCaptureGraph();
       });
   }
 
-  // Build AudioWorklet (preferred) or ScriptProcessor (fallback)
   function buildCaptureGraph() {
     var gen = audioGen;
     var inSr = audioCtx.sampleRate || 48000;
 
-    // Prefer AudioWorklet
     if (audioCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
       return loadWorklet()
         .then(function () {
@@ -1736,7 +1619,6 @@
             processorOptions: { inSr: inSr, targetSr: TARGET_SR },
           });
           workletNode.port.onmessage = function (e) {
-            // e.data is the converted Int16 LE ArrayBuffer
             if (gen === audioGen) sendAudio(e.data);
           };
           sourceNode.connect(workletNode);
@@ -1744,19 +1626,16 @@
         })
         .catch(function () {
           if (gen !== audioGen) return;
-          // worklet load failed → fall back to ScriptProcessor
           usingWorklet = false;
           buildScriptProcessor(inSr);
         });
     }
 
-    // No audioWorklet: use the fallback directly
     usingWorklet = false;
     buildScriptProcessor(inSr);
     return Promise.resolve();
   }
 
-  // ---- AudioWorklet processor (loaded from a string via Blob URL) ----
   function loadWorklet() {
     if (workletUrl) return audioCtx.audioWorklet.addModule(workletUrl);
 
@@ -1768,8 +1647,8 @@
       '    this.inSr=p.inSr||sampleRate;' +
       '    this.targetSr=p.targetSr||16000;' +
       '    this.ratio=this.inSr/this.targetSr;' +
-      '    this.phase=0;' + // current fractional phase
-      '    this.last=0;' + // last sample of the previous chunk (for cross-chunk stitching)
+      '    this.phase=0;' +
+      '    this.last=0;' +
       '    this.hasLast=false;' +
       '  }' +
       '  process(inputs){' +
@@ -1780,19 +1659,16 @@
       '    var prev=this.last;' +
       '    var hasPrev=this.hasLast;' +
       '    var n=ch.length;' +
-      // Upper bound on the output sample count
       '    var outCap=Math.ceil((n+1)/ratio)+2;' +
       '    var pcm=new ArrayBuffer(outCap*2);' +
       '    var dv=new DataView(pcm);' +
       '    var oi=0;' +
-      // Linear interpolation: phase advances in "input sample" units, step=inSr/16000
-      // i=floor(phase), frac=phase-i; a=sample[i], b=sample[i+1]
-      // Across chunks i may be -1; use prev as a.
+      // Linearly interpolate across chunks at step = inSr / 16000.
       '    while(true){' +
       '      var i=Math.floor(phase);' +
       '      var frac=phase-i;' +
       '      var a,b;' +
-      '      if(i+1>=n){break;}' + // need both i and i+1 inside the chunk (or a uses prev)
+      '      if(i+1>=n){break;}' +
       '      if(i<0){' +
       '        if(!hasPrev){phase+=ratio;continue;}' +
       '        a=prev;b=ch[0];' +
@@ -1822,7 +1698,6 @@
     return audioCtx.audioWorklet.addModule(workletUrl);
   }
 
-  // ---- ScriptProcessor fallback ----
   function buildScriptProcessor(inSr) {
     scriptNode = audioCtx.createScriptProcessor(4096, 1, 1);
     resampleState.phase = 0;
@@ -1835,7 +1710,6 @@
       var buf = resampleToInt16LE(input, inSr);
       if (buf && buf.byteLength) sendAudio(buf);
     };
-    // ScriptProcessor only fires when connected to the destination (silent gain avoids playback)
     sourceNode.connect(scriptNode);
     var silent = audioCtx.createGain();
     silent.gain.value = 0;
@@ -1844,7 +1718,6 @@
     scriptNode._silentGain = silent;
   }
 
-  // Main-thread linear-interpolation resampling (for ScriptProcessor), same logic as the worklet
   function resampleToInt16LE(ch, inSr) {
     var ratio = inSr / TARGET_SR;
     var phase = resampleState.phase;
@@ -1987,7 +1860,7 @@
     }
   }
 
-  // Send binary audio frames; buffer at most 128 KiB before the start ACK so a cold start doesn't swallow the first word.
+  // Send binary PCM frames, buffering up to 128 KiB before the start ACK.
   function sendAudio(buf) {
     if (!recording || !buf || !buf.byteLength) return;
     if (!ws || ws.readyState !== 1) {
@@ -2026,13 +1899,11 @@
     return frame;
   }
 
-  // Local level visualization: compute RMS from the Int16 PCM about to be uploaded. In remote
-  // mode the PC has no mic level source (no local cpal), so the phone's own audio drives the
-  // level bar — real time, independent of backend events.
+  // Compute RMS level directly from uploaded Int16 PCM.
   var lastLevelAt = 0;
   function updateLocalLevel(buf) {
     var now = window.performance && performance.now ? performance.now() : 0;
-    if (now && now - lastLevelAt < 50) return; // cap at ~20Hz to avoid excessive DOM updates
+    if (now && now - lastLevelAt < 50) return;
     lastLevelAt = now;
     var n = buf.byteLength >> 1;
     if (n === 0) return;
@@ -2043,15 +1914,11 @@
       sum += s * s;
     }
     var rms = Math.sqrt(sum / n);
-    setLevel(Math.min(1, rms * 3.5)); // modest gain so normal speech visibly moves the bar
+    setLevel(Math.min(1, rms * 3.5));
   }
 
-  // ============================================================
-  // Audio teardown
-  // ============================================================
-  // Stop only capture/streaming (disconnect nodes); keep audioCtx & mediaStream for a quick restart.
   function teardownAudioCapture() {
-    audioGen++; // stop/cancel also invalidates in-flight resume, mic, worklet and prep-timeout callbacks.
+    audioGen++;
     releaseWakeLock();
     if (wakeLockHint) wakeLockHint.textContent = L.wakeLockHint;
     try {
@@ -2078,16 +1945,13 @@
     try {
       if (sourceNode) sourceNode.disconnect();
     } catch (e) {}
-    // Null out sourceNode; the next ensureAudio recreates it from the stream
     sourceNode = null;
 
-    // Reset the fallback resample state
     resampleState.phase = 0;
     resampleState.last = 0;
     resampleState.hasLast = false;
   }
 
-  // Full release (on disconnect): stop the mic tracks and close the ctx.
   function teardownAudio() {
     teardownAudioCapture();
     if (mediaStream) {
@@ -2097,7 +1961,6 @@
       } catch (e) {}
       mediaStream = null;
     }
-    // Don't force-close the ctx (some browsers are slow to create a new one); just suspend when needed
     if (audioCtx && audioCtx.state === 'running') {
       try {
         audioCtx.suspend();
@@ -2105,10 +1968,7 @@
     }
   }
 
-  // Hard reset after a prep timeout: stop the mic tracks and fully close audioCtx so the next
-  // ensureAudio rebuilds from zero. Unlike teardownAudio, this closes and nulls audioCtx — the
-  // timeout root cause is usually a broken ctx (resume never settles), and keeping it only
-  // wedges the next attempt.
+  // Hard-reset capture and close audioCtx after a preparation timeout.
   function resetAudioContext() {
     teardownAudioCapture();
     if (mediaStream) {
@@ -2126,9 +1986,6 @@
     }
   }
 
-  // ============================================================
-  // Screen lock / backgrounding ends this recording, keeping what the PC already received.
-  // ============================================================
   function interruptRecording() {
     var hadStarted = startSent;
     if (recording) stopRecording();
@@ -2139,7 +1996,6 @@
       teardownAudioCapture();
       updateRecordBtnUI();
     }
-    // Release the old tracks after a system interruption; the next user-initiated recording re-acquires the mic.
     teardownAudio();
     if (hadStarted) setStatus(L.interrupted, 'work');
   }
@@ -2163,24 +2019,13 @@
     releaseWakeLock();
   });
 
-  // ============================================================
-  // Init
-  // ============================================================
   function init() {
-    // iOS Safari quirk workaround: certificate trust for in-page wss doesn't apply on the
-    // page's first load — the first connect stalls at the TLS handshake and times out, and one
-    // manual refresh fixes it (confirmed via logs: the first TCP arrives without upgrade; after
-    // refresh the WS upgrade succeeds immediately). Automate that refresh: silently reload once
-    // per browser session on first load, then init + auto-connect so the wss handshake succeeds.
-    // The sessionStorage marker guarantees a single reload with no loop; a manual refresh (same
-    // tab) won't retrigger it, only a new tab/reopen will.
+    // Reload once per session so iOS Safari applies page cert trust to wss.
     var reloadedOnce = false;
     try {
       reloadedOnce = sessionStorage.getItem('ol_reloaded_once') === '1';
     } catch (e) {}
     if (!reloadedOnce) {
-      // Read back right after writing: if sessionStorage is disabled (write throws / doesn't
-      // stick) the marker never lands and reloading would loop forever — skip the reload and continue init.
       var marked = false;
       try {
         sessionStorage.setItem('ol_reloaded_once', '1');
@@ -2198,13 +2043,11 @@
     initWakeLockSwitch();
     showScreen('pin');
     showPinError('');
-    // Last successful pairing code → autofill and reconnect, so a refresh/reopen skips retyping
     var saved = readPin();
     if (saved) {
       pinInput.value = saved;
       doConnect();
     } else {
-      // Autofocus the PIN field (some mobile browsers block it; ignore failures)
       setTimeout(function () {
         try {
           pinInput.focus();

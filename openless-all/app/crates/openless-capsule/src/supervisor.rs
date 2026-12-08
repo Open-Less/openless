@@ -1,5 +1,3 @@
-//! Event-driven, bounded helper supervision. No child or pipe operations occur
-//! on the microphone callback or the native UI thread.
 use crate::{Action, Frame, HostMessage, UiMessage, MAX_LINE_BYTES, PROTOCOL_VERSION};
 use std::{io, sync::Arc, time::Duration};
 use tokio::{
@@ -38,7 +36,6 @@ impl CapsuleSupervisor {
     pub fn last_error(&self) -> Option<String> {
         self.error.borrow().clone()
     }
-    /// Coalesce volume/transcript frames; never allocate an unbounded queue.
     pub fn present(&self, frame: Frame) {
         self.frames.send_replace(frame.visible().then_some(frame));
     }
@@ -49,7 +46,6 @@ impl CapsuleSupervisor {
 
 type HealthCallback = Arc<dyn Fn(Option<String>) + Send + Sync>;
 
-// Keep partial input across select cancellation by newer volume frames.
 async fn read_ui(
     reader: &mut (impl AsyncBufRead + Unpin),
     bytes: &mut Vec<u8>,
@@ -96,7 +92,6 @@ async fn send(writer: &mut tokio::process::ChildStdin, message: HostMessage) -> 
         ));
     }
     bytes.push(b'\n');
-    // A crashed/hung renderer cannot keep a pipe write alive indefinitely.
     tokio::time::timeout(Duration::from_secs(1), writer.write_all(&bytes)).await??;
     Ok(())
 }
@@ -107,13 +102,30 @@ async fn run_instance(
     on_action: &Arc<dyn Fn(String, Action) + Send + Sync>,
     on_health: &HealthCallback,
 ) -> io::Result<()> {
+    run_instance_with_handshake_timeout(
+        command,
+        frames,
+        on_action,
+        on_health,
+        Duration::from_secs(5),
+    )
+    .await
+}
+
+async fn run_instance_with_handshake_timeout(
+    command: &mut Command,
+    frames: &mut watch::Receiver<Option<Frame>>,
+    on_action: &Arc<dyn Fn(String, Action) + Send + Sync>,
+    on_health: &HealthCallback,
+    handshake_timeout: Duration,
+) -> io::Result<()> {
     command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
         .kill_on_drop(true);
     #[cfg(windows)]
-    command.creation_flags(0x08000000); // CREATE_NO_WINDOW: no console flash.
+    command.creation_flags(0x08000000);
     let mut child = command.spawn()?;
     let mut input = child
         .stdin
@@ -127,7 +139,7 @@ async fn run_instance(
     );
     let mut ready = false;
     let mut message_bytes = Vec::new();
-    let deadline = tokio::time::sleep(Duration::from_secs(5));
+    let deadline = tokio::time::sleep(handshake_timeout);
     tokio::pin!(deadline);
     let result = async {
         loop {
@@ -161,8 +173,6 @@ async fn run_instance(
             }
         }
     }.await;
-    // Always reap before starting the next instance; a late old helper cannot
-    // overlap a new helper or retain its graphics resources.
     let _ = send(
         &mut input,
         HostMessage::Shutdown {
@@ -198,7 +208,6 @@ async fn supervise(
             .as_ref()
             .map(|frame| frame.session_id.clone());
         let mut failed = true;
-        // A continuous stream of volume updates must not cause a crash loop.
         for attempt in 0..2 {
             match run_instance(
                 &mut Command::new(&executable),
@@ -234,9 +243,6 @@ async fn supervise(
                 }
             }
         }
-        // Inspect the current value directly. A new session may have arrived
-        // while we were reaping the previous child; waiting for another change
-        // here would lose that session's first (and sometimes only) frame.
     }
 }
 
@@ -254,7 +260,13 @@ mod tests {
             },
             transcript: String::new(),
             transcript_font_size: 15.0,
+            processing_count: 0,
+            processing_translation: false,
+            processing_session_id: None,
             labels: Default::default(),
+            show_transcript: false,
+            theme: Default::default(),
+            leaving: false,
             bounds: None,
             interactive: true,
         }
@@ -263,6 +275,7 @@ mod tests {
     #[tokio::test]
     async fn helper_replays_the_latest_frame_and_rejects_another_sessions_action() {
         use std::os::unix::fs::PermissionsExt;
+        for phase in ["recording", "transcribing", "polishing"] {
         let script = std::env::temp_dir().join(format!(
             "openless-capsule-test-{}-{}.sh",
             std::process::id(),
@@ -272,20 +285,26 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::write(&script, r#"#!/bin/sh
-printf '%s\n' '{"type":"ready","version":1}'
+printf '%s\n' '{"type":"ready","version":2}'
 while IFS= read -r frame; do
   case "$frame" in
     *'"shutdown"'*) exit 0;;
     *'"frame"'*)
-      printf '%s\n' '{"type":"action","version":1,"session_id":"old","sequence":7,"action":"cancel"}'
-      printf '%s\n' '{"type":"action","version":1,"session_id":"current","sequence":7,"action":"confirm"}'
+      printf '%s\n' '{"type":"action","version":2,"session_id":"old","sequence":7,"action":"cancel"}'
+      printf '%s\n' '{"type":"action","version":2,"session_id":"current","sequence":7,"action":"confirm"}'
+      printf '%s\n' '{"type":"action","version":2,"session_id":"background","sequence":7,"action":"confirm"}'
+      printf '%s\n' '{"type":"action","version":2,"session_id":"background","sequence":7,"action":"cancel"}'
+      printf '%s\n' '{"type":"action","version":2,"session_id":"current","sequence":7,"action":"cancel"}'
       ;;
   esac
 done
 "#).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
         let (tx, mut rx) = watch::channel(Some(recording("old", 1)));
-        tx.send_replace(Some(recording("current", 7)));
+        let mut current = recording("current", 7);
+        current.state.phase = phase.into();
+        current.processing_session_id = Some("background".into());
+        tx.send_replace(Some(current));
         let (action_tx, mut action_rx) = tokio::sync::mpsc::unbounded_channel();
         let callback: Arc<dyn Fn(String, Action) + Send + Sync> =
             Arc::new(move |session, action| {
@@ -301,11 +320,17 @@ done
             )
             .await
         });
+        if phase == "recording" {
         let received = tokio::time::timeout(Duration::from_secs(2), action_rx.recv())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(received, ("current".into(), Action::Confirm));
+        }
+        for expected in ["background", "current"] {
+            let received = tokio::time::timeout(Duration::from_secs(2), action_rx.recv()).await.unwrap().unwrap();
+            assert_eq!(received, (expected.into(), Action::Cancel));
+        }
         assert!(
             action_rx.try_recv().is_err(),
             "old-session cancel must be rejected"
@@ -317,6 +342,7 @@ done
             .unwrap()
             .is_ok());
         std::fs::remove_file(script).unwrap();
+        }
     }
 
     #[tokio::test]
@@ -330,7 +356,13 @@ done
             },
             transcript: String::new(),
             transcript_font_size: 15.0,
+            processing_count: 0,
+            processing_translation: false,
+            processing_session_id: None,
             labels: Default::default(),
+            show_transcript: false,
+            theme: Default::default(),
+            leaving: false,
             bounds: None,
             interactive: false,
         }));
@@ -369,7 +401,13 @@ mod health_tests {
             },
             transcript: String::new(),
             transcript_font_size: 14.0,
+            processing_count: 0,
+            processing_translation: false,
+            processing_session_id: None,
             labels: Default::default(),
+            show_transcript: false,
+            theme: Default::default(),
+            leaving: false,
             bounds: None,
             interactive: true,
         }
@@ -403,20 +441,20 @@ mod health_tests {
     fn helper(ready: bool) -> Command {
         #[cfg(windows)]
         {
-            let mut command = Command::new("powershell.exe");
+            let mut command = Command::new("cmd.exe");
             let script = if ready {
-                r#"[Console]::WriteLine('{"type":"ready","version":1}'); while ($null -ne ($line = [Console]::ReadLine())) { if ($line.Contains('"type":"shutdown"')) { break } }"#
+                r#"echo {"type":"ready","version":2}&more >nul"#
             } else {
-                "while ($null -ne [Console]::ReadLine()) {}"
+                "more >nul"
             };
-            command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+            command.args(["/D", "/Q", "/C"]).raw_arg(script);
             command
         }
         #[cfg(not(windows))]
         {
             let mut command = Command::new("/bin/sh");
             let script = if ready {
-                r#"printf '%s\n' '{"type":"ready","version":1}'; while IFS= read -r line; do case "$line" in *'"shutdown"'*) exit 0;; esac; done"#
+                r#"printf '%s\n' '{"type":"ready","version":2}'; while IFS= read -r line; do case "$line" in *'"shutdown"'*) exit 0;; esac; done"#
             } else {
                 "cat >/dev/null"
             };
@@ -434,13 +472,21 @@ mod health_tests {
         });
         let action: Arc<dyn Fn(String, Action) + Send + Sync> =
             Arc::new(|_, _| panic!("unexpected action"));
-        let task = tokio::spawn(async move {
-            run_instance(&mut helper(true), &mut receiver, &action, &notify).await
-        });
-        tokio::time::timeout(Duration::from_secs(5), health.changed())
+        let mut task = tokio::spawn(async move {
+            run_instance_with_handshake_timeout(
+                &mut helper(true),
+                &mut receiver,
+                &action,
+                &notify,
+                Duration::from_secs(15),
+            )
             .await
-            .unwrap()
-            .unwrap();
+        });
+        tokio::select! {
+            changed = health.changed() => changed.expect("helper health channel closed before Ready"),
+            result = &mut task => panic!("helper exited before Ready: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_secs(20)) => panic!("test helper did not report Ready within its startup budget"),
+        }
         assert!(health.borrow().is_none());
         frames.send_replace(None);
         assert!(tokio::time::timeout(Duration::from_secs(2), task)
@@ -472,7 +518,7 @@ mod health_tests {
         )
         .await
         .is_err());
-        writer.write_all(b"\"version\":1}\n").await.unwrap();
+        writer.write_all(b"\"version\":2}\n").await.unwrap();
         assert!(matches!(
             read_ui(&mut reader, &mut pending).await.unwrap(),
             Some(UiMessage::Ready {

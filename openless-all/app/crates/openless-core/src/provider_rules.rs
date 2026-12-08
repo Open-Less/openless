@@ -1,8 +1,4 @@
 //! Cross-host provider routing and request-shape rules.
-//!
-//! Platform adapters own sockets, native runtimes, credential access, and UI
-//! authorization. This module owns the deterministic decisions that every host
-//! must make identically once configuration values have been supplied.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -36,6 +32,7 @@ const ASR_PROVIDER_TYPES: &[(&str, &str)] = &[
     ("minimax", "asrMinimax"),
     ("groq", "asrGroq"),
     ("whisper", "asrWhisper"),
+    ("deepseek", "deepseek"),
     ("openrouter", "asrOpenrouter"),
     ("orcarouter", "orcarouter"),
     ("zenmux", "asrZenmux"),
@@ -64,6 +61,7 @@ const LLM_PROVIDER_TYPES: &[(&str, &str)] = &[
     ("openai", "openai"),
     ("gemini", "gemini"),
     (crate::polish::CODEX_OAUTH_PROVIDER_ID, "codexOAuth"),
+    (crate::siwc::PROVIDER_ID, "chatgptSiwc"),
     ("mimo", "mimo"),
     ("cometapi", "cometapi"),
     ("openrouterFree", "openrouterFree"),
@@ -122,6 +120,7 @@ const GEMINI_MODELS: &[&str] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthRequirement {
+    Siwc,
     None,
     ApiKey,
     EndpointModelOptionalApiKey,
@@ -138,9 +137,6 @@ pub enum ValidationProbe {
     Unsupported,
     AsrSilence,
     AsrSilenceAllowsNoFinal,
-    /// System recognition probe (Apple Speech): the host injects its native
-    /// transcription engine and validation runs the same silence WAV through it,
-    /// exercising authorization and recognizer availability for real.
     AsrNativeSilence,
     AsrNonSilent,
     StepfunNoSpeech,
@@ -231,7 +227,6 @@ fn provider_descriptor_with_label(
     let provider_type = ProviderType::new(provider_type).ok()?;
     let id = provider_type.as_str().to_string();
     let (default_endpoint, default_model, auth_requirement, validation_probe) = match kind {
-        // Apple Speech is an OS recognition service, not a downloadable model runtime.
         ProviderKind::Asr if id == "apple-speech" => (
             None,
             None,
@@ -242,9 +237,6 @@ fn provider_descriptor_with_label(
             None,
             crate::experimental_asr::ExperimentalAsrModel::from_provider(&id).map(|m| m.model_id()),
             AuthRequirement::None,
-            // No local descriptor may silently initialize inference through
-            // the generic credentials probe. Legacy IDs are metadata only;
-            // experimental readiness belongs to the explicit opt-in service.
             ValidationProbe::Unsupported,
         ),
         ProviderKind::Asr => (
@@ -271,6 +263,7 @@ fn provider_descriptor_with_label(
             default_llm_model(&id),
             match id.as_str() {
                 crate::polish::CODEX_OAUTH_PROVIDER_ID => AuthRequirement::OAuth,
+                crate::siwc::PROVIDER_ID => AuthRequirement::Siwc,
                 "gemini" => AuthRequirement::ApiKey,
                 "lmstudio" => AuthRequirement::EndpointModelOptionalApiKey,
                 _ => AuthRequirement::ApiKeyUnlessCustomEndpoint,
@@ -372,6 +365,7 @@ fn static_models(kind: ProviderKind, provider_type: &str) -> &'static [&'static 
         (ProviderKind::Asr, "gemini") => GEMINI_MODELS,
         (ProviderKind::Asr, "elevenlabs") => &[crate::asr::elevenlabs::DEFAULT_MODEL],
         (ProviderKind::Asr, "minimax") => &["asr-1.0"],
+        (ProviderKind::Asr, "deepseek") => &["deepseek-asr"],
         (ProviderKind::Llm, crate::polish::CODEX_OAUTH_PROVIDER_ID) => &[
             crate::polish::CODEX_DEFAULT_MODEL,
             "gpt-5.3-codex",
@@ -404,8 +398,6 @@ pub enum ActiveAsrProviderKind {
     Gemini,
 }
 
-/// Non-secret facts read by a platform credential adapter. Core evaluates
-/// configured state so every host applies the same provider requirements.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CredentialConfiguration {
     pub asr_api_key: bool,
@@ -435,9 +427,6 @@ pub struct CredentialConfiguration {
 pub fn volcengine_configured(configuration: &CredentialConfiguration) -> bool {
     use crate::asr::volcengine::VolcengineAuthMode;
 
-    // The resource id is not a configuration gate: when left empty the runtime falls
-    // back to the default resource (see VolcengineCredentials::resolve_resource_id);
-    // authentication depends only on the keys themselves.
     let Ok(service) = crate::asr::volcengine::VolcengineService::parse(
         configuration
             .volcengine_service
@@ -520,6 +509,7 @@ pub fn auth_requirement_satisfied(
                 && configuration.tencent_cloud_secret_key
         }
         AuthRequirement::OAuth => configuration.codex_oauth && model,
+        AuthRequirement::Siwc => false,
     }
 }
 
@@ -535,6 +525,9 @@ pub fn api_key_required(
         AuthRequirement::None
         | AuthRequirement::EndpointModelOptionalApiKey
         | AuthRequirement::OAuth
+        | AuthRequirement::Siwc
+        | AuthRequirement::Volcengine
+        | AuthRequirement::Xfyun
         | AuthRequirement::TencentCloud => false,
         AuthRequirement::ApiKeyUnlessCustomEndpoint => {
             let Some(endpoint) = configured_endpoint.filter(|value| !value.trim().is_empty())
@@ -579,6 +572,7 @@ pub fn default_asr_endpoint(provider_type: &str) -> Option<&'static str> {
         "minimax" => Some("https://api.minimaxi.com/v1"),
         "groq" => Some("https://api.groq.com/openai/v1"),
         "whisper" => Some("https://api.openai.com/v1"),
+        "deepseek" => Some("https://api.deepseek.com/v1"),
         "openrouter" => Some("https://openrouter.ai/api/v1"),
         "orcarouter" => Some(crate::asr::mimo::ORCAROUTER_DEFAULT_ENDPOINT),
         "zenmux" => Some("https://zenmux.ai/api/v1"),
@@ -604,6 +598,7 @@ pub fn default_asr_model(provider_type: &str) -> Option<&'static str> {
         "minimax" => Some("asr-1.0"),
         "groq" => Some("whisper-large-v3-turbo"),
         "whisper" => Some("whisper-1"),
+        "deepseek" => Some("deepseek-asr"),
         "openrouter" => Some("openai/whisper-large-v3-turbo"),
         "orcarouter" => Some(crate::asr::mimo::ORCAROUTER_DEFAULT_MODEL),
         "zenmux" => Some(crate::asr::whisper::ZENMUX_DEFAULT_MODEL),
@@ -616,6 +611,7 @@ pub fn default_asr_model(provider_type: &str) -> Option<&'static str> {
 
 pub fn default_llm_endpoint(provider_type: &str) -> Option<&'static str> {
     match provider_type {
+        crate::siwc::PROVIDER_ID => Some(crate::siwc::API_BASE),
         "opencode" => Some("https://opencode.ai/zen/v1"),
         "ark" => Some("https://ark.cn-beijing.volces.com/api/v3"),
         "deepseek" => Some("https://api.deepseek.com/v1"),
@@ -642,11 +638,12 @@ pub fn default_llm_endpoint(provider_type: &str) -> Option<&'static str> {
 pub fn default_llm_model(provider_type: &str) -> Option<&'static str> {
     match provider_type {
         "ark" => Some("deepseek-v3-2"),
-        "deepseek" | "opencode" => Some("deepseek-v4-flash"),
+        "deepseek" => Some("deepseek-flash"),
+        "opencode" => Some("deepseek-v4-flash"),
         "siliconflow" => Some("Qwen/Qwen2.5-7B-Instruct"),
         "atlascloud" => Some("qwen/qwen3.5-flash"),
         "openai" | "cometapi" => Some("gpt-4o"),
-        "gemini" => Some("gemini-2.5-flash"),
+        "gemini" => Some("gemini-3.5-flash-lite"),
         crate::polish::CODEX_OAUTH_PROVIDER_ID => Some(crate::polish::CODEX_DEFAULT_MODEL),
         "mimo" => Some("xiaomi/mimo-v2-flash"),
         "openrouterFree" => Some("qwen/qwen3-coder:free"),
@@ -676,7 +673,6 @@ pub(crate) enum TokenHubChatModelPolicy {
 pub(crate) fn tokenhub_chat_model_policy(model: &str) -> Option<TokenHubChatModelPolicy> {
     use TokenHubChatModelPolicy::*;
 
-    // ponytail: /models lacks capability metadata; keep this one family classifier until it does.
     let model = model.trim().to_ascii_lowercase();
     let policy = if matches!(model.as_str(), "hy3" | "hy3-preview") {
         Hy3
@@ -740,7 +736,7 @@ pub fn default_omni_endpoint(provider_type: &str) -> Option<&'static str> {
 pub fn default_omni_model(provider_type: &str) -> Option<&'static str> {
     match provider_type {
         "openai" => Some("gpt-4o-audio-preview"),
-        "gemini" => Some("gemini-2.5-flash"),
+        "gemini" => Some("gemini-3.5-flash-lite"),
         "dashscope-omni" => Some("qwen3-omni-flash"),
         _ => None,
     }
@@ -836,7 +832,8 @@ pub fn is_tencent_cloud_provider(id: &str) -> bool {
 pub fn is_whisper_compatible_provider(id: &str) -> bool {
     matches!(
         id,
-        "whisper"
+        "deepseek"
+            | "whisper"
             | "siliconflow"
             | "zhipu"
             | "groq"
@@ -847,8 +844,6 @@ pub fn is_whisper_compatible_provider(id: &str) -> bool {
     ) || id == OPENAI_COMPATIBLE_ASR_PROVIDER_ID
 }
 
-/// Explicit channel selection takes precedence over model-name inference.
-/// Stored inside asr.advanced_config so all hosts use the existing credential lifecycle.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BailianProtocol {
@@ -1090,15 +1085,22 @@ pub fn advanced_asr_config_for(provider_id: &str, raw: Option<&str>) -> Advanced
     parse_advanced_asr_config(raw)
 }
 
+const DEFAULT_BATCH_ASR_CHUNK_MS: u64 = 600_000;
+
 pub fn batch_asr_chunk_limit_ms(provider_id: &str, advanced: AdvancedAsrConfig) -> Option<u64> {
     match provider_id {
+        "deepseek" => Some(120_000),
         "zhipu" | "openrouter" | "zenmux" => Some(30_000),
-        _ => advanced.chunk_duration_ms,
+        OPENAI_COMPATIBLE_ASR_PROVIDER_ID => advanced.chunk_duration_ms,
+        _ => advanced
+            .chunk_duration_ms
+            .or(Some(DEFAULT_BATCH_ASR_CHUNK_MS)),
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AsrRequestFormat {
+    DeepSeek,
     Multipart,
     OpenRouterJson,
     ZenMuxJson,
@@ -1106,6 +1108,7 @@ pub enum AsrRequestFormat {
 
 pub fn whisper_request_format(provider_id: &str) -> AsrRequestFormat {
     match provider_id {
+        "deepseek" => AsrRequestFormat::DeepSeek,
         "openrouter" => AsrRequestFormat::OpenRouterJson,
         "zenmux" => AsrRequestFormat::ZenMuxJson,
         _ => AsrRequestFormat::Multipart,
@@ -1116,9 +1119,60 @@ pub fn whisper_uses_hotwords(provider_id: &str) -> bool {
     provider_id == "stepfun"
 }
 
-pub fn whisper_supports_verbose_json(provider_id: &str, advanced: AdvancedAsrConfig) -> bool {
+/// OpenAI's current transcription model (`gpt-transcribe`) takes the dictionary as
+/// first-class `keywords[]` instead of a free-form prompt.
+pub fn openai_transcribe_uses_keywords(provider_id: &str, model: &str) -> bool {
+    provider_id == "whisper" && model.trim().starts_with("gpt-transcribe")
+}
+
+/// ISO 639-1 codes the OpenAI transcription endpoint is known to accept. OpenAI publishes
+/// no complete `gpt-transcribe` language list and rejects the whole request for an
+/// unsupported code, so only the Whisper language set is sent; anything else is left to
+/// automatic detection (and a rejected hint is retried without `languages`).
+const OPENAI_TRANSCRIBE_LANGUAGE_CODES: &[&str] = &[
+    "af", "ar", "hy", "az", "be", "bs", "bg", "ca", "zh", "hr", "cs", "da", "nl", "en", "et", "fi",
+    "fr", "gl", "de", "el", "he", "hi", "hu", "is", "id", "it", "ja", "kn", "kk", "ko", "lv", "lt",
+    "mk", "ms", "mi", "mr", "ne", "no", "fa", "pl", "pt", "ro", "ru", "sr", "sk", "sl", "es", "sw",
+    "sv", "tl", "ta", "th", "tr", "uk", "ur", "vi", "cy",
+];
+
+/// Expected input languages for `gpt-transcribe`: the explicit ASR language when set,
+/// otherwise every working language, mapped to ISO 639-1, de-duplicated and limited to
+/// codes the endpoint is known to accept.
+pub fn openai_transcribe_languages(
+    asr_language: Option<&str>,
+    working_languages: &[String],
+) -> Vec<String> {
+    let explicit = asr_language
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let candidates: Vec<&str> = match explicit {
+        Some(language) => vec![language],
+        None => working_languages.iter().map(String::as_str).collect(),
+    };
+    let mut codes: Vec<String> = Vec::new();
+    for candidate in candidates {
+        let Some(code) = crate::language_catalog::asr_language_code(candidate) else {
+            continue;
+        };
+        let code = code.to_ascii_lowercase();
+        if OPENAI_TRANSCRIBE_LANGUAGE_CODES.contains(&code.as_str()) && !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    codes
+}
+
+pub fn whisper_supports_verbose_json(
+    provider_id: &str,
+    model: &str,
+    advanced: AdvancedAsrConfig,
+) -> bool {
     match provider_id {
-        "whisper" | "groq" => true,
+        // On OpenAI only `whisper-1` returns `verbose_json`; the gpt-*-transcribe models
+        // answer plain `json`, so asking for segment metadata would be rejected.
+        "whisper" => model.trim().starts_with("whisper"),
+        "groq" => true,
         "zenmux" => false,
         _ => advanced.verbose_json,
     }
@@ -1138,10 +1192,6 @@ pub fn volc_resource_history_label(resource_id: &str) -> Option<String> {
     allowed.then(|| id.to_string())
 }
 
-/// The dynamic budget for 1.x native ASR stays in Core; the Host only executes native
-/// cancellation after the deadline. MLX/C and Apple Speech get a 30-second margin for
-/// short audio; Whisper Metal keeps a 15-second floor; the Windows batch CPU/GPU
-/// fallbacks each consume the full budget — no shorter outer timer may wrap them.
 pub fn native_transcribe_timeout(provider_type: &str, duration_ms: u64) -> Duration {
     let (numerator, denominator, extra, minimum) = match provider_type {
         "local-whisper" | "apple-whisper" => (1_u64, 2_000_u64, 10, 15),
@@ -1297,6 +1347,84 @@ mod tests {
     }
 
     #[test]
+    fn openai_verbose_json_and_keywords_follow_the_transcription_model() {
+        let advanced = AdvancedAsrConfig::default();
+        assert!(whisper_supports_verbose_json(
+            "whisper",
+            "whisper-1",
+            advanced
+        ));
+        for model in [
+            "gpt-transcribe",
+            "gpt-4o-transcribe",
+            "gpt-4o-mini-transcribe",
+        ] {
+            assert!(!whisper_supports_verbose_json("whisper", model, advanced));
+        }
+        assert!(whisper_supports_verbose_json(
+            "groq",
+            "whisper-large-v3-turbo",
+            advanced
+        ));
+
+        assert!(openai_transcribe_uses_keywords("whisper", "gpt-transcribe"));
+        assert!(!openai_transcribe_uses_keywords("whisper", "whisper-1"));
+        assert!(!openai_transcribe_uses_keywords(
+            "whisper",
+            "gpt-4o-transcribe"
+        ));
+        assert!(!openai_transcribe_uses_keywords(
+            "openai-compatible",
+            "gpt-transcribe"
+        ));
+    }
+
+    #[test]
+    fn openai_transcribe_languages_map_working_languages_to_known_codes() {
+        let working = vec![
+            "简体中文".to_string(),
+            "繁体中文".to_string(),
+            "English".to_string(),
+            "తెలుగు".to_string(),
+            "unknown".to_string(),
+        ];
+        // Telugu is not in the known-accepted set; both Chinese scripts collapse to `zh`.
+        assert_eq!(
+            openai_transcribe_languages(None, &working),
+            vec!["zh", "en"]
+        );
+        assert_eq!(
+            openai_transcribe_languages(Some("ja"), &working),
+            vec!["ja"]
+        );
+        assert_eq!(
+            openai_transcribe_languages(Some("  "), &working),
+            vec!["zh", "en"]
+        );
+        assert!(openai_transcribe_languages(None, &[]).is_empty());
+    }
+
+    #[test]
+    fn custom_asr_disabled_chunking_keeps_long_recordings_whole() {
+        let pcm = vec![0u8; 32_000 * 660];
+        for raw in [
+            None,
+            Some(""),
+            Some("{}"),
+            Some(r#"{"chunkDurationMs":0}"#),
+            Some(r#"{"chunkDurationMs":null}"#),
+        ] {
+            let advanced = advanced_asr_config_for(OPENAI_COMPATIBLE_ASR_PROVIDER_ID, raw);
+            let limit = batch_asr_chunk_limit_ms(OPENAI_COMPATIBLE_ASR_PROVIDER_ID, advanced);
+            let chunks = crate::asr::whisper::split_pcm_by_duration(&pcm, limit);
+
+            assert_eq!(chunks.len(), 1, "disabled chunking was overridden: {raw:?}");
+            assert_eq!(limit, None);
+            assert_eq!(chunks[0].len(), pcm.len());
+        }
+    }
+
+    #[test]
     fn request_shape_and_timeout_rules_are_stable() {
         assert_eq!(
             whisper_request_format("openrouter"),
@@ -1309,6 +1437,20 @@ mod tests {
         assert_eq!(
             batch_asr_chunk_limit_ms("openrouter", AdvancedAsrConfig::default()),
             Some(30_000)
+        );
+        assert_eq!(
+            batch_asr_chunk_limit_ms("groq", AdvancedAsrConfig::default()),
+            Some(600_000)
+        );
+        assert_eq!(
+            batch_asr_chunk_limit_ms(
+                "openai-compatible",
+                AdvancedAsrConfig {
+                    chunk_duration_ms: Some(45_000),
+                    ..AdvancedAsrConfig::default()
+                }
+            ),
+            Some(45_000)
         );
         assert_eq!(whisper_transcribe_timeout(10.0), Duration::from_secs(30));
         assert_eq!(whisper_transcribe_timeout(60.0), Duration::from_secs(50));
@@ -1338,8 +1480,6 @@ mod tests {
         configuration.volcengine_api_key = true;
         configuration.volcengine_resource_id = true;
         assert!(volcengine_configured(&configuration));
-        // An empty resource id (runtime falls back to the default) does not count as
-        // "unconfigured".
         configuration.volcengine_resource_id = false;
         assert!(volcengine_configured(&configuration));
         assert!(!asr_configured(
@@ -1351,7 +1491,7 @@ mod tests {
             "https://api.openai.com/v1/chat/completions/",
             default_llm_endpoint("openai").unwrap()
         ));
-        assert_eq!(default_llm_model("gemini"), Some("gemini-2.5-flash"));
+        assert_eq!(default_llm_model("gemini"), Some("gemini-3.5-flash-lite"));
         assert_eq!(
             default_omni_endpoint("dashscope-omni"),
             Some("https://dashscope.aliyuncs.com/compatible-mode/v1")

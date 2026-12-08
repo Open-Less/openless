@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import process from 'node:process';
@@ -34,44 +34,87 @@ export function discoverTestFiles(appRoot = DEFAULT_APP_ROOT) {
 
 export function runTestFiles(
   testFiles,
-  { appRoot = DEFAULT_APP_ROOT, log = console.log, spawn = spawnSync, tsxCli } = {},
+  {
+    appRoot = DEFAULT_APP_ROOT,
+    log = console.log,
+    spawn = spawnSync,
+    tsxImport,
+    timeout = 120_000,
+  } = {},
 ) {
-  let resolvedTsxCli = tsxCli;
+  let resolvedTsxImport = tsxImport;
+  let exitCode = 0;
 
   for (const testFile of testFiles) {
     const absoluteTestFile = resolve(appRoot, testFile);
     let args;
     if (testFile.endsWith('.test.ts')) {
-      resolvedTsxCli ??= fileURLToPath(import.meta.resolve('tsx/cli'));
-      args = [resolvedTsxCli, absoluteTestFile];
+      resolvedTsxImport ??= import.meta.resolve('tsx');
+      args = ['--import', resolvedTsxImport, absoluteTestFile];
     } else if (testFile.endsWith('.mjs')) {
       args = [absoluteTestFile];
     } else {
       log(`[frontend-tests] unsupported test file: ${testFile}`);
-      return 1;
+      exitCode ||= 1;
+      continue;
     }
 
     log(`[frontend-tests] ${testFile}`);
+    const started = performance.now();
     const result = spawn(process.execPath, args, {
       cwd: appRoot,
-      env: process.env,
+      env: testFile.endsWith('.test.ts')
+        ? {
+            ...process.env,
+            TSX_TSCONFIG_PATH: resolve(DEFAULT_APP_ROOT, 'tsconfig.runtime.json'),
+          }
+        : process.env,
       stdio: 'inherit',
+      timeout,
+      killSignal: 'SIGKILL',
     });
+    const passed = !result.error && result.status === 0;
+    log(`[frontend-tests] ${passed ? 'PASS' : 'FAIL'} ${testFile}: ${((performance.now() - started) / 1000).toFixed(1)}s`);
     if (result.error) {
+      if (result.error.code === 'ETIMEDOUT') {
+        log(`[frontend-tests] timed out after ${timeout}ms: ${testFile}`);
+        exitCode ||= 124;
+        continue;
+      }
       log(`[frontend-tests] failed to start ${testFile}: ${result.error.message}`);
-      return 1;
+      exitCode ||= 1;
+      continue;
     }
     if (result.status !== 0) {
-      return result.status ?? 1;
+      exitCode ||= result.status ?? 1;
     }
   }
 
-  return 0;
+  return exitCode;
+}
+
+/** Filter test files to the platform-sensitive subset for Windows CI. */
+export function selectPlatformSensitive(appRoot, testFiles, platform) {
+  const marked = new RegExp(`(^|[/-])${platform}([-.]|$)`, 'i');
+  return testFiles.filter((file) => {
+    if (marked.test(file)) return true;
+    const source = readFileSync(join(appRoot, file), 'utf8');
+    return /process\.platform/.test(source);
+  });
 }
 
 const invokedPath = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : '';
 if (invokedPath === import.meta.url) {
-  const testFiles = discoverTestFiles();
+  const platformOnlyIndex = process.argv.indexOf('--platform-only');
+  const platformOnly = platformOnlyIndex > -1 ? process.argv[platformOnlyIndex + 1] : null;
+  let testFiles = discoverTestFiles();
+  if (platformOnly) {
+    const all = testFiles;
+    testFiles = selectPlatformSensitive(DEFAULT_APP_ROOT, all, platformOnly);
+    console.log(
+      `[frontend-tests] --platform-only ${platformOnly}: ${testFiles.length}/${all.length} tests`,
+    );
+  }
   if (testFiles.length === 0) {
     console.error('[frontend-tests] no tests discovered');
     process.exitCode = 1;

@@ -1,11 +1,36 @@
 use super::*;
 
 #[tauri::command]
+pub fn get_android_audio_effects_status() -> serde_json::Value {
+    #[cfg(target_os = "android")]
+    {
+        crate::recorder::android_capture::status()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        serde_json::json!({"aecAvailable": false, "noiseSuppressionAvailable": false, "agcAvailable": false, "runtime": null})
+    }
+}
+
+#[tauri::command]
+pub fn set_android_audio_monitoring(enabled: bool) {
+    #[cfg(target_os = "android")]
+    crate::recorder::android_capture::set_monitoring(enabled);
+    #[cfg(not(target_os = "android"))]
+    let _ = enabled;
+}
+
+#[tauri::command]
 pub fn get_settings(core: CoreState<'_>) -> UserPreferences {
     let mut prefs = core.get_preferences();
     prefs.update_channel = effective_update_channel(None, &prefs, env!("CARGO_PKG_VERSION"));
     sync_low_latency_capture_preferences(&prefs);
     prefs
+}
+
+#[tauri::command]
+pub fn get_voice_activation_state(core: CoreState<'_>) -> Option<openless_core::VoiceActivationStateSnapshot> {
+    core.latest_voice_activation_state()
 }
 
 #[tauri::command]
@@ -142,8 +167,6 @@ impl openless_core::SettingsRuntime for TauriSettingsRuntime<'_> {
                             .map_err(Self::platform_error)
                     })
                     .unwrap_or(Ok(())),
-                // Desktop launch-at-login is owned by tauri-plugin-autostart;
-                // Core currently does not stage this preference on Tauri.
                 openless_core::SettingsEffectKind::LaunchAtLogin => Ok(()),
                 openless_core::SettingsEffectKind::WindowsKeyboard => plan
                     .windows_keyboard
@@ -193,8 +216,6 @@ fn persist_settings_preserving_update_channel(
     mut prefs: UserPreferences,
 ) -> Result<(), String> {
     let _host_guard = coord.lock_settings_host();
-    // Read and backfill under the same write lock, so a concurrent channel switch can't be
-    // overwritten by a stale settings snapshot.
     preserve_update_channel_preferences(&mut prefs, &coord.backend().get_preferences());
     persist_settings_with_host_lock_held(coord, prefs)
 }
@@ -224,13 +245,14 @@ pub(crate) fn sync_low_latency_capture_preferences(prefs: &UserPreferences) {
     warm_hub.configure(
         crate::recorder::warm_capture_enabled(
             prefs.low_latency_dictation_enabled,
-            crate::desktop_resources::active(),
             warm_hub.activation_is_active(),
         ),
         (!prefs.microphone_device_name.trim().is_empty())
             .then(|| prefs.microphone_device_name.clone()),
         openless_core::AudioProcessingConfig {
             enhancement_enabled: prefs.audio_enhancement_enabled,
+            echo_cancellation_enabled: prefs.echo_cancellation_enabled,
+            dsp: prefs.audio_dsp,
         },
     );
 }
@@ -238,8 +260,12 @@ pub(crate) fn sync_low_latency_capture_preferences(prefs: &UserPreferences) {
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn sync_low_latency_capture_preferences(_prefs: &UserPreferences) {}
 
-fn voice_activation_preferences_changed(previous: &UserPreferences, next: &UserPreferences) -> bool {
+fn voice_activation_preferences_changed(
+    previous: &UserPreferences,
+    next: &UserPreferences,
+) -> bool {
     previous.voice_activation_enabled != next.voice_activation_enabled
+        || previous.voice_activation_hotkey_linked != next.voice_activation_hotkey_linked
         || previous.voice_activation_wake_enabled != next.voice_activation_wake_enabled
         || previous.voice_activation_finish_enabled != next.voice_activation_finish_enabled
         || previous.voice_activation_wake_phrase != next.voice_activation_wake_phrase
@@ -249,9 +275,7 @@ fn voice_activation_preferences_changed(previous: &UserPreferences, next: &UserP
         || previous.microphone_device_name != next.microphone_device_name
 }
 
-fn validate_voice_activation_preferences(
-    prefs: &UserPreferences,
-) -> Result<(), String> {
+fn validate_voice_activation_preferences(prefs: &UserPreferences) -> Result<(), String> {
     openless_core::VoiceActivationConfig {
         enabled: prefs.voice_activation_enabled,
         wake_enabled: prefs.voice_activation_wake_enabled,
@@ -289,15 +313,30 @@ async fn invalidate_llm_tests_if_thinking_changed(
 pub async fn set_settings(
     coord: CoordinatorState<'_>,
     app: AppHandle,
+    prefs: serde_json::Value,
+    edits: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+) -> Result<UserPreferences, String> {
+    let prefs = UserPreferences::decode_value_with_profile(prefs, coord.backend().platform_profile())
+        .map_err(|e| e.to_string())?;
+    set_settings_typed(coord, app, prefs, edits).await
+}
+
+#[cfg(not(mobile))]
+async fn set_settings_typed(
+    coord: CoordinatorState<'_>,
+    app: AppHandle,
     mut prefs: UserPreferences,
     edits: Option<std::collections::BTreeMap<String, serde_json::Value>>,
 ) -> Result<UserPreferences, String> {
-    // Capture old values for the remote-input service diff (start/stop/restart when the
-    // port/switch changes after persist).
     let remote_prev = coord.backend().get_preferences();
     if let Some(edits) = &edits {
-        prefs = openless_core::preference_patch::patch_preferences(&prefs, edits)
-            .map_err(|e| e.to_string())?;
+        prefs.host_extensions = remote_prev.host_extensions.clone();
+        prefs = openless_core::preference_patch::patch_preferences_with_profile(
+            &prefs,
+            edits,
+            coord.backend().platform_profile(),
+        )
+        .map_err(|e| e.to_string())?;
     }
     let packs = coord
         .backend()
@@ -307,7 +346,6 @@ pub async fn set_settings(
     prefs.android_overlay_trigger = prefs.android_overlay_trigger.normalized();
     validate_voice_activation_preferences(&prefs)?;
     invalidate_llm_tests_if_thinking_changed(&coord, &remote_prev, &prefs).await?;
-    // Persist changed fields and notify every WebView through the shared settings path.
     if let Some(edits) = edits {
         persist_setting_fields(&coord, &edits)?;
     } else {
@@ -320,24 +358,12 @@ pub async fn set_settings(
             log::warn!("[voice-activation] settings reconfiguration failed: {error}");
         }
     }
-    // Sync the capsule-style atom on save: the next recording's entrance frame carries the
-    // new style instead of depending on emit_capsule's ~30Hz main-thread closure sync (a
-    // congested Windows main thread delays the closure → the whole session shows the old
-    // style). The frontend also receives the new style via the prefs:changed broadcast,
-    // giving instant reskin mid-recording.
     coord.sync_capsule_style_from_preferences();
-    // Rebuild the client connection pool immediately when the system-proxy switch changes (issue #869).
     if remote_prev.use_system_proxy != prefs.use_system_proxy {
         crate::net::set_use_system_proxy(prefs.use_system_proxy);
     }
     #[cfg(target_os = "android")]
     coord.apply_android_overlay_settings_change(&remote_prev, &prefs);
-    // refresh_tray_microphone_menu calls NSStatusItem.set_menu internally and must run on
-    // the main thread. set_settings is an async Tauri command and is not on the macOS UI
-    // main thread while executing; calling it directly from here trips the macOS main-thread
-    // assertion or deadlocks the dispatch queue, freezing the whole UI (the root cause of
-    // every keypress dead after a user preference change). Dispatch to the main thread and
-    // continue; the async task does not block.
     let app_for_main = app.clone();
     let prefs_for_main = prefs.clone();
     let _ = app.run_on_main_thread(move || {
@@ -350,8 +376,6 @@ pub async fn set_settings(
             );
         }
     });
-    // Remote input: start/stop or restart the service when the switch/port changes
-    // (PIN changes go through the regenerate_remote_pin command).
     if remote_prev.remote_input_enabled != prefs.remote_input_enabled
         || remote_prev.remote_input_port != prefs.remote_input_port
     {
@@ -373,13 +397,29 @@ pub async fn set_settings(
 #[tauri::command]
 pub async fn set_settings(
     coord: CoordinatorState<'_>,
+    prefs: serde_json::Value,
+    edits: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+) -> Result<UserPreferences, String> {
+    let prefs = UserPreferences::decode_value_with_profile(prefs, coord.backend().platform_profile())
+        .map_err(|e| e.to_string())?;
+    set_settings_typed(coord, prefs, edits).await
+}
+
+#[cfg(mobile)]
+async fn set_settings_typed(
+    coord: CoordinatorState<'_>,
     mut prefs: UserPreferences,
     edits: Option<std::collections::BTreeMap<String, serde_json::Value>>,
 ) -> Result<UserPreferences, String> {
     let previous = coord.backend().get_preferences();
     if let Some(edits) = &edits {
-        prefs = openless_core::preference_patch::patch_preferences(&prefs, edits)
-            .map_err(|e| e.to_string())?;
+        prefs.host_extensions = previous.host_extensions.clone();
+        prefs = openless_core::preference_patch::patch_preferences_with_profile(
+            &prefs,
+            edits,
+            coord.backend().platform_profile(),
+        )
+        .map_err(|e| e.to_string())?;
     }
     let packs = coord
         .backend()
@@ -401,19 +441,12 @@ pub async fn set_settings(
             log::warn!("[voice-activation] settings reconfiguration failed: {error}");
         }
     }
-    // Sync the capsule-style atom on save (same source as the Android notification capsule payload; see emit_capsule).
     coord.sync_capsule_style_from_preferences();
-    // Rebuild the client connection pool immediately when the system-proxy switch changes (issue #869).
     if previous.use_system_proxy != prefs.use_system_proxy {
         crate::net::set_use_system_proxy(prefs.use_system_proxy);
     }
     #[cfg(target_os = "android")]
     coord.apply_android_overlay_settings_change(&previous, &prefs);
-    // Do not emit "prefs:changed" here directly: coord.backend().update_settings()
-    // (called via persist_settings_preserving_update_channel above) already fires
-    // a BackendEventKind::PreferencesChanged event that tauri_events.rs relays to
-    // every webview, including Android's (mobile_runtime.rs wires up
-    // tauri_events::start()). An inline emit here would just double-broadcast.
     Ok(prefs)
 }
 
@@ -442,12 +475,12 @@ mod tests {
         let current = UserPreferences {
             default_mode: PolishMode::Light,
             active_style_pack_id: builtin_style_pack_id(PolishMode::Light).to_string(),
-            ..UserPreferences::default()
+            ..UserPreferences::default_for_profile(&crate::build_identity::platform_profile())
         };
         let mut stale_settings_payload = UserPreferences {
             default_mode: PolishMode::Formal,
             active_style_pack_id: builtin_style_pack_id(PolishMode::Formal).to_string(),
-            ..UserPreferences::default()
+            ..UserPreferences::default_for_profile(&crate::build_identity::platform_profile())
         };
 
         stale_settings_payload.preserve_style_preferences_from(&current);
@@ -462,7 +495,8 @@ mod tests {
 
     #[test]
     fn update_channel_defaults_to_build_channel_until_user_selects_one() {
-        let mut prefs = UserPreferences::default();
+        let mut prefs =
+            UserPreferences::default_for_profile(&crate::build_identity::platform_profile());
 
         assert_eq!(
             effective_update_channel(None, &prefs, "2.0.0-Beta.1"),
@@ -475,7 +509,7 @@ mod tests {
         let legacy_beta = UserPreferences {
             update_channel: UpdateChannel::Beta,
             update_channel_explicit: true,
-            ..UserPreferences::default()
+            ..UserPreferences::default_for_profile(&crate::build_identity::platform_profile())
         };
         assert_eq!(
             effective_update_channel(None, &legacy_beta, "2.0.0"),
@@ -503,12 +537,12 @@ mod tests {
         let current = UserPreferences {
             update_channel: UpdateChannel::Stable,
             update_channel_explicit: true,
-            ..UserPreferences::default()
+            ..UserPreferences::default_for_profile(&crate::build_identity::platform_profile())
         };
         let mut stale_payload = UserPreferences {
             update_channel: UpdateChannel::Beta,
             update_channel_explicit: false,
-            ..UserPreferences::default()
+            ..UserPreferences::default_for_profile(&crate::build_identity::platform_profile())
         };
 
         preserve_update_channel_preferences(&mut stale_payload, &current);
@@ -516,22 +550,29 @@ mod tests {
         assert_eq!(stale_payload.update_channel, UpdateChannel::Stable);
         assert!(stale_payload.update_channel_explicit);
     }
-}
 
-// ─────────────────────────── release channel (Beta opt-in) ───────────────────────────
-//
-// Channel preference writes reuse persist_settings (as set_settings does) so hotkey
-// fallback normalization stays consistent with other prefs writes, and "prefs:changed" is
-// emitted afterwards to sync the frontend across webviews.
-//
-// Update: plugin-updater 2.10.1's Builder now exposes the .endpoints() runtime API (the
-// "unsupported" note recorded in CLAUDE.md no longer holds). This section, together with
-// the `app_check_update_with_channel` command, implements Beta auto-update: Stable channel →
-// tauri.conf's default endpoints; Beta channel → fetch_latest_beta_release gets the latest
-// prerelease tag → build the -beta manifest URL →
-// builder.endpoints(vec![url]).build().check(). Stable users can never hit a Beta package
-// (Beta-tag manifests carry a `-beta` filename suffix, physically separated from Stable
-// manifests in the GitHub Release assets).
+    #[test]
+    fn android_update_url_validation_requires_exact_https_release_hosts() {
+        assert!(is_allowed_android_update_url(
+            "https://dl.aeoform.com/releases/v2.0.2-tauri/OpenLess_aarch64.app.tar.gz"
+        ));
+        assert!(is_allowed_android_update_url(
+            "https://github.com/Open-Less/openless/releases/latest/download/OpenLess.apk"
+        ));
+        assert!(is_allowed_android_update_url(
+            "https://fastgit.cc/https://github.com/Open-Less/openless/releases/latest/download/OpenLess.apk"
+        ));
+        assert!(!is_allowed_android_update_url(
+            "https://dl.aeoform.com@attacker.example/package.apk"
+        ));
+        assert!(!is_allowed_android_update_url(
+            "https://dl.aeoform.com.attacker.example/package.apk"
+        ));
+        assert!(!is_allowed_android_update_url(
+            "http://dl.aeoform.com/releases/v2.0.2-tauri/OpenLess.apk"
+        ));
+    }
+}
 
 fn effective_update_channel(
     requested: Option<UpdateChannel>,
@@ -572,8 +613,6 @@ pub fn set_update_channel(
     coord: CoordinatorState<'_>,
     channel: UpdateChannel,
 ) -> Result<(), String> {
-    // Channel read and persistence must share one write critical section, so they can't be
-    // overwritten in reverse by concurrent regular settings writes.
     let _host_guard = coord.lock_settings_host();
     let mut prefs = coord.backend().get_preferences();
     if !select_update_channel(&mut prefs, channel) {
@@ -591,16 +630,7 @@ pub struct LatestBetaRelease {
     pub published_at: String,
 }
 
-/// Fetches the GitHub Releases atom feed to find the latest Beta release.
-///
-/// History: this used the `api.github.com/repos/.../releases` REST endpoint, which allows
-/// only **60 unauthenticated req/h/IP**; many users toggling Beta repeatedly easily hit the
-/// 403 rate limit (the reported "failed to get Beta version info"). `releases.atom` is a
-/// public page with CDN cache and no equivalent rate limit.
-/// The Atom feed doesn't explicitly mark prereleases, so filter by the current
-/// `-Beta.N-tauri` convention while also accepting the historical `-beta-tauri` suffix.
-///
-/// `Ok(None)` = no Beta release published yet; `Err(String)` = network/parse failure.
+/// Fetches the GitHub Releases Atom feed to find the latest Beta release.
 #[tauri::command]
 pub async fn fetch_latest_beta_release() -> Result<Option<LatestBetaRelease>, String> {
     let resp = net::send_with_retry(|| {
@@ -620,10 +650,7 @@ pub async fn fetch_latest_beta_release() -> Result<Option<LatestBetaRelease>, St
     Ok(parse_latest_beta_from_atom(&body))
 }
 
-/// Minimal string parsing of the atom feed to avoid an XML dependency. Each
-/// `<entry>...</entry>` contains one
-/// `<link rel="alternate" type="text/html" href=".../releases/tag/<tag>"/>` line; grab the
-/// tag via the unique `/releases/tag/` anchor.
+/// Extracts the latest Beta tag from a GitHub Releases Atom feed string.
 pub(crate) fn parse_latest_beta_from_atom(body: &str) -> Option<LatestBetaRelease> {
     for entry in body.split("<entry>").skip(1) {
         let entry_body = entry
@@ -686,24 +713,6 @@ fn extract_between(haystack: &str, open: &str, close: &str) -> Option<String> {
     Some(haystack[start..start + end].to_string())
 }
 
-// ─────────────────────── Channel-aware updater check ────────────────────────
-//
-// Replaces the frontend's previous direct import('@tauri-apps/plugin-updater').check() path:
-// - Stable channel: the builder keeps tauri.conf's stable manifest URL endpoints untouched.
-// - Beta channel: fetch_latest_beta_release gets the latest prerelease tag, builds the -beta
-//   manifest URL (as a mirror + direct pair), then
-//   builder.endpoints(vec![url])?.build()?.check().
-//
-// The returned Metadata shape exactly matches plugin-updater's JS UpdateMetadata (rid +
-// currentVersion and other camelCase fields), so the frontend can call
-// `new Update(metadata)` directly and reuse the plugin's download / install / close
-// implementations instead of writing our own download and signature verification.
-//
-// Physical isolation: manifests published from Beta tags carry a `-beta` filename suffix
-// (see the comment at line 382 of release-tauri.yml), separate from Stable's
-// `latest-{tgt}-{arch}.json` in the GitHub Release assets — even if buggy code passed a
-// Beta URL to a Stable user, HTTP returns 404 outright; the wrong artifact is unreachable.
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppUpdateMetadata {
@@ -719,11 +728,7 @@ pub struct AppUpdateMetadata {
     pub raw_json: serde_json::Value,
 }
 
-/// Resolves the manifest source, then runs plugin-updater's standard check flow.
-/// Channel: uses an explicitly passed `channel` (the About page always checks Stable, the
-/// advanced page's Beta section checks Beta); when absent, uses the user's explicit
-/// channel choice; when none chosen yet, follows the current build type.
-/// Returns None = already up to date; Some(metadata) = an update is available.
+/// Checks for desktop app updates on the resolved release channel.
 #[tauri::command]
 #[cfg(not(mobile))]
 pub async fn app_check_update_with_channel<R: tauri::Runtime>(
@@ -736,28 +741,72 @@ pub async fn app_check_update_with_channel<R: tauri::Runtime>(
 
     let prefs = coord.backend().get_preferences();
     let channel = effective_update_channel(channel, &prefs, env!("CARGO_PKG_VERSION"));
-    let mut builder = webview.updater_builder();
-    if let Some(ms) = timeout_ms {
-        builder = builder.timeout(std::time::Duration::from_millis(ms));
-    }
-    if matches!(channel, UpdateChannel::Beta) {
-        let urls = resolve_beta_manifest_endpoints().await?;
-        builder = builder
-            .endpoints(urls)
-            .map_err(|e| format!("set beta endpoints: {e}"))?;
-    }
+    let check_timeout =
+        std::time::Duration::from_millis(timeout_ms.unwrap_or(8000).clamp(1000, 15000));
+    let builder = webview
+        .updater_builder()
+        .timeout(check_timeout)
+        .endpoints(vec![url::Url::parse(
+            &crate::update_source::endpoint_template(channel),
+        )
+        .map_err(|e| e.to_string())?])
+        .map_err(|e| e.to_string())?;
     let updater = builder.build().map_err(|e| format!("build updater: {e}"))?;
-    let update = updater
-        .check()
+    let (mirror, github) = tokio::join!(updater.check(), async {
+        tokio::time::timeout(check_timeout, async {
+            let manifest = crate::update_source::github_manifest(channel).await?;
+            updater.restore_update(manifest).map_err(|e| e.to_string())
+        })
         .await
-        .map_err(|e| format!("check update failed: {e}"))?;
-
-    let Some(update) = update else {
+        .map_err(|_| "GitHub update check timed out".to_string())?
+    });
+    let update = match (mirror, github) {
+        (Ok(Some(mirror)), Ok(Some(github))) => {
+            let equal = semver::Version::parse(&mirror.version)
+                .ok()
+                .zip(semver::Version::parse(&github.version).ok())
+                .is_some_and(|(mirror_version, github_version)| {
+                    mirror_version.cmp_precedence(&github_version).is_eq()
+                });
+            let samples = if equal {
+                tokio::join!(
+                    crate::update_source::probe_download(&mirror.download_url),
+                    crate::update_source::probe_download(&github.download_url)
+                )
+            } else {
+                (None, None)
+            };
+            match crate::update_source::choose_release(
+                &mirror.version,
+                &github.version,
+                samples.0,
+                samples.1,
+            )? {
+                crate::update_source::ReleaseSource::Mirror => Some(mirror),
+                crate::update_source::ReleaseSource::Github => Some(github),
+            }
+        }
+        (Ok(Some(update)), Ok(None) | Err(_)) => Some(update),
+        (Ok(None) | Err(_), Ok(Some(update))) => Some(update),
+        (Ok(None), Ok(None) | Err(_)) | (Err(_), Ok(None)) => None,
+        (Err(mirror), Err(github)) => {
+            return Err(format!("official update source: {mirror}; GitHub: {github}"))
+        }
+    };
+    let Some(mut update) = update else {
         return Ok(None);
     };
-    // Passing through the date field would require the time crate; the frontend
-    // AutoUpdate.tsx never uses date, so set it to None here and avoid pulling a new dep
-    // into src-tauri/Cargo.toml.
+    let chosen =
+        crate::update_source::resolve_artifact_download_url(update.download_url.as_str()).await;
+    update.download_url = url::Url::parse(&chosen).map_err(|e| e.to_string())?;
+    update.raw_json["url"] = serde_json::Value::String(chosen);
+    update.timeout = Some(std::time::Duration::from_secs(
+        if update.download_url.host_str() == Some("dl.aeoform.com") {
+            120
+        } else {
+            600
+        },
+    ));
     let metadata = AppUpdateMetadata {
         current_version: update.current_version.clone(),
         version: update.version.clone(),
@@ -769,28 +818,45 @@ pub async fn app_check_update_with_channel<R: tauri::Runtime>(
     Ok(Some(metadata))
 }
 
-/// Builds the -beta manifest URL pair from the latest prerelease tag found by
-/// fetch_latest_beta_release.
-/// Order: mirror first (fastgit.cc proxies GitHub), then direct — matching tauri.conf's
-/// existing Stable endpoints so mainland-China access hits the CDN first.
+#[tauri::command]
 #[cfg(not(mobile))]
-async fn resolve_beta_manifest_endpoints() -> Result<Vec<url::Url>, String> {
-    let Some(latest) = fetch_latest_beta_release().await? else {
-        return Err("尚未发布过 Beta 版本".to_string());
-    };
-    let tag = latest.tag_name;
-    // {{target}} / {{arch}} placeholders are substituted by the plugin at check time. A
-    // Rust raw string (r#""#) needs no escaped double braces and is cleaner than format!-ing
-    // the literal.
-    let mirror = format!(
-        "https://fastgit.cc/https://github.com/Open-Less/openless/releases/download/{tag}/latest-{{{{target}}}}-{{{{arch}}}}-beta-mirror.json"
-    );
-    let direct = format!(
-        "https://github.com/Open-Less/openless/releases/download/{tag}/latest-{{{{target}}}}-{{{{arch}}}}-beta.json"
-    );
-    let mirror_url = url::Url::parse(&mirror).map_err(|e| format!("parse beta mirror url: {e}"))?;
-    let direct_url = url::Url::parse(&direct).map_err(|e| format!("parse beta direct url: {e}"))?;
-    Ok(vec![mirror_url, direct_url])
+pub async fn app_update_github_fallback<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    rid: tauri::ResourceId,
+) -> Result<AppUpdateMetadata, String> {
+    let resource = webview
+        .resources_table()
+        .get::<tauri_plugin_updater::Update>(rid)
+        .map_err(|e| e.to_string())?;
+    let mut update = (*resource).clone();
+    let fallback =
+        crate::update_source::github_fallback_for_cdn_artifact(update.download_url.as_str())
+            .ok_or("No GitHub fallback for this update source")?;
+    update.download_url = url::Url::parse(&fallback).map_err(|e| e.to_string())?;
+    update.raw_json["url"] = serde_json::Value::String(fallback);
+    update.timeout = Some(std::time::Duration::from_secs(600));
+    Ok(AppUpdateMetadata {
+        current_version: update.current_version.clone(),
+        version: update.version.clone(),
+        date: None,
+        body: update.body.clone(),
+        raw_json: update.raw_json.clone(),
+        rid: webview.resources_table().add(update),
+    })
+}
+
+#[tauri::command]
+#[cfg(mobile)]
+pub async fn app_update_github_fallback(rid: u32) -> Result<AppUpdateMetadata, String> {
+    let _ = rid;
+    Err("Desktop-only update retry".into())
+}
+
+/// Builds the Beta manifest URL template with `{{target}}` / `{{arch}}` placeholders.
+#[cfg(not(mobile))]
+fn beta_manifest_endpoint() -> Result<url::Url, String> {
+    let template = crate::update_source::endpoint_template(UpdateChannel::Beta);
+    url::Url::parse(&template).map_err(|e| format!("parse beta manifest url: {e}"))
 }
 
 #[cfg(mobile)]
@@ -813,6 +879,27 @@ pub async fn app_check_update_with_channel(
     }
 }
 
+fn is_allowed_android_update_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+    {
+        return false;
+    }
+    match (parsed.host_str(), parsed.path()) {
+        (Some("dl.aeoform.com"), path) => path.starts_with("/releases/"),
+        (Some("github.com"), path) => path.starts_with("/Open-Less/openless/releases/"),
+        (Some("fastgit.cc"), path) => {
+            path.starts_with("/https://github.com/Open-Less/openless/releases/")
+        }
+        _ => false,
+    }
+}
+
 #[cfg(mobile)]
 #[tauri::command]
 pub async fn app_download_and_install_android_update(
@@ -821,12 +908,7 @@ pub async fn app_download_and_install_android_update(
     signature: String,
     version: String,
 ) -> Result<(), String> {
-    // Security: validate the URL before downloading to prevent SSRF (e.g. intranet metadata
-    // endpoints, localhost services). Only the known GitHub direct links and the fastgit
-    // mirror prefix are allowed.
-    const DIRECT_BASE: &str = "https://github.com/Open-Less/openless";
-    const MIRROR_BASE: &str = "https://fastgit.cc/https://github.com/Open-Less/openless";
-    if !url.starts_with(DIRECT_BASE) && !url.starts_with(MIRROR_BASE) {
+    if !is_allowed_android_update_url(&url) {
         return Err(format!("不信任的更新 URL，拒绝下载: {url}"));
     }
     #[cfg(target_os = "android")]
@@ -840,7 +922,6 @@ pub async fn app_download_and_install_android_update(
     }
 }
 
-/// Replace the single dictation binding under the existing settings transaction.
 pub(crate) fn replace_dictation_hotkey(
     coord: &Coordinator,
     binding: ShortcutBinding,
@@ -861,12 +942,14 @@ pub(crate) fn replace_dictation_hotkey(
         }
     }
     if binding == prefs.dictation_hotkey {
-        // Re-saving an unchanged binding must retry a failed startup listener.
         return coord.try_update_native_dictation_binding();
     }
     prefs.dictation_hotkey = binding;
     sync_dictation_hotkey_legacy_fields(&mut prefs);
-    reject_hotkey_collisions(&prefs)?;
+    openless_core::reject_hotkey_collisions_with_rules(
+        &prefs,
+        coord.backend().platform_profile().shortcut_rules.as_ref(),
+    )?;
     coord
         .backend()
         .update_settings(
@@ -909,7 +992,7 @@ fn persist_setting_fields(
     edits: &std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Result<(), String> {
     let _host_guard = coord.lock_settings_host();
-    openless_core::preference_patch::update_fields(
+    openless_core::preference_patch::update_fields_with_profile(
         edits,
         || {
             (
@@ -925,6 +1008,7 @@ fn persist_setting_fields(
                 &TauriSettingsRuntime::new(coord),
             )
         },
+        coord.backend().platform_profile(),
     )
     .map(|_| ())
     .map_err(settings_save_error)
@@ -938,7 +1022,7 @@ pub async fn update_setting_fields(
     edits: std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Result<SettingsSnapshot, String> {
     let prefs = coord.backend().get_preferences();
-    set_settings(coord.clone(), app, prefs, Some(edits)).await?;
+    set_settings_typed(coord.clone(), app, prefs, Some(edits)).await?;
     settings_snapshot(&coord.backend())
 }
 
@@ -949,6 +1033,6 @@ pub async fn update_setting_fields(
     edits: std::collections::BTreeMap<String, serde_json::Value>,
 ) -> Result<SettingsSnapshot, String> {
     let prefs = coord.backend().get_preferences();
-    set_settings(coord.clone(), prefs, Some(edits)).await?;
+    set_settings_typed(coord.clone(), prefs, Some(edits)).await?;
     settings_snapshot(&coord.backend())
 }

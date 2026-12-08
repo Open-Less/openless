@@ -1,6 +1,4 @@
-// ESM resolve hook: let Node import the Tauri i18n TypeScript modules, which
-// use extension-less relative specifiers (`./en`) the way a bundler allows but
-// Node's ESM resolver does not.
+// ESM resolve hook adding .ts to extension-less relative imports.
 export async function resolve(specifier, context, nextResolve) {
   if (specifier.startsWith('.') && !/\.[cm]?[jt]sx?$/.test(specifier)) {
     try {

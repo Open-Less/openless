@@ -1,5 +1,6 @@
 #include "rime_engine.h"
 #include <rime_api.h>
+#include "rime_levers_api.h"
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -8,8 +9,22 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#ifdef OPENLESS_PREDICT
+#include <rime/common.h>
+#include "predict_db.h"
+#endif
+
+void rime_require_module_levers();
 
 namespace {
+// Pinyin schemas; stroke and melt_eng are added when OPENLESS_PREDICT is defined.
+const char* const kPinyinSchemas[] = {
+    "openless_pinyin_private", "openless_pinyin_learning",
+#ifdef OPENLESS_PREDICT
+    "stroke", "melt_eng",
+#endif
+};
+const char* const kUserDict = "pinyin_simp";
 std::mutex mutex;
 RimeApi* api = nullptr;
 std::string shared_dir, user_dir;
@@ -44,8 +59,6 @@ std::string snapshot(RimeSessionId id, bool expanded = false, int offset = 0, in
         ",\"hasNext\":" + (context.menu.is_last_page ? "false" : "true") + ",\"candidates\":[";
     bool more = !context.menu.is_last_page;
     if (expanded) {
-        // Android's existing overflow list needs more than a single menu page.
-        // Keep the native order and use absolute indices for this bounded list.
         RimeCandidateListIterator iterator{};
         more = false;
         if (api->candidate_list_from_index(id, &iterator, offset)) {
@@ -68,6 +81,22 @@ std::string snapshot(RimeSessionId id, bool expanded = false, int offset = 0, in
     api->free_context(&context);
     return out;
 }
+void deploy_pinyin_schemas(RimeApi* target) {
+    for (const auto* name : kPinyinSchemas) {
+        const auto schema = shared_dir + "/" + name + ".schema.yaml";
+        if (!target->deploy_schema(schema.c_str())) throw std::runtime_error("Rime schema deployment failed");
+    }
+}
+void destroy_all_sessions() {
+    for (const auto& entry : sessions) api->destroy_session(entry.first);
+    sessions.clear();
+}
+RimeLeversApi* levers() {
+    auto* module = api->find_module("levers");
+    auto* levers = module && module->get_api ? reinterpret_cast<RimeLeversApi*>(module->get_api()) : nullptr;
+    if (!levers) throw std::runtime_error("Rime user dictionary tools unavailable");
+    return levers;
+}
 std::string request(const std::string& op, const std::string& handle, const std::string& arg) {
     if (op == "initialize") {
         if (api) {
@@ -85,26 +114,80 @@ std::string request(const std::string& op, const std::string& handle, const std:
         candidate->setup(&traits);
         candidate->initialize(&traits);
         if (candidate->start_maintenance(True)) candidate->join_maintenance_thread();
-        for (const auto* name : {"openless_pinyin_private", "openless_pinyin_learning"}) {
-            const auto schema = shared_dir + "/" + name + ".schema.yaml";
-            if (!candidate->deploy_schema(schema.c_str())) {
-                candidate->finalize();
-                throw std::runtime_error("Rime schema deployment failed");
-            }
-        }
+        try { deploy_pinyin_schemas(candidate); }
+        catch (...) { candidate->finalize(); throw; }
+        // Run installation_update twice on a fresh profile to point sync dir into user data dir.
+        candidate->run_task("installation_update");
         api = candidate;
+        rime_require_module_levers();
         return "{\"ok\":true}";
     }
     if (!api) throw std::runtime_error("Rime is not initialized");
+#ifdef OPENLESS_PREDICT
+    if (op == "predict") {
+        static auto db = [] {
+            const auto path = rime::path{shared_dir.c_str()} / "predict.db";
+            auto result = std::make_unique<rime::PredictDb>(rime::path{path});
+            if (!result->Load()) result.reset();
+            return result;
+        }();
+        std::string response = "{\"ok\":true,\"candidates\":[";
+        if (db && arg.size() <= 32) {
+            for (size_t start = 0; start < arg.size(); ++start) {
+                if ((static_cast<unsigned char>(arg[start]) & 0xC0) == 0x80) continue;
+                const auto* entries = db->Lookup(arg.substr(start));
+                if (!entries) continue;
+                for (size_t i = 0; i < entries->size && i < 32; ++i) {
+                    if (i) response += ',';
+                    response += quote(db->GetEntryText(entries->begin()[i]));
+                }
+                break;
+            }
+        }
+        return response + "]}";
+    }
+#endif
+    if (op == "redeploy") {
+        destroy_all_sessions();
+        for (const auto* name : kPinyinSchemas) {
+            std::error_code ignored;
+            std::filesystem::remove(user_dir + "/build/" + name + ".schema.yaml", ignored);
+        }
+        deploy_pinyin_schemas(api);
+        return "{\"ok\":true}";
+    }
+    if (op == "user_dict_export") {
+        if (arg.empty()) throw std::runtime_error("Export path required");
+        destroy_all_sessions();
+        if (!std::filesystem::exists(user_dir + "/" + kUserDict + ".userdb"))
+            return "{\"ok\":true,\"exported\":false}";
+        char sync_dir[1024] = {0};
+        api->get_user_data_sync_dir(sync_dir, sizeof(sync_dir));
+        if (!std::filesystem::path(sync_dir).is_absolute()) throw std::runtime_error("Rime sync directory unavailable");
+        if (!levers()->backup_user_dict(kUserDict)) throw std::runtime_error("Rime user dictionary backup failed");
+        std::filesystem::copy_file(std::string(sync_dir) + "/" + kUserDict + ".userdb.txt", arg,
+            std::filesystem::copy_options::overwrite_existing);
+        return "{\"ok\":true,\"exported\":true}";
+    }
+    if (op == "user_dict_import") {
+        if (arg.empty()) throw std::runtime_error("Import path required");
+        destroy_all_sessions();
+        // Merges like Rime's own sync: the larger commit count and weight win.
+        if (!levers()->restore_user_dict(arg.c_str())) throw std::runtime_error("Rime user dictionary import failed");
+        return "{\"ok\":true}";
+    }
     if (op == "create") {
         auto id = api->create_session();
         if (!id) throw std::runtime_error("Rime session creation failed");
-        if (!api->select_schema(id, arg == "learning" ? "openless_pinyin_learning" : "openless_pinyin_private")) {
+        const std::string schema = arg == "learning" ? "openless_pinyin_learning"
+                                 : arg == "stroke"   ? "stroke"
+                                 : arg == "english"  ? "melt_eng"
+                                                     : "openless_pinyin_private";
+        if (!api->select_schema(id, schema.c_str())) {
             api->destroy_session(id);
-            throw std::runtime_error("Rime pinyin_simp schema unavailable");
+            throw std::runtime_error("Rime schema unavailable: " + schema);
         }
         api->set_option(id, "ascii_mode", False);
-        // Sessions with learning disabled must not update the user dictionary.
         Session session;
         session.learning = arg == "learning";
         sessions.emplace(id, session);
@@ -161,9 +244,16 @@ std::string request(const std::string& op, const std::string& handle, const std:
             if (n != separator || r != arg.size() - separator - 1 || revision != session.revision ||
                 !(op == "select_absolute" ? api->select_candidate(id, index) : api->select_candidate_on_current_page(id, index)))
                 throw std::runtime_error("Rime candidate is stale");
+        } else if (op == "delete_candidate") {
+            const auto separator = arg.find('@');
+            if (separator == std::string::npos) throw std::runtime_error("Rime candidate revision required");
+            size_t n = 0; auto index = std::stoul(arg.substr(0, separator), &n);
+            size_t r = 0; auto revision = std::stoul(arg.substr(separator + 1), &r);
+            if (n != separator || r != arg.size() - separator - 1 || revision != session.revision ||
+                !api->delete_candidate(id, index))
+                throw std::runtime_error("Rime candidate cannot be deleted");
         } else throw std::runtime_error("Unknown Rime operation");
     }
-    // Observing a composition must not invalidate the displayed candidates.
     if (op != "state" && op != "candidates") ++session.revision;
     return snapshot(id, op == "candidates", candidate_offset, candidate_limit);
 }

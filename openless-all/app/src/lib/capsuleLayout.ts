@@ -1,4 +1,4 @@
-import type { OS } from '../components/WindowChrome';
+import type { OS } from '../runtime/environment';
 import type { CapsuleStyle } from './types';
 
 export type CapsuleMessageKind = 'default' | 'processing' | 'error';
@@ -24,9 +24,7 @@ export interface CapsuleMessageLayout {
   lineClamp: number;
 }
 
-// The pure light-effect stage renders at the siri-glsl demo's original proportions: the light
-// bar spans ~420px (demo canvas width), the stage is 460×180 leaving room for glow diffusion.
-// Kept in sync with capsule_window_bounds / capsule_visual_height in src-tauri/src/lib.rs.
+// Synced with capsule_window_bounds / capsule_visual_height in src-tauri/src/lib.rs.
 const VOICE_ORB_STAGE_WIDTH = 460;
 const VOICE_ORB_STAGE_HEIGHT = 180;
 const VOICE_ORB_TEXT_WIDTH = 400;
@@ -35,16 +33,14 @@ export const CAPSULE_TRANSCRIPT_RAIL_GAP = 8;
 export const CAPSULE_TRANSCRIPT_RAIL_HEIGHTS: Record<CapsuleStyle, number> = {
   siri: 40,
   classic: 52,
-  // Typeless is rendered in its 0.447 zoomed tree, but its CSS rail still owns
-  // the same 52px logical row as the standalone Windows overlay.
   typeless: 52,
 };
 
 export const CLASSIC_CAPSULE_HOST_HEIGHT = 172;
 export const CLASSIC_CAPSULE_BOTTOM_INSET = 16;
-export const CLASSIC_CAPSULE_BADGE_HEIGHT = 22;
+export const CLASSIC_CAPSULE_BADGE_HEIGHT = 28;
 export const CLASSIC_CAPSULE_BADGE_GAP = 8;
-export const CLASSIC_CAPSULE_RAIL_GAP = 8;
+export const CLASSIC_CAPSULE_RAIL_GAP = 24;
 
 export interface ClassicCapsuleGeometry {
   hostHeight: number;
@@ -57,34 +53,26 @@ export interface ClassicCapsuleGeometry {
   railHeight: number;
 }
 
-/**
- * Classic uses one 172px layout coordinate system on desktop. The body, badge
- * lane, and a sibling rail each get an explicit vertical anchor so an external
- * rail is not treated as a missing same-window rail.
- */
+/** Returns vertical stacking geometry for the 172px Classic capsule layout. */
 export function getClassicCapsuleGeometry(
   os: OS,
   transcriptVisible: boolean,
   translationActive: boolean,
   transcriptInSameWindow: boolean,
 ): ClassicCapsuleGeometry {
-  const pillHeight = os === 'win' ? 52 : 42;
+  void os;
+  void transcriptInSameWindow;
+  const pillHeight = 32;
   const hostHeight = CLASSIC_CAPSULE_HOST_HEIGHT;
   const bodyBottom = hostHeight - CLASSIC_CAPSULE_BOTTOM_INSET;
   const bodyTop = bodyBottom - pillHeight;
   const railHeight = getCapsuleTranscriptRailHeight('classic');
-  const sameWindowRail = transcriptVisible && transcriptInSameWindow;
-  const externalBadgeLane = transcriptVisible && !transcriptInSameWindow && translationActive;
-  const railTop = transcriptVisible
-    ? bodyTop -
-      CLASSIC_CAPSULE_RAIL_GAP -
-      railHeight -
-      (externalBadgeLane ? CLASSIC_CAPSULE_BADGE_HEIGHT + CLASSIC_CAPSULE_BADGE_GAP : 0)
-    : null;
+  const railTop = transcriptVisible ? bodyTop - CLASSIC_CAPSULE_RAIL_GAP - railHeight : null;
   const badgeBottom =
     bodyTop -
-    CLASSIC_CAPSULE_BADGE_GAP -
-    (sameWindowRail && translationActive ? railHeight + CLASSIC_CAPSULE_RAIL_GAP : 0);
+    (transcriptVisible && translationActive
+      ? CLASSIC_CAPSULE_BADGE_GAP + railHeight + CLASSIC_CAPSULE_RAIL_GAP
+      : CLASSIC_CAPSULE_RAIL_GAP);
   const badgeTop = badgeBottom - CLASSIC_CAPSULE_BADGE_HEIGHT;
   return {
     hostHeight,
@@ -102,8 +90,6 @@ export function getCapsuleTranscriptRailHeight(style: CapsuleStyle): number {
   return CAPSULE_TRANSCRIPT_RAIL_HEIGHTS[style];
 }
 
-/** Classic's translating badge lives above the body and must also clear the
- * external 52px rail when the rail is hosted in a sibling HWND. */
 export function getClassicTranslationBadgeOffset(
   transcriptVisible: boolean,
   transcriptInSameWindow = true,
@@ -115,7 +101,7 @@ export function getClassicTranslationBadgeOffset(
     transcriptInSameWindow,
   );
   const baseBadgeBottomOffset =
-    CLASSIC_CAPSULE_HOST_HEIGHT - geometry.bodyTop + CLASSIC_CAPSULE_BADGE_GAP;
+    CLASSIC_CAPSULE_HOST_HEIGHT - geometry.bodyTop + CLASSIC_CAPSULE_RAIL_GAP;
   return geometry.badgeBottomOffset - baseBadgeBottomOffset;
 }
 
@@ -139,17 +125,14 @@ const TYPELESS_CAPSULE_HEIGHT = 64 * TYPELESS_ZOOM;
 const TYPELESS_TRANSLATION_ROW_HEIGHT = 20 * TYPELESS_ZOOM;
 const TYPELESS_RAIL_HEIGHT = 52 * TYPELESS_ZOOM;
 
-/**
- * Position the standalone Windows rail against the actual capsule body, not
- * against the transparent HWND edge. Keep this in sync with the native helper
- * of the same name in tauri_coordinator_host.rs.
- */
+/** Positions the Windows transcript rail relative to the capsule body (synced with tauri_coordinator_host.rs). */
 export function getCapsuleTranscriptRailPosition(
   style: CapsuleStyle,
   translationActive: boolean,
   transcriptVisible: boolean,
 ): CapsuleTranscriptRailPosition | null {
-  if (!transcriptVisible && (!translationActive || style === 'siri')) return null;
+  if (!transcriptVisible && (!translationActive || style === 'siri' || style === 'classic'))
+    return null;
   if (style === 'siri') {
     const bodyTop = 0;
     const railHeight = 40;
@@ -161,12 +144,8 @@ export function getCapsuleTranscriptRailPosition(
     const gap = CLASSIC_CAPSULE_RAIL_GAP;
     return {
       width: 460,
-      height:
-        (transcriptVisible ? geometry.railHeight : 0) +
-        (translationActive
-          ? CLASSIC_CAPSULE_BADGE_HEIGHT + (transcriptVisible ? CLASSIC_CAPSULE_BADGE_GAP : 0)
-          : 0),
-      topOffset: geometry.railTop ?? geometry.badgeTop,
+      height: geometry.railHeight,
+      topOffset: geometry.railTop!,
       gap,
     };
   }
@@ -191,15 +170,14 @@ const SIRI_HOST_HEIGHT =
   VOICE_ORB_STAGE_HEIGHT + CAPSULE_TRANSCRIPT_RAIL_HEIGHT + CAPSULE_TRANSCRIPT_RAIL_GAP;
 const CLASSIC_HOST_HEIGHT = CLASSIC_CAPSULE_HOST_HEIGHT;
 
-// The typeless window is 1/5 the area of the original size (460×128); content is scaled by the
-// zoom in CapsuleStyles.css, kept in sync with capsule_window_bounds_for_style in
-// src-tauri/src/lib.rs.
+// Synced with capsule_window_bounds_for_style in src-tauri/src/lib.rs.
 const TYPELESS_STAGE_WIDTH = 206;
 const TYPELESS_STAGE_HEIGHT = 57;
 const TYPELESS_TRANSLATION_HOST_HEIGHT = 65;
 
 export function parseCapsuleStyle(value: unknown): CapsuleStyle | undefined {
-  return value === 'siri' || value === 'classic' || value === 'typeless' ? value : undefined;
+  if (value === 'typeless') return 'classic';
+  return value === 'siri' || value === 'classic' ? value : undefined;
 }
 
 export function getCapsulePillMetrics(os: OS): CapsulePillMetrics {

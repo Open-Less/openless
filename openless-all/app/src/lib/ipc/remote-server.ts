@@ -1,6 +1,5 @@
 import { invokeOrMock } from './shared';
 
-// ── Remote input (LAN phone recording) ──────────────────────────────
 export interface RemoteInputStatus {
   running: boolean;
   starting: boolean;

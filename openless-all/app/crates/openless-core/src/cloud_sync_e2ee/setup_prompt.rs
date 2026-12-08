@@ -1,5 +1,4 @@
-//! One local claim after a usable pipeline is configured. This path never connects
-//! to OAuth/sync servers, exports private documents, or enables synchronization.
+//! Local-only one-time sync setup prompt check.
 use super::*;
 use crate::{CredentialStore, CredentialsStatus, UserPreferences};
 
@@ -10,7 +9,8 @@ fn configured(preferences: &UserPreferences, status: &CredentialsStatus) -> bool
         preferences.multimodal_pipeline_enabled,
         preferences.pipeline_mode,
     ) {
-        crate::shared_types::PipelineMode::Traditional => {
+        crate::shared_types::PipelineMode::Traditional
+        | crate::shared_types::PipelineMode::Deepseek => {
             status.asr_configured && status.llm_configured
         }
         crate::shared_types::PipelineMode::Multimodal => status.omni_configured,
@@ -37,7 +37,9 @@ impl EncryptedSyncService {
         if runtime.settings.enabled || runtime.settings.prompted {
             return Ok(false);
         }
-        let status = credentials.status(preferences.clone()).await?;
+        let status =
+            crate::deepseek_suite::credentials_status(credentials.as_ref(), preferences.clone())
+                .await?;
         if !configured(&preferences, &status) {
             return Ok(false);
         }
@@ -47,8 +49,6 @@ impl EncryptedSyncService {
         if current != stamp || self.0.shutdown.load(Ordering::Acquire) {
             return Ok(false);
         }
-        // Publish the in-memory claim only after durable encrypted persistence succeeds.
-        // Read errors and busy/changing inputs do not consume the installation's prompt.
         let mut settings = runtime.settings.clone();
         settings.prompted = true;
         self.0

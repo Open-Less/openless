@@ -1,0 +1,112 @@
+@supports (corner-shape: superellipse(1.25)) {
+  :where(*) {
+    corner-shape: superellipse(1.25);
+  }
+}
+
+@supports (corner-shape: superellipse(1.5)) {
+  :where(button, .ol-segmented, .ol-segmented-option, .ol-segmented-indicator,
+    .ol-service-view-indicator, .ol-service-views, .ol-seg, .ol-seg-item) {
+    corner-shape: superellipse(1.5);
+  }
+}
+
+:where(
+  .ol-card, .ol-dialog-card, .ol-settings-category-list, .ol-advanced-settings-list,
+  .ol-settings-category-entry, .ol-advanced-settings-entry, .ol-settings-category-icon,
+  .ol-advanced-entry-icon, .ol-select-popup, .ol-select-item, .ol-segmented,
+  .ol-segmented-option, .ol-segmented-indicator, .ol-service-view-indicator,
+  .ol-settings-rail-btn, .ol-settings-return,
+  .ol-field, .ol-select-trigger, .ol-guide-permission, .ol-guide-shortcut,
+  .ol-seg, .ol-seg-item, .ol-shortcut-recording, .ol-nav-btn, .ol-language-choice
+) {
+  border-radius: var(--ol-corner-radius, var(--ol-radius));
+}
+
+.ol-card {
+  --ol-corner-radius: var(--ol-card-radius);
+  --ol-inset-control-radius: max(var(--ol-radius-min), calc(var(--ol-corner-radius) - var(--ol-card-padding, var(--ol-card-inset))));
+}
+
+.ol-card .ol-card {
+  --ol-corner-radius: max(var(--ol-radius-min), calc(var(--ol-card-radius) - var(--ol-card-inset)));
+}
+
+.ol-card.ol-overview-recent-card {
+  --ol-inset-control-radius: max(var(--ol-radius-min), calc(var(--ol-card-radius) - var(--ol-card-inset)));
+}
+
+.ol-dialog-card {
+  --ol-corner-radius: var(--ol-dialog-radius);
+  --ol-inset-control-radius: max(var(--ol-radius-min), calc(var(--ol-dialog-radius) - var(--ol-dialog-inset)));
+}
+
+:is(.ol-settings-back:where(:not(.ol-button)), .ol-select-trigger, .ol-field) {
+  --ol-corner-radius: var(--ol-inset-control-radius, var(--ol-control-radius));
+  border-radius: var(--ol-corner-radius);
+}
+
+.ol-select-popup {
+  --ol-corner-radius: var(--ol-radius);
+}
+.ol-select-popup .ol-select-item {
+  --ol-corner-radius: max(var(--ol-radius-min), calc(var(--ol-radius) - var(--ol-inset-unit)));
+  border-radius: var(--ol-corner-radius);
+}
+
+:is(.ol-segmented, .ol-service-views) {
+  --ol-segmented-radius: 24px;
+  --ol-segmented-inner-radius: max(var(--ol-radius-min), calc(var(--ol-segmented-radius) - var(--ol-inset-unit)));
+  border-radius: var(--ol-segmented-radius);
+}
+:is(.ol-segmented-option, .ol-segmented-indicator, .ol-service-view-indicator, .ol-service-views button) {
+  border-radius: var(--ol-segmented-inner-radius);
+}
+
+:is(.ol-settings-category-list, .ol-advanced-settings-list) {
+  --ol-corner-radius: var(--ol-settings-panel-radius, var(--ol-card-radius));
+  --ol-settings-entry-radius: max(var(--ol-radius-min), calc(var(--ol-corner-radius) - var(--ol-inset-unit)));
+  border-radius: var(--ol-corner-radius);
+}
+:is(.ol-settings-category-entry, .ol-advanced-settings-entry) {
+  --ol-corner-radius: var(--ol-settings-entry-radius, var(--ol-control-radius));
+  border-radius: var(--ol-corner-radius);
+}
+:is(.ol-settings-category-icon, .ol-advanced-entry-icon) {
+  --ol-corner-radius: max(var(--ol-radius-min), calc(var(--ol-settings-entry-radius, var(--ol-control-radius)) - var(--ol-settings-entry-inset, 12px)));
+}
+
+.ol-settings-surface[data-ol-mobile='true'] {
+  --ol-settings-panel-radius: max(var(--ol-radius-min), calc(var(--ol-dialog-radius) - var(--ol-settings-inset)));
+  --ol-inset-control-radius: var(--ol-settings-panel-radius);
+}
+.ol-settings-surface[data-ol-mobile='true'] .ol-settings-category-list {
+  border-radius: var(--ol-corner-radius);
+}
+.ol-settings-surface[data-ol-mobile='true'] .ol-card {
+  --ol-corner-radius: var(--ol-settings-panel-radius);
+}
+
+:where(
+  [data-ol-round], .ol-pill, .ol-beta-tag, .ol-chip, .ol-switch, .ol-switch-thumb,
+  .ol-default-capsule, .ol-typeless-capsule, .ol-classic-capsule-preview,
+  .ol-default-processing-cancel, .ol-default-action, .ol-typeless-action, .ol-typeless-stop,
+  .ol-live-transcript-control, .ol-seg-dot, .ol-slider-thumb, .ol-slider-track, .ol-slider-indicator,
+  .ol-word-card-badge, .ol-gha-app-avatar, .ol-gha-toggle, .ol-capsule-pill,
+  .ol-siri-translation-badge, .ol-siri-translation-badge > span, .ol-capsule-wave-bubble,
+  .ol-capsule-waveform > span, .ol-default-waveform > span, .ol-live-transcript-pill,
+  .ol-live-transcript-track, .ol-service-status-dot, .ol-overview-service-badge,
+  .ol-percent-loader-track, .ol-percent-loader-fill, .ol-usage-meter, .ol-usage-meter-fill,
+  .ol-notification-progress, .ol-confirm-dialog-icon, .ask-jump-latest, #close-window,
+  .ol-classic-capsule-preview > span:not(.ol-capsule-waveform),
+  [class~='rounded-full'], [style*='border-radius: 50%'], [style*='border-radius: 999px']
+) {
+  corner-shape: round;
+}
+
+:is(.ol-switch, .ol-switch-thumb, .ol-default-capsule, .ol-typeless-capsule, .ol-classic-capsule-preview, .ol-beta-tag, .ol-chip) {
+  border-radius: var(--ol-pill-radius);
+}
+:is(.ol-default-action, .ol-typeless-action, .ol-typeless-stop, .ol-live-transcript-control, .ol-classic-capsule-preview > span:not(.ol-capsule-waveform)) {
+  border-radius: 50%;
+}

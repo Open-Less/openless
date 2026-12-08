@@ -1,4 +1,11 @@
-import type { PolishMode, StylePack, StylePackRuntimeDiagnostics } from '../types';
+import type {
+  AppStyleAssignment,
+  AppStyleRouting,
+  PolishMode,
+  StylePack,
+  StylePackRuntimeDiagnostics,
+} from '../types';
+import { previewAppStyleRouting } from '../../preview/appStyleRouting';
 import { invokeOrMock } from './shared';
 import {
   cloneMockStylePacks,
@@ -30,6 +37,32 @@ export function setStyleEnabled(mode: PolishMode, enabled: boolean): Promise<voi
 
 export function listStylePacks(): Promise<StylePack[]> {
   return invokeOrMock('list_style_packs', undefined, () => cloneMockStylePacks());
+}
+
+export function getAppStyleRouting(): Promise<AppStyleRouting> {
+  return invokeOrMock('get_app_style_routing', undefined, previewAppStyleRouting.snapshot);
+}
+
+export function refreshAppStyleCatalog(): Promise<AppStyleRouting> {
+  return invokeOrMock(
+    'refresh_app_style_catalog',
+    undefined,
+    previewAppStyleRouting.refreshCatalog,
+  );
+}
+
+export function setAppStyleAssignment(assignment: AppStyleAssignment): Promise<AppStyleRouting> {
+  return invokeOrMock('set_app_style_assignment', { assignment }, () =>
+    previewAppStyleRouting.set(assignment),
+  );
+}
+
+export function clearInputAppHistory(): Promise<AppStyleRouting> {
+  return invokeOrMock('clear_input_app_history', undefined, previewAppStyleRouting.clearHistory);
+}
+
+export function getInputAppIcons(): Promise<Record<string, string>> {
+  return invokeOrMock('get_input_app_icons', undefined, () => ({}));
 }
 
 export function saveStylePack(stylePack: StylePack): Promise<StylePack> {
@@ -105,10 +138,7 @@ export function exportStylePackToZip(id: string, targetPath: string): Promise<st
   return invokeOrMock('export_style_pack_to_zip', { id, targetPath }, () => targetPath);
 }
 
-/** Repolish an existing raw text with a style pack.
- *  `stylePackId` omitted = use the currently active pack (History "retry": rerun the same input);
- *  an id given = trial-run once with that pack (History "repolish in another style"), without
- *  changing the active pack. */
+/** Repolish raw text using the active pack or a specified stylePackId override. */
 export function repolish(rawText: string, mode: PolishMode, stylePackId?: string): Promise<string> {
   return invokeOrMock(
     'repolish',

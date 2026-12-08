@@ -12,7 +12,8 @@ export type AuthRequirement =
   | 'volcengine'
   | 'xfyun'
   | 'tencent_cloud'
-  | 'o_auth';
+  | 'o_auth'
+  | 'siwc';
 
 export interface ProviderDescriptor {
   kind: ProviderKind;
@@ -28,9 +29,7 @@ export interface ProviderDescriptor {
   supportedRequestFormats: LlmRequestFormat[];
 }
 
-/** Core owns protocol, defaults, and credential requirements. */
 export function listProviderDescriptors(kind: ProviderKind): Promise<ProviderDescriptor[]> {
-  // Snapshot of Core provider_rules::provider_descriptors (all three kinds).
   return invokeOrMock('list_provider_descriptors', { kind }, () =>
     (mockDescriptors as ProviderDescriptor[]).filter((descriptor) => descriptor.kind === kind),
   );

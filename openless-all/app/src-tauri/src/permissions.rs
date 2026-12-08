@@ -1,16 +1,4 @@
-//! 系统权限请求 / 检查（macOS / Windows）。
-//!
-//! Mirrors Swift `Sources/OpenLessHotkey/AccessibilityPermission.swift` +
-//! `Sources/OpenLessRecorder/MicrophonePermission.swift`.
-//!
-//! - macOS Accessibility: `AXIsProcessTrusted` check;
-//!   `AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: true})` shows the system
-//!   authorization dialog.
-//! - macOS Microphone: `AVAudioApplication.shared.recordPermission` + requestRecordPermission.
-//! - Windows: cpal needs no Accessibility-equivalent permission; the mic shows the one-time
-//!   system prompt on Win10+ at first use. With no available input device, return `NoDevice`
-//!   (distinct from permission `Denied`) so "no microphone plugged in" is not misreported as
-//!   "microphone not authorized". See issue #779.
+//! System permission checks and requests for macOS and Windows.
 
 use serde::Serialize;
 
@@ -21,14 +9,10 @@ pub enum PermissionStatus {
     Denied,
     NotDetermined,
     Restricted,
-    /// The current platform has no such permission (e.g. Accessibility on Windows).
     NotApplicable,
-    /// No usable microphone input device right now (not a permission problem).
     NoDevice,
 }
 
-/// Whether an error string implies "no usable input device right now" (distinct from permission denied).
-/// cpal's messages vary by platform, so this is a coarse keyword match.
 pub(crate) fn is_no_device_error(lower: &str) -> bool {
     [
         "no default input device",
@@ -45,7 +29,78 @@ pub(crate) fn is_no_device_error(lower: &str) -> bool {
     .any(|pattern| lower.contains(pattern))
 }
 
-// ─────────────────────────── macOS ───────────────────────────
+const RECORD_PERMISSION_GRANTED: i64 = 0x6772_6e74;
+const RECORD_PERMISSION_DENIED: i64 = 0x6465_6e79;
+const RECORD_PERMISSION_UNDETERMINED: i64 = 0x756e_6474;
+
+pub(crate) fn map_record_permission(raw: i64) -> PermissionStatus {
+    match raw {
+        RECORD_PERMISSION_GRANTED => PermissionStatus::Granted,
+        RECORD_PERMISSION_DENIED => PermissionStatus::Denied,
+        RECORD_PERMISSION_UNDETERMINED => PermissionStatus::NotDetermined,
+        _ => PermissionStatus::NotDetermined,
+    }
+}
+
+pub(crate) fn map_capture_authorization(raw: i64) -> PermissionStatus {
+    match raw {
+        3 => PermissionStatus::Granted,
+        2 => PermissionStatus::Denied,
+        1 => PermissionStatus::Restricted,
+        0 => PermissionStatus::NotDetermined,
+        _ => PermissionStatus::NotDetermined,
+    }
+}
+
+pub(crate) fn prefer_known_microphone_grant(
+    previous_grant: bool,
+    status: PermissionStatus,
+) -> (bool, PermissionStatus) {
+    match status {
+        PermissionStatus::Granted => (true, PermissionStatus::Granted),
+        PermissionStatus::Denied | PermissionStatus::Restricted => (false, status),
+        PermissionStatus::NotDetermined if previous_grant => (true, PermissionStatus::Granted),
+        other => (previous_grant, other),
+    }
+}
+
+pub(crate) fn resolve_microphone_permission(
+    audio_app: Option<PermissionStatus>,
+    capture: PermissionStatus,
+) -> PermissionStatus {
+    if audio_app == Some(PermissionStatus::Granted) || capture == PermissionStatus::Granted {
+        return PermissionStatus::Granted;
+    }
+    match (audio_app, capture) {
+        (Some(PermissionStatus::Denied), _) | (_, PermissionStatus::Denied) => {
+            PermissionStatus::Denied
+        }
+        (Some(PermissionStatus::Restricted), _) | (_, PermissionStatus::Restricted) => {
+            PermissionStatus::Restricted
+        }
+        (Some(status), _) => status,
+        (None, status) => status,
+    }
+}
+
+pub(crate) fn microphone_status_after_request(
+    before: PermissionStatus,
+    requested: PermissionStatus,
+    reread: PermissionStatus,
+) -> PermissionStatus {
+    if before == PermissionStatus::Granted
+        || requested == PermissionStatus::Granted
+        || reread == PermissionStatus::Granted
+    {
+        PermissionStatus::Granted
+    } else {
+        requested
+    }
+}
+
+pub(crate) fn should_reset_microphone_tcc(status: PermissionStatus) -> bool {
+    status != PermissionStatus::Granted
+}
 
 #[cfg(target_os = "macos")]
 mod platform {
@@ -79,14 +134,9 @@ mod platform {
 
     #[link(name = "AVFoundation", kind = "framework")]
     extern "C" {
-        // Take the NSString static symbol exported by AVFoundation directly; don't build an
-        // NSString from a Rust string.
-        static AVMediaTypeAudio: *const c_void;
+        static AVMediaTypeAudio: *const objc2_foundation::NSString;
     }
 
-    // AVAudioApplication lives in the AVFAudio framework (macOS 14+). The Swift original
-    // MicrophonePermission.swift takes this path; it is the single source of truth for
-    // pre-recording permission checks.
     #[link(name = "AVFAudio", kind = "framework")]
     extern "C" {}
 
@@ -100,7 +150,6 @@ mod platform {
         }
     }
 
-    /// Show the Accessibility system authorization dialog (only when not yet granted). Returns the current status.
     pub fn request_accessibility() -> PermissionStatus {
         unsafe {
             let key = kAXTrustedCheckOptionPrompt;
@@ -126,43 +175,63 @@ mod platform {
     }
 
     pub fn check_microphone() -> PermissionStatus {
-        // Mirrors Swift `MicrophonePermission.isGranted()`.
-        if let Some(status) = check_microphone_via_avaudio_application() {
-            return status;
+        let status = if on_main_thread() {
+            check_microphone_on_main()
+        } else {
+            let mut status = super::PermissionStatus::NotDetermined;
+            dispatch2::DispatchQueue::main().exec_sync(|| {
+                status = check_microphone_on_main();
+            });
+            status
+        };
+        remember_microphone_grant(status)
+    }
+
+    fn on_main_thread() -> bool {
+        unsafe { libc::pthread_main_np() != 0 }
+    }
+
+    fn check_microphone_on_main() -> super::PermissionStatus {
+        let audio_app = check_microphone_via_avaudio_application();
+        if audio_app == Some(super::PermissionStatus::Granted) {
+            return super::PermissionStatus::Granted;
         }
-        check_microphone_via_avcapture_device()
+        let capture = check_microphone_via_avcapture_device();
+        super::resolve_microphone_permission(audio_app, capture)
+    }
+
+    fn remember_microphone_grant(status: super::PermissionStatus) -> super::PermissionStatus {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static GRANTED: AtomicBool = AtomicBool::new(false);
+        let (granted, status) =
+            super::prefer_known_microphone_grant(GRANTED.load(Ordering::Relaxed), status);
+        GRANTED.store(granted, Ordering::Relaxed);
+        status
     }
 
     pub fn request_microphone() -> PermissionStatus {
-        // Mirrors Swift `MicrophonePermission.request()`, with an 8s fallback.
-        if let Some(status) = request_microphone_via_avaudio_application() {
-            return status;
+        let before = check_microphone();
+        if before == super::PermissionStatus::Granted {
+            return super::PermissionStatus::Granted;
         }
-        request_microphone_via_avcapture_device()
+        let requested = request_microphone_via_avaudio_application()
+            .unwrap_or_else(request_microphone_via_avcapture_device);
+        let reread = check_microphone();
+        super::microphone_status_after_request(before, requested, reread)
     }
 
     fn check_microphone_via_avaudio_application() -> Option<PermissionStatus> {
         use objc2::msg_send;
         use objc2::runtime::{AnyClass, AnyObject};
 
-        // Class missing = running on older macOS (< 14); fall back to the capture device path
         let cls = AnyClass::get("AVAudioApplication")?;
         let shared: *mut AnyObject = unsafe { msg_send![cls, sharedInstance] };
         if shared.is_null() {
             log::warn!("[mic] AVAudioApplication sharedInstance returned null");
             return None;
         }
-        // AVAudioApplicationRecordPermission is an NS_ENUM(NSInteger, ...) FourCC:
-        //   'grnt' = 0x67726e74 = 1735552628
-        //   'deny' = 0x64656e79 = 1684368761
-        //   'undt' = 0x756e6474 = 1970168948
         let perm: i64 = unsafe { msg_send![shared, recordPermission] };
-        let mapped = match perm {
-            0x6772_6e74 => PermissionStatus::Granted,
-            0x6465_6e79 => PermissionStatus::Denied,
-            0x756e_6474 => PermissionStatus::NotDetermined,
-            _ => PermissionStatus::NotDetermined,
-        };
+        let mapped = super::map_record_permission(perm);
         log::info!(
             "[mic] AVAudioApplication.recordPermission raw=0x{:x} ({}) → {:?}",
             perm,
@@ -208,7 +277,6 @@ mod platform {
     }
 
     fn check_microphone_via_avcapture_device() -> PermissionStatus {
-        // [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]
         use objc2::msg_send;
         use objc2::runtime::AnyClass;
 
@@ -218,13 +286,7 @@ mod platform {
         };
         let status: i64 =
             unsafe { msg_send![cls, authorizationStatusForMediaType: AVMediaTypeAudio] };
-        let mapped = match status {
-            3 => PermissionStatus::Granted,
-            2 => PermissionStatus::Denied,
-            1 => PermissionStatus::Restricted,
-            0 => PermissionStatus::NotDetermined,
-            _ => PermissionStatus::NotDetermined,
-        };
+        let mapped = super::map_capture_authorization(status);
         log::info!(
             "[mic] AVCaptureDevice.authStatus raw={} → {:?}",
             status,
@@ -267,9 +329,13 @@ mod platform {
         log::info!("[mic] AVCaptureDevice.requestAccess → {:?}", mapped);
         mapped
     }
-}
 
-// ─────────────────────────── Android ───────────────────────────
+    #[cfg(test)]
+    #[test]
+    fn capture_device_accepts_the_audio_media_type() {
+        let _ = check_microphone_via_avcapture_device();
+    }
+}
 
 #[cfg(target_os = "android")]
 mod platform {
@@ -314,8 +380,6 @@ mod platform {
     }
 }
 
-// ─────────────────────────────── Windows / 其他 ───────────────────────────────
-
 #[cfg(all(not(target_os = "macos"), not(target_os = "android")))]
 mod platform {
     use super::PermissionStatus;
@@ -327,7 +391,6 @@ mod platform {
     #[cfg(target_os = "windows")]
     use winreg::RegKey;
 
-    /// Windows 不存在 macOS 那种 Accessibility 概念。
     pub fn check_accessibility() -> PermissionStatus {
         PermissionStatus::NotApplicable
     }
@@ -336,8 +399,6 @@ mod platform {
         PermissionStatus::NotApplicable
     }
 
-    /// Windows 的麦克风权限走系统设置 → 隐私 → 麦克风；
-    /// 这里用 cpal 建立一次短生命周期输入流，避免只查设备格式时误报已授权。
     pub fn check_microphone() -> PermissionStatus {
         {
             if windows_microphone_registry_denied() {
@@ -367,8 +428,6 @@ mod platform {
         check_microphone()
     }
 
-    /// Lightweight check for an input device: enumerate devices only, no input stream,
-    /// letting dictation startup quickly tell "no mic plugged in" from "device present but denied".
     pub fn has_microphone_input_device() -> bool {
         cpal::default_host().default_input_device().is_some()
     }
@@ -500,8 +559,6 @@ pub use platform::has_microphone_input_device;
 
 #[cfg(any(target_os = "macos", target_os = "android"))]
 pub fn has_microphone_input_device() -> bool {
-    // macOS / Android permission checks go through system authorization callbacks and don't
-    // rely on this; the recording-start failure path has its own NoInputDevice fallback message.
     false
 }
 
@@ -515,7 +572,12 @@ pub fn windows_microphone_access_explicitly_denied() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_no_device_error;
+    use super::{
+        is_no_device_error, map_capture_authorization, map_record_permission,
+        microphone_status_after_request, prefer_known_microphone_grant,
+        resolve_microphone_permission, should_reset_microphone_tcc, PermissionStatus,
+        RECORD_PERMISSION_DENIED, RECORD_PERMISSION_GRANTED, RECORD_PERMISSION_UNDETERMINED,
+    };
 
     #[test]
     fn no_device_errors_are_recognized() {
@@ -541,5 +603,109 @@ mod tests {
                 "should NOT classify as no-device: {message}"
             );
         }
+    }
+
+    #[test]
+    fn record_permission_fourcc_values_keep_granted_distinct() {
+        assert_eq!(
+            map_record_permission(RECORD_PERMISSION_GRANTED),
+            PermissionStatus::Granted
+        );
+        assert_eq!(
+            map_record_permission(RECORD_PERMISSION_DENIED),
+            PermissionStatus::Denied
+        );
+        assert_eq!(
+            map_record_permission(RECORD_PERMISSION_UNDETERMINED),
+            PermissionStatus::NotDetermined
+        );
+        assert_eq!(map_record_permission(3), PermissionStatus::NotDetermined);
+    }
+
+    #[test]
+    fn capture_authorization_maps_authorized_to_granted() {
+        assert_eq!(map_capture_authorization(3), PermissionStatus::Granted);
+        assert_eq!(map_capture_authorization(2), PermissionStatus::Denied);
+        assert_eq!(map_capture_authorization(1), PermissionStatus::Restricted);
+        assert_eq!(
+            map_capture_authorization(0),
+            PermissionStatus::NotDetermined
+        );
+    }
+
+    #[test]
+    fn an_undetermined_reread_keeps_a_grant_from_earlier_in_the_process() {
+        assert_eq!(
+            prefer_known_microphone_grant(true, PermissionStatus::NotDetermined),
+            (true, PermissionStatus::Granted)
+        );
+        assert_eq!(
+            prefer_known_microphone_grant(false, PermissionStatus::NotDetermined),
+            (false, PermissionStatus::NotDetermined)
+        );
+        assert_eq!(
+            prefer_known_microphone_grant(true, PermissionStatus::Denied),
+            (false, PermissionStatus::Denied)
+        );
+    }
+
+    #[test]
+    fn granted_capture_status_is_not_hidden_by_record_permission() {
+        assert_eq!(
+            resolve_microphone_permission(
+                Some(PermissionStatus::NotDetermined),
+                PermissionStatus::Granted
+            ),
+            PermissionStatus::Granted
+        );
+        assert_eq!(
+            resolve_microphone_permission(
+                Some(PermissionStatus::Denied),
+                PermissionStatus::Granted
+            ),
+            PermissionStatus::Granted
+        );
+        assert_eq!(
+            resolve_microphone_permission(None, PermissionStatus::Granted),
+            PermissionStatus::Granted
+        );
+        assert_eq!(
+            resolve_microphone_permission(
+                Some(PermissionStatus::NotDetermined),
+                PermissionStatus::Denied
+            ),
+            PermissionStatus::Denied
+        );
+    }
+
+    #[test]
+    fn re_request_and_reset_keep_an_already_granted_microphone() {
+        assert_eq!(
+            microphone_status_after_request(
+                PermissionStatus::Granted,
+                PermissionStatus::Denied,
+                PermissionStatus::NotDetermined
+            ),
+            PermissionStatus::Granted
+        );
+        assert_eq!(
+            microphone_status_after_request(
+                PermissionStatus::NotDetermined,
+                PermissionStatus::Denied,
+                PermissionStatus::Granted
+            ),
+            PermissionStatus::Granted
+        );
+        assert_eq!(
+            microphone_status_after_request(
+                PermissionStatus::NotDetermined,
+                PermissionStatus::Denied,
+                PermissionStatus::Denied
+            ),
+            PermissionStatus::Denied
+        );
+        assert!(!should_reset_microphone_tcc(PermissionStatus::Granted));
+        assert!(should_reset_microphone_tcc(PermissionStatus::NotDetermined));
+        assert!(should_reset_microphone_tcc(PermissionStatus::Denied));
     }
 }

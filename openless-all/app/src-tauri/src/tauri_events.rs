@@ -33,7 +33,8 @@ pub fn start(app: AppHandle, backend: Arc<OpenLessBackend>) {
         loop {
             match events.recv().await {
                 Ok(event) => {
-                    let _ = app.emit("backend:event", &event);
+                    let emitted = app.emit("backend:event", &event).is_ok();
+                    backend_for_events.trace_main_dictation_app_route(&event, emitted);
                     if let Some(coordinator) =
                         app.try_state::<Arc<crate::coordinator::Coordinator>>()
                     {
@@ -113,6 +114,16 @@ pub(crate) fn publish<R: tauri::Runtime>(
     backend.event_publisher().publish(session_id, kind);
 }
 
+fn qa_owns_voice_surface(phase: openless_core::QaPhase) -> bool {
+    !cfg!(mobile)
+        && matches!(
+            phase,
+            openless_core::QaPhase::Recording
+                | openless_core::QaPhase::Thinking
+                | openless_core::QaPhase::AwaitingApproval
+        )
+}
+
 async fn forward_legacy_event(
     app: &AppHandle,
     backend: &OpenLessBackend,
@@ -120,6 +131,18 @@ async fn forward_legacy_event(
     kind: BackendEventKind,
     capsule_owners: &mut CapsuleOwners,
 ) {
+    if matches!(
+        kind,
+        BackendEventKind::QaLevel(_) | BackendEventKind::QaState(_)
+    ) {
+        if let Ok(qa) = backend.services().qa.snapshot().await {
+            if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
+                coordinator
+                    .tauri_host()
+                    .set_qa_voice_active(qa_owns_voice_surface(qa.phase));
+            }
+        }
+    }
     if matches!(
         kind,
         BackendEventKind::QaLevel(_) | BackendEventKind::QaState(_)
@@ -138,7 +161,7 @@ async fn forward_legacy_event(
             selection_voice.map(|snapshot| snapshot.phase),
         );
         let previous_voice = capsule_owners.qa_voice;
-        if let Some(payload) = qa_capsule_payload(
+        if let Some(payload) = mobile_qa_capsule_payload(
             capsule_owners,
             session_id,
             &kind,
@@ -176,6 +199,22 @@ async fn forward_legacy_event(
             let _ = app.emit("vocab:updated", ());
         }
         BackendEventKind::DictationStateChanged(snapshot) => {
+            if matches!(snapshot.phase, DictationPhase::Failed | DictationPhase::Cancelled | DictationPhase::Completed) {
+                if let Some(id) = snapshot.session_id { crate::dictation_references::retire(id); }
+            }
+            let current = backend.snapshot();
+            if current.dictation.session_id.is_some_and(|id| Some(id) != snapshot.session_id) {
+                return;
+            }
+            if current.dictation.session_id.is_none()
+                && current.processing_dictations.first().is_some_and(|job| job.session_id != snapshot.session_id)
+            { return; }
+            #[cfg(not(mobile))]
+            let snapshot = {
+                let mut snapshot = snapshot;
+                crate::capsule_style_menu::project_current_style(&mut snapshot, &current.dictation);
+                snapshot
+            };
             capsule_owners.transcription_notice = None;
             if snapshot.phase != DictationPhase::Idle {
                 capsule_owners.qa_voice = None;
@@ -186,39 +225,38 @@ async fn forward_legacy_event(
             }
             emit_dictation_state(app, backend, snapshot)
         }
+        BackendEventKind::DictationJobsChanged(jobs) => {
+            let _ = app.emit("dictation:jobs", &jobs);
+            let current = backend.snapshot();
+            if current.dictation.session_id.is_none() {
+                if let Some(job) = jobs.first() {
+                    emit_dictation_state(app, backend, job.clone());
+                }
+            }
+        }
         BackendEventKind::VoiceActivationStateChanged(state) => {
+            if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
+                coordinator.present_voice_activation_feedback(&state);
+            }
             let _ = app.emit("voice-activation:state-changed", state);
         }
         BackendEventKind::TranscriptDelta(_) => {}
         BackendEventKind::DictationCompleted(result) => {
-            capsule_owners.transcription_notice = None;
-            capsule_owners.qa_voice = None;
-            capsule_owners.qa_capsule = None;
             if selection_voice_blocks_dictation_capsule(app) {
                 return;
             }
+            let Some(payload) = crate::capsule_feedback::dictation_completion_payload(
+                &result,
+                &backend.snapshot().dictation,
+                backend.get_preferences().capsule_style,
+            ) else {
+                return;
+            };
+            capsule_owners.transcription_notice = None;
+            capsule_owners.qa_voice = None;
+            capsule_owners.qa_capsule = None;
             if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
-                let message = match &result.inserted {
-                    openless_core::DictationInsertStatus::Inserted => "已输入",
-                    openless_core::DictationInsertStatus::PasteSent => "已发送粘贴，请确认",
-                    openless_core::DictationInsertStatus::CopiedFallback => "已复制，请手动粘贴",
-                    openless_core::DictationInsertStatus::NotRequested => "处理完成",
-                };
-                coordinator.present_core_capsule(CapsulePayload {
-                    session_id: Some(result.session_id.to_string()),
-                    state: CapsuleState::Done,
-                    level: 0.0,
-                    elapsed_ms: result.duration_ms,
-                    message: Some(message.to_string()),
-                    inserted_chars: Some(
-                        u32::try_from(result.polished_text.chars().count()).unwrap_or(u32::MAX),
-                    ),
-                    translation: false,
-                    operating: false,
-                    warming: false,
-                    capsule_style: backend.get_preferences().capsule_style,
-                    selection_polish: false,
-                });
+                coordinator.present_core_capsule(payload);
             }
         }
         BackendEventKind::RecordingControlRequested(request) => {
@@ -246,6 +284,9 @@ async fn forward_legacy_event(
             });
         }
         BackendEventKind::InsertFallback(fallback) => {
+            if backend.snapshot().dictation.session_id.is_some_and(|id| Some(id) != session_id) {
+                return;
+            }
             if let Some(text) = fallback.copied_text {
                 if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
                     coordinator.show_core_insert_fallback(text, &fallback.reason);
@@ -287,6 +328,8 @@ async fn forward_legacy_event(
                             LessComputerVoicePhase::Idle => CapsuleState::Idle,
                         };
                         coordinator.present_core_capsule(CapsulePayload {
+                            reference_count: 0,
+                            reference_notice: None,
                             session_id: Some(session_id.to_string()),
                             state,
                             level: *level,
@@ -295,10 +338,14 @@ async fn forward_legacy_event(
                                 .then(|| "正在准备语音…".to_string()),
                             inserted_chars: None,
                             translation: false,
+                            skip_auto_style: false,
+                            style_pack_id: None,
+                            style_pack_name: None,
                             operating: true,
                             warming: *phase == LessComputerVoicePhase::Starting,
                             capsule_style: backend.get_preferences().capsule_style,
                             selection_polish: false,
+                            qa: false,
                         });
                     }
                 }
@@ -356,6 +403,8 @@ async fn forward_legacy_event(
             if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
                 if coordinator.selection_voice_accepts_level(&level.session_id) {
                     coordinator.present_core_capsule(CapsulePayload {
+                        reference_count: 0,
+                        reference_notice: None,
                         session_id: Some(level.session_id.clone()),
                         state: CapsuleState::Recording,
                         level: level.level,
@@ -363,11 +412,15 @@ async fn forward_legacy_event(
                         message: None,
                         inserted_chars: None,
                         translation: false,
+                        skip_auto_style: false,
+                        style_pack_id: None,
+                        style_pack_name: None,
                         operating: false,
                         // First PCM frame proves capture is live (mirrors QA / Less Computer).
                         warming: false,
                         capsule_style: backend.get_preferences().capsule_style,
                         selection_polish: false,
+                        qa: false,
                     });
                 }
             }
@@ -387,14 +440,21 @@ async fn forward_legacy_event(
                 });
             // Recheck the current owner after awaiting QA. A queued callback
             // from a cancelled native operation must not replace a new capsule.
-            if let Some(payload) = transcription_notice_payload(
-                session_id,
-                &notice.message,
-                &backend.snapshot().dictation,
-                qa.as_ref(),
-                less_voice.as_ref(),
-                backend.get_preferences().capsule_style,
-            ) {
+            let qa_notice =
+                session_id.is_some() && qa.as_ref().is_some_and(|qa| qa.session_id == session_id);
+            if let Some(payload) = (!qa_notice || cfg!(mobile))
+                .then(|| {
+                    transcription_notice_payload(
+                        session_id,
+                        &notice.message,
+                        &backend.snapshot().dictation,
+                        qa.as_ref(),
+                        less_voice.as_ref(),
+                        backend.get_preferences().capsule_style,
+                    )
+                })
+                .flatten()
+            {
                 if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
                     if let Some(owner) = session_id.filter(|id| {
                         qa.as_ref()
@@ -507,6 +567,8 @@ fn map_dictation_state(
     };
     let message = match snapshot.phase {
         DictationPhase::Failed => Some(match snapshot.message.as_deref() {
+            Some("empty_transcript") => "未识别到语音，录音已保留，可在历史中重新转录".to_string(),
+            Some("input_target_changed") => "输入位置已变化或无法确认，未自动输入；结果已保留在历史记录".to_string(),
             Some("PermissionDenied") => "请允许麦克风权限后重试".to_string(),
             Some("Busy") => "另一个语音任务正在进行".to_string(),
             Some("Cancelled") => "已取消".to_string(),
@@ -527,6 +589,8 @@ fn map_dictation_state(
         _ => snapshot.message,
     };
     CapsulePayload {
+        reference_count: 0,
+        reference_notice: None,
         session_id: snapshot.session_id.map(|session| session.to_string()),
         state,
         level: snapshot.level,
@@ -534,6 +598,9 @@ fn map_dictation_state(
         message,
         inserted_chars: None,
         translation: snapshot.translation_active,
+        skip_auto_style: snapshot.skip_auto_style,
+        style_pack_id: snapshot.style_pack_id,
+        style_pack_name: snapshot.style_pack_name,
         operating: false,
         warming: matches!(
             snapshot.phase,
@@ -541,6 +608,7 @@ fn map_dictation_state(
         ) && !snapshot.recording_ready,
         capsule_style,
         selection_polish: false,
+        qa: false,
     }
 }
 
@@ -558,12 +626,18 @@ fn emit_preferences(app: &AppHandle, backend: &OpenLessBackend) {
             }
         });
     }
-    // Cloud restore also changes preferences directly through Core. Keep native
-    // capsule geometry and hit testing current for every source of a preference change.
+    // Cloud restore also changes preferences directly through Core. Keep capsule
+    // geometry and hit testing current for every source of a preference change.
     if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
         coordinator.sync_capsule_style_from_preferences();
     }
     let _ = app.emit("prefs:changed", &preferences);
+    #[cfg(not(mobile))]
+    let _ = app.emit_to(
+        tauri::EventTarget::webview_window(crate::ask_window::LABEL),
+        "ask:window",
+        serde_json::json!({"type": "themeChanged", "themeMode": preferences.theme_mode}),
+    );
 }
 
 fn transcription_notice_payload(
@@ -608,6 +682,8 @@ fn transcription_notice_payload(
         (0, false)
     };
     Some(CapsulePayload {
+        reference_count: 0,
+        reference_notice: None,
         session_id: Some(session_id.to_string()),
         state: CapsuleState::Transcribing,
         level: 0.0,
@@ -615,10 +691,14 @@ fn transcription_notice_payload(
         message: Some(message.to_string()),
         inserted_chars: None,
         translation: dictation.translation_active,
+        skip_auto_style: false,
+        style_pack_id: None,
+        style_pack_name: None,
         operating,
         warming: false,
         capsule_style: style,
         selection_polish: false,
+        qa: false,
     })
 }
 
@@ -635,7 +715,7 @@ fn finish_qa_transcription_notice(
     }
 }
 
-fn qa_capsule_payload(
+fn mobile_qa_capsule_payload(
     owners: &mut CapsuleOwners,
     session_id: Option<SessionId>,
     event: &BackendEventKind,
@@ -714,6 +794,8 @@ fn qa_capsule_payload(
         finish_qa_transcription_notice(&mut owners.transcription_notice, session_id, kind);
     }
     Some(CapsulePayload {
+        reference_count: 0,
+        reference_notice: None,
         session_id: session_id.map(|session| session.to_string()),
         state,
         level: if level.is_finite() {
@@ -731,12 +813,16 @@ fn qa_capsule_payload(
         }),
         inserted_chars: None,
         translation: false,
+        skip_auto_style: false,
+        style_pack_id: None,
+        style_pack_name: None,
         operating: false,
         // Core announces Recording before native startup completes; only a
         // real PCM level proves the microphone is ready, including level zero.
         warming: state == CapsuleState::Recording && !matches!(event, BackendEventKind::QaLevel(_)),
         capsule_style: style,
         selection_polish: false,
+        qa: true,
     })
 }
 
@@ -790,8 +876,12 @@ fn present_qa_capsule(
 }
 
 async fn emit_resync(app: &AppHandle, backend: &OpenLessBackend, owners: &mut CapsuleOwners) {
+    if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
+        coordinator.reset_voice_activation_feedback();
+    }
     emit_preferences(app, backend);
     let snapshot = backend.snapshot();
+    let _ = app.emit("dictation:jobs", &snapshot.processing_dictations);
     if let Some((owner, _)) = owners
         .qa_capsule
         .filter(|_| snapshot.dictation.phase == DictationPhase::Idle)
@@ -806,7 +896,9 @@ async fn emit_resync(app: &AppHandle, backend: &OpenLessBackend, owners: &mut Ca
             });
         }
     } else {
-        emit_dictation_state(app, backend, snapshot.dictation.clone());
+        emit_dictation_state(app, backend, if snapshot.dictation.session_id.is_none() {
+            snapshot.processing_dictations.first().cloned().unwrap_or_else(|| snapshot.dictation.clone())
+        } else { snapshot.dictation.clone() });
     }
     let _ = app.emit("credentials:changed", snapshot.credentials);
     let _ = app.emit("vocab:updated", ());
@@ -862,6 +954,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn desktop_qa_owns_one_surface_until_voice_processing_finishes() {
+        use openless_core::QaPhase;
+        for phase in [
+            QaPhase::Recording,
+            QaPhase::Thinking,
+            QaPhase::AwaitingApproval,
+        ] {
+            assert_eq!(super::qa_owns_voice_surface(phase), !cfg!(mobile));
+        }
+        for phase in [
+            QaPhase::Idle,
+            QaPhase::Completed,
+            QaPhase::Failed,
+            QaPhase::Cancelled,
+        ] {
+            assert!(!super::qa_owns_voice_surface(phase));
+        }
+    }
+
+    #[test]
     fn qa_native_epoch_is_not_reacquired_by_notice_or_resync_after_rejection() {
         let session_id = SessionId::new();
         let mut owners = CapsuleOwners {
@@ -909,7 +1021,7 @@ mod tests {
     }
 
     #[test]
-    fn qa_voice_events_restore_the_capsule_lifecycle() {
+    fn mobile_qa_voice_events_restore_the_capsule_lifecycle() {
         use openless_core::{QaPhase, QaStateKind};
         let session_id = SessionId::new();
         let mut qa = QaSnapshot {
@@ -918,7 +1030,7 @@ mod tests {
             ..Default::default()
         };
         let mut owners = CapsuleOwners::default();
-        let payload = qa_capsule_payload(
+        let payload = mobile_qa_capsule_payload(
             &mut owners,
             Some(session_id),
             &BackendEventKind::QaState(openless_core::QaStateEvent::from_snapshot(&qa)),
@@ -926,12 +1038,12 @@ mod tests {
             false,
             CapsuleStyle::Classic,
         )
-        .expect("ordinary QA recording must show the existing capsule");
+        .expect("mobile QA recording uses the overlay capsule");
         assert_eq!(payload.state, CapsuleState::Recording);
-        assert!(payload.warming);
+        assert!(payload.warming && payload.qa);
         assert_eq!(owners.qa_voice, Some(session_id));
         for expected_level in [0.0, 0.35] {
-            let level = qa_capsule_payload(
+            let level = mobile_qa_capsule_payload(
                 &mut owners,
                 Some(session_id),
                 &BackendEventKind::QaLevel(openless_core::QaRecordingLevel {
@@ -984,7 +1096,7 @@ mod tests {
             if kind == QaStateKind::Thinking {
                 owners.transcription_notice = Some(session_id);
             }
-            let payload = qa_capsule_payload(
+            let payload = mobile_qa_capsule_payload(
                 &mut owners,
                 Some(session_id),
                 &BackendEventKind::QaState(event),
@@ -1032,7 +1144,7 @@ mod tests {
             QaStateKind::Idle,
         ] {
             assert!(
-                qa_capsule_payload(
+                mobile_qa_capsule_payload(
                     &mut owners,
                     Some(old),
                     &BackendEventKind::QaState(openless_core::QaStateEvent::simple(kind)),
@@ -1046,7 +1158,7 @@ mod tests {
             assert_eq!(owners.qa_voice, Some(current));
             assert_eq!(owners.transcription_notice, Some(current));
         }
-        assert!(qa_capsule_payload(
+        assert!(mobile_qa_capsule_payload(
             &mut owners,
             Some(old),
             &BackendEventKind::QaLevel(openless_core::QaRecordingLevel {
@@ -1079,7 +1191,7 @@ mod tests {
             assert!(blocked);
             owners.qa_voice = Some(current);
             assert!(
-                qa_capsule_payload(
+                mobile_qa_capsule_payload(
                     &mut owners,
                     Some(current),
                     &BackendEventKind::QaState(openless_core::QaStateEvent::from_snapshot(
@@ -1094,7 +1206,7 @@ mod tests {
             );
             assert_eq!(owners.qa_voice, None);
             assert!(
-                qa_capsule_payload(
+                mobile_qa_capsule_payload(
                     &mut owners,
                     Some(current),
                     &BackendEventKind::QaLevel(openless_core::QaRecordingLevel {
@@ -1110,7 +1222,7 @@ mod tests {
             );
             assert_eq!(owners.qa_voice, None);
             assert!(
-                qa_capsule_payload(
+                mobile_qa_capsule_payload(
                     &mut owners,
                     Some(current),
                     &BackendEventKind::QaLevel(openless_core::QaRecordingLevel {
@@ -1126,7 +1238,7 @@ mod tests {
             );
             assert_eq!(owners.qa_voice, None);
             assert!(
-                qa_capsule_payload(
+                mobile_qa_capsule_payload(
                     &mut owners,
                     Some(current),
                     &BackendEventKind::QaState(openless_core::QaStateEvent::from_snapshot(
@@ -1160,7 +1272,7 @@ mod tests {
         ] {
             qa.phase = phase;
             assert!(
-                qa_capsule_payload(
+                mobile_qa_capsule_payload(
                     &mut owners,
                     Some(session_id),
                     &BackendEventKind::QaState(openless_core::QaStateEvent::from_snapshot(&qa)),
@@ -1174,7 +1286,7 @@ mod tests {
         }
         owners.qa_voice = Some(SessionId::new());
         qa.phase = QaPhase::Thinking;
-        let idle = qa_capsule_payload(
+        let idle = mobile_qa_capsule_payload(
             &mut owners,
             Some(session_id),
             &BackendEventKind::QaState(openless_core::QaStateEvent::from_snapshot(&qa)),
@@ -1188,7 +1300,7 @@ mod tests {
 
         qa.phase = QaPhase::Recording;
         assert_eq!(
-            qa_capsule_payload(
+            mobile_qa_capsule_payload(
                 &mut owners,
                 Some(session_id),
                 &BackendEventKind::QaState(openless_core::QaStateEvent::from_snapshot(&qa)),
@@ -1202,7 +1314,7 @@ mod tests {
         );
         qa.phase = QaPhase::Thinking;
         assert_eq!(
-            qa_capsule_payload(
+            mobile_qa_capsule_payload(
                 &mut owners,
                 Some(session_id),
                 &BackendEventKind::QaState(openless_core::QaStateEvent::from_snapshot(&qa)),
@@ -1217,7 +1329,7 @@ mod tests {
 
         let closed = QaSnapshot::default();
         assert_eq!(
-            qa_capsule_payload(
+            mobile_qa_capsule_payload(
                 &mut owners,
                 None,
                 &BackendEventKind::QaState(openless_core::QaStateEvent::simple(QaStateKind::Idle)),
@@ -1425,6 +1537,9 @@ mod tests {
                     message: Some("fixture".to_string()),
                     translation_active: true,
                     recording_ready: phase != DictationPhase::Starting,
+                    skip_auto_style: false,
+                    style_pack_id: None,
+                    style_pack_name: None,
                 },
                 CapsuleStyle::Classic,
             );
@@ -1448,6 +1563,7 @@ mod tests {
     #[test]
     fn internal_failure_tokens_are_not_shown_to_users() {
         for token in [
+            "empty_transcript",
             "InvalidArgument",
             "InvalidState",
             "Busy",

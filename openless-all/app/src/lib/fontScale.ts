@@ -1,7 +1,3 @@
-// Global font-size tiers — scales the whole UI via documentElement.style.zoom (supported by
-// WebKit/Tauri). localStorage is the single source of truth; it's read once at window
-// startup, and changes made in Settings' "personalization" overwrite it directly.
-
 export type FontScaleId = 'small' | 'medium' | 'large';
 
 export const FONT_SCALE_VALUES: Record<FontScaleId, number> = {
@@ -19,15 +15,11 @@ export function readFontScale(): FontScaleId {
   } catch {
     /* localStorage unavailable: ignore, fall back to the default */
   }
-  // One default on every platform. An explicit user choice above always wins.
-  return 'medium';
+  return 'large';
 }
 
 export function applyFontScale(id: FontScaleId): void {
   const scale = FONT_SCALE_VALUES[id];
-  // CSS zoom isn't in the W3C standard but WebKit/Blink both support it; Tauri desktop runs
-  // Wry/WebKit, so it's fine.
-  (document.documentElement.style as CSSStyleDeclaration & { zoom?: string }).zoom = String(scale);
   document.documentElement.style.setProperty('--ol-interface-scale', String(scale));
 }
 

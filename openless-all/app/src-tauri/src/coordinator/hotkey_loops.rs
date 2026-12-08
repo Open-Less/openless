@@ -1,24 +1,93 @@
-//! Hotkey supervisor / bridge loops and shortcut wiring extracted from
-//! `coordinator.rs` (behavior-preserving move; see git history).
-//!
-//! Functions operate on the parent `Inner`/`Coordinator` and reference
-//! parent-module items via `use super::*;`. Visibility is `pub(super)` so the
-//! parent `coordinator` module can call them through `use hotkey_loops::*;`.
+//! Hotkey supervisor and bridge loops for coordinator.
 
 use super::*;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[path = "skip_auto_style_monitor.rs"]
+mod skip_auto_style_monitor;
+use crate::issue1266_debug::{
+    Event as DebugEvent, Facts as DebugFacts, Kind as DebugKind, Operation as DebugOperation,
+    Outcome as DebugOutcome, Probe as DebugProbe,
+};
 
-// ─────────────────────────── hotkey bridging ───────────────────────────
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(super) fn skip_auto_style_hotkey_supervisor_loop(inner: Arc<Inner>) {
+    loop {
+        if inner.shutdown.load(Ordering::SeqCst) { return; }
+        let registration = crate::issue1266_debug::lock_host(
+            &inner.settings_host_gate, DebugKind::TranslationHotkey);
+        if inner.backend.ensure_runtime_ready().is_ok() {
+            match try_update_skip_auto_style_hotkey_binding(&inner) {
+                Ok(()) => return,
+                Err(error) => log::warn!("[hotkey] style registration failed: {error}"),
+            }
+        }
+        drop(registration);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    }
+}
 
-/// Dedicated consumer thread for Esc cancellation. Not merged into
-/// `hotkey_bridge_loop` because the bridge serializes Pressed/Released with
-/// block_on (the #468/#475 latch fix): after a Hold release, `end_session`
-/// runs the whole transcription + polish synchronously on the bridge thread
-/// and cannot recv. An Esc event sharing that queue would wait until the flow
-/// finishes (phase already back to Idle, cancel a no-op), and the #798
-/// select! race in `end_session` would never see the `cancelled` flag —
-/// "Esc cannot stop an in-flight transcription / polish". This separate
-/// channel runs `cancel_session` on arrival (a purely synchronous fast path:
-/// set flag + release resources, no await).
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(super) fn try_update_skip_auto_style_hotkey_binding(inner: &Arc<Inner>) -> Result<(), String> {
+    let binding = hotkey_runtime_target(inner).skip_auto_style;
+    if let Some(monitor) = inner.hotkey.lock().as_ref() {
+        configure_shift_translation(inner, monitor);
+    }
+    let (send, receive) = mpsc::sync_channel(1);
+    let main = Arc::clone(inner);
+    inner.host.run_on_main_thread(move || {
+        let _ = send.send(update_skip_auto_style_hotkey_on_main(&main, binding));
+    })?;
+    receive.recv_timeout(std::time::Duration::from_secs(5))
+        .map_err(|_| "style hotkey registration timed out".to_string())?
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(super) fn update_skip_auto_style_hotkey_on_main(
+    inner: &Arc<Inner>,
+    binding: crate::types::ShortcutBinding,
+) -> Result<(), String> {
+    skip_auto_style_monitor::replace(&inner.skip_auto_style_hotkey, binding, |binding| {
+        let (tx, rx) = mpsc::channel();
+        let monitor = ComboHotkeyMonitor::start(binding.clone(), tx)
+            .map_err(|error| error.to_string())?;
+        let bridge = Arc::clone(inner);
+        std::thread::Builder::new().name("openless-style-hotkey-bridge".into())
+            .spawn(move || skip_auto_style_hotkey_bridge_loop(bridge, rx, binding))
+            .map_err(|error| error.to_string())?;
+        Ok(monitor)
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn skip_auto_style_hotkey_bridge_loop(
+    inner: Arc<Inner>, rx: mpsc::Receiver<ComboHotkeyEvent>,
+    binding: crate::types::ShortcutBinding,
+) {
+    let mut owner = None;
+    while let Ok(event) = rx.recv() {
+        if inner.shortcut_recording_active.load(Ordering::SeqCst)
+            || hotkey_runtime_target(&inner).skip_auto_style != binding {
+            owner = None; continue;
+        }
+        match event {
+            ComboHotkeyEvent::Pressed { .. } => {
+                let snapshot = inner.backend.snapshot();
+                owner = matches!(snapshot.dictation.phase,
+                    openless_core::DictationPhase::Starting | openless_core::DictationPhase::Recording)
+                    .then_some((snapshot.dictation.session_id, snapshot.preferences_revision));
+            },
+            ComboHotkeyEvent::Released { .. } => {
+                if let Some((Some(id), revision)) = owner.take() {
+                    if inner.backend.snapshot().preferences_revision == revision {
+                        handle_skip_auto_style_hotkey(&inner, id);
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// Dedicated consumer thread for immediate Esc cancellation.
 pub(super) fn esc_cancel_bridge_loop(inner: Arc<Inner>, rx: mpsc::Receiver<()>) {
     esc_cancel_bridge_loop_with(inner, rx, |inner| {
         inner
@@ -40,9 +109,6 @@ fn esc_cancel_bridge_loop_with(
     }
 }
 
-/// Dedicated consumer thread for combo-key abort. Abort events carry the
-/// trigger press generation so a late event on this separate channel cannot
-/// cancel the session started by the next press.
 pub(super) fn combo_abort_bridge_loop(
     inner: Arc<Inner>,
     rx: mpsc::Receiver<crate::hotkey::HotkeyCombinedEdge>,
@@ -63,9 +129,6 @@ pub(super) fn spawn_esc_cancel_bridge(inner: &Arc<Inner>) -> mpsc::Sender<()> {
         .name("openless-esc-cancel-bridge".into())
         .spawn(move || esc_cancel_bridge_loop(bridge_inner, cancel_rx))
     {
-        // No thread = no consumer on the cancel channel, and Esc cancellation
-        // silently dies — the bug class this fixes, resurfacing another way.
-        // The error log keeps it diagnosable.
         log::error!("[hotkey] esc-cancel-bridge 线程启动失败，Esc 取消将不可用: {e}");
     }
     cancel_tx
@@ -91,7 +154,8 @@ pub(super) fn hotkey_supervisor_loop(inner: Arc<Inner>) {
         if inner.shutdown.load(Ordering::SeqCst) {
             return;
         }
-        let registration = inner.settings_host_gate.lock();
+        let registration =
+            crate::issue1266_debug::lock_host(&inner.settings_host_gate, DebugKind::MainHotkey);
         if inner.backend.ensure_runtime_ready().is_err() {
             drop(registration);
             std::thread::sleep(std::time::Duration::from_secs(1));
@@ -121,8 +185,12 @@ pub(super) fn hotkey_supervisor_loop(inner: Arc<Inner>) {
         let combo_tx = spawn_combo_abort_bridge(&inner, handle_trigger_combined);
         match HotkeyMonitor::start(binding, tx, cancel_tx, combo_tx) {
             Ok(monitor) => {
+                #[cfg(not(mobile))]
+                configure_shift_translation(&inner, &monitor);
                 let adapter = monitor.kind();
                 *inner.hotkey.lock() = Some(monitor);
+                #[cfg(not(mobile))]
+                crate::ask_window::hotkey::set_binding(&target.dictation, target.dictation_mode);
                 if let Some(monitor) = inner.hotkey.lock().as_ref() {
                     let (qa_trigger, selection_polish_trigger, translation_trigger) =
                         modifier_shortcut_triggers(&inner);
@@ -171,152 +239,6 @@ pub(super) fn hotkey_supervisor_loop(inner: Arc<Inner>) {
     }
 }
 
-// ─────────────────────────── QA hotkey supervisor ───────────────────────────
-
-fn take_qa_hotkey_on_main_thread(inner: &Arc<Inner>) {
-    let main = Arc::clone(inner);
-    if let Err(error) = inner.host.run_on_main_thread(move || {
-        main.qa_hotkey.lock().take();
-    }) {
-        log::warn!("[qa] cannot dispatch hotkey removal: {error}");
-    }
-}
-
-pub(super) fn qa_hotkey_supervisor_loop(inner: Arc<Inner>) {
-    let mut attempts: u32 = 0;
-    loop {
-        if inner.shutdown.load(Ordering::SeqCst) {
-            return;
-        }
-        let registration = inner.settings_host_gate.lock();
-        if inner.backend.ensure_runtime_ready().is_err() {
-            drop(registration);
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            continue;
-        }
-
-        // QA disabled: sleep until the runtime target changes; changes arrive
-        // via the explicit settings effect.
-        let binding = match hotkey_runtime_target(&inner).qa {
-            Some(b) => b,
-            None => {
-                take_qa_hotkey_on_main_thread(&inner);
-                drop(registration);
-                std::thread::sleep(std::time::Duration::from_secs(5));
-                continue;
-            }
-        };
-        if crate::shortcut_binding::legacy_modifier_trigger(&binding).is_some() {
-            take_qa_hotkey_on_main_thread(&inner);
-            if let Some(monitor) = inner.hotkey.lock().as_ref() {
-                let (qa_trigger, selection_polish_trigger, translation_trigger) =
-                    modifier_shortcut_triggers(&inner);
-                monitor.update_modifier_shortcuts(
-                    qa_trigger,
-                    selection_polish_trigger,
-                    translation_trigger,
-                );
-            }
-            drop(registration);
-            std::thread::sleep(std::time::Duration::from_secs(5));
-            continue;
-        }
-
-        if inner.qa_hotkey.lock().is_some() {
-            // Already registered -> do not reinstall; recheck after 5s (binding
-            // changes go through the manual update path).
-            drop(registration);
-            std::thread::sleep(std::time::Duration::from_secs(5));
-            continue;
-        }
-
-        // On macOS the global-hotkey crate uses Carbon RegisterEventHotKey and
-        // requires the manager to be constructed on the main thread; otherwise
-        // register() looks Ok but events are never dispatched (the step missed
-        // by the first version of issue #118 / PR #119, leaving hotkey presses
-        // completely dead). Run QaHotkeyMonitor::start on the main thread via
-        // run_on_main_thread and receive the result back on the channel.
-        let (tx, rx) = mpsc::channel::<QaHotkeyEvent>();
-        let (init_tx, init_rx) = mpsc::sync_channel::<Result<QaHotkeyMonitor, QaHotkeyError>>(0);
-        let binding_for_main = binding.clone();
-        if inner
-            .host
-            .run_on_main_thread(move || {
-                let result = QaHotkeyMonitor::start(binding_for_main, tx);
-                let _ = init_tx.send(result);
-            })
-            .is_err()
-        {
-            drop(registration);
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            continue;
-        }
-
-        // run_on_main_thread is fire-and-forget; wait for the main thread to
-        // send the result back, capped at 5s so a busy main thread cannot block
-        // the supervisor forever.
-        let init_result = match init_rx.recv_timeout(std::time::Duration::from_secs(5)) {
-            Ok(r) => r,
-            Err(_) => {
-                drop(init_rx);
-                attempts += 1;
-                if attempts <= 3 || attempts % 10 == 0 {
-                    log::warn!(
-                        "[coord] QA hotkey 第 {attempts} 次注册超时（主线程未回执）；3s 后重试"
-                    );
-                }
-                drop(registration);
-                std::thread::sleep(std::time::Duration::from_secs(3));
-                continue;
-            }
-        };
-
-        match init_result {
-            Ok(monitor) => {
-                *inner.qa_hotkey.lock() = Some(monitor);
-                log::info!(
-                    "[coord] QA hotkey listener installed on main thread (after {} attempt(s))",
-                    attempts + 1
-                );
-                let inner_clone = Arc::clone(&inner);
-                std::thread::Builder::new()
-                    .name("openless-qa-hotkey-bridge".into())
-                    .spawn(move || qa_hotkey_bridge_loop(inner_clone, rx))
-                    .ok();
-                attempts = 0;
-            }
-            Err(e) => {
-                attempts += 1;
-                if attempts <= 3 || attempts % 10 == 0 {
-                    log::warn!("[coord] QA hotkey 第 {attempts} 次注册失败: {e}; 3s 后重试");
-                }
-                drop(registration);
-                std::thread::sleep(std::time::Duration::from_secs(3));
-            }
-        }
-    }
-}
-
-pub(super) fn qa_hotkey_bridge_loop(inner: Arc<Inner>, rx: mpsc::Receiver<QaHotkeyEvent>) {
-    while let Ok(evt) = rx.recv() {
-        if inner.shortcut_recording_active.load(Ordering::SeqCst) {
-            continue;
-        }
-        let inner_cloned = Arc::clone(&inner);
-        match evt {
-            QaHotkeyEvent::Pressed => {
-                inner
-                    .host
-                    .spawn(async move { handle_qa_hotkey_pressed(&inner_cloned).await });
-            }
-        }
-    }
-}
-
-// ─────────────────────── Selection Polish hotkey ───────────────────────
-// Selection polish is a desktop (Windows-first) workflow; mobile registers no
-// global hotkey.
-
 #[cfg(not(mobile))]
 pub(super) fn selection_polish_hotkey_supervisor_loop(inner: Arc<Inner>) {
     let mut attempts = 0_u32;
@@ -324,7 +246,10 @@ pub(super) fn selection_polish_hotkey_supervisor_loop(inner: Arc<Inner>) {
         if inner.shutdown.load(Ordering::SeqCst) {
             return;
         }
-        let registration = inner.settings_host_gate.lock();
+        let registration = crate::issue1266_debug::lock_host(
+            &inner.settings_host_gate,
+            DebugKind::SelectionHotkey,
+        );
         if inner.backend.ensure_runtime_ready().is_err() {
             drop(registration);
             std::thread::sleep(std::time::Duration::from_secs(1));
@@ -362,9 +287,6 @@ pub(super) fn try_update_selection_polish_hotkey_binding(inner: &Arc<Inner>) -> 
         return Ok(());
     }
 
-    // A generic combo is registered by global-hotkey on the UI thread. It is
-    // deliberately not routed through the side-aware singleton: side-specific
-    // combos remain dictation-only until that monitor supports multiple owners.
     update_selection_polish_modifier_shortcut(inner);
     let (result_tx, result_rx) = mpsc::sync_channel(1);
     let inner_for_main = Arc::clone(inner);
@@ -463,10 +385,21 @@ fn handle_selection_workspace_hotkey_pressed(inner: &Arc<Inner>) {
                             Some(openless_core::InsertOutcome::CopiedFallback) => {
                                 "已复制结果，请手动粘贴"
                             }
+                            Some(openless_core::InsertOutcome::PasteSent) => {
+                                "已发送粘贴，尚未确认输入；原文保留在历史记录"
+                            }
                             _ => "已替换",
                         },
                         _ => return,
                     };
+                    let locale = inner.backend.services().remote_input.status()
+                        .map(|status| status.locale)
+                        .unwrap_or_else(|_| inner.backend.config().locale.clone());
+                    let message = crate::selection::original_recovery_message(
+                        &locale,
+                        snapshot.source_text.as_deref().unwrap_or_default(),
+                        snapshot.insert_outcome == Some(openless_core::InsertOutcome::Inserted),
+                    ).unwrap_or(message);
                     let epoch = emit_selection_polish_capsule(&inner, CapsuleState::Done, message);
                     schedule_selection_polish_capsule_idle(
                         &inner,
@@ -479,23 +412,39 @@ fn handle_selection_workspace_hotkey_pressed(inner: &Arc<Inner>) {
                 }
             },
             Err(error) if error.code == openless_core::BackendErrorCode::Busy => {
-                // A repeated hotkey press must not turn the running selection
-                // animation into Error and start auto-hide.
             }
             Err(error) => {
                 log::warn!("[selection-polish] hotkey workflow failed: {error}");
+                let locale = inner.backend.services().remote_input.status()
+                    .map(|status| status.locale)
+                    .unwrap_or_else(|_| inner.backend.config().locale.clone());
                 let message = match error.message.as_str() {
+                    "selectionPolishWriteUnconfirmed" => crate::selection::uncertain_write_message(&locale),
                     "selectionPolishNoSelection" | "selected text must not be empty" => {
-                        "未选中内容"
+                        crate::selection::no_selection_message(&locale)
                     }
                     "selectionPolishSelectionTooLong" => {
-                        "选区超过 4000 字，未替换，以免删掉中间没有读到的原文"
+                        "无法完整读取选区，未替换"
                     }
                     "selectionPolishTargetUnavailable" => "目标输入框不可用，请重新选择",
                     "selectionPolishTargetChanged" | "selectionPolishSelectionChanged" => {
                         "选区已变化，未替换"
                     }
-                    _ => "润色失败，请重试",
+                    _ if error.message == "selectionInputTooLarge"
+                        || error.message.contains("llmResponseIncomplete")
+                        || error.message.contains("context_length")
+                        || error.message.contains("maximum context")
+                        || error.message.contains("413") =>
+                    {
+                        crate::selection::capacity_failure_message(&locale)
+                    }
+                    "selectionOriginalCopyFailed" | "selectionOriginalUnavailable" => {
+                        "无法保护原文，已停止，未替换"
+                    }
+                    _ if error.code == openless_core::BackendErrorCode::Persistence => {
+                        "无法保存原文，已停止，未替换"
+                    }
+                    _ => "润色失败，未替换；原文已保存在 App 的历史记录",
                 };
                 let state = if matches!(
                     error.code,
@@ -521,8 +470,6 @@ async fn await_selection_polish_with_feedback(
     show_processing: impl FnOnce(),
 ) -> Result<openless_core::SessionId, openless_core::BackendError> {
     let mut operation = std::pin::pin!(operation);
-    // First let Core accept the session and capture its target. A synchronous
-    // Busy/no-selection result must not replace another session's feedback.
     match futures_util::poll!(operation.as_mut()) {
         std::task::Poll::Ready(result) => result,
         std::task::Poll::Pending => {
@@ -609,147 +556,9 @@ pub(super) fn take_selection_polish_hotkey_on_main_thread(inner: &Arc<Inner>) {
     }
 }
 
-// ─────────────────────────── combo hotkey supervisor ───────────────────────────
-
-// ─────────────────────── coding agent hotkey supervisor ───────────────────────
-
-pub(super) fn coding_agent_hotkey_supervisor_loop(inner: Arc<Inner>) {
-    // The global-hotkey monitor is a Tauri desktop adapter; Linux egui uses its
-    // fcitx5 listener and the same Core edge interpreter.
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = update_coding_agent_hotkey_binding_now(&inner);
-    }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    loop {
-        if inner.shutdown.load(Ordering::SeqCst) {
-            return;
-        }
-        let registration = inner.settings_host_gate.lock();
-        if inner.backend.ensure_runtime_ready().is_err() {
-            drop(registration);
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            continue;
-        }
-
-        if let Err(error) = update_coding_agent_hotkey_binding_now(&inner) {
-            log::warn!("[less-computer] hotkey registration failed: {error}");
-        }
-        drop(registration);
-        std::thread::sleep(std::time::Duration::from_secs(5));
-    }
-}
-
-/// Whether "Less Computer voice hotkey disabled" has already been logged.
-///
-/// The supervisor polls every 5s, so users without a voice hotkey hit the same
-/// disabled branch every round; unconditional logging produces a steady 720
-/// identical lines per hour that drowns out useful session logs and triggers
-/// log rotation early. Log once when the state flips to disabled; cleared when
-/// the hotkey is installed again so the next disable logs once more.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-static LESS_COMPUTER_HOTKEY_DISABLED_LOGGED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
 pub(super) fn update_coding_agent_hotkey_binding_now(inner: &Arc<Inner>) -> Result<(), String> {
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        // This Tauri monitor is unavailable on the current target; the Linux egui
-        // host owns its fcitx5 listener instead of duplicating this adapter.
-        take_coding_agent_hotkeys_on_main_thread(inner);
-        return Ok(());
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        // Single-modifier installation has no main-thread wait; holding the
-        // target lock linearizes the supervisor against rebinding. Combo keys
-        // must release it before queuing/waiting on the main thread and
-        // recheck the target in the callback — never wait on the UI while
-        // holding the lock.
-        let target_guard = inner.hotkey_runtime_target.lock();
-        let target = target_guard.clone();
-        let Some(binding) = target.coding_agent_voice.clone() else {
-            take_coding_agent_hotkeys_on_main_thread(inner);
-            if !LESS_COMPUTER_HOTKEY_DISABLED_LOGGED.swap(true, Ordering::SeqCst) {
-                log::info!("[less-computer] hotkey disabled");
-            }
-            return Ok(());
-        };
-        if !target.coding_agent_enabled || is_unconfigured_shortcut(&binding) {
-            take_coding_agent_hotkeys_on_main_thread(inner);
-            return Ok(());
-        }
-        validate_less_computer_hotkey(&binding)?;
-        LESS_COMPUTER_HOTKEY_DISABLED_LOGGED.store(false, Ordering::SeqCst);
-
-        if let Some(modifier_binding) = less_computer_modifier_binding(&binding) {
-            take_coding_agent_combo_hotkey_on_main_thread(inner);
-            if let Some(monitor) = inner.coding_agent_modifier_hotkey.lock().as_ref() {
-                monitor.update_binding(modifier_binding);
-                return Ok(());
-            }
-            let (tx, rx) = mpsc::channel::<HotkeyEvent>();
-            // Less Computer's dedicated tap also forwards Esc cancel and combo
-            // abort (double coverage with the main monitor; cancel_session is
-            // idempotent, so repeat triggers are harmless). A combo abort
-            // cancels the voice_agent session.
-            let cancel_tx = spawn_esc_cancel_bridge(inner);
-            let combo_tx = spawn_combo_abort_bridge(inner, cancel_less_computer_press);
-            let monitor = HotkeyMonitor::start(modifier_binding, tx, cancel_tx, combo_tx)
-                .map_err(|error| error.to_string())?;
-            monitor.set_recording_active(inner.shortcut_recording_active.load(Ordering::SeqCst));
-            let bridge_inner = Arc::clone(inner);
-            std::thread::Builder::new()
-                .name("openless-less-computer-modifier-bridge".into())
-                .spawn(move || less_computer_modifier_bridge_loop(bridge_inner, rx))
-                .map_err(|error| error.to_string())?;
-            *inner.coding_agent_modifier_hotkey.lock() = Some(monitor);
-            log::info!(
-                "[less-computer] modifier hotkey installed ({})",
-                binding.display_label()
-            );
-            return Ok(());
-        }
-
-        inner.coding_agent_modifier_hotkey.lock().take();
-        drop(target_guard);
-        let inner_clone = Arc::clone(inner);
-        let binding_for_main = binding.clone();
-        // The registration receipt must join the settings transaction: a combo
-        // key already claimed by the system must not be saved as success with
-        // only a log entry.
-        let (result_tx, result_rx) = mpsc::sync_channel(1);
-        inner.host.run_on_main_thread(move || {
-            let result = (|| {
-                let current_target = inner_clone.hotkey_runtime_target.lock();
-                if *current_target != target {
-                    // Also covers a rollback after the receive timeout: a
-                    // queued task must not reinstall a revoked binding.
-                    return Err("Less Computer hotkey target changed before registration".into());
-                }
-                if let Some(monitor) = inner_clone.coding_agent_combo_hotkey.lock().as_ref() {
-                    return monitor
-                        .update_binding(binding_for_main)
-                        .map_err(|error| error.to_string());
-                }
-                let (tx, rx) = mpsc::channel::<ComboHotkeyEvent>();
-                let monitor = ComboHotkeyMonitor::start(binding_for_main, tx)
-                    .map_err(|error| error.to_string())?;
-                let bridge_inner = Arc::clone(&inner_clone);
-                std::thread::Builder::new()
-                    .name("openless-less-computer-combo-bridge".into())
-                    .spawn(move || less_computer_combo_bridge_loop(bridge_inner, rx))
-                    .map_err(|error| error.to_string())?;
-                *inner_clone.coding_agent_combo_hotkey.lock() = Some(monitor);
-                Ok(())
-            })();
-            let _ = result_tx.send(result);
-        })?;
-        result_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .map_err(|_| "Less Computer hotkey registration timed out".to_string())?
-    }
+    take_coding_agent_hotkeys_on_main_thread(inner);
+    Ok(())
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -760,8 +569,6 @@ fn validate_less_computer_hotkey(binding: &crate::types::ShortcutBinding) -> Res
     if crate::shortcut_binding::legacy_modifier_trigger(binding)
         == Some(crate::types::HotkeyTrigger::Fn)
     {
-        // On PC keyboards Fn is usually consumed by firmware and must not
-        // reuse the main dictation legacy alias mapping to Right Ctrl.
         return Err(
             "Windows 不支持 Fn 作为 Less Computer 快捷键，请使用 Ctrl、Alt、Shift、Win 或组合键"
                 .into(),
@@ -797,7 +604,7 @@ pub(super) fn less_computer_modifier_bridge_loop(
                     handle_less_computer_modifier_pressed(&inner_cloned, press_id, at).await
                 });
             }
-            HotkeyEvent::Released { press_id, at } => {
+            HotkeyEvent::Released { press_id, at, .. } => {
                 if inner.less_computer_press_generation.load(Ordering::SeqCst) != press_id {
                     continue;
                 }
@@ -810,10 +617,9 @@ pub(super) fn less_computer_modifier_bridge_loop(
                     handle_less_computer_released(&inner_cloned, session_id, press_id, at).await
                 });
             }
-            // Esc cancel and combo abort are not in this enum: they go through
-            // esc_cancel_bridge_loop / combo_abort_bridge_loop (see those
-            // functions).
             HotkeyEvent::TranslationModifierPressed | HotkeyEvent::QaShortcutPressed => {}
+            #[cfg(not(mobile))]
+            HotkeyEvent::TranslationShiftTapped(_) | HotkeyEvent::SkipAutoStyleTapped(_) => {}
             #[cfg(not(mobile))]
             HotkeyEvent::SelectionPolishShortcutPressed
             | HotkeyEvent::SelectionPolishShortcutReleased => {}
@@ -823,11 +629,6 @@ pub(super) fn less_computer_modifier_bridge_loop(
     }
 }
 
-/// Less Computer trigger used as a modifier key (e.g. Option + any letter or
-/// digit): cancel the voice session opened by this press.
-/// handle_less_computer_pressed only opens a session when Idle, so any
-/// voice_agent session still running must be the one this press started; in
-/// all other cases (the press was ignored) nothing is touched.
 async fn handle_less_computer_modifier_pressed(
     inner: &Arc<Inner>,
     press_id: u64,
@@ -877,13 +678,7 @@ fn cancel_less_computer_press(inner: &Arc<Inner>, edge: crate::hotkey::HotkeyCom
     cancel_less_computer_voice_session(inner, press_id, edge.at, session_id);
 }
 
-/// Tauri half of the Core-owned Less Computer recording controller.
-///
-/// Core decides whether silence/fault means Stop or Cancel. This adapter only
-/// reaches the opaque capture handle kept by the coordinator and performs that
-/// exact effect. Requests can arrive while `start_less_computer_voice` is still
-/// returning; they are queued by session id and flushed immediately after the
-/// handle enters the slot, so a cold ASR startup cannot lose an early directive.
+/// Tauri-side capture handle for the Core-owned Less Computer recording controller.
 pub(super) enum LessComputerHostCapture {
     Starting(
         openless_core::SessionId,
@@ -905,8 +700,6 @@ impl LessComputerHostCapture {
         backend: &openless_core::OpenLessBackend,
     ) -> Result<(), openless_core::BackendError> {
         match self {
-            // Cold start has no native handle yet; the Core session id is
-            // still the precise cancellation target.
             Self::Starting(session_id, _) => backend.cancel_less_computer(Some(session_id)).await,
             Self::Recording(session) => session.cancel().await,
         }
@@ -1010,10 +803,6 @@ impl openless_core::RecordingControlSink for LessComputerRecordingControl {
                 "Less Computer host session is no longer available",
             )
         })?;
-        // Shares the pending lock with flush: no flush-after-attach may slip
-        // between the ready=false check and enqueueing. The only nested lock
-        // order is pending→slot; attach releases the slot before flushing, and
-        // cancellation never waits while holding pending.
         let mut pending = self.pending.lock();
         let ready = inner
             .less_computer_voice
@@ -1032,8 +821,6 @@ impl openless_core::RecordingControlSink for LessComputerRecordingControl {
     }
 }
 
-/// Take only the expected capture generation. A late Core directive must never
-/// finish or cancel a newer Less Computer session that reused the same Host slot.
 fn take_less_computer_capture(
     inner: &Arc<Inner>,
     expected_session_id: Option<openless_core::SessionId>,
@@ -1053,15 +840,12 @@ fn take_less_computer_capture(
     }
 }
 
-/// Cancel only the native capture/session handle. The product decision has
-/// already been made either by Core or by the hotkey interpreter above.
 pub(super) fn cancel_less_computer_capture(
     inner: &Arc<Inner>,
     expected_session_id: Option<openless_core::SessionId>,
 ) {
     let session = take_less_computer_host_capture(&inner.less_computer_voice, expected_session_id);
     if session.is_none() && expected_session_id.is_some() {
-        // Stale Core directive: the current glow belongs to another session.
         return;
     }
     inner
@@ -1082,9 +866,6 @@ pub(super) fn cancel_less_computer_capture(
     });
 }
 
-/// Esc and window close must synchronously transfer Host resource ownership
-/// first, then await the Core cancellation. Without a capture, cancel only the
-/// current Less Agent id — never QA, main dictation, or later sessions.
 pub(super) async fn cancel_active_less_computer(
     inner: &Arc<Inner>,
 ) -> Result<bool, openless_core::BackendError> {
@@ -1116,8 +897,6 @@ fn cancel_less_computer_voice_session(
     at: std::time::Instant,
     session_id: Option<openless_core::SessionId>,
 ) {
-    // Keep the pending edge until the startup bridge passes the resource
-    // handoff; a pre-start cancel must not be lost.
     let Some(session_id) = session_id else { return };
     if inner.less_computer_press_generation.load(Ordering::SeqCst) != press_id {
         return;
@@ -1215,9 +994,6 @@ pub(super) async fn handle_less_computer_pressed(
         .ok()
 }
 
-/// Open a Core-owned capture in the single Host slot. Hotkey presses and the
-/// panel buttons share this path; only hotkeys own a press generation, so a
-/// panel capture never feeds the hotkey interpreter.
 pub(super) async fn start_less_computer_capture(
     inner: &Arc<Inner>,
     options: openless_core::LessComputerVoiceOptions,
@@ -1250,19 +1026,12 @@ pub(super) async fn start_less_computer_capture(
             if let Err(session) =
                 attach_less_computer_recording(&inner.less_computer_voice, session)
             {
-                // Rebind/disable/Esc already took the Starting capture. A late
-                // native handle may only be released: never reattach it to the
-                // slot, overwrite the new recording, or keep submitting to the
-                // Agent.
                 let _ = session.cancel().await;
                 return Err(openless_core::BackendError::new(
                     openless_core::BackendErrorCode::Cancelled,
                     "Less Computer voice session was cancelled while starting",
                 ));
             }
-            // Make the visible capture state observable before flushing an
-            // early Stop/Cancel. Otherwise a queued effect could hide the glow
-            // first and this function would immediately show it again.
             inner.host.show_less_computer_glow();
             recording_control.flush(session_id);
             log::info!(
@@ -1283,9 +1052,6 @@ pub(super) async fn start_less_computer_capture(
     }
 }
 
-/// Panel cancel for one recording. A capture still in the Host slot is
-/// released there; one already finishing has left the slot, so only that Core
-/// session is cancelled. Other sessions and later runs are never touched.
 pub(super) async fn cancel_less_computer_voice_request(
     inner: &Arc<Inner>,
     session_id: openless_core::SessionId,
@@ -1310,8 +1076,6 @@ pub(super) async fn cancel_less_computer_voice_request(
         .map(|()| true)
 }
 
-/// Panel stop: queue Stop for a cold start, otherwise finish in the background.
-/// `finish` awaits a whole Agent turn in submit mode, so the command must not.
 pub(super) fn request_less_computer_voice_stop(
     inner: &Arc<Inner>,
     session_id: openless_core::SessionId,
@@ -1341,8 +1105,6 @@ fn request_less_computer_voice_stop_with(
             .map(|()| true);
     }
     let task_inner = Arc::clone(inner);
-    // Stop belongs to the recording the panel observed, even if the task is
-    // scheduled after that recording was cancelled and a new one has started.
     spawn(Box::pin(async move {
         let _ = finish_less_computer_voice_session(&task_inner, Some(session_id)).await;
     }));
@@ -1401,7 +1163,8 @@ pub(super) fn combo_hotkey_supervisor_loop(inner: Arc<Inner>) {
         if inner.shutdown.load(Ordering::SeqCst) {
             return;
         }
-        let registration = inner.settings_host_gate.lock();
+        let registration =
+            crate::issue1266_debug::lock_host(&inner.settings_host_gate, DebugKind::ComboHotkey);
         if inner.backend.ensure_runtime_ready().is_err() {
             drop(registration);
             std::thread::sleep(std::time::Duration::from_secs(1));
@@ -1449,15 +1212,14 @@ pub(super) fn combo_hotkey_bridge_loop(inner: Arc<Inner>, rx: mpsc::Receiver<Com
         }
         let inner_cloned = Arc::clone(&inner);
         match evt {
-            // P0 #468/#475: same as hotkey_bridge_loop — Pressed/Released must
-            // be awaited serially, or the latch race breaks the combo hotkey's
-            // second press.
             ComboHotkeyEvent::Pressed { at } => {
                 current_press_id = crate::hotkey::next_press_id();
                 if matches!(
                     hotkey_runtime_target(&inner_cloned).dictation_mode,
                     crate::types::HotkeyMode::Hold
-                ) {
+                ) && !(inner_cloned.backend.get_preferences().voice_activation_enabled
+                    && inner_cloned.backend.get_preferences().voice_activation_hotkey_linked)
+                {
                     let press_id = current_press_id;
                     let task_inner = Arc::clone(&inner_cloned);
                     let _ = inner_cloned.host.spawn(async move {
@@ -1474,7 +1236,9 @@ pub(super) fn combo_hotkey_bridge_loop(inner: Arc<Inner>, rx: mpsc::Receiver<Com
                 if matches!(
                     hotkey_runtime_target(&inner_cloned).dictation_mode,
                     crate::types::HotkeyMode::Hold
-                ) {
+                ) && !(inner_cloned.backend.get_preferences().voice_activation_enabled
+                    && inner_cloned.backend.get_preferences().voice_activation_hotkey_linked)
+                {
                     let task_inner = Arc::clone(&inner_cloned);
                     let _ = inner_cloned.host.spawn(async move {
                         handle_released_edge(&task_inner, at, press_id).await;
@@ -1495,7 +1259,10 @@ pub(super) fn translation_hotkey_supervisor_loop(inner: Arc<Inner>) {
         if inner.shutdown.load(Ordering::SeqCst) {
             return;
         }
-        let registration = inner.settings_host_gate.lock();
+        let registration = crate::issue1266_debug::lock_host(
+            &inner.settings_host_gate,
+            DebugKind::TranslationHotkey,
+        );
         if inner.backend.ensure_runtime_ready().is_err() {
             drop(registration);
             std::thread::sleep(std::time::Duration::from_secs(1));
@@ -1517,16 +1284,10 @@ pub(super) fn translation_hotkey_supervisor_loop(inner: Arc<Inner>) {
                     translation_trigger,
                 );
             }
-            // Match the main supervisor's exit-on-success: install/uninstall is
-            // handled by the try_update_translation_hotkey_binding active path
-            // (issue #470).
             return;
         }
 
         if inner.translation_hotkey.lock().is_some() {
-            // Match the main supervisor's exit-on-success: install/uninstall is
-            // handled by the try_update_translation_hotkey_binding active path
-            // (issue #470).
             return;
         }
 
@@ -1622,34 +1383,24 @@ pub(super) fn action_hotkey_supervisor_loop(inner: Arc<Inner>, kind: ActionHotke
         if inner.shutdown.load(Ordering::SeqCst) {
             return;
         }
-        let registration = inner.settings_host_gate.lock();
+        let registration =
+            crate::issue1266_debug::lock_host(&inner.settings_host_gate, DebugKind::ActionHotkey);
         if inner.backend.ensure_runtime_ready().is_err() {
             drop(registration);
             std::thread::sleep(std::time::Duration::from_secs(1));
             continue;
         }
 
-        // None = the user disabled it: unregister and exit the supervisor (the
-        // update_action_hotkey_binding active path reinstalls).
         let Some(binding) = action_hotkey_binding(&inner, kind) else {
             take_action_hotkey_on_main_thread(&inner, kind);
-            // Match the main supervisor's exit-on-success: install/uninstall is
-            // handled by the update_action_hotkey_binding active path
-            // (issue #470).
             return;
         };
         if is_modifier_only_shortcut(&binding) {
             take_action_hotkey_on_main_thread(&inner, kind);
-            // Match the main supervisor's exit-on-success: install/uninstall is
-            // handled by the update_action_hotkey_binding active path
-            // (issue #470).
             return;
         }
 
         if action_hotkey_slot(&inner, kind).lock().is_some() {
-            // Match the main supervisor's exit-on-success: install/uninstall is
-            // handled by the update_action_hotkey_binding active path
-            // (issue #470).
             return;
         }
 
@@ -1657,10 +1408,22 @@ pub(super) fn action_hotkey_supervisor_loop(inner: Arc<Inner>, kind: ActionHotke
         let (init_tx, init_rx) =
             mpsc::sync_channel::<Result<ComboHotkeyMonitor, ComboHotkeyError>>(0);
         let binding_for_main = binding.clone();
+        let debug_registration = DebugOperation::new(DebugProbe::P2);
+        debug_registration.mark(DebugEvent::Requested);
         if inner
             .host
             .run_on_main_thread(move || {
+                debug_registration.mark(DebugEvent::Entered);
                 let result = ComboHotkeyMonitor::start(binding_for_main, tx);
+                debug_registration.record(
+                    DebugEvent::Returned,
+                    if result.is_ok() {
+                        DebugOutcome::Ok
+                    } else {
+                        DebugOutcome::Error
+                    },
+                    DebugFacts::default(),
+                );
                 let _ = init_tx.send(result);
             })
             .is_err()
@@ -1670,9 +1433,14 @@ pub(super) fn action_hotkey_supervisor_loop(inner: Arc<Inner>, kind: ActionHotke
             continue;
         }
 
+        debug_registration.mark(DebugEvent::AckWait);
         let init_result = match init_rx.recv_timeout(std::time::Duration::from_secs(5)) {
-            Ok(r) => r,
+            Ok(r) => {
+                debug_registration.mark(DebugEvent::AckReceived);
+                r
+            }
             Err(_) => {
+                debug_registration.mark(DebugEvent::AckTimedOut);
                 drop(init_rx);
                 attempts += 1;
                 if attempts <= 3 || attempts % 10 == 0 {
@@ -1774,13 +1542,7 @@ pub(super) fn handle_action_hotkey_pressed(inner: &Arc<Inner>, kind: ActionHotke
     }
 }
 
-/// Lightweight hint after switching styles via the global hotkey: the user
-/// usually presses it in another foreground app and needs feedback on whether
-/// the switch happened and to which style. Reuses the selection-polish
-/// no-focus one-line capsule (checkmark + text, 2s auto-hide, takes no focus
-/// and blocks no clicks); while recording, the switch can flash at most one
-/// frame before the next ~30Hz level frame reclaims the capsule, and the
-/// auto-hide timer is invalidated by the epoch.
+/// Shows a lightweight 2s capsule hint after switching styles via global hotkey.
 #[cfg(not(mobile))]
 pub(super) fn show_style_switch_capsule(inner: &Arc<Inner>, name: &str) {
     let event_epoch =
@@ -1872,7 +1634,10 @@ pub(super) fn action_hotkey_binding(
 }
 
 pub(super) fn hotkey_runtime_target(inner: &Arc<Inner>) -> openless_core::HotkeyRuntimeTarget {
-    inner.hotkey_runtime_target.lock().clone()
+    let mut target = inner.hotkey_runtime_target.lock().clone();
+    target.coding_agent_enabled = false;
+    target.coding_agent_voice = None;
+    target
 }
 
 pub(super) fn is_modifier_only_shortcut(binding: &crate::types::ShortcutBinding) -> bool {
@@ -1892,8 +1657,6 @@ pub(super) fn action_hotkey_bridge_thread_name(kind: ActionHotkeyKind) -> &'stat
         ActionHotkeyKind::QuickNote => "openless-quick-note-hotkey-bridge",
     }
 }
-
-// ─────────────────── style pack hotkeys (issue #759) ───────────────────
 
 fn replace_style_pack_hotkey_registrations<R>(
     entries: &[crate::types::StylePackHotkey],
@@ -1938,17 +1701,14 @@ fn configured_style_pack_hotkeys(inner: &Arc<Inner>) -> Vec<crate::types::StyleP
         .collect()
 }
 
-/// Resident supervisor: continuously compares prefs against the actual
-/// registration table. When they match it rechecks at a low frequency; on
-/// config changes, failed proactive syncs, or partial registrations it retries
-/// on a 3s cadence until converged or shutdown.
 pub(super) fn style_pack_hotkey_supervisor_loop(inner: Arc<Inner>) {
     let mut attempts: u32 = 0;
     loop {
         if inner.shutdown.load(Ordering::SeqCst) {
             return;
         }
-        let registration = inner.settings_host_gate.lock();
+        let registration =
+            crate::issue1266_debug::lock_host(&inner.settings_host_gate, DebugKind::StyleHotkey);
         if inner.backend.ensure_runtime_ready().is_err() {
             drop(registration);
             std::thread::sleep(std::time::Duration::from_secs(1));
@@ -1993,12 +1753,7 @@ pub(super) fn style_pack_hotkey_supervisor_loop(inner: Arc<Inner>) {
     }
 }
 
-/// Fully realigns style-pack hotkey registrations against the runtime target.
-/// Must run on the main thread (macOS Carbon requires the manager to be
-/// constructed there). Rebuilds the whole table — drop all old registrations,
-/// then register each entry — so swapping keys between two packs is not
-/// blocked by stale registrations. Any failure clears every registration of
-/// this round.
+/// Rebuilds all style-pack hotkey registrations on the main thread against current prefs.
 pub(super) fn sync_style_pack_hotkeys(inner: &Arc<Inner>) -> Result<(), String> {
     let entries = configured_style_pack_hotkeys(inner);
     let mut registrations = inner.style_pack_hotkeys.lock();
@@ -2028,8 +1783,6 @@ pub(super) fn sync_style_pack_hotkeys(inner: &Arc<Inner>) -> Result<(), String> 
     })
 }
 
-/// Transactional settings path: dispatches to the main thread and waits up to
-/// 5s so the caller can roll back preferences and show the error.
 pub(super) fn try_sync_style_pack_hotkeys_on_main_thread(inner: &Arc<Inner>) -> Result<(), String> {
     let (result_tx, result_rx) = mpsc::sync_channel::<Result<(), String>>(1);
     let sync_inner = Arc::clone(inner);
@@ -2041,10 +1794,6 @@ pub(super) fn try_sync_style_pack_hotkeys_on_main_thread(inner: &Arc<Inner>) -> 
         .map_err(|_| "注册风格包快捷键超时".to_string())?
 }
 
-/// Proactive sync for paths that cannot roll back as a whole (settings
-/// import, style-pack removal, ...). Failures are only logged; the resident
-/// supervisor keeps retrying based on the diff between prefs and the actual
-/// registrations.
 pub(super) fn sync_style_pack_hotkeys_on_main_thread(inner: &Arc<Inner>) {
     let sync_inner = Arc::clone(inner);
     if let Err(error) = inner.host.run_on_main_thread(move || {
@@ -2084,10 +1833,6 @@ pub(super) fn style_pack_hotkey_bridge_loop(
     }
 }
 
-/// Reuses `activate_style_pack_by_id` (auto-enables a disabled pack, writes
-/// prefs, syncs, broadcasts, refreshes the tray) — the exact same activation
-/// path as the frontend's style-pack click. A deleted pack only logs a warn
-/// and does nothing.
 pub(super) fn handle_style_pack_hotkey_pressed(inner: &Arc<Inner>, pack_id: &str) {
     let coord = Coordinator {
         inner: Arc::clone(inner),
@@ -2108,6 +1853,42 @@ pub(super) fn handle_style_pack_hotkey_pressed(inner: &Arc<Inner>, pack_id: &str
     }
 }
 
+#[cfg(not(mobile))]
+pub(super) fn configure_shift_translation(inner: &Arc<Inner>, monitor: &HotkeyMonitor) {
+    let weak = Arc::downgrade(inner);
+    let style_weak = Arc::downgrade(inner);
+    monitor.set_skip_auto_style_source(Arc::new(move || {
+        let inner = style_weak.upgrade()?;
+        let target = hotkey_runtime_target(&inner);
+        let trigger = crate::shortcut_binding::legacy_modifier_trigger(&target.skip_auto_style)?;
+        let snapshot = inner.backend.snapshot();
+        if !matches!(snapshot.dictation.phase, openless_core::DictationPhase::Starting | openless_core::DictationPhase::Recording) { return None; }
+        Some((crate::hotkey::ShiftTranslationContext {
+            session_id: snapshot.dictation.session_id?,
+            preferences_revision: snapshot.preferences_revision,
+            tap_count: 1, held_recording_key: None,
+        }, trigger))
+    }));
+    monitor.set_shift_translation_source(Arc::new(move || {
+        let inner = weak.upgrade()?;
+        let target = hotkey_runtime_target(&inner);
+        if !is_builtin_translation_shift(&target.translation)
+            || matches!(crate::shortcut_binding::legacy_modifier_trigger(&target.dictation),
+                Some(crate::types::HotkeyTrigger::LeftShift | crate::types::HotkeyTrigger::RightShift))
+        { return None; }
+        let snapshot = inner.backend.snapshot();
+        if !matches!(snapshot.dictation.phase,
+            openless_core::DictationPhase::Starting | openless_core::DictationPhase::Recording)
+        { return None; }
+        Some(crate::hotkey::ShiftTranslationContext {
+            session_id: snapshot.dictation.session_id?,
+            preferences_revision: snapshot.preferences_revision,
+            tap_count: inner.backend.get_preferences().translation_shift_tap_count(),
+            held_recording_key: None,
+        })
+    }));
+}
+
 pub(super) fn is_builtin_translation_shift(binding: &crate::types::ShortcutBinding) -> bool {
     binding.modifiers.is_empty() && binding.primary.eq_ignore_ascii_case("shift")
 }
@@ -2120,10 +1901,6 @@ pub(super) fn modifier_shortcut_triggers(
     Option<crate::types::HotkeyTrigger>,
 ) {
     let target = hotkey_runtime_target(inner);
-    let qa_trigger = target
-        .qa
-        .as_ref()
-        .and_then(crate::shortcut_binding::legacy_modifier_trigger);
     let translation_trigger = if is_builtin_translation_shift(&target.translation) {
         None
     } else {
@@ -2133,23 +1910,10 @@ pub(super) fn modifier_shortcut_triggers(
         .selection_polish
         .as_ref()
         .and_then(crate::shortcut_binding::legacy_modifier_trigger);
-    (qa_trigger, selection_polish_trigger, translation_trigger)
+    (None, selection_polish_trigger, translation_trigger)
 }
 
-/// Decides "will translation actually happen" here, not on the read side:
-/// this runs on the bridge thread (translation hotkey events / the main
-/// hotkey loop) and the Android overlay command path, never on the audio
-/// callback thread, so reading prefs once is fine. One reader of
-/// `translation_active` is emit_capsule, which runs per frame on the audio
-/// callback thread and must not touch the preferences lock (see
-/// capsule_focus.rs).
-///
-/// With this tightening the flag means "this session really wants
-/// translation" instead of "Shift was pressed"; the capsule hint and the
-/// polish dispatch read the same value, removing the drift where the capsule
-/// said translating while the backend did not (hit when no target language is
-/// configured and Shift is pressed). Returns true when translation was armed
-/// for this session.
+/// Arms translation for the current session when target language is configured.
 pub(super) async fn arm_translation_if_effective(inner: &Arc<Inner>) -> bool {
     let phase = inner.backend.snapshot().dictation.phase;
     if !matches!(
@@ -2158,10 +1922,6 @@ pub(super) async fn arm_translation_if_effective(inner: &Arc<Inner>) -> bool {
     ) {
         return false;
     }
-    // Core interprets the target language and validity from its context frozen
-    // for this round. The Host only forwards the real key edge, keeps no
-    // cross-session flags, and does not redo business decisions from settings
-    // that may have changed mid-recording.
     if let Err(error) = inner
         .backend
         .update_dictation_translation_requested(true)
@@ -2177,84 +1937,141 @@ pub(super) async fn arm_translation_if_effective(inner: &Arc<Inner>) -> bool {
 
 pub(super) fn hotkey_bridge_loop(inner: Arc<Inner>, rx: mpsc::Receiver<HotkeyEvent>) {
     while let Ok(evt) = rx.recv() {
+        let debug_operation = DebugOperation::new(DebugProbe::P3);
+        debug_operation.record(
+            DebugEvent::Consumed,
+            DebugOutcome::Observed,
+            DebugFacts {
+            kind: match &evt {
+                HotkeyEvent::Pressed { .. } => DebugKind::Pressed,
+                HotkeyEvent::Released { .. } => DebugKind::Released,
+                _ => DebugKind::OtherEdge,
+                },
+                ..DebugFacts::default()
+            },
+        );
         if inner.shortcut_recording_active.load(Ordering::SeqCst) {
-            // Recording mode: forward only the "record Fn" event to the
-            // frontend (the recorder detects Fn presses while capturing;
-            // browsers never deliver Fn keydown to web pages, so the CGEventTap
-            // reports it). All other hotkey events are skipped to avoid
-            // triggering dictation during shortcut recording.
             #[cfg(not(mobile))]
             if matches!(evt, HotkeyEvent::FnRecordingPressed) {
                 emit_fn_recording_pressed(&inner);
             }
+            debug_operation.record(
+                DebugEvent::Returned,
+                DebugOutcome::Skipped,
+                DebugFacts::default(),
+            );
             continue;
         }
         let inner_cloned = Arc::clone(&inner);
         match evt {
-            // P0 #468/#475: Pressed/Released must be handled serially. On
-            // Windows, WH_KEYBOARD_LL edges can be microseconds apart, so two
-            // independently spawned tasks get parallelized by the work-stealing
-            // scheduler, the edges of one physical press get reordered, and the
-            // next press is silently swallowed (UI cannot be closed / recording
-            // never stops). block_on in this bridge thread makes the recv FIFO
-            // order the handler execution order.
-            // Note: handle_pressed_edge / handle_released_edge await internally
-            // (including network handshakes) and briefly block this thread. In
-            // Hold mode a short tap queues Released until begin_session
-            // finishes, but request_stop_during_starting already covers
-            // SessionPhase::Starting; once begin_session reaches Listening the
-            // bridge immediately recv's Released → end_session. Correct
-            // behavior, only a brief stop delay.
             HotkeyEvent::Pressed { at, press_id } => {
-                if matches!(
+                let hold = matches!(
                     hotkey_runtime_target(&inner_cloned).dictation_mode,
                     crate::types::HotkeyMode::Hold
-                ) {
+                ) && !(inner_cloned.backend.get_preferences().voice_activation_enabled
+                    && inner_cloned.backend.get_preferences().voice_activation_hotkey_linked);
+                debug_operation.record(
+                    DebugEvent::Requested,
+                    DebugOutcome::Observed,
+                    DebugFacts {
+                        flag: hold,
+                        ..DebugFacts::default()
+                    },
+                );
+                if hold {
                     let task_inner = Arc::clone(&inner_cloned);
                     let _ = inner_cloned.host.spawn(async move {
+                        let _handler_scope = debug_operation.scope();
+                        debug_operation.mark(DebugEvent::HandlerEntered);
                         handle_pressed_edge(&task_inner, at, press_id).await;
+                        debug_operation.record(
+                            DebugEvent::HandlerReturned,
+                            DebugOutcome::Returned,
+                            DebugFacts::default(),
+                        );
                     });
                 } else {
                     inner.host.block_on(async {
+                        let _handler_scope = debug_operation.scope();
+                        debug_operation.mark(DebugEvent::HandlerEntered);
                         handle_pressed_edge(&inner_cloned, at, press_id).await;
+                        debug_operation.record(
+                            DebugEvent::HandlerReturned,
+                            DebugOutcome::Returned,
+                            DebugFacts::default(),
+                        );
                     });
                 }
             }
-            HotkeyEvent::Released { at, press_id } => {
-                if matches!(
+            HotkeyEvent::Released { at, press_id, combined } => {
+                if combined {
+                    inner_cloned.backend.accept_voice_activation_hotkey_edge(
+                        openless_core::DictationHotkeyEdge::Combined { at, press_id });
+                }
+                let hold = matches!(
                     hotkey_runtime_target(&inner_cloned).dictation_mode,
                     crate::types::HotkeyMode::Hold
-                ) {
+                ) && !(inner_cloned.backend.get_preferences().voice_activation_enabled
+                    && inner_cloned.backend.get_preferences().voice_activation_hotkey_linked);
+                debug_operation.record(
+                    DebugEvent::Requested,
+                    DebugOutcome::Observed,
+                    DebugFacts {
+                        flag: hold,
+                        ..DebugFacts::default()
+                    },
+                );
+                if hold {
                     let task_inner = Arc::clone(&inner_cloned);
                     let _ = inner_cloned.host.spawn(async move {
+                        let _handler_scope = debug_operation.scope();
+                        debug_operation.mark(DebugEvent::HandlerEntered);
                         handle_released_edge(&task_inner, at, press_id).await;
+                        debug_operation.record(
+                            DebugEvent::HandlerReturned,
+                            DebugOutcome::Returned,
+                            DebugFacts::default(),
+                        );
                     });
                 } else {
                     inner.host.block_on(async {
+                        let _handler_scope = debug_operation.scope();
+                        debug_operation.mark(DebugEvent::HandlerEntered);
                         handle_released_edge(&inner_cloned, at, press_id).await;
+                        debug_operation.record(
+                            DebugEvent::HandlerReturned,
+                            DebugOutcome::Returned,
+                            DebugFacts::default(),
+                        );
                     });
                 }
             }
-            // Esc cancel and combo abort are not in this enum: they go through
-            // esc_cancel_bridge_loop / combo_abort_bridge_loop so they are not
-            // stuck in the queue behind the synchronous Released → end_session
-            // / Pressed → begin_session flows above (see those functions).
+            #[cfg(not(mobile))]
+            HotkeyEvent::SkipAutoStyleTapped(context) => {
+                if inner.backend.snapshot().preferences_revision == context.preferences_revision {
+                    handle_skip_auto_style_hotkey(&inner, context.session_id);
+                }
+            }
+            #[cfg(not(mobile))]
+            HotkeyEvent::TranslationShiftTapped(context) => {
+                if inner.backend.snapshot().preferences_revision == context.preferences_revision
+                    && is_builtin_translation_shift(&hotkey_runtime_target(&inner).translation)
+                {
+                    let result = inner.backend.toggle_dictation_translation_for_session(context.session_id);
+                    log::info!("[hotkey] standalone Shift session={} result={:?}", context.session_id, result.as_ref().map_err(|error| error.code));
+                }
+            }
             HotkeyEvent::TranslationModifierPressed => {
                 let translation_hotkey = hotkey_runtime_target(&inner_cloned).translation;
-                if is_builtin_translation_shift(&translation_hotkey)
-                    || crate::shortcut_binding::legacy_modifier_trigger(&translation_hotkey)
-                        .is_some()
+                if !is_builtin_translation_shift(&translation_hotkey)
+                    && crate::shortcut_binding::legacy_modifier_trigger(&translation_hotkey).is_some()
                 {
                     inner.host.block_on(async {
                         arm_translation_if_effective(&inner_cloned).await;
                     });
                 }
             }
-            HotkeyEvent::QaShortcutPressed => {
-                inner.host.block_on(async {
-                    handle_qa_hotkey_pressed(&inner_cloned).await;
-                });
-            }
+            HotkeyEvent::QaShortcutPressed => {}
             #[cfg(not(mobile))]
             HotkeyEvent::SelectionPolishShortcutPressed => {
                 handle_selection_workspace_hotkey_pressed(&inner_cloned);
@@ -2263,16 +2080,12 @@ pub(super) fn hotkey_bridge_loop(inner: Arc<Inner>, rx: mpsc::Receiver<HotkeyEve
             HotkeyEvent::SelectionPolishShortcutReleased => {
                 handle_selection_workspace_hotkey_released(&inner_cloned);
             }
-            // Cannot occur outside recording mode (the CGEventTap only reports
-            // while recording_active); defensively ignored.
             #[cfg(not(mobile))]
             HotkeyEvent::FnRecordingPressed => {}
         }
     }
 }
 
-/// Fn press detected during shortcut recording → emit the event so the
-/// frontend ShortcutRecorder can commit an Fn binding.
 #[cfg(not(mobile))]
 fn emit_fn_recording_pressed(inner: &Arc<Inner>) {
     log::info!(
@@ -2285,19 +2098,11 @@ fn emit_fn_recording_pressed(inner: &Arc<Inner>) {
 }
 
 pub(super) fn reset_shortcut_held_state(inner: &Arc<Inner>) {
+    inner.window_hotkey_press_id.store(0, Ordering::SeqCst);
     if let Some(monitor) = inner.hotkey.lock().as_ref() {
         monitor.reset_held_state();
     }
     let target = hotkey_runtime_target(inner);
-    if let Some(binding) = target.qa.as_ref() {
-        if crate::shortcut_binding::legacy_modifier_trigger(binding).is_none() {
-            if let Some(monitor) = inner.qa_hotkey.lock().as_ref() {
-                if let Err(e) = monitor.update_binding(binding.clone()) {
-                    log::warn!("[coord] reset QA hotkey latch failed: {e}");
-                }
-            }
-        }
-    }
     if !is_builtin_translation_shift(&target.translation)
         && crate::shortcut_binding::legacy_modifier_trigger(&target.translation).is_none()
     {
@@ -2338,11 +2143,6 @@ pub(super) async fn handle_window_hotkey_event(
         return Ok(());
     }
     if event_type == "keydown" && key == "Escape" {
-        // Esc routing (issue #161): when the QA panel is visible, cancel QA
-        // first (leave dictation alone); otherwise use the dictation cancel
-        // path. Unconditional cancel_session previously killed dictation when
-        // Esc was pressed in the QA panel while the QA stream kept burning
-        // tokens.
         let panel_visible = inner.qa_context.is_panel_visible();
         let qa_active = inner
             .backend
@@ -2353,8 +2153,8 @@ pub(super) async fn handle_window_hotkey_event(
             .map(|snapshot| snapshot.phase != openless_core::QaPhase::Idle)
             .unwrap_or(false);
         if panel_visible || qa_active {
-            if let Err(error) = inner.backend.services().qa.dismiss().await {
-                log::warn!("[coord] QA dismiss from Escape failed: {error}");
+            if let Err(error) = inner.backend.services().qa.cancel(None).await {
+                log::warn!("[coord] QA cancellation from Escape failed: {error}");
             }
         } else {
             super::dictation::cancel_active_session(inner).await;
@@ -2370,42 +2170,58 @@ pub(super) async fn handle_window_hotkey_event(
 
     #[cfg(target_os = "windows")]
     {
-        if !window_hotkey_fallback_enabled() {
-            if event_type == "keydown" && !repeat {
-                log::info!(
-                    "[window-hotkey] ignored because Windows lifecycle owner is the low-level hook"
-                );
-            }
-            return Ok(());
-        }
-
         let Some(trigger) = crate::shortcut_binding::legacy_modifier_trigger(
             &hotkey_runtime_target(inner).dictation,
         ) else {
             return Ok(());
         };
         if !window_key_matches_trigger(trigger, &key, &code) {
+            if event_type == "keydown" && !is_window_modifier_key(&key, &code) {
+                let press_id = inner.window_hotkey_press_id.swap(0, Ordering::SeqCst);
+                if press_id != 0 {
+                    log::info!(
+                        "[window-hotkey] companion key pressed during fallback; aborting trigger code={code}"
+                    );
+                    super::dictation::handle_trigger_combined_async(
+                        inner,
+                        crate::hotkey::HotkeyCombinedEdge {
+                            at: std::time::Instant::now(),
+                            press_id,
+                        },
+                    )
+                    .await;
+                }
+            }
             return Ok(());
         }
 
+        let explicit_fallback = window_hotkey_fallback_enabled();
         match event_type.as_str() {
             "keydown" => {
-                if repeat {
+                if repeat || low_level_trigger_held(inner) {
+                    return Ok(());
+                }
+                let press_id = crate::hotkey::next_press_id();
+                if inner
+                    .window_hotkey_press_id
+                    .compare_exchange(0, press_id, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
                     return Ok(());
                 }
                 log::info!(
-                    "[window-hotkey] pressed trigger={trigger:?} code={code} repeat={repeat}"
+                    "[window-hotkey] fallback pressed trigger={trigger:?} code={code} repeat={repeat} explicit={explicit_fallback}"
                 );
-                let press_id = crate::hotkey::next_press_id();
-                inner
-                    .window_hotkey_press_id
-                    .store(press_id, Ordering::SeqCst);
                 handle_pressed_edge(inner, std::time::Instant::now(), press_id).await;
             }
             "keyup" => {
-                log::info!("[window-hotkey] released trigger={trigger:?} code={code}");
                 let press_id = inner.window_hotkey_press_id.swap(0, Ordering::SeqCst);
-                handle_released_edge(inner, std::time::Instant::now(), press_id).await;
+                if press_id != 0 {
+                    log::info!(
+                        "[window-hotkey] fallback released trigger={trigger:?} code={code} explicit={explicit_fallback}"
+                    );
+                    handle_released_edge(inner, std::time::Instant::now(), press_id).await;
+                }
             }
             _ => {}
         }
@@ -2413,8 +2229,38 @@ pub(super) async fn handle_window_hotkey_event(
     }
 }
 
+#[cfg(target_os = "windows")]
+fn low_level_trigger_held(inner: &Arc<Inner>) -> bool {
+    inner
+        .hotkey
+        .lock()
+        .as_ref()
+        .is_some_and(|monitor| monitor.is_trigger_held())
+}
+
+#[cfg(target_os = "windows")]
+fn is_window_modifier_key(key: &str, code: &str) -> bool {
+    matches!(
+        key,
+        "Control" | "Alt" | "AltGraph" | "Shift" | "Meta" | "CapsLock"
+    ) || matches!(
+        code,
+        "ControlLeft"
+            | "ControlRight"
+            | "AltLeft"
+            | "AltRight"
+            | "ShiftLeft"
+            | "ShiftRight"
+            | "MetaLeft"
+            | "MetaRight"
+            | "CapsLock"
+    )
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(super) fn window_hotkey_fallback_enabled() -> bool {
-    crate::types::HotkeyCapability::current().explicit_fallback_available
+    crate::types::HotkeyCapability::for_profile(&crate::build_identity::platform_profile())
+        .explicit_fallback_available
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -2437,11 +2283,7 @@ pub(super) fn window_key_matches_trigger(
         HotkeyTrigger::LeftShift => key == "Shift" && code == "ShiftLeft",
         HotkeyTrigger::RightShift => key == "Shift" && code == "ShiftRight",
         HotkeyTrigger::Fn => key == "Control" && code == "ControlRight",
-        // MediaPlayPause goes through WH_KEYBOARD_LL, not the window hotkey
-        // fallback
         HotkeyTrigger::MediaPlayPause => false,
-        // Custom goes through the global-hotkey crate, not the window hotkey
-        // fallback
         HotkeyTrigger::Custom => false,
     }
 }
@@ -2450,8 +2292,6 @@ pub(super) fn window_key_matches_trigger(
 pub(crate) mod less_computer_test_support {
     use super::*;
 
-    // Replaces only the device/cloud boundary; edges, cancellation, the Host
-    // slot, and Core leases all use production implementations.
     pub(crate) fn fixture_coordinator(
         mode: crate::types::HotkeyMode,
         startup_delay: std::time::Duration,
@@ -2465,7 +2305,6 @@ pub(crate) mod less_computer_test_support {
         };
         let data_dir =
             std::env::temp_dir().join(format!("openless-less-host-{}", uuid::Uuid::new_v4()));
-        // Successful capture fixtures must provide real PCM, including at very low volume.
         let recorder = Arc::new(FixtureAudioRecorder::new(
             vec![1i16.to_le_bytes().repeat(1920)],
             Vec::new(),
@@ -2507,14 +2346,17 @@ pub(crate) mod less_computer_test_support {
                 crate::core_adapters::app_handle_slot(),
                 qa_context,
             ),
-            hotkey_runtime_target: Mutex::new((&backend.get_preferences()).into()),
+            hotkey_runtime_target: Mutex::new(openless_core::HotkeyRuntimeTarget::from_preferences(
+                &backend.get_preferences(),
+                &crate::build_identity::platform_profile(),
+            )),
             backend,
             less_computer_voice: Mutex::new(None),
             settings_host_gate: Mutex::new(()),
             hotkey_resume_started: AtomicBool::new(false),
-            overlay_qa_handoff: tokio::sync::Mutex::new(()),
             inserter: TextInserter::new(),
             vocab_card_visible: AtomicBool::new(false),
+            vocab_card_epoch: crate::vocab_card_placement::PresentationEpoch::default(),
             hotkey: Mutex::new(None),
             hotkey_status: Arc::new(Mutex::new(HotkeyStatus::default())),
             window_hotkey_press_id: AtomicU64::new(0),
@@ -2525,6 +2367,7 @@ pub(crate) mod less_computer_test_support {
             side_aware_combo: Mutex::new(None),
             mouse_dictation: Mutex::new(None),
             translation_hotkey: Mutex::new(None),
+            skip_auto_style_hotkey: Mutex::new(None),
             switch_style_hotkey: Mutex::new(None),
             open_app_hotkey: Mutex::new(None),
             quick_note_hotkey: Mutex::new(None),
@@ -2539,12 +2382,12 @@ pub(crate) mod less_computer_test_support {
             voice_edit_host: Arc::new(
                 Mutex::new(voice_edit_session::VoiceEditHostState::default()),
             ),
-            qa_hotkey: Mutex::new(None),
             coding_agent_modifier_hotkey: Mutex::new(None),
             coding_agent_combo_hotkey: Mutex::new(None),
             last_capsule_state: Mutex::new(None),
             capsule_event_epoch: AtomicU64::new(0),
             capsule_event_lock: Mutex::new(()),
+            voice_activation_feedback: Mutex::new(VoiceActivationFeedback::default()),
             selection_polish_capsule_active: AtomicBool::new(false),
             qa_context: Arc::new(TauriQaHostContext::default()),
             shutdown: AtomicBool::new(false),
@@ -2616,51 +2459,22 @@ mod less_computer_panel_tests {
     }
 
     #[tokio::test]
-    async fn panel_dictation_bypasses_hotkeys_and_a_toggle_press_only_commits_text() {
-        use openless_core::{
-            LessComputerEventKind, LessComputerVoiceMode, LessComputerVoiceOutcome,
-        };
+    async fn retired_agent_shortcut_is_inert_for_old_enabled_preferences() {
         let (coordinator, recorder, data_dir) =
             fixture_coordinator(crate::types::HotkeyMode::Toggle, std::time::Duration::ZERO);
         let mut events = coordinator.backend().subscribe();
-        coordinator
-            .start_less_computer_voice_from_panel(LessComputerVoiceMode::Dictate)
-            .await
-            .unwrap();
+        let prefs = coordinator.backend().get_preferences();
+        assert!(prefs.testing_features_enabled && prefs.coding_agent_enabled);
         let inner = &coordinator.inner;
-        assert_eq!(
-            inner.less_computer_press_generation.load(Ordering::SeqCst),
-            0
-        );
-        assert!(matches!(
-            inner.less_computer_voice.lock().as_ref(),
-            Some(LessComputerHostCapture::Recording(session))
-                if session.mode() == LessComputerVoiceMode::Dictate
-        ));
-        assert!(coordinator
-            .start_less_computer_voice_from_panel(LessComputerVoiceMode::Submit)
-            .await
-            .is_err());
-
-        // A toggle press ends the panel capture with the panel's own delivery mode.
-        assert!(
-            handle_less_computer_pressed(inner, 7, std::time::Instant::now())
-                .await
-                .is_none()
-        );
-        wait_for_released_capture(&coordinator, &recorder, 1).await;
-        let kinds = voice_states(&mut events);
-        assert!(!kinds
-            .iter()
-            .any(|kind| matches!(kind, LessComputerEventKind::User { .. })));
-        assert!(kinds.iter().any(|kind| matches!(
-            kind,
-            LessComputerEventKind::VoiceState {
-                outcome: Some(LessComputerVoiceOutcome::Committed),
-                transcript,
-                ..
-            } if transcript == "voice"
-        )));
+        let target = hotkey_runtime_target(inner);
+        assert!(!target.coding_agent_enabled);
+        assert!(target.coding_agent_voice.is_none());
+        assert!(handle_less_computer_pressed(inner, 7, std::time::Instant::now()).await.is_none());
+        assert_eq!(inner.less_computer_press_generation.load(Ordering::SeqCst), 0);
+        assert!(inner.less_computer_voice.lock().is_none());
+        assert!(coordinator.backend().less_computer_active_session().is_none());
+        assert_eq!(recorder.stop_count(), 0);
+        assert!(voice_states(&mut events).is_empty());
         drop(coordinator);
         std::fs::remove_dir_all(data_dir).unwrap();
     }
@@ -2752,8 +2566,6 @@ mod less_computer_panel_tests {
             .less_computer_active_session()
             .unwrap();
         assert_ne!(first, second);
-        // Poll exactly the production stop effect only after the successor has
-        // acquired the Host slot. No timing/sleep assumption schedules this race.
         queued.expect("the recording stop must be scheduled").await;
         assert_eq!(recorder.stop_count(), 1);
         assert_eq!(
@@ -2871,6 +2683,8 @@ pub(crate) mod windows_less_computer_tests {
             fixture_coordinator(crate::types::HotkeyMode::Toggle, std::time::Duration::ZERO);
         coordinator.inner.host.begin_insert_fallback_card();
         let expected = CapsulePayload {
+            reference_count: 0,
+            reference_notice: None,
             session_id: None,
             state: CapsuleState::Recording,
             level: 0.0,
@@ -2879,8 +2693,12 @@ pub(crate) mod windows_less_computer_tests {
             inserted_chars: None,
             warming: true,
             translation: true,
+            skip_auto_style: false,
+            style_pack_id: None,
+            style_pack_name: None,
             operating: true,
             selection_polish: false,
+            qa: false,
             capsule_style: CapsuleStyle::Classic,
         };
         coordinator.present_core_capsule(expected.clone());
@@ -2962,9 +2780,6 @@ pub(crate) mod windows_less_computer_tests {
 
     #[tokio::test]
     async fn auto_short_tap_keeps_recording_after_a_slow_native_start() {
-        // Both native listeners queue and preserve the original timestamps;
-        // the device startup delay must not count into the physical hold
-        // duration.
         for combo in [false, true] {
             let (coordinator, recorder, data_dir) = fixture_coordinator(
                 crate::types::HotkeyMode::Auto,
@@ -2990,6 +2805,7 @@ pub(crate) mod windows_less_computer_tests {
                 tx.send(HotkeyEvent::Released {
                     at: released,
                     press_id: 47,
+                    combined: false,
                 })
                 .unwrap();
                 drop(tx);
@@ -3135,8 +2951,6 @@ pub(crate) mod windows_less_computer_tests {
         prefs.coding_agent_enabled = true;
         crate::set_backend_preferences_for_test(&backend, prefs);
 
-        // Cold start has only a session id. Take the slot and release its
-        // lease immediately; do not wait for a future Released.
         let pending = openless_core::SessionId::new();
         backend.begin_less_computer_capture(pending).unwrap();
         let slot = Mutex::new(Some(LessComputerHostCapture::Starting(
@@ -3151,8 +2965,6 @@ pub(crate) mod windows_less_computer_tests {
         assert!(slot.lock().is_none());
         assert_eq!(backend.less_computer_active_session(), None);
 
-        // The same cancel entry point on an already-recording session must
-        // actually stop recording and ASR, once each.
         let recording_id = openless_core::SessionId::new();
         let session = backend
             .start_less_computer_voice(recording_id, Arc::new(IgnoreRecordingControl))
@@ -3170,8 +2982,6 @@ pub(crate) mod windows_less_computer_tests {
         assert_eq!(transcription.cancel_count(), 1);
         assert_eq!(backend.less_computer_active_session(), None);
 
-        // When the native start is late, the slot has been cancelled/replaced.
-        // Release the real fixture resources without overwriting the new owner.
         let late_id = openless_core::SessionId::new();
         let late = backend
             .start_less_computer_voice(late_id, Arc::new(IgnoreRecordingControl))
@@ -3197,8 +3007,6 @@ pub(crate) mod windows_less_computer_tests {
         assert_eq!(transcription.cancel_count(), 2);
         slot.lock().take();
 
-        // Cancelling a stale id must not affect the replacement session; with
-        // no Host capture, no global cancel is issued either.
         let replacement = openless_core::SessionId::new();
         backend.begin_less_computer_capture(replacement).unwrap();
         LessComputerHostCapture::Starting(pending, Arc::new(IgnoreRecordingControl))
@@ -3367,7 +3175,6 @@ mod tests {
         ));
     }
 
-    /// Polls the condition until it holds; returns false on timeout.
     fn wait_until(mut cond: impl FnMut() -> bool, timeout: std::time::Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;
         while std::time::Instant::now() < deadline {
@@ -3379,8 +3186,6 @@ mod tests {
         false
     }
 
-    /// Builds the legacy Coordinator state and verifies the bridge's own
-    /// signal semantics with an injected handler.
     fn coordinator_in_processing() -> Coordinator {
         let coordinator = Coordinator::new();
         let mut state = coordinator.inner.state.lock();
@@ -3390,8 +3195,6 @@ mod tests {
         coordinator
     }
 
-    /// Runs esc_cancel_bridge_loop in the background; returns the sender and
-    /// join handle.
     fn spawn_loop(inner: &Arc<Inner>) -> (mpsc::Sender<()>, std::thread::JoinHandle<()>) {
         let (tx, rx) = mpsc::channel::<()>();
         let bridge_inner = Arc::clone(inner);
@@ -3416,8 +3219,6 @@ mod tests {
             ),
             "取消信号应置 cancelled 旗标"
         );
-        // #798 semantics: during Processing the phase stays Processing;
-        // end_session wraps up on its own.
         assert_eq!(
             coordinator.inner.state.lock().phase,
             SessionPhase::Processing
@@ -3440,7 +3241,6 @@ mod tests {
             "录制快捷键期间按 Esc 应被忽略"
         );
 
-        // Esc takes effect again once shortcut recording ends.
         coordinator.set_shortcut_recording_active(false);
         tx.send(()).unwrap();
         assert!(
@@ -3470,8 +3270,6 @@ mod tests {
             ),
             "首个取消信号应置 cancelled 旗标"
         );
-        // Repeated Esc / duplicate channel triggers are idempotent in
-        // cancel_session: no panic, no state rewrite.
         tx.send(()).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(120));
         assert_eq!(
@@ -3481,5 +3279,46 @@ mod tests {
 
         drop(tx);
         handle.join().unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn windows_window_hotkey_companion_key_cancels_async_without_blocking_runtime() {
+        let coordinator = coordinator_in_processing();
+        let inner = Arc::clone(&coordinator.inner);
+        inner.hotkey_runtime_target.lock().dictation = crate::types::ShortcutBinding {
+            primary: "alt-left".into(),
+            modifiers: vec![],
+        };
+        let press_id = crate::hotkey::next_press_id();
+        inner
+            .window_hotkey_press_id
+            .store(press_id, Ordering::SeqCst);
+
+        handle_window_hotkey_event(
+            &inner,
+            "keydown".into(),
+            "k".into(),
+            "KeyK".into(),
+            false,
+        )
+        .await
+        .expect("companion key cancellation must complete asynchronously");
+
+        assert_eq!(
+            inner.window_hotkey_press_id.load(Ordering::SeqCst),
+            0,
+            "companion key must clear the active fallback press id"
+        );
+
+        handle_window_hotkey_event(
+            &inner,
+            "keyup".into(),
+            "Alt".into(),
+            "AltLeft".into(),
+            false,
+        )
+        .await
+        .expect("modifier keyup after combo cancellation must succeed");
     }
 }

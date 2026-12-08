@@ -23,8 +23,6 @@ interface OverviewSetup {
   providers: OverviewProvider[];
 }
 
-/** Configuration is not a connectivity test or a permission check. Keep those
- * diagnostics in the existing settings pages instead of inferring success here. */
 export function getOverviewSetup({
   credentials,
   loading,
@@ -42,8 +40,11 @@ export function getOverviewSetup({
   hotkeyAvailable: boolean | null;
   hasShortcut: boolean;
 }): OverviewSetup {
-  if (loading) return { step: 'loading', action: null, providers: [] };
-  if (error || !credentials) return { step: 'unavailable', action: 'refresh', providers: [] };
+  if (!credentials) {
+    return loading
+      ? { step: 'loading', action: null, providers: [] }
+      : { step: 'unavailable', action: 'refresh', providers: [] };
+  }
 
   const providers: OverviewProvider[] =
     credentials.pipelineMode === 'multimodal'
@@ -67,6 +68,8 @@ export function getOverviewSetup({
           },
         ];
 
+  if (loading) return { step: 'loading', action: null, providers };
+  if (error) return { step: 'unavailable', action: 'refresh', providers };
   if (!areProvidersConfigured(credentials))
     return { step: 'services', action: 'services', providers };
   if (!desktop) return { step: 'recording', action: 'general', providers };

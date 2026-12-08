@@ -10,8 +10,6 @@ async function exercise(scenario) {
     removeItem: (key) => entries.delete(key),
     clear: () => entries.clear(),
   };
-  // The provider/probe tree renders no HTML. These DOM surfaces let React run
-  // its real mount/update effects without adding a browser emulation dependency.
   class Element extends EventTarget {
     ownerDocument;
     tagName;

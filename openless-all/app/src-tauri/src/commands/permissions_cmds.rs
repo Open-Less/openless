@@ -110,6 +110,8 @@ pub async fn check_accessibility_permission(
 pub async fn request_accessibility_permission(
     core: CoreState<'_>,
 ) -> Result<PermissionStatus, String> {
+    #[cfg(target_os = "macos")]
+    crate::reset_tcc_service_for_restart("Accessibility", "guided authorization retry");
     if let Err(error) = core
         .services()
         .platform
@@ -177,8 +179,14 @@ pub fn open_system_settings(pane: String) -> Result<(), String> {
         std::process::Command::new("open")
             .arg(url)
             .spawn()
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        if pane == "accessibility" {
+            extern "C" {
+                fn openless_show_accessibility_guide();
+            }
+            unsafe { openless_show_accessibility_guide() };
+        }
+        Ok(())
     }
     #[cfg(target_os = "windows")]
     {
@@ -223,9 +231,7 @@ pub fn open_system_settings(pane: String) -> Result<(), String> {
     }
 }
 
-/// Triggers macOS's "allow OpenLess to access the microphone" system dialog.
-/// Same semantics as Swift `MicrophonePermission.request()`: trust only the system
-/// permission callback, never fake the grant state from cpal stream success.
+/// Prompts for macOS microphone access using the system authorization callback.
 #[tauri::command]
 pub async fn trigger_microphone_prompt(core: CoreState<'_>) -> Result<(), String> {
     let status = request_microphone_permission(core).await?;

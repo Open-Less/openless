@@ -1,16 +1,7 @@
-//! Focus-target capture and capsule-window presentation extracted from
-//! `coordinator.rs` (behavior-preserving move).
-//!
-//! External focus/frontmost-app capture and `emit_capsule`. Native window
-//! presentation belongs to `tauri_coordinator_host`. References parent items via `use super::*;`; `pub(super)`
-//! so the parent and sibling submodules reach them through `use capsule_focus::*;`.
+//! External focus-target capture and capsule presentation helpers.
 
 use super::*;
 
-/// Like capture_focus_target, but returns None when the foreground window belongs to this
-/// process (the user is on one of our own windows such as QA / capsule / main), letting the
-/// caller distinguish "user didn't switch away" from "user switched to another real external
-/// app". Used to refresh qa_focus_target in issue #466's multi-turn flow.
 #[cfg(target_os = "windows")]
 pub(crate) fn capture_external_focus_target() -> Option<usize> {
     use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -52,16 +43,8 @@ pub(crate) fn capture_focus_target() -> Option<usize> {
     None
 }
 
-/// Capture the foreground app label at dictation start ("localizedName (bundle.id)"), used as
-/// context for LLM polish/translate so the model can adapt style per app. See issue #116.
-///
-/// macOS uses NSWorkspace.frontmostApplication (public API, no extra permission);
-/// Windows reuses the foreground HWND for the window title; Linux and other platforms return None.
+/// Captures the foreground app label ("localizedName (bundle.id)") at dictation start.
 pub(crate) fn capture_frontmost_app() -> Option<String> {
-    // This once held an NSWorkspace/Win32 implementation duplicated verbatim from
-    // `selection.rs` (three cfg branches, even the nsstring conversion helper). Consolidated
-    // into selection: it now exposes the structured `current_front_app_parts`, which the
-    // `host_document` bundle blocklist also needs. One implementation, three consumers.
     match crate::selection::current_front_app_parts() {
         (Some(name), Some(bundle)) => Some(format!("{name} ({bundle})")),
         (Some(name), None) => Some(name),
@@ -115,11 +98,6 @@ pub(crate) fn restore_focus_target_if_possible(_target: Option<usize>) -> bool {
     true
 }
 
-/// Esc exclusivity decision: true when the capsule shows an in-progress state
-/// (recording/transcribing/polishing) and this is really a dictation session (phase not
-/// Idle) — tap/hook swallows Esc without passing it to the host app. The phase condition
-/// specifically excludes QA: QA also uses the capsule, but its Esc is handled by the focused
-/// floating window (#161); global swallowing would block it instead. Pure function for table tests.
 fn esc_exclusive_for_capsule(state: CapsuleState, session_active: bool) -> bool {
     matches!(
         state,
@@ -134,7 +112,7 @@ pub(super) fn emit_capsule(
     elapsed_ms: u64,
     message: Option<String>,
     inserted_chars: Option<u32>,
-) -> u64 {
+) -> Option<u64> {
     emit_capsule_with_context(
         inner,
         state,
@@ -146,13 +124,11 @@ pub(super) fn emit_capsule(
     )
 }
 
-/// Selection polish reuses the existing no-focus capsule window, with a dedicated flag so the
-/// frontend shows one lightweight status line without polluting voice/QA effects and terminal text.
 pub(super) fn emit_selection_polish_capsule(
     inner: &Arc<Inner>,
     state: CapsuleState,
     message: impl Into<String>,
-) -> u64 {
+) -> Option<u64> {
     emit_capsule_with_context(inner, state, 0.0, 0, Some(message.into()), None, true)
 }
 
@@ -164,7 +140,7 @@ fn emit_capsule_with_context(
     message: Option<String>,
     inserted_chars: Option<u32>,
     selection_polish: bool,
-) -> u64 {
+) -> Option<u64> {
     let _event_guard = inner.capsule_event_lock.lock();
     emit_capsule_with_context_locked(
         inner,
@@ -181,9 +157,6 @@ fn defer_capsule_payload_if_fallback_active(inner: &Arc<Inner>, payload: &Capsul
     inner.host.defer_capsule_if_fallback_active(payload)
 }
 
-/// Internal implementation with `capsule_event_lock` already held by the caller. The auto-hide
-/// path must hold the lock from the epoch check until Idle is emitted, guaranteeing an old
-/// timer cannot overwrite a just-arrived new payload.
 fn emit_capsule_with_context_locked(
     inner: &Arc<Inner>,
     state: CapsuleState,
@@ -192,9 +165,11 @@ fn emit_capsule_with_context_locked(
     message: Option<String>,
     inserted_chars: Option<u32>,
     selection_polish: bool,
-) -> u64 {
+) -> Option<u64> {
     let dictation = inner.backend.snapshot().dictation;
     let payload = CapsulePayload {
+        reference_count: 0,
+        reference_notice: None,
         session_id: dictation.session_id.map(|session| session.to_string()),
         state,
         level,
@@ -202,6 +177,9 @@ fn emit_capsule_with_context_locked(
         message,
         inserted_chars,
         translation: !selection_polish && dictation.translation_active,
+        skip_auto_style: !selection_polish && dictation.skip_auto_style,
+        style_pack_id: (!selection_polish).then_some(dictation.style_pack_id).flatten(),
+        style_pack_name: (!selection_polish).then_some(dictation.style_pack_name).flatten(),
         operating: !selection_polish && inner.backend.less_computer_active_session().is_some(),
         warming: !selection_polish
             && state == CapsuleState::Recording
@@ -211,14 +189,13 @@ fn emit_capsule_with_context_locked(
             )
             && !dictation.recording_ready,
         selection_polish,
+        qa: false,
         capsule_style: inner.host.cached_capsule_style(),
     };
     let captured_revision = inner.host.capsule_revision();
     emit_capsule_payload_locked(inner, payload, captured_revision)
 }
 
-/// Core feedback enters the same native display outlet wholesale, including warming,
-/// translation and other fields; it bypasses the old "rebuild payload from Host state" path.
 pub(super) fn emit_core_capsule(
     inner: &Arc<Inner>,
     payload: CapsulePayload,
@@ -237,13 +214,13 @@ fn emit_capsule_at_epoch(
     event_lock: &Mutex<()>,
     current_epoch: &AtomicU64,
     expected_epoch: Option<u64>,
-    emit: impl FnOnce() -> u64,
+    emit: impl FnOnce() -> Option<u64>,
 ) -> Option<u64> {
     let _event_guard = event_lock.lock();
     if expected_epoch.is_some_and(|expected| current_epoch.load(Ordering::SeqCst) != expected) {
         return None;
     }
-    Some(emit())
+    emit()
 }
 
 pub(super) fn hide_core_capsule_if_current(inner: &Arc<Inner>, expected_epoch: u64) {
@@ -251,7 +228,10 @@ pub(super) fn hide_core_capsule_if_current(inner: &Arc<Inner>, expected_epoch: u
         &inner.capsule_event_lock,
         &inner.capsule_event_epoch,
         Some(expected_epoch),
-        || emit_capsule_with_context_locked(inner, CapsuleState::Idle, 0.0, 0, None, None, false),
+        || {
+            let idle = inner.host.expire_terminal_capsule()?;
+            Some(publish_capsule_payload_locked(inner, idle))
+        },
     );
 }
 
@@ -259,12 +239,20 @@ fn emit_capsule_payload_locked(
     inner: &Arc<Inner>,
     payload: CapsulePayload,
     captured_revision: u64,
-) -> u64 {
+) -> Option<u64> {
+    if !inner
+        .host
+        .commit_capsule_payload(&payload, captured_revision)
+    {
+        log::debug!("[capsule] skipped stale payload commit at revision {captured_revision}");
+        return None;
+    }
+    Some(publish_capsule_payload_locked(inner, payload))
+}
+
+fn publish_capsule_payload_locked(inner: &Arc<Inner>, payload: CapsulePayload) -> u64 {
     let state = payload.state;
     let selection_polish = payload.selection_polish;
-    // Advance the epoch on every payload. That way an old selection-polish terminal timer is
-    // invalidated by any later selection / voice / QA state and cannot force the new visible
-    // state back to Idle.
     let event_epoch = inner
         .capsule_event_epoch
         .fetch_add(1, Ordering::SeqCst)
@@ -272,41 +260,40 @@ fn emit_capsule_payload_locked(
     inner
         .selection_polish_capsule_active
         .store(selection_polish, Ordering::SeqCst);
-    // Recorded before the app-handle check so headless tests can assert "hotkey pressed → which
-    // capsule appeared". `replace` also fetches the previous frame's state, used to detect an
-    // entrance frame (see defer_capsule_emit below).
     let prev_state = inner.last_capsule_state.lock().replace(state);
-    // Esc-exclusive window: while the capsule shows an in-progress state
-    // (recording/transcribing/polishing) and this is really a dictation session (phase not
-    // Idle), tap/hook swallows Esc without passing it to the host app — at that moment Esc
-    // means "cancel this session", and double dispatch would also hit the host app's Esc (e.g.
-    // cancelling a Claude reply being generated). The phase condition excludes QA: QA sessions
-    // also use the capsule, but their Esc is handled by the focused floating window; swallowing
-    // the key would block it instead. Terminal frames (Done/Cancelled/Error/Idle) clear it
-    // naturally. emit_capsule is the single outlet for all session state changes (including all
-    // termination paths per the #77 audit), so maintaining it here misses no path.
     #[cfg(all(not(mobile), target_os = "windows"))]
     let selection_voice_active = inner.selection_voice_capture.lock().is_some();
     #[cfg(not(all(not(mobile), target_os = "windows")))]
     let selection_voice_active = false;
     let session_active = inner.backend.snapshot().dictation.phase
         != openless_core::DictationPhase::Idle
+        || !inner.backend.snapshot().processing_dictations.is_empty()
         || inner.backend.less_computer_active_session().is_some()
         || selection_voice_active;
     let esc_exclusive = esc_exclusive_for_capsule(state, session_active);
     crate::hotkey::set_esc_exclusive(esc_exclusive);
-    // Keep the latest full feedback during a fallback card, even before the window handle is
-    // validated; a re-show must not regress to an old preparing state.
     defer_capsule_payload_if_fallback_active(inner, &payload);
-    // Commit the replay frame before queueing any native window work. The
-    // snapshot lock therefore has one revision for payload and transcript even
-    // when run_on_main_thread is delayed.
-    if !inner
-        .host
-        .commit_capsule_payload(&payload, captured_revision)
+    #[cfg(target_os = "windows")]
     {
-        log::debug!("[capsule] skipped stale payload commit at revision {captured_revision}");
-        return event_epoch;
+        let inner_for_main = Arc::clone(inner);
+        inner.host.on_main_thread(move || {
+            present_capsule_payload(&inner_for_main, payload, event_epoch, prev_state)
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    present_capsule_payload(inner, payload, event_epoch, prev_state);
+    event_epoch
+}
+
+fn present_capsule_payload(
+    inner: &Arc<Inner>,
+    payload: CapsulePayload,
+    event_epoch: u64,
+    prev_state: Option<CapsuleState>,
+) {
+    let state = payload.state;
+    if terminal_dispatch_is_stale(inner, state, event_epoch) {
+        return;
     }
     #[cfg(not(mobile))]
     if inner
@@ -314,85 +301,55 @@ fn emit_capsule_payload_locked(
         .present_native_capsule(&payload, event_epoch, prev_state)
     {
         inner.host.emit_capsule_state_to_main(&payload);
-        return event_epoch;
+        return;
     }
     let Some(capsule) = inner.host.capsule_window() else {
-        return event_epoch;
+        return;
     };
 
     #[cfg(target_os = "android")]
     crate::android::notify_capsule_state(&payload);
 
-    // visible / translation are part of "this frame's capsule:state event payload" — they must
-    // be computed at the call site (i.e. when the audio thread triggers emit_capsule); reading
-    // them inside the main-thread closure would see the next frame's state, mismatching the
-    // payload actually delivered to JS.
-    let visible = !matches!(state, CapsuleState::Idle);
-    // 入场帧：胶囊从不可见第一次变可见。按平时的「同步 emit + 异步 show」，前端会在窗口
-    // 还隐藏时就起播 capsule-in，等窗口真 show 出来动画早已播完 → 用户看到胶囊「凭空出
-    // 现」而非「滑入」。修法：入场帧把发给 capsule 窗口的事件推迟到主线程闭包里、
-    // window.show 之后再 emit，保证前端起播入场动画时窗口已可见、动画完整可见。
-    let was_visible = matches!(prev_state, Some(s) if !matches!(s, CapsuleState::Idle));
-    let defer_capsule_emit = visible && !was_visible;
-
-    // emit_capsule is called from the cpal process_callback (audio callback thread) at ~30 Hz —
-    // calling NSWindow / HWND APIs on that thread hits the macOS dispatch_assert_queue_fail
-    // SIGTRAP or a Win32 SendMessage deadlock. Marshal window.show/hide + position updates to
-    // the main thread; app.emit_to uses Tauri's internal event bus, which is thread-safe, so it
-    // stays synchronous. See audit 3.2.2.
-    //
-    // show_capsule (user preference) is read on the main thread: users can change settings
-    // mid-recording, and the window between queueing the closure and running it is one or two
-    // frames (~16-33ms); the latest value avoids stale-pref flicker. pr_agent concern — see
-    // audit follow-up.
-    let host_for_main = inner.host.clone();
-    let backend_for_main = Arc::clone(&inner.backend);
-    // An entrance frame must re-send the state to the frontend after window.show, inside the
-    // closure, so it needs its own payload clone moved in; non-entrance frames use the
-    // immediate synchronous emit outside the closure (below), so this is None.
-    let payload_for_deferred_emit = if defer_capsule_emit {
-        Some(payload.clone())
-    } else {
-        None
-    };
-    let payload_for_window = payload.clone();
+    let entering = state != CapsuleState::Idle
+        && prev_state.is_none_or(|previous| previous == CapsuleState::Idle);
+    let inner_for_window = Arc::clone(inner);
+    let mut window_payload = payload.clone();
     let _ = capsule.run_on_main_thread(move |capsule| {
-        if !capsule.is_available_for(state) {
+        if terminal_dispatch_is_stale(&inner_for_window, state, event_epoch)
+            || !capsule.is_available_for(state)
+        {
             return;
         }
-        let preferences = backend_for_main.get_preferences();
-        let show_capsule = payload_for_window.selection_polish || preferences.show_capsule;
+        let preferences = inner_for_window.backend.get_preferences();
+        if entering {
+            window_payload.capsule_style = preferences.capsule_style;
+        } else {
+            inner_for_window
+                .host
+                .emit_capsule_state_to_capsule(&window_payload);
+        }
+        let show_capsule = window_payload.selection_polish || preferences.show_capsule;
         capsule.apply_capsule_payload(
-            &payload_for_window,
+            &window_payload,
             show_capsule,
             preferences.capsule_style,
-            payload_for_deferred_emit.is_some(),
+            entering,
         );
-        // Entrance frame: the window has just shown (or the user disabled capsule display and we
-        // took the hide branch); only now send the state to the capsule frontend — the
-        // capsule-in animation starts while the window is visible and plays from the beginning.
-        if let Some(mut payload) = payload_for_deferred_emit {
-            payload.capsule_style = preferences.capsule_style;
-            host_for_main.emit_capsule_state_to_capsule(&payload);
+        if entering {
+            inner_for_window
+                .host
+                .emit_capsule_state_to_capsule(&window_payload);
         }
     });
 
-    // 非入场帧（录音中的 level 更新、离场/终态）保持即时同步 emit，最低延迟；
-    // 入场帧已在上面的主线程闭包里、window.show 之后 emit 过，这里跳过避免重复下发。
-    if !defer_capsule_emit {
-        inner.host.emit_capsule_state_to_capsule(&payload);
-    }
-    // The main window also needs the capsule:state event: AudioCueListener uses it to trigger
-    // recording cues. On Linux the cue must still work while the capsule is hidden, so it is
-    // also sent to the main window. Always immediate, decoupled from capsule window show timing.
     inner.host.emit_capsule_state_to_main(&payload);
-    event_epoch
 }
 
-/// Whether a selection-polish terminal timer is still eligible to collapse the capsule.
-///
-/// This covers two races at once: a new trigger of the same feature, and a voice/QA session
-/// that started afterwards.
+fn terminal_dispatch_is_stale(inner: &Inner, state: CapsuleState, epoch: u64) -> bool {
+    (state == CapsuleState::Idle || core_capsule_hide_delay(state).is_some())
+        && inner.capsule_event_epoch.load(Ordering::SeqCst) != epoch
+}
+
 pub(super) fn selection_polish_capsule_epoch_is_current(
     inner: &Arc<Inner>,
     expected_epoch: u64,
@@ -401,12 +358,7 @@ pub(super) fn selection_polish_capsule_epoch_is_current(
         && inner.capsule_event_epoch.load(Ordering::SeqCst) == expected_epoch
 }
 
-/// Collapse path for old dictation/QA timers. It shares one short lock with all emits: it
-/// yields if Selection Polish is showing, and if a new voice/QA session emitted first, that
-/// emission is ordered before Idle by the lock.
-pub(super) fn hide_capsule_if_all_sessions_idle(inner: &Arc<Inner>) {
-    // Read session state first, then enter the capsule lock. The event epoch cancels this Idle
-    // if any new payload arrived between the two reads.
+pub(super) fn hide_capsule_if_all_sessions_idle(inner: &Arc<Inner>, expected_epoch: u64) {
     #[cfg(all(not(mobile), target_os = "windows"))]
     let selection_voice_idle = inner.selection_voice_capture.lock().is_none();
     #[cfg(not(all(not(mobile), target_os = "windows")))]
@@ -416,22 +368,18 @@ pub(super) fn hide_capsule_if_all_sessions_idle(inner: &Arc<Inner>) {
         && inner.backend.less_computer_active_session().is_none()
         && selection_voice_idle;
     let selection_polish_active = inner.selection_polish_capsule_active.load(Ordering::SeqCst);
-    let observed_epoch = inner.capsule_event_epoch.load(Ordering::SeqCst);
     if !dictation_idle || selection_polish_active {
         return;
     }
 
     let _event_guard = inner.capsule_event_lock.lock();
-    if inner.capsule_event_epoch.load(Ordering::SeqCst) == observed_epoch
+    if inner.capsule_event_epoch.load(Ordering::SeqCst) == expected_epoch
         && !inner.selection_polish_capsule_active.load(Ordering::SeqCst)
     {
         emit_capsule_with_context_locked(inner, CapsuleState::Idle, 0.0, 0, None, None, false);
     }
 }
 
-/// Collapse Selection Polish only if the same generation's terminal state is still the latest
-/// visible capsule. The lock makes "check + send Idle" an unpreemptable sequence, so an old
-/// timer can never overwrite the UI after a new session.
 pub(super) fn hide_selection_polish_capsule_if_current(inner: &Arc<Inner>, expected_epoch: u64) {
     let _event_guard = inner.capsule_event_lock.lock();
     if selection_polish_capsule_epoch_is_current(inner, expected_epoch) {
@@ -442,6 +390,107 @@ pub(super) fn hide_selection_polish_capsule_if_current(inner: &Arc<Inner>, expec
 #[cfg(test)]
 mod epoch_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn capsule_completion_expires_without_using_or_hiding_the_next_recording() {
+        use crate::capsule_feedback::dictation_completion_payload;
+        use openless_core::{BackendEventKind, DictationPhase};
+
+        for successor_already_presented in [false, true] {
+            let (coordinator, recorder, data_dir) =
+                super::super::hotkey_loops::less_computer_test_support::fixture_coordinator(
+                    crate::types::HotkeyMode::Toggle,
+                    std::time::Duration::ZERO,
+                );
+            let inner = &coordinator.inner;
+            inner.backend.start().await.unwrap();
+            let mut events = inner.backend.subscribe();
+            inner.backend.start_dictation().await.unwrap();
+            inner.backend.stop_dictation().await.unwrap();
+            let (result, epoch) = loop {
+                let event = events.try_recv().unwrap();
+                inner.host.record_backend_event(&event);
+                if let BackendEventKind::DictationCompleted(result) = event.kind {
+                    let receipt = dictation_completion_payload(
+                        &result,
+                        &inner.backend.snapshot().dictation,
+                        CapsuleStyle::Classic,
+                    )
+                    .unwrap();
+                    assert_eq!(receipt.message.as_deref(), Some("已输入"));
+                    let epoch = emit_core_capsule(inner, receipt, None, event.sequence).unwrap();
+                    break (result, epoch);
+                }
+            };
+            let next = inner.backend.start_dictation().await.unwrap();
+            let dictation = inner.backend.snapshot().dictation;
+            assert!(
+                dictation_completion_payload(&result, &dictation, CapsuleStyle::Classic).is_none()
+            );
+            while let Ok(event) = events.try_recv() {
+                inner.host.record_backend_event(&event);
+            }
+            let recording = CapsulePayload {
+                reference_count: 0,
+                reference_notice: None,
+                session_id: Some(next.to_string()),
+                state: CapsuleState::Recording,
+                level: dictation.level,
+                elapsed_ms: dictation.elapsed_ms,
+                message: None,
+                inserted_chars: None,
+                translation: false,
+                skip_auto_style: false,
+                style_pack_id: None,
+                style_pack_name: None,
+                operating: false,
+                warming: !dictation.recording_ready,
+                selection_polish: false,
+                qa: false,
+                capsule_style: CapsuleStyle::Classic,
+            };
+            assert!(emit_core_capsule(inner, recording.clone(), None, 0).is_none());
+            assert_eq!(inner.capsule_event_epoch.load(Ordering::SeqCst), epoch);
+
+            let revision = inner.host.capsule_revision();
+            if successor_already_presented {
+                emit_core_capsule(inner, recording.clone(), None, revision).unwrap();
+            }
+            hide_core_capsule_if_current(inner, epoch);
+            assert_eq!(
+                inner.backend.snapshot().dictation.phase,
+                DictationPhase::Recording
+            );
+            assert_eq!(inner.backend.snapshot().dictation.session_id, Some(next));
+            assert_eq!(
+                recorder.stop_count(),
+                1,
+                "only the completed recording was stopped"
+            );
+            if !successor_already_presented {
+                let idle_epoch = inner.capsule_event_epoch.load(Ordering::SeqCst);
+                assert_eq!(*inner.last_capsule_state.lock(), Some(CapsuleState::Idle));
+                emit_core_capsule(inner, recording, None, revision).unwrap();
+                assert!(terminal_dispatch_is_stale(
+                    inner,
+                    CapsuleState::Idle,
+                    idle_epoch
+                ));
+            }
+            assert!(terminal_dispatch_is_stale(inner, CapsuleState::Done, epoch));
+            assert_eq!(
+                *inner.last_capsule_state.lock(),
+                Some(CapsuleState::Recording)
+            );
+            assert_eq!(
+                inner.host.capsule_snapshot().unwrap().payload.session_id,
+                Some(next.to_string())
+            );
+            inner.backend.cancel_dictation(Some(next)).await.unwrap();
+            drop(coordinator);
+            std::fs::remove_dir_all(data_dir).unwrap();
+        }
+    }
 
     #[test]
     fn queued_qa_terminal_and_timer_cannot_hide_direct_native_feedback() {
@@ -457,16 +506,17 @@ mod epoch_tests {
                 *visible.lock() = state;
                 epoch.fetch_add(1, Ordering::SeqCst) + 1
             };
-            let qa_epoch = emit_capsule_at_epoch(&lock, &epoch, None, || write(initial)).unwrap();
-            // Selection Voice publishes directly, then its Core phase is already
-            // terminal when the queued QA Answer or error timer reaches the host.
+            let qa_epoch =
+                emit_capsule_at_epoch(&lock, &epoch, None, || Some(write(initial))).unwrap();
             {
                 let _guard = lock.lock();
                 write(CapsuleState::Error);
             }
             assert!(
-                emit_capsule_at_epoch(&lock, &epoch, Some(qa_epoch), || write(CapsuleState::Idle))
-                    .is_none()
+                emit_capsule_at_epoch(&lock, &epoch, Some(qa_epoch), || {
+                    Some(write(CapsuleState::Idle))
+                })
+                .is_none()
             );
             assert_eq!(*visible.lock(), CapsuleState::Error);
             assert_eq!(epoch.load(Ordering::SeqCst), 2);
@@ -481,6 +531,8 @@ mod tests {
 
     fn payload(state: CapsuleState) -> CapsulePayload {
         CapsulePayload {
+            reference_count: 0,
+            reference_notice: None,
             session_id: None,
             state,
             level: 0.0,
@@ -488,9 +540,13 @@ mod tests {
             message: None,
             inserted_chars: None,
             translation: false,
+            skip_auto_style: false,
+            style_pack_id: None,
+            style_pack_name: None,
             operating: false,
             warming: false,
             selection_polish: false,
+            qa: false,
             capsule_style: CapsuleStyle::Siri,
         }
     }
@@ -518,7 +574,6 @@ mod tests {
 
     #[test]
     fn esc_exclusive_flag_matches_capsule_and_phase() {
-        // In-progress capsule + dictation phase not Idle → exclusive Esc (not passed to the host app).
         for (state, phase) in [
             (CapsuleState::Recording, SessionPhase::Listening),
             (CapsuleState::Transcribing, SessionPhase::Processing),
@@ -531,7 +586,6 @@ mod tests {
             );
         }
 
-        // Terminal frames (Done/Cancelled/Error/Idle) → clear exclusivity.
         for (state, phase) in [
             (CapsuleState::Done, SessionPhase::Idle),
             (CapsuleState::Cancelled, SessionPhase::Idle),
@@ -544,7 +598,6 @@ mod tests {
             );
         }
 
-        // QA scenario: capsule in progress but dictation phase=Idle → not exclusive (Esc belongs to the floating window, #161).
         for (state, phase) in [
             (CapsuleState::Recording, SessionPhase::Idle),
             (CapsuleState::Transcribing, SessionPhase::Idle),

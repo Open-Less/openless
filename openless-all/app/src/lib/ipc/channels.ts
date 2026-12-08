@@ -1,7 +1,3 @@
-// Typed IPC for channel configuration: ordering, enable/disable, naming and manual test results.
-// Core picks the first enabled channel after sorting; credentials are read/written per channel id
-// via readCredential/setCredential.
-
 import { invokeOrMock } from './shared';
 import { mockCredentialValues } from './mock-data';
 
@@ -17,17 +13,13 @@ export interface ChannelTestResult {
 
 export interface Channel {
   id: string;
-  /** User-chosen name; empty string means unnamed, with the UI falling back to the preset display name. */
   name: string;
-  /** Vendor id — decides the protocol and form shape, independent of id. */
   providerType: string;
   enabled: boolean;
   order: number;
   lastTest: ChannelTestResult | null;
 }
 
-// Sample data for the browser (non-Tauri) case, letting `npm run dev` preview the list's four
-// states: active / backup / failed test in red / disabled sunk to the bottom.
 const mockChannels: Record<ChannelKind, Channel[]> = {
   llm: [
     {
@@ -101,7 +93,6 @@ export function invalidateMockChannelTests(kind: ChannelKind): void {
   for (const channel of mockChannels[kind]) channel.lastTest = null;
 }
 
-/** Returns the backend-assigned channel id. */
 export function createChannel(
   kind: ChannelKind,
   providerType: string,
@@ -121,7 +112,6 @@ export function createChannel(
   });
 }
 
-/** Switch provider on an existing draft card (the normal operation in the single-dialog add flow). */
 export function setChannelProviderType(
   kind: ChannelKind,
   id: string,
@@ -140,7 +130,6 @@ export function setChannelProviderType(
   });
 }
 
-/** Reclaim a draft with nothing filled in when the add dialog closes; returns whether it was actually deleted. */
 export function deleteChannelIfBlank(kind: ChannelKind, id: string): Promise<boolean> {
   return invokeOrMock('delete_channel_if_blank', { kind, id }, () => {
     const channel = mockChannels[kind].find((channel) => channel.id === id);
@@ -175,8 +164,18 @@ export function deleteChannel(kind: ChannelKind, id: string): Promise<void> {
 
 export function setChannelEnabled(kind: ChannelKind, id: string, enabled: boolean): Promise<void> {
   return invokeOrMock('set_channel_enabled', { kind, id, enabled }, () => {
-    const channel = mockChannels[kind].find((channel) => channel.id === id);
-    if (channel) channel.enabled = enabled;
+    const list = mockChannels[kind];
+    const channel = list.find((channel) => channel.id === id);
+    if (!channel) return undefined;
+    const rest = list.filter((item) => item.id !== id);
+    const toggled = { ...channel, enabled };
+    const enabledRest = rest.filter((item) => item.enabled);
+    const disabledRest = rest.filter((item) => !item.enabled);
+    mockChannels[kind] = (
+      enabled
+        ? [...enabledRest, toggled, ...disabledRest]
+        : [...enabledRest, ...disabledRest, toggled]
+    ).map((item, index) => ({ ...item, order: index }));
     return undefined;
   });
 }
@@ -184,8 +183,6 @@ export function setChannelEnabled(kind: ChannelKind, id: string, enabled: boolea
 /** ids is the full post-drag order; the backend sinks unmentioned channels to the end. */
 export function reorderChannels(kind: ChannelKind, ids: string[]): Promise<void> {
   return invokeOrMock('reorder_channels', { kind, ids }, () => {
-    // The mock must really reorder too: otherwise the browser preview snaps back to the old
-    // order via listChannels after release, looking like "drag is broken" while the real app works.
     const list = mockChannels[kind];
     const ordered = ids
       .map((id) => list.find((c) => c.id === id))

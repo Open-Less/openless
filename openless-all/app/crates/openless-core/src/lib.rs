@@ -1,14 +1,28 @@
 //! Framework-independent OpenLess application core.
-//!
-//! This crate deliberately has no dependency on Tauri, WebView, egui, or eframe.
-//! Host applications provide platform integrations through [`ports`] and consume
-//! semantic state changes through [`events`].
+
+#[cfg(any(test, feature = "test-filesystem"))]
+extern crate self as openless_core;
+
+#[cfg(test)]
+#[path = "../../../hosts/profiles/mod.rs"]
+mod host_profiles;
 
 pub mod activity;
+pub mod app_catalog;
+pub mod app_style_routing;
+pub mod input_scene;
+pub mod browser_scene;
 pub mod android_types;
 pub mod api;
+pub mod main_dictation_trace;
+#[cfg(feature = "ask-attachments")]
+pub mod ask_attachment;
+pub mod ask_context;
+pub mod ask_search;
 pub mod asr;
 pub mod audio;
+pub mod audio_dsp;
+pub use audio_dsp::{AecMode, AudioDspConfig, AudioDspStage, NoiseReduction};
 pub mod auxiliary;
 pub mod cli;
 mod cloud_providers;
@@ -18,15 +32,20 @@ pub mod cloud_sync_e2ee;
 pub mod cloud_sync_e2ee_documents;
 mod cloud_sync_e2ee_protocol;
 pub mod cloud_sync_e2ee_store;
+mod long_recording;
 mod cloud_sync_transaction;
 mod cloud_sync_types;
 mod cloud_sync_validation;
 pub mod coding_agent;
+mod correction_observation;
 pub mod coding_agent_guard;
+mod compat_v1_wire;
 pub mod config;
 pub mod correction;
+pub mod credential_accounts;
 pub mod credentials;
 pub mod credentials_legacy;
+pub mod deepseek_suite;
 pub mod dictation_context;
 pub mod dictation_engine;
 pub mod domains;
@@ -34,9 +53,13 @@ pub mod edit_plan;
 pub mod endpoint_security;
 pub mod errors;
 pub mod events;
+pub mod expression_observation;
 pub mod experimental_asr;
 pub mod external_audio;
+pub mod fs_ops;
+pub mod filesystem;
 pub mod history;
+pub mod history_retranscription;
 pub mod host_document;
 mod hotkey_interpreter;
 pub mod language_catalog;
@@ -50,18 +73,30 @@ pub mod net;
 pub mod omni;
 pub mod output_cleaning;
 mod persistence;
+pub mod platform_profile;
+pub mod platform_policy;
+pub use platform_profile::{
+    HotkeyPlatformProfile, PlatformProfile, PreferenceExtensionSpec,
+    ShortcutPlatformRules,
+};
 pub mod polish;
+pub mod polish_strategy;
 pub mod ports;
 pub mod preferences;
+mod prompt_cache;
 pub mod prompt_compose;
 pub mod prompts;
 pub mod provider_registry;
 mod provider_resolution;
 pub mod provider_rules;
+pub mod web_search;
+pub mod deepseek_tts;
 mod provider_service;
 pub mod provider_transport;
 pub mod providers;
 mod qa_service;
+pub mod assistant_api;
+pub mod assistant;
 mod remote_input_service;
 mod selection_service;
 pub mod selection_voice_intent;
@@ -69,14 +104,18 @@ mod selection_voice_service;
 pub mod settings;
 pub mod shared_types;
 pub mod silence_auto_stop;
+pub mod siwc;
 pub mod streaming_insert;
 mod style_pack_archive;
+pub mod store;
 pub mod style_pack_store;
 pub mod style_packs;
 pub mod testing;
 pub mod types;
+pub mod usage_ledger;
 pub mod vocabulary;
 pub mod voice_activation;
+mod voice_activation_hotkey;
 pub mod voice_edit_session;
 mod voice_session;
 
@@ -85,10 +124,6 @@ mod local_asr_service;
 mod shortcut_types;
 
 /// Version of the public host-facing DTO/event/lifecycle contract.
-///
-/// This is independent from the application release version.  Increment the
-/// major component for a breaking host contract change and document the
-/// migration in `docs/linux-egui-backend-contract.md`.
 pub const BACKEND_CONTRACT_VERSION: &str = "2.0.0";
 
 pub use cloud_sync::{
@@ -107,11 +142,7 @@ pub fn require_backend_contract_version(version: &str) -> Result<(), errors::Bac
     }
 }
 
-/// Versioned host-facing contract used by the Linux UI crate.
-///
-/// Tauri compatibility code may continue to use the broader crate surface
-/// while it is migrated. New non-Tauri hosts should depend on this module so
-/// repository and implementation details do not accidentally become UI API.
+/// Versioned host-facing contract used by non-Tauri UI hosts.
 pub mod contract {
     pub use crate::android_types::{
         AndroidInsertStrategy, AndroidOverlayActivationMode, AndroidOverlayCancelSwipeDirection,
@@ -194,7 +225,8 @@ pub mod contract {
         DictationSession, DictationStartOptions, DictationStateSnapshot, DictionaryEntry,
         DirectoryResourceResolver, DownloadProgress, EngineFailure, EngineFailureStage,
         EngineProgress, EngineProgressSink, EngineResult, EngineStage, EventRecvError,
-        EventSubscription, HistoryChange, HistoryInsertStatus, HistorySource, HostAction,
+        EventSubscription, HistoryChange, HistoryInsertStatus, HistoryReference,
+        HistoryReferenceKind, HistorySource, HostAction,
         HostActions, HostContextAdapter, HostContextCapture, HotkeyRuntimeTarget, HotkeyStatus,
         InMemoryCredentialStore, InsertFallbackPayload, InsertOutcome, LessComputerEvent,
         LessComputerEventKind, LessComputerHotkeyAction, LessComputerVoiceSession, LocalAsrMirror,
@@ -217,14 +249,15 @@ pub mod contract {
 
 pub use activity::{ActivityDay, ActivityStore, DayStats};
 pub use api::{
-    AsrRoute, AsrUsage, BackendRepositories, BackendSnapshot, CliDispatchOutcome, DictationHotkeyDispatchOptions,
-    DictationHotkeyEdge, LessComputerHotkeyAction, LessComputerVoiceFinish,
-    LessComputerVoiceOptions, LessComputerVoiceSession, OpenLessBackend, QaVoiceCaptureResult,
-    QaVoiceCaptureSession, StartupSnapshot, VoiceTranscriptionSession,
+    AsrRoute, AsrUsage, BackendRepositories, BackendSnapshot, CliDispatchOutcome,
+    DictationHotkeyDispatchOptions, DictationHotkeyEdge, DictationTranslationTarget, DictationStyleTarget,
+    LessComputerHotkeyAction, LessComputerVoiceFinish, LessComputerVoiceOptions,
+    LessComputerVoiceSession, OpenLessBackend, QaVoiceCaptureResult, QaVoiceCaptureSession,
+    StartupSnapshot, VoiceTranscriptionSession,
 };
 pub use audio::{
-    encode_dictation_wav, AudioEnhancer, AudioProcessingConfig, AudioProcessor, NormalizedPcmChunk,
-    PcmNormalizer, DICTATION_SAMPLE_RATE,
+    encode_dictation_wav, pcm_f32_to_i16_le, AudioProcessingConfig, AudioProcessor, FarEndQueue,
+    NormalizedPcmChunk, PcmNormalizer, ReferenceAudioBuffer, DICTATION_SAMPLE_RATE,
 };
 pub use auxiliary::{
     AsrCallLabel, AuxiliaryApi, RepolishRequest, RetranscriptionFailure, RetranscriptionResult,
@@ -252,7 +285,7 @@ pub use credentials::{
 pub use dictation_context::{
     build_asr_prompt, eligible_polish_context_turns, DictationAudioSource, DictationContext,
     DictationInsertionContext, DictationOutputTarget, DictationPolishContext,
-    DictationStartOptions, DictationStopOptions, PolishHistoryTurn, ProviderInvocation,
+    DictationStartOptions, DictationStopOptions, DictationStyleSelection, PolishHistoryTurn, ProviderInvocation,
     RecordingPlan, ASR_PROMPT_CHAR_BUDGET,
 };
 pub use dictation_engine::{PipelineDictationEngine, PolishFailurePolicy};
@@ -294,19 +327,24 @@ pub use model_store::{
     ModelTransport, ModelTransportRequest, ModelTransportResponse, ReqwestModelTransport,
     MODEL_PARTIAL_INDEX, MODEL_READY_SENTINEL,
 };
+pub use polish_strategy::{
+    evaluate as evaluate_polish_strategy, PolishRequestOverrides, PolishStrategyConfig,
+    PolishStrategyDecision, PolishStrategyInput, ReasoningEffort,
+};
 pub use ports::PreparedTranscription;
 pub use ports::{
     ActiveRecording, AudioConsumer, AudioRecorder, CaptureStartRequest, CapturedTextTarget,
     DictationEngine, DirectoryResourceResolver, EditObservationAdapter, EditObservationSink,
     EngineFailure, EngineFailureStage, EngineProgress, EngineProgressSink, EngineResult,
     EngineStage, HostAction, HostActions, HostContextAdapter, HostContextCapture, InsertOutcome,
-    InsertWriteResult, NoopEditObservationAdapter, NoopHostActions, NoopHostContextAdapter,
-    PendingAudioCapture, PolishOutput, RecordingArchive, RecordingControlSink, RecordingEvent,
-    RecordingProgressSink, ResourceResolver, TextInserter, TextInsertionSession, TextPolisher,
-    TextStreamChunk, TextStreamSink, TranscriptOutput, TranscriptionEngine, TranscriptionSession,
-    UnsupportedTextInserter, UnsupportedVoiceActivationRuntime, VoiceActivationError,
-    VoiceActivationHandle, VoiceActivationRuntime, VoiceActivationSink, VoiceCapture,
-    VoiceDictationHandoff, VoiceDictationHandoffRequest,
+    InsertWriteResult, InsertionSessionPolicy, NoopEditObservationAdapter, NoopHostActions,
+    NoopHostContextAdapter, PendingAudioCapture, PolishOutput, RecordingArchive,
+    RecordingControlSink, RecordingEvent, RecordingProgressSink, ResourceResolver, TextInserter,
+    TextInsertionSession, TextPolisher, TextStreamChunk, TextStreamSink, TranscriptMetadata,
+    TranscriptOutput, TranscriptionEngine, TranscriptionSession, UnsupportedTextInserter,
+    UnsupportedVoiceActivationRuntime, VoiceActivationError, VoiceActivationHandle,
+    VoiceActivationRuntime, VoiceActivationSink, VoiceCapture, VoiceDictationHandoff,
+    VoiceDictationHandoffRequest,
 };
 pub use preferences::PreferencesStore;
 pub use prompt_compose::{
@@ -328,6 +366,7 @@ pub use providers::{
     OpenAiTranscriptionConfig,
 };
 pub use qa_service::QaService;
+pub use qa_service::standalone as ask;
 pub use remote_input_service::{
     constant_time_eq, finish_remote_input_connection, validate_pairing_pin, RemoteFrameCodec,
     RemoteInputService, RemoteStreamSequence, REMOTE_INPUT_MAX_PCM_FRAME_BYTES,
@@ -338,21 +377,31 @@ pub use settings::*;
 pub use shared_types::{
     CapsuleDisplayMode, CapsulePayload, CapsuleState, CapsuleStyle, CredentialsStatus, HotkeyMode,
     HotkeyStatus, PendingCorrection, PlatformCapabilities, SelectionPolishOutputMode,
-    UserPreferences, LOCAL_ASR_KEEP_LOADED_FOREVER_SECS,
+    ShortcutBinding, UserPreferences, LOCAL_ASR_KEEP_LOADED_FOREVER_SECS,
 };
 pub use shortcut_types::{
     binding_from_legacy_trigger, binding_requires_mouse_hook, binding_requires_side_aware_hook,
-    bindings_overlap, is_modifier_chord_binding, is_mouse_button_primary,
-    is_side_specific_modifier_tag, legacy_modifier_trigger, normalize_side_modifier_tag,
-    reconcile_hotkey_collisions, reject_bare_shift_dictation_shortcut,
-    reject_dictation_qa_hotkey_overlap, reject_dictation_translation_hotkey_overlap,
-    reject_hotkey_collisions, reject_modifier_only_action_shortcut,
-    reject_non_dictation_side_specific_shortcuts, reject_qa_less_computer_hotkey_overlap,
-    reject_qa_open_app_hotkey_overlap, reject_qa_switch_style_hotkey_overlap,
-    reject_qa_translation_hotkey_overlap, reject_selection_polish_hotkey_collisions,
-    reject_side_specific_non_dictation, reject_style_pack_hotkey_conflicts,
-    sync_dictation_hotkey_legacy_fields, validate_shortcut_binding, ShortcutBindingError,
-    MOUSE_NON_DICTATION_MSG, SIDE_SPECIFIC_NON_DICTATION_MSG,
+    bindings_overlap, bindings_overlap_with_rules, is_modifier_chord_binding,
+    is_mouse_button_primary, is_side_specific_modifier_tag, legacy_modifier_trigger,
+    normalize_side_modifier_tag, reconcile_hotkey_collisions,
+    reconcile_hotkey_collisions_with_rules, reject_bare_shift_dictation_shortcut,
+    reject_dictation_qa_hotkey_overlap, reject_dictation_qa_hotkey_overlap_with_rules,
+    reject_dictation_translation_hotkey_overlap,
+    reject_dictation_translation_hotkey_overlap_with_rules, reject_hotkey_collisions,
+    reject_hotkey_collisions_with_rules, reject_modifier_only_action_shortcut,
+    reject_non_dictation_side_specific_shortcuts,
+    reject_non_dictation_side_specific_shortcuts_with_rules,
+    reject_qa_less_computer_hotkey_overlap, reject_qa_less_computer_hotkey_overlap_with_rules,
+    reject_qa_open_app_hotkey_overlap, reject_qa_open_app_hotkey_overlap_with_rules,
+    reject_qa_switch_style_hotkey_overlap, reject_qa_switch_style_hotkey_overlap_with_rules,
+    reject_qa_translation_hotkey_overlap, reject_qa_translation_hotkey_overlap_with_rules,
+    reject_selection_polish_hotkey_collisions,
+    reject_selection_polish_hotkey_collisions_with_rules, reject_side_specific_non_dictation,
+    reject_style_pack_hotkey_conflicts, reject_style_pack_hotkey_conflicts_with_rules,
+    sync_dictation_hotkey_legacy_fields, validate_shortcut_binding,
+    validate_shortcut_binding_with_rules, validate_skip_auto_style_hotkey,
+    validate_skip_auto_style_hotkey_with_rules, ShortcutBindingError, MOUSE_NON_DICTATION_MSG,
+    SIDE_SPECIFIC_NON_DICTATION_MSG,
 };
 pub use silence_auto_stop::{SilenceAutoStop, SilenceDecision};
 pub use streaming_insert::{
@@ -370,7 +419,8 @@ pub use style_packs::*;
 pub use types::InsertStatus as DictationInsertStatus;
 pub use types::{
     CorrectionRule, DictationPhase, DictationResult, DictationSession, DictationStateSnapshot,
-    DictionaryEntry, DownloadProgress, HistoryChange, HistoryInsertStatus, HistorySource,
+    DictionaryEntry, DownloadProgress, HistoryChange, HistoryInsertStatus, HistoryReference,
+    HistoryReferenceKind, HistorySource,
     InsertFallbackPayload, NotificationLevel, NotificationPayload, PermissionSnapshot,
     PermissionState, PolishDelta, PolishMode, PreferencesChange, RuleSource,
     SelectionVoiceIntentMode, SelectionVoiceManualIntent, SessionId, StylePackChange,
@@ -397,3 +447,4 @@ pub use voice_edit_session::{
 pub mod ime_cloud;
 pub mod ime_dictionary;
 pub mod preference_patch;
+pub mod dictation_references;

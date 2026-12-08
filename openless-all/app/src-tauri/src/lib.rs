@@ -1,35 +1,19 @@
-//! OpenLess Tauri backend.
-//!
-//! Modules mirror the original Swift libraries (one purpose per file):
-//! - hotkey: global hotkey monitor
-//! - recorder: microphone capture (16 kHz mono Int16 PCM)
-//! - asr: streaming ASR providers (Volcengine SAUC bigmodel)
-//! - polish: OpenAI-compatible chat completions client
-//! - insertion: cursor-position text insertion (AX / paste)
-//! - persistence: history + preferences + credentials vault
-//! - coordinator: dictation state machine glue
-//! - commands: Tauri IPC surface
+//! OpenLess Tauri backend entry point and module wiring.
 
-// ── Linux 桌面不再由 Tauri 提供 ───────────────────────────────────────────────
-// 用户在 Linux 上已使用 egui 前端（`openless-all/app/linux-egui`），Tauri 版的 Linux
-// 桌面实现（fcitx5 插件桥 `linux_fcitx.rs`、Linux 热键/插入/选区路径、平台覆盖配置
-// `tauri.linux.conf.json`）已随本次一并删除。这里显式拦住误在 Linux 上构建 Tauri 版
-// 的情况，给出可操作的提示，而不是让人面对一堆“找不到模块”的零散错误。
-//
-// 不受影响的平台：macOS / Windows（桌面）与 Android（`target_os = "android"`）。
 #[cfg(target_os = "linux")]
 compile_error!(
-    "Tauri 版已不再支持 Linux 桌面：请使用 egui 前端 openless-all/app/linux-egui，\
-     打包用 openless-all/app/scripts/package-linux-egui.sh（deb/rpm/manual zip）。"
+    "Tauri 版已不再支持 Linux 桌面：请使用 egui 前端 openless-all/linux/egui，\
+     打包用 openless-all/linux/scripts/package-linux-egui.sh（deb/rpm/manual zip）。"
 );
 
 mod android;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod activity_app_icons;
 mod asr;
 mod audio_mute;
 #[cfg(test)]
 mod build_target;
 mod cli;
-mod coding_agent;
 #[cfg(not(mobile))]
 mod combo_hotkey;
 #[cfg(mobile)]
@@ -51,18 +35,15 @@ mod native_audio_cue;
 mod native_capsule;
 mod qa_adapter;
 mod tauri_coordinator_host;
-// 托盘麦克风设备变更监听：macOS CoreAudio / Windows MMDevice 原生通知（空闲零唤醒），
-// 仅桌面端。详见 issue #470。
 #[cfg(not(mobile))]
 mod device_watch;
 mod endpoint_security;
 mod external_url;
 #[cfg(not(mobile))]
 mod global_hotkey_runtime;
-// Reads the host app's text around the cursor as LLM polish context. The only place that
-// touches other apps' documents; all platform differences and security guards live here.
-// Currently macOS-only; other platforms degrade gracefully.
 mod host_document;
+#[cfg(not(mobile))]
+mod browser_scene;
 #[cfg(not(mobile))]
 #[path = "hotkey.rs"]
 mod hotkey;
@@ -70,7 +51,12 @@ mod hotkey;
 #[path = "mobile_stubs/hotkey.rs"]
 mod hotkey;
 mod insertion;
+mod dictation_references;
+mod issue1266_debug;
 mod llm_gemini;
+#[cfg(target_os = "macos")]
+mod macos_capsule_input;
+mod macos_mic_mode;
 #[cfg(mobile)]
 mod mobile_runtime;
 #[cfg(not(mobile))]
@@ -84,10 +70,7 @@ mod permissions;
 mod persistence;
 mod polish;
 #[cfg(not(mobile))]
-mod qa_hotkey;
-#[cfg(mobile)]
-#[path = "mobile_stubs/qa_hotkey.rs"]
-mod qa_hotkey;
+mod ask_window;
 mod recorder;
 #[cfg(not(mobile))]
 mod remote_server;
@@ -107,13 +90,17 @@ mod side_aware_combo;
 #[cfg(mobile)]
 #[path = "mobile_stubs/side_aware_combo.rs"]
 mod side_aware_combo;
+#[cfg(target_os = "android")]
+mod style_zip_transfer;
 mod tauri_events;
+mod tls_crypto;
 mod types;
 #[cfg(not(mobile))]
 mod unicode_keystroke;
 #[cfg(mobile)]
 #[path = "mobile_stubs/unicode_keystroke.rs"]
 mod unicode_keystroke;
+mod update_source;
 #[cfg(target_os = "windows")]
 mod windows_ime_ipc;
 mod windows_ime_profile;
@@ -121,8 +108,8 @@ mod windows_ime_profile;
 mod windows_ime_protocol;
 #[cfg(target_os = "windows")]
 mod windows_ime_session;
-#[cfg(target_os = "windows")]
-mod windows_ime_target;
+
+mod build_identity;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "macos")]
@@ -132,38 +119,17 @@ use std::time::Duration;
 
 const LOG_ROTATE_LIMIT_BYTES: u64 = 10 * 1024 * 1024;
 #[cfg(target_os = "macos")]
-const OPENLESS_BUNDLE_ID: &str = crate::persistence::BUNDLE_ID;
-
-/// Positions the QA window at the bottom-center of the screen on first show only, so the
-/// user-dragged position survives hide → show cycles. See issue #118 v2.
-static QA_WINDOW_POSITIONED: AtomicBool = AtomicBool::new(false);
-/// 「润色结果」模式的事件名。该模式复用选区助手（qa）面板，不再有独立预览窗。
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) const SELECTION_POLISH_PREVIEW_SHOWN: &str = "selection-polish-preview:shown";
-/// 让面板自行决定退出「润色结果」模式（它可能正处在提问对话中）。
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) const SELECTION_POLISH_PREVIEW_HIDE: &str = "selection-polish-preview:hide";
-/// 是否处于「润色结果」模式。`get_selection_polish_preview` 只在它为 true 时
-/// 返回负载：面板懒创建后挂载时也会拉一次，不能把残留的快照当成新请求。
-static SELECTION_POLISH_PREVIEW_PENDING: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn selection_polish_preview_pending() -> bool {
-    SELECTION_POLISH_PREVIEW_PENDING.load(Ordering::SeqCst)
-}
-
-pub(crate) fn clear_selection_polish_preview_pending() {
-    SELECTION_POLISH_PREVIEW_PENDING.store(false, Ordering::SeqCst);
-}
+const OPENLESS_BUNDLE_ID: &str = build_identity::BUNDLE_ID;
 
 #[cfg(target_os = "macos")]
 static LESS_COMPUTER_WINDOW_POSITIONED: AtomicBool = AtomicBool::new(false);
 
 /// 聊天面板退场动画的世代计数：hide 先发 `chat-panel:closing` 让前端播 220ms
 /// 退场动画、240ms 后才真正 hide；期间再次 show 会推进世代，作废挂起的 hide。
-static QA_PANEL_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static LESS_COMPUTER_PANEL_EPOCH: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 static VOICE_EDIT_PANEL_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[cfg(not(mobile))]
 static TRAY_MICROPHONE_WATCHER_STOPPING: AtomicBool = AtomicBool::new(false);
 #[cfg(not(mobile))]
@@ -178,8 +144,6 @@ use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
     RunEvent, Runtime,
 };
-// Desktop only: the mobile WebviewWindowBuilder lacks decorations/shadow methods, so lazy
-// creation is desktop-only.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 
@@ -200,28 +164,45 @@ pub(crate) fn set_backend_preferences_for_test(
         .expect("test preferences must satisfy the public settings contract");
 }
 
+#[path = "../../hosts/filesystem.rs"]
+mod filesystem;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Explicit acceptance in a debug bundle bypasses UI, microphone and the
-    // system credential vault, but exercises the actual shared/native engines.
-    // This entry point does not exist in production release builds.
+    filesystem::install();
+    #[cfg(not(mobile))]
+    if let Some(code) = ask_window::attachment_files::run_pdf_worker_if_requested() {
+        std::process::exit(code);
+    }
+    issue1266_debug::initialize();
+    tls_crypto::install_tls_crypto_provider();
     #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--openless-local-asr-check")) {
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--openless-local-asr-check"))
+    {
         let args: Vec<_> = std::env::args_os().skip(2).collect();
         if !(args.len() == 2 || (args.len() == 3 && args[2] == "--download")) {
             eprintln!("usage: openless --openless-local-asr-check <isolated openless-asr-acceptance* directory> <16kHz mono WAV> [--download]");
             std::process::exit(2);
         }
-        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("acceptance runtime");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("acceptance runtime");
         match runtime.block_on(crate::asr::local::experimental::acceptance::run(
-            args[0].clone().into(), args[1].clone().into(), args.len() == 3,
+            args[0].clone().into(),
+            args[1].clone().into(),
+            args.len() == 3,
         )) {
             Ok(()) => return,
-            Err(error) => { eprintln!("local ASR acceptance failed: {error:#}"); std::process::exit(1); }
+            Err(error) => {
+                eprintln!("local ASR acceptance failed: {error:#}");
+                std::process::exit(1);
+            }
         }
     }
-    // Old installations/launchers must not revive the retired native worker.
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--openless-mlx-worker")) {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--openless-mlx-worker"))
+    {
         eprintln!("Legacy local ASR worker has been retired");
         return;
     }
@@ -239,13 +220,22 @@ macro_rules! app_invoke_handler_desktop {
     () => {
         tauri::generate_handler![
             commands::get_startup_snapshot,
-            desktop_resources::desktop_low_memory_active,
-            native_capsule::native_capsule_set_locale,
+            #[cfg(target_os = "macos")]
+            main_window_frame_ready,
             get_capsule_auxiliary_snapshot,
-            native_capsule_status,
             commands::get_capsule_snapshot,
+            commands::main_caption_trace_enabled,
+            commands::report_main_caption_trace,
+            commands::get_dictation_translation_target,
+            commands::select_dictation_translation_target,
+            commands::set_capsule_language_menu,
+            #[cfg(not(mobile))]
+            commands::set_capsule_style_menu,
+            #[cfg(not(mobile))]
+            commands::get_capsule_style_menu_request,
             commands::get_settings,
             commands::get_settings_snapshot,
+            commands::get_voice_activation_state,
             commands::update_setting_fields,
             commands::get_default_style_system_prompts,
             commands::set_settings,
@@ -257,13 +247,21 @@ macro_rules! app_invoke_handler_desktop {
             commands::set_update_channel,
             commands::fetch_latest_beta_release,
             commands::app_check_update_with_channel,
+            commands::app_update_github_fallback,
             commands::check_network,
             commands::take_splash_playback,
+            commands::get_desktop_onboarding_state,
+            commands::set_desktop_onboarding_finished,
+            commands::mark_tutorial_seen,
             commands::get_hotkey_status,
             commands::get_hotkey_capability,
             commands::set_shortcut_recording_active,
             commands::get_windows_ime_status,
+            commands::get_macos_microphone_mode,
+            commands::open_macos_microphone_mode_picker,
             commands::get_platform_capabilities,
+            #[cfg(not(mobile))]
+            commands::get_dictation_references_status,
             commands::get_android_overlay_status,
             commands::request_android_overlay_permission,
             commands::show_android_overlay,
@@ -281,10 +279,18 @@ macro_rules! app_invoke_handler_desktop {
             commands::get_credentials,
             commands::set_credential,
             commands::list_history,
+            commands::begin_history_learning,
+            commands::submit_history_learning,
+            commands::accept_history_learning,
+            commands::cancel_history_learning,
             commands::delete_history_entry,
             commands::clear_history,
             commands::get_activity_stats,
+            commands::get_activity_apps,
+            commands::get_activity_app_icons,
             commands::read_audio_recording,
+            commands::read_history_reference_image,
+            commands::delete_history_reference_image,
             commands::export_audio_recording,
             commands::retranscribe_recording,
             commands::apply_quick_note_repolish,
@@ -306,6 +312,7 @@ macro_rules! app_invoke_handler_desktop {
             commands::cloud_sync_restore,
             commands::cloud_sync_delete,
             commands::cloud_sync_e2ee_status,
+            commands::cloud_sync_e2ee_refresh_backup_metadata,
             commands::cloud_sync_e2ee_claim_setup_prompt,
             commands::cloud_sync_e2ee_prepare_enable,
             commands::cloud_sync_e2ee_create,
@@ -334,12 +341,22 @@ macro_rules! app_invoke_handler_desktop {
             commands::set_vocab_enabled,
             commands::update_vocab,
             commands::list_correction_rules,
+            commands::get_expression_profile,
+            commands::clear_expression_profile,
+            commands::get_service_usage,
+            commands::clear_service_usage,
             commands::add_correction_rule,
             commands::remove_correction_rule,
             commands::set_correction_rule_enabled,
             commands::list_vocab_presets,
             commands::save_vocab_presets,
+            commands::list_vocab_groups,
+            commands::set_active_vocab_group,
+            commands::write_vocab_group,
+            commands::append_vocab_phrases,
             commands::start_dictation,
+            commands::get_dictation_style_target,
+            commands::update_dictation_style,
             commands::stop_dictation,
             commands::cancel_dictation,
             commands::start_voice_edit_session,
@@ -352,28 +369,47 @@ macro_rules! app_invoke_handler_desktop {
             commands::cancel_voice_edit_session,
             commands::get_voice_edit_state,
             commands::voice_edit_window_open,
+            ask_window::ask_window_open,
+            ask_window::chat::ask_current,
+            ask_window::chat::ask_new_conversation,
+            ask_window::chat::ask_end_conversation,
+            ask_window::chat::ask_snapshot,
+            ask_window::chat::ask_events,
+            ask_window::chat::ask_submit,
+            ask_window::chat::ask_set_turn_reference,
+            ask_window::chat::ask_revoke_turn_reference,
+            ask_window::chat::ask_cancel,
+            ask_window::chat::ask_add_attachment,
+            ask_window::chat::ask_add_dropped_image,
+            ask_window::chat::ask_remove_attachment,
+            ask_window::chat::ask_get_attachment_preview,
+            ask_window::chat::ask_open_source,
+            ask_window::chat::ask_window_hide,
+            ask_window::chat::ask_expand_chat,
+            ask_window::chat::ask_sync_editor,
+            ask_window::chat::ask_ack_voice,
+            ask_window::chat::ask_get_context_permission,
+            ask_window::chat::ask_set_context_permission,
+            ask_window::chat::ask_get_read_permissions,
+            ask_window::chat::ask_set_read_permissions,
+            ask_window::chat::ask_get_entry_settings,
+            ask_window::chat::ask_set_entry_settings,
             commands::voice_edit_window_close,
             commands::set_capsule_transcript_visible,
-            coding_agent::commands::coding_agent_detect,
-            coding_agent::commands::coding_agent_detect_opencode,
-            coding_agent::commands::coding_agent_detect_cli,
-            coding_agent::commands::coding_agent_list_opencode_models,
-            coding_agent::commands::coding_agent_run_test,
-            coding_agent::commands::coding_agent_cancel_test,
-            coding_agent::commands::coding_agent_command_risk,
+            #[cfg(target_os = "macos")]
+            macos_capsule_input::set_capsule_interactive_regions,
             commands::handle_window_hotkey_event,
             #[cfg(debug_assertions)]
             commands::inject_hotkey_click_for_dev,
             #[cfg(debug_assertions)]
             commands::run_selection_polish_for_dev,
-            #[cfg(not(mobile))]
-            commands::get_selection_polish_preview,
-            #[cfg(not(mobile))]
-            commands::confirm_selection_polish_preview,
-            #[cfg(not(mobile))]
-            commands::cancel_selection_polish_preview,
             commands::repolish,
             commands::list_style_packs,
+            commands::get_app_style_routing,
+            commands::refresh_app_style_catalog,
+            commands::set_app_style_assignment,
+            commands::clear_input_app_history,
+            commands::get_input_app_icons,
             commands::create_style_pack_from_template,
             commands::save_style_pack,
             commands::set_style_pack_icon,
@@ -406,8 +442,6 @@ macro_rules! app_invoke_handler_desktop {
             commands::reorder_channels,
             commands::record_channel_test,
             commands::set_active_omni_provider,
-            commands::get_qa_hotkey_label,
-            commands::set_qa_hotkey,
             commands::set_selection_polish_hotkey,
             #[cfg(all(not(mobile), target_os = "windows"))]
             commands::get_selection_voice_intent_prompt,
@@ -425,32 +459,29 @@ macro_rules! app_invoke_handler_desktop {
             commands::validate_shortcut_binding,
             commands::set_dictation_hotkey,
             commands::set_translation_hotkey,
+            commands::set_skip_auto_style_hotkey,
             commands::set_switch_style_hotkey,
             commands::set_open_app_hotkey,
             commands::set_quick_note_hotkey,
             commands::set_style_pack_hotkeys,
-            commands::qa_window_dismiss,
-            commands::qa_window_set_expanded,
-            commands::qa_get_snapshot,
-            commands::qa_toggle_recording,
-            commands::qa_submit_text,
-            commands::qa_set_edit_instruction_mode,
-            commands::less_computer_window_dismiss,
-            commands::less_computer_window_open,
             commands::chat_panel_focus_keyboard,
-            commands::less_computer_submit_text,
-            commands::less_computer_sync,
-            commands::less_computer_approve,
-            commands::less_computer_voice_start,
-            commands::less_computer_voice_stop,
-            commands::less_computer_voice_cancel,
-            commands::less_computer_task_cancel,
             commands::validate_combo_hotkey,
             commands::set_combo_hotkey,
             commands::list_provider_descriptors,
             commands::validate_provider_credentials,
             commands::list_provider_models,
+            commands::siwc_status,
+            commands::siwc_models,
+            commands::siwc_action,
             commands::experimental_asr_status,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            commands::sherpa_engine_status,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            commands::sherpa_engine_prepare,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            commands::sherpa_engine_cancel,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            commands::sherpa_engine_delete,
             commands::experimental_asr_set_enabled,
             commands::experimental_asr_delete,
             commands::experimental_asr_acknowledge,
@@ -527,25 +558,31 @@ macro_rules! app_invoke_handler_desktop {
             restart_app,
             reset_accessibility_permission_and_restart_app,
             log_client_error,
+            #[cfg(all(target_os = "windows", feature = "issue-1266-diagnostics"))]
+            issue1266_health,
             set_windows_caption_theme,
         ]
     };
 }
 
-/// Android/iOS: only commands usable without desktop hotkeys, tray or updater;
-/// local ASR commands only where sherpa-onnx is linked (arm64 Android).
 #[macro_export]
 macro_rules! app_invoke_handler_mobile {
     () => {
         tauri::generate_handler![
             $crate::commands::get_startup_snapshot,
             $crate::commands::get_settings,
+            $crate::commands::get_android_audio_effects_status,
+            $crate::commands::set_android_audio_monitoring,
             $crate::commands::get_settings_snapshot,
+            $crate::commands::get_voice_activation_state,
             $crate::commands::update_setting_fields,
             $crate::commands::get_default_style_system_prompts,
             $crate::commands::set_settings,
             $crate::commands::check_network,
             $crate::commands::take_splash_playback,
+            $crate::commands::get_desktop_onboarding_state,
+            $crate::commands::set_desktop_onboarding_finished,
+            $crate::commands::mark_tutorial_seen,
             $crate::commands::get_platform_capabilities,
             $crate::commands::get_android_overlay_status,
             $crate::commands::request_android_overlay_permission,
@@ -580,11 +617,22 @@ macro_rules! app_invoke_handler_mobile {
             $crate::commands::list_provider_descriptors,
             $crate::commands::validate_provider_credentials,
             $crate::commands::list_provider_models,
+            $crate::commands::siwc_status,
+            $crate::commands::siwc_models,
+            $crate::commands::siwc_action,
             $crate::commands::list_history,
+            $crate::commands::begin_history_learning,
+            $crate::commands::submit_history_learning,
+            $crate::commands::accept_history_learning,
+            $crate::commands::cancel_history_learning,
             $crate::commands::delete_history_entry,
             $crate::commands::clear_history,
             $crate::commands::get_activity_stats,
+            $crate::commands::get_activity_apps,
+            $crate::commands::get_activity_app_icons,
             $crate::commands::read_audio_recording,
+            $crate::commands::read_history_reference_image,
+            $crate::commands::delete_history_reference_image,
             $crate::commands::export_audio_recording,
             $crate::commands::retranscribe_recording,
             $crate::commands::apply_quick_note_repolish,
@@ -606,6 +654,7 @@ macro_rules! app_invoke_handler_mobile {
             $crate::commands::cloud_sync_restore,
             $crate::commands::cloud_sync_delete,
             $crate::commands::cloud_sync_e2ee_status,
+            $crate::commands::cloud_sync_e2ee_refresh_backup_metadata,
             $crate::commands::cloud_sync_e2ee_claim_setup_prompt,
             $crate::commands::cloud_sync_e2ee_prepare_enable,
             $crate::commands::cloud_sync_e2ee_create,
@@ -635,11 +684,19 @@ macro_rules! app_invoke_handler_mobile {
             $crate::commands::set_vocab_enabled,
             $crate::commands::update_vocab,
             $crate::commands::list_correction_rules,
+            $crate::commands::get_expression_profile,
+            $crate::commands::clear_expression_profile,
+            $crate::commands::get_service_usage,
+            $crate::commands::clear_service_usage,
             $crate::commands::add_correction_rule,
             $crate::commands::remove_correction_rule,
             $crate::commands::set_correction_rule_enabled,
             $crate::commands::list_vocab_presets,
             $crate::commands::save_vocab_presets,
+            $crate::commands::list_vocab_groups,
+            $crate::commands::set_active_vocab_group,
+            $crate::commands::write_vocab_group,
+            $crate::commands::append_vocab_phrases,
             $crate::commands::start_dictation,
             $crate::commands::stop_dictation,
             $crate::commands::cancel_dictation,
@@ -654,14 +711,13 @@ macro_rules! app_invoke_handler_mobile {
             $crate::commands::get_voice_edit_state,
             $crate::commands::voice_edit_window_open,
             $crate::commands::voice_edit_window_close,
-            $crate::commands::qa_window_dismiss,
-            $crate::commands::qa_window_set_expanded,
-            $crate::commands::qa_get_snapshot,
-            $crate::commands::qa_toggle_recording,
-            $crate::commands::qa_submit_text,
-            $crate::commands::qa_set_edit_instruction_mode,
             $crate::commands::repolish,
             $crate::commands::list_style_packs,
+            $crate::commands::get_app_style_routing,
+            $crate::commands::refresh_app_style_catalog,
+            $crate::commands::set_app_style_assignment,
+            $crate::commands::clear_input_app_history,
+            $crate::commands::get_input_app_icons,
             $crate::commands::create_style_pack_from_template,
             $crate::commands::save_style_pack,
             $crate::commands::set_style_pack_icon,
@@ -688,11 +744,11 @@ macro_rules! app_invoke_handler_mobile {
             $crate::commands::set_update_channel,
             $crate::commands::fetch_latest_beta_release,
             $crate::commands::app_check_update_with_channel,
+            $crate::commands::app_update_github_fallback,
             $crate::commands::app_download_and_install_android_update,
             $crate::restart_app,
             $crate::reset_accessibility_permission_and_restart_app,
             $crate::log_client_error,
-            // Local ASR: arm64 Android links sherpa-onnx (build.rs `local_asr_sherpa`).
             #[cfg(local_asr_sherpa)]
             $crate::commands::local_asr_get_settings,
             #[cfg(local_asr_sherpa)]
@@ -767,6 +823,12 @@ macro_rules! app_invoke_handler_mobile {
     };
 }
 
+#[cfg(all(target_os = "windows", feature = "issue-1266-diagnostics"))]
+#[tauri::command]
+fn issue1266_health() -> issue1266_debug::Health {
+    issue1266_debug::health()
+}
+
 #[cfg(not(mobile))]
 fn single_instance_callback<R: Runtime>(app: &AppHandle<R>, argv: Vec<String>, _cwd: String) {
     if let Some(intent) = cli::parse_cli_intent(&argv) {
@@ -791,9 +853,25 @@ fn single_instance_callback<R: Runtime>(app: &AppHandle<R>, argv: Vec<String>, _
     show_main_window(app);
 }
 
+fn permission_requires_visible_start(
+    accessibility: permissions::PermissionStatus,
+    microphone: permissions::PermissionStatus,
+) -> bool {
+    let accessibility_missing = !matches!(
+        accessibility,
+        permissions::PermissionStatus::Granted | permissions::PermissionStatus::NotApplicable
+    );
+    let microphone_missing = !matches!(
+        microphone,
+        permissions::PermissionStatus::Granted
+            | permissions::PermissionStatus::NotApplicable
+            | permissions::PermissionStatus::NoDevice
+    );
+    accessibility_missing || microphone_missing
+}
+
 #[cfg(not(mobile))]
 fn run_desktop() {
-    // Credential authorization can precede Tauri setup. Keep its diagnostics visible.
     init_file_logger();
     let foundry_local_runtime = Arc::new(asr::local::FoundryLocalRuntime::new());
     let sherpa_onnx_runtime = Arc::new(asr::local::SherpaOnnxRuntime::new());
@@ -805,29 +883,21 @@ fn run_desktop() {
     #[cfg(not(target_os = "windows"))]
     let coordinator = Arc::new(coordinator::Coordinator::new());
     let core_backend = coordinator.backend();
-    // Runtime effects follow Core startup/recovery
-    // in tauri_events::start; pending restore must not mutate the old vault here.
+    #[cfg(all(not(mobile), debug_assertions))]
+    if std::env::var_os("OPENLESS_MAIN_DICTATION_TRACE").as_deref() == Some(std::ffi::OsStr::new("1"))
+    {
+        core_backend.enable_main_dictation_trace();
+    }
     let mut context = tauri::generate_context!();
-    desktop_resources::configure(
-        &mut context,
-        core_backend.get_preferences().low_memory_background_enabled,
-    );
+    desktop_resources::configure(&mut context, false);
     let builder = tauri::Builder::default();
-    // macOS: the capsule must overlay other apps' fullscreen Spaces, which requires a
-    // non-activating NSPanel (a plain NSWindow cannot do this even with collectionBehavior —
-    // tauri#9556 / #11488). capsule.to_panel() in setup below depends on the panel registry
-    // this plugin registers; the plugin is macOS-only.
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(tauri_nspanel::init());
-    // Keep one instance across installed and development copies sharing the same app identifier.
     let builder = builder.plugin(tauri_plugin_single_instance::init(single_instance_callback));
+    let builder = builder.plugin(tauri_plugin_shell::init());
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
-        .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
-        // 桌面开机自启：mac 写 LaunchAgent plist，windows 写
-        // HKCU\Software\Microsoft\Windows\CurrentVersion\Run。前端 toggle 直接
-        // 调插件 isEnabled / enable / disable，不维持本地 prefs，让 OS 当唯一真相。issue #194。
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -841,29 +911,40 @@ fn run_desktop() {
         .manage(commands::TrayMicrophoneMenuState::new(Vec::new()))
         .manage(TrayMicrophoneDeviceCache(parking_lot::Mutex::new(Vec::new())))
         .setup(move |app| {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            {
+                let handle = app.handle().clone();
+                asr::local::sherpa_engine::listen(move |status| {
+                    let _ = handle.emit("sherpa-engine-progress", status);
+                });
+            }
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            dictation_references::cleanup();
             log::info!("=== OpenLess 启动 ===");
+            let ask = Arc::new(ask_window::chat::AskHost::new(app.handle(), core_backend.clone()));
+            let desktop = ask_window::Desktop::install(
+                app.handle().clone(),
+                core_backend.clone(),
+                Arc::new(ask_window::chat::DesktopPorts {
+                    app: app.handle().clone(),
+                    ask: ask.clone(),
+                    coordinator: coordinator.clone(),
+                }),
+            );
+            app.manage(ask);
+            app.manage(desktop);
+            ask_window::chat::AskHost::bind_feed(app.handle().clone());
 
-            // Position the capsule at the bottom-center of the screen and hide it at
-            // startup; the coordinator shows it on demand. Same semantics as Swift
-            // `CapsuleWindowController.repositionToBottomCenter`.
             if let Some(capsule) = app.get_webview_window("capsule") {
-                // macOS: convert to a non-activating NSPanel, otherwise the capsule cannot
-                // overlay other apps' fullscreen Spaces (a plain NSWindow cannot do this
-                // with collectionBehavior alone — tauri#9556 / #11488).
                 #[cfg(target_os = "macos")]
                 {
                     use tauri_nspanel::cocoa::appkit::NSWindowCollectionBehavior;
                     use tauri_nspanel::WebviewWindowExt;
                     match capsule.to_panel() {
                         Ok(panel) => {
-                            // Non-activating: showing/clicking never activates this app
-                            // or switches the current (incl. fullscreen) Space.
                             const NS_NONACTIVATING_PANEL_MASK: i32 = 1 << 7;
                             panel.set_style_mask(NS_NONACTIVATING_PANEL_MASK);
-                            // Above the menu bar (24).
                             panel.set_level(25);
-                            // Join all Spaces + appear as an auxiliary window over
-                            // fullscreen app Spaces.
                             panel.set_collection_behaviour(
                                 NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary
                                     | NSWindowCollectionBehavior::NSWindowCollectionBehaviorCanJoinAllSpaces,
@@ -872,8 +953,6 @@ fn run_desktop() {
                         Err(e) => log::warn!("[capsule] to_panel failed: {e:?}"),
                     }
                 }
-                // 纯光效舞台没有任何可点元素（✕/✓ 按钮已移除），而窗口放大到 460×180
-                // 盖住屏幕底部中央 —— 必须鼠标穿透，否则会挡住底下应用的点击。
                 let cursor_passthrough_ready = true;
 
                 if cursor_passthrough_ready {
@@ -887,33 +966,58 @@ fn run_desktop() {
                 let _ = capsule.hide();
             }
 
-            // QA / Less Computer windows are lazily created (not eagerly declared in
-            // tauri.conf.json): they are built on first use (ensure_qa_window /
-            // ensure_less_computer_window), so there is no extra WebKit process while idle
-            // — saving 3 resident webviews. Positioning and the QA drag fix are applied in
-            // the creation/show paths.
+            #[cfg(target_os = "macos")]
+            app.set_theme(match coordinator.backend().get_preferences().theme_mode {
+                types::ThemeMode::System => None,
+                types::ThemeMode::Light => Some(tauri::Theme::Light),
+                types::ThemeMode::Dark => Some(tauri::Theme::Dark),
+            });
+            let onboarding_state = persistence::desktop_onboarding_state().ok();
+            let onboarding_finished = onboarding_state.as_ref().is_some_and(|state| state.finished);
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            if let Some(state) = onboarding_state.as_ref() {
+                if !state.autostart_initialized {
+                    if coordinator.backend().get_preferences().launch_at_login {
+                        use tauri_plugin_autostart::ManagerExt;
+                        let autolaunch = app.autolaunch();
+                        if !autolaunch.is_enabled().unwrap_or(false) {
+                            if let Err(err) = autolaunch.enable() {
+                                log::warn!("[autostart] default enable failed: {err}");
+                            }
+                        }
+                    }
+                    if let Err(err) = persistence::mark_autostart_initialized() {
+                        log::warn!("[autostart] failed to persist init marker: {err}");
+                    }
+                }
+            }
 
-            // Main-window frosted material: NSVisualEffectView on macOS, Mica on Windows.
-            // Without this layer, transparent: true makes the window see-through to
-            // nothing instead of frosted glass.
-            //
-            // decorations is decided per-platform at runtime: macOS keeps true for the
-            // system traffic lights; Windows disables native chrome so the React
-            // WinTitleBar takes over.
             if let Some(main) = app.get_webview_window("main") {
                 desktop_resources::initialize_main(&main);
-                // Silent-start switch: prefs.start_minimized = true → don't pop the main
-                // window; the user reaches it from the menu bar / tray. Especially useful
-                // with autostart to avoid the main window on every login.
-                // OPENLESS_SHOW_MAIN_ON_START=1 still forces the old show path (manual
-                // dispatch testing / dev) and takes priority over prefs.
+                #[cfg(target_os = "macos")]
+                let permission_recovery_required = permission_requires_visible_start(
+                    permissions::check_accessibility(),
+                    permissions::check_microphone(),
+                );
+                #[cfg(not(target_os = "macos"))]
+                let permission_recovery_required = false;
+                if permission_recovery_required {
+                    log::info!(
+                        "[main] permission recovery required → showing main window despite start_minimized"
+                    );
+                }
                 let force_show =
                     std::env::var("OPENLESS_SHOW_MAIN_ON_START").ok().as_deref() == Some("1");
                 let suppress_show = !force_show && coordinator.startup_error().is_none()
-                    && coordinator.backend().get_preferences().start_minimized;
+                    && coordinator.backend().get_preferences().start_minimized
+                    && !permission_recovery_required
+                    && onboarding_finished;
                 if suppress_show {
                     log::info!("[main] start_minimized=true → 跳过初始 show，等用户点托盘");
                 } else {
+                    #[cfg(target_os = "macos")]
+                    desktop_resources::request_main_presentation(&main, false);
+                    #[cfg(not(target_os = "macos"))]
                     if let Err(e) = main.show() {
                         log::warn!("[main] initial show failed: {e}");
                     }
@@ -922,34 +1026,18 @@ fn run_desktop() {
 
             if desktop_resources::active() {
                 let force_show = std::env::var("OPENLESS_SHOW_MAIN_ON_START").ok().as_deref() == Some("1");
-                if force_show || coordinator.startup_error().is_some() || !coordinator.backend().get_preferences().start_minimized {
+                if force_show || coordinator.startup_error().is_some()
+                    || !coordinator.backend().get_preferences().start_minimized
+                    || !onboarding_finished
+                {
                     show_main_window(app.handle());
                 }
             }
 
-            // Accessibility permission is no longer requested inside setup().
-            //
-            // Reason: setup() runs before the AppKit event loop is ready, and the XPC
-            // communication of AXIsProcessTrustedWithOptions depends on the run loop. On
-            // some macOS versions the TCC prompt may not appear yet still be marked as
-            // "shown" — subsequent calls from the frontend onboarding never prompt again,
-            // and recovery requires System Settings + a reboot, stranding the user on the
-            // onboarding page.
-            //
-            // The frontend onboarding page now triggers it when the user clicks the
-            // "enable Accessibility" button, per Apple HIG: "ask after explaining the
-            // purpose". Already-authorized users are unaffected (AXIsProcessTrusted
-            // returns true and onboarding skips the step).
-
-
-            // Menu bar icon — same semantics as Swift `MenuBarController`:
-            // left click → show/focus the main window; menu has "show main window" and "quit".
+            // Menu bar icon: left click focuses main window; menu offers show and quit.
             let tray_menu = build_tray_menu(app, &coordinator)?;
             let menu = tray_menu.menu;
 
-            // Matches Swift `StatusBarIcon.swift`: use the full-color AppIcon, **not**
-            // template mode (template gets tinted monochrome by macOS → looks like a black
-            // square).
             if let Some(icon) = app.default_window_icon() {
                 {
                     let state = app.state::<commands::TrayMicrophoneMenuState>();
@@ -962,7 +1050,7 @@ fn run_desktop() {
                     .show_menu_on_left_click(false)
                     .on_menu_event(move |app, event| match event.id.as_ref() {
                         "toggle" => show_main_window(app),
-                        "quit" => app.exit(0),
+                        "quit" => request_quit(app),
                         id => {
                             if handle_style_tray_menu_event(app, id) {
                                 return;
@@ -989,8 +1077,6 @@ fn run_desktop() {
                 show_main_window(app.handle());
             }
 
-            // Bind recovery effects before Core startup; the Ready handler
-            // starts hotkey supervisors once the recovery fence is clear.
             let app_handle = app.handle().clone();
             coordinator.tauri_host().bind(app_handle);
             coordinator.bind_restore_runtime_effects()?;
@@ -998,15 +1084,10 @@ fn run_desktop() {
                 coordinator.sync_capsule_style_from_preferences();
             }
             crate::tauri_events::start(app.handle().clone(), Arc::clone(&core_backend));
-            // QA / custom combo hotkeys use `global-hotkey` (Carbon on macOS).
-            // Start those after RunEvent::Ready, when the AppKit event loop is live.
             if std::env::var("OPENLESS_SHOW_MAIN_ON_START").ok().as_deref() == Some("1") {
                 show_main_window(app.handle());
             }
 
-            // First launch may also carry a CLI flag (the user may run the CLI before
-            // double-clicking the .desktop). Dispatch after the coordinator is ready; the
-            // GUI still starts normally.
             let first_run_args: Vec<String> = std::env::args().collect();
             if let Some(intent) = cli::parse_cli_intent(&first_run_args) {
                 log::info!("[startup] first-run CLI intent={intent:?}, dispatching");
@@ -1015,10 +1096,25 @@ fn run_desktop() {
 
             Ok(())
         })
-        .invoke_handler(app_invoke_handler_desktop!())
+        .invoke_handler({
+            let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = app_invoke_handler_desktop!();
+            move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+                if !ask_window::chat::restricted_command_allowed(
+                    invoke.message.webview().label(),
+                    invoke.message.command(),
+                ) {
+                    invoke.resolver.reject("This command is not available in Ask.");
+                    return true;
+                }
+                dispatch(invoke)
+            }
+        })
         .build(context)
         .expect("error while building tauri application")
-        .run(|app, event| match event {
+        .run(|app, event| {
+            #[cfg(all(target_os = "windows", feature = "issue-1266-diagnostics"))]
+            observe_issue1266_lifecycle(&event);
+            match event {
             RunEvent::Ready => {
                 let coordinator = app.state::<Arc<coordinator::Coordinator>>();
                 coordinator.start_hotkey_supervisors_when_ready();
@@ -1027,6 +1123,10 @@ fn run_desktop() {
             RunEvent::Reopen { .. } => show_main_window(app),
             RunEvent::ExitRequested { code: None, api, .. } if desktop_resources::active() => api.prevent_exit(),
             RunEvent::WindowEvent { label, event, .. } => {
+                if matches!(event, tauri::WindowEvent::Destroyed)
+                    && capsule_style_menu::capsule_label(&label) {
+                    capsule_style_menu::window_lost(&label);
+                }
                 if label == "main" {
                     if let tauri::WindowEvent::CloseRequested { ref api, .. } = event {
                         api.prevent_close();
@@ -1038,8 +1138,6 @@ fn run_desktop() {
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
                 if label == "less-computer" {
                     if let tauri::WindowEvent::CloseRequested { ref api, .. } = event {
-                        // Native traffic lights own the macOS window. Preserve
-                        // the existing animated dismiss and capture cleanup.
                         api.prevent_close();
                         let coordinator = Arc::clone(app.state::<Arc<coordinator::Coordinator>>().inner());
                         tauri::async_runtime::spawn(async move {
@@ -1051,16 +1149,17 @@ fn run_desktop() {
                 }
             }
             RunEvent::Exit => {
+                stop_ask_desktop(app);
                 TRAY_MICROPHONE_WATCHER_STOPPING.store(true, Ordering::Relaxed);
                 crate::recorder::warm_capture_hub().stop();
                 let coordinator = app.state::<Arc<coordinator::Coordinator>>();
                 coordinator.tauri_host().stop_native_capsule();
                 coordinator.stop_hotkey_listener();
-                coordinator.stop_qa_hotkey_listener();
                 coordinator.stop_selection_polish_hotkey_listener();
                 coordinator.stop_coding_agent_hotkey_listener();
                 coordinator.stop_combo_hotkey_listener();
                 coordinator.stop_translation_hotkey_listener();
+                coordinator.stop_skip_auto_style_hotkey_listener();
                 coordinator.stop_switch_style_hotkey_listener();
                 coordinator.stop_open_app_hotkey_listener();
                 coordinator.stop_quick_note_hotkey_listener();
@@ -1071,7 +1170,41 @@ fn run_desktop() {
                 });
             }
             _ => {}
+            }
         });
+}
+
+#[cfg(all(target_os = "windows", feature = "issue-1266-diagnostics"))]
+fn observe_issue1266_lifecycle(event: &RunEvent) {
+    use issue1266_debug::{Event, Facts, Kind, Operation, Outcome, Probe};
+    let (event, kind) = match event {
+        RunEvent::Ready => (Event::Ready, Kind::None),
+        RunEvent::ExitRequested { .. } => (Event::ExitRequested, Kind::None),
+        RunEvent::Exit => (Event::Exit, Kind::None),
+        RunEvent::WindowEvent { label, event, .. } => {
+            let event = match event {
+                tauri::WindowEvent::CloseRequested { .. } => Event::CloseRequested,
+                tauri::WindowEvent::Destroyed => Event::Destroyed,
+                _ => return,
+            };
+            let kind = match label.as_str() {
+                "main" => Kind::MainWindow,
+                "capsule" => Kind::CapsuleWindow,
+                "less-computer" => Kind::LessWindow,
+                _ => Kind::OtherWindow,
+            };
+            (event, kind)
+        }
+        _ => return,
+    };
+    Operation::new(Probe::P6).record(
+        event,
+        Outcome::Observed,
+        Facts {
+            kind,
+            ..Facts::default()
+        },
+    );
 }
 
 #[cfg(not(mobile))]
@@ -1383,9 +1516,6 @@ fn build_microphone_tray_menu<M: Manager<tauri::Wry>>(
         .microphone_device_name;
     let mut items = Vec::new();
     let mut submenu = SubmenuBuilder::with_id(app, "microphone", labels.microphone);
-    // CoreAudio device enumeration can block inside AudioUnitSetProperty while AppKit is
-    // finishing launch. Tray menus must be built on the main thread, so only consume the
-    // cache here; the watcher below owns every potentially blocking enumeration.
     let devices = app.state::<TrayMicrophoneDeviceCache>().0.lock().clone();
     let selected_available =
         selected.trim().is_empty() || devices.iter().any(|device| device.name == selected);
@@ -1461,8 +1591,6 @@ fn microphone_devices_with_signature(
     }
 }
 
-/// Enumerate devices off the main thread, update the shared cache, then rebuild the tray on
-/// AppKit's main thread only when the device signature changed.
 #[cfg(not(mobile))]
 fn refresh_microphone_cache_if_changed(
     app: &AppHandle,
@@ -1485,9 +1613,6 @@ fn refresh_microphone_cache_if_changed(
     }
 }
 
-/// Refreshes the tray microphone submenu on the main thread and notifies the frontend.
-/// Shared finalization path for the OS-native device-change callback and the slow polling
-/// fallback. Call on the main thread, or after being dispatched via `run_on_main_thread`.
 #[cfg(not(mobile))]
 fn refresh_microphone_on_main(app: &AppHandle) {
     if let Err(err) = refresh_tray_microphone_menu(app) {
@@ -1500,11 +1625,7 @@ fn refresh_microphone_on_main(app: &AppHandle) {
     );
 }
 
-/// Device-change debounce closure: called by OS-native notification callbacks (macOS
-/// CoreAudio / Windows MMDevice). The OS callback only schedules a background enumeration
-/// task; devices are never enumerated directly on the AppKit main thread or the
-/// CoreAudio/COM notification thread. Concurrent notifications are coalesced via
-/// `refresh_in_flight`, and signature debouncing avoids redundant menu refreshes.
+/// Builds the debounced OS device-change callback that refreshes the tray off the audio/main threads.
 #[cfg(not(mobile))]
 fn make_microphone_change_handler(app: AppHandle) -> impl Fn() + Send + Sync + 'static {
     let last_signature = Arc::new(parking_lot::Mutex::new(None));
@@ -1533,11 +1654,6 @@ fn make_microphone_change_handler(app: AppHandle) -> impl Fn() + Send + Sync + '
 fn start_tray_microphone_watcher(app: AppHandle) {
     TRAY_MICROPHONE_WATCHER_STOPPING.store(false, Ordering::Relaxed);
 
-    // 1) OS 原生设备变更通知（issue #470 的最优方案）：空闲零唤醒。
-    //    macOS → CoreAudio AudioObjectAddPropertyListener；Windows → IMMNotificationClient。
-    //    未提供原生路径的平台返回 false，纯靠下面的慢速兜底。
-    //    注册失败（OSStatus≠0 / RegisterEndpoint Err）只 warn，不 panic——兜底轮询保证
-    //    三平台都「永远能检测到设备」。
     let native_registered = device_watch::spawn_native_watcher(
         app.clone(),
         make_microphone_change_handler(app.clone()),
@@ -1550,21 +1666,12 @@ fn start_tray_microphone_watcher(app: AppHandle) {
         );
     }
 
-    // 2) All-platform slow fallback: unconditional 60s polling, reusing the signature
-    //    debounce (unchanged signature → continue, zero side effects). Guarantees device
-    //    changes are eventually detected when native notifications fail; when they work,
-    //    it is just a very-low-frequency safety net that almost never actually refreshes.
     if let Err(err) = std::thread::Builder::new()
         .name("openless-tray-mic-poll".into())
         .spawn(move || {
             let last_signature = parking_lot::Mutex::new(None);
-            // Populate the initially empty tray cache without blocking AppKit startup.
             refresh_microphone_cache_if_changed(&app, &last_signature);
             while !TRAY_MICROPHONE_WATCHER_STOPPING.load(Ordering::Relaxed) {
-                // 60s (not 10s): native notifications do real-time detection, this thread
-                // is only a fallback, so push it to 60s to further cut idle wakeups.
-                // Sleeping in 1s slices lets the exit flag take effect within 1s, avoiding
-                // a long thread hang on exit.
                 for _ in 0..60 {
                     if TRAY_MICROPHONE_WATCHER_STOPPING.load(Ordering::Relaxed) {
                         return;
@@ -1646,8 +1753,6 @@ pub(crate) fn refresh_tray_microphone_menu(_app: &AppHandle) -> tauri::Result<()
     Ok(())
 }
 
-/// Win11 22H2+ (Build 22621+) syncs the native title bar immersive dark / caption / text /
-/// border colors. DwmSetWindowAttribute errors on older Windows: warn only, never block startup.
 #[cfg(target_os = "windows")]
 fn apply_windows_caption_theme<R: Runtime>(window: &tauri::WebviewWindow<R>, dark: bool) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -1670,8 +1775,6 @@ fn apply_windows_caption_theme<R: Runtime>(window: &tauri::WebviewWindow<R>, dar
     };
     let hwnd = HWND(handle.hwnd.get() as *mut core::ffi::c_void);
 
-    // COLORREF 0x00BBGGRR — light matches the WindowChrome glass start color rgb(245,245,247);
-    // dark matches tokens.css --ol-surface (#141922) / --ol-ink (#f4f7fb) / --ol-surface-2 (#1a202b).
     let immersive_dark: i32 = i32::from(dark);
     let caption_color: u32 = if dark { 0x0022_1914 } else { 0x00F7_F5F5 };
     let text_color: u32 = if dark { 0x00FB_F7F4 } else { 0x002A_170F };
@@ -1709,7 +1812,6 @@ unsafe fn set_dwm_window_attribute<T>(
     }
 }
 
-/// Syncs the main window's native title bar on frontend theme change; no-op off Windows.
 #[tauri::command]
 fn set_windows_caption_theme(app: AppHandle, dark: bool) {
     #[cfg(target_os = "windows")]
@@ -1724,45 +1826,54 @@ fn set_windows_caption_theme(app: AppHandle, dark: bool) {
 
 #[tauri::command]
 fn restart_app(app: AppHandle) {
-    // The main-thread restart path skips the RunEvent::Exit handlers; stop the
-    // disposable capsule explicitly. The child also self-closes when the
-    // inherited pipe hits EOF, so an exit here can never orphan it.
     #[cfg(not(mobile))]
     if let Some(coordinator) = app.try_state::<Arc<coordinator::Coordinator>>() {
         coordinator.tauri_host().stop_native_capsule();
     }
+    #[cfg(not(mobile))]
+    stop_ask_desktop(&app);
     prepare_for_restart();
     #[cfg(target_os = "macos")]
     reset_tcc_for_beta_restart();
     restart_on_main_thread(app);
 }
 
-/// `AppHandle::restart` from a command thread routes through
-/// `ExitRequested { code: None }`, which the low-memory background policy
-/// deliberately prevents; hopping to the main thread takes tauri's direct
-/// spawn-and-exit path instead.
 fn restart_on_main_thread(app: AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || handle.restart());
 }
 
+const QUIT_FORCE_EXIT_GRACE: Duration = Duration::from_secs(3);
+
+fn request_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    std::thread::spawn(|| {
+        std::thread::sleep(QUIT_FORCE_EXIT_GRACE);
+        std::process::exit(0);
+    });
+    app.exit(0);
+}
+
 #[tauri::command]
 fn reset_accessibility_permission_and_restart_app(app: AppHandle) {
+    #[cfg(not(mobile))]
+    stop_ask_desktop(&app);
     prepare_for_restart();
     #[cfg(target_os = "macos")]
     reset_tcc_service_for_restart("Accessibility", "accessibility recovery");
     app.restart();
 }
 
+#[cfg(not(mobile))]
+fn stop_ask_desktop(app: &AppHandle) {
+    if let Some(desktop) = app.try_state::<Arc<ask_window::Desktop>>() {
+        desktop.shutdown();
+    }
+    if let Some(ask) = app.try_state::<Arc<ask_window::chat::AskHost>>() {
+        ask.stop();
+    }
+}
+
 fn prepare_for_restart() {
-    // macOS: auto-updates leave the newly installed .app with com.apple.quarantine (no
-    // matter how the Tauri updater unpacks, the download stream goes through LaunchServices
-    // and the output may still carry the xattr). Without stripping it, Gatekeeper blocks
-    // the relaunch with "OpenLess is damaged / from an unidentified developer", forcing the
-    // user to run xattr -cr manually — violating "auto-update must be zero-friction".
-    //
-    // Clear the xattr once, blocking, before restart. Tolerate failures (bad PATH, missing
-    // xattr, read-only disk, etc.); never block the restart itself.
     #[cfg(target_os = "macos")]
     if let Ok(exe) = std::env::current_exe() {
         if let Some(bundle) = exe
@@ -1778,14 +1889,8 @@ fn prepare_for_restart() {
     }
 }
 
-/// Forwards critical frontend errors (e.g. auto-update install failures) to the Rust file
-/// log (openless.log). The webview's console.error never reaches openless.log, so this
-/// dedicated IPC exists — after the user "exports logs" we get the real update-failure cause.
 #[tauri::command]
 fn log_client_error(message: String) {
-    // message is frontend-webview controlled and may be long or contain newlines (log
-    // forgery). Fold newlines into spaces first, then truncate on a UTF-8 char boundary,
-    // so one entry can't blow up the log size or its format.
     const MAX_LEN: usize = 2048;
     let mut sanitized = message.replace(['\n', '\r'], " ");
     if sanitized.len() > MAX_LEN {
@@ -1806,10 +1911,13 @@ fn reset_tcc_for_beta_restart() {
         return;
     }
 
-    // Beta builds are currently ad-hoc signed. Their code hash changes across builds, so
-    // old TCC rows can leave System Settings checked while AXIsProcessTrusted() is false.
     reset_tcc_service_for_restart("Accessibility", "beta ad-hoc identity refresh");
-    reset_tcc_service_for_restart("Microphone", "beta ad-hoc identity refresh");
+    let microphone = permissions::check_microphone();
+    if permissions::should_reset_microphone_tcc(microphone) {
+        reset_tcc_service_for_restart("Microphone", "beta ad-hoc identity refresh");
+    } else {
+        log::info!("[tcc] microphone already granted; skipping TCC reset");
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1818,7 +1926,7 @@ fn is_beta_build() -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn reset_tcc_service_for_restart(service: &str, reason: &str) {
+pub(crate) fn reset_tcc_service_for_restart(service: &str, reason: &str) {
     match std::process::Command::new("/usr/bin/tccutil")
         .args(["reset", service, OPENLESS_BUNDLE_ID])
         .status()
@@ -1902,14 +2010,14 @@ pub fn log_dir_path() -> std::path::PathBuf {
             return std::path::PathBuf::from(home)
                 .join("Library")
                 .join("Logs")
-                .join(crate::persistence::APP_DIR_NAME);
+                .join(build_identity::DIRECTORY);
         }
     }
     #[cfg(target_os = "windows")]
     {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             return std::path::PathBuf::from(local)
-                .join(crate::persistence::APP_DIR_NAME)
+                .join(build_identity::DIRECTORY)
                 .join("Logs");
         }
     }
@@ -1919,13 +2027,12 @@ pub fn log_dir_path() -> std::path::PathBuf {
             return std::path::PathBuf::from(home)
                 .join(".local")
                 .join("share")
-                .join(crate::persistence::APP_DIR_NAME)
+                .join(build_identity::DIRECTORY)
                 .join("logs");
         }
     }
     #[cfg(target_os = "android")]
     {
-        // Prefer cached JNI filesDir/logs; never use /data/local/tmp.
         if let Ok(dir) = crate::persistence::android_log_dir() {
             return dir;
         }
@@ -1934,7 +2041,7 @@ pub fn log_dir_path() -> std::path::PathBuf {
     }
     #[cfg(not(target_os = "android"))]
     {
-        std::env::temp_dir().join(crate::persistence::APP_DIR_NAME)
+        std::env::temp_dir().join(build_identity::DIRECTORY)
     }
 }
 
@@ -1950,23 +2057,32 @@ pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     };
     #[cfg(mobile)]
     let main = app.get_webview_window("main");
-    if let Some(w) = main {
-        let _ = w.show();
-        #[cfg(not(mobile))]
-        let _ = w.unminimize();
-        let _ = w.set_focus();
+    #[cfg(target_os = "macos")]
+    if let Some(window) = main {
+        desktop_resources::request_main_presentation(&window, true);
     }
-    activate_app(app);
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(w) = main {
+            let _ = w.show();
+            #[cfg(not(mobile))]
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+        activate_app(app);
+    }
 }
 
-/// Routes a CLI intent to the shared Core or the QA host still owned by Tauri. Two entry
-/// points share this: 1. first launch (end of lib.rs setup); 2. the single-instance
-/// callback (argv forwarded from the intercepted second process).
-///
-/// Async actions spawn on the Tauri runtime and never block the callback thread:
-/// - ToggleDictation enters the shared Core facade; CancelDictation releases the Less Host
-///   capture first, then cancels Core
-/// - ToggleQa forwards to handle_qa_hotkey_pressed (same semantics as pressing the QA hotkey)
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn main_window_frame_ready(window: tauri::WebviewWindow) {
+    if window.label() == "main" {
+        desktop_resources::main_frame_ready(&window);
+
+    }
+}
+
+/// Dispatches a CLI intent to Core or the Tauri QA host.
 fn dispatch_cli_intent<R: Runtime>(app: &AppHandle<R>, intent: cli::CliIntent) {
     match intent {
         cli::CliIntent::ToggleDictation => {
@@ -2004,20 +2120,7 @@ fn dispatch_cli_intent<R: Runtime>(app: &AppHandle<R>, intent: cli::CliIntent) {
                 }
             });
         }
-        cli::CliIntent::ToggleQa => {
-            let coordinator = app
-                .try_state::<Arc<coordinator::Coordinator>>()
-                .map(|state| Arc::clone(&*state));
-            let Some(coordinator) = coordinator else {
-                log::warn!("[cli] coordinator not yet managed; dropping QA intent");
-                return;
-            };
-            let coord = Arc::clone(&coordinator);
-            tauri::async_runtime::spawn(async move {
-                log::info!("[cli] toggle-qa: dispatching to qa hotkey handler");
-                coord.cli_toggle_qa_panel().await;
-            });
-        }
+        cli::CliIntent::ToggleQa => log::info!("[cli] Ask is unavailable"),
     }
 }
 
@@ -2031,10 +2134,11 @@ pub(crate) fn request_microphone_from_foreground<R: Runtime>(
 
 fn hide_main_window<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(not(mobile))]
-    if desktop_resources::active() {
-        // Hide now, destroy after a short grace so accidental close/reopen
-        // cycles keep the WebView (and its form state) alive.
+    {
+        #[cfg(target_os = "macos")]
         desktop_resources::hide_main_with_grace(app);
+        #[cfg(not(target_os = "macos"))]
+        desktop_resources::close_main(app);
         let app_for_preview = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
             if let Some(state) = app_for_preview.try_state::<commands::MicrophoneMonitorState>() {
@@ -2094,13 +2198,17 @@ fn activate_app<R: Runtime>(app: &AppHandle<R>) {
 #[cfg(not(target_os = "macos"))]
 fn activate_app<R: Runtime>(_app: &AppHandle<R>) {}
 
-/// Called after showing the capsule: if OpenLess is already the frontmost app, restore main
-/// window focus via makeKeyWindow. Does not call NSApp.activate or steal focus from other
-/// apps, per the CLAUDE.md constraint.
 #[cfg(target_os = "macos")]
 pub(crate) fn restore_main_window_key_if_active<R: Runtime>(app: &AppHandle<R>) {
     let main = app.get_webview_window("main");
+    let app_handle = app.clone();
     let _ = app.run_on_main_thread(move || {
+        if app_handle
+            .try_state::<Arc<ask_window::Desktop>>()
+            .is_some_and(|desktop| desktop.is_focused())
+        {
+            return;
+        }
         use objc2::msg_send;
         use objc2::runtime::{AnyClass, AnyObject, Bool};
         unsafe {
@@ -2157,14 +2265,6 @@ fn wait_for_app_activation<R: Runtime>(app: &AppHandle<R>) {
 #[cfg(not(target_os = "macos"))]
 fn wait_for_app_activation<R: Runtime>(_app: &AppHandle<R>) {}
 
-/// QA starts as a small composer and grows downwards after a question.
-const QA_WINDOW_WIDTH: f64 = 480.0;
-const QA_WINDOW_HEIGHT: f64 = 80.0;
-const QA_WINDOW_EXPANDED_HEIGHT: f64 = 560.0;
-/// Gap between the capsule and the QA window; matches the design spec.
-const QA_WINDOW_GAP_TO_CAPSULE: f64 = 8.0;
-/// Bottom margin reserved for the macOS Dock (same source as the capsule).
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct LogicalMonitorFrame {
     x: f64,
@@ -2214,12 +2314,7 @@ fn frame_distance_to_point_squared(frame: LogicalMonitorFrame, x: f64, y: f64) -
     dx * dx + dy * dy
 }
 
-/// Snapshot of the capsule's target monitor: physical rect + DPI scale.
-///
-/// On macOS it is derived from the focused input / caret position and shared by actual
-/// positioning and the capsule layout cache. Tauri monitor physical coordinates serve as
-/// the stable key; conversion to logical coordinates happens only right before
-/// set_position, avoiding doubled window sizes on Retina.
+/// Physical rect and DPI scale snapshot of the capsule's target monitor.
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CapsuleTargetMonitor {
@@ -2257,20 +2352,7 @@ impl CapsuleTargetMonitor {
     }
 }
 
-/// macOS: decides which monitor the capsule goes on.
-///
-/// Follows the **screen under the mouse cursor** — the user's action/attention focus and
-/// the only signal that is always available and permission-free, reliable across multiple
-/// monitors and Spaces. Only when the cursor can't be read (shouldn't happen) does it fall
-/// back to the AX focused-input/caret position.
-///
-/// Key: never use the capsule window's own current_monitor — while hidden it still points
-/// at the screen it last appeared on, so with multiple monitors the cache would wrongly
-/// conclude "no move needed" and lock the capsule to the first screen. Screen selection
-/// first looks for the screen containing the point; if the point briefly falls outside all
-/// screens it falls back to the nearest screen, avoiding total invisibility from virtual
-/// desktop negative coordinates / screen-arrangement edges. Positioning and the layout
-/// dedup cache share this function — both must look at the same screen.
+/// Selects the macOS target monitor for the capsule using the cursor screen (falling back to AX caret).
 #[cfg(target_os = "macos")]
 pub(crate) fn capsule_target_monitor<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
@@ -2279,9 +2361,6 @@ pub(crate) fn capsule_target_monitor<R: tauri::Runtime>(
     monitor_for_anchor_point(window, x, y)
 }
 
-/// Picks, in Tauri's monitor coordinate system, the monitor containing the logical point
-/// `(x, y)`; falls back to the nearest monitor when the point is outside all screens.
-/// Same coordinate space as AX / CGEvent's global display space (top-left origin, points).
 #[cfg(target_os = "macos")]
 fn monitor_for_anchor_point<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
@@ -2306,8 +2385,6 @@ fn monitor_for_anchor_point<R: tauri::Runtime>(
     )
 }
 
-/// Pure screen-picking logic (no Tauri / AppKit, so multi-monitor layouts are unit-testable):
-/// return the screen containing the point, else the nearest screen.
 #[cfg(target_os = "macos")]
 fn pick_monitor_for_anchor_point(
     monitors: impl IntoIterator<Item = CapsuleTargetMonitor>,
@@ -2331,20 +2408,7 @@ fn pick_monitor_for_anchor_point(
     nearest.map(|(_, target)| target)
 }
 
-/// Which monitor a floating window (QA / Less Computer panel / glow outline) goes on.
-///
-/// macOS uses the same signal as the capsule — the screen under the mouse cursor (see
-/// [`capsule_target_monitor`]) — so floating windows always appear on the same screen as
-/// the capsule. Other platforms lack that path and keep using the window's own
-/// `current_monitor`.
-///
-/// Key: **never** just ask the floating window's own `current_monitor`. These windows are
-/// lazily created and stay hidden; while hidden it points at the screen they last appeared
-/// on, and their first-ever appearance is on the system default (primary) screen — so every
-/// show computes the primary screen and places them back there, permanently pinned to the
-/// primary display and split from the capsule on multi-monitor setups. The capsule hit and
-/// fixed this same pitfall (see the `capsule_target_monitor` comment); the three floating
-/// windows missed it, fixed here.
+/// Selects the target monitor frame for floating windows (cursor screen on macOS).
 fn floating_window_monitor_frame<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
 ) -> tauri::Result<Option<LogicalMonitorFrame>> {
@@ -2368,8 +2432,6 @@ fn floating_window_monitor_frame<R: tauri::Runtime>(
     )))
 }
 
-/// First presentation may follow the pointer; resizing an existing chat stays
-/// on its own monitor. Work areas exclude the Dock/menu bar/taskbar.
 fn chat_window_work_area<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     initial: bool,
@@ -2498,11 +2560,7 @@ mod macos_capsule_ax {
         fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
     }
 
-    /// Current mouse cursor position in the "global display coordinate space" (top-left
-    /// origin, points). Identical to the AX caret coordinate space, so it can be compared
-    /// directly against `logical_frame` for screen picking. `CGEventGetLocation` is always
-    /// available and needs no permissions, making it the preferred signal for the capsule's
-    /// screen following.
+    /// Returns the cursor position in macOS global display coordinates (top-left origin, points).
     pub(super) fn mouse_cursor_point() -> Option<(f64, f64)> {
         unsafe {
             let event = CGEventCreate(std::ptr::null());
@@ -2649,19 +2707,7 @@ mod macos_capsule_ax {
     }
 }
 
-/// Clamps the window's top-left corner `(x, y)` (same coordinate space as area, physical px)
-/// into the given rect, **guaranteeing the whole window (incl. its w×h) stays visible inside
-/// the area**. With a work area this avoids covering the taskbar.
-///
-/// Pure function, no Win32 dependencies, so multi-monitor / negative-origin / weird-DPI
-/// inputs are unit-testable. issue #470: the Windows branch previously clamped only the top
-/// edge (`y.max(mon.top)`), leaving left/right/bottom unclamped — with negative multi-monitor
-/// coordinates the capsule could land off-screen with no observability. All four edges are
-/// clamped now.
-///
-/// When area is smaller than the window (`area_right - w < area_left`), `max_x` degenerates
-/// to `area_left` and `clamp` pulls the top-left corner back to the area's top-left, keeping
-/// at least the top-left corner visible without overflowing into negative out-of-bounds.
+/// Clamps window top-left `(x, y)` so the full `w×h` rect stays inside the monitor work area.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn clamp_to_monitor(
     x: i32,
@@ -2673,9 +2719,6 @@ fn clamp_to_monitor(
     area_right: i32,
     area_bottom: i32,
 ) -> (i32, i32) {
-    // Right/bottom bounds = area's bottom-right minus the window's own size, so the whole
-    // window stays visible. saturating_sub guards against subtraction overflow when
-    // area_right/area_bottom are extremely small (near i32::MIN).
     let max_x = area_right.saturating_sub(w).max(area_left);
     let max_y = area_bottom.saturating_sub(h).max(area_top);
     let clamped_x = x.clamp(area_left, max_x);
@@ -2683,189 +2726,7 @@ fn clamp_to_monitor(
     (clamped_x, clamped_y)
 }
 
-/// Places the QA window at the bottom-center of the screen just above the capsule. Called
-/// once during Tauri startup and before each show, so positions stay correct after the user
-/// switches monitors.
-fn position_qa_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
-    let Some((frame, scale)) = chat_window_work_area(window, true)? else {
-        return Ok(());
-    };
-    let capsule_height = capsule_height_for_qa();
-    let (x, y) = bottom_center_position(
-        frame,
-        QA_WINDOW_WIDTH,
-        QA_WINDOW_EXPANDED_HEIGHT,
-        capsule_height + QA_WINDOW_GAP_TO_CAPSULE,
-    );
-    window.set_position(tauri::PhysicalPosition::new(
-        (x * scale).round() as i32,
-        (y * scale).round() as i32,
-    ))?;
-    window.set_size(tauri::PhysicalSize::new(
-        (QA_WINDOW_WIDTH * scale).round() as u32,
-        (QA_WINDOW_HEIGHT * scale).round() as u32,
-    ))?;
-    Ok(())
-}
-
-/// Called on the native main thread by the restricted QA command. The compact
-/// state has a genuinely small native frame, so hidden content cannot eat clicks.
-pub(crate) fn set_qa_window_expanded<R: tauri::Runtime>(
-    app: &AppHandle<R>,
-    expanded: bool,
-) -> Result<(), String> {
-    let window = app
-        .get_webview_window("qa")
-        .ok_or_else(|| "qa_window_unavailable".to_string())?;
-    let area = chat_window_work_area(&window, false).map_err(|_| "qa_geometry_unavailable")?;
-    let scale = area.map(|(_, scale)| scale).unwrap_or(
-        window
-            .scale_factor()
-            .map_err(|_| "qa_geometry_unavailable")?,
-    );
-    let position = window
-        .inner_position()
-        .map_err(|_| "qa_geometry_unavailable")?
-        .to_logical::<f64>(scale);
-    let mut width = QA_WINDOW_WIDTH;
-    let mut height = if expanded {
-        QA_WINDOW_EXPANDED_HEIGHT
-    } else {
-        QA_WINDOW_HEIGHT
-    };
-    let (mut x, mut y) = (position.x, position.y);
-    if let Some((frame, _)) = area {
-        width = width.min((frame.width - 32.0).max(240.0));
-        height = height.min((frame.height - 64.0).max(QA_WINDOW_HEIGHT));
-        x = x.clamp(
-            frame.x + 16.0,
-            (frame.x + frame.width - width - 16.0).max(frame.x + 16.0),
-        );
-        y = y.clamp(
-            frame.y + 32.0,
-            (frame.y + frame.height - height - 16.0).max(frame.y + 32.0),
-        );
-    }
-    window
-        .set_position(tauri::PhysicalPosition::new(
-            (x * scale).round() as i32,
-            (y * scale).round() as i32,
-        ))
-        .map_err(|_| "qa_position_failed")?;
-    window
-        .set_size(tauri::PhysicalSize::new(
-            (width * scale).round() as u32,
-            (height * scale).round() as u32,
-        ))
-        .map_err(|_| "qa_resize_failed")?;
-    Ok(())
-}
-
-/// Shows the QA window and emits a state event (the frontend subscribes to `qa:state`).
-/// `content_kind` is an opaque string ("loading" / "answer" / "idle", etc.); the frontend
-/// React view decides which to render. **Never** steals focus from the frontmost app
-/// (keeps the Cmd+C fallback able to read the selection from the original app).
-pub(crate) fn show_qa_window<R: tauri::Runtime>(app: &AppHandle<R>, content_kind: &str) {
-    #[cfg(target_os = "android")]
-    {
-        match crate::android::jni::android::with_android_env(|env, context| {
-            crate::android::jni::android::open_qa_host(env, context)
-        }) {
-            Ok(()) => log::info!("[qa] android requested WarmupActivity foreground for QA"),
-            Err(error) => log::warn!("[qa] android failed to foreground WarmupActivity: {error}"),
-        }
-        log::info!("[qa] android publish qa:state to main kind={content_kind}");
-        tauri_events::publish(
-            app,
-            None,
-            openless_core::BackendEventKind::QaState(openless_core::QaStateEvent::simple(
-                openless_core::QaStateKind::Idle,
-            )),
-        );
-        return;
-    }
-
-    let Some(window) = ensure_qa_window(app) else {
-        log::info!("[qa] show 跳过：qa 窗口不存在 (content_kind={content_kind})");
-        return;
-    };
-    // Center only on first show; afterwards keep the user-dragged position.
-    if !QA_WINDOW_POSITIONED.load(Ordering::Relaxed) {
-        if let Err(e) = position_qa_window(&window) {
-            log::warn!("[qa] position before first show failed: {e}");
-        }
-        QA_WINDOW_POSITIONED.store(true, Ordering::Relaxed);
-    }
-    // macOS: don't use window.show() (it does makeKeyAndOrderFront, pushing OpenLess to
-    // frontmost; the subsequent capture_selection AX read / Cmd+C fallback would then run
-    // against OpenLess's own webview → can't grab the original app's selection). Use
-    // orderFrontRegardless so the window is visible but **not** key; the user's app stays
-    // frontmost and AX can still read the selection. Standard Spotlight / Raycast approach.
-    //
-    // ⚠️ Critical: every NSWindow operation must run on the main thread; macOS 26 asserts
-    // this hard (violations SIGTRAP immediately). show_qa_window is often called from a
-    // tokio worker (qa_hotkey_bridge_loop), so raw ObjC msg_send must be dispatched via
-    // `app.run_on_main_thread`. See issue #118 v2.
-    #[cfg(target_os = "macos")]
-    {
-        let window_clone = window.clone();
-        let _ = app.run_on_main_thread(move || {
-            use objc2::msg_send;
-            use objc2::runtime::AnyObject;
-            match window_clone.ns_window() {
-                Ok(handle) => {
-                    let ns = handle as *mut AnyObject;
-                    if ns.is_null() {
-                        log::warn!("[qa] ns_window null; falling back to window.show()");
-                        let _ = window_clone.show();
-                    } else {
-                        unsafe {
-                            let _: () = msg_send![ns, orderFrontRegardless];
-                        }
-                    }
-                }
-                Err(e) => {
-                    log::warn!("[qa] ns_window unavailable: {e}; falling back to window.show()");
-                    let _ = window_clone.show();
-                }
-            }
-        });
-    }
-    #[cfg(target_os = "windows")]
-    if !show_qa_window_no_activate(&window) {
-        log::warn!("[qa] show_no_activate failed; falling back to window.show()");
-        if let Err(e) = window.show() {
-            log::warn!("[qa] show fallback failed: {e}");
-        }
-    }
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    if let Err(e) = window.show() {
-        log::warn!("[qa] show failed: {e}");
-    }
-    // Cancel the pending exit-hide (fast close-open) and replay the entrance animation.
-    QA_PANEL_EPOCH.fetch_add(1, Ordering::SeqCst);
-    let _ = app.emit_to("qa", "chat-panel:shown", serde_json::json!({}));
-    tauri_events::publish(
-        app,
-        None,
-        openless_core::BackendEventKind::QaState(openless_core::QaStateEvent::simple(
-            openless_core::QaStateKind::Idle,
-        )),
-    );
-}
-
-/// Converts the chat-panel floating windows (qa / less-computer) into non-activating
-/// NSPanels (macOS; same technique as the capsule).
-///
-/// Goal: the panel can become key window **without OpenLess being activated** (Spotlight
-/// style). Previously typing focus went through `window.set_focus()`, which activates the
-/// whole app — the main window (settings page) comes to the foreground too, frontmost
-/// becomes OpenLess itself, and AX can no longer read the original app's selection. After
-/// the NonactivatingPanel conversion, clicking the input box / makeKeyWindow gives only the
-/// panel keyboard focus: the app stays in the background, the main window doesn't move, and
-/// frontmost is always the user's original app.
-/// Also CanJoinAllSpaces + FullScreenAuxiliary: selection polish often happens in fullscreen
-/// apps, so the panel must be able to overlay them.
+/// Converts a floating chat window into a non-activating NSPanel across all Spaces.
 #[cfg(target_os = "macos")]
 fn make_chat_window_panel_macos<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>, tag: &str) {
     use tauri_nspanel::cocoa::appkit::NSWindowCollectionBehavior;
@@ -2881,8 +2742,6 @@ fn make_chat_window_panel_macos<R: tauri::Runtime>(window: &tauri::WebviewWindow
                     let _: () = msg_send![raw, setStyleMask: current | (1usize << 7)];
                 }
             }
-            // Floating level (NSFloatingWindowLevel): above normal windows, below the
-            // menu bar / capsule (25).
             panel.set_level(3);
             panel.set_collection_behaviour(
                 NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary
@@ -2894,16 +2753,7 @@ fn make_chat_window_panel_macos<R: tauri::Runtime>(window: &tauri::WebviewWindow
     }
 }
 
-/// Drag fix for the chat-panel floating windows (qa / less-computer) on macOS.
-///
-/// `focus: false` makes Tauri create the window as a nonactivating panel (so it doesn't
-/// steal focus from the frontmost app). The cost: AppKit's `performWindowDragWithEvent:`
-/// doesn't work on nonactivating windows, so neither `data-tauri-drag-region` nor
-/// `WebviewWindow::start_dragging()` can drag them.
-///
-/// Fix: enable the NSWindow's `movableByWindowBackground` — this path doesn't depend on
-/// the window being key, same technique as the Spotlight / Raycast floaters. Set once and
-/// it holds for the window's lifetime.
+/// Enables `movableByWindowBackground` so non-activating macOS panels can be dragged.
 #[cfg(target_os = "macos")]
 fn make_chat_window_draggable_macos<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
@@ -2920,13 +2770,6 @@ fn make_chat_window_draggable_macos<R: tauri::Runtime>(
         log::warn!("[{tag}] ns_window null; drag fix skipped");
         return;
     }
-    // Exception guard: AppKit raises an NSException from inside setMovable when drag
-    // margins are inconsistent. Uncaught, the exception crosses the Rust boundary and
-    // aborts the whole app. Catch it and degrade to a log (dragging breaks but the app
-    // lives); the log names the specific exception to ease root-causing.
-    // SAFETY: the closure contains only two void-returning ObjC message sends and no Rust
-    // values needing destructors; exception unwinding past the closure frame stays
-    // memory-safe.
     let result = unsafe {
         objc2::exception::catch(std::panic::AssertUnwindSafe(|| {
             let _: () = msg_send![ns_window, setMovableByWindowBackground: Bool::YES];
@@ -2941,66 +2784,6 @@ fn make_chat_window_draggable_macos<R: tauri::Runtime>(
     }
 }
 
-/// Lazily creates the QA window: it used to be created eagerly in tauri.conf.json (keeping
-/// a resident WebKit process); now it is built on first show — nonexistent while idle →
-/// saves one resident webview. Config matches the old tauri.conf qa block item by item
-/// ("center": false ⇒ **don't** call .center(); "focus": false ⇒ focused(false)).
-/// Key: make_qa_window_draggable_macos used to run once at startup; it must be re-applied
-/// at creation time here, otherwise the lazily created QA window can't be dragged on macOS.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn ensure_qa_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<tauri::WebviewWindow<R>> {
-    if let Some(w) = app.get_webview_window("qa") {
-        return Some(w);
-    }
-    let built =
-        WebviewWindowBuilder::new(app, "qa", WebviewUrl::App("index.html?window=qa".into()))
-            .title("OpenLess QA")
-            .inner_size(QA_WINDOW_WIDTH, QA_WINDOW_HEIGHT)
-            .decorations(false)
-            .transparent(true)
-            .shadow(true)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .resizable(false)
-            .focused(false)
-            .visible(false)
-            .accept_first_mouse(true)
-            .build();
-    match built {
-        Ok(w) => {
-            // ⚠️ NSWindow operations must run on the main thread (macOS 26 hard
-            // requirement). ensure_qa_window is often entered from a tokio worker (hotkey
-            // bridge loop); calling setMovable directly on the worker thread makes AppKit
-            // throw an NSException from _postWindowNeedsToResetDragMargins and crash the
-            // whole app (root cause of four same-stack crashes on 2026-07-03) — dispatch
-            // back to the main thread.
-            #[cfg(target_os = "macos")]
-            {
-                let w_clone = w.clone();
-                let _ = app.run_on_main_thread(move || {
-                    make_chat_window_panel_macos(&w_clone, "qa");
-                    make_chat_window_draggable_macos(&w_clone, "qa");
-                });
-            }
-            Some(w)
-        }
-        Err(e) => {
-            log::warn!("[qa] lazy window create failed: {e}");
-            None
-        }
-    }
-}
-
-// Mobile routes QA to the main window (show_qa_window returns early on Android); Android's
-// WebviewWindowBuilder lacks the desktop methods, so this stub just returns the existing
-// window (compiles, but unreachable at runtime).
-#[cfg(any(target_os = "android", target_os = "ios"))]
-fn ensure_qa_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<tauri::WebviewWindow<R>> {
-    app.get_webview_window("qa")
-}
-
-/// Lazily creates the Less Computer window. On macOS it is additionally converted into a
-/// focus-stealing-free NSPanel.
 #[cfg(target_os = "macos")]
 fn ensure_less_computer_window<R: tauri::Runtime>(
     app: &AppHandle<R>,
@@ -3031,9 +2814,6 @@ fn ensure_less_computer_window<R: tauri::Runtime>(
     .build()
     {
         Ok(w) => {
-            // Same as QA: convert to a non-activating NSPanel (typing doesn't activate the
-            // app) + drag fix (movableByWindowBackground; must be on the main thread, see
-            // make_chat_window_draggable_macos).
             let w_clone = w.clone();
             app.run_on_main_thread(move || {
                 make_chat_window_panel_macos(&w_clone, "less-computer");
@@ -3083,10 +2863,7 @@ fn ensure_less_computer_window<R: tauri::Runtime>(
     })
 }
 
-/// Hides a chat panel with an exit animation: emits `chat-panel:closing` first so the
-/// frontend plays the exit animation, then truly hides after 240ms. A show in between
-/// (epoch advances) cancels the pending hide — avoiding "the close animation is still
-/// playing, the user re-summons, and an old timer hides the window".
+/// Hides a chat panel after emitting `chat-panel:closing` and waiting 240ms, fenced by epoch.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn hide_chat_window_animated<R: tauri::Runtime>(
     app: &AppHandle<R>,
@@ -3110,54 +2887,15 @@ fn hide_chat_window_animated<R: tauri::Runtime>(
     });
 }
 
-/// Hides the QA window. Shared by commands::qa_window_dismiss and coordinator session teardown.
-pub(crate) fn hide_qa_window<R: tauri::Runtime>(app: &AppHandle<R>) {
-    #[cfg(target_os = "android")]
-    {
-        let _ = app.emit_to("main", "qa:dismiss", serde_json::json!({}));
-        return;
-    }
-
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    hide_chat_window_animated(app, "qa", &QA_PANEL_EPOCH);
-}
-
-/// 「润色结果」不再有独立窗口：复用选区助手（qa）面板切到润色模式。核心在
-/// 「预览确认」输出模式下照旧只发 `HostAction::ShowSelectionPreview`。
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) fn show_selection_polish_preview<R: tauri::Runtime>(app: &AppHandle<R>) {
-    SELECTION_POLISH_PREVIEW_PENDING.store(true, Ordering::SeqCst);
-    show_qa_window(app, "polish-preview");
-    // 面板可能是本次才懒创建（刚挂载，订阅还没装上）——它在挂载时也会自己
-    // 拉一次负载（见 `get_selection_polish_preview` 的 pending 门禁）。
-    let _ = app.emit_to("qa", SELECTION_POLISH_PREVIEW_SHOWN, ());
-}
-
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub(crate) fn show_selection_polish_preview<R: tauri::Runtime>(_app: &AppHandle<R>) {}
-
-/// 退出「润色结果」模式。是否顺带关掉面板交给前端：面板可能正处在提问对话中，
-/// 不能被润色流程的收尾动作一起关掉（与 egui 侧 `HideSelectionPreview` 一致）。
-pub(crate) fn hide_selection_polish_preview<R: tauri::Runtime>(app: &AppHandle<R>) {
-    clear_selection_polish_preview_pending();
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    let _ = app;
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let _ = app.emit_to("qa", SELECTION_POLISH_PREVIEW_HIDE, ());
-}
-
 const VOICE_EDIT_WINDOW_WIDTH: f64 = 480.0;
 const VOICE_EDIT_WINDOW_HEIGHT: f64 = 620.0;
 
-/// Voice Edit uses a non-activating desktop panel so starting the first
-/// recording can still capture the editor that was frontmost before the panel
-/// appeared. Android embeds the same React panel in the main WebView instead.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn ensure_voice_edit_window<R: tauri::Runtime>(
     app: &AppHandle<R>,
-) -> Option<tauri::WebviewWindow<R>> {
+) -> Result<tauri::WebviewWindow<R>, String> {
     if let Some(window) = app.get_webview_window("voice-edit") {
-        return Some(window);
+        return Ok(window);
     }
     match WebviewWindowBuilder::new(
         app,
@@ -3182,28 +2920,25 @@ fn ensure_voice_edit_window<R: tauri::Runtime>(
             #[cfg(target_os = "macos")]
             {
                 let window_clone = window.clone();
-                let _ = app.run_on_main_thread(move || {
+                app.run_on_main_thread(move || {
                     make_chat_window_panel_macos(&window_clone, "voice-edit");
                     make_chat_window_draggable_macos(&window_clone, "voice-edit");
-                });
+                })
+                .map_err(|error| {
+                    log::warn!("[voice-edit] panel setup dispatch failed: {error}");
+                    format!("Voice Edit panel setup dispatch failed: {error}")
+                })?;
             }
-            Some(window)
+            Ok(window)
         }
         Err(error) => {
             log::warn!("[voice-edit] create panel failed: {error}");
-            None
+            Err(format!("Voice Edit window creation failed: {error}"))
         }
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
-fn ensure_voice_edit_window<R: tauri::Runtime>(
-    app: &AppHandle<R>,
-) -> Option<tauri::WebviewWindow<R>> {
-    app.get_webview_window("voice-edit")
-}
-
-pub(crate) fn show_voice_edit_window<R: tauri::Runtime>(app: &AppHandle<R>) {
+pub(crate) fn show_voice_edit_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     #[cfg(target_os = "android")]
     if let Err(error) = crate::android::jni::android::with_android_env(|env, context| {
         crate::android::jni::android::open_qa_host(env, context)
@@ -3213,39 +2948,52 @@ pub(crate) fn show_voice_edit_window<R: tauri::Runtime>(app: &AppHandle<R>) {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let _ = app.emit_to("main", "voice-edit:show", serde_json::json!({}));
-        return;
+        return Ok(());
     }
 
-    let Some(window) = ensure_voice_edit_window(app) else {
-        return;
-    };
-    #[cfg(target_os = "macos")]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        let window_clone = window.clone();
-        let _ = app.run_on_main_thread(move || {
-            use objc2::msg_send;
-            use objc2::runtime::AnyObject;
-            match window_clone.ns_window() {
-                Ok(handle) if !handle.is_null() => unsafe {
-                    let ns = handle as *mut AnyObject;
-                    let _: () = msg_send![ns, orderFrontRegardless];
-                },
-                _ => {
-                    let _ = window_clone.show();
+        let window = ensure_voice_edit_window(app)?;
+        #[cfg(target_os = "macos")]
+        {
+            let window_clone = window.clone();
+            app.run_on_main_thread(move || {
+                use objc2::msg_send;
+                use objc2::runtime::AnyObject;
+                match window_clone.ns_window() {
+                    Ok(handle) if !handle.is_null() => unsafe {
+                        let ns = handle as *mut AnyObject;
+                        let _: () = msg_send![ns, orderFrontRegardless];
+                    },
+                    _ => {
+                        let _ = window_clone.show();
+                    }
                 }
+            })
+            .map_err(|error| {
+                log::warn!("[voice-edit] show dispatch failed: {error}");
+                format!("Voice Edit window show dispatch failed: {error}")
+            })?;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if let Err(error) = window.set_focusable(false) {
+                log::warn!("[voice-edit] set_focusable failed: {error}");
             }
-        });
+            window.show().map_err(|error| {
+                log::warn!("[voice-edit] show failed: {error}");
+                format!("Voice Edit window show failed: {error}")
+            })?;
+        }
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+        window.show().map_err(|error| {
+            log::warn!("[voice-edit] show failed: {error}");
+            format!("Voice Edit window show failed: {error}")
+        })?;
+        VOICE_EDIT_PANEL_EPOCH.fetch_add(1, Ordering::SeqCst);
+        let _ = app.emit_to("voice-edit", "voice-edit:shown", serde_json::json!({}));
+        Ok(())
     }
-    #[cfg(target_os = "windows")]
-    {
-        // Preserve the external editor until capture; QA's helper deliberately focuses its WebView.
-        let _ = window.set_focusable(false);
-        let _ = window.show();
-    }
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    let _ = window.show();
-    VOICE_EDIT_PANEL_EPOCH.fetch_add(1, Ordering::SeqCst);
-    let _ = app.emit_to("voice-edit", "voice-edit:shown", serde_json::json!({}));
 }
 
 pub(crate) fn set_voice_edit_interactive<R: tauri::Runtime>(app: &AppHandle<R>, interactive: bool) {
@@ -3268,7 +3016,6 @@ pub(crate) fn hide_voice_edit_window<R: tauri::Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Selection voice: after speaking, the user chooses to ask a question or edit.
 #[cfg(all(not(mobile), target_os = "windows"))]
 fn ensure_selection_voice_intent_prompt_window<R: tauri::Runtime>(
     app: &AppHandle<R>,
@@ -3323,22 +3070,11 @@ pub(crate) fn hide_selection_voice_intent_prompt<R: tauri::Runtime>(app: &AppHan
 #[cfg(not(all(not(mobile), target_os = "windows")))]
 pub(crate) fn hide_selection_voice_intent_prompt<R: tauri::Runtime>(_app: &AppHandle<R>) {}
 
-// ───────────────────────── Less Computer window ─────────────────────────
-//
-// Chat window for the Less Computer voice Agent (window label = "less-computer").
-// Windows/macOS both provide the entry point, hotkey, and chat window, sharing Core
-// sessions and events; native window manipulation stays per-platform — macOS
-// NSWindow/AppKit adjustments must not leak into the Windows build.
-// On Linux the product window is owned by the egui Host, not created in Tauri;
-// unsupported platforms keep a no-op.
-
-/// Less Computer defaults to a desktop workspace; users can resize it afterwards.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const LESS_COMPUTER_WINDOW_WIDTH: f64 = 990.0;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const LESS_COMPUTER_WINDOW_HEIGHT: f64 = 680.0;
 
-/// Position the initial workspace within the monitor; subsequent shows preserve user geometry.
 #[cfg(target_os = "macos")]
 fn position_less_computer_window<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
@@ -3361,8 +3097,6 @@ fn position_less_computer_window<R: tauri::Runtime>(
     Ok(())
 }
 
-/// Shows the Less Computer window (no focus steal from the frontmost app, same technique
-/// as QA). `macos` build only.
 #[cfg(target_os = "macos")]
 pub(crate) fn show_less_computer_window<R: tauri::Runtime>(
     app: &AppHandle<R>,
@@ -3384,19 +3118,12 @@ pub(crate) fn show_less_computer_window<R: tauri::Runtime>(
 
         use objc2::msg_send;
         use objc2::runtime::AnyObject;
-        // This helper is also called from the Tokio worker that executes a text or
-        // voice Agent turn. Keep every AppKit-backed window mutation on the main
-        // thread; macOS aborts the process if a converted NSPanel is resized or moved
-        // from that worker while WebKit is servicing its custom URL scheme.
         if !LESS_COMPUTER_WINDOW_POSITIONED.load(Ordering::Relaxed) {
             match position_less_computer_window(&window_clone) {
                 Ok(()) => LESS_COMPUTER_WINDOW_POSITIONED.store(true, Ordering::Relaxed),
                 Err(e) => log::warn!("[less-computer] position before show failed: {e}"),
             }
         }
-        // A lazily-created window starts with Tauri's visible=false state. Cocoa's
-        // orderFrontRegardless alone does not always clear that state, leaving the first
-        // text-only launch invisible even though the NSPanel was created successfully.
         if let Err(e) = window_clone.show() {
             log::warn!("[less-computer] window.show before orderFront failed: {e}");
         }
@@ -3417,7 +3144,6 @@ pub(crate) fn show_less_computer_window<R: tauri::Runtime>(
                 let _ = window_clone.show();
             }
         }
-        // Serialize the entrance event with preference-driven hides.
         LESS_COMPUTER_PANEL_EPOCH.fetch_add(1, Ordering::SeqCst);
         let _ = app_for_show.emit_to("less-computer", "chat-panel:shown", serde_json::json!({}));
     })
@@ -3433,9 +3159,6 @@ pub(crate) fn show_less_computer_window<R: tauri::Runtime>(
         .ok_or_else(|| "Backend is not initialized".to_string())?
         .ensure_testing_features_enabled()
         .map_err(|error| error.message)?;
-    // Creation stays off the synchronous WebView IPC thread. Visibility and
-    // the opt-in recheck run together on the UI thread; acknowledge their result
-    // so the caller does not mistake a queued action for a successful opening.
     let window = ensure_less_computer_window(app)?;
     let app_for_show = app.clone();
     let (result_tx, result_rx) = std::sync::mpsc::sync_channel(1);
@@ -3443,7 +3166,11 @@ pub(crate) fn show_less_computer_window<R: tauri::Runtime>(
         let result = app_for_show
             .try_state::<Arc<openless_core::OpenLessBackend>>()
             .ok_or_else(|| "Backend is not initialized".to_string())
-            .and_then(|backend| backend.ensure_testing_features_enabled().map_err(|error| error.message))
+            .and_then(|backend| {
+                backend
+                    .ensure_testing_features_enabled()
+                    .map_err(|error| error.message)
+            })
             .and_then(|()| {
                 window.show().map_err(|error| {
                     log::warn!("[less-computer] show failed: {error}");
@@ -3452,12 +3179,15 @@ pub(crate) fn show_less_computer_window<R: tauri::Runtime>(
             });
         if result.is_ok() {
             LESS_COMPUTER_PANEL_EPOCH.fetch_add(1, Ordering::SeqCst);
-            let _ = app_for_show.emit_to("less-computer", "chat-panel:shown", serde_json::json!({}));
+            let _ =
+                app_for_show.emit_to("less-computer", "chat-panel:shown", serde_json::json!({}));
         }
         let _ = result_tx.send(result);
     })
     .map_err(|error| format!("Less Computer window show dispatch failed: {error}"))?;
-    result_rx.recv().map_err(|error| format!("Less Computer window show task failed: {error}"))?
+    result_rx
+        .recv()
+        .map_err(|error| format!("Less Computer window show task failed: {error}"))?
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -3467,7 +3197,6 @@ pub(crate) fn show_less_computer_window<R: tauri::Runtime>(
     Err("Less Computer window is not supported on this platform".to_string())
 }
 
-/// Hides the Less Computer window. Shared by the dismiss command / session teardown.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn hide_less_computer_window<R: tauri::Runtime>(app: &AppHandle<R>) {
     hide_chat_window_animated(app, "less-computer", &LESS_COMPUTER_PANEL_EPOCH);
@@ -3476,18 +3205,11 @@ pub(crate) fn hide_less_computer_window<R: tauri::Runtime>(app: &AppHandle<R>) {
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(crate) fn hide_less_computer_window<R: tauri::Runtime>(_app: &AppHandle<R>) {}
 
-/// Less Computer presents work and recording feedback inside its panel.
-/// Keep the host port callable without creating a full-screen glow WebView.
 pub(crate) fn show_less_computer_glow<R: tauri::Runtime>(_app: &AppHandle<R>) {}
 
-/// Hides the fullscreen rainbow-outline overlay.
 #[cfg(target_os = "macos")]
 pub(crate) fn hide_less_computer_glow<R: tauri::Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("less-computer-glow") {
-        // issue #470: notify the frontend "hidden" first so it unloads the fullscreen glow
-        // layer (4 infinite animations) — once the webview hides, GPU cost is zero;
-        // otherwise the webview keeps compositing the glow layer after .hide()
-        // (Windows especially never releases the animations).
         let _ = window.emit("less-computer-glow:active", false);
         let _ = window.hide();
     }
@@ -3496,52 +3218,12 @@ pub(crate) fn hide_less_computer_glow<R: tauri::Runtime>(app: &AppHandle<R>) {
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn hide_less_computer_glow<R: tauri::Runtime>(_app: &AppHandle<R>) {}
 
-/// Hands focus back to the QA window after the selection is captured (second half of the
-/// Windows focus-dance). Called by begin_qa_session when capture_selection finishes;
-/// no-op on non-Windows. issue #466.
-#[cfg(target_os = "windows")]
-pub(crate) fn refocus_qa_window<R: tauri::Runtime>(app: &AppHandle<R>) {
-    if let Some(window) = app.get_webview_window("qa") {
-        let _ = show_qa_window_no_activate(&window);
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-pub(crate) fn refocus_qa_window<R: tauri::Runtime>(_app: &AppHandle<R>) {}
-
-#[cfg(target_os = "windows")]
-fn show_qa_window_no_activate<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> bool {
-    // The name is historical; the actual behavior is now "show + focus" — the QA webview
-    // must really get keyboard focus so ESC reaches the React listener and the X button's
-    // first click isn't swallowed by the OS as an activation click.
-    //
-    // Why Tauri's show() / set_focus() instead of Win32 SetForegroundWindow + SetFocus:
-    //   - SetFocus(host_hwnd) alone doesn't guarantee the WebView2 child receives keyboard
-    //     events; WebView2 child windows have their own focus model. Tauri's internal
-    //     webview-specific path actually delivers focus to the webview.
-    //   - SetForegroundWindow can be rejected under Win11 focus-stealing prevention.
-    //     Tauri 2.x has fallbacks in its cross-platform abstraction (temporary SPI
-    //     adjustment / input queue attach).
-    //
-    // Trade-off vs issue #164 "QA window must not steal the frontmost app's focus": the
-    // window briefly becomes foreground when it appears, but begin_qa_session's focus-dance
-    // temporarily returns focus to the user's original app before capturing the selection
-    // (see the same-issue comment in coordinator.rs), and refocus_qa_window takes it back
-    // afterwards — the selection path still works; issue #164 being briefly violated for
-    // "the frame the QA window appears" is the cost of the #466 fix.
-    if window.show().is_err() {
-        return false;
-    }
-    let _ = window.set_focus();
-    true
-}
-
-/// Pure multi-monitor capsule helpers (tests run on every CI host). Window creation
-/// inside the module stays `cfg(windows)`.
 mod capsule_mirrors;
+mod capsule_feedback;
+#[cfg(not(mobile))]
+mod capsule_style_menu;
+mod vocab_card_placement;
 
-/// Init and card-return paths use the default stage; the recording display path passes the
-/// current style explicitly.
 pub(crate) fn position_capsule_bottom_center<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     translation_active: bool,
@@ -3549,8 +3231,6 @@ pub(crate) fn position_capsule_bottom_center<R: tauri::Runtime>(
     position_capsule_bottom_center_with_style(window, translation_active, types::CapsuleStyle::Siri)
 }
 
-/// Uses the system-reported work area, automatically avoiding the Dock / taskbar and
-/// following auto-hide settings.
 pub(crate) fn position_capsule_bottom_center_with_style<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
     translation_active: bool,
@@ -3602,9 +3282,6 @@ pub(crate) fn position_capsule_bottom_center_with_style_and_transcript<R: tauri:
     style: types::CapsuleStyle,
     transcript_visible: bool,
 ) -> tauri::Result<()> {
-    // Windows renders the transcript in a separate click-through overlay HWND. The capsule
-    // window itself therefore reserves only the body height; keeping the rail in this window
-    // would make its transparent gutter part of the input region again.
     let native_transcript_visible = if cfg!(target_os = "windows") {
         false
     } else {
@@ -3617,8 +3294,6 @@ pub(crate) fn position_capsule_bottom_center_with_style_and_transcript<R: tauri:
     );
     let bottom_gap = capsule_bottom_gap(style);
 
-    // Windows: keep one capsule on the display under the cursor, just like macOS.
-    // Do not use the capsule's old window position to select the display.
     #[cfg(target_os = "windows")]
     {
         if let Some(mon) = capsule_mirrors::target_monitor_rect(window) {
@@ -3626,9 +3301,6 @@ pub(crate) fn position_capsule_bottom_center_with_style_and_transcript<R: tauri:
         }
     }
 
-    // macOS: follow the monitor under the mouse cursor, not the monitor the capsule window
-    // last sat on — on any external screen / any Space, the hidden capsule can move before
-    // appearing.
     #[cfg(target_os = "macos")]
     {
         if let Some(mon) = capsule_target_monitor(window) {
@@ -3677,15 +3349,10 @@ struct CapsuleWindowBounds {
 }
 
 fn capsule_window_bounds(translation_active: bool) -> CapsuleWindowBounds {
-    // Pure light-effect voice stage (siri-glsl original proportions): light bar spans
-    // ~420px + glow diffusion margin. Kept in sync with the frontend's VOICE_ORB_STAGE_*
-    // in src/lib/capsuleLayout.ts.
     let _ = translation_active;
     capsule_window_bounds_for_style(types::CapsuleStyle::Siri)
 }
 
-/// Logical gap between the capsule and the work-area bottom edge (the work area already
-/// excludes the Dock / taskbar). Typeless hugs the edge.
 fn capsule_bottom_gap(style: types::CapsuleStyle) -> f64 {
     const EDGE_GAP: f64 = 12.0;
     match style {
@@ -3715,15 +3382,11 @@ fn capsule_window_bounds_for_style_with_transcript_and_translation(
     translation_active: bool,
 ) -> CapsuleWindowBounds {
     CapsuleWindowBounds {
-        // The typeless window area is 1/5 of the original size (460×128); the frontend
-        // scales content in sync with CSS zoom — see CapsuleStyles.css and
-        // src/lib/capsuleLayout.ts.
         width: match style {
             types::CapsuleStyle::Typeless => 206.0,
             types::CapsuleStyle::Siri | types::CapsuleStyle::Classic => 460.0,
         },
         height: match style {
-            // The rail sits above the 180px Siri stage: 40px rail + 8px gap.
             types::CapsuleStyle::Siri => {
                 if transcript_visible {
                     228.0
@@ -3731,8 +3394,6 @@ fn capsule_window_bounds_for_style_with_transcript_and_translation(
                     180.0
                 }
             }
-            // Classic keeps the 52px pill, 40px rail, 8px gap, 16px bottom inset,
-            // and enough headroom for the translating badge.
             types::CapsuleStyle::Classic => {
                 if cfg!(target_os = "windows") || transcript_visible {
                     172.0
@@ -3753,26 +3414,20 @@ fn capsule_window_bounds_for_style_with_transcript_and_translation(
 }
 
 fn capsule_visual_height(_translation_active: bool) -> f64 {
-    // The QA panel reuses this visual height for vertical spacing; the capsule itself is
-    // positioned by style size and the system work area.
     140.0
-}
-
-fn capsule_height_for_qa() -> f64 {
-    capsule_visual_height(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        bottom_center_position, capsule_height_for_qa, capsule_visual_height,
-        capsule_window_bounds, capsule_window_bounds_for_style,
-        capsule_window_bounds_for_style_with_transcript,
+        bottom_center_position, capsule_visual_height, capsule_window_bounds,
+        capsule_window_bounds_for_style, capsule_window_bounds_for_style_with_transcript,
         capsule_window_bounds_for_style_with_transcript_and_translation, clamp_to_monitor,
         frame_contains_point, frame_distance_to_point_squared, logical_monitor_frame,
-        parse_tray_style_pack_menu_id, resolve_tray_style_pack_id, rotate_log_if_too_large,
-        tray_style_menu_enabled, tray_style_pack_menu_entries, tray_style_pack_menu_id,
-        LogicalMonitorFrame, TrayLabels, LOG_ROTATE_LIMIT_BYTES,
+        parse_tray_style_pack_menu_id, permission_requires_visible_start,
+        resolve_tray_style_pack_id, rotate_log_if_too_large, tray_style_menu_enabled,
+        tray_style_pack_menu_entries, tray_style_pack_menu_id, LogicalMonitorFrame, TrayLabels,
+        LOG_ROTATE_LIMIT_BYTES,
     };
     #[cfg(target_os = "macos")]
     use super::{pick_monitor_for_anchor_point, CapsuleTargetMonitor};
@@ -3780,6 +3435,28 @@ mod tests {
         builtin_style_pack_for_mode, CapsuleStyle, PolishMode, StylePack, StylePackKind,
     };
     use std::io::Write;
+
+    #[test]
+    fn missing_mac_permissions_override_silent_start() {
+        use crate::permissions::PermissionStatus;
+
+        assert!(permission_requires_visible_start(
+            PermissionStatus::Denied,
+            PermissionStatus::Granted,
+        ));
+        assert!(permission_requires_visible_start(
+            PermissionStatus::Granted,
+            PermissionStatus::NotDetermined,
+        ));
+        assert!(!permission_requires_visible_start(
+            PermissionStatus::Granted,
+            PermissionStatus::NoDevice,
+        ));
+        assert!(!permission_requires_visible_start(
+            PermissionStatus::Granted,
+            PermissionStatus::NotApplicable,
+        ));
+    }
 
     #[test]
     fn tray_style_menu_is_windows_only() {
@@ -4044,11 +3721,6 @@ mod tests {
     }
 
     #[test]
-    fn qa_anchor_uses_normal_capsule_height_source() {
-        assert_eq!(capsule_height_for_qa(), 140.0);
-    }
-
-    #[test]
     fn logical_monitor_frame_preserves_negative_origin() {
         let frame = logical_monitor_frame(-2560, 720, 5120, 2880, 2.0);
 
@@ -4091,9 +3763,6 @@ mod tests {
         assert_eq!(frame_distance_to_point_squared(frame, -10.0, -910.0), 200.0);
     }
 
-    /// Typical dual-monitor layout: built-in Retina display left, external 1x display
-    /// right. Physical coordinates are per-screen (each with its own scale), so the 1x
-    /// external display starts at the built-in display's logical right edge x=1512.
     #[cfg(target_os = "macos")]
     fn built_in_and_external_monitors() -> [CapsuleTargetMonitor; 2] {
         [
@@ -4122,9 +3791,6 @@ mod tests {
         ]
     }
 
-    /// Floating windows (QA / Less Computer panel / glow outline) follow the screen under
-    /// the cursor, not the screen the window last sat on — if this ever regresses, floating
-    /// windows get pinned to the primary display on multi-monitor setups.
     #[test]
     #[cfg(target_os = "macos")]
     fn anchor_point_selects_the_monitor_under_the_cursor() {
@@ -4139,15 +3805,11 @@ mod tests {
         assert_eq!(on_built_in, monitors[0]);
     }
 
-    /// When the cursor briefly lands in the gap between screens (misaligned arrangement /
-    /// freshly unplugged), fall back to the nearest screen instead of returning None and
-    /// leaving the floating window in place.
     #[test]
     #[cfg(target_os = "macos")]
     fn anchor_point_outside_every_monitor_falls_back_to_the_nearest() {
         let monitors = built_in_and_external_monitors();
 
-        // x=-100 is left of every screen; the built-in screen is nearest.
         let picked = pick_monitor_for_anchor_point(monitors, -100.0, 600.0)
             .expect("nearest monitor should be returned for an off-screen point");
         assert_eq!(picked, monitors[0]);
@@ -4173,47 +3835,31 @@ mod tests {
         assert_eq!(pos, (-910.0, 276.0));
     }
 
-    // ---- #470: capsule four-edge clamp (pure function; synthetic multi-monitor /
-    // negative-origin / 1.5x DPI inputs) ----
-
     #[test]
     fn clamp_to_monitor_leaves_on_screen_position_untouched() {
-        // 1080p primary screen, slightly below center; the whole window is already
-        // visible → returned unchanged.
         let (x, y) = clamp_to_monitor(800, 900, 264, 126, 0, 0, 1920, 1040);
         assert_eq!((x, y), (800, 900));
     }
 
     #[test]
     fn clamp_to_monitor_pulls_back_off_screen_right_and_bottom() {
-        // x/y landed outside the screen's bottom-right → pulled back to "bottom-right minus
-        // window size"; the whole window stays visible.
         let (x, y) = clamp_to_monitor(2000, 1200, 264, 126, 0, 0, 1920, 1040);
         assert_eq!((x, y), (1920 - 264, 1040 - 126));
-        // The whole window's right/bottom edges land inside the area.
         assert!(x + 264 <= 1920);
         assert!(y + 126 <= 1040);
     }
 
     #[test]
     fn clamp_to_monitor_pushes_into_negative_origin_left_monitor() {
-        // Secondary screen left of the primary (negative X origin); the point landed left
-        // of it → clamped back to area_left.
-        // At 1.5x DPI the window is oversized but the area is still wider than the window;
-        // the top-left corner clamps to (-2560, top).
         let (x, y) = clamp_to_monitor(-3000, -100, 294, 138, -2560, 0, 0, 1440);
         assert_eq!(x, -2560);
         assert_eq!(y, 0);
-        // Right/bottom stay inside the area.
         assert!(x >= -2560 && x + 294 <= 0);
         assert!(y >= 0 && y + 138 <= 1440);
     }
 
     #[test]
     fn clamp_to_monitor_respects_work_area_above_taskbar() {
-        // Work-area bottom = 1040 (the taskbar occupies 1040..1080). The point lands in the
-        // taskbar region (y=1030) and must clamp to above "work-area bottom - window height"
-        // so the capsule never covers the taskbar.
         let (_x, y) = clamp_to_monitor(800, 1030, 264, 126, 0, 0, 1920, 1040);
         assert_eq!(y, 1040 - 126);
         assert!(y + 126 <= 1040);
@@ -4221,9 +3867,6 @@ mod tests {
 
     #[test]
     fn clamp_to_monitor_degrades_gracefully_when_window_wider_than_area() {
-        // Pathological input: area narrower than the window (rare, but must not panic or
-        // overflow into negative out-of-bounds).
-        // max_x clamps to area_left; clamp pulls the top-left corner back to area_left.
         let (x, y) = clamp_to_monitor(500, 500, 800, 600, 0, 0, 400, 300);
         assert_eq!((x, y), (0, 0));
     }
@@ -4287,8 +3930,6 @@ mod tests {
     }
 }
 
-/// Cards can be created after their first event was emitted. Replay their state
-/// after the frontend subscribes, rather than losing a passage on cold start.
 #[cfg(not(mobile))]
 #[tauri::command]
 fn get_capsule_auxiliary_snapshot(
@@ -4297,21 +3938,6 @@ fn get_capsule_auxiliary_snapshot(
     serde_json::json!({
         "suggestions": coord.backend().pending_corrections(),
         "fallback": coord.tauri_host().auxiliary_fallback_snapshot(),
-    })
-}
-
-/// Runtime health of the disposable native capsule, for the settings page:
-/// `active` mirrors the launch-time low-memory switch, `available` is false
-/// when the sidecar helper is missing or failed to initialize.
-#[cfg(not(mobile))]
-#[tauri::command]
-fn native_capsule_status(
-    coord: tauri::State<'_, Arc<coordinator::Coordinator>>,
-) -> serde_json::Value {
-    let (available, error) = coord.tauri_host().native_capsule_status();
-    serde_json::json!({
-        "active": crate::desktop_resources::active(),
-        "available": available,
-        "error": error,
+        "processing": coord.backend().snapshot().processing_dictations,
     })
 }

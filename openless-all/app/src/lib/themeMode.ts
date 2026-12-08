@@ -1,9 +1,8 @@
-// Theme preference: localStorage boot cache + Rust UserPreferences.theme_mode authority.
-// Applies via html[data-ol-theme] + CSS variables — no React re-render for color changes.
-
-import { getSettings, isTauri } from './ipc';
+import { getSettings } from './ipc/settings';
+import { isTauri } from './ipc/shared';
 import { syncWindowsCaptionTheme } from './platform';
-import type { ThemeMode } from './types';
+import { syncMacOSWindowTheme } from './nativeWindowTheme';
+import type { ThemeMode, UserPreferences } from './types';
 
 export type ThemePreference = ThemeMode;
 export type ResolvedTheme = 'light' | 'dark';
@@ -15,6 +14,9 @@ const SYSTEM_MEDIA = '(prefers-color-scheme: dark)';
 let systemListener: MediaQueryList | null = null;
 let systemHandler: ((event: MediaQueryListEvent) => void) | null = null;
 let activePreference: ThemePreference = 'system';
+let preferenceRevision = 0;
+let initialized = false;
+let initialTheme: Promise<void> = Promise.resolve();
 
 function readStoredPreference(): ThemePreference {
   try {
@@ -69,16 +71,21 @@ function detachSystemListener(): void {
 
 export function applyThemeMode(resolved: ResolvedTheme): void {
   const root = document.documentElement;
-  if (resolved === 'dark') {
-    root.dataset.olTheme = 'dark';
-  } else {
-    delete root.dataset.olTheme;
-  }
+  root.dataset.olTheme = resolved;
   root.style.colorScheme = resolved;
   void syncWindowsCaptionTheme(resolved === 'dark');
 }
 
-export function applyThemeFromPreference(pref: ThemePreference): void {
+function syncNativeAppearance(preference: ThemePreference): Promise<void> {
+  return syncMacOSWindowTheme(preference).then((applied) => {
+    if (applied && preference === 'system' && activePreference === preference) {
+      applyThemeMode(resolveTheme(preference));
+    }
+  });
+}
+
+export function applyThemeFromPreference(pref: ThemePreference): Promise<void> {
+  preferenceRevision++;
   activePreference = pref;
   writeStoredPreference(pref);
   if (pref === 'system') {
@@ -87,13 +94,20 @@ export function applyThemeFromPreference(pref: ThemePreference): void {
     detachSystemListener();
   }
   applyThemeMode(resolveTheme(pref));
+  return syncNativeAppearance(pref);
 }
 
 export function setThemePreference(pref: ThemePreference): void {
-  applyThemeFromPreference(pref);
+  void applyThemeFromPreference(pref);
+}
+
+export function initialThemeReady(): Promise<void> {
+  return initialTheme;
 }
 
 export function initThemeMode(): void {
+  if (initialized) return;
+  initialized = true;
   activePreference = readStoredPreference();
   if (activePreference === 'system') {
     attachSystemListener();
@@ -101,11 +115,29 @@ export function initThemeMode(): void {
   applyThemeMode(resolveTheme(activePreference));
 
   if (!isTauri) return;
-  void getSettings()
+  const requestedRevision = preferenceRevision;
+  initialTheme = (async () => {
+    try {
+      const { listen } = await import('@tauri-apps/api/event');
+      await listen<Partial<UserPreferences>>('prefs:changed', ({ payload }) => {
+        const preference = payload?.themeMode;
+        if (preference === 'light' || preference === 'dark' || preference === 'system') {
+          void applyThemeFromPreference(preference);
+        }
+      });
+    } catch (error) {
+      console.warn('[theme] failed to subscribe to preference changes', error);
+    }
+    return getSettings();
+  })()
     .then((prefs) => {
+      if (requestedRevision !== preferenceRevision) return;
       const rustPref = prefs.themeMode ?? 'system';
-      if (rustPref === activePreference) return;
-      applyThemeFromPreference(rustPref);
+      if (rustPref === activePreference) {
+        return syncNativeAppearance(rustPref);
+      } else {
+        return applyThemeFromPreference(rustPref);
+      }
     })
     .catch((error) => {
       console.warn('[theme] failed to reconcile theme from preferences', error);

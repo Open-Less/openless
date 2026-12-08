@@ -1,0 +1,114 @@
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useTranslation } from 'react-i18next';
+import { SiriGL } from './SiriGL';
+import { getCapsulePillMetrics } from '../../lib/capsuleLayout';
+import type { CapsuleState } from '../../api/contracts';
+import type { OS } from '../../runtime/environment';
+
+export interface VoiceOrbStageProps {
+  os: OS;
+  state: CapsuleState;
+  level: number;
+  warming?: boolean;
+  warmupMs?: number;
+  message?: string;
+}
+
+/** Pure light stage switching between SiriGL wave (recording) and orb (thinking/terminal). */
+export function VoiceOrbStage({
+  os,
+  state,
+  level,
+  warming,
+  warmupMs,
+  message,
+}: VoiceOrbStageProps) {
+  const { t } = useTranslation();
+  const metrics = useMemo(() => getCapsulePillMetrics(os), [os]);
+
+  const lastPhaseRef = useRef<'wave' | 'orb'>('wave');
+  let phase = lastPhaseRef.current;
+  if (state === 'recording') phase = 'wave';
+  else if (state === 'transcribing' || state === 'polishing') phase = 'orb';
+  lastPhaseRef.current = phase;
+  const isOrb = phase === 'orb';
+
+  const [waveAlive, setWaveAlive] = useState(true);
+  useEffect(() => {
+    if (!isOrb) {
+      setWaveAlive(true);
+      return undefined;
+    }
+    const timer = setTimeout(() => setWaveAlive(false), 1300);
+    return () => clearTimeout(timer);
+  }, [isOrb]);
+
+  return (
+    <div
+      style={{
+        width: metrics.width,
+        height: metrics.height,
+        boxSizing: metrics.boxSizing,
+        fontFamily: 'var(--ol-font-sans)',
+        position: 'relative',
+        pointerEvents: 'none',
+      }}
+    >
+      {waveAlive && (
+        <SiriGL
+          mode="wave"
+          level={level}
+          resolved={!isOrb}
+          warming={warming}
+          warmupMs={warmupMs}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            opacity: isOrb ? 0 : 1,
+            transition: isOrb ? 'opacity var(--duration-lg) var(--ease-in) .55s' : 'opacity var(--duration-exit-md) var(--ease-out)',
+          }}
+        />
+      )}
+      {isOrb && (
+        <SiriGL
+          mode="orb"
+          speed={state === 'transcribing' || state === 'polishing' ? 1.5 : 1.0}
+          merging={state !== 'transcribing' && state !== 'polishing'}
+          style={{
+            position: 'absolute',
+            left: '50%',
+            top: '50%',
+            width: 170,
+            height: 170,
+            marginLeft: -85,
+            marginTop: -85,
+            animation: 'siri-orb-in var(--duration-lg) var(--ease-out) .3s both',
+          }}
+        />
+      )}
+      {state === 'error' && <span style={errorGlowTextStyle}>{message || t('capsule.error')}</span>}
+    </div>
+  );
+}
+
+const errorGlowTextStyle: CSSProperties = {
+  position: 'absolute',
+  bottom: 24,
+  left: '50%',
+  transform: 'translateX(-50%)',
+  maxWidth: 400,
+  fontSize: 12,
+  fontWeight: 'var(--ol-font-weight-semibold)',
+  lineHeight: 1.4,
+  textAlign: 'center',
+  color: 'var(--ol-err)',
+  padding: '6px 12px',
+  background: 'var(--ol-capsule-pill-bg)',
+  border: '1px solid var(--ol-capsule-pill-border)',
+  borderRadius: 'var(--ol-r-lg)',
+  whiteSpace: 'nowrap',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+};

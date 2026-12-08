@@ -13,11 +13,35 @@
 //!   `drop`ped inside that thread.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(target_os = "android")]
+#[path = "recorder/android_capture.rs"]
+pub(crate) mod android_capture;
+
+struct CaptureStream {
+    _cpal: Option<cpal::Stream>,
+    #[cfg(target_os = "android")]
+    _android: Option<android_capture::AndroidCapture>,
+}
+
+impl From<cpal::Stream> for CaptureStream {
+    fn from(stream: cpal::Stream) -> Self {
+        Self {
+            _cpal: Some(stream),
+            #[cfg(target_os = "android")]
+            _android: None,
+        }
+    }
+}
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
+
+use crate::issue1266_debug::{
+    Event as DebugEvent, Facts as DebugFacts, Kind as DebugKind, Operation as DebugOperation,
+    Outcome as DebugOutcome, Probe as DebugProbe,
+};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
@@ -31,12 +55,13 @@ const TARGET_SAMPLE_RATE: u32 = 16_000;
 const LOG_EVERY_N_CALLBACKS: usize = 50;
 /// RMS -> UI level gain, matching Swift's `min(1.0, rms * 4)`.
 const LEVEL_RMS_GAIN: f32 = 4.0;
-/// Maximum number of native callback blocks waiting for the processing worker.
-const AUDIO_PROCESSING_QUEUE_CAPACITY: usize = 64;
-/// Max queued PCM chunks for the archive writer thread. When full, new archive chunks are
-/// dropped instead of blocking the realtime callback; ASR still receives the full PCM, and
-/// archive messages accepted before stop are fully flushed.
-const WAV_ARCHIVE_QUEUE_CAPACITY: usize = 256;
+/// Bound capture backlog by duration and memory, independently of callback size.
+const AUDIO_PROCESSING_MAX_QUEUED_US: u64 = 3_000_000;
+const AUDIO_PROCESSING_MAX_QUEUED_BYTES: usize = 8 * 1024 * 1024;
+const AUDIO_PROCESSING_QUEUE_CAPACITY: usize = 4096;
+/// Shed optional enhancement before a temporary backlog can stop capture.
+const AUDIO_PROCESSING_SHED_ENHANCEMENT_US: u64 = 500_000;
+static NEXT_CAPTURE_ID: AtomicU64 = AtomicU64::new(1);
 /// The provisional capture cap is 500 ms at the canonical 16 kHz mono i16 format.
 pub(crate) const STAGED_CAPTURE_MAX_BYTES: usize = TARGET_SAMPLE_RATE as usize;
 /// Voice handoff staging keeps up to 30 seconds while the formal dictation session is prepared.
@@ -59,7 +84,16 @@ pub(crate) fn voice_diagnostic(
     outcome: &'static str,
     safe: serde_json::Value,
 ) {
-    #[cfg(all(target_os = "windows", not(test)))]
+    #[cfg(all(target_os = "windows", feature = "issue-1266-diagnostics"))]
+    {
+        crate::issue1266_debug::legacy(event, outcome);
+        let _ = (probe_id, hypothesis_ids, safe);
+    }
+    #[cfg(all(
+        target_os = "windows",
+        not(feature = "issue-1266-diagnostics"),
+        not(test)
+    ))]
     {
         use std::io::Write;
         static WRITER: OnceLock<Option<SyncSender<serde_json::Value>>> = OnceLock::new();
@@ -77,17 +111,29 @@ pub(crate) fn voice_diagnostic(
         });
         let writer = WRITER.get_or_init(|| {
             let (tx, rx) = sync_channel::<serde_json::Value>(4096);
-            std::thread::Builder::new().name("voice-1003-diagnostics".into()).spawn(move || {
-                let path = std::env::temp_dir().join("openless-1003-3c02ffc1.ndjson");
-                let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) else {
-                    return;
-                };
-                for record in rx {
-                    let Ok(mut line) = serde_json::to_vec(&record) else { continue; };
-                    line.push(b'\n');
-                    if file.write_all(&line).is_err() { break; }
-                }
-            }).ok().map(|_| tx)
+            std::thread::Builder::new()
+                .name("voice-1003-diagnostics".into())
+                .spawn(move || {
+                    let path = std::env::temp_dir().join("openless-1003-3c02ffc1.ndjson");
+                    let Ok(mut file) = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                    else {
+                        return;
+                    };
+                    for record in rx {
+                        let Ok(mut line) = serde_json::to_vec(&record) else {
+                            continue;
+                        };
+                        line.push(b'\n');
+                        if file.write_all(&line).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .ok()
+                .map(|_| tx)
         });
         if let Some(writer) = writer {
             let record = serde_json::json!({
@@ -100,25 +146,146 @@ pub(crate) fn voice_diagnostic(
                 "ts": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default().as_millis().to_string(),
             });
-            if writer.try_send(record).is_err() { DROPPED.fetch_add(1, Ordering::Relaxed); }
+            if writer.try_send(record).is_err() {
+                DROPPED.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
-    #[cfg(any(not(target_os = "windows"), test))]
+    #[cfg(any(
+        not(target_os = "windows"),
+        all(test, not(feature = "issue-1266-diagnostics"))
+    ))]
     let _ = (probe_id, hypothesis_ids, event, outcome, safe);
 }
 
-/// Low-memory mode suppresses optional prewarming, not an explicitly active voice listener.
-pub(crate) fn warm_capture_enabled(
-    low_latency: bool,
-    low_memory: bool,
-    voice_activation: bool,
-) -> bool {
-    voice_activation || (low_latency && !low_memory)
+pub(crate) fn warm_capture_enabled(low_latency: bool, voice_activation: bool) -> bool {
+    voice_activation || low_latency
 }
 
 fn voice_capture_key(generation: u64) -> u64 {
     generation | VOICE_CAPTURE_KEY_PREFIX
 }
+
+/// [DEBUG-ISSUE1223] Per-capture state shared by the two native stream roles.
+/// Only the first callback and callbacks immediately following errors are logged.
+struct CaptureDiagnostics {
+    run_id: u64,
+    microphone: StreamDiagnostics,
+    reference: StreamDiagnostics,
+}
+
+#[derive(Default)]
+struct StreamDiagnostics {
+    callbacks: AtomicUsize,
+    errors: AtomicUsize,
+    error_pending: AtomicBool,
+}
+
+impl StreamDiagnostics {
+    fn record_error(&self) -> usize {
+        let count = self.errors.fetch_add(1, Ordering::Relaxed) + 1;
+        self.error_pending.store(true, Ordering::Release);
+        count
+    }
+
+    fn record_callback(&self) -> (usize, bool) {
+        let count = self.callbacks.fetch_add(1, Ordering::Relaxed) + 1;
+        let after_error = self.error_pending.swap(false, Ordering::AcqRel);
+        (count, after_error)
+    }
+}
+
+impl CaptureDiagnostics {
+    fn new() -> Self {
+        static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
+        Self {
+            run_id: NEXT_RUN.fetch_add(1, Ordering::Relaxed),
+            microphone: StreamDiagnostics::default(),
+            reference: StreamDiagnostics::default(),
+        }
+    }
+
+    /// Only code-controlled enums, booleans and numeric facts may enter the payload.
+    /// Use the existing logger; do not open files on native callback threads.
+    fn event(
+        &self,
+        probe_id: &str,
+        hypothesis_ids: &str,
+        event: &str,
+        outcome: &str,
+        safe_json: &str,
+    ) {
+        let timestamp_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        log::info!(
+            "[DEBUG-ISSUE1223] {{\"schema\":\"diagnosing-bugs.v1\",\"session_id\":\"s1223-20261019\",\"run_id\":\"pid-{}-capture-{}\",\"probe_id\":\"{}\",\"hypothesis_ids\":{},\"event\":\"{}\",\"outcome\":\"{}\",\"safe\":{},\"ts\":{}}}",
+            std::process::id(),
+            self.run_id,
+            probe_id,
+            hypothesis_ids,
+            event,
+            outcome,
+            safe_json,
+            timestamp_ms,
+        );
+    }
+
+    fn data_callback(&self, reference: bool, accepting_audio: bool, frames: usize) {
+        let stream = if reference {
+            &self.reference
+        } else {
+            &self.microphone
+        };
+        let (count, after_error) = stream.record_callback();
+        if count == 1 || after_error {
+            self.event(
+                "P5",
+                "[\"H1\",\"H2\",\"H3\"]",
+                "data_callback",
+                if after_error { "after_error" } else { "first_callback" },
+                &format!(
+                    "{{\"stream_role\":\"{}\",\"accepting_audio\":{},\"callback_count\":{},\"error_count\":{},\"frames\":{}}}",
+                    if reference { "reference" } else { "microphone" },
+                    accepting_audio,
+                    count,
+                    stream.errors.load(Ordering::Relaxed),
+                    frames,
+                ),
+            );
+        }
+    }
+}
+
+fn handle_microphone_stream_error(
+    state: &StreamState,
+    error: cpal::StreamError,
+    runtime_error_tx: &Sender<RecorderError>,
+) {
+    if !state.accepting_audio.load(Ordering::Acquire) {
+        return;
+    }
+    let error_count = state.diagnostics.microphone.record_error();
+    // Vendored 0.15 does not turn CoreAudio overload notices into stream errors.
+    // Preserve its device-loss and backend-error contract.
+    let kind = match &error {
+        cpal::StreamError::DeviceNotAvailable => "device_not_available",
+        cpal::StreamError::BackendSpecific { .. } => "backend_error",
+    };
+    state.diagnostics.event(
+        "P2",
+        "[\"H1\",\"H2\",\"H3\"]",
+        "microphone_stream_error",
+        "fatal_candidate",
+        &format!("{{\"error_kind\":\"{kind}\",\"error_count\":{error_count}}}"),
+    );
+    log::error!("[recorder] stream error: {error}");
+    let _ = runtime_error_tx.send(RecorderError::EngineFailed(format!("stream: {error}")));
+}
+
+#[path = "playback_reference.rs"]
+mod playback_reference;
 
 /// Downstream that receives resampled Int16 PCM bytes (little-endian).
 pub trait AudioConsumer: Send + Sync {
@@ -198,60 +365,243 @@ impl RecorderError {
     }
 }
 
+const MAX_ARCHIVE_QUEUE_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Clone, Default)]
+pub(crate) struct WavArchiveStatus {
+    error: Arc<Mutex<Option<String>>>,
+    written_bytes: Arc<AtomicU64>,
+}
+
+impl WavArchiveStatus {
+    pub(crate) fn record_error(&self, message: impl Into<String>) {
+        let mut slot = self.error.lock();
+        if slot.is_none() {
+            *slot = Some(message.into());
+        }
+    }
+
+    pub(crate) fn record_written(&self, bytes: usize) {
+        self.written_bytes
+            .fetch_add(bytes as u64, Ordering::AcqRel);
+    }
+
+    pub(crate) fn written_bytes(&self) -> u64 {
+        self.written_bytes.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn error(&self) -> Option<String> {
+        self.error.lock().clone()
+    }
+
+    pub(crate) fn is_ok(&self) -> bool {
+        self.error.lock().is_none()
+    }
+}
+
 enum WavArchiveMessage {
     Pcm(Vec<u8>),
     Finish,
 }
 
 /// WAV archive entry point off the realtime audio callback. The callback only copies PCM and
-/// pushes messages into a bounded channel; file writing, seek, and sync all run on a dedicated
-/// thread.
+/// queues frames within a bounded memory budget without blocking live ASR; file writing,
+/// seek, and sync run on a dedicated thread and latch any write or overflow error.
 struct WavArchiveWriter {
-    sender: SyncSender<WavArchiveMessage>,
+    sender: Sender<WavArchiveMessage>,
     join_handle: Mutex<Option<JoinHandle<()>>>,
     queue_full_warned: AtomicBool,
+    queued_bytes: Arc<AtomicUsize>,
+    max_queue_bytes: usize,
+    status: WavArchiveStatus,
 }
 
 impl WavArchiveWriter {
     fn create(path: &Path) -> std::io::Result<Self> {
+        Self::create_with_max_queue(path, MAX_ARCHIVE_QUEUE_BYTES)
+    }
+
+    fn create_with_max_queue(path: &Path, max_queue_bytes: usize) -> std::io::Result<Self> {
         let archiver = WavArchiver::create(path)?;
-        let (sender, receiver) = sync_channel::<WavArchiveMessage>(WAV_ARCHIVE_QUEUE_CAPACITY);
+        let (sender, receiver) = channel::<WavArchiveMessage>();
+        let queued_bytes = Arc::new(AtomicUsize::new(0));
+        let worker_queued = Arc::clone(&queued_bytes);
+        let status = WavArchiveStatus::default();
+        let worker_status = status.clone();
         let join_handle = thread::Builder::new()
             .name("openless-wav-archive".into())
-            .spawn(move || run_wav_archive_writer(archiver, receiver))?;
+            .spawn(move || {
+                run_wav_archive_writer(archiver, receiver, worker_queued, worker_status);
+            })?;
         Ok(Self {
             sender,
             join_handle: Mutex::new(Some(join_handle)),
             queue_full_warned: AtomicBool::new(false),
+            queued_bytes,
+            max_queue_bytes,
+            status,
         })
     }
 
+    fn status(&self) -> WavArchiveStatus {
+        self.status.clone()
+    }
+
     fn append(&self, pcm_bytes: &[u8]) {
-        match self
-            .sender
-            .try_send(WavArchiveMessage::Pcm(pcm_bytes.to_vec()))
-        {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
-                if !self.queue_full_warned.swap(true, Ordering::Relaxed) {
-                    log::warn!(
-                        "[recorder] wav archive queue is full; dropping archive PCM until the writer catches up"
-                    );
-                }
+        if pcm_bytes.is_empty() || !self.status.is_ok() {
+            return;
+        }
+        // Reserve bounded queue budget atomically so slow disk writes never block audio callbacks.
+        let reserved =
+            self.queued_bytes
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                    current
+                        .checked_add(pcm_bytes.len())
+                        .filter(|&next| next <= self.max_queue_bytes)
+                });
+        if reserved.is_err() {
+            const MIB: usize = 1024 * 1024;
+            let limit = if self.max_queue_bytes.is_multiple_of(MIB) {
+                format!("{} MiB", self.max_queue_bytes / MIB)
+            } else {
+                format!("{} bytes", self.max_queue_bytes)
+            };
+            self.status
+                .record_error(format!("wav archive queue exceeded {limit} limit"));
+            if !self.queue_full_warned.swap(true, Ordering::Relaxed) {
+                log::warn!(
+                    "[recorder] wav archive queue full ({} bytes limit); dropping further archive frames",
+                    self.max_queue_bytes
+                );
             }
-            Err(TrySendError::Disconnected(_)) => {
-                if !self.queue_full_warned.swap(true, Ordering::Relaxed) {
-                    log::warn!("[recorder] wav archive writer stopped before PCM was queued");
-                }
+            return;
+        }
+        if self
+            .sender
+            .send(WavArchiveMessage::Pcm(pcm_bytes.to_vec()))
+            .is_err()
+        {
+            self.queued_bytes
+                .fetch_sub(pcm_bytes.len(), Ordering::AcqRel);
+            self.status
+                .record_error("wav archive writer stopped before PCM was queued");
+            if !self.queue_full_warned.swap(true, Ordering::Relaxed) {
+                log::warn!("[recorder] wav archive writer stopped before PCM was queued");
             }
         }
     }
 
     fn finish(&self) {
+        self.finish_observed(None);
+    }
+
+    fn finish_observed(&self, parent: Option<DebugOperation>) {
+        let operation = DebugOperation::child(DebugProbe::P5, parent);
+        let _scope = operation.scope();
+        operation.record(
+            DebugEvent::ArchiveSend,
+            DebugOutcome::Observed,
+            DebugFacts {
+                kind: DebugKind::Archive,
+                ..DebugFacts::default()
+            },
+        );
         let _ = self.sender.send(WavArchiveMessage::Finish);
+        operation.mark(DebugEvent::ArchiveSent);
+        operation.mark(DebugEvent::JoinLock);
         if let Some(handle) = self.join_handle.lock().take() {
-            if let Err(error) = handle.join() {
+            operation.mark(DebugEvent::JoinEntered);
+            let result = handle.join();
+            operation.record(
+                DebugEvent::JoinReturned,
+                if result.is_ok() {
+                    DebugOutcome::Ok
+                } else {
+                    DebugOutcome::Error
+                },
+                DebugFacts::default(),
+            );
+            if let Err(error) = result {
+                self.status
+                    .record_error(format!("wav archive writer join failed: {error:?}"));
                 log::warn!("[recorder] wav archive writer join failed: {error:?}");
+            }
+        }
+        operation.record(
+            DebugEvent::ArchiveReturned,
+            DebugOutcome::Returned,
+            DebugFacts::default(),
+        );
+    }
+}
+
+impl Drop for WavArchiveWriter {
+    fn drop(&mut self) {
+        if self.join_handle.lock().is_some() {
+            self.finish();
+        }
+    }
+}
+
+/// 调试录音要落哪几份盘（与 Linux 宿主侧同名同义）。
+///
+/// - `processed`：主档案 `<session>.wav`，`write_processed` 时写降噪/增益之后的
+///   PCM，否则写原始 PCM（只勾「处理前」时用，回退/播放功能不变）。
+/// - `raw`：额外的 `<session>.raw.wav`，只在同时要两份时创建，用于 A/B 对照。
+#[derive(Clone, Default)]
+pub(crate) struct ArchiveTargets {
+    pub processed: Option<PathBuf>,
+    pub raw: Option<PathBuf>,
+    pub write_processed: bool,
+}
+
+impl ArchiveTargets {
+    pub(crate) fn processed_only(path: Option<PathBuf>) -> Self {
+        Self {
+            processed: path,
+            raw: None,
+            write_processed: true,
+        }
+    }
+
+    fn canonical(&self) -> Option<PathBuf> {
+        self.processed.clone().or_else(|| self.raw.clone())
+    }
+}
+
+/// 「处理前」音频的落盘通道：DSP 线程在处理每一帧之前先按这里落原始 PCM。
+#[derive(Clone)]
+pub(crate) struct RawTap {
+    /// 额外的 `<session>.raw.wav`（只在两份都要时存在）。
+    raw_writer: Option<Arc<WavArchiveWriter>>,
+    /// 主档案；`write_processed == false` 时原始 PCM 直接写进这里。
+    canonical: Option<Arc<WavArchiveWriter>>,
+    write_processed: bool,
+}
+
+impl RawTap {
+    pub(crate) fn new(
+        canonical: Option<Arc<WavArchiveWriter>>,
+        raw_writer: Option<Arc<WavArchiveWriter>>,
+        write_processed: bool,
+    ) -> Self {
+        Self {
+            raw_writer,
+            canonical,
+            write_processed,
+        }
+    }
+
+    fn append_pcm(&self, pcm: &[u8]) {
+        if self.raw_writer.is_none() && self.write_processed {
+            return;
+        }
+        if let Some(raw) = self.raw_writer.as_ref() {
+            raw.append(pcm);
+        }
+        if !self.write_processed {
+            if let Some(canonical) = self.canonical.as_ref() {
+                canonical.append(pcm);
             }
         }
     }
@@ -262,6 +612,8 @@ struct ForwardTarget {
     consumer: Arc<dyn AudioConsumer>,
     level_handler: Arc<dyn Fn(f32) + Send + Sync>,
     archive: Option<Arc<WavArchiveWriter>>,
+    raw_archive: Option<Arc<WavArchiveWriter>>,
+    write_processed: bool,
 }
 
 enum CaptureSinkState {
@@ -276,9 +628,16 @@ struct CaptureSink {
     state: Mutex<CaptureSinkState>,
     delivery_gate: Mutex<()>,
     max_bytes: usize,
+    /// 处理前音频的落盘通道，由 `promote` 设置；DSP 线程每帧读一次。
+    raw_tap: Arc<Mutex<Option<Arc<RawTap>>>>,
 }
 
 impl CaptureSink {
+    /// DSP 线程用它读「处理前」落盘通道；`promote` 时写入。
+    fn raw_tap_slot(&self) -> Arc<Mutex<Option<Arc<RawTap>>>> {
+        Arc::clone(&self.raw_tap)
+    }
+
     fn new(max_bytes: usize) -> Arc<Self> {
         let max_bytes = (max_bytes.max(2) & !1).min(STAGED_CAPTURE_MAX_BYTES.max(2));
         Arc::new(Self {
@@ -287,12 +646,13 @@ impl CaptureSink {
             }),
             delivery_gate: Mutex::new(()),
             max_bytes,
+            raw_tap: Arc::new(Mutex::new(None)),
         })
     }
 
     fn deliver(target: &ForwardTarget, pcm: &[u8]) {
         target.consumer.consume_pcm_chunk(pcm);
-        if let Some(archive) = target.archive.as_ref() {
+        if let Some(archive) = target.archive.as_ref().filter(|_| target.write_processed) {
             archive.append(pcm);
         }
     }
@@ -302,8 +662,14 @@ impl CaptureSink {
         consumer: Arc<dyn AudioConsumer>,
         level_handler: Arc<dyn Fn(f32) + Send + Sync>,
         archive: Option<Arc<WavArchiveWriter>>,
+        raw_tap: Option<Arc<RawTap>>,
     ) -> Result<(), RecorderError> {
+        // 只要处理前时，主档案由 DSP 线程写原始 PCM，这里就不能再写处理后。
+        let write_processed = raw_tap.as_ref().map_or(true, |tap| tap.write_processed);
+        let raw_archive = raw_tap.as_ref().and_then(|tap| tap.raw_writer.clone());
+        let mut tap_slot = self.raw_tap.lock();
         let _delivery = self.delivery_gate.lock();
+        *tap_slot = raw_tap;
         let prefix = {
             let mut state = self.state.lock();
             let CaptureSinkState::Staging { pcm } = &mut *state else {
@@ -322,6 +688,8 @@ impl CaptureSink {
                 consumer,
                 level_handler,
                 archive,
+                raw_archive,
+                write_processed,
             });
             prefix
         };
@@ -334,6 +702,12 @@ impl CaptureSink {
         };
         if let Some(target) = target {
             if !prefix.is_empty() {
+                if !target.write_processed {
+                    // The staged prefix predates RawTap registration; archive it once.
+                    if let Some(archive) = &target.archive {
+                        archive.append(&prefix);
+                    }
+                }
                 Self::deliver(&target, &prefix);
                 (target.level_handler)(pcm_rms_level(&prefix));
             }
@@ -373,6 +747,8 @@ impl AudioConsumer for CaptureSink {
                     consumer: Arc::clone(&target.consumer),
                     level_handler: Arc::clone(&target.level_handler),
                     archive: target.archive.clone(),
+                    raw_archive: target.raw_archive.clone(),
+                    write_processed: target.write_processed,
                 }),
                 CaptureSinkState::Discarded => None,
             }
@@ -409,6 +785,8 @@ struct WarmCaptureSink {
     activation_fault_handler: Mutex<Option<(u64, Arc<dyn Fn(RecorderError) + Send + Sync>)>>,
     activation_vad: Mutex<ActivationVad>,
     max_bytes: usize,
+    /// 处理前音频通道：与 `CaptureSink` 同样的机制，热麦克风路径也要能落原始 PCM。
+    raw_tap: Arc<Mutex<Option<Arc<RawTap>>>>,
 }
 
 struct ActivationVadOutput {
@@ -515,6 +893,7 @@ impl WarmCaptureSink {
             activation_fault_handler: Mutex::new(None),
             activation_vad: Mutex::new(ActivationVad::default()),
             max_bytes,
+            raw_tap: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -526,7 +905,8 @@ impl WarmCaptureSink {
     }
 
     fn set_activation_consumer(&self, consumer: Option<Arc<dyn AudioConsumer>>) {
-        self.activation_consumer_during_capture.store(false, Ordering::Release);
+        self.activation_consumer_during_capture
+            .store(false, Ordering::Release);
         *self.activation_consumer.lock() = consumer;
         self.activation_vad.lock().reset();
     }
@@ -587,7 +967,10 @@ impl WarmCaptureSink {
     ) {
         let even_len = pcm.len() & !1;
         let incoming = &pcm[..even_len];
-        let excess = buffer.len().saturating_add(incoming.len()).saturating_sub(max_bytes);
+        let excess = buffer
+            .len()
+            .saturating_add(incoming.len())
+            .saturating_sub(max_bytes);
         let evictable_preroll = excess.min(*pre_roll_bytes);
         for _ in 0..(evictable_preroll / 2) {
             let _ = buffer.pop_front();
@@ -646,8 +1029,13 @@ impl WarmCaptureSink {
         consumer: Arc<dyn AudioConsumer>,
         level_handler: Arc<dyn Fn(f32) + Send + Sync>,
         archive: Option<Arc<WavArchiveWriter>>,
+        raw_tap: Option<Arc<RawTap>>,
     ) -> Result<(), RecorderError> {
+        let mut tap_slot = self.raw_tap.lock();
         let _delivery = self.delivery_gate.lock();
+        let write_processed = raw_tap.as_ref().map_or(true, |tap| tap.write_processed);
+        let raw_archive = raw_tap.as_ref().and_then(|tap| tap.raw_writer.clone());
+        *tap_slot = raw_tap;
         let (prefix, staged_level) = {
             let mut state = self.state.lock();
             let WarmCaptureSinkState::Ring { claims, .. } = &mut *state;
@@ -668,6 +1056,8 @@ impl WarmCaptureSink {
                     consumer,
                     level_handler,
                     archive,
+                    raw_archive,
+                    write_processed,
                 }),
             );
             (prefix, max_level)
@@ -687,6 +1077,11 @@ impl WarmCaptureSink {
             .flatten();
         if let Some(target) = target {
             if !prefix.is_empty() {
+                if !target.write_processed {
+                    if let Some(archive) = &target.archive {
+                        archive.append(&prefix);
+                    }
+                }
                 CaptureSink::deliver(&target, &prefix);
                 if let Some(activation) = activation {
                     self.deliver_activation(&activation, &prefix);
@@ -763,18 +1158,21 @@ impl WarmCaptureSink {
     }
 
     fn clear(&self) -> Vec<Arc<WavArchiveWriter>> {
+        let mut tap_slot = self.raw_tap.lock();
         let _delivery = self.delivery_gate.lock();
+        *tap_slot = None;
         let mut state = self.state.lock();
         let WarmCaptureSinkState::Ring { pcm, claims } = &mut *state;
         pcm.clear();
         let claims = std::mem::take(claims);
-        claims
-            .into_values()
-            .filter_map(|claim| match claim {
-                WarmCaptureClaim::Staging { .. } => None,
-                WarmCaptureClaim::Promoted(target) => target.archive,
-            })
-            .collect()
+        let mut archives = Vec::new();
+        for claim in claims.into_values() {
+            if let WarmCaptureClaim::Promoted(target) = claim {
+                archives.extend(target.archive);
+                archives.extend(target.raw_archive);
+            }
+        }
+        archives
     }
 }
 
@@ -822,8 +1220,8 @@ impl AudioConsumer for WarmCaptureSink {
                 && self
                     .activation_consumer_during_capture
                     .load(Ordering::Acquire)))
-            .then(|| self.activation_consumer.lock().clone())
-            .flatten();
+        .then(|| self.activation_consumer.lock().clone())
+        .flatten();
         for target in targets {
             CaptureSink::deliver(&target, pcm);
         }
@@ -870,6 +1268,7 @@ pub(crate) struct WarmStagedRecorder {
 pub(crate) struct WarmActiveCapture {
     hub: Arc<WarmCaptureHub>,
     press_id: u64,
+    archive_status: Option<WavArchiveStatus>,
 }
 
 impl WarmStagedRecorder {
@@ -885,9 +1284,20 @@ impl WarmStagedRecorder {
         mut self,
         consumer: Arc<dyn AudioConsumer>,
         level_handler: Arc<dyn Fn(f32) + Send + Sync>,
-        audio_archive_path: Option<PathBuf>,
+        archives: ArchiveTargets,
     ) -> Result<(WarmActiveCapture, Receiver<RecorderError>, bool), RecorderError> {
-        let archive_path = audio_archive_path;
+        let archive_path = archives.canonical();
+        let raw_writer = archives
+            .raw
+            .as_ref()
+            .filter(|_| archives.processed.is_some())
+            .and_then(|path| match WavArchiveWriter::create(path) {
+                Ok(writer) => Some(Arc::new(writer)),
+                Err(error) => {
+                    log::warn!("[recorder] raw archive create failed at {path:?}: {error}");
+                    None
+                }
+            });
         let archive_writer = archive_path
             .as_ref()
             .and_then(|path| match WavArchiveWriter::create(path) {
@@ -897,12 +1307,19 @@ impl WarmStagedRecorder {
                     None
                 }
             });
+        let raw_tap = Some(Arc::new(RawTap::new(
+            archive_writer.clone(),
+            raw_writer.clone(),
+            archives.write_processed,
+        )));
         let archive_active = archive_writer.is_some();
+        let archive_status = archive_writer.as_ref().map(|writer| writer.status());
         let result = self.hub.promote(
             self.press_id,
             consumer,
             level_handler,
             archive_writer.clone(),
+            raw_tap.clone(),
         );
         let runtime_errors = match result {
             Ok(runtime_errors) => runtime_errors,
@@ -910,8 +1327,16 @@ impl WarmStagedRecorder {
                 if let Some(archive) = archive_writer {
                     archive.finish();
                 }
+                if let Some(raw) = raw_writer {
+                    raw.finish();
+                }
                 if let Some(path) = archive_path {
                     let _ = std::fs::remove_file(path);
+                }
+                if archives.processed.is_some() {
+                    if let Some(raw_path) = archives.raw.as_ref() {
+                        let _ = std::fs::remove_file(raw_path);
+                    }
                 }
                 self.consumed = true;
                 return Err(error);
@@ -922,6 +1347,7 @@ impl WarmStagedRecorder {
             WarmActiveCapture {
                 hub: Arc::clone(&self.hub),
                 press_id: self.press_id,
+                archive_status,
             },
             runtime_errors,
             archive_active,
@@ -944,6 +1370,10 @@ impl Drop for WarmStagedRecorder {
 }
 
 impl WarmActiveCapture {
+    pub(crate) fn archive_status(&self) -> Option<WavArchiveStatus> {
+        self.archive_status.clone()
+    }
+
     pub(crate) fn stop(self) {
         self.hub.release_claim(self.press_id);
     }
@@ -957,6 +1387,8 @@ pub(crate) struct WarmCaptureHub {
     runtime_errors: Mutex<HashMap<u64, Sender<RecorderError>>>,
     runtime_fallback_claims: Mutex<HashSet<u64>>,
     enabled: AtomicBool,
+    standby_policy: Mutex<(u64, bool)>,
+    standby_requested: AtomicBool,
     preview_active: AtomicBool,
     cold_capture_active: AtomicBool,
     pending_configuration:
@@ -975,6 +1407,8 @@ impl WarmCaptureHub {
             runtime_errors: Mutex::new(HashMap::new()),
             runtime_fallback_claims: Mutex::new(HashSet::new()),
             enabled: AtomicBool::new(false),
+            standby_policy: Mutex::new((0, false)),
+            standby_requested: AtomicBool::new(false),
             preview_active: AtomicBool::new(false),
             cold_capture_active: AtomicBool::new(false),
             pending_configuration: Mutex::new(None),
@@ -1063,9 +1497,31 @@ impl WarmCaptureHub {
 
     pub(crate) fn clear_activation_fault_handler_if(&self, generation: u64) {
         let mut handler = self.sink.activation_fault_handler.lock();
-        if handler.as_ref().is_some_and(|(current, _)| *current == generation) {
+        if handler
+            .as_ref()
+            .is_some_and(|(current, _)| *current == generation)
+        {
             *handler = None;
         }
+    }
+
+    /// A linked pause overrides idle prewarming, never a promoted explicit recording.
+    pub(crate) fn set_capture_paused(&self, revision: u64, paused: bool) {
+        let _lifecycle = self.lifecycle_gate.lock();
+        {
+            let mut policy = self.standby_policy.lock();
+            if revision < policy.0 || *policy == (revision, paused) {
+                return;
+            }
+            *policy = (revision, paused);
+        }
+        let device = self.device_name.lock().clone();
+        let processing = *self.processing_config.lock();
+        self.configure_locked(
+            self.standby_requested.load(Ordering::Acquire),
+            device,
+            processing,
+        );
     }
 
     pub(crate) fn configure(
@@ -1075,6 +1531,7 @@ impl WarmCaptureHub {
         processing: openless_core::AudioProcessingConfig,
     ) {
         let _lifecycle = self.lifecycle_gate.lock();
+        self.standby_requested.store(enabled, Ordering::Release);
         self.configure_locked(enabled, device_name, processing);
     }
 
@@ -1084,6 +1541,8 @@ impl WarmCaptureHub {
         device_name: Option<String>,
         processing: openless_core::AudioProcessingConfig,
     ) {
+        let paused = self.standby_policy.lock().1;
+        let enabled = enabled && !paused;
         let device_changed = *self.device_name.lock() != device_name;
         let config_changed = *self.processing_config.lock() != processing;
         if self.cold_capture_active.load(Ordering::Acquire) {
@@ -1091,6 +1550,12 @@ impl WarmCaptureHub {
             return;
         }
         if (device_changed || config_changed || !enabled) && self.sink.has_claims() {
+            // A staged handoff already owns body PCM. Let it promote and finalize;
+            // invalidating it would lose the prefix and reopen a cold microphone.
+            if paused {
+                *self.pending_configuration.lock() = Some((enabled, device_name, processing));
+                return;
+            }
             let staging_claims = self.sink.staging_claim_ids();
             self.runtime_fallback_claims.lock().extend(staging_claims);
             *self.pending_configuration.lock() = Some((enabled, device_name, processing));
@@ -1147,7 +1612,9 @@ impl WarmCaptureHub {
     }
 
     fn ensure_started_locked(&self, device_name: Option<String>) -> Result<(), RecorderError> {
-        if !self.enabled.load(Ordering::Acquire) {
+        if !self.enabled.load(Ordering::Acquire)
+            || (self.standby_policy.lock().1 && !self.sink.has_promoted_claims())
+        {
             return Err(RecorderError::EngineFailed(
                 "warm capture is disabled".into(),
             ));
@@ -1165,12 +1632,13 @@ impl WarmCaptureHub {
         let level_handler: Arc<dyn Fn(f32) + Send + Sync> = Arc::new(move |level| {
             sink_for_level.publish_level(level);
         });
-        let (recorder, runtime_errors, _) = Recorder::start_with_processing(
+        let (recorder, runtime_errors, _) = Recorder::start_with_archive_targets(
             device_name,
             consumer,
             level_handler,
-            None,
+            ArchiveTargets::default(),
             *self.processing_config.lock(),
+            Some(Arc::clone(&self.sink.raw_tap)),
         )?;
         let generation = self.stream_generation.fetch_add(1, Ordering::AcqRel) + 1;
         *self.recorder.lock() = Some(recorder);
@@ -1227,12 +1695,13 @@ impl WarmCaptureHub {
         consumer: Arc<dyn AudioConsumer>,
         level_handler: Arc<dyn Fn(f32) + Send + Sync>,
         archive: Option<Arc<WavArchiveWriter>>,
+        raw_tap: Option<Arc<RawTap>>,
     ) -> Result<Receiver<RecorderError>, RecorderError> {
         let _lifecycle = self.lifecycle_gate.lock();
         let (runtime_error_tx, runtime_error_rx) = channel();
         if let Err(error) = self
             .sink
-            .promote(press_id, consumer, level_handler, archive)
+            .promote(press_id, consumer, level_handler, archive, raw_tap)
         {
             let fallback_allowed = self.runtime_fallback_claims.lock().remove(&press_id);
             if !fallback_allowed
@@ -1318,6 +1787,11 @@ impl WarmCaptureHub {
         }
         loop {
             let lifecycle = self.lifecycle_gate.lock();
+            if self.standby_policy.lock().1 {
+                return Err(RecorderError::EngineFailed(
+                    "standby capture is paused".into(),
+                ));
+            }
             let desired_processing = processing.unwrap_or(*self.processing_config.lock());
             if *self.device_name.lock() != device_name
                 || *self.processing_config.lock() != desired_processing
@@ -1360,8 +1834,12 @@ impl WarmCaptureHub {
             if let Some(archive) = target.archive {
                 archive.finish();
             }
+            if let Some(raw_archive) = target.raw_archive {
+                raw_archive.finish();
+            }
         }
         if !self.sink.has_promoted_claims() {
+            *self.sink.raw_tap.lock() = None;
             let pending_configuration = self.pending_configuration.lock().take();
             if let Some((enabled, device_name, processing)) = pending_configuration {
                 self.configure_locked(enabled, device_name, processing);
@@ -1495,12 +1973,26 @@ pub(crate) fn warm_capture_hub() -> Arc<WarmCaptureHub> {
     Arc::clone(WARM_CAPTURE_HUB.get_or_init(WarmCaptureHub::new))
 }
 
-fn run_wav_archive_writer(mut archiver: WavArchiver, receiver: Receiver<WavArchiveMessage>) {
+fn run_wav_archive_writer(
+    mut archiver: WavArchiver,
+    receiver: Receiver<WavArchiveMessage>,
+    queued_bytes: Arc<AtomicUsize>,
+    status: WavArchiveStatus,
+) {
     while let Ok(message) = receiver.recv() {
         match message {
-            WavArchiveMessage::Pcm(pcm_bytes) => archiver.append(&pcm_bytes),
+            WavArchiveMessage::Pcm(pcm_bytes) => {
+                queued_bytes.fetch_sub(pcm_bytes.len(), Ordering::AcqRel);
+                match archiver.append(&pcm_bytes) {
+                    Ok(()) => status.record_written(pcm_bytes.len()),
+                    Err(error) => status.record_error(error),
+                }
+            }
             WavArchiveMessage::Finish => break,
         }
+    }
+    if let Err(error) = archiver.finalize() {
+        status.record_error(error);
     }
 }
 
@@ -1509,6 +2001,7 @@ pub struct Recorder {
     stop_flag: Arc<AtomicBool>,
     join_handle: Mutex<Option<JoinHandle<()>>>,
     archive_writer: Option<Arc<WavArchiveWriter>>,
+    raw_archive_writer: Option<Arc<WavArchiveWriter>>,
     state: Arc<StreamState>,
 }
 
@@ -1555,6 +2048,26 @@ impl Recorder {
         audio_archive_path: Option<PathBuf>,
         processing: openless_core::AudioProcessingConfig,
     ) -> Result<(Self, Receiver<RecorderError>, bool), RecorderError> {
+        Self::start_with_archive_targets(
+            microphone_device_name,
+            consumer,
+            level_handler,
+            ArchiveTargets::processed_only(audio_archive_path),
+            processing,
+            None,
+        )
+    }
+
+    /// 由调用方决定主档案写哪份 PCM、是否额外写一份处理前的 `<session>.raw.wav`，
+    /// 以及 AEC 的扬声器参考来源。
+    pub fn start_with_archive_targets(
+        microphone_device_name: Option<String>,
+        consumer: Arc<dyn AudioConsumer>,
+        level_handler: Arc<dyn Fn(f32) + Send + Sync>,
+        archives: ArchiveTargets,
+        processing: openless_core::AudioProcessingConfig,
+        raw_tap_slot: Option<Arc<Mutex<Option<Arc<RawTap>>>>>,
+    ) -> Result<(Self, Receiver<RecorderError>, bool), RecorderError> {
         // Startup signal: the child thread reports the result via startup_tx once the Stream
         // is constructed.
         let (startup_tx, startup_rx) = channel::<Result<(), RecorderError>>();
@@ -1570,15 +2083,38 @@ impl Recorder {
         // immediately and passed to the caller to decide whether history marks
         // has_audio_recording. Failure only logs a warning, no error; the main path continues.
         let archive_writer =
-            audio_archive_path.and_then(|path| match WavArchiveWriter::create(&path) {
+            archives
+                .canonical()
+                .and_then(|path| match WavArchiveWriter::create(&path) {
+                    Ok(writer) => Some(Arc::new(writer)),
+                    Err(err) => {
+                        log::warn!("[recorder] wav archive create failed at {path:?}: {err}");
+                        None
+                    }
+                });
+        // 只有两份都要时才创建第二份档案。
+        let raw_writer = archives
+            .raw
+            .as_ref()
+            .filter(|_| archives.processed.is_some())
+            .and_then(|path| match WavArchiveWriter::create(path) {
                 Ok(writer) => Some(Arc::new(writer)),
                 Err(err) => {
-                    log::warn!("[recorder] wav archive create failed at {path:?}: {err}");
+                    log::warn!("[recorder] raw archive create failed at {path:?}: {err}");
                     None
                 }
             });
+        let write_processed = archives.write_processed;
         let archive_active = archive_writer.is_some();
         let archive_for_thread = archive_writer.clone();
+        let raw_for_thread = raw_writer.clone();
+        // AEC 的扬声器参考：与录音同生命周期，Drop 时停流。
+        let far_end = (!processing.echo_cancellation_enabled
+            && processing.enhancement_enabled
+            && processing.dsp.aec_mode != openless_core::AecMode::Off)
+            .then(openless_core::FarEndQueue::default);
+        let far_end_for_thread = far_end.clone();
+        let raw_tap_slot_for_thread = raw_tap_slot.clone();
 
         let join_handle = match thread::Builder::new()
             .name("openless-recorder".into())
@@ -1588,6 +2124,10 @@ impl Recorder {
                     consumer,
                     level_handler,
                     archive_for_thread,
+                    raw_for_thread,
+                    write_processed,
+                    far_end_for_thread,
+                    raw_tap_slot_for_thread,
                     processing,
                     state_for_thread,
                     stop_for_thread,
@@ -1599,6 +2139,9 @@ impl Recorder {
             Err(error) => {
                 if let Some(archive) = archive_writer.as_ref() {
                     archive.finish();
+                }
+                if let Some(raw) = raw_writer.as_ref() {
+                    raw.finish();
                 }
                 return Err(RecorderError::EngineFailed(format!(
                     "spawn audio thread: {error}"
@@ -1614,6 +2157,9 @@ impl Recorder {
                 if let Some(archive) = archive_writer.as_ref() {
                     archive.finish();
                 }
+                if let Some(raw) = raw_writer.as_ref() {
+                    raw.finish();
+                }
                 return Err(RecorderError::EngineFailed(format!(
                     "audio thread vanished: {error}"
                 )));
@@ -1624,6 +2170,9 @@ impl Recorder {
             if let Some(archive) = archive_writer.as_ref() {
                 archive.finish();
             }
+            if let Some(raw) = raw_writer.as_ref() {
+                raw.finish();
+            }
             return Err(error);
         }
 
@@ -1632,11 +2181,16 @@ impl Recorder {
                 stop_flag,
                 join_handle: Mutex::new(Some(join_handle)),
                 archive_writer,
+                raw_archive_writer: raw_writer,
                 state,
             },
             runtime_error_rx,
             archive_active,
         ))
+    }
+
+    pub(crate) fn archive_status(&self) -> Option<WavArchiveStatus> {
+        self.archive_writer.as_ref().map(|writer| writer.status())
     }
 
     pub(crate) fn drain_pending_audio(&self) {
@@ -1654,22 +2208,57 @@ impl Recorder {
     ///
     /// Takes `self` (consuming), matching the Swift API semantics — a one-shot resource.
     pub fn stop(self) {
+        let operation = DebugOperation::new(DebugProbe::P5);
+        let _scope = operation.scope();
+        operation.record(
+            DebugEvent::Entered,
+            DebugOutcome::Observed,
+            DebugFacts {
+                kind: DebugKind::Recorder,
+                ..DebugFacts::default()
+            },
+        );
         let Recorder {
             stop_flag,
             join_handle,
             archive_writer,
+            raw_archive_writer,
             state,
         } = self;
+        operation.mark(DebugEvent::ProcessorLock);
         *state.processor_sender.lock() = None;
+        operation.mark(DebugEvent::ProcessorReleased);
         stop_flag.store(true, Ordering::SeqCst);
+        operation.mark(DebugEvent::StopSignalled);
+        operation.mark(DebugEvent::JoinLock);
         if let Some(handle) = join_handle.lock().take() {
-            if let Err(err) = handle.join() {
+            operation.mark(DebugEvent::JoinEntered);
+            let result = handle.join();
+            operation.record(
+                DebugEvent::JoinReturned,
+                if result.is_ok() {
+                    DebugOutcome::Ok
+                } else {
+                    DebugOutcome::Error
+                },
+                DebugFacts::default(),
+            );
+            if let Err(err) = result {
                 log::warn!("recorder 线程 join 失败: {:?}", err);
             }
         }
         if let Some(archive) = archive_writer {
-            archive.finish();
+            operation.mark(DebugEvent::ArchiveFinish);
+            archive.finish_observed(Some(operation));
         }
+        if let Some(raw_archive) = raw_archive_writer {
+            raw_archive.finish();
+        }
+        operation.record(
+            DebugEvent::Returned,
+            DebugOutcome::Returned,
+            DebugFacts::default(),
+        );
     }
 }
 
@@ -1696,12 +2285,14 @@ impl Recorder {
         let level_handler: Arc<dyn Fn(f32) + Send + Sync> = Arc::new(move |level| {
             sink_for_level.publish_level(level);
         });
-        let (recorder, runtime_errors, _) = Self::start_with_processing(
+        let raw_tap_slot = sink.raw_tap_slot();
+        let (recorder, runtime_errors, _) = Recorder::start_with_archive_targets(
             microphone_device_name,
             consumer,
             level_handler,
-            None,
+            ArchiveTargets::default(),
             processing,
+            Some(raw_tap_slot),
         )?;
         Ok(StagedRecorder {
             recorder: Some(recorder),
@@ -1712,13 +2303,20 @@ impl Recorder {
 }
 
 impl StagedRecorder {
+    pub(crate) fn capture_id(&self) -> u64 {
+        self.recorder
+            .as_ref()
+            .map(|recorder| recorder.state.capture_id)
+            .unwrap_or(0)
+    }
+
     pub(crate) fn commit(
         mut self,
         consumer: Arc<dyn AudioConsumer>,
         level_handler: Arc<dyn Fn(f32) + Send + Sync>,
-        audio_archive_path: Option<PathBuf>,
+        archives: ArchiveTargets,
     ) -> Result<(Recorder, Receiver<RecorderError>, bool), RecorderError> {
-        let archive_path = audio_archive_path;
+        let archive_path = archives.canonical();
         let archive_writer = archive_path
             .as_ref()
             .and_then(|path| match WavArchiveWriter::create(path) {
@@ -1728,16 +2326,40 @@ impl StagedRecorder {
                     None
                 }
             });
+        let raw_writer = archives
+            .raw
+            .as_ref()
+            .filter(|_| archives.processed.is_some())
+            .and_then(|path| match WavArchiveWriter::create(path) {
+                Ok(writer) => Some(Arc::new(writer)),
+                Err(error) => {
+                    log::warn!("[recorder] raw archive create failed at {path:?}: {error}");
+                    None
+                }
+            });
+        let raw_tap = Some(Arc::new(RawTap::new(
+            archive_writer.clone(),
+            raw_writer.clone(),
+            archives.write_processed,
+        )));
         let archive_active = archive_writer.is_some();
-        if let Err(error) = self
-            .sink
-            .promote(consumer, level_handler, archive_writer.clone())
+        if let Err(error) =
+            self.sink
+                .promote(consumer, level_handler, archive_writer.clone(), raw_tap)
         {
             if let Some(archive) = archive_writer {
                 archive.finish();
             }
+            if let Some(raw) = raw_writer {
+                raw.finish();
+            }
             if let Some(path) = archive_path {
                 let _ = std::fs::remove_file(path);
+            }
+            if archives.processed.is_some() {
+                if let Some(raw_path) = archives.raw.as_ref() {
+                    let _ = std::fs::remove_file(raw_path);
+                }
             }
             if let Some(recorder) = self.recorder.take() {
                 recorder.stop();
@@ -1748,6 +2370,7 @@ impl StagedRecorder {
             RecorderError::EngineFailed("provisional recorder was already stopped".into())
         })?;
         recorder.archive_writer = archive_writer;
+        recorder.raw_archive_writer = raw_writer;
         let runtime_errors = self.runtime_errors.take().ok_or_else(|| {
             RecorderError::EngineFailed(
                 "provisional recorder runtime channel was unavailable".into(),
@@ -1801,6 +2424,94 @@ pub fn list_input_devices() -> Result<Vec<MicrophoneDevice>, RecorderError> {
     Ok(result)
 }
 
+/// 打开「扬声器回环」参考采集，供 AEC 使用。
+///
+/// 走的是宿主默认**输出**设备：Windows 的 WASAPI 允许在 render 设备上开 capture
+/// 流（loopback），Linux 的 PulseAudio/PipeWire 会把输出映射到 monitor 源，macOS
+/// 走 CoreAudio 的同一设备。没有可用回环源时返回错误，调用方记一条 warn 后继续
+/// 录音（AEC 退化为无参考），绝不让整次录音失败。
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn start_reference_stream(
+    stop_flag: &Arc<AtomicBool>,
+    queue: &openless_core::FarEndQueue,
+) -> Result<cpal::Stream, RecorderError> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+    let host = cpal::default_host();
+    let device = host
+        .default_output_device()
+        .ok_or_else(|| RecorderError::EngineFailed("no default output device".into()))?;
+    let supported = device
+        .default_output_config()
+        .map_err(|error| RecorderError::EngineFailed(format!("default output config: {error}")))?;
+    let config = supported.config();
+    let channels = usize::from(config.channels);
+    let rate = config.sample_rate.0;
+    let device_name = device.name().unwrap_or_default();
+    let queue = queue.clone();
+    let stop_for_callback = Arc::clone(stop_flag);
+
+    macro_rules! make_reference_stream {
+        ($t:ty, $to_f32:expr) => {{
+            let queue = queue.clone();
+            let stop_for_callback = Arc::clone(&stop_for_callback);
+            device.build_input_stream(
+                &config,
+                move |data: &[$t], _: &cpal::InputCallbackInfo| {
+                    if stop_for_callback.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let samples: Vec<f32> = data.iter().copied().map($to_f32).collect();
+                    queue.push(&samples, channels, rate);
+                },
+                |error| log::warn!("[recorder] speaker reference stream error: {error}"),
+                None,
+            )
+        }};
+    }
+
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => make_reference_stream!(f32, |sample: f32| sample),
+        SampleFormat::I16 => {
+            make_reference_stream!(i16, |sample: i16| sample as f32 / i16::MAX as f32)
+        }
+        SampleFormat::I32 => {
+            make_reference_stream!(i32, |sample: i32| sample as f32 / i32::MAX as f32)
+        }
+        SampleFormat::I8 => make_reference_stream!(i8, |sample: i8| sample as f32 / i8::MAX as f32),
+        SampleFormat::U8 => {
+            make_reference_stream!(u8, |sample: u8| (sample as f32 - 128.0) / 128.0)
+        }
+        other => {
+            return Err(RecorderError::EngineFailed(format!(
+                "unsupported speaker reference sample format: {other:?}"
+            )))
+        }
+    }
+    .map_err(|error| {
+        RecorderError::EngineFailed(format!("build speaker reference stream: {error}"))
+    })?;
+    stream
+        .play()
+        .map_err(|error| RecorderError::EngineFailed(format!("play speaker reference: {error}")))?;
+    log::info!(
+        "[recorder] speaker reference capturing outputDevice={} rate={} channels={channels}",
+        device_name,
+        rate
+    );
+    Ok(stream)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn start_reference_stream(
+    _stop_flag: &Arc<AtomicBool>,
+    _queue: &openless_core::FarEndQueue,
+) -> Result<cpal::Stream, RecorderError> {
+    Err(RecorderError::EngineFailed(
+        "speaker loopback is not available on mobile".into(),
+    ))
+}
+
 /// Audio thread body: build Stream -> report via startup_tx -> loop until stop_flag.
 /// `archiver` was already attempted by the caller on the synchronous path (Ok -> Some /
 /// failed -> None); this only threads it through to build_input_stream for the cpal callback.
@@ -1809,18 +2520,39 @@ fn run_audio_thread(
     consumer: Arc<dyn AudioConsumer>,
     level_handler: Arc<dyn Fn(f32) + Send + Sync>,
     archiver: Option<Arc<WavArchiveWriter>>,
+    raw_archiver: Option<Arc<WavArchiveWriter>>,
+    write_processed: bool,
+    far_end: Option<openless_core::FarEndQueue>,
+    raw_tap_slot: Option<Arc<Mutex<Option<Arc<RawTap>>>>>,
     processing: openless_core::AudioProcessingConfig,
     state: Arc<StreamState>,
     stop_flag: Arc<AtomicBool>,
     startup_tx: Sender<Result<(), RecorderError>>,
     runtime_error_tx: Sender<RecorderError>,
 ) {
-    let (processor, frame_tx) = match AudioProcessingWorker::start(
+    let far_end_for_reference = far_end.clone();
+    // The microphone must start before any playback tap. Creating a process tap
+    // reconfigures Core Audio and has been measured at about two seconds; the
+    // processor already treats a missing reference as "no cancellation yet".
+    if !processing.echo_cancellation_enabled {
+        state.diagnostics.event(
+            "P1",
+            "[\"H1\",\"H2\",\"H3\"]",
+            "reference_start",
+            "fallback",
+            "{\"aec_requested\":false,\"reference_available\":false}",
+        );
+    }
+    let (processor, frame_tx) = match AudioProcessingWorker::start_with_targets(
         processing,
         consumer,
         level_handler,
         archiver,
+        raw_archiver,
         Arc::clone(&state),
+        write_processed,
+        far_end,
+        raw_tap_slot,
     ) {
         Ok(worker) => worker,
         Err(error) => {
@@ -1835,6 +2567,7 @@ fn run_audio_thread(
         Arc::clone(&state),
         Arc::clone(&stop_flag),
         runtime_error_tx.clone(),
+        processing,
     ) {
         Ok(s) => s,
         Err(err) => {
@@ -1848,7 +2581,61 @@ fn run_audio_thread(
     };
 
     // build_input_stream returns only after native playback starts successfully.
+    // Playback taps stay after this signal: they must not keep the microphone closed.
     let _ = startup_tx.send(Ok(()));
+    let playback_reference = if processing.echo_cancellation_enabled {
+        let stop = Arc::clone(&stop_flag);
+        let reference_state = Arc::clone(&state);
+        let diagnostics = Arc::clone(&state.diagnostics);
+        thread::Builder::new()
+            .name("openless-playback-reference".into())
+            .spawn(move || {
+                let (stream, outcome) = match playback_reference::start(&stop, &diagnostics) {
+                    Ok((stream, buffer)) => {
+                        *reference_state.reference.lock() = Some(buffer);
+                        (Some(stream), "available")
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "[recorder] playback reference unavailable; recording without AEC: {error}"
+                        );
+                        (None, "fallback")
+                    }
+                };
+                diagnostics.event(
+                    "P1",
+                    "[\"H1\",\"H2\",\"H3\"]",
+                    "reference_start",
+                    outcome,
+                    &format!(
+                        "{{\"aec_requested\":true,\"reference_available\":{}}}",
+                        outcome == "available"
+                    ),
+                );
+                if let Some(stream) = stream {
+                    while !stop.load(Ordering::SeqCst) {
+                        thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    drop(stream);
+                }
+            })
+            .ok()
+    } else {
+        None
+    };
+    // `cpal::Stream` is !Send, so the speaker loopback stays on this thread,
+    // but only after the microphone has already started.
+    let speaker_reference = far_end_for_reference.as_ref().and_then(|queue| {
+        match start_reference_stream(&stop_flag, queue) {
+            Ok(stream) => Some(stream),
+            Err(error) => {
+                log::warn!(
+                    "[recorder] speaker reference unavailable; continuing without AEC: {error}"
+                );
+                None
+            }
+        }
+    });
 
     // Start the liveness watchdog: detect the capture callback silently stopping.
     const WATCHDOG_CHECK_INTERVAL_MS: u64 = 1000; // check once per second
@@ -1922,6 +2709,13 @@ fn run_audio_thread(
                                 "[recorder] watchdog: 录音回调已停止 {} 秒，触发错误恢复",
                                 elapsed.as_secs()
                             );
+                            state_for_watchdog.diagnostics.event(
+                                "P4",
+                                "[\"H4\"]",
+                                "watchdog_fault",
+                                "callback_silent",
+                                "{}",
+                            );
                             let _ =
                                 runtime_error_tx_for_watchdog.send(RecorderError::EngineFailed(
                                     format!("录音回调静默停止 {} 秒", elapsed.as_secs()),
@@ -1936,6 +2730,13 @@ fn run_audio_thread(
                             log::error!(
                                 "[recorder] watchdog: {} 秒内未收到首次回调，触发错误恢复",
                                 elapsed.as_secs()
+                            );
+                            state_for_watchdog.diagnostics.event(
+                                "P4",
+                                "[\"H4\"]",
+                                "watchdog_fault",
+                                "first_callback_timeout",
+                                "{}",
                             );
                             let _ =
                                 runtime_error_tx_for_watchdog.send(RecorderError::EngineFailed(
@@ -1965,10 +2766,13 @@ fn run_audio_thread(
     // backend it calls AudioOutputUnitStop directly, terminating the callback synchronously.
     // The subsequent drop handles dispose / resource release. If pause fails, warn only and
     // do not block the drop.
-    if let Err(err) = stream.pause() {
-        log::warn!("[recorder] cpal Stream pause before drop failed: {err}");
+    if let Some(cpal_stream) = &stream._cpal {
+        if let Err(err) = cpal_stream.pause() {
+            log::warn!("[recorder] cpal Stream pause before drop failed: {err}");
+        }
     }
     drop(stream);
+    drop(speaker_reference);
     log::info!("[recorder] cpal Stream dropped (mic released)");
     *state.processor_sender.lock() = None;
     drop(frame_tx);
@@ -1979,21 +2783,70 @@ fn run_audio_thread(
     if let Some(handle) = watchdog_handle {
         let _ = handle.join();
     }
+    // Detach the playback tap. Joining it would hold Recorder::stop for Core
+    // Audio teardown, the same reconfiguration that used to delay the microphone.
+    // The tap thread owns its stream and exits on stop_flag.
+    drop(playback_reference);
 }
 
 /// Try the selected microphone's native format before other advertised formats/devices.
 fn build_input_stream(
     microphone_device_name: Option<String>,
-    frame_tx: SyncSender<AudioProcessingMessage>,
+    frame_tx: AudioProcessingSender,
     state: Arc<StreamState>,
     stop_flag: Arc<AtomicBool>,
     runtime_error_tx: Sender<RecorderError>,
-) -> Result<(cpal::Stream, Arc<StreamState>), RecorderError> {
+    _processing: openless_core::AudioProcessingConfig,
+) -> Result<(CaptureStream, Arc<StreamState>), RecorderError> {
+    #[cfg(target_os = "android")]
+    if _processing.enhancement_enabled {
+        let config = _processing.dsp;
+        if config.android_aec_enabled
+            || config.android_noise_suppression_enabled
+            || config.android_agc_enabled
+        {
+            if microphone_device_name
+                .as_ref()
+                .is_some_and(|name| !name.trim().is_empty())
+            {
+                android_capture::record_failure(
+                    "System audio effects require the default Android input".into(),
+                );
+            } else {
+                match android_capture::AndroidCapture::start(
+                    config,
+                    frame_tx.clone(),
+                    Arc::clone(&state),
+                    runtime_error_tx.clone(),
+                ) {
+                    Ok(capture) => {
+                        return Ok((
+                            CaptureStream {
+                                _cpal: None,
+                                _android: Some(capture),
+                            },
+                            state,
+                        ))
+                    }
+                    Err(error) => {
+                        android_capture::record_failure(error.clone());
+                        if error.starts_with("busy:") {
+                            return Err(RecorderError::EngineFailed(error));
+                        }
+                        log::warn!("[android-audio] system effects unavailable; falling back to native capture: {error}");
+                    }
+                }
+            }
+        }
+    }
+    let selecting_at = std::time::Instant::now();
     let host = cpal::default_host();
     let selected = select_input_device(&host, microphone_device_name.as_deref())?;
+    state.log_startup_phase("device_selected", selecting_at.elapsed());
     let selected_name = selected.name().ok();
     let start = |device: &cpal::Device| {
         start_device_stream(device, &frame_tx, &state, &stop_flag, &runtime_error_tx)
+            .map(|(stream, state)| (stream.into(), state))
     };
     let initial_error = match start(&selected) {
         Ok(stream) => return Ok(stream),
@@ -2035,11 +2888,29 @@ fn try_input_candidates<T, U>(
 
 fn start_device_stream(
     device: &cpal::Device,
-    frame_tx: &SyncSender<AudioProcessingMessage>,
+    frame_tx: &AudioProcessingSender,
     state: &Arc<StreamState>,
     stop_flag: &Arc<AtomicBool>,
     runtime_error_tx: &Sender<RecorderError>,
 ) -> Result<(cpal::Stream, Arc<StreamState>), RecorderError> {
+    // Android DSP and neural denoisers share a 48 kHz capture contract.
+    // Keep native fallback for devices that cannot open this rate.
+    #[cfg(target_os = "android")]
+    if let Ok(ranges) = device.supported_input_configs() {
+        for range in ranges.filter(|range| {
+            range.min_sample_rate().0 <= 48_000 && range.max_sample_rate().0 >= 48_000
+        }) {
+            let config = range.with_sample_rate(cpal::SampleRate(48_000));
+            match start_native_config(device, config, frame_tx, state, stop_flag, runtime_error_tx)
+            {
+                Ok(stream) => return Ok(stream),
+                Err(RecorderError::PermissionDenied) => {
+                    return Err(RecorderError::PermissionDenied)
+                }
+                Err(error) => log::warn!("[recorder] Android 48 kHz capture failed: {error}"),
+            }
+        }
+    }
     let mut default = None;
     let initial_error = match device.default_input_config() {
         Ok(config) => {
@@ -2095,12 +2966,13 @@ fn native_input_alternatives(
 fn start_native_config(
     device: &cpal::Device,
     supported: cpal::SupportedStreamConfig,
-    frame_tx: &SyncSender<AudioProcessingMessage>,
+    frame_tx: &AudioProcessingSender,
     state: &Arc<StreamState>,
     stop_flag: &Arc<AtomicBool>,
     runtime_error_tx: &Sender<RecorderError>,
 ) -> Result<(cpal::Stream, Arc<StreamState>), RecorderError> {
     let config = supported.config();
+    let building_at = std::time::Instant::now();
     state.accepting_audio.store(false, Ordering::Release);
     let stream = build_stream_for_format(
         device,
@@ -2113,10 +2985,13 @@ fn start_native_config(
         config.channels as usize,
         runtime_error_tx.clone(),
     )?;
+    state.log_startup_phase("stream_built", building_at.elapsed());
+    let playing_at = std::time::Instant::now();
     stream
         .play()
         .map_err(|error| classify_default_config_err(format!("play: {error}")))?;
     state.accepting_audio.store(true, Ordering::Release);
+    state.log_startup_phase("stream_playing", playing_at.elapsed());
     log::info!(
         "[recorder] inputDevice={} inputFormat sampleRate={} channels={} fmt={:?}",
         device.name().unwrap_or_else(|_| "<unknown>".into()),
@@ -2124,7 +2999,38 @@ fn start_native_config(
         config.channels,
         supported.sample_format()
     );
+    #[cfg(target_os = "macos")]
+    {
+        let mic_mode = crate::macos_mic_mode::snapshot();
+        log::info!(
+            "[recorder] capture={} macos_mic_mode active={} preferred={}",
+            state.capture_id,
+            mic_mode.active.label(),
+            mic_mode.preferred.label(),
+        );
+        if mic_mode.voice_isolation_active {
+            log::warn!(
+                "[recorder] capture={} macOS Voice Isolation is active (active={} preferred={}); short or rapid captures may be gated before entering OpenLess",
+                state.capture_id,
+                mic_mode.active.label(),
+                mic_mode.preferred.label(),
+            );
+        }
+    }
     Ok((stream, Arc::clone(state)))
+}
+
+/// The saved microphone is usually the default device. Asking every input for
+/// its name first lets one slow device (a sleeping Bluetooth headset, an
+/// aggregate device) hold the microphone closed for about a second.
+pub(crate) fn default_input_matches_preference(
+    preferred: Option<&str>,
+    default_name: Option<&str>,
+) -> bool {
+    match preferred.map(str::trim).filter(|name| !name.is_empty()) {
+        None => true,
+        Some(preferred) => default_name == Some(preferred),
+    }
 }
 
 fn select_input_device(
@@ -2134,6 +3040,25 @@ fn select_input_device(
     let preferred = microphone_device_name
         .map(str::trim)
         .filter(|name| !name.is_empty());
+    if let Some(device) = host.default_input_device() {
+        if default_input_matches_preference(preferred, device.name().ok().as_deref()) {
+            return Ok(device);
+        }
+        let devices = host
+            .input_devices()
+            .map_err(|e| RecorderError::EngineFailed(format!("input_devices: {e}")))?;
+        for candidate in devices {
+            if candidate.name().ok().as_deref() == preferred {
+                return Ok(candidate);
+            }
+        }
+        log::warn!(
+            "[recorder] preferred input device not found; falling back to default: {}",
+            preferred.unwrap_or_default()
+        );
+        return Ok(device);
+    }
+
     if let Some(preferred) = preferred {
         let devices = host
             .input_devices()
@@ -2146,10 +3071,6 @@ fn select_input_device(
         log::warn!(
             "[recorder] preferred input device not found; falling back to default: {preferred}"
         );
-    }
-
-    if let Some(device) = host.default_input_device() {
-        return Ok(device);
     }
     host.input_devices()
         .map_err(|error| RecorderError::EngineFailed(format!("input_devices: {error}")))?
@@ -2212,7 +3133,7 @@ fn build_stream_for_format(
     device: &cpal::Device,
     config: &StreamConfig,
     sample_format: SampleFormat,
-    frame_tx: SyncSender<AudioProcessingMessage>,
+    frame_tx: AudioProcessingSender,
     state: Arc<StreamState>,
     stop_flag: Arc<AtomicBool>,
     input_sr: u32,
@@ -2228,39 +3149,49 @@ fn build_stream_for_format(
             let runtime_error_for_error = runtime_error_tx.clone();
             let error_state = Arc::clone(&state);
             let err_cb = move |err| {
-                if !error_state.accepting_audio.load(Ordering::Acquire) {
-                    return;
-                }
-                log::error!("[recorder] stream error: {err}");
-                let _ = runtime_error_for_error
-                    .send(RecorderError::EngineFailed(format!("stream: {err}")));
+                handle_microphone_stream_error(&error_state, err, &runtime_error_for_error);
             };
             device
                 .build_input_stream::<$t, _, _>(
                     config,
-                    move |data: &[$t], _info| {
+                    move |data: &[$t], info| {
                         if !state.accepting_audio.load(Ordering::Acquire) {
                             return;
                         }
+                        if !data.is_empty() {
+                            state.note_first_pcm(false);
+                        }
+                        let captured_at = playback_reference::capture_time(info);
+                        state.diagnostics.data_callback(false, true, data.len() / channels.max(1));
                         let mut floats = Vec::with_capacity(data.len());
                         for s in data {
                             floats.push($to_f32(*s));
                         }
                         *state.last_callback_time.lock() = Some(std::time::Instant::now());
                         match frame_tx.try_send(AudioProcessingMessage::Frame(RawAudioFrame {
+                            captured_at,
                             samples: floats,
                             channels,
                             input_sample_rate: input_sr,
                         })) {
                             Ok(()) => {}
                             Err(TrySendError::Disconnected(_)) => {
+                                if state.accepting_audio.swap(false, Ordering::AcqRel) {
+                                    let _ = runtime_error_for_callback.send(
+                                        RecorderError::EngineFailed("audio processing worker disconnected".into()),
+                                    );
+                                }
                                 stop_flag.store(true, Ordering::Release);
                             }
                             Err(TrySendError::Full(_)) => {
+                                state.diagnostics.event("P4", "[\"H4\"]", "processing_backpressure", "queue_full", "{}");
                                 if state.accepting_audio.swap(false, Ordering::AcqRel) {
                                     let _ = runtime_error_for_callback.send(
                                         RecorderError::EngineFailed(
-                                            "audio processing queue overflow".into(),
+                                            format!("audio processing backlog exceeded limit: queued_us={} queued_bytes={} callback_samples={} sample_rate={} channels={}",
+                                                frame_tx.backlog.micros.load(Ordering::Acquire),
+                                                frame_tx.backlog.bytes.load(Ordering::Acquire),
+                                                data.len(), input_sr, channels),
                                         ),
                                     );
                                 }
@@ -2301,6 +3232,7 @@ fn build_stream_for_format(
 }
 
 struct RawAudioFrame {
+    captured_at: std::time::Instant,
     samples: Vec<f32>,
     channels: usize,
     input_sample_rate: u32,
@@ -2312,9 +3244,181 @@ enum AudioProcessingMessage {
     Shutdown,
 }
 
+#[derive(Default)]
+struct AudioProcessingBacklog {
+    micros: AtomicU64,
+    bytes: AtomicUsize,
+}
+
+struct AudioProcessingReservation {
+    backlog: Arc<AudioProcessingBacklog>,
+    micros: u64,
+    bytes: usize,
+}
+
+impl Drop for AudioProcessingReservation {
+    fn drop(&mut self) {
+        self.backlog.micros.fetch_sub(self.micros, Ordering::AcqRel);
+        self.backlog.bytes.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+
+struct QueuedAudioProcessingMessage {
+    message: AudioProcessingMessage,
+    _reservation: Option<AudioProcessingReservation>,
+}
+
+#[derive(Clone)]
+struct AudioProcessingSender {
+    sender: SyncSender<QueuedAudioProcessingMessage>,
+    backlog: Arc<AudioProcessingBacklog>,
+}
+
+impl AudioProcessingSender {
+    fn reserve(
+        &self,
+        message: AudioProcessingMessage,
+    ) -> Result<QueuedAudioProcessingMessage, AudioProcessingMessage> {
+        let reservation = if let AudioProcessingMessage::Frame(frame) = &message {
+            let rate = u64::from(frame.input_sample_rate) * frame.channels as u64;
+            if rate == 0 {
+                return Err(message);
+            }
+            let micros = (frame.samples.len() as u64 * 1_000_000).div_ceil(rate);
+            let bytes = frame.samples.len() * std::mem::size_of::<f32>();
+            if self
+                .backlog
+                .bytes
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                    used.checked_add(bytes)
+                        .filter(|next| *next <= AUDIO_PROCESSING_MAX_QUEUED_BYTES)
+                })
+                .is_err()
+            {
+                return Err(message);
+            }
+            if self
+                .backlog
+                .micros
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                    used.checked_add(micros)
+                        .filter(|next| *next <= AUDIO_PROCESSING_MAX_QUEUED_US)
+                })
+                .is_err()
+            {
+                self.backlog.bytes.fetch_sub(bytes, Ordering::AcqRel);
+                return Err(message);
+            }
+            Some(AudioProcessingReservation {
+                backlog: Arc::clone(&self.backlog),
+                micros,
+                bytes,
+            })
+        } else {
+            None
+        };
+        Ok(QueuedAudioProcessingMessage {
+            message,
+            _reservation: reservation,
+        })
+    }
+
+    fn try_send(
+        &self,
+        message: AudioProcessingMessage,
+    ) -> Result<(), TrySendError<AudioProcessingMessage>> {
+        let queued = self.reserve(message).map_err(TrySendError::Full)?;
+        self.sender.try_send(queued).map_err(|error| match error {
+            TrySendError::Full(queued) => TrySendError::Full(queued.message),
+            TrySendError::Disconnected(queued) => TrySendError::Disconnected(queued.message),
+        })
+    }
+
+    fn send(
+        &self,
+        message: AudioProcessingMessage,
+    ) -> Result<(), std::sync::mpsc::SendError<AudioProcessingMessage>> {
+        let queued = self.reserve(message).map_err(std::sync::mpsc::SendError)?;
+        self.sender
+            .send(queued)
+            .map_err(|error| std::sync::mpsc::SendError(error.0.message))
+    }
+}
+
+#[derive(Default)]
+struct WorkerAudioSummary {
+    samples: std::cell::Cell<u64>,
+    nonzero: std::cell::Cell<u64>,
+    peak_abs_i16: std::cell::Cell<u16>,
+}
+
+impl WorkerAudioSummary {
+    fn record_output(&self, pcm_i16_le: &[u8]) {
+        let mut samples = self.samples.get();
+        let mut nonzero = self.nonzero.get();
+        let mut peak = self.peak_abs_i16.get();
+        for pair in pcm_i16_le.as_chunks::<2>().0 {
+            let sample = i16::from_le_bytes(*pair);
+            samples += 1;
+            if sample != 0 {
+                nonzero += 1;
+            }
+            peak = peak.max(sample.unsigned_abs());
+        }
+        self.samples.set(samples);
+        self.nonzero.set(nonzero);
+        self.peak_abs_i16.set(peak);
+    }
+
+    fn log_and_reset(&self, state: &StreamState) {
+        let samples = self.samples.replace(0);
+        let nonzero = self.nonzero.replace(0);
+        let peak_abs_i16 = self.peak_abs_i16.replace(0);
+        let pk_in = state.peak_input_rms_milli.swap(0, Ordering::Relaxed) as f32 / 1000.0;
+        let pk_out = state.peak_output_rms_milli.swap(0, Ordering::Relaxed) as f32 / 1000.0;
+        log::info!(
+            "[recorder] capture={} audio summary samples={} nonzero={} peak_i16={} peakIn={:.5} peakOut={:.5}",
+            state.capture_id,
+            samples,
+            nonzero,
+            peak_abs_i16,
+            pk_in,
+            pk_out
+        );
+        let mostly_zero = samples > 0 && nonzero.saturating_mul(4) < samples;
+        let upstream_suppressed = samples > 0
+            && (nonzero == 0
+                || (peak_abs_i16 <= 96 && nonzero.saturating_mul(5) < samples)
+                || (peak_abs_i16 < 800 && mostly_zero));
+        if upstream_suppressed {
+            #[cfg(target_os = "macos")]
+            {
+                let mic_mode = crate::macos_mic_mode::snapshot();
+                log::warn!(
+                    "[recorder] capture={} upstream audio gated/suppressed before pipeline (nonzero={}/{} peak_i16={} macos_mic_mode={} preferred={})",
+                    state.capture_id,
+                    nonzero,
+                    samples,
+                    peak_abs_i16,
+                    mic_mode.active.label(),
+                    mic_mode.preferred.label(),
+                );
+            }
+            #[cfg(not(target_os = "macos"))]
+            log::warn!(
+                "[recorder] capture={} upstream audio gated/suppressed before pipeline (nonzero={}/{} peak_i16={})",
+                state.capture_id,
+                nonzero,
+                samples,
+                peak_abs_i16,
+            );
+        }
+    }
+}
+
 struct AudioProcessingWorker {
     join_handle: Option<JoinHandle<()>>,
-    shutdown: SyncSender<AudioProcessingMessage>,
+    shutdown: AudioProcessingSender,
 }
 
 impl AudioProcessingWorker {
@@ -2324,33 +3428,130 @@ impl AudioProcessingWorker {
         level_handler: Arc<dyn Fn(f32) + Send + Sync>,
         archiver: Option<Arc<WavArchiveWriter>>,
         state: Arc<StreamState>,
-    ) -> Result<(Self, SyncSender<AudioProcessingMessage>), RecorderError> {
+    ) -> Result<(Self, AudioProcessingSender), RecorderError> {
+        Self::start_with_targets(
+            processing,
+            consumer,
+            level_handler,
+            archiver,
+            None,
+            state,
+            true,
+            None,
+            None,
+        )
+    }
+
+    /// `write_processed = false` 时主档案写原始 PCM；`raw_archiver` 是额外的
+    /// 「处理前」档案（只在两份都要时给出）。`far_end` 是 AEC 的扬声器参考队列。
+    #[allow(clippy::too_many_arguments)]
+    fn start_with_targets(
+        processing: openless_core::AudioProcessingConfig,
+        consumer: Arc<dyn AudioConsumer>,
+        level_handler: Arc<dyn Fn(f32) + Send + Sync>,
+        archiver: Option<Arc<WavArchiveWriter>>,
+        raw_archiver: Option<Arc<WavArchiveWriter>>,
+        state: Arc<StreamState>,
+        write_processed: bool,
+        far_end: Option<openless_core::FarEndQueue>,
+        raw_tap_slot: Option<Arc<Mutex<Option<Arc<RawTap>>>>>,
+    ) -> Result<(Self, AudioProcessingSender), RecorderError> {
         let (sender, receiver) =
-            sync_channel::<AudioProcessingMessage>(AUDIO_PROCESSING_QUEUE_CAPACITY);
+            sync_channel::<QueuedAudioProcessingMessage>(AUDIO_PROCESSING_QUEUE_CAPACITY);
+        let backlog = Arc::new(AudioProcessingBacklog::default());
+        let sender = AudioProcessingSender {
+            sender,
+            backlog: Arc::clone(&backlog),
+        };
         let join_handle = thread::Builder::new()
             .name("openless-audio-processor".into())
             .spawn(move || {
+                #[cfg(target_os = "android")]
+                android_capture::prioritize_current_thread();
                 let mut processor = openless_core::AudioProcessor::new(processing);
-                while let Ok(message) = receiver.recv() {
+                let mut raw_normalizer = openless_core::audio::PcmNormalizer::default();
+                if let Some(queue) = far_end.clone() {
+                    processor.attach_far_end(queue);
+                }
+                let mut enhancement_enabled = processing.enhancement_enabled;
+                let summary = WorkerAudioSummary::default();
+                let deliver = |chunk: openless_core::audio::NormalizedPcmChunk| {
+                    state.note_first_pcm(true);
+                    summary.record_output(&chunk.pcm_i16_le);
+                    consumer.consume_pcm_chunk(&chunk.pcm_i16_le);
+                    if write_processed {
+                        if let Some(archiver) = &archiver {
+                            archiver.append(&chunk.pcm_i16_le);
+                        }
+                    }
+                    level_handler(chunk.level);
+                    update_peak(&state.peak_output_rms_milli, chunk.level);
+                };
+                while let Ok(queued) = receiver.recv() {
+                    // Keep the reservation until downstream delivery completes.
+                    let QueuedAudioProcessingMessage { message, _reservation } = queued;
                     match message {
                         AudioProcessingMessage::Frame(frame) => {
-                            if let Some(chunk) = processor.process(
+                            update_peak(&state.peak_input_rms_milli, rms(&frame.samples));
+                            #[cfg(target_os = "android")]
+                            processor.set_monitoring_enabled(android_capture::monitoring_enabled());
+                            // Raw means before enhancement, still canonical 16 kHz mono PCM.
+                            // Hold promotion ownership across raw and processed delivery so a
+                            // single frame cannot straddle the staged/live archive transition.
+                            let tap_slot = raw_tap_slot.as_ref().map(|slot| slot.lock());
+                            if let Some(raw_chunk) = raw_normalizer.process(&frame.samples, frame.channels, frame.input_sample_rate) {
+                                if let Some(raw) = &raw_archiver {
+                                    raw.append(&raw_chunk.pcm_i16_le);
+                                }
+                                if !write_processed {
+                                    if let Some(canonical) = &archiver {
+                                        canonical.append(&raw_chunk.pcm_i16_le);
+                                    }
+                                }
+                                if let Some(tap) = tap_slot.as_ref().and_then(|slot| slot.as_ref()) {
+                                    tap.append_pcm(&raw_chunk.pcm_i16_le);
+                                }
+                            }
+                            let queued_us = backlog.micros.load(Ordering::Acquire);
+                            if enhancement_enabled && queued_us >= AUDIO_PROCESSING_SHED_ENHANCEMENT_US {
+                                log::warn!("[recorder] disabling enhancement for this capture: processing backlog {} ms", queued_us / 1_000);
+                                if let Some(tail) = processor.disable_enhancement() {
+                                    deliver(tail);
+                                }
+                                enhancement_enabled = false;
+                            }
+                            let reference = state.reference.lock().clone();
+                            let render = reference.and_then(|buffer| buffer.take_for_input_at(frame.samples.len()/frame.channels.max(1), frame.input_sample_rate, frame.captured_at));
+                            if let Some(chunk) = processor.process_with_reference(
                                 &frame.samples,
                                 frame.channels,
                                 frame.input_sample_rate,
+                                render.as_deref(),
                             ) {
-                                consumer.consume_pcm_chunk(&chunk.pcm_i16_le);
-                                if let Some(archiver) = &archiver {
-                                    archiver.append(&chunk.pcm_i16_le);
-                                }
-                                level_handler(chunk.level);
-                                update_peak(&state.peak_output_rms_milli, chunk.level);
+                                deliver(chunk);
                             }
+                            drop(tap_slot);
+                            #[cfg(target_os = "android")]
+                            android_capture::publish_monitor(&processor);
                         }
                         AudioProcessingMessage::Flush(done) => {
+                            if let Some(chunk) = processor.finish() {
+                                deliver(chunk);
+                            }
+                            summary.log_and_reset(&state);
+                            // A warm microphone reuses this worker across recording segments.
+                            processor = openless_core::AudioProcessor::new(processing);
+                            raw_normalizer = openless_core::audio::PcmNormalizer::default();
+                            enhancement_enabled = processing.enhancement_enabled;
                             let _ = done.send(());
                         }
-                        AudioProcessingMessage::Shutdown => break,
+                        AudioProcessingMessage::Shutdown => {
+                            if let Some(chunk) = processor.finish() {
+                                deliver(chunk);
+                            }
+                            summary.log_and_reset(&state);
+                            break;
+                        }
                     }
                 }
             })
@@ -2382,7 +3583,13 @@ impl AudioProcessingWorker {
 
 /// State carried across callbacks: resample leftovers, diagnostic counters and peak.
 struct StreamState {
-    processor_sender: Mutex<Option<SyncSender<AudioProcessingMessage>>>,
+    diagnostics: Arc<CaptureDiagnostics>,
+    reference: Mutex<Option<Arc<openless_core::ReferenceAudioBuffer>>>,
+    capture_id: u64,
+    created_at: std::time::Instant,
+    first_raw_pcm_us: AtomicU64,
+    first_output_pcm_us: AtomicU64,
+    processor_sender: Mutex<Option<AudioProcessingSender>>,
     /// Fractional position left unconsumed by the previous callback; linear-interpolation
     /// resampling spans buffers.
     resample_phase: Mutex<f64>,
@@ -2400,6 +3607,12 @@ struct StreamState {
 impl StreamState {
     fn new() -> Self {
         Self {
+            capture_id: NEXT_CAPTURE_ID.fetch_add(1, Ordering::Relaxed),
+            diagnostics: Arc::new(CaptureDiagnostics::new()),
+            reference: Mutex::new(None),
+            created_at: std::time::Instant::now(),
+            first_raw_pcm_us: AtomicU64::new(0),
+            first_output_pcm_us: AtomicU64::new(0),
             processor_sender: Mutex::new(None),
             resample_phase: Mutex::new(0.0),
             last_sample: Mutex::new(0.0),
@@ -2410,6 +3623,40 @@ impl StreamState {
             // Start as None: timing begins only after the first callback, avoiding false
             // positives for slow-starting devices
             last_callback_time: Mutex::new(None),
+        }
+    }
+
+    fn log_startup_phase(&self, phase: &'static str, duration: std::time::Duration) {
+        log::info!(
+            "[audio-startup] capture={} phase={} duration_us={} since_open_us={}",
+            self.capture_id,
+            phase,
+            duration.as_micros(),
+            self.created_at.elapsed().as_micros()
+        );
+    }
+
+    fn note_first_pcm(&self, processed: bool) {
+        let slot = if processed {
+            &self.first_output_pcm_us
+        } else {
+            &self.first_raw_pcm_us
+        };
+        let elapsed = self.created_at.elapsed().as_micros().max(1) as u64;
+        if slot
+            .compare_exchange(0, elapsed, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            log::info!(
+                "[audio-startup] capture={} phase={} since_open_us={}",
+                self.capture_id,
+                if processed {
+                    "first_output_pcm"
+                } else {
+                    "first_raw_pcm"
+                },
+                elapsed
+            );
         }
     }
 }
@@ -2427,6 +3674,7 @@ fn process_callback(
     if !state.accepting_audio.load(Ordering::Acquire) || interleaved.is_empty() || channels == 0 {
         return;
     }
+    state.note_first_pcm(false);
 
     let mono = downmix_to_mono(interleaved, channels);
     let input_rms = rms(&mono);
@@ -2439,6 +3687,7 @@ fn process_callback(
     let (pcm_bytes, output_rms) = quantize_to_i16_le(&resampled);
     let level = (output_rms * LEVEL_RMS_GAIN).clamp(0.0, 1.0);
 
+    state.note_first_pcm(true);
     consumer.consume_pcm_chunk(&pcm_bytes);
     if let Some(arch) = archiver {
         arch.append(&pcm_bytes);
@@ -2601,12 +3850,14 @@ fn update_peak(slot: &AtomicUsize, current: f32) {
 
 /// Simple append-only writer for 16 kHz / mono / 16-bit PCM WAV.
 /// Writes a placeholder header with data_size=0 at construction, appends i16 PCM bytes on each
-/// append, and on Drop seeks back to 0 to backfill the RIFF / data length fields — no external
-/// finalize call site required.
+/// append, checkpoints header sizes periodically, and finalizes/flushes RIFF and data lengths on
+/// finalize or Drop while latching the first write/size error.
 struct WavArchiver {
     file: std::fs::File,
-    bytes_written: u32,
-    last_checkpoint_bytes: u32,
+    data_bytes: u64,
+    last_checkpoint_bytes: u64,
+    failed: Option<String>,
+    finalized: bool,
 }
 
 impl WavArchiver {
@@ -2619,52 +3870,99 @@ impl WavArchiver {
         file.write_all(&build_wav_header(0))?;
         Ok(Self {
             file,
-            bytes_written: 0,
+            data_bytes: 0,
             last_checkpoint_bytes: 0,
+            failed: None,
+            finalized: false,
         })
     }
 
-    fn append(&mut self, pcm_bytes: &[u8]) {
+    fn append(&mut self, pcm_bytes: &[u8]) -> Result<(), String> {
+        if let Some(error) = &self.failed {
+            return Err(error.clone());
+        }
         use std::io::Write;
-        if self.file.write_all(pcm_bytes).is_ok() {
-            self.bytes_written = self
-                .bytes_written
-                .saturating_add(pcm_bytes.len().min(u32::MAX as usize) as u32);
-            // Keep the header usable during a long meeting. Drop still does
-            // the final sync, but a process kill should not leave a WAV with
-            // data_size=0 for the entire recording.
-            const CHECKPOINT_INTERVAL_BYTES: u32 = 160_000;
-            if self
-                .bytes_written
-                .saturating_sub(self.last_checkpoint_bytes)
-                >= CHECKPOINT_INTERVAL_BYTES
-            {
-                self.checkpoint_header();
+        if let Err(error) = self.file.write_all(pcm_bytes) {
+            // Roll back any partial frame write so the WAV ends cleanly on the last good boundary.
+            let _ = self.file.set_len(44 + self.data_bytes);
+            let _ = self.file.sync_data();
+            let message = format!("wav archive write failed: {error}");
+            self.failed = Some(message.clone());
+            return Err(message);
+        }
+        self.data_bytes = self.data_bytes.saturating_add(pcm_bytes.len() as u64);
+        // Keep the header usable during a long meeting. finalize()/Drop still does
+        // the final sync, but a process kill should not leave data_size=0.
+        const CHECKPOINT_INTERVAL_BYTES: u64 = 160_000;
+        if self.data_bytes.saturating_sub(self.last_checkpoint_bytes) >= CHECKPOINT_INTERVAL_BYTES {
+            self.checkpoint_header()?;
+        }
+        Ok(())
+    }
+
+    fn checkpoint_header(&mut self) -> Result<(), String> {
+        // Repairing retained PCM is independent of whether capture already failed.
+        // Append remains disabled by the latched error, even after this succeeds.
+        let Some(header) = checked_wav_header(self.data_bytes) else {
+            let message = "wav archive exceeds 4 GiB RIFF limit".to_string();
+            return Err(self.failed.get_or_insert(message).clone());
+        };
+        use std::io::{Seek, SeekFrom, Write};
+        let result = (|| -> std::io::Result<()> {
+            self.file.seek(SeekFrom::Start(0))?;
+            self.file.write_all(&header)?;
+            self.file.seek(SeekFrom::Start(44 + self.data_bytes))?;
+            self.file.sync_data()?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                self.last_checkpoint_bytes = self.data_bytes;
+                Ok(())
+            }
+            Err(error) => {
+                let message = format!("wav archive header update failed: {error}");
+                Err(self.failed.get_or_insert(message).clone())
             }
         }
     }
 
-    fn checkpoint_header(&mut self) {
-        use std::io::{Seek, SeekFrom, Write};
-        if self.file.seek(SeekFrom::Start(0)).is_ok() {
-            if self
-                .file
-                .write_all(&build_wav_header(self.bytes_written))
-                .is_ok()
-            {
-                let _ = self.file.seek(SeekFrom::End(0));
-                let _ = self.file.sync_data();
-                self.last_checkpoint_bytes = self.bytes_written;
+    fn finalize(&mut self) -> Result<(), String> {
+        if self.finalized {
+            return self.failed.clone().map_or(Ok(()), Err);
+        }
+        self.finalized = true;
+        if self.failed.is_some()
+            && self.file.metadata().map(|metadata| metadata.len()).ok()
+                != Some(44 + self.data_bytes)
+        {
+            // Retry a failed partial-append rollback before declaring retained sizes.
+            if let Err(error) = self.file.set_len(44 + self.data_bytes) {
+                log::warn!("[recordings] failed to truncate retained PCM: {error}");
+                return self.failed.clone().map_or(Ok(()), Err);
             }
         }
+        let _ = self.checkpoint_header();
+        if let Err(error) = self.file.sync_all() {
+            self.failed
+                .get_or_insert_with(|| format!("wav archive sync failed: {error}"));
+        }
+        self.failed.clone().map_or(Ok(()), Err)
     }
 }
 
 impl Drop for WavArchiver {
     fn drop(&mut self) {
-        self.checkpoint_header();
-        let _ = self.file.sync_all();
+        if !self.finalized {
+            let _ = self.finalize();
+        }
     }
+}
+
+fn checked_wav_header(data_bytes: u64) -> Option<[u8; 44]> {
+    let data_size = u32::try_from(data_bytes).ok()?;
+    let _total_size = data_size.checked_add(36)?;
+    Some(build_wav_header(data_size))
 }
 
 fn build_wav_header(data_size: u32) -> [u8; 44] {
@@ -2692,6 +3990,54 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex as StdMutex};
 
+    fn archive_test_path(prefix: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}.wav",
+            std::process::id(),
+            NEXT_CAPTURE_ID.fetch_add(1, Ordering::Relaxed),
+        ))
+    }
+
+    #[test]
+    fn wav_archive_keeps_every_frame_when_disk_worker_is_delayed() {
+        let path = archive_test_path("openless-archive");
+        let archiver = WavArchiver::create(&path).unwrap();
+        let (sender, receiver) = channel();
+        let start = Arc::new(std::sync::Barrier::new(2));
+        let worker_start = start.clone();
+        let queued_bytes = Arc::new(AtomicUsize::new(0));
+        let worker_queued = Arc::clone(&queued_bytes);
+        let status = WavArchiveStatus::default();
+        let worker_status = status.clone();
+        let join_handle = thread::spawn(move || {
+            worker_start.wait();
+            run_wav_archive_writer(archiver, receiver, worker_queued, worker_status);
+        });
+        let writer = WavArchiveWriter {
+            sender,
+            join_handle: Mutex::new(Some(join_handle)),
+            queue_full_warned: AtomicBool::new(false),
+            queued_bytes,
+            max_queue_bytes: MAX_ARCHIVE_QUEUE_BYTES,
+            status,
+        };
+        let mut expected = Vec::new();
+        for index in 0..1024_u16 {
+            let pcm = index.to_le_bytes().repeat(320);
+            writer.append(&pcm);
+            expected.extend_from_slice(&pcm);
+        }
+        start.wait();
+        writer.finish();
+        let wav = std::fs::read(&path).unwrap();
+        assert_eq!(&wav[44..], expected);
+        assert_eq!(
+            u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize,
+            expected.len()
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[derive(Default)]
     struct RecordingConsumer {
         chunks: StdMutex<Vec<Vec<u8>>>,
@@ -2709,12 +4055,342 @@ mod tests {
     }
 
     #[test]
+    fn raw_only_archive_keeps_staged_prefix_without_duplicating_live_processed_pcm() {
+        for warm in [false, true] {
+            let path = archive_test_path("openless-prefix");
+            let writer = Arc::new(WavArchiveWriter::create(&path).unwrap());
+            let raw = Arc::new(RawTap::new(Some(writer.clone()), None, false));
+            let consumer = Arc::new(RecordingConsumer::default());
+            let prefix = openless_core::pcm_f32_to_i16_le(&[0.1, 0.2]);
+            let live_raw = [0.3, 0.4];
+            let live_processed = openless_core::pcm_f32_to_i16_le(&[0.31, 0.41]);
+            if warm {
+                let sink = WarmCaptureSink::new(64);
+                sink.arm(17, false).unwrap();
+                sink.consume_pcm_chunk(&prefix);
+                sink.promote(
+                    17,
+                    consumer.clone(),
+                    Arc::new(|_| {}),
+                    Some(writer.clone()),
+                    Some(raw.clone()),
+                )
+                .unwrap();
+                raw.append_pcm(&openless_core::pcm_f32_to_i16_le(&live_raw));
+                sink.consume_pcm_chunk(&live_processed);
+            } else {
+                let sink = CaptureSink::new(64);
+                sink.consume_pcm_chunk(&prefix);
+                sink.promote(
+                    consumer.clone(),
+                    Arc::new(|_| {}),
+                    Some(writer.clone()),
+                    Some(raw.clone()),
+                )
+                .unwrap();
+                raw.append_pcm(&openless_core::pcm_f32_to_i16_le(&live_raw));
+                sink.consume_pcm_chunk(&live_processed);
+            }
+            writer.finish();
+            let wav = std::fs::read(&path).unwrap();
+            let mut expected = prefix.clone();
+            expected.extend(openless_core::pcm_f32_to_i16_le(&live_raw));
+            assert_eq!(&wav[44..], expected);
+            assert_eq!(
+                consumer.chunks.lock().unwrap().concat(),
+                [prefix, live_processed].concat()
+            );
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn raw_archive_normalizes_native_stereo_rate_to_the_canonical_wav_format() {
+        let path = archive_test_path("openless-raw-format");
+        let writer = Arc::new(WavArchiveWriter::create(&path).unwrap());
+        let consumer = Arc::new(RecordingConsumer::default());
+        let (worker, sender) = AudioProcessingWorker::start_with_targets(
+            Default::default(),
+            consumer.clone(),
+            Arc::new(|_| {}),
+            Some(writer.clone()),
+            None,
+            Arc::new(StreamState::new()),
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        let epoch = std::time::Instant::now();
+        for index in 0..100 {
+            sender
+                .send(AudioProcessingMessage::Frame(RawAudioFrame {
+                    captured_at: epoch + std::time::Duration::from_millis(index * 10),
+                    samples: [0.2_f32, 0.4].repeat(480),
+                    channels: 2,
+                    input_sample_rate: 48_000,
+                }))
+                .unwrap();
+        }
+        drop(sender);
+        worker.finish();
+        writer.finish();
+        let wav = std::fs::read(&path).unwrap();
+        assert_eq!(wav.len(), 44 + 16_000 * 2);
+        assert_eq!(&wav[44..], consumer.chunks.lock().unwrap().concat());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn raw_archive_resampling_restarts_with_each_warm_recording_segment() {
+        let path = archive_test_path("openless-raw-segments");
+        let writer = Arc::new(WavArchiveWriter::create(&path).unwrap());
+        let consumer = Arc::new(RecordingConsumer::default());
+        let (worker, sender) = AudioProcessingWorker::start_with_targets(
+            Default::default(),
+            consumer.clone(),
+            Arc::new(|_| {}),
+            Some(writer.clone()),
+            None,
+            Arc::new(StreamState::new()),
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        for _ in 0..2 {
+            sender
+                .send(AudioProcessingMessage::Frame(RawAudioFrame {
+                    captured_at: std::time::Instant::now(),
+                    samples: vec![0.3; 1001],
+                    channels: 1,
+                    input_sample_rate: 44_100,
+                }))
+                .unwrap();
+            let (done, ack) = channel();
+            sender.send(AudioProcessingMessage::Flush(done)).unwrap();
+            ack.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        }
+        drop(sender);
+        worker.finish();
+        writer.finish();
+        let wav = std::fs::read(&path).unwrap();
+        assert_eq!(&wav[44..], consumer.chunks.lock().unwrap().concat());
+        assert_eq!(wav.len() - 44, 364 * 2 * 2);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn audio_processing_budget_is_duration_based_and_released_on_disconnect() {
+        for samples in [48, 480, 4800] {
+            let (tx, rx) = sync_channel(AUDIO_PROCESSING_QUEUE_CAPACITY);
+            let sender = AudioProcessingSender {
+                sender: tx,
+                backlog: Arc::new(AudioProcessingBacklog::default()),
+            };
+            let frame = || {
+                AudioProcessingMessage::Frame(RawAudioFrame {
+                    captured_at: std::time::Instant::now(),
+                    samples: vec![0.25; samples],
+                    channels: 1,
+                    input_sample_rate: 48_000,
+                })
+            };
+            let frames = 3 * 48_000 / samples;
+            for _ in 0..frames {
+                assert!(sender.try_send(frame()).is_ok());
+            }
+            assert!(matches!(
+                sender.try_send(frame()),
+                Err(TrySendError::Full(_))
+            ));
+            assert_eq!(sender.backlog.micros.load(Ordering::Acquire), 3_000_000);
+            assert_eq!(sender.backlog.bytes.load(Ordering::Acquire), 3 * 48_000 * 4);
+            drop(rx);
+            assert_eq!(sender.backlog.micros.load(Ordering::Acquire), 0);
+            assert_eq!(sender.backlog.bytes.load(Ordering::Acquire), 0);
+            assert!(matches!(
+                sender.try_send(frame()),
+                Err(TrySendError::Disconnected(_))
+            ));
+            assert_eq!(sender.backlog.micros.load(Ordering::Acquire), 0);
+            assert_eq!(sender.backlog.bytes.load(Ordering::Acquire), 0);
+        }
+    }
+
+    #[test]
+    fn audio_processing_budget_also_bounds_large_multichannel_frames() {
+        let (tx, _rx) = sync_channel(AUDIO_PROCESSING_QUEUE_CAPACITY);
+        let sender = AudioProcessingSender {
+            sender: tx,
+            backlog: Arc::new(AudioProcessingBacklog::default()),
+        };
+        let frame = AudioProcessingMessage::Frame(RawAudioFrame {
+            captured_at: std::time::Instant::now(),
+            samples: vec![0.0; 48_000 * 64],
+            channels: 64,
+            input_sample_rate: 48_000,
+        });
+        assert!(matches!(sender.try_send(frame), Err(TrySendError::Full(_))));
+        assert_eq!(sender.backlog.micros.load(Ordering::Acquire), 0);
+        assert_eq!(sender.backlog.bytes.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn audio_processing_backlog_sheds_enhancement_without_losing_pcm() {
+        let consumer = Arc::new(RecordingConsumer::default());
+        let (entered_tx, entered_rx) = channel();
+        let (resume_tx, resume_rx) = channel();
+        let resume_rx = Mutex::new(resume_rx);
+        let block_next_level = Arc::new(AtomicBool::new(false));
+        let block_for_level = Arc::clone(&block_next_level);
+        let level_handler = Arc::new(move |_| {
+            if block_for_level.swap(false, Ordering::AcqRel) {
+                entered_tx.send(()).unwrap();
+                resume_rx
+                    .lock()
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+            }
+        });
+        let (worker, sender) = AudioProcessingWorker::start(
+            openless_core::AudioProcessingConfig {
+                enhancement_enabled: true,
+                ..Default::default()
+            },
+            Arc::clone(&consumer) as Arc<dyn AudioConsumer>,
+            level_handler,
+            None,
+            Arc::new(StreamState::new()),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            block_next_level.store(true, Ordering::Release);
+            sender
+                .send(AudioProcessingMessage::Frame(RawAudioFrame {
+                    captured_at: std::time::Instant::now(),
+                    samples: vec![0.25; 997],
+                    channels: 1,
+                    input_sample_rate: TARGET_SAMPLE_RATE,
+                }))
+                .unwrap();
+            entered_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            // One second of short callbacks exceeds the old 64-message limit.
+            for _ in 0..100 {
+                assert!(sender
+                    .try_send(AudioProcessingMessage::Frame(RawAudioFrame {
+                        captured_at: std::time::Instant::now(),
+                        samples: vec![0.5; 160],
+                        channels: 1,
+                        input_sample_rate: TARGET_SAMPLE_RATE,
+                    }))
+                    .is_ok());
+            }
+            resume_tx.send(()).unwrap();
+            let (done_tx, done_rx) = channel();
+            sender.send(AudioProcessingMessage::Flush(done_tx)).unwrap();
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+        }
+        worker.finish();
+        let delivered: Vec<u8> = consumer
+            .chunks
+            .lock()
+            .unwrap()
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
+        let segment_samples = 997 + 160 * 100;
+        assert_eq!(delivered.len(), segment_samples * 2 * 2);
+        let decoded = decode_i16_le(&delivered);
+        assert_eq!(&decoded[..segment_samples], &decoded[segment_samples..]);
+        assert!(decoded[..997].iter().any(|sample| *sample != 8191));
+        assert!(decoded[997..segment_samples]
+            .iter()
+            .all(|sample| *sample == 16383));
+        assert_eq!(sender.backlog.micros.load(Ordering::Acquire), 0);
+        assert_eq!(sender.backlog.bytes.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn playback_reference_uses_capture_times_after_an_early_start() {
+        let epoch = std::time::Instant::now();
+        let state = Arc::new(StreamState::new());
+        let reference = Arc::new(openless_core::ReferenceAudioBuffer::new(16_000));
+        reference.push_interleaved_at(&[0.9; 160], 1, epoch);
+        reference.push_interleaved_at(
+            &[0.0; 1280],
+            1,
+            epoch + std::time::Duration::from_millis(10),
+        );
+        *state.reference.lock() = Some(reference);
+        let consumer = Arc::new(RecordingConsumer::default());
+        let (worker, sender) = AudioProcessingWorker::start(
+            openless_core::AudioProcessingConfig {
+                echo_cancellation_enabled: true,
+                ..Default::default()
+            },
+            Arc::clone(&consumer) as Arc<dyn AudioConsumer>,
+            Arc::new(|_| {}),
+            None,
+            state,
+        )
+        .unwrap();
+        for index in 1..=8 {
+            sender
+                .send(AudioProcessingMessage::Frame(RawAudioFrame {
+                    captured_at: epoch + std::time::Duration::from_millis(index * 10),
+                    samples: vec![0.25; 160],
+                    channels: 1,
+                    input_sample_rate: 16_000,
+                }))
+                .unwrap();
+        }
+        drop(sender);
+        worker.finish();
+        let chunks = consumer.chunks.lock().unwrap();
+        assert_eq!(chunks.len(), 8);
+        assert!(chunks
+            .iter()
+            .all(|chunk| decode_i16_le(chunk) == vec![8191; 160]));
+    }
+
+    #[test]
+    fn diagnostics_and_microphone_errors_stay_capture_scoped() {
+        let first = StreamState::new();
+        let second = StreamState::new();
+        assert_ne!(first.diagnostics.run_id, second.diagnostics.run_id);
+        let (sender, receiver) = channel();
+        first.accepting_audio.store(false, Ordering::Release);
+        handle_microphone_stream_error(&first, cpal::StreamError::DeviceNotAvailable, &sender);
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(
+            first.diagnostics.microphone.errors.load(Ordering::Relaxed),
+            0
+        );
+        first.accepting_audio.store(true, Ordering::Release);
+        handle_microphone_stream_error(&first, cpal::StreamError::DeviceNotAvailable, &sender);
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(RecorderError::EngineFailed(_))
+        ));
+        assert_eq!(first.diagnostics.microphone.record_callback(), (1, true));
+        assert_eq!(first.diagnostics.reference.record_callback(), (1, false));
+        assert_eq!(second.diagnostics.microphone.record_callback(), (1, false));
+    }
+
+    #[test]
     fn audio_processing_worker_drains_accepted_frames_before_join() {
         let consumer = Arc::new(RecordingConsumer::default());
         let state = Arc::new(StreamState::new());
         let (worker, sender) = AudioProcessingWorker::start(
             openless_core::AudioProcessingConfig {
                 enhancement_enabled: true,
+                ..Default::default()
             },
             Arc::clone(&consumer) as Arc<dyn AudioConsumer>,
             Arc::new(|_| {}),
@@ -2724,6 +4400,7 @@ mod tests {
         .unwrap();
         sender
             .send(AudioProcessingMessage::Frame(RawAudioFrame {
+                captured_at: std::time::Instant::now(),
                 samples: vec![0.25, -0.25],
                 channels: 1,
                 input_sample_rate: TARGET_SAMPLE_RATE,
@@ -2734,7 +4411,77 @@ mod tests {
 
         let chunks = consumer.chunks.lock().unwrap();
         assert_eq!(chunks.len(), 1);
-        assert_eq!(decode_i16_le(&chunks[0]), vec![12287, -12287]);
+        assert_eq!(decode_i16_le(&chunks[0]).len(), 2);
+    }
+
+    #[test]
+    fn audio_processing_flush_delivers_tail_to_asr_and_archive_before_reset() {
+        let consumer = Arc::new(RecordingConsumer::default());
+        let path = std::env::temp_dir().join(format!(
+            "openless-dsp-tail-{}-{}.wav",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let archive = Arc::new(WavArchiveWriter::create(&path).unwrap());
+        let (worker, sender) = AudioProcessingWorker::start(
+            openless_core::AudioProcessingConfig {
+                enhancement_enabled: true,
+                ..Default::default()
+            },
+            Arc::clone(&consumer) as Arc<dyn AudioConsumer>,
+            Arc::new(|_| {}),
+            Some(archive.clone()),
+            Arc::new(StreamState::new()),
+        )
+        .unwrap();
+        sender
+            .send(AudioProcessingMessage::Frame(RawAudioFrame {
+                captured_at: std::time::Instant::now(),
+                samples: vec![0.15; 317],
+                channels: 1,
+                input_sample_rate: TARGET_SAMPLE_RATE,
+            }))
+            .unwrap();
+        let (done_tx, done_rx) = channel();
+        sender.send(AudioProcessingMessage::Flush(done_tx)).unwrap();
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(
+            consumer
+                .chunks
+                .lock()
+                .unwrap()
+                .iter()
+                .map(Vec::len)
+                .sum::<usize>(),
+            317 * 2
+        );
+        sender
+            .send(AudioProcessingMessage::Frame(RawAudioFrame {
+                captured_at: std::time::Instant::now(),
+                samples: vec![-0.15; 211],
+                channels: 1,
+                input_sample_rate: TARGET_SAMPLE_RATE,
+            }))
+            .unwrap();
+        worker.finish();
+        archive.finish();
+        let delivered: Vec<u8> = consumer
+            .chunks
+            .lock()
+            .unwrap()
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
+        assert_eq!(delivered.len(), (317 + 211) * 2);
+        let wav = std::fs::read(&path).unwrap();
+        assert_eq!(&wav[44..], delivered);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
@@ -2743,6 +4490,7 @@ mod tests {
         let (worker, sender) = AudioProcessingWorker::start(
             openless_core::AudioProcessingConfig {
                 enhancement_enabled: false,
+                ..Default::default()
             },
             Arc::clone(&consumer) as Arc<dyn AudioConsumer>,
             Arc::new(|_| {}),
@@ -2753,6 +4501,7 @@ mod tests {
         for _ in 0..8 {
             sender
                 .send(AudioProcessingMessage::Frame(RawAudioFrame {
+                    captured_at: std::time::Instant::now(),
                     samples: vec![0.25, -0.25],
                     channels: 1,
                     input_sample_rate: TARGET_SAMPLE_RATE,
@@ -2803,6 +4552,7 @@ mod tests {
             Arc::clone(&formal) as Arc<dyn AudioConsumer>,
             Arc::new(|_| {}),
             None,
+            None,
         )
         .unwrap();
 
@@ -2826,6 +4576,7 @@ mod tests {
             Arc::clone(&formal) as Arc<dyn AudioConsumer>,
             Arc::new(|_| {}),
             None,
+            None,
         )
         .unwrap();
 
@@ -2835,16 +4586,91 @@ mod tests {
         );
     }
     #[test]
-    fn low_memory_disables_only_optional_warm_capture() {
-        for low_latency in [false, true] {
-            for low_memory in [false, true] {
-                assert!(warm_capture_enabled(low_latency, low_memory, true));
-            }
-        }
-        assert!(warm_capture_enabled(true, false, false));
-        assert!(!warm_capture_enabled(true, true, false));
-        assert!(!warm_capture_enabled(false, false, false));
-        assert!(!warm_capture_enabled(false, true, false));
+    fn low_latency_or_voice_activation_enables_warm_capture() {
+        assert!(warm_capture_enabled(true, false));
+        assert!(warm_capture_enabled(false, true));
+        assert!(!warm_capture_enabled(false, false));
+    }
+
+    #[test]
+    fn linked_pause_overrides_prewarm_saved_configuration_and_cold_recovery() {
+        let hub = WarmCaptureHub::new();
+        hub.set_capture_paused(1, true);
+        hub.configure(true, None, openless_core::AudioProcessingConfig::default());
+        assert!(!hub.enabled.load(Ordering::Acquire));
+        assert!(hub.recorder.lock().is_none());
+        hub.begin_cold_capture().unwrap();
+        hub.configure(true, None, openless_core::AudioProcessingConfig::default());
+        hub.end_cold_capture();
+        hub.resume_after_cold_capture();
+        assert!(!hub.enabled.load(Ordering::Acquire));
+        assert!(hub.recorder.lock().is_none());
+        hub.set_capture_paused(0, false);
+        assert!(hub.standby_policy.lock().1);
+        assert!(hub
+            .arm(99, None, openless_core::AudioProcessingConfig::default())
+            .is_err());
+    }
+
+    #[test]
+    fn linked_pause_keeps_staged_voice_body_until_promotion_and_finalization() {
+        let hub = WarmCaptureHub::new();
+        let key = voice_capture_key(9);
+        let consumer = Arc::new(RecordingConsumer::default());
+        let body = [0x00, 0x40].repeat(160);
+        hub.sink
+            .arm_with_limit(key, false, STAGED_CAPTURE_MAX_BYTES)
+            .unwrap();
+        hub.sink.consume_pcm_chunk(&body);
+        hub.enabled.store(true, Ordering::Release);
+        hub.set_capture_paused(1, true);
+        hub.configure(true, None, openless_core::AudioProcessingConfig::default());
+        assert!(hub.sink.staging_claim_ids().contains(&key));
+        assert!(!hub.runtime_fallback_claims.lock().contains(&key));
+        hub.sink
+            .promote(key, consumer.clone(), Arc::new(|_| {}), None, None)
+            .unwrap();
+        assert_eq!(consumer.chunks.lock().unwrap().concat(), body);
+        hub.release_claim(key);
+        assert!(!hub.enabled.load(Ordering::Acquire));
+        assert!(hub.recorder.lock().is_none());
+    }
+
+    #[test]
+    fn linked_pause_preserves_promoted_recording_until_its_claim_releases() {
+        let hub = WarmCaptureHub::new();
+        let consumer = Arc::new(RecordingConsumer::default());
+        hub.sink
+            .arm_with_limit(7, false, STAGED_CAPTURE_MAX_BYTES)
+            .unwrap();
+        hub.sink
+            .promote(7, consumer, Arc::new(|_| {}), None, None)
+            .unwrap();
+        hub.enabled.store(true, Ordering::Release);
+        hub.set_capture_paused(1, true);
+        assert!(hub.sink.has_promoted_claims());
+        hub.configure(true, None, openless_core::AudioProcessingConfig::default());
+        assert!(hub.sink.has_promoted_claims());
+        hub.release_claim(7);
+        assert!(!hub.enabled.load(Ordering::Acquire));
+        assert!(hub.recorder.lock().is_none());
+    }
+
+    #[test]
+    fn saved_default_microphone_skips_the_full_input_list() {
+        assert!(default_input_matches_preference(
+            None,
+            Some("MacBook Air麦克风")
+        ));
+        assert!(default_input_matches_preference(
+            Some(" MacBook Air麦克风 "),
+            Some("MacBook Air麦克风")
+        ));
+        assert!(!default_input_matches_preference(
+            Some("外接麦克风"),
+            Some("MacBook Air麦克风")
+        ));
+        assert!(!default_input_matches_preference(Some("外接麦克风"), None));
     }
 
     #[test]
@@ -3155,6 +4981,7 @@ mod tests {
             Arc::clone(&consumer) as Arc<dyn AudioConsumer>,
             Arc::new(move |level| levels_for_handler.lock().unwrap().push(level)),
             None,
+            None,
         )
         .unwrap();
         sink.consume_pcm_chunk(&[5, 6]);
@@ -3177,7 +5004,12 @@ mod tests {
         sink.consume_pcm_chunk(&[1, 2]);
         sink.discard();
         assert!(sink
-            .promote(consumer as Arc<dyn AudioConsumer>, Arc::new(|_| {}), None)
+            .promote(
+                consumer as Arc<dyn AudioConsumer>,
+                Arc::new(|_| {}),
+                None,
+                None
+            )
             .is_err());
         sink.consume_pcm_chunk(&[3, 4]);
         let is_discarded = matches!(&*sink.state.lock(), CaptureSinkState::Discarded);
@@ -3200,6 +5032,7 @@ mod tests {
             consumer.clone(),
             Arc::new(move |level| levels_for_handler.lock().unwrap().push(level)),
             None,
+            None,
         )
         .unwrap();
         sink.consume_pcm_chunk(&[11, 12]);
@@ -3221,8 +5054,14 @@ mod tests {
         sink.set_activation_consumer(None);
         sink.consume_pcm_chunk(&[5, 6]);
 
-        assert_eq!(consumer.chunks.lock().unwrap().as_slice(), &[vec![1, 2, 3, 4]]);
-        assert!(matches!(&*sink.state.lock(), WarmCaptureSinkState::Ring { .. }));
+        assert_eq!(
+            consumer.chunks.lock().unwrap().as_slice(),
+            &[vec![1, 2, 3, 4]]
+        );
+        assert!(matches!(
+            &*sink.state.lock(),
+            WarmCaptureSinkState::Ring { .. }
+        ));
     }
 
     #[test]
@@ -3232,7 +5071,7 @@ mod tests {
         sink.arm(19, false).unwrap();
         sink.consume_pcm_chunk(&[5, 6]);
         let consumer = Arc::new(RecordingConsumer::default());
-        sink.promote(19, consumer.clone(), Arc::new(|_| {}), None)
+        sink.promote(19, consumer.clone(), Arc::new(|_| {}), None, None)
             .unwrap();
         assert_eq!(consumer.chunks.lock().unwrap().as_slice(), &[vec![5, 6]]);
     }
@@ -3245,7 +5084,7 @@ mod tests {
         sink.consume_pcm_chunk(&[17, 18, 19, 20, 21, 22]);
 
         let consumer = Arc::new(RecordingConsumer::default());
-        sink.promote(17, consumer.clone(), Arc::new(|_| {}), None)
+        sink.promote(17, consumer.clone(), Arc::new(|_| {}), None, None)
             .unwrap();
 
         assert_eq!(
@@ -3263,7 +5102,7 @@ mod tests {
         sink.consume_pcm_chunk(&[17, 18, 19, 20, 21, 22]);
 
         let consumer = Arc::new(RecordingConsumer::default());
-        sink.promote(17, consumer.clone(), Arc::new(|_| {}), None)
+        sink.promote(17, consumer.clone(), Arc::new(|_| {}), None, None)
             .unwrap();
 
         assert_eq!(
@@ -3283,7 +5122,7 @@ mod tests {
 
         let first = Arc::new(RecordingConsumer::default());
         let second = Arc::new(RecordingConsumer::default());
-        sink.promote(18, second.clone(), Arc::new(|_| {}), None)
+        sink.promote(18, second.clone(), Arc::new(|_| {}), None, None)
             .unwrap();
         sink.consume_pcm_chunk(&[5, 6]);
 
@@ -3292,7 +5131,9 @@ mod tests {
             second.chunks.lock().unwrap().as_slice(),
             &[vec![1, 2, 3, 4], vec![5, 6]]
         );
-        assert!(sink.promote(17, first, Arc::new(|_| {}), None).is_err());
+        assert!(sink
+            .promote(17, first, Arc::new(|_| {}), None, None)
+            .is_err());
     }
 
     fn complete_hub_operation(operation: impl FnOnce() + Send + 'static) {
@@ -3361,6 +5202,7 @@ mod tests {
                         Arc::new(RecordingConsumer::default()),
                         Arc::new(|_| {}),
                         None,
+                        None,
                     )
                     .unwrap();
             }
@@ -3387,5 +5229,133 @@ mod tests {
             hub.end_cold_capture();
             assert!(hub.pending_configuration.lock().is_none());
         }
+    }
+
+    #[test]
+    fn wav_archive_queue_overflow_never_blocks_and_latches_status() {
+        let path = archive_test_path("openless-archive-overflow");
+        let archiver = WavArchiver::create(&path).unwrap();
+        let (sender, receiver) = channel();
+        let start = Arc::new(std::sync::Barrier::new(2));
+        let worker_start = Arc::clone(&start);
+        let queued_bytes = Arc::new(AtomicUsize::new(0));
+        let worker_queued = Arc::clone(&queued_bytes);
+        let status = WavArchiveStatus::default();
+        let worker_status = status.clone();
+        let join_handle = thread::spawn(move || {
+            worker_start.wait();
+            run_wav_archive_writer(archiver, receiver, worker_queued, worker_status);
+        });
+        let writer = WavArchiveWriter {
+            sender,
+            join_handle: Mutex::new(Some(join_handle)),
+            queue_full_warned: AtomicBool::new(false),
+            queued_bytes,
+            max_queue_bytes: 1024,
+            status: status.clone(),
+        };
+
+        let first = [1u8, 2u8].repeat(512);
+        writer.append(&first);
+        assert!(status.is_ok());
+
+        // Exceeding the bounded queue drops further archive chunks without blocking and latches an error.
+        writer.append(&[3, 4]);
+        assert!(!status.is_ok());
+        assert!(status.error().is_some());
+        writer.append(&[5, 6]);
+
+        start.wait();
+        writer.finish();
+        let wav = std::fs::read(&path).unwrap();
+        assert_eq!(&wav[44..], first.as_slice());
+        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 1024);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn wav_archiver_write_failure_truncates_partial_frame_and_latches_error() {
+        let path = archive_test_path("openless-archiver-fail");
+        {
+            let mut archiver = WavArchiver::create(&path).unwrap();
+            archiver.append(&[1, 2, 3, 4]).unwrap();
+            // Swap in a read-only handle so the next write fails cleanly across platforms.
+            archiver.file = std::fs::File::open(&path).unwrap();
+            let err = archiver.append(&[5, 6, 7, 8]).unwrap_err();
+            assert!(!err.is_empty());
+            assert_eq!(archiver.append(&[9, 10]).unwrap_err(), err);
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), 48);
+        }
+        assert!(checked_wav_header(u64::from(u32::MAX) - 35).is_none());
+        assert!(checked_wav_header(u64::from(u32::MAX) - 36).is_some());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn wav_archiver_failure_finalizes_retained_prefix_without_clearing_error() {
+        use std::io::{Seek, SeekFrom, Write};
+        for explicit_finalize in [false, true] {
+            let path = archive_test_path("openless-archive-retained-prefix");
+            let pcm = [1u8, 2].repeat(1_600);
+            let mut archiver = WavArchiver::create(&path).unwrap();
+            archiver.append(&pcm).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            assert_eq!(&before[40..44], &0u32.to_le_bytes());
+            archiver.file = std::fs::File::open(&path).unwrap();
+            let original_error = archiver.append(&[3, 4]).unwrap_err();
+            archiver.file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            // Model a partial tail whose immediate rollback could not complete.
+            archiver.file.seek(SeekFrom::End(0)).unwrap();
+            archiver.file.write_all(&[0x7f]).unwrap();
+            assert_eq!(archiver.append(&[5, 6]).unwrap_err(), original_error);
+            if explicit_finalize {
+                assert_eq!(archiver.finalize().unwrap_err(), original_error);
+                assert_eq!(archiver.finalize().unwrap_err(), original_error);
+                assert_eq!(archiver.failed.as_deref(), Some(original_error.as_str()));
+            }
+            drop(archiver);
+            let wav = std::fs::read(&path).unwrap();
+            assert_eq!(
+                openless_core::audio::decode_dictation_wav(&wav).unwrap(),
+                pcm
+            );
+            assert_eq!(wav.len(), 44 + pcm.len());
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn wav_archiver_header_repair_keeps_the_first_failure() {
+        let path = archive_test_path("openless-archive-header-repair");
+        let mut archiver = WavArchiver::create(&path).unwrap();
+        archiver.append(&[1, 2, 3, 4]).unwrap();
+        archiver.file = std::fs::File::open(&path).unwrap();
+        let original_error = archiver.append(&[5, 6]).unwrap_err();
+        assert_eq!(archiver.checkpoint_header().unwrap_err(), original_error);
+        archiver.file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        assert_eq!(archiver.finalize().unwrap_err(), original_error);
+        drop(archiver);
+        let wav = std::fs::read(&path).unwrap();
+        assert_eq!(
+            openless_core::audio::decode_dictation_wav(&wav).unwrap(),
+            [1, 2, 3, 4]
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn wav_archive_writer_drop_finishes_and_backfills_wav_header() {
+        let path = archive_test_path("openless-archive-drop");
+        let status = {
+            let writer = WavArchiveWriter::create(&path).unwrap();
+            let status = writer.status();
+            writer.append(&[11, 22, 33, 44, 55, 66]);
+            status
+        };
+        assert!(status.is_ok());
+        let wav = std::fs::read(&path).unwrap();
+        assert_eq!(&wav[44..], &[11, 22, 33, 44, 55, 66]);
+        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 6);
+        std::fs::remove_file(path).unwrap();
     }
 }

@@ -36,6 +36,7 @@ video-materials/
 node_modules/
 dist/
 target/
+!/openless-all/app/src-tauri/src/ask_window/target/
 # 本地从 CI / Actions 下载的 APK 及解压目录（非源码）
 ci-artifacts/
 *.apk
@@ -69,14 +70,18 @@ tmp-run*/
 .cargo/git/
 
 # Windows TSF IME local build outputs
-openless-all/app/windows-ime/OpenLessIme/
-openless-all/app/windows-ime/x64/
-openless-all/app/windows-ime/Win32/
-openless-all/app/windows-ime/Release/
-openless-all/app/windows-ime/obj/
+openless-all/windows/ime/OpenLessIme/
+openless-all/windows/ime/x64/
+openless-all/windows/ime/Win32/
+openless-all/windows/ime/Release/
+openless-all/windows/ime/obj/
 
 # Planning docs are kept local only, not published to the public repo.
 docs/plans/
+
+# Local review attachments and build records are not repository inputs.
+/docs/reviews/
+/docs/local-builds/
 
 # Internal AI 协作 + 规划 + 审计文档：本地保留，绝不发布到公共仓库。
 # 之前误入库的整套已在 chore/remove-internal-docs 中 git rm --cached，
@@ -134,4 +139,38 @@ CapsWriter
 /openless-all/app/pnpm-workspace.yaml
 
 # Local Linux toolchains, build logs and packaging workspaces.
+# Legacy in-source Qt build output must never become a packaging input again.
+/openless-all/linux/qt/openless-qt
 openless-all/app/.cache/
+__pycache__/
+
+# Generated builds, dependency caches and test evidence are never source inputs.
+.cache/
+.vite/
+.artifacts/
+Artifacts/
+artifacts/
+.build-*/
+DerivedData*/
+coverage/
+.nyc_output/
+*.tsbuildinfo
+*.xcresult/
+*.xcarchive/
+*.dSYM/
+*.ipa
+*.dmg
+*.hap
+*.hsp
+*.app/
+*.spec.ts-snapshots/
+*.spec.tsx-snapshots/
+
+# Test screenshots and exported evidence stay out of Beta; keep README and active plans.
+/docs/test-captures/
+/docs/test-results/
+/openless-all/ios/docs/screenshots/
+
+# AOCI agent host integration (machine-bound; do not commit)
+.pi/mcp.json
+.pi/mcp.json.backup.*

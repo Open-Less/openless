@@ -1,45 +1,10 @@
 //! Pure policy and Unicode boundary rules for streaming insertion.
 
-use crate::shared_types::{ChineseScriptPreference, MacosNewlineMode};
+use crate::shared_types::ChineseScriptPreference;
 
 pub const STREAMING_FLUSH_INTERVAL_MS: u64 = 12;
 
-const TERMINAL_BUNDLE_PREFIXES: &[&str] = &[
-    "com.apple.terminal",
-    "com.googlecode.iterm2",
-    "dev.warp.warp",
-    "com.github.wez.wezterm",
-    "io.alacritty",
-    "org.alacritty",
-    "net.kovidgoyal.kitty",
-    "co.zeit.hyper",
-    "org.tabby",
-    "com.tabby",
-    "com.mitchellh.ghostty",
-];
-
-pub fn resolve_macos_newline_mode(
-    configured: MacosNewlineMode,
-    front_app: Option<&str>,
-) -> MacosNewlineMode {
-    if configured != MacosNewlineMode::Auto {
-        return configured;
-    }
-    let front = front_app.map(|label| crate::shared_types::split_front_app_label(label, true));
-    let identity = front
-        .as_ref()
-        .and_then(|front| front.bundle_id.as_deref().or(front.name.as_deref()));
-    if identity.is_some_and(|value| {
-        let value = value.to_ascii_lowercase();
-        TERMINAL_BUNDLE_PREFIXES
-            .iter()
-            .any(|prefix| value.starts_with(prefix))
-    }) {
-        MacosNewlineMode::LineFeed
-    } else {
-        MacosNewlineMode::ShiftReturn
-    }
-}
+pub use crate::settings::resolve_macos_newline_mode;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StreamingInsertState {
@@ -89,6 +54,15 @@ impl StreamingInsertState {
             .accepted_chars
             .saturating_add(suffix.chars().count() as u64);
         self.pending.push_str(&suffix);
+    }
+
+    /// Keep trailing ASCII spaces with the next delta, so an SSE boundary
+    /// cannot turn indentation into separate synthetic Space keystrokes.
+    /// Final reconciliation writes any remaining suffix, even if it is all spaces.
+    pub fn take_ready_prefix(&mut self) -> String {
+        let end = self.pending.trim_end_matches(' ').len();
+        let suffix = self.pending.split_off(end);
+        std::mem::replace(&mut self.pending, suffix)
     }
 
     /// Flushes pending text through the host inserter. A partial Unicode write
@@ -203,11 +177,11 @@ pub fn streaming_insert_eligible(
     enabled: bool,
     _translation_active: bool,
     traditional_script: bool,
-    windows_paste_insertion: bool,
+    non_streaming_mode: bool,
 ) -> bool {
     // Translation providers now emit only target-language deltas, so they share
     // the same native insertion constraints as ordinary polishing.
-    enabled && !traditional_script && !windows_paste_insertion
+    enabled && !traditional_script && !non_streaming_mode
 }
 
 #[cfg(test)]
@@ -320,6 +294,26 @@ mod tests {
         assert_eq!(
             stream.reconcile_final("新文本"),
             FinalReconciliation::CopyFallback("新文本".into())
+        );
+    }
+
+    #[test]
+    fn whitespace_split_across_deltas_stays_literal_and_final_tail_is_retained() {
+        let mut state = StreamingInsertState::default();
+        state.push_delta(0, "变更说明\n ");
+        let first = state.take_ready_prefix();
+        assert_eq!(first, "变更说明\n");
+        state.typed_text.push_str(&first);
+        state.push_delta(6, " ");
+        assert!(state.take_ready_prefix().is_empty());
+        state.push_delta(7, " (a) 保留  ");
+        let second = state.take_ready_prefix();
+        assert_eq!(second, "   (a) 保留");
+        state.typed_text.push_str(&second);
+        assert_eq!(state.pending, "  ");
+        assert_eq!(
+            state.reconcile_final("变更说明\n   (a) 保留  "),
+            FinalReconciliation::WriteTail("  ".into())
         );
     }
 

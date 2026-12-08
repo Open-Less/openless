@@ -484,20 +484,18 @@ fn exact(files: &[(&str, &str)]) -> ModelFileSelector {
 }
 
 fn entry_is_complete(entry: &ModelCatalogEntry, directory: &Path) -> bool {
-    if !directory.join(MODEL_READY_SENTINEL).is_file() {
+    if !crate::fs_ops::is_file(directory.join(MODEL_READY_SENTINEL)) {
         return false;
     }
     match &entry.selector {
         ModelFileSelector::Pinned(files) => files.iter().all(|file| {
-            directory
-                .join(&file.path)
-                .metadata()
+            crate::fs_ops::metadata(directory.join(&file.path))
                 .is_ok_and(|m| m.is_file() && m.len() == file.size_bytes)
         }),
         ModelFileSelector::QwenRepository => true,
         ModelFileSelector::Exact(files) => files
             .iter()
-            .all(|file| directory.join(&file.local_path).is_file()),
+            .all(|file| crate::fs_ops::is_file(directory.join(&file.local_path))),
         ModelFileSelector::Archive { required_paths, .. } => required_paths
             .iter()
             .all(|path| archive_required_path_is_complete(directory, path)),
@@ -507,10 +505,10 @@ fn entry_is_complete(entry: &ModelCatalogEntry, directory: &Path) -> bool {
 
 /// Sherpa Qwen archives use either a unified tokenizer or the legacy BPE pair.
 fn archive_required_path_is_complete(directory: &Path, path: &str) -> bool {
-    directory.join(path).is_file()
+    crate::fs_ops::is_file(directory.join(path))
         || (path == "tokenizer/tokenizer.json"
-            && directory.join("tokenizer/vocab.json").is_file()
-            && directory.join("tokenizer/merges.txt").is_file())
+            && crate::fs_ops::is_file(directory.join("tokenizer/vocab.json"))
+            && crate::fs_ops::is_file(directory.join("tokenizer/merges.txt")))
 }
 
 impl ModelManifest {
@@ -1339,7 +1337,7 @@ impl ModelStore {
             .files
             .iter()
             .map(|file| {
-                std::fs::metadata(dir.join(&file.path))
+                crate::fs_ops::metadata(dir.join(&file.path))
                     .map(|meta| meta.len())
                     .unwrap_or(0)
             })
@@ -1352,13 +1350,13 @@ impl ModelStore {
         let downloaded_bytes = complete_bytes
             .saturating_add(self.partial_downloaded_bytes(&manifest.target, Some(&expected))?);
         let complete_files = manifest.files.iter().all(|file| {
-            std::fs::metadata(dir.join(&file.path))
+            crate::fs_ops::metadata(dir.join(&file.path))
                 .map(|meta| meta.len() == file.size_bytes)
                 .unwrap_or(false)
         });
         Ok(ModelCacheStatus {
             model_id: manifest.target.model_id().to_string(),
-            ready: dir.join(MODEL_READY_SENTINEL).is_file() && complete_files,
+            ready: crate::fs_ops::is_file(dir.join(MODEL_READY_SENTINEL)) && complete_files,
             downloaded_bytes,
             expected_bytes: manifest.total_bytes,
         })
@@ -1370,7 +1368,7 @@ impl ModelStore {
         expected: Option<&BTreeMap<String, u64>>,
     ) -> Result<u64, BackendError> {
         let staging = self.models_root_dir().join(staging_dir_name(target));
-        if !staging.is_dir() || !staging.join(MODEL_PARTIAL_INDEX).is_file() {
+        if !crate::fs_ops::is_dir(&staging) || !crate::fs_ops::is_file(staging.join(MODEL_PARTIAL_INDEX)) {
             return Ok(0);
         }
         match trusted_partial_bytes(
@@ -1386,7 +1384,7 @@ impl ModelStore {
                     .lock()
                     .expect("model download lock poisoned");
                 if !active.contains_key(target) {
-                    std::fs::remove_dir_all(staging).map_err(platform_error)?;
+                    crate::fs_ops::remove_dir_all(staging).map_err(platform_error)?;
                 }
                 Ok(0)
             }
@@ -1475,9 +1473,9 @@ impl ModelStore {
             return Err(invalid("model file exceeds the configured size limit"));
         }
         let root = self.models_root_dir();
-        std::fs::create_dir_all(&root).map_err(platform_error)?;
+        crate::fs_ops::create_dir_all(&root).map_err(platform_error)?;
         let staging = root.join(staging_dir_name(&manifest.target));
-        std::fs::create_dir_all(&staging).map_err(platform_error)?;
+        crate::fs_ops::create_dir_all(&staging).map_err(platform_error)?;
         let mut partial = restore_partial_index(&staging, &manifest)?;
         self.emit(&manifest, "", 0, ModelDownloadPhase::Started, None, None);
         let mut downloaded_before: u64 = partial.files.values().copied().sum();
@@ -1488,10 +1486,10 @@ impl ModelStore {
             let path = staging.join(&file.path);
             validate_model_path(&file.path)?;
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(platform_error)?;
+                crate::fs_ops::create_dir_all(parent).map_err(platform_error)?;
             }
             let mut offset = partial.files.get(&file.path).copied().unwrap_or(0);
-            let mut output = std::fs::OpenOptions::new()
+            let mut output = crate::fs_ops::OpenOptions::new()
                 .create(true)
                 .write(true)
                 .truncate(offset == 0)
@@ -1576,7 +1574,7 @@ impl ModelStore {
             if let Some(expected) = &file.sha256 {
                 let actual = sha256_file(&path)?;
                 if !actual.eq_ignore_ascii_case(expected) {
-                    let _ = std::fs::remove_file(&path);
+                    let _ = crate::fs_ops::remove_file(&path);
                     return Err(BackendError::new(
                         BackendErrorCode::Provider,
                         format!("checksum mismatch for {}", file.path),
@@ -1595,8 +1593,8 @@ impl ModelStore {
             )?;
         }
         let sentinel = staging.join(MODEL_READY_SENTINEL);
-        std::fs::write(&sentinel, b"ready\n").map_err(platform_error)?;
-        let _ = std::fs::remove_file(staging.join(MODEL_PARTIAL_INDEX));
+        crate::fs_ops::write(&sentinel, b"ready\n").map_err(platform_error)?;
+        let _ = crate::fs_ops::remove_file(staging.join(MODEL_PARTIAL_INDEX));
         let destination = self.model_dir(&manifest.target)?;
         commit_staging(&staging, &destination)?;
         self.emit(
@@ -1610,7 +1608,7 @@ impl ModelStore {
         if manifest.archive.is_some() {
             Ok(ModelCacheStatus {
                 model_id: manifest.target.model_id().to_string(),
-                ready: destination.join(MODEL_READY_SENTINEL).is_file(),
+                ready: crate::fs_ops::is_file(destination.join(MODEL_READY_SENTINEL)),
                 downloaded_bytes: manifest.total_bytes,
                 expected_bytes: manifest.total_bytes,
             })
@@ -1734,9 +1732,20 @@ impl ModelStore {
 
     pub fn cleanup_incomplete(&self, target: &LocalAsrTarget) -> Result<(), BackendError> {
         validate_model_id(target.model_id())?;
+        // Hold the download gate so a new transfer cannot create staging files during cleanup.
+        let active = self
+            .active_downloads
+            .lock()
+            .expect("model download lock poisoned");
+        if active.contains_key(target) {
+            return Err(BackendError::new(
+                BackendErrorCode::Busy,
+                "model download is in progress",
+            ));
+        }
         let staging = self.models_root_dir().join(staging_dir_name(target));
-        if staging.exists() {
-            std::fs::remove_dir_all(staging).map_err(platform_error)?;
+        if crate::fs_ops::exists(&staging).unwrap_or(false) {
+            crate::fs_ops::remove_dir_all(staging).map_err(platform_error)?;
         }
         Ok(())
     }
@@ -1745,11 +1754,11 @@ impl ModelStore {
         if !legacy_root.is_absolute() {
             return Err(invalid("legacy model root must be absolute"));
         }
-        if !legacy_root.is_dir() {
+        if !crate::fs_ops::is_dir(legacy_root) {
             return Ok(());
         }
         let root = self.models_root_dir();
-        std::fs::create_dir_all(&root).map_err(platform_error)?;
+        crate::fs_ops::create_dir_all(&root).map_err(platform_error)?;
         for entry in self.catalog.entries() {
             if matches!(entry.selector, ModelFileSelector::Native) {
                 continue;
@@ -1759,7 +1768,7 @@ impl ModelStore {
                 let legacy_staging =
                     legacy_root.join(format!(".{}.staging", entry.target.model_id()));
                 let staging = root.join(staging_dir_name(&entry.target));
-                if legacy_staging.is_dir() && legacy_staging != staging {
+                if crate::fs_ops::is_dir(&legacy_staging) && legacy_staging != staging {
                     copy_dir_missing(&legacy_staging, &staging).map_err(platform_error)?;
                     if source_fully_copied(&legacy_staging, &staging)? {
                         remove_path(&legacy_staging)?;
@@ -1772,7 +1781,7 @@ impl ModelStore {
                 migrate_legacy_q5(legacy_root, &destination)?;
             }
             for source in legacy_source_candidates(legacy_root, &entry.target) {
-                if !source.exists() || source == destination {
+                if !crate::fs_ops::exists(&source).unwrap_or(false) || source == destination {
                     continue;
                 }
                 copy_legacy_entry_missing(entry, &source, &destination)?;
@@ -1787,7 +1796,7 @@ impl ModelStore {
         }
         let legacy_foundry = legacy_root.join("foundry-local");
         let foundry_destination = root.join("foundry-local");
-        if legacy_foundry.exists() && legacy_foundry != foundry_destination {
+        if crate::fs_ops::exists(&legacy_foundry).unwrap_or(false) && legacy_foundry != foundry_destination {
             copy_dir_missing(&legacy_foundry, &foundry_destination).map_err(platform_error)?;
             if source_fully_copied(&legacy_foundry, &foundry_destination)? {
                 remove_path(&legacy_foundry)?;
@@ -1819,7 +1828,7 @@ impl ModelStore {
         }
         let current = self.models_root_dir();
         if current != next {
-            if current.join(MODEL_RELOCATION_JOURNAL).is_file() {
+            if crate::fs_ops::is_file(current.join(MODEL_RELOCATION_JOURNAL)) {
                 return Err(BackendError::new(
                     BackendErrorCode::Busy,
                     "a model relocation is waiting for restart",
@@ -1845,8 +1854,8 @@ impl ModelStore {
             .write()
             .expect("model root lock poisoned") = previous_root;
         let journal = current.join(MODEL_RELOCATION_JOURNAL);
-        if journal.exists() {
-            std::fs::remove_file(journal).map_err(platform_error)?;
+        if crate::fs_ops::exists(&journal).unwrap_or(false) {
+            crate::fs_ops::remove_file(journal).map_err(platform_error)?;
         }
         Ok(())
     }
@@ -1854,11 +1863,11 @@ impl ModelStore {
     pub fn finish_pending_relocation(&self) -> Result<(), BackendError> {
         let root = self.models_root_dir();
         let journal_path = root.join(MODEL_RELOCATION_JOURNAL);
-        if !journal_path.is_file() {
+        if !crate::fs_ops::is_file(&journal_path) {
             return Ok(());
         }
         let journal: RelocationJournal =
-            serde_json::from_slice(&std::fs::read(&journal_path).map_err(platform_error)?)
+            serde_json::from_slice(&crate::fs_ops::read(&journal_path).map_err(platform_error)?)
                 .map_err(|error| invalid(format!("invalid model relocation journal: {error}")))?;
         if journal.version != 1
             || !journal.source.is_absolute()
@@ -1867,20 +1876,20 @@ impl ModelStore {
         {
             return Err(invalid("unsafe model relocation journal"));
         }
-        if journal.source.exists() {
+        if crate::fs_ops::exists(&journal.source).unwrap_or(false) {
             copy_dir_verified(&journal.source, &root)?;
-            std::fs::remove_dir_all(&journal.source).map_err(platform_error)?;
+            crate::fs_ops::remove_dir_all(&journal.source).map_err(platform_error)?;
         }
-        std::fs::remove_file(journal_path).map_err(platform_error)
+        crate::fs_ops::remove_file(journal_path).map_err(platform_error)
     }
 
     fn migrate_root_contents(&self, current: &Path, next: &Path) -> Result<(), BackendError> {
-        if !current.is_dir() {
-            std::fs::create_dir_all(next).map_err(platform_error)?;
+        if !crate::fs_ops::is_dir(current) {
+            crate::fs_ops::create_dir_all(next).map_err(platform_error)?;
             return Ok(());
         }
-        std::fs::create_dir_all(next).map_err(platform_error)?;
-        for entry in std::fs::read_dir(current).map_err(platform_error)? {
+        crate::fs_ops::create_dir_all(next).map_err(platform_error)?;
+        for entry in crate::fs_ops::read_dir(current).map_err(platform_error)? {
             let entry = entry.map_err(platform_error)?;
             let source = entry.path();
             let destination = next.join(entry.file_name());
@@ -1889,13 +1898,13 @@ impl ModelStore {
         Ok(())
     }
 
-    /// Remove only known, application-managed legacy macOS ASR paths. Called
+    /// Remove only known, application-managed generic local ASR paths. Called
     /// for both the configured and default roots so migration cannot resurrect
     /// old downloads. Never remove the root, experimental packages or symlink targets.
-    pub fn retire_macos_local_models(&self, root: &Path) -> Result<(), BackendError> {
+    pub fn retire_generic_local_models(&self, root: &Path) -> Result<(), BackendError> {
         // A symlinked root grants no authority over the directory it points at.
         // The configured/default root itself must be an owned directory.
-        if std::fs::symlink_metadata(root).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        if crate::fs_ops::symlink_metadata(root).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
             return Ok(());
         }
         for entry in self.catalog.entries().iter().filter(|entry| {
@@ -1907,21 +1916,21 @@ impl ModelStore {
             for path in paths {
                 let parent = path.parent().expect("known model path has a parent");
                 if parent != root
-                    && std::fs::symlink_metadata(parent).is_ok_and(|m| m.file_type().is_symlink())
+                    && crate::fs_ops::symlink_metadata(parent).is_ok_and(|m| m.file_type().is_symlink())
                 {
                     // A user-created indirection must not grant delete authority
                     // over an arbitrary directory outside the managed root.
                     continue;
                 }
-                let metadata = match std::fs::symlink_metadata(&path) {
+                let metadata = match crate::fs_ops::symlink_metadata(&path) {
                     Ok(metadata) => metadata,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(error) => return Err(platform_error(error)),
                 };
                 if metadata.is_dir() && !metadata.file_type().is_symlink() {
-                    std::fs::remove_dir_all(&path).map_err(platform_error)?;
+                    crate::fs_ops::remove_dir_all(&path).map_err(platform_error)?;
                 } else {
-                    std::fs::remove_file(&path).map_err(platform_error)?;
+                    crate::fs_ops::remove_file(&path).map_err(platform_error)?;
                 }
             }
         }
@@ -1943,30 +1952,30 @@ impl ModelStore {
             ));
         }
         let directory = self.model_dir(target)?;
-        if directory.exists() {
-            std::fs::remove_dir_all(directory).map_err(platform_error)?;
+        if crate::fs_ops::exists(&directory).unwrap_or(false) {
+            crate::fs_ops::remove_dir_all(directory).map_err(platform_error)?;
         }
         self.cleanup_incomplete(target)
     }
 }
 
 fn migrate_ready_sentinel(model_dir: &Path) -> Result<(), BackendError> {
-    if !model_dir.is_dir() {
+    if !crate::fs_ops::is_dir(model_dir) {
         return Ok(());
     }
-    if model_dir.join(MODEL_READY_SENTINEL).is_file() {
+    if crate::fs_ops::is_file(model_dir.join(MODEL_READY_SENTINEL)) {
         for legacy in [".openless-asr-ready", ".ready", "ready"] {
             let path = model_dir.join(legacy);
-            if path.is_file() {
-                std::fs::remove_file(path).map_err(platform_error)?;
+            if crate::fs_ops::is_file(&path) {
+                crate::fs_ops::remove_file(path).map_err(platform_error)?;
             }
         }
         return Ok(());
     }
     for legacy in [".openless-asr-ready", ".ready", "ready"] {
         let source = model_dir.join(legacy);
-        if source.is_file() {
-            std::fs::rename(source, model_dir.join(MODEL_READY_SENTINEL))
+        if crate::fs_ops::is_file(&source) {
+            crate::fs_ops::rename(source, model_dir.join(MODEL_READY_SENTINEL))
                 .map_err(platform_error)?;
             break;
         }
@@ -2004,19 +2013,18 @@ fn migrate_legacy_q5(legacy_root: &Path, destination: &Path) -> Result<(), Backe
     const FILE: &str = "ggml-large-v3-turbo-q5_0.bin";
     let source = legacy_root.join("whisper-large-v3-turbo").join(FILE);
     let target = destination.join(FILE);
-    if source.is_file() && !target.exists() {
-        std::fs::create_dir_all(destination).map_err(platform_error)?;
-        std::fs::copy(&source, &target).map_err(platform_error)?;
+    if crate::fs_ops::is_file(&source) && !crate::fs_ops::exists(&target).unwrap_or(false) {
+        crate::fs_ops::create_dir_all(destination).map_err(platform_error)?;
+        crate::fs_ops::copy(&source, &target).map_err(platform_error)?;
     }
-    if source.is_file() && source_fully_copied(&source, &target)? {
-        std::fs::remove_file(source).map_err(platform_error)?;
+    if crate::fs_ops::is_file(&source) && source_fully_copied(&source, &target)? {
+        crate::fs_ops::remove_file(source).map_err(platform_error)?;
         let parent = legacy_root.join("whisper-large-v3-turbo");
-        if parent
-            .read_dir()
+        if crate::fs_ops::read_dir(&parent)
             .map(|mut entries| entries.next().is_none())
             .unwrap_or(false)
         {
-            std::fs::remove_dir(parent).map_err(platform_error)?;
+            crate::fs_ops::remove_dir(parent).map_err(platform_error)?;
         }
     }
     Ok(())
@@ -2026,13 +2034,13 @@ fn mark_ready_if_complete(
     entry: &ModelCatalogEntry,
     destination: &Path,
 ) -> Result<(), BackendError> {
-    if destination.join(MODEL_READY_SENTINEL).is_file() {
+    if crate::fs_ops::is_file(destination.join(MODEL_READY_SENTINEL)) {
         return Ok(());
     }
     let complete = match &entry.selector {
         ModelFileSelector::Exact(files) => files
             .iter()
-            .all(|file| destination.join(&file.local_path).is_file()),
+            .all(|file| crate::fs_ops::is_file(destination.join(&file.local_path))),
         ModelFileSelector::Archive { required_paths, .. } => required_paths
             .iter()
             .all(|path| archive_required_path_is_complete(destination, path)),
@@ -2042,7 +2050,7 @@ fn mark_ready_if_complete(
         | ModelFileSelector::Native => false,
     };
     if complete {
-        std::fs::write(destination.join(MODEL_READY_SENTINEL), b"ready\n")
+        crate::fs_ops::write(destination.join(MODEL_READY_SENTINEL), b"ready\n")
             .map_err(platform_error)?;
     }
     Ok(())
@@ -2077,13 +2085,13 @@ fn trusted_partial_bytes(
     max_total_bytes: u64,
 ) -> Result<Option<u64>, BackendError> {
     let index_path = staging.join(MODEL_PARTIAL_INDEX);
-    if !std::fs::symlink_metadata(&index_path)
+    if !crate::fs_ops::symlink_metadata(&index_path)
         .map(|metadata| metadata.file_type().is_file())
         .unwrap_or(false)
     {
         return Ok(None);
     }
-    let partial = match std::fs::read(index_path)
+    let partial = match crate::fs_ops::read(index_path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<PartialIndex>(&bytes).ok())
     {
@@ -2099,7 +2107,7 @@ fn trusted_partial_bytes(
                     .get(path)
                     .is_none_or(|expected_bytes| offset > expected_bytes)
             })
-            || !std::fs::symlink_metadata(staging.join(path))
+            || !crate::fs_ops::symlink_metadata(staging.join(path))
                 .map(|metadata| metadata.file_type().is_file() && metadata.len() == *offset)
                 .unwrap_or(false)
         {
@@ -2127,7 +2135,7 @@ fn restore_partial_index(
     manifest: &ModelManifest,
 ) -> Result<PartialIndex, BackendError> {
     let index_path = staging.join(MODEL_PARTIAL_INDEX);
-    let decoded = std::fs::read(&index_path)
+    let decoded = crate::fs_ops::read(&index_path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<PartialIndex>(&bytes).ok());
     let mut valid = decoded.is_some();
@@ -2146,7 +2154,7 @@ fn restore_partial_index(
         valid &= expected
             .get(path.as_str())
             .is_some_and(|size| offset <= size);
-        valid &= std::fs::metadata(staging.join(path))
+        valid &= crate::fs_ops::metadata(staging.join(path))
             .map(|metadata| metadata.is_file() && metadata.len() == *offset)
             .unwrap_or(false);
     }
@@ -2161,8 +2169,8 @@ fn restore_partial_index(
     if valid {
         return Ok(partial);
     }
-    std::fs::remove_dir_all(staging).map_err(platform_error)?;
-    std::fs::create_dir_all(staging).map_err(platform_error)?;
+    crate::fs_ops::remove_dir_all(staging).map_err(platform_error)?;
+    crate::fs_ops::create_dir_all(staging).map_err(platform_error)?;
     Ok(PartialIndex {
         version: PARTIAL_INDEX_VERSION,
         files: BTreeMap::new(),
@@ -2174,7 +2182,7 @@ fn collect_relative_files(
     directory: &Path,
     files: &mut Vec<String>,
 ) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(directory)? {
+    for entry in crate::fs_ops::read_dir(directory)? {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
             collect_relative_files(root, &entry.path(), files)?;
@@ -2193,13 +2201,13 @@ fn collect_relative_files(
 }
 
 fn directory_size(path: &Path) -> std::io::Result<u64> {
-    if !path.exists() {
+    if !crate::fs_ops::exists(path).unwrap_or(false) {
         return Ok(0);
     }
-    if path.is_file() {
-        return Ok(std::fs::metadata(path)?.len());
+    if crate::fs_ops::is_file(path) {
+        return Ok(crate::fs_ops::metadata(path)?.len());
     }
-    std::fs::read_dir(path)?.try_fold(0u64, |total, entry| {
+    crate::fs_ops::read_dir(path)?.try_fold(0u64, |total, entry| {
         let size = directory_size(&entry?.path())?;
         Ok(total.saturating_add(size))
     })
@@ -2312,24 +2320,24 @@ fn write_partial_index(staging: &Path, partial: &PartialIndex) -> Result<(), Bac
     let temporary = staging.join(format!("{MODEL_PARTIAL_INDEX}.tmp"));
     let bytes = serde_json::to_vec(partial)
         .map_err(|error| BackendError::new(BackendErrorCode::Internal, error.to_string()))?;
-    let mut file = std::fs::File::create(&temporary).map_err(platform_error)?;
+    let mut file = crate::fs_ops::create_file(&temporary).map_err(platform_error)?;
     file.write_all(&bytes).map_err(platform_error)?;
     file.sync_all().map_err(platform_error)?;
-    if path.exists() {
-        std::fs::remove_file(&path).map_err(platform_error)?;
+    if crate::fs_ops::exists(&path).unwrap_or(false) {
+        crate::fs_ops::remove_file(&path).map_err(platform_error)?;
     }
-    std::fs::rename(temporary, path).map_err(platform_error)
+    crate::fs_ops::rename(temporary, path).map_err(platform_error)
 }
 
 fn copy_dir_missing(source: &Path, destination: &Path) -> std::io::Result<()> {
-    if source.is_dir() {
-        std::fs::create_dir_all(destination)?;
-        for entry in std::fs::read_dir(source)? {
+    if crate::fs_ops::is_dir(source) {
+        crate::fs_ops::create_dir_all(destination)?;
+        for entry in crate::fs_ops::read_dir(source)? {
             let entry = entry?;
             copy_dir_missing(&entry.path(), &destination.join(entry.file_name()))?;
         }
-    } else if !destination.exists() {
-        std::fs::copy(source, destination)?;
+    } else if !crate::fs_ops::exists(destination).unwrap_or(false) {
+        crate::fs_ops::copy(source, destination)?;
     }
     Ok(())
 }
@@ -2341,15 +2349,15 @@ fn copy_legacy_entry_missing(
 ) -> Result<(), BackendError> {
     match &entry.selector {
         ModelFileSelector::Exact(files) => {
-            std::fs::create_dir_all(destination).map_err(platform_error)?;
+            crate::fs_ops::create_dir_all(destination).map_err(platform_error)?;
             for file in files {
                 let source_file = source.join(&file.local_path);
                 let destination_file = destination.join(&file.local_path);
-                if source_file.is_file() && !destination_file.exists() {
+                if crate::fs_ops::is_file(&source_file) && !crate::fs_ops::exists(&destination_file).unwrap_or(false) {
                     if let Some(parent) = destination_file.parent() {
-                        std::fs::create_dir_all(parent).map_err(platform_error)?;
+                        crate::fs_ops::create_dir_all(parent).map_err(platform_error)?;
                     }
-                    std::fs::copy(source_file, destination_file).map_err(platform_error)?;
+                    crate::fs_ops::copy(source_file, destination_file).map_err(platform_error)?;
                 }
             }
             for sentinel in [
@@ -2360,8 +2368,8 @@ fn copy_legacy_entry_missing(
             ] {
                 let source_file = source.join(sentinel);
                 let destination_file = destination.join(sentinel);
-                if source_file.is_file() && !destination_file.exists() {
-                    std::fs::copy(source_file, destination_file).map_err(platform_error)?;
+                if crate::fs_ops::is_file(&source_file) && !crate::fs_ops::exists(&destination_file).unwrap_or(false) {
+                    crate::fs_ops::copy(source_file, destination_file).map_err(platform_error)?;
                 }
             }
             Ok(())
@@ -2376,22 +2384,22 @@ fn copy_legacy_entry_missing(
 }
 
 fn copy_dir_verified(source: &Path, destination: &Path) -> Result<(), BackendError> {
-    if source.is_dir() {
-        if destination.exists() && !destination.is_dir() {
+    if crate::fs_ops::is_dir(source) {
+        if crate::fs_ops::exists(destination).unwrap_or(false) && !crate::fs_ops::is_dir(destination) {
             return Err(invalid(format!(
                 "model relocation conflicts with file {}",
                 destination.display()
             )));
         }
-        std::fs::create_dir_all(destination).map_err(platform_error)?;
-        for entry in std::fs::read_dir(source).map_err(platform_error)? {
+        crate::fs_ops::create_dir_all(destination).map_err(platform_error)?;
+        for entry in crate::fs_ops::read_dir(source).map_err(platform_error)? {
             let entry = entry.map_err(platform_error)?;
             copy_dir_verified(&entry.path(), &destination.join(entry.file_name()))?;
         }
-    } else if destination.exists() {
-        if !destination.is_file()
-            || std::fs::metadata(source).map_err(platform_error)?.len()
-                != std::fs::metadata(destination)
+    } else if crate::fs_ops::exists(destination).unwrap_or(false) {
+        if !crate::fs_ops::is_file(destination)
+            || crate::fs_ops::metadata(source).map_err(platform_error)?.len()
+                != crate::fs_ops::metadata(destination)
                     .map_err(platform_error)?
                     .len()
             || sha256_file(source)? != sha256_file(destination)?
@@ -2403,28 +2411,28 @@ fn copy_dir_verified(source: &Path, destination: &Path) -> Result<(), BackendErr
         }
     } else {
         if let Some(parent) = destination.parent() {
-            std::fs::create_dir_all(parent).map_err(platform_error)?;
+            crate::fs_ops::create_dir_all(parent).map_err(platform_error)?;
         }
-        std::fs::copy(source, destination).map_err(platform_error)?;
+        crate::fs_ops::copy(source, destination).map_err(platform_error)?;
     }
     Ok(())
 }
 
 fn source_fully_copied(source: &Path, destination: &Path) -> Result<bool, BackendError> {
-    if source.is_dir() {
-        if !destination.is_dir() {
+    if crate::fs_ops::is_dir(source) {
+        if !crate::fs_ops::is_dir(destination) {
             return Ok(false);
         }
-        for entry in std::fs::read_dir(source).map_err(platform_error)? {
+        for entry in crate::fs_ops::read_dir(source).map_err(platform_error)? {
             let entry = entry.map_err(platform_error)?;
             let source_path = entry.path();
             let mut destination_path = destination.join(entry.file_name());
-            if source_path.is_file()
+            if crate::fs_ops::is_file(&source_path)
                 && matches!(
                     entry.file_name().to_str(),
                     Some(".openless-asr-ready" | ".ready" | "ready")
                 )
-                && destination.join(MODEL_READY_SENTINEL).is_file()
+                && crate::fs_ops::is_file(destination.join(MODEL_READY_SENTINEL))
             {
                 destination_path = destination.join(MODEL_READY_SENTINEL);
             }
@@ -2434,31 +2442,31 @@ fn source_fully_copied(source: &Path, destination: &Path) -> Result<bool, Backen
         }
         return Ok(true);
     }
-    if !destination.is_file() {
+    if !crate::fs_ops::is_file(destination) {
         return Ok(false);
     }
-    Ok(std::fs::metadata(source).map_err(platform_error)?.len()
-        == std::fs::metadata(destination)
+    Ok(crate::fs_ops::metadata(source).map_err(platform_error)?.len()
+        == crate::fs_ops::metadata(destination)
             .map_err(platform_error)?
             .len()
         && sha256_file(source)? == sha256_file(destination)?)
 }
 
 fn remove_path(path: &Path) -> Result<(), BackendError> {
-    if path.is_dir() {
-        std::fs::remove_dir_all(path).map_err(platform_error)
-    } else if path.exists() {
-        std::fs::remove_file(path).map_err(platform_error)
+    if crate::fs_ops::is_dir(path) {
+        crate::fs_ops::remove_dir_all(path).map_err(platform_error)
+    } else if crate::fs_ops::exists(path).unwrap_or(false) {
+        crate::fs_ops::remove_file(path).map_err(platform_error)
     } else {
         Ok(())
     }
 }
 
 fn remove_marker_only_directory(path: &Path) -> Result<(), BackendError> {
-    if !path.is_dir() {
+    if !crate::fs_ops::is_dir(path) {
         return Ok(());
     }
-    let entries = std::fs::read_dir(path)
+    let entries = crate::fs_ops::read_dir(path)
         .map_err(platform_error)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(platform_error)?;
@@ -2471,7 +2479,7 @@ fn remove_marker_only_directory(path: &Path) -> Result<(), BackendError> {
                 )
         })
     {
-        std::fs::remove_dir_all(path).map_err(platform_error)?;
+        crate::fs_ops::remove_dir_all(path).map_err(platform_error)?;
     }
     Ok(())
 }
@@ -2484,18 +2492,18 @@ fn write_relocation_journal(root: &Path, source: &Path) -> Result<(), BackendErr
         source: source.to_path_buf(),
     })
     .map_err(|error| BackendError::new(BackendErrorCode::Internal, error.to_string()))?;
-    let mut file = std::fs::File::create(&temporary).map_err(platform_error)?;
+    let mut file = crate::fs_ops::create_file(&temporary).map_err(platform_error)?;
     file.write_all(&bytes).map_err(platform_error)?;
     file.sync_all().map_err(platform_error)?;
-    if path.exists() {
-        std::fs::remove_file(&path).map_err(platform_error)?;
+    if crate::fs_ops::exists(&path).unwrap_or(false) {
+        crate::fs_ops::remove_file(&path).map_err(platform_error)?;
     }
-    std::fs::rename(temporary, path).map_err(platform_error)
+    crate::fs_ops::rename(temporary, path).map_err(platform_error)
 }
 
 fn commit_staging(staging: &Path, destination: &Path) -> Result<(), BackendError> {
     if let Some(parent) = destination.parent() {
-        std::fs::create_dir_all(parent).map_err(platform_error)?;
+        crate::fs_ops::create_dir_all(parent).map_err(platform_error)?;
     }
     let backup = destination.with_file_name(format!(
         ".{}.previous-{}",
@@ -2505,18 +2513,18 @@ fn commit_staging(staging: &Path, destination: &Path) -> Result<(), BackendError
             .unwrap_or("model"),
         uuid::Uuid::new_v4().simple()
     ));
-    let had_previous = destination.exists();
+    let had_previous = crate::fs_ops::exists(destination).unwrap_or(false);
     if had_previous {
-        std::fs::rename(destination, &backup).map_err(platform_error)?;
+        crate::fs_ops::rename(destination, &backup).map_err(platform_error)?;
     }
-    if let Err(error) = std::fs::rename(staging, destination) {
+    if let Err(error) = crate::fs_ops::rename(staging, destination) {
         if had_previous {
-            let _ = std::fs::rename(&backup, destination);
+            let _ = crate::fs_ops::rename(&backup, destination);
         }
         return Err(platform_error(error));
     }
     if had_previous {
-        std::fs::remove_dir_all(backup).map_err(platform_error)?;
+        crate::fs_ops::remove_dir_all(backup).map_err(platform_error)?;
     }
     Ok(())
 }
@@ -2555,7 +2563,7 @@ fn validate_range_response(
 }
 
 fn sha256_file(path: &Path) -> Result<String, BackendError> {
-    let mut file = std::fs::File::open(path).map_err(platform_error)?;
+    let mut file = crate::fs_ops::open_file(path).map_err(platform_error)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
@@ -2947,13 +2955,13 @@ fn expand_tar_bz2_archive(
         ".archive-extract-{}",
         uuid::Uuid::new_v4().simple()
     ));
-    std::fs::create_dir_all(&extraction).map_err(platform_error)?;
+    crate::fs_ops::create_dir_all(&extraction).map_err(platform_error)?;
     let mut extraction_guard = ArchiveStagingGuard {
         path: extraction.clone(),
         committed: false,
     };
     let archive_file =
-        std::fs::File::open(staging.join(&spec.file_path)).map_err(platform_error)?;
+        crate::fs_ops::open_file(staging.join(&spec.file_path)).map_err(platform_error)?;
     let decoder = bzip2::read::BzDecoder::new(archive_file);
     let mut archive = tar::Archive::new(decoder);
     let mut seen = BTreeSet::new();
@@ -2983,7 +2991,7 @@ fn expand_tar_bz2_archive(
         let output = extraction.join(&relative);
         let kind = entry.header().entry_type();
         if kind.is_dir() {
-            std::fs::create_dir_all(&output).map_err(platform_error)?;
+            crate::fs_ops::create_dir_all(&output).map_err(platform_error)?;
             continue;
         }
         if !kind.is_file() {
@@ -2999,9 +3007,11 @@ fn expand_tar_bz2_archive(
             return Err(invalid("model archive exceeds the configured size limit"));
         }
         if let Some(parent) = output.parent() {
-            std::fs::create_dir_all(parent).map_err(platform_error)?;
+            crate::fs_ops::create_dir_all(parent).map_err(platform_error)?;
         }
-        entry.unpack(&output).map_err(platform_error)?;
+        let mode = entry.header().mode().map_err(platform_error)?;
+        let modified = entry.header().mtime().ok();
+        crate::fs_ops::write_archive_file(&output, &mut entry, mode, modified).map_err(platform_error)?;
     }
     for required in &spec.required_paths {
         validate_model_path(required)?;
@@ -3011,12 +3021,12 @@ fn expand_tar_bz2_archive(
             )));
         }
     }
-    std::fs::remove_file(staging.join(&spec.file_path)).map_err(platform_error)?;
-    for entry in std::fs::read_dir(&extraction).map_err(platform_error)? {
+    crate::fs_ops::remove_file(staging.join(&spec.file_path)).map_err(platform_error)?;
+    for entry in crate::fs_ops::read_dir(&extraction).map_err(platform_error)? {
         let entry = entry.map_err(platform_error)?;
-        std::fs::rename(entry.path(), staging.join(entry.file_name())).map_err(platform_error)?;
+        crate::fs_ops::rename(entry.path(), staging.join(entry.file_name())).map_err(platform_error)?;
     }
-    std::fs::remove_dir(&extraction).map_err(platform_error)?;
+    crate::fs_ops::remove_dir(&extraction).map_err(platform_error)?;
     extraction_guard.committed = true;
     Ok(())
 }
@@ -3037,10 +3047,10 @@ pub fn extract_archive_safely(
             .unwrap_or("model"),
         uuid::Uuid::new_v4().simple()
     ));
-    if staging.exists() {
-        std::fs::remove_dir_all(&staging).map_err(platform_error)?;
+    if crate::fs_ops::exists(&staging).unwrap_or(false) {
+        crate::fs_ops::remove_dir_all(&staging).map_err(platform_error)?;
     }
-    std::fs::create_dir_all(&staging).map_err(platform_error)?;
+    crate::fs_ops::create_dir_all(&staging).map_err(platform_error)?;
     let mut staging_guard = ArchiveStagingGuard {
         path: staging.clone(),
         committed: false,
@@ -3082,9 +3092,9 @@ pub fn extract_archive_safely(
         }
         let output = staging.join(name);
         if let Some(parent) = output.parent() {
-            std::fs::create_dir_all(parent).map_err(platform_error)?;
+            crate::fs_ops::create_dir_all(parent).map_err(platform_error)?;
         }
-        let mut file = std::fs::File::create(output).map_err(platform_error)?;
+        let mut file = crate::fs_ops::create_file(output).map_err(platform_error)?;
         std::io::copy(&mut entry, &mut file).map_err(platform_error)?;
     }
     commit_staging(&staging, destination)?;
@@ -3118,7 +3128,7 @@ impl Drop for ActiveDownloadGuard {
 impl Drop for ArchiveStagingGuard {
     fn drop(&mut self) {
         if !self.committed {
-            let _ = std::fs::remove_dir_all(&self.path);
+            let _ = crate::fs_ops::remove_dir_all(&self.path);
         }
     }
 }
@@ -3472,9 +3482,9 @@ mod tests {
         )
         .unwrap();
         let staging = root.join(staging_dir_name(&target));
-        std::fs::create_dir_all(&staging).unwrap();
-        std::fs::write(staging.join("weights.bin"), &body[..4]).unwrap();
-        std::fs::write(
+        crate::fs_ops::create_dir_all(&staging).unwrap();
+        crate::fs_ops::write(staging.join("weights.bin"), &body[..4]).unwrap();
+        crate::fs_ops::write(
             staging.join(MODEL_PARTIAL_INDEX),
             br#"{"version":1,"files":{"weights.bin":4}}"#,
         )
@@ -3482,11 +3492,11 @@ mod tests {
         let status = store.download(manifest.clone()).await.unwrap();
         assert!(status.ready);
         assert_eq!(
-            std::fs::read(root.join("qwen3-asr-0.6b/weights.bin")).unwrap(),
+            crate::fs_ops::read(root.join("qwen3-asr-0.6b/weights.bin")).unwrap(),
             body
         );
         assert_eq!(calls.load(Ordering::Relaxed), 2);
-        let _ = std::fs::remove_dir_all(root);
+        let _ = crate::fs_ops::remove_dir_all(root);
     }
 
     #[tokio::test]
@@ -3522,7 +3532,7 @@ mod tests {
         assert!(root
             .join("sherpa-onnx/sense-voice-small-zh/weights.bin")
             .is_file());
-        let _ = std::fs::remove_dir_all(root);
+        let _ = crate::fs_ops::remove_dir_all(root);
     }
 
     #[test]
@@ -3534,9 +3544,9 @@ mod tests {
         let store = ModelStore::new(ModelStoreConfig::new(root.clone()).unwrap()).unwrap();
         let target = LocalAsrTarget::parse(LocalAsrRuntime::Generic, "qwen3-asr-0.6b").unwrap();
         let staging = root.join(staging_dir_name(&target));
-        std::fs::create_dir_all(&staging).unwrap();
-        std::fs::write(staging.join("weights.bin"), b"1234").unwrap();
-        std::fs::write(
+        crate::fs_ops::create_dir_all(&staging).unwrap();
+        crate::fs_ops::write(staging.join("weights.bin"), b"1234").unwrap();
+        crate::fs_ops::write(
             staging.join(MODEL_PARTIAL_INDEX),
             br#"{"version":1,"files":{"weights.bin":4}}"#,
         )
@@ -3564,7 +3574,7 @@ mod tests {
         .unwrap();
         assert_eq!(store.status(&manifest).unwrap().downloaded_bytes, 4);
 
-        std::fs::write(
+        crate::fs_ops::write(
             staging.join(MODEL_PARTIAL_INDEX),
             br#"{"version":1,"files":{"../escape":4}}"#,
         )
@@ -3579,7 +3589,7 @@ mod tests {
             0
         );
         assert!(!staging.exists());
-        let _ = std::fs::remove_dir_all(root);
+        let _ = crate::fs_ops::remove_dir_all(root);
     }
 
     #[tokio::test]
@@ -3609,7 +3619,7 @@ mod tests {
         assert_eq!(card.likes, 3);
         assert_eq!(card.description, "The first useful paragraph.");
         assert_eq!(calls.lock().unwrap().len(), 2);
-        let _ = std::fs::remove_dir_all(root);
+        let _ = crate::fs_ops::remove_dir_all(root);
     }
 
     #[tokio::test]
@@ -3654,7 +3664,7 @@ mod tests {
             .join("qwen3-asr-1.7b")
             .join(MODEL_READY_SENTINEL)
             .exists());
-        let _ = std::fs::remove_dir_all(root);
+        let _ = crate::fs_ops::remove_dir_all(root);
     }
 
     #[tokio::test]
@@ -3700,7 +3710,7 @@ mod tests {
             download.await.unwrap().unwrap_err().code,
             BackendErrorCode::Cancelled
         );
-        let _ = std::fs::remove_dir_all(root);
+        let _ = crate::fs_ops::remove_dir_all(root);
     }
 
     #[tokio::test]
@@ -3741,7 +3751,7 @@ mod tests {
         let terminal = progress.lock().unwrap().last().cloned().unwrap();
         assert_eq!(terminal.phase, ModelDownloadPhase::Cancelled);
         assert_eq!(terminal.runtime, LocalAsrRuntime::Generic);
-        let _ = std::fs::remove_dir_all(root);
+        let _ = crate::fs_ops::remove_dir_all(root);
     }
 
     #[test]
@@ -3752,9 +3762,9 @@ mod tests {
         ));
         let target = LocalAsrTarget::parse(LocalAsrRuntime::Generic, "qwen3-asr-0.6b").unwrap();
         let staging = root.join(staging_dir_name(&target));
-        std::fs::create_dir_all(&staging).unwrap();
-        std::fs::write(staging.join("weights.bin"), b"12").unwrap();
-        std::fs::write(
+        crate::fs_ops::create_dir_all(&staging).unwrap();
+        crate::fs_ops::write(staging.join("weights.bin"), b"12").unwrap();
+        crate::fs_ops::write(
             staging.join(MODEL_PARTIAL_INDEX),
             br#"{"version":1,"files":{"weights.bin":3}}"#,
         )
@@ -3774,7 +3784,7 @@ mod tests {
         let partial = restore_partial_index(&staging, &manifest).unwrap();
         assert!(partial.files.is_empty());
         assert!(!staging.join("weights.bin").exists());
-        let _ = std::fs::remove_dir_all(root);
+        let _ = crate::fs_ops::remove_dir_all(root);
     }
 
     #[tokio::test]
@@ -3818,7 +3828,7 @@ mod tests {
         let terminal = progress.lock().unwrap().last().cloned().unwrap();
         assert_eq!(terminal.phase, ModelDownloadPhase::Failed);
         assert!(terminal.error.unwrap().contains("checksum"));
-        let _ = std::fs::remove_dir_all(root);
+        let _ = crate::fs_ops::remove_dir_all(root);
     }
 
     #[test]
@@ -3827,22 +3837,22 @@ mod tests {
             std::env::temp_dir().join(format!("openless-model-migrate-{}", uuid::Uuid::new_v4()));
         let current = root.join("current");
         let legacy = root.join("legacy");
-        std::fs::create_dir_all(current.join("whisper-base")).unwrap();
-        std::fs::create_dir_all(legacy.join("whisper-base")).unwrap();
-        std::fs::write(current.join("whisper-base/conflict.bin"), b"current").unwrap();
-        std::fs::write(legacy.join("whisper-base/conflict.bin"), b"legacy").unwrap();
-        std::fs::write(legacy.join("whisper-base/ggml-base.bin"), b"missing").unwrap();
-        std::fs::write(legacy.join("whisper-base/.openless-asr-ready"), b"ready").unwrap();
+        crate::fs_ops::create_dir_all(current.join("whisper-base")).unwrap();
+        crate::fs_ops::create_dir_all(legacy.join("whisper-base")).unwrap();
+        crate::fs_ops::write(current.join("whisper-base/conflict.bin"), b"current").unwrap();
+        crate::fs_ops::write(legacy.join("whisper-base/conflict.bin"), b"legacy").unwrap();
+        crate::fs_ops::write(legacy.join("whisper-base/ggml-base.bin"), b"missing").unwrap();
+        crate::fs_ops::write(legacy.join("whisper-base/.openless-asr-ready"), b"ready").unwrap();
         let store = ModelStore::new(ModelStoreConfig::new(current.clone()).unwrap()).unwrap();
 
         store.migrate_legacy_root(&legacy).unwrap();
 
         assert_eq!(
-            std::fs::read(current.join("whisper-base/conflict.bin")).unwrap(),
+            crate::fs_ops::read(current.join("whisper-base/conflict.bin")).unwrap(),
             b"current"
         );
         assert_eq!(
-            std::fs::read(current.join("whisper-base/ggml-base.bin")).unwrap(),
+            crate::fs_ops::read(current.join("whisper-base/ggml-base.bin")).unwrap(),
             b"missing"
         );
         assert!(current
@@ -3850,7 +3860,7 @@ mod tests {
             .join(MODEL_READY_SENTINEL)
             .is_file());
         assert!(legacy.join("whisper-base/conflict.bin").is_file());
-        let _ = std::fs::remove_dir_all(root);
+        let _ = crate::fs_ops::remove_dir_all(root);
     }
 
     #[test]
@@ -3871,7 +3881,7 @@ mod tests {
     fn tar_archive_requires_declared_root_and_manifest_paths() {
         let staging =
             std::env::temp_dir().join(format!("openless-model-tar-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&staging).unwrap();
+        crate::fs_ops::create_dir_all(&staging).unwrap();
         let encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
         let mut archive = tar::Builder::new(encoder);
         let mut header = tar::Header::new_gnu();
@@ -3883,7 +3893,7 @@ mod tests {
             .unwrap();
         let encoder = archive.into_inner().unwrap();
         let bytes = encoder.finish().unwrap();
-        std::fs::write(staging.join("model.tar.bz2"), bytes).unwrap();
+        crate::fs_ops::write(staging.join("model.tar.bz2"), bytes).unwrap();
         let spec = ModelArchiveSpec {
             file_path: "model.tar.bz2".into(),
             root_dir: "fixture".into(),
@@ -3892,9 +3902,9 @@ mod tests {
 
         expand_tar_bz2_archive(&staging, &spec, 1024, 2048).unwrap();
 
-        assert_eq!(std::fs::read(staging.join("model.onnx")).unwrap(), b"model");
+        assert_eq!(crate::fs_ops::read(staging.join("model.onnx")).unwrap(), b"model");
         assert!(!staging.join("model.tar.bz2").exists());
-        let _ = std::fs::remove_dir_all(staging);
+        let _ = crate::fs_ops::remove_dir_all(staging);
     }
 
     #[test]
@@ -3903,7 +3913,7 @@ mod tests {
             "openless-model-tar-tokenizer-{}",
             uuid::Uuid::new_v4()
         ));
-        std::fs::create_dir_all(&staging).unwrap();
+        crate::fs_ops::create_dir_all(&staging).unwrap();
         let encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
         let mut archive = tar::Builder::new(encoder);
         for (path, bytes) in [
@@ -3917,7 +3927,7 @@ mod tests {
             archive.append_data(&mut header, path, bytes).unwrap();
         }
         let encoder = archive.into_inner().unwrap();
-        std::fs::write(staging.join("model.tar.bz2"), encoder.finish().unwrap()).unwrap();
+        crate::fs_ops::write(staging.join("model.tar.bz2"), encoder.finish().unwrap()).unwrap();
         let spec = ModelArchiveSpec {
             file_path: "model.tar.bz2".into(),
             root_dir: "fixture".into(),
@@ -3928,7 +3938,7 @@ mod tests {
 
         assert!(staging.join("tokenizer/vocab.json").is_file());
         assert!(staging.join("tokenizer/merges.txt").is_file());
-        let _ = std::fs::remove_dir_all(staging);
+        let _ = crate::fs_ops::remove_dir_all(staging);
     }
 
     #[test]
@@ -3968,15 +3978,15 @@ mod tests {
         let q5 =
             LocalAsrTarget::parse(LocalAsrRuntime::Generic, "whisper-large-v3-turbo-q5").unwrap();
         let q5_dir = store.model_dir(&q5).unwrap();
-        std::fs::create_dir_all(&q5_dir).unwrap();
-        std::fs::write(q5_dir.join("ggml-large-v3-turbo-q5_0.bin"), b"q5").unwrap();
-        std::fs::write(q5_dir.join(MODEL_READY_SENTINEL), b"ready").unwrap();
+        crate::fs_ops::create_dir_all(&q5_dir).unwrap();
+        crate::fs_ops::write(q5_dir.join("ggml-large-v3-turbo-q5_0.bin"), b"q5").unwrap();
+        crate::fs_ops::write(q5_dir.join(MODEL_READY_SENTINEL), b"ready").unwrap();
 
         assert!(store.is_installed(&turbo).unwrap());
         assert_eq!(store.runtime_model_dir(&turbo).unwrap(), q5_dir);
         store.delete_model(&turbo).unwrap();
         assert!(store.is_installed(&q5).unwrap());
-        let _ = std::fs::remove_dir_all(root);
+        let _ = crate::fs_ops::remove_dir_all(root);
     }
 
     #[test]
@@ -3987,26 +3997,26 @@ mod tests {
         ));
         let legacy = root.join("legacy");
         let current = root.join("current");
-        std::fs::create_dir_all(legacy.join("qwen3-asr/qwen3-asr-0.6b")).unwrap();
-        std::fs::write(
+        crate::fs_ops::create_dir_all(legacy.join("qwen3-asr/qwen3-asr-0.6b")).unwrap();
+        crate::fs_ops::write(
             legacy.join("qwen3-asr/qwen3-asr-0.6b/.openless-asr-ready"),
             b"ready",
         )
         .unwrap();
-        std::fs::write(legacy.join("qwen3-asr/qwen3-asr-0.6b/config.json"), b"{}").unwrap();
-        std::fs::create_dir_all(legacy.join("sherpa-onnx/sense-voice-small-zh")).unwrap();
-        std::fs::write(
+        crate::fs_ops::write(legacy.join("qwen3-asr/qwen3-asr-0.6b/config.json"), b"{}").unwrap();
+        crate::fs_ops::create_dir_all(legacy.join("sherpa-onnx/sense-voice-small-zh")).unwrap();
+        crate::fs_ops::write(
             legacy.join("sherpa-onnx/sense-voice-small-zh/model.int8.onnx"),
             b"model",
         )
         .unwrap();
-        std::fs::write(
+        crate::fs_ops::write(
             legacy.join("sherpa-onnx/sense-voice-small-zh/tokens.txt"),
             b"tokens",
         )
         .unwrap();
         let qwen_sherpa_dir = legacy.join("sherpa-onnx/qwen3-asr-0.6b-int8");
-        std::fs::create_dir_all(qwen_sherpa_dir.join("tokenizer")).unwrap();
+        crate::fs_ops::create_dir_all(qwen_sherpa_dir.join("tokenizer")).unwrap();
         for path in [
             "conv_frontend.onnx",
             "encoder.int8.onnx",
@@ -4014,10 +4024,10 @@ mod tests {
             "tokenizer/vocab.json",
             "tokenizer/merges.txt",
         ] {
-            std::fs::write(qwen_sherpa_dir.join(path), b"model").unwrap();
+            crate::fs_ops::write(qwen_sherpa_dir.join(path), b"model").unwrap();
         }
-        std::fs::create_dir_all(legacy.join("whisper-large-v3-turbo")).unwrap();
-        std::fs::write(
+        crate::fs_ops::create_dir_all(legacy.join("whisper-large-v3-turbo")).unwrap();
+        crate::fs_ops::write(
             legacy.join("whisper-large-v3-turbo/ggml-large-v3-turbo-q5_0.bin"),
             b"q5",
         )
@@ -4039,7 +4049,7 @@ mod tests {
             .is_file());
         assert!(store.is_installed(&qwen_sherpa).unwrap());
         assert_eq!(
-            std::fs::read(current.join("whisper-large-v3-turbo-q5/ggml-large-v3-turbo-q5_0.bin"))
+            crate::fs_ops::read(current.join("whisper-large-v3-turbo-q5/ggml-large-v3-turbo-q5_0.bin"))
                 .unwrap(),
             b"q5"
         );
@@ -4049,7 +4059,7 @@ mod tests {
         assert!(!legacy
             .join("whisper-large-v3-turbo/ggml-large-v3-turbo-q5_0.bin")
             .exists());
-        let _ = std::fs::remove_dir_all(root);
+        let _ = crate::fs_ops::remove_dir_all(root);
     }
 
     #[test]
@@ -4059,11 +4069,11 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         let source = root.join("qwen3-asr/qwen3-asr-0.6b");
-        std::fs::create_dir_all(&source).unwrap();
-        std::fs::write(source.join("config.json"), b"{}").unwrap();
-        std::fs::write(source.join(".ready"), b"ready").unwrap();
-        std::fs::create_dir_all(root.join("whisper-small")).unwrap();
-        std::fs::write(root.join("whisper-small/.openless-model-ready"), b"ready").unwrap();
+        crate::fs_ops::create_dir_all(&source).unwrap();
+        crate::fs_ops::write(source.join("config.json"), b"{}").unwrap();
+        crate::fs_ops::write(source.join(".ready"), b"ready").unwrap();
+        crate::fs_ops::create_dir_all(root.join("whisper-small")).unwrap();
+        crate::fs_ops::write(root.join("whisper-small/.openless-model-ready"), b"ready").unwrap();
         let store = ModelStore::new(ModelStoreConfig::new(root.clone()).unwrap()).unwrap();
 
         store.migrate_legacy_root(&root).unwrap();
@@ -4072,7 +4082,7 @@ mod tests {
         assert!(root.join("qwen3-asr-0.6b/.openless-model-ready").is_file());
         assert!(!source.exists());
         assert!(!root.join("whisper-small").exists());
-        let _ = std::fs::remove_dir_all(root);
+        let _ = crate::fs_ops::remove_dir_all(root);
     }
 
     #[test]
@@ -4081,7 +4091,7 @@ mod tests {
             "openless-model-tar-directory-{}",
             uuid::Uuid::new_v4()
         ));
-        std::fs::create_dir_all(&staging).unwrap();
+        crate::fs_ops::create_dir_all(&staging).unwrap();
         let encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
         let mut archive = tar::Builder::new(encoder);
         let mut header = tar::Header::new_gnu();
@@ -4094,7 +4104,7 @@ mod tests {
             .unwrap();
         let encoder = archive.into_inner().unwrap();
         let bytes = encoder.finish().unwrap();
-        std::fs::write(staging.join("model.tar.bz2"), bytes).unwrap();
+        crate::fs_ops::write(staging.join("model.tar.bz2"), bytes).unwrap();
         let spec = ModelArchiveSpec {
             file_path: "model.tar.bz2".into(),
             root_dir: "fixture".into(),
@@ -4102,7 +4112,7 @@ mod tests {
         };
 
         assert!(expand_tar_bz2_archive(&staging, &spec, 1024, 2048).is_err());
-        let _ = std::fs::remove_dir_all(staging);
+        let _ = crate::fs_ops::remove_dir_all(staging);
     }
 
     #[test]
@@ -4113,15 +4123,15 @@ mod tests {
         ));
         let current = base.join("old/OpenLess/models");
         let next = base.join("new/OpenLess/models");
-        std::fs::create_dir_all(current.join("whisper-base")).unwrap();
-        std::fs::write(current.join("whisper-base/ggml-base.bin"), b"model").unwrap();
+        crate::fs_ops::create_dir_all(current.join("whisper-base")).unwrap();
+        crate::fs_ops::write(current.join("whisper-base/ggml-base.bin"), b"model").unwrap();
         let store = ModelStore::new(ModelStoreConfig::new(current.clone()).unwrap()).unwrap();
 
         store.relocate_root(next.clone()).unwrap();
 
         assert!(current.is_dir());
         assert_eq!(
-            std::fs::read(next.join("whisper-base/ggml-base.bin")).unwrap(),
+            crate::fs_ops::read(next.join("whisper-base/ggml-base.bin")).unwrap(),
             b"model"
         );
         assert!(next.join(MODEL_RELOCATION_JOURNAL).is_file());
@@ -4129,7 +4139,7 @@ mod tests {
         let _resumed = ModelStore::new(ModelStoreConfig::new(next.clone()).unwrap()).unwrap();
         assert!(!current.exists());
         assert!(!next.join(MODEL_RELOCATION_JOURNAL).exists());
-        let _ = std::fs::remove_dir_all(base);
+        let _ = crate::fs_ops::remove_dir_all(base);
     }
 
     #[test]
@@ -4140,15 +4150,15 @@ mod tests {
         ));
         let current = base.join("old/OpenLess/models");
         let next = base.join("new/OpenLess/models");
-        std::fs::create_dir_all(current.join("whisper-base")).unwrap();
-        std::fs::create_dir_all(next.join("whisper-base")).unwrap();
-        std::fs::write(current.join("whisper-base/ggml-base.bin"), b"source").unwrap();
-        std::fs::write(next.join("whisper-base/ggml-base.bin"), b"target").unwrap();
+        crate::fs_ops::create_dir_all(current.join("whisper-base")).unwrap();
+        crate::fs_ops::create_dir_all(next.join("whisper-base")).unwrap();
+        crate::fs_ops::write(current.join("whisper-base/ggml-base.bin"), b"source").unwrap();
+        crate::fs_ops::write(next.join("whisper-base/ggml-base.bin"), b"target").unwrap();
         let store = ModelStore::new(ModelStoreConfig::new(current.clone()).unwrap()).unwrap();
 
         assert!(store.relocate_root(next.clone()).is_err());
         assert_eq!(store.models_root_dir(), current);
         assert!(!next.join(MODEL_RELOCATION_JOURNAL).exists());
-        let _ = std::fs::remove_dir_all(base);
+        let _ = crate::fs_ops::remove_dir_all(base);
     }
 }

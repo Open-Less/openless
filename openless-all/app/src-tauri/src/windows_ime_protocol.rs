@@ -1,5 +1,5 @@
 #![allow(dead_code, unused_imports, unused_variables)]
-//! Wire format shared with `windows-ime/src/text_service.cpp`.
+//! Wire format shared with `openless-all/windows/ime/src/text_service.cpp`.
 //!
 //! OpenLess sends `WM_COPYDATA` to the message-only window the IME creates on
 //! the host's TSF thread. A submit carries a token plus the text and is only
@@ -80,8 +80,9 @@ pub const IME_STATUS_COMPOSITION_CONFLICT: u32 = 0x4F4C_0007;
 /// The native service has an orphaned composition from a previous OpenLess process; the caller
 /// must cancel it and retry the update against the current focus.
 pub const IME_STATUS_COMPOSITION_RECOVERY_REQUIRED: u32 = 0x4F4C_0008;
-/// The installed DLL answered the protocol probe and reports the current wire format.
-pub const IME_STATUS_PROTOCOL_VERSION: u32 = 0x4F4C_0009;
+/// The installed DLL answered the protocol probe and reports the current wire format
+/// (including guarded plain-commit target HWND verification).
+pub const IME_STATUS_PROTOCOL_VERSION: u32 = 0x4F4C_000A;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

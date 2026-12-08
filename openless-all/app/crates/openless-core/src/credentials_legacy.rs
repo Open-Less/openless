@@ -1,9 +1,4 @@
-//! Read-only conversion of the 1.x desktop vault into the shared credential contract.
-//!
-//! The host owns Secret Service/file access and the destination transaction. This
-//! decoder knows the old account names and JSON shape, but never deletes a source
-//! or marks a migration complete. Secret-bearing input/output deliberately has no
-//! `Debug` or `Serialize` implementation, including parse errors.
+//! Read-only decoder for the 1.x desktop vault into the shared credential contract.
 
 use std::collections::BTreeMap;
 
@@ -40,8 +35,6 @@ struct LegacyActive {
 
 impl Default for LegacyActive {
     fn default() -> Self {
-        // These are the old Linux/macOS defaults; Windows' local Foundry preset
-        // must not be introduced merely because this pure decoder is tested there.
         Self {
             asr: "volcengine".into(),
             llm: "ark".into(),
@@ -197,17 +190,13 @@ struct StorageHeader {
 }
 
 fn invalid_legacy() -> BackendError {
-    // serde's diagnostic may quote a rejected string value. Never interpolate it
-    // here: old JSON contains tokens, including arbitrary secret extra headers.
     BackendError::new(
         BackendErrorCode::Persistence,
         "invalid legacy credential payload",
     )
 }
 
-/// Read either a direct old JSON entry or both generations of chunk manifests.
-/// Missing/locked chunks are errors, not an empty vault: the host must retry
-/// rather than commit an incomplete migration or fall back to a stale file.
+/// Read either a direct 1.x JSON vault entry or chunked manifests.
 pub fn read_legacy_vault_payload(
     mut read: impl FnMut(&str) -> Result<Option<SecretValue>, BackendError>,
 ) -> Result<Option<SecretValue>, BackendError> {
@@ -217,8 +206,6 @@ pub fn read_legacy_vault_payload(
     let header: StorageHeader =
         serde_json::from_str(entry.expose_secret()).map_err(|_| invalid_legacy())?;
     if header.openless_credentials_storage.is_none() {
-        // Full validation is done by decode_legacy_credentials; malformed JSON
-        // must not silently trigger another source with different active channels.
         return Ok(Some(entry));
     }
     let manifest: ChunkManifest =
@@ -242,9 +229,7 @@ pub fn read_legacy_vault_payload(
     Ok(Some(SecretValue::new(payload)))
 }
 
-/// Decode the actual desktop v1/v2 schema, preserving channel IDs independently
-/// of protocol/provider types. A provider-less v1 entry uses its original map key
-/// as both values, exactly as the original desktop migration did.
+/// Decode the desktop v1/v2 credential schema into `LegacyCredentials`.
 pub fn decode_legacy_credentials(payload: &str) -> Result<LegacyCredentials, BackendError> {
     let header: StorageHeader = serde_json::from_str(payload).map_err(|_| invalid_legacy())?;
     if header.openless_credentials_storage.is_some() {
@@ -304,8 +289,6 @@ fn decode_channels(
     secrets: &mut Vec<(CredentialKey, SecretValue)>,
 ) -> Result<(Vec<ChannelSummary>, String), BackendError> {
     let mut entries: Vec<_> = entries.into_iter().collect();
-    // v1 did not persist order. Keep its active entry first; deterministic IDs
-    // retain that ordering across interrupted migrations and upgrades.
     entries.sort_by_key(|(id, entry)| (id != &active, !entry.has_content(), id.clone()));
     let mut channels = Vec::new();
     for (index, (id, entry)) in entries.into_iter().enumerate() {
@@ -434,9 +417,7 @@ fn decode_entry(
     Ok(())
 }
 
-/// Before the JSON vault, 1.x stored each account directly under the old service.
-/// Those accounts route to the historical active Linux presets, not new channel
-/// UUIDs. No entries means no source, so a fresh install need not write a marker.
+/// Read pre-JSON 1.x per-account entries from the legacy credential store.
 pub fn read_legacy_accounts(
     mut read: impl FnMut(&str) -> Result<Option<SecretValue>, BackendError>,
 ) -> Result<Option<LegacyCredentials>, BackendError> {

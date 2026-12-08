@@ -98,7 +98,7 @@ impl TempDir {
             "openless-experimental-asr-{}",
             uuid::Uuid::new_v4()
         ));
-        std::fs::create_dir_all(&path).unwrap();
+        crate::fs_ops::create_dir_all(&path).unwrap();
         Self(path)
     }
     fn path(&self) -> &Path {
@@ -107,7 +107,7 @@ impl TempDir {
 }
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = crate::fs_ops::remove_dir_all(&self.0);
     }
 }
 struct Fixture {
@@ -312,8 +312,8 @@ async fn register_is_idempotent_append_only_and_keeps_existing_routes() {
         .store
         .models_root_dir()
         .join("sherpa-onnx/sense-voice-small-zh/model.int8.onnx");
-    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-    std::fs::write(&legacy, b"existing legacy model").unwrap();
+    crate::fs_ops::create_dir_all(legacy.parent().unwrap()).unwrap();
+    crate::fs_ops::write(&legacy, b"existing legacy model").unwrap();
     f.credentials
         .mutate_channel(ChannelMutation::Reorder {
             kind: ChannelKind::Asr,
@@ -336,15 +336,13 @@ async fn register_is_idempotent_append_only_and_keeps_existing_routes() {
     f.phase(Model::SenseVoice, ExperimentalAsrPhase::Disabled)
         .await;
     assert!(f.store.is_installed(&Model::SenseVoice.target()).unwrap());
-    f.service.delete_model(Model::SenseVoice).unwrap();
-    f.phase(Model::SenseVoice, ExperimentalAsrPhase::Disabled)
-        .await;
+    f.service.delete_model(Model::SenseVoice).await.unwrap();
     assert!(!f
         .store
         .model_dir(&Model::SenseVoice.target())
         .unwrap()
         .exists());
-    assert_eq!(std::fs::read(&legacy).unwrap(), b"existing legacy model");
+    assert_eq!(crate::fs_ops::read(&legacy).unwrap(), b"existing legacy model");
     assert_eq!(
         f.runtime.prepares.load(Ordering::SeqCst),
         0,
@@ -488,7 +486,7 @@ async fn enabled_saved_model_is_metadata_only_on_resume_and_loader_failures_are_
 #[tokio::test]
 async fn saved_enabled_without_files_never_silently_downloads_on_startup() {
     let f = Fixture::new(1, false);
-    std::fs::write(&f.path, br#"[{"enabled":true},{}]"#).unwrap();
+    crate::fs_ops::write(&f.path, br#"[{"enabled":true},{}]"#).unwrap();
     let resumed = ExperimentalAsrService::new(
         f.store.clone(),
         f.credentials.clone(),
@@ -510,7 +508,7 @@ async fn saved_enabled_without_files_never_silently_downloads_on_startup() {
 #[tokio::test]
 async fn only_an_explicit_interrupted_download_resumes() {
     let f = Fixture::new(1, false);
-    std::fs::write(&f.path, br#"[{"enabled":true,"downloadPending":true},{}]"#).unwrap();
+    crate::fs_ops::write(&f.path, br#"[{"enabled":true,"downloadPending":true},{}]"#).unwrap();
     let resumed = ExperimentalAsrService::new(
         f.store.clone(),
         f.credentials.clone(),
@@ -560,8 +558,7 @@ async fn all_three_packages_install_independently_without_loading_and_migrate_tw
         "resume cannot install or execute a module again"
     );
     assert_eq!(f.runtime.prepares.load(Ordering::SeqCst), 0);
-    // The legacy two-slot file must not shift SenseVoice/Gemma into TextStream.
-    std::fs::write(&f.path, br#"[{"enabled":true},{"enabled":false}]"#).unwrap();
+    crate::fs_ops::write(&f.path, br#"[{"enabled":true},{"enabled":false}]"#).unwrap();
     let upgraded = ExperimentalAsrService::new(
         f.store.clone(),
         f.credentials.clone(),
@@ -591,16 +588,17 @@ async fn all_three_packages_install_independently_without_loading_and_migrate_tw
 async fn optional_runtime_files_are_not_download_progress() {
     let f = Fixture::new(4, false);
     let directory = f.store.model_dir(&Model::TextStream.target()).unwrap();
-    std::fs::create_dir_all(directory.join(".runtime/cache")).unwrap();
-    let unrelated = std::fs::File::create(directory.join(".runtime/cache/wheels")).unwrap();
-    unrelated.set_len(5 * 1024 * 1024 * 1024).unwrap();
+    crate::fs_ops::create_dir_all(directory.join(".runtime/cache")).unwrap();
+    let unrelated = crate::fs_ops::create_file(directory.join(".runtime/cache/wheels")).unwrap();
+    unrelated.set_len(5 * 1024 * 1024).unwrap();
+    drop(unrelated);
     let status = f.service.status().unwrap();
     assert_eq!(status[Model::TextStream.index()].downloaded_bytes, 0);
     f.service.set_enabled(Model::TextStream, true).unwrap();
     f.phase(Model::TextStream, ExperimentalAsrPhase::Ready)
         .await;
-    std::fs::create_dir_all(directory.join(".runtime/cache")).unwrap();
-    std::fs::write(directory.join(".runtime/cache/extra"), b"not model weights").unwrap();
+    crate::fs_ops::create_dir_all(directory.join(".runtime/cache")).unwrap();
+    crate::fs_ops::write(directory.join(".runtime/cache/extra"), b"not model weights").unwrap();
     let status = f.service.status().unwrap();
     assert_eq!(status[Model::TextStream.index()].downloaded_bytes, 4);
     assert_eq!(status[Model::TextStream.index()].total_bytes, 4);

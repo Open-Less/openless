@@ -18,8 +18,7 @@ pub fn list_provider_descriptors(
     ))
 }
 
-/// `channel_id = None` keeps the legacy React semantics: validate the current active provider.
-/// With a channel given, Core resolves credentials and the provider protocol from the channel metadata.
+/// Validates credentials for `channel_id`, or the active provider if `None`.
 #[tauri::command]
 pub async fn validate_provider_credentials(
     core: CoreState<'_>,
@@ -35,7 +34,14 @@ pub async fn validate_provider_credentials(
             thinking_enabled: core.get_preferences().llm_thinking_enabled,
         })
         .await
-        .map_err(|error| error.message)
+        .map_err(|error| {
+            error
+                .details
+                .as_ref()
+                .and_then(|details| details.get("siwc"))
+                .map(|details| format!("siwc:{details}"))
+                .unwrap_or(error.message)
+        })
 }
 
 #[tauri::command]
@@ -53,7 +59,14 @@ pub async fn list_provider_models(
             thinking_enabled: core.get_preferences().llm_thinking_enabled,
         })
         .await
-        .map_err(|error| error.message)
+        .map_err(|error| {
+            error
+                .details
+                .as_ref()
+                .and_then(|details| details.get("siwc"))
+                .map(|details| format!("siwc:{details}"))
+                .unwrap_or(error.message)
+        })
 }
 
 #[cfg(test)]

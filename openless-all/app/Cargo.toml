@@ -2,12 +2,17 @@
 resolver = "2"
 members = [
     "crates/openless-core",
-    "linux-egui",
+    "crates/micyou-dsp",
+    "crates/micyou-infer",
     "crates/openless-capsule",
-    "native-capsule",
-    "harmony/rust",
+    "../linux/host",
+    "../harmony/rust",
+    "../linux/web",
 ]
 exclude = [
+    "crates/openless-tauri-shared",
+    "vendor/cpal",
+    "vendor/cpal-linux",
+    "vendor/tauri-runtime-wry",
     "src-tauri",
-    "src-tauri/backend-tests",
 ]

@@ -1,4 +1,3 @@
-/** Coalesce model metadata requests, including callers from different renders. */
 export class LocalModelMetadataCache<T> {
   private readonly entries = new Map<string, { promise: Promise<T>; expires: number }>();
 

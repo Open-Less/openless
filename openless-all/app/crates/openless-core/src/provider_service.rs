@@ -1,10 +1,4 @@
 //! Core-owned provider management operations.
-//!
-//! The runtime engines in [`crate::cloud_providers`] already own the actual
-//! ASR/LLM/Omni protocols.  This module is the management seam around those
-//! engines: it resolves a channel, reads its credentials through the typed
-//! [`CredentialStore`] port, validates connectivity, and lists models.  Hosts
-//! must not duplicate these rules.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -47,8 +41,6 @@ pub struct ProviderService {
     credentials: Arc<dyn CredentialStore>,
     task_spawner: Arc<dyn TaskSpawner>,
     transport: Arc<dyn ProviderTransport>,
-    /// Host-owned native engines (e.g. Apple Speech). Only consulted by the
-    /// [`ValidationProbe::AsrNativeSilence`] probe; cloud probes ignore it.
     native_transcription: Option<Arc<dyn TranscriptionEngine>>,
 }
 
@@ -61,11 +53,6 @@ impl ProviderService {
         )
     }
 
-    /// Construct the service with an explicit model-list transport.
-    ///
-    /// Production hosts should normally use [`Self::new`].  Tests and hosts
-    /// with a different networking policy can inject a transport without
-    /// changing provider resolution or response parsing semantics.
     pub fn new_with_transport(
         credentials: Arc<dyn CredentialStore>,
         task_spawner: Arc<dyn TaskSpawner>,
@@ -79,10 +66,6 @@ impl ProviderService {
         }
     }
 
-    /// Inject the host's native transcription engine so local providers whose
-    /// descriptor probes [`ValidationProbe::AsrNativeSilence`] (Apple Speech)
-    /// validate through the real engine — exercising authorization and
-    /// recognizer availability — instead of reporting unavailable.
     pub fn with_native_transcription(
         mut self,
         native_transcription: Arc<dyn TranscriptionEngine>,
@@ -253,10 +236,6 @@ impl ProviderService {
         let session_id = SessionId::new();
         match resolved.kind {
             ProviderKind::Asr => {
-                // Native probes run through the host-registered engine so the
-                // check exercises the same engine dictation uses (Apple Speech
-                // authorization + recognizer availability); silence probes for
-                // cloud providers keep using the shared cloud engine.
                 let engine: Arc<dyn TranscriptionEngine> = match probe {
                     ValidationProbe::AsrNativeSilence => {
                         self.native_transcription.clone().ok_or_else(|| {
@@ -277,8 +256,6 @@ impl ProviderService {
                         result.map_err(sanitize_validation_error)?
                     }
                 };
-                // A 500 ms 16 kHz mono silence probe exercises the same
-                // request/handshake path without storing user audio.
                 let pcm = vec![0_u8; 16_000];
                 let wav = encode_dictation_wav(&pcm)?;
                 session.consume_pcm_chunk(&wav[44..]);
@@ -337,6 +314,16 @@ impl ProviderService {
     ) -> Result<ProviderModelsResult, BackendError> {
         let resolved = self.resolve(request).await?;
         ensure_supported_kind(&resolved)?;
+        if resolved.provider_type == crate::siwc::PROVIDER_ID {
+            let service = self
+                .credentials
+                .siwc()
+                .ok_or_else(|| crate::siwc::error("unavailable").into_backend())?;
+            return tokio::select! {
+                _ = wait_for_cancellation(cancellation) => Err(cancelled_request()),
+                result = service.list_models(&resolved.provider_id) => result.map(|models| ProviderModelsResult { models: models.into_iter().map(|m| m.slug).collect() }).map_err(crate::siwc::SiwcError::into_backend),
+            };
+        }
         if let Some(models) = static_models(&resolved) {
             if cancellation.is_cancelled() {
                 return Err(cancelled_request());
@@ -349,9 +336,6 @@ impl ProviderService {
         Ok(ProviderModelsResult { models })
     }
 
-    /// Cancelable variant used by hosts that expose an explicit in-flight
-    /// provider management cancellation action.  The legacy [`ProviderApi`]
-    /// method uses a fresh token and remains source-compatible.
     pub fn list_models_with_cancellation(
         &self,
         request: ProviderRequest,
@@ -514,7 +498,10 @@ fn validate_configuration(
     {
         return Err(invalid_request("provider model is not configured"));
     }
-    if !matches!(descriptor.auth_requirement, AuthRequirement::OAuth) {
+    if !matches!(
+        descriptor.auth_requirement,
+        AuthRequirement::OAuth | AuthRequirement::Siwc
+    ) {
         let endpoint = resolved
             .endpoint
             .as_deref()
@@ -676,7 +663,7 @@ fn provider_no_final_is_valid(error: &BackendError) -> bool {
 }
 
 fn sanitize_validation_error(error: BackendError) -> BackendError {
-    if error.code != BackendErrorCode::Provider {
+    if error.code != BackendErrorCode::Provider || error.details.as_ref().is_some_and(|d| d.get("siwc").is_some()) {
         return error;
     }
     let message = error.message.as_str();
@@ -688,8 +675,9 @@ fn sanitize_validation_error(error: BackendError) -> BackendError {
         "llmTokenLimitInvalid",
         "llmThinkingBudgetInvalid",
         "llmProtocolHeaderConflict",
+        "llmThinkingRequired",
     ] {
-        if message == code || message == format!("parse error: {code}") {
+        if message == code || message.ends_with(&format!("parse error: {code}")) {
             return provider_error(code);
         }
     }
@@ -883,12 +871,6 @@ fn parse_model_list(
             .filter(|name| {
                 !tokenhub_chat_only
                     || crate::provider_rules::tokenhub_chat_model_policy(name).is_some()
-            })
-            .filter(|name| {
-                if !orcarouter_filter.is_some_and(|filter| filter.kind == ProviderKind::Asr) {
-                    return true;
-                }
-                name.to_ascii_lowercase().starts_with("google/gemini")
             })
             .map(str::to_string)
             .collect::<Vec<_>>()
@@ -1136,7 +1118,6 @@ mod tests {
             );
         }
 
-        // Listing skips only the model requirement, not endpoint or authentication checks.
         for (preset, endpoint, expected) in [
             ("lmstudio", "file:///models", "provider endpoint is invalid"),
             (
@@ -1196,7 +1177,6 @@ mod tests {
                     })
                     .await
                     .unwrap();
-                // Even a stale format written after the switch must not override the fixed protocol.
                 credentials
                     .write(
                         CredentialKey::new(
@@ -1482,6 +1462,23 @@ mod tests {
 
         assert_eq!(error.message, "providerHttpStatus:401");
         assert!(!format!("{error:?}").contains("response-secret"));
+    }
+
+    #[test]
+    fn volcengine_validation_preserves_handshake_status_without_response_body() {
+        use crate::asr::volcengine::VolcengineASRError;
+
+        for (failure, status) in [
+            (VolcengineASRError::AuthRejected(401), 401),
+            (VolcengineASRError::AuthRejected(403), 403),
+            (VolcengineASRError::RateLimited(429), 429),
+        ] {
+            let error = sanitize_validation_error(provider_error(format!(
+                "ASR provider failed: {failure}; response-secret"
+            )));
+            assert_eq!(error.message, format!("providerHttpStatus:{status}"));
+            assert!(!format!("{error:?}").contains("response-secret"));
+        }
     }
 
     #[tokio::test]
@@ -2377,5 +2374,20 @@ mod tests {
             let unique = actual.iter().collect::<std::collections::HashSet<_>>();
             assert_eq!(unique.len(), actual.len());
         }
+    }
+
+    #[test]
+    fn validation_keeps_llm_codes_from_polish_failures() {
+        for message in [
+            "llmThinkingRequired",
+            "LLM provider failed: parse error: llmThinkingRequired",
+        ] {
+            let error = sanitize_validation_error(provider_error(message));
+            assert_eq!(error.message, "llmThinkingRequired");
+        }
+        let error = sanitize_validation_error(provider_error(
+            "LLM provider failed: invalid response: status 400, body: secret",
+        ));
+        assert_eq!(error.message, "providerHttpStatus:400");
     }
 }
