@@ -14,6 +14,7 @@ import {
   protocolAccounts,
   protocolValidationError,
   serviceTierAccount,
+  showsFastMode,
   type Account,
   type ProtocolValues,
 } from './llmProtocol';
@@ -43,7 +44,7 @@ export function LlmProtocolFields({
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<'read' | 'save' | null>(null);
-  const showsServiceTier = providerType === 'ark' || providerType === 'openai';
+  const hasServiceTierAccount = providerType === 'ark' || providerType === 'openai';
   const serviceTierLabel =
     providerType === 'openai'
       ? 'settings.providers.openaiServiceTierLabel'
@@ -52,7 +53,9 @@ export function LlmProtocolFields({
     providerType === 'openai'
       ? 'settings.providers.openaiServiceTierHint'
       : 'settings.providers.serviceTierHint';
-  const accounts = showsServiceTier ? [...protocolAccounts, serviceTierAccount] : protocolAccounts;
+  const accounts = hasServiceTierAccount
+    ? [...protocolAccounts, serviceTierAccount]
+    : protocolAccounts;
   const mounted = useRef(true);
   const writing = useRef(false);
   const pendingWrite = useRef<Promise<boolean>>(Promise.resolve(true));
@@ -174,7 +177,7 @@ export function LlmProtocolFields({
           {t('settings.providers.responsesThinkingHint')}
         </p>
       )}
-      {showsServiceTier && (
+      {showsFastMode(providerType, format) && (
         <SettingRow label={t(serviceTierLabel)} desc={t(serviceTierHint)}>
           <Toggle
             on={values['ark.service_tier'] === 'fast'}
