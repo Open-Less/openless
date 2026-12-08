@@ -100,6 +100,7 @@ fn initialize_backend(data: PathBuf, cache: PathBuf) -> Result<Value, String> {
     let runtime = Arc::new(tokio::runtime::Runtime::new().map_err(|e| e.to_string())?);
     #[cfg(test)]
     BACKEND_BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    encrypted_sync::initialize_recovery_log(&cache);
     let host = build_unstarted_host(data, cache, runtime)?;
     let snapshot = serde_json::to_value(host.backend.snapshot()).map_err(|e| e.to_string())?;
     HOST.set(Mutex::new(host))

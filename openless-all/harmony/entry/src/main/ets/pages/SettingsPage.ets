@@ -829,6 +829,13 @@ export struct SettingsPage {
 
   private async syncEncryptedNow(): Promise<void> {
     if (this.syncing) return;
+    // Retrying prepare runs Core's durable local recovery before requesting a
+    // cloud password/review. A cloud password cannot decrypt the local journal.
+    if (this.encrypted?.recoveryRequired === true || this.encrypted?.keyState === 'locked' ||
+      this.encrypted?.syncState === 'conflict' || this.encrypted?.syncState === 'unlock_required') {
+      await this.preparePassword(false);
+      return;
+    }
     this.syncing = true;
     try { this.encrypted = await EncryptedSync.status('cloud_sync_e2ee_sync_now'); notify('加密同步完成'); }
     catch (error) { notify((error as Error).message); }
@@ -1391,6 +1398,14 @@ export struct SettingsPage {
         }
         SettingSwitch({ label: '自动加密同步', checked: this.encrypted?.enabled === true, requestOnly: true,
           onToggle: (enabled: boolean) => this.toggleEncrypted(enabled) })
+        if (this.encrypted?.recoveryRequired === true || this.encrypted?.syncState === 'recovery_required') {
+          AccountSettingRow({ title: '重试恢复本机同步状态', value: '保留本机数据与恢复日志', accent: true,
+            interactive: !this.syncing, onTap: () => this.preparePassword(false) })
+        } else if (this.encrypted?.keyState === 'locked' || this.encrypted?.syncState === 'conflict') {
+          AccountSettingRow({ title: this.encrypted?.keyState === 'locked' ? '输入同步密码解锁' : '审阅云端冲突', accent: true,
+            icon: $r('app.media.account_key'), interactive: !this.syncing,
+            onTap: () => this.preparePassword(false) })
+        }
         AccountSettingRow({ title: this.encrypted?.hasCloudSnapshot === true ? '修改同步密码' : '设置同步密码并开启', accent: true, chevron: true,
           icon: $r('app.media.account_key'), interactive: !this.syncing,
           onTap: () => this.preparePassword(true) })

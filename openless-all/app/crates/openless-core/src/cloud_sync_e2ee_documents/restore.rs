@@ -533,12 +533,25 @@ async fn replace_and_verify(
     lease: &mut dyn RestoreLease,
     expected: ValidatedSyncDocuments,
 ) -> DocumentResult<()> {
-    lease.replace(expected.clone()).await?;
-    lease.reload().await?;
-    let actual = export_snapshot(lease.capture().await?)?.documents;
+    lease.replace(expected.clone()).await.inspect_err(|e| log::warn!(target: "openless_sync_recovery", "stage=replace error={e:?}"))?;
+    lease.reload().await.inspect_err(|e| log::warn!(target: "openless_sync_recovery", "stage=reload error={e:?}"))?;
+    let actual = export_snapshot(lease.capture().await.inspect_err(|e| log::warn!(target: "openless_sync_recovery", "stage=capture error={e:?}"))?)?.documents;
     if actual.set.documents != expected.set.documents
         || actual.set.tombstones != expected.set.tombstones
     {
+        for doc in &expected.set.documents {
+            if !actual.set.documents.contains(doc) {
+                log::warn!(target: "openless_sync_recovery", "stage=verify missing_or_changed_kind={:?}", doc.kind);
+            }
+        }
+        for doc in &actual.set.documents {
+            if !expected.set.documents.contains(doc) {
+                log::warn!(target: "openless_sync_recovery", "stage=verify extra_or_changed_kind={:?}", doc.kind);
+                if doc.kind == crate::cloud_sync_e2ee_protocol::types::DocumentKind::Preferences && super::registry::preference_field(&doc.id).is_some() {
+                    log::warn!(target: "openless_sync_recovery", "stage=verify preference_field={}", doc.id);
+                }
+            }
+        }
         return Err(DocumentError::RecoveryRequired);
     }
     Ok(())

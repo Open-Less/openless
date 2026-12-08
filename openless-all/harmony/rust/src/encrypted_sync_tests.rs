@@ -1,6 +1,26 @@
 //! Exercises the production host's actual SQLite/credential/journal restore
 //! adapter. The Core service tests separately exercise HTTP + E2EE conflicts.
 use super::*;
+
+#[test]
+fn untouched_host_round_trips_default_preferences() {
+    let root = std::env::temp_dir().join(format!("harmony-default-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let data = root.join("data"); let cache = root.join("cache");
+    std::fs::create_dir_all(&data).unwrap(); std::fs::create_dir_all(&cache).unwrap();
+    let runtime = std::sync::Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let host = crate::build_unstarted_host(data, cache, runtime.clone()).unwrap();
+    crate::dispatch(&host, "__credentials_ready", json!({})).unwrap();
+    let password = BundlePassword::new("FixtureOpenLess!2684").unwrap();
+    let bundle = runtime.block_on(host.backend.export_local_migration_bundle(BundleExportOptions {
+        mode: BundleMode::PersonalMigration, credential_policy: CredentialPolicy::PasswordEncrypted,
+        password: Some(password.clone()), ..BundleExportOptions::default()
+    })).unwrap();
+    let preview = runtime.block_on(host.backend.preview_local_migration_bundle(&bundle.bytes, Some(password.clone()), RestoreMode::Replace)).unwrap();
+    runtime.block_on(host.backend.import_local_migration_bundle(&bundle.bytes, Some(password), RestoreMode::Replace, &[], Some(preview.observed_generation), preview.observed_android_revision)).unwrap();
+    runtime.block_on(host.backend.shutdown()).unwrap(); drop(host);
+    let _ = std::fs::remove_dir_all(root);
+}
 use openless_core::local_migration_bundle::{
     BundleExportOptions, BundleMode, BundlePassword, CredentialPolicy, RestoreMode,
 };
