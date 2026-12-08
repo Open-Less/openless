@@ -892,6 +892,7 @@ function AsrAdvancedOptions({
 }) {
   const { t } = useTranslation();
   const providerForm = useContext(ProviderFormContext);
+  const register = providerForm?.register;
   const [verboseJson, setVerboseJson] = useState(false);
   const [chunkDraft, setChunkDraft] = useState('');
   const [enableItn, setEnableItn] = useState(true);
@@ -908,13 +909,13 @@ function AsrAdvancedOptions({
   const pendingSavesRef = useRef(0);
 
   useEffect(() => {
-    return providerForm?.register('asr.advanced_config', () =>
+    return register?.('asr.advanced_config', () =>
       saveQueueRef.current.then(
         () => true,
         () => false,
       ),
     );
-  }, [providerForm, provider]);
+  }, [register]);
 
   const applyConfigToUi = useCallback((config: AdvancedAsrConfig) => {
     setVerboseJson(config.verboseJson);
