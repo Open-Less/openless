@@ -1,3 +1,4 @@
+use openless_core::omni::realtime_options::{RealtimeAuthMode, RealtimeOptions};
 mod disk;
 #[cfg(test)]
 mod tests;
@@ -561,6 +562,9 @@ fn validate_metadata(e: &Value) -> Result<(), BackendError> {
     if !e["temperature"].is_null() && e["temperature"].as_f64().is_none_or(|v| !v.is_finite()) {
         return Err(failure());
     }
+    if !e["realtimeOptions"].is_null() {
+        RealtimeOptions::parse(&e["realtimeOptions"].to_string()).map_err(|_| failure())?;
+    }
     if !e["extraHeaders"].is_null() {
         let _: std::collections::BTreeMap<String, String> =
             serde_json::from_value(e["extraHeaders"].clone()).map_err(|_| failure())?;
@@ -608,6 +612,7 @@ fn field(key: &CredentialKey) -> Result<&'static str, BackendError> {
         (Asr, "tencent_cloud.secret_id") => "tencentCloudSecretId",
         (Asr, "tencent_cloud.secret_key") => "tencentCloudSecretKey",
         (Llm, "ark.extra_headers") | (Omni, "omni.extra_headers") => "extraHeaders",
+        (Omni, openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT) => "realtimeOptions",
         (Llm, "ark.temperature") | (Omni, "omni.temperature") => "temperature",
         (Llm, "ark.request_format") => "requestFormat",
         (Llm, "ark.messages_thinking") => "messagesThinking",
@@ -658,11 +663,11 @@ fn read_key(root: &Value, key: &CredentialKey) -> Result<Option<SecretValue>, Ba
     let value = &entry(root, slot, &id)[field];
     Ok(match value {
         Value::Null => None,
-        Value::String(s) if field != "temperature" && field != "extraHeaders" => {
+        Value::String(s) if !matches!(field, "temperature" | "extraHeaders" | "realtimeOptions") => {
             Some(SecretValue::new(s.clone()))
         }
         Value::Number(_) if field == "temperature" => Some(SecretValue::new(value.to_string())),
-        Value::Object(_) if field == "extraHeaders" => Some(SecretValue::new(value.to_string())),
+        Value::Object(_) if matches!(field, "extraHeaders" | "realtimeOptions") => Some(SecretValue::new(value.to_string())),
         _ => return Err(failure()),
     })
 }
@@ -681,6 +686,12 @@ fn write_key(
     }
     let next = match value.filter(|s| !s.is_empty()) {
         None => None,
+        Some(value) if field == "realtimeOptions" => {
+            Some(json!(RealtimeOptions::parse(value).map_err(|_| invalid())?))
+        }
+        Some(value) if field == "extraHeaders" && slot == ProviderSlot::Omni && openless_core::provider_rules::is_realtime_omni_provider(&id) => {
+            Some(json!(openless_core::omni::realtime_options::parse_headers(value).map_err(|_| invalid())?))
+        }
         Some(value) if field == "extraHeaders" => {
             let headers: std::collections::BTreeMap<String, String> =
                 serde_json::from_str(value).map_err(|_| invalid())?;
@@ -797,7 +808,9 @@ fn status_with_models(
             l["baseURL"].as_str(),
         ),
         llm_model: present(l, "model"),
-        omni_api_key: present(o, "apiKey"),
+        omni_api_key: present(o, "apiKey") || (is_realtime_omni_provider(&omni)
+            && !o["realtimeOptions"].is_null() && RealtimeOptions::parse(&o["realtimeOptions"].to_string())
+                .is_ok_and(|options| options.auth_mode == RealtimeAuthMode::Headers)),
         omni_endpoint: present(o, "baseURL"),
         omni_model: present(o, "model"),
         ..Default::default()

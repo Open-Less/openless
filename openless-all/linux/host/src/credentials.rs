@@ -728,6 +728,17 @@ impl CredentialStore for LinuxCredentialStore {
                 let _ = service_key;
                 None
             };
+            #[cfg(target_os = "linux")]
+            let headers_auth = if openless_core::provider_rules::is_realtime_omni_provider(&active_omni_provider)
+                && has(CredentialNamespace::Omni, &active_omni_provider, openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT) {
+                let key = CredentialKey::new(CredentialNamespace::Omni, Some(active_omni_provider.clone()), openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT)?;
+                let store = secrets.clone();
+                tokio::task::spawn_blocking(move || store.read_key(&key)).await.map_err(join_error)??
+                    .is_some_and(|raw| openless_core::omni::realtime_options::RealtimeOptions::parse(raw.expose_secret())
+                        .is_ok_and(|options| options.auth_mode == openless_core::omni::realtime_options::RealtimeAuthMode::Headers))
+            } else { false };
+            #[cfg(not(target_os = "linux"))]
+            let headers_auth = false;
             let configuration = openless_core::provider_rules::CredentialConfiguration {
                 asr_api_key: has(
                     CredentialNamespace::Asr,
@@ -810,7 +821,7 @@ impl CredentialStore for LinuxCredentialStore {
                     LLM_MODEL_ACCOUNT,
                 ),
                 codex_oauth: false,
-                omni_api_key: has(
+                omni_api_key: headers_auth || has(
                     CredentialNamespace::Omni,
                     &active_omni_provider,
                     OMNI_API_KEY_ACCOUNT,

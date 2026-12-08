@@ -299,10 +299,21 @@ impl SelectionServiceInner {
             )
             .await?;
             match mode {
-                PipelineMode::Multimodal => (
-                    ProviderInvocation::for_provider(preferences.active_llm_provider.clone()),
-                    text,
-                ),
+                PipelineMode::Multimodal => {
+                    let llm = if crate::provider_rules::omni_uses_text_provider_for_auxiliary(
+                        &text.provider_type,
+                    ) {
+                        crate::provider_resolution::resolve_session_provider(
+                            &self.credential_store,
+                            crate::credentials::ProviderSlot::Llm,
+                            &preferences.active_llm_provider,
+                        )
+                        .await?
+                    } else {
+                        ProviderInvocation::for_provider(preferences.active_llm_provider.clone())
+                    };
+                    (llm, text)
+                }
                 PipelineMode::Traditional | PipelineMode::Deepseek => (
                     text,
                     ProviderInvocation::for_provider(preferences.active_omni_provider.clone()),
@@ -540,13 +551,13 @@ impl SelectionServiceInner {
                 None
             }
         };
-        let (text_provider_id, text_model) = match context.pipeline_mode {
-            PipelineMode::Multimodal => {
-                (context.omni.provider_id.clone(), context.omni.model.clone())
-            }
-            PipelineMode::Traditional | PipelineMode::Deepseek => {
-                (context.llm.provider_id.clone(), context.llm.model.clone())
-            }
+        let (text_provider_id, text_model) = if context.pipeline_mode == PipelineMode::Multimodal
+            && !crate::provider_rules::omni_uses_text_provider_for_auxiliary(
+                &context.omni.provider_type,
+            ) {
+            (context.omni.provider_id.clone(), context.omni.model.clone())
+        } else {
+            (context.llm.provider_id.clone(), context.llm.model.clone())
         };
         let session = DictationSession {
             id: session_id.to_string(),
@@ -806,7 +817,10 @@ impl SelectionApi for SelectionService {
                 let (output, polish_ms) = if uses_llm {
                     let polish_started = std::time::Instant::now();
                     let script_pref = context.polish.chinese_script_preference;
-                    let mut output = if context.pipeline_mode == PipelineMode::Multimodal {
+                    let mut output = if context.pipeline_mode == PipelineMode::Multimodal
+                        && !crate::provider_rules::omni_uses_text_provider_for_auxiliary(
+                            &context.omni.provider_type,
+                        ) {
                         crate::cloud_providers::polish_with_omni_text(
                             inner.credential_store.as_ref(),
                             context.as_ref(),
