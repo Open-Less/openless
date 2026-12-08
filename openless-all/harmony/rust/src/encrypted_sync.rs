@@ -1,26 +1,6 @@
 use super::{required, Host};
 use serde_json::{json, Value};
 
-struct RecoveryLog(std::sync::Mutex<std::fs::File>);
-impl log::Log for RecoveryLog {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target() == "openless_sync_recovery"
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            use std::io::Write;
-            if let Ok(mut file) = self.0.lock() { let _ = writeln!(file, "{}", record.args()); }
-        }
-    }
-    fn flush(&self) {}
-}
-pub(super) fn initialize_recovery_log(cache: &std::path::Path) {
-    if let Ok(file) = std::fs::File::create(cache.join("sync-recovery.log")) {
-        let logger = Box::leak(Box::new(RecoveryLog(std::sync::Mutex::new(file))));
-        if log::set_logger(logger).is_ok() { log::set_max_level(log::LevelFilter::Warn); }
-    }
-}
-
 pub(super) struct HarmonyRestoreEffects {
     pub backend: std::sync::Weak<openless_core::OpenLessBackend>,
 }

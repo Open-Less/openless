@@ -886,6 +886,71 @@ async fn real_files_roll_back_after_credential_failure_and_recover_if_rollback_a
 }
 
 #[tokio::test]
+async fn capsule_v2_omission_preserves_receiver_but_explicit_deletion_clears_it() {
+    let fixture = Fixture::new();
+    fixture.repo.preferences.update(|prefs| {
+        prefs.capsule_display_mode = crate::CapsuleDisplayMode::AllScreens;
+        prefs.capsule_display_mode_v2 = Some(crate::CapsuleDisplayMode::AllScreens);
+    }).unwrap();
+    let before = fixture.export().await;
+    let mut legacy = before.documents.documents().clone();
+    legacy.documents.retain(|doc| doc.id != "capsuleDisplayModeV2");
+    fixture.store.restore_scope(validate(legacy.clone()), fixture.context(&before)).await.unwrap();
+    assert_eq!(fixture.repo.preferences.get().capsule_display_mode_v2, Some(crate::CapsuleDisplayMode::AllScreens));
+    let current = fixture.export().await;
+    legacy.tombstones.push(crate::cloud_sync_e2ee_protocol::types::Tombstone {
+        id: "capsuleDisplayModeV2".into(), kind: DocumentKind::Preferences,
+        deleted_at: "2026-01-01T00:00:00Z".into(), base_revision: before.documents.observed_revision(),
+    });
+    let restored = fixture.store.restore_scope(validate(legacy), fixture.context(&current)).await.unwrap();
+    assert!(fixture.repo.preferences.get().capsule_display_mode_v2.is_none());
+    assert!(!restored.documents.documents().documents.iter().any(|doc| doc.id == "capsuleDisplayModeV2"));
+    assert!(restored.documents.documents().tombstones.iter().any(|mark| mark.id == "capsuleDisplayModeV2"));
+    assert!(!fixture.store.is_recovering());
+}
+
+#[tokio::test]
+async fn first_capsule_v2_restore_rolls_back_absence_and_replays_ready_journal() {
+    for (restart_recovery, profile) in [
+        (false, crate::PlatformProfile::linux()), (true, crate::PlatformProfile::linux()),
+        (false, crate::PlatformProfile::harmony()), (true, crate::PlatformProfile::harmony()),
+    ] {
+        let mut fixture = Fixture::with_profile(profile.clone(), "fixture-device", "ohos");
+        let before = fixture.export().await;
+        assert!(!before.documents.documents().documents.iter().any(|doc| doc.id == "capsuleDisplayModeV2"));
+        let mut desired = before.documents.documents().clone();
+        set_doc(&mut desired, DocumentKind::Preferences, "capsuleDisplayModeV2", json!("primaryScreen"));
+        fixture.credentials.failures.lock().unwrap().extend(if restart_recovery {
+            vec![true, true, false]
+        } else { vec![true, false] });
+        let failure = fixture.store.restore_scope(validate(desired), fixture.context(&before)).await.unwrap_err();
+        if restart_recovery {
+            assert_eq!(failure, DocumentError::RecoveryRequired);
+            assert!(fixture.store.is_recovering());
+            let scopes = fixture.store.inner.gate.registered_recovery_scopes().unwrap();
+            assert_eq!(scopes, vec![fixture.scope.clone()]);
+            let durable: Value = serde_json::from_slice(&crate::fs_ops::read(
+                fixture._temp.0.join("encrypted-sync/generation.json")
+            ).unwrap()).unwrap();
+            assert_eq!(durable["pendingRestore"]["journalReady"], true);
+            // The same authenticated, journal-ready transaction must be replayed;
+            // do not discard it or relax export equality to make recovery pass.
+            fixture = fixture.reopened_with_profile(profile);
+            fixture.store.recover_registered().await.unwrap();
+        } else {
+            assert_eq!(failure, DocumentError::RestoreRolledBack);
+        }
+        let after = fixture.export().await;
+        assert_eq!(after.documents.documents().documents, before.documents.documents().documents);
+        assert_eq!(after.generation, before.generation);
+        assert!(fixture.repo.preferences.get().capsule_display_mode_v2.is_none());
+        assert!(!fixture.store.is_recovering());
+        fixture.repo.preferences.update(|prefs| prefs.theme_mode = crate::shared_types::ThemeMode::Dark).unwrap();
+        assert!(fixture.export().await.generation > after.generation);
+    }
+}
+
+#[tokio::test]
 async fn optimistic_capture_does_not_block_writes_and_discards_a_mixed_snapshot() {
     let fixture = Fixture::new();
     let barrier = Arc::new(tokio::sync::Barrier::new(2));

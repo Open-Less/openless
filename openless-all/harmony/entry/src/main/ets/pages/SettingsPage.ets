@@ -757,7 +757,7 @@ export struct SettingsPage {
     this.syncing = true;
     this.sheetError = '';
     this.clearSyncSecrets();
-    this.passwordStep = 'create';
+    this.passwordStep = 'recover';
     this.conflictSide = 0;
     this.passwordOpen = true;
     try {
@@ -768,12 +768,18 @@ export struct SettingsPage {
         preparation.nextStep === 'create' ? 'create' : 'unlock';
       // Always require password entry on enable, even if a remembered key exists.
       this.passwordOpen = true;
-    } catch (error) { this.sheetError = (error as Error).message; }
+    } catch (error) {
+      this.sheetError = (error as Error).message;
+      // Preparation runs durable recovery first. Do not offer a new cloud
+      // password as a way to decrypt a local wrapping-key/journal failure.
+      try { this.encrypted = await EncryptedSync.status(); } catch (_) {}
+    }
     finally { this.syncing = false; }
   }
 
   private async saveSyncPassword(): Promise<void> {
     if (this.syncing || this.encrypted === null) return;
+    if (this.passwordStep === 'recover') { await this.preparePassword(false); return; }
     const restoring: boolean = this.passwordStep === 'review';
     this.syncing = true;
     this.sheetError = '';
@@ -832,7 +838,8 @@ export struct SettingsPage {
     // Retrying prepare runs Core's durable local recovery before requesting a
     // cloud password/review. A cloud password cannot decrypt the local journal.
     if (this.encrypted?.recoveryRequired === true || this.encrypted?.keyState === 'locked' ||
-      this.encrypted?.syncState === 'conflict' || this.encrypted?.syncState === 'unlock_required') {
+      this.encrypted?.syncState === 'recovery_required' || this.encrypted?.syncState === 'conflict' ||
+      this.encrypted?.syncState === 'unlock_required') {
       await this.preparePassword(false);
       return;
     }
@@ -2050,11 +2057,14 @@ export struct SettingsPage {
   @Builder
   passwordSheet() {
     Column({ space: 16 }) {
-      SettingsSheetHeader({ title: this.passwordStep === 'change' ? '修改同步密码' : this.passwordStep === 'create' ? '设置同步密码' : '输入同步密码',
+      SettingsSheetHeader({ title: this.passwordStep === 'recover' ? '恢复本机同步状态' : this.passwordStep === 'change' ? '修改同步密码' : this.passwordStep === 'create' ? '设置同步密码' : '输入同步密码',
         confirm: true, usable: !this.syncing, onConfirm: () => this.saveSyncPassword(), onClose: () => { this.passwordOpen = false; } })
       Text('确认后同意将词典、风格与设置的端到端加密快照同步到当前服务器。密码至少 12 位，丢失后无法找回。')
         .fontSize(Type.caption).fontColor(Palette.text2())
-      if (this.passwordStep === 'review') {
+      if (this.passwordStep === 'recover') {
+        Text('先恢复未完成的本机同步事务，再解锁并审阅云端数据。请勿清除应用数据；云端同步密码不能替代系统保存的本机密钥。')
+          .fontSize(Type.label).fontColor(Palette.text1())
+      } else if (this.passwordStep === 'review') {
         Text('合并云端与本机数据，冲突项 ' + (this.syncPreview?.conflicts.length ?? 0).toString() + ' 条。确认后再开启同步。')
           .fontSize(Type.label).fontColor(Palette.text1())
         SettingsChoiceRow({ title: '冲突时保留', items: ['本机版本', '云端版本'], selected: this.conflictSide,
@@ -2072,7 +2082,7 @@ export struct SettingsPage {
       }
       }
       if (this.sheetError.length > 0) { ErrorNote({ message: this.sheetError }) }
-      PrimaryButton({ label: this.syncing ? '正在校验并保存…' : '确认并开启加密同步', usable: !this.syncing,
+      PrimaryButton({ label: this.syncing ? '正在校验并保存…' : this.passwordStep === 'recover' ? '重试恢复' : '确认并开启加密同步', usable: !this.syncing,
         onTap: () => this.saveSyncPassword() })
     }.width('100%').padding(24).backgroundColor(Palette.card())
   }

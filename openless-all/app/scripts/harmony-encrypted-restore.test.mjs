@@ -12,7 +12,7 @@ function load(source, globals) {
 }
 function harness(side, failure = '') {
   const calls = [], durable = new Map();
-  let pending = [], revision = 1, applied = false, failAsset = false, failEnable = false;
+  let pending = [], revision = 1, applied = false, failAsset = false, failEnable = false, failRecovery = false;
   let status = { enabled: false, authState: 'signed_in', keyState: 'locked', syncState: 'disabled', serviceOrigin: 'https://sync.example', account: { githubId: '123' }, vaultId: 'vault', remoteRevision: '7', hasCloudSnapshot: true, recoveryRequired: false };
   const nativeHost = { invokeAsync: async (command, raw) => {
     const args = JSON.parse(raw);
@@ -22,6 +22,8 @@ function harness(side, failure = '') {
     else if (command === '__ack_credential_writes') { assert.deepEqual(args.records, pending); pending = []; }
     else if (command === '__revision_snapshot') value = { preferencesRevision: revision };
     else if (command === 'cloud_sync_e2ee_prepare_enable') {
+      if (failRecovery) return JSON.stringify({ ok: false, error: 'e2ee:recovery_required' });
+      status = { ...status, recoveryRequired: false };
       assert.equal(args.expectedScope.vaultId, 'vault');
       value = { nextStep: status.keyState === 'locked' ? 'unlock' : 'restore_review', status };
     } else if (command === 'cloud_sync_e2ee_unlock') status = value = { ...status, keyState: 'unlocked' };
@@ -94,8 +96,44 @@ function harness(side, failure = '') {
   return { page, calls, EncryptedSync,
     setFailAsset: value => { failAsset = value; },
     setFailEnable: value => { failEnable = value; },
+    setFailRecovery: value => { failRecovery = value; },
+    setStatus: patch => { status = { ...status, ...patch }; page.encrypted = status; },
   };
 }
+for (const patch of [
+  { enabled: true, keyState: 'locked', syncState: 'unlock_required' },
+  { enabled: true, keyState: 'unlocked', syncState: 'conflict' },
+  { enabled: true, keyState: 'unlocked', syncState: 'recovery_required', recoveryRequired: true },
+]) {
+  test(`sync action routes ${patch.syncState} through recovery/unlock/review, not blind sync`, async () => {
+    const { page, calls, setStatus } = harness('cloud');
+    setStatus(patch);
+    await page.syncEncryptedNow();
+    assert.equal(page.passwordOpen, true);
+    assert.equal(page.sheetError, '');
+    assert.ok(calls.some(([name]) => name === 'cloud_sync_e2ee_prepare_enable'));
+    assert.ok(!calls.some(([name]) => name === 'cloud_sync_e2ee_sync_now'));
+  });
+}
+test('failed local recovery offers retry, never a create/password submission, and resumes after recovery', async () => {
+  const { page, calls, setStatus, setFailRecovery } = harness('cloud');
+  setStatus({ recoveryRequired: true, syncState: 'recovery_required' });
+  setFailRecovery(true);
+  page.syncPassword = 'must-be-cleared';
+  await page.syncEncryptedNow();
+  assert.equal(page.passwordStep, 'recover');
+  assert.equal(page.syncPassword, '');
+  assert.match(page.sheetError, /recovery_required/);
+  await page.saveSyncPassword();
+  assert.ok(!calls.some(([name]) => ['cloud_sync_e2ee_create', 'cloud_sync_e2ee_unlock', 'cloud_sync_e2ee_set_enabled'].includes(name)));
+  setFailRecovery(false);
+  await page.saveSyncPassword();
+  assert.equal(page.passwordStep, 'unlock');
+  assert.equal(page.encrypted.recoveryRequired, false);
+  page.syncPassword = 'FixtureOpenLess!2684';
+  await page.saveSyncPassword();
+  assert.equal(page.passwordStep, 'review');
+});
 for (const [side, index] of [['cloud', 1], ['local', 0]]) {
   test(`real ArkTS controller -> EncryptedSync -> HarmonyApi bridge: ${side} wins, Asset flush, enable and sync`, async () => {
     const { page, calls } = harness(side);
