@@ -28,7 +28,7 @@ pub use openless_core::{ChannelKind, ChannelSummary, ChannelTestSummary};
 #[cfg(not(target_os = "android"))]
 use anyhow::anyhow;
 
-const LEGACY_CREDS_DIR: &str = ".openless";
+const LEGACY_CREDS_DIR: &str = env!("OPENLESS_BUILD_LEGACY_DIR");
 const LEGACY_CREDS_FILE: &str = "credentials.json";
 
 const KEYRING_CREDENTIALS_ACCOUNT: &str = "credentials.v1";
@@ -1374,7 +1374,7 @@ fn credentials_path() -> Result<PathBuf> {
     {
         let appdata = std::env::var("APPDATA").context("APPDATA not set")?;
         return Ok(PathBuf::from(appdata)
-            .join("OpenLess")
+            .join(crate::build_identity::DIRECTORY)
             .join(LEGACY_CREDS_FILE));
     }
     #[cfg(not(target_os = "windows"))]

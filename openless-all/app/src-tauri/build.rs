@@ -1,7 +1,11 @@
 #[path = "src/build_target.rs"]
 mod build_target;
 
+#[path = "../hosts/build_namespace.rs"]
+mod build_namespace;
+
 fn main() {
+    build_namespace::emit("com.openless.app", matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("macos" | "windows" | "linux")));
     let target = std::env::var("TARGET").unwrap_or_default();
     let cargo_cfg_target_os = std::env::var("CARGO_CFG_TARGET_OS").ok();
     let cargo_target_os = cargo_cfg_target_os.as_deref().unwrap_or_default();

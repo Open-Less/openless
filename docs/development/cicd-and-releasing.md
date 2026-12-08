@@ -128,6 +128,8 @@ gh workflow run build.yml --ref beta -f platform=macos
 
 CI 比较 PR 合并结果与其基线，或比较 `main` / `beta` 推送的前后提交。基线无法读取时运行完整矩阵。`platform=all` 始终运行完整矩阵。iOS 暂不纳入通用 CI 矩阵和 `CI Gate`，开发自测使用 `ios-dev-ipa.yml`，也可通过 `build.yml` 手动选择 `platform=ios` 出包。CI、开发打包和发版可复用同一源码提交的前端 bundle。前端 bundle 上传后，各平台检查与前端契约检查并行，`CI Gate` 汇总所有结果。
 
+最新正式版发布后，`homebrew-cask` 会从 `automation/homebrew-cask` 向默认分支创建或更新配方 PR，由维护者审核合并。自动建 PR 需要在 **Settings → Actions → General → Workflow permissions** 开启 **Allow GitHub Actions to create and approve pull requests**。如果 GitHub 拒绝创建 PR，可从该任务的运行摘要打开已准备好的分支比较页，手动发起 PR。
+
 ## 5. 缓存分层、失效条件与安全隔离
 
 CI 先应用明确的路径规则，在需要判断 Cargo 包归属时才读取 Rust 工作区清单。以 `df1f4e47` 及之前 100 个一阶父提交的实际变更列表回放，新旧算法选择的任务完全一致。在同一 Node 进程中交替计时七轮，100 个变更列表平均每次判定的中位数从 408 µs 降至 339 µs。纯文档提交 `6a420ecc` 从 363 µs 降至 0.64 µs。这组数据只覆盖给定变更列表后的任务选择，不包含 Git、runner 启动或构建耗时。

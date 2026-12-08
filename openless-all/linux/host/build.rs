@@ -7,7 +7,11 @@
 
 use std::path::PathBuf;
 
+#[path = "../../app/hosts/build_namespace.rs"]
+mod build_namespace;
+
 fn main() {
+    build_namespace::emit("top.openless.linux", true);
     println!("cargo:rerun-if-changed=../../app/package.json");
     println!("cargo:rerun-if-changed=package-revision");
     println!("cargo:rerun-if-env-changed=OPENLESS_LINUX_VERSION");
