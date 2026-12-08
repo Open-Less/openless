@@ -1,0 +1,219 @@
+.ol-dialog-overlay > .ol-dialog-card.ol-structured-dialog {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+  color: var(--ol-ink);
+  background: var(--ol-surface-raised);
+  border: 1px solid var(--ol-line);
+  border-radius: var(--ol-dialog-radius);
+}
+.ol-dialog-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: var(--ol-dialog-inset) var(--ol-dialog-inset) 16px;
+  flex-shrink: 0;
+}
+.ol-dialog-header :where(h2, h3) {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.4;
+  font-weight: var(--ol-font-weight-semibold);
+  letter-spacing: -0.02em;
+}
+.ol-dialog-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 var(--ol-dialog-inset) var(--ol-dialog-inset);
+  font-size: 13.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.ol-dialog-body p {
+  margin: 0 0 14px;
+}
+.ol-dialog-footer {
+  flex-shrink: 0;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 16px var(--ol-dialog-inset);
+  border: 0;
+  background: transparent;
+}
+.ol-dialog-flow {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.ol-dialog-flow > .ol-dialog-body {
+  flex: 1 1 auto;
+}
+.ol-dialog-overlay:not(.is-closing) .ol-dialog-card :is(.ol-dialog-body, .ol-channel-dialog-body) {
+  animation: ol-content-lag-in var(--ol-m-page-duration, 240ms) var(--ease-out-strong)
+    var(--ol-m-content-lag, 25ms) backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ol-dialog-overlay:not(.is-closing) .ol-dialog-card :is(.ol-dialog-body, .ol-channel-dialog-body) {
+    animation: none;
+  }
+}
+.ol-dialog-error {
+  color: var(--ol-err);
+  padding: 0 24px 12px;
+  margin: 0;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+.ol-dialog-disclosure {
+  display: grid;
+  gap: 16px;
+}
+.ol-dialog-disclosure section {
+  padding: 16px;
+  border: 1px solid var(--ol-line);
+  border-radius: var(--ol-r-md);
+  background: var(--ol-surface-2);
+}
+.ol-dialog-disclosure h4 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+.ol-dialog-disclosure ul {
+  margin: 0;
+  padding-left: 20px;
+}
+.ol-dialog-acknowledgement {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.ol-dialog-acknowledgement input {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+.ol-sync-password-fields {
+  display: grid;
+  gap: 14px;
+}
+.ol-sync-form-field {
+  display: grid;
+  gap: 6px;
+}
+@media (max-width: 440px) {
+  .ol-dialog-card.ol-structured-dialog {
+    --ol-dialog-inset: 16px;
+  }
+  .ol-dialog-header {
+    padding-block: 16px;
+  }
+  .ol-dialog-body {
+    padding-bottom: 16px;
+  }
+  .ol-dialog-footer {
+    padding-block: 12px;
+  }
+}
+
+.ol-dialog-overlay.ol-dialog-overlay--origin {
+  background: rgb(0 0 0 / 80%);
+}
+.ol-dialog-overlay--origin::before {
+  display: none;
+}
+.ol-dialog-overlay--origin > .ol-structured-dialog {
+  background-image: none;
+  box-shadow: 0 10px 22px rgb(0 0 0 / 10%);
+}
+.ol-dialog-icon-close {
+  margin-block: -4px;
+}
+
+.ol-dialog-overlay > .ol-dialog-card.ol-structured-dialog--terms {
+  max-height: min(640px, 80dvh, 100%);
+}
+.ol-structured-dialog--terms :is(.ol-dialog-header, .ol-channel-dialog-header) {
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--ol-line);
+}
+.ol-structured-dialog--terms :is(.ol-dialog-body, .ol-channel-dialog-body) {
+  padding: 16px 24px;
+}
+.ol-structured-dialog--terms :is(.ol-dialog-footer, .ol-channel-dialog-footer) {
+  padding: 16px 24px;
+  border-top: 1px solid var(--ol-line);
+  background: var(--ol-surface-raised);
+}
+.ol-structured-dialog--terms :is(.ol-dialog-header, .ol-channel-dialog-header) :is(h2, h3) {
+  font-size: 16px;
+}
+.ol-structured-dialog--terms .ol-dialog-disclosure {
+  gap: 16px;
+}
+.ol-structured-dialog--terms .ol-dialog-disclosure section {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.ol-structured-dialog--terms .ol-dialog-disclosure h4 {
+  margin-bottom: 4px;
+}
+.ol-structured-dialog--terms .ol-dialog-disclosure p {
+  margin: 0;
+  color: var(--ol-ink-3);
+}
+.ol-structured-dialog--channel .ol-channel-dialog {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.ol-dialog-overlay > .ol-dialog-card.ol-structured-dialog--decision {
+  overflow: hidden;
+  padding: 22px 24px 20px;
+}
+.ol-structured-dialog--decision .ol-confirm-dialog {
+  min-height: 0;
+}
+.ol-structured-dialog--decision .ol-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 0 12px;
+  text-align: start;
+}
+.ol-structured-dialog--decision .ol-dialog-header h2 {
+  font-size: 16px;
+}
+.ol-structured-dialog--decision .ol-confirm-dialog-icon {
+  margin: 0;
+  border: 0.5px solid color-mix(in srgb, var(--ol-confirm-ink) 28%, transparent);
+  border-radius: 10px;
+  color: var(--ol-confirm-ink);
+  background: var(--ol-confirm-soft);
+}
+.ol-structured-dialog--decision .ol-dialog-icon-close {
+  position: static;
+  margin: -4px -6px -4px 0;
+  flex-shrink: 0;
+}
+.ol-structured-dialog--decision .ol-dialog-body {
+  padding: 0 0 18px;
+  text-align: start;
+}
+.ol-structured-dialog--decision .ol-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}

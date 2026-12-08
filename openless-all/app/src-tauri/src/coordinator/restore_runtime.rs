@@ -1,6 +1,4 @@
-//! Journal-fenced reconciliation of actual Host state. This is deliberately
-//! separate from ordinary settings persistence: credentials and preferences
-//! have already been restored under the exclusive source permit.
+//! Journal-fenced reconciliation of Host state after restore.
 use super::*;
 use futures_util::future::BoxFuture;
 use openless_core::{BackendError, BackendErrorCode};
@@ -24,8 +22,11 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
             let inner = weak
                 .upgrade()
                 .ok_or_else(|| failure("restore_host_unavailable"))?;
-            openless_core::reject_hotkey_collisions(&target)
-                .map_err(|_| failure("restore_hotkey_conflict"))?;
+            openless_core::reject_hotkey_collisions(
+                &target,
+                &crate::build_identity::platform_profile(),
+            )
+            .map_err(|_| failure("restore_hotkey_conflict"))?;
             if crate::shortcut_binding::binding_requires_mouse_hook(&target.dictation_hotkey) {
                 crate::shortcut_binding::validate_binding(&target.dictation_hotkey)
                     .map_err(|_| failure("restore_mouse_hotkey_unsupported"))?;
@@ -35,8 +36,6 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
             };
             let work_target = target.clone();
             let work_inner = Arc::clone(&inner);
-            // Ordinary settings transactions take this same Host lock and are
-            // refused by Core's restoring guard before preparing new effects.
             inner
                 .host
                 .spawn_blocking(move || {
@@ -49,7 +48,13 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
                     )
                     .map_err(|_| failure("restore_windows_keyboard_failed"))?;
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
-                    reconcile_hotkeys(&coord, (&work_target).into())?;
+                    reconcile_hotkeys(
+                        &coord,
+                        openless_core::HotkeyRuntimeTarget::from_preferences(
+                            &work_target,
+                            &crate::build_identity::platform_profile(),
+                        ),
+                    )?;
                     #[cfg(not(any(
                         target_os = "macos",
                         target_os = "windows",
@@ -84,17 +89,12 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
             }
             .map_err(|_| failure("restore_android_overlay_failed"))?;
 
-            // Enabled remains receiver-local consent. Its restored port still
-            // has to reach the actual listener; configure owns stop/start and
-            // exposes bind failures to the journal's rollback path.
             reconcile_remote_input(
                 inner.backend.services().remote_input.as_ref(),
                 target.remote_input_enabled,
                 target.remote_input_port,
             )
             .await?;
-            // The presentation cache enqueues a native refresh. A final main
-            // thread acknowledgement keeps that refresh inside the fence.
             let (send, receive) = tokio::sync::oneshot::channel();
             inner
                 .host
@@ -163,7 +163,6 @@ fn reconcile_hotkeys(
     target: openless_core::HotkeyRuntimeTarget,
 ) -> Result<(), BackendError> {
     *coord.inner.hotkey_runtime_target.lock() = target.clone();
-    crate::recording_companion::configure(target.dictation.clone(), target.qa_companion_key.clone());
     let trigger = crate::shortcut_binding::legacy_modifier_trigger(&target.dictation);
     let binding = crate::types::HotkeyBinding {
         trigger: trigger.unwrap_or(crate::types::HotkeyTrigger::Custom),
@@ -175,8 +174,6 @@ fn reconcile_hotkeys(
         .map_err(|_| failure("restore_dictation_monitor_failed"))?;
     let (send, receive) = mpsc::sync_channel(1);
     let inner = Arc::clone(&coord.inner);
-    // No timeout success and no abandoned queued registration: keep waiting
-    // for this exact callback before the journal can roll back another target.
     coord
         .inner
         .host
@@ -195,6 +192,8 @@ fn reconcile_hotkeys(
     coord
         .update_coding_agent_hotkey_binding()
         .map_err(|_| failure("restore_agent_hotkey_failed"))?;
+    let target = hotkey_runtime_target(&coord.inner);
+    crate::ask_window::hotkey::set_binding(&target.dictation, target.dictation_mode);
     Ok(())
 }
 
@@ -203,11 +202,9 @@ fn reconcile_hotkeys_on_main(
     inner: &Arc<Inner>,
     target: &openless_core::HotkeyRuntimeTarget,
 ) -> Result<(), String> {
-    // Release old combinations together before applying an absolute target;
-    // this also permits swapping two bindings during a restore.
     inner.combo_hotkey.lock().take();
-    inner.qa_hotkey.lock().take();
     inner.translation_hotkey.lock().take();
+    inner.skip_auto_style_hotkey.lock().take();
     inner.switch_style_hotkey.lock().take();
     inner.open_app_hotkey.lock().take();
     inner.quick_note_hotkey.lock().take();
@@ -257,20 +254,6 @@ fn reconcile_hotkeys_on_main(
             .map_err(|error| error.to_string())?;
         *inner.combo_hotkey.lock() = Some(monitor);
     }
-    if let Some(binding) = target.qa.as_ref().filter(|binding| {
-        crate::shortcut_binding::legacy_modifier_trigger(binding).is_none()
-            && !is_unconfigured_shortcut(binding)
-    }) {
-        let (send, receive) = mpsc::channel();
-        let monitor =
-            QaHotkeyMonitor::start(binding.clone(), send).map_err(|error| error.to_string())?;
-        let owned = Arc::clone(inner);
-        std::thread::Builder::new()
-            .name("openless-qa-hotkey-bridge".into())
-            .spawn(move || qa_hotkey_bridge_loop(owned, receive))
-            .map_err(|error| error.to_string())?;
-        *inner.qa_hotkey.lock() = Some(monitor);
-    }
     if !is_builtin_translation_shift(&target.translation)
         && crate::shortcut_binding::legacy_modifier_trigger(&target.translation).is_none()
         && !is_unconfigured_shortcut(&target.translation)
@@ -304,9 +287,11 @@ fn reconcile_hotkeys_on_main(
     }
     sync_style_pack_hotkeys(inner)?;
     if let Some(monitor) = inner.hotkey.lock().as_ref() {
+        configure_shift_translation(inner, monitor);
         let (qa, selection, translation) = modifier_shortcut_triggers(inner);
         monitor.update_modifier_shortcuts(qa, selection, translation);
     }
+    update_skip_auto_style_hotkey_on_main(inner, target.skip_auto_style.clone())?;
     Ok(())
 }
 
@@ -322,7 +307,9 @@ mod tests {
         let runtime = Arc::new(openless_core::testing::RecordingRemoteInputRuntime::default());
         let service = openless_core::RemoteInputService::new(runtime.clone(), 8443, "en").unwrap();
         let publisher_owner = openless_core::OpenLessBackend::blocked_startup(
-            openless_core::BackendConfig::default(),
+            openless_core::BackendConfig::for_profile(
+                crate::build_identity::platform_profile().with_capabilities(Default::default()),
+            ),
             failure("fixture has no external adapters"),
         );
         service.bind_event_publisher(publisher_owner.event_publisher());
@@ -344,7 +331,6 @@ mod tests {
         assert_eq!(remote.status().unwrap().port, 9443);
         assert_eq!(runtime.server_start_count(), 2);
         assert_eq!(runtime.server_stop_count(), 1);
-        // The journal invokes the same absolute callback with its old target.
         reconcile_remote_input(&remote, true, 8443).await.unwrap();
         assert!(remote.status().unwrap().running);
         assert_eq!(remote.status().unwrap().port, 8443);

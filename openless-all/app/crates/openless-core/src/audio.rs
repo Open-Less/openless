@@ -21,11 +21,7 @@ pub struct AudioProcessingConfig {
     pub dsp: crate::audio_dsp::AudioDspConfig,
 }
 
-/// 扬声器回环（far-end）参考音频的交接队列。
-///
-/// AEC 需要「扬声器此刻在放什么」。宿主在一条独立的采集流里拿到输出音频后，
-/// 按自己的采样率塞进这里；DSP 线程在处理每一帧之前把它取走、重采样到 48 kHz
-/// 单声道后交给 MicYou。队列有上限：AEC 只关心最近的参考，堆积只会拖慢。
+/// 扬声器回环（far-end）参考音频的交接队列，供 AEC 按帧消费。
 #[derive(Clone, Default)]
 pub struct FarEndQueue {
     inner: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<FarEndFrame>>>,
@@ -49,9 +45,18 @@ impl FarEndQueue {
         }
         let clean: Vec<f32> = samples
             .iter()
-            .map(|sample| if sample.is_finite() { sample.clamp(-1.0, 1.0) } else { 0.0 })
+            .map(|sample| {
+                if sample.is_finite() {
+                    sample.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                }
+            })
             .collect();
-        let mut queue = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut queue = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         queue.push_back(FarEndFrame {
             rate,
             channels,
@@ -59,14 +64,19 @@ impl FarEndQueue {
         });
         let mut total: usize = queue.iter().map(|frame| frame.samples.len()).sum();
         while total > FAR_END_QUEUE_LIMIT {
-            let Some(dropped) = queue.pop_front() else { break };
+            let Some(dropped) = queue.pop_front() else {
+                break;
+            };
             total -= dropped.samples.len();
         }
     }
 
     /// DSP 线程调用：取走全部待处理参考帧（保持到达顺序）。
     fn drain(&self) -> Vec<FarEndFrame> {
-        let mut queue = self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut queue = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         queue.drain(..).collect()
     }
 
@@ -83,10 +93,7 @@ const ECHO_ADAPTATION_RATE: f32 = 0.12;
 const ECHO_DOUBLE_TALK_RATIO: f32 = 2.5;
 const ECHO_MIN_REFERENCE_POWER: f32 = 0.000_001;
 
-/// 轻量回声消除：有界归一化 LMS（沿用 #1228 的实现）。
-///
-/// 学的是「扬声器 → 麦克风」这条声学路径；近端能量明显强于估计回声（双讲）时
-/// 暂停自适应，避免把说话人自己的声音学掉。单核开销约 3%，弱机可用。
+/// 轻量归一化 LMS 回声消除器（双讲时暂停自适应）。
 #[derive(Debug, Clone)]
 struct LightEchoCanceller {
     coefficients: Vec<f32>,
@@ -117,8 +124,6 @@ impl LightEchoCanceller {
         }
         let mut output = Vec::with_capacity(microphone.len());
         for (index, &sample) in microphone.iter().enumerate() {
-            // 块边界处重采样可能少一个样本：保留麦克风样本、等下一块重建对齐，
-            // 不要把上一个参考值铺满，那样会教坏滤波器。
             let Some(&reference_sample) = reference.get(index) else {
                 output.push(sample);
                 continue;
@@ -156,10 +161,7 @@ impl LightEchoCanceller {
     }
 }
 
-/// Shared processor for native and external microphone hosts.
-/// Enhancement starts with the session's settings and may be disabled under
-/// load. Hosts must deliver every returned tail before feeding more input or
-/// closing their ASR consumer or recording archive.
+/// Shared audio processor for microphone hosts; hosts must deliver returned tails before closing.
 pub struct AudioProcessor {
     config: AudioProcessingConfig,
     normalizer: PcmNormalizer,
@@ -187,7 +189,6 @@ impl std::fmt::Debug for AudioProcessor {
 
 impl AudioProcessor {
     pub fn new(mut config: AudioProcessingConfig) -> Self {
-        // The independent playback-cancellation switch owns AEC when enabled; never stack cancellers.
         if config.echo_cancellation_enabled {
             config.dsp.aec_mode = crate::audio_dsp::AecMode::Off;
         }
@@ -209,10 +210,7 @@ impl AudioProcessor {
         }
     }
 
-    /// 把参考队列里的帧转成「与麦克风同一采样率」的单声道，供轻量抵消器使用。
-    ///
-    /// NLMS 的抽头是按样本对齐的，采样率不一致就完全对不上 —— 早先版本把参考重
-    /// 采样到 16 kHz 却拿 48 kHz 的麦克风样本做抵消，实测 ERLE ≈ 0（等于没做）。
+    /// 把参考队列中的帧重采样为与麦克风相同采样率的单声道信号。
     fn light_reference_at(
         &mut self,
         queue: &FarEndQueue,
@@ -223,9 +221,8 @@ impl AudioProcessor {
             let key = (frame.rate, rate);
             if self.light_reference_rate != Some(key) {
                 self.light_reference_rate = Some(key);
-                self.light_reference_resampler = Some(
-                    crate::audio_dsp::SpeechResampler::new(frame.rate, rate),
-                );
+                self.light_reference_resampler =
+                    Some(crate::audio_dsp::SpeechResampler::new(frame.rate, rate));
             }
             let mono = downmix_to_mono(&frame.samples, frame.channels);
             if let Some(resampler) = self.light_reference_resampler.as_mut() {
@@ -239,12 +236,7 @@ impl AudioProcessor {
         Some(self.light_reference_pending.drain(..take).collect())
     }
 
-    fn apply_light_aec(
-        &mut self,
-        input: &[f32],
-        channels: usize,
-        reference: &[f32],
-    ) -> Vec<f32> {
+    fn apply_light_aec(&mut self, input: &[f32], channels: usize, reference: &[f32]) -> Vec<f32> {
         if channels <= 1 {
             return self
                 .light_aec
@@ -272,7 +264,6 @@ impl AudioProcessor {
         output
     }
 
-    /// 会话结束时清掉抵消器状态，避免上一场的声学路径带到下一场。
     pub fn reset_echo_cancellers(&mut self) {
         if let Some(canceller) = self.light_aec.as_mut() {
             canceller.reset();
@@ -282,8 +273,7 @@ impl AudioProcessor {
         self.light_reference_pending.clear();
     }
 
-    /// 接上扬声器回环参考队列。只有 AEC 打开且宿主真的采到了输出音频时才有意义；
-    /// 没接或队列为空时 AEC 按「无参考」处理（MicYou 内部会退化）。
+    /// 接入扬声器回环参考队列。
     pub fn attach_far_end(&mut self, queue: FarEndQueue) {
         self.far_end = Some(queue);
     }
@@ -292,7 +282,6 @@ impl AudioProcessor {
         *self = Self::new(self.config);
     }
 
-    /// Visual analysis is opt-in and does not open a microphone or retain PCM.
     pub fn set_monitoring_enabled(&mut self, enabled: bool) {
         self.monitoring = enabled;
         if let Some(stream) = &mut self.enhanced {
@@ -314,8 +303,7 @@ impl AudioProcessor {
             .flatten()
     }
 
-    /// Flush delayed enhanced samples before switching to basic normalization.
-    /// The change lasts until the processor is replaced for a new capture.
+    /// Flush delayed enhanced samples and switch to basic normalization.
     pub fn disable_enhancement(&mut self) -> Option<NormalizedPcmChunk> {
         if !self.config.enhancement_enabled || self.finished {
             return None;
@@ -336,8 +324,6 @@ impl AudioProcessor {
         if self.finished || input.is_empty() || channels == 0 || rate == 0 {
             return None;
         }
-        // 轻量 AEC 在主链之前做：抵消后的信号再进降噪/增益，顺序与 MicYou 的
-        // 链路一致（AEC 必须拿到尚未被其它处理改过的信号）。
         let mut cancelled: Option<Vec<f32>> = None;
         if self.light_aec.is_some() {
             let needed_frames = input.len() / channels;
@@ -349,7 +335,6 @@ impl AudioProcessor {
         }
         let input = cancelled.as_deref().unwrap_or(input);
 
-        // 模型 AEC（`AecMode::Model`）走 MicYou 链路；增强关掉时也要能单独跑。
         let aec_standalone = matches!(self.config.dsp.aec_mode, crate::audio_dsp::AecMode::Model)
             && self.far_end.is_some();
         if !self.config.enhancement_enabled && !aec_standalone {
@@ -379,7 +364,6 @@ impl AudioProcessor {
         );
         stream.interleaved.drain(..complete);
         stream.input_frames += stream.mono.len() as u64;
-        // 参考音频必须早于本帧进入 AEC：MicYou 用最近的历史做自适应滤波。
         if let Some(far_end) = self.far_end.as_ref().filter(|queue| !queue.is_empty()) {
             let frames = far_end.drain();
             stream.push_far_end(frames);
@@ -408,8 +392,7 @@ impl AudioProcessor {
         self.process(&samples, 1, DICTATION_SAMPLE_RATE)
     }
 
-    /// Idempotent end-of-stream barrier. Flushes fractional resampling state,
-    /// a partial 10 ms frame and model lookahead without adding padding to PCM.
+    /// Idempotent end-of-stream flush of resampling state and lookahead.
     pub fn finish(&mut self) -> Option<NormalizedPcmChunk> {
         if self.finished {
             return None;
@@ -455,9 +438,6 @@ impl EnhancedStream {
         Self {
             channels,
             rate,
-            // Preserve the original input filter even at 48 kHz: cached
-            // coefficients remove redundant computation without changing
-            // the signal presented to the denoiser.
             input_resampler: Some(crate::audio_dsp::SpeechResampler::new(rate, work_rate)),
             output_resampler: (work_rate != DICTATION_SAMPLE_RATE)
                 .then(|| crate::audio_dsp::SpeechResampler::new(work_rate, DICTATION_SAMPLE_RATE)),
@@ -484,7 +464,6 @@ impl EnhancedStream {
     }
 
     /// 把宿主采到的回环参考帧转成 48 kHz 单声道后交给 AEC。
-    /// 把宿主采到的回环参考帧转成 48 kHz 单声道后交给 AEC。
     fn push_far_end(&mut self, frames: Vec<FarEndFrame>) {
         for frame in frames {
             let mono = downmix_to_mono(&frame.samples, frame.channels);
@@ -504,7 +483,6 @@ impl EnhancedStream {
         let reference = std::mem::take(&mut self.far_end_pending);
         self.dsp.set_far_end_audio(&reference);
     }
-
 
     fn frames(&mut self, finish: bool) -> &[f32] {
         self.pending.extend(&self.working);
@@ -530,8 +508,6 @@ impl EnhancedStream {
                 resampler.push_into(&[], true, &mut self.output);
             }
         }
-        // The last padded model frame may produce additional samples. Bound
-        // output by real capture duration, independently of callback sizes.
         let valid = (self.input_frames * DICTATION_SAMPLE_RATE as u64).div_ceil(self.rate as u64);
         self.output
             .truncate(valid.saturating_sub(self.emitted_frames) as usize);
@@ -551,15 +527,86 @@ fn pcm_chunk(samples: &[f32]) -> Option<NormalizedPcmChunk> {
     })
 }
 
-/// Stateful interleaved-audio normalizer.
-///
-/// Native adapters convert their device sample format to `f32` and pass each
-/// callback here. The output contract is always 16 kHz, mono, signed 16-bit
-/// little-endian PCM plus the UI level used by both hosts.
+/// Stateful normalizer converting device `f32` audio to 16 kHz mono s16le PCM and UI level.
+const ANTI_ALIAS_CUTOFF_RATIO: f64 = 0.42;
+
+#[derive(Debug, Clone, Copy)]
+struct Biquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    z1: f64,
+    z2: f64,
+}
+
+impl Biquad {
+    fn lowpass(normalized_cutoff: f64, section_index: usize, total_order: usize) -> Self {
+        let theta =
+            std::f64::consts::PI * (2 * section_index + 1) as f64 / (2 * total_order) as f64;
+        let alpha = 2.0 * theta.sin();
+        let k = (std::f64::consts::PI * normalized_cutoff).tan();
+        let k2 = k * k;
+        let a0 = 1.0 + alpha * k + k2;
+        let b0 = k2 / a0;
+        Self {
+            b0,
+            b1: 2.0 * b0,
+            b2: b0,
+            a1: 2.0 * (k2 - 1.0) / a0,
+            a2: (1.0 - alpha * k + k2) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    #[inline]
+    fn process_sample(&mut self, x: f64) -> f64 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
+#[derive(Debug, Clone)]
+struct AntiAliasFilter {
+    source_rate: u32,
+    target_rate: u32,
+    sections: [Biquad; 4],
+}
+
+impl AntiAliasFilter {
+    fn new(source_rate: u32, target_rate: u32) -> Self {
+        let normalized_cutoff =
+            (ANTI_ALIAS_CUTOFF_RATIO * target_rate as f64 / source_rate as f64).clamp(1e-4, 0.49);
+        let sections = std::array::from_fn(|idx| Biquad::lowpass(normalized_cutoff, idx, 8));
+        Self {
+            source_rate,
+            target_rate,
+            sections,
+        }
+    }
+
+    fn process_sample(&mut self, sample: f32) -> f32 {
+        let mut x = if sample.is_finite() {
+            sample as f64
+        } else {
+            0.0
+        };
+        for section in &mut self.sections {
+            x = section.process_sample(x);
+        }
+        x as f32
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct PcmNormalizer {
     resample_phase: f64,
     last_sample: f32,
+    anti_alias: Option<AntiAliasFilter>,
 }
 
 pub fn encode_dictation_wav(pcm_i16_le: &[u8]) -> Result<Vec<u8>, crate::BackendError> {
@@ -652,6 +699,71 @@ pub fn decode_dictation_wav(wav: &[u8]) -> Result<&[u8], crate::BackendError> {
     pcm.ok_or_else(invalid)
 }
 
+/// Inspect a seekable canonical WAV without depending on a filesystem handle.
+pub fn canonical_archive_pcm_len<R: std::io::Read + std::io::Seek>(
+    file: &mut R,
+) -> Result<u64, crate::BackendError> {
+    use std::io::SeekFrom;
+    let mut inspect = || -> std::io::Result<u64> {
+        let length = file.seek(SeekFrom::End(0))?;
+        file.seek(SeekFrom::Start(0))?;
+        let mut header = [0; 44];
+        file.read_exact(&mut header)?;
+        let bytes = u32::from_le_bytes(header[40..44].try_into().unwrap());
+        let riff = u32::from_le_bytes(header[4..8].try_into().unwrap());
+        if &header[..4] != b"RIFF"
+            || &header[8..20] != b"WAVEfmt \x10\0\0\0"
+            || header[20..22] != 1u16.to_le_bytes()
+            || header[22..24] != 1u16.to_le_bytes()
+            || header[24..28] != 16_000u32.to_le_bytes()
+            || header[28..32] != 32_000u32.to_le_bytes()
+            || header[32..34] != 2u16.to_le_bytes()
+            || header[34..36] != 16u16.to_le_bytes()
+            || &header[36..40] != b"data"
+            || !bytes.is_multiple_of(2)
+            || bytes.checked_add(36) != Some(riff)
+            || length != 44 + u64::from(bytes)
+        {
+            return Err(std::io::Error::other(
+                "recording archive is not a complete canonical PCM WAV",
+            ));
+        }
+        Ok(u64::from(bytes))
+    };
+    inspect().map_err(|error| {
+        crate::BackendError::new(crate::BackendErrorCode::Persistence, error.to_string())
+    })
+}
+
+/// Read one PCM range without allocating or scanning the rest of the archive.
+pub fn read_canonical_archive_pcm_range<R: std::io::Read + std::io::Seek>(
+    file: &mut R,
+    offset: u64,
+    len: usize,
+) -> Result<Vec<u8>, crate::BackendError> {
+    use std::io::SeekFrom;
+    let bytes = canonical_archive_pcm_len(file)?;
+    if !offset.is_multiple_of(2)
+        || !len.is_multiple_of(2)
+        || offset > bytes
+        || len as u64 > bytes - offset
+    {
+        return Err(crate::BackendError::new(
+            crate::BackendErrorCode::Persistence,
+            "recording PCM range is out of bounds",
+        ));
+    }
+    let mut read = || -> std::io::Result<Vec<u8>> {
+        file.seek(SeekFrom::Start(44 + offset))?;
+        let mut pcm = vec![0; len];
+        file.read_exact(&mut pcm)?;
+        Ok(pcm)
+    };
+    read().map_err(|error| {
+        crate::BackendError::new(crate::BackendErrorCode::Persistence, error.to_string())
+    })
+}
+
 impl PcmNormalizer {
     pub fn process(
         &mut self,
@@ -679,35 +791,60 @@ impl PcmNormalizer {
             return Vec::new();
         }
         if source_rate == target_rate {
+            self.anti_alias = None;
             self.last_sample = *samples.last().unwrap_or(&0.0);
             return samples.to_vec();
         }
 
+        let filtered;
+        let interpolation_input: &[f32] = if source_rate > target_rate {
+            let filter = match self.anti_alias.as_mut() {
+                Some(existing)
+                    if existing.source_rate == source_rate
+                        && existing.target_rate == target_rate =>
+                {
+                    existing
+                }
+                _ => {
+                    self.anti_alias = Some(AntiAliasFilter::new(source_rate, target_rate));
+                    self.anti_alias.as_mut().expect("anti-alias filter set")
+                }
+            };
+            filtered = samples
+                .iter()
+                .map(|&sample| filter.process_sample(sample))
+                .collect::<Vec<_>>();
+            &filtered
+        } else {
+            self.anti_alias = None;
+            samples
+        };
+
         let step = source_rate as f64 / target_rate as f64;
         let mut phase = self.resample_phase;
         let mut output = Vec::with_capacity(
-            ((samples.len() as f64) / step).ceil() as usize + usize::from(step < 1.0),
+            ((interpolation_input.len() as f64) / step).ceil() as usize + usize::from(step < 1.0),
         );
-        while phase < samples.len() as f64 {
+        while phase < interpolation_input.len() as f64 {
             let floor = phase.floor() as isize;
             let fraction = (phase - phase.floor()) as f32;
             let left = if floor < 0 {
                 self.last_sample
             } else {
-                samples[floor as usize]
+                interpolation_input[floor as usize]
             };
             let right_index = (floor + 1) as usize;
-            if right_index >= samples.len() {
+            if right_index >= interpolation_input.len() {
                 output.push(left);
                 phase += step;
                 break;
             }
-            let right = samples[right_index];
+            let right = interpolation_input[right_index];
             output.push(left + (right - left) * fraction);
             phase += step;
         }
-        self.resample_phase = (phase - samples.len() as f64).max(0.0);
-        self.last_sample = *samples.last().unwrap_or(&0.0);
+        self.resample_phase = (phase - interpolation_input.len() as f64).max(0.0);
+        self.last_sample = *interpolation_input.last().unwrap_or(&0.0);
         output
     }
 }
@@ -722,8 +859,7 @@ fn downmix_to_mono(interleaved: &[f32], channels: usize) -> Vec<f32> {
         .collect()
 }
 
-/// f32 交织采样 → 小端 i16 字节流，供宿主把「处理前」的原始 PCM 也写成 WAV
-/// （调试时与处理后那份做 A/B 对照）。量化规则与 [`AudioProcessor`] 内部一致。
+/// 将 f32 交织采样量化为小端 i16 字节流。
 pub fn pcm_f32_to_i16_le(samples: &[f32]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(samples.len() * 2);
     for sample in samples {
@@ -761,6 +897,41 @@ mod tests {
             .iter()
             .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
             .collect()
+    }
+
+    #[test]
+    fn canonical_archive_reads_sparse_tail_with_bounded_buffer_and_rejects_corruption() {
+        use std::io::{Seek, SeekFrom, Write};
+        let path =
+            std::env::temp_dir().join(format!("openless-range-{}.wav", uuid::Uuid::new_v4()));
+        let bytes = 32_000 * 31 * 60u32;
+        let mut header = encode_dictation_wav(&[]).unwrap();
+        header[4..8].copy_from_slice(&(36 + bytes).to_le_bytes());
+        header[40..44].copy_from_slice(&bytes.to_le_bytes());
+        let mut file = crate::fs_ops::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(&header).unwrap();
+        file.set_len(44 + u64::from(bytes)).unwrap();
+        file.seek(SeekFrom::End(-4)).unwrap();
+        file.write_all(&[1, 2, 3, 4]).unwrap();
+        assert_eq!(
+            canonical_archive_pcm_len(&mut file).unwrap(),
+            u64::from(bytes)
+        );
+        assert_eq!(
+            read_canonical_archive_pcm_range(&mut file, u64::from(bytes) - 4, 4).unwrap(),
+            [1, 2, 3, 4]
+        );
+        assert!(read_canonical_archive_pcm_range(&mut file, u64::from(bytes) - 2, 4).is_err());
+        assert!(read_canonical_archive_pcm_range(&mut file, 1, 2).is_err());
+        file.set_len(46).unwrap();
+        assert!(canonical_archive_pcm_len(&mut file).is_err());
+        drop(file);
+        crate::fs_ops::remove_file(path).unwrap();
     }
 
     #[test]
@@ -804,9 +975,7 @@ mod tests {
         let first = processor.light_reference_at(&queue, 48_000, 480).unwrap();
         assert_eq!(first.len(), 480);
         assert!(!processor.light_reference_pending.is_empty());
-        let second = processor
-            .light_reference_at(&queue, 48_000, 480)
-            .unwrap();
+        let second = processor.light_reference_at(&queue, 48_000, 480).unwrap();
         assert!(!second.is_empty());
     }
 
@@ -839,7 +1008,10 @@ mod tests {
             };
             for mode in [crate::AecMode::Light, crate::AecMode::Model] {
                 let mut selected = AudioProcessor::new(AudioProcessingConfig {
-                    dsp: crate::AudioDspConfig { aec_mode: mode, ..config.dsp },
+                    dsp: crate::AudioDspConfig {
+                        aec_mode: mode,
+                        ..config.dsp
+                    },
                     ..config
                 });
                 let mut standalone = AudioProcessor::new(config);
@@ -847,7 +1019,9 @@ mod tests {
                 assert_eq!(selected.config.dsp.aec_mode, crate::AecMode::Off);
                 let microphone = vec![0.2; 480];
                 let reference = vec![0.1; 240];
-                for input_reference in [Some(reference.as_slice()), None, Some(reference.as_slice())] {
+                for input_reference in
+                    [Some(reference.as_slice()), None, Some(reference.as_slice())]
+                {
                     assert_eq!(
                         selected.process_with_reference(&microphone, 2, 48_000, input_reference),
                         standalone.process_with_reference(&microphone, 2, 48_000, input_reference),
@@ -954,5 +1128,147 @@ mod tests {
             wav[offset..offset + replacement.len()].copy_from_slice(&replacement);
             assert!(decode_dictation_wav(&wav).is_err());
         }
+    }
+
+    fn dft_magnitude(samples: &[f32], sample_rate: u32, freq_hz: f32) -> f64 {
+        let mut cos_sum = 0.0f64;
+        let mut sin_sum = 0.0f64;
+        let w = 2.0 * std::f64::consts::PI * freq_hz as f64 / sample_rate as f64;
+        for (idx, &sample) in samples.iter().enumerate() {
+            let angle = w * idx as f64;
+            cos_sum += sample as f64 * angle.cos();
+            sin_sum += sample as f64 * angle.sin();
+        }
+        (cos_sum.hypot(sin_sum) * 2.0) / samples.len().max(1) as f64
+    }
+
+    fn downsampled_f32(input: &[f32], source_rate: u32, chunk_len: usize) -> Vec<f32> {
+        let mut normalizer = PcmNormalizer::default();
+        let mut out = Vec::new();
+        for chunk in input.chunks(chunk_len.max(1)) {
+            if let Some(normalized) = normalizer.process(chunk, 1, source_rate) {
+                out.extend(
+                    decode(&normalized.pcm_i16_le)
+                        .into_iter()
+                        .map(|s| s as f32 / i16::MAX as f32),
+                );
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn normalizer_downsampling_suppresses_out_of_band_aliasing() {
+        for source_rate in [44_100u32, 48_000, 96_000] {
+            let len = source_rate as usize / 2;
+            let chunk_len = source_rate as usize / 50;
+            let mix: Vec<f32> = (0..len)
+                .map(|i| {
+                    let t = i as f64 / source_rate as f64;
+                    let pass = 0.4 * (2.0 * std::f64::consts::PI * 1_000.0 * t).sin();
+                    let alias = 0.4 * (2.0 * std::f64::consts::PI * 12_000.0 * t).sin();
+                    (pass + alias) as f32
+                })
+                .collect();
+
+            let output = downsampled_f32(&mix, source_rate, chunk_len);
+            let steady = &output[1_600..];
+            let mag_1k = dft_magnitude(steady, DICTATION_SAMPLE_RATE, 1_000.0);
+            let mag_alias_4k = dft_magnitude(steady, DICTATION_SAMPLE_RATE, 4_000.0);
+            assert!(
+                mag_1k > 0.30,
+                "expected 1 kHz passband retention at {source_rate} Hz, got {mag_1k}"
+            );
+            assert!(
+                mag_alias_4k < 0.01,
+                "expected 12 kHz -> 4 kHz alias suppression at {source_rate} Hz, got {mag_alias_4k}"
+            );
+
+            let speech_4k: Vec<f32> = (0..len)
+                .map(|i| {
+                    let t = i as f64 / source_rate as f64;
+                    (0.4 * (2.0 * std::f64::consts::PI * 4_000.0 * t).sin()) as f32
+                })
+                .collect();
+            let speech_out = downsampled_f32(&speech_4k, source_rate, chunk_len);
+            let mag_speech_4k = dft_magnitude(&speech_out[1_600..], DICTATION_SAMPLE_RATE, 4_000.0);
+            assert!(
+                mag_speech_4k > 0.35,
+                "expected 4 kHz passband preservation at {source_rate} Hz, got {mag_speech_4k}"
+            );
+        }
+    }
+
+    #[test]
+    fn normalizer_48k_to_16k_matches_across_callback_boundaries() {
+        let input: Vec<f32> = (0..9_600)
+            .map(|i| {
+                let t = i as f64 / 48_000.0;
+                (0.25 * (2.0 * std::f64::consts::PI * 1_000.0 * t).sin()
+                    + 0.25 * (2.0 * std::f64::consts::PI * 3_000.0 * t).sin()
+                    + 0.25 * (2.0 * std::f64::consts::PI * 11_000.0 * t).sin())
+                    as f32
+            })
+            .collect();
+
+        let mut single = PcmNormalizer::default();
+        let whole = decode(
+            &single
+                .process(&input, 1, 48_000)
+                .expect("single chunk")
+                .pcm_i16_le,
+        );
+
+        let mut chunked_normalizer = PcmNormalizer::default();
+        let mut chunked = Vec::new();
+        let sizes = [480, 123, 960, 77, 1_024, 333];
+        let mut offset = 0;
+        let mut idx = 0;
+        while offset < input.len() {
+            let take = sizes[idx % sizes.len()].min(input.len() - offset);
+            idx += 1;
+            if let Some(out) = chunked_normalizer.process(&input[offset..offset + take], 1, 48_000)
+            {
+                chunked.extend(decode(&out.pcm_i16_le));
+            }
+            offset += take;
+        }
+
+        assert_eq!(whole.len(), 3_200);
+        assert_eq!(chunked, whole);
+    }
+
+    #[test]
+    fn normalizer_anti_alias_filter_survives_non_finite_samples() {
+        let mut normalizer = PcmNormalizer::default();
+        let mut dirty = vec![0.0f32; 480];
+        dirty[12] = f32::NAN;
+        dirty[87] = f32::INFINITY;
+        dirty[201] = f32::NEG_INFINITY;
+        let _ = normalizer.process(&dirty, 1, 48_000);
+
+        let clean: Vec<f32> = (0..19_200)
+            .map(|i| {
+                let t = i as f64 / 48_000.0;
+                (0.4 * (2.0 * std::f64::consts::PI * 1_000.0 * t).sin()) as f32
+            })
+            .collect();
+        let out = normalizer.process(&clean, 1, 48_000).expect("clean chunk");
+        let decoded: Vec<f32> = decode(&out.pcm_i16_le)
+            .into_iter()
+            .map(|s| s as f32 / i16::MAX as f32)
+            .collect();
+        assert!(decoded.iter().all(|s| s.is_finite()));
+        let mag_1k = dft_magnitude(&decoded[1_600..], DICTATION_SAMPLE_RATE, 1_000.0);
+        assert!(
+            mag_1k > 0.35,
+            "expected recovery after NaN/Inf, got {mag_1k}"
+        );
+
+        assert!(normalizer.anti_alias.is_some());
+        let pass = vec![0.25f32; 320];
+        let pass_out = normalizer.process(&pass, 1, 16_000).expect("16k pass");
+        assert_eq!(decode(&pass_out.pcm_i16_le).len(), 320);
+        assert!(normalizer.anti_alias.is_none());
     }
 }

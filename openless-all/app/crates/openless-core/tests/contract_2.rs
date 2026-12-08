@@ -19,6 +19,7 @@ fn startup_and_enum_wire_shapes_match_the_canonical_contract() {
             backend: BackendSnapshot {
                 running: true,
                 dictation: DictationStateSnapshot::default(),
+                processing_dictations: Vec::new(),
                 vocabulary_revision: 0,
                 history_revision: 0,
                 style_pack_revision: 0,
@@ -243,7 +244,6 @@ async fn core_streams_polish_deltas_through_one_insertion_session() {
         uuid::Uuid::new_v4().simple()
     ));
     let inserter = FixtureTextInserter::with_outcome(InsertOutcome::Inserted);
-    // Streaming polish only runs with a configured LLM channel (issue #1032).
     let credential_store = Arc::new(InMemoryCredentialStore::default());
     openless_core::CredentialStore::write(
         credential_store.as_ref(),

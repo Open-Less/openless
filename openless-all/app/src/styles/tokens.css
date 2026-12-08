@@ -1,8 +1,6 @@
-/* OpenLess design tokens. */
+@import './motion.css';
 
 :root {
-  /* QaPanel（划词追问）保留新代码引用的 6 个 solid/radius token —— 旧 UI 回退后
-     补回这几个，避免该页元素丢色。用 var() 间接引用基础色，深浅模式自动跟随。 */
   --ol-accent-solid-bg: var(--ol-blue);
   --ol-accent-solid-bg-hover: var(--ol-blue-hover);
   --ol-accent-solid-ink: var(--ol-on-accent);
@@ -10,12 +8,12 @@
   --ol-primary-solid-ink: var(--ol-on-accent);
   --ol-danger-solid-bg: var(--ol-err);
   --ol-danger-solid-ink: #ffffff;
-  --ol-control-radius: var(--ol-radius);
+  --ol-control-radius: calc(var(--ol-radius) - var(--ol-inset-unit));
   --ol-bubble-radius: var(--ol-radius);
   --ol-input-ink: var(--ol-ink);
-  /* 白底哲学：霜感玻璃改为近实色，纯白渐变到 zinc-50。 */
+  --ol-field-bg: var(--ol-select-trigger-bg);
+  --ol-field-icon-size: 36px;
   --ol-frost-bg: linear-gradient(161deg, #ffffff 0%, #fafafa 100%);
-  /* Shared palette（shadcn zinc） */
   --ol-white: #ffffff;
   --ol-canvas: #ffffff;
   --ol-surface: #ffffff;
@@ -29,38 +27,31 @@
   --ol-bg-base: #fafafa;
   --ol-bg-elevated: #ffffff;
 
-  /* Ink（zinc 阶梯） */
   --ol-ink: #09090b;
   --ol-ink-2: #3f3f46;
   --ol-ink-3: #52525b;
-  /* 辅助说明至少要达到小字号的对比度。占位符仍用 ink-4。 */
   --ol-ink-4: #71717a;
   --ol-ink-5: #d4d4d8;
 
-  /* Blue accent */
   --ol-blue: #2563eb;
   --ol-blue-hover: #1d4ed8;
   --ol-blue-soft: #eff4ff;
   --ol-blue-ring: rgba(37, 99, 235, 0.22);
   --ol-on-accent: #ffffff;
 
-  /* Shared glass（近实色：透感基本关闭，保留 token 结构） */
   --ol-glass-bg: #f8f8fa;
   --ol-glass-bg-strong: #fcfcfd;
   --ol-glass-border: #e4e4e7;
   --ol-glass-blur: 20px;
   --ol-glass-blur-strong: 36px;
 
-  /* Frost grain texture used by the .ol-frost helpers in global.css. */
   --ol-frost-grain: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='100'%20height='100'%3E%3Cfilter%20id='g'%3E%3CfeTurbulence%20type='fractalNoise'%20baseFrequency='0.95'%20numOctaves='1'%20stitchTiles='stitch'/%3E%3CfeColorMatrix%20type='matrix'%20values='0.34%200.34%200.34%200%200%200.34%200.34%200.34%200%200%200.34%200.34%200.34%200%200%200%200%200%200%201'/%3E%3C/filter%3E%3Crect%20width='100'%20height='100'%20filter='url(%23g)'/%3E%3C/svg%3E");
 
-  /* Motion */
-  --ol-motion-spring: cubic-bezier(0.23, 1, 0.32, 1);
-  --ol-motion-soft: cubic-bezier(0.32, 0.72, 0, 1);
-  --ol-motion-quick: cubic-bezier(0.23, 1, 0.32, 1);
-  --ol-motion-exit: cubic-bezier(0.23, 1, 0.32, 1);
+  --ol-motion-spring: var(--ease-out-strong);
+  --ol-motion-soft: var(--ease-out);
+  --ol-motion-quick: var(--ease-out);
+  --ol-motion-exit: var(--ease-in);
 
-  /* Shadows（shadcn 弱阴影：模糊与 alpha 约砍半） */
   --ol-shadow-sm: 0 1px 1px rgba(15, 17, 22, 0.02), 0 0 0 0.5px rgba(0, 0, 0, 0.02);
   --ol-shadow-md:
     0 1px 1px rgba(15, 17, 22, 0.03), 0 6px 12px -6px rgba(15, 17, 22, 0.05),
@@ -72,22 +63,24 @@
     0 40px 60px -20px rgba(15, 17, 22, 0.15), 0 24px 30px -12px rgba(15, 17, 22, 0.08),
     0 0 0 0.5px rgba(0, 0, 0, 0.03);
 
-  /* One radius for every rounded interface surface and control. */
   --ol-radius: 16px;
+  --ol-inset-unit: 4px;
+  --ol-radius-min: var(--ol-inset-unit);
+  --ol-dialog-radius: 32px;
+  --ol-dialog-inset: 24px;
+  --ol-card-inset: 16px;
   --ol-shell-radius: var(--ol-radius);
   --ol-surface-radius: var(--ol-radius);
   --ol-panel-radius: var(--ol-radius);
-  --ol-card-radius: var(--ol-radius);
-  --ol-pill-radius: var(--ol-radius);
+  --ol-card-radius: 28px;
+  --ol-pill-radius: 999px;
   --ol-r-sm: var(--ol-radius);
   --ol-r-md: var(--ol-radius);
   --ol-r-lg: var(--ol-radius);
   --ol-r-xl: var(--ol-radius);
   --ol-r-2xl: var(--ol-radius);
-  --ol-r-pill: var(--ol-radius);
+  --ol-r-pill: var(--ol-pill-radius);
 
-  /* Typography: compensate bright-on-dark irradiation without changing the type scale.
-     Intermediate weights are continuous on variable fonts; static faces use their nearest weight. */
   --font-weight-normal: var(--ol-font-weight-regular);
   --font-weight-medium: var(--ol-font-weight-medium);
   --font-weight-semibold: var(--ol-font-weight-semibold);
@@ -103,17 +96,23 @@
   --ol-font-body: var(--ol-font-sans);
   --ol-font-numeric: var(--ol-font-sans);
   --ol-reading-width: 72ch;
+  --ol-grid-columns: 12;
+  --ol-grid-gutter: 16px;
+  --ol-grid-margin: 24px;
+  --ol-grid-margin-compact: 16px;
   --ol-font-sans: system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
   --ol-font-mono: 'SF Mono', 'Cascadia Code', Consolas, monospace;
 
-  /* Status colors */
   --ol-ok: #16a34a;
   --ol-ok-soft: #ecfdf5;
   --ol-warn: #d97706;
   --ol-warn-soft: #fff7ed;
   --ol-err: #dc2626;
+  --ol-empty-accent: var(--ol-blue);
+  --ol-empty-tile-bg: var(--ol-blue-soft);
+  --ol-empty-tile-neutral-bg: var(--ol-surface);
+  --ol-empty-shadow: rgba(15, 23, 42, 0.08);
 
-  /* Theme-aware shell and control tokens（白/实底：去掉彩色氛围渐变） */
   --ol-app-shell-bg: linear-gradient(180deg, var(--ol-bg-elevated) 0%, var(--ol-bg-base) 100%);
   --ol-window-bg: linear-gradient(180deg, #ffffff 0%, #fafafa 100%);
   --ol-window-border: #e4e4e7;
@@ -128,12 +127,11 @@
   --ol-card-border: #e4e4e7;
   --ol-card-shadow:
     0 10px 30px -18px rgba(15, 23, 42, 0.16), 0 0 0 0.5px rgba(255, 255, 255, 0.55) inset;
-  /* Keep text surfaces opaque; texture is applied above this solid base. */
   --ol-panel-glass-bg: #ffffff;
 
-  /* （参考 Codex 侧栏）：侧栏底色与右侧纯白内容区拉开明确层次，
-     此前 #fafafa 对白底几乎无区分。 */
   --ol-sidebar-bg: #f0f0f1;
+  --ol-sidebar-hover-bg: #e6e6e7;
+  --ol-sidebar-active-bg: #dededf;
   --ol-sidebar-border: #e4e4e7;
   --ol-sidebar-brand-bg: linear-gradient(
     180deg,
@@ -166,22 +164,17 @@
     rgba(255, 255, 255, 0.48)
   );
 
-  /* Selection state language, shared by the sidebar, the settings rail, segmented
-     controls, tab strips and menus. Idle labels read light; hover darkens the label
-     over a faint neutral wash; the selected item is black on a wash one step darker.
-     Neutral only: blue stays with primary actions, switch tracks, links and focus. */
   --ol-choice-idle-ink: #85858e;
   --ol-choice-hover-ink: #18181b;
   --ol-choice-active-ink: #000000;
   --ol-choice-disabled-ink: #b4b4bb;
   --ol-choice-hover-bg: rgba(0, 0, 0, 0.04);
   --ol-choice-active-bg: rgba(0, 0, 0, 0.075);
-  --ol-choice-motion: 160ms var(--ol-motion-quick);
+  --ol-choice-motion: var(--duration-hover) var(--ease-out);
 
   --ol-settings-rail-bg: #f0f0f1;
   --ol-settings-rail-border: rgba(255, 255, 255, 0.52);
   --ol-settings-links-border: rgba(255, 255, 255, 0.46);
-  /* The settings pane is always the plain surface; sticky strips must paint the same. */
   --ol-settings-content-bg: var(--ol-surface);
   --ol-settings-close-bg: rgba(255, 255, 255, 0.38);
   --ol-settings-close-hover-bg: rgba(255, 255, 255, 0.72);
@@ -231,7 +224,6 @@
     rgba(247, 249, 252, 0.82)
   );
 
-  /* Desktop capsule: follows app theme (light frosted pill / dark solid pill). */
   --ol-capsule-pill-bg: #fafafa;
   --ol-capsule-pill-border: rgba(0, 0, 0, 0.1);
   --ol-capsule-pill-shadow:
@@ -249,6 +241,7 @@
 }
 
 [data-ol-theme='dark'] {
+  --ol-field-bg: #26262a;
   --ol-font-weight-offset: -40;
   --ol-font-weight-regular: 360;
   --ol-font-weight-bold: 660;
@@ -276,7 +269,6 @@
 
   --ol-bg-base: #09090b;
   --ol-bg-elevated: #141417;
-  /* 玻璃面板背景暗色取值（近实色）。 */
   --ol-panel-glass-bg: #18181b;
 
   --ol-ink: #fafafa;
@@ -305,6 +297,10 @@
   --ol-warn: #f59e0b;
   --ol-warn-soft: rgba(245, 158, 11, 0.14);
   --ol-err: #f87171;
+  --ol-empty-accent: var(--ol-blue);
+  --ol-empty-tile-bg: var(--ol-blue-soft);
+  --ol-empty-tile-neutral-bg: var(--ol-surface);
+  --ol-empty-shadow: rgba(0, 0, 0, 0.32);
 
   --ol-app-shell-bg: linear-gradient(180deg, #141417 0%, #09090b 100%);
   --ol-window-bg: linear-gradient(180deg, #18181b 0%, #09090b 100%);
@@ -320,6 +316,8 @@
   --ol-card-shadow: 0 18px 42px -30px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.04);
 
   --ol-sidebar-bg: #141417;
+  --ol-sidebar-hover-bg: #1c1c1f;
+  --ol-sidebar-active-bg: #2c2c2e;
   --ol-sidebar-border: #27272a;
   --ol-sidebar-brand-bg: transparent;
   --ol-sidebar-brand-border: transparent;
@@ -340,8 +338,6 @@
   --ol-choice-hover-ink: #e4e4e7;
   --ol-choice-active-ink: #ffffff;
   --ol-choice-disabled-ink: #4a4a52;
-  /* Equal steps read larger on dark grounds: keep hover close to the ground so the
-     selected wash stays clearly the stronger one. */
   --ol-choice-hover-bg: rgba(255, 255, 255, 0.035);
   --ol-choice-active-bg: rgba(255, 255, 255, 0.1);
 
@@ -371,12 +367,11 @@
   --ol-pill-selected-bg: linear-gradient(180deg, rgba(59, 130, 246, 0.95), rgba(37, 99, 235, 0.92));
   --ol-pill-selected-ink: #f4f7fb;
   --ol-pill-selected-border: rgba(147, 197, 253, 0.44);
-  --ol-select-trigger-bg: color-mix(in srgb, var(--ol-ink) 6%, transparent);
-  --ol-select-popover-bg: #202024;
+  --ol-select-trigger-bg: var(--ol-field-bg);
+  --ol-select-popover-bg: var(--ol-field-bg);
   --ol-select-popover-border: rgba(226, 232, 240, 0.12);
   --ol-select-popover-shadow:
     0 18px 42px -16px rgba(0, 0, 0, 0.62), 0 0 0 0.5px rgba(226, 232, 240, 0.08);
-  /* A menu's highlight is its keyboard cursor, so it stays a step stronger than a hover. */
   --ol-select-option-hover-bg: rgba(255, 255, 255, 0.07);
   --ol-toggle-off-bg: rgba(226, 232, 240, 0.18);
   --ol-toggle-knob: #fafafa;
@@ -423,7 +418,6 @@ body {
   line-height: 1.5;
 }
 
-/* Hide scrollbars where we want flat surfaces */
 .ol-noscrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -431,15 +425,11 @@ body {
   scrollbar-width: none;
 }
 
-/* Thin scrollbar */
-/* 内容变长出现 6px 细滚动条的瞬间会把内容宽度挤窄一格，整页「抖动」。
-   scrollbar-gutter: stable 让滚动条槽位常驻预留，滚动条出现/消失不再触发布局回流。 */
 .ol-thinscroll {
   scrollbar-gutter: stable;
   scroll-behavior: auto;
   overscroll-behavior: contain;
 }
-/* 概览是 overflow:hidden 的单屏固定页，永远不会有滚动条 —— 不占槽位。 */
 .ol-thinscroll[data-ol-page-fixed],
 .ol-thinscroll.ol-page-fixed {
   scrollbar-gutter: auto;
@@ -468,7 +458,6 @@ body {
   scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
 }
 
-/* issue #580：设置弹窗打开时停用背景滚动层，规避 WebKitGTK 滚动条穿透合成。 */
 [data-ol-settings-open] .ol-thinscroll {
   overflow: hidden !important;
   scrollbar-width: none;
@@ -477,7 +466,6 @@ body {
   display: none;
 }
 
-/* Glass surface */
 .ol-glass {
   background: var(--ol-glass-bg);
   backdrop-filter: blur(var(--ol-glass-blur)) saturate(160%);
@@ -485,7 +473,6 @@ body {
   border: 0.5px solid var(--ol-glass-border);
 }
 
-/* Focus ring */
 .ol-ring:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--ol-blue-ring);
@@ -495,4 +482,12 @@ body {
   :root {
     --ol-surface-raised: color-mix(in srgb, var(--ol-surface) 97%, var(--ol-ink) 3%);
   }
+}
+
+/* WebKitGTK：fontconfig 的默认 sans 往往是 **Noto Sans CJK**，拉丁字形按中文
+   排版优化（更宽、笔画更重），和 macOS 的 SF Pro / Windows 的 Segoe UI 差得明显。
+   这里把拉丁优先交给 Noto Sans（有 Inter 就用 Inter），中文仍落 Noto Sans CJK。 */
+html[data-ol-engine='webkitgtk'] {
+  --ol-font-sans: 'Inter', 'Noto Sans', 'Noto Sans CJK SC', system-ui, sans-serif;
+  --ol-font-mono: 'JetBrains Mono', 'Noto Sans Mono', 'DejaVu Sans Mono', monospace;
 }

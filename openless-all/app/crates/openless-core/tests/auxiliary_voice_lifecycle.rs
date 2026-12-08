@@ -46,8 +46,6 @@ impl RecordingProgressSink for Progress {
     }
 }
 
-// The Host owns its slot/target; the opaque Core capture owns native cleanup.
-// Model the same synchronous slot transfer as Tauri's recording-control adapter.
 #[derive(Default)]
 struct SelectionHostControl {
     owner: Mutex<Option<SessionId>>,
@@ -86,7 +84,7 @@ impl RecordingArchive for Archive {
         self.0.load(Ordering::SeqCst) == 0
     }
     fn read_pcm(&self) -> BoxFuture<'static, Result<Vec<u8>, BackendError>> {
-        Box::pin(async { Ok(vec![0, 1]) })
+        Box::pin(async { Ok([0u8, 1].repeat(1_600)) })
     }
     fn discard(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         self.0.fetch_add(1, Ordering::SeqCst);
@@ -121,7 +119,7 @@ impl AudioRecorder for Recorder {
         _: Arc<dyn RecordingProgressSink>,
     ) -> BoxFuture<'static, Result<Box<dyn ActiveRecording>, BackendError>> {
         self.starts.fetch_add(1, Ordering::SeqCst);
-        consumer.consume_pcm_chunk(&[1, 0]);
+        consumer.consume_pcm_chunk(&[1u8, 0].repeat(1_600));
         let recording = Recording {
             stopped: self.stopped.clone(),
             gate: self.stop_gate.clone(),
@@ -153,9 +151,6 @@ impl TranscriptionEngine for CountingAsr {
     }
 }
 
-// Model only the native archive boundary: once an archive was requested, a
-// filesystem sharing violation would make its final deletion fail. PCM remains
-// available in memory and must not depend on this optional disk side effect.
 struct ArchivePolicyRecorder {
     inner: testing::FixtureAudioRecorder,
     plans: Arc<Mutex<Vec<RecordingPlan>>>,
@@ -318,6 +313,15 @@ fn backend(
     let mut dependencies = BackendDependencies::unsupported();
     dependencies.host_actions = Arc::new(Host);
     dependencies.qa_runtime = Some(qa);
+    dependencies.selection_polisher =
+        Some(Arc::new(testing::FixtureTextPolisher::successful("unused")));
+    dependencies.selection_runtime = Some(Arc::new(testing::FixtureSelectionRuntime::successful(
+        SelectionCapture {
+            text: String::new(),
+            source_app: None,
+        },
+        InsertOutcome::Inserted,
+    )));
     dependencies.dictation_engine = Arc::new(PipelineDictationEngine::new(
         recorder,
         asr,
@@ -353,7 +357,7 @@ async fn qa_and_selection_voice_never_request_disk_archives() {
         "less",
     ] {
         let plans = Arc::new(Mutex::new(Vec::new()));
-        let recorder = testing::FixtureAudioRecorder::new(vec![vec![1; 320]], Vec::new());
+        let recorder = testing::FixtureAudioRecorder::new(vec![vec![1; 3_200]], Vec::new());
         let (backend, path) = backend(
             Arc::new(ArchivePolicyRecorder {
                 inner: recorder.clone(),
@@ -365,8 +369,6 @@ async fn qa_and_selection_voice_never_request_disk_archives() {
             )),
             Arc::new(QaRuntime::default()),
         );
-        // The main-path debug switch must not opt private QA/Selection audio
-        // into disk retention. Traditional and Omni QA/Selection share this boundary.
         let mut prefs = backend.get_preferences();
         prefs.record_audio_for_debug = true;
         if matches!(entry, "qa-omni" | "selection-omni") {
@@ -449,7 +451,6 @@ async fn qa_and_selection_voice_never_request_disk_archives() {
                     .start_selection_voice_capture(id, Arc::new(Control))
                     .await
                     .unwrap();
-                // Finish would call Omni; cancel is enough to prove archive policy.
                 let _ = capture.cancel().await;
                 backend
                     .services()
@@ -493,7 +494,7 @@ async fn stable_mode_is_shared_by_dictation_qa_selection_and_less_computer() {
         let starts = Arc::new(AtomicUsize::new(0));
         let (backend, path) = backend(
             Arc::new(testing::FixtureAudioRecorder::new(
-                vec![vec![1; 320]],
+                vec![vec![1; 3_200]],
                 Vec::new(),
             )),
             Arc::new(CountingAsr {
@@ -782,8 +783,6 @@ async fn cancellation_during_cold_asr_stops_the_already_started_microphone() {
                 (LessComputerVoicePhase::Idle, String::new()),
                 "a cancelled cold start must not leave live transcript text behind"
             );
-            // The ASR fixture streams a live partial while starting; it is
-            // mirrored into the same Starting phase, never a later phase.
             assert!(!snapshots.is_empty());
             assert!(snapshots
                 .iter()
@@ -885,7 +884,6 @@ async fn less_successful_asr_discards_only_non_debug_audio() {
             .start_less_computer_voice(SessionId::new(), Arc::new(Control))
             .await
             .unwrap();
-        // Archive retention depends on successful ASR, before any Agent outcome.
         let _ = capture.finish().await;
         assert_eq!(
             archive.0.load(Ordering::SeqCst),
@@ -1216,7 +1214,6 @@ async fn less_voice_feedback_preserves_phases_and_rejects_late_levels() {
         phases,
         vec![
             (LessComputerVoicePhase::Starting, 0.0, String::new()),
-            // The fixture ASR streams its text as a live partial at start.
             (LessComputerVoicePhase::Starting, 0.0, live()),
             (LessComputerVoicePhase::Recording, 0.0, live()),
             (LessComputerVoicePhase::Recording, 0.7, live()),
@@ -1257,12 +1254,17 @@ async fn non_inserting_dictation_keeps_gate_while_native_stop_is_in_flight() {
         async move { backend.stop_dictation_session(id).await }
     });
     stopped.acquire().await.unwrap().forget();
-    backend.cancel_dictation(Some(id)).await.unwrap();
+    let cancelling = tokio::spawn({
+        let backend = backend.clone();
+        async move { backend.cancel_dictation(Some(id)).await }
+    });
+    tokio::task::yield_now().await;
     let next = SessionId::new();
     let while_stopping = backend.begin_less_computer_capture(next);
     finishing.abort();
     let _ = finishing.await;
     stop_gate.add_permits(1);
+    cancelling.await.unwrap().unwrap();
     assert_eq!(while_stopping.unwrap_err().code, BackendErrorCode::Busy);
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
@@ -1539,7 +1541,7 @@ async fn less_voice_finish_errors_publish_one_safe_error_but_cancellation_does_n
             Arc::new(StopFailure)
         } else {
             Arc::new(testing::FixtureAudioRecorder::new(
-                vec![vec![1, 0]],
+                vec![[1u8, 0].repeat(1_600)],
                 Vec::new(),
             ))
         };

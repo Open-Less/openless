@@ -1,5 +1,3 @@
-//! Shape helpers egui lacks: content clipped to a rounded shell (CSS
-//! `overflow: hidden` + `border-radius`), inset shadows and wide soft shadows.
 use egui::{epaint, pos2, vec2, Color32, Pos2, Rect, Shape};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -8,7 +6,6 @@ pub struct Vertex {
     pub uv: Pos2,
 }
 
-/// A fully rounded rect, clockwise on screen.
 pub fn stadium(rect: Rect) -> Vec<Pos2> {
     let radius = rect.height().min(rect.width()) * 0.5;
     let caps = [
@@ -77,7 +74,6 @@ pub fn clip_convex(subject: &[Vertex], clip: &[Pos2]) -> Vec<Vertex> {
     output
 }
 
-/// A filled convex shape clipped to `shell`, anti-aliased by egui.
 pub fn fill_clipped(shape: &[Pos2], shell: &[Pos2], fill: Color32) -> Shape {
     let subject: Vec<_> = shape.iter().map(|&pos| Vertex { pos, uv: pos }).collect();
     let points: Vec<_> = clip_convex(&subject, shell)
@@ -90,7 +86,6 @@ pub fn fill_clipped(shape: &[Pos2], shell: &[Pos2], fill: Color32) -> Shape {
     Shape::convex_polygon(points, fill, egui::Stroke::NONE)
 }
 
-/// A tinted texture quad clipped to `shell`.
 pub fn image_clipped(texture: egui::TextureId, rect: Rect, shell: &[Pos2], tint: Color32) -> Shape {
     let quad = [
         (rect.left_top(), pos2(0.0, 0.0)),
@@ -135,8 +130,7 @@ pub fn rounded_rect_distance(p: Pos2, rect: Rect, radius: f32) -> f32 {
     q.max(egui::Vec2::ZERO).length() + q.x.max(q.y).min(0.0) - radius
 }
 
-/// Coverage of CSS `inset 0 <offset_y> <blur> <spread>` at `p` inside the
-/// rounded padding box: the blurred hole is approximated from its distance.
+/// Approximate coverage of a CSS inset box-shadow inside a rounded box.
 pub fn inset_coverage(
     p: Pos2,
     padding_box: Rect,
@@ -150,9 +144,7 @@ pub fn inset_coverage(
     normal_cdf(rounded_rect_distance(p, hole, (radius - spread).max(0.0)) / sigma)
 }
 
-/// An inset shadow as a mesh over the rounded padding box, one row per
-/// physical pixel and dense columns near the ends. The outline itself is not
-/// anti-aliased: callers keep it under a border.
+/// Builds an inset shadow mesh over a rounded padding box.
 #[allow(clippy::too_many_arguments)]
 pub fn inset_shadow(
     padding_box: Rect,
@@ -206,9 +198,7 @@ pub fn inset_shadow(
     Shape::mesh(mesh)
 }
 
-/// CSS outer `box-shadow` with a blur too wide for egui's feathered shadow
-/// (which cannot exceed the box): a separable Gaussian of the spread box.
-/// Corners much smaller than the blur wash out, so they are not modelled.
+/// Separable Gaussian outer shadow mesh clipped to `clip`.
 pub fn soft_shadow(rect: Rect, sigma: f32, color: Color32, clip: Rect) -> Shape {
     let area = rect.expand(3.0 * sigma).intersect(clip);
     if !area.is_positive() {
@@ -256,7 +246,6 @@ mod tests {
 
     #[test]
     fn a_contracting_shell_cuts_the_buttons_to_a_lens() {
-        // Warming: 68px shell, confirm button centred 42px right of the middle.
         let shell = stadium(Rect::from_center_size(pos2(0.0, 0.0), vec2(68.0, 32.0)));
         let clipped = clip_convex(&plain(&circle(pos2(42.0, 0.0), 12.0)), &shell);
         let (min_x, max_x) = clipped
@@ -264,7 +253,6 @@ mod tests {
             .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v.pos.x), hi.max(v.pos.x)));
         assert!((min_x - 30.0).abs() < 0.1 && (max_x - 34.0).abs() < 0.1);
         assert!(clipped.iter().all(|v| v.pos.y.abs() < 12.0));
-        // Fully outside: nothing left to draw.
         assert!(clip_convex(&plain(&circle(pos2(80.0, 0.0), 12.0)), &shell).is_empty());
     }
 
@@ -286,12 +274,10 @@ mod tests {
 
     #[test]
     fn translation_inset_shadow_tints_the_top_edge_and_fades_down_the_ends() {
-        // `inset 0 4px 7px -3px` inside the 114×30 padding box of the 116px pill.
         let padding = Rect::from_min_size(pos2(1.0, 1.0), vec2(114.0, 30.0));
         let at = |x, y| inset_coverage(pos2(x, y), padding, 15.0, 4.0, 7.0, -3.0);
         assert!((at(58.0, 1.0) - 0.61).abs() < 0.02);
         assert!(at(58.0, 5.0) < 0.25 && at(58.0, 11.0) < 0.01 && at(58.0, 30.0) < 0.02);
-        // The rounded ends keep a faint tint, as the browser's blurred hole does.
         assert!((0.15..0.35).contains(&at(1.0, 16.0)));
     }
 
@@ -302,7 +288,6 @@ mod tests {
             panic!("expected a mesh");
         };
         let peak = mesh.vertices.iter().map(|v| v.color.a()).max().unwrap();
-        // A 32px-tall box under a 25px sigma never reaches full strength.
         assert!((110..140).contains(&peak), "{peak}");
     }
 }

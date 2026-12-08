@@ -1,9 +1,12 @@
-//! Encrypted sync orchestration. All private data stays in Core; the UI receives
-//! only status, category counts and opaque conflict identifiers.
+//! Encrypted sync orchestration (private data stays in Core).
 
 mod adapter;
 mod dto;
+mod limited;
 mod local;
+#[cfg(test)]
+pub(crate) use limited::tests::TestAccount;
+pub use limited::{LimitedSyncExport, LimitedSyncStore, SyncAccountProvider, VerifiedSyncAccount};
 mod service;
 #[cfg(test)]
 mod tests;
@@ -13,6 +16,7 @@ pub use dto::*;
 pub(crate) use service::{EncryptedSyncService, SyncServiceConfig};
 
 pub const DEFAULT_SYNC_SERVICE_ORIGIN: &str = "https://apic.openless.top:9443";
+pub(crate) const LIMITED_LOCAL_ROOT: &str = "encrypted-sync-limited-v1";
 
 #[derive(Debug, Clone)]
 pub struct EncryptedSyncConfig {
@@ -84,7 +88,6 @@ pub(crate) fn protocol_error(value: protocol::Error) -> BackendError {
 pub(crate) fn document_error(
     value: crate::cloud_sync_e2ee_documents::DocumentError,
 ) -> BackendError {
-    // DocumentError's Display is a closed set of value-free protocol codes.
     let reason = value.to_string();
     let code = if matches!(
         value,

@@ -30,13 +30,17 @@ function localModel(providerType: string, prefs: UserPreferences | null): string
   }
 }
 
-/** Read only the current channel's model field. Omitting the channel id lets the
- * backend resolve the active account, including multiple accounts of one vendor. */
+/** Load active channel model details for the given credentials status. */
 export async function loadOverviewServiceDetails(
   credentials: CredentialsStatus,
   prefs: UserPreferences | null,
   reader: ServiceReader,
 ): Promise<Partial<Record<ProviderKind, OverviewServiceDetails>>> {
+  if (credentials.pipelineMode === 'deepseek')
+    return {
+      asr: { model: 'deepseek-asr', error: false },
+      llm: { model: 'deepseek-flash', error: false },
+    };
   const kinds: ProviderKind[] =
     credentials.pipelineMode === 'multimodal' ? ['omni'] : ['asr', 'llm'];
   const entries = await Promise.all(

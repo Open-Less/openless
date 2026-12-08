@@ -1,9 +1,6 @@
 //! Shared Local ASR orchestration.
-//!
-//! Model/runtime policy and preference transactions live here. `ModelStore`
-//! owns downloads and model files; the host Adapter only supplies native engines.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -57,9 +54,6 @@ fn unsupported<T>(operation: &'static str) -> BoxFuture<'static, Result<T, Backe
 }
 
 /// Host seam for native Local ASR engines.
-///
-/// Defaults fail explicitly so a platform can implement only capabilities it
-/// genuinely supports without reporting fake success.
 pub trait ModelRuntimeAdapter: Send + Sync {
     fn engine_available(&self, _runtime: LocalAsrRuntime) -> bool {
         false
@@ -67,6 +61,14 @@ pub trait ModelRuntimeAdapter: Send + Sync {
 
     fn supports_model(&self, target: &LocalAsrTarget) -> bool {
         self.engine_available(target.runtime)
+    }
+
+    /// Install shared engine code for an explicit activation. Model weights stay unloaded.
+    fn ensure_engine(
+        &self,
+        _runtime: LocalAsrRuntime,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        Box::pin(async { Ok(()) })
     }
 
     /// Pure inspection: must not create a native manager, worker or device.
@@ -77,8 +79,7 @@ pub trait ModelRuntimeAdapter: Send + Sync {
         Box::pin(async { Ok(Vec::new()) })
     }
 
-    /// Some vendor SDKs initialize their runtime while downloading. After that
-    /// explicit operation, block further use until a fresh application process.
+    /// Whether a prior vendor SDK download requires a process restart.
     fn restart_required(&self, _runtime: LocalAsrRuntime) -> bool {
         false
     }
@@ -150,8 +151,7 @@ pub trait ModelRuntimeAdapter: Send + Sync {
         self.release(lease.target.runtime)
     }
 
-    /// Adopt an already loaded model before starting an activation transaction.
-    /// A later ordinary preload/use must revoke this lease's cleanup authority.
+    /// Claim an already-loaded model lease before activation.
     fn claim_lease(&self, _lease: LocalAsrRuntimeLease) {}
 
     fn preload(
@@ -163,8 +163,7 @@ pub trait ModelRuntimeAdapter: Send + Sync {
         unsupported("runtime preload")
     }
 
-    /// Activation-owned preload. Hosts with independent caches retain this
-    /// identity so releasing an old lease cannot evict a newer use of the model.
+    /// Preload an activation-owned model lease.
     fn preload_lease(
         &self,
         lease: LocalAsrRuntimeLease,
@@ -182,9 +181,7 @@ pub trait ModelRuntimeAdapter: Send + Sync {
         unsupported("model test")
     }
 
-    /// Test using an explicit channel/provider backend. The default keeps
-    /// existing host adapters source-compatible; adapters that have multiple
-    /// native backends can override it to avoid consulting global preferences.
+    /// Smoke-test a model using an explicit channel/provider backend.
     fn test_model_for_provider(
         &self,
         target: LocalAsrTarget,
@@ -204,6 +201,7 @@ pub(crate) struct LocalAsrService {
     runtime: Arc<dyn ModelRuntimeAdapter>,
     model_store: Arc<crate::model_store::ModelStore>,
     default_models_root: PathBuf,
+    storage_namespace: String,
     events: BackendEventPublisher,
     preferences_revision: Arc<AtomicU64>,
     credentials: Arc<dyn CredentialStore>,
@@ -221,17 +219,32 @@ impl LocalAsrService {
         preferences_revision: Arc<AtomicU64>,
         credentials: Arc<dyn CredentialStore>,
     ) -> Self {
+        let storage_namespace = preferences
+            .platform_profile()
+            .local_asr_storage_namespace
+            .clone();
         Self {
             preferences,
             runtime,
             model_store,
             default_models_root,
+            storage_namespace,
             events,
             preferences_revision,
             credentials,
             activation_generation: Arc::new(AtomicU64::new(0)),
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
+    }
+
+    pub(crate) fn with_storage_namespace(
+        mut self,
+        namespace: impl Into<String>,
+    ) -> Result<Self, BackendError> {
+        let namespace = namespace.into();
+        validate_storage_namespace(&namespace)?;
+        self.storage_namespace = namespace;
+        Ok(self)
     }
 
     fn publish_preferences(
@@ -535,8 +548,6 @@ fn restore_activation_preferences(
     let mut applied = previous_preferences.clone();
     LocalAsrService::apply_activation(&mut applied, &request.target, provider_type);
     if let Err(error) = preferences.update(|current| {
-        // Compensation owns only fields changed by this activation. A later
-        // user edit (including to the same model field) must survive rollback.
         for (value, before, after) in [
             (
                 &mut current.active_asr_provider,
@@ -611,9 +622,6 @@ impl LocalAsrApi for LocalAsrService {
             let _guard = activation_lock.lock().await;
             let previous_preferences = preferences.get();
             let channels = credentials.list_channels(ChannelKind::Asr).await?;
-            // A model page can name a provider before it has a channel. Existing
-            // channel IDs remain distinct from provider types, including renamed
-            // cards whose old ID now names another protocol.
             let channel = channels
                 .iter()
                 .find(|channel| {
@@ -635,19 +643,16 @@ impl LocalAsrApi for LocalAsrService {
                 .unwrap_or_else(|| request.provider_id.clone());
             Self::validate_activation_provider(&request.target, &provider_type)?;
             let generation = generation_clock.fetch_add(1, Ordering::AcqRel) + 1;
-            // Activation is a settings transaction, not a runtime operation. In
-            // particular, restoring saved settings must never download or load.
             ensure_model_installed(&adapter, &model_store, &request.target).await?;
             if adapter.restart_required(request.target.runtime) {
                 return Err(restart_required_error());
             }
+            adapter.ensure_engine(request.target.runtime).await?;
             let previous_target = Self::target_for_active_preferences(&previous_preferences);
             if let Some(previous) = previous_target.filter(|target| {
                 target != &request.target
                     || previous_preferences.active_asr_provider != provider_type
             }) {
-                // Evict the old cache without aborting a recording that already
-                // owns its engine. Never reload it if metadata commit later fails.
                 let lease = LocalAsrRuntimeLease {
                     target: previous,
                     generation,
@@ -681,8 +686,6 @@ impl LocalAsrApi for LocalAsrService {
                         &request,
                         &provider_type,
                     );
-                    // Never reload the previous model during compensation. It
-                    // stays selected and can load on the next explicit use.
                     return Err(activation_error(error, rollback));
                 }
             };
@@ -705,7 +708,6 @@ impl LocalAsrApi for LocalAsrService {
                 target: request.target.clone(),
                 provider_id,
                 generation,
-                // Kept for wire compatibility; activation no longer prepares a model.
                 prepared_model: request.target.model_id().to_string(),
             })
         })
@@ -846,11 +848,10 @@ impl LocalAsrApi for LocalAsrService {
         let revision = Arc::clone(&self.preferences_revision);
         let adapter = Arc::clone(&self.runtime);
         let default_models_root = self.default_models_root.clone();
+        let storage_namespace = self.storage_namespace.clone();
         let activation_lock = Arc::clone(&self.activation_lock);
         Box::pin(async move {
             let _activation_guard = activation_lock.lock().await;
-            // A second directory request may be queued behind an in-flight
-            // relocation. Resolve the starting root only after owning the lock.
             let current_preferences = preferences.get();
             let current = Self::normalized_base_dir(Some(PathBuf::from(
                 current_preferences.local_asr_models_base_dir.clone(),
@@ -863,9 +864,10 @@ impl LocalAsrApi for LocalAsrService {
                     restart_required: false,
                 });
             }
+            validate_storage_namespace(&storage_namespace)?;
             let next_root = next
                 .as_ref()
-                .map(|path| path.join("OpenLess").join("models"))
+                .map(|path| path.join(&storage_namespace).join("models"))
                 .unwrap_or(default_models_root);
             let previous_root = model_store.models_root_dir();
             model_store.cancel_all_downloads_and_wait().await?;
@@ -1085,7 +1087,6 @@ impl LocalAsrApi for LocalAsrService {
                     .download_native_model(target, source, progress)
                     .await
             } else {
-                // No adapter calls here: downloading files cannot initialize inference.
                 store.download_target(target, mirror).await.map(|_| ())
             }
         })
@@ -1152,9 +1153,6 @@ impl LocalAsrApi for LocalAsrService {
         let adapter = Arc::clone(&self.runtime);
         let model_store = Arc::clone(&self.model_store);
         Box::pin(async move {
-            // Explicit preload is allowed only for the enabled, selected channel.
-            // Do not trust legacy preferences: channel IDs can be UUIDs and a
-            // disabled channel may still have a saved model in preferences.
             let active = credentials
                 .active_provider(crate::ProviderSlot::Asr)
                 .await?;
@@ -1318,5 +1316,126 @@ impl LocalAsrApi for LocalAsrService {
             }
             Ok(result)
         })
+    }
+}
+
+fn validate_storage_namespace(namespace: &str) -> Result<(), BackendError> {
+    let mut components = Path::new(namespace).components();
+    let single_normal =
+        matches!((components.next(), components.next()), (Some(Component::Normal(_)), None));
+    if namespace.is_empty()
+        || !single_normal
+        || namespace.contains('/')
+        || namespace.contains('\\')
+    {
+        return Err(BackendError::new(
+            BackendErrorCode::InvalidArgument,
+            "local ASR storage namespace must be a single directory name",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct StorageRuntime;
+    impl ModelRuntimeAdapter for StorageRuntime {
+        fn release(&self, _: LocalAsrRuntime) -> BoxFuture<'static, Result<(), BackendError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_storage_namespaces_relocate_under_the_requested_root() {
+        for namespace in ["OpenLess", "OpenLess Dev"] {
+            let directory = std::env::temp_dir().join(format!(
+                "openless-storage-namespace-{}",
+                uuid::Uuid::new_v4()
+            ));
+            let default_root = directory.join("models");
+            let requested = directory.join("external");
+            crate::fs_ops::create_dir_all(&requested).unwrap();
+            let model_store = Arc::new(
+                crate::ModelStore::new(crate::ModelStoreConfig::new(default_root.clone()).unwrap())
+                    .unwrap(),
+            );
+            let preferences = Arc::new(
+                PreferencesStore::open(
+                    directory.join("preferences.json"),
+                    &crate::PlatformProfile::portable(),
+                )
+                .unwrap(),
+            );
+            let service = LocalAsrService::new(
+                preferences.clone(),
+                Arc::new(StorageRuntime),
+                model_store,
+                default_root.clone(),
+                BackendEventPublisher::new(Arc::new(crate::events::EventBus::new(16))),
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(crate::InMemoryCredentialStore::default()),
+            )
+            .with_storage_namespace(namespace)
+            .unwrap();
+            let settings = service
+                .set_models_base_dir(Some(requested.clone()))
+                .await
+                .unwrap();
+            assert_eq!(
+                settings.models_root_dir,
+                requested.join(namespace).join("models")
+            );
+            assert_eq!(settings.models_base_dir.as_deref(), Some(requested.as_path()));
+            assert_eq!(
+                preferences.get().local_asr_models_base_dir,
+                requested.to_string_lossy().into_owned()
+            );
+            let reset = service.set_models_base_dir(None).await.unwrap();
+            assert!(reset.is_default);
+            assert_eq!(reset.models_root_dir, default_root);
+            drop(service);
+            crate::fs_ops::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_storage_namespaces() {
+        let directory = std::env::temp_dir().join(format!(
+            "openless-invalid-storage-namespace-{}",
+            uuid::Uuid::new_v4()
+        ));
+        crate::fs_ops::create_dir_all(&directory).unwrap();
+        let default_root = directory.join("models");
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "/tmp/escape",
+            "nested/namespace",
+            "nested\\namespace",
+        ] {
+            let model_store = Arc::new(
+                crate::ModelStore::new(crate::ModelStoreConfig::new(default_root.clone()).unwrap())
+                    .unwrap(),
+            );
+            let error = LocalAsrService::new(
+                Arc::new(PreferencesStore::in_memory(
+                    &crate::PlatformProfile::portable(),
+                )),
+                Arc::new(StorageRuntime),
+                model_store,
+                default_root.clone(),
+                BackendEventPublisher::new(Arc::new(crate::events::EventBus::new(16))),
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(crate::InMemoryCredentialStore::default()),
+            )
+            .with_storage_namespace(invalid)
+            .err()
+            .unwrap_or_else(|| panic!("expected invalid namespace {invalid:?} to fail"));
+            assert_eq!(error.code, BackendErrorCode::InvalidArgument);
+        }
+        crate::fs_ops::remove_dir_all(directory).unwrap();
     }
 }

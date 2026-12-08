@@ -26,17 +26,13 @@ from urllib.parse import urlparse
 MAX_LINE = 1_000_000
 MAX_AUDIO_BYTES = 32_000 * 600
 
-
 def metal_memory_limits(memory_bytes: int, recommended_bytes: int) -> tuple[int, int]:
     """Reserve RAM for the host; MLX's memory limit is a guideline, not an OS quota."""
     if memory_bytes <= 0 or recommended_bytes <= 0:
         raise ValueError("Metal memory information is unavailable")
-    # MLX defaults to 1.5x the recommended working set and retains freed buffers
-    # up to that same limit. That is inappropriate beside a live recorder/UI.
     memory_limit = min(4 * 1024**3, memory_bytes // 3, recommended_bytes)
     cache_limit = min(128 * 1024**2, memory_limit // 16)
     return memory_limit, cache_limit
-
 
 class CpuBudget:
     """Cooperative CPU-seconds budget; GPU wait is not charged as CPU work."""
@@ -61,10 +57,8 @@ class CpuBudget:
             if remaining <= 0:
                 break
             time.sleep(min(remaining, 0.05))
-        # Watchdog/SSE CPU during the wait must not create an endless debt loop.
         self.cpu_start = time.process_time()
         self.wall_start = time.monotonic()
-
 
 def configure_cpu_threads() -> float:
     """Set native-library limits before NumPy/MLX/VAD are imported."""
@@ -84,7 +78,6 @@ def configure_cpu_threads() -> float:
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
     return cores
 
-
 class Snapshots:
     """Whole snapshots, not append-only deltas: drafts can shrink or be replaced."""
 
@@ -94,16 +87,9 @@ class Snapshots:
         self.sequence = 0
 
     def update(self, finalized: str, full: str, terminal: bool = False) -> dict:
-        # A decoder may revise its tail during accuracy-mode finalization. The
-        # final result is authoritative; drafts are never silently promoted by us.
         if terminal:
             finalized = full
         if not full.startswith(finalized):
-            # A decode may rewrite text that an earlier snapshot reported as
-            # stable (script or normalisation flips). The protocol carries whole
-            # previews, and the terminal snapshot is authoritative, so keep the
-            # authoritative text and re-commit only the prefix both agree on
-            # instead of failing the whole transcription.
             agreed = 0
             for previous, current in zip(finalized, full):
                 if previous != current:
@@ -118,7 +104,6 @@ class Snapshots:
             "finalized": self.finalized,
             "draft": self.draft,
         }
-
 
 class Broadcast:
     def __init__(self):
@@ -159,12 +144,9 @@ class Broadcast:
             if client in self.clients:
                 self.clients.remove(client)
 
-
 def sse_server(events: Broadcast, port: int):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            # Loopback bind + Host/Origin checks prevent LAN access and browser
-            # DNS rebinding. CLI/local apps (no Origin) may subscribe explicitly.
             host = self.headers.get("Host", "").split(":")[0]
             origin = self.headers.get("Origin")
             if host not in ("localhost", "127.0.0.1") or (
@@ -216,13 +198,11 @@ def sse_server(events: Broadcast, port: int):
     thread.start()
     return server
 
-
 def parent_watch(parent: int):
     while True:
         if os.getppid() != parent:
-            os._exit(0)  # Parent crashed: never leave MLX/SSE running unattended.
+            os._exit(0)
         time.sleep(1)
-
 
 def run(model_dir: Path, port: int, parent: int):
     if (
@@ -230,17 +210,14 @@ def run(model_dir: Path, port: int, parent: int):
         or not (model_dir / "config.json").is_file()
     ):
         raise ValueError("model files are missing; enable/download explicitly first")
-    # Offline is mandatory even if the parent environment was misconfigured.
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
     budget = CpuBudget(configure_cpu_threads())
-    # This is the dedicated worker, never the GUI/audio process. Lowering its
-    # priority lets foreground work win even during one indivisible native call.
     os.nice(10)
     threading.Thread(target=parent_watch, args=(parent,), daemon=True).start()
     events = Broadcast()
-    server = sse_server(events, port)  # Fail a port conflict BEFORE native imports.
+    server = sse_server(events, port)
     output = sys.stdout
 
     def emit(event):
@@ -297,12 +274,9 @@ def run(model_dir: Path, port: int, parent: int):
                     if vad.process(memoryview(frame.data)) >= 0.4:
                         heard_speech = True
                         break
-            # Once speech starts, keep silence for the decoder's own endpointing.
             if heard_speech:
                 with contextlib.redirect_stdout(sys.stderr):
                     state = session.feed_audio(audio, state)
-                    # Release dead allocations as the rolling window grows;
-                    # live model weights/KV state remain owned by the session.
                     mx.clear_cache()
                 budget.checkpoint()
                 emit(snapshots.update(state.stable_text, state.text))
@@ -310,7 +284,7 @@ def run(model_dir: Path, port: int, parent: int):
         while True:
             line = sys.stdin.buffer.readline(MAX_LINE + 1)
             if not line:
-                return  # EOF/cancel is NOT a successful finalization.
+                return
             if len(line) > MAX_LINE:
                 raise ValueError("oversized PCM request")
             request = json.loads(line)
@@ -331,7 +305,6 @@ def run(model_dir: Path, port: int, parent: int):
                         state = session.finish_streaming(state)
                         mx.clear_cache()
                     budget.checkpoint()
-                    # finish_streaming's completed text, not our last draft.
                     emit(snapshots.update(state.stable_text, state.text, terminal=True))
                 else:
                     emit(snapshots.update("", "", terminal=True))
@@ -346,7 +319,6 @@ def run(model_dir: Path, port: int, parent: int):
             time.sleep(0.01)
         server.server_close()
 
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model-dir", required=True, type=Path)
@@ -356,11 +328,9 @@ def main():
     try:
         run(args.model_dir, args.port, args.parent)
     except Exception as error:  # noqa: BLE001
-        # Native-library failures must cross IPC as structured protocol errors.
         print(json.dumps({"type": "error", "message": str(error)}), flush=True)
         return 1
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

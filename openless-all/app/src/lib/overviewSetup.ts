@@ -23,8 +23,6 @@ interface OverviewSetup {
   providers: OverviewProvider[];
 }
 
-/** Configuration is not a connectivity test or a permission check. Keep those
- * diagnostics in the existing settings pages instead of inferring success here. */
 export function getOverviewSetup({
   credentials,
   loading,
@@ -42,8 +40,6 @@ export function getOverviewSetup({
   hotkeyAvailable: boolean | null;
   hasShortcut: boolean;
 }): OverviewSetup {
-  // The first read has nothing to show. A later refresh must keep the last cards:
-  // clearing them for `loading` or `error` is what flashes the lower dashboard.
   if (!credentials) {
     return loading
       ? { step: 'loading', action: null, providers: [] }

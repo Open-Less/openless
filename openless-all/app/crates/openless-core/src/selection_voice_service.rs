@@ -18,7 +18,7 @@ use crate::domains::{
     SelectionVoicePhase, SelectionVoicePreview, SelectionVoicePreviewUpdate, SelectionVoiceRoute,
     SelectionVoiceSnapshot, VoiceEditPlanRequest, VoiceEditPlanResult,
 };
-use crate::edit_plan::{apply_edit_plan, parse_edit_plan_with_priority, EditOperation, EditPlan};
+use crate::edit_plan::{apply_selection_edit_plan, parse_edit_plan_with_priority, EditOperation, EditPlan};
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::events::{BackendEventKind, BackendEventPublisher};
 use crate::ports::{TextPolisher, TextStreamChunk, TextStreamSink};
@@ -46,6 +46,7 @@ struct StoredPreview {
 
 #[derive(Default)]
 struct SelectionVoiceState {
+    original_clipboard_revision: Option<u64>,
     phase: SelectionVoicePhase,
     session_id: Option<SessionId>,
     selection: Option<SelectionCapture>,
@@ -111,8 +112,6 @@ impl SelectionVoiceState {
             .instruction_polished
             .clone()
             .ok_or_else(|| invalid_state("selection voice instruction is unavailable"))?;
-        // Empty draft cannot run EditPlan (`EmptyDraft`); coerce Edit → Compose
-        // for picker/manual/auto-edit on empty selection (#1100 / Bugbot).
         let intent = if intent == SelectionVoiceIntent::Edit && selection.text.trim().is_empty() {
             SelectionVoiceIntent::Compose
         } else {
@@ -153,6 +152,8 @@ pub(crate) struct SelectionVoiceService {
 }
 
 struct SelectionVoiceWorkflow {
+    config: Arc<crate::BackendConfig>,
+    runtime: Option<Arc<dyn crate::domains::SelectionRuntimeAdapter>>,
     preferences: Arc<PreferencesStore>,
     correction_rules: Arc<CorrectionRuleStore>,
     credential_store: Arc<dyn CredentialStore>,
@@ -161,6 +162,7 @@ struct SelectionVoiceWorkflow {
 }
 
 struct SelectionVoicePersistence {
+    config: Arc<crate::BackendConfig>,
     preferences: Arc<PreferencesStore>,
     history: Arc<HistoryStore>,
     history_revision: Arc<AtomicU64>,
@@ -175,6 +177,7 @@ struct SelectionVoicePersistence {
 impl SelectionVoiceService {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
+        config: Arc<crate::BackendConfig>,
         events: BackendEventPublisher,
         preferences: Arc<PreferencesStore>,
         history: Arc<HistoryStore>,
@@ -188,11 +191,13 @@ impl SelectionVoiceService {
         style_packs: Arc<StylePackStore>,
         polisher: Option<Arc<dyn TextPolisher>>,
         voice_sessions: Arc<crate::voice_session::VoiceSessionGate>,
+        runtime: Option<Arc<dyn crate::domains::SelectionRuntimeAdapter>>,
     ) -> Self {
         Self {
             state: Arc::new(RwLock::new(SelectionVoiceState::default())),
             events: events.clone(),
             persistence: Arc::new(SelectionVoicePersistence {
+                config: Arc::clone(&config),
                 preferences: Arc::clone(&preferences),
                 history,
                 history_revision,
@@ -204,6 +209,8 @@ impl SelectionVoiceService {
                 events,
             }),
             workflow: Arc::new(SelectionVoiceWorkflow {
+                config,
+                runtime,
                 preferences,
                 correction_rules,
                 credential_store,
@@ -277,9 +284,23 @@ impl SelectionVoiceService {
             ));
         }
         let session_id = SessionId::new();
-        // QA has already captured its input and owns any voice lease itself.
-        // A pure edit starts in Processing without inventing a second recorder;
-        // actual Selection Voice capture still reserves audio until Preview.
+        let original_saved = !capture.text.is_empty();
+        if original_saved {
+            let prefs = self.persistence.preferences.get();
+            let record = crate::selection_service::original_record(
+                &self.persistence.config.platform_profile,
+                session_id,
+                &capture,
+                PolishMode::Light,
+                HistorySource::SelectionVoiceEdit,
+                self.persistence.clock.now_utc().to_rfc3339(),
+            );
+            self.persistence.history.upsert_with_retention(
+                record,
+                prefs.history_retention_days,
+                prefs.history_max_entries,
+            )?;
+        }
         if phase == SelectionVoicePhase::Recording {
             self.voice_sessions.acquire(
                 session_id,
@@ -295,6 +316,7 @@ impl SelectionVoiceService {
         };
         let snapshot = state.snapshot();
         drop(state);
+        if original_saved { self.persistence.publish_history_changed(); }
         self.events.publish(
             Some(session_id),
             BackendEventKind::SelectionVoiceStateChanged(snapshot),
@@ -302,9 +324,28 @@ impl SelectionVoiceService {
         Ok(session_id)
     }
 
-    /// Generate plain draft text for Compose intent and surface ReadyToApply.
-    /// Empty selection is allowed; PreviewConfirm and DirectReplace both use
-    /// this path so the host can insert without a non-empty QA edit_preview.
+    async fn protect_original(
+        &self,
+        session_id: SessionId,
+        text: String,
+    ) -> Result<(), BackendError> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        let runtime = self.workflow.runtime.as_ref().ok_or_else(|| {
+            BackendError::new(BackendErrorCode::Unsupported, "selectionOriginalCopyFailed")
+        })?;
+        let revision = runtime.protect_original(session_id, text).await?;
+        let mut state = self
+            .state
+            .write()
+            .expect("selection voice state lock poisoned");
+        state.ensure_session(session_id)?;
+        state.original_clipboard_revision = revision;
+        Ok(())
+    }
+
+    /// Generates draft text for Compose intent and transitions to ReadyToApply.
     fn prepare_compose(
         &self,
         session_id: SessionId,
@@ -387,13 +428,12 @@ impl SelectionVoiceWorkflow {
             preferences.multimodal_pipeline_enabled,
             preferences.pipeline_mode,
         );
-        // Only the active pipeline's text channel is required.
         let (llm, omni) = match mode {
             PipelineMode::Multimodal => (
                 ProviderInvocation::for_provider("selection-voice-unused-llm"),
                 text,
             ),
-            PipelineMode::Traditional => (
+            PipelineMode::Traditional | PipelineMode::Deepseek => (
                 text,
                 ProviderInvocation::for_provider("selection-voice-unused-omni"),
             ),
@@ -404,7 +444,7 @@ impl SelectionVoiceWorkflow {
         } else {
             PolishMode::Light
         });
-        let mut context = DictationContext::capture(
+        let mut context = DictationContext::capture_with_policy(
             preferences,
             &style_pack,
             DictationProviderInvocations::new(
@@ -415,6 +455,10 @@ impl SelectionVoiceWorkflow {
             Vec::new(),
             Vec::new(),
             &DictationStartOptions::default(),
+            crate::dictation_context::DictationCapturePolicy::without_inserter(
+                &self.config.platform_profile,
+                preferences,
+            ),
         );
         context.asr.prompt = None;
         context.polish.mode = if translation_only {
@@ -429,6 +473,7 @@ impl SelectionVoiceWorkflow {
         };
         context.polish.translation_active = translation_only;
         context.polish.edit_plan_input = edit_plan_input;
+        context.polish.selection_input = edit_plan_input || translation_only;
         context.polish.translation_target_language = translation_target.unwrap_or_default().into();
         context.polish.hotwords.clear();
         context.polish.cursor_context = None;
@@ -531,15 +576,6 @@ impl SelectionVoiceWorkflow {
         draft: &str,
         instruction: &str,
     ) -> Result<EditPlan, BackendError> {
-        // Edit plans and translation rewrites are applied to the full draft, but
-        // the prompt envelope only shows the first MAX_XML_ENVELOPE_CHARS. A
-        // FullRewrite of that prefix would erase the rest in DirectReplace.
-        if crate::prompts::exceeds_xml_envelope_cap(draft) {
-            return Err(BackendError::new(
-                BackendErrorCode::InvalidArgument,
-                crate::prompts::truncated_selection_replacement_message(),
-            ));
-        }
         let preferences = self.preferences.get();
         if selection_voice_instruction_looks_like_translation(instruction) {
             let target = infer_selection_voice_translation_target(instruction, &preferences);
@@ -552,7 +588,7 @@ impl SelectionVoiceWorkflow {
 
         let safe_field_context =
             crate::prompts::sanitize_for_xml_envelope(field_context, "field_context");
-        let safe_draft = crate::prompts::sanitize_for_xml_envelope(draft, "draft");
+        let safe_draft = crate::prompts::escape_xml_envelope(draft, "draft");
         let safe_instruction =
             crate::prompts::sanitize_for_xml_envelope(instruction, "instruction");
         let input = format!(
@@ -665,13 +701,18 @@ impl SelectionVoiceWorkflow {
         let plan = self
             .generate_edit_plan(session_id, draft, instruction)
             .await?;
-        let preview = apply_edit_plan(draft, &plan)
+        let preview = apply_selection_edit_plan(draft, &plan)
             .map_err(|error| BackendError::new(BackendErrorCode::Provider, error.to_string()))?;
         Ok((preview, plan.summary))
     }
 }
 
 impl SelectionVoicePersistence {
+    fn publish_history_changed(&self) {
+        let revision = self.history_revision.fetch_add(1, Ordering::AcqRel) + 1;
+        self.events.publish(None, BackendEventKind::HistoryChanged(HistoryChange { revision }));
+    }
+
     fn corrected_text(&self, text: String) -> String {
         match self.correction_rules.list() {
             Ok(rules) => apply_correction_rules(&text, &rules),
@@ -707,7 +748,10 @@ impl SelectionVoicePersistence {
                 None
             }
         };
-        let front = crate::shared_types::split_front_app_opt(ticket.source_app.as_deref());
+        let front = crate::shared_types::split_front_app_opt_with_profile(
+            ticket.source_app.as_deref(),
+            &self.config.platform_profile,
+        );
         let insert_status = match outcome {
             SelectionVoiceApplyOutcome::Inserted => HistoryInsertStatus::Inserted,
             SelectionVoiceApplyOutcome::PasteSent => HistoryInsertStatus::PasteSent,
@@ -720,6 +764,7 @@ impl SelectionVoicePersistence {
             preferences.pipeline_mode,
         ) {
             crate::shared_types::PipelineMode::Traditional => "traditional",
+            crate::shared_types::PipelineMode::Deepseek => "deepseek",
             crate::shared_types::PipelineMode::Multimodal => "multimodal",
         };
         let session = DictationSession {
@@ -747,9 +792,11 @@ impl SelectionVoicePersistence {
             pipeline_mode: Some(pipeline_mode.to_string()),
             asr_ms: None,
             polish_ms: None,
+            references: Vec::new(),
         };
+        let activity_app = session.app_name.clone();
         let mut changed = false;
-        match self.history.append_with_retention(
+        match self.history.upsert_with_retention(
             session,
             preferences.history_retention_days,
             preferences.history_max_entries,
@@ -765,6 +812,9 @@ impl SelectionVoicePersistence {
             log::warn!("failed to persist selection voice activity: {error}");
         } else {
             changed = true;
+        }
+        if let Err(error) = self.activity.bump_app(&self.clock.today_local().format("%Y-%m-%d").to_string(), activity_app.as_deref()) {
+            log::warn!("failed to persist application activity: {error}");
         }
         if changed {
             let revision = self.history_revision.fetch_add(1, Ordering::AcqRel) + 1;
@@ -814,8 +864,6 @@ impl SelectionVoiceApi for SelectionVoiceService {
             .write()
             .expect("selection voice state lock poisoned");
         if state.session_id != Some(session_id) || state.phase != SelectionVoicePhase::Recording {
-            // Cancellation may win between acquiring the resource hold and
-            // registering its Host slot. Revoke that late owner as well.
             drop(state);
             cancel_recording_control(Some(control), session_id)?;
             return Err(cancelled(
@@ -949,7 +997,15 @@ impl SelectionVoiceApi for SelectionVoiceService {
         capture: SelectionCapture,
     ) -> BoxFuture<'static, Result<SessionId, BackendError>> {
         let service = self.clone();
-        Box::pin(async move { service.begin_session(capture, SelectionVoicePhase::Recording) })
+        Box::pin(async move {
+            let text = capture.text.clone();
+            let id = service.begin_session(capture, SelectionVoicePhase::Recording)?;
+            if let Err(error) = service.protect_original(id, text).await {
+                let _ = service.cancel(Some(id)).await;
+                return Err(error);
+            }
+            Ok(id)
+        })
     }
 
     fn mark_processing(
@@ -1173,6 +1229,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
                     }
                     SelectionVoiceDisposition::Question { instruction, .. } => {
                         let qa = service.qa()?;
+                        qa.ensure_questions_available()?;
                         qa.show().await?;
                         qa.set_edit_instruction_mode(false).await?;
                         qa.submit_text(instruction).await?;
@@ -1187,12 +1244,8 @@ impl SelectionVoiceApi for SelectionVoiceService {
                                 instruction,
                             } => {
                                 let qa = service.qa()?;
-                                qa.show().await?;
                                 qa.set_edit_instruction_mode(true).await?;
-                                // The capture predates the QA window. Passing
-                                // it explicitly prevents a focus change from
-                                // silently replacing the source text/target
-                                // with whatever happens to be selected now.
+                                qa.show().await?;
                                 qa.submit_selection_edit(session_id, selection, instruction)
                                     .await?;
                                 Ok(SelectionVoiceRoute::EditConversationOpened { session_id })
@@ -1352,6 +1405,15 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 None => service
                     .begin_session(request.capture.clone(), SelectionVoicePhase::Processing)?,
             };
+            if created_session {
+                if let Err(error) = service
+                    .protect_original(session_id, request.capture.text.clone())
+                    .await
+                {
+                    let _ = service.cancel(Some(session_id)).await;
+                    return Err(error);
+                }
+            }
             let generated = service
                 .workflow
                 .generate_preview(session_id, &request.capture.text, &instruction)
@@ -1428,7 +1490,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
                     &polished,
                 )
                 .await?;
-            let preview = apply_edit_plan(&request.draft, &plan).map_err(|error| {
+            let preview = apply_selection_edit_plan(&request.draft, &plan).map_err(|error| {
                 BackendError::new(BackendErrorCode::Provider, error.to_string())
             })?;
             if preview.trim().is_empty() {
@@ -1449,6 +1511,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
         &self,
         update: SelectionVoicePreviewUpdate,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let persistence = Arc::clone(&self.persistence);
         let state = Arc::clone(&self.state);
         let events = self.events.clone();
         let voice_sessions = Arc::clone(&self.voice_sessions);
@@ -1464,6 +1527,23 @@ impl SelectionVoiceApi for SelectionVoiceService {
             if state.phase != SelectionVoicePhase::Processing {
                 return Err(invalid_state("selection voice is not processing"));
             }
+            if let Some(capture) = state
+                .selection
+                .as_ref()
+                .filter(|capture| !capture.text.is_empty())
+            {
+                crate::selection_service::require_original_record(
+                    &persistence.history,
+                    update.session_id,
+                    &capture.text,
+                )?;
+                crate::selection_service::update_original_record(
+                    &persistence.history,
+                    update.session_id,
+                    Some(&update.text),
+                    "selectionPreview",
+                )?;
+            }
             state.preview = Some(StoredPreview {
                 owner_session_id: update.owner_session_id,
                 text: update.text,
@@ -1471,12 +1551,10 @@ impl SelectionVoiceApi for SelectionVoiceService {
                 summary: update.summary,
             });
             state.phase = SelectionVoicePhase::Preview;
-            // A pending text preview does not own audio. Release only this
-            // session's logical lease: any native cleanup hold remains Busy,
-            // and a QA/dictation microphone with a different owner is untouched.
             voice_sessions.release(update.session_id);
             let snapshot = state.snapshot();
             drop(state);
+            persistence.publish_history_changed();
             events.publish(
                 Some(update.session_id),
                 BackendEventKind::SelectionVoiceStateChanged(snapshot),
@@ -1594,18 +1672,29 @@ impl SelectionVoiceApi for SelectionVoiceService {
             .selection
             .as_ref()
             .ok_or_else(|| invalid_state("selection voice capture is unavailable"))?;
+        if !selection.text.is_empty() {
+            crate::selection_service::require_original_record(
+                &self.persistence.history,
+                session_id,
+                &selection.text,
+            )?;
+            crate::selection_service::update_original_record(
+                &self.persistence.history,
+                session_id,
+                Some(&replacement_text),
+                "selectionPreview",
+            )?;
+        }
         let ticket = SelectionVoiceApplyTicket {
             ticket_id: SessionId::new(),
             session_id,
             owner_session_id,
             source_text: selection.text.clone(),
+            original_clipboard_revision: state.original_clipboard_revision,
             replacement_text,
             summary,
             source_app: selection.source_app.clone(),
         };
-        // The native apply can outlive logical cancellation. Its ticket owns
-        // this lease until the Host reports completion, even if cancel clears
-        // the visible preview and the old ticket becomes stale.
         self.applying_work
             .lock()
             .expect("selection voice apply work lock poisoned")
@@ -1615,6 +1704,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
         state.phase = SelectionVoicePhase::Applying;
         let snapshot = state.snapshot();
         drop(state);
+        self.persistence.publish_history_changed();
         self.events.publish(
             Some(session_id),
             BackendEventKind::SelectionVoiceStateChanged(snapshot),
@@ -1713,6 +1803,7 @@ impl SelectionVoiceApi for SelectionVoiceService {
         &self,
         session_id: Option<SessionId>,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let persistence = Arc::clone(&self.persistence);
         let state = Arc::clone(&self.state);
         let events = self.events.clone();
         let polisher = self.workflow.polisher.clone();
@@ -1739,14 +1830,17 @@ impl SelectionVoiceApi for SelectionVoiceService {
                     state.recording_control.take(),
                 )
             };
+            let _ = crate::selection_service::update_original_record(
+                &persistence.history,
+                active_session,
+                None,
+                "selectionCancelled",
+            );
             events.publish(
                 Some(active_session),
                 BackendEventKind::SelectionVoiceStateChanged(snapshot),
             );
             voice_sessions.release(active_session);
-            // The token prevents late startup; this controller actually takes
-            // the Host capture and invokes its owned stop/ASR cleanup. Its
-            // resource hold remains live until those native effects settle.
             let host_result = cancel_recording_control(control, active_session);
             if let Some(polisher) = polisher {
                 if let Err(error) = polisher.cancel(active_session).await {

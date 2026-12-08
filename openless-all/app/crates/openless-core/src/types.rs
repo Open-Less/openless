@@ -56,6 +56,7 @@ impl PolishMode {
 pub enum HistorySource {
     #[default]
     Voice,
+    Qa,
     QuickNote,
     SelectionPolish,
     SelectionVoiceEdit,
@@ -70,6 +71,37 @@ pub enum HistoryInsertStatus {
     CopiedFallback,
     Failed,
     NotRequested,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum HistoryReferenceKind {
+    Text,
+    Link,
+    Image,
+    File,
+    Directory,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryReference {
+    pub sequence: u32,
+    pub kind: HistoryReferenceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -112,17 +144,30 @@ pub struct DictationSession {
     pub asr_ms: Option<u64>,
     #[serde(default)]
     pub polish_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<HistoryReference>,
+}
+
+impl DictationSession {
+    pub fn can_apply_retranscription(&self) -> bool {
+        self.source == HistorySource::QuickNote
+            || matches!(
+                self.error_code.as_deref(),
+                Some("recording" | "recordingFailed" | "transcribeFailed" | "emptyTranscript")
+            )
+            || (self.error_code.as_deref() == Some("polishFailed")
+                && self.raw_transcript.trim().is_empty()
+                && self.final_text.trim().is_empty()
+                && self.asr_transcript.as_deref().is_none_or(|text| text.trim().is_empty()))
+    }
 }
 
 /// Origin of a deterministic correction rule.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum RuleSource {
-    /// Added explicitly by the user. Legacy records without `source` use this
-    /// value for backward compatibility.
     #[default]
     Manual,
-    /// Learned from a correction made by the user.
     Learned,
 }
 
@@ -221,10 +266,14 @@ pub struct DictationStateSnapshot {
     pub message: Option<String>,
     #[serde(default)]
     pub translation_active: bool,
-    /// Native capture startup can return before its first PCM callback. Hosts
-    /// must keep their warming presentation until that callback is observed.
     #[serde(default)]
     pub recording_ready: bool,
+    #[serde(default)]
+    pub skip_auto_style: bool,
+    #[serde(default)]
+    pub style_pack_id: Option<String>,
+    #[serde(default)]
+    pub style_pack_name: Option<String>,
 }
 
 impl Default for DictationStateSnapshot {
@@ -237,6 +286,9 @@ impl Default for DictationStateSnapshot {
             message: None,
             translation_active: false,
             recording_ready: false,
+            skip_auto_style: false,
+            style_pack_id: None,
+            style_pack_name: None,
         }
     }
 }
@@ -319,8 +371,6 @@ pub struct InsertFallbackPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreferencesChange {
-    /// Monotonic revision used to invalidate host-side caches.  The payload
-    /// intentionally contains no arbitrary JSON or credential values.
     pub revision: u64,
 }
 
@@ -435,6 +485,7 @@ mod tests {
             message: None,
             translation_active: true,
             recording_ready: true,
+            ..Default::default()
         };
         let value = serde_json::to_value(snapshot).unwrap();
         assert_eq!(value["phase"], "transcribing");

@@ -1,8 +1,4 @@
 //! Cross-host provider routing and request-shape rules.
-//!
-//! Platform adapters own sockets, native runtimes, credential access, and UI
-//! authorization. This module owns the deterministic decisions that every host
-//! must make identically once configuration values have been supplied.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -36,6 +32,7 @@ const ASR_PROVIDER_TYPES: &[(&str, &str)] = &[
     ("minimax", "asrMinimax"),
     ("groq", "asrGroq"),
     ("whisper", "asrWhisper"),
+    ("deepseek", "deepseek"),
     ("openrouter", "asrOpenrouter"),
     ("orcarouter", "orcarouter"),
     ("zenmux", "asrZenmux"),
@@ -140,9 +137,6 @@ pub enum ValidationProbe {
     Unsupported,
     AsrSilence,
     AsrSilenceAllowsNoFinal,
-    /// System recognition probe (Apple Speech): the host injects its native
-    /// transcription engine and validation runs the same silence WAV through it,
-    /// exercising authorization and recognizer availability for real.
     AsrNativeSilence,
     AsrNonSilent,
     StepfunNoSpeech,
@@ -233,7 +227,6 @@ fn provider_descriptor_with_label(
     let provider_type = ProviderType::new(provider_type).ok()?;
     let id = provider_type.as_str().to_string();
     let (default_endpoint, default_model, auth_requirement, validation_probe) = match kind {
-        // Apple Speech is an OS recognition service, not a downloadable model runtime.
         ProviderKind::Asr if id == "apple-speech" => (
             None,
             None,
@@ -244,9 +237,6 @@ fn provider_descriptor_with_label(
             None,
             crate::experimental_asr::ExperimentalAsrModel::from_provider(&id).map(|m| m.model_id()),
             AuthRequirement::None,
-            // No local descriptor may silently initialize inference through
-            // the generic credentials probe. Legacy IDs are metadata only;
-            // experimental readiness belongs to the explicit opt-in service.
             ValidationProbe::Unsupported,
         ),
         ProviderKind::Asr => (
@@ -375,6 +365,7 @@ fn static_models(kind: ProviderKind, provider_type: &str) -> &'static [&'static 
         (ProviderKind::Asr, "gemini") => GEMINI_MODELS,
         (ProviderKind::Asr, "elevenlabs") => &[crate::asr::elevenlabs::DEFAULT_MODEL],
         (ProviderKind::Asr, "minimax") => &["asr-1.0"],
+        (ProviderKind::Asr, "deepseek") => &["deepseek-asr"],
         (ProviderKind::Llm, crate::polish::CODEX_OAUTH_PROVIDER_ID) => &[
             crate::polish::CODEX_DEFAULT_MODEL,
             "gpt-5.3-codex",
@@ -407,8 +398,6 @@ pub enum ActiveAsrProviderKind {
     Gemini,
 }
 
-/// Non-secret facts read by a platform credential adapter. Core evaluates
-/// configured state so every host applies the same provider requirements.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CredentialConfiguration {
     pub asr_api_key: bool,
@@ -438,9 +427,6 @@ pub struct CredentialConfiguration {
 pub fn volcengine_configured(configuration: &CredentialConfiguration) -> bool {
     use crate::asr::volcengine::VolcengineAuthMode;
 
-    // The resource id is not a configuration gate: when left empty the runtime falls
-    // back to the default resource (see VolcengineCredentials::resolve_resource_id);
-    // authentication depends only on the keys themselves.
     let Ok(service) = crate::asr::volcengine::VolcengineService::parse(
         configuration
             .volcengine_service
@@ -523,7 +509,7 @@ pub fn auth_requirement_satisfied(
                 && configuration.tencent_cloud_secret_key
         }
         AuthRequirement::OAuth => configuration.codex_oauth && model,
-        AuthRequirement::Siwc => false, // Backend combines the local-only SIWC session with the selected model.
+        AuthRequirement::Siwc => false,
     }
 }
 
@@ -540,6 +526,8 @@ pub fn api_key_required(
         | AuthRequirement::EndpointModelOptionalApiKey
         | AuthRequirement::OAuth
         | AuthRequirement::Siwc
+        | AuthRequirement::Volcengine
+        | AuthRequirement::Xfyun
         | AuthRequirement::TencentCloud => false,
         AuthRequirement::ApiKeyUnlessCustomEndpoint => {
             let Some(endpoint) = configured_endpoint.filter(|value| !value.trim().is_empty())
@@ -584,6 +572,7 @@ pub fn default_asr_endpoint(provider_type: &str) -> Option<&'static str> {
         "minimax" => Some("https://api.minimaxi.com/v1"),
         "groq" => Some("https://api.groq.com/openai/v1"),
         "whisper" => Some("https://api.openai.com/v1"),
+        "deepseek" => Some("https://api.deepseek.com/v1"),
         "openrouter" => Some("https://openrouter.ai/api/v1"),
         "orcarouter" => Some(crate::asr::mimo::ORCAROUTER_DEFAULT_ENDPOINT),
         "zenmux" => Some("https://zenmux.ai/api/v1"),
@@ -609,6 +598,7 @@ pub fn default_asr_model(provider_type: &str) -> Option<&'static str> {
         "minimax" => Some("asr-1.0"),
         "groq" => Some("whisper-large-v3-turbo"),
         "whisper" => Some("whisper-1"),
+        "deepseek" => Some("deepseek-asr"),
         "openrouter" => Some("openai/whisper-large-v3-turbo"),
         "orcarouter" => Some(crate::asr::mimo::ORCAROUTER_DEFAULT_MODEL),
         "zenmux" => Some(crate::asr::whisper::ZENMUX_DEFAULT_MODEL),
@@ -648,7 +638,8 @@ pub fn default_llm_endpoint(provider_type: &str) -> Option<&'static str> {
 pub fn default_llm_model(provider_type: &str) -> Option<&'static str> {
     match provider_type {
         "ark" => Some("deepseek-v3-2"),
-        "deepseek" | "opencode" => Some("deepseek-v4-flash"),
+        "deepseek" => Some("deepseek-flash"),
+        "opencode" => Some("deepseek-v4-flash"),
         "siliconflow" => Some("Qwen/Qwen2.5-7B-Instruct"),
         "atlascloud" => Some("qwen/qwen3.5-flash"),
         "openai" | "cometapi" => Some("gpt-4o"),
@@ -682,7 +673,6 @@ pub(crate) enum TokenHubChatModelPolicy {
 pub(crate) fn tokenhub_chat_model_policy(model: &str) -> Option<TokenHubChatModelPolicy> {
     use TokenHubChatModelPolicy::*;
 
-    // ponytail: /models lacks capability metadata; keep this one family classifier until it does.
     let model = model.trim().to_ascii_lowercase();
     let policy = if matches!(model.as_str(), "hy3" | "hy3-preview") {
         Hy3
@@ -842,7 +832,8 @@ pub fn is_tencent_cloud_provider(id: &str) -> bool {
 pub fn is_whisper_compatible_provider(id: &str) -> bool {
     matches!(
         id,
-        "whisper"
+        "deepseek"
+            | "whisper"
             | "siliconflow"
             | "zhipu"
             | "groq"
@@ -853,8 +844,6 @@ pub fn is_whisper_compatible_provider(id: &str) -> bool {
     ) || id == OPENAI_COMPATIBLE_ASR_PROVIDER_ID
 }
 
-/// Explicit channel selection takes precedence over model-name inference.
-/// Stored inside asr.advanced_config so all hosts use the existing credential lifecycle.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BailianProtocol {
@@ -1096,15 +1085,12 @@ pub fn advanced_asr_config_for(provider_id: &str, raw: Option<&str>) -> Advanced
     parse_advanced_asr_config(raw)
 }
 
-/// Providers cap uploads by size (25 MB on Groq's free tier and OpenAI), so a
-/// long dictation sent as one WAV is rejected with 413. Ten minutes of 16 kHz
-/// mono PCM is 19.2 MB, safely under that cap.
 const DEFAULT_BATCH_ASR_CHUNK_MS: u64 = 600_000;
 
 pub fn batch_asr_chunk_limit_ms(provider_id: &str, advanced: AdvancedAsrConfig) -> Option<u64> {
     match provider_id {
+        "deepseek" => Some(120_000),
         "zhipu" | "openrouter" | "zenmux" => Some(30_000),
-        // Preserve the custom provider's "0/blank = send the whole clip" setting.
         OPENAI_COMPATIBLE_ASR_PROVIDER_ID => advanced.chunk_duration_ms,
         _ => advanced
             .chunk_duration_ms
@@ -1114,6 +1100,7 @@ pub fn batch_asr_chunk_limit_ms(provider_id: &str, advanced: AdvancedAsrConfig) 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AsrRequestFormat {
+    DeepSeek,
     Multipart,
     OpenRouterJson,
     ZenMuxJson,
@@ -1121,6 +1108,7 @@ pub enum AsrRequestFormat {
 
 pub fn whisper_request_format(provider_id: &str) -> AsrRequestFormat {
     match provider_id {
+        "deepseek" => AsrRequestFormat::DeepSeek,
         "openrouter" => AsrRequestFormat::OpenRouterJson,
         "zenmux" => AsrRequestFormat::ZenMuxJson,
         _ => AsrRequestFormat::Multipart,
@@ -1204,10 +1192,6 @@ pub fn volc_resource_history_label(resource_id: &str) -> Option<String> {
     allowed.then(|| id.to_string())
 }
 
-/// The dynamic budget for 1.x native ASR stays in Core; the Host only executes native
-/// cancellation after the deadline. MLX/C and Apple Speech get a 30-second margin for
-/// short audio; Whisper Metal keeps a 15-second floor; the Windows batch CPU/GPU
-/// fallbacks each consume the full budget — no shorter outer timer may wrap them.
 pub fn native_transcribe_timeout(provider_type: &str, duration_ms: u64) -> Duration {
     let (numerator, denominator, extra, minimum) = match provider_type {
         "local-whisper" | "apple-whisper" => (1_u64, 2_000_u64, 10, 15),
@@ -1496,8 +1480,6 @@ mod tests {
         configuration.volcengine_api_key = true;
         configuration.volcengine_resource_id = true;
         assert!(volcengine_configured(&configuration));
-        // An empty resource id (runtime falls back to the default) does not count as
-        // "unconfigured".
         configuration.volcengine_resource_id = false;
         assert!(volcengine_configured(&configuration));
         assert!(!asr_configured(

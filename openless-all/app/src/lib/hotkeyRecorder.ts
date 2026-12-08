@@ -112,7 +112,6 @@ const HOTKEY_CODE_ORDER = [
   'Mouse5',
 ];
 
-/** Prefer physical function-key codes; WebKit can expose a private-use key value. */
 export function functionKeyPrimaryFromEvent(event: { code: string; key: string }): string | null {
   const supported = /^F([1-9]|1[0-9]|20)$/;
   if (supported.test(event.code)) return event.code;
@@ -120,12 +119,9 @@ export function functionKeyPrimaryFromEvent(event: { code: string; key: string }
   return null;
 }
 
-/**
- * Normalize a keyboard event into the ShortcutBinding primary string.
- * Space must use the named code — `e.key === ' '` is length 1 and would otherwise
- * be trimmed to empty by backend validate_primary/parse_primary (#1109).
- */
+/** Normalizes a keyboard event into a ShortcutBinding primary string. */
 export function primaryFromKeyboardEvent(event: { code: string; key: string }): string {
+  if (event.code === 'ScrollLock') return 'ScrollLock';
   const functionKey = functionKeyPrimaryFromEvent(event);
   if (functionKey) return functionKey;
   const printable = primaryFromPrintableCode(event.code);
@@ -170,7 +166,6 @@ function primaryFromPrintableCode(code: string): string {
   };
   return codeToPrimary[code] || '';
 }
-/** Preserve backend failure details without classifying localized strings. */
 export function formatShortcutSaveError(reason: unknown, fallback: string): string {
   const message =
     reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : '';

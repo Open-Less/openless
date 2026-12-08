@@ -1,0 +1,37 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "OpenLess",
+  "identifier": "com.openless.app",
+  "build": {
+    "beforeBuildCommand": {
+      "script": "bash ../scripts/bundle-native-capsule.sh && cd ../../app && npx --no-install tsc && npx --no-install vite build",
+      "cwd": "."
+    }
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "macOS": {
+      "dmg": {
+        "background": null,
+        "windowPosition": null,
+        "windowSize": {
+          "width": 660,
+          "height": 400
+        },
+        "appPosition": {
+          "x": 180,
+          "y": 170
+        },
+        "applicationFolderPosition": {
+          "x": 480,
+          "y": 170
+        }
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": []
+    }
+  }
+}

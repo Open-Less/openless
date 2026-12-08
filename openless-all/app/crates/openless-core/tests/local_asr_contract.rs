@@ -1,3 +1,6 @@
+#[path = "../../../hosts/profiles/mod.rs"]
+mod host_profiles;
+use host_profiles::HostProfileFactories as _;
 use futures_util::future::BoxFuture;
 use openless_core::{
     normalize_foundry_language_hint, normalize_sherpa_language_hint, AsrRoute, BackendConfig,
@@ -506,13 +509,25 @@ fn local_asr_backend_with_credentials(
     credentials: Arc<dyn CredentialStore>,
     active_provider: Option<&str>,
 ) -> (PathBuf, Arc<RecordingLocalAsrRuntime>, OpenLessBackend) {
+    local_asr_backend_with_config(credentials, active_provider, BackendConfig::default())
+}
+
+fn local_asr_backend_with_config(
+    credentials: Arc<dyn CredentialStore>,
+    active_provider: Option<&str>,
+    config: BackendConfig,
+) -> (PathBuf, Arc<RecordingLocalAsrRuntime>, OpenLessBackend) {
     let data_dir = std::env::temp_dir().join(format!(
         "openless-core-local-asr-contract-{}",
         uuid::Uuid::new_v4()
     ));
     std::fs::create_dir_all(&data_dir).unwrap();
     if let Some(active_provider) = active_provider {
-        let preferences = PreferencesStore::open(data_dir.join("preferences.json")).unwrap();
+        let preferences = PreferencesStore::at_data_dir_with_profile(
+            &data_dir,
+            &openless_core::PlatformProfile::portable(),
+        )
+        .unwrap();
         let mut value = preferences.get();
         value.active_asr_provider = active_provider.to_string();
         preferences.set(value).unwrap();
@@ -524,12 +539,81 @@ fn local_asr_backend_with_credentials(
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: data_dir.clone(),
-            ..BackendConfig::default()
+            ..config
         },
         dependencies,
     )
     .unwrap();
     (data_dir, runtime, backend)
+}
+
+#[tokio::test]
+async fn opening_a_backend_uses_one_profile_for_capabilities_activity_and_asr_storage() {
+    use openless_core::{BackendRepositories, PlatformCapabilities, PlatformProfile};
+    assert_eq!(
+        BackendConfig::default().platform_capabilities(),
+        &PlatformCapabilities::default()
+    );
+    for (profile, filename, namespace) in [
+        (
+            PlatformProfile::windows(),
+            "activity-apps-v2.json",
+            "OpenLess",
+        ),
+        (
+            PlatformProfile::macos(false),
+            "activity-apps.json",
+            "OpenLess",
+        ),
+        (
+            PlatformProfile::macos(true),
+            "activity-apps.json",
+            "OpenLess Dev",
+        ),
+    ] {
+        let capabilities = PlatformCapabilities {
+            platform: "custom-host".into(),
+            ..profile.capabilities.clone()
+        };
+        let profile = profile.with_capabilities(capabilities.clone());
+        let (dir, _, backend) = local_asr_backend_with_config(
+            Arc::new(InMemoryCredentialStore::default()),
+            None,
+            BackendConfig::for_profile(profile),
+        );
+        assert_eq!(backend.platform_capabilities(), &capabilities);
+        assert!(std::ptr::eq(
+            backend.platform_capabilities(),
+            &backend.platform_profile().capabilities
+        ));
+        backend
+            .repositories()
+            .activity
+            .bump_app("2025-06-01", Some("Editor"))
+            .unwrap();
+        let saved =
+            openless_core::store::document_json(&dir, filename).expect("activity apps document");
+        assert_eq!(saved["2025-06-01"]["Editor"], 1);
+        let reopened =
+            BackendRepositories::open_with_profile(&dir, backend.platform_profile()).unwrap();
+        assert_eq!(
+            reopened.activity.app_counts("2025-").unwrap(),
+            vec![("Editor".to_string(), 1)]
+        );
+        let volume = dir.join("external");
+        std::fs::create_dir(&volume).unwrap();
+        let storage = backend
+            .services()
+            .local_asr
+            .set_models_base_dir(Some(volume.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.models_root_dir,
+            volume.join(namespace).join("models")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[tokio::test]
@@ -675,10 +759,13 @@ async fn sherpa_channel_test_uses_the_sherpa_runtime() {
     let _ = std::fs::remove_dir_all(data_dir);
 }
 
-#[cfg(target_os = "windows")]
 #[tokio::test]
 async fn cloud_route_switches_to_local_when_unconfigured_or_disabled() {
-    let (data_dir, _, backend) = local_asr_backend();
+    let (data_dir, _, backend) = local_asr_backend_with_config(
+        Arc::new(InMemoryCredentialStore::default()),
+        None,
+        BackendConfig::for_profile(openless_core::PlatformProfile::windows()),
+    );
     let target =
         LocalAsrTarget::parse(LocalAsrRuntime::SherpaOnnx, "sense-voice-small-zh").unwrap();
     install_fixture(&data_dir, &target);
@@ -848,8 +935,6 @@ async fn local_asr_activation_owns_channel_creation_and_enabling() {
                 }
             }
 
-            // Even an unavailable/broken native loader must not be called just
-            // because a downloaded model is enabled.
             runtime
                 .fail_prepare
                 .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -933,8 +1018,6 @@ async fn local_asr_activation_preserves_settings_edited_during_validation_and_ro
             .store(fail_commit, std::sync::atomic::Ordering::SeqCst);
         let weak = Arc::downgrade(&backend);
         *runtime.during_validation.lock().unwrap() = Some(Box::new(move || {
-            // A settings IPC can finish while native preparation is pending.
-            // Activation and rollback own the model choice, not this setting.
             let backend = weak.upgrade().unwrap();
             let mut next = backend.get_preferences();
             next.microphone_device_name = "new microphone".into();
@@ -1044,8 +1127,6 @@ async fn local_asr_activation_keeps_channel_id_and_provider_type_distinct() {
         "foundry-local-whisper"
     );
 
-    // The model page names the provider type. A reused canonical ID must not
-    // route it into another protocol or make it create a duplicate local card.
     backend
         .set_channel_provider_type(ChannelKind::Asr, first, "openai-compatible".into())
         .await
@@ -1300,8 +1381,6 @@ async fn failed_activation_restores_the_channel_selected_during_native_preparati
     let backend = Arc::new(backend);
     let weak = Arc::downgrade(&backend);
     *runtime.during_validation.lock().unwrap() = Some(Box::new(move || {
-        // The in-memory store completes synchronously. This models the user
-        // choosing C while validation for B is still awaiting native work.
         credentials
             .set_active_provider(ProviderSlot::Asr, cloud_id.clone())
             .now_or_never()
@@ -1356,7 +1435,6 @@ async fn switching_models_releases_old_inference_but_does_not_load_the_selection
             .await
             .unwrap();
         assert!(runtime.loaded_models.lock().unwrap().is_empty());
-        // Explicit loading remains possible; activation alone never calls it.
         backend
             .services()
             .local_asr
@@ -1896,7 +1974,11 @@ fn backend_startup_migrates_default_and_current_model_roots() {
         std::fs::write(legacy.join("config.json"), b"{}").unwrap();
         std::fs::write(legacy.join(".ready"), b"ready").unwrap();
     }
-    let preferences = PreferencesStore::open(data_dir.join("preferences.json")).unwrap();
+    let preferences = PreferencesStore::at_data_dir_with_profile(
+        &data_dir,
+        &openless_core::PlatformProfile::portable(),
+    )
+    .unwrap();
     let mut value = preferences.get();
     value.local_asr_models_base_dir = custom_base.to_string_lossy().into_owned();
     preferences.set(value).unwrap();

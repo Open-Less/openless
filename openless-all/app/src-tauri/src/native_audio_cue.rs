@@ -1,5 +1,4 @@
-//! Web Audio's existing two-note start cue, synthesized without a WebView.
-//! The temporary output stream is owned by its short-lived worker thread.
+//! Synthesizes the two-note start cue on a short-lived worker thread.
 use std::sync::atomic::{AtomicU64, Ordering};
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn stop() {

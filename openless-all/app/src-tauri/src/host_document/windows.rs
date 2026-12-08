@@ -1,6 +1,6 @@
-//! Short-lived UIA observation. All registration and COM objects belong to one
-//! MTA worker; callbacks only mark text dirty and never read document contents.
+//! Windows UIA document reader, selection replacer, and short-lived edit observer.
 use super::EditPair;
+use crate::vocab_card_placement::{AnchorSnapshot, Rect};
 use openless_core::host_document::ObservedInsertion;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -23,7 +23,11 @@ use windows::Win32::{
     UI::{Accessibility::*, WindowsAndMessaging::GetForegroundWindow},
 };
 
-type Callback = Box<dyn Fn(EditPair) -> bool + Send + Sync>;
+type Callback = Box<dyn Fn(EditPair, Option<AnchorSnapshot>) -> bool + Send + Sync>;
+
+mod edit_settle;
+mod selection_value;
+use edit_settle::{can_publish, has_edit_events, EditSettle};
 
 #[derive(Debug, Clone)]
 pub(super) struct VoiceEditTarget {
@@ -73,7 +77,270 @@ fn with_voice_edit_uia<T>(
     }
 }
 
-unsafe fn runtime_id(element: &IUIAutomationElement) -> Result<Vec<i32>> {
+pub(crate) fn focused_input_identity() -> Option<Vec<i32>> {
+    with_voice_edit_uia(|uia| unsafe {
+        let element = uia.GetFocusedElement().map_err(|_| "inputTargetUnavailable".to_string())?;
+        runtime_id(&element).map_err(|_| "inputTargetUnavailable".to_string())
+    }).ok().filter(|identity| !identity.is_empty())
+}
+
+/// Returns exact UTF-16 selection coordinates via `EM_GETSEL` or UIA text endpoints.
+pub(crate) fn focused_input_position() -> Option<(u64, u64)> {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetGUIThreadInfo, GetWindowThreadProcessId, SendMessageTimeoutW,
+        GUITHREADINFO, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+    };
+    unsafe {
+        let foreground = GetForegroundWindow();
+        let thread = GetWindowThreadProcessId(foreground, None);
+        let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        if thread == 0 || GetGUIThreadInfo(thread, &mut info).is_err() || info.hwndFocus.0.is_null() { return None; }
+        let mut class = [0u16; 128];
+        let size = GetClassNameW(info.hwndFocus, &mut class);
+        if size <= 0 {
+            return None;
+        }
+        let class = String::from_utf16_lossy(&class[..size as usize]).to_ascii_lowercase();
+        if class != "edit" && !class.starts_with("richedit") {
+            return focused_uia_position();
+        }
+        let (mut start, mut end) = (u32::MAX, u32::MAX);
+        let mut result = 0usize;
+        const EM_GETSEL: u32 = 0x00b0;
+        if SendMessageTimeoutW(info.hwndFocus, EM_GETSEL, WPARAM(&mut start as *mut u32 as usize),
+            LPARAM(&mut end as *mut u32 as isize), SMTO_ABORTIFHUNG | SMTO_BLOCK, 200, Some(&mut result)).0 == 0
+            || start == u32::MAX || end < start { return None; }
+        Some((start as u64, (end - start) as u64))
+    }
+}
+
+fn focused_uia_position() -> Option<(u64, u64)> {
+    with_voice_edit_uia(|uia| unsafe {
+        let element = uia
+            .GetFocusedElement()
+            .map_err(|_| "inputTargetUnavailable".to_string())?;
+        let pattern = element
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .map_err(|_| "inputTargetUnavailable".to_string())?;
+        let ranges = pattern
+            .GetSelection()
+            .map_err(|_| "inputTargetUnavailable".to_string())?;
+        if ranges.Length().unwrap_or(0) != 1 {
+            return Err("inputTargetUnavailable".into());
+        }
+        let selection = ranges
+            .GetElement(0)
+            .map_err(|_| "inputTargetUnavailable".to_string())?;
+        let offset = |endpoint| -> std::result::Result<u64, String> {
+            let range = selection
+                .Clone()
+                .map_err(|_| "inputTargetUnavailable".to_string())?;
+            range
+                .MoveEndpointByRange(TextPatternRangeEndpoint_Start, &selection, endpoint)
+                .map_err(|_| "inputTargetUnavailable".to_string())?;
+            let moved = range
+                .MoveEndpointByUnit(
+                    TextPatternRangeEndpoint_Start,
+                    TextUnit_Character,
+                    -i32::MAX,
+                )
+                .map_err(|_| "inputTargetUnavailable".to_string())?;
+            Ok(u64::from(moved.unsigned_abs()))
+        };
+        let start = offset(TextPatternRangeEndpoint_Start)?;
+        let end = offset(TextPatternRangeEndpoint_End)?;
+        Ok((
+            start,
+            end.checked_sub(start).ok_or("inputTargetUnavailable")?,
+        ))
+    })
+    .ok()
+}
+
+pub(super) fn read_qa_selection() -> Option<String> {
+    read_selection_with_limit(16_000)
+}
+
+pub(super) fn read_selection_full() -> Option<String> {
+    read_selection_with_limit(-1)
+}
+
+fn read_selection_with_limit(max_length: i32) -> Option<String> {
+    with_voice_edit_uia(|uia| unsafe {
+        let element = uia
+            .GetFocusedElement()
+            .map_err(|_| "selectionUnavailable".to_string())?;
+        if element
+            .CurrentIsPassword()
+            .map_err(|_| "selectionUnavailable".to_string())?
+            .as_bool()
+        {
+            return Ok(None);
+        }
+        let pattern = element
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .map_err(|_| "selectionUnavailable".to_string())?;
+        let ranges = pattern
+            .GetSelection()
+            .map_err(|_| "selectionUnavailable".to_string())?;
+        if ranges
+            .Length()
+            .map_err(|_| "selectionUnavailable".to_string())?
+            != 1
+        {
+            return Ok(None);
+        }
+        let range = ranges
+            .GetElement(0)
+            .map_err(|_| "selectionUnavailable".to_string())?;
+        if range
+            .CompareEndpoints(
+                TextPatternRangeEndpoint_Start,
+                &range,
+                TextPatternRangeEndpoint_End,
+            )
+            .map_err(|_| "selectionUnavailable".to_string())?
+            == 0
+        {
+            return Ok(None);
+        }
+        let text = range
+            .GetText(max_length)
+            .map_err(|_| "selectionUnavailable".to_string())?
+            .to_string();
+        if !uia.CompareElements(&element, &uia.GetFocusedElement()
+            .map_err(|_| "selectionUnavailable".to_string())?)
+            .map_err(|_| "selectionUnavailable".to_string())?.as_bool()
+        {
+            return Ok(None);
+        }
+        Ok((!text.trim().is_empty()).then_some(text))
+    })
+    .ok()
+    .flatten()
+}
+
+/// Replaces the selected range via Win32 Edit/RichEdit or whole-field `ValuePattern`.
+pub(super) fn replace_selection_direct(
+    original: &str,
+    replacement: &str,
+    still_current: impl Fn() -> bool,
+    identity_current: impl Fn() -> bool,
+) -> std::result::Result<(), String> {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+    };
+    with_voice_edit_uia(|uia| unsafe {
+        let unavailable = |_| "selectionPolishTargetUnavailable".to_string();
+        if !still_current() || original.is_empty() || replacement.contains('\0') {
+            return Err("selectionPolishTargetUnavailable".into());
+        }
+        let element = uia.GetFocusedElement().map_err(unavailable)?;
+        if element.CurrentIsPassword().map_err(unavailable)?.as_bool()
+            || !allowed_process(&element).map_err(unavailable)?
+        {
+            return Err("selectionPolishTargetUnavailable".into());
+        }
+        let hwnd = element.CurrentNativeWindowHandle().map_err(unavailable)?;
+        let mut class = [0u16; 128];
+        let size = GetClassNameW(hwnd, &mut class);
+        let class = String::from_utf16_lossy(&class[..size.max(0) as usize]).to_ascii_lowercase();
+        if class == "edit" || class.starts_with("richedit") {
+            let send = |message, wparam, lparam| -> std::result::Result<usize, String> {
+                let mut result = 0usize;
+                if SendMessageTimeoutW(hwnd, message, wparam, lparam,
+                    SMTO_ABORTIFHUNG | SMTO_BLOCK, 200, Some(&mut result)).0 == 0 {
+                    Err("selectionPolishWriteUnconfirmed".into())
+                } else {
+                    Ok(result)
+                }
+            };
+            let read = || -> std::result::Result<Vec<u16>, String> {
+                let length = send(0x000e, WPARAM(0), LPARAM(0))?;
+                let capacity = length.checked_add(1).ok_or("selectionPolishTargetUnavailable")?;
+                let mut text = Vec::new();
+                text.try_reserve_exact(capacity).map_err(|_| "selectionPolishTargetUnavailable")?;
+                text.resize(capacity, 0u16);
+                let copied = send(0x000d, WPARAM(capacity), LPARAM(text.as_mut_ptr() as isize))?;
+                if copied != length {
+                    return Err("selectionPolishSelectionChanged".into());
+                }
+                text.truncate(length);
+                Ok(text)
+            };
+            let selection = || -> std::result::Result<(usize, usize), String> {
+                let (mut start, mut end) = (u32::MAX, u32::MAX);
+                send(0x00b0, WPARAM(&mut start as *mut u32 as usize),
+                    LPARAM(&mut end as *mut u32 as isize))?;
+                if start == u32::MAX || end <= start {
+                    return Err("selectionPolishSelectionChanged".into());
+                }
+                Ok((start as usize, end as usize))
+            };
+            let baseline = read()?;
+            let (start, end) = selection()?;
+            let original_units: Vec<u16> = original.encode_utf16().collect();
+            if baseline.get(start..end) != Some(original_units.as_slice()) {
+                return Err("selectionPolishSelectionChanged".into());
+            }
+            let replacement_units: Vec<u16> = replacement.encode_utf16().collect();
+            let mut expected = baseline[..start].to_vec();
+            expected.extend_from_slice(&replacement_units);
+            expected.extend_from_slice(&baseline[end..]);
+            let mut value = replacement_units;
+            value.push(0);
+            if !still_current()
+                || !uia.CompareElements(&element, &uia.GetFocusedElement().map_err(unavailable)?)
+                    .map_err(unavailable)?.as_bool()
+                || read()? != baseline || selection()? != (start, end) || !still_current()
+            {
+                return Err("selectionPolishTargetChanged".into());
+            }
+            return selection_value::submit_and_confirm(
+                &identity_current,
+                || send(0x00c2, WPARAM(1), LPARAM(value.as_ptr() as isize)).map(|_| ()),
+                || {
+                    Ok(!element.CurrentIsPassword().map_err(unavailable)?.as_bool()
+                        && allowed_process(&element).map_err(unavailable)?
+                        && read()? == expected
+                        && uia.CompareElements(&element, &uia.GetFocusedElement().map_err(unavailable)?)
+                            .map_err(unavailable)?.as_bool())
+                },
+            );
+        }
+        let value = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .map_err(unavailable)?;
+        selection_value::replace(
+            || {
+                if value.CurrentIsReadOnly().map_err(unavailable)?.as_bool()
+                    || value.CurrentValue().map_err(unavailable)?.to_string() != original
+                    || read_selection_full().as_deref() != Some(original)
+                    || !still_current()
+                    || !uia.CompareElements(&element, &uia.GetFocusedElement().map_err(unavailable)?)
+                        .map_err(unavailable)?.as_bool()
+                    || value.CurrentValue().map_err(unavailable)?.to_string() != original
+                {
+                    return Err("selectionPolishTargetUnavailable".into());
+                }
+                Ok(())
+            },
+            &still_current,
+            &identity_current,
+            || value.SetValue(&windows::core::BSTR::from(replacement)),
+            || {
+                Ok(!element.CurrentIsPassword()?.as_bool()
+                    && allowed_process(&element)?
+                    && !value.CurrentIsReadOnly()?.as_bool()
+                    && value.CurrentValue()?.to_string() == replacement
+                    && uia.CompareElements(&element, &uia.GetFocusedElement()?)?.as_bool())
+            },
+        )
+    })
+}
+
+pub(crate) unsafe fn runtime_id(element: &IUIAutomationElement) -> Result<Vec<i32>> {
     use windows::Win32::System::Ole::{
         SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
     };
@@ -105,7 +372,6 @@ unsafe fn voice_edit_selection(
 ) -> Result<Option<(usize, usize)>> {
     let Ok(pattern) = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
     else {
-        // ValuePattern-only controls support complete-field SetValue, not a selected-range replacement.
         return Ok(None);
     };
     let selection = pattern.GetSelection()?;
@@ -191,7 +457,7 @@ pub(super) fn capture_voice_edit_target() -> std::result::Result<
 pub(super) fn apply_voice_edit_target(
     target: &VoiceEditTarget,
     text: &str,
-    insert: impl FnOnce(&str) -> std::result::Result<(), String>,
+    insert: impl FnOnce(&str, &mut dyn FnMut() -> bool) -> std::result::Result<(), String>,
 ) -> std::result::Result<(), String> {
     with_voice_edit_uia(|uia| unsafe {
         let unavailable = |_| "voiceEditTargetUnavailable".to_string();
@@ -221,6 +487,18 @@ pub(super) fn apply_voice_edit_target(
                 .selection_utf16
                 .filter(|(start, end)| start != end)
                 .unwrap_or((0, target.text.encode_utf16().count()));
+            let mut selected_target = target.clone();
+            selected_target.selection_utf16 = Some(expected);
+            let still_current = || {
+                uia.GetFocusedElement()
+                    .and_then(|focused| voice_edit_snapshot(&focused))
+                    .is_ok_and(|mut current| {
+                        if current.text.is_empty() && current.selection_utf16.is_none() {
+                            current.selection_utf16 = Some((0, 0));
+                        }
+                        voice_edit_target_matches(&selected_target, &current).is_ok()
+                    })
+            };
             super::write_with_selection_recovery(
                 || {
                     range.Select().map_err(unavailable)?;
@@ -240,17 +518,10 @@ pub(super) fn apply_voice_edit_target(
                     {
                         return Err("voiceEditTargetUnavailable".into());
                     }
-                    insert(text)
+                    insert(text, &mut || still_current())
                 },
                 || {
-                    let current = uia
-                        .GetFocusedElement()
-                        .and_then(|focused| voice_edit_snapshot(&focused));
-                    let mut selected_target = target.clone();
-                    selected_target.selection_utf16 = Some(expected);
-                    if current.is_ok_and(|current| {
-                        voice_edit_target_matches(&selected_target, &current).is_ok()
-                    }) {
+                    if still_current() {
                         let _ = original_selection.Select();
                     }
                 },
@@ -309,9 +580,7 @@ mod voice_edit_tests {
     }
 }
 
-/// The paste command itself remains authoritative on failures. UIA may only
-/// promote PasteSent after observing a change in the very same editor. Failure
-/// to read the host never retries, suppresses, or changes the actual paste.
+/// Runs paste and promotes to confirmed delivery only if the same editor changes.
 pub(crate) fn insert_with_delivery_check(
     text: &str,
     consent: impl Fn() -> bool,
@@ -377,13 +646,20 @@ pub(crate) fn insert_with_delivery_check(
 }
 struct Request {
     text: String,
+    target: crate::selection::SelectionInsertionTarget,
+    on_end: Box<dyn Fn() + Send + Sync>,
     window: isize,
     lifetime: Duration,
     stop: Arc<AtomicBool>,
     callback: Callback,
 }
 
-#[implement(IUIAutomationEventHandler, IUIAutomationPropertyChangedEventHandler)]
+#[implement(
+    IUIAutomationEventHandler,
+    IUIAutomationPropertyChangedEventHandler,
+    IUIAutomationFocusChangedEventHandler,
+    IUIAutomationTextEditTextChangedEventHandler
+)]
 struct Changed {
     dirty: Arc<AtomicBool>,
 }
@@ -409,10 +685,31 @@ impl IUIAutomationPropertyChangedEventHandler_Impl for Changed_Impl {
     }
 }
 
+impl IUIAutomationFocusChangedEventHandler_Impl for Changed_Impl {
+    fn HandleFocusChangedEvent(&self, _: Option<&IUIAutomationElement>) -> Result<()> {
+        self.dirty.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+
+impl IUIAutomationTextEditTextChangedEventHandler_Impl for Changed_Impl {
+    fn HandleTextEditTextChangedEvent(
+        &self,
+        _: Option<&IUIAutomationElement>,
+        _: TextEditChangeType,
+        _: *const windows::Win32::System::Com::SAFEARRAY,
+    ) -> Result<()> {
+        self.dirty.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+
 pub(super) fn spawn_edit_watcher(
     text: String,
     lifetime: Duration,
+    target: crate::selection::SelectionInsertionTarget,
     callback: Callback,
+    on_end: Box<dyn Fn() + Send + Sync>,
 ) -> Option<Arc<AtomicBool>> {
     if text.trim().is_empty() {
         return None;
@@ -431,6 +728,7 @@ pub(super) fn spawn_edit_watcher(
                         if !request.stop.load(Ordering::Acquire) {
                             let _ = observe(&request);
                         }
+                        (request.on_end)();
                     }
                     CoUninitialize();
                 })
@@ -443,6 +741,8 @@ pub(super) fn spawn_edit_watcher(
         .send(Request {
             text,
             lifetime,
+            target,
+            on_end,
             window: unsafe { GetForegroundWindow().0 as isize },
             stop: stop.clone(),
             callback,
@@ -451,13 +751,7 @@ pub(super) fn spawn_edit_watcher(
     Some(stop)
 }
 
-/// Sensitive process name fragments (password managers, terminals). Matched against the
-/// lowercased executable filename only (not the full path), substring match.
-///
-/// Pure function — no COM, so it is unit-testable without a live UIA element. The live lookup
-/// is [`allowed_process`], shared by the edit watcher and the cursor-context reader so both
-/// paths answer identically (see `openless-core`'s equivalent `SENSITIVE_BUNDLE_PREFIXES` note
-/// on macOS: one ungated path means no gate).
+/// Lowercased executable name fragments of password managers and terminals.
 const BLOCKED_PROCESS_NAME_FRAGMENTS: &[&str] = &[
     "keepass",
     "1password",
@@ -475,7 +769,7 @@ const BLOCKED_PROCESS_NAME_FRAGMENTS: &[&str] = &[
     "putty",
 ];
 
-fn is_blocked_process_name(executable_name: &str) -> bool {
+pub(crate) fn is_blocked_process_name(executable_name: &str) -> bool {
     let lowered = executable_name.to_lowercase();
     BLOCKED_PROCESS_NAME_FRAGMENTS
         .iter()
@@ -526,7 +820,110 @@ unsafe fn read_text(element: &IUIAutomationElement) -> Result<String> {
     Ok(text)
 }
 
+fn physical_rect(rect: windows::Win32::Foundation::RECT) -> Option<Rect> {
+    let rect = Rect {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    };
+    rect.valid().then_some(rect)
+}
+
+unsafe fn caret_screen_rect(element: &IUIAutomationElement) -> Option<Rect> {
+    use windows::Win32::System::Ole::{
+        SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
+    };
+    let CaretLookup::Found(range, _) = find_caret_range(element) else {
+        return None;
+    };
+    let array = range.GetBoundingRectangles().ok()?;
+    if array.is_null() {
+        return None;
+    }
+    let rect = (|| {
+        let first = SafeArrayGetLBound(array, 1).ok()?;
+        let last = SafeArrayGetUBound(array, 1).ok()?;
+        if last.checked_sub(first)? != 3 {
+            return None;
+        }
+        let mut values = [0.0f64; 4];
+        for (offset, value) in values.iter_mut().enumerate() {
+            let index = first + offset as i32;
+            SafeArrayGetElement(array, &index, value as *mut f64 as *mut _).ok()?;
+        }
+        Rect::from_xywh(values[0], values[1], values[2], values[3])
+    })();
+    let _ = SafeArrayDestroy(array);
+    rect
+}
+
+unsafe fn capture_placement(
+    element: &IUIAutomationElement,
+    window: HWND,
+) -> Option<AnchorSnapshot> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, GetWindowThreadProcessId};
+    let mut window_rect = RECT::default();
+    GetWindowRect(window, &mut window_rect).ok()?;
+    let window_rect = physical_rect(window_rect)?;
+    let mut process_id = 0;
+    GetWindowThreadProcessId(window, Some(&mut process_id));
+    if process_id == 0 {
+        return None;
+    }
+    let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let screen_rect = GetMonitorInfoW(monitor, &mut info)
+        .as_bool()
+        .then(|| physical_rect(info.rcMonitor))
+        .flatten();
+    let anchor = if element
+        .CurrentIsOffscreen()
+        .map(|value| value.as_bool())
+        .unwrap_or(true)
+    {
+        None
+    } else {
+        caret_screen_rect(element).or_else(|| {
+            let rect = physical_rect(element.CurrentBoundingRectangle().ok()?)?;
+            let screen = screen_rect?;
+            let width = i64::from(rect.right) - i64::from(rect.left);
+            let height = i64::from(rect.bottom) - i64::from(rect.top);
+            (width > 0 && height * 2 < i64::from(screen.bottom) - i64::from(screen.top))
+                .then_some(rect)
+        })
+    };
+    Some(AnchorSnapshot {
+        window: window.0 as usize,
+        process_id,
+        window_rect,
+        anchor,
+        screen_rect,
+        captured_at: Instant::now(),
+    })
+}
+
+unsafe fn composition_blocks(element: &IUIAutomationElement) -> bool {
+    match element.GetCurrentPatternAs::<IUIAutomationTextEditPattern>(UIA_TextEditPatternId) {
+        Ok(pattern) => match pattern.GetActiveComposition() {
+            Ok(_) => true,
+            Err(error) => error.code().0 != 0,
+        },
+        Err(error) => error.code().0 != 0 && error.code().0 as u32 != UIA_E_NOTSUPPORTED,
+    }
+}
+
 unsafe fn observe(request: &Request) -> Result<()> {
+    if !crate::selection::selection_insertion_target_is_current(&request.target) {
+        return Ok(());
+    }
     let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
     let timeouts: IUIAutomation2 = uia.cast()?;
     timeouts.SetConnectionTimeout(200)?;
@@ -535,9 +932,13 @@ unsafe fn observe(request: &Request) -> Result<()> {
     if element.CurrentIsPassword()?.as_bool() || !allowed_process(&element)? {
         return Ok(());
     }
-    let active = || -> Result<bool> {
-        Ok(!request.stop.load(Ordering::Acquire)
+    let target_is_current = || {
+        !request.stop.load(Ordering::Acquire)
+            && crate::selection::selection_insertion_target_is_current(&request.target)
             && GetForegroundWindow() == HWND(request.window as *mut _)
+    };
+    let active = || -> Result<bool> {
+        Ok(target_is_current()
             && !element.CurrentIsPassword()?.as_bool()
             && uia
                 .CompareElements(&element, &uia.GetFocusedElement()?)?
@@ -559,6 +960,10 @@ unsafe fn observe(request: &Request) -> Result<()> {
     }
     .into();
     let property: IUIAutomationPropertyChangedEventHandler = handler.cast()?;
+    let focus: IUIAutomationFocusChangedEventHandler = handler.cast()?;
+    let finalized: IUIAutomationTextEditTextChangedEventHandler = handler.cast()?;
+    let text_edit_uia: IUIAutomation3 = uia.cast()?;
+    uia.AddFocusChangedEventHandler(None, &focus)?;
     let text_registered = uia
         .AddAutomationEventHandler(
             UIA_Text_TextChangedEventId,
@@ -577,26 +982,59 @@ unsafe fn observe(request: &Request) -> Result<()> {
             &[UIA_ValueValuePropertyId],
         )
         .is_ok();
-    if !text_registered && !value_registered {
-        return Ok(());
-    }
-    // Always unregister, including provider errors and opt-out. Late callbacks
-    // only retain their own dirty flag; no host text or Core sink is accessible.
+    let finalized_registered = text_edit_uia
+        .AddTextEditTextChangedEventHandler(
+            &element,
+            TreeScope_Element,
+            TextEditChangeType_CompositionFinalized,
+            None,
+            &finalized,
+        )
+        .is_ok();
     let result = (|| -> Result<()> {
-        let mut changed_at = Some(Instant::now());
+        if !has_edit_events(text_registered, value_registered, finalized_registered) {
+            return Ok(());
+        }
+        let mut settle = EditSettle::new(Instant::now());
         while started.elapsed() < request.lifetime && active()? {
             if dirty.swap(false, Ordering::AcqRel) {
-                changed_at = Some(Instant::now());
+                settle.mark_changed(Instant::now());
             }
-            if changed_at.is_some_and(|at| at.elapsed() >= Duration::from_millis(700)) {
-                changed_at = None;
+            if settle.should_probe() {
+                let composing = composition_blocks(&element);
+                settle.observe_composition(composing, Instant::now());
+            }
+            if settle.ready(Instant::now()) && !dirty.load(Ordering::Acquire) && active()? {
                 let current = read_text(&element)?;
-                if !active()?
-                    || !anchor.observe(&current, |edit| {
-                        !request.stop.load(Ordering::Acquire) && (request.callback)(edit)
-                    })
-                {
+                let composing = composition_blocks(&element);
+                settle.observe_composition(composing, Instant::now());
+                if started.elapsed() >= request.lifetime || !active()? {
                     break;
+                }
+                if settle.ready(Instant::now())
+                    && !dirty.load(Ordering::Acquire)
+                    && settle.confirm_snapshot(&current, &read_text(&element)?, Instant::now())
+                    && !dirty.load(Ordering::Acquire)
+                {
+                    settle.clear();
+                    if !anchor.observe(&current, |edit| {
+                        let snapshot = capture_placement(&element, HWND(request.window as *mut _));
+                        can_publish(
+                            || active().unwrap_or(false),
+                            || {
+                                let composing = composition_blocks(&element);
+                                settle.observe_composition(composing, Instant::now());
+                                composing
+                            },
+                            || {
+                                target_is_current()
+                                    && started.elapsed() < request.lifetime
+                                    && !dirty.load(Ordering::Acquire)
+                            },
+                        ) && (request.callback)(edit, snapshot)
+                    }) {
+                        break;
+                    }
                 }
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -609,45 +1047,20 @@ unsafe fn observe(request: &Request) -> Result<()> {
     if value_registered {
         let _ = uia.RemovePropertyChangedEventHandler(&element, &property);
     }
+    if finalized_registered {
+        let _ = text_edit_uia.RemoveTextEditTextChangedEventHandler(&element, &finalized);
+    }
+    let _ = uia.RemoveFocusChangedEventHandler(&focus);
     result
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Cursor context reader
-// ═══════════════════════════════════════════════════════════════════════════
-//
-// A separate, read-only path from the edit watcher above: `read_text()` / `observe()`
-// serve insertion-delivery checks and local edit learning (full document, never leaves the
-// device). This path serves LLM cursor context — it only ever fetches a bounded span around
-// the caret, and the result may be sent to the configured LLM provider, so it goes through
-// its own safety gate ([`allowed_process`] + `CurrentIsPassword`) before a single UIA text
-// call is made. See `windows_cursor_context开发方案.md` §4.
-
-/// Outcome of locating a usable caret [`IUIAutomationTextRange`].
 enum CaretLookup {
-    /// A zero-length (collapsed) range at the insertion point, tagged with which pattern
-    /// produced it (diagnostic only — never logged with document content).
     Found(IUIAutomationTextRange, &'static str),
-    /// `TextPattern::GetSelection()` fallback found a real (non-collapsed) selection. Per
-    /// §8 of the design doc, the first version never guesses which end is the caret —
-    /// "selection rewrite" is a separate future feature, not folded into dictation context.
     NonCollapsedSelection,
     Unavailable(&'static str),
 }
 
-/// Finds the caret as a zero-length text range. **Only callable in a `spawn_blocking`
-/// context** (every call here is a synchronous COM round-trip).
-///
-/// Priority, matching §5/§8 of the design doc:
-/// 1. `IUIAutomationTextPattern2::GetCaretRange()`, only when `isActive == TRUE` — an inactive
-///    caret is unusable and short-circuits to `Unavailable` without trying the fallback (an
-///    inactive caret on this element is unlikely to become valid by asking a different pattern).
-/// 2. `IUIAutomationTextPattern::GetSelection()`, used only when it is exactly one collapsed
-///    range — this is the compatibility path for controls without `TextPattern2`.
-/// 3. Neither pattern exists (including controls that only expose `ValuePattern`, see §9):
-///    `Unavailable`. **Never** derived from `ValuePattern::CurrentValue()` — that pattern
-///    cannot report a caret offset, and guessing one (e.g. end-of-value) would silently inject
-///    wrong context when the user is editing mid-document.
+/// Locates the caret as a collapsed `IUIAutomationTextRange` via `TextPattern2` or `TextPattern`.
 unsafe fn find_caret_range(element: &IUIAutomationElement) -> CaretLookup {
     if let Ok(pattern2) =
         element.GetCurrentPatternAs::<IUIAutomationTextPattern2>(UIA_TextPattern2Id)
@@ -656,8 +1069,6 @@ unsafe fn find_caret_range(element: &IUIAutomationElement) -> CaretLookup {
         match pattern2.GetCaretRange(&mut is_active) {
             Ok(range) if is_active.as_bool() => return CaretLookup::Found(range, "textPattern2"),
             Ok(_) => return CaretLookup::Unavailable("caret is not active"),
-            // GetCaretRange itself failed even though the pattern exists; fall through and
-            // try the TextPattern/GetSelection compatibility path below.
             Err(_) => {}
         }
     }
@@ -680,8 +1091,6 @@ unsafe fn find_caret_range(element: &IUIAutomationElement) -> CaretLookup {
         return CaretLookup::Unavailable("selection length unavailable");
     };
     if count != 1 {
-        // 0 => no selection/caret reported at all; >1 => discontiguous selection. Neither is
-        // "a caret"; stay conservative rather than picking one range heuristically.
         return CaretLookup::Unavailable("no single caret-equivalent selection range");
     }
     let Ok(range) = selection.GetElement(0) else {
@@ -711,7 +1120,6 @@ fn cursor_read_plan(budget_chars: usize) -> Option<(i32, i32, i32)> {
     Some((over_fetch, over_fetch, text_cap))
 }
 
-/// Keep endpoint checks separate from text length: UIA units are linguistic, not Unicode scalars.
 unsafe fn read_range_side(
     caret: &IUIAutomationTextRange,
     endpoint: TextPatternRangeEndpoint,
@@ -755,9 +1163,7 @@ unsafe fn read_range_side(
     Ok(RangeText { text, moved })
 }
 
-/// Reads the document window around the caret. **Only callable in a `spawn_blocking`
-/// context.** Never reads the full document (��7 of the design doc): the range is expanded
-/// from the caret by `MoveEndpointByUnit`, not sliced out of `DocumentRange()`.
+/// Expands from the caret range to read a bounded document window without reading the full document.
 unsafe fn read_document(element: &IUIAutomationElement, budget_chars: usize) -> super::ReadOutcome {
     let (caret, source) = match find_caret_range(element) {
         CaretLookup::Found(range, source) => (range, source),
@@ -792,7 +1198,6 @@ unsafe fn read_document(element: &IUIAutomationElement, budget_chars: usize) -> 
         Err(reason) => return super::ReadOutcome::Unavailable(reason),
     };
 
-    // Diagnostic only: no document content or application identity is logged.
     log::debug!(
         "[cursor-context] source={source} before_want={before_want} before_moved={} before_chars={} after_want={after_want} after_moved={} after_chars={}",
         before.moved,
@@ -808,14 +1213,7 @@ unsafe fn read_document(element: &IUIAutomationElement, budget_chars: usize) -> 
     super::ReadOutcome::Window(super::window_around_cursor(&text, cursor, budget_chars))
 }
 
-/// Synchronously reads the document around the cursor. **Only callable in a `spawn_blocking`
-/// context** — see [`super::windows_probe`] for the async/timeout wrapper.
-///
-/// Gate order follows §15-17 of the design doc: password field and process blocklist are
-/// checked immediately after acquiring the focused element, before any text pattern is
-/// touched. Focus consistency (§12) is re-checked right before returning a successful window,
-/// so a focus change mid-read (Alt+Tab, OpenLess's own UI stealing focus, …) discards the
-/// result instead of mixing one app's text with another's dictation.
+/// Synchronously reads the document around the cursor after safety-gate and focus checks.
 pub(super) fn read_around_cursor_blocking(
     budget_chars: usize,
     target: Option<crate::selection::SelectionInsertionTarget>,
@@ -868,8 +1266,6 @@ pub(super) fn read_around_cursor_blocking(
                 return Ok(outcome);
             }
 
-            // Focus must not have moved during the read above — otherwise this window's "before"
-            // text could belong to a different app than the dictation that is about to use it.
             if GetForegroundWindow() != initial_window
                 || !uia
                     .CompareElements(&element, &uia.GetFocusedElement()?)?
@@ -931,9 +1327,6 @@ mod cursor_context_tests {
 
     #[test]
     fn a_name_that_merely_contains_a_blocked_fragment_is_still_blocked() {
-        // Substring match is intentional here (unlike the macOS bundle-id prefix match): Windows
-        // executable names have no reverse-DNS namespace to anchor a prefix check against, and
-        // helper/updater binaries commonly append suffixes to the vendor name.
         assert!(is_blocked_process_name("1password-updater.exe"));
     }
 }

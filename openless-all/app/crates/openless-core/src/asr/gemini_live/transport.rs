@@ -58,7 +58,6 @@ pub(crate) fn endpoint(base: &str) -> Result<url::Url> {
     Ok(url)
 }
 
-/// Preserve proxy settings, loopback bypass, TLS, and the no-redirect credential policy.
 pub(super) async fn connect(config: &super::GeminiLiveConfig) -> Result<Socket> {
     let url = endpoint(&config.base_url)?;
     let mut auth = HeaderValue::from_str(config.api_key.trim())

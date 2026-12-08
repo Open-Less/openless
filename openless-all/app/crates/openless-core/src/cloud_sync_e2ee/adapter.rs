@@ -16,8 +16,6 @@ use crate::cloud_sync_e2ee_store::{
 
 use super::{document_error, local::LocalStorage, service::SyncServiceData, SyncResult};
 
-// Composition boundary: keep the existing injected services explicit rather than
-// adding a second dependency bundle solely for this constructor.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build(
     config: super::EncryptedSyncConfig,
@@ -29,6 +27,37 @@ pub(crate) fn build(
     events: crate::events::BackendEventPublisher,
     tasks: Arc<dyn crate::TaskSpawner>,
 ) -> SyncResult<(super::EncryptedSyncService, Arc<CoreSyncStore>)> {
+    let credential_store_for_service = credentials.clone();
+    let (origin, local, store) = build_store(
+        config,
+        data_dir,
+        repositories,
+        credentials,
+        tasks,
+        "encrypted-sync",
+    )?;
+    let service = super::EncryptedSyncService::new(
+        super::SyncServiceConfig {
+            origin,
+            github_client_id,
+        },
+        marketplace,
+        local,
+        store.clone(),
+        credential_store_for_service,
+        events,
+    );
+    Ok((service, store))
+}
+
+pub(super) fn build_store(
+    config: super::EncryptedSyncConfig,
+    data_dir: &Path,
+    repositories: crate::BackendRepositories,
+    credentials: Arc<dyn crate::CredentialStore>,
+    tasks: Arc<dyn crate::TaskSpawner>,
+    root_name: &str,
+) -> SyncResult<(String, LocalStorage, Arc<CoreSyncStore>)> {
     let origin = url::Url::parse(&config.service_origin)
         .map_err(|_| super::error("unsupported_protocol"))?;
     if origin.scheme() != "https"
@@ -42,13 +71,13 @@ pub(crate) fn build(
         return Err(super::error("unsupported_protocol"));
     }
     let origin = origin.origin().ascii_serialization();
-    let root = data_dir.join("encrypted-sync");
+    let root = data_dir.join(root_name);
     log::debug!(
         "[e2ee-adapter] build start data_dir={} root={}",
         data_dir.display(),
         root.display()
     );
-    std::fs::create_dir_all(&root).map_err(|error| {
+    crate::fs_ops::create_dir_all(&root).map_err(|error| {
         log::error!(
             "[e2ee-adapter] create encrypted-sync root failed path={} err={error}",
             root.display()
@@ -80,7 +109,6 @@ pub(crate) fn build(
         credentials.clone(),
     );
     log::debug!("[e2ee-adapter] stage=store_new");
-    let credential_store_for_service = credentials.clone();
     let store = Arc::new(
         CoreSyncStore::new(
             repositories,
@@ -97,24 +125,10 @@ pub(crate) fn build(
         })?,
     );
     log::debug!("[e2ee-adapter] stage=store_ok");
-    let service = super::EncryptedSyncService::new(
-        super::SyncServiceConfig {
-            origin,
-            github_client_id,
-        },
-        marketplace,
-        local,
-        store.clone(),
-        credential_store_for_service,
-        events,
-    );
-    Ok((service, store))
+    Ok((origin, local, store))
 }
 
-/// Build the native document store without requiring a configured sync account.
-/// The local bundle uses the same repositories, credential store, gate and
-/// device identity as the rest of Core, but keeps its protected extensions in a
-/// separate namespace from the cloud-sync state.
+/// Build the native document store in an isolated namespace without a sync account.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_local_store(
     data_dir: &Path,
@@ -124,7 +138,7 @@ pub(crate) fn build_local_store(
     tasks: Arc<dyn crate::TaskSpawner>,
 ) -> SyncResult<Arc<CoreSyncStore>> {
     let root = data_dir.join("encrypted-sync");
-    std::fs::create_dir_all(&root).map_err(|error| {
+    crate::fs_ops::create_dir_all(&root).map_err(|error| {
         log::error!(
             "[e2ee-adapter] create local migration root failed path={} err={error}",
             root.display()
@@ -161,11 +175,10 @@ pub(crate) fn build_local_store(
 
 pub(crate) fn load_device_id(root: &Path) -> SyncResult<String> {
     let device_path = root.join("device-id");
-    let device_id = match std::fs::read_to_string(&device_path) {
+    let device_id = match crate::fs_ops::read_to_string(&device_path) {
         Ok(value) => value,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            // Never invent another keyring/AAD binding for existing ciphertext.
-            for entry in std::fs::read_dir(root).map_err(|error| {
+            for entry in crate::fs_ops::read_dir(root).map_err(|error| {
                 log::error!(
                     "[e2ee-adapter] read encrypted-sync root failed path={} err={error}",
                     root.display()
@@ -180,8 +193,13 @@ pub(crate) fn load_device_id(root: &Path) -> SyncResult<String> {
                     super::error("local_storage_unavailable")
                 })?;
                 let path = entry.path();
-                if path.is_dir()
-                    && std::fs::read_dir(&path)
+                let owned = entry
+                    .file_name()
+                    .to_str()
+                    .is_none_or(crate::cloud_sync_e2ee_store::gate::is_owned_sync_entry);
+                if owned
+                    && crate::fs_ops::is_dir(&path)
+                    && crate::cloud_sync_e2ee_store::gate::contains_owned_sync_entry(&path)
                         .map_err(|error| {
                             log::error!(
                                 "[e2ee-adapter] inspect protected dir failed path={} err={error}",
@@ -189,8 +207,6 @@ pub(crate) fn load_device_id(root: &Path) -> SyncResult<String> {
                             );
                             super::error("local_storage_unavailable")
                         })?
-                        .next()
-                        .is_some()
                 {
                     log::error!(
                         "[e2ee-adapter] device-id missing but ciphertext present under {}; recovery required",
@@ -213,7 +229,7 @@ pub(crate) fn load_device_id(root: &Path) -> SyncResult<String> {
             })? {
                 id
             } else {
-                std::fs::read_to_string(&device_path).map_err(|error| {
+                crate::fs_ops::read_to_string(&device_path).map_err(|error| {
                     log::error!(
                         "[e2ee-adapter] reread raced device-id failed path={} err={error}",
                         device_path.display()
@@ -320,8 +336,6 @@ impl ProtectedExtensionStore for LocalStorage {
 }
 
 fn scope_bucket(scope: &SyncScope) -> DocumentResult<String> {
-    // Changing the cloud encryption password keeps the same locally protected
-    // baseline/tombstone bucket; account or vault changes never share it.
     let bytes = serde_json::to_vec(&[
         &scope.service_origin,
         &scope.owner_github_id,
@@ -367,6 +381,9 @@ impl SyncServiceData for CoreSyncStore {
     }
     fn device(&self) -> SourceDevice {
         CoreSyncStore::device(self)
+    }
+    fn local_modified_at(&self) -> Option<String> {
+        CoreSyncStore::local_modified_at(self)
     }
     fn custom_server_origin(&self) -> Option<String> {
         CoreSyncStore::custom_server_origin(self)

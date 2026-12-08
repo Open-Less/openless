@@ -44,7 +44,6 @@ async fn sends_raw_pcm_and_trailing_samples_before_activity_end() {
     .await;
     let capture = Arc::new(TranscriptCapture::default());
     let asr = connect(&endpoint, capture.clone()).await;
-    // Capture boundaries need not align to a sample or a network frame.
     asr.consume_pcm_chunk(&pcm[..101]);
     asr.consume_pcm_chunk(&pcm[101..4_105]);
     asr.consume_pcm_chunk(&pcm[4_105..]);
@@ -213,7 +212,6 @@ async fn cancelling_an_idle_writer_prevents_later_preview_delivery() {
         )
         .await;
         cancellation_received.await.unwrap();
-        // The peer may have already closed; either outcome must suppress this preview.
         let _ = socket.send(Message::text(json!({"serverContent": {
             "interimInputTranscription": {"text": "After cancellation"}
         }}).to_string())).await;

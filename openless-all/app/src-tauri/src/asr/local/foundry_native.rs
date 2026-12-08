@@ -65,8 +65,6 @@ mod imp {
         expected_file: &'static str,
     }
 
-    // Keep these versions aligned with foundry-local-sdk's deps_versions_winml.json.
-    // The native core and ORT use a versioned C API and will crash on a mixed runtime.
     const PACKAGES: &[NativePackage] = &[
         NativePackage {
             name: "Microsoft.AI.Foundry.Local.Core.WinML",

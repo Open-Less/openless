@@ -1,24 +1,63 @@
-/* Utility windows and dialogs share a quiet, opaque surface and precise controls. */
 :root {
-  --ol-dialog-radius: var(--ol-surface-radius);
   --ol-dialog-border: color-mix(in srgb, var(--ol-ink) 12%, var(--ol-surface));
   --ol-dialog-shadow:
-    0 32px 90px -24px rgba(18, 28, 48, 0.26), 0 8px 28px -12px rgba(18, 28, 48, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 0.5);
+    0 32px 90px -24px rgba(18, 28, 48, 0.26), 0 8px 28px -12px rgba(18, 28, 48, 0.16);
   --ol-dialog-backdrop: color-mix(in srgb, var(--ol-overlay-bg) 80%, transparent);
   --ol-dialog-wash: color-mix(in srgb, var(--ol-blue) 3%, var(--ol-surface));
 }
 
-.ol-dialog-overlay {
+.ol-dialog-overlay::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
   backdrop-filter: blur(8px) saturate(115%);
   -webkit-backdrop-filter: blur(8px) saturate(115%);
+}
+.ol-dialog-overlay[data-backdrop='blur-only'] {
+  background: transparent;
+}
+.ol-app-viewport .ol-dialog-overlay::before,
+.ol-dialog-overlay[data-backdrop='blur-only']::before {
+  content: none;
+}
+.ol-app-viewport {
+  --ol-dialog-content-filter: blur(var(--ol-m-backdrop-blur, 4px));
+}
+/* Only opaque main windows (data-ol-scale="preferences") paint the canvas behind a receding
+   dialog; compact/floating overlay windows (capsule, ask) must stay transparent. */
+.ol-app-viewport[data-ol-scale='preferences'] {
+  background: var(--ol-canvas);
+}
+.ol-viewport-content {
+  transform-origin: center center;
+  transition:
+    transform var(--ol-m-backdrop-duration, 360ms) var(--ease-backdrop, cubic-bezier(0.2, 0.9, 0.1, 1)),
+    filter var(--ol-m-backdrop-duration, 360ms) var(--ease-backdrop, cubic-bezier(0.2, 0.9, 0.1, 1));
+}
+.ol-viewport-content:has(+ .ol-viewport-portals > .ol-dialog-overlay:not(.is-closing)) {
+  transform: scale(var(--ol-m-backdrop-scale, 0.95));
+  filter: var(--ol-dialog-content-filter);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ol-viewport-content {
+    transition: none;
+  }
+  .ol-viewport-content:has(+ .ol-viewport-portals > .ol-dialog-overlay:not(.is-closing)) {
+    transform: none;
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .ol-app-viewport {
+    --ol-dialog-content-filter: none;
+  }
 }
 .ol-dialog-card {
   color: var(--ol-ink);
   isolation: isolate;
-  background-image: linear-gradient(150deg, var(--ol-surface) 45%, var(--ol-dialog-wash));
+  background-image: none;
 }
-.ol-dialog-card :is(button, input, textarea, select):focus-visible {
+.ol-dialog-card :is(button:where(:not(.ol-button)), input, textarea, select):focus-visible {
   outline: 2px solid var(--ol-blue);
   outline-offset: 3px;
 }
@@ -96,30 +135,8 @@
   pointer-events: none;
 }
 .ol-tool-close {
-  display: grid;
-  place-items: center;
-  flex: 0 0 30px;
-  height: 30px;
   align-self: flex-start;
   margin: -3px -5px 0 0;
-  border-radius: var(--ol-r-md);
-  color: var(--ol-ink-3);
-  cursor: pointer;
-  transition:
-    background 0.15s ease,
-    color 0.15s ease,
-    transform 0.15s ease;
-}
-.ol-tool-close:hover {
-  color: var(--ol-ink);
-  background: var(--ol-control-muted);
-}
-.ol-tool-close:active {
-  transform: scale(0.94);
-}
-.ol-tool-close:focus-visible {
-  outline: 2px solid var(--ol-blue);
-  outline-offset: 2px;
 }
 .ol-tool-close svg {
   pointer-events: none;
@@ -148,8 +165,8 @@
   font: 14px/1.8 var(--ol-font-sans);
   outline: none;
   transition:
-    border-color 0.18s ease,
-    box-shadow 0.18s ease;
+    border-color var(--duration-hover) var(--ease-out),
+    box-shadow var(--duration-hover) var(--ease-out);
 }
 .ol-tool-editor:focus {
   border-color: var(--ol-blue);
@@ -181,54 +198,12 @@
 .ol-tool-footer {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 14px 20px;
   flex-shrink: 0;
   border-top: 1px solid var(--ol-line-soft);
   background: var(--ol-dialog-wash);
-}
-.ol-tool-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  min-height: 36px;
-  padding: 8px 15px;
-  border: 1px solid var(--ol-line);
-  border-radius: var(--ol-r-md);
-  background: var(--ol-surface);
-  color: var(--ol-ink-2);
-  font: 550 12.5px/1.4 var(--ol-font-sans);
-  transition:
-    background 0.15s ease,
-    border-color 0.15s ease,
-    transform 0.15s ease;
-}
-.ol-tool-button:hover:not(:disabled) {
-  background: var(--ol-surface-2);
-  border-color: var(--ol-line-strong);
-}
-.ol-tool-button:active:not(:disabled) {
-  transform: translateY(1px);
-}
-.ol-tool-button:focus-visible {
-  outline: 2px solid var(--ol-blue);
-  outline-offset: 3px;
-}
-.ol-tool-button.is-primary {
-  background: var(--ol-blue);
-  border-color: var(--ol-blue);
-  color: #fff;
-  box-shadow: 0 3px 7px rgba(37, 99, 235, 0.14);
-}
-.ol-tool-button.is-primary:hover:not(:disabled) {
-  background: var(--ol-blue-hover);
-  border-color: var(--ol-blue-hover);
-}
-.ol-tool-button:disabled,
-.ol-tool-close:disabled {
-  opacity: 0.45;
-  cursor: default;
 }
 .ol-intent-instruction {
   padding: 16px;
@@ -244,13 +219,19 @@
 }
 .ol-intent-options {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: var(--ol-grid-gutter);
 }
-.ol-intent-options .ol-tool-button {
-  min-height: 38px;
-  gap: 8px;
-  padding: 8px 10px;
+.ol-intent-options > * {
+  grid-column: span 6;
+}
+@media (max-width: 640px) {
+  .ol-intent-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ol-intent-options > * {
+    grid-column: 1 / -1;
+  }
 }
 .ol-intent-window .ol-tool-header {
   min-height: 64px;
@@ -275,14 +256,9 @@
 }
 .ol-intent-cancel {
   align-self: center;
-  border: 0;
-  min-height: 28px;
-  background: transparent;
-  color: var(--ol-ink-3);
 }
 
-/* Embedded settings/model editors retain their own focus, scrolling and mobile layouts. */
-.ol-model-dialog-overlay {
+.ol-model-dialog-overlay::before {
   backdrop-filter: blur(8px) saturate(115%);
   -webkit-backdrop-filter: blur(8px) saturate(115%);
 }
@@ -295,8 +271,6 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .ol-tool-window,
-  .ol-tool-close,
-  .ol-tool-button,
   .ol-dialog-overlay,
   .ol-dialog-card {
     animation: none !important;
@@ -327,4 +301,17 @@
   .ol-tool-footer {
     padding: 10px 16px;
   }
+}
+
+/* ── WebKitGTK（Linux 的 GTK 宿主）──────────────────────────────────────────
+   `backdrop-filter` 在这条链上代价极高且不稳定：整窗模糊每帧都要离屏合成，
+   打开设置浮层时会掉帧（用户看到的「进设置抖一下」），而部分版本直接退化
+   成一片平灰（看起来像「灰色渲错了」）。
+   这里退化成半透明底色：观感接近，但只花一次填充。 */
+html[data-ol-engine='webkitgtk'] .ol-dialog-overlay,
+html[data-ol-engine='webkitgtk'] .ol-model-dialog-overlay,
+html[data-ol-engine='webkitgtk'] .ol-overlay-blur {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background-color: var(--ol-dialog-backdrop);
 }

@@ -1,6 +1,4 @@
-//! Concurrent release discovery and bounded transport sampling for the updater.
-//! GitHub owns release freshness; the rolling CDN is an independent backup and accelerator.
-//! Tauri still verifies the signed artifact and version before installation.
+//! Concurrent CDN and GitHub release discovery with transport sampling.
 
 use crate::types::UpdateChannel;
 #[path = "update_source/artifact_fallback.rs"]
@@ -11,13 +9,9 @@ pub(crate) use artifact_fallback::{
     github_fallback_for_cdn_artifact, resolve_artifact_download_url,
 };
 
-/// CDN that serves both the update manifests and the mirrored release artifacts.
 pub(crate) const CDN_BASE: &str = "https://dl.aeoform.com";
 
-/// Manifest URL for `channel`, with the `{{target}}` / `{{arch}}` tokens left in place for
-/// `tauri-plugin-updater` to substitute at check time.
-///
-/// `format!` doubles the braces, so `{{{{target}}}}` renders as the literal `{{target}}`.
+/// Returns the updater manifest URL template with `{{target}}` / `{{arch}}` placeholders.
 pub fn endpoint_template(channel: UpdateChannel) -> String {
     let (path, suffix) = match channel {
         UpdateChannel::Stable => ("stable", ""),
@@ -26,11 +20,7 @@ pub fn endpoint_template(channel: UpdateChannel) -> String {
     format!("{CDN_BASE}/updates/{path}/latest-{{{{target}}}}-{{{{arch}}}}{suffix}.json")
 }
 
-/// Concrete manifest URL for clients that fetch the manifest themselves (Android).
-///
-/// `target`/`arch` use the updater token convention (`android` + `aarch64`, `darwin` +
-/// `x86_64`, …), i.e. the same values the plugin would substitute into
-/// [`endpoint_template`].
+/// Builds a concrete manifest URL for `channel`, `target`, and `arch`.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub fn manifest_url(channel: UpdateChannel, target: &str, arch: &str) -> String {
     endpoint_template(channel)
@@ -109,11 +99,58 @@ mod tests {
     }
 }
 
-/// Prefer a nearby mirror when latency and throughput are comparable.
-/// Version precedence is resolved before measuring transport performance.
 #[cfg(not(mobile))]
 pub(crate) fn mirror_is_faster(mirror: (f64, f64), github: (f64, f64)) -> bool {
     mirror.0 <= github.0 * 1.2 && mirror.1 >= github.1 * 0.8
+}
+
+#[cfg(not(mobile))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReleaseSource {
+    Mirror,
+    Github,
+}
+
+/// Selects the newer release, breaking version ties by estimated download finish time.
+#[cfg(not(mobile))]
+pub(crate) fn choose_release(
+    mirror_version: &str,
+    github_version: &str,
+    mirror_sample: Option<(f64, f64)>,
+    github_sample: Option<(f64, f64)>,
+) -> Result<ReleaseSource, String> {
+    let mirror = semver::Version::parse(mirror_version).map_err(|e| e.to_string())?;
+    let github = semver::Version::parse(github_version).map_err(|e| e.to_string())?;
+    Ok(match mirror.cmp_precedence(&github) {
+        std::cmp::Ordering::Greater => ReleaseSource::Mirror,
+        std::cmp::Ordering::Less => ReleaseSource::Github,
+        std::cmp::Ordering::Equal => faster_release(mirror_sample, github_sample),
+    })
+}
+
+#[cfg(not(mobile))]
+fn finish_seconds(sample: Option<(f64, f64)>) -> f64 {
+    const REFERENCE_BYTES: f64 = 100.0 * 1024.0 * 1024.0;
+    match sample {
+        Some((latency, throughput))
+            if latency.is_finite()
+                && latency >= 0.0
+                && throughput.is_finite()
+                && throughput > 0.0 =>
+        {
+            latency + REFERENCE_BYTES / throughput
+        }
+        _ => f64::INFINITY,
+    }
+}
+
+#[cfg(not(mobile))]
+fn faster_release(mirror: Option<(f64, f64)>, github: Option<(f64, f64)>) -> ReleaseSource {
+    if finish_seconds(mirror) < finish_seconds(github) {
+        ReleaseSource::Mirror
+    } else {
+        ReleaseSource::Github
+    }
 }
 
 #[cfg(not(mobile))]
@@ -159,7 +196,6 @@ pub(crate) fn prefer_mirror(mirror: Option<(f64, f64)>, github: Option<(f64, f64
     }
 }
 
-/// GitHub's release assets remain independent of the rolling CDN manifest.
 #[cfg(not(mobile))]
 pub(crate) async fn github_manifest(channel: UpdateChannel) -> Result<serde_json::Value, String> {
     match github_api_manifest(channel).await {
@@ -264,6 +300,33 @@ mod routing_tests {
         assert!(!mirror_is_faster((0.2, 30_000_000.), (0.1, 10_000_000.)));
         assert!(!mirror_is_faster((0.1, 2_000_000.), (0.1, 10_000_000.)));
     }
+
+    #[test]
+    fn newer_release_wins_and_equal_releases_follow_the_faster_path() {
+        assert_eq!(
+            choose_release("2.0.3", "2.0.2", None, None).unwrap(),
+            ReleaseSource::Mirror
+        );
+        assert_eq!(
+            choose_release("2.0.2-Beta.7", "2.0.2-Beta.8", None, None).unwrap(),
+            ReleaseSource::Github
+        );
+        assert_eq!(
+            choose_release("2.0.2", "2.0.2", Some((0.05, 8_000_000.)), Some((0.4, 1_000_000.)))
+                .unwrap(),
+            ReleaseSource::Mirror
+        );
+        assert_eq!(
+            choose_release("2.0.2", "2.0.2", Some((0.4, 1_000_000.)), Some((0.05, 8_000_000.)))
+                .unwrap(),
+            ReleaseSource::Github
+        );
+        assert_eq!(
+            choose_release("2.0.2+build.1", "2.0.2+build.2", None, Some((0.2, 1_000_000.)))
+                .unwrap(),
+            ReleaseSource::Github
+        );
+    }
 }
 
 #[cfg(not(mobile))]
@@ -348,8 +411,6 @@ mod release_freshness_tests {
     }
 }
 
-/// Public release pages remain usable when an anonymous API quota is exhausted.
-/// Only this repository's canonical tags and signed updater assets are accepted.
 #[cfg(not(mobile))]
 async fn github_web_manifest(channel: UpdateChannel) -> Result<serde_json::Value, String> {
     async fn text(url: &str) -> Result<String, String> {
@@ -387,7 +448,6 @@ async fn github_web_manifest(channel: UpdateChannel) -> Result<serde_json::Value
         .rsplit('/')
         .next()
         .ok_or("missing artifact filename")?;
-    // GitHub HTML encodes '+' in names; decode before looking up the exact index key.
     let name = android::decode_asset_name(name).ok_or("invalid artifact filename")?;
     let signature = signature_index::extract(&body, tag, &name, indexed)?;
     let version = github_signed_version(signature.trim(), version)?;

@@ -1,3 +1,4 @@
+use crate::filesystem::{File, Metadata, OpenOptions, ReadDir};
 use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -27,6 +28,67 @@ pub enum HostAction {
     Notify(String),
 }
 
+/// Host-owned blocking filesystem. Core retains publication, recovery and E2EE policy.
+/// Implementations must preserve create-new exclusivity, atomic same-volume rename,
+/// owner-only Unix secrets, and the host's directory durability semantics.
+pub trait FileSystemPort: Send + Sync {
+    fn open(&self, path: &Path, options: &OpenOptions) -> std::io::Result<File>;
+    fn read_dir(&self, path: &Path) -> std::io::Result<ReadDir>;
+    fn symlink_metadata(&self, path: &Path) -> std::io::Result<Metadata>;
+    fn create_dir_all(&self, path: &Path) -> std::io::Result<()>;
+    fn create_dir(&self, path: &Path) -> std::io::Result<()>;
+    fn remove_dir(&self, path: &Path) -> std::io::Result<()>;
+    fn remove_dir_all(&self, path: &Path) -> std::io::Result<()>;
+    fn hard_link(&self, from: &Path, to: &Path) -> std::io::Result<()>;
+    fn copy(&self, from: &Path, to: &Path) -> std::io::Result<u64>;
+    /// Materialize one validated regular archive member. The Host owns native
+    /// permissions and timestamps; Core owns path, size and entry-type validation.
+    fn write_archive_file(
+        &self,
+        path: &Path,
+        source: &mut dyn std::io::Read,
+        mode: u32,
+        modified_seconds: Option<u64>,
+    ) -> std::io::Result<()>;
+    fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf>;
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>>;
+    fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()>;
+    fn create_private_file(&self, path: &Path) -> std::io::Result<File>;
+    fn open_file_for_sync(&self, path: &Path) -> std::io::Result<File>;
+    fn create_private_directory(&self, path: &Path) -> std::io::Result<()>;
+    fn set_private_directory_permissions(&self, path: &Path) -> std::io::Result<()>;
+    fn set_private_file_permissions(&self, path: &Path) -> std::io::Result<()>;
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()>;
+    fn sync_directory(&self, path: &Path) -> std::io::Result<()>;
+    fn remove_file(&self, path: &Path) -> std::io::Result<()>;
+    fn metadata(&self, path: &Path) -> std::io::Result<Metadata>;
+    /// Classify native link failures without exposing errno knowledge to Core.
+    fn hard_link_unsupported(&self, error: &std::io::Error) -> bool {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+        )
+    }
+    /// Publish already-flushed bytes by atomic rename. The caller must treat a
+    /// subsequent directory-sync failure as an unknown publication outcome.
+    /// A supplied sibling temporary path keeps collision/recovery policy in Core.
+    fn atomic_write(&self, temporary: &Path, destination: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = self.create_private_file(temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        self.rename(temporary, destination)
+    }
+    fn exists(&self, path: &Path) -> std::io::Result<bool> {
+        match self.metadata(path) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}
+
 pub trait HostActions: Send + Sync {
     fn request(&self, action: HostAction) -> Result<(), BackendError>;
 }
@@ -46,6 +108,41 @@ pub struct CapturedTextTarget {
 }
 
 pub trait HostContextAdapter: Send + Sync {
+    /// Optional structured text from this session's frozen original control.
+    /// Called only with cursor-context consent. No native identity or scene
+    /// metadata belongs in this value. Legacy hosts keep the existing capture.
+    fn capture_document_context(
+        &self,
+    ) -> BoxFuture<'static, Option<crate::host_document::CursorContext>> {
+        Box::pin(async { None })
+    }
+    /// Local destination evidence from capture time. This is deliberately kept
+    /// separate from HostContextCapture, whose text may be sent to a model.
+    fn target_identity(&self) -> Option<crate::host_document::target::HostTargetIdentity> {
+        None
+    }
+    /// Native checks may block; hosts must run them off the async worker.
+    fn validate_target(
+        &self,
+    ) -> BoxFuture<'static, crate::host_document::target::HostTargetValidation> {
+        Box::pin(async { crate::host_document::target::HostTargetValidation::Unavailable })
+    }
+    /// Stable identity, when this adapter is attached to a frozen insertion target.
+    fn input_app(&self) -> Option<crate::app_style_routing::InputApp> {
+        None
+    }
+    /// Reliable semantic location from the same frozen insertion target, never inferred
+    /// from document text or window titles. Called only with cursor context enabled.
+    /// Hosts without a trusted control label/role leave this unavailable.
+    fn input_location(&self) -> Option<String> {
+        None
+    }
+    /// Optional blocking-host implementation. The result is trusted semantic
+    /// vocabulary only; URL/title/page text require a separate per-turn grant.
+    fn capture_input_location(&self) -> BoxFuture<'static, Option<String>> {
+        let location = self.input_location();
+        Box::pin(async move { location })
+    }
     /// Capture foreground application metadata for attribution and input policy.
     /// `include_cursor=false` forbids reading document/AX text, not querying the
     /// application identity. Hosts must honor this before any document access.
@@ -118,6 +215,9 @@ pub struct VoiceDictationHandoff {
 /// decides lifecycle and stale-event policy; the host decides how local ASR and
 /// the native capture stream are implemented.
 pub trait VoiceActivationRuntime: Send + Sync + 'static {
+    /// Apply runtime-only standby intent even before a recognizer exists.
+    fn set_capture_paused(&self, _revision: u64, _paused: bool) {}
+
     fn configure(
         &self,
         config: VoiceActivationConfig,
@@ -284,7 +384,11 @@ pub enum EngineStage {
 pub enum EngineProgress {
     /// The recorder is registered; provider preparation may still be pending.
     CaptureReady,
-    RecordingLevel { elapsed_ms: u64, level: f32 },
+    RecordingLevel {
+        elapsed_ms: u64,
+        level: f32,
+    },
+    CapturedDurationMs(u64),
     RecordingLimitReached,
     RecordingFault(BackendError),
     Notification(crate::types::NotificationPayload),
@@ -294,8 +398,25 @@ pub enum EngineProgress {
 }
 
 pub trait EngineProgressSink: Send + Sync {
+    /// Snapshot after recorder stop has frozen the last clipboard revision.
+    fn dictation_references(&self, _session_id: SessionId) -> Vec<crate::dictation_references::Reference> { Vec::new() }
     fn publish(&self, session_id: SessionId, progress: EngineProgress) -> Result<(), BackendError>;
 }
+
+/// Async hook invoked by two-stage [`DictationEngine`] implementations after
+/// transcription completes and before polishing begins.
+///
+/// The hook acquires the backend's strict FIFO delivery turn (waiting for all
+/// earlier submitted segments to complete polishing, insertion, and history
+/// persistence), refreshes the session context (e.g., latest `prior_turns`),
+/// prepares deferred text insertion, and returns `Some(context)` only when the
+/// session context actually changed (or `None` when unchanged).
+pub type BeforePolishHook = Box<
+    dyn FnOnce(
+            SessionId,
+        ) -> BoxFuture<'static, Result<Option<Arc<DictationContext>>, BackendError>>
+        + Send,
+>;
 
 pub trait DictationEngine: Send + Sync + 'static {
     /// Begin host-owned, memory-only capture as soon as a physical generation
@@ -344,15 +465,47 @@ pub trait DictationEngine: Send + Sync + 'static {
         progress: std::sync::Arc<dyn EngineProgressSink>,
     ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>>;
 
+    /// Finalize transcription concurrently when supported, then invoke
+    /// `before_polish` to enter the backend's strict FIFO delivery turn and
+    /// receive refreshed context (such as newly persisted `prior_turns`) before
+    /// polishing begins.
+    ///
+    /// Engines that do not split transcription and polishing (such as Omni or
+    /// legacy test doubles) inherit this default, which acquires the FIFO turn
+    /// first, refreshes context when supported, and delegates to [`Self::finish`].
+    fn finish_with_polish_gate(
+        self: Arc<Self>,
+        session_id: SessionId,
+        progress: std::sync::Arc<dyn EngineProgressSink>,
+        before_polish: BeforePolishHook,
+    ) -> BoxFuture<'static, Result<EngineResult, EngineFailure>> {
+        Box::pin(async move {
+            if let Some(refreshed) = before_polish(session_id)
+                .await
+                .map_err(EngineFailure::from)?
+            {
+                match self.update_context(session_id, refreshed).await {
+                    Ok(()) => {}
+                    Err(error) if error.code == BackendErrorCode::Unsupported => {}
+                    Err(error) => return Err(EngineFailure::from(error)),
+                }
+            }
+            self.finish(session_id, progress).await
+        })
+    }
+
     /// Retain an early stop request, preserving PCM and stop errors for finish().
     /// Returns false until the session is registered, or for legacy engines.
-    fn stop_recording(&self, _session_id: SessionId) -> BoxFuture<'static, Result<bool, BackendError>> {
+    fn stop_recording(
+        &self,
+        _session_id: SessionId,
+    ) -> BoxFuture<'static, Result<bool, BackendError>> {
         Box::pin(async { Ok(false) })
     }
 
     /// Replace the immutable session snapshot before finalization when a host
-    /// action (currently Android's finish-and-translate gesture) is only known
-    /// at stop time. Implementations that retain the context must override this
+    /// action (translation, destination or output-style selection) changes the
+    /// final polish intent. Implementations that retain the context must override this
     /// method; settings are never re-read here.
     fn update_context(
         &self,
@@ -566,6 +719,13 @@ pub trait RecordingControlSink: Send + Sync {
 pub trait RecordingArchive: Send + Sync {
     fn is_available(&self) -> bool;
 
+    /// Validate the finalized canonical archive without loading all audio when
+    /// the host can inspect its header and file metadata directly.
+    fn pcm_byte_len(&self) -> BoxFuture<'static, Result<u64, BackendError>> {
+        let read = self.read_pcm();
+        Box::pin(async move { read.await.map(|pcm| pcm.len() as u64) })
+    }
+
     /// Move an undecided capture into the permanent quick-note archive.
     /// Hosts that do not need separate storage can keep the default no-op.
     fn promote_to_quick_note(&self) -> BoxFuture<'static, Result<(), BackendError>> {
@@ -584,6 +744,24 @@ pub trait RecordingArchive: Send + Sync {
                 "recording archive cannot provide canonical PCM",
             ))
         })
+    }
+
+    fn read_pcm_range(
+        &self,
+        offset: u64,
+        len: usize,
+    ) -> BoxFuture<'static, Result<Vec<u8>, BackendError>> {
+        let read = self.read_pcm();
+        Box::pin(async move {
+            let pcm = read.await?;
+            let start = usize::try_from(offset).unwrap_or(usize::MAX).min(pcm.len());
+            let end = start.saturating_add(len).min(pcm.len());
+            Ok(pcm[start..end].to_vec())
+        })
+    }
+
+    fn write_error(&self) -> Option<String> {
+        None
     }
 
     fn discard(&self) -> BoxFuture<'static, Result<(), BackendError>>;
@@ -697,10 +875,22 @@ pub struct TranscriptOutput {
     pub duration_ms: u64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TranscriptMetadata {
+    /// Detected language, when the ASR provider reports one.
+    pub language: Option<String>,
+    /// Provider confidence in the final transcript, when available.
+    pub confidence: Option<f32>,
+}
+
 /// One provider transcription session that receives PCM while recording.
 pub trait TranscriptionSession: AudioConsumer {
     fn asr_call_label(&self) -> Option<crate::auxiliary::AsrCallLabel> {
         None
+    }
+
+    fn transcript_metadata(&self) -> TranscriptMetadata {
+        TranscriptMetadata::default()
     }
 
     /// Drain provider notices discovered during finalization. This lets a
@@ -791,12 +981,61 @@ pub trait TextPolisher: Send + Sync {
     fn cancel(&self, session_id: SessionId) -> BoxFuture<'static, Result<(), BackendError>>;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InsertionSessionPolicy {
+    pub allow_streaming: bool,
+    pub composition_input: bool,
+}
+
+impl Default for InsertionSessionPolicy {
+    fn default() -> Self {
+        Self {
+            allow_streaming: true,
+            composition_input: false,
+        }
+    }
+}
+
 pub trait TextInserter: Send + Sync {
+    /// Core calls this on the captured inserter, or on the host inserter when capture returns None.
+    fn resolve_session_policy(
+        &self,
+        _preferences: &crate::shared_types::UserPreferences,
+        _front_app: Option<&str>,
+    ) -> InsertionSessionPolicy {
+        InsertionSessionPolicy::default()
+    }
+
+    fn dictation_references(&self, _session_id: SessionId) -> Vec<crate::dictation_references::Reference> { Vec::new() }
+    /// Optional desktop reference enrichment after all text processing, before history/delivery.
+    /// Other hosts retain exact legacy behavior without implementing this hook.
+    fn enrich_dictation_text(&self, _session_id: SessionId, text: String, _duration_ms: u64) -> String { text }
+    /// Desktop keyboard/input-source preparation must run in the serialized
+    /// processing lane, so a recording never owns another segment's native state.
+    fn defer_preparation_until_stop(&self) -> bool {
+        false
+    }
     /// Freeze the native destination and its matching host-context reader before context or
-    /// credentials can await. Only capture identity here; input-source changes belong to `begin`
-    /// and its existing cancellation cleanup. Target-independent adapters use None.
+    /// credentials can await. The returned `CapturedTextTarget.inserter` freezes native settings
+    /// (such as newline mode, TSF fallback or Android strategy) alongside that identity for
+    /// both `resolve_session_policy` and `begin`. Later focus and settings changes apply to new
+    /// captures. Input-source changes belong to `begin` and its cancellation cleanup.
     fn capture_target(&self) -> Option<CapturedTextTarget> {
         None
+    }
+
+    /// Host-owned editors can bind feedback to this exact recording before Starting is emitted.
+    fn capture_target_for_session(&self, _session_id: SessionId) -> Option<CapturedTextTarget> {
+        self.capture_target()
+    }
+
+    /// Bind native insertion parameters to the same snapshot Core uses for this reservation.
+    fn capture_target_with_preferences(
+        &self,
+        session_id: SessionId,
+        _preferences: &crate::UserPreferences,
+    ) -> Option<CapturedTextTarget> {
+        self.capture_target_for_session(session_id)
     }
 
     fn begin(
@@ -807,12 +1046,24 @@ pub trait TextInserter: Send + Sync {
 }
 
 pub trait TextInsertionSession: Send + Sync {
+    /// Whether terminal delivery or cancellation errors leave native state requiring cleanup.
+    fn retains_cleanup_on_terminal_error(&self) -> bool {
+        false
+    }
+
     /// Native preparation can decline streaming while retaining final paste
     /// support (for example when macOS cannot switch the keyboard input source).
     /// Core owns the fallback decision; adapters must never acknowledge chunks
     /// they did not consume just to keep the stream alive.
     fn supports_streaming(&self) -> bool {
         true
+    }
+
+    /// Whether a zero-typed streaming session whose reconciliation requested
+    /// `CopyFallback` (without cancellation) should still run `finish`'s
+    /// final insertion/paste path on this host instead of copy-only fallback.
+    fn supports_zero_typed_final_fallback(&self) -> bool {
+        false
     }
 
     fn write(&self, text: String) -> BoxFuture<'static, Result<InsertWriteResult, BackendError>>;
@@ -841,6 +1092,21 @@ pub trait TextInsertionSession: Send + Sync {
 /// document baseline. Keeping that decision here prevents macOS AX code from
 /// owning vocabulary policy or accepting a report from a stale generation.
 pub trait EditObservationSink: Send + Sync {
+    /// Snapshot-based native evidence may propose confirmed words only.
+    /// Expression samples need the explicit history feedback choice.
+    fn publish_vocabulary_only(&self, edit: crate::host_document::EditPair) -> bool {
+        let _ = edit;
+        false
+    }
+
+    fn observation_id(&self) -> Option<u64> {
+        None
+    }
+
+    fn session_id(&self) -> Option<SessionId> {
+        None
+    }
+
     fn observation_duration(&self) -> std::time::Duration {
         std::time::Duration::from_secs(60)
     }
@@ -882,6 +1148,17 @@ pub struct InsertWriteResult {
 pub struct UnsupportedTextInserter;
 
 impl TextInserter for UnsupportedTextInserter {
+    fn resolve_session_policy(
+        &self,
+        _preferences: &crate::shared_types::UserPreferences,
+        _front_app: Option<&str>,
+    ) -> InsertionSessionPolicy {
+        InsertionSessionPolicy {
+            allow_streaming: false,
+            composition_input: false,
+        }
+    }
+
     fn begin(
         &self,
         _session_id: SessionId,
@@ -936,11 +1213,7 @@ mod resource_tests {
             resolver.resolve(Path::new("../secret")).unwrap_err().code,
             crate::errors::BackendErrorCode::InvalidArgument
         );
-        let absolute = if cfg!(windows) {
-            PathBuf::from("C:/secret")
-        } else {
-            PathBuf::from("/secret")
-        };
+        let absolute = std::env::current_dir().unwrap().join("secret");
         assert_eq!(
             resolver.resolve(&absolute).unwrap_err().code,
             crate::errors::BackendErrorCode::InvalidArgument

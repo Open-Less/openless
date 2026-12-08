@@ -62,9 +62,7 @@ pub fn paste_via_accessibility_with_result(text: &str) -> String {
     PASTE_RESULT_SERVICE_NOT_CONNECTED.to_string()
 }
 
-/// Capture the focused Android editor as a short-lived, generation-bound
-/// target. The returned token is intentionally opaque to callers outside the
-/// Android adapter; Rust only parses its field text and offsets.
+/// Captures the focused Android editor as a generation-bound target.
 pub fn capture_voice_edit_target() -> Result<Option<String>, String> {
     #[cfg(target_os = "android")]
     {
@@ -100,8 +98,6 @@ pub fn is_accessibility_enabled() -> bool {
     false
 }
 
-/// Only retry paste when Kotlin explicitly reports the accessibility process is unreachable.
-/// TIMEOUT and JNI/protocol errors must not retry: the first paste may already have succeeded.
 pub(crate) fn should_retry_paste_after_failure(reason: &str) -> bool {
     reason == PASTE_RESULT_SERVICE_NOT_CONNECTED
 }
