@@ -4,6 +4,7 @@ import nativeHost from 'libopenless_harmony.so';
 import { HarmonyApi } from '../HarmonyApi';
 import { StyleEditing } from './StyleEditing';
 import { Labels } from '../common/Labels';
+import { usesSystemDictation } from '../common/DictationRoute';
 import {
   ActivityDay,
   Channel,
@@ -18,6 +19,7 @@ import {
   PlatformCapabilities,
   ProviderDescriptor,
   SettingsSnapshot,
+  UserPreferences,
   TranslationConfig,
   StartupSnapshot,
   StylePack,
@@ -159,7 +161,8 @@ export class Api {
     const revision: number = (await Api.settings()).revision;
     const multimodal: boolean = mode === 'multimodal';
     const args = '{"expectedRevision":' + revision.toString() + ',"edits":{"/pipelineMode":' + JSON.stringify(mode) +
-      ',"/multimodalPipelineEnabled":' + (multimodal ? 'true' : 'false') + '}}';
+      ',"/multimodalPipelineEnabled":' + (multimodal ? 'true' : 'false') +
+      (multimodal ? ',"/harmonySystemSpeechEnabled":false' : '') + '}}';
     return JSON.parse(await Api.value('update_setting_fields', args)) as SettingsSnapshot;
   }
 
@@ -230,6 +233,10 @@ export class Api {
 
   static async activeDictation(): Promise<DictationRouting> {
     const status: CredentialStatus = await Api.credentialStatus();
+    const preferences: UserPreferences = (await Api.settings()).preferences;
+    if (usesSystemDictation(preferences.harmonySystemSpeechEnabled, status.pipelineMode)) {
+      return { pipelineMode: 'traditional', speech: '本机语音输入' };
+    }
     if (status.pipelineMode === 'multimodal') {
       return { pipelineMode: 'multimodal', speech: await Api.channelLabel('omni', status.activeOmniProvider) };
     }
@@ -470,17 +477,9 @@ export class Api {
       '{"flowId":' + JSON.stringify(flowId) + '}')) as GithubDeviceFlowPoll;
   }
 
-  /**
-   * Learning suggestions live in the backend snapshot (the desktop UI receives them
-   * as events; the Harmony host has no event channel, so the snapshot is the source).
-   */
+  /** Read Core's ephemeral queue directly; errors must not become an empty list. */
   static async pendingCorrections(): Promise<PendingCorrection[]> {
-    const wire = await Api.value('get_startup_snapshot', '{}');
-    const snapshot = JSON.parse(wire) as SnapshotWithPending;
-    const backend = snapshot.backend;
-    if (backend === undefined) return [];
-    const list = backend.pendingCorrections;
-    return list === undefined ? [] : list;
+    return JSON.parse(await Api.value('pending_corrections', '{}')) as PendingCorrection[];
   }
 
   static async acceptCorrection(id: string): Promise<void> {
@@ -567,6 +566,10 @@ export class Api {
     await Api.value('start_dictation', '{}');
   }
 
+  static async takeDictationCompletion(): Promise<VoiceResult> {
+    return JSON.parse(await Api.value('take_dictation_completion', '{}')) as VoiceResult;
+  }
+
   static async stopDictation(): Promise<VoiceResult> {
     return JSON.parse(await Api.value('stop_dictation', '{}')) as VoiceResult;
   }
@@ -648,14 +651,6 @@ export interface PendingCorrection {
   replacement: string;
   source?: string;
   at?: string;
-}
-
-interface SnapshotWithPending {
-  backend?: PendingBackend;
-}
-
-interface PendingBackend {
-  pendingCorrections?: PendingCorrection[];
 }
 
 export interface MarketplaceAuth {

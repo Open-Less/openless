@@ -37,6 +37,7 @@ pub fn styles(owner: &Host) -> Result<Value, String> {
             runtime: Arc::new(runtime),
             backend: Arc::new(backend),
             credentials,
+            polisher: Arc::new(openless_core::TextPolisherRouter::default()),
         };
         let channel = dispatch(
             &test,
@@ -241,6 +242,7 @@ pub fn voice(owner: &Host) -> Result<Value, String> {
             runtime,
             backend,
             credentials: Arc::new(HarmonyCredentials::new(root.join("channels.json"))),
+            polisher: Arc::new(openless_core::TextPolisherRouter::default()),
         };
         let session = dispatch(&test, "start_dictation", json!({}))?;
         let id: SessionId = serde_json::from_value(session.clone()).map_err(|e| e.to_string())?;

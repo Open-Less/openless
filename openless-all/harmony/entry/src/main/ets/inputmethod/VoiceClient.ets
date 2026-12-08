@@ -6,6 +6,7 @@ import { restoreHarmonyCredentials } from '../CredentialVault';
 import { restoreVoiceConfiguration } from '../VoiceConfiguration';
 import { ImeSpeechDraft, SpeechFrame, SpeechWord } from '../imeactor/ImeSpeechDraft';
 import { SystemSpeech, SystemSpeechSnapshot } from '../common/SystemSpeech';
+import { usesSystemDictation } from '../common/DictationRoute';
 
 interface NativeReply { ok: boolean; error?: string; }
 interface StartReply extends NativeReply { value: string; }
@@ -117,14 +118,18 @@ export class VoiceClient {
     run.stage = 'settings';
     const settings: SettingsReply = JSON.parse(await nativeHost.invokeAsync('get_settings', '{}'));
     if (!settings.ok) throw new Error(settings.error || '麦克风设置读取失败');
-    if (settings.value.harmonySystemSpeechEnabled !== false) {
+    if (!status.ok) throw new Error('无法读取听写路由');
+    if (usesSystemDictation(settings.value.harmonySystemSpeechEnabled, status.value.pipelineMode)) {
       // The system recognizer owns audio. Never start a Core/cloud ASR session.
       run.speech?.close(); run.speech = undefined;
       run.systemResult = new Promise<VoiceResult>((resolve, reject) => { run.resolveSystem = resolve; run.rejectSystem = reject; });
       run.systemResult.catch(() => {});
       run.systemSpeech = new SystemSpeech((snapshot: SystemSpeechSnapshot) => {
         try { this.check(run); } catch (_) { run.systemSpeech?.dispose(); run.rejectSystem?.(new Error('录音已取消')); return; }
-        if (snapshot.phase === 'done') run.resolveSystem?.({ rawText: snapshot.text, polishedText: snapshot.text });
+        if (snapshot.phase === 'done') {
+          const text = run.systemSpeech?.takeCompletion();
+          if (text !== undefined) this.completeSystem(run, text);
+        }
         if (snapshot.phase === 'error') {
           run.failure = snapshot.error; run.rejectSystem?.(new Error(snapshot.error)); failed(snapshot.error);
         }
@@ -188,6 +193,19 @@ export class VoiceClient {
     this.check(run);
     run.stage = 'recording';
     console.info('[OpenLess Voice] recording started');
+  }
+
+  private async completeSystem(run: VoiceRun, text: string): Promise<void> {
+    try {
+      this.check(run);
+      const reply: StopReply = JSON.parse(await nativeHost.invokeAsync('complete_external_transcription', JSON.stringify({ text: text })));
+      this.check(run);
+      if (!reply.ok) throw new Error(reply.error || '系统听写后处理失败');
+      run.resolveSystem?.(reply.value);
+    } catch (error) {
+      run.failure = (error as Error).message;
+      run.rejectSystem?.(new Error(run.failure));
+    }
   }
 
   private async release(run: VoiceRun): Promise<void> {

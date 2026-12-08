@@ -467,17 +467,24 @@ export struct QaPage {
     try {
       if (this.phase === 'idle' || this.dictError.length > 0) {
         await Api.startDictation();
+        this.receiveDictation();
       } else {
-        const voice = await Api.stopDictation();
-        const text: string = voice.polishedText.length > 0 ? voice.polishedText : voice.rawText;
-        this.question = text;
-        this.pushTurn(text);
+        await Api.stopDictation();
       }
     } catch (error) {
       this.error = (error as Error).message;
     } finally {
       this.busy = false;
     }
+  }
+
+  private async receiveDictation(): Promise<void> {
+    try {
+      const voice = await Api.takeDictationCompletion();
+      const text: string = voice.polishedText || voice.rawText;
+      this.question = this.question.length > 0 && text.length > 0 ? this.question + '\n' + text : this.question + text;
+      this.pushTurn(text);
+    } catch (error) { this.error = (error as Error).message; }
   }
 
   /** Newest first, capped: this is a scratch pad, not persisted history. */

@@ -12,7 +12,11 @@ const source = readFileSync(
 const compiled = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
-function host(granted = true, systemSpeech = false) {
+const routeExports = {};
+vm.runInNewContext(ts.transpileModule(readFileSync(new URL('../../harmony/entry/src/main/ets/common/DictationRoute.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS },
+}).outputText, { exports: routeExports });
+function host(granted = true, systemSpeech = false, pipelineMode = 'traditional') {
   // The native UI has no DOM: the capability layer publishes dictation state into
   // AppStorage, and pages observe it with @StorageLink.
   const store = new Map();
@@ -40,16 +44,19 @@ function host(granted = true, systemSpeech = false) {
       cancels++;
     }
   }
+  let system;
   const exports = {};
   vm.runInNewContext(compiled, {
     exports,
     console,
     AppStorage,
     VoiceClient,
+    usesSystemDictation: routeExports.usesSystemDictation,
     SystemSpeech: class {
-      constructor(change) { this.change = change; }
+      constructor(change) { this.change = change; system = this; }
+      takeCompletion() { const text = this.result; this.result = undefined; return text; }
       async start() { this.change({ phase: 'listening', text: '', error: '' }); }
-      finish() { this.change({ phase: 'done', text: '本机识别', error: '' }); }
+      finish() { if (this.finished) return; this.finished = true; this.result = '本机识别'; this.change({ phase: 'done', text: '本机识别', error: '' }); }
       dispose() {}
     },
     abilityAccessCtrl: {
@@ -63,11 +70,14 @@ function host(granted = true, systemSpeech = false) {
   const api = new exports.HarmonyApi();
   api.configure({ applicationInfo: { accessTokenId: 1 } });
   api.native = async (command) => {
+    if (command === 'get_credentials') return JSON.stringify({ ok: true, value: { pipelineMode } });
+    if (command === 'complete_external_transcription') return JSON.stringify({ ok: true, value: { rawText: '本机识别', polishedText: 'Core 后处理' } });
     assert.equal(command, 'get_settings_snapshot');
     return JSON.stringify({ ok: true, value: { preferences: { harmonySystemSpeechEnabled: systemSpeech }, revision: 1 } });
   };
   return {
     api,
+    naturalEnd: () => system.finish(),
     realtime: () => ({
       phase: store.get('dictPhase'),
       level: store.get('dictLevel'),
@@ -97,8 +107,30 @@ assert.equal((await local.invoke('start_dictation')).ok, true);
 assert.equal(local.last().phase, 'recording');
 assert.equal(local.starts(), 0, 'system speech must never call the cloud VoiceClient');
 const localResult = await local.invoke('stop_dictation');
-assert.deepEqual(localResult.value, { rawText: '本机识别', polishedText: '本机识别' });
+assert.deepEqual(localResult.value, { rawText: '本机识别', polishedText: 'Core 后处理' });
 assert.equal(local.last().phase, 'idle');
+
+for (const mode of ['traditional', 'multimodal', 'deepseek']) {
+  const routed = host(true, true, mode);
+  assert.equal((await routed.invoke('start_dictation')).ok, true);
+  assert.equal(routed.starts(), mode === 'traditional' ? 0 : 1, 'UI and microphone agree on effective route');
+  await routed.invoke('cancel_dictation');
+}
+for (const natural of [true, false]) {
+  const h = host(true, true);
+  await h.invoke('start_dictation');
+  const completion = h.invoke('take_dictation_completion');
+  assert.equal((await h.invoke('take_dictation_completion')).ok, false, 'only one consumer may claim completion');
+  if (natural) h.naturalEnd();
+  await h.invoke('stop_dictation'); // including natural/manual race
+  assert.deepEqual((await completion).value, { rawText: '本机识别', polishedText: 'Core 后处理' });
+  assert.equal(h.backendChanges(), 1);
+}
+const abandoned = host(true, true);
+await abandoned.invoke('start_dictation');
+const abandonedResult = abandoned.invoke('take_dictation_completion');
+await abandoned.invoke('cancel_dictation');
+assert.equal((await abandonedResult).ok, false, 'cancellation rejects the waiting owner');
 
 const normal = host();
 assert.equal((await normal.invoke('start_dictation')).ok, true);
@@ -144,6 +176,21 @@ assert.equal(
 );
 assert.equal(cancelled.last().phase, 'idle');
 assert.equal(cancelled.cancels(), 1);
+
+const successor = host();
+await successor.invoke('start_dictation');
+let retireOld;
+successor.stopWith(new Promise(resolve => { retireOld = resolve; }));
+const oldStop = successor.invoke('stop_dictation');
+await successor.invoke('cancel_dictation');
+successor.stopWith(Promise.resolve({ rawText: 'new', polishedText: 'new result' }));
+await successor.invoke('start_dictation');
+const newCompletion = successor.invoke('take_dictation_completion');
+retireOld({ rawText: 'stale', polishedText: 'stale' });
+assert.equal((await oldStop).ok, false);
+assert.equal(successor.last().phase, 'recording', 'late retirement cannot reset its successor');
+await successor.invoke('stop_dictation');
+assert.equal((await newCompletion).value.polishedText, 'new result', 'old stop cannot reject the new completion owner');
 
 const startup = host();
 let finishStart;

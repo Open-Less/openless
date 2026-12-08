@@ -9112,6 +9112,112 @@ impl OpenLessBackend {
             .await
     }
 
+    /// Finish an OS-recognized transcript without starting an ASR/audio provider.
+    /// Processing and history stay in Core; the independent recognizer trial
+    /// deliberately never calls this entry point.
+    pub async fn complete_external_transcription(
+        &self,
+        text: String,
+        options: DictationStartOptions,
+        polisher: &dyn crate::ports::TextPolisher,
+    ) -> Result<DictationResult, BackendError> {
+        let session_id = SessionId::new();
+        self.voice_sessions.acquire(
+            session_id,
+            crate::voice_session::VoiceSessionKind::Dictation,
+        )?;
+        let _resources = self.voice_sessions.hold_resources(session_id)?;
+        let result = self
+            .finish_external_transcription(session_id, text, options, polisher)
+            .await;
+        self.voice_sessions.release(session_id);
+        result
+    }
+
+    async fn finish_external_transcription(
+        &self,
+        session_id: SessionId,
+        text: String,
+        mut options: DictationStartOptions,
+        polisher: &dyn crate::ports::TextPolisher,
+    ) -> Result<DictationResult, BackendError> {
+        if text.trim().is_empty() || text.len() > 65536 {
+            return Err(BackendError::new(
+                BackendErrorCode::InvalidArgument,
+                "empty or oversized external transcript",
+            ));
+        }
+        options.insert_text = false;
+        // QaText captures the configured polish/translation/correction context
+        // without demanding credentials for an ASR provider we will never use.
+        let mut context = self
+            .capture_dictation_context(&options, DictationContextPurpose::QaText)
+            .await?;
+        context.pipeline_mode = crate::shared_types::PipelineMode::Traditional;
+        context.asr = crate::dictation_context::ProviderInvocation::for_provider("harmony-system-speech");
+        let context = Arc::new(context);
+        let raw_text = crate::correction::apply_correction_rules(&text, &context.correction_rules);
+        let uses_polisher =
+            context.uses_llm_polisher() && !context.skips_polish_for_short_text(&raw_text);
+        let mut polish_failed = false;
+        let output = if uses_polisher {
+            let output = if let Some(error) = context.deferred_llm_error.clone() {
+                Err(error)
+            } else {
+                polisher
+                    .polish(
+                        session_id,
+                        Arc::clone(&context),
+                        raw_text.clone(),
+                        Arc::new(DiscardTextStream),
+                    )
+                    .await
+            };
+            match output {
+                Ok(output) => Some(output),
+                Err(error) if error.code == BackendErrorCode::Cancelled => return Err(error),
+                Err(_) => {
+                    // Recognition succeeded: retain its text even if optional
+                    // post-processing fails. History explicitly marks polishFailed.
+                    polish_failed = true;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let engine_result = crate::ports::EngineResult {
+            raw_text: raw_text.clone(),
+            asr_transcript: (text != raw_text).then_some(text),
+            polished_text: output
+                .as_ref()
+                .map(|output| output.text.clone())
+                .unwrap_or_else(|| raw_text.clone()),
+            polish_source: output
+                .as_ref()
+                .and_then(|output| output.source_text.clone()),
+            duration_ms: 0,
+            polish_failed,
+            asr_ms: None,
+            polish_ms: None,
+            has_audio_recording: Some(false),
+            asr_call_label: None,
+            llm_call_label: output
+                .as_ref()
+                .and_then(|output| output.llm_call_label.clone()),
+        };
+        let result = DictationResult {
+            session_id,
+            raw_text,
+            polished_text: engine_result.polished_text.clone(),
+            polish_source: engine_result.polish_source.clone(),
+            duration_ms: 0,
+            inserted: crate::types::InsertStatus::NotRequested,
+        };
+        self.persist_completed_dictation(&context, &result, None, &engine_result, &[]);
+        Ok(result)
+    }
+
     pub async fn start_external_dictation(&self) -> Result<SessionId, BackendError> {
         self.start_external_dictation_with_options(DictationStartOptions::default())
             .await
@@ -18450,6 +18556,110 @@ mod tests {
         assert_eq!(history[0].error_code.as_deref(), Some("polishFailed"));
         assert!(history[0].translation_active);
 
+        backend.shutdown().await.unwrap();
+        let _ = crate::fs_ops::remove_dir_all(data_dir);
+    }
+
+    #[tokio::test]
+    async fn external_transcript_uses_core_correction_polish_translation_and_history_without_audio()
+    {
+        let data_dir =
+            std::env::temp_dir().join(format!("openless-external-text-{}", uuid::Uuid::new_v4()));
+        let engine =
+            crate::testing::FixtureDictationEngine::successful("must not run", "must not run");
+        let backend = backend_with_dictation_engine(data_dir.clone(), Arc::new(engine.clone()));
+        backend.start().await.unwrap();
+        backend
+            .add_correction_rule("扣的".into(), "Codex".into())
+            .unwrap();
+        backend
+            .activate_style_pack(crate::style_packs::builtin_style_pack_id(
+                crate::types::PolishMode::Light,
+            ))
+            .unwrap();
+        let polisher = crate::testing::FixtureTextPolisher::successful("Core polished");
+        let result = backend
+            .complete_external_transcription(
+                "扣的".into(),
+                DictationStartOptions::default(),
+                &polisher,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.raw_text, "Codex");
+        assert_eq!(result.polished_text, "Core polished");
+        assert_eq!(polisher.inputs(), vec!["Codex"]);
+        assert!(
+            engine.actions().is_empty(),
+            "OS transcript never starts an audio/ASR engine"
+        );
+        let history = backend.list_history().unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].asr_transcript.as_deref(), Some("扣的"));
+        assert_eq!(history[0].final_text, "Core polished");
+        assert_eq!(history[0].has_audio_recording, Some(false));
+
+        let mut preferences = backend.get_preferences();
+        preferences.polish_skip_max_chars = 100;
+        preferences.translation_target_language = "English".into();
+        preferences.working_languages = vec!["简体中文".into()];
+        backend.set_preferences(preferences).unwrap();
+        let translated = crate::testing::FixtureTextPolisher::successful("Translated");
+        let result = backend
+            .complete_external_transcription(
+                "短句".into(),
+                DictationStartOptions {
+                    translation_requested: true,
+                    ..Default::default()
+                },
+                &translated,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result.polished_text, "Translated",
+            "explicit translation is not skipped for short text"
+        );
+        assert!(backend
+            .list_history()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.translation_active && entry.final_text == "Translated"));
+        assert!(backend
+            .complete_external_transcription(
+                " ".into(),
+                DictationStartOptions::default(),
+                &translated
+            )
+            .await
+            .is_err());
+        assert_eq!(
+            backend.list_history().unwrap().len(),
+            2,
+            "empty recognition is not persisted"
+        );
+        let failing = crate::testing::FixtureTextPolisher::failing(BackendError::new(
+            BackendErrorCode::Provider,
+            "offline",
+        ));
+        let retained = backend
+            .complete_external_transcription(
+                "原文保留".into(),
+                DictationStartOptions {
+                    translation_requested: true,
+                    ..Default::default()
+                },
+                &failing,
+            )
+            .await
+            .unwrap();
+        assert_eq!(retained.polished_text, "原文保留");
+        assert!(backend
+            .list_history()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.error_code.as_deref() == Some("polishFailed")
+                && entry.raw_transcript == "原文保留"));
         backend.shutdown().await.unwrap();
         let _ = crate::fs_ops::remove_dir_all(data_dir);
     }

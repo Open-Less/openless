@@ -25,17 +25,18 @@ function pageHarness() {
     .replace(/^import[\s\S]*?from '[^']+';\n/gm, '').replace(/^@Component\n/gm, '')
     .replace(/@(StorageLink|Watch)\('[^']*'\)\s*/g, '').replace(/@State\s+/g, '')
     .replace('export struct SettingsPage', 'export class SettingsPage') + '\n}\n';
+  const api = { marketplaceAuthStatus: async () => ({ signedIn: true }), cloudSyncStatus: async () => ({ hasSnapshot: false }) };
   const exports = {};
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText,
     { exports, ...uiTestGlobals, console, Scroller: class {}, PcShortcuts: { defaults: () => ({}) },
       EncryptedSync: service, SYNC_CONSENT: 'encrypted-full-snapshot-v2', notify: message => calls.push(['notify', message]),
-      Api: { marketplaceAuthStatus: async () => ({ signedIn: true }), cloudSyncStatus: async () => ({ hasSnapshot: false }) },
+      Api: api,
       AppStorage: { get: key => store.get(key), setOrCreate: (key, value) => store.set(key, value) },
     });
   const page = new exports.SettingsPage();
   page.encrypted = status;
   page.reload = async () => { calls.push(['reload']); };
-  return { page, calls, service, setStatus: next => { status = next; page.encrypted = next; } };
+  return { page, calls, service, api, setStatus: next => { status = next; page.encrypted = next; } };
 }
 
 test('all nine acceptance surfaces are native, actionable, and in prototype group order', () => {
@@ -117,6 +118,22 @@ test('server sheet persists native configuration and custom-token sign-in; failu
   page.serverOpen = true;
   await page.saveSyncServer();
   assert.equal(page.serverOpen, true); assert.match(page.sheetError, /offline/);
+});
+
+test('custom E2EE account and server configuration work without marketplace GitHub, including marketplace read failure', async () => {
+  for (const failure of [false, true]) {
+    const { page, calls, api, setStatus } = pageHarness();
+    api.marketplaceAuthStatus = async () => { if (failure) throw new Error('market offline'); return { signedIn: false }; };
+    setStatus({ ...base(), serviceOrigin: 'https://sync.example.com', account: { login: 'custom-user' } });
+    await page.loadSyncStatus();
+    assert.equal(page.syncLoggedIn, false);
+    assert.equal(page.encrypted.account.login, 'custom-user');
+    page.serverDraft = 'https://sync.example.com'; page.serverToken = 'fixture-token';
+    await page.saveSyncServer();
+    assert.ok(calls.some(([name]) => name === 'cloud_sync_e2ee_sign_in_with_token'));
+    await page.toggleEncrypted(true);
+    assert.equal(page.passwordOpen, true);
+  }
 });
 
 test('password sheet opens before network preparation and remains editable on a failed prepare', async () => {

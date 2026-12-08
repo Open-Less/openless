@@ -1,5 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { I18n } from '../common/I18n';
+import { usesSystemDictation } from '../common/DictationRoute';
 import { ModelConfiguration } from '../data/ModelConfiguration';
 import { ModelFormField } from '../components/models/ModelFormField';
 import { AppearanceSegment } from '../components/settings/AppearanceSegment';
@@ -935,7 +936,7 @@ export struct CredentialsPage {
       Column() {
         if (kind === 'asr') {
           RowItem({ title: this.t('本机语音输入'), subtitle: this.t('鸿蒙原生 ASR · 无需密钥'),
-            value: this.prefs.harmonySystemSpeechEnabled !== false ? '✓' : '', valueAccent: true,
+            value: usesSystemDictation(this.prefs.harmonySystemSpeechEnabled, this.status.pipelineMode) ? '✓' : '', valueAccent: true,
             showChevron: false, onTap: () => this.selectSystemSpeech() })
         }
         if (this.cloudChannels(kind).length === 0 && kind !== 'asr') {

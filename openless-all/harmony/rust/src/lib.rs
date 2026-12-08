@@ -27,6 +27,7 @@ struct Host {
     runtime: Arc<tokio::runtime::Runtime>,
     backend: Arc<OpenLessBackend>,
     credentials: std::sync::Arc<credentials::HarmonyCredentials>,
+    polisher: Arc<dyn openless_core::TextPolisher>,
 }
 static HOST: OnceLock<Mutex<Host>> = OnceLock::new();
 static VOICE_CONTROL: Mutex<()> = Mutex::new(());
@@ -183,7 +184,7 @@ fn build_unstarted_host(
     dependencies.services.configure_auxiliary_runtime(
         Arc::new(openless_core::SharedAuxiliaryTextPolisher::new(
             credentials.clone(),
-            polisher,
+            polisher.clone(),
         )),
         transcription,
     );
@@ -214,6 +215,7 @@ fn build_unstarted_host(
         runtime,
         backend,
         credentials,
+        polisher,
     })
 }
 fn required<'a>(args: &'a Value, field: &str) -> Result<&'a str, String> {
@@ -295,6 +297,20 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
         "ime_cloud_candidates" => json!(host
             .runtime
             .block_on(openless_core::ime_cloud::query(required(&args, "pinyin")?))),
+        "pending_corrections" => json!(b.pending_corrections()),
+        "complete_external_transcription" => json!(host
+            .runtime
+            .block_on(b.complete_external_transcription(
+                required(&args, "text")?.into(),
+                openless_core::DictationStartOptions {
+                    insert_text: false,
+                    translation_requested: args["translationRequested"].as_bool().unwrap_or_else(||
+                        !b.get_preferences().translation_target_language.trim().is_empty()),
+                    ..Default::default()
+                },
+                host.polisher.as_ref()
+            ))
+            .map_err(|e| e.to_string())?),
         "accept_pending_correction" => {
             b.accept_pending_correction(required(&args, "id")?)
                 .map_err(|e| e.to_string())?;
@@ -770,12 +786,19 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 }
             }
             let edits = serde_json::from_value(args["edits"].clone()).map_err(|e| e.to_string())?;
-            let preferences = openless_core::preference_patch::patch_preferences_with_profile(
+            let mut preferences = openless_core::preference_patch::patch_preferences_with_profile(
                 &b.get_preferences(),
                 &edits,
                 b.platform_profile(),
             )
             .map_err(|e| e.to_string())?;
+            if openless_core::shared_types::effective_pipeline_mode(
+                preferences.multimodal_pipeline_enabled,
+                preferences.pipeline_mode,
+            ) == openless_core::shared_types::PipelineMode::Multimodal
+            {
+                preferences.harmony_system_speech_enabled = false;
+            }
             let _entered = host.runtime.enter();
             let outcome = b
                 .update_settings(
@@ -1042,10 +1065,44 @@ fn dispatch(host: &Host, command: &str, args: Value) -> Result<Value, String> {
                 "set_active_llm_provider" => openless_core::ProviderSlot::Llm,
                 _ => openless_core::ProviderSlot::Omni,
             };
-            json!(host
+            let _guard = PREFERENCES_CONTROL
+                .lock()
+                .map_err(|_| "preference gate poisoned")?;
+            let previous = if slot == openless_core::ProviderSlot::Omni {
+                Some(host.credentials.omni.load()?)
+            } else {
+                None
+            };
+            let status = host
                 .runtime
                 .block_on(b.set_active_provider(slot, required(&args, "provider")?.into()))
-                .map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+            if slot == openless_core::ProviderSlot::Omni {
+                let mut preferences = b.get_preferences();
+                preferences.harmony_system_speech_enabled = false;
+                let _entered = host.runtime.enter();
+                if let Err(error) = b.update_settings(
+                    preferences,
+                    openless_core::SettingsUpdateOptions::STRICT
+                        .at_revision(b.snapshot().preferences_revision),
+                    &openless_core::settings::NoopSettingsRuntime,
+                ) {
+                    if let Some(previous) = previous {
+                        host.credentials
+                            .omni
+                            .update(|metadata| {
+                                *metadata = previous;
+                                Ok(())
+                            })
+                            .map_err(|rollback| format!("{error}; rollback: {rollback}"))?;
+                        host.runtime
+                            .block_on(b.refresh_and_publish_credentials())
+                            .map_err(|e| e.to_string())?;
+                    }
+                    return Err(error.to_string());
+                }
+            }
+            json!(status)
         }
         _ => return Err(format!("HarmonyOS command not implemented: {command}")),
     };
@@ -1212,6 +1269,8 @@ pub unsafe extern "C" fn openless_free(ptr: *mut c_char) {
 
 #[cfg(test)]
 mod channel_probe_tests;
+#[cfg(test)]
+mod pass1_tests;
 
 #[cfg(test)]
 mod translation_tests {

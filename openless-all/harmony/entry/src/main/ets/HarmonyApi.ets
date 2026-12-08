@@ -11,6 +11,7 @@ import { testRime } from './inputmethod/RimeClient';
 import { VoiceClient, VoiceResult } from './inputmethod/VoiceClient';
 import { publishVoiceConfiguration } from './VoiceConfiguration';
 import { SystemSpeech, SystemSpeechSnapshot } from './common/SystemSpeech';
+import { usesSystemDictation } from './common/DictationRoute';
 import { SettingsSnapshot } from './data/Types';
 
 interface SettingsReply { ok: boolean; value: SettingsSnapshot; error?: string; }
@@ -34,6 +35,7 @@ interface DeviceInfo { name: string; isDefault: boolean; }
 interface DictationEvent { phase: string; level: number; error: string; }
 interface VoiceCredentialStatus { pipelineMode: string; asrConfigured: boolean; omniConfigured: boolean; }
 interface VoiceCredentialReply { ok: boolean; value: VoiceCredentialStatus; }
+interface SystemVoiceReply { ok: boolean; value: VoiceResult; error?: string; }
 /**
  * The native UI has no WebView to dispatch DOM events into, so the capability
  * layer publishes into `AppStorage`: pages observe `dictPhase` / `dictLevel` /
@@ -284,6 +286,36 @@ export class HarmonyApi {
   private finishSystem?: (result: VoiceResult) => void;
   private failSystem?: (error: Error) => void;
 
+  private completion?: Promise<VoiceResult>;
+  private resolveCompletion?: (result: VoiceResult) => void;
+  private rejectCompletion?: (error: Error) => void;
+
+  private takeDictationCompletion(): Promise<VoiceResult> {
+    const completion = this.completion;
+    if (completion === undefined) throw new Error('没有待消费的听写结果');
+    this.completion = undefined;
+    return completion;
+  }
+
+  private async completeSystemVoice(epoch: number, text: string): Promise<void> {
+    this.publishVoice('processing');
+    try {
+      const wire = JSON.parse(await this.native('complete_external_transcription', JSON.stringify({ text: text }))) as SystemVoiceReply;
+      if (epoch !== this.voiceEpoch) return;
+      if (!wire.ok) throw new Error(wire.error || '系统听写后处理失败');
+      AppStorage.setOrCreate<string>('dictTranscript', wire.value.polishedText || wire.value.rawText);
+      this.finishSystem?.(wire.value);
+      this.resolveCompletion?.(wire.value);
+      this.publishVoice('idle');
+      publishBackendChanged();
+    } catch (error) {
+      if (epoch !== this.voiceEpoch) return;
+      this.failSystem?.(new Error((error as Error).message));
+      this.rejectCompletion?.(new Error((error as Error).message));
+      this.publishVoice('idle', 0, (error as Error).message);
+    }
+  }
+
   private async startSystemVoice(epoch: number): Promise<void> {
     this.systemVoice?.dispose();
     this.systemResult = new Promise<VoiceResult>((resolve, reject) => { this.finishSystem = resolve; this.failSystem = reject; });
@@ -294,12 +326,12 @@ export class HarmonyApi {
       if (snapshot.phase === 'listening') this.publishVoice('recording');
       if (snapshot.phase === 'finishing') this.publishVoice('processing');
       if (snapshot.phase === 'done') {
-        AppStorage.setOrCreate<string>('dictTranscript', snapshot.text);
-        this.finishSystem?.({ rawText: snapshot.text, polishedText: snapshot.text });
-        this.publishVoice('idle', 0, snapshot.error);
+        const text = this.systemVoice?.takeCompletion();
+        if (text !== undefined) this.completeSystemVoice(epoch, text);
       }
       if (snapshot.phase === 'error') {
         this.failSystem?.(new Error(snapshot.error));
+        this.rejectCompletion?.(new Error(snapshot.error));
         this.publishVoice('idle', 0, snapshot.error);
       }
     }, true);
@@ -322,6 +354,11 @@ export class HarmonyApi {
     if (this.voicePhase !== 'idle') throw new Error('请先结束当前录音');
     if (AppStorage.get<boolean>('systemSpeechBusy') === true) throw new Error('请先结束端侧语音试用');
     const epoch = ++this.voiceEpoch;
+    this.rejectCompletion?.(new Error('听写已被替换'));
+    this.completion = new Promise<VoiceResult>((resolve, reject) => {
+      this.resolveCompletion = resolve; this.rejectCompletion = reject;
+    });
+    this.completion.catch(() => {});
     AppStorage.setOrCreate<string>('dictTranscript', '');
     this.publishVoice('starting');
     try {
@@ -334,7 +371,10 @@ export class HarmonyApi {
       const settings = JSON.parse(await this.native('get_settings_snapshot', '{}')) as SettingsReply;
       if (epoch !== this.voiceEpoch) throw new Error('录音已取消');
       if (!settings.ok) throw new Error(settings.error || '无法读取语音设置');
-      if (settings.value.preferences.harmonySystemSpeechEnabled !== false) {
+      const routing: VoiceCredentialReply = JSON.parse(await this.native('get_credentials', '{}'));
+      if (epoch !== this.voiceEpoch) throw new Error('录音已取消');
+      if (!routing.ok) throw new Error('无法读取听写路由');
+      if (usesSystemDictation(settings.value.preferences.harmonySystemSpeechEnabled, routing.value.pipelineMode)) {
         await this.startSystemVoice(epoch);
         return;
       }
@@ -345,43 +385,51 @@ export class HarmonyApi {
         this.voiceLevelAt = Date.now();
         this.publishVoice('recording', level);
       }, (message: string) => {
-        if (epoch === this.voiceEpoch) { this.voiceEpoch++; this.publishVoice('idle', 0, message); }
+        if (epoch === this.voiceEpoch) {
+          this.rejectCompletion?.(new Error(message));
+          this.voiceEpoch++; this.publishVoice('idle', 0, message);
+        }
       });
       if (epoch !== this.voiceEpoch) throw new Error('录音已取消');
       this.publishVoice('recording');
     } catch (error) {
-      if (epoch === this.voiceEpoch) { this.voiceEpoch++; this.publishVoice('idle', 0, String(error)); }
+      if (epoch === this.voiceEpoch) {
+        this.rejectCompletion?.(new Error((error as Error).message));
+        this.voiceEpoch++; this.publishVoice('idle', 0, String(error));
+      }
       throw new Error((error as Error).message || String(error));
     }
   }
 
   private async stopDictation(): Promise<VoiceResult> {
+    if (this.systemVoice !== undefined) {
+      this.systemVoice.finish();
+      return await this.systemResult;
+    }
     if (this.voicePhase !== 'recording') throw new Error('当前没有可停止的录音');
     const epoch = this.voiceEpoch;
     this.publishVoice('processing');
     try {
-      let result: VoiceResult;
-      if (this.systemVoice !== undefined) {
-        this.systemVoice.finish();
-        result = await this.systemResult;
-        this.systemVoice.dispose(); this.systemVoice = undefined;
-      } else {
-        result = await this.voice.stop();
-      }
+      const result: VoiceResult = await this.voice.stop();
       if (epoch !== this.voiceEpoch) throw new Error('录音已取消');
       this.voiceEpoch++;
       AppStorage.setOrCreate<string>('dictTranscript', result.polishedText || result.rawText);
       this.publishVoice('idle');
       publishBackendChanged();
+      this.resolveCompletion?.(result);
       return result;
     } catch (error) {
-      if (epoch === this.voiceEpoch) { this.voiceEpoch++; this.publishVoice('idle', 0, String(error)); }
+      if (epoch === this.voiceEpoch) {
+        this.rejectCompletion?.(new Error((error as Error).message || String(error)));
+        this.voiceEpoch++; this.publishVoice('idle', 0, String(error));
+      }
       throw new Error((error as Error).message || String(error));
     }
   }
 
   private async cancelDictation(): Promise<void> {
     const epoch = ++this.voiceEpoch;
+    this.rejectCompletion?.(new Error('录音已取消')); this.completion = undefined;
     this.systemVoice?.dispose(); this.systemVoice = undefined;
     this.failSystem?.(new Error('录音已取消')); this.finishSystem = undefined; this.failSystem = undefined;
     AppStorage.setOrCreate<string>('dictTranscript', '');
@@ -541,6 +589,7 @@ export class HarmonyApi {
         case 'get_native_translation_config': return await nativeHost.invokeAsync(command, argsJson);
         case 'start_dictation': await this.startDictation(); break;
         case 'stop_dictation': value = await this.stopDictation(); break;
+        case 'take_dictation_completion': value = await this.takeDictationCompletion(); break;
         case 'cancel_dictation': await this.cancelDictation(); break;
         case 'check_network': {
           const wire = await this.native('check_network', '{}');

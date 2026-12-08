@@ -101,7 +101,7 @@ function compile(source, globals = {}) {
   assert.equal(switched.preferences.multimodalPipelineEnabled, true);
   assert.deepEqual(calls.at(-1), {
     command: 'update_setting_fields',
-    args: { expectedRevision: 1, edits: { '/pipelineMode': 'multimodal', '/multimodalPipelineEnabled': true } },
+    args: { expectedRevision: 1, edits: { '/pipelineMode': 'multimodal', '/multimodalPipelineEnabled': true, '/harmonySystemSpeechEnabled': false } },
   });
   await Api.saveUpdateChannel('beta', 1);
   assert.deepEqual(calls.at(-1), { command: 'update_setting_fields', args: {

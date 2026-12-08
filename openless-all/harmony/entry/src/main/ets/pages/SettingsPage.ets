@@ -1,5 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { CredentialsPage } from './CredentialsPage';
+import { usesSystemDictation } from '../common/DictationRoute';
 import { ImeSettings } from '../components/settings/ImeSettings';
 import { symbolOf } from '../components/Icons';
 import { EncryptedSync, EncryptedStatus, SyncPreview, SyncConflict, SyncChoice, SYNC_CONSENT } from '../data/EncryptedSync';
@@ -425,24 +426,24 @@ export struct SettingsPage {
   private async loadSyncStatus(): Promise<void> {
     this.syncStatusReady = false;
     try {
+      this.encrypted = await EncryptedSync.status();
+    } catch (error) {
+      this.encrypted = null;
+      this.syncNote = '加密同步状态读取失败，可点击刷新重试';
+    }
+    try {
       const auth = await Api.marketplaceAuthStatus();
       this.syncLoggedIn = auth.signedIn === true;
       if (!this.syncLoggedIn) {
         this.syncAccount = '';
-        this.encrypted = null;
-        this.syncStatus = '未登录';
+        this.syncStatus = '未登录市场 GitHub';
         this.syncHasSnapshot = false;
         this.syncCountsText = '';
         this.syncLast = '';
         this.syncRevision = 0;
         return;
       }
-      try {
-        this.encrypted = await EncryptedSync.status();
-        this.syncAccount = this.encrypted.account?.login ?? this.prefs.marketplaceDevLogin ?? this.syncAccount;
-      } catch (error) {
-        this.syncNote = '加密同步状态读取失败，可点击刷新重试';
-      }
+      this.syncAccount = this.loginSnapshot.login || this.prefs.marketplaceDevLogin || this.syncAccount;
       const sync: CloudSyncStatus = await Api.cloudSyncStatus();
       this.syncRevision = sync.revision ?? 0;
       this.syncHasSnapshot = sync.hasSnapshot === true;
@@ -867,7 +868,6 @@ export struct SettingsPage {
       if (!this.viewActive) return;
       this.syncLoggedIn = false;
       this.syncAccount = '';
-      this.encrypted = null;
       this.syncHasSnapshot = false;
       this.syncCountsText = '';
       this.syncLast = '';
@@ -876,6 +876,7 @@ export struct SettingsPage {
       this.syncStatus = '未登录';
       this.syncNote = '已退出账户，本机词典、历史与设置已保留';
       this.logoutOpen = false;
+      await this.loadSyncStatus();
       notify('已退出 GitHub');
     } catch (error) {
       if (this.viewActive) {
@@ -1117,7 +1118,7 @@ export struct SettingsPage {
 
   private entryValue(id: string): string {
     if (id === 'settings-account') return this.syncLoggedIn ? '已登录' : '未登录';
-    if (id === 'settings-models') return this.prefs.harmonySystemSpeechEnabled !== false ? '本机语音输入' : this.dictation.speech;
+    if (id === 'settings-models') return this.dictation.speech;
     if (id === 'settings-general') return this.themeLabel(this.themeMode);
     if (id === 'settings-keyboard') return this.capabilities.supportsImeInput === true ? '已内置' : '未接入';
     return '';
@@ -1392,11 +1393,12 @@ export struct SettingsPage {
         }
       }
     }
-    if (this.syncLoggedIn) {
-      AccountSection({ title: '端到端加密云同步 (E2EE)', footer: '同步密码仅用于本机加解密，服务器无法读取你的数据。请妥善保管，遗失后无法恢复。' }) {
+    AccountSection({ title: '端到端加密云同步 (E2EE)', footer: '同步密码仅用于本机加解密，服务器无法读取你的数据。请妥善保管，遗失后无法恢复。' }) {
         AccountSettingRow({ title: '同步服务器', value: this.encrypted?.serviceOrigin ?? '读取中…',
           icon: $r('app.media.account_server'), chevron: true, interactive: !this.syncing,
           onTap: () => { this.serverDraft = this.encrypted?.serviceOrigin ?? ''; this.sheetError = ''; this.serverOpen = true; } })
+        AccountSettingRow({ title: '同步账户', value: this.encrypted === null ? '读取失败，请刷新重试' :
+          (this.encrypted.account?.login ?? '未登录同步服务器') })
         AccountSettingRow({ title: '加密云同步',
           value: this.encrypted?.enabled === true ? (this.encrypted?.keyState === 'locked' ? '已锁定（需输入密码）' : '已解锁 · 自动同步') : '未开启',
           icon: $r('app.media.account_cloud') })
@@ -1421,11 +1423,12 @@ export struct SettingsPage {
             interactive: !this.syncing, showDivider: false, onTap: () => this.syncEncryptedNow() })
         }
       }
-      AccountSection() {
-        SettingsDangerRow({ label: '退出账户', usable: !this.syncing && !this.loginBusy,
-          showDivider: false, onTap: () => { this.logoutOpen = true; } })
+      if (this.syncLoggedIn) {
+        AccountSection() {
+          SettingsDangerRow({ label: '退出账户', usable: !this.syncing && !this.loginBusy,
+            showDivider: false, onTap: () => { this.logoutOpen = true; } })
+        }
       }
-    }
   }
 
   @Builder
@@ -1476,7 +1479,7 @@ export struct SettingsPage {
     }
     SettingsSection({ title: '语音识别引擎', footer: '默认优先使用鸿蒙本机语音；自定义 API 在开发者模式配置。' }) {
       SettingSwitch({ label: '本机语音输入', hint: '使用系统离线中文识别，不需要下载应用本地模型',
-        checked: this.prefs.harmonySystemSpeechEnabled !== false,
+        checked: usesSystemDictation(this.prefs.harmonySystemSpeechEnabled, this.dictation.pipelineMode),
         onToggle: (value: boolean) => { this.writeBool('/harmonySystemSpeechEnabled', value); } }).enabled(!this.busy)
       RowItem({ title: '本机语音输入', value: '系统提供', showChevron: true,
         onTap: () => Nav.go(Nav.LOCALASR) })

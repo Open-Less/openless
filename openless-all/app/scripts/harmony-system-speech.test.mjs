@@ -202,6 +202,10 @@ assert.equal(normal.controller.snapshot().phase, 'done');
 assert.equal(e.shutdowns, 1);
 assert.equal(normal.storage.get('systemSpeechBusy'), false);
 assert.equal(normal.timers.size, 0);
+assert.equal(normal.controller.takeCompletion(), '离线试用结果');
+assert.equal(normal.controller.takeCompletion(), undefined, 'completion is consumed exactly once');
+e.listener.onComplete(id, 'duplicate');
+assert.equal(normal.controller.takeCompletion(), undefined, 'late completion cannot refill the channel');
 e.listener.onError(id, 1002200011, 'late');
 assert.equal(normal.controller.snapshot().text, '离线试用结果');
 await normal.start();
@@ -239,6 +243,21 @@ for (const mode of ['create', 'start', 'finish', 'recording', 'permission']) {
   assert.equal(h.storage.get('systemSpeechBusy'), false);
   assert.equal(h.timers.size, 0);
   for (const engine of h.engines) assert.equal(engine.shutdowns, 1);
+}
+
+for (const event of ['pause', 'duration-limit']) {
+  const h = harness();
+  await h.start();
+  const e = h.engines[0], id = e.starts[0].sessionId;
+  e.listener.onStart(id, 'start');
+  e.listener.onResult(id, { result: event, isFinal: true, isLast: true });
+  e.listener.onEvent(id, 3, event);
+  h.controller.finish(); // manual stop racing the OS finishing event
+  e.listener.onComplete(id, 'done');
+  assert.equal(h.controller.takeCompletion(), event);
+  assert.equal(h.controller.takeCompletion(), undefined);
+  assert.equal(e.shutdowns, 1);
+  assert.equal(h.storage.get('systemSpeechBusy'), false);
 }
 
 const disposed = harness();

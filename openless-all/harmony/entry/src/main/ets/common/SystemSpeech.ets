@@ -27,6 +27,7 @@ export class SystemSpeech {
   private error: string = '';
   private supported: boolean = SystemSpeech.available();
   private onChange: (snapshot: SystemSpeechSnapshot) => void;
+  private completion: string | undefined = undefined;
   private dictation: boolean = false;
   private keyboard: boolean = false;
 
@@ -46,6 +47,13 @@ export class SystemSpeech {
 
   snapshot(): SystemSpeechSnapshot {
     return { supported: this.supported, phase: this.phase, text: this.text, error: this.error };
+  }
+
+  /** Destructive read: natural completion and manual stop share one result. */
+  takeCompletion(): string | undefined {
+    const text = this.completion;
+    this.completion = undefined;
+    return text;
   }
 
   private publish(): void {
@@ -139,6 +147,7 @@ export class SystemSpeech {
       onComplete: (id: string, message: string): void => {
         if (!this.current(generation, id) || id !== sessionId) return;
         this.release(false);
+        this.completion = this.text;
         this.phase = 'done';
         this.error = this.text.length > 0 ? '' : '没有识别到文字，请重新录音。';
         this.publish();
@@ -161,6 +170,7 @@ export class SystemSpeech {
       this.fail('请先结束其他听写，并在前台打开本页后重试。');
       return;
     }
+    this.completion = undefined;
     const generation: number = ++this.generation;
     const sessionId: string = 'offline_' + Date.now().toString() + '_' + generation.toString();
     this.sessionId = sessionId;
@@ -227,6 +237,7 @@ export class SystemSpeech {
   }
 
   cancel(): void {
+    this.completion = undefined;
     this.release(true);
     this.phase = 'idle';
     this.text = '';
@@ -235,6 +246,7 @@ export class SystemSpeech {
   }
 
   dispose(): void {
+    this.completion = undefined;
     this.disposed = true;
     this.release(true);
     this.onChange = (snapshot: SystemSpeechSnapshot): void => {};

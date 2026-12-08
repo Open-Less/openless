@@ -958,11 +958,7 @@ export struct CorrectionsPage {
     this.loading = true;
     try {
       this.rules = await Api.correctionRules();
-      try {
-        this.pending = await Api.pendingCorrections();
-      } catch (error) {
-        this.pending = [];
-      }
+      this.pending = await Api.pendingCorrections();
       this.error = '';
     } catch (error) {
       this.error = (error as Error).message;

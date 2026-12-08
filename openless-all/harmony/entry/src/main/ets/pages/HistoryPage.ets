@@ -656,20 +656,27 @@ export struct HistoryPage {
     try {
       if (this.phase === 'idle' || this.dictError.length > 0) {
         await Api.startDictation();
+        this.receiveDictation();
       } else {
-        const voice = await Api.stopDictation();
-        const text: string = voice.polishedText.length > 0 ? voice.polishedText : voice.rawText;
-        if (text.length > 0) {
-          this.note = this.note.length > 0 ? this.note + '\n' + text : text;
-          this.scheduleDraftSave();
-          notify('已追加一段');
-        }
+        await Api.stopDictation();
       }
     } catch (error) {
       this.noteError = (error as Error).message;
     } finally {
       this.noteBusy = false;
     }
+  }
+
+  private async receiveDictation(): Promise<void> {
+    try {
+      const voice = await Api.takeDictationCompletion();
+      const text: string = voice.polishedText || voice.rawText;
+      if (text.length > 0) {
+        this.note = this.note.length > 0 ? this.note + '\n' + text : text;
+        this.scheduleDraftSave();
+        notify('已追加一段');
+      }
+    } catch (error) { this.noteError = (error as Error).message; }
   }
 
   private onNoteInput(value: string): void {
