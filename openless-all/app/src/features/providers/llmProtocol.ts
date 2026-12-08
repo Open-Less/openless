@@ -17,6 +17,13 @@ export const emptyValues: ProtocolValues = {
   'ark.service_tier': '',
 };
 
+export function showsFastMode(provider: string, format: string): boolean {
+  return (
+    provider === 'ark' ||
+    (provider === 'openai' && (format === 'chat_completions' || format === 'responses'))
+  );
+}
+
 export function protocolValidationError(
   values: ProtocolValues,
   defaultFormat: LlmRequestFormat,

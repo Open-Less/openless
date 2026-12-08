@@ -2,9 +2,9 @@
 #[path = "../../../app/hosts/profiles/mod.rs"]
 mod host_profiles;
 use host_profiles::HostProfileFactories as _;
-pub(crate) const DIRECTORY: &str = "OpenLess";
-pub(crate) const BUNDLE_ID: &str = "com.openless.app";
-pub(crate) const SIWC_SERVICE: &str = "com.openless.app.siwc";
+pub(crate) const DIRECTORY: &str = env!("OPENLESS_BUILD_DIRECTORY");
+pub(crate) const BUNDLE_ID: &str = env!("OPENLESS_BUILD_BUNDLE_ID");
+pub(crate) const SIWC_SERVICE: &str = concat!(env!("OPENLESS_BUILD_BUNDLE_ID"), ".siwc");
 
 // Temporary product hold. Keep native window, shortcut and request gates aligned.
 /// Legacy local engines that the Windows runtime cannot execute.
@@ -38,7 +38,9 @@ pub(crate) fn platform_capabilities() -> openless_core::PlatformCapabilities {
 }
 
 pub(crate) fn platform_profile() -> openless_core::PlatformProfile {
-    openless_core::PlatformProfile::windows()
+    let mut profile = openless_core::PlatformProfile::windows();
+    profile.local_asr_storage_namespace = DIRECTORY.into();
+    profile
 }
 
 #[cfg(test)]

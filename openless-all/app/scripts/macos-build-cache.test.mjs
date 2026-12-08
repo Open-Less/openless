@@ -37,7 +37,7 @@ function executable(name, content) {
   chmodSync(path, 0o755);
 }
 
-function run(mode = 'success') {
+function run(mode = 'success', overrides = {}) {
   const env = { ...process.env };
   for (const name of Object.keys(env)) {
     if (/^(APPLE_|TAURI_SIGNING_|CARGO_PROFILE_RELEASE_|GITHUB_ENV$)/.test(name)) delete env[name];
@@ -48,6 +48,7 @@ function run(mode = 'success') {
     env: {
       ...env,
       INSTALL: '0',
+      ...overrides,
       BUILD_FIXTURE_MODE: mode,
       TAURI_FIXTURE: join(root, 'bin/fixture-tauri'),
       PATH: `${root}/bin:${env.PATH}`,
@@ -107,6 +108,13 @@ if [ "$BUILD_FIXTURE_MODE" = failure ]; then exit 23; fi
   put(dmg, 'stale dmg');
   put(`${app}.tar.gz`, 'stale updater');
   put(`${app}.tar.gz.sig`, 'stale signature');
+
+  const protectedBundle = run('success', {
+    OPENLESS_BUNDLE_ID: 'com.openless.app.local', OPENLESS_APP_DIR_NAME: 'OpenLess Local', INSTALL: '1',
+  });
+  assert.notEqual(protectedBundle.status, 0);
+  assert.match(protectedBundle.stderr, /personal build/i);
+  assert.equal(readFileSync(join(app, 'Contents/MacOS/openless'), 'utf8'), 'stale binary');
 
   for (let repeat = 0; repeat < 2; repeat += 1) {
     const result = run();

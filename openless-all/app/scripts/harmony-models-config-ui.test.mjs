@@ -316,11 +316,99 @@ test('local and cloud lists partition supported channels without mutating cross-
     { id: 'cloud', providerType: 'openai', name: 'Cloud' },
     { id: 'desktop', providerType: 'local-qwen3', name: 'Desktop only' },
   ];
+  page.summaries = [
+    { kind: 'llm', id: 'local', configured: true }, { kind: 'llm', id: 'cloud', configured: true },
+    { kind: 'llm', id: 'desktop', configured: true },
+  ];
   assert.deepEqual(Array.from(page.localChannels(), (channel) => channel.id), ['local']);
   assert.deepEqual(Array.from(page.cloudChannels('llm'), (channel) => channel.id), ['cloud']);
   assert.equal(page.llmChannels.length, 3, 'unsupported channels are not deleted from synced data');
   page.uiLanguage = 'ja';
   assert.equal(page.displayName({ providerType: 'openai', name: 'My custom channel' }), 'My custom channel');
+});
+
+test('fresh seeded metadata is hidden; only credential-ready LLM channels are shown without deleting metadata', async () => {
+  const { page, Api, values, calls } = await harness();
+  const channels = [
+    { id: 'empty', providerType: 'openai', name: 'Empty', enabled: true },
+    { id: 'ready', providerType: 'openai', name: 'Ready', enabled: true },
+    { id: 'local', providerType: 'lmstudio', name: 'Local', enabled: true },
+  ];
+  Api.channels = async (kind) => kind === 'llm' ? channels : [];
+  Api.providerDescriptors = async (kind) => kind === 'llm' ? [descriptor('llm', 'openai'), descriptor('llm', 'lmstudio')] : [];
+  Api.hasCredential = async (_account, id) => id === 'ready';
+  Api.readCredential = async (account, id) => {
+    assert.doesNotMatch(account, /api_key/);
+    if (id === 'local') return account === 'ark.endpoint' ? 'http://192.168.1.2:1234/v1' : 'local-model';
+    return null;
+  };
+  await page.reload();
+  assert.deepEqual(Array.from(page.cloudChannels('llm'), (c) => c.id), ['ready']);
+  assert.deepEqual(Array.from(page.localChannels(), (c) => c.id), ['local']);
+  assert.equal(page.llmChannels.length, 3);
+  Api.hasCredential = async () => false;
+  await page.reload();
+  page.summaries.push({ kind: 'asr', id: 'empty', configured: true });
+  assert.equal(page.cloudChannels('llm').length, 0, 'ASR credential presence cannot configure a same-ID LLM seed');
+  assert.match(credentials, /还没有提供商/);
+  assert.match(credentials, /添加一个服务商并保存配置。/);
+  assert.ok(!calls.some(([name]) => ['create', 'write'].includes(name)));
+});
+
+for (const result of [true, false, 'throws']) {
+  test(`saved channel test uses scoped real-probe API, persists ${result}, never selects or rewrites`, async () => {
+    const { page, Api, calls } = await harness();
+    page.uiLanguage = 'en';
+    Api.validateChannel = async (...args) => {
+      calls.push(['probe', ...args]);
+      if (result === 'throws') throw new Error('sensitive remote body');
+      return result;
+    };
+    Api.recordChannelTest = async (...args) => calls.push(['record', ...args]);
+    await page.testChannel('llm', { id: 'saved-id', providerType: 'openai', name: 'My model' });
+    assert.deepEqual(calls.find(([name]) => name === 'probe'), ['probe', 'llm', 'saved-id']);
+    const recorded = calls.find(([name]) => name === 'record');
+    assert.deepEqual(recorded.slice(0, 4), ['record', 'llm', 'saved-id', result === true]);
+    assert.ok(recorded[4] >= 0);
+    assert.match(page.channelTestNote, result === true ? /Connected/ : /Connection failed/);
+    assert.doesNotMatch(page.channelTestNote, /sensitive/);
+    assert.equal(page.testingChannelId, '');
+    assert.ok(!calls.some(([name]) => ['create', 'write', 'polish'].includes(name)));
+  });
+}
+
+test('unconfigured ASR and Omni presets are hidden as well; configured credential-scoped channels remain', async () => {
+  const { page, Api } = await harness();
+  Api.channels = async (kind) => kind === 'llm' ? [] : [{ id: kind + '-seed', providerType: 'openai', name: 'Seed' }];
+  Api.providerDescriptors = async (kind) => [descriptor(kind, 'openai')];
+  await page.reload();
+  assert.equal(page.cloudChannels('asr').length, 0);
+  assert.equal(page.cloudChannels('omni').length, 0);
+  Api.hasCredential = async () => true;
+  await page.reload();
+  assert.equal(page.cloudChannels('asr').length, 1);
+  assert.equal(page.cloudChannels('omni').length, 1);
+});
+
+test('channel tests are single-flight and ignore results after leaving the page', async () => {
+  const { page, Api } = await harness();
+  let finish;
+  let probes = 0;
+  Api.validateChannel = () => { probes++; return new Promise((resolve) => { finish = resolve; }); };
+  Api.recordChannelTest = async () => {};
+  const channel = { id: 'one', providerType: 'openai', name: 'One' };
+  const pending = page.testChannel('llm', channel);
+  await page.testChannel('llm', channel);
+  assert.equal(probes, 1);
+  page.aboutToDisappear();
+  finish(true);
+  await pending;
+  assert.equal(page.testingChannelId, '');
+  assert.equal(page.channelTestNote, '测试中');
+});
+
+test('T9 setting has no Wubi unsupported hint', () => {
+  assert.doesNotMatch(read('components/settings/ImeSettings.ets'), /五笔方案不使用 T9|五笔不支持/);
 });
 
 test('wireframe grouping, full-width aligned fields, symmetric sheets and all three languages are native', () => {

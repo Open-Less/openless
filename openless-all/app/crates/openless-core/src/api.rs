@@ -11674,10 +11674,24 @@ impl OpenLessBackend {
         } else {
             ProviderInvocation::for_provider(&preferences.active_asr_provider)
         };
+        let omni = if traditional {
+            ProviderInvocation::for_provider(&preferences.active_omni_provider)
+        } else {
+            self.resolve_session_provider(ProviderSlot::Omni, &preferences.active_omni_provider)
+                .await?
+        };
+        let qa_uses_text_provider = matches!(
+            purpose,
+            DictationContextPurpose::QaText | DictationContextPurpose::QaVoice
+        ) && crate::provider_rules::omni_uses_text_provider_for_auxiliary(
+            &omni.provider_type,
+        );
         let mut llm_error = None;
         let llm = if mode == PipelineMode::Deepseek {
             crate::deepseek_suite::invocation(false)
-        } else if traditional && purpose != DictationContextPurpose::AuxiliaryVoice {
+        } else if (traditional || qa_uses_text_provider)
+            && purpose != DictationContextPurpose::AuxiliaryVoice
+        {
             match self
                 .resolve_session_provider(ProviderSlot::Llm, &preferences.active_llm_provider)
                 .await
@@ -11690,12 +11704,6 @@ impl OpenLessBackend {
             }
         } else {
             ProviderInvocation::for_provider(&preferences.active_llm_provider)
-        };
-        let omni = if traditional {
-            ProviderInvocation::for_provider(&preferences.active_omni_provider)
-        } else {
-            self.resolve_session_provider(ProviderSlot::Omni, &preferences.active_omni_provider)
-                .await?
         };
         Ok(ResolvedDictationProviders {
             asr,
@@ -11875,6 +11883,40 @@ mod tests {
                 )
                 .unwrap();
             backend.reset_dictation_session(next.session_id);
+        }
+    }
+
+    #[tokio::test]
+    async fn qa_realtime_capture_requires_llm_only_for_qwen_qa() {
+        for profile in ["openai-realtime", "dashscope-realtime", "dashscope-realtime-legacy"] {
+            let (backend, _) = backend();
+            let llm = backend.create_channel(
+                ChannelKind::Llm, "openai-compatible".into(), "Disabled text channel".into(),
+            ).await.unwrap();
+            backend.set_channel_enabled(ChannelKind::Llm, llm, false).await.unwrap();
+            backend.set_active_provider(ProviderSlot::Omni, profile.into()).await.unwrap();
+            let mut preferences = backend.get_preferences();
+            preferences.multimodal_pipeline_enabled = true;
+            preferences.pipeline_mode = crate::shared_types::PipelineMode::Multimodal;
+            backend.set_preferences(preferences).unwrap();
+            for purpose in [
+                DictationContextPurpose::Dictation,
+                DictationContextPurpose::AuxiliaryVoice,
+                DictationContextPurpose::QaText,
+                DictationContextPurpose::QaVoice,
+            ] {
+                let result = backend.capture_dictation_context(
+                    &DictationStartOptions::default(), purpose,
+                ).await;
+                let qwen_qa = profile != "openai-realtime" && matches!(
+                    purpose, DictationContextPurpose::QaText | DictationContextPurpose::QaVoice,
+                );
+                if qwen_qa {
+                    assert_eq!(result.unwrap_err().code, BackendErrorCode::InvalidState);
+                } else {
+                    assert_eq!(result.unwrap().pipeline_mode, crate::shared_types::PipelineMode::Multimodal);
+                }
+            }
         }
     }
 

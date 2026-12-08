@@ -2,6 +2,7 @@ interface ModelTranslation { zh: string; en: string; ja: string; }
 
 /** Complete product copy for the native model configuration surface. */
 export const MODEL_COPY: ModelTranslation[] = [
+  { zh: '测试渠道', en: 'Test channel', ja: 'チャンネルをテスト' },
   { zh: '火山引擎', en: 'Volcengine', ja: 'Volcengine' },
   { zh: '阿里百炼', en: 'Alibaba Bailian', ja: 'Alibaba Bailian' },
   { zh: '百炼 Qwen3 实时', en: 'Bailian Qwen3 Realtime', ja: 'Bailian Qwen3 リアルタイム' },

@@ -22,9 +22,15 @@ const UNSUPPORTED_PROVIDERS: string[] = [
 ];
 
 interface ChannelSummary {
+  kind: string;
   id: string;
   model: string;
   hasKey: boolean;
+  configured: boolean;
+}
+
+interface RealtimeAuthSelection {
+  authMode?: string;
 }
 
 interface FieldSpec {
@@ -90,6 +96,8 @@ export struct CredentialsPage {
 
   @StorageLink('overlayOpen') overlayFlag: boolean = false;
   @StorageLink('overlayBackRequest') @Watch('onOverlayBack') overlayBackRequest: number = 0;
+  @State private testingChannelId: string = '';
+  @State private channelTestNote: string = '';
   @State private editorOpen: boolean = false;
   @State private editorStep: string = 'pick';
   @State private editorKind: string = 'asr';
@@ -151,13 +159,36 @@ export struct CredentialsPage {
         const descriptors: ProviderDescriptor[] = kind === 'asr' ? asrDescriptors : (kind === 'llm' ? llmDescriptors : omniDescriptors);
         for (const channel of channels) {
           const descriptor: ProviderDescriptor | undefined = descriptors.find((item: ProviderDescriptor) => item.providerType === channel.providerType);
-          const model: string = (await Api.readCredential(this.modelAccountOf(kind), channel.id)) || descriptor?.defaultModel || '';
+          const model: string = (await Api.readCredential(this.modelAccountOf(kind), channel.id))?.trim() || descriptor?.defaultModel || '';
           const account: string = channel.providerType === 'volcengine' ? 'volcengine.access_key' :
             channel.providerType === 'iflytek' ? 'xfyun.api_key' : channel.providerType === 'tencent-cloud' ? 'tencent_cloud.secret_key' :
               kind === 'llm' ? 'ark.api_key' : kind + '.api_key';
           const hasKey: boolean = await Api.hasCredential(account, channel.id) ||
             (channel.providerType === 'volcengine' && await Api.hasCredential('volcengine.api_key', channel.id));
-          summaries.push({ id: channel.id, model: model, hasKey: hasKey });
+          const endpoint: string = (await Api.readCredential(this.endpointAccountOf(kind), channel.id))?.trim() || descriptor?.defaultEndpoint || '';
+          // Core seeds provider metadata even on a fresh install. Metadata is not configuration.
+          let configured: boolean = descriptor !== undefined && endpoint.length > 0 &&
+            ModelConfiguration.validEndpoint(endpoint, kind === 'omni' ? 'asr' : kind) && model.length > 0 &&
+            (!ModelConfiguration.keyRequired(descriptor, endpoint) || hasKey);
+          const auth: string = descriptor?.authRequirement || '';
+          if (kind === 'asr' && auth === 'volcengine') {
+            const service: string = (await Api.readCredential('volcengine.service', channel.id)) || '';
+            const mode: string = (await Api.readCredential('volcengine.auth_mode', channel.id)) || '';
+            configured = service === 'agent_plan' || mode === 'api_key'
+              ? await Api.hasCredential('volcengine.api_key', channel.id)
+              : await Api.hasCredential('volcengine.app_key', channel.id) && await Api.hasCredential('volcengine.access_key', channel.id);
+          } else if (kind === 'asr' && auth === 'xfyun') {
+            configured = hasKey && await Api.hasCredential('xfyun.app_id', channel.id);
+          } else if (kind === 'asr' && auth === 'tencent_cloud') {
+            configured = hasKey && await Api.hasCredential('tencent_cloud.app_id', channel.id) &&
+              await Api.hasCredential('tencent_cloud.secret_id', channel.id);
+          } else if (kind === 'omni' && !hasKey) {
+            const options: string = (await Api.readCredential('omni.realtime_options', channel.id)) || '{}';
+            let headersAuth: boolean = false;
+            try { headersAuth = (JSON.parse(options) as RealtimeAuthSelection).authMode === 'headers'; } catch (_) {}
+            configured = configured && headersAuth && await Api.hasCredential('omni.extra_headers', channel.id);
+          }
+          summaries.push({ kind: kind, id: channel.id, model: model, hasKey: hasKey, configured: configured });
         }
       }
       if (!this.pageActive || generation !== this.loadGeneration) return;
@@ -243,10 +274,10 @@ export struct CredentialsPage {
     return this.t('文字处理');
   }
 
-  private channelSubtitle(channel: Channel): string {
+  private channelSubtitle(channel: Channel, kind: string): string {
     const test: ChannelTest | null | undefined = channel.lastTest;
     const status: string = this.t(test ? (test.ok ? '连接测试通过' : '连接测试失败') : '未测试');
-    const summary: ChannelSummary | undefined = this.summaries.find((item: ChannelSummary) => item.id === channel.id);
+    const summary: ChannelSummary | undefined = this.summaries.find((item: ChannelSummary) => item.kind === kind && item.id === channel.id);
     const model: string = summary?.model || this.t(Labels.provider(channel.providerType));
     return model + (summary?.hasKey ? ' · ' + this.t('已配置 Key') : '') + ' · ' + status +
       (channel.enabled ? '' : ' · ' + this.t('已停用'));
@@ -755,13 +786,45 @@ export struct CredentialsPage {
     });
   }
 
+  private configuredChannel(kind: string, channel: Channel): boolean {
+    return this.summaries.some((summary: ChannelSummary) => summary.kind === kind && summary.id === channel.id && summary.configured);
+  }
+
+  /** Probe the saved channel through N-API/Core without changing the active provider or credentials. */
+  private async testChannel(kind: string, channel: Channel): Promise<void> {
+    if (this.testingChannelId.length > 0 || this.pageBusy || this.loading || this.editorOpen) return;
+    this.testingChannelId = channel.id;
+    this.channelTestNote = this.t('测试中');
+    const started: number = Date.now();
+    try {
+      let ok: boolean = false;
+      try {
+        ok = await Api.validateChannel(kind, channel.id);
+      } catch (_) {
+        // Transport/authentication failures are persisted like negative probe results.
+      }
+      const latency: number = Date.now() - started;
+      await Api.recordChannelTest(kind, channel.id, ok, latency, ok ? '' : 'validation_failed');
+      if (!this.pageActive) return;
+      this.channelTestNote = this.displayName(channel) + ' · ' +
+        this.t(ok ? '连接通过' : '连接失败：请检查密钥、接入点与模型名') + ' · ' + latency.toString() + ' ms';
+      await this.reload();
+    } catch (_) {
+      // Provider errors may contain remote payloads. Never echo credentials into the UI.
+      if (this.pageActive) this.channelTestNote = this.displayName(channel) + ' · ' +
+        this.t('连接失败：请检查密钥、接入点与模型名');
+    } finally {
+      this.testingChannelId = '';
+    }
+  }
+
   private localChannels(): Channel[] {
-    return this.llmChannels.filter((channel: Channel) => channel.providerType === 'lmstudio');
+    return this.llmChannels.filter((channel: Channel) => channel.providerType === 'lmstudio' && this.configuredChannel('llm', channel));
   }
 
   private cloudChannels(kind: string): Channel[] {
     return this.channelsOf(kind).filter((channel: Channel) => !UNSUPPORTED_PROVIDERS.includes(channel.providerType) &&
-      (kind !== 'llm' || channel.providerType !== 'lmstudio'));
+      this.configuredChannel(kind, channel) && (kind !== 'llm' || channel.providerType !== 'lmstudio'));
   }
 
   private async selectSystemSpeech(): Promise<void> {
@@ -797,6 +860,10 @@ export struct CredentialsPage {
             ErrorNote({ message: this.error, onRetry: () => { this.reload(); } })
           }
           this.statusCard()
+          if (this.channelTestNote.length > 0) {
+            Text(this.channelTestNote).fontSize(Type.caption).fontColor(Palette.text2())
+              .accessibilityText(this.channelTestNote).id('credentials-channel-test-result')
+          }
           if (this.isMultimodal()) {
             this.channelGroup('omni')
           } else if (this.status.pipelineMode === 'traditional') {
@@ -881,13 +948,17 @@ export struct CredentialsPage {
               Column() {
                 RowItem({ localize: false,
                   title: this.displayName(channel),
-                  subtitle: this.channelSubtitle(channel),
+                  subtitle: this.channelSubtitle(channel, kind),
                   value: channel.id === this.activeOf(kind) && channel.enabled &&
                     (kind !== 'asr' || this.prefs.harmonySystemSpeechEnabled === false) ? '✓' : '', valueAccent: true,
                   showChevron: false, showDivider: false,
                   onTap: () => { if (channel.enabled && !this.pageBusy && !this.loading) this.activateChannel(kind, channel); } })
               }
               .layoutWeight(1)
+              TextButton({ label: this.t(this.testingChannelId === channel.id ? '测试中' : '测试渠道'),
+                onTap: () => this.testChannel(kind, channel) })
+                .enabled(this.testingChannelId.length === 0 && !this.pageBusy && !this.loading)
+                .id('credentials-test-' + kind + '-' + channel.id)
               IconButton({ symbol: 'edit', onTap: () => this.openEdit(kind, channel) })
                 .enabled(!this.pageBusy && !this.loading)
                 .accessibilityText(this.t('配置提供商') + ': ' + channel.name)
@@ -924,9 +995,13 @@ export struct CredentialsPage {
       Column() {
         ForEach(this.localChannels(), (channel: Channel) => {
           Row() {
-            RowItem({ localize: false, title: this.displayName(channel), subtitle: 'LM Studio · ' + this.channelSubtitle(channel),
+            RowItem({ localize: false, title: this.displayName(channel), subtitle: 'LM Studio · ' + this.channelSubtitle(channel, 'llm'),
               value: channel.id === this.activeOf('llm') && channel.enabled ? '✓' : '', valueAccent: true,
               showDivider: false, onTap: () => this.activateChannel('llm', channel) }).layoutWeight(1)
+            TextButton({ label: this.t(this.testingChannelId === channel.id ? '测试中' : '测试渠道'),
+              onTap: () => this.testChannel('llm', channel) })
+              .enabled(this.testingChannelId.length === 0 && !this.pageBusy && !this.loading)
+              .id('credentials-test-llm-' + channel.id)
             IconButton({ symbol: 'edit', onTap: () => this.openEdit('llm', channel) })
               .accessibilityText(this.t('配置提供商') + ': ' + channel.name)
             IconButton({ symbol: 'close', onTap: () => this.openDelete('llm', channel) })

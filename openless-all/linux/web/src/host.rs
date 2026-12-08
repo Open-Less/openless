@@ -31,7 +31,7 @@ pub fn runtime_socket_path(runtime: Option<&std::ffi::OsStr>, uid: u32) -> PathB
 /// Refuse foreign/symlink/shared roots before Core reads history or credentials.
 /// Custom roots remain strict; only the managed default is repaired separately.
 fn repair_default_data_permissions(directory: &Path) -> io::Result<bool> {
-    if !directory.is_absolute() || directory.file_name() != Some(std::ffi::OsStr::new("OpenLess")) {
+    if !directory.is_absolute() || directory.file_name() != Some(std::ffi::OsStr::new(openless_linux_host::INSTALL_DIRECTORY)) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "Refusing to repair a non-default data directory",

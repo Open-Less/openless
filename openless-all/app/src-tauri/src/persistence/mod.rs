@@ -58,21 +58,21 @@ pub(crate) fn data_dir() -> Result<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         let appdata = std::env::var("APPDATA").context("APPDATA not set")?;
-        Ok(PathBuf::from(appdata).join("OpenLess"))
+        Ok(PathBuf::from(appdata).join(crate::build_identity::DIRECTORY))
     }
 
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
     {
         if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
             if !xdg.is_empty() {
-                return Ok(PathBuf::from(xdg).join("OpenLess"));
+                return Ok(PathBuf::from(xdg).join(crate::build_identity::DIRECTORY));
             }
         }
         let home = std::env::var("HOME").context("HOME not set")?;
         Ok(PathBuf::from(home)
             .join(".local")
             .join("share")
-            .join("OpenLess"))
+            .join(crate::build_identity::DIRECTORY))
     }
 
     #[cfg(target_os = "android")]
@@ -89,7 +89,11 @@ fn fallback_store_path(file_name: &str) -> PathBuf {
     }
     #[cfg(not(target_os = "android"))]
     {
-        std::env::temp_dir().join(file_name)
+        if crate::build_identity::DIRECTORY == "OpenLess" {
+            std::env::temp_dir().join(file_name)
+        } else {
+            std::env::temp_dir().join(crate::build_identity::DIRECTORY).join(file_name)
+        }
     }
 }
 

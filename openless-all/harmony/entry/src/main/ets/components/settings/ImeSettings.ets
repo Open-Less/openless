@@ -239,7 +239,7 @@ export struct ImeSettings {
         SettingsSection({ title: '方案与本地资产', footer: this.status }) {
           RowItem({ title: '中文输入方案', value: SCHEME_NAMES[Math.max(0, SCHEMES.indexOf(this.config.scheme || 'full'))], showChevron: true, onTap: () => this.open('scheme', '输入方案', SCHEME_NAMES) })
           SettingSwitch({ label: '繁体输出', checked: this.config.traditional === true, onToggle: (value: boolean) => this.pro('traditional', value) })
-          SettingSwitch({ label: '九宫格 T9', hint: '五笔方案不使用 T9', checked: this.config.t9 === true, onToggle: (value: boolean) => this.pro('t9', value) })
+          SettingSwitch({ label: '九宫格 T9', checked: this.config.t9 === true, onToggle: (value: boolean) => this.pro('t9', value) })
           RowItem({ title: '万象 LTS 模型', value: this.model, subtitle: '可选 382 MB 已验证资产；未随包安装时不假装下载成功，继续使用本地基础词库。' })
           RowItem({ title: '公式计算器', value: '实验输入内可用', subtitle: '输入数字与 + - * / ()，以 = 请求本地结果；选择候选才写入。' })
         }

@@ -9,6 +9,37 @@ use crate::errors::{BackendError, BackendErrorCode};
 
 pub const OPENAI_COMPATIBLE_ASR_PROVIDER_ID: &str = "openai-compatible";
 pub const ZENMUX_ASR_PROVIDER_ID: &str = "zenmux";
+/// Explicit Realtime transport; the existing `openai` Omni provider keeps Chat Completions.
+pub const OPENAI_REALTIME_OMNI_PROVIDER_ID: &str = "openai-realtime";
+pub const OPENAI_REALTIME_OMNI_MODELS: &[&str] = &["gpt-realtime-2.1", "gpt-realtime-2.1-mini"];
+pub const DASHSCOPE_REALTIME_OMNI_PROVIDER_ID: &str = "dashscope-realtime";
+pub const DASHSCOPE_REALTIME_LEGACY_OMNI_PROVIDER_ID: &str = "dashscope-realtime-legacy";
+pub const DASHSCOPE_REALTIME_OMNI_MODELS: &[&str] = &[
+    "qwen3.5-omni-flash-realtime",
+    "qwen3.5-omni-plus-realtime",
+    "qwen3.8-omni-flash-realtime",
+];
+pub const DASHSCOPE_REALTIME_LEGACY_OMNI_MODELS: &[&str] =
+    &["qwen3-omni-flash-realtime-2025-09-15"];
+
+/// Explicit wire protocols, rather than assuming every WebSocket is compatible.
+pub fn is_realtime_omni_provider(provider_type: &str) -> bool {
+    matches!(
+        provider_type.trim(),
+        OPENAI_REALTIME_OMNI_PROVIDER_ID
+            | DASHSCOPE_REALTIME_OMNI_PROVIDER_ID
+            | DASHSCOPE_REALTIME_LEGACY_OMNI_PROVIDER_ID
+    )
+}
+
+/// The Qwen Realtime text-message contract is not the OpenAI conversation-item
+/// contract. Route auxiliary text work through the configured text provider.
+pub fn omni_uses_text_provider_for_auxiliary(provider_type: &str) -> bool {
+    matches!(
+        provider_type.trim(),
+        DASHSCOPE_REALTIME_OMNI_PROVIDER_ID | DASHSCOPE_REALTIME_LEGACY_OMNI_PROVIDER_ID
+    )
+}
 
 const BAILIAN_PROVIDER_ID: &str = "bailian";
 const QWEN3_REALTIME_PROVIDER_ID: &str = "bailian-qwen3-realtime";
@@ -82,6 +113,12 @@ const LLM_PROVIDER_TYPES: &[(&str, &str)] = &[
 
 const OMNI_PROVIDER_TYPES: &[(&str, &str)] = &[
     ("openai", "omniOpenai"),
+    (OPENAI_REALTIME_OMNI_PROVIDER_ID, "omniOpenaiRealtime"),
+    (DASHSCOPE_REALTIME_OMNI_PROVIDER_ID, "omniDashscopeRealtime"),
+    (
+        DASHSCOPE_REALTIME_LEGACY_OMNI_PROVIDER_ID,
+        "omniDashscopeRealtimeLegacy",
+    ),
     ("gemini", "omniGemini"),
     ("dashscope-omni", "omniDashscope"),
     ("custom", "custom"),
@@ -273,7 +310,11 @@ fn provider_descriptor_with_label(
         ProviderKind::Omni => (
             default_omni_endpoint(&id),
             default_omni_model(&id),
-            AuthRequirement::ApiKey,
+            if is_realtime_omni_provider(&id) {
+                AuthRequirement::EndpointModelOptionalApiKey
+            } else {
+                AuthRequirement::ApiKey
+            },
             ValidationProbe::OmniText,
         ),
     };
@@ -365,6 +406,11 @@ fn static_models(kind: ProviderKind, provider_type: &str) -> &'static [&'static 
         (ProviderKind::Asr, "gemini") => GEMINI_MODELS,
         (ProviderKind::Asr, "elevenlabs") => &[crate::asr::elevenlabs::DEFAULT_MODEL],
         (ProviderKind::Asr, "minimax") => &["asr-1.0"],
+        (ProviderKind::Omni, OPENAI_REALTIME_OMNI_PROVIDER_ID) => OPENAI_REALTIME_OMNI_MODELS,
+        (ProviderKind::Omni, DASHSCOPE_REALTIME_OMNI_PROVIDER_ID) => DASHSCOPE_REALTIME_OMNI_MODELS,
+        (ProviderKind::Omni, DASHSCOPE_REALTIME_LEGACY_OMNI_PROVIDER_ID) => {
+            DASHSCOPE_REALTIME_LEGACY_OMNI_MODELS
+        }
         (ProviderKind::Asr, "deepseek") => &["deepseek-asr"],
         (ProviderKind::Llm, crate::polish::CODEX_OAUTH_PROVIDER_ID) => &[
             crate::polish::CODEX_DEFAULT_MODEL,
@@ -467,6 +513,12 @@ pub fn llm_configured(provider_id: &str, configuration: &CredentialConfiguration
 }
 
 pub fn omni_configured(provider_id: &str, configuration: &CredentialConfiguration) -> bool {
+    // Hosts without the typed Realtime-auth UI retain the default Bearer-key
+    // requirement. A host that explicitly selected headers-only auth may supply
+    // its verified auth readiness through omni_api_key for this status check.
+    if is_realtime_omni_provider(provider_id) && !configuration.omni_api_key {
+        return false;
+    }
     provider_descriptor(ProviderKind::Omni, provider_id)
         .is_some_and(|descriptor| auth_requirement_satisfied(&descriptor, configuration))
 }
@@ -727,6 +779,10 @@ pub(crate) fn tokenhub_chat_model_policy(model: &str) -> Option<TokenHubChatMode
 pub fn default_omni_endpoint(provider_type: &str) -> Option<&'static str> {
     match provider_type {
         "openai" => Some("https://api.openai.com/v1"),
+        OPENAI_REALTIME_OMNI_PROVIDER_ID => Some("https://api.openai.com/v1"),
+        DASHSCOPE_REALTIME_OMNI_PROVIDER_ID | DASHSCOPE_REALTIME_LEGACY_OMNI_PROVIDER_ID => {
+            Some("wss://dashscope.aliyuncs.com/api-ws/v1/realtime")
+        }
         "gemini" => Some("https://generativelanguage.googleapis.com/v1beta"),
         "dashscope-omni" => Some("https://dashscope.aliyuncs.com/compatible-mode/v1"),
         _ => None,
@@ -736,6 +792,11 @@ pub fn default_omni_endpoint(provider_type: &str) -> Option<&'static str> {
 pub fn default_omni_model(provider_type: &str) -> Option<&'static str> {
     match provider_type {
         "openai" => Some("gpt-4o-audio-preview"),
+        OPENAI_REALTIME_OMNI_PROVIDER_ID => Some(OPENAI_REALTIME_OMNI_MODELS[0]),
+        DASHSCOPE_REALTIME_OMNI_PROVIDER_ID => Some(DASHSCOPE_REALTIME_OMNI_MODELS[0]),
+        DASHSCOPE_REALTIME_LEGACY_OMNI_PROVIDER_ID => {
+            Some(DASHSCOPE_REALTIME_LEGACY_OMNI_MODELS[0])
+        }
         "gemini" => Some("gemini-3.5-flash-lite"),
         "dashscope-omni" => Some("qwen3-omni-flash"),
         _ => None,
@@ -1119,9 +1180,60 @@ pub fn whisper_uses_hotwords(provider_id: &str) -> bool {
     provider_id == "stepfun"
 }
 
-pub fn whisper_supports_verbose_json(provider_id: &str, advanced: AdvancedAsrConfig) -> bool {
+/// OpenAI's current transcription model (`gpt-transcribe`) takes the dictionary as
+/// first-class `keywords[]` instead of a free-form prompt.
+pub fn openai_transcribe_uses_keywords(provider_id: &str, model: &str) -> bool {
+    provider_id == "whisper" && model.trim().starts_with("gpt-transcribe")
+}
+
+/// ISO 639-1 codes the OpenAI transcription endpoint is known to accept. OpenAI publishes
+/// no complete `gpt-transcribe` language list and rejects the whole request for an
+/// unsupported code, so only the Whisper language set is sent; anything else is left to
+/// automatic detection (and a rejected hint is retried without `languages`).
+const OPENAI_TRANSCRIBE_LANGUAGE_CODES: &[&str] = &[
+    "af", "ar", "hy", "az", "be", "bs", "bg", "ca", "zh", "hr", "cs", "da", "nl", "en", "et", "fi",
+    "fr", "gl", "de", "el", "he", "hi", "hu", "is", "id", "it", "ja", "kn", "kk", "ko", "lv", "lt",
+    "mk", "ms", "mi", "mr", "ne", "no", "fa", "pl", "pt", "ro", "ru", "sr", "sk", "sl", "es", "sw",
+    "sv", "tl", "ta", "th", "tr", "uk", "ur", "vi", "cy",
+];
+
+/// Expected input languages for `gpt-transcribe`: the explicit ASR language when set,
+/// otherwise every working language, mapped to ISO 639-1, de-duplicated and limited to
+/// codes the endpoint is known to accept.
+pub fn openai_transcribe_languages(
+    asr_language: Option<&str>,
+    working_languages: &[String],
+) -> Vec<String> {
+    let explicit = asr_language
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let candidates: Vec<&str> = match explicit {
+        Some(language) => vec![language],
+        None => working_languages.iter().map(String::as_str).collect(),
+    };
+    let mut codes: Vec<String> = Vec::new();
+    for candidate in candidates {
+        let Some(code) = crate::language_catalog::asr_language_code(candidate) else {
+            continue;
+        };
+        let code = code.to_ascii_lowercase();
+        if OPENAI_TRANSCRIBE_LANGUAGE_CODES.contains(&code.as_str()) && !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    codes
+}
+
+pub fn whisper_supports_verbose_json(
+    provider_id: &str,
+    model: &str,
+    advanced: AdvancedAsrConfig,
+) -> bool {
     match provider_id {
-        "whisper" | "groq" => true,
+        // On OpenAI only `whisper-1` returns `verbose_json`; the gpt-*-transcribe models
+        // answer plain `json`, so asking for segment metadata would be rejected.
+        "whisper" => model.trim().starts_with("whisper"),
+        "groq" => true,
         "zenmux" => false,
         _ => advanced.verbose_json,
     }
@@ -1296,6 +1408,64 @@ mod tests {
     }
 
     #[test]
+    fn openai_verbose_json_and_keywords_follow_the_transcription_model() {
+        let advanced = AdvancedAsrConfig::default();
+        assert!(whisper_supports_verbose_json(
+            "whisper",
+            "whisper-1",
+            advanced
+        ));
+        for model in [
+            "gpt-transcribe",
+            "gpt-4o-transcribe",
+            "gpt-4o-mini-transcribe",
+        ] {
+            assert!(!whisper_supports_verbose_json("whisper", model, advanced));
+        }
+        assert!(whisper_supports_verbose_json(
+            "groq",
+            "whisper-large-v3-turbo",
+            advanced
+        ));
+
+        assert!(openai_transcribe_uses_keywords("whisper", "gpt-transcribe"));
+        assert!(!openai_transcribe_uses_keywords("whisper", "whisper-1"));
+        assert!(!openai_transcribe_uses_keywords(
+            "whisper",
+            "gpt-4o-transcribe"
+        ));
+        assert!(!openai_transcribe_uses_keywords(
+            "openai-compatible",
+            "gpt-transcribe"
+        ));
+    }
+
+    #[test]
+    fn openai_transcribe_languages_map_working_languages_to_known_codes() {
+        let working = vec![
+            "简体中文".to_string(),
+            "繁体中文".to_string(),
+            "English".to_string(),
+            "తెలుగు".to_string(),
+            "unknown".to_string(),
+        ];
+        // Telugu is not in the known-accepted set; both Chinese scripts collapse to `zh`.
+        assert_eq!(
+            openai_transcribe_languages(None, &working),
+            vec!["zh", "en"]
+        );
+        assert_eq!(
+            openai_transcribe_languages(Some("ja"), &working),
+            vec!["ja"]
+        );
+        assert_eq!(
+            openai_transcribe_languages(Some("  "), &working),
+            vec!["zh", "en"]
+        );
+        assert!(openai_transcribe_languages(None, &[]).is_empty());
+    }
+
+    #[test]
     fn custom_asr_disabled_chunking_keeps_long_recordings_whole() {
         let pcm = vec![0u8; 32_000 * 660];
         for raw in [
@@ -1389,6 +1559,50 @@ mod tests {
         );
         assert!(parse_extra_headers(r#"{"x-trace":"enabled"}"#).is_ok());
         assert!(parse_extra_headers(r#"{"authorization":"secret"}"#).is_err());
+    }
+
+    #[test]
+    fn openai_realtime_is_an_explicit_omni_provider_without_changing_openai_defaults() {
+        let realtime =
+            provider_descriptor(ProviderKind::Omni, OPENAI_REALTIME_OMNI_PROVIDER_ID).unwrap();
+        assert_eq!(realtime.label_key, "omniOpenaiRealtime");
+        assert_eq!(
+            realtime.default_endpoint.as_deref(),
+            Some("https://api.openai.com/v1")
+        );
+        assert_eq!(realtime.default_model.as_deref(), Some("gpt-realtime-2.1"));
+        assert_eq!(realtime.static_models, OPENAI_REALTIME_OMNI_MODELS);
+        assert_eq!(
+            realtime.auth_requirement,
+            AuthRequirement::EndpointModelOptionalApiKey
+        );
+        // Hosts use the Omni validation entry point, but Realtime checks only a session handshake.
+        assert_eq!(realtime.validation_probe, ValidationProbe::OmniText);
+        assert!(realtime.supported_request_formats.is_empty());
+        assert!(!omni_configured(
+            OPENAI_REALTIME_OMNI_PROVIDER_ID,
+            &CredentialConfiguration::default()
+        ));
+        assert!(omni_configured(
+            OPENAI_REALTIME_OMNI_PROVIDER_ID,
+            &CredentialConfiguration {
+                omni_api_key: true,
+                ..CredentialConfiguration::default()
+            }
+        ));
+        assert!(provider_descriptor(ProviderKind::Asr, OPENAI_REALTIME_OMNI_PROVIDER_ID).is_none());
+        assert!(!provider_descriptors(ProviderKind::Llm)
+            .iter()
+            .any(
+                |descriptor| descriptor.provider_type.as_str() == OPENAI_REALTIME_OMNI_PROVIDER_ID
+            ));
+
+        let openai = provider_descriptor(ProviderKind::Omni, "openai").unwrap();
+        assert_eq!(
+            openai.default_model.as_deref(),
+            Some("gpt-4o-audio-preview")
+        );
+        assert!(openai.static_models.is_empty());
     }
 
     #[test]

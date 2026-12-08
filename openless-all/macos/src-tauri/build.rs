@@ -1,4 +1,8 @@
+#[path = "../../app/hosts/build_namespace.rs"]
+mod build_namespace;
+
 fn main() {
+    build_namespace::emit("com.openless.app", true);
     // Apple system recognition is independent of downloadable model runtimes.
     println!("cargo:rustc-link-lib=framework=Speech");
     link_macos_compiler_runtime();

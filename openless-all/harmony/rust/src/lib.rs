@@ -1211,6 +1211,9 @@ pub unsafe extern "C" fn openless_free(ptr: *mut c_char) {
 }
 
 #[cfg(test)]
+mod channel_probe_tests;
+
+#[cfg(test)]
 mod translation_tests {
     use super::*;
 

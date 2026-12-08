@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 fn backend_error(message: &str) -> BackendError { BackendError::new(BackendErrorCode::InvalidArgument,message) }
 const METADATA_VERSION: u32 = 1;
 #[cfg(target_os = "linux")]
-pub(crate) const KEYRING_SERVICE: &str = "top.openless.linux";
+pub(crate) const KEYRING_SERVICE: &str = env!("OPENLESS_BUILD_BUNDLE_ID");
 
 /// 一个 Omni 渠道的非敏感记录（与云端 `ChannelRecord` 的字段对齐）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,6 +184,8 @@ impl LinuxCredentialStore {
     /// separate from committing, so locked/missing chunks never look like an
     /// empty successful migration. Old sources remain available for rollback.
     pub(crate) fn migrate_legacy(&self, home_dir: &Path) -> Result<(), BackendError> {
+        // Historical keys and ~/.openless belong only to the official installation.
+        if env!("OPENLESS_BUILD_LEGACY_DIR") != ".openless" { return Ok(()); }
         #[cfg(target_os = "linux")]
         self.migrate_legacy_with(
             Some(home_dir),
@@ -726,6 +728,17 @@ impl CredentialStore for LinuxCredentialStore {
                 let _ = service_key;
                 None
             };
+            #[cfg(target_os = "linux")]
+            let headers_auth = if openless_core::provider_rules::is_realtime_omni_provider(&active_omni_provider)
+                && has(CredentialNamespace::Omni, &active_omni_provider, openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT) {
+                let key = CredentialKey::new(CredentialNamespace::Omni, Some(active_omni_provider.clone()), openless_core::credentials::OMNI_REALTIME_OPTIONS_ACCOUNT)?;
+                let store = secrets.clone();
+                tokio::task::spawn_blocking(move || store.read_key(&key)).await.map_err(join_error)??
+                    .is_some_and(|raw| openless_core::omni::realtime_options::RealtimeOptions::parse(raw.expose_secret())
+                        .is_ok_and(|options| options.auth_mode == openless_core::omni::realtime_options::RealtimeAuthMode::Headers))
+            } else { false };
+            #[cfg(not(target_os = "linux"))]
+            let headers_auth = false;
             let configuration = openless_core::provider_rules::CredentialConfiguration {
                 asr_api_key: has(
                     CredentialNamespace::Asr,
@@ -808,7 +821,7 @@ impl CredentialStore for LinuxCredentialStore {
                     LLM_MODEL_ACCOUNT,
                 ),
                 codex_oauth: false,
-                omni_api_key: has(
+                omni_api_key: headers_auth || has(
                     CredentialNamespace::Omni,
                     &active_omni_provider,
                     OMNI_API_KEY_ACCOUNT,
@@ -1219,7 +1232,7 @@ fn read_legacy_secret(account: &str) -> Result<Option<SecretValue>, BackendError
 
 #[cfg(any(target_os = "linux", test))]
 fn read_legacy_file(home_dir: &Path) -> Result<Option<SecretValue>, BackendError> {
-    let path = home_dir.join(".openless").join("credentials.json");
+    let path = home_dir.join(env!("OPENLESS_BUILD_LEGACY_DIR")).join("credentials.json");
     match std::fs::read_to_string(path) {
         Ok(payload) => Ok(Some(SecretValue::new(payload))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
